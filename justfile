@@ -116,9 +116,12 @@ nix-lint:
     fi
     exit $rc
 
+# scripts/lint-regex-anchors.py: no `^...$` validators (`$` also matches
+# before a trailing newline); the test tooling under tests/ is exempt.
 py-lint:
     {{ files }} '*.py' | xargs -r ruff format --check
     {{ files }} '*.py' | xargs -r ruff check
+    {{ files }} '*.py' ':!tests/' | xargs -r python3 -I scripts/lint-regex-anchors.py
 
 rs-lint:
     cargo fmt --manifest-path launcher/Cargo.toml --all -- --check
@@ -165,22 +168,30 @@ flake-eval:
 # Unit tests that need neither a VM nor Flatpak.
 unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate
 
+# (the dry-run launches of launcher/tests/run_refusals_cli.rs need real
+# seccomp filters)
 unit-launcher:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export FLATNIX_TEST_SECCOMP_FILTERS="${FLATNIX_TEST_SECCOMP_FILTERS:-$(nix build --no-link --print-out-paths .#packages.{{ system }}.seccomp-filters)}"
     cargo test --manifest-path launcher/Cargo.toml
     cargo test --manifest-path launcher/Cargo.toml --features probe-hook
 
 # flatnix-mkprofile's unit tests (ports of Flatpak's permission tests).
 unit-lib:
     python3 -I -B lib/tests/test_mkprofile.py lib/mkprofile lib/tests/fixtures/db db/flathub-permissions.json
+    python3 -I -B lib/tests/test_builder_negatives.py lib/mkprofile tests/fixtures/flatpak-vectors.json
 
 # flatnix-migrate (a fake home and store in a temporary directory).
 unit-migrate:
     python3 -I -B migrate/tests/test_migrate.py migrate
 
 # The scraper's GKeyFile handling and the GVariant decoder (fuzzed with
-# Flathub's current summary.idx, which it downloads).
+# Flathub's current summary.idx, which it downloads), and the alias
+# checker (offline, with fixtures).
 unit-db:
     python3 -I -B db/tests/test_units.py
+    python3 -I -B db/tests/test_check_aliases.py
 
 # The seccomp generator's CLI and the filters' behaviour under bwrap (needs
 # unprivileged user namespaces; on Ubuntu 24.04:
@@ -220,6 +231,11 @@ test-group name:
 # (a throwaway flatpak user installation; the real ones are not touched).
 db-update *args="--validate":
     nix run .#flathub-db-update -- db {{ args }}
+
+# Check lib/data/aliases.json against Flathub and nixpkgs (db/README.md),
+# e.g. `just check-aliases --offline` or `just check-aliases --nixpkgs nixos-26.11`.
+check-aliases *args:
+    nix run .#check-aliases -- {{ args }}
 
 # Compare two probe reports (tests/probe/README.md); fails if the second
 # sandbox is more permissive than the first, e.g.

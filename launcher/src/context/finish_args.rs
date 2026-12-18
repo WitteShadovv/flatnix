@@ -213,12 +213,10 @@ impl Context {
                 self.apply_generic_policy(&k, &format!("!{}", v));
             }
             "usb" => {
-                validate_usb_query(value)?;
-                Self::add_usb(&mut self.usb_enumerable, value);
+                Self::add_usb(&mut self.usb_enumerable, &parse_usb_query(value)?);
             }
             "nousb" => {
-                validate_usb_query(value)?;
-                Self::add_usb(&mut self.usb_hidden, value);
+                Self::add_usb(&mut self.usb_hidden, &parse_usb_query(value)?);
             }
             "usb-list" => self.add_usb_list(value)?,
             other => {
@@ -245,14 +243,14 @@ impl Context {
                     Some(q) => (q, true),
                     None => (item, false),
                 };
-                validate_usb_query(q)?;
+                let q = parse_usb_query(q)?;
                 Self::add_usb(
                     if hidden {
                         &mut self.usb_hidden
                     } else {
                         &mut self.usb_enumerable
                     },
-                    q,
+                    &q,
                 );
             }
         }

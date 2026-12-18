@@ -45,7 +45,9 @@ The values of `x11`:
 - `wayland-preferred`: no X11 for apps that declare Wayland while Wayland
   is available, unless the build shows them to be X11-only clients. This
   breaks other apps that need X11; see
-  [Apps that need X11](apps.md#apps-that-need-x11).
+  [Apps that need X11](apps.md#apps-that-need-x11). For apps that share
+  the network it holds only where Landlock works (Linux 6.12 or later);
+  without Landlock the launcher warns and starts the app anyway.
 - `deny`: no X11 for any app. Apps that share the network need Landlock.
 
 ### Portals and Spawn
@@ -245,6 +247,8 @@ built:
 - any other option;
 - an unknown filesystem mode suffix such as `:rwx` or `:RO` (only `:ro`,
   `:rw` and `:create` are valid);
+- an unknown condition in `--share-if`, `--socket-if`, `--device-if` or
+  `--allow-if` (Flatpak accepts it, and the grant then never applies);
 - a path that would expose flatnix's or Flatpak's bookkeeping;
 - names that `/.flatpak-info` cannot hold as written, which Flatpak accepts
   and then leaves out of that file: an `--env` or `--unset-env` name that

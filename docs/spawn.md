@@ -442,20 +442,25 @@ is no Flatpak service for flatnix to give way to.
      equals `/run/user/<uid>` after realpath.
    * `$XDG_RUNTIME_DIR/.flatpak/<id>/` exists (opened with `O_NOFOLLOW`
      along the way). Its `.ref` is fcntl-locked by someone (`F_GETLK`), so
-     the instance is alive. `info` parses and has `[Instance]
-     flatnix-version` and `instance-id=<id>`. Its `[Application] name`
-     equals the app ID in the argv's ref, and `[Instance] arch` and
-     `branch` equal the ref's.
+     the instance is alive. `info` is a regular file owned by the uid,
+     parses, and has `[Instance] flatnix-version` and `instance-id=<id>`.
+     Its `[Application] name` equals the app ID in the argv's ref, and
+     `[Instance] arch` and `branch` equal the ref's.
    * The instance record `$XDG_RUNTIME_DIR/.flatnix/instances/<id>.json`
      (§3.2) exists. It is a regular file owned by the uid with mode 0600,
      in a 0700 directory owned by the uid, opened `O_NOFOLLOW`. Its
      `instanceId` and `appId` agree with the above.
    * A mirror of xdg-desktop-portal's `get_bwrap_pidfd`: `bwrapinfo.json`
-     `child-pid` goes to `pidfd_open`. `/proc/<pid>/root/.flatpak-info`
-     (opened through a directory fd of `/proc/<pid>/root`) is a regular file
-     whose `instance-id` is `<id>`. Then `pidfd_send_signal(pidfd, 0)`
-     succeeds, so the process is still the one checked. If
-     `--parent-pid=N` is in argv it must equal that `child-pid`.
+     is a regular file owned by the uid, and its `child-pid` goes to
+     `pidfd_open`. `/proc/<pid>/root/.flatpak-info` (opened through a
+     directory fd of `/proc/<pid>/root`) is a regular file whose
+     `instance-id` is `<id>` and whose `[Application] name` is the app ID.
+     Then `pidfd_send_signal(pidfd, 0)` succeeds, so the process is still
+     the one checked. If `--parent-pid=N` is in argv it must equal that
+     `child-pid`.
+   * `info`, `bwrapinfo.json`, the record and `/.flatpak-info` are opened
+     `O_NONBLOCK`. A FIFO put in place of one is opened at once and
+     refused by its type, so it cannot make flatnix-spawn wait forever.
    * The record's `spawn` permission allows the requested mode (§5.1).
 
 The portal itself uses the proxy's `ProcessID` without a pidfd. The window

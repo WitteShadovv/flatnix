@@ -114,13 +114,16 @@ Before pushing a change that cuts across components, run
 | Check | What it covers |
 |---|---|
 | `launcher`, `spawn-units`, `launcher-probe` | the Rust launcher with `cargo test`; `spawn-units` is the same build, named for the Spawn tests; `launcher-probe` is the launcher built with the probe hook |
-| `seccomp-filters`, `seccomp-behaviour` | the 48 filters (16 Flatpak variants, plus 16 with the flatnix-only `userns` flag and 16 with `nsnomount`), each exercised under `bwrap` |
+| `seccomp-filters`, `seccomp-behaviour` | the 48 filters (16 Flatpak variants, plus 16 with the flatnix-only `userns` flag and 16 with `nsnomount`), each exercised under `bwrap`; on x86_64 the multiarch ones also through the i386 ABI |
+| `seccomp-golden` | the 16 Flatpak variants keep their recorded sha256, per libseccomp version (`seccomp/tests/golden-x86_64.json`, whose `_provenance` says which entries were compared with Flatpak's BPF; x86_64 only) |
 | `seccomp-sanitizers` | the generator under ASan and UBSan, for every filter and its error paths (weekly, `.github/workflows/fuzz.yml`) |
 | `flathub-db`, `db-units`, `db-consistency` | the Flathub database package; the parser unit tests; cross-file consistency (alias and index targets exist) |
 | `profile-schema` | the example profiles validate against `launcher/profile.schema.json` |
 | `mkprofile`, `lib-tests` | the wrapper builder and its test suite: real wrappers of several apps, every profile accepted by `flatnix-run --check-profile` |
+| `context-parity` | the builder's (Python) and the launcher's (Rust) ports of Flatpak's permission parser agree with each other and with `flatpak override` (in a temporary home) on every Flathub app's finish-args, `tests/fixtures/flatpak-vectors.json` and a mutated corpus, except for flatnix's documented refusals |
+| `override-precedence` | with `apps.<app ID>` and `apps.<pname>` both set, the pname-keyed value reaches the profile (`options.x11`, `options.spawn`) |
 | `flatnix-migrate`, `app-index` | `flatnix-migrate` and the app index it reads |
-| `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-broad-grants`, `eval-graphics-32bit` | module evaluation; with `enable = false` the system is unchanged; the `warnBroadGrants` warning; with `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` (x86_64 only) |
+| `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-broad-grants`, `eval-graphics-32bit`, `eval-host-userns` | module evaluation; with `enable = false` the system is unchanged; the `warnBroadGrants` warning; a host without unprivileged user namespaces is refused; with `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` (x86_64 only) |
 | `eval-home-manager-nixos`, `eval-home-manager-standalone`, `home-manager-standalone` | the real Home Manager: as a NixOS module (`useUserPackages`) each package is wrapped on its own and `home-manager-path` passes the NixOS hook untouched; a standalone configuration evaluates without warnings and its `activationPackage` builds |
 | `eval-spawn-modes`, `eval-spawn-portal-version`, `eval-flatpak-shim`, `eval-cli`, `eval-chromium-sandbox`, `eval-allow-userns`, `eval-desktop-components`, `eval-finish-arg-type` | evaluation of the Spawn modes and the required flatpak-portal version, the `flatpak` shim, CLI sandboxes, the Chromium sandbox defaults, `allowUserNamespaces`, `desktopComponents`, and the type check of `apps.<name>.permissions` |
 | `spawn-host-portal-check`, `spawn-portal-conflict`, `spawn-report`, `report-user-home-grants`, `report-home-manager-nixos`, `flatpak-shim-index` | built checks of the report, the Spawn portal set-up and the shim's app index |

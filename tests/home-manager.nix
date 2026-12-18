@@ -17,6 +17,9 @@
 #   report-home-manager-nixos     system.build.flatnixReport has a section
 #                                 with the user's own report, which lists the
 #                                 user's cli sandboxes with their grants.
+#   eval-home-manager-inherit,    tests/eval/home-manager.nix: what the
+#   eval-home-manager-guards      injected module inherits from NixOS, the
+#                                 per-user setuid-bwrap guard and warnings.
 #
 # The VM tests that run the wrapped apps are tests/vm/home-manager.nix.
 {
@@ -321,4 +324,13 @@ in
       grep -q "^org.flatnix.cli.hm-tool  flatnix-hm-tool  network, bind ~/.config/hm-tool rw (read-only inside: hooks), home ~/.var/cli/hm-tool$" hm.txt
       touch $out
     '';
+}
+// import ./eval/home-manager.nix {
+  inherit
+    pkgs
+    self
+    nixpkgs
+    home-manager
+    evalCheck
+    ;
 }

@@ -14,6 +14,10 @@
 #     resolves Exec with) and in xdg-desktop-portal's PATH (DynamicLauncher
 #     Launch); /etc/flatnix/apps.json indexes the system app for everyone
 #     and the user's own app for that user only;
+#   * inspection: `flatnix info --show-permissions` and the shim's
+#     `flatpak info --show-permissions` print the same permissions,
+#     `flatnix list` has both apps and `flatnix report` prints the
+#     configuration's report (/etc/flatnix/report.txt);
 #   * Background: a sandboxed app calls RequestBackground with autostart;
 #     the portal writes ~/.config/autostart/<appId>.desktop with
 #     `Exec=flatpak run --command=<cmd> <appId> <args>`; the generator's
@@ -278,6 +282,15 @@ in
               check(APP in idx["apps"] and idx["apps"][APP].startswith("/nix/store/"), f"index: {idx}")
               check(UAPP in idx["users"].get(CFG["user"], {}) and UAPP not in idx["apps"], f"index: {idx}")
               check(sh("readlink -f /etc/flatnix/apps.json").startswith("/nix/store/"), "index not in the store")
+
+          with subtest("inspection: flatnix info, flatpak info, flatnix list, flatnix report"):
+              mine = alice(f"flatnix info {APP} --show-permissions")
+              shim = alice(f"flatpak info --show-permissions {APP}")
+              check(mine.startswith("[Context]") and mine == shim, f"flatnix info:\n{mine}\nflatpak info:\n{shim}")
+              listed = alice("flatnix list --columns=application").split()
+              check(APP in listed and UAPP in listed, f"flatnix list: {listed}")
+              check(sh("readlink -f /etc/flatnix/report.txt").startswith("/nix/store/"), "report not in the store")
+              check(alice("flatnix report") == sh("cat /etc/flatnix/report.txt"), "flatnix report is not the report")
 
           with subtest("the real flatpak gets everything else"):
               if CFG["withFlatpak"]:

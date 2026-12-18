@@ -1,0 +1,581 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// flatnix-run's refusals as a program, through whole dry-run launches
+// (`--print-bwrap-args=json`): the extraBinds rules (architecture.md 6.11),
+// the command acceptance rule (profile-schema.md 2), the persist paths of
+// override files, what the exports hide (~/.var/cli, ~/.var/app, the
+// runtime override directory) and the seccomp filter that must exist.
+// Everything runs against a throwaway HOME and XDG_RUNTIME_DIR.
+//
+// A dry run opens the profile's seccomp filter, so these tests need a real
+// filters directory in the store: $FLATNIX_TEST_SECCOMP_FILTERS (set by the
+// flake's launcher build and by `just unit-launcher`). Without it they are
+// skipped; with it, a missing fixture is a failure.
+
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+use serde_json::{json, Value};
+
+const BIN: &str = env!("CARGO_BIN_EXE_flatnix-run");
+const EXAMPLE: &str = include_str!("../../docs/examples/org.gnome.TextEditor.profile.json");
+const CLI_EXAMPLE: &str = include_str!("../../docs/examples/org.flatnix.cli.my-agent.profile.json");
+const APP: &str = "org.gnome.TextEditor";
+
+/// Store paths the dry runs use: a filters directory, a store root `a` in
+/// the profile's closure with an executable `a_exe`, and another root `b`
+/// outside it with an executable `b_exe`.
+struct Store {
+    filters: String,
+    a: String,
+    a_exe: String,
+    b: String,
+    b_exe: String,
+}
+
+fn store_root(p: &str) -> Option<String> {
+    let rest = p.strip_prefix("/nix/store/")?;
+    let first = rest.split('/').next()?;
+    (first.len() > 33 && first.as_bytes()[32] == b'-').then(|| format!("/nix/store/{}", first))
+}
+
+/// An executable regular file in `<root>/bin`, preferring `sh`.
+fn exe_in(root: &str) -> Option<String> {
+    let bin = format!("{}/bin", root);
+    let mut names: Vec<String> = std::fs::read_dir(&bin)
+        .ok()?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort_by_key(|n| (n != "sh", n.clone()));
+    names.into_iter().map(|n| format!("{}/{}", bin, n)).find(|p| {
+        std::fs::metadata(p)
+            .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    })
+}
+
+fn store() -> Option<Store> {
+    let Ok(filters) = std::env::var("FLATNIX_TEST_SECCOMP_FILTERS") else {
+        eprintln!("FLATNIX_TEST_SECCOMP_FILTERS is not set; skipped (see the header of this file)");
+        return None;
+    };
+    assert!(
+        PathBuf::from(&filters).join("base.bpf").is_file(),
+        "{}: no base.bpf",
+        filters
+    );
+    // the store roots of the programs this test can see
+    let mut cands: Vec<String> = Vec::new();
+    let path = std::env::var("PATH").unwrap_or_default();
+    for p in std::iter::once("/bin/sh").chain(path.split(':')) {
+        let Ok(real) = std::fs::canonicalize(p) else { continue };
+        if let Some(r) = real.to_str().and_then(store_root) {
+            if !cands.contains(&r) && r != filters {
+                cands.push(r);
+            }
+        }
+    }
+    let mut roots = cands.into_iter().filter_map(|r| exe_in(&r).map(|e| (r, e)));
+    let (a, a_exe) = roots.next().expect("no store path with programs in PATH");
+    let (b, b_exe) = roots.next().expect("no second store path with programs in PATH");
+    Some(Store {
+        filters,
+        a,
+        a_exe,
+        b,
+        b_exe,
+    })
+}
+
+struct Env {
+    root: PathBuf,
+    s: Store,
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+impl Env {
+    fn new(name: &str) -> Option<Env> {
+        let s = store()?;
+        let root = std::env::temp_dir().join(format!("flatnix-refusals-cli-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in [
+            "home/.local/share/flatnix/overrides",
+            "home/.var/app",
+            "home/.var/cli",
+            "home/Documents",
+            "rt",
+            "fp-user/overrides",
+            "fp-sys/overrides",
+        ] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::set_permissions(root.join("rt"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let root = root.canonicalize().unwrap();
+        std::fs::write(root.join("closure"), format!("{}\n", s.a)).unwrap();
+        let e = Env { root, s };
+        e.profile(|_| {});
+        Some(e)
+    }
+
+    fn p(&self, rel: &str) -> String {
+        self.root.join(rel).to_str().unwrap().to_string()
+    }
+
+    fn home(&self) -> String {
+        self.p("home")
+    }
+
+    fn rt(&self) -> String {
+        self.p("rt")
+    }
+
+    /// The fields every dry-run profile shares: the store paths of this
+    /// machine, nothing from the host's session.
+    fn common(&self, v: &mut Value) {
+        let s = &self.s;
+        v["command"]["default"] = json!([s.a_exe]);
+        v["command"]["path"] = json!([format!("{}/bin", s.a)]);
+        v["command"]["xdgDataDirs"] = json!([]);
+        v["command"]["xdgConfigDirs"] = json!([]);
+        v["storeClosure"] = json!(self.p("closure"));
+        v["hostClosures"] = json!({ "index": [], "fallback": "none" });
+        v["seccomp"]["filtersDir"] = json!(s.filters);
+        v["tools"]["bwrap"] = json!(s.a_exe);
+        v["tools"]["xdgDbusProxy"] = json!(s.a_exe);
+        v["tools"]["nixStore"] = Value::Null;
+        v["tools"]["gpgconf"] = Value::Null;
+        v["fhs"]["binSh"] = json!(s.a_exe);
+        v["fhs"]["usrBinEnv"] = json!(s.a_exe);
+    }
+
+    /// Write `profile.json`: a GUI profile without sockets, devices or
+    /// filesystems, changed by `f`.
+    fn profile(&self, f: impl FnOnce(&mut Value)) {
+        let mut v: Value = serde_json::from_str(EXAMPLE).unwrap();
+        self.common(&mut v);
+        v["command"]["binaries"] = json!({ "x": self.s.a_exe });
+        v["permissions"]["context"] = json!({
+            "shared": [], "sockets": [], "devices": [], "features": [],
+            "filesystems": [], "persistent": []
+        });
+        v["permissions"]["sessionBus"] = json!({});
+        v["options"]["hostTheming"] = json!(false);
+        v["options"]["documentPortal"] = json!(false);
+        v["options"]["a11yBus"] = json!(false);
+        v["options"]["systemdScope"] = json!(false);
+        f(&mut v);
+        std::fs::write(self.p("profile.json"), v.to_string()).unwrap();
+    }
+
+    /// The same for a cli profile (docs/cli-sandbox.md).
+    fn cli_profile(&self, f: impl FnOnce(&mut Value)) {
+        let mut v: Value = serde_json::from_str(CLI_EXAMPLE).unwrap();
+        self.common(&mut v);
+        v["command"]["binaries"] = json!({ "x": self.s.a_exe });
+        v["cli"]["shell"] = json!(self.s.a_exe);
+        f(&mut v);
+        std::fs::write(self.p("profile.json"), v.to_string()).unwrap();
+    }
+
+    fn put(&self, rel: &str, body: &str) {
+        let p = self.root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, body).unwrap();
+    }
+
+    fn cmd(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(BIN);
+        c.args(args)
+            .current_dir(self.home())
+            .env_clear()
+            .env("PATH", "/run/current-system/sw/bin:/usr/bin:/bin")
+            .env("HOME", self.home())
+            .env("XDG_RUNTIME_DIR", self.rt())
+            .env("XDG_DATA_HOME", self.p("home/.local/share"))
+            .env("XDG_CONFIG_HOME", self.p("home/.config"))
+            .env("XDG_CACHE_HOME", self.p("home/.cache"))
+            .env("XDG_DATA_DIRS", self.p("share"))
+            .env("FLATPAK_USER_DIR", self.p("fp-user"))
+            .env("FLATPAK_SYSTEM_DIR", self.p("fp-sys"));
+        c
+    }
+
+    /// A dry run of `profile.json` with `cmd` after `--`.
+    fn dry(&self, cmd: &[&str]) -> Output {
+        let prof = self.p("profile.json");
+        let mut args = vec!["--profile", prof.as_str(), "--print-bwrap-args=json"];
+        if !cmd.is_empty() {
+            args.push("--");
+            args.extend_from_slice(cmd);
+        }
+        self.cmd(&args).output().unwrap()
+    }
+
+    /// The bwrap arguments of a dry run that must succeed.
+    fn args(&self, cmd: &[&str]) -> Vec<String> {
+        let o = self.dry(cmd);
+        assert!(o.status.success(), "{:?}: {}", o.status, stderr(&o));
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        v["bwrap"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn access(&self, target: &str) -> String {
+        let prof = self.p("profile.json");
+        let o = self
+            .cmd(&["--profile", &prof, "--file-access", target])
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", stderr(&o));
+        stdout(&o).trim_end().to_string()
+    }
+}
+
+fn stdout(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn stderr(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+/// The index of the argument triple `a b c` (or pair `a b`).
+fn find(args: &[String], want: &[&str]) -> Option<usize> {
+    args.windows(want.len())
+        .position(|w| w.iter().zip(want).all(|(x, y)| x == y))
+}
+
+/// `p` is hidden: a tmpfs over it where an export shows it, else an empty
+/// directory on the sandbox's own (tmpfs) home.
+fn hides(args: &[String], p: &str) -> bool {
+    find(args, &["--tmpfs", p]).is_some() || find(args, &["--dir", p]).is_some()
+}
+
+/// The launch fails with `code` and `msg` on stderr, before bwrap.
+fn refused(o: &Output, code: i32, msg: &str, what: &str) {
+    assert_eq!(o.status.code(), Some(code), "{}: {}", what, stderr(o));
+    assert!(stderr(o).contains(msg), "{}: wanted {:?} in {}", what, msg, stderr(o));
+    assert!(o.stdout.is_empty(), "{}: printed {}", what, stdout(o));
+}
+
+/// An extraBinds entry of a parent of the runtime override directory gets
+/// a tmpfs over it after the bind, so the app cannot write its own
+/// permissions; --file-access says so.
+#[test]
+fn extra_bind_of_a_parent_masks_the_override_dir() {
+    let Some(e) = Env::new("mask") else { return };
+    let share = e.p("home/.local/share");
+    let ov = format!("{}/flatnix/overrides", share);
+    e.profile(|v| {
+        v["permissions"]["extraBinds"] = json!([{ "src": "~/.local/share", "dest": "~/.local/share", "mode": "rw" }]);
+    });
+    let a = e.args(&[]);
+    let bind = find(&a, &["--bind", &share, &share]).expect("the bind");
+    let mask = find(&a, &["--tmpfs", &ov]).expect("the mask");
+    assert!(mask > bind, "the tmpfs must come after the bind: {:?}", a);
+    assert_eq!(e.access(&format!("{}/x", share)), "read-write");
+    assert_eq!(e.access(&ov), "hidden");
+    assert_eq!(e.access(&format!("{}/{}", ov, APP)), "hidden");
+    // bound elsewhere: masked at the destination
+    e.profile(|v| {
+        v["permissions"]["extraBinds"] = json!([{ "src": "~/.local/share", "dest": "/srv/share", "mode": "ro" }]);
+    });
+    let a = e.args(&[]);
+    assert!(
+        find(&a, &["--tmpfs", "/srv/share/flatnix/overrides"]).is_some(),
+        "{:?}",
+        a
+    );
+}
+
+/// Every extraBinds rule refuses the launch with 125 and says why; an
+/// ordinary bind passes.
+#[test]
+fn extra_bind_refusals() {
+    let Some(e) = Env::new("binds") else { return };
+    let home = e.home();
+    let rt = e.rt();
+    std::fs::create_dir_all(format!("{}/.flatpak/1", rt)).unwrap();
+    std::fs::write(format!("{}/bus", rt), "").unwrap();
+    std::fs::create_dir_all(format!("{}/.var/app/org.example.Other", home)).unwrap();
+    for (name, target) in [
+        ("fp", format!("{}/.flatpak", rt)),
+        ("bus", format!("{}/bus", rt)),
+        ("rt", rt.clone()),
+        ("proc", "/proc/self".to_string()),
+        ("other", format!("{}/.var/app/org.example.Other", home)),
+    ] {
+        symlink(&target, format!("{}/link-{}", home, name)).unwrap();
+    }
+    let not_in_closure = format!("{}/bin", e.s.b);
+    let uid = uid();
+    let fp_rt = format!("/run/user/{}/.flatpak", uid);
+    let cases: Vec<(Value, &str)> = vec![
+        (
+            json!({ "src": "~/Documents", "dest": "/", "mode": "ro" }),
+            "destination / is forbidden",
+        ),
+        (
+            json!({ "src": "~/Documents", "dest": "/proc/x", "mode": "ro" }),
+            "destination /proc/x is forbidden",
+        ),
+        (
+            json!({ "src": "~/Documents", "dest": "/run/host/x", "mode": "ro" }),
+            "destination /run/host/x is forbidden",
+        ),
+        (
+            json!({ "src": "~/Documents", "dest": "/.flatpak-info", "mode": "ro" }),
+            "destination /.flatpak-info is forbidden",
+        ),
+        (
+            json!({ "src": "~/Documents", "dest": "$XDG_RUNTIME_DIR/.flatpak", "mode": "ro" }),
+            &fp_rt,
+        ),
+        (
+            json!({ "src": "~/Documents", "dest": not_in_closure, "mode": "ro" }),
+            "under /nix is forbidden",
+        ),
+        (
+            json!({ "src": "/dev/null", "dest": "/tmp/null", "mode": "dev" }),
+            "mode dev is only allowed for /dev/*",
+        ),
+        (json!({ "src": "~/link-fp", "mode": "ro" }), "never bound"),
+        (
+            json!({ "src": "~/link-bus", "dest": "/srv/bus", "mode": "rw" }),
+            "never bound",
+        ),
+        (
+            json!({ "src": "~/link-rt", "dest": "/srv/rt", "mode": "ro" }),
+            "never bound",
+        ),
+        (
+            json!({ "src": "~/link-proc", "dest": "/srv/p", "mode": "ro" }),
+            "never bound",
+        ),
+        (
+            json!({ "src": "~/link-other", "dest": "/srv/o", "mode": "ro" }),
+            "never bound",
+        ),
+        (
+            json!({ "src": "~/.local/share/flatnix/overrides", "dest": "/srv/ov", "mode": "ro" }),
+            "permission override directory",
+        ),
+    ];
+    for (bind, msg) in cases {
+        e.profile(|v| v["permissions"]["extraBinds"] = json!([bind.clone()]));
+        refused(&e.dry(&[]), 125, msg, &bind.to_string());
+    }
+    // the positive control
+    e.profile(|v| v["permissions"]["extraBinds"] = json!([{ "src": "~/Documents", "mode": "ro" }]));
+    let docs = format!("{}/Documents", home);
+    let a = e.args(&[]);
+    assert!(find(&a, &["--ro-bind", &docs, &docs]).is_some(), "{:?}", a);
+}
+
+fn uid() -> u32 {
+    // SAFETY: trivial syscall.
+    unsafe { libc::getuid() }
+}
+
+/// The command must resolve into the store closure (profile-schema.md 2):
+/// relative names, host paths, `..` out of a closure path, paths outside
+/// the closure and a wrapper outside it are refused (125); a missing
+/// program is 127.
+#[test]
+fn command_resolution_refusals() {
+    let Some(e) = Env::new("command") else { return };
+    let (a, a_exe, b, b_exe) = (&e.s.a, &e.s.a_exe, &e.s.b, &e.s.b_exe);
+    let a_name = a_exe.rsplit('/').next().unwrap();
+    let b_base = b.strip_prefix("/nix/store/").unwrap();
+    let b_rel = b_exe.strip_prefix(b.as_str()).unwrap();
+    let escape = format!("{}/../{}{}", a, b_base, b_rel);
+    for (cmd, code, msg) in [
+        ("rel/bin/x", 125, "must be absolute or a bare name"),
+        ("/usr/bin/env", 125, "not a store path"),
+        (escape.as_str(), 125, "not in storeClosure"),
+        (b_exe.as_str(), 125, "not in storeClosure"),
+        ("no-such-program", 127, "command not found in command.path"),
+    ] {
+        refused(&e.dry(&[cmd]), code, msg, cmd);
+    }
+    let missing = format!("{}/bin/no-such-program", a);
+    refused(&e.dry(&[&missing]), 127, "no such file", &missing);
+    // accepted: a bare name found in command.path, and the absolute path
+    for cmd in [a_name, a_exe.as_str()] {
+        let args = e.args(&[cmd, "--flag"]);
+        assert_eq!(&args[args.len() - 2..], [a_exe.as_str(), "--flag"], "{}", cmd);
+    }
+    // the default command
+    let args = e.args(&[]);
+    assert_eq!(args.last().unwrap(), a_exe);
+    // command.wrapper goes in front of the group's own programs, and must
+    // be in the closure too
+    e.profile(|v| v["command"]["wrapper"] = json!([b_exe]));
+    refused(&e.dry(&[a_exe]), 125, "refusing command.wrapper", "wrapper outside");
+    let w1 = format!("{}/share/w", a);
+    e.profile(|v| v["command"]["wrapper"] = json!([a_exe, w1]));
+    let args = e.args(&[a_exe, "--flag"]);
+    assert_eq!(&args[args.len() - 4..], [a_exe.as_str(), &w1, a_exe.as_str(), "--flag"]);
+}
+
+/// Persist paths from a (runtime) override file never leave the app's
+/// data directory: `..` entries are skipped with a warning, the launch
+/// goes on, and nothing at ~/.ssh or /etc is bound.
+#[test]
+fn persist_paths_never_leave_the_app_dir() {
+    let Some(e) = Env::new("persist") else { return };
+    e.profile(|v| v["options"]["runtimeOverrides"] = json!(true));
+    e.put(
+        &format!("home/.local/share/flatnix/overrides/{}", APP),
+        "[Context]\npersistent=../.ssh;../../etc;a/../../b;.mozilla;\n",
+    );
+    let o = e.dry(&[]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let err = stderr(&o);
+    assert!(err.contains("'..' not supported"), "{}", err);
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let a: Vec<&str> = v["bwrap"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    let persist: Vec<String> = a
+        .windows(3)
+        .filter(|w| w[0] == "--bind-fd" && w[1].starts_with("{fd:persist:"))
+        .map(|w| format!("{} {}", w[1], w[2]))
+        .collect();
+    assert_eq!(
+        persist,
+        vec![format!("{{fd:persist:.mozilla}} {}/.mozilla", e.home())],
+        "{:?}",
+        a
+    );
+    let parent = e.root.to_str().unwrap();
+    for bad in [format!("{}/.ssh", parent), "/etc".into(), format!("{}/b", parent)] {
+        assert!(!a.contains(&bad.as_str()), "{} bound: {:?}", bad, a);
+    }
+}
+
+/// Runtime overrides can grant, but never the runtime directory's
+/// instance data: the guard hides it whatever the grant.
+#[test]
+fn override_grants_never_reach_the_instance_dirs() {
+    let Some(e) = Env::new("guard") else { return };
+    let rt = e.rt();
+    std::fs::create_dir_all(format!("{}/.flatpak/1", rt)).unwrap();
+    std::fs::create_dir_all(format!("{}/.flatnix", rt)).unwrap();
+    e.profile(|v| v["options"]["runtimeOverrides"] = json!(true));
+    e.put(
+        &format!("home/.local/share/flatnix/overrides/{}", APP),
+        &format!(
+            "[Context]\nfilesystems=xdg-run/.flatpak;xdg-run/.flatnix;{};/run/user:ro;\n",
+            rt
+        ),
+    );
+    for p in [".flatpak/x", ".flatpak/1", ".flatnix", ".flatnix/x"] {
+        assert_eq!(e.access(&format!("{}/{}", rt, p)), "hidden", "{}", p);
+    }
+    let a = e.args(&[]);
+    let granted = [
+        rt.clone(),
+        format!("{}/.flatpak", rt),
+        format!("{}/.flatpak/1", rt),
+        format!("{}/.flatnix", rt),
+    ];
+    for x in &a {
+        assert!(
+            !granted.contains(x) && !x.starts_with(&format!("{}/.flatpak/1/", rt)),
+            "{} in {:?}",
+            x,
+            a
+        );
+    }
+}
+
+/// ~/.var/app (other apps' data) and ~/.var/cli (the cli sandboxes' homes,
+/// C3) are hidden whenever an export would show them, and only then.
+#[test]
+fn var_dirs_hidden_when_visible() {
+    let Some(e) = Env::new("var") else { return };
+    let home = e.home();
+    let apps = format!("{}/.var/app", home);
+    let cli = format!("{}/.var/cli", home);
+    e.profile(|v| v["permissions"]["context"]["filesystems"] = json!(["home"]));
+    let a = e.args(&[]);
+    assert!(find(&a, &["--tmpfs", &apps]).is_some(), "{:?}", a);
+    assert!(find(&a, &["--tmpfs", &cli]).is_some(), "{:?}", a);
+    assert!(
+        find(&a, &["--tmpfs", &format!("{}/.local/share/flatnix/overrides", home)]).is_some(),
+        "{:?}",
+        a
+    );
+    // without the home grant, ~/.var/cli is not visible: nothing to hide
+    e.profile(|v| v["permissions"]["context"]["filesystems"] = json!(["~/Documents"]));
+    let a = e.args(&[]);
+    assert!(!hides(&a, &cli), "{:?}", a);
+    assert!(!a.iter().any(|x| x.contains("/flatnix/overrides")), "{:?}", a);
+    // a cli sandbox always hides ~/.var/cli, and ~/.var/app once visible
+    let proj = format!("{}/proj", home);
+    std::fs::create_dir_all(&proj).unwrap();
+    for (fs, apps_hidden) in [(json!([]), false), (json!(["home:ro"]), true)] {
+        e.cli_profile(|v| v["permissions"]["context"]["filesystems"] = fs.clone());
+        let prof = e.p("profile.json");
+        let o = e
+            .cmd(&["--profile", &prof, "--print-bwrap-args=json"])
+            .current_dir(&proj)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}: {}", fs, stderr(&o));
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        let a: Vec<String> = v["bwrap"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap().to_string())
+            .collect();
+        assert!(hides(&a, &cli), "{}: {:?}", fs, a);
+        assert_eq!(hides(&a, &apps), apps_hidden, "{}: {:?}", fs, a);
+    }
+}
+
+/// A missing or broken seccomp filter stops the launch (126) before bwrap;
+/// the launcher never falls back to another filter.
+#[test]
+fn missing_seccomp_filter_fails_closed() {
+    let Some(e) = Env::new("seccomp") else { return };
+    // a store directory with programs but no filters at all
+    let a = e.s.a.clone();
+    e.profile(|v| v["seccomp"]["filtersDir"] = json!(a));
+    refused(
+        &e.dry(&[]),
+        126,
+        &format!("seccomp filter {}/base.bpf", a),
+        "no base.bpf",
+    );
+    // the devel feature needs devel.bpf, never base.bpf
+    let filters = e.s.filters.clone();
+    e.profile(|v| v["permissions"]["context"]["features"] = json!(["devel"]));
+    let a = e.args(&[]);
+    assert!(!a.is_empty());
+    e.profile(|v| {
+        v["permissions"]["context"]["features"] = json!(["devel"]);
+        v["seccomp"]["filtersDir"] = json!(e.s.b);
+    });
+    let o = e.dry(&[]);
+    refused(&o, 126, &format!("seccomp filter {}/devel.bpf", e.s.b), "devel");
+    assert!(!stderr(&o).contains("base.bpf"), "{}", stderr(&o));
+    // the real filters directory has both
+    assert!(PathBuf::from(&filters).join("devel.bpf").is_file());
+}

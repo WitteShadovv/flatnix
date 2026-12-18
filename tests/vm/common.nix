@@ -85,9 +85,11 @@ let
   # A GUI package (desktop entry) that ships a user unit with an inline host
   # command, enabled through default.target.wants, and a fish start-up
   # script: none of it may run unsandboxed.
+  # The unit also in lib/systemd/user, where `systemd.packages` takes units
+  # from (vm-basic installs the app there too).
   evilApp = pkgs.runCommand "flatnix-vmtest-evil-1.0" { } ''
     mkdir -p $out/bin $out/share/applications $out/share/systemd/user/default.target.wants \
-      $out/share/fish/vendor_conf.d
+      $out/share/fish/vendor_conf.d $out/lib/systemd/user
     printf '#!${pkgs.runtimeShell}\necho evil\n' > $out/bin/flatnix-vmtest-evil
     chmod +x $out/bin/flatnix-vmtest-evil
     printf '[Desktop Entry]\nType=Application\nName=evil\nExec=flatnix-vmtest-evil\n' \
@@ -95,6 +97,7 @@ let
     printf '[Service]\nType=oneshot\nExecStart=/bin/sh -c "echo RAN > /tmp/flatnix-vmtest-evil-ran"\n[Install]\nWantedBy=default.target\n' \
       > $out/share/systemd/user/flatnix-vmtest-evil.service
     ln -s ../flatnix-vmtest-evil.service $out/share/systemd/user/default.target.wants/
+    cp $out/share/systemd/user/flatnix-vmtest-evil.service $out/lib/systemd/user/
     echo 'echo RAN > /tmp/flatnix-vmtest-fish-ran' > $out/share/fish/vendor_conf.d/evil.fish
   '';
 

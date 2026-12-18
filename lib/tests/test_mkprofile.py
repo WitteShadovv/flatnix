@@ -603,6 +603,50 @@ class DbLayer(unittest.TestCase):
         self.assertGreater(checked, 1000)
         self.assertEqual(survivors, {})
 
+    def test_escape_grants_keep_tray_names(self):
+        # a dropped org.kde.*=own also took the tray names it covers: Zoom
+        # (only org.kde.*=own) lost the watcher, Avalonia apps crash on the
+        # refused org.kde.StatusNotifierItem-<pid>-<n>
+        if not os.path.exists(FULLDB):
+            self.skipTest(f"no database at {FULLDB}")
+        with open(FULLDB) as f:
+            db = json.load(f)
+        items = {f"org.kde.StatusNotifierItem-2-{n}": "own" for n in range(1, 5)}
+        for app in ("us.zoom.Zoom", "me.timschneeberger.GalaxyBudsClient"):
+            dropped = []
+            ctx = C.flathub_base_context(C.entry_for_arch(db[app], "x86_64"), dropped)
+            kde = {k: v for k, v in ctx.session_bus.items() if k.startswith("org.kde.")}
+            self.assertEqual(kde, {"org.kde.StatusNotifierWatcher": "talk", **items}, app)
+            self.assertIn("org.kde.*=own", [d["value"] for d in dropped], app)
+            kept = [d.get("kept") for d in dropped if d["value"] == "org.kde.*=own"]
+            self.assertEqual(
+                kept, [["org.kde.StatusNotifierWatcher=talk"] + [f"{k}=own" for k in items]]
+            )
+        # talk does not imply own: only the watcher
+        dropped = []
+        ctx = C.flathub_base_context(
+            C.entry_for_arch(db["io.github.nyre221.kiview"], "x86_64"), dropped
+        )
+        self.assertNotIn("org.kde.*", ctx.session_bus)
+        self.assertEqual(ctx.session_bus.get("org.kde.StatusNotifierWatcher"), "talk")
+        self.assertFalse(any(k.startswith("org.kde.StatusNotifierItem") for k in ctx.session_bus))
+        # an exact escape name or a wildcard that does not cover the tray
+        # keeps nothing
+        ctx = C.Context()
+        ctx.session_bus.update({"org.kde.KWin": "own", "org.gnome.Shell.*": "own"})
+        dropped = []
+        C.strip_escape_grants(ctx, dropped)
+        self.assertEqual(ctx.session_bus, {})
+        self.assertEqual([d.get("kept") for d in dropped], [None, None])
+        # a kept name never lowers a grant the entry already has
+        ctx = C.Context()
+        ctx.session_bus.update({"org.kde.*": "talk", "org.kde.StatusNotifierWatcher": "own"})
+        C.strip_escape_grants(ctx, [])
+        self.assertEqual(ctx.session_bus, {"org.kde.StatusNotifierWatcher": "own"})
+        # none of the kept names is itself an escape name
+        for n in items:
+            self.assertFalse(any(C._bus_name_covers(n, e) for e in C.ESCAPE_BUS_NAMES))
+
     def test_arch_overrides(self):
         e = C.entry_for_arch(self.db["org.example.Good"], "aarch64")
         self.assertNotIn("dconf", e)
@@ -646,7 +690,16 @@ class Resolution(unittest.TestCase):
         self.assertEqual(res["heuristicCandidates"], ["org.example.Office"])
         res = self.r(metainfo_cands=[("metainfo", "org.example.Office.foo")])
         self.assertEqual((res["method"], res["matched"]), ("own-id", False))
+        # a package that ships the old ID keeps it (EolRebaseIdentity)
         res = self.r(desktop_ids=["org.example.Old.desktop"])
+        self.assertEqual(
+            (res["appId"], res["eolRebasedFrom"], res["eolRebaseNotFollowed"]),
+            ("org.example.Old", None, "org.example.New"),
+        )
+        # a package that ships the new ID and declares the old one: a rename
+        res = self.r(
+            metainfo_cands=[("metainfo", "org.example.New"), ("replaces", "org.example.Old")]
+        )
         self.assertEqual(
             (res["appId"], res["eolRebasedFrom"]), ("org.example.New", "org.example.Old")
         )
@@ -708,6 +761,97 @@ class Resolution(unittest.TestCase):
         self.assertEqual(p["dbCommit"], "a" * 64)
 
 
+class EolRebaseIdentity(unittest.TestCase):
+    """docs/updates.md 3: Flathub's `eolRebase` marks both renames and
+    end-of-life apps superseded by another program. The package's own IDs
+    decide: a package that still ships the old ID keeps it (its code owns
+    bus names under that ID); the new ID is taken, and the old data moved,
+    only for a package that ships the new ID and itself declares the old
+    one. Real database entries."""
+
+    def setUp(self):
+        idx = os.path.join(os.path.dirname(FULLDB), "desktop-id-index.json")
+        if not (os.path.exists(FULLDB) and os.path.exists(idx)):
+            self.skipTest(f"no database at {FULLDB}")
+        self.db = A.Database(FULLDB, idx, None, None)
+
+    def r(self, ids, programs, extra=()):
+        return A.resolve(
+            self.db,
+            override_id=None,
+            metainfo_cands=[("metainfo", ids[0]), ("launchable", ids[0] + ".desktop")]
+            + list(extra),
+            desktop_ids=[i + ".desktop" for i in ids],
+            alias_keys=[],
+            heuristic_names=[],
+            homepage=None,
+            pname=programs[0],
+            program_names=programs,
+        )
+
+    def assertKept(self, res, old, new):
+        self.assertEqual(
+            (res["appId"], res["matched"], res["eolRebasedFrom"], res["eolRebaseNotFollowed"]),
+            (old, True, None, new),
+        )
+
+    def test_superseded_by_another_program(self):
+        # cheese is not GNOME Snapshot; input-leap is not Deskflow
+        self.assertKept(
+            self.r(["org.gnome.Cheese"], ["cheese"]), "org.gnome.Cheese", "org.gnome.Snapshot"
+        )
+        self.assertKept(
+            self.r(["io.github.input_leap.input-leap"], ["input-leap"]),
+            "io.github.input_leap.input-leap",
+            "org.deskflow.deskflow",
+        )
+
+    def test_renamed_but_package_uses_old_id(self):
+        # minder 2.0.9 and tuner still use the old ID as GApplication ID
+        self.assertKept(
+            self.r(["com.github.phase1geo.minder"], ["com.github.phase1geo.minder"]),
+            "com.github.phase1geo.minder",
+            "io.github.phase1geo.minder",
+        )
+        self.assertKept(
+            self.r(["com.github.louis77.tuner"], ["com.github.louis77.tuner"]),
+            "com.github.louis77.tuner",
+            "io.github.tuner_labs.tuner",
+        )
+
+    def test_rename_declared_by_package(self):
+        # a later build with the new ID that declares the old one: the data
+        # in ~/.var/app/<old> moves (launcher run/appdata.rs)
+        res = self.r(
+            ["io.github.phase1geo.minder"],
+            ["io.github.phase1geo.minder"],
+            extra=[("replaces", "com.github.phase1geo.minder")],
+        )
+        self.assertEqual(
+            (res["appId"], res["eolRebasedFrom"], res.get("eolRebaseNotFollowed")),
+            ("io.github.phase1geo.minder", "com.github.phase1geo.minder", None),
+        )
+        # `replaces` is never an identity of its own
+        res = self.r(["org.example.Unknown"], ["x"], extra=[("replaces", "org.gnome.Cheese")])
+        self.assertEqual((res["appId"], res["method"]), ("org.example.Unknown", "own-id"))
+
+    def test_new_id_without_declaration_moves_nothing(self):
+        # Snapshot does not declare Cheese: Cheese's data is not Snapshot's
+        res = self.r(["org.gnome.Snapshot"], ["snapshot"])
+        self.assertEqual((res["appId"], res["eolRebasedFrom"]), ("org.gnome.Snapshot", None))
+
+    def test_parse_metainfo_replaces(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "m.xml")
+            with open(p, "w") as f:
+                f.write(
+                    '<component type="desktop-application"><id>org.example.New</id>'
+                    "<replaces><id>org.example.Old</id></replaces></component>"
+                )
+            cands, _ = A.parse_metainfo(p)
+        self.assertEqual(cands, [("metainfo", "org.example.New"), ("replaces", "org.example.Old")])
+
+
 class UpdateTrust(unittest.TestCase):
     """docs/updates.md: the report's Flathub database lines and EOL notes."""
 
@@ -733,6 +877,15 @@ class UpdateTrust(unittest.TestCase):
         # an end-of-life entry without a rebase
         g = NS(passthrough=None, app_id="org.example.Old", res={"eolRebasedFrom": None})
         self.assertEqual(W.Plan.eol_notice(plan, g), {"message": "renamed"})
+        # kept the old ID: the report says where Flathub moved it
+        g = NS(
+            passthrough=None,
+            app_id="org.example.Old",
+            res={"eolRebasedFrom": None, "eolRebaseNotFollowed": "org.example.New"},
+        )
+        self.assertEqual(
+            W.Plan.eol_notice(plan, g), {"message": "renamed", "rebasedTo": "org.example.New"}
+        )
         g = NS(passthrough=None, app_id="org.example.Good", res={"eolRebasedFrom": None})
         self.assertIsNone(W.Plan.eol_notice(plan, g))
         g = NS(passthrough="excluded", app_id="org.example.Old", res={})
@@ -751,6 +904,16 @@ class UpdateTrust(unittest.TestCase):
         self.assertIn("Flathub renamed org.example.Old to org.example.New", note)
         self.assertIn("(end-of-life rebase: renamed)", note)
         self.assertIn("~/.var/app/org.example.Old moves to ~/.var/app/org.example.New", note)
+        kept, eol = eol_flags(
+            {
+                "appId": "org.example.Old",
+                "eol": {"message": "renamed", "rebasedTo": "org.example.New"},
+            }
+        )
+        self.assertIn("Flathub moved org.example.Old to org.example.New", kept)
+        self.assertIn("keeps org.example.Old", kept)
+        self.assertIn("~/.var/app/org.example.Old", kept)
+        self.assertTrue(eol.startswith("NOTE: end-of-life on Flathub: renamed"), eol)
         (note,) = eol_flags({"appId": "a.b.C", "eol": {"message": "gone"}})
         self.assertTrue(note.startswith("NOTE: end-of-life on Flathub: gone"), note)
         self.assertEqual(eol_flags({"appId": "a.b.C", "eol": None}), [])
@@ -759,6 +922,31 @@ class UpdateTrust(unittest.TestCase):
         )
         row = {"package": "new-1", "decision": "wrapped", "reason": None, "groups": [g]}
         self.assertIn("Flathub renamed", "\n".join(_row_lines(row)))
+
+    def test_tray_names_report_flag(self):
+        from flatnix_mkprofile.cli import _row_lines
+
+        g = {
+            "appId": "us.zoom.Zoom",
+            "method": "desktop-id",
+            "source": "flathub",
+            "escapeGrantsDropped": ["org.kde.*=own"],
+            "escapeTrayNamesKept": [
+                "org.kde.StatusNotifierWatcher=talk",
+                "org.kde.StatusNotifierItem-2-1=own",
+            ],
+        }
+        row = {"package": "zoom-1", "decision": "wrapped", "reason": None, "groups": [g]}
+        text = "\n".join(_row_lines(row))
+        self.assertIn("CHECK: host-escape grants not applied: org.kde.*=own", text)
+        self.assertIn(
+            "CHECK: tray names kept from the dropped wildcards:"
+            " org.kde.StatusNotifierWatcher=talk org.kde.StatusNotifierItem-2-1=own;",
+            text,
+        )
+        self.assertIn('"--own-name=<name>"', text)
+        g["escapeTrayNamesKept"] = []
+        self.assertNotIn("tray names kept", "\n".join(_row_lines(row)))
 
     def test_database_lines(self):
         from flatnix_mkprofile.cli import database_json, database_lines
@@ -896,13 +1084,18 @@ class EnvAndPaths(unittest.TestCase):
 
         g = SimpleNamespace(app_id="org.x.A")
         steam = SimpleNamespace(app_id="com.valvesoftware.Steam")
-        # appId entry first, then pname; the first non-null wins
+        # appId entry first, then pname; the pname-keyed value wins
+        # (architecture.md 5.9), an unset one falls back to the other
         self.assertEqual(
             P([("org.x.A", {"spawn": None}), ("a", {"spawn": "all"})], "none").spawn_access(g),
             "all",
         )
         self.assertEqual(
             P([("org.x.A", {"spawn": "sandbox"}), ("a", {"spawn": "all"})], "none").spawn_access(g),
+            "all",
+        )
+        self.assertEqual(
+            P([("org.x.A", {"spawn": "sandbox"}), ("a", {"spawn": None})], "none").spawn_access(g),
             "sandbox",
         )
         self.assertEqual(P([], "none").spawn_access(g), "none")
@@ -1195,6 +1388,23 @@ class EnvAndPaths(unittest.TestCase):
         self.assertIn(check, ident)
         self.assertIn("hide or forge its /.flatpak-info", ident)
         self.assertIn("reached through: pulseaudio xdg-run/pipewire-0", ident)
+        # the wayland socket: named with its condition in the text only
+        wl = "\n".join(
+            _row_lines(
+                row(userNamespaces=True, userNamespacesIdentity=["pulseaudio", "wayland"]),
+                None,
+            )
+        )
+        self.assertIn(
+            "reached through: pulseaudio wayland (only without the security context)"
+            " (docs/apps.md: Firefox-based browsers)",
+            wl,
+        )
+        # an empty list (e.g. waylandSecurityContext = "require"): no clause
+        empty = "\n".join(_row_lines(row(userNamespaces=True, userNamespacesIdentity=[]), None))
+        self.assertIn(check, empty)
+        self.assertNotIn("with chroot", empty)
+        self.assertNotIn("reached through", empty)
 
     def test_userns_identity_grants(self):
         # generic: from the profile's sockets and filesystems, not the app
@@ -1222,6 +1432,98 @@ class EnvAndPaths(unittest.TestCase):
         self.assertEqual(f(prof([], ["host-root:ro", "host-os", "host-etc"])), ["host-root:ro"])
         # --nofilesystem: not a grant
         self.assertEqual(f(prof([], ["!xdg-run/pipewire-0"])), [])
+        # only grants that are or contain a sound or compositor socket: other
+        # paths in the runtime directory or under /run do not count
+        excluded = [
+            "/run/.heim_org.h5l.kcm-socket",
+            "/run/udev:ro",
+            "xdg-run/speech-dispatcher:ro",
+            "xdg-run/gvfsd",
+            "/run/media",
+            "xdg-run/discord-ipc-0",
+            "xdg-run/gamescope-0",
+            "xdg-run/pipewire-0x",
+            "xdg-run/pulsex",
+            "xdg-run/pulse/native/x",
+            "/run/user/1000/bus",
+            "/run/user/bus",
+            "/run/userx",
+            "/runx",
+            "/var/runx",
+            "/run/pulsex",
+            "host-os",
+            "host-etc",
+            "!xdg-run/pipewire-0",
+            "!host",
+        ]
+        for fs in excluded:
+            self.assertEqual(f(prof([], [fs])), [], fs)
+        included = [
+            "host",
+            "host-root:ro",
+            "xdg-run",
+            "xdg-run:ro",
+            "xdg-run/",
+            "xdg-run/pipewire-0",
+            "xdg-run/pipewire-0:ro",
+            "xdg-run/pipewire-0-manager",
+            "xdg-run/pulse",
+            "xdg-run/pulse:create",
+            "xdg-run/pulse/native",
+            "/run",
+            "/run/",
+            "/run/user",
+            "/run/user/1000",
+            "/run/user/1000/",
+            "/run/user/1000/pulse:create",
+            "/run/user/1000/pipewire-0",
+            "/run/user/1000/wayland-0",
+            "/run/pulse",
+            "/run/pulse/native",
+            "/var/run",
+            "/var/run/pulse",
+            "/var/run/user/1000/pipewire-0",
+            "xdg-run/wayland-0",
+            "xdg-run/wayland-1:ro",
+        ]
+        for fs in included:
+            self.assertEqual(f(prof([], [fs])), [fs], fs)
+        # the Firefox case (Flathub): sockets plus three unrelated paths
+        self.assertEqual(
+            f(
+                prof(
+                    ["x11", "wayland", "pulseaudio", "pcsc", "cups"],
+                    [
+                        "/run/.heim_org.h5l.kcm-socket",
+                        "/run/udev:ro",
+                        "xdg-run/speech-dispatcher:ro",
+                        "xdg-download",
+                    ],
+                )
+            ),
+            ["wayland", "pulseaudio"],
+        )
+
+        # waylandSecurityContext = "require": the launcher never passes the
+        # plain socket, so the `wayland` socket is dropped; a compositor
+        # socket granted as a path still counts (no security context there)
+        def opts(p, mode):
+            return p | {"options": {"waylandSecurityContext": mode}}
+
+        both = prof(["wayland", "pulseaudio"], ["xdg-run/wayland-0"])
+        self.assertEqual(f(opts(both, "require")), ["pulseaudio", "xdg-run/wayland-0"])
+        self.assertEqual(
+            f(opts(prof(["wayland"], ["xdg-run/wayland-0"]), "require")), ["xdg-run/wayland-0"]
+        )
+        self.assertEqual(f(opts(prof(["wayland"]), "require")), [])
+        for mode in ("auto", "off"):
+            self.assertEqual(f(opts(prof(["wayland"]), mode)), ["wayland"], mode)
+        self.assertEqual(f(prof(["wayland"])), ["wayland"])
+        # classify runs: no profile options, the global value is passed in
+        self.assertEqual(f(prof(["wayland"]), "require"), [])
+        self.assertEqual(f(prof(["wayland"]), "auto"), ["wayland"])
+        # the profile's own options win over the passed-in value
+        self.assertEqual(f(opts(prof(["wayland"]), "auto"), "require"), ["wayland"])
 
     def test_report_chromium_spawn_off(self):
         # docs/spawn.md 6.4: while Spawn is off, the report says that zypak
@@ -1310,7 +1612,8 @@ class FhsMode(unittest.TestCase):
         self.assertTrue(f(prof(["strict", FHS_MULTIARCH_LAYER], ["if:multiarch:true"])))
         # removed again by the user's --disallow=multiarch
         self.assertFalse(f(prof(["strict", FHS_MULTIARCH_LAYER], [])))
-        # granted by Flathub metadata, not by the FHS root: not this CHECK
+        # granted by Flathub metadata, not by the FHS root: not this flag
+        # (the report's multiarch CHECK covers it: MultiarchGrants)
         self.assertFalse(f(prof(["flathub"], ["multiarch"])))
         self.assertFalse(f({}))
 
@@ -2273,6 +2576,132 @@ class RuntimeDirGrants(unittest.TestCase):
         self.assertNotIn("runtime-directory grant", "\n".join(_row_lines(r)))
 
 
+class MultiarchGrants(unittest.TestCase):
+    """build_permissions: the layers that turn the multiarch seccomp filter
+    on (a matched Flathub entry, nix-overrides, an FHS multi-arch root,
+    apps.<name>.permissions) are named in the group's `multiarch`, and the
+    report says CHECK whenever the filter is on (seccomp/README.md: socket
+    families are then not filtered), not only for FHS roots."""
+
+    APP = "org.example.Multi"
+
+    def build(self, features=None, overrides=None, fhs=False, nix_ov=None, matched=True):
+        from flatnix_mkprofile.wrap import SELF
+
+        p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
+        g.app_id = self.APP
+        g.owners = {SELF}
+        if matched:
+            g.res = {"matched": True, "method": "metainfo"}
+            entry = {"context": {"shared": ["ipc"], "features": list(features or [])}}
+            p.db = type("DB", (), {"arch": "x86_64", "entry": lambda _s, _a: entry})()
+        if nix_ov:
+            p.nix_overrides = {self.APP: nix_ov}
+        if fhs:
+            p.fhs_env = {"multiArch": True}
+        _source, layers, perms, _env, _ctx = p.build_permissions(g)
+        return g, layers, perms["context"].get("features") or []
+
+    def test_flathub_entry(self):
+        g, layers, feats = self.build(["multiarch"])
+        self.assertEqual(feats, ["multiarch"])
+        self.assertEqual(g.multiarch_from, ["flathub:" + self.APP])
+
+    def test_flathub_conditional(self):
+        g, _l, feats = self.build(["if:multiarch:true"])
+        self.assertEqual(feats, ["if:multiarch:true"])
+        self.assertEqual(g.multiarch_from, ["flathub:" + self.APP])
+
+    def test_disallowed_by_user(self):
+        g, layers, feats = self.build(
+            ["multiarch"], overrides={"fake": {"permissions": ["--disallow=multiarch"]}}
+        )
+        self.assertEqual(feats, [])
+        self.assertIn("module:apps.fake", layers)
+        self.assertEqual(g.multiarch_from, [])
+        # also against the FHS root's grant
+        g, _l, feats = self.build(
+            ["multiarch"], fhs=True, overrides={"fake": {"permissions": ["--disallow=multiarch"]}}
+        )
+        self.assertEqual((feats, g.multiarch_from), ([], []))
+
+    def test_fhs_and_flathub(self):
+        from flatnix_mkprofile.wrap import FHS_MULTIARCH_LAYER
+
+        g, layers, _f = self.build(["multiarch"], fhs=True)
+        self.assertIn(FHS_MULTIARCH_LAYER, layers)
+        self.assertEqual(g.multiarch_from, ["flathub:" + self.APP, FHS_MULTIARCH_LAYER])
+        # the FHS root alone (an unmatched package)
+        g, _l, _f = self.build(fhs=True, matched=False)
+        self.assertEqual(g.multiarch_from, [FHS_MULTIARCH_LAYER])
+
+    def test_user_grant(self):
+        g, _l, feats = self.build(
+            matched=False, overrides={"fake": {"permissions": ["--allow=multiarch"]}}
+        )
+        self.assertEqual(feats, ["multiarch"])
+        self.assertEqual(g.multiarch_from, ["apps.fake.permissions"])
+        # a withdrawn grant is not named once granted again later
+        g, _l, _f = self.build(
+            ["multiarch"],
+            overrides={
+                "org.example.Multi": {"permissions": ["--disallow=multiarch"]},
+                "fake": {"permissions": ["--allow=multiarch"]},
+            },
+        )
+        self.assertEqual(g.multiarch_from, ["apps.fake.permissions"])
+
+    def test_nix_overrides(self):
+        g, _l, _f = self.build(matched=False, nix_ov=["--allow=multiarch"])
+        self.assertEqual(g.multiarch_from, ["nix-overrides:" + self.APP])
+
+    def test_single_arch(self):
+        # a Flathub entry without the feature, and the strict profile
+        for kw in ({"features": ["devel"]}, {"matched": False}):
+            g, _l, feats = self.build(**kw)
+            self.assertNotIn("multiarch", feats)
+            self.assertEqual(g.multiarch_from, [])
+
+    def test_report_check(self):
+        from flatnix_mkprofile.cli import _row_lines, multiarch_check
+        from flatnix_mkprofile.wrap import FHS_MULTIARCH_LAYER
+
+        g = {"appId": self.APP, "method": "metainfo", "source": "flathub"}
+        r = {"package": "multi-1.0", "decision": "wrapped", "reason": None}
+
+        def text(**kw):
+            return "\n".join(_row_lines(r | {"groups": [g | kw]}))
+
+        flathub = {"from": ["flathub:" + self.APP]}
+        line = multiarch_check(g | {"multiarch": flathub})
+        self.assertTrue(
+            line.startswith(
+                "CHECK: the multiarch seccomp filter is on (granted by: flathub:"
+                + self.APP
+                + "; 32-bit syscalls allowed, socket families NOT filtered: AF_ALG,"
+            ),
+            line,
+        )
+        self.assertIn('"--disallow=multiarch" ] if no 32-bit program runs', line)
+        self.assertIn(line, text(multiarch=flathub))
+        self.assertNotIn("FHS multi-arch root", line)
+        # off, passthrough: no CHECK
+        for kw in ({}, {"multiarch": None}, {"multiarch": {"from": []}}):
+            self.assertNotIn("multiarch seccomp filter", text(**kw))
+        self.assertNotIn(
+            "multiarch seccomp filter", text(multiarch=flathub, passthrough="excluded")
+        )
+        # an FHS root keeps its wording and names every layer, once per group
+        both = {"from": ["flathub:" + self.APP, FHS_MULTIARCH_LAYER]}
+        out = text(multiarch=both, fhs={"multiarchFilter": True})
+        self.assertIn(
+            "CHECK: FHS multi-arch root; the multiarch seccomp filter is on (granted by:"
+            f" flathub:{self.APP}, {FHS_MULTIARCH_LAYER};",
+            out,
+        )
+        self.assertEqual(out.count("multiarch seccomp filter is on"), 1)
+
+
 class KeyFileAndExec(unittest.TestCase):
     def test_roundtrip_and_edit(self):
         text = (
@@ -3199,7 +3628,10 @@ class EscapeRegressions(unittest.TestCase):
             ctx.filesystems[fs] = mode
         dropped = []
         C.strip_escape_grants(ctx, dropped)
-        self.assertEqual(list(ctx.session_bus), ["org.example.Fine"])
+        # org.kde.* leaves only its tray names (test_escape_grants_keep_tray_names)
+        self.assertEqual(
+            [n for n in ctx.session_bus if n not in C.TRAY_BUS_NAMES], ["org.example.Fine"]
+        )
         self.assertEqual(
             sorted(ctx.filesystems),
             ["xdg-config", "~/.gnupg/pubring.kbx", "~/.local/share", "~/Documents"],

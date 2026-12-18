@@ -32,7 +32,7 @@ from .wrap import SWEEP_MAX, store_root
 # optionally quoted)
 INIT_RE = re.compile(r"""--symlink\s+['"]?(/[^\s'"]+)['"]?\s+['"]?/init['"]?(?=[\s\\]|$)""")
 # a line of the launcher's /init that sources the root's profile
-PROFILE_RE = re.compile(r"^\s*(source|\.)\s+/etc/profile\s*$")
+PROFILE_RE = re.compile(r"^\s*(source|\.)\s+/etc/profile\s*\Z")
 # interpreters of an /init whose lines can run in the generated bash script
 SHELLS = ("bash", "sh")
 NO_WRAPPERS = "PATH=${PATH#/run/wrappers/bin:}"
