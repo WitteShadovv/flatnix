@@ -65,6 +65,7 @@ let
       ioUring
       dynamicLauncher
       allowUserNamespaces
+      acknowledgedBroadGrants
       ;
     extraBinds = map (b: {
       inherit (b)
@@ -108,7 +109,7 @@ let
       else
         throw "security.flatnix: refused extraBinds:\n  ${lib.concatStringsSep "\n  " bindErrors}";
     policy = cfg.defaultPolicy;
-    inherit (cfg) desktopComponents;
+    inherit (cfg) desktopComponents broadGrantsCheck;
     userLaunchers = {
       paths = map (p: builtins.unsafeDiscardStringContext (toString p)) userLaunchers;
       inherit desktopEntries;
@@ -200,18 +201,7 @@ let
   # builder's report has the authoritative list, see cli.py cmd_report).
   # Only app IDs fixed at evaluation time are known here: the `apps.<pname>`
   # appId override, else the curated pname alias.
-  # Mirrors context.py BROAD_FILESYSTEMS.
-  broadFilesystems = [
-    "host"
-    "host-os"
-    "host-root"
-    "home"
-    "xdg-config"
-    "xdg-data"
-    "~/.config"
-    "~/.local"
-    "~/.local/share"
-  ];
+  inherit (common) broadFilesystems;
   # "host:ro" -> "host", "~" -> "home" (context.py parse_filesystem)
   fsKey =
     f:
@@ -276,7 +266,12 @@ let
         )
       );
       gone = revoked ((nixOverrides.${appId} or [ ]) ++ lib.concatMap (e: e.permissions) entries);
-      kept = lib.filter (f: !(builtins.elem (fsKey f) gone)) grants;
+      # apps.<name>.acknowledgedBroadGrants: "home" covers any mode,
+      # "home:ro" the read-only grant (wrap.py check_broad_grants)
+      acked = lib.concatMap (e: e.acknowledgedBroadGrants) entries;
+      ackedGrant =
+        f: builtins.elem (fsKey f) acked || (lib.hasSuffix ":ro" f && builtins.elem "${fsKey f}:ro" acked);
+      kept = lib.filter (f: !(builtins.elem (fsKey f) gone) && !(ackedGrant f)) grants;
     in
     if
       appId == null || !(db ? ${appId}) || lib.any (e: e.replacePermissions) entries || kept == [ ]

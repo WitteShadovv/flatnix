@@ -29,8 +29,10 @@ from .wrap import (
     FHS_MULTIARCH_LAYER,
     STORE_PATH_RE,
     UNKNOWN_METHODS,
+    BroadGrantsError,
     BuildError,
     Plan,
+    nix_attr_name,
     store_root,
     write_outputs,
     write_profile_only,
@@ -472,8 +474,22 @@ def _report_row(e, graph=None):
     if e.get("spec") is None:
         row.update(decision="not-wrapped", reason=e.get("evalReason"), groups=[])
         return row
+    error = None
     try:
         m = classify_spec(e["spec"], graph)
+    except BroadGrantsError as ex:
+        # broadGrantsCheck (security-tradeoffs.md 4.2) stops the build, but
+        # the row keeps the classification without the check, so that the
+        # package's broad grants and checks stay in the report next to the
+        # error
+        error = str(ex)
+        try:
+            m = classify_spec(
+                {k: v for k, v in e["spec"].items() if k != "broadGrantsCheck"}, graph
+            )
+        except (BuildError, ContextError) as ex2:
+            row.update(decision="error", reason=str(ex2), groups=[])
+            return row
     except (BuildError, ContextError) as ex:
         row.update(decision="error", reason=str(ex), groups=[])
         return row
@@ -491,7 +507,15 @@ def _report_row(e, graph=None):
         desktopComponents=m.get("desktopComponents", {}).get("detected", []),
         desktopComponentsMode=m.get("desktopComponents", {}).get("mode"),
     )
+    if error is not None:
+        row.update(decision="error", reason=error, classified=m["decision"])
     return row
+
+
+def wraps(r):
+    """A report row whose package the classification wraps, also when
+    broadGrantsCheck makes its build fail (`classified`)."""
+    return r["decision"] == "wrapped" or r.get("classified") == "wrapped"
 
 
 def unknown_app(g):
@@ -794,6 +818,13 @@ def runtime_dir_check(grants):
     )
 
 
+def apps_key(pname, app_id):
+    """The `apps.<name>` attribute name of a group in a suggested line: the
+    package name, else the app ID (a key with a dot is an app ID,
+    common-options.nix `apps`), quoted where Nix needs it."""
+    return nix_attr_name(pname if pname and "." not in pname else app_id)
+
+
 def dependency_service_checks(g):
     """The CHECKs of a group that links packages whose session D-Bus
     services its profile hides (Plan.dependency_services), one per package,
@@ -803,9 +834,7 @@ def dependency_service_checks(g):
     by_pkg = {}
     for s in g.get("dependencyServices") or []:
         by_pkg.setdefault(s["package"], []).append(s["name"])
-    key = g.get("pname")
-    if not key or "." in key:
-        key = '"{}"'.format(g["appId"])
+    key = apps_key(g.get("pname"), g["appId"])
     return [
         "CHECK: links {}, whose session D-Bus services its profile hides: {}; Flathub"
         " builds often bundle such a service under the app ID. If the app needs the"
@@ -916,9 +945,7 @@ def _row_lines(r, spawn=None):
             flags.append("launcher: " + "; ".join(g["evidence"]))
         if unknown_app(g):
             # a key with a dot is an app ID (common-options.nix `apps`)
-            key = g.get("pname") or r.get("pname")
-            if not key or "." in key:
-                key = '"{}"'.format(g["appId"])
+            key = apps_key(g.get("pname") or r.get("pname"), g["appId"])
             flags.append(
                 "CHECK: unknown app sandboxed with the strict profile (no network, no bus"
                 f" names, no host files): grant permissions with apps.{key}.permissions or"
@@ -1096,7 +1123,7 @@ def cmd_report(argv):
             "filesystems": g["broadGrants"],
         }
         for r in rows
-        if r["decision"] == "wrapped"
+        if wraps(r)
         for g in r["groups"]
         if g.get("broadGrants") and not g.get("passthrough")
     ]
@@ -1110,7 +1137,7 @@ def cmd_report(argv):
             "grants": g["userHomeGrants"],
         }
         for r in rows
-        if r["decision"] == "wrapped"
+        if wraps(r)
         for g in r["groups"]
         if g.get("userHomeGrants") and not g.get("passthrough")
     ]
@@ -1123,7 +1150,7 @@ def cmd_report(argv):
             "grants": g["runtimeDirGrants"],
         }
         for r in rows
-        if r["decision"] == "wrapped"
+        if wraps(r)
         for g in r["groups"]
         if g.get("runtimeDirGrants") and not g.get("passthrough")
     ]
@@ -1167,7 +1194,7 @@ def cmd_report(argv):
     # (both corroborated) are expected.
     by_id = {}
     for r in rows:
-        if r["decision"] != "wrapped":
+        if not wraps(r):
             continue
         for g in r["groups"]:
             if not g.get("passthrough") and g.get("source") != "flathub":
@@ -1217,7 +1244,7 @@ def cmd_report(argv):
         # one summary instead of a column, since it is on for nearly every app.
         theming = {True: [], False: []}
         for r in rows:
-            if r["decision"] != "wrapped":
+            if not wraps(r):
                 continue
             for g in r["groups"]:
                 if not g.get("passthrough") and g.get("hostTheming") is not None:

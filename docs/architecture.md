@@ -1039,6 +1039,10 @@ reason.
   (security-tradeoffs.md 6.2). A writable whole-home grant gets
   `NOTE: write access to your home`, the other broad grants a plain
   `NOTE`.
+  With the opt-in `broadGrantsCheck = "error"` (spec `broadGrantsCheck`,
+  present only when on) the builder fails on each broad grant that no
+  `acknowledgedBroadGrants` of the group's `apps.*` entries lists
+  (security-tradeoffs.md 4.2).
 * **`[Environment]` layout filter.** Applies to layer 1 only; overrides are
   trusted. Drop a variable when its value, or any `:`-separated element of
   it, is an absolute path whose first component is `/app`, `/usr`, `/lib`,

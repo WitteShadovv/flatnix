@@ -98,7 +98,7 @@ Options are under `security.flatnix`.
 | Spawn access per app | `none` (zypak apps: `sandbox`) | `spawn.defaultAccess`, `apps.<name>.spawn` | [3.3](#33-spawn-access-none-by-default-all-for-relaunches-steam) |
 | Chromium's own sandbox | `zypak` with Spawn; without Spawn, browsers unwrapped and Electron `disabled` | `chromiumSandbox.{browsers,electron}`, `apps.<name>.chromiumSandbox` | [3.4](#34-chromium-and-electron-chromiumsandbox) |
 | the `flatpak` shim | on; off next to `services.flatpak.enable` | `flatpakShim.enable` | [3.5](#35-the-flatpak-shim) |
-| broad Flathub grants | applied as in Flatpak | `apps.<name>.permissions`, `warnBroadGrants` | [4.2](#42-flathubs-broad-grants-and-warnbroadgrants) |
+| broad Flathub grants | applied as in Flatpak | `apps.<name>.permissions`, `warnBroadGrants`, `broadGrantsCheck`, `apps.<name>.acknowledgedBroadGrants` | [4.2](#42-flathubs-broad-grants-and-warnbroadgrants) |
 | host-escape grants from Flathub | dropped | `apps.<name>.permissions` | [4.3](#43-host-escape-grants-are-not-taken-from-flathub) |
 | grants of names on a desktop shell's connection | narrowed to the service's objects | grant the shell's own name | [4.9](#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed) |
 | runtime override files | off | `runtimeOverrides` | [4.7](#47-runtimeoverrides-experimental) |
@@ -1541,13 +1541,27 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   `filesystems=home`, `host`, `host-os` and `host-root`, and grants of the
   whole `xdg-config` (`~/.config`), `xdg-data` (`~/.local/share`) or
   `~/.local`. In the database snapshot 1098 apps (about a quarter) have
-  one of these.
+  one of these. Two opt-in options help you find and stop them:
+  `warnBroadGrants` (an evaluation warning) and `broadGrantsCheck`
+  (a build-time check), with `apps.<name>.acknowledgedBroadGrants` to
+  accept a grant you reviewed.
 - **Why.** flatnix gives an app about the confinement it would have as
   the Flathub Flatpak, and these grants are part of it. Most apps use them
   to open arbitrary files.
-- **Risk.** Such an app can read and write your home directory, including
-  shell start-up files, and so leave the sandbox, as under Flatpak. Its
-  sandbox is no stronger than those grants.
+- **Risk.** Every writable grant of this list lets the app change files
+  that unsandboxed programs run. `home`, `host` and `host-root` reach
+  shell start-up files, scripts on `PATH`, `~/.ssh` and git settings. The
+  whole `xdg-config`, `xdg-data` or `~/.local` reaches autostart entries,
+  systemd user units, D-Bus service files, `.desktop` files and
+  `~/.local/bin`. That is equivalent to running code outside the sandbox,
+  as under Flatpak (6.3). The host-escape filter (4.3) does not drop these
+  grants: it drops a grant of one of those directories, not of the base
+  directory that holds it. A read-only grant exposes every file in the
+  tree, keys and tokens included, and a read-only `host` or `host-root`
+  still reaches the sockets in your runtime directory (6.2). The app's
+  sandbox is no stronger than those grants. Without
+  `broadGrantsCheck`, an update that adds such a grant to an app you
+  already use passes without stopping anything (4.8).
 - **Default.** Applied. The report lists each such app under
   `broadGrants`. It marks `host` and `host-root`, in any mode, with
   `CHECK: not meaningfully sandboxed` (6.2). It marks a writable `home`,
@@ -1556,17 +1570,56 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   sandbox (as under Flatpak)`, and the other broad grants (read-only ones,
   `host-os`) with `NOTE: broad Flathub filesystem grant`.
   `warnBroadGrants = false`: no evaluation warning.
-- **Who is affected.** Users of those apps.
+  `broadGrantsCheck = "off"`: no build-time check.
+- **Who is affected.** Users of those apps. With `broadGrantsCheck =
+  "error"`, every configuration that installs one of them, until each
+  grant is narrowed or acknowledged.
 - **How to decide.** Read the report's `CHECK` and `NOTE` lines and the
-  `broadGrants` list, and narrow the apps you do not trust.
-- **Recommended.** `warnBroadGrants = true` to see them at every
-  evaluation. It only knows app IDs fixed at evaluation time: an
-  `apps.<name>.appId` or a curated alias. Narrow an app with, for example,
-  `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ];`.
+  `broadGrants` list, and narrow the apps you do not trust. If you want every broad grant to
+  be a decision you made, and you rebuild where you can read a build
+  error, set `broadGrantsCheck = "error"`. It runs in the builder after the
+  app ID is known, so it covers every wrapped app, also those whose ID
+  comes from their metainfo, desktop file or binary name, which
+  `warnBroadGrants` cannot see. An unacknowledged broad grant of the
+  Flathub entry that survives your `apps.<name>.permissions` stops the
+  build. The error names the package, the app ID, the grant, and the two
+  lines that resolve it: the narrowing one and the acknowledging one. A
+  grant you add yourself is not checked, nor is an app that passes
+  through unwrapped. A read-only grant still counts. `"home"` acknowledges
+  `home` in any mode; `"home:ro"` only the read-only grant, so an update
+  that makes it writable stops the build again. Where nobody reads the
+  build output, such as an unattended upgrade, a failed build keeps the
+  old generation running, and you miss the update rather than the grant.
+  The report shows each failing package as `error` with the build's
+  message and keeps its groups, so its `NOTE`, `CHECK` lines and
+  `broadGrants` entry stay listed. An acknowledgement names a Flathub
+  filesystem key: `"xdg-config"` and `"~/.config"` are separate keys, as
+  in Flatpak, and one does not cover or revoke the other.
+- **Recommended.** Narrow an app by revoking each grant that its `CHECK`
+  or `NOTE` line lists, by name, then add back the directories it needs:
+  `apps.<name>.permissions = [ "--nofilesystem=home" "--filesystem=xdg-documents" ];`
+  for `home`, `"--nofilesystem=host"` for `host`. Each grant is revoked on
+  its own: `--nofilesystem=host` leaves a separate `home` grant in place.
+  `--nofilesystem=host:reset` is the blunt option: it revokes every
+  filesystem grant of the Flathub entry, narrow ones included (for
+  example the `xdg-run/gvfs` sockets that GNOME Text Editor uses), so add
+  back everything the app needs and check the report afterwards. Set
+  `warnBroadGrants = true` to see the apps at every evaluation; it only
+  knows app IDs fixed at evaluation time (an `apps.<name>.appId` or a
+  curated alias). If you review your updates, set
+  `broadGrantsCheck = "error"` and narrow or acknowledge each app it
+  names, for example `apps.gimp.acknowledgedBroadGrants = [ "host" ];`.
 - **Evidence.** [Threat model](flatpak-comparison.md#threat-model);
-  [Reading the report](troubleshooting.md#reading-the-report). Check:
-  `eval-broad-grants`. Unit tests in `lib/tests/test_mkprofile.py`
-  (`test_broad_filesystem_grants`, `HostGrants`).
+  [Reading the report](troubleshooting.md#reading-the-report). Checks:
+  `eval-broad-grants` (the warning, revocation, acknowledgement, and the
+  options reaching the wrapper spec; the default leaves it unchanged),
+  `lib-tests` `broad-grants-check` (a real build of GNOME Text Editor,
+  whose app ID the builder takes from its metainfo: unacknowledged it
+  fails with both lines, acknowledged by app ID, narrowed or passed
+  through it builds; the report keeps its groups next to the error).
+  Unit tests in `lib/tests/test_mkprofile.py`:
+  `test_broad_filesystem_grants` (`--nofilesystem=host` leaves `home`,
+  `host:reset` drops every grant), `HostGrants` and `BroadGrantsCheck`.
 
 ### 4.3 Host-escape grants are not taken from Flathub
 
@@ -1779,6 +1832,9 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   - `flatnix-permissions-diff` compares any two generations;
   - an optional baseline (`permissionChanges.baseline`) warns, or fails
     the evaluation, when an app's Flathub permissions changed;
+  - the optional `broadGrantsCheck = "error"` (4.2) fails the build of
+    any app that gains a broad filesystem grant you have not
+    acknowledged, however the builder found its app ID;
   - the report shows the database's generation date, and evaluation warns
     when it is more than `databaseMaxAgeDays` older than nixpkgs;
   - when Flathub renames an app (end-of-life rebase), `~/.var/app/<old>`
@@ -1789,33 +1845,41 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 - **Risk.** The activation notice never stops a switch: an app can gain
   permissions if nobody reads it. The baseline covers only the Flathub
   layer of the apps it lists, not your own `apps.*` settings, new apps or
-  flatnix's policy layers. The manifest in `/etc` is world-readable, as
+  flatnix's policy layers. `broadGrantsCheck` covers new apps too, but
+  only broad filesystem grants: a new bus name, device or socket passes
+  it. The manifest in `/etc` is world-readable, as
   are the profiles and the store. The age check needs a reference date: a
   non-flake nixpkgs evaluated purely gives none, and then nothing is
   checked. Two packages of one renamed app with different pinned IDs can
   end up sharing one data directory.
 - **Default.** `permissionChanges.onActivation = true` (a notice on every
-  switch), no baseline, `databaseMaxAgeDays = 90`, migration on.
+  switch), no baseline, `broadGrantsCheck = "off"`,
+  `databaseMaxAgeDays = 90`, migration on.
 - **Who is affected.** Everybody who updates, and most of all
   configurations that update unattended (CI, auto-upgrade).
 - **How to decide.** Do you read the activation output? If updates run
   unattended, set a baseline with `baselineCheck = "error"`, so that a
-  Flathub permission change stops the update until someone reviews it. If
-  you pin flatnix on purpose, `databaseMaxAgeDays = null` turns off the
-  age warning.
+  Flathub permission change stops the update until someone reviews it.
+  `broadGrantsCheck = "error"` stops it only for the most dangerous kind
+  of change, a new broad filesystem grant, but for every app, also those
+  you install later. If you pin flatnix on purpose,
+  `databaseMaxAgeDays = null` turns off the age warning.
 - **Recommended.** Keep the defaults and update the flatnix input together
   with nixpkgs. Before switching, compare with
   `nixos-rebuild build && flatnix-permissions-diff /run/current-system ./result`.
   For unattended updates, set `permissionChanges.baseline` with
-  `baselineCheck = "error"`. To keep a renamed app's old ID and data, pin
-  `apps.<name>.appId` to the old ID on every package that provides it.
+  `baselineCheck = "error"`. If you review updates, also set
+  `broadGrantsCheck = "error"` (4.2). To keep a renamed app's old ID and
+  data, pin `apps.<name>.appId` to the old ID on every package that
+  provides it.
 - **Evidence.** [updates.md](updates.md) (§1 age, §2 permission changes,
   §3 end-of-life and data migration);
   [Distribution and lifecycle](flatpak-comparison.md#4-distribution-and-lifecycle)
   in the Flatpak comparison. Checks `eval-updates` and
   `permission-changes`; `launcher/src/permdiff.rs`,
   `launcher/tests/permissions_diff_cli.rs`, `launcher/src/run/appdata.rs`;
-  `lib/tests/test_mkprofile.py` `UpdateTrust`.
+  `lib/tests/test_mkprofile.py` `UpdateTrust`. For `broadGrantsCheck`, the
+  evidence listed under 4.2.
 
 ### 4.9 Grants of names that share a desktop shell's connection are narrowed
 
@@ -2144,7 +2208,9 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   safer narrowing for this purpose.
 - **Recommended.** `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ];`,
   with the directories the app needs in place of `xdg-documents`. Use
-  `--nofilesystem=host-root` the same way for `host-root`.
+  `--nofilesystem=host-root` the same way for `host-root`. If the app also
+  has a `home` grant, revoke it as well: `--nofilesystem=host` leaves it
+  in place (4.2).
 - **Evidence.** [`filesystems=host` and `host-root`](flatpak-comparison.md#filesystemshost-and-host-root);
   [architecture.md §7](architecture.md#7-parity-table-what-is-exact-and-what-is-different).
   The bind and its masks: `launcher/src/run/exports.rs` (`host_root`,
