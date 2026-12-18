@@ -915,4 +915,6 @@ Hardening against hostile packages:
   is lowered to `see` for these apps, and an app ID that covers it is
   refused. Such an app now reports a D-Bus `AccessDenied` error instead of
   exit status 125 from `flatnix-spawn`; the fix is still
-  `apps.<name>.spawn`.
+  `apps.<name>.spawn`. A grant or app ID that covers both the desktop
+  portal and the Flatpak portal gets a warning or error that names both
+  `dynamicLauncher` and `spawn`.

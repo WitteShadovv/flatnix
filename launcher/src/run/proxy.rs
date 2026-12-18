@@ -41,6 +41,20 @@ pub struct PortalAccess {
     pub spawn: bool,
 }
 
+impl PortalAccess {
+    /// The profile's `options.dynamicLauncher`, and Spawn access from the
+    /// same `options.spawn` the instance record carries
+    /// (`spawn::record::Access::of_profile`, used by `sub::app_record`), so
+    /// the proxy and flatnix-spawn agree.
+    pub fn of_profile(p: &crate::profile::Profile) -> PortalAccess {
+        use crate::spawn::record::Access;
+        PortalAccess {
+            dynamic_launcher: p.options.dynamic_launcher,
+            spawn: Access::of_profile(p) != Access::None,
+        }
+    }
+}
+
 pub struct ProxyArgs {
     pub args: Vec<String>,
     pub dry: bool,
@@ -117,10 +131,13 @@ impl ProxyArgs {
     /// Without `spawn` the same holds for `FLATPAK_PORTAL` and its Spawn
     /// methods.
     fn add_session_filters(&mut self, ctx: &Context, app_id: &str, access: PortalAccess) -> Result<()> {
-        if let Some((n, opt)) = covered_portal_name(&format!("{}.*", app_id), access) {
+        if let Some(w) = covered_portal_names(&format!("{}.*", app_id), access) {
             return Err(Error::setup(format!(
-                "the app ID {} covers the bus name {} (its implicit --own={}.*); refused without {}",
-                app_id, n, app_id, opt
+                "the app ID {} covers {} (its implicit --own={}.*); refused without {}",
+                app_id,
+                w.names(),
+                app_id,
+                w.options("options.dynamicLauncher", "options.spawn = \"sandbox\" or \"all\"")
             )));
         }
         // the implicit grants are not narrowed, so an app ID whose
@@ -201,24 +218,74 @@ pub fn name_covers(granted: &str, target: &str) -> bool {
 /// [+] The Flatpak portal's bus name (flatpak-portal; docs/spawn.md 1.1).
 pub const FLATPAK_PORTAL: &str = "org.freedesktop.portal.Flatpak";
 
-/// The first name `granted` covers that `access` withholds: one of
+/// [+] What a bus policy name covers that `PortalAccess` withholds
+/// (`covered_portal_names`).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Withheld {
+    /// The covered names: `PORTAL_SERVICE_NAMES` first, then `FLATPAK_PORTAL`.
+    pub names: Vec<&'static str>,
+    /// One of `PORTAL_SERVICE_NAMES` is covered and `dynamic_launcher` is off.
+    pub dynamic_launcher: bool,
+    /// `FLATPAK_PORTAL` is covered and `spawn` is off.
+    pub spawn: bool,
+}
+
+impl Withheld {
+    /// The bus names, for a message: `the bus name A` or `the bus names A
+    /// and B`.
+    pub fn names(&self) -> String {
+        let s = if self.names.len() == 1 { "" } else { "s" };
+        format!("the bus name{} {}", s, self.names.join(" and "))
+    }
+
+    /// The portal interfaces they serve that the app may not reach.
+    pub fn portals(&self) -> &'static str {
+        match (self.dynamic_launcher, self.spawn) {
+            (true, true) => "DynamicLauncher and Spawn portals",
+            (true, false) => "DynamicLauncher portal",
+            _ => "Spawn portal",
+        }
+    }
+
+    /// Every option that would keep them, as `dl` and `spawn` spell it.
+    pub fn options(&self, dl: &str, spawn: &str) -> String {
+        let mut v = Vec::new();
+        if self.dynamic_launcher {
+            v.push(dl);
+        }
+        if self.spawn {
+            v.push(spawn);
+        }
+        v.join(" and ")
+    }
+}
+
+/// The names `granted` covers that `access` withholds: those of
 /// `PORTAL_SERVICE_NAMES` without `dynamic_launcher`, `FLATPAK_PORTAL`
-/// without `spawn`; with the option that would keep it.
-pub fn covered_portal_name(granted: &str, access: PortalAccess) -> Option<(&'static str, &'static str)> {
+/// without `spawn`; with the options that would keep them. A grant can
+/// cover both (`org.freedesktop.portal.*`), and then needs both options.
+pub fn covered_portal_names(granted: &str, access: PortalAccess) -> Option<Withheld> {
+    let mut w = Withheld {
+        names: Vec::new(),
+        dynamic_launcher: false,
+        spawn: false,
+    };
     if !access.dynamic_launcher {
-        if let Some(n) = PORTAL_SERVICE_NAMES.iter().copied().find(|n| name_covers(granted, n)) {
-            return Some((n, "options.dynamicLauncher"));
+        for n in PORTAL_SERVICE_NAMES.iter().copied().filter(|n| name_covers(granted, n)) {
+            w.names.push(n);
+            w.dynamic_launcher = true;
         }
     }
     if !access.spawn && name_covers(granted, FLATPAK_PORTAL) {
-        return Some((FLATPAK_PORTAL, "options.spawn = \"sandbox\" or \"all\""));
+        w.names.push(FLATPAK_PORTAL);
+        w.spawn = true;
     }
-    None
+    (!w.names.is_empty()).then_some(w)
 }
 
 /// [+] The policy a session-bus grant gets (architecture.md 6.7): `talk`
 /// or `own` on a name that covers one that `access` withholds
-/// (`covered_portal_name`) becomes `see`. xdg-dbus-proxy lets every call
+/// (`covered_portal_names`) becomes `see`. xdg-dbus-proxy lets every call
 /// through to a name the app may talk to, so the grant would reach the
 /// DynamicLauncher interface (one of `PORTAL_SERVICE_NAMES`, without
 /// `dynamic_launcher`) or Spawn and SpawnSignal (`FLATPAK_PORTAL`, without
@@ -226,30 +293,36 @@ pub fn covered_portal_name(granted: &str, access: PortalAccess) -> Option<(&'sta
 /// other portal interface there, so the app loses only those methods (and,
 /// for a grant that also covers other names, `talk` to those).
 pub fn portal_grant_policy(name: &str, pol: Policy, access: PortalAccess) -> Policy {
-    if pol < Policy::Talk {
-        return pol;
-    }
-    match covered_portal_name(name, access) {
-        Some((n, _)) => {
-            let (what, keep) = if n == FLATPAK_PORTAL {
-                ("Spawn", "apps.<name>.spawn = \"sandbox\" or \"all\"")
-            } else {
-                ("DynamicLauncher", "apps.<name>.dynamicLauncher = true")
-            };
-            crate::warn(&format!(
-                "session bus: --{}={} covers {}, which serves the {} portal; it is lowered \
-                 to --see={} (set {} to keep it)",
-                pol.as_str(),
-                name,
-                n,
-                what,
-                name,
-                keep
-            ));
+    match lowered_grant_warning(name, pol, access) {
+        Some(w) => {
+            crate::warn(&w);
             Policy::See
         }
         None => pol,
     }
+}
+
+/// The warning for a grant `portal_grant_policy` lowers (None: it keeps
+/// it), naming every option the grant needs.
+pub fn lowered_grant_warning(name: &str, pol: Policy, access: PortalAccess) -> Option<String> {
+    if pol < Policy::Talk {
+        return None;
+    }
+    let w = covered_portal_names(name, access)?;
+    let serve = if w.names.len() == 1 { "serves" } else { "serve" };
+    Some(format!(
+        "session bus: --{}={} covers {}, which {} the {}; it is lowered to --see={} (set {} to keep it)",
+        pol.as_str(),
+        name,
+        w.names.join(" and "),
+        serve,
+        w.portals(),
+        name,
+        w.options(
+            "apps.<name>.dynamicLauncher = true",
+            "apps.<name>.spawn = \"sandbox\" or \"all\""
+        )
+    ))
 }
 
 /// [+] Interfaces that every name under `org.freedesktop.portal.*` may be
@@ -2636,6 +2709,45 @@ mod tests {
         let mut px = ProxyArgs::new(true, "/run/user/1000");
         px.add_session_filters(&ctx, "org.freedesktop.portal.Flatpak2", no_spawn(false))
             .unwrap();
+        // an app ID that covers both portals names both options
+        let mut px = ProxyArgs::new(true, "/run/user/1000");
+        let e = px
+            .add_session_filters(&ctx, "org.freedesktop.portal", no_spawn(false))
+            .unwrap_err();
+        for want in ["options.dynamicLauncher", "options.spawn", DESKTOP, FLATPAK_PORTAL] {
+            assert!(e.msg.contains(want), "{}: {}", want, e.msg);
+        }
+        let mut px = ProxyArgs::new(true, "/run/user/1000");
+        let e = px
+            .add_session_filters(&ctx, "org.freedesktop.portal", no_spawn(true))
+            .unwrap_err();
+        assert!(!e.msg.contains("dynamicLauncher"), "{}", e.msg);
+        assert!(e.msg.contains("options.spawn"), "{}", e.msg);
+    }
+
+    /// The warning for a lowered grant names every option the grant needs.
+    #[test]
+    fn portal_grant_warning_names_every_option() {
+        let w = lowered_grant_warning("org.freedesktop.portal.*", Policy::Talk, no_spawn(false)).unwrap();
+        for want in [
+            "--talk=org.freedesktop.portal.*",
+            "--see=org.freedesktop.portal.*",
+            DESKTOP,
+            FLATPAK_PORTAL,
+            "DynamicLauncher",
+            "Spawn",
+            "apps.<name>.dynamicLauncher = true",
+            "apps.<name>.spawn = \"sandbox\" or \"all\"",
+        ] {
+            assert!(w.contains(want), "{}: {}", want, w);
+        }
+        let w = lowered_grant_warning("org.freedesktop.portal.*", Policy::Own, no_spawn(true)).unwrap();
+        assert!(!w.contains("dynamicLauncher"), "{}", w);
+        assert!(w.contains("apps.<name>.spawn"), "{}", w);
+        let w = lowered_grant_warning("org.freedesktop.portal.Desktop", Policy::Talk, no_spawn(false)).unwrap();
+        assert!(!w.contains("spawn"), "{}", w);
+        assert!(lowered_grant_warning("org.freedesktop.portal.*", Policy::See, no_spawn(false)).is_none());
+        assert!(lowered_grant_warning("org.freedesktop.portal.*", Policy::Talk, pa(true)).is_none());
     }
 
     /// A runtime dir whose `.dbus-proxy/<template>` path is exactly `len` bytes.

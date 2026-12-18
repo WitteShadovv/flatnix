@@ -2002,10 +2002,7 @@ fn prepare_full(
     if session_bus {
         // [+] the same `options.spawn` the instance record carries
         // (sub::app_record), so the proxy and flatnix-spawn agree
-        let portal_access = proxy::PortalAccess {
-            dynamic_launcher: opts_p.dynamic_launcher,
-            spawn: crate::spawn::record::Access::of_profile(&profile) != crate::spawn::record::Access::None,
-        };
+        let portal_access = proxy::PortalAccess::of_profile(&profile);
         crate::debug(&format!(
             "DynamicLauncher portal: {}",
             if portal_access.dynamic_launcher {

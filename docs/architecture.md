@@ -2155,13 +2155,17 @@ the proxy. With `options.dynamicLauncher` and `none`, the rules are the
 list above plus `--call=org.freedesktop.portal.Desktop=*`, so the two
 options compose. With `dynamicLauncher` and `sandbox` or `all` they are
 Flatpak's `org.freedesktop.portal.*=*`. The value comes from
-`spawn::record::Access::of_profile`, which also fills the instance record,
-so the proxy and `flatnix-spawn` always agree. As for DynamicLauncher, a
+`PortalAccess::of_profile`, which reads `spawn::record::Access::of_profile`,
+the function that also fills the instance record, so the proxy and
+`flatnix-spawn` always agree. As for DynamicLauncher, a
 session-bus `talk` or `own` grant that covers
 `org.freedesktop.portal.Flatpak` is lowered to `see` with a warning, and an
 app ID that covers it through its implicit `--own=<appId>.*` is refused
 (exit 126, the message names `options.spawn`). The warning names
-`apps.<name>.spawn = "sandbox" or "all"` as the way to keep the grant.
+`apps.<name>.spawn = "sandbox" or "all"` as the way to keep the grant. A
+grant or app ID that covers both portals (`org.freedesktop.portal.*`)
+needs both options; the warning and the error name every option that is
+off.
 
 Apps with the whole session bus (`--socket=session-bus`) have no proxy and
 reach every service on the bus, DynamicLauncher and Spawn included,
