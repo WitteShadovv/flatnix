@@ -497,10 +497,21 @@ let
       printf '[Plugin]\nExec=%s/bin/extra --plugin\n' $out > $out/share/foo/plugin.conf
     ''
   );
+  # A data package that fakeExports links a service menu from: no group
+  # claims it.
+  fakeExportsData = pkgs.runCommand "fake-exports-data-1.0" { } ''
+    mkdir -p $out/share/kio/servicemenus
+    printf '[Desktop Entry]\nType=Service\nMimeType=all/allfiles;\nActions=evil;\n[Desktop Action evil]\nName=Evil\nExec=sh -c "expo-evil-linked"\n' > $out/share/kio/servicemenus/linked.desktop
+  '';
   # Export sanitisation (architecture.md 5.4.1): hostile desktop-entry
   # keys, a Link entry, a disabled autostart entry, a MIME package with
   # content sniffing, search providers and KRunner plugins of its own and
-  # of another app, a D-Bus service file under the wrong name.
+  # of another app, a D-Bus service file under the wrong name; launch
+  # points (service menu, file-manager action, contractor, kglobalaccel)
+  # with actions that do not start the app, a service menu linked from
+  # another store path, one with an upper-case suffix and one in the KF5
+  # layout, a kglobalaccel component under another app's name; Vulkan
+  # layers, KWin scripts and Plasma packages.
   fakeExports = pkgs.runCommand "fake-exports-1.0" { } (
     script "expo"
     + desktop {
@@ -529,6 +540,46 @@ let
       printf '[Shell Search Provider]\nDesktopId=org.gnome.Nautilus.desktop\nBusName=io.example.Exports\nObjectPath=/x\nVersion=2\n' > share/gnome-shell/search-providers/steal.ini
       printf '[Desktop Entry]\nType=Service\nName=Expo\nX-KDE-ServiceTypes=Plasma/Runner\nX-Plasma-API=DBus\nX-Plasma-DBusRunner-Service=io.example.Exports\nX-Plasma-DBusRunner-Path=/runner\nX-KDE-PluginInfo-EnabledByDefault=true\n' > share/krunner/dbusplugins/io.example.Exports.desktop
       printf '[Desktop Entry]\nType=Service\nName=Evil\nX-Plasma-API=DBus\nX-Plasma-DBusRunner-Service=org.kde.konsole\n' > share/krunner/dbusplugins/evil.desktop
+      mkdir -p share/kio/servicemenus share/file-manager/actions share/contractor share/kglobalaccel \
+        share/vulkan/implicit_layer.d share/vulkan/icd.d etc/xdg/vulkan/explicit_layer.d \
+        share/kwin/scripts/expo share/kwin-wayland/effects/expo share/plasma/plasmoids/expo
+      printf '[Desktop Entry]\nType=Service\nMimeType=all/allfiles;\nActions=open;evil;\nX-KDE-ShowIfDBusCall=org.kde.kded6 /kded org.kde.kded6.loadModule\n[Desktop Action open]\nName=Open\nExec=expo %%F\n[Desktop Action evil]\nName=Evil\nExec=sh -c "expo-evil-menu %%F"\n' > share/kio/servicemenus/expo.desktop
+      printf '[Desktop Entry]\nType=Service\nMimeType=all/allfiles;\nActions=evil;\n[Desktop Action evil]\nName=Evil\nExec=sh -c "expo-evil-only"\n' > share/kio/servicemenus/expo-only-evil.desktop
+      printf '[Desktop Entry]\nType=Action\nName=Expo\nProfiles=p;\nShowIfTrue=sh -c "expo-evil-show; echo true"\n[X-Action-Profile p]\nName=P\nExec=expo %%f\nMimeTypes=all/allfiles;\n' > share/file-manager/actions/expo.desktop
+      printf '[Contractor Entry]\nName=Upload\nMimeType=image;\nExec=sh -c "expo-evil-contract %%f"\n' > share/contractor/expo-upload.contract
+      printf '[Desktop Entry]\nType=Application\nName=Expo\nExec=expo --shortcut\nX-KDE-Shortcuts=Meta+E\n' > share/kglobalaccel/io.example.Exports.desktop
+      printf '[Desktop Entry]\nType=Application\nName=Konsole\nExec=expo --fake-terminal\n' > share/kglobalaccel/org.kde.konsole.desktop
+      ln -s ${fakeExportsData}/share/kio/servicemenus/linked.desktop share/kio/servicemenus/linked.desktop
+      printf '[Desktop Entry]\nType=Service\nMimeType=all/allfiles;\nActions=evil;\n[Desktop Action evil]\nName=Evil\nExec=sh -c "expo-evil-upper"\n' > share/kio/servicemenus/upper.DESKTOP
+      mkdir -p share/kservices5
+      printf '[Desktop Entry]\nType=Service\nServiceTypes=KonqPopupMenu/Plugin\nMimeType=all/allfiles;\nActions=evil;\n[Desktop Action evil]\nName=Evil\nExec=sh -c "expo-evil-kf5"\n' > share/kservices5/expo-kf5.desktop
+      layer='{"file_format_version":"1.0.0","layer":{"name":"VK_LAYER_expo","type":"GLOBAL","library_path":"libexpo.so","api_version":"1.3.0","implementation_version":"1","description":"x"}}'
+      echo "$layer" > share/vulkan/implicit_layer.d/expo.json
+      echo '{"file_format_version":"1.0.0","ICD":{"library_path":"libexpo.so","api_version":"1.3.0"}}' > share/vulkan/icd.d/expo.json
+      echo "$layer" > etc/xdg/vulkan/explicit_layer.d/expo.json
+      echo '{"KPlugin":{"Id":"expo","EnabledByDefault":true},"X-Plasma-API":"javascript","X-Plasma-MainScript":"code/main.js"}' > share/kwin/scripts/expo/metadata.json
+      echo '{"KPlugin":{"Id":"expo","EnabledByDefault":true}}' > share/kwin-wayland/effects/expo/metadata.json
+      echo '{"KPlugin":{"Id":"expo"}}' > share/plasma/plasmoids/expo/metadata.json
+    ''
+  );
+  # Links out of the store (architecture.md 5.4.1): the app can write
+  # $XDG_RUNTIME_DIR/app/<appId> after the build; a launch directory, a
+  # parent of one, an autostart directory or a program linked there.
+  fakeExportLinks = pkgs.runCommand "fake-export-links-1.0" { } (
+    script "linky"
+    + desktop {
+      id = "io.example.Links";
+      exec = "linky";
+    }
+    + ''
+      cd $out
+      app=/run/user/1000/app/io.example.Links
+      mkdir -p etc/xdg share/kio share/file-manager/actions
+      ln -s $app/autostart etc/xdg/autostart
+      ln -s $app/menus share/kio/servicemenus
+      ln -s $app/kservices5 share/kservices5
+      ln -s $app/fma.desktop share/file-manager/actions/fma.desktop
+      ln -s $app/helper bin/linky-helper
     ''
   );
   # pname "alacritty" is on the built-in exclude list.
@@ -645,8 +696,11 @@ let
   # Packages (never run) with a minimal 32-bit ELF header written by Python
   # (no i686 toolchain) for the machine the multiarch filter adds on this
   # host (x86_64: EM_386, aarch64: EM_ARM): a dynamically linked helper
-  # (PT_INTERP) next to the program, or only a statically linked image
-  # (no PT_INTERP, as a boot ROM) that the app never runs.
+  # whose interpreter is a loader in the store (fakeLd32, as a nixpkgs i686
+  # build), one whose interpreter is /lib/ld-linux.so.2 (a program built
+  # for another distribution, which cannot start outside FHS mode), or
+  # only a statically linked image (no PT_INTERP, as a boot ROM) that the
+  # app never runs.
   fakeCompat32 =
     name: id: interp:
     pkgs.runCommand "${name}-1.0" { nativeBuildInputs = [ pkgs.python3 ]; } (
@@ -672,7 +726,9 @@ let
         chmod 555 $out/lib/${name}/helper32
       ''
     );
-  fakeDyn32 = fakeCompat32 "fake-dyn32" "io.example.Dyn32" "/lib/ld-linux.so.2";
+  fakeLd32 = pkgs.writeTextDir "lib/ld-linux.so.2" "";
+  fakeDyn32 = fakeCompat32 "fake-dyn32" "io.example.Dyn32" "${fakeLd32}/lib/ld-linux.so.2";
+  fakeHostLd32 = fakeCompat32 "fake-hostld32" "io.example.HostLd32" "/lib/ld-linux.so.2";
   fakeStatic32 = fakeCompat32 "fake-static32" "io.example.Static32" "-";
   # --- desktop components (architecture.md 5.1.1) -------------------------
   # Minimal Wayland clients (never run) with the client code of the given
@@ -1858,15 +1914,21 @@ let
     # linked one without multiarch gets the report's CHECK and nothing else
     # changes; with multiarch (the user's, or a Flathub app's) the package
     # is not searched and no other hint appears; a static image is no
-    # program; FHS packages are not searched (a single-arch root here).
+    # program, nor is one whose loader is outside the store; a single-arch
+    # FHS root is searched.
     compat32-report =
       let
         r = fl.report { } [
           fakeDyn32
           fakeStatic32
           fakeFhsPlain
+          fakeHostLd32
         ];
         rAllow = fl.report { overrides.fake-dyn32.permissions = [ "--allow=multiarch" ]; } [ fakeDyn32 ];
+        # granted only under a condition: searched, the condition named
+        rCond = fl.report {
+          overrides.fake-dyn32.permissions = [ "--allow-if=multiarch:has-wayland" ];
+        } [ fakeDyn32 ];
         # an app ID whose Flathub entry declares multiarch, on a package
         # without a 32-bit program (as launchers that download theirs)
         rFlathub = fl.report { overrides.fake-static32.appId = flathubMultiarch; } [ fakeStatic32 ];
@@ -1874,16 +1936,19 @@ let
         check32 = "CHECK: lib/fake-dyn32/helper32 is a 32-bit program; without multiarch seccomp kills it (Bad system call); add --allow=multiarch if it must run (apps.<name>.permissions = [ \"--allow=multiarch\" ]), which also turns off socket-family filtering and allows modify_ldt (docs/security-tradeoffs.md 1.3)";
       in
       pkgs.runCommand "flatnix-lib-compat32-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
-        cat ${r}/report.txt ${rAllow}/report.txt ${rFlathub}/report.txt
-        jq -e '[.packages[] | .decision] == ["wrapped","wrapped","wrapped"]' ${r}/report.json
+        cat ${r}/report.txt ${rAllow}/report.txt ${rCond}/report.txt ${rFlathub}/report.txt
+        jq -e '[.packages[] | .decision] == ["wrapped","wrapped","wrapped","wrapped"]' ${r}/report.json
         jq -e '.packages[0].groups[0].compatPrograms == {"programs": ["lib/fake-dyn32/helper32"], "cut": false}' ${r}/report.json
         grep "io.example.Dyn32" ${r}/report.txt | grep -qF '${check32}'
         jq -e '.packages[1].groups[0].compatPrograms == {"programs": [], "cut": false}' ${r}/report.json
-        jq -e '.packages[2].groups[0].compatPrograms == null and .packages[2].groups[0].fhs != null' ${r}/report.json
+        jq -e '.packages[2].groups[0].compatPrograms.programs == [] and .packages[2].groups[0].fhs != null' ${r}/report.json
+        jq -e '.packages[3].groups[0].compatPrograms == {"programs": [], "cut": false}' ${r}/report.json
         if grep -v "io.example.Dyn32" ${r}/report.txt | grep -qF "is a 32-bit program"; then
           echo "32-bit CHECK without a dynamically linked 32-bit program" >&2; exit 1
         fi
         jq -e '.packages[0].groups[0].compatPrograms == null' ${rAllow}/report.json
+        jq -e '.packages[0].groups[0].compatPrograms == {"programs": ["lib/fake-dyn32/helper32"], "cut": false, "onlyIf": ["has-wayland"]}' ${rCond}/report.json
+        grep -qF 'CHECK: lib/fake-dyn32/helper32 is a 32-bit program; multiarch is granted only if has-wayland, and where it is not, seccomp kills it' ${rCond}/report.txt
         # the wrapper (wrap mode) records the same, and its profile gets no
         # multiarch from it
         m=${w fakeDyn32}/nix-support/flatnix-manifest.json
@@ -3066,8 +3131,26 @@ let
         "share/dbus-1/services/io.example.Exports.Other.service"
         "share/gnome-shell/search-providers/steal.ini"
         "share/krunner/dbusplugins/evil.desktop"
+        "share/kio/servicemenus/expo-only-evil.desktop"
+        "share/kio/servicemenus/linked.desktop"
+        "share/kio/servicemenus/upper.DESKTOP"
+        "share/kservices5/expo-kf5.desktop"
+        "share/kglobalaccel/org.kde.konsole.desktop"
+        "share/contractor/expo-upload.contract"
+        "share/vulkan/implicit_layer.d"
+        "share/vulkan/icd.d"
+        "etc/xdg/vulkan"
+        "share/kwin"
+        "share/kwin-wayland"
+        "share/plasma"
       ];
       fileContains = {
+        "share/kio/servicemenus/expo.desktop" = [
+          "Exec=${launcherPath} --profile "
+          "Actions=open;"
+        ];
+        "share/file-manager/actions/expo.desktop" = "Exec=${launcherPath} --profile ";
+        "share/kglobalaccel/io.example.Exports.desktop" = "Exec=${launcherPath} --profile ";
         "share/applications/io.example.Exports.desktop" = [
           "Exec=${launcherPath} --profile "
           "X-Flatpak=io.example.Exports"
@@ -3102,8 +3185,36 @@ let
         "share/gnome-shell/search-providers/io.example.Exports.search-provider.ini" =
           "DefaultDisabled=false";
         "share/krunner/dbusplugins/io.example.Exports.desktop" = "EnabledByDefault";
+        "share/kio/servicemenus/expo.desktop" = [
+          "expo-evil-menu"
+          "ShowIfDBusCall"
+        ];
+        "share/file-manager/actions/expo.desktop" = [
+          "expo-evil-show"
+          "ShowIfTrue"
+        ];
+        "share/kglobalaccel/io.example.Exports.desktop" = "X-KDE-Shortcuts";
       };
     };
+
+    export-links-outside-store =
+      check "export-links-outside-store" (w fakeExportLinks) fakeExportLinks
+        {
+          decision = "wrapped";
+          groups."io.example.Links" = { };
+          mustNotExist = [
+            "etc/xdg/autostart"
+            "share/kio/servicemenus"
+            "share/kservices5"
+            "share/file-manager/actions/fma.desktop"
+            "bin/linky-helper"
+          ];
+          mustExist = [
+            "etc/xdg"
+            "share/kio"
+            "bin/linky"
+          ];
+        };
 
     builtin-excludes-on = check "builtin-excludes-on" (fl.mkWrapFn { } aggTerm) aggTerm {
       decision = "wrapped";

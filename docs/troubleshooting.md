@@ -30,7 +30,8 @@ machine-readable form, such as `broadGrants`, `userHomeGrants` and
 `runtimeDirGrants`.
 
 On NixOS, when the configured kernel (`boot.kernelPackages`) is older than
-6.12 and some app or CLI sandbox uses Landlock, the report starts with
+6.12 and some app or CLI sandbox (a Home Manager user's included) uses
+Landlock, the report starts with
 `CHECK: configured kernel <version> is older than 6.12: ...` (`host` in
 `report.json`): no Landlock IPC scoping on that kernel ([trade-off
 1.2](security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)).
@@ -118,7 +119,7 @@ explains the signals.
 | `NOTE: X11 denied (x11 = deny)` | The app gets no X11. | Nothing. |
 | `CHECK: X11 + network: abstract-socket scoping off (Landlock scopes signals only)` | An app with X11 and the network keeps the host's abstract sockets. | See [Landlock IPC scoping](flatpak-comparison.md#landlock-ipc-scoping). |
 | `CHECK: X11 withheld, but landlock = off with the network` | The policy withholds X11, but `landlock = "off"` leaves the X server's abstract socket reachable. | Turn Landlock on for the app. |
-| `CHECK: landlock = off with the network` | The app shares the network and has `landlock = "off"`: no IPC scopes, so the host's abstract unix sockets (X server, other sandboxes, legacy D-Bus or IBus) stay reachable, as under Flatpak. | Remove `apps.<name>.landlock = "off"` unless the app needs those sockets ([trade-off 1.2](security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)). |
+| `CHECK: landlock = off with the network` | The app shares the network (also through a `--share-if=network:` condition that can hold) and has `landlock = "off"`: no IPC scopes, so the host's abstract unix sockets (X server, other sandboxes, legacy D-Bus or IBus) stay reachable, as under Flatpak. | Remove `apps.<name>.landlock = "off"` unless the app needs those sockets ([trade-off 1.2](security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)). |
 | `CHECK: configured kernel <version> is older than 6.12` | The NixOS configuration boots a kernel without Landlock ABI 6. Every app with the network reaches the host's abstract unix sockets, as under Flatpak; `landlock = "require"` apps, and `x11 = "deny"` apps with the network, refuse to start. | Nothing, if you pin that kernel on purpose. Otherwise use a 6.12 or later kernel ([trade-off 1.2](security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)). |
 | `CHECK: X11 withheld, but network + home access` | An X server on TCP stays usable to an app that has the network and can read the X authority cookie. | See [X11 over TCP](apps.md#x11-over-tcp). |
 
@@ -135,7 +136,8 @@ explains the signals.
 |---|---|---|
 | `CHECK: the multiarch seccomp filter is on (granted by: <layers>; ...)` | A layer of the profile, such as the matched Flathub entry, turned on the filter for 32-bit code. It also stops socket-family filtering and allows `modify_ldt`. | If no 32-bit program runs, remove the multiarch grant with `apps.<name>.permissions = [ "--disallow=multiarch" ]`. A wrong guess shows up as `Bad system call` in the 32-bit program ([security-tradeoffs.md 1.3](security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)). |
 | `CHECK: <path> is a 32-bit program; without multiarch seccomp kills it (Bad system call)` | The package ships a dynamically linked 32-bit program, and the profile has no multiarch grant. | Add `apps.<name>.permissions = [ "--allow=multiarch" ]` only if that program must run ([32-bit programs outside FHS mode](apps.md#32-bit-programs-outside-fhs-mode)). |
-| `CHECK: the search for 32-bit programs stopped at a bound` | The package has more files than the search reads, so there may be more 32-bit programs than the ones named. | The same. |
+| `CHECK: <path> is a 32-bit program; multiarch is granted only if <conditions>, ...` | The same, but a `--allow-if=multiarch:<condition>` grant turns the filter on only where the condition holds at run time. | Add `--allow=multiarch` if the program must also run where the condition is false. |
+| `CHECK: the search for 32-bit programs stopped at a bound` | The search found 32-bit programs and then stopped at one of its bounds, so there may be more than the ones named. It stops after eight programs, at the per-package file and depth limits, after four wrapper hops, or at a wrapper that names more store programs than it follows. It is only shown together with a named program. | The same. |
 
 ### Other sections
 

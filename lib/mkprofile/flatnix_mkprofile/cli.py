@@ -371,16 +371,26 @@ def multiarch_check(g):
 def compat_checks(g):
     """docs/security-tradeoffs.md 1.3: one CHECK per dynamically linked
     32-bit program the build found in a group without the multiarch
-    seccomp filter (the group's `compatPrograms`), plus one when the search
-    may have missed some. Positive evidence only: nothing is said when
-    none was found, because launchers download 32-bit code at run time."""
+    seccomp filter, or with it only under conditions (the group's
+    `compatPrograms`), plus one when the search may have missed some.
+    Positive evidence only: nothing is said when none was found, not even
+    that the search stopped at a bound, because launchers download 32-bit
+    code at run time."""
     compat = g.get("compatPrograms") or {}
     progs = compat.get("programs") or []
     if not progs or g.get("passthrough"):
         return []
+    conds = compat.get("onlyIf") or []
+    why = (
+        f"multiarch is granted only if {', '.join(conds)}, and where it is not,"
+        " seccomp kills it (Bad system call); add --allow=multiarch if it must"
+        " always run"
+        if conds
+        else "without multiarch seccomp kills it (Bad system call); add"
+        " --allow=multiarch if it must run"
+    )
     lines = [
-        f"CHECK: {p} is a 32-bit program; without multiarch seccomp kills it"
-        " (Bad system call); add --allow=multiarch if it must run"
+        f"CHECK: {p} is a 32-bit program; {why}"
         ' (apps.<name>.permissions = [ "--allow=multiarch" ]), which also turns'
         " off socket-family filtering and allows modify_ldt"
         " (docs/security-tradeoffs.md 1.3)"
