@@ -3448,8 +3448,11 @@ class Plan:
                     return True
             return False
 
+        # an aggregate references the packages of its other groups: those
+        # are apps of their own, not libraries this group links
+        deps -= own | self.other_group_owners(g)
         out = []
-        for d in sorted(deps - own):
+        for d in sorted(deps):
             sdir = os.path.join(d, "share/dbus-1/services")
             for fn in self._listdir(sdir):
                 if not fn.endswith(".service"):

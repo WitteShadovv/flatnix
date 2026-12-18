@@ -906,6 +906,7 @@ class DependencyServices(unittest.TestCase):
         g.owners = {W.SELF}
         g.app_id = "org.example.App"
         g.ctx = C.parse_finish_args(list(grants))
+        p.groups = [g]
         return p, g
 
     def test_direct_references_only(self):
@@ -924,6 +925,12 @@ class DependencyServices(unittest.TestCase):
             [s["name"] for s in p.dependency_services(g)],
             ["org.example.Granted", "org.example.Wild.One"],
         )
+        # in an aggregate, another group's package is an app, not a library
+        other = W.Group(self.dep)
+        other.owners = {self.dep}
+        p.groups.append(other)
+        self.assertEqual([s["name"] for s in p.dependency_services(g)], [])
+        p.groups.remove(other)
         # no permissions built (a group the build did not wrap): nothing
         g.ctx = None
         self.assertEqual(p.dependency_services(g), [])
