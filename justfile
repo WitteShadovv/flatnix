@@ -91,6 +91,13 @@ hygiene:
     for a in $(jq -r 'to_entries[] | select(.value != true) | .key' <<< "$same"); do
         echo "$groups: alias $a is not the same derivation as $(jq -r --arg a "$a" '.[$a]' <<< "$aliases")"; rc=1
     done
+    # test systems take the flake's package set (tests/shared-pkgs.nix): a
+    # nixosSystem with its own nixpkgs.hostPlatform evaluates every package
+    # it uses again (CONTRIBUTING.md, "Evaluation cost")
+    if own=$({{ files }} 'tests/*.nix' | xargs -r grep -nE 'nixpkgs\.hostPlatform|hostPlatform *=' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#') && [ -n "$own" ]; then
+        echo "a test system with a nixpkgs of its own (use tests/shared-pkgs.nix):"
+        echo "$own"; rc=1
+    fi
     # scripts/ci-docs-only lets a pull request that changes only Markdown
     # skip the builds and VM tests: nothing may read a .md file or anything
     # under docs/ but docs/examples (Nix paths, include_str!, file reads)
