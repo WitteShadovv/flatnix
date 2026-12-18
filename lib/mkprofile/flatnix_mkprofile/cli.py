@@ -7,6 +7,7 @@
 #   parse-finish-args [--] <arg>...    one context layer as JSON; exit 2 on invalid args
 #   check-profile [--schema S] <profile.json>...   semantic (+ JSON Schema if available) validation
 #   report                             builder of the report derivation ($NIX_ATTRS_JSON_FILE)
+#   cli-report                         builder of the cli report section (docs/cli-sandbox.md 6.1)
 #   fhs-launchers --rootfs R --init I --shell S --out O [--given-init G] -- <output>...
 #                                      FHS mode: one init script per launcher (fhs.py)
 
@@ -92,6 +93,24 @@ def cmd_wrap_cli(argv):
             m["appId"], ",".join(m["programs"]) or "-", ",".join(m["grants"]) or "-"
         )
     )
+    return 0
+
+
+def cmd_cli_report(argv):
+    """The cli section of the report: $out/report.txt and report.json, and
+    the `txt` output, report.txt alone (system.build.flatnixCliReport)."""
+    from .wrapcli import cli_report
+
+    attrs = _attrs()
+    txt, js = cli_report(attrs["flatnix"]["entries"])
+    out = attrs["outputs"]["out"]
+    os.makedirs(out)
+    with open(os.path.join(out, "report.txt"), "w", encoding="utf-8") as f:
+        f.write(txt)
+    with open(os.path.join(out, "report.json"), "w", encoding="utf-8") as f:
+        f.write(json.dumps(js, indent=2, ensure_ascii=False) + "\n")
+    with open(attrs["outputs"]["txt"], "w", encoding="utf-8") as f:
+        f.write(txt)
     return 0
 
 
@@ -1192,6 +1211,7 @@ COMMANDS = {
     "parse-finish-args": cmd_parse_finish_args,
     "check-profile": cmd_check_profile,
     "report": cmd_report,
+    "cli-report": cmd_cli_report,
     "fhs-launchers": cmd_fhs_launchers,
 }
 

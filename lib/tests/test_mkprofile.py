@@ -18,6 +18,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(
     0,
@@ -3629,6 +3630,164 @@ class CliWrapper(unittest.TestCase):
         spec["profileDefaults"]["options"] = {"landlock": "off"}
         opts = WC.plan(spec, closures)["profile"]["options"]
         self.assertEqual((opts["landlock"], opts["hostTheming"]), ("off", False))
+
+    def test_landlock_per_entry(self):
+        # cli.<name>.landlock (the module resolves null to the global
+        # value): "require" lands in the profile; anything else than
+        # auto/require/off is refused at build time
+        spec, closures = self.full_spec()
+        spec["profileDefaults"]["options"] = {"landlock": "require"}
+        self.assertEqual(WC.plan(spec, closures)["profile"]["options"]["landlock"], "require")
+        spec["profileDefaults"]["options"] = {"landlock": "yes"}
+        with self.assertRaises(W.BuildError):
+            WC.plan(spec, closures)
+
+    def test_report_checks(self):
+        # the cli report's CHECKs come from the GUI report's generic
+        # classifiers (context.py, Plan.userns_identity_grants), never
+        # from the tool
+        def checks(**kw):
+            cli = {"binds": kw.pop("binds", [])}
+            return WC.report_checks(self.spec(cli=cli, **kw))
+
+        def one(prefix, **kw):
+            got = [c for c in checks(**kw) if c.startswith(prefix)]
+            self.assertEqual(len(got), 1, (prefix, kw, checks(**kw)))
+            return got[0]
+
+        self.assertEqual(checks(), [])
+        self.assertEqual(checks(network=True, permissions=["--socket=wayland"]), [])
+        # read-write binds into the home directory, whatever readOnly says
+        for src in ("~/x", "/home/alice/x", "/root/x"):
+            for extra in ({}, {"readOnly": ["hooks"]}):
+                c = one("CHECK: writable home path", binds=[{"src": src, "mode": "rw", **extra}])
+                self.assertIn(f"bind {src} rw", c)
+                self.assertIn("runs code the tool wrote", c)
+        for b in ({"src": "~/x", "mode": "ro"}, {"src": "/srv/data", "mode": "rw"}):
+            self.assertEqual(checks(binds=[b]), [], b)
+        # a writable home grant in permissions, likewise
+        self.assertIn(
+            "~/.config/foo",
+            one("CHECK: writable home path", permissions=["--filesystem=~/.config/foo"]),
+        )
+        # host-escape grants (context.py ESCAPE_BUS_NAMES, ESCAPE_SOCKETS,
+        # escape_filesystem_reason)
+        for perm, shown in (
+            ("--talk-name=org.freedesktop.Flatpak", "org.freedesktop.Flatpak=talk"),
+            ("--talk-name=org.gnome.Shell.Extensions", "org.gnome.Shell.Extensions=talk"),
+            ("--socket=session-bus", "session-bus"),
+            ("--filesystem=~/.config/autostart", "~/.config/autostart"),
+        ):
+            c = one("CHECK: host-escape grant", permissions=[perm])
+            self.assertIn(shown, c)
+            self.assertIn("outside the sandbox", c)
+        # an escape is not listed again as a writable home path
+        self.assertFalse(
+            any(
+                c.startswith("CHECK: writable home path")
+                for c in checks(permissions=["--filesystem=~/.local/bin"])
+            )
+        )
+        c = one(
+            "CHECK: host-escape grant",
+            binds=[{"src": "/run/user/1000/docker.sock", "mode": "ro"}],
+        )
+        self.assertIn("bind /run/user/1000/docker.sock ro", c)
+        # runtime-directory grants, read-only ones too
+        for perm in ("--filesystem=xdg-run/pipewire-0", "--filesystem=/run/user/1000/foo:ro"):
+            c = one("CHECK: runtime-directory grant", permissions=[perm])
+            self.assertIn(perm.split("=", 1)[1], c)
+        self.assertIn(
+            "bind /run/user/1000/foo ro",
+            one("CHECK: runtime-directory grant", binds=[{"src": "/run/user/1000/foo"}]),
+        )
+        # user namespaces with a socket of a service that identifies its
+        # clients by /.flatpak-info (Plan.userns_identity_grants)
+        self.assertEqual(checks(allowUserNamespaces=True), [])
+        self.assertEqual(checks(permissions=["--socket=pulseaudio"]), [])
+        c = one(
+            "CHECK: user namespaces with",
+            allowUserNamespaces=True,
+            permissions=["--socket=pulseaudio", "--socket=wayland"],
+        )
+        self.assertIn("pulseaudio", c)
+        self.assertIn("wayland", c)
+        self.assertIn("/.flatpak-info", c)
+        self.assertIn(
+            "xdg-run/pipewire-0",
+            one(
+                "CHECK: user namespaces with",
+                allowUserNamespaces=True,
+                permissions=["--filesystem=xdg-run/pipewire-0"],
+            ),
+        )
+        with self.assertRaises(W.BuildError):
+            checks(permissions=["--filesystem=xdg-run/.flatpak"])
+
+    def test_cli_report(self):
+        # flatnix-mkprofile cli-report: the eval-time grants of each entry,
+        # then its CHECKs, in report.txt and report.json
+        entries = [
+            {
+                "name": "a",
+                "appId": "org.flatnix.cli.a",
+                "package": "a-1",
+                "grants": ["network", "home ~/.var/cli/a"],
+                "spec": {"name": "a", "permissions": ["--talk-name=org.freedesktop.Flatpak"]},
+            },
+            {
+                "name": "b",
+                "appId": "org.flatnix.cli.b",
+                "package": "(shell only)",
+                "grants": ["home ~/.var/cli/b"],
+                "spec": {"name": "b", "cli": {"binds": [{"src": "~/x", "mode": "rw"}]}},
+            },
+            {
+                "name": "c",
+                "appId": "org.flatnix.cli.c",
+                "package": "c-1",
+                "grants": ["home ~/.var/cli/c"],
+                "spec": {"name": "c"},
+            },
+        ]
+        txt, js = WC.cli_report(entries)
+        lines = txt.splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(
+            lines[0].startswith(
+                "org.flatnix.cli.a  a-1  network, home ~/.var/cli/a, CHECK: host-escape"
+            ),
+            lines[0],
+        )
+        self.assertIn("CHECK: writable home path", lines[1])
+        self.assertEqual(lines[2], "org.flatnix.cli.c  c-1  home ~/.var/cli/c")
+        self.assertEqual(js["schemaVersion"], 1)
+        self.assertEqual(
+            [(e["name"], e["appId"], e["package"]) for e in js["cli"]],
+            [
+                ("a", "org.flatnix.cli.a", "a-1"),
+                ("b", "org.flatnix.cli.b", "(shell only)"),
+                ("c", "org.flatnix.cli.c", "c-1"),
+            ],
+        )
+        self.assertEqual(js["cli"][2]["grants"], ["home ~/.var/cli/c"])
+        self.assertTrue(js["cli"][0]["grants"][2].startswith("CHECK: host-escape"))
+        # the builder: $out/report.{txt,json} and the `txt` output
+        from flatnix_mkprofile import cli as M
+
+        with tempfile.TemporaryDirectory() as d:
+            attrs = os.path.join(d, "attrs.json")
+            outs = {"out": os.path.join(d, "out"), "txt": os.path.join(d, "report.txt")}
+            with open(attrs, "w") as f:
+                json.dump({"flatnix": {"entries": entries}, "outputs": outs}, f)
+            with mock.patch.dict(os.environ, {"NIX_ATTRS_JSON_FILE": attrs}):
+                self.assertEqual(M.main(["cli-report"]), 0)
+            with open(os.path.join(outs["out"], "report.txt")) as f:
+                self.assertEqual(f.read(), txt)
+            with open(outs["txt"]) as f:
+                self.assertEqual(f.read(), txt)
+            with open(os.path.join(outs["out"], "report.json")) as f:
+                self.assertEqual(json.load(f), js)
 
     def test_project_options_are_generic(self):
         # no per-tool knowledge (docs/cli-sandbox.md 2): no tool's

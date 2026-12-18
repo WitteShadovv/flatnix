@@ -3601,6 +3601,46 @@ let
           package = tool;
           portals = true;
         };
+        # Landlock per entry (cli.<name>.landlock reaches wrapCli as options)
+        llReq = fl.wrapCli {
+          name = "llreq";
+          package = tool;
+          network = true;
+          options.landlock = "require";
+        };
+        # the report section: the eval-time grants, then the CHECKs of the
+        # generic classifiers (docs/cli-sandbox.md 6.1)
+        report = fl.cliReport [
+          {
+            name = "a";
+            appId = "org.flatnix.cli.a";
+            package = "a-1";
+            grants = [ "network" ];
+            spec = {
+              name = "a";
+              permissions = [ "--talk-name=org.freedesktop.Flatpak" ];
+              allowUserNamespaces = false;
+              cli.binds = [
+                {
+                  src = "~/x";
+                  mode = "rw";
+                }
+              ];
+            };
+          }
+          {
+            name = "b";
+            appId = "org.flatnix.cli.b";
+            package = "(shell only)";
+            grants = [ "home ~/.var/cli/b" ];
+            spec = {
+              name = "b";
+              permissions = [ ];
+              allowUserNamespaces = false;
+              cli.binds = [ ];
+            };
+          }
+        ];
         # the default of protectHostExecuted (the one documented exception
         # to the no-per-tool-knowledge rule) reaches the profile as data
         hostExecutedJSON = builtins.toJSON (import ../cli-host-executed.nix);
@@ -3624,7 +3664,7 @@ let
         }
         ''
           set -x
-          for p in ${prof all} ${prof one} ${prof electron} ${prof electronUserns} ${prof shellOnly} ${prof portals}; do
+          for p in ${prof all} ${prof one} ${prof electron} ${prof electronUserns} ${prof shellOnly} ${prof portals} ${prof llReq}; do
             PYTHONPATH=${mkprofileLib} python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from flatnix_mkprofile.cli import main; sys.exit(main(sys.argv[2:]))' \
               ${mkprofileLib} check-profile --schema ${schema} "$p"
           done
@@ -3637,6 +3677,13 @@ let
           jq -e '.permissions.environment == {"FOO": "bar"} and .options.extraEnvPassthrough == ["MY_KEY"]' ${prof all}
           jq -e '.cli.project.readOnly == [".envrc"] and .cli.binds[0].dest == "~/.ssh/known_hosts" and .cli.sessionBus == false' ${prof all}
           jq -e '.options.a11yBus == false and .options.documentPortal == false' ${prof all}
+          jq -e '.options.landlock == "require"' ${prof llReq}
+          jq -e '.options.landlock == "auto"' ${prof all}
+          grep -q '^org.flatnix.cli.a  a-1  network, CHECK: host-escape grant: org.freedesktop.Flatpak=talk ' ${report}/report.txt
+          grep -q 'CHECK: writable home path: bind ~/x rw ' ${report}/report.txt
+          grep -qx 'org.flatnix.cli.b  (shell only)  home ~/.var/cli/b' ${report}/report.txt
+          cmp ${report}/report.txt ${report.txt}
+          jq -e '.schemaVersion == 1 and (.cli | map(.name)) == ["a", "b"] and .cli[1].grants == ["home ~/.var/cli/b"]' ${report}/report.json
           jq -e '.cli.sessionBus == true and .options.documentPortal == true and .options.a11yBus == false' ${prof portals}
           jq -e '(.permissions.sessionBus // {}) == {} and (.permissions.systemBus // {}) == {} and (.permissions.context.sockets // []) == []' ${prof portals}
           jq -e '.cli.project.mode == "cwd" and .cli.project.rootMarkers == ["flake.nix"]' ${prof all}
