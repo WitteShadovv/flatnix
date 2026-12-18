@@ -863,6 +863,9 @@ let
         # { landlockOldKernel; } of the NixOS module (modules/nixos.nix,
         # security-tradeoffs.md 1.2), or null
         host = cfg.host or null;
+        # { active; } of the module's `flatpak` shim
+        # (docs/security-tradeoffs.md 3.1), or null
+        flatpakShim = cfg.flatpakShim or null;
         # docs/updates.md 1: when the DB was generated; with the modules,
         # its age against the nixpkgs date (modules/wrap.nix databaseAge)
         database = {

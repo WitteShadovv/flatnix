@@ -619,6 +619,15 @@ The first release (v1). Everything below is new.
     not start.
   - The report marks apps that opt in with a `CHECK`
     ([architecture.md §6.7](docs/architecture.md#67-d-bus-proxy)).
+  - While the `flatpak` shim does not serve flatnix apps, the build warns
+    and names every app with `dynamicLauncher = true`: its launchers do
+    not start, or start an installed Flatpak of the same ID with that
+    Flatpak's permissions. The warning also appears after an explicit
+    `flatpakShim.enable = false`, and for Home Manager inside NixOS when
+    the NixOS shim is off. Standalone Home Manager in yield mode names the
+    apps in its activation warning. The report's `CHECK` line says that
+    the shim is off, and `report.json` has `flatpakShim: { active }`
+    ([security-tradeoffs.md §3.1](docs/security-tradeoffs.md#31-dynamiclauncher-is-opt-in)).
 - Tests: `cargo test` (argv parsing, lines naming another app,
   store-backed lookup, pass-through), `eval-flatpak-shim`,
   `flatpak-shim-index`, `vm-background` and `vm-background-flatpak`.
