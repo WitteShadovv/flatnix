@@ -1174,10 +1174,28 @@ symlink is replaced by the file).
   program; an implicit layer or a driver needs no opt-in), KWin scripts
   and effects (`share/kwin`, `share/kwin-wayland`, `share/kwin-x11`) and
   Plasma packages (`share/plasma`: widgets, look-and-feel and shell
-  packages, run by the Plasma shell). Other files under `share/vulkan`
-  (the registry) stay. Files of excluded or passthrough members of an
-  aggregate stay. Each removed tree is listed in `swept` and
-  `match.dropped`.
+  packages, run by the Plasma shell), OpenXR API layers
+  (`share/openxr/1/api_layers`, `etc/xdg/openxr`: the OpenXR loader reads
+  them like Vulkan's), Nemo's actions, search helpers and extensions
+  (`share/nemo`, `share/nemo-python`, `lib/nemo`) and Cinnamon applets,
+  desklets and extensions (`share/cinnamon`, loaded by the Cinnamon
+  shell). Other files under `share/vulkan` (the registry) and
+  `share/openxr` (runtime manifests, used only when selected) stay. Files
+  of excluded or passthrough members of an aggregate stay. Each removed
+  tree is listed in `swept` and `match.dropped`.
+* **Links out of the store** are removed for sandboxed groups. In `bin/`,
+  `sbin/`, `etc/`, `lib/` and `share/` (and these directories
+  themselves), down to eight levels, every symlink that leaves the store
+  on any hop is removed, a directory link with everything under it: for
+  example `share/kio/servicemenus -> /run/user/1000/app/<appId>/menus`,
+  `etc/xdg/autostart -> ...` or `bin/helper -> ...`. What such a link
+  points at is decided after the build, by the host or by the app itself,
+  which may write `$XDG_RUNTIME_DIR/app/<appId>` (6a). Host programs would
+  read it from the profile without any of the sanitising in this section.
+  The app runs from its original store paths and keeps its links. Links
+  of excluded or passthrough members of an aggregate stay. Each removed
+  link is listed in `exports` and `match.dropped` ("link to ..., outside
+  the store").
 * **Autostart** (`etc/xdg/autostart/*.desktop`): rewritten like desktop
   files, without an alias.
 * **Key-file parsing** follows GKeyFile: a repeated group header
@@ -1188,23 +1206,35 @@ symlink is replaced by the file).
   `[Desktop Entry]` group cannot keep an unwrapped `Exec` that GLib would
   run.
 * **Other launch points**: KDE service menus (`share/kio/servicemenus`,
-  `share/kservices{5,6}/ServiceMenus`), file-manager actions
+  read by KIO 6; `share/kservices5/*.desktop` whose `ServiceTypes` or
+  `X-KDE-ServiceTypes` name `KonqPopupMenu/Plugin`, read by KIO 6 at the
+  top level of that directory; `share/kservices5/ServiceMenus`, read by
+  KDE Frameworks 5; `share/kservices6/ServiceMenus`), file-manager actions
   (`share/file-manager/actions`), contractor files (`share/contractor`)
   and kglobalaccel components (`share/kglobalaccel`, whose `Exec`
-  kglobalacceld runs on a global shortcut). A sandboxed package's own file
-  fails closed. It keeps only the keys of its format (5.4.1). Each action
-  whose `Exec` starts one of the group's programs is routed through the
+  kglobalacceld runs on a global shortcut). The suffix (`.desktop`,
+  `.contract`) matches in any case, as KIO's file filter does. Every such
+  file of a sandboxed package fails closed. It keeps only the keys of its
+  format (5.4.1). Each action whose `Exec` starts one of the group's programs is routed through the
   launcher with file forwarding. Every other action is removed, together
   with its name in `Actions=` or `Profiles=`, and listed in
   `match.dropped` ("launch action removed: Exec does not start
   `<appId>`"). The file is removed when no action is left, or when its own
-  `Exec` (contractor, kglobalaccel) does not start the app. The result is
-  read back, and every `Exec` must start the launcher. A file of a
-  passthrough member of an aggregate (an app with `enable = false` whose
-  menu action starts the group's program) keeps its other actions; only
-  the actions that start the group's programs are rewritten. Any other
-  file, a link into a store path no group claims included, counts as the
-  sandboxed package's own. A final fail-closed sweep over small text files in `share/`,
+  `Exec` (contractor, kglobalaccel) does not start the app. A kglobalaccel
+  component must be named after the app ID or one of the group's desktop
+  IDs (`<id>.desktop`), else it is removed: kglobalacceld finds a
+  component by file name, the first one on `XDG_DATA_DIRS`, so a file
+  under another app's name would receive the shortcuts the user gave that
+  app. The result is read back, and every `Exec` must start the launcher.
+  A file of a passthrough member of an aggregate (an app with
+  `enable = false` whose menu action starts the group's program) keeps its
+  other actions; only the actions that start the group's programs are
+  rewritten. Every other launch file counts as the sandboxed package's
+  own, a link into a store path no group claims included, also when none
+  of its actions starts the app (it is then removed); files of excluded
+  members stay as they are. A launch file that links out of the store is
+  removed with the other links out of the store (above). A final
+  fail-closed sweep over small text files in `share/`,
   `etc/` and `lib/**/native-messaging-hosts` removes anything with an
   `Exec*=`/`TryExec=` line that names a sandboxed group's store path (e.g.
   thumbnailers with an absolute `Exec`). Browser native-messaging manifests
@@ -1345,7 +1375,8 @@ also in the profile's `match.dropped` (and so in the report).
     `Exec` and the match conditions.
   - Contractor files keep `Name`, `Description`, `Icon`, `MimeType`,
     `Exec` and `MaxFileSize`.
-  - kglobalaccel components are sanitised as desktop entries.
+  - kglobalaccel components are sanitised as desktop entries and must be
+    named after the app ID or one of the app's desktop IDs.
   - Dropped are, for example, `X-KDE-ShowIfDBusCall` (file managers built
     on KDE Frameworks 5 call that D-Bus method on the host bus, with the
     selected files, each time they show the menu), `X-KDE-ShowIfRunning`,
@@ -1355,6 +1386,11 @@ also in the profile's `match.dropped` (and so in the report).
     and `Path`, an `Exec` in a service menu's `[Desktop Entry]`, and
     kglobalaccel's `X-KDE-Shortcuts` (the default global shortcut, which
     desktop entries lose too).
+  - A file-manager menu (`Type=Menu`, only `ItemsList`, no profile) starts
+    nothing itself and is removed; its actions stay in their own files.
+  - A file that does not parse (a stray line, an invalid key such as
+    `Exec[$e]`) is removed. An action whose `Exec` does not parse is
+    removed; the rest of the file stays.
 
 Not covered: icons and metainfo are mirrored without an app-ID name
 filter (desktop IDs are kept on purpose, 5.4).
@@ -1374,7 +1410,9 @@ false`, which also gives up the sandbox):
 | MIME `<magic>` removed, glob weight 5, generated database removed (as Flatpak); `<root-XML>` and `<treemagic>` removed too (stricter) | an app takes over detection of other file types (for example makes HTML or PDF files open in it) | on | apps defining new types that need content sniffing or XML root matching: their files are recognised by name pattern only | keep it | `test_mime_rewrite`, `test_mime_refused`, `ExportPlan.test_mime` |
 | search providers `DefaultDisabled=true`, own `DesktopId` and `BusName` | every shell search sends the typed text to the app | on | GNOME users: enable the app in Settings, Search (once) | keep it, as Flatpak | `test_search_provider`, `ExportPlan.test_search_providers` |
 | KRunner plugin name and service filter | KRunner sends every query to a name the package picked, or the plugin shadows another one | on | KDE users of apps whose plugin file is not named after the app ID or an owned name: no KRunner plugin; enable kept plugins in KRunner's settings if they are off | keep it, as Flatpak | `ExportPlan.test_krunner` |
-| other launch points: key allowlist per format, only actions that start the app, file removed when none is left | a service menu or file-manager action runs a host command next to the app's own action (`Exec=sh -c ...`), runs it as another user, or makes the file manager call D-Bus or run a command each time it shows the menu; a kglobalaccel component runs a host command on a global shortcut | on | packages whose menus run programs other than the app: those actions are gone (`match.dropped` names each); kglobalaccel components of sandboxed apps have no default shortcut (assign one in System Settings, Shortcuts) | keep it; Flatpak exports none of these files | `ExportPlan.test_service_menu_keeps_only_attributed_actions`, `test_service_menu_without_attributed_action_is_removed`, `test_contractor_and_file_manager_actions`, `test_kglobalaccel_component`; lib check `export-sanitisation` |
+| other launch points: key allowlist per format, only actions that start the app, file removed when none is left, every launch file of the package checked (links into other store paths, any suffix case, KF5 service menus at the top of `share/kservices5`) | a service menu or file-manager action runs a host command next to the app's own action (`Exec=sh -c ...`), runs it as another user, or makes the file manager call D-Bus or run a command each time it shows the menu; a kglobalaccel component runs a host command on a global shortcut | on | packages whose menus run programs other than the app: those actions are gone (`match.dropped` names each); file-manager menus (`Type=Menu`) are gone; kglobalaccel components of sandboxed apps have no default shortcut (assign one in System Settings, Shortcuts) | keep it; Flatpak exports none of these files | `ExportPlan.test_service_menu_keeps_only_attributed_actions`, `test_service_menu_without_attributed_action_is_removed`, `test_contractor_and_file_manager_actions`, `test_kglobalaccel_component`, `test_launch_file_edge_cases`; `LaunchDiscovery`; lib check `export-sanitisation` |
+| kglobalaccel component named after the app ID or a desktop ID | a component under another app's name (`org.kde.konsole.desktop`) comes first on `XDG_DATA_DIRS` and receives the shortcuts the user gave that app, which then start the sandboxed app instead (for example a look-alike terminal) | on | sandboxed apps whose component file has another name: no global shortcuts from it (KDE's own apps name it after their desktop ID) | keep it | `ExportPlan.test_kglobalaccel_component_is_named_after_the_app`; lib check `export-sanitisation` |
+| links out of the store removed (`bin/`, `sbin/`, `etc/`, `lib/`, `share/`) | the target is chosen after the build, also by the app through `$XDG_RUNTIME_DIR/app/<appId>`; host programs read it unsanitised (service menus, autostart entries, programs on `PATH`) | on | packages that link a file or directory of these trees to a path outside the store (`/run`, `/etc`, `/var`): the link is missing from the profile; the app keeps it | keep it; if a host program needs such a link, create it in your own configuration | `LaunchDiscovery.test_links_outside_the_store_are_removed`; lib check `export-links-outside-store` |
 | strict parsing, malformed files removed | a file read one way by flatnix and another way by the host | on | packages with malformed key files or MIME XML (rare): that file is missing | keep it; report the malformed file upstream | `test_parser_differentials`, `test_malformed_refused` |
 
 ### 5.5 Propagated user-env packages

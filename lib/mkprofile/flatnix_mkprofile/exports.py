@@ -162,7 +162,8 @@ LAUNCH_MATCH_KEYS_FMA = frozenset(
 )
 LAUNCH_FORMATS = {
     # KDE service menus (KIO's KFileItemActions): share/kio/servicemenus,
-    # share/kservices{5,6}/ServiceMenus
+    # share/kservices{5,6}/ServiceMenus, share/kservices5/*.desktop with
+    # ServiceTypes KonqPopupMenu/Plugin
     "kio": {
         "main": DESKTOP_GROUP,
         "main_exec": False,
