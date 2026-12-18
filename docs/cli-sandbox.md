@@ -60,7 +60,10 @@ After a rebuild, the programs in the package's `bin/` are wrappers on
   6.12 or later): the host's abstract Unix sockets and processes outside
   the sandbox are out of reach, also with `network`;
 - Flatpak's seccomp filter, and a terminal that works as usual: TUIs,
-  ^C, ^Z, window size and exit status.
+  ^C, ^Z, window size and exit status. With
+  `security.flatnix.hardening.ioUring = "deny"` (or the entry's own
+  `ioUring = "deny"`), io_uring returns `ENOSYS` as well
+  ([security-tradeoffs.md 1.5](security-tradeoffs.md#15-io_uring-hardeningiouring)).
 
 flatnix knows nothing about any tool or project format. Everything above
 comes from the options you set.
@@ -1329,6 +1332,7 @@ module, declared in `modules/common-options.nix`. It is independent of
 | `allowNixDaemon` | bool | `false` | §5.9, with warnings |
 | `allowSshAgent` | bool | `false` | `--socket=ssh-auth` |
 | `allowUserNamespaces` | bool | `false` | §5.10 |
+| `ioUring` | nullOr (enum `"allow"` `"deny"`) | `null` | io_uring in the sandbox; `null` uses `security.flatnix.hardening.ioUring` ([security-tradeoffs.md 1.5](security-tradeoffs.md#15-io_uring-hardeningiouring)); the library takes it as `options.ioUring` |
 | `permissions` | listOf (Flatpak finish-arg string) | `[ ]` | applied last (interfaces.md §5.3) |
 
 Also `security.flatnix.cliShell.default` (nullOr str, default `null`):

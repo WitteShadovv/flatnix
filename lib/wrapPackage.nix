@@ -66,6 +66,8 @@ let
     hostTheming = true;
     x11 = "wayland-preferred";
     landlock = "auto";
+    # docs/security-tradeoffs.md 1.5: Flatpak's filter alone
+    ioUring = "allow";
     extraEnvPassthrough = [ ];
   };
 
@@ -88,6 +90,8 @@ let
     hostTheming = null;
     x11 = null;
     landlock = null;
+    # null: the global options.ioUring
+    ioUring = null;
     # opt-in only: any entry that sets it (architecture.md 6.7)
     dynamicLauncher = false;
     # docs/apps.md, "Firefox-based browsers": opt-in only, never set by flatnix
@@ -136,6 +140,7 @@ let
     hostTheming = if b.hostTheming != null then b.hostTheming else a.hostTheming;
     x11 = if b.x11 != null then b.x11 else a.x11;
     landlock = if b.landlock != null then b.landlock else a.landlock;
+    ioUring = if b.ioUring != null then b.ioUring else a.ioUring;
     dynamicLauncher = a.dynamicLauncher || b.dynamicLauncher;
     allowUserNamespaces = a.allowUserNamespaces || b.allowUserNamespaces;
     acknowledgedBroadGrants = lib.unique (a.acknowledgedBroadGrants ++ b.acknowledgedBroadGrants);
@@ -697,6 +702,7 @@ let
       hostTheming ? null,
       x11 ? null,
       landlock ? null,
+      ioUring ? null,
       dynamicLauncher ? false,
       allowUserNamespaces ? false,
       acknowledgedBroadGrants ? [ ],
@@ -743,6 +749,7 @@ let
           hostTheming
           x11
           landlock
+          ioUring
           dynamicLauncher
           allowUserNamespaces
           acknowledgedBroadGrants
@@ -780,6 +787,7 @@ let
         hostTheming = args.hostTheming or null;
         x11 = args.x11 or null;
         landlock = args.landlock or null;
+        ioUring = args.ioUring or null;
         dynamicLauncher = args.dynamicLauncher or false;
         allowUserNamespaces = args.allowUserNamespaces or false;
         acknowledgedBroadGrants = args.acknowledgedBroadGrants or [ ];

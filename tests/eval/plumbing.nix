@@ -32,6 +32,13 @@ let
     ]
     [
       [
+        "hardening"
+        "ioUring"
+      ]
+      "allow"
+    ]
+    [
+      [
         "wayland"
         "securityContext"
       ]
@@ -164,6 +171,7 @@ let
     hostTheming = null;
     x11 = null;
     landlock = null;
+    ioUring = null;
     dynamicLauncher = false;
     allowUserNamespaces = false;
     acknowledgedBroadGrants = [ ];
@@ -191,6 +199,7 @@ let
     hostTheming = true;
     x11 = "wayland-preferred";
     landlock = "auto";
+    ioUring = "allow";
     spawn = "none";
     extraEnvPassthrough = [ ];
   };
@@ -246,6 +255,14 @@ let
       [ "landlock" ]
       "require"
       "landlock"
+    ]
+    [
+      [
+        "hardening"
+        "ioUring"
+      ]
+      "deny"
+      "ioUring"
     ]
     [
       [

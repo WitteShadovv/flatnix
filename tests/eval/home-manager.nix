@@ -132,6 +132,13 @@ let
     ]
     [
       [
+        "hardening"
+        "ioUring"
+      ]
+      "deny"
+    ]
+    [
+      [
         "wayland"
         "securityContext"
       ]

@@ -125,3 +125,43 @@ fn closed_or_full_stdout_never_aborts() {
         assert!(err(&o).contains(": stdout: "), "{}: {}", what, err(&o));
     }
 }
+
+/// check-profile: with `options.ioUring = "deny"` the stacked
+/// `stacked/no-io-uring.bpf` must exist in `seccomp.filtersDir` as well
+/// (docs/security-tradeoffs.md 1.5); with the default it is not needed.
+#[test]
+fn check_profile_needs_the_stacked_filter_for_io_uring_deny() {
+    const EXAMPLE: &str = include_str!("../../docs/examples/org.gnome.TextEditor.profile.json");
+    let dir = std::env::temp_dir().join(format!("flatnix-profile-tool-io-uring-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("profile.json");
+    let f = file.to_str().unwrap();
+    let check = |io_uring: &str, filters: Option<&str>| -> String {
+        let mut v: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+        v["options"]["ioUring"] = serde_json::json!(io_uring);
+        if let Some(d) = filters {
+            v["seccomp"]["filtersDir"] = serde_json::json!(d);
+        }
+        std::fs::write(&file, v.to_string()).unwrap();
+        let o = run(cmd(TOOL, &["check-profile", f]));
+        // the example's store paths do not exist here: never "ok"
+        assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+        err(&o)
+    };
+    let v: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+    let stacked = format!(
+        "seccomp filter {}/stacked/no-io-uring.bpf does not exist",
+        v["seccomp"]["filtersDir"].as_str().unwrap()
+    );
+    let e = check("deny", None);
+    assert!(e.contains(&stacked), "{}", e);
+    let e = check("allow", None);
+    assert!(!e.contains("no-io-uring"), "{}", e);
+    // the real filters have it (set by the flake's launcher build)
+    if let Ok(filters) = std::env::var("FLATNIX_TEST_SECCOMP_FILTERS") {
+        let e = check("deny", Some(&filters));
+        assert!(!e.contains("no-io-uring") && !e.contains("seccomp filter"), "{}", e);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
