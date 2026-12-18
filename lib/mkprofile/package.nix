@@ -10,9 +10,14 @@
   python3,
 }:
 let
+  # the module, and the curated data it reads at build time (also read by
+  # the launcher, launcher/src/profile.rs)
   src = lib.fileset.toSource {
-    root = ./.;
-    fileset = ./flatnix_mkprofile;
+    root = ../.;
+    fileset = lib.fileset.unions [
+      ./flatnix_mkprofile
+      ../data/escape-bus-names.json
+    ];
   };
 in
 runCommand "flatnix-mkprofile-0.1.0"
@@ -30,7 +35,10 @@ runCommand "flatnix-mkprofile-0.1.0"
   }
   ''
     mkdir -p $out/bin $out/lib/flatnix-mkprofile
-    cp -r ${src}/flatnix_mkprofile $out/lib/flatnix-mkprofile/
+    cp -r ${src}/mkprofile/flatnix_mkprofile $out/lib/flatnix-mkprofile/
+    chmod u+w $out/lib/flatnix-mkprofile/flatnix_mkprofile
+    mkdir $out/lib/flatnix-mkprofile/flatnix_mkprofile/data
+    cp ${src}/data/escape-bus-names.json $out/lib/flatnix-mkprofile/flatnix_mkprofile/data/
     cat > $out/bin/flatnix-mkprofile <<EOF
     #!${python3}/bin/python3 -IB
     import sys

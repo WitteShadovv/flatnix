@@ -78,6 +78,8 @@ fn effective(path: &str) -> Result<(Profile, Context, Host)> {
 /// file-access answer when a target is given.
 pub fn info(path: &str, show: bool, file_access_target: Option<&str>) -> Result<String> {
     let (profile, ctx, h) = effective(path)?;
+    // on stderr: the keyfile on stdout stays flatpak's format
+    warn_same_id_flatpak(&profile, &h);
     let mut out = String::new();
     if show {
         out.push_str(&render_permissions(&ctx));
@@ -87,6 +89,22 @@ pub fn info(path: &str, show: bool, file_access_target: Option<&str>) -> Result<
         out.push('\n');
     }
     Ok(out)
+}
+
+/// [+] The warning a launch prints when `profile`'s ID is also an installed
+/// Flatpak's (run/mod.rs same_id_flatpak_notice), on stderr.
+fn warn_same_id_flatpak(profile: &Profile, h: &Host) {
+    if let Some(n) = same_id_flatpak_notice(profile, &flatpak_installations(&h.data_home)) {
+        crate::warn(&n);
+    }
+}
+
+/// The same for `flatnix info` and `flatpak info` without the permission
+/// parts (inspect.rs): best effort, nothing when the host cannot be told.
+pub fn warn_same_id_flatpak_of(profile: &Profile) {
+    if let Ok(h) = host_info() {
+        warn_same_id_flatpak(profile, &h);
+    }
 }
 
 /// `flatpak info --show-permissions`: the effective context as a keyfile

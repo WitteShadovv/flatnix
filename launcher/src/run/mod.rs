@@ -10,6 +10,7 @@
 // docs/architecture.md 6.3 (sections A-P below).
 
 pub mod appdata;
+pub mod busconf;
 pub mod bwrap;
 pub mod cli;
 pub mod env;
@@ -675,27 +676,6 @@ fn check_extra_bind(src: &str, dest: &str, mode: &str, h: &Host, closure: &BTree
     Ok(())
 }
 
-/// [+] The session bus's service-file directories as far as the launcher
-/// can tell: `$XDG_DATA_HOME` and `$XDG_DATA_DIRS` (the standard session
-/// service directories) and the NixOS system profile.
-fn session_service_dirs(h: &Host) -> Vec<String> {
-    let xdd = std::env::var("XDG_DATA_DIRS")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    let mut dirs: Vec<String> = Vec::new();
-    for d in std::iter::once(h.data_home.as_str())
-        .chain(xdd.split(':'))
-        .chain(std::iter::once("/run/current-system/sw/share"))
-    {
-        let s = format!("{}/dbus-1/services", d.trim_end_matches('/'));
-        if d.starts_with('/') && !dirs.contains(&s) {
-            dirs.push(s);
-        }
-    }
-    dirs
-}
-
 /// [+] realpath of the user's runtime override directory, if it exists.
 fn user_overrides_real(h: &Host) -> Option<String> {
     util::realpath(&format!("{}/flatnix/overrides", h.data_home))
@@ -911,14 +891,22 @@ fn prepare_full(
     // match, no explicit appId) must not take over an installed Flatpak's
     // identity: ~/.var/app/<id>, $XDG_RUNTIME_DIR/app/<id> and its portal
     // permission-store entries.
+    let installs = flatpak_installations(&h.data_home);
     if profile.match_.source != "flathub" && profile.match_.method != "override" {
-        if let Some(dir) = installed_flatpak(&app_id, &flatpak_installations(&h.data_home)) {
+        if let Some(dir) = installed_flatpak(&app_id, &installs) {
             return Err(Error::setup(format!(
                 "app ID {} belongs to the Flatpak installed in {}; refusing to share its data \
                  (~/.var/app/{}) and permissions with package {} (match {}/{}). Set \
                  security.flatnix.apps.<name>.appId to use another ID",
                 app_id, dir, app_id, profile.match_.package.name, profile.match_.source, profile.match_.method
             )));
+        }
+    } else if !relaunching {
+        // [+] A Flathub match or an explicit appId shares the Flatpak's
+        // identity by design (security-tradeoffs.md 4.5): said once per
+        // launch (a relaunch is part of the same one).
+        if let Some(n) = same_id_flatpak_notice(&profile, &installs) {
+            crate::warn(&n);
         }
     }
     apply_overrides(&mut ctx, &profile, &h)?;
@@ -963,29 +951,25 @@ fn prepare_full(
 
     let mut session = portal::Session::default();
     // [+] The session proxy lets the app own `<appId>.*`. For an ID only
-    // the package chose, nobody else may own a name there now: that would
-    // let the app talk to (or replace) a host service or another app.
-    // Reserved namespaces are refused when the profile is loaded.
+    // the package chose, nobody else may own a name there now, nor may the
+    // bus start a host program for one: that would let the app talk to (or
+    // replace) a host service or another app. Reserved namespaces are
+    // refused when the profile is loaded. The checks fail closed; with no
+    // session bus to connect to, the launch gets none either.
+    let mut bus_checked = true;
     if !dry && profile.match_.source != "flathub" && profile.match_.method != "override" {
-        if let Some(name) = portal::foreign_name_in_subtree(&mut session, &app_id) {
-            return Err(Error::setup(format!(
-                "app ID {} of package {} (match {}/{}) covers the bus name {}, which another \
-                 program owns; the app could talk to it as its own. Set \
-                 security.flatnix.apps.<name>.appId to use another ID",
-                app_id, profile.match_.package.name, profile.match_.source, profile.match_.method, name
-            )));
-        }
-        // [+] Nor may a host service the bus starts on demand have a name
-        // there: talking to it would start that program, unsandboxed.
-        let dirs = session_service_dirs(&h);
-        if let Some(name) = portal::foreign_activatable_in_subtree(&mut session, &app_id, &dirs) {
-            return Err(Error::setup(format!(
-                "app ID {} of package {} (match {}/{}) covers the bus name {}, which the session \
-                 bus starts as another program; the app could start it and talk to it as its own. \
-                 Set security.flatnix.apps.<name>.appId to use another ID",
-                app_id, profile.match_.package.name, profile.match_.source, profile.match_.method, name
-            )));
-        }
+        let who = format!(
+            "package {} (match {}/{})",
+            profile.match_.package.name, profile.match_.source, profile.match_.method
+        );
+        // The bus's service directories in its own search order
+        // (busconf.rs): /etc/dbus-1/session.conf and what it includes.
+        let dirs = busconf::session_service_dirs(
+            busconf::SESSION_CONFS,
+            &busconf::StandardDirs::from_env(&h.real_rt, &h.data_home),
+        );
+        crate::debug(&format!("session bus service directories: {}", dirs.join(":")));
+        bus_checked = portal::own_id_bus_checks(&mut session, &app_id, &who, &dirs)?;
     }
     let real_rt = h.real_rt.clone();
     let mut usb_portal: Option<bool> = None;
@@ -1634,7 +1618,7 @@ fn prepare_full(
     kf.set_string("Instance", "branch", &profile.flatpak_info.branch);
     kf.set_string("Instance", "arch", &profile.flatpak_info.arch);
     kf.set_string("Instance", "flatpak-version", &profile.flatpak_info.flatpak_version);
-    let session_bus = cli_cfg.as_ref().map_or(true, |c| c.session_bus);
+    let session_bus = cli_cfg.as_ref().map_or(true, |c| c.session_bus) && bus_checked;
     if sockets & SOCKET_SESSION_BUS == 0 && session_bus {
         kf.set_boolean("Instance", "session-bus-proxy", true);
     }
@@ -3547,6 +3531,31 @@ fn apply_overrides(ctx: &mut Context, profile: &Profile, h: &Host) -> Result<()>
         ));
     }
     Ok(())
+}
+
+/// [+] What a profile that a Flathub match or the user's `appId` gave the
+/// ID of a Flatpak installed in one of `dirs` shares with it
+/// (docs/security-tradeoffs.md 4.5), for one warning; None otherwise, and
+/// for an ID that only the package claims (refused at launch instead).
+pub fn same_id_flatpak_notice(profile: &Profile, dirs: &[String]) -> Option<String> {
+    if profile.match_.source != "flathub" && profile.match_.method != "override" {
+        return None;
+    }
+    let id = &profile.app_id;
+    let dir = installed_flatpak(id, dirs)?;
+    // a cli sandbox keeps its data in its own home, not ~/.var/app
+    let data = if profile.cli.is_some() {
+        String::new()
+    } else {
+        format!("~/.var/app/{}, ", id)
+    };
+    Some(format!(
+        "app ID {id} is also the ID of the Flatpak installed in {dir}: the two share {data}\
+         $XDG_RUNTIME_DIR/app/{id}, the portal permissions granted to either and the restrictions \
+         of Flatpak's override files for {id}, and the document portal answers this app's file \
+         access from that Flatpak's permissions. To keep them apart, set \
+         security.flatnix.apps.<name>.appId (docs/security-tradeoffs.md 4.5)"
+    ))
 }
 
 /// The first installation in `dirs` that has app `app_id` deployed.
