@@ -320,6 +320,31 @@ let
     };
   rawWarning = "systemd.user.services.x.Service.ExecStart -> flameshot";
 
+  # docs/security-tradeoffs.md 5.5: a compositor configuration in
+  # xdg.configFile that starts an app by store path, the app installed by
+  # Home Manager or by NixOS (sandboxed) or not at all
+  inherit (pkgs) flameshot;
+  swayConfig = "bindsym Mod4+p exec ${flameshot}/bin/flameshot";
+  rawConfig =
+    extra:
+    nixosWith {
+      imports = [ extra ];
+      security.flatnix.enable = true;
+      home-manager.users.alice.xdg.configFile."sway/config".text = swayConfig;
+    };
+  rawConfigWarning = ''sway/config" -> flameshot'';
+  rawConfigWarnings = sys: lib.filter (lib.hasInfix rawConfigWarning) (alice sys).warnings;
+
+  # docs/security-tradeoffs.md 8.4: copies of a cli tool next to its wrapper
+  cliTool = pkgs.writeShellScriptBin "flatnix-hm-evaltool" "echo tool";
+  cliShadows =
+    extra:
+    lib.filter (lib.hasInfix "comes first on PATH")
+      (nixosWith {
+        imports = [ extra ];
+        security.flatnix.enable = true;
+      }).config.warnings;
+
   # docs/security-tradeoffs.md 1.2: a real host whose lsm= leaves out
   # Landlock, flatnix only in Home Manager (the NixOS side off)
   hmLandlock =
@@ -407,6 +432,65 @@ in
         && count rawWarning (alice (rawUnit "/run/current-system/sw/bin/true")).warnings == 0
       )
       "eval-home-manager-guards: an HM user unit started by store path: ${toString (alice (rawUnit "${pkgs.flameshot}/bin/flameshot")).warnings}";
+    assert lib.assertMsg
+      (
+        builtins.length (
+          rawConfigWarnings (rawConfig {
+            home-manager.users.alice.home.packages = [ flameshot ];
+          })
+        ) == 1
+        &&
+          builtins.length (
+            rawConfigWarnings (rawConfig {
+              environment.systemPackages = [ flameshot ];
+            })
+          ) == 1
+        && builtins.length (rawConfigWarnings (rawConfig { })) == 0
+      )
+      "eval-home-manager-guards: a compositor configuration in xdg.configFile: ${
+        toString
+          (alice (rawConfig {
+            environment.systemPackages = [ flameshot ];
+          })).warnings
+      }";
+    assert lib.assertMsg (
+      count "not\ninstalled in this configuration" (alice (rawConfig { })).warnings == 0
+      &&
+        count "not\ninstalled in this configuration"
+          (alice (nixosWith {
+            security.flatnix.enable = true;
+            home-manager.users.alice.xdg.configFile."sway/config".text =
+              "bindsym Mod4+v exec ${pkgs.vlc}/bin/vlc";
+          })).warnings == 1
+    ) "eval-home-manager-guards: a GUI app referenced by store path and installed nowhere";
+    assert lib.assertMsg (
+      let
+        w = cliShadows {
+          security.flatnix.cli.t.package = cliTool;
+          home-manager.users.alice.home.packages = [ cliTool ];
+        };
+      in
+      builtins.length w == 1
+      && lib.hasInfix "in home-manager.users.alice.home.packages (user alice)" (builtins.head w)
+    ) "eval-home-manager-guards: a copy of a NixOS cli tool in home.packages";
+    assert lib.assertMsg (
+      let
+        w = cliShadows {
+          home-manager.users.alice.security.flatnix.cli.t.package = cliTool;
+          users.users.alice.packages = [ cliTool ];
+        };
+      in
+      builtins.length w == 1 && lib.hasInfix "next to Home Manager's cli wrapper" (builtins.head w)
+    ) "eval-home-manager-guards: a copy of a Home Manager cli tool in users.users.alice.packages";
+    # Home Manager's own cli entry and home.packages: one profile, hiPrio wins
+    assert lib.assertMsg (
+      cliShadows {
+        home-manager.users.alice = {
+          security.flatnix.cli.t.package = cliTool;
+          home.packages = [ cliTool ];
+        };
+      } == [ ]
+    ) "eval-home-manager-guards: a Home Manager cli tool in its own home.packages warns";
     assert lib.assertMsg
       (
         count lsmWarning (hmLandlock { }).config.warnings == 1

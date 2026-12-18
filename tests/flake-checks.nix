@@ -135,6 +135,10 @@ let
             type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything);
             default = { };
           };
+          sessionVariables = lib.mkOption {
+            type = lib.types.attrsOf lib.types.anything;
+            default = { };
+          };
           # the permission manifest (docs/updates.md 2)
           extraBuilderCommands = lib.mkOption {
             type = lib.types.lines;
@@ -1095,6 +1099,20 @@ in
             };
             nix.settings.sandbox = v;
           }).config.warnings;
+      # docs/security-tradeoffs.md 8.4: a copy of the tool in a per-user
+      # profile comes before the system profile on PATH. GUI wrapping is on,
+      # so the copy is a (pass-through) GUI wrapper.
+      shadowWarnings =
+        extra:
+        lib.filter (lib.hasInfix "comes first on PATH")
+          (mkSystem {
+            imports = [ extra ];
+            security.flatnix = {
+              enable = true;
+              cli.tool.package = tool;
+            };
+            users.users.alice.isNormalUser = true;
+          }).config.warnings;
       # nixStore = "all" alone (no daemon) is flagged in the report
       storeAllReport =
         (mkSystem {
@@ -1151,6 +1169,27 @@ in
     assert lib.assertMsg (
       sandboxWarnings true == [ ]
     ) "eval-cli: allowNixDaemon with nix.settings.sandbox = true warns";
+    assert lib.assertMsg
+      (
+        let
+          w = shadowWarnings { users.users.alice.packages = [ tool ]; };
+        in
+        builtins.length w == 1
+        && lib.hasInfix "cli.tool: flatnix-evaltool in users.users.alice.packages (user alice)" (
+          builtins.head w
+        )
+      )
+      "eval-cli: a copy of cli.tool in users.users.alice.packages: ${
+        toString (shadowWarnings {
+          users.users.alice.packages = [ tool ];
+        })
+      }";
+    # the same profile (hiPrio wins), another package, no copy: quiet
+    assert lib.assertMsg (
+      shadowWarnings { environment.systemPackages = [ tool ]; } == [ ]
+      && shadowWarnings { users.users.alice.packages = [ pkgs.hello ]; } == [ ]
+      && shadowWarnings { } == [ ]
+    ) "eval-cli: a cli shadowing warning without a copy before the wrapper on PATH";
     assert lib.assertMsg (lib.hasInfix "CHECK: whole /nix/store" storeAllReport)
       "eval-cli: nixStore = \"all\" without the daemon is not flagged in the report: ${storeAllReport}";
     assert lib.assertMsg (
