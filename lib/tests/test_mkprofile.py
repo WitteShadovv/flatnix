@@ -5606,6 +5606,12 @@ class WaylandClientDetection(unittest.TestCase):
             f"#!/bin/sh\nexport MY_GDK_BACKEND=x11\nexec {prog}\n",
             f'#!/bin/sh\necho "GDK_BACKEND=x11"\nexec {prog}\n',
             f"#!/bin/sh\nexec {prog}\n",
+            # a comment: a whole line, after a command, with no space
+            f"#!/bin/sh\n# export GDK_BACKEND=x11\nexec {prog}\n",
+            f"#!/bin/sh\n  #GDK_BACKEND=x11\nexec {prog}\n",
+            f"#!/bin/sh\nexec {prog} # needs SDL_VIDEODRIVER=x11 on old SDL\n",
+            "#!/bin/sh\nexport GDK_BACKEND=x11 # QT_QPA_PLATFORM=xcb\n"
+            f"export GDK_BACKEND=wayland\nexec {prog}\n",
         ):
             self.assertIsNone(forced(text)[1], text)
         # a binary wrapper: the makeCWrapper command it embeds. --set
