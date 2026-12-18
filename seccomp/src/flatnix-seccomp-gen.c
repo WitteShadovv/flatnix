@@ -256,9 +256,9 @@ export_filter (scmp_filter_ctx seccomp, int out_fd, int pfc)
 
 /* flatnix --no-io-uring: the rules of the stacked filter. io_uring runs
  * operations (opening files, creating sockets, ...) that seccomp cannot
- * see, so argument rules of the filter below it, such as the socket
- * families, do not apply to them. ENOSYS looks like a kernel built
- * without io_uring, which libraries handle best. */
+ * see, so argument rules of the filter below it do not apply to them.
+ * ENOSYS looks like a kernel built without io_uring, which libraries
+ * handle best. */
 static int
 add_no_io_uring_rules (scmp_filter_ctx seccomp)
 {
@@ -273,14 +273,11 @@ add_no_io_uring_rules (scmp_filter_ctx seccomp)
   for (i = 0; i < N_ELEMENTS (io_uring_syscalls); i++)
     {
       r = seccomp_rule_add (seccomp, SCMP_ACT_ERRNO (ENOSYS), io_uring_syscalls[i], 0);
-      /* See setup_seccomp() for the meaning of EFAULT. */
-      if (r == -EFAULT)
-        {
-          if (verbose)
-            fprintf (stderr, "Unable to block syscall %d: syscall not known to libseccomp?\n",
-                     io_uring_syscalls[i]);
-        }
-      else if (r < 0)
+      /* Unlike Flatpak's blocklist, an unknown syscall (EFAULT, see
+       * setup_seccomp()) is an error here: these three rules are the whole
+       * filter, and without them it would allow everything while the
+       * launcher reports io_uring as denied. */
+      if (r < 0)
         return fail ("Failed to block syscall %d: %s", io_uring_syscalls[i], seccomp_strerror (r));
     }
   return 1;
@@ -407,7 +404,9 @@ setup_seccomp (int out_fd, int pfc, const char *arch, unsigned long allowed_pers
     return fail ("Initialize seccomp failed");
 
   /* flatnix --no-io-uring: an arch this filter does not list is decided by
-   * the filter it is stacked on (which kills it unless it allows it). */
+   * the filter it is stacked on, which kills every arch it does not list
+   * (x32 included). ALLOW here only keeps the decision with that filter;
+   * it is not what protects against other arches. */
   if (no_io_uring)
     {
       r = seccomp_attr_set (seccomp, SCMP_FLTATR_ACT_BADARCH, SCMP_ACT_ALLOW);
