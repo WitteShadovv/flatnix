@@ -125,14 +125,56 @@ let
     reportHost = if landlockOldKernel then { landlockOldKernel = kernelVersion; } else null;
   };
 
+  # The Nix daemon's trusted users and sandbox setting, for the warnings of
+  # cli sandboxes with allowNixDaemon (docs/cli-sandbox.md 5.9): nix.conf is
+  # nix.settings, then nix.extraOptions, whose lines win. A `trusted-users`
+  # line there replaces the list, `extra-trusted-users` adds to it, the last
+  # `sandbox` line decides. Files that extraOptions includes are not read.
+  nixSettings = config.nix.settings;
+  nixExtraLines = lib.splitString "\n" (config.nix.extraOptions or "");
+  nixLine =
+    l:
+    builtins.match "[[:space:]]*([A-Za-z-]+)[[:space:]]*=[[:space:]]*([^#]*[^#[:space:]])?[[:space:]]*(#.*)?" l;
+  nixWords = v: lib.filter (w: w != "" && !lib.isList w) (builtins.split "[[:space:]]+" v);
+  nixExtra = lib.filter (m: m != null) (map nixLine nixExtraLines);
+  trustedUsers = lib.foldl' (
+    acc: m:
+    let
+      key = builtins.elemAt m 0;
+      words = nixWords (toString (builtins.elemAt m 1));
+    in
+    if key == "trusted-users" then
+      words
+    else if key == "extra-trusted-users" then
+      acc ++ words
+    else
+      acc
+  ) ((nixSettings.trusted-users or [ ]) ++ (nixSettings.extra-trusted-users or [ ])) nixExtra;
+  nixSandbox = lib.foldl' (
+    acc: m:
+    let
+      v = toString (builtins.elemAt m 1);
+    in
+    if builtins.elemAt m 0 != "sandbox" then
+      acc
+    else if v == "true" then
+      true
+    else if v == "false" then
+      false
+    else
+      v
+  ) (nixSettings.sandbox or true) nixExtra;
+  nixConfigUninspected = lib.filter (
+    l: builtins.match "[[:space:]]*!?include[[:space:]].*" l != null
+  ) nixExtraLines;
+
   # security.flatnix.cli.* (docs/cli-sandbox.md)
   cliGlue = import ./cli.nix {
     inherit lib pkgs glue;
     inherit (cfg) cli;
     defaultShell = cfg.cliShell.default;
     nixPackage = config.nix.package;
-    trustedUsers = config.nix.settings.trusted-users or [ ];
-    nixSandbox = config.nix.settings.sandbox or true;
+    inherit trustedUsers nixSandbox nixConfigUninspected;
   };
   cliEnabled = cliGlue.wrapped != { };
 

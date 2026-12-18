@@ -833,8 +833,15 @@ in
               package = tool;
               network = true;
             };
+            # the default: the tool is an untrusted client (a proxy), so a
+            # trusted user is no warning
             dev = {
               allowNixDaemon = true;
+            };
+            # the daemon with the user's own trust
+            devi = {
+              allowNixDaemon = true;
+              nixDaemonTrust = "inherit";
             };
             # the built-in protection turned off: no warning (the report
             # flags it)
@@ -845,6 +852,56 @@ in
         nix.settings.trusted-users = [
           "root"
           "alice"
+        ];
+      };
+      devWrapper = lib.findFirst (
+        x: (x.flatnixCli.name or null) == "dev"
+      ) null c.environment.systemPackages;
+      deviWrapper = lib.findFirst (
+        x: (x.flatnixCli.name or null) == "devi"
+      ) null c.environment.systemPackages;
+      # allowNixDaemon with nixDaemonTrust = "inherit": who is trusted, from
+      # every setting the module can read (nix.settings and nix.extraOptions)
+      trustWarnings =
+        nixCfg:
+        lib.filter (lib.hasInfix "trusted")
+          (mkSystem {
+            security.flatnix = {
+              enable = true;
+              cli.d = {
+                allowNixDaemon = true;
+                nixDaemonTrust = "inherit";
+              };
+            };
+            nix = nixCfg;
+          }).config.warnings;
+      # the same with the default trust: never a trusted-user warning
+      untrustedWarnings =
+        nixCfg:
+        lib.filter (lib.hasInfix "trusted-users")
+          (mkSystem {
+            security.flatnix = {
+              enable = true;
+              cli.d.allowNixDaemon = true;
+            };
+            nix = nixCfg;
+          }).config.warnings;
+      extraOptionWarnings =
+        text:
+        lib.filter (lib.hasPrefix "security.flatnix.cli")
+          (mkSystem {
+            security.flatnix = {
+              enable = true;
+              cli.d.allowNixDaemon = true;
+            };
+            nix.extraOptions = text;
+          }).config.warnings;
+      hmDaemon = lib.evalModules {
+        specialArgs = { inherit pkgs; };
+        modules = [
+          self.homeManagerModules.default
+          hmStubOptions
+          { security.flatnix.cli.d.allowNixDaemon = true; }
         ];
       };
       c = sys.config;
@@ -912,6 +969,70 @@ in
     assert lib.assertMsg (shell != null) "eval-cli: flatnix-shell is not installed";
     assert lib.assertMsg (builtins.length cliWarnings == 3)
       "eval-cli: want 3 cli warnings (daemon, offline daemon, trusted users), got ${toString cliWarnings}";
+    # docs/cli-sandbox.md 5.9: the trusted-user warning names the entries
+    # with nixDaemonTrust = "inherit" only; the default entry goes through
+    # the untrusted proxy
+    assert lib.assertMsg
+      (
+        let
+          w = lib.filter (lib.hasInfix "trusted-users") cliWarnings;
+        in
+        builtins.length w == 1
+        && lib.hasInfix "devi" (builtins.head w)
+        && !(lib.hasInfix "dev," (builtins.head w))
+      )
+      "eval-cli: the trusted-user warning does not name exactly the inherit entry: ${toString cliWarnings}";
+    assert lib.assertMsg (
+      devWrapper.flatnix.cli.nixDaemonTrust == "untrusted"
+      && lib.hasSuffix "/bin/nix" devWrapper.flatnix.cli.nixDaemonNix
+      && deviWrapper.flatnix.cli.nixDaemonTrust == "inherit"
+    ) "eval-cli: the wrappers do not carry nixDaemonTrust and the Nix of the proxy";
+    assert lib.assertMsg (
+      trustWarnings { settings.extra-trusted-users = [ "bob" ]; } != [ ]
+      && lib.hasInfix "bob" (
+        builtins.head (trustWarnings {
+          settings.extra-trusted-users = [ "bob" ];
+        })
+      )
+    ) "eval-cli: nix.settings.extra-trusted-users is not inspected";
+    assert lib.assertMsg (
+      lib.hasInfix "carol" (
+        toString (trustWarnings {
+          extraOptions = "trusted-users = root carol # x";
+        })
+      )
+      && lib.hasInfix "dave" (
+        toString (trustWarnings {
+          extraOptions = "  extra-trusted-users =  dave\n";
+        })
+      )
+    ) "eval-cli: trusted users in nix.extraOptions are not inspected";
+    assert lib.assertMsg (
+      trustWarnings { } == [ ] && trustWarnings { extraOptions = "trusted-users = root"; } == [ ]
+    ) "eval-cli: a trusted-user warning without a trusted user";
+    assert lib.assertMsg (
+      untrustedWarnings {
+        settings.trusted-users = [
+          "root"
+          "alice"
+        ];
+      } == [ ]
+      && untrustedWarnings { extraOptions = "extra-trusted-users = alice"; } == [ ]
+    ) "eval-cli: the default (untrusted) trust warns about trusted users";
+    assert lib.assertMsg (lib.any (lib.hasInfix "nix.settings.sandbox is false") (
+      extraOptionWarnings "sandbox = false"
+    )) "eval-cli: sandbox = false in nix.extraOptions does not warn";
+    assert lib.assertMsg (lib.any (lib.hasInfix "not inspected") (
+      extraOptionWarnings "!include /etc/nix/extra.conf"
+    )) "eval-cli: an include in nix.extraOptions is not reported as not inspected";
+    assert lib.assertMsg (
+      extraOptionWarnings "sandbox = true\nkeep-outputs = true" == extraOptionWarnings ""
+    ) "eval-cli: harmless nix.extraOptions warn";
+    # Home Manager cannot see the daemon's settings: the launcher asks the
+    # daemon at each launch instead of an unconditional warning
+    assert lib.assertMsg (
+      !(lib.any (lib.hasInfix "trusted-users") hmDaemon.config.warnings)
+    ) "eval-cli: Home Manager still warns about trusted users unconditionally";
     # protectHostExecuted: the documented default, not a warning
     assert lib.assertMsg (
       c.security.flatnix.cli.tool.protectHostExecuted == import ../lib/cli-host-executed.nix

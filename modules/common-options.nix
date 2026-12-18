@@ -700,10 +700,31 @@ let
             targets; a `netrc` only you or root can read stays out) and the
             whole store, and put Nix on `PATH`: `nix build` and
             `nix develop` work inside, with the host's settings.
-            The tool can then build and realise arbitrary derivations, the
-            daemon fetches from the network even when `network` is false,
-            and if you are in `nix.settings.trusted-users` this grant is
-            equivalent to root.
+            The tool can then build and realise arbitrary derivations, and
+            the daemon fetches from the network even when `network` is
+            false. The tool reaches the daemon as an untrusted client (see
+            `nixDaemonTrust`).
+          '';
+        };
+        nixDaemonTrust = mkOption {
+          type = types.enum [
+            "untrusted"
+            "inherit"
+          ];
+          default = "untrusted";
+          description = ''
+            How the tool reaches the Nix daemon with `allowNixDaemon`.
+            `"untrusted"`: through a per-launch `nix daemon --force-untrusted`
+            from Nix's package, so the daemon treats the tool as an
+            untrusted client even when you are in
+            `nix.settings.trusted-users`. Restricted settings such as
+            `substituters` and `sandbox` from the tool are ignored, and
+            unsigned imports are refused. If Nix cannot run that proxy
+            (checked at build time), the tool gets the daemon socket itself,
+            and each launch warns when you are a trusted user.
+            `"inherit"`: the daemon socket itself, with your own trust. If
+            you are a trusted user, the tool is then equivalent to root.
+            Each launch warns when that is the case.
           '';
         };
         allowSshAgent = mkOption {
