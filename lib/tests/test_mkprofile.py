@@ -5526,6 +5526,80 @@ class WaylandClientDetection(unittest.TestCase):
         self.assertEqual(s.x11_client([prog]), ([prog, tk], "XOpenDisplay"))
         self.assertNotIn(glx, s._imports)
 
+    def test_x11_forced_by_wrapper(self):
+        """A wrapper that sets a toolkit's backend variable to X11 only
+        (wayland-only.md 2.6, "X11 forced by a wrapper"): the program it
+        runs uses X11 whatever Wayland code it carries."""
+        prog = self.put("a-app/libexec/app", _elf64(rodata=b"\0xdg_wm_base\0"))
+
+        def forced(text, name="w"):
+            w = self.put(f"{name}-wrap/bin/app", text.encode())
+            return D.ExecScanner(store=self.store).x11_forced([w])
+
+        # makeShellWrapper's --set, a hand-written export, a prefix assignment
+        for text, setting in (
+            (
+                f'#!/bin/sh\nexport SDL_VIDEODRIVER=\'x11\'\nexec -a "$0" "{prog}" "$@"\n',
+                "SDL_VIDEODRIVER=x11",
+            ),
+            (f'#!/bin/sh\nexport GDK_BACKEND=x11\nexec {prog} "$@"\n', "GDK_BACKEND=x11"),
+            (f'#!/bin/sh\nQT_QPA_PLATFORM=xcb exec "{prog}" "$@"\n', "QT_QPA_PLATFORM=xcb"),
+            (
+                f'#!/bin/sh\nexport QT_QPA_PLATFORM="xcb:nomitshm"\nexec {prog}\n',
+                "QT_QPA_PLATFORM=xcb:nomitshm",
+            ),
+            (f"#!/bin/sh\nexport SDL_VIDEO_DRIVER=X11\nexec {prog}\n", "SDL_VIDEO_DRIVER=X11"),
+        ):
+            got = forced(text)
+            self.assertIsNotNone(got, text)
+            chain, setter, var, value = got
+            self.assertEqual((f"{var}={value}", chain[-1]), (setting, prog), text)
+            self.assertEqual(setter, chain[0], text)
+        # not forced: a default the environment overrides, a list with
+        # another backend, another value, an unset, a later override, a
+        # name inside another word or a quoted string
+        for text in (
+            f"#!/bin/sh\nexport SDL_VIDEODRIVER=${{SDL_VIDEODRIVER-'x11'}}\nexec {prog}\n",
+            f"#!/bin/sh\nexport SDL_VIDEODRIVER=${{SDL_VIDEODRIVER:-x11}}\nexec {prog}\n",
+            f"#!/bin/sh\nexport SDL_VIDEODRIVER='wayland,x11'\nexec {prog}\n",
+            f"#!/bin/sh\nexport QT_QPA_PLATFORM='wayland;xcb'\nexec {prog}\n",
+            f"#!/bin/sh\nexport GDK_BACKEND=wayland\nexec {prog}\n",
+            f"#!/bin/sh\nexport GDK_BACKEND=$X\nexec {prog}\n",
+            f"#!/bin/sh\nexport GDK_BACKEND=x11\nunset GDK_BACKEND\nexec {prog}\n",
+            f"#!/bin/sh\nexport GDK_BACKEND=x11\nexport GDK_BACKEND=wayland\nexec {prog}\n",
+            f"#!/bin/sh\nexport MY_GDK_BACKEND=x11\nexec {prog}\n",
+            f'#!/bin/sh\necho "GDK_BACKEND=x11"\nexec {prog}\n',
+            f"#!/bin/sh\nexec {prog}\n",
+        ):
+            self.assertIsNone(forced(text), text)
+        # a binary wrapper: the makeCWrapper command it embeds (--set, not
+        # --set-default)
+        img = (
+            f"\0{prog}\0\nmakeCWrapper '{prog}' \\\n    --set 'QT_QPA_PLATFORM' 'xcb'\n"
+        ).encode()
+        w = self.put("b-wrap/bin/app", _elf64(other=img))
+        got = D.ExecScanner(store=self.store).x11_forced([w])
+        self.assertEqual(got, ([w, prog], w, "QT_QPA_PLATFORM", "xcb"))
+        img = img.replace(b"--set ", b"--set-default ")
+        w = self.put("c-wrap/bin/app", _elf64(other=img))
+        self.assertIsNone(D.ExecScanner(store=self.store).x11_forced([w]))
+        # through a chain of wrappers: the outer setting reaches the
+        # program unless an inner wrapper sets the variable again
+        inner = self.put("d-wrap/bin/inner", f"#!/bin/sh\nexec {prog}\n".encode())
+        outer = f"#!/bin/sh\nexport SDL_VIDEODRIVER=x11\nexec {inner}\n"
+        got = forced(outer, "e")
+        self.assertEqual(got[0][1:], [inner, prog])
+        # the program that sets it (the report names it): the outer wrapper
+        self.assertEqual(got[1], got[0][0])
+        self.assertEqual(got[0][0], self.store + "e-wrap/bin/app")
+        inner2 = self.put(
+            "f-wrap/bin/inner", f"#!/bin/sh\nexport SDL_VIDEODRIVER=wayland\nexec {prog}\n".encode()
+        )
+        self.assertIsNone(forced(f"#!/bin/sh\nexport SDL_VIDEODRIVER=x11\nexec {inner2}\n", "g"))
+        s = D.ExecScanner(store=self.store)
+        self.assertIsNone(s.x11_forced([prog]))
+        self.assertIsNone(s.x11_forced([]))
+
     def test_fallback_applies(self):
         f = C.x11_fallback_applies
         P = C.parse_finish_args

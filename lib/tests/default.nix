@@ -1024,6 +1024,36 @@ let
           exec = "fake-x11binnamed";
         }
       );
+  # Wrappers around fakeXdgWin's program (Wayland window code) that select
+  # a toolkit's display backend: one that sets SDL_VIDEODRIVER=x11 (a
+  # script, as nixpkgs' ppsspp does) and one that sets QT_QPA_PLATFORM=xcb
+  # (a binary wrapper) force X11 whatever Wayland code the program has;
+  # an X11 default the environment can override (--set-default) and a list
+  # that names Wayland too do not
+  x11BackendWrap =
+    name: id: wrapper: args:
+    pkgs.runCommand "${name}-1.0" { nativeBuildInputs = [ wrapper ]; } (
+      ''
+        mkdir -p $out/bin
+        makeWrapper ${fakeXdgWin}/libexec/fake-xdgwin $out/bin/${name} ${args}
+      ''
+      + desktop {
+        inherit id;
+        exec = name;
+      }
+    );
+  fakeX11Forced =
+    x11BackendWrap "fake-x11forced" "io.example.X11Forced" pkgs.makeWrapper
+      "--set SDL_VIDEODRIVER x11";
+  fakeX11ForcedBin =
+    x11BackendWrap "fake-x11forcedbin" "io.example.X11ForcedBin" pkgs.makeBinaryWrapper
+      "--set QT_QPA_PLATFORM xcb";
+  fakeX11DefaultOnly =
+    x11BackendWrap "fake-x11default" "io.example.X11Default" pkgs.makeWrapper
+      "--set-default GDK_BACKEND x11";
+  fakeX11OrWayland =
+    x11BackendWrap "fake-x11orwayland" "io.example.X11OrWayland" pkgs.makeWrapper
+      "--set SDL_VIDEODRIVER wayland,x11";
   fakeDlopenWin = smallProg {
     pname = "fake-dlopenwin";
     id = "io.example.DlopenWin";
@@ -2790,6 +2820,89 @@ let
             };
           };
         };
+    # A wrapper that forces an X11 backend (SDL_VIDEODRIVER=x11): X11 kept
+    # although the program it runs has Wayland window code
+    x11-detect-forced = check "x11-detect-forced" (wxWrap fakeX11Forced { }) fakeX11Forced {
+      decision = "wrapped";
+      groups."io.example.X11Forced" = {
+        context.sockets = [
+          "wayland"
+          "x11"
+        ];
+        options.x11 = "flatpak";
+        x11 = {
+          mode = "wayland-preferred";
+          effective = "flatpak";
+          action = "kept-x11-client";
+          detection = {
+            found = true;
+            x11 = {
+              evidence = "bin/fake-x11forced -> fake-xdgwin-1.0/libexec/fake-xdgwin";
+              program = "bin/fake-x11forced";
+              symbol = null;
+              setting = "SDL_VIDEODRIVER=x11";
+            };
+          };
+        };
+      };
+    };
+    # ... also set by a binary wrapper (QT_QPA_PLATFORM=xcb)
+    x11-detect-forced-binwrapper =
+      check "x11-detect-forced-binwrapper" (wxWrap fakeX11ForcedBin { }) fakeX11ForcedBin
+        {
+          decision = "wrapped";
+          groups."io.example.X11ForcedBin" = {
+            context.sockets = [
+              "wayland"
+              "x11"
+            ];
+            x11 = {
+              action = "kept-x11-client";
+              detection.x11 = {
+                program = "bin/fake-x11forcedbin";
+                setting = "QT_QPA_PLATFORM=xcb";
+              };
+            };
+          };
+        };
+    # ... but not an X11 default (--set-default: the session's environment
+    # decides) or a list that names Wayland as well
+    x11-detect-forced-default =
+      check "x11-detect-forced-default" (wxWrap fakeX11DefaultOnly { }) fakeX11DefaultOnly
+        {
+          decision = "wrapped";
+          groups."io.example.X11Default" = {
+            context.sockets = [
+              "fallback-x11"
+              "wayland"
+            ];
+            x11 = {
+              action = "fallback";
+              detection = {
+                found = true;
+                x11 = null;
+              };
+            };
+          };
+        };
+    x11-detect-forced-list =
+      check "x11-detect-forced-list" (wxWrap fakeX11OrWayland { }) fakeX11OrWayland
+        {
+          decision = "wrapped";
+          groups."io.example.X11OrWayland" = {
+            context.sockets = [
+              "fallback-x11"
+              "wayland"
+            ];
+            x11 = {
+              action = "fallback";
+              detection = {
+                found = true;
+                x11 = null;
+              };
+            };
+          };
+        };
     x11-detect-incomplete = check "x11-detect-incomplete" (wxWrap fakeX11Deep { }) fakeX11Deep {
       decision = "wrapped";
       groups."io.example.X11Deep" = {
@@ -2868,12 +2981,14 @@ let
             {
               overrides = {
                 fake-x11client = wx;
+                fake-x11forced = wx;
                 fake-x11linked = wx;
                 fake-xdgwin = wx;
               };
             }
             [
               fakeX11Client
+              fakeX11Forced
               fakeX11Linked
               fakeXdgWin
             ];
@@ -2881,6 +2996,7 @@ let
       pkgs.runCommand "flatnix-lib-x11-detect-report" { } ''
         cat ${r}/report.txt
         grep "io.example.X11Client" ${r}/report.txt | grep -qF 'CHECK: X11 kept: bin/fake-x11client uses X11 (imports XOpenDisplay) and has no Wayland client code'
+        grep "io.example.X11Forced" ${r}/report.txt | grep -qF 'CHECK: X11 kept: bin/fake-x11forced sets SDL_VIDEODRIVER=x11, which selects X11 whatever Wayland code the app has'
         grep "io.example.X11Linked" ${r}/report.txt | grep -qF 'CHECK: X11 removed (wayland-preferred): no Wayland window code found, but no X11-only evidence either; if the app shows no window, set apps.<name>.x11 = "flatpak"'
         grep "org.flatnix.fake-xdgwin" ${r}/report.txt | grep -qF 'CHECK: x11 -> fallback-x11 (wayland-preferred): the app declared X11 next to Wayland and gets no X11 while Wayland is available (Wayland client support: fake-xdgwin-1.0/lib/libfake-xdgwin.so)'
         if grep "org.flatnix.fake-xdgwin" ${r}/report.txt | grep -qF "X11 kept"; then exit 1; fi
