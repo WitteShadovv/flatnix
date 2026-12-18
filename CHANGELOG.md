@@ -207,6 +207,17 @@ The first release (v1). Everything below is new.
   automatically, and a missing `CHECK` proves nothing
   ([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
   1.3 now also says that the multiarch filter allows `modify_ldt`.
+- `security.flatnix.hardening.ioUring` (`"allow"` by default, as Flatpak),
+  with `apps.<name>.ioUring` and `cli.<name>.ioUring`. With `"deny"` a
+  second, flatnix-only seccomp filter (`stacked/no-io-uring.bpf`) is
+  stacked on Flatpak's unchanged one, so `io_uring_setup`,
+  `io_uring_enter` and `io_uring_register` return `ENOSYS`, also for the
+  32-bit ABI of the `multiarch` filter and in Spawn sub-sandboxes. seccomp
+  cannot inspect operations submitted through io_uring, so argument rules
+  do not apply to them. Programs that need
+  io_uring and have no fallback fail; the report marks each sandbox with a
+  `NOTE`
+  ([security-tradeoffs.md 1.5](docs/security-tradeoffs.md#15-io_uring-hardeningiouring)).
 - Opt-in `apps.<name>.allowUserNamespaces` for apps that build their own
   namespace sandbox, such as Gecko-based browsers
   ([Firefox-based browsers](docs/apps.md#firefox-based-browsers)). It is

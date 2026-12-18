@@ -70,9 +70,13 @@ runCommand "flatnix-seccomp-sanitizers"
       run 0 --arch ${arch} "''${args[@]}" -o "$name.bpf"
       cmp "$name.bpf" "$f" || { echo "$name.bpf differs from the normal build's"; fail=1; }
     done
+    # the stacked filter of hardening.ioUring = "deny"
+    run 0 --arch ${arch} --no-io-uring -o no-io-uring.bpf
+    cmp no-io-uring.bpf ${flatnix-seccomp-filters}/stacked/no-io-uring.bpf || { echo "no-io-uring.bpf differs from the normal build's"; fail=1; }
+    run 2 --no-io-uring --multiarch -o x
     for a in x86_64 i386 aarch64 arm none; do
       for extra in "" --personality-linux32 --pfc -v "--devel --multiarch --bluetooth --canbus --userns --pfc -v" \
-        "--devel --multiarch --bluetooth --canbus --nsnomount --pfc -v"; do
+        "--devel --multiarch --bluetooth --canbus --nsnomount --pfc -v" "--no-io-uring --pfc -v" --no-io-uring; do
         # shellcheck disable=SC2086
         run 0 --arch "$a" $extra -o x
       done

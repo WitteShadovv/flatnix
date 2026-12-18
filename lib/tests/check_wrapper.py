@@ -277,7 +277,7 @@ else:
             )
         # manifest group fields of the engine detection (docs/spawn.md 6.5);
         # null in the expectation: absent
-        for k in ("chromiumKind", "gecko", "userNamespaces", "userNamespacesWithheld"):
+        for k in ("chromiumKind", "gecko", "userNamespaces", "userNamespacesWithheld", "ioUring"):
             if k in ex and g.get(k) != ex[k]:
                 err(f"{app_id}: manifest {k} {g.get(k)} != {ex[k]}")
         for want in ex.get("closureIncludes", []):

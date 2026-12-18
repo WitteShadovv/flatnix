@@ -399,8 +399,10 @@ probes = {
     "netns_uring_nl_netfilter": lambda: in_new_netns(
         lambda: uring_socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_NETFILTER)
     ),
-    # io_uring (refused with ENOSYS by the flatnix-only variants; NULL
-    # parameters and fd -1, so the kernel's own error when permitted)
+    # io_uring (refused with ENOSYS by the flatnix-only variants and under
+    # the stacked stacked/no-io-uring.bpf of hardening.ioUring = "deny";
+    # NULL parameters and fd -1, so the kernel's own error when permitted
+    # and no ring is ever set up)
     "io_uring_setup": lambda: sc("io_uring_setup", 1, 0),
     "io_uring_enter": lambda: sc("io_uring_enter", -1, 0, 0, 0, 0, 0),
     "io_uring_register": lambda: sc("io_uring_register", -1, 0, 0, 0),

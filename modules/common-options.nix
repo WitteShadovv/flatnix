@@ -714,6 +714,15 @@ let
             every key in it, for any host, while it runs.
           '';
         };
+        ioUring = mkOption {
+          type = types.nullOr ioUringType;
+          default = null;
+          example = "allow";
+          description = ''
+            io_uring for this tool (see `security.flatnix.hardening.ioUring`);
+            `null` uses the global value.
+          '';
+        };
         allowUserNamespaces = mkOption {
           type = types.bool;
           default = false;
@@ -748,6 +757,10 @@ let
     "auto"
     "require"
     "off"
+  ];
+  ioUringType = types.enum [
+    "allow"
+    "deny"
   ];
 
   appType = types.submodule (
@@ -899,6 +912,16 @@ let
           description = ''
             Landlock IPC scoping for this entry (see
             `security.flatnix.landlock`); `null` uses the global value.
+          '';
+        };
+        ioUring = mkOption {
+          type = types.nullOr ioUringType;
+          default = null;
+          example = "allow";
+          description = ''
+            io_uring for this entry (see `security.flatnix.hardening.ioUring`);
+            `null` uses the global value. Its Spawn sub-sandboxes get the
+            same setting.
           '';
         };
         dynamicLauncher = mkOption {
@@ -1129,7 +1152,7 @@ in
     seccompFilters = mkOption (
       {
         type = types.package;
-        description = "Pre-generated seccomp BPF filters: the 16 Flatpak variants, and the same 16 with flatnix's `userns` and `nsnomount` flags (48 files).";
+        description = "Pre-generated seccomp BPF filters: the 16 Flatpak variants, and the same 16 with flatnix's `userns` and `nsnomount` flags (48 files), and the stacked `stacked/no-io-uring.bpf` of `hardening.ioUring`.";
       }
       // (
         if inherit' then
@@ -1443,6 +1466,35 @@ in
         '';
       }
       // dflt [ "hardening" "readOnlyRoot" ] true null
+    );
+
+    hardening.ioUring = mkOption (
+      {
+        type = ioUringType;
+        example = "deny";
+        description = ''
+          io_uring in the sandboxes (docs/security-tradeoffs.md 1.5). seccomp
+          cannot inspect the operations an app submits through io_uring, so
+          the argument rules of Flatpak's filter do not apply to them.
+
+          `allow`: as Flatpak, which does not filter io_uring.
+
+          `deny`: a second, flatnix-only seccomp filter is stacked on top of
+          Flatpak's (unchanged) one, so `io_uring_setup`, `io_uring_enter`
+          and `io_uring_register` return `ENOSYS`, as on a kernel built
+          without io_uring. Most programs fall back to other I/O. Programs
+          that need io_uring fail (QEMU with `aio=io_uring`, some databases
+          and storage tools). Applies to apps, command-line sandboxes and
+          their Spawn sub-sandboxes; the report marks each sandbox with a
+          `NOTE`. Per app: `apps.<name>.ioUring`; per tool:
+          `cli.<name>.ioUring`.
+
+          Recommended: `deny`, or the host-wide sysctl
+          `boot.kernel.sysctl."kernel.io_uring_disabled" = 2`, which turns
+          io_uring off for every process on the machine.
+        '';
+      }
+      // dflt [ "hardening" "ioUring" ] "allow" null
     );
 
     wayland.securityContext = mkOption (

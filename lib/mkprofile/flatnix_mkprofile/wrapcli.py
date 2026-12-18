@@ -240,6 +240,9 @@ def plan(spec, graph):
     else:
         default = [shell]
     defaults = spec["profileDefaults"]
+    io_uring = (defaults.get("options") or {}).get("ioUring") or "allow"
+    if io_uring not in ("allow", "deny"):
+        raise BuildError(f"options.ioUring: {io_uring!r} is not one of allow, deny")
     pkgm = {"name": pkg["name"] if pkg else "flatnix-cli-" + name, "outputs": {}}
     if pkg:
         for k in ("pname", "version"):
@@ -287,6 +290,9 @@ def plan(spec, graph):
             "hostTheming": False,
             # Landlock IPC scoping as for apps (security.flatnix.landlock)
             "landlock": (defaults.get("options") or {}).get("landlock", "auto"),
+            # the stacked no-io-uring.bpf (hardening.ioUring or
+            # cli.<name>.ioUring; docs/security-tradeoffs.md 1.5); absent = allow
+            **({"ioUring": "deny"} if io_uring == "deny" else {}),
         },
         "cli": {
             "name": name,
