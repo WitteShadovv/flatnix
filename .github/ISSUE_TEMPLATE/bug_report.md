@@ -16,7 +16,8 @@ labels: bug
 
 ### Setup
 
-- flatnix commit:
+- flatnix commit (`nix flake metadata --json | jq -r .locks.nodes.flatnix.locked.rev` in your configuration's flake):
+- `flatnix-run --version` (`flatnix-run` is the program on the `exec` line of a wrapped app's script):
 - nixpkgs revision:
 - NixOS or Home Manager (standalone?), architecture:
 - Desktop or compositor, and xdg-desktop-portal backends:

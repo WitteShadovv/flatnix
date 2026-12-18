@@ -43,6 +43,7 @@ Flags follow in parentheses. Lines marked `CHECK` need a look; lines marked
 | `CHECK: unknown app sandboxed with the strict profile (no network, no bus names, no host files)` | No Flathub match, so the app has the strict profile. | Grant what it needs with `apps.<name>.permissions`, or exclude it. If your configuration wrote this launcher, list its package in `security.flatnix.userLaunchers`. |
 | `CHECK: possible Flathub match <appIds>` | A Flathub entry may fit, but flatnix never adopts a guess. | Add an alias, or set `apps.<name>.appId`. |
 | `CHECK: host-escape grants not applied: <grants>` | Flathub grants that flatnix does not take from the database ([What a package can claim](flatpak-comparison.md#what-a-package-can-claim)). | Grant them with `apps.<name>.permissions` if you want Flatpak's behaviour for this app. |
+| `CHECK: tray names kept from the dropped wildcards: <names>` | A dropped wildcard such as `org.kde.*=own` covered the tray names; flatnix keeps those ([security-tradeoffs.md 4.3](security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub)). | Nothing if the tray icon shows. Otherwise find the refused name ([An app fails when it asks for a bus name](#an-app-fails-when-it-asks-for-a-bus-name)) and grant that exact name. |
 | `NOTE: broad Flathub filesystem grant: <grants>` | The app keeps a `filesystems=home`, `host`, `host-os` or `host-root` grant of its Flathub entry. flatnix applies these as Flatpak does. | Narrow it with `apps.<name>.permissions = [ "--nofilesystem=host" ]` if the app does not need it. |
 | `CHECK: writable home grant added by apps.<name>...` | A writable grant into your home directory that your configuration added. | See [Sharing data with unsandboxed programs](configuration.md#sharing-data-with-unsandboxed-programs). |
 | `CHECK: runtime-directory grant added by apps.<name>...` | A grant into `$XDG_RUNTIME_DIR` that your configuration added, read-only ones included. | The same. |
@@ -124,6 +125,19 @@ First check the app's line in the report. Then try a temporary override:
 2. If that does not help, set `apps.<name>.enable = false` to confirm that
    the sandbox is the cause.
 
+Common symptoms and the grant that usually fixes them:
+
+| Symptom | Grant or fix |
+|---|---|
+| A file you name on the command line is not found | `--filesystem=<dir>`, or open the file through the app's desktop entry or its file chooser. The `bin/` wrappers pass arguments unchanged; only desktop entries forward files through the document portal. |
+| No network | `--share=network` |
+| No sound | `--socket=pulseaudio` |
+| No tray icon, or a missing D-Bus service | Find the name with `FLATNIX_LOG_DBUS=session <app>`, then `--talk-name=<name>`. |
+| Cannot save to `~/Downloads` | `--filesystem=xdg-download` |
+
+If none of this helps, open an issue with the
+[bug report template](../.github/ISSUE_TEMPLATE/bug_report.md).
+
 A single-instance app, such as Firefox, that is already running receives a
 new launch's arguments over D-Bus. The new launch then exits 0 at once
 while the first instance keeps running, as with Flatpak.
@@ -148,6 +162,14 @@ place of the PID. Such an app often fails only when a tray is running,
 because it first checks for a StatusNotifierWatcher on the bus. Flathub
 builds of these apps either grant the name or are patched to use a name
 under the app ID.
+
+Some Flathub entries grant the tray with `--own-name=org.kde.*`. flatnix
+does not take that grant, because `org.kde.*` covers KWin and Plasma, but
+keeps the tray names it covers: `org.kde.StatusNotifierWatcher` (talk) and
+`org.kde.StatusNotifierItem-2-1` to `org.kde.StatusNotifierItem-2-4`
+(own). The report lists them. A tray item that a second process of the app
+registers carries that process's PID and is still refused; grant its exact
+name as below.
 
 To find the name, run the app with the proxy's log and look for the refused
 request:
@@ -207,8 +229,19 @@ $ cat $(command -v gnome-text-editor)
 exec /nix/store/...-flatnix-run-.../bin/flatnix-run --profile /nix/store/.../share/flatnix/org.gnome.TextEditor.profile.json -- /nix/store/...-gnome-text-editor-.../bin/gnome-text-editor "$@"
 ```
 
+The modules install the `flatnix` command for inspecting installed apps:
+
+```sh
+flatnix list                                         # the flatnix apps installed for you
+flatnix info org.gnome.TextEditor                    # ref, package, profile path
+flatnix info org.gnome.TextEditor --show-permissions # as flatpak info --show-permissions prints them
+flatnix info org.gnome.TextEditor --file-access ~/Documents  # hidden, read-only or read-write
+flatnix report                                       # the report of the installed configuration
+```
+
 The launcher, `flatnix-run`, is the program named on the `exec` line. It is
-not installed on `PATH`; to call it, take it from the script:
+not installed on `PATH`; for the commands below that call it, take it from
+the script:
 
 ```sh
 alias flatnix-run="$(awk '$1 == "exec" {print $2}' "$(command -v gnome-text-editor)")"
@@ -229,12 +262,6 @@ FLATNIX_LOG_DBUS=session,system,a11y gnome-text-editor
 
 # validate a profile
 flatnix-run --check-profile "$P"
-
-# the effective permissions, as flatpak info --show-permissions prints them
-flatnix-run --show-permissions org.gnome.TextEditor
-
-# can the app reach a host path? (hidden, read-only or read-write)
-flatnix-run --file-access ~/Documents org.gnome.TextEditor
 
 # why the build chose those permissions (Flathub match, layers, dropped grants)
 jq '.match, .permissions' "$P"
@@ -292,6 +319,12 @@ Both commands look the app ID up as `flatnix/<appId>.profile.json` in
 `share/flatnix` into the system and per-user profiles for this.
 `--profile "$P"` names a profile directly, which you need when two
 installed packages carry the same app ID. Both commands only read files.
+
+`flatnix info <appId> --show-permissions` and `--file-access <path>`, and
+the `flatpak` shim's `flatpak info --show-permissions` and
+`--file-access=<path>` for a flatnix app, print the same answers. They find
+the app in the app index (`/etc/flatnix/apps.json`), as the shim's
+`flatpak run` does; `flatnix info` then also looks in `$XDG_DATA_DIRS`.
 
 ## Comparing with Flatpak
 

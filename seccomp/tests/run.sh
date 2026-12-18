@@ -14,6 +14,10 @@
 # and compares every probe against the result expected from Flatpak's rules
 # (allowed probes must match an unfiltered bwrap baseline run).
 #
+# Optional (x86_64): FLATNIX_SECCOMP_PROBE32=<static i386 probe, probe32.nix>
+# also probes the i386 ABI under every *multiarch*.bpf (`int $0x80`), and
+# checks that its verdicts are those of the x86_64 probe for the same filter.
+#
 # Optional: FLATNIX_COMPARE_APP=<installed flatpak app id> additionally runs
 # compare-with-flatpak.sh, checking byte-for-byte equality with the BPF that
 # the host's `flatpak run` hands to bwrap.
@@ -69,6 +73,10 @@ nsnomount_allowed=(clone_CLONE_NEWUSER unshare_NEWUSER chroot)
 # (the unfiltered baseline) or blocked with EPERM.
 ns_probes=(ns_mount ns_umount2 ns_pivot_root ns_chroot)
 nsnomount_ns_allowed=(ns_chroot)
+# What probe32.c probes through the i386 ABI, and the x86_64 results of the
+# same probes per filter ("<filter>:<probe>").
+probe32_names=(ns_mount ns_umount2 ns_pivot_root unshare_NEWUSER clone3 ioctl_TIOCSTI ioctl_TIOCLINUX)
+declare -A x64=()
 
 for f in "$filters"/*.bpf; do
   name=$(basename "$f" .bpf)
@@ -119,8 +127,56 @@ for f in "$filters"/*.bpf; do
     else check "$name" modify_ldt_read "${got[modify_ldt_read]}" EPERM; fi
   fi
   if [[ $fails -eq $fails_before ]]; then echo "ok   [$name] ${#got[@]} probes"; else echo "FAIL [$name]"; fi
+  # the x86_64 verdicts the i386 probe must repeat (below)
+  for p in "${probe32_names[@]}"; do x64[$name:$p]=${got[$p]}; done
   unset got
 done
+
+# The i386 ABI of the multiarch filters: the same verdicts through int 0x80.
+if [[ -n ${FLATNIX_SECCOMP_PROBE32:-} ]]; then
+  declare -A base32=()
+  while read -r k v; do base32[$k]=$v; done < <("${BWRAP[@]}" "$FLATNIX_SECCOMP_PROBE32")
+  if [[ ${#base32[@]} -ne ${#probe32_names[@]} ]]; then
+    fails=$((fails + 1)); echo "FAIL [i386] the probe did not run without a filter (IA-32 emulation?)"
+  fi
+  for p in ioctl_TIOCSTI ioctl_TIOCLINUX clone3; do
+    if [[ ${base32[$p]:-} == "${always_blocked[$p]}" ]]; then
+      notes=$((notes + 1)); echo "note: i386 $p is already ${base32[$p]} without seccomp (inconclusive)"
+    fi
+  done
+  for f in "$filters"/*multiarch*.bpf; do
+    name=$(basename "$f" .bpf)
+    has() { [[ -$name- == *-$1-* ]]; }
+    fails_before=$fails
+    declare -A got=()
+    while read -r k v; do got[$k]=$v; done < <("${BWRAP[@]}" --seccomp 3 "$FLATNIX_SECCOMP_PROBE32" 3<"$f")
+    for p in ioctl_TIOCSTI ioctl_TIOCLINUX clone3; do check "i386 $name" "$p" "${got[$p]:-}" "${always_blocked[$p]}"; done
+    if has userns || has nsnomount; then
+      check "i386 $name" unshare_NEWUSER "${got[unshare_NEWUSER]:-}" "${base32[unshare_NEWUSER]:-}"
+    else
+      check "i386 $name" unshare_NEWUSER "${got[unshare_NEWUSER]:-}" EPERM
+    fi
+    for p in ns_mount ns_umount2 ns_pivot_root; do
+      [[ ${base32[$p]:-} == unshare_* ]] && continue # noted for the x86_64 probe
+      if has userns; then
+        check "i386 $name" "$p" "${got[$p]:-}" "${base32[$p]:-}"
+      elif has nsnomount; then
+        check "i386 $name" "$p" "${got[$p]:-}" EPERM
+      else
+        check "i386 $name" "$p" "${got[$p]:-}" unshare_EPERM
+      fi
+    done
+    # the same verdict as the x86_64 probe (whose ioctls use a terminal, so
+    # only a filter's own errno is comparable)
+    for p in "${probe32_names[@]}"; do
+      [[ ${base32[$p]:-} == unshare_* || ${base[$p]} == unshare_* ]] && continue
+      [[ $p == ioctl_* && ${x64[$name:$p]} != EPERM ]] && continue
+      check "i386 $name (= x86_64)" "$p" "${got[$p]:-}" "${x64[$name:$p]}"
+    done
+    if [[ $fails -eq $fails_before ]]; then echo "ok   [i386 $name] ${#got[@]} probes"; else echo "FAIL [i386 $name]"; fi
+    unset got
+  done
+fi
 
 # Inconclusive probes: the unfiltered baseline already returns the errno the
 # filter would, so a pass there does not prove the filter acts.

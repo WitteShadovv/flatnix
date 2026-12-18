@@ -44,14 +44,15 @@
       mkPackages =
         pkgs:
         let
-          flatnix-run = pkgs.callPackage ./launcher/package.nix { };
           seccomp-gen = pkgs.callPackage ./seccomp/package.nix { };
+          seccomp-filters = pkgs.callPackage ./seccomp/filters.nix { flatnix-seccomp-gen = seccomp-gen; };
+          # the filters only feed the dry-run launches of its tests
+          flatnix-run = pkgs.callPackage ./launcher/package.nix { seccompFilters = seccomp-filters; };
         in
         {
-          inherit flatnix-run seccomp-gen;
+          inherit flatnix-run seccomp-gen seccomp-filters;
           # Probe-hook build (FLATNIX_PROBE honoured); for tests only, never the module default.
           flatnix-run-probe = flatnix-run.override { withProbeHook = true; };
-          seccomp-filters = pkgs.callPackage ./seccomp/filters.nix { flatnix-seccomp-gen = seccomp-gen; };
           flathub-db = pkgs.callPackage ./db { };
           # The build-time wrapper builder (Python, stdlib only).
           mkprofile = pkgs.buildPackages.callPackage ./lib/mkprofile/package.nix { };
@@ -121,6 +122,12 @@
             type = "app";
             program = "${self.packages.${system}.flathub-db.update}/bin/flathub-db-update";
             meta.description = "Refresh the vendored Flathub permission database";
+          };
+          # Check lib/data/aliases.json against Flathub and nixpkgs (run from a checkout).
+          check-aliases = {
+            type = "app";
+            program = "${self.packages.${system}.flathub-db.checkAliases}/bin/flatnix-check-aliases";
+            meta.description = "Check the nixpkgs-to-Flathub alias table";
           };
         }
       );

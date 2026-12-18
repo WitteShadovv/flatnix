@@ -1,19 +1,24 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# flatnix-run, flatnix-spawn, flatpak-shim (+ the flatnix-profile-tool debug binary),
+# flatnix-run, flatnix-spawn, flatpak-shim, flatnix (+ the flatnix-profile-tool debug binary),
 # docs/interfaces.md 1.
 # `withProbeHook = true` builds `flatnix-run-probe` (honours FLATNIX_PROBE;
 # tests only, never the module default).
+# `seccompFilters` (the flake passes its seccomp-filters): a filters
+# directory for the tests that run whole dry-run launches
+# (launcher/tests/run_refusals_cli.rs); without it they are skipped.
 {
   lib,
   rustPlatform,
   withProbeHook ? false,
+  seccompFilters ? null,
 }:
 
 let
   # The unit tests read ../docs/examples/*.profile.json (the normative
-  # example profiles), so the source is the repository root restricted to
-  # what the crate needs.
+  # example profiles) and ../tests/fixtures/flatpak-vectors.json (the
+  # parser vectors shared with the Python builder), so the source is the
+  # repository root restricted to what the crate needs.
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
@@ -22,6 +27,7 @@ let
       ./src
       ./tests
       ../docs/examples
+      ../tests/fixtures/flatpak-vectors.json
     ];
   };
 in
@@ -38,6 +44,9 @@ rustPlatform.buildRustPackage {
   checkFeatures = lib.optional withProbeHook "probe-hook";
 
   doCheck = true;
+  preCheck = lib.optionalString (seccompFilters != null) ''
+    export FLATNIX_TEST_SECCOMP_FILTERS=${seccompFilters}
+  '';
 
   passthru = {
     inherit withProbeHook;

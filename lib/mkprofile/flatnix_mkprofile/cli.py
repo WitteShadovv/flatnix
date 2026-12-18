@@ -12,13 +12,13 @@
 
 import json
 import os
-import re
 import sys
 
 from . import fhs as fhs_mod
 from .context import ContextError, is_valid_app_id, parse_finish_args, x11_policy_conflict
 from .wrap import (
     FHS_GLIBC_ETC_MAX,
+    FHS_MULTIARCH_LAYER,
     STORE_PATH_RE,
     UNKNOWN_METHODS,
     BuildError,
@@ -198,11 +198,20 @@ def check_profile(path, schema=None):
     fd = (prof.get("seccomp") or {}).get("filtersDir")
     if fd and not os.path.isfile(os.path.join(fd, "base.bpf")):
         errs.append(f"seccomp.filtersDir {fd} has no base.bpf")
+    from .context import parse_filesystem, refused_filesystem_reason
+
     fs = prof.get("permissions", {}).get("context", {}).get("filesystems", [])
     for f in fs:
-        if re.match(
-            r"^!?xdg-run/(\.flatpak|\.flatpak-helper|\.dbus-proxy|\.flatnix|flatpak-info)(/|:|$)", f
-        ):
+        # every spelling the launcher reads (architecture.md 5.3): xdg-run/
+        # and absolute paths into the runtime directory, with or without a
+        # :mode suffix or `!`, `//` or `/./`
+        negated = isinstance(f, str) and f.startswith("!")
+        try:
+            path, _mode = parse_filesystem(f[1:] if negated else f, negated)
+        except (ContextError, TypeError) as e:
+            errs.append(f"invalid filesystem {f!r}: {e}")
+            continue
+        if refused_filesystem_reason(path):
             errs.append(f"refused filesystem {f}")
     try:
         why = x11_policy_conflict(
@@ -314,6 +323,31 @@ def x11_flags(g):
     return out
 
 
+def multiarch_check(g):
+    """The CHECK for a group whose profile turns the multiarch seccomp
+    filter on, naming the layers that granted it (the group's `multiarch`;
+    architecture.md 5.10, seccomp/README.md): Flatpak's multiarch filter
+    allows the 32-bit syscall ABI, through whose socketcall the socket
+    families are no longer filtered. A Flathub entry's grant was written
+    for Flathub's build, not for the nixpkgs one; an FHS root's comes from
+    the root's metadata. None when the filter is off."""
+    ma = g.get("multiarch") or {}
+    src = ma.get("from") or []
+    if not src or g.get("passthrough"):
+        return None
+    head = (
+        "FHS multi-arch root; the multiarch seccomp filter is on"
+        if FHS_MULTIARCH_LAYER in src
+        else "the multiarch seccomp filter is on"
+    )
+    return (
+        f"CHECK: {head} (granted by: {', '.join(src)}; 32-bit syscalls allowed,"
+        " socket families NOT filtered: AF_ALG, AF_VSOCK, AF_PACKET, ... reach the"
+        ' kernel); remove it with apps.<name>.permissions = [ "--disallow=multiarch" ]'
+        " if no 32-bit program runs"
+    )
+
+
 GROUP_KEYS = (
     "appId",
     "method",
@@ -322,7 +356,9 @@ GROUP_KEYS = (
     "heuristicCandidates",
     "passthrough",
     "escapeGrantsDropped",
+    "escapeTrayNamesKept",
     "broadGrants",
+    "multiarch",
     "eol",
     "userHomeGrants",
     "runtimeDirGrants",
@@ -405,7 +441,7 @@ def spawn_off_check(g, spawn):
 
 def eol_flags(g):
     """The report notes of a group whose Flathub entry is end-of-life or
-    was renamed (eol-rebase; docs/updates.md 3)."""
+    was rebased to another ID (eol-rebase; docs/updates.md 3)."""
     e = g.get("eol")
     if not e or g.get("passthrough"):
         return []
@@ -420,6 +456,12 @@ def eol_flags(g):
                 e["rebasedFrom"],
                 g["appId"],
             )
+        )
+    if e.get("rebasedTo"):
+        out.append(
+            "NOTE: Flathub moved {0} to {1} (end-of-life rebase); this package"
+            " still uses {0}, so it keeps {0}, that entry's permissions and"
+            " ~/.var/app/{0}".format(g["appId"], e["rebasedTo"])
         )
     if e.get("message"):
         out.append(
@@ -645,6 +687,13 @@ def _row_lines(r, spawn=None):
                 "CHECK: host-escape grants not applied: {}; grant them with"
                 " apps.<name>.permissions if intended".format(" ".join(g["escapeGrantsDropped"]))
             )
+        if g.get("escapeTrayNamesKept"):
+            flags.append(
+                "CHECK: tray names kept from the dropped wildcards: {}; a tray item"
+                " under another name is refused: find it with FLATNIX_LOG_DBUS=session"
+                " and grant that exact name with apps.<name>.permissions"
+                ' ("--own-name=<name>")'.format(" ".join(g["escapeTrayNamesKept"]))
+            )
         if g.get("broadGrants") and not g.get("passthrough"):
             flags.append(
                 "NOTE: broad Flathub filesystem grant: {}; narrow it with"
@@ -691,7 +740,11 @@ def _row_lines(r, spawn=None):
                     " services that identify a directly connected client by it (PipeWire"
                     " and its PulseAudio server, Wayland compositors without the security"
                     " context), reached through: {} (docs/apps.md: Firefox-based browsers)".format(
-                        " ".join(ident)
+                        " ".join(
+                            # report.json keeps the raw socket name
+                            "wayland (only without the security context)" if x == "wayland" else x
+                            for x in ident
+                        )
                     )
                     if ident
                     else ""
@@ -716,17 +769,9 @@ def _row_lines(r, spawn=None):
                     "; ".join(fhs.get("dropped", []))
                 )
             )
-        if fhs.get("multiarchFilter"):
-            # architecture.md 5.10, seccomp/README.md: granted from the
-            # root's metadata; Flatpak's multiarch filter cannot filter
-            # socket families (i386 socketcall)
-            flags.append(
-                "CHECK: FHS multi-arch root; the multiarch seccomp filter is on"
-                " (32-bit syscalls allowed, socket families NOT filtered: AF_ALG,"
-                " AF_VSOCK, AF_PACKET, ... reach the kernel); remove it with"
-                ' apps.<name>.permissions = [ "--disallow=multiarch" ] if no'
-                " 32-bit program runs"
-            )
+        check = multiarch_check(g)
+        if check:
+            flags.append(check)
         if g.get("removedServices"):
             flags.append(
                 "CHECK: D-Bus services removed: {}; exclude the package if it is a"

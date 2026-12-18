@@ -35,6 +35,15 @@
 #     Ping on the same peer, a host name on the a11y bus (by well-known and
 #     unique name) and RequestName are refused; the host reaches all of
 #     them. With options.a11yBus = false there is no a11y socket.
+#   * session bus, names on a desktop shell's connection (architecture.md
+#     6.7, SHARED_CONNECTIONS): a host helper (sharedconn.py) owns
+#     org.gnome.Shell, org.gnome.Mutter.RemoteDesktop,
+#     org.gnome.Mutter.IdleMonitor, org.kde.plasmashell and
+#     org.freedesktop.Notifications on one connection. An app with talk to
+#     IdleMonitor and Notifications gets `see` plus call rules on their
+#     objects: inside, GetIdletime and GetCapabilities work, while calls
+#     on the connection's other objects are refused by the granted names
+#     and by the unique name; the host reaches all of them.
 {
   pkgs,
   flatnixModule,
@@ -57,6 +66,7 @@ let
     pkgs.pipewire
     pkgs.xdpyinfo
     pkgs.xauth
+    (lib.getBin pkgs.glib)
   ];
 
   # A GUI app whose one bin/ entry runs its arguments as a command, with
@@ -103,6 +113,7 @@ let
     x11 = mkAvApp "flatnix-vmtest-x11";
     plain = mkAvApp "flatnix-vmtest-plain";
     a11y = mkAvApp "flatnix-vmtest-a11y";
+    shared = mkAvApp "flatnix-vmtest-shared";
   };
 in
 {
@@ -131,6 +142,10 @@ in
             "--talk-name=org.flatnix.A11ySecret"
             "--own-name=org.flatnix.A11yOwn"
           ];
+          flatnix-vmtest-shared.permissions = [
+            "--talk-name=org.gnome.Mutter.IdleMonitor"
+            "--talk-name=org.freedesktop.Notifications"
+          ];
         };
       };
       environment.systemPackages = lib.attrValues apps;
@@ -154,6 +169,7 @@ in
       XAUTH = "${pkgs.xauth}/bin/xauth"
       XDPYINFO = "${pkgs.xdpyinfo}/bin/xdpyinfo"
       A11Y_HOST = "${apps.a11y}/libexec/a11ycheck"
+      SHARED_HOST = "env GI_TYPELIB_PATH=${typelibs} ${py}/bin/python3 -I ${./sharedconn.py}"
       TONE = "${apps.pulse}/share/flatnix-vmtest-pulse/tone.wav"
       SINK = "vmtest_null"
 
@@ -497,6 +513,53 @@ in
               check(res["env"] is None and res["flatpak_socket"] is not True, f"a11y bus without a11yBus: {res}")
               check(res["runtime_at_spi"] is False, "host at-spi dir visible")
 
-          sh("pkill -f 'a11ycheck.py [o]wn' || true; pkill -x Xwayland || true")
+          # ------------------------------------------- shared connections
+          with subtest("session bus: names on a desktop shell's connection reach only their objects"):
+              sh("rm -f /tmp/sharedconn.unique")
+              alice(f"{SHARED_HOST} /tmp/sharedconn.unique >/tmp/sharedconn.log 2>&1 &")
+              machine.wait_until_succeeds("test -s /tmp/sharedconn.unique", timeout=30)  # noqa: F821
+              shell = sh("cat /tmp/sharedconn.unique").strip()
+              run, prof_path, _ = wrapper_script(av("shared"))
+              px = json.loads(alice(f"{run} --profile {prof_path} --print-bwrap-args=json --with-proxy"))["proxy"]
+              for want in (
+                  "--see=org.gnome.Mutter.IdleMonitor",
+                  "--see=org.freedesktop.Notifications",
+                  "--call=org.gnome.Mutter.IdleMonitor=*@/org/gnome/Mutter/IdleMonitor/*",
+                  "--broadcast=org.gnome.Mutter.IdleMonitor=*@/org/gnome/Mutter/IdleMonitor/*",
+                  "--call=org.freedesktop.Notifications=*@/org/freedesktop/Notifications",
+                  "--broadcast=org.freedesktop.Notifications=*@/org/freedesktop/Notifications",
+              ):
+                  check(want in px, f"{want} not in the proxy argv: {px}")
+              for gone in ("--talk=org.gnome.Mutter.IdleMonitor", "--talk=org.freedesktop.Notifications"):
+                  check(gone not in px, f"{gone} left as written: {px}")
+              # (key, destination, path, interface.method, reachable from the sandbox)
+              calls = [
+                  ("IDLE", "org.gnome.Mutter.IdleMonitor", "/org/gnome/Mutter/IdleMonitor/Core",
+                   "org.gnome.Mutter.IdleMonitor.GetIdletime", True),
+                  ("NOTIFY", "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
+                   "org.freedesktop.Notifications.GetCapabilities", True),
+                  ("OTHER1_BY_IDLE", "org.gnome.Mutter.IdleMonitor", "/org/gnome/Mutter/RemoteDesktop",
+                   "org.flatnix.Test.Ping", False),
+                  ("OTHER1_BY_UNIQUE", shell, "/org/gnome/Mutter/RemoteDesktop", "org.flatnix.Test.Ping", False),
+                  ("OTHER2_BY_IDLE", "org.gnome.Mutter.IdleMonitor", "/org/gnome/Shell",
+                   "org.flatnix.Test.Ping", False),
+                  ("OTHER3_BY_NOTIFY", "org.freedesktop.Notifications", "/PlasmaShell",
+                   "org.flatnix.Test.Ping", False),
+                  ("OTHER3_BY_UNIQUE", shell, "/PlasmaShell", "org.flatnix.Test.Ping", False),
+              ]
+              script = "; ".join(
+                  f'echo "{k}=$(gdbus call --session -d {d} -o {p} -m {m} 2>&1 | head -n 1)"'
+                  for k, d, p, m, _ in calls
+              )
+              v = kv(inside_ok("shared", script))
+              for k, d, p, m, ok in calls:
+                  host = alice(f"{CFG['gdbus']} call --session -d {d} -o {p} -m {m}")
+                  check("reached" in host, f"host control {k}: {host}")
+                  if ok:
+                      check("reached" in v.get(k, ""), f"{k}: {m} at {p} not reachable inside: {v.get(k)}")
+                  else:
+                      check("AccessDenied" in v.get(k, ""), f"{k}: {m} at {p} via {d} not refused: {v.get(k)}")
+
+          sh("pkill -f 'a11ycheck.py [o]wn' || true; pkill -f 'sharedconn.[p]y' || true; pkill -x Xwayland || true")
     '';
 }
