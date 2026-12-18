@@ -3332,6 +3332,13 @@ let
           name = "sh-only";
           protectHostExecuted = [ ".hg/hgrc" ];
         };
+        # portals: the session bus (filtered to the portals) and the
+        # document portal, nothing else
+        portals = fl.wrapCli {
+          name = "pt";
+          package = tool;
+          portals = true;
+        };
         # the default of protectHostExecuted (the one documented exception
         # to the no-per-tool-knowledge rule) reaches the profile as data
         hostExecutedJSON = builtins.toJSON (import ../cli-host-executed.nix);
@@ -3355,7 +3362,7 @@ let
         }
         ''
           set -x
-          for p in ${prof all} ${prof one} ${prof electron} ${prof electronUserns} ${prof shellOnly}; do
+          for p in ${prof all} ${prof one} ${prof electron} ${prof electronUserns} ${prof shellOnly} ${prof portals}; do
             PYTHONPATH=${mkprofileLib} python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from flatnix_mkprofile.cli import main; sys.exit(main(sys.argv[2:]))' \
               ${mkprofileLib} check-profile --schema ${schema} "$p"
           done
@@ -3368,6 +3375,8 @@ let
           jq -e '.permissions.environment == {"FOO": "bar"} and .options.extraEnvPassthrough == ["MY_KEY"]' ${prof all}
           jq -e '.cli.project.readOnly == [".envrc"] and .cli.binds[0].dest == "~/.ssh/known_hosts" and .cli.sessionBus == false' ${prof all}
           jq -e '.options.a11yBus == false and .options.documentPortal == false' ${prof all}
+          jq -e '.cli.sessionBus == true and .options.documentPortal == true and .options.a11yBus == false' ${prof portals}
+          jq -e '(.permissions.sessionBus // {}) == {} and (.permissions.systemBus // {}) == {} and (.permissions.context.sockets // []) == []' ${prof portals}
           jq -e '.cli.project.mode == "cwd" and .cli.project.rootMarkers == ["flake.nix"]' ${prof all}
           jq -e '.cli.project == {"mode": "cwd", "path": null, "rootMarkers": [], "readOnly": [], "readOnlyIfPresent": ${hostExecutedJSON}}' ${prof one}
           jq -e '.cli.project.readOnlyIfPresent == [".hg/hgrc"]' ${prof shellOnly}

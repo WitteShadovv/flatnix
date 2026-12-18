@@ -128,10 +128,17 @@ show only policy names, `Ping` does not reach `org.flatnix.HostSecret` (by
 well-known or unique name), `org.freedesktop.systemd1` or
 `org.freedesktop.Flatpak` (flatpak-session-helper runs in the VM; the host
 control run reaches it); `BecomeMonitor` and `UpdateActivationEnvironment`
-are denied; `Documents.Lookup` returns `NotAllowed`; no system bus; pulse,
-pipewire, X11 (also the abstract socket with shared network: Landlock
-refuses it, stricter than Flatpak), nix-daemon, systemd private, gpg-agent,
-docker, podman sockets unreachable; `/dev` only std nodes plus dri.
+are denied; `RequestName` succeeds only for the app's ID, names below it
+and `own=` grants (not `org.freedesktop.Notifications`,
+`org.freedesktop.secrets`, another app's ID, `org.flatnix.HostSecret2`,
+which the host control run owns, or `<appId>Evil`); `Documents.Lookup`
+returns `NotAllowed`; no system bus without a System Bus Policy, and with
+one the filtered proxy (`check_system_bus`); pulse, pipewire, X11 (also the
+abstract socket with shared network: Landlock refuses it, stricter than
+Flatpak), nix-daemon, systemd private, gpg-agent, docker, podman sockets
+unreachable, and so are pcscd, cups and the ssh agent
+(`FORBIDDEN_HOST_SOCKETS`; `vm-sandbox` and `vm-strict` start stand-in
+listeners there); `/dev` only std nodes plus dri.
 
 Live instance from the host: `.flatpak/<id>/info` equals `/.flatpak-info`;
 `bwrapinfo.json` child-pid carries that info and is in another pid
@@ -175,6 +182,28 @@ into `~/.var/app/<appId>/config/<dir>`, where the app reads it through its
 it; the host copy stays. The portal's `XDG_DATA_DIRS` (§8.2) and startup
 time with closure size (§8.5) are checked/logged.
 
+An app with `--system-talk-name=org.flatnix.SystemOk` (two `dbus-test-tool
+echo` services on the system bus, `org.flatnix.SystemOk` and
+`org.flatnix.SystemSecret`) gets the filtering system-bus proxy, through
+`$DBUS_SYSTEM_BUS_ADDRESS` and through `/run/dbus/system_bus_socket`
+directly: `Ping` reaches `SystemOk` only, not `SystemSecret`,
+`org.freedesktop.systemd1` or `org.freedesktop.login1` (nor their unique
+names), `ListNames` hides them, `BecomeMonitor` and `Peer.Ping` of the bus
+driver are refused (as by xdg-dbus-proxy under Flatpak), and the socket
+is not the host's (the host control run lists and reaches all four); its
+`--own-name=org.mpris.MediaPlayer2.vmtestx` is ownable, a sibling is not.
+The `filesystems=host` app sees only its own `~/.var/app` entry and an
+empty `~/.var/cli` (C3; writes there stay in the sandbox). The probe of the
+matched app is compared with the Flatpak capture of the same app
+(`tests/probe/compare.py --allow parity-allow.json`) and the report is
+logged and kept as the test's output. It does not fail the test: the
+reference was captured on a masked desktop host (home under `/tmp/<env>`,
+no portals, no document mount), so host differences show up as more
+permissive. The flake check `probe-compare` holds the checked-in flatnix
+captures, taken on that same host, to their Flatpak captures and fails on
+any more permissive difference that `tests/probe/PARITY.md` does not
+explain.
+
 ### `vm-sandbox-dbus-daemon`
 
 File: `sandbox.nix` (dbus-daemon).
@@ -209,7 +238,34 @@ apply, a group-writable override file aborts the launch, and an app with
 `filesystems=home` plus an explicit `xdg-data/flatnix/overrides:create`
 grant (refused with a warning) sees `$XDG_DATA_HOME/flatnix/overrides`
 empty, cannot rename it, and its writes there never reach the host; the
-directory is 0700.
+directory is 0700. That app also sees only its own `~/.var/app` entry and an
+empty `~/.var/cli` (C3).
+
+The D-Bus proxy fails closed (I1): with `tools.xdgDbusProxy` replaced by a
+program that exits at once the launch exits 126 ("Failed to sync with dbus
+proxy"), the app never runs and no proxy socket is left; with one that
+never reports ready the launcher waits (as `flatpak run` does) without
+starting the app, and exits 126 once it is killed. With a regular file at
+`$XDG_RUNTIME_DIR/.dbus-proxy` the app gets no session bus at all (no
+`DBUS_SESSION_BUS_ADDRESS`, no `bus` socket: at most the shared per-app
+`xdg-run`'s link from an earlier launch, to the absent `/run/flatpak/bus`,
+as under Flatpak; the probe connects to nothing), never the host's.
+
+The own-ID app's launch is refused (exit 126, the app never runs) while a
+host program owns `<appId>.Helper` and while a user service file makes the
+bus start another program for `<appId>.Svc` (nothing is started; the
+control then starts it by talking to the name); it is accepted after the
+owner leaves, for a service file of its own (its `Exec` runs the launcher
+with its profile), while its own first instance owns the name, and for
+`match.source = flathub` or `match.method = override` copies of the
+profile. When the bus cannot be asked, the check is skipped (fails open;
+pinned).
+
+A user override granting `xdg-run/.flatnix` is refused with a warning, the
+dry run passes `check_bwrap_argv` (which refuses any source or destination
+under `.flatnix` and `.flatpak-helper` but the session helper's monitor
+directory and p11-kit socket), and the running app neither sees nor writes
+the Spawn instance records that the host has while it runs.
 
 ### `vm-process`
 
@@ -760,6 +816,20 @@ entry that only the system profile has is found through the rewritten
 -n`; `system.build.flatnixReport` has a `cli sandboxes` section listing
 every entry with its grants (`report.txt` and `report.json`).
 
+C2 against a host that has the sockets: with stand-in listeners at
+`$XDG_RUNTIME_DIR/wayland-1`, `pipewire-0`, `pulse/native`, `at-spi/bus`
+and `/tmp/.X11-unix/X0`, and the document portal's mount at
+`$XDG_RUNTIME_DIR/doc`, the agent (with the environment naming them) sees
+and reaches none of them, nor `/dev/dri`, `/run/host/fonts`,
+`/run/host/share/icons` or `/run/flatpak/doc`, and `AT_SPI_BUS_ADDRESS` is
+unset. The `pt` entry (`portals = true`, `checker.py` as the tool, the
+session module's document portal): a `Documents.Add` from inside is granted
+to exactly `org.flatnix.cli.pt`; `org.flatnix.HostSecret` (also by unique
+name), `org.freedesktop.systemd1` and `org.freedesktop.Flatpak` are neither
+listed nor reachable (the host reaches all three), `BecomeMonitor` and
+`UpdateActivationEnvironment` are refused, and `RequestName` works only
+below the entry's ID.
+
 ### `vm-cli-grants`
 
 File: `cli.nix` (`part = "grants"`).
@@ -1212,7 +1282,8 @@ manager's `PATH`, which finds the shim).
 | `ci-groups.json` | the CI groups of the VM tests, the packages CI builds first, and aliases ([`CONTRIBUTING.md`](../../CONTRIBUTING.md#vm-test-groups)) |
 | `common.nix` | the test apps; the session module (user `alice` with linger, `vmtest-sway`, `vmtest-session.target`, `vmtest-hostsecret`, `vmtest-listener`, portals); and `CFG` for the test script |
 | `testapp.nix` | builds a fake GUI app with `bin/<pname>-check` (`checker.py`), `bin/<pname>-probe` (the static probe of `tests/probe`, inside the app's closure) and `bin/<pname>-service` (`service.py`), plus a desktop file and optionally a D-Bus service or metainfo |
-| `checker.py` | in-sandbox JSON report: environment, `/.flatpak-info`, full `/nix/store` listing, paths, writes, `unshare`, network, file arguments, D-Bus `ListNames`, `Documents.Lookup`, `Ping`s (`--unique` adds a host unique name), `BecomeMonitor`, `UpdateActivationEnvironment`, `--doc-add` (`Documents.Add`); `--hold-file` keeps the sandbox alive for host-side inspection |
+| `checker.py` | in-sandbox JSON report: environment, `/.flatpak-info`, full `/nix/store` listing, paths, writes, `unshare`, network, file arguments, D-Bus `ListNames`, `Documents.Lookup`, `Ping`s (`--unique` adds a host unique name), `BecomeMonitor`, `UpdateActivationEnvironment`, `RequestName` (`--try-own`, `--own` keeps one), `--doc-add` (`Documents.Add`), `--system-bus` (the system bus through its address and its well-known path), `--connect` (unix sockets); `--hold-file` keeps the sandbox alive for host-side inspection |
+| `unixlisten.py` | stand-in unix socket listeners (pcscd, cups, ssh agent, display and sound servers) |
 | `service.py` | activatable session service: owns a name and writes `$XDG_DATA_HOME/activated.json` (`/.flatpak-info`, environment, and its confinement: seccomp, NoNewPrivs, `unshare`, `/nix/store`, home and host paths) |
 | `agent.py` | the `vm-cli` stand-in agent: runs a JSON list of operations (read, write, listdir, env, id, http, unix connect, run a program, syscalls, terminfo) and prints the results; exit codes, signals, the `wait` and `tty` modes of `proc.py`, plus `TIOCSTI` and the window size |
 | `proc.py` | the `vm-process` test app: exits with a code, raises a signal, waits for signals (handlers print `GOT <SIG>` and exit 100+N), reports and reads the terminal |

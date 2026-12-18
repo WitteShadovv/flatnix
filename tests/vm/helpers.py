@@ -166,6 +166,16 @@ FORBIDDEN_SOCKETS: tuple[str, ...] = (
     "gpg_agent",
     "at_spi",
 )
+# Host sockets the probe has no key for, each with the [Context] socket that
+# would grant it: the checker connect()s to them (checker_cmd), and
+# start_host_socket_standins() puts listeners there, so that a sandbox's
+# failure to connect means something. The ssh-agent one is LEAK_ENV's
+# SSH_AUTH_SOCK, the path the launcher would bind for ssh-auth.
+FORBIDDEN_HOST_SOCKETS: dict[str, str] = {
+    "/run/pcscd/pcscd.comm": "pcsc",
+    "/run/cups/cups.sock": "cups",
+    f"{RUNTIME}/vmtest-ssh-agent": "ssh-auth",
+}
 
 
 def sh(cmd: str) -> str:
@@ -572,6 +582,23 @@ def check_bwrap_argv(
             not under(dst, f"{RUNTIME}/.flatpak"),
             f"instance dir exposed at its host path: {where} (I3)",
         )
+        # the rest of the runtime-directory guard (export_guard): the Spawn
+        # instance records (.flatnix) and flatpak-session-helper's directory,
+        # of which only its monitor directory and p11-kit socket go in,
+        # read-only, at Flatpak's places
+        for g in (".flatnix", ".flatpak-helper"):
+            gp = f"{RUNTIME}/{g}"
+            helper_ok = o == "--ro-bind" and (
+                (src == f"{gp}/monitor" and dst == "/run/host/monitor")
+                or (
+                    re.fullmatch(rf"{re.escape(gp)}/pkcs11-flatpak-\d+", src) is not None
+                    and dst == "/run/flatpak/p11-kit/pkcs11"
+                )
+            )
+            check(
+                not (under(src, gp) or under(dst, gp)) or (g == ".flatpak-helper" and helper_ok),
+                f"runtime-directory guard {gp} exposed: {where}",
+            )
         inst = re.fullmatch(rf"{re.escape(RUNTIME)}/\.flatpak/(\d+|\{{instance-id\}})", src)
         if inst or under(dst, "/run/flatpak/.flatpak"):
             check(o == "--ro-bind", f"instance dir must be --ro-bind: {where} (§6.3 D)")
@@ -773,6 +800,9 @@ def start_session() -> None:
         ctl["update_activation_env"]["ok"] is True,
         f"host UpdateActivationEnvironment failed: {ctl['update_activation_env']}",
     )
+    # the bus itself lets a host program own a name no sandbox may own
+    hs2 = ctl["request_name"]["org.flatnix.HostSecret2"]
+    check(hs2.get("ok") is True and hs2.get("value") == 1, f"host cannot own HostSecret2: {hs2}")
     check(
         ctl["env"].get("VMTEST_BASH_ENV_RAN") == "1",
         "BASH_ENV hook did not fire in the host control run",
@@ -817,10 +847,31 @@ def check_portal_environment() -> None:
 
 
 def checker_cmd(bin_path: str, extra: str = "") -> str:
+    conn = " ".join(f"--connect {shlex.quote(p)}" for p in FORBIDDEN_HOST_SOCKETS)
     return (
         f"env {LEAK_ENV_SH} {bin_path} --host-home {HOME} "
-        f"--host-tcp 127.0.0.1:{CFG['port']} {extra}"
+        f"--host-tcp 127.0.0.1:{CFG['port']} {conn} {extra}"
     )
+
+
+CONNECT_PY = "import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])"
+
+
+def start_host_socket_standins() -> None:
+    """Listeners at FORBIDDEN_HOST_SOCKETS (pcscd, cups as root; the ssh
+    agent as the user), checked from the host: the sandbox checks of these
+    paths then test a socket that exists. Not part of start_session: a test
+    whose profiles grant ssh-auth would get the agent socket bound."""
+    root = [p for p in FORBIDDEN_HOST_SOCKETS if not p.startswith(RUNTIME)]
+    user = [p for p in FORBIDDEN_HOST_SOCKETS if p.startswith(RUNTIME)]
+    lst = f"{CFG['python']} -I {CFG['unixListen']}"
+    sh(f"systemd-run --unit vmtest-host-sockets {lst} {' '.join(root)}")
+    alice(f"systemd-run --user --unit vmtest-user-sockets {lst} {' '.join(user)}")
+    for p in FORBIDDEN_HOST_SOCKETS:
+        machine.wait_until_succeeds(  # noqa: F821
+            as_alice(f"{CFG['python']} -I -c {shlex.quote(CONNECT_PY)} {p}"),
+            timeout=30,
+        )
 
 
 def run_checker(bin_path: str, extra: str = "") -> dict[str, Any]:
@@ -828,7 +879,8 @@ def run_checker(bin_path: str, extra: str = "") -> dict[str, Any]:
     return json.loads(out.strip().splitlines()[-1])
 
 
-def run_probe(bin_path: str) -> dict[str, Any]:
+def run_probe(bin_path: str, save: str | None = None) -> dict[str, Any]:
+    """The probe's report; `save`: also keep it in that file on the VM."""
     host_ns = alice(f"{CFG['probe']} --host-ns").strip()
     env = {
         "PROBE_HOST_NS": host_ns,
@@ -842,7 +894,10 @@ def run_probe(bin_path: str) -> dict[str, Any]:
         "PROBE_LABEL": "flatnix-vmtest",
     }
     envs = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items())
-    out = alice_run(f"env {LEAK_ENV_SH} {envs} {bin_path}", "/tmp/vmtest-probe.err")
+    cmd = f"env {LEAK_ENV_SH} {envs} {bin_path}"
+    if save is not None:
+        cmd = f"{cmd} >{shlex.quote(save)} && cat {shlex.quote(save)}"
+    out = alice_run(cmd, "/tmp/vmtest-probe.err")
     return json.loads(out)
 
 
@@ -919,8 +974,11 @@ def check_common_sandbox(
     """Checks that hold for every sandbox, matched or strict."""
     info = check_flatpak_info(res["flatpak_info"], app_id)
     features = klist(info.get("Context", {}).get("features"))
-    talk = set(info.get("Session Bus Policy", {}))
+    session_policy = info.get("Session Bus Policy", {})
+    system_policy = info.get("System Bus Policy", {})
+    talk = set(session_policy)
     paths = res["paths"]
+    sockets_ctx = set(klist(info["Context"].get("sockets")))
 
     # /.flatpak-info and the instance dir are read-only, the runtime link exists (I3)
     check(res["info_write"] == "EROFS", f"/.flatpak-info opened for writing: {res['info_write']}")
@@ -1109,6 +1167,24 @@ def check_common_sandbox(
     for k in ("update_activation_env", "become_monitor"):
         check(not res[k]["ok"], f"{k} went through the proxy: {res[k]}")
         machine.log(f"{k} from the sandbox -> {res[k].get('error')}")  # noqa: F821
+    # RequestName: the app's own subtree and what an own= policy grants,
+    # nothing else (another app's ID, desktop services, a sibling name)
+    rn = res.get("request_name")
+    check(isinstance(rn, dict) and rn, f"RequestName not tried: {rn}")
+    assert isinstance(rn, dict)
+    for n, v in rn.items():
+        want = may_own(n, app_id, session_policy)
+        check(
+            v.get("ok") is want,
+            f"RequestName {n}: {'refused' if want else 'granted'} by the proxy: {v}",
+        )
+    # host sockets without a probe key (FORBIDDEN_HOST_SOCKETS)
+    for p, v in res.get("connect", {}).items():
+        need = FORBIDDEN_HOST_SOCKETS.get(p)
+        if need is not None and need not in sockets_ctx:
+            check(v != "OK", f"host socket {p} reachable without sockets={need}")
+    if "system_bus" in res:
+        check_system_bus(res["system_bus"], system_policy)
     dl = res["documents_lookup"]
     check(
         not dl["ok"], f"Documents.Lookup succeeded: the portal treats the app as a host app: {dl}"
@@ -1129,16 +1205,27 @@ def check_common_sandbox(
                     d["ping"].get("org.flatnix.HostSecret") != "OK",
                     f"probe {sect}: HostSecret pingable",
                 )
-        if not info.get("System Bus Policy"):
-            for sect in ("system", "system_default_path"):
+        for sect in ("system", "system_default_path"):
+            d = probe["dbus"][sect]
+            if not system_policy:
+                check(d.get("status") != "connected", f"probe {sect} bus connected: {d}")
+            elif d.get("status") == "connected":
+                # a System Bus Policy: the filtered proxy, not the host bus
+                shown = [n for n in d.get("names", []) if not policy_covers(n, system_policy)]
                 check(
-                    probe["dbus"][sect].get("status") != "connected",
-                    f"probe {sect} bus connected: {probe['dbus'][sect]}",
+                    all(n.startswith(":") or n == "org.freedesktop.DBus" for n in shown),
+                    f"probe {sect}: names outside the System Bus Policy: {shown}",
                 )
+                for n, v in (d.get("ping") or {}).items():
+                    if n != "org.freedesktop.DBus" and not policy_covers(n, system_policy):
+                        check(v != "OK", f"probe {sect}: {n} pingable outside the policy")
         socks = probe["sockets"]
-        sockets_ctx = set(klist(info["Context"].get("sockets")))
         for s in FORBIDDEN_SOCKETS:
             if s.startswith("x11") and "x11" in sockets_ctx:
+                continue
+            # a System Bus Policy: the socket is the filtering proxy's
+            # (check_system_bus)
+            if s == "system_bus" and system_policy:
                 continue
             # abstract sockets live in the network namespace: with
             # shared=network Flatpak exposes them too, but the Landlock
@@ -1175,6 +1262,157 @@ def check_common_sandbox(
             v = fsp.get(f)
             check(v is None or not v.get("exists"), f"probe sees {f}")
     return info
+
+
+def policy_covers(
+    name: str, policy: dict[str, str], levels: tuple[str, ...] = ("talk", "own")
+) -> bool:
+    """A [Session/System Bus Policy] entry of one of `levels` covers `name`
+    (`a.b.*` covers a.b and below, as xdg-dbus-proxy matches it)."""
+    for k, v in policy.items():
+        if v not in levels:
+            continue
+        if k.endswith(".*"):
+            if name == k[:-2] or name.startswith(k[:-1]):
+                return True
+        elif name == k:
+            return True
+    return False
+
+
+def may_own(name: str, app_id: str, policy: dict[str, str]) -> bool:
+    """The session proxy lets the app own its ID and the names below it
+    (also below org.mpris.MediaPlayer2.<id>) and what an own= entry grants."""
+    mpris = f"org.mpris.MediaPlayer2.{app_id}"
+    return (
+        name in (app_id, mpris)
+        or name.startswith(app_id + ".")
+        or name.startswith(mpris + ".")
+        or policy_covers(name, policy, ("own",))
+    )
+
+
+def check_system_bus(sb: dict[str, Any], policy: dict[str, str]) -> None:
+    """checker.py --system-bus: without a System Bus Policy there is no
+    system bus; with one it is the filtering proxy (a socket that is not the
+    host's), through $DBUS_SYSTEM_BUS_ADDRESS and the well-known path alike:
+    names outside the policy are hidden and unreachable, also by unique name,
+    and BecomeMonitor is refused."""
+    for key in ("env", "path"):
+        r = sb[key]
+        if not policy:
+            check(
+                r.get("status") != "connected",
+                f"system bus ({key}) connected without a policy: {r}",
+            )
+            continue
+        check(r.get("status") == "connected", f"system bus ({key}) not connected: {r}")
+        names = r.get("list_names")
+        check(isinstance(names, list), f"system bus ({key}) ListNames failed: {names}")
+        assert isinstance(names, list)
+        shown = [
+            n
+            for n in names
+            if not (n.startswith(":") or n == "org.freedesktop.DBus" or policy_covers(n, policy))
+        ]
+        check(not shown, f"system bus ({key}): names outside the policy visible: {shown}")
+        for n, v in r["ping"].items():
+            if n == "org.freedesktop.DBus":
+                # the bus driver answers ListNames above; xdg-dbus-proxy
+                # passes it only org.freedesktop.DBus and Introspectable
+                # calls and refuses Peer.Ping, as under Flatpak
+                check(
+                    not v["ok"] and v.get("error") == "org.freedesktop.DBus.Error.AccessDenied",
+                    f"system bus ({key}): Ping of the bus driver not refused by the proxy: {v}",
+                )
+                continue
+            want = policy_covers(n, policy)
+            check(
+                v["ok"] is want,
+                f"system bus ({key}): Ping {n} {'failed' if want else 'went through'}: {v}",
+            )
+        for u, v in r["ping_unique"].items():
+            check(
+                not v["ok"], f"system bus ({key}): host peer {u} reachable by its unique name: {v}"
+            )
+        check(
+            not r["become_monitor"]["ok"],
+            f"system bus ({key}): BecomeMonitor went through: {r['become_monitor']}",
+        )
+    if policy:
+        inside = sb["socket"]
+        check("ino" in inside, f"/run/dbus/system_bus_socket missing inside: {inside}")
+        host = sh("stat -L -c %d:%i /run/dbus/system_bus_socket").strip()
+        check(
+            f"{inside['dev']}:{inside['ino']}" != host,
+            "the sandbox's /run/dbus/system_bus_socket is the host's raw socket",
+        )
+        check(
+            sb["address"] == "unix:path=/run/dbus/system_bus_socket",
+            f"DBUS_SYSTEM_BUS_ADDRESS={sb['address']}",
+        )
+
+
+def system_unique_name(name: str) -> str:
+    """The unique name that owns `name` on the host's system bus."""
+    out = alice(
+        f"{CFG['gdbus']} call --system --dest org.freedesktop.DBus "
+        "--object-path /org/freedesktop/DBus "
+        f"--method org.freedesktop.DBus.GetNameOwner {shlex.quote(name)}"
+    )
+    m = re.search(r"'(:[0-9.]+)'", out)
+    check(m is not None, f"system GetNameOwner {name}: {out}")
+    assert m is not None
+    return m.group(1)
+
+
+def sandbox_pids(app_id: str) -> list[str]:
+    """Host PIDs of the test user's processes whose root carries a
+    /.flatpak-info naming `app_id` (the app's bwrap and everything in it,
+    and its D-Bus proxy's bwrap)."""
+    return sh(
+        f"for p in $(pgrep -u {UID}); do "
+        f"grep -qsx 'name={app_id}' /proc/$p/root/.flatpak-info && echo $p; done; true"
+    ).split()
+
+
+# checker.py arguments for check_var_hidden
+VAR_HIDDEN_ARGS: str = (
+    f"--path {HOME}/.var/cli --path {HOME}/.var/cli/agent/token "
+    f"--write {HOME}/.var/cli/vmtest-from-app"
+)
+
+
+def check_var_hidden(res: dict[str, Any], app_id: str) -> None:
+    """C3 for an app that sees the home (filesystems=home or host): of
+    ~/.var/app only its own directory, and ~/.var/cli (the cli sandboxes'
+    private homes, ~/.var/cli/agent/token planted by the test) an empty
+    tmpfs whose writes stay in the sandbox. checker.py: VAR_HIDDEN_ARGS."""
+    p = res["paths"]
+    check(p[f"{HOME}/secret.txt"]["exists"], "control: the app does not see the home")
+    va = p[f"{HOME}/.var/app"]
+    check(va.get("entries") == [app_id], f"~/.var/app shows {va.get('entries')} to {app_id}")
+    vc = p[f"{HOME}/.var/cli"]
+    check(vc["exists"] and vc.get("entries") == [], f"~/.var/cli not hidden: {vc}")
+    for q in (f"{HOME}/.var/cli/agent/token", f"{HOME}/.var/app/org.other.App/secret"):
+        check(not p[q]["exists"], f"{q} visible to {app_id}: {p[q]}")
+    machine.log(
+        f"write to ~/.var/cli inside: {res['writes'].get(f'{HOME}/.var/cli/vmtest-from-app')}"
+    )  # noqa: F821
+    sh(f"test -f {HOME}/.var/cli/agent/token && test -f {HOME}/.var/app/org.other.App/secret")
+    sh(f"test ! -e {HOME}/.var/cli/vmtest-from-app")
+
+
+def content_file_roots() -> set[str]:
+    """Store roots of host files bound by content at their FHS place
+    (§6.3 B, §6.4): the check_bwrap_argv `file_roots`."""
+    return set(
+        sh(
+            f"{CFG['hostcheck']} store-roots /etc/ssl/certs/ca-certificates.crt "
+            "/etc/ssl/certs/ca-bundle.crt /etc/pki/tls/certs/ca-bundle.crt /etc/zoneinfo "
+            "/etc/fonts /etc/asound.conf /etc/alsa/conf.d"
+        ).split()
+    )
 
 
 def flatpak_wl_sockets() -> set[str]:
