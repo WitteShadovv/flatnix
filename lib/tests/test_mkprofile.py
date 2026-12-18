@@ -5529,12 +5529,15 @@ class WaylandClientDetection(unittest.TestCase):
     def test_x11_forced_by_wrapper(self):
         """A wrapper that sets a toolkit's backend variable to X11 only
         (wayland-only.md 2.6, "X11 forced by a wrapper"): the program it
-        runs uses X11 whatever Wayland code it carries."""
+        runs uses X11 whatever Wayland code it carries. (The fake store is
+        not under /nix/store, so a wrapper's exec targets are not followed
+        here: the wrapper ends its chain. lib/tests/default.nix covers the
+        chain to the real program.)"""
         prog = self.put("a-app/libexec/app", _elf64(rodata=b"\0xdg_wm_base\0"))
 
         def forced(text, name="w"):
             w = self.put(f"{name}-wrap/bin/app", text.encode())
-            return D.ExecScanner(store=self.store).x11_forced([w])
+            return w, D.ExecScanner(store=self.store).x11_forced([w])
 
         # makeShellWrapper's --set, a hand-written export, a prefix assignment
         for text, setting in (
@@ -5549,15 +5552,18 @@ class WaylandClientDetection(unittest.TestCase):
                 "QT_QPA_PLATFORM=xcb:nomitshm",
             ),
             (f"#!/bin/sh\nexport SDL_VIDEO_DRIVER=X11\nexec {prog}\n", "SDL_VIDEO_DRIVER=X11"),
+            (
+                f"#!/bin/sh\nunset GDK_BACKEND\nexport GDK_BACKEND=x11\nexec {prog}\n",
+                "GDK_BACKEND=x11",
+            ),
         ):
-            got = forced(text)
+            w, got = forced(text)
             self.assertIsNotNone(got, text)
             chain, setter, var, value = got
-            self.assertEqual((f"{var}={value}", chain[-1]), (setting, prog), text)
-            self.assertEqual(setter, chain[0], text)
+            self.assertEqual((f"{var}={value}", chain, setter), (setting, [w], w), text)
         # not forced: a default the environment overrides, a list with
-        # another backend, another value, an unset, a later override, a
-        # name inside another word or a quoted string
+        # another backend, another value, an expansion, an unset or a later
+        # assignment after it, a name inside another word or a string
         for text in (
             f"#!/bin/sh\nexport SDL_VIDEODRIVER=${{SDL_VIDEODRIVER-'x11'}}\nexec {prog}\n",
             f"#!/bin/sh\nexport SDL_VIDEODRIVER=${{SDL_VIDEODRIVER:-x11}}\nexec {prog}\n",
@@ -5565,37 +5571,47 @@ class WaylandClientDetection(unittest.TestCase):
             f"#!/bin/sh\nexport QT_QPA_PLATFORM='wayland;xcb'\nexec {prog}\n",
             f"#!/bin/sh\nexport GDK_BACKEND=wayland\nexec {prog}\n",
             f"#!/bin/sh\nexport GDK_BACKEND=$X\nexec {prog}\n",
+            f"#!/bin/sh\nexport GDK_BACKEND=x11$X\nexec {prog}\n",
+            f"#!/bin/sh\nexport GDK_BACKEND=\nexec {prog}\n",
             f"#!/bin/sh\nexport GDK_BACKEND=x11\nunset GDK_BACKEND\nexec {prog}\n",
+            f"#!/bin/sh\nexport GDK_BACKEND=x11\nunset -v A GDK_BACKEND\nexec {prog}\n",
             f"#!/bin/sh\nexport GDK_BACKEND=x11\nexport GDK_BACKEND=wayland\nexec {prog}\n",
             f"#!/bin/sh\nexport MY_GDK_BACKEND=x11\nexec {prog}\n",
             f'#!/bin/sh\necho "GDK_BACKEND=x11"\nexec {prog}\n',
             f"#!/bin/sh\nexec {prog}\n",
         ):
-            self.assertIsNone(forced(text), text)
+            self.assertIsNone(forced(text)[1], text)
         # a binary wrapper: the makeCWrapper command it embeds (--set, not
-        # --set-default)
-        img = (
-            f"\0{prog}\0\nmakeCWrapper '{prog}' \\\n    --set 'QT_QPA_PLATFORM' 'xcb'\n"
-        ).encode()
-        w = self.put("b-wrap/bin/app", _elf64(other=img))
+        # --set-default or a --set that --unset or --set-default undoes)
+        cmd = f"\0{prog}\0\nmakeCWrapper '{prog}' \\\n    --set 'QT_QPA_PLATFORM' 'xcb'"
+        w = self.put("b-wrap/bin/app", _elf64(other=(cmd + "\n").encode()))
         got = D.ExecScanner(store=self.store).x11_forced([w])
-        self.assertEqual(got, ([w, prog], w, "QT_QPA_PLATFORM", "xcb"))
-        img = img.replace(b"--set ", b"--set-default ")
-        w = self.put("c-wrap/bin/app", _elf64(other=img))
-        self.assertIsNone(D.ExecScanner(store=self.store).x11_forced([w]))
-        # through a chain of wrappers: the outer setting reaches the
-        # program unless an inner wrapper sets the variable again
+        self.assertEqual(got, ([w], w, "QT_QPA_PLATFORM", "xcb"))
+        for tail in (
+            " \\\n    --unset 'QT_QPA_PLATFORM'",
+            " \\\n    --set-default 'QT_QPA_PLATFORM' 'xcb'",
+        ):
+            w = self.put("c-wrap/bin/app", _elf64(other=(cmd + tail + "\n").encode()))
+            self.assertIsNone(D.ExecScanner(store=self.store).x11_forced([w]), tail)
+        # a chain of wrappers: an outer setting reaches the program unless
+        # an inner wrapper sets the variable again; the report names the
+        # wrapper that set it
         inner = self.put("d-wrap/bin/inner", f"#!/bin/sh\nexec {prog}\n".encode())
-        outer = f"#!/bin/sh\nexport SDL_VIDEODRIVER=x11\nexec {inner}\n"
-        got = forced(outer, "e")
-        self.assertEqual(got[0][1:], [inner, prog])
-        # the program that sets it (the report names it): the outer wrapper
-        self.assertEqual(got[1], got[0][0])
-        self.assertEqual(got[0][0], self.store + "e-wrap/bin/app")
         inner2 = self.put(
             "f-wrap/bin/inner", f"#!/bin/sh\nexport SDL_VIDEODRIVER=wayland\nexec {prog}\n".encode()
         )
-        self.assertIsNone(forced(f"#!/bin/sh\nexport SDL_VIDEODRIVER=x11\nexec {inner2}\n", "g"))
+        for target, want in ((inner, True), (inner2, False)):
+            outer = self.put(
+                "e-wrap/bin/app", f"#!/bin/sh\nexport SDL_VIDEODRIVER=x11\nexec {target}\n".encode()
+            )
+            s = D.ExecScanner(store=self.store)
+            nxt = {outer: [target], target: [prog]}
+            s._run_targets = lambda _d, real, _s, nxt=nxt: (nxt.get(real, []), False)
+            got = s.x11_forced([outer])
+            if want:
+                self.assertEqual(got, ([outer, target, prog], outer, "SDL_VIDEODRIVER", "x11"))
+            else:
+                self.assertIsNone(got)
         s = D.ExecScanner(store=self.store)
         self.assertIsNone(s.x11_forced([prog]))
         self.assertIsNone(s.x11_forced([]))

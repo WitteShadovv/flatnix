@@ -2829,21 +2829,33 @@ class Plan:
     def wayland_client(self, g):
         """docs/wayland-only.md 2.6: whether a program of the group can open
         a Wayland window (component.ExecScanner.wayland_window over its bins
-        and the Exec targets of its entries), and, only when that search
-        found none and was complete, whether one of them is an X11 client
-        (ExecScanner.x11_client), with the evidence."""
+        and the Exec targets of its entries), and the X11-only evidence:
+        a wrapper that forces an X11 backend (ExecScanner.x11_forced),
+        whatever that search found; else, only when it found none and was
+        complete, whether one of them is an X11 client
+        (ExecScanner.x11_client)."""
         progs = self.group_programs(g)
         chain, complete = self.scanner.wayland_window(progs)
         name = self.program_name
 
         x11 = None
-        if chain is None and complete:
+        forced = self.scanner.x11_forced(progs)
+        if forced is not None:
+            path, setter, var, value = forced
+            x11 = {
+                "evidence": " -> ".join(name(p) for p in path),
+                "program": name(setter),
+                "symbol": None,
+                "setting": f"{var}={value}",
+            }
+        elif chain is None and complete:
             hit = self.scanner.x11_client(progs)
             if hit is not None:
                 x11 = {
                     "evidence": " -> ".join(name(p) for p in hit[0]),
                     "program": name(hit[0][-1]),
                     "symbol": hit[1],
+                    "setting": None,
                 }
         return {
             "found": chain is not None,
@@ -2911,8 +2923,9 @@ class Plan:
         no `apps.<name>.x11` sets, an app keeps its X11 only on positive
         evidence (2.6): no program of it can open a Wayland window (a
         complete search) and one of them is an X11 client; its profile then
-        gets `flatpak`. Every other case loses X11 as without the
-        detection (fail-closed)."""
+        gets `flatpak`. So does an app whose wrapper forces an X11 backend
+        (`SDL_VIDEODRIVER=x11`), whatever Wayland code it carries. Every
+        other case loses X11 as without the detection (fail-closed)."""
         mode = self.app_option(list(reversed(entries)), "x11", X11_MODES, DEFAULT_X11)
         g.landlock = self.app_option(
             list(reversed(entries)), "landlock", LANDLOCK_MODES, DEFAULT_LANDLOCK
