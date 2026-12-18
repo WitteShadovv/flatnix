@@ -177,6 +177,52 @@ X11_CONNECT_SYMBOLS = (
     "XtVaAppInitialize",
     "XtInitialize",
 )
+# X11 forced by a wrapper (docs/wayland-only.md 2.6): the environment
+# variables by which toolkits select their display backend, the separator
+# of their lists and the names of their X11 backends. A wrapper that sets
+# one of them, unconditionally, to X11 backends only makes the program use
+# X11 whatever Wayland code it carries. A platform name may carry options
+# after a colon (QT_QPA_PLATFORM=xcb:nomitshm); names are compared without
+# case, as SDL does.
+X11_BACKEND_VARS = {
+    "SDL_VIDEODRIVER": (",", frozenset(("x11",))),  # SDL 2 and 3
+    "SDL_VIDEO_DRIVER": (",", frozenset(("x11",))),  # SDL 3
+    "GDK_BACKEND": (",", frozenset(("x11",))),  # GTK 3 and 4
+    "QT_QPA_PLATFORM": (";", frozenset(("xcb",))),  # Qt 5 and 6
+    "ELECTRON_OZONE_PLATFORM_HINT": (",", frozenset(("x11",))),  # Electron
+}
+_BACKEND_NAMES = "|".join(X11_BACKEND_VARS).encode()
+# What a wrapper's default (`${NAME:-x11}`, --set-default) leaves: the
+# value the variable already has, if any; else the session's environment
+# decides, which the build cannot know.
+DEFAULT = object()
+# In a script, `NAME=...` (with or without `export`, or as a command's
+# prefix): a literal value (bare, single- or double-quoted without
+# expansions) sets it; a default of the variable itself
+# (`${NAME-'x11'}`, makeShellWrapper's --set-default; `${NAME:-x11}`)
+# is DEFAULT; any other value with `$` or a backquote is not known.
+# `unset NAME` (also `unset -v A NAME`) unsets it.
+SCRIPT_ASSIGN_RE = re.compile(
+    rb"(?m)(?:^|(?<=[\s;&|(]))(?:"
+    rb"(?P<n>" + _BACKEND_NAMES + rb")="
+    rb"(?:'(?P<q>[^'\n]*)'|\"(?P<dq>[^\"$`\\\n]*)\"|(?P<b>[^\s;&|()'\"$`\\]*))(?=[\s;&|)]|$)"
+    rb"|(?P<dn>" + _BACKEND_NAMES + rb")=[\"']?\$\{(?P=dn):?[-=]"
+    rb"|(?P<rn>" + _BACKEND_NAMES + rb")=(?=\S))"
+)
+# A shell comment: `#` at the start of a word, to the end of the line.
+# A `#` after a space inside a quoted string looks like one too, and the
+# rest of that line is then not read (generated wrappers quote no such
+# text).
+SCRIPT_COMMENT_RE = re.compile(rb"(?m)(?:^|(?<=[ \t;&|(]))#[^\n]*")
+SCRIPT_UNSET_RE = re.compile(
+    rb"(?m)(?:^|(?<=[;&|(]))[ \t]*unset[ \t]+(?:-v[ \t]+)?((?:[A-Za-z_][A-Za-z0-9_]*[ \t]*)+)"
+)
+# In a binary wrapper: the makeCWrapper command it embeds. --set sets,
+# --set-default is DEFAULT, --unset unsets.
+CWRAPPER_SET_RE = re.compile(
+    rb"--(set|set-default)[ \t]+'(" + _BACKEND_NAMES + rb")'[ \t]+'([^']*)'"
+    rb"|--unset[ \t]+'(" + _BACKEND_NAMES + rb")'"
+)
 MAX_DYNSYM = 1 << 20  # dynamic symbols read per file
 SHT_DYNSYM = 11
 STB_GLOBAL = 1
@@ -929,6 +975,77 @@ class ExecScanner:
                 return list(chain) + [real], syms[0]
         return None
 
+    def x11_forced(self, entries, env=None, source=None):
+        """(chain, setter, name, value) for the X11 policy, or None: a
+        backend variable of X11_BACKEND_VARS names X11 backends only
+        (x11_only_value) when one of `entries` (the app's programs) reaches
+        the program at the end of its wrapper chain. `env` is the app's
+        own environment (the profile's: name -> value, None for unset),
+        which the launcher sets before the first program starts; each
+        wrapper's settings then apply in order, an inner wrapper's after an
+        outer one's (wrapper_backend_env). `chain` is [real, ...] from the
+        entry to that program, `setter` the wrapper that set the value, or
+        `source` for a value of `env` (None: the app's environment; a
+        desktop entry for an `env` in its Exec line). The chain is that of x11_client:
+        wrapper scripts and binary wrappers and the store programs they
+        exec (exec targets only, at most MAX_CHAIN hops). Positive evidence
+        only: a chain the bound cuts gives nothing."""
+        seen = set()
+        start = {
+            k: (v, source)
+            for k, v in (env or {}).items()
+            if k in X11_BACKEND_VARS and v is not None
+        }
+        queue = [(p, 0, (), start) for p in entries]
+        while queue:
+            path, depth, via, env = queue.pop(0)
+            real = os.path.realpath(path)
+            if real in seen or not real.startswith(self.store):
+                continue
+            seen.add(real)
+            if len(seen) > MAX_WINDOW_FILES:
+                return None
+            chain = via + (real,)
+            data, script = self._wrapper_data(real)
+            refs = ()
+            if data is not None:
+                env = dict(env)
+                for name, value in wrapper_backend_env(data, script):
+                    if value is DEFAULT:
+                        continue  # the value it has stays; unset: not known
+                    env[name] = None if value is None else (value, real)
+                refs = self._run_targets(data, real, script)[0]
+            if refs:
+                if depth < MAX_CHAIN:
+                    queue += [(r, depth + 1, chain, env) for r in refs]
+                continue
+            for name in X11_BACKEND_VARS:
+                hit = env.get(name)
+                if hit is not None and x11_only_value(name, hit[0]):
+                    return list(chain), hit[1], name, hit[0]
+        return None
+
+    def _wrapper_data(self, real):
+        """(contents, is a script) of a wrapper script or a binary wrapper
+        (a small ELF file), (None, False) for anything else."""
+        none = (None, False)
+        try:
+            st = os.stat(real)
+            if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
+                return none
+            with open(real, "rb") as f:
+                head = f.read(4)
+                if head[:2] == b"#!" and st.st_size <= SCRIPT_MAX:
+                    script = True
+                elif head == b"\x7fELF" and st.st_size <= SMALL_ELF:
+                    script = False
+                else:
+                    return none
+                f.seek(0)
+                return f.read(), script
+        except OSError:
+            return none
+
     # -- 32-bit programs (docs/security-tradeoffs.md 1.3) -----------------
 
     def compat_programs(self, entries, machine, limit=MAX_COMPAT):
@@ -995,23 +1112,9 @@ class ExecScanner:
         """(the store programs a wrapper script or a binary wrapper (a small
         ELF file) execs, FOLLOW_MAX cut that list); ((), False) for anything
         else."""
-        none = ((), False)
-        try:
-            st = os.stat(real)
-            if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
-                return none
-            with open(real, "rb") as f:
-                head = f.read(4)
-                if head[:2] == b"#!" and st.st_size <= SCRIPT_MAX:
-                    script = True
-                elif head == b"\x7fELF" and st.st_size <= SMALL_ELF:
-                    script = False
-                else:
-                    return none
-                f.seek(0)
-                data = f.read()
-        except OSError:
-            return none
+        data, script = self._wrapper_data(real)
+        if data is None:
+            return (), False
         return self._run_targets(data, real, script)
 
     def _x11_file(self, real, follow=True):
@@ -1135,6 +1238,56 @@ class ExecScanner:
                 if len(out) >= FOLLOW_MAX:
                     break
         return out
+
+
+def wrapper_backend_env(data, script):
+    """[(name, value)] in order: what a wrapper sets the backend variables
+    of X11_BACKEND_VARS to (docs/wayland-only.md 2.6). `value` is the
+    literal value set, DEFAULT for a default (the value the variable
+    already has stays), or None: unset, or set to a value the build cannot
+    know (an expansion). A script's assignments and unsets
+    (SCRIPT_ASSIGN_RE, SCRIPT_UNSET_RE) count in the order of the text,
+    also in a branch of a conditional, but not in a comment; a binary wrapper's come from the
+    makeCWrapper command it embeds (CWRAPPER_SET_RE)."""
+    out = []
+    if script:
+        # comments say nothing (SCRIPT_COMMENT_RE); same length keeps offsets
+        data = SCRIPT_COMMENT_RE.sub(lambda m: b" " * len(m.group()), data)
+        for m in SCRIPT_ASSIGN_RE.finditer(data):
+            if m.group("n"):
+                value = next((v for v in m.group("q", "dq", "b") if v is not None), b"")
+                out.append((m.start(), m.group("n").decode(), value.decode("utf-8", "replace")))
+            elif m.group("dn"):
+                out.append((m.start(), m.group("dn").decode(), DEFAULT))
+            else:
+                out.append((m.start(), m.group("rn").decode(), None))
+        for m in SCRIPT_UNSET_RE.finditer(data):
+            for n in m.group(1).split():
+                if n.decode("ascii", "replace") in X11_BACKEND_VARS:
+                    out.append((m.start(), n.decode(), None))
+        return [(n, v) for _o, n, v in sorted(out, key=lambda e: e[0])]
+    start = data.find(b"makeCWrapper '")
+    if start < 0:
+        return out
+    end = data.find(b"\0", start)
+    for m in CWRAPPER_SET_RE.finditer(data[start : end if end >= 0 else len(data)]):
+        if m.group(4):
+            out.append((m.group(4).decode(), None))
+        elif m.group(1) == b"set":
+            out.append((m.group(2).decode(), m.group(3).decode("utf-8", "replace")))
+        else:
+            out.append((m.group(2).decode(), DEFAULT))
+    return out
+
+
+def x11_only_value(name, value):
+    """True if `value` of the backend variable `name` (X11_BACKEND_VARS)
+    names X11 backends only: every entry of its list, without the options
+    after a colon and without case, is an X11 backend name, and the list
+    is not empty."""
+    sep, x11 = X11_BACKEND_VARS[name]
+    items = [i.split(":", 1)[0].strip().lower() for i in value.split(sep)]
+    return bool(items) and all(i in x11 for i in items)
 
 
 def wayland_signal(hits, own_roots):

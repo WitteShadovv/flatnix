@@ -846,6 +846,12 @@ Only an app the build can show to be an X11-only client keeps its X11
 covers X11-only programs such as xterm, st, feh and emacs' Lucid build. The
 report then says
 `CHECK: X11 kept: <program> uses X11 (imports <symbol>) and has no Wayland client code`.
+So does an app whose wrapper, desktop entry `Exec` line or own environment
+sets a toolkit's backend variable to X11 only (`SDL_VIDEODRIVER=x11`,
+`GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`,
+`ELECTRON_OZONE_PLATFORM_HINT=x11`), such as nixpkgs' ppsspp. The report
+then says `CHECK: X11 kept: <wrapper> sets <NAME>=<value>, which selects
+X11 whatever Wayland code the app has`.
 
 Every other app that needs X11 has no window on a Wayland session until you
 set:
@@ -863,11 +869,10 @@ This applies to:
   `LD_LIBRARY_PATH`, which brings GTK's Wayland code along;
 - apps whose search a bound cut short;
 - apps whose toolkit has a Wayland backend that they do not use. They pick
-  X11 in code, or with `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb` or
-  `SDL_VIDEODRIVER=x11` in their own environment or `Exec` line, or they
-  link a library whose package ships a Wayland window backend they do not
-  use. For these you can also unset the variable with
-  `apps.<name>.environment` instead.
+  X11 in code, with a default only (`--set-default GDK_BACKEND x11`, which
+  a value in your session overrides), or through `bwrap --setenv` inside a
+  buildFHSEnv, or they link a library whose package ships a Wayland window
+  backend they do not use.
 
 The detection reads only what is in the Nix store when the wrapper is
 built. A toolkit or native library that an app downloads at run time (for
