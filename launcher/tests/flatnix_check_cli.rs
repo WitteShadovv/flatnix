@@ -183,7 +183,7 @@ fn unsandboxed_copies_first_are_reported() {
         ),
         (
             "D-Bus service",
-            format!("{}.service", ID),
+            ID.to_string(),
             format!("share/dbus-1/services/{}.service", ID),
         ),
     ] {
@@ -254,4 +254,197 @@ fn an_indexed_app_shadowed_by_the_only_copy_found_is_reported() {
             out
         );
     }
+}
+
+/// Copies that look like launch scripts but are not flatnix's: a
+/// flatnix-run outside the store, a script without `#!`, a flag other
+/// than `--profile`. Each comes first and is reported.
+#[test]
+fn lookalike_launch_scripts_are_not_sandboxed() {
+    let t = tmp("lookalike");
+    let d = &t.0;
+    let (store, wrapped, orig) = store(d);
+    let sys = d.join("sw");
+    profile(&sys, &wrapped);
+    let prof = wrapped.join(format!("share/flatnix/{}.profile.json", ID));
+    let fake = d.join("home/.local/opt/bin/flatnix-run");
+    write(&fake, "#!/bin/sh\nexec \"$@\"\n", 0o755);
+    let real = store.join("00000000000000000000000000000001-flatnix-run-0.1/bin/flatnix-run");
+    let app = orig.join("bin/app");
+    let cfg = config(d, &store, &[]);
+    for (what, script) in [
+        (
+            "flatnix-run outside the store",
+            format!(
+                "#!/bin/sh\nexec {} --profile {} -- {} \"$@\"\n",
+                fake.display(),
+                prof.display(),
+                app.display()
+            ),
+        ),
+        (
+            "no #! line",
+            format!(
+                "exec {} --profile {} -- {} \"$@\"\n",
+                real.display(),
+                prof.display(),
+                app.display()
+            ),
+        ),
+        (
+            "no --profile",
+            format!(
+                "#!/bin/sh\nexec {} --prefix {} -- {} \"$@\"\n",
+                real.display(),
+                prof.display(),
+                app.display()
+            ),
+        ),
+    ] {
+        let bin = d.join("home/.local/bin");
+        let _ = std::fs::remove_dir_all(&bin);
+        write(&bin.join("app"), &script, 0o755);
+        let (code, out, err) = check(d, &cfg, &[&bin, &sys.join("bin")], &[&sys.join("share")]);
+        assert_eq!(code, 1, "{}: stdout: {}\nstderr: {}", what, out, err);
+        assert!(
+            out.lines()
+                .any(|l| l.starts_with("program app: ") && l.contains(&bin.display().to_string())),
+            "{}: not reported:\n{}",
+            what,
+            out
+        );
+    }
+}
+
+/// A hidden desktop entry or one that is not an application starts
+/// nothing: it is not a copy that wins, whatever its Exec says.
+#[test]
+fn hidden_and_non_application_entries_are_not_reported() {
+    let t = tmp("hidden");
+    let d = &t.0;
+    let (store, wrapped, orig) = store(d);
+    let sys = d.join("sw");
+    profile(&sys, &wrapped);
+    let cfg = config(d, &store, &[]);
+    for extra in ["Hidden=true\n", "Type=Link\nURL=https://example.org\n"] {
+        let typ = if extra.starts_with("Type=") {
+            ""
+        } else {
+            "Type=Application\n"
+        };
+        write(
+            &d.join(format!("home/.local/share/applications/{}.desktop", ID)),
+            &format!(
+                "[Desktop Entry]\n{}Name=App\nExec={}/bin/app %U\n{}",
+                typ,
+                orig.display(),
+                extra
+            ),
+            0o644,
+        );
+        let (code, out, err) = check(d, &cfg, &[&sys.join("bin")], &[&sys.join("share")]);
+        assert_eq!(code, 0, "{}: stdout: {}\nstderr: {}", extra, out, err);
+    }
+}
+
+/// A sandboxed app found only through its profile in a `flatnix`
+/// directory of XDG_DATA_DIRS (no app index, its program not on PATH).
+#[test]
+fn a_profile_in_the_data_dirs_names_the_sandboxed_app() {
+    let t = tmp("profile-dir");
+    let d = &t.0;
+    let (store, wrapped, orig) = store(d);
+    let user = d.join("nix-profile");
+    profile(&user, &orig);
+    let sys = d.join("sw");
+    let rel = format!("share/flatnix/{}.profile.json", ID);
+    link(&wrapped.join(&rel), &sys.join(&rel));
+    let cfg = config(d, &store, &[]);
+    let (code, out, err) = check(
+        d,
+        &cfg,
+        &[&user.join("bin")],
+        &[&user.join("share"), &sys.join("share")],
+    );
+    assert_eq!(code, 1, "stdout: {}\nstderr: {}", out, err);
+    assert!(out.lines().any(|l| l.starts_with("program app: ")), "{}", out);
+}
+
+/// The session bus finds a service by its `Name=`, not by its file name:
+/// an unsandboxed service under another file name that comes first wins.
+#[test]
+fn a_dbus_service_is_matched_by_its_name() {
+    let t = tmp("dbus-name");
+    let d = &t.0;
+    let (store, wrapped, orig) = store(d);
+    let sys = d.join("sw");
+    profile(&sys, &wrapped);
+    write(
+        &d.join("home/.local/share/dbus-1/services/other-file-name.service"),
+        &format!(
+            "[D-BUS Service]\nName={}\nExec={}/bin/app --gapplication-service\n",
+            ID,
+            orig.display()
+        ),
+        0o644,
+    );
+    let cfg = config(d, &store, &[]);
+    let (code, out, err) = check(d, &cfg, &[&sys.join("bin")], &[&sys.join("share")]);
+    assert_eq!(code, 1, "stdout: {}\nstderr: {}", out, err);
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with(&format!("D-Bus service {}: ", ID)) && l.contains("other-file-name.service")),
+        "{}",
+        out
+    );
+}
+
+/// An `Exec` that names a FIFO is not opened for reading: `check` would
+/// block on it.
+#[test]
+fn an_exec_naming_a_fifo_does_not_block() {
+    let t = tmp("fifo");
+    let d = &t.0;
+    let (store, wrapped, _orig) = store(d);
+    let sys = d.join("sw");
+    profile(&sys, &wrapped);
+    let fifo = d.join("home/fifo");
+    std::fs::create_dir_all(fifo.parent().unwrap()).unwrap();
+    let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o644) }, 0);
+    write(
+        &d.join(format!("home/.local/share/applications/{}.desktop", ID)),
+        &format!(
+            "[Desktop Entry]\nType=Application\nName=App\nExec={} %U\n",
+            fifo.display()
+        ),
+        0o644,
+    );
+    let cfg = config(d, &store, &[]);
+    let mut child = Command::new(BIN)
+        .arg(format!("--flatnix-config={}", cfg))
+        .arg("--")
+        .arg("check")
+        .env_clear()
+        .env("HOME", d.join("home"))
+        .env("XDG_DATA_HOME", d.join("home/.local/share"))
+        .env("PATH", sys.join("bin"))
+        .env("XDG_DATA_DIRS", sys.join("share"))
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if start.elapsed() > std::time::Duration::from_secs(30) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("flatnix check blocks on a FIFO named by Exec");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    // the entry comes first and does not start through flatnix-run
+    assert_eq!(status.code(), Some(1));
 }

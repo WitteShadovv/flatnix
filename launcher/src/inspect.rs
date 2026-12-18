@@ -553,7 +553,8 @@ impl SearchPath {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shadow {
     pub kind: Kind,
-    /// The program name, desktop file ID or service file name.
+    /// The program name, desktop file ID or D-Bus name (the service file
+    /// name for a file without `Name=`).
     pub name: String,
     /// The copy that wins.
     pub first: String,
@@ -591,13 +592,23 @@ impl Checker<'_> {
     }
 
     /// Whether `path` (followed) is a launch script of a flatnix wrapper.
+    /// Only a regular file is read: opened without blocking, so a FIFO
+    /// named by an `Exec` cannot stall the command.
     fn is_launch_script(&self, path: &str) -> bool {
+        use std::os::unix::fs::OpenOptionsExt;
         let Some(real) = util::realpath(path) else {
             return false;
         };
-        let Ok(f) = std::fs::File::open(&real) else {
+        let Ok(f) = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&real)
+        else {
             return false;
         };
+        if !f.metadata().is_ok_and(|m| m.is_file()) {
+            return false;
+        }
         let mut buf = Vec::with_capacity(MAX_SCRIPT);
         if std::io::Read::read_to_end(&mut std::io::Read::take(f, MAX_SCRIPT as u64), &mut buf).is_err() {
             return false;
@@ -648,16 +659,11 @@ impl Checker<'_> {
     }
 
     fn key_file_starts(&self, kind: Kind, path: &str) -> Starts {
-        let ok = std::fs::metadata(path).map(|m| m.is_file() && m.len() <= MAX_KEY_FILE);
-        if !matches!(ok, Ok(true)) {
-            return Starts::Nothing;
-        }
-        let Ok(data) = std::fs::read_to_string(path) else {
+        let Some(kf) = read_key_file(path) else {
             return Starts::Nothing;
         };
-        let kf = KeyFile::parse(&data);
         let group = if kind == Kind::DbusService {
-            "D-BUS Service"
+            DBUS_GROUP
         } else {
             "Desktop Entry"
         };
@@ -680,6 +686,18 @@ impl Checker<'_> {
             _ => self.key_file_starts(kind, path),
         }
     }
+}
+
+const DBUS_GROUP: &str = "D-BUS Service";
+
+/// A desktop entry or D-Bus service file: a regular file of at most
+/// MAX_KEY_FILE bytes.
+fn read_key_file(path: &str) -> Option<KeyFile> {
+    let ok = std::fs::metadata(path).map(|m| m.is_file() && m.len() <= MAX_KEY_FILE);
+    if !matches!(ok, Ok(true)) {
+        return None;
+    }
+    std::fs::read_to_string(path).ok().map(|d| KeyFile::parse(&d))
 }
 
 fn is_executable(p: &str) -> bool {
@@ -707,11 +725,18 @@ fn copies_in(kind: Kind, dir: &str, out: &mut Vec<(String, String)>) {
                 }
             }
         }
+        // The session bus finds a service by its Name= key; the file
+        // name only when it has none.
         Kind::DbusService => {
             let d = format!("{}/dbus-1/services", dir);
             for n in sorted_names(&d) {
                 if n.ends_with(".service") {
-                    out.push((n.clone(), format!("{}/{}", d, n)));
+                    let p = format!("{}/{}", d, n);
+                    let name = read_key_file(&p)
+                        .and_then(|kf| kf.get_string(DBUS_GROUP, "Name"))
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or(n);
+                    out.push((name, p));
                 }
             }
         }
