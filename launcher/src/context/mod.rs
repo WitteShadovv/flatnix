@@ -790,34 +790,56 @@ pub fn is_valid_app_id(s: &str) -> bool {
     true
 }
 
-/// Validation of one USB query (`flatpak_usb_parse_usb`): rules joined by
-/// `+`, each `all`, `cls:CC:SS` (SS may be `*`), `vnd:VVVV` or `dev:PPPP`;
-/// at most one rule of each type, `all` alone, and `dev` only with `vnd`.
-pub fn validate_usb_query(q: &str) -> Result<(), String> {
-    let hex = |s: &str, n: usize| s.len() == n && s.bytes().all(|c| c.is_ascii_hexdigit());
+/// `flatpak_usb_parse_usb` and `flatpak_usb_query_print`: the canonical
+/// form of one USB query, or why Flatpak refuses it. Rules are joined by
+/// `+`: `all`, `cls:CC:SS` or `cls:CC:*`, `vnd:VVVV`, `dev:PPPP` (hex,
+/// printed in lower case); each rule type at most once, `all` alone, and
+/// `dev` only next to `vnd`.
+pub fn parse_usb_query(q: &str) -> Result<String, String> {
+    let hex = |s: &str, n: usize| -> Option<u32> {
+        if s.len() == n && s.bytes().all(|c| c.is_ascii_hexdigit()) {
+            u32::from_str_radix(s, 16).ok()
+        } else {
+            None
+        }
+    };
     if q.is_empty() {
         return Err("Empty USB query".into());
     }
+    let mut printed: Vec<String> = Vec::new();
     let mut types: Vec<&str> = Vec::new();
     for rule in q.split('+') {
-        let ok = if rule == "all" {
-            true
-        } else if let Some(r) = rule.strip_prefix("cls:") {
-            let mut it = r.splitn(2, ':');
-            let c = it.next().unwrap_or("");
-            let sc = it.next().unwrap_or("");
-            (hex(c, 2) || c == "*") && (hex(sc, 2) || sc == "*")
-        } else if let Some(r) = rule.strip_prefix("vnd:") {
-            hex(r, 4)
-        } else if let Some(r) = rule.strip_prefix("dev:") {
-            hex(r, 4)
-        } else {
-            false
-        };
-        if !ok {
-            return Err(format!("Invalid USB rule {:?} in {:?}", rule, q));
+        let parts: Vec<&str> = rule.split(':').collect();
+        if parts.len() > 3 {
+            return Err(format!("USB device queries must be in the form TYPE:DATA: {:?}", rule));
         }
-        let t = rule.split(':').next().unwrap_or("");
+        let t = parts[0];
+        let p = match (t, parts.len()) {
+            ("all", 1) => "all".to_string(),
+            ("all", _) => return Err("USB device query 'all' must not have data".into()),
+            ("cls", 3) => {
+                let c = hex(parts[1], 2).ok_or_else(|| format!("Invalid USB class in {:?}", rule))?;
+                if parts[2] == "*" {
+                    format!("cls:{:02x}:*", c)
+                } else {
+                    let sc = hex(parts[2], 2).ok_or_else(|| format!("Invalid USB subclass in {:?}", rule))?;
+                    format!("cls:{:02x}:{:02x}", c, sc)
+                }
+            }
+            ("cls", _) => {
+                return Err("USB query rule 'cls' must be in the form CLASS:SUBCLASS or CLASS:*".into());
+            }
+            ("vnd" | "dev", 2) if hex(parts[1], 4).is_some() => {
+                format!("{}:{:04x}", t, hex(parts[1], 4).unwrap_or_default())
+            }
+            ("vnd" | "dev", _) => {
+                return Err(format!(
+                    "USB query rule '{}' must have a valid 4-digit hexadecimal id",
+                    t
+                ));
+            }
+            _ => return Err(format!("Unknown USB query rule {}", t)),
+        };
         if types.contains(&t) {
             return Err(format!(
                 "Multiple USB query rules of the same type is not supported: {:?}",
@@ -825,6 +847,7 @@ pub fn validate_usb_query(q: &str) -> Result<(), String> {
             ));
         }
         types.push(t);
+        printed.push(p);
     }
     if types.contains(&"all") && types.len() > 1 {
         return Err(format!("'all' must not contain extra query rules: {:?}", q));
@@ -832,7 +855,12 @@ pub fn validate_usb_query(q: &str) -> Result<(), String> {
     if types.contains(&"dev") && !types.contains(&"vnd") {
         return Err(format!("USB queries with 'dev' must also specify vendors: {:?}", q));
     }
-    Ok(())
+    Ok(printed.join("+"))
+}
+
+/// Validation of one USB query (`parse_usb_query`).
+pub fn validate_usb_query(q: &str) -> Result<(), String> {
+    parse_usb_query(q).map(|_| ())
 }
 
 /// `FlatpakContext`.
@@ -1307,14 +1335,12 @@ impl Context {
         }
         if let Some(v) = required_list(kf, "USB Devices", "enumerable-devices")? {
             for q in v {
-                validate_usb_query(&q)?;
-                Self::add_usb(&mut self.usb_enumerable, &q);
+                Self::add_usb(&mut self.usb_enumerable, &parse_usb_query(&q)?);
             }
         }
         if let Some(v) = required_list(kf, "USB Devices", "hidden-devices")? {
             for q in v {
-                validate_usb_query(&q)?;
-                Self::add_usb(&mut self.usb_hidden, &q);
+                Self::add_usb(&mut self.usb_hidden, &parse_usb_query(&q)?);
             }
         }
         if kf.has_group("X-DConf") {
@@ -1558,12 +1584,10 @@ impl Context {
             }
         }
         for q in p.usb.enumerable_devices.iter().flatten() {
-            validate_usb_query(q)?;
-            Self::add_usb(&mut c.usb_enumerable, q);
+            Self::add_usb(&mut c.usb_enumerable, &parse_usb_query(q)?);
         }
         for q in p.usb.hidden_devices.iter().flatten() {
-            validate_usb_query(q)?;
-            Self::add_usb(&mut c.usb_hidden, q);
+            Self::add_usb(&mut c.usb_hidden, &parse_usb_query(q)?);
         }
         if let Some(k) = p.dconf.keys().find(|k| !crate::keyfile::is_key_name(k)) {
             return Err(format!("invalid dconf key {:?}", k));
