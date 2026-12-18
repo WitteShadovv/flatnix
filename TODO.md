@@ -136,11 +136,6 @@ are ordered by the highest priority they contain.
 
 ## Export sanitisation (security)
 
-- [ ] **Key-filter the other launch points**: KDE service menus,
-  file-manager actions and contractor files are rewritten through the
-  launcher but keep all their keys. Flatpak exports none of them
-  ([architecture.md §5.4.1](docs/architecture.md#541-export-sanitisation-flatpaks-export-rules)).
-  (P2, M)
 - [ ] **Name filter for icons, MIME and metainfo**: consider an app ID
   prefix filter for these, while keeping desktop IDs as they are
   ([architecture.md §5.4](docs/architecture.md#54-desktop-files-d-bus-services-systemd-units-autostart)).
