@@ -917,3 +917,49 @@ fn answers_to_a_closed_pipe() {
         );
     }
 }
+
+/// `info` of a flatnix app whose Flathub ID is also an installed Flatpak's
+/// (no real flatpak to pass it to): the answer says on stderr that the two
+/// share the ID's data and permissions; stdout is unchanged. `flatnix info`
+/// prints the same (inspect::info).
+#[test]
+fn info_reports_an_installed_flatpak_of_the_same_id() {
+    if !have_sh() {
+        return;
+    }
+    let d = tmp("info-sameid");
+    let (cfg, _prof) = setup(&d.0, None, "dispatch");
+    let before: Vec<_> = [&["info", "org.example.App"][..], &["info", "-M", "org.example.App"]]
+        .iter()
+        .map(|a| shim(&cfg, a))
+        .collect();
+    for o in &before {
+        assert!(o.status.success(), "{:?}", o);
+        assert!(
+            !String::from_utf8_lossy(&o.stderr).contains("Flatpak installed in"),
+            "{:?}",
+            o
+        );
+    }
+    let inst = d.0.join("home/.local/share/flatpak");
+    std::fs::create_dir_all(inst.join("app/org.example.App/current")).unwrap();
+    for (args, b) in [&["info", "org.example.App"][..], &["info", "-M", "org.example.App"]]
+        .iter()
+        .zip(&before)
+    {
+        let o = shim(&cfg, args);
+        assert!(o.status.success(), "{:?}: {:?}", args, o);
+        assert_eq!(o.stdout, b.stdout, "{:?}", args);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            err.contains(&format!(
+                "app ID org.example.App is also the ID of the Flatpak installed in {}",
+                inst.display()
+            )),
+            "{:?}: {}",
+            args,
+            err
+        );
+        assert_eq!(err.matches("Flatpak installed in").count(), 1, "{}", err);
+    }
+}

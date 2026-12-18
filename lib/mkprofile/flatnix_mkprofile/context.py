@@ -15,6 +15,8 @@
 # Only the build-time subset is ported: nothing here touches the host.
 
 import fnmatch
+import json
+import os
 import re
 
 SHARES = ["network", "ipc"]
@@ -1073,36 +1075,38 @@ def load_db_entry(entry, dropped):
 # (filesystems=home/host read-write is equally powerful and is reported, not
 # dropped: about a quarter of Flathub uses it.)
 
-ESCAPE_BUS_NAMES = (
-    # org.freedesktop.Flatpak.Development.HostCommand: run on the host
-    "org.freedesktop.Flatpak",
-    # StartTransientUnit on the user manager
-    "org.freedesktop.systemd1",
-    # Desktop-shell and compositor services that run code or inject input
-    # for their caller. Talking to a name reaches every interface of the
-    # connection that owns it, so the shell's own name is enough to reach its
-    # extension API. The other names these processes serve on the same
-    # connection are not dropped here: the launcher narrows a grant of one
-    # of them, from any layer, to that service's own object paths
-    # (launcher/src/run/proxy.rs SHARED_CONNECTIONS, architecture.md 6.7).
-    # Its shell names must be in this list (a launcher unit test checks).
-    # gnome-shell: org.gnome.Shell.Extensions (install, enable extensions)
-    "org.gnome.Shell",
-    # Mutter remote desktop: keyboard and pointer input into any window
-    "org.gnome.Mutter.RemoteDesktop",
-    # KWin: /Scripting loads scripts that call D-Bus as KWin
-    "org.kde.KWin",
-    "org.kde.kwin",
-    # Plasma shell: evaluateScript
-    "org.kde.plasmashell",
-    # Cinnamon's shell and Muffin's remote desktop, as for GNOME above
-    "org.Cinnamon",
-    "org.cinnamon.Muffin.RemoteDesktop",
-    # KLauncher: starts programs; KRunner: runs commands
-    "org.kde.klauncher5",
-    "org.kde.klauncher6",
-    "org.kde.krunner",
-)
+
+def _escape_bus_names_file():
+    """lib/data/escape-bus-names.json, which the launcher reads as well
+    (launcher/src/profile.rs): the installed package has it next to this
+    module, a source tree two levels up."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for p in (
+        os.path.join(here, "data", "escape-bus-names.json"),
+        os.path.join(here, "..", "..", "data", "escape-bus-names.json"),
+    ):
+        if os.path.isfile(p):
+            return p
+    raise RuntimeError("escape-bus-names.json not found next to " + here)
+
+
+ESCAPE_BUS_NAMES_FILE = _escape_bus_names_file()
+with open(ESCAPE_BUS_NAMES_FILE, encoding="utf-8") as _f:
+    _ESCAPE_BUS_DATA = json.load(_f)
+
+
+# Session bus names whose services run code or inject input on the host
+# for their caller: the user manager, Flatpak's HostCommand, and the
+# desktop shells' and compositors' services (each entry says why).
+# Talking to a name reaches every interface of the connection that owns
+# it, so a shell's own name is enough to reach its extension API. The
+# other names these processes serve on the same connection are not
+# dropped here: the launcher narrows a grant of one of them, from any
+# layer, to that service's own object paths (launcher/src/run/proxy.rs
+# SHARED_CONNECTIONS, architecture.md 6.7). Its shell names must be in
+# this list (a launcher unit test checks). An app ID that only the package
+# chose must stay clear of them as well (appid.py own_id_ok).
+ESCAPE_BUS_NAMES = tuple(e["name"] for e in _ESCAPE_BUS_DATA["names"])
 # Tray names that a dropped wildcard leaves, when it covers them: a
 # wildcard such as org.kde.*=own is how many Flathub apps grant their tray
 # item, and dropping it whole loses the tray (or crashes apps that do not

@@ -924,6 +924,18 @@ class OwnIdVariants(unittest.TestCase):
         del self.db.perms["org.example.GOOD"]
         self.db.perms["org.example.GOOD.Plugin"] = {}
         self.assertEqual(self.r(desktop_ids=["org.example.GOOD.desktop"])["ownIdVariants"], [])
+        # a variant at, below or above a desktop shell's bus name would
+        # let the app own (and talk to) the shell's names
+        for app_id, variant in (
+            ("org.gnome.shell", "org.gnome.Shell"),
+            ("org.gnome.shell.ext", "org.gnome.Shell.Ext"),
+            ("org.kde.kwin", "org.kde.KWin"),
+        ):
+            res = self.r(override_id=app_id, desktop_ids=[variant + ".desktop"])
+            self.assertEqual(res["ownIdVariants"], [], variant)
+        # control: the same spelling change elsewhere is granted
+        res = self.r(override_id="org.gnome.shellx", desktop_ids=["org.gnome.ShellX.desktop"])
+        self.assertEqual(res["ownIdVariants"], ["org.gnome.ShellX"])
 
     def test_layer_grants_own(self):
         p, g = DisplayPolicyLayer.plan(DisplayPolicyLayer(), client="wayland")
@@ -5728,6 +5740,84 @@ class EscapeRegressions(unittest.TestCase):
         self.assertEqual(res["method"], "override")
         # synthesized IDs never take the cli sandboxes' subtree
         self.assertEqual(A.sanitize_pname("cli"), "org.flatnix._cli")
+
+    def test_own_id_not_over_or_under_escape_bus_names(self):
+        """A package-chosen ID must not let the app own (and so talk to) a
+        desktop shell's or compositor's bus name through --own=<id>.*: not
+        one below the ID, not the one the ID lies below (the shell serves
+        all its names on one connection). The launch-time check only sees
+        a shell that runs at that moment."""
+        for bad in (
+            "org.gnome.Shell",
+            "org.gnome.Shell.Foo",
+            "org.gnome.Shell.Extensions",
+            "org.gnome.Mutter",  # covers org.gnome.Mutter.RemoteDesktop
+            "org.kde.KWin",
+            "org.kde.kwin.dialoghelper",
+            "org.kde.plasmashell",
+            "org.Cinnamon.Foo",
+            # the portal: in the reserved org.freedesktop namespace
+            "org.freedesktop.portal.Desktop",
+            "org.freedesktop.portal",
+        ):
+            for kind in ("metainfo", "desktop"):
+                if kind == "metainfo":
+                    res = A.resolve(
+                        self.db,
+                        override_id=None,
+                        metainfo_cands=[("metainfo", bad)],
+                        desktop_ids=[],
+                        alias_keys=[],
+                        heuristic_names=[],
+                        homepage=None,
+                        pname="evil",
+                        program_names=["evil"],
+                    )
+                else:
+                    res = self.resolve([bad + ".desktop"])
+                self.assertEqual(
+                    (res["appId"], res["method"]), ("org.flatnix.evil", "synthesized"), bad
+                )
+                self.assertIn(bad, res.get("refusedOwnIds", []), bad)
+        # the next candidate is taken
+        res = A.resolve(
+            self.db,
+            override_id=None,
+            metainfo_cands=[("metainfo", "org.gnome.Shell.Foo")],
+            desktop_ids=["io.example.Fine.desktop"],
+            alias_keys=[],
+            heuristic_names=[],
+            homepage=None,
+            pname="evil",
+            program_names=["evil"],
+        )
+        self.assertEqual((res["appId"], res["method"]), ("io.example.Fine", "own-id"))
+        self.assertEqual(res["refusedOwnIds"], ["org.gnome.Shell.Foo"])
+        # neighbours that share only a prefix of a component are fine
+        for ok in ("org.gnome.Shellfish", "org.kde.KWinTool", "org.gnome.MutterApp"):
+            res = self.resolve([ok + ".desktop"])
+            self.assertEqual((res["appId"], res["method"]), (ok, "own-id"), ok)
+        # the user's own choice is not checked
+        res = A.resolve(
+            self.db,
+            override_id="org.gnome.Shell.Foo",
+            metainfo_cands=[],
+            desktop_ids=[],
+            alias_keys=[],
+            heuristic_names=[],
+            homepage=None,
+            pname="x",
+        )
+        self.assertEqual((res["appId"], res["method"]), ("org.gnome.Shell.Foo", "override"))
+
+    def test_escape_bus_names_come_from_the_shared_data_file(self):
+        """lib/data/escape-bus-names.json is the one list: the launcher
+        reads the same file (launcher/src/profile.rs)."""
+        self.assertEqual(os.path.basename(C.ESCAPE_BUS_NAMES_FILE), "escape-bus-names.json")
+        with open(C.ESCAPE_BUS_NAMES_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        self.assertEqual(tuple(e["name"] for e in data["names"]), C.ESCAPE_BUS_NAMES)
+        self.assertIn("org.gnome.Shell", C.ESCAPE_BUS_NAMES)
 
     def test_flathub_escape_grants_cover_desktop_shells(self):
         """Grants that run code on the host through the desktop shell, the

@@ -63,6 +63,8 @@ let
       ../lib/mkprofile/flatnix_mkprofile/__init__.py
       ../lib/mkprofile/flatnix_mkprofile/appid.py
       ../lib/mkprofile/flatnix_mkprofile/context.py
+      # context.py reads it (the escape bus names)
+      ../lib/data/escape-bus-names.json
     ];
   };
   checkAliases = writeShellApplication {
