@@ -2813,6 +2813,10 @@ class Plan:
         "$XDG_RUNTIME_DIR/.flatnix",
     ]
     RESERVED_COMPONENTS = (".flatpak", ".dbus-proxy", ".flatpak-helper", ".flatnix")
+    # sources that hold every user's runtime directory, with its .flatpak
+    # and .dbus-proxy directories, which a bind does not mask (--filesystem
+    # refuses /run and /run/user; host binds / with them masked)
+    FORBIDDEN_SRC = ("/", "/run", "/run/user")
 
     @staticmethod
     def canonical_bind_path(p):
@@ -2850,6 +2854,11 @@ class Plan:
         nsrc = self.canonical_bind_path(src)
         if norm in self.FORBIDDEN_DEST:
             raise BuildError(f"{where}: destination {dest} is forbidden")
+        if nsrc in self.FORBIDDEN_SRC:
+            raise BuildError(
+                f"{where}: source {src} holds the runtime directory's .flatpak and"
+                " .dbus-proxy directories; bind the directories the app needs"
+            )
         for f in self.FORBIDDEN_DEST_PREFIX:
             if norm == f or norm.startswith(f + "/"):
                 if f == "/nix/store" and mode == "ro" and nsrc == norm and store_root(norm):

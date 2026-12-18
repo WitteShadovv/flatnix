@@ -1125,10 +1125,10 @@ _ESCAPE_FS_RE = re.compile(
 )
 # compositor IPC sockets in the runtime directory: Hyprland's (`dispatch
 # exec`, in $XDG_RUNTIME_DIR/hypr/<signature>/), sway's (`exec`,
-# sway-ipc.<uid>.<pid>.sock) and niri's (`spawn`, niri.<display>.<pid>.sock)
-# start host programs on request. connect() works through a read-only
-# bind, so every mode counts.
-_COMPOSITOR_IPC_RE = re.compile(r"^(xdg-run|/run/user/[0-9]+)/(hypr(/|$)|sway-ipc\.|niri\.)")
+# sway-ipc.<uid>.<pid>.sock), niri's (`spawn`, niri.<display>.<pid>.sock)
+# and i3's (`exec`, i3/ipc-socket.<pid>) start host programs on request.
+# connect() works through a read-only bind, so every mode counts.
+_COMPOSITOR_IPC_RE = re.compile(r"^(xdg-run|/run/user/[0-9]+)/((hypr|i3)(/|$)|sway-ipc\.|niri\.)")
 # Writable host locations whose contents host programs execute or load
 # later, by base directory: a grant of one of them, of something below one,
 # or of a directory between the base and one of them is an escape. (A grant

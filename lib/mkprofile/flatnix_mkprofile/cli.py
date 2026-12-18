@@ -693,17 +693,37 @@ def host_grants_check(grants):
     if not grants:
         return None
     revoke = " ".join(dict.fromkeys("--nofilesystem=" + x.partition(":")[0] for x in grants))
+    one = len(grants) == 1
     return (
         "CHECK: not meaningfully sandboxed: {} {} the raw session bus and the compositor,"
         " PipeWire and PulseAudio sockets in your runtime directory, even read-only;"
-        " replace {} with the directories the app needs (apps.<name>.permissions:"
-        " {} and --filesystem=<dir>); see docs/security-tradeoffs.md 6.2".format(
+        " replace {} with the directories the app needs: remove {} from"
+        " apps.<name>.permissions if you added {} there, else add {} there, and"
+        " --filesystem=<dir>; see docs/security-tradeoffs.md 6.2".format(
             " ".join(grants),
-            "reaches" if len(grants) == 1 else "reach",
-            "it" if len(grants) == 1 else "them",
+            "reaches" if one else "reach",
+            "it" if one else "them",
+            "it" if one else "them",
+            "it" if one else "them",
             revoke,
         )
     )
+
+
+def _host_grant(grant):
+    """True if a userHomeGrants/runtimeDirGrants entry is a host or
+    host-root grant (with its mode)."""
+    return grant.partition(":")[0] in HOST_ROOT_FILESYSTEMS
+
+
+def group_host_grants(g):
+    """A group's host and host-root grants: its hostGrants, or for a
+    manifest without them (an older one) those among its broadGrants, so
+    that they are never left without a mark."""
+    host = g.get("hostGrants")
+    if host is None:
+        host = [x for x in g.get("broadGrants") or [] if _host_grant(x)]
+    return host
 
 
 # Whole-home broad grants that are writable: the shell start-up files,
@@ -916,16 +936,21 @@ def _row_lines(r, spawn=None):
                 ' ("--own-name=<name>")'.format(" ".join(g["escapeTrayNamesKept"]))
             )
         if not g.get("passthrough"):
-            host = host_grants_check(g.get("hostGrants"))
+            host_grants = group_host_grants(g)
+            host = host_grants_check(host_grants)
             if host:
                 flags.append(host)
             flags += broad_grant_notes(g.get("broadGrants"))
-        home = None if g.get("passthrough") else user_home_check(g.get("userHomeGrants"))
-        if home:
-            flags.append(home)
-        if not g.get("passthrough"):
-            for c in (compositor_ipc_check, runtime_dir_check):
-                line = c(g.get("runtimeDirGrants"))
+            # a host grant the configuration added is a writable home and a
+            # runtime-directory grant as well: the CHECK above covers it
+            covered = {x.partition(":")[0] for x in host_grants}
+            for c, key in (
+                (user_home_check, "userHomeGrants"),
+                (compositor_ipc_check, "runtimeDirGrants"),
+                (runtime_dir_check, "runtimeDirGrants"),
+            ):
+                grants = g.get(key) or []
+                line = c([x for x in grants if x["grant"].partition(":")[0] not in covered])
                 if line:
                     flags.append(line)
         if g.get("innerSandboxDisabled"):

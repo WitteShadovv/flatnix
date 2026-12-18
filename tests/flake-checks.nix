@@ -1996,9 +1996,10 @@ in
   # absolute /home/... spellings and rw extraBinds included; a read-only one,
   # one outside the home directory and Flathub's own grants are not. A
   # runtime-directory grant (host sockets) is a CHECK of its own, read-only
-  # too: connect() works through a read-only bind, and host-root:ro carries
-  # the runtime directory under /run/host/root (security-tradeoffs.md 6.2,
-  # 6.3). A compositor IPC socket gets its own CHECK.
+  # too: connect() works through a read-only bind. host-root:ro carries the
+  # runtime directory under /run/host/root (security-tradeoffs.md 6.2, 6.3):
+  # it is listed as one, and its row gets the host CHECK in place of the
+  # runtime-directory line. A compositor IPC socket gets its own CHECK.
   report-user-home-grants =
     let
       sys = mkSystem {
@@ -2037,7 +2038,7 @@ in
       grep 'CHECK: writable home grant added by apps.swayimg.extraBinds (/home/alice/x); apps.swayimg.permissions (~/.local/share/example:create /home/alice/.local/bin)' \
         ${r}/report.txt | grep -q org.flatnix.swayimg
       [ "$(grep -c 'CHECK: runtime-directory grant' ${r}/report.txt)" = 1 ]
-      grep 'CHECK: runtime-directory grant added by apps.swayimg.permissions (xdg-run/example:ro host-root:ro)' \
+      grep 'CHECK: runtime-directory grant added by apps.swayimg.permissions (xdg-run/example:ro)' \
         ${r}/report.txt | grep -q org.flatnix.swayimg
       [ "$(grep -c 'CHECK: compositor IPC socket: runs programs outside any sandbox' ${r}/report.txt)" = 1 ]
       grep 'CHECK: compositor IPC socket: runs programs outside any sandbox; added by apps.swayimg.permissions (xdg-run/hypr)' \

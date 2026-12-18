@@ -534,6 +534,9 @@ class DbLayer(unittest.TestCase):
             "/run/user/1000/sway-ipc.1000.42.sock",
             "xdg-run/niri.wayland-1.9.sock",
             "/run/user/1000/niri.wayland-1.9.sock",
+            "xdg-run/i3",
+            "xdg-run/i3/ipc-socket.1234",
+            "/run/user/1000/i3/ipc-socket.1234",
         ):
             for mode in (C.MODE_RO, C.MODE_RW, C.MODE_CREATE):
                 r = C.escape_filesystem_reason(fs, mode)
@@ -548,6 +551,8 @@ class DbLayer(unittest.TestCase):
             "xdg-run/swayidle",
             "xdg-run/sway-ipc",
             "xdg-run/niri",
+            "xdg-run/i3status",
+            "xdg-run/i3x",
             "xdg-run/pipewire-0",
             "xdg-run/gvfsd",
             "xdg-config/hypr:ro",
@@ -1356,6 +1361,15 @@ class EnvAndPaths(unittest.TestCase):
             with self.assertRaises(BuildError, msg=dest):
                 p.check_bind("k", {"src": "/tmp/x", "dest": dest, "mode": "rw"})
         self.assertEqual(p.check_bind("k", {"src": "~/./G/", "mode": "rw"})["dest"], "~/G")
+        # a source that holds every user's runtime directory (/, /run,
+        # /run/user) carries its .flatpak and .dbus-proxy directories, which
+        # a bind does not mask, as --filesystem refuses /run and /run/user
+        for src in ["/", "//", "/./", "/run", "/run/", "/var/run", "/run/user", "/var/run//user/"]:
+            for mode in ("ro", "rw"):
+                with self.assertRaises(BuildError, msg=(src, mode)):
+                    p.check_bind("k", {"src": src, "dest": "/mnt/host", "mode": mode})
+        for src in ["/run/media", "/var/lib/x", "/srv"]:
+            self.assertEqual(p.check_bind("k", {"src": src, "dest": "/mnt/x"})["src"], src)
         for fs in ["/var/run/user/1000/.flatpak", "/var/run", "/run//user/1000/./.dbus-proxy"]:
             self.assertIsNotNone(C.refused_filesystem_reason(fs), fs)
         self.assertIsNone(C.refused_filesystem_reason("/run/media"))
@@ -3510,6 +3524,9 @@ class RuntimeDirGrants(unittest.TestCase):
         grants = [
             {"grant": "xdg-run/hypr", "option": "apps.fake.permissions"},
             {"grant": "$XDG_RUNTIME_DIR/sway-ipc.1000.7.sock", "option": "apps.fake.extraBinds"},
+            # the mode suffix does not hide the socket
+            {"grant": "xdg-run/hypr:ro", "option": "apps.fake.permissions"},
+            {"grant": "xdg-run/i3:rw", "option": "apps.fake.permissions"},
             {"grant": "xdg-run/example:ro", "option": "apps.fake.permissions"},
         ]
         line = compositor_ipc_check(grants)
@@ -3517,13 +3534,14 @@ class RuntimeDirGrants(unittest.TestCase):
             line,
             "CHECK: compositor IPC socket: runs programs outside any sandbox; added by"
             " apps.fake.extraBinds ($XDG_RUNTIME_DIR/sway-ipc.1000.7.sock);"
-            " apps.fake.permissions (xdg-run/hypr); see docs/configuration.md,"
-            " Sharing data with unsandboxed programs",
+            " apps.fake.permissions (xdg-run/hypr xdg-run/hypr:ro xdg-run/i3:rw);"
+            " see docs/configuration.md, Sharing data with unsandboxed programs",
         )
         # the generic line names the others only
         self.assertIn("(xdg-run/example:ro)", runtime_dir_check(grants))
         self.assertNotIn("hypr", runtime_dir_check(grants))
-        self.assertIsNone(runtime_dir_check(grants[:2]))
+        self.assertNotIn("i3", runtime_dir_check(grants))
+        self.assertIsNone(runtime_dir_check(grants[:4]))
         g = {
             "appId": "org.example.Fake",
             "method": "own-id",
@@ -3633,6 +3651,43 @@ class HostGrants(unittest.TestCase):
         # an unwrapped group has no sandbox
         out = self.lines(broadGrants=["host"], hostGrants=["host"], passthrough="excluded")
         self.assertNotIn("not meaningfully sandboxed", out)
+        # a manifest without hostGrants (an older one): the host grants
+        # among broadGrants still get the CHECK, not silence
+        out = self.lines(broadGrants=["host", "home:ro"])
+        self.assertIn(check, out)
+        self.assertIn("NOTE: broad Flathub filesystem grant: home:ro;", out)
+
+    def test_report_user_added(self):
+        # a host grant the configuration added: one CHECK, not the writable
+        # home and runtime-directory lines as well; the others stay
+        opt = "apps.fake.permissions"
+        out = self.lines(
+            hostGrants=["host"],
+            userHomeGrants=[{"grant": "host", "option": opt}, {"grant": "~/x", "option": opt}],
+            runtimeDirGrants=[
+                {"grant": "host", "option": opt},
+                {"grant": "xdg-run/example:ro", "option": opt},
+            ],
+        )
+        self.assertEqual(out.count("CHECK: not meaningfully sandboxed: host reaches"), 1, out)
+        self.assertIn("CHECK: writable home grant added by apps.fake.permissions (~/x):", out)
+        self.assertIn(
+            "CHECK: runtime-directory grant added by apps.fake.permissions (xdg-run/example:ro):",
+            out,
+        )
+        out = self.lines(
+            hostGrants=["host-root:ro"],
+            runtimeDirGrants=[{"grant": "host-root:ro", "option": opt}],
+        )
+        self.assertIn("CHECK: not meaningfully sandboxed: host-root:ro reaches", out)
+        self.assertNotIn("runtime-directory grant", out)
+        # the fix names both ways: drop the grant you added, or revoke
+        # Flathub's
+        self.assertIn(
+            "remove it from apps.<name>.permissions if you added it there, else add"
+            " --nofilesystem=host-root there",
+            out,
+        )
 
 
 class MultiarchGrants(unittest.TestCase):
