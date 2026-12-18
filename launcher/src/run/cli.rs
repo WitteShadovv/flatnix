@@ -798,7 +798,14 @@ pub fn user_bind(
     };
     let src = exp(&b.src, home);
     let dest = util::canonicalize_filename(&exp(b.dest.as_deref().unwrap_or(&b.src), sandbox_home));
+    let home_real = util::realpath(home).unwrap_or_else(|| home.to_string());
+    let refuse = |real: &str| match refused_bind_source(real, &home_real, runtime_dir) {
+        Some(why) => Err(format!("binds: source {} is {}", b.src, why)),
+        None => Ok(()),
+    };
     if b.create && util::lstat(&src).is_none() {
+        // judged by where it would be created, before it is
+        refuse(&super::realpath_existing_prefix(&src))?;
         let _ = util::mkdir_p(&src, 0o700);
     }
     let Some(real) = util::realpath(&src) else {
@@ -807,20 +814,7 @@ pub fn user_bind(
         }
         return Err(format!("binds: source {} does not exist", b.src));
     };
-    let home_real = util::realpath(home).unwrap_or_else(|| home.to_string());
-    if util::has_path_prefix(&home_real, &real) {
-        return Err(format!("binds: source {} is your home directory or above it", b.src));
-    }
-    for (bad, what) in [
-        (util::build_filename(&home_real, ".var"), "sandbox data"),
-        ("/nix/var".to_string(), "Nix state"),
-        (runtime_dir.to_string(), "the runtime directory"),
-        ("/proc".to_string(), "/proc"),
-    ] {
-        if util::has_path_prefix(&real, &bad) {
-            return Err(format!("binds: source {} is in {} ({})", b.src, bad, what));
-        }
-    }
+    refuse(&real)?;
     for f in [
         "/",
         "/.flatpak-info",
@@ -843,6 +837,35 @@ pub fn user_bind(
         (_, true) => "--ro-bind-try",
     };
     Ok(Some((opt.to_string(), real, dest)))
+}
+
+/// Why a resolved cli bind source `real` is refused, or None
+/// (docs/cli-sandbox.md 5.5): your home directory or above it; in or above
+/// `~/.var` (the data of the sandboxes) or the runtime directory; at, under
+/// or above a path of the extraBinds source rules (SYSTEM_SECRETS).
+fn refused_bind_source(real: &str, home_real: &str, runtime_dir: &str) -> Option<String> {
+    if util::has_path_prefix(home_real, real) {
+        return Some("your home directory or above it".into());
+    }
+    let mut bad = vec![
+        (util::build_filename(home_real, ".var"), "sandbox data".to_string()),
+        (runtime_dir.to_string(), "the runtime directory".to_string()),
+    ];
+    for s in super::SYSTEM_SECRETS {
+        for p in std::iter::once(s.to_string()).chain(util::realpath(s)) {
+            bad.push((p, "never bound".to_string()));
+        }
+    }
+    for (bad, what) in &bad {
+        if util::has_path_prefix(real, bad) {
+            return Some(format!("in {} ({})", bad, what));
+        }
+        // a directory above it shows it too (/run, /run/user, /nix, /tmp)
+        if util::has_path_prefix(bad, real) {
+            return Some(format!("above {} ({})", bad, what));
+        }
+    }
+    None
 }
 
 /// The `readOnly` paths of a `binds` entry (docs/cli-sandbox.md 5.5): the
@@ -1146,6 +1169,8 @@ mod tests {
             session_bus: false,
             nix_store: "closure".into(),
             nix_daemon: false,
+            nix_daemon_trust: None,
+            nix_daemon_proxy: None,
             user_namespaces: false,
             inherit_path: false,
             shell: "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-bash/bin/bash".into(), // pragma: allowlist secret
@@ -1846,6 +1871,101 @@ mod tests {
             );
         }
         assert!(user_bind(&b("~/.ssh", Some("/etc/ssh"), "ro", false), &home, &sh, "/run/user/1").is_err());
+        // the runtime directory, a directory above it (every host socket
+        // in it, flatpak's and flatnix's state) and one above Nix's state
+        // are refused like the directories in them
+        let rt = format!("{}/run/user/1", d);
+        std::fs::create_dir_all(format!("{}/bus", rt)).unwrap();
+        for bad in [
+            rt.clone(),
+            format!("{}/run/user", d),
+            format!("{}/run", d),
+            format!("{}/bus", rt),
+        ] {
+            let e = user_bind(&b(&bad, Some("/hostrun"), "ro", false), &home, &sh, &rt);
+            assert!(e.is_err(), "{}", bad);
+        }
+        assert!(user_bind(&b("/nix", Some("/hostnix"), "ro", false), &home, &sh, &rt).is_err());
+        // a sibling is not above it
+        std::fs::create_dir_all(format!("{}/run/media", d)).unwrap();
+        assert!(user_bind(
+            &b(&format!("{}/run/media", d), Some("/m"), "ro", false),
+            &home,
+            &sh,
+            &rt
+        )
+        .is_ok());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn bind_sources_refused_like_extra_binds() {
+        // the extraBinds source rules (SYSTEM_SECRETS: the raw system bus,
+        // systemd's sockets, Flatpak's state, /proc, Nix's state, the raw
+        // X11 sockets) hold for cli binds too, at, under or above them,
+        // judged on the resolved source
+        let (home, rt) = ("/home/u", "/run/user/1000");
+        for real in [
+            "/run/dbus",
+            "/run/dbus/system_bus_socket",
+            "/run/systemd/private",
+            "/run/flatpak",
+            "/proc/1/root",
+            "/nix/var/nix/daemon-socket/socket",
+            "/tmp",
+            "/tmp/.X11-unix",
+            "/tmp/.X11-unix/X0",
+            "/",
+            "/home",
+            "/home/u",
+            "/home/u/.var",
+            "/home/u/.var/cli/other",
+            "/run",
+            "/run/user/1000/bus",
+            "/nix",
+        ] {
+            assert!(refused_bind_source(real, home, rt).is_some(), "{}", real);
+        }
+        for real in [
+            "/tmp/work",
+            "/srv/proc",
+            "/nix/store",
+            "/home/u/.varx",
+            "/run/media",
+            "/home/u/x",
+        ] {
+            assert_eq!(refused_bind_source(real, home, rt), None, "{}", real);
+        }
+    }
+
+    #[test]
+    fn user_bind_refuses_before_create() {
+        // a refused source that `create` would make is refused before it is
+        // created (judged by where it would be created)
+        let d = tmp("ubc");
+        let home = format!("{}/home", d);
+        std::fs::create_dir_all(format!("{}/.var/cli/x", home)).unwrap();
+        let sh = format!("{}/.var/cli/x", home);
+        let rt = format!("{}/rt", d);
+        std::fs::create_dir_all(&rt).unwrap();
+        let b = |src: &str| CliBind {
+            src: src.into(),
+            dest: Some("/x".into()),
+            mode: "rw".into(),
+            optional: false,
+            create: true,
+            read_only: vec![],
+        };
+        for (src, host) in [
+            ("~/.var/cli/other/new".to_string(), format!("{}/.var/cli/other", home)),
+            (format!("{}/new/dir", rt), format!("{}/new", rt)),
+        ] {
+            assert!(user_bind(&b(&src), &home, &sh, &rt).is_err(), "{}", src);
+            assert!(util::lstat(&host).is_none(), "{} was created", host);
+        }
+        // an allowed one is still created
+        assert!(user_bind(&b("~/made"), &home, &sh, &rt).unwrap().is_some());
+        assert!(util::is_dir(&format!("{}/made", home)));
         let _ = std::fs::remove_dir_all(&d);
     }
 

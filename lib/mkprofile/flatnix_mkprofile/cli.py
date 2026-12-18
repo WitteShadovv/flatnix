@@ -7,6 +7,7 @@
 #   parse-finish-args [--] <arg>...    one context layer as JSON; exit 2 on invalid args
 #   check-profile [--schema S] <profile.json>...   semantic (+ JSON Schema if available) validation
 #   report                             builder of the report derivation ($NIX_ATTRS_JSON_FILE)
+#   cli-report                         builder of the cli report section (docs/cli-sandbox.md 6.1)
 #   fhs-launchers --rootfs R --init I --shell S --out O [--given-init G] -- <output>...
 #                                      FHS mode: one init script per launcher (fhs.py)
 
@@ -28,8 +29,10 @@ from .wrap import (
     FHS_MULTIARCH_LAYER,
     STORE_PATH_RE,
     UNKNOWN_METHODS,
+    BroadGrantsError,
     BuildError,
     Plan,
+    nix_attr_name,
     store_root,
     write_outputs,
     write_profile_only,
@@ -99,6 +102,24 @@ def cmd_wrap_cli(argv):
             m["appId"], ",".join(m["programs"]) or "-", ",".join(m["grants"]) or "-"
         )
     )
+    return 0
+
+
+def cmd_cli_report(argv):
+    """The cli section of the report: $out/report.txt and report.json, and
+    the `txt` output, report.txt alone (system.build.flatnixCliReport)."""
+    from .wrapcli import cli_report
+
+    attrs = _attrs()
+    txt, js = cli_report(attrs["flatnix"]["entries"])
+    out = attrs["outputs"]["out"]
+    os.makedirs(out)
+    with open(os.path.join(out, "report.txt"), "w", encoding="utf-8") as f:
+        f.write(txt)
+    with open(os.path.join(out, "report.json"), "w", encoding="utf-8") as f:
+        f.write(json.dumps(js, indent=2, ensure_ascii=False) + "\n")
+    with open(attrs["outputs"]["txt"], "w", encoding="utf-8") as f:
+        f.write(txt)
     return 0
 
 
@@ -434,6 +455,7 @@ GROUP_KEYS = (
     "x11",
     "compatPrograms",
     "landlock",
+    "ioUring",
     "dynamicLauncher",
     "layers",
     "launcher",
@@ -451,9 +473,27 @@ def _report_row(e, graph=None):
     row = {"package": e["name"], "pname": e.get("pname")}
     if e.get("spec") is None:
         row.update(decision="not-wrapped", reason=e.get("evalReason"), groups=[])
+        # passthru.flatnixSkip of a package the configuration does not list
+        # in `exclude` (security-tradeoffs.md 5.6)
+        if e.get("selfOptOut"):
+            row["selfOptOut"] = True
         return row
+    error = None
     try:
         m = classify_spec(e["spec"], graph)
+    except BroadGrantsError as ex:
+        # broadGrantsCheck (security-tradeoffs.md 4.2) stops the build, but
+        # the row keeps the classification without the check, so that the
+        # package's broad grants and checks stay in the report next to the
+        # error
+        error = str(ex)
+        try:
+            m = classify_spec(
+                {k: v for k, v in e["spec"].items() if k != "broadGrantsCheck"}, graph
+            )
+        except (BuildError, ContextError) as ex2:
+            row.update(decision="error", reason=str(ex2), groups=[])
+            return row
     except (BuildError, ContextError) as ex:
         row.update(decision="error", reason=str(ex), groups=[])
         return row
@@ -470,8 +510,19 @@ def _report_row(e, graph=None):
         chromiumSandbox=m.get("chromiumSandbox", []),
         desktopComponents=m.get("desktopComponents", {}).get("detected", []),
         desktopComponentsMode=m.get("desktopComponents", {}).get("mode"),
+        # flatnix wrappers left alone that this configuration did not make
+        # (security-tradeoffs.md 5.6)
+        foreignWrappers=m.get("foreignWrappers", []),
     )
+    if error is not None:
+        row.update(decision="error", reason=error, classified=m["decision"])
     return row
+
+
+def wraps(r):
+    """A report row whose package the classification wraps, also when
+    broadGrantsCheck makes its build fail (`classified`)."""
+    return r["decision"] == "wrapped" or r.get("classified") == "wrapped"
 
 
 def unknown_app(g):
@@ -774,6 +825,13 @@ def runtime_dir_check(grants):
     )
 
 
+def apps_key(pname, app_id):
+    """The `apps.<name>` attribute name of a group in a suggested line: the
+    package name, else the app ID (a key with a dot is an app ID,
+    common-options.nix `apps`), quoted where Nix needs it."""
+    return nix_attr_name(pname if pname and "." not in pname else app_id)
+
+
 def dependency_service_checks(g):
     """The CHECKs of a group that links packages whose session D-Bus
     services its profile hides (Plan.dependency_services), one per package,
@@ -783,9 +841,7 @@ def dependency_service_checks(g):
     by_pkg = {}
     for s in g.get("dependencyServices") or []:
         by_pkg.setdefault(s["package"], []).append(s["name"])
-    key = g.get("pname")
-    if not key or "." in key:
-        key = '"{}"'.format(g["appId"])
+    key = apps_key(g.get("pname"), g["appId"])
     return [
         "CHECK: links {}, whose session D-Bus services its profile hides: {}; Flathub"
         " builds often bundle such a service under the app ID. If the app needs the"
@@ -812,6 +868,25 @@ def _row_lines(r, spawn=None):
     availability and default access ({available, status, defaultAccess})
     or None."""
     out = ["{!s:<40} {!s:<12} {}".format(r["package"], r["decision"], r["reason"] or "")]
+    if r.get("selfOptOut"):
+        out.append(
+            "    (CHECK: opts itself out of sandboxing (passthru.flatnixSkip);"
+            " list it in exclude to acknowledge)"
+        )
+    foreign = r.get("foreignWrappers") or []
+    if r["package"] in foreign:
+        out.append(
+            "    (CHECK: passed through as a flatnix wrapper that this configuration did"
+            " not make; its own files decide its sandbox; extraPackagesToWrap wraps it,"
+            " exclude acknowledges it)"
+        )
+    members = [x for x in foreign if x != r["package"]]
+    if members:
+        out.append(
+            "    (CHECK: leaves alone flatnix wrappers that this configuration did not"
+            " make: {}; their own files decide their sandbox;"
+            " extraPackagesToWrap wraps them)".format(",".join(members))
+        )
     if r["reason"] == "home-manager-path":
         out.append(
             "    (Home Manager's packages are wrapped by its own module: see its user's"
@@ -896,9 +971,7 @@ def _row_lines(r, spawn=None):
             flags.append("launcher: " + "; ".join(g["evidence"]))
         if unknown_app(g):
             # a key with a dot is an app ID (common-options.nix `apps`)
-            key = g.get("pname") or r.get("pname")
-            if not key or "." in key:
-                key = '"{}"'.format(g["appId"])
+            key = apps_key(g.get("pname") or r.get("pname"), g["appId"])
             flags.append(
                 "CHECK: unknown app sandboxed with the strict profile (no network, no bus"
                 f" names, no host files): grant permissions with apps.{key}.permissions or"
@@ -1018,6 +1091,12 @@ def _row_lines(r, spawn=None):
             flags.append(off)
         flags += spawn_access_checks(g, spawn)
         flags += x11_flags(g)
+        if g.get("ioUring") == "deny" and not g.get("passthrough"):
+            # docs/security-tradeoffs.md 1.5
+            flags.append(
+                "NOTE: io_uring denied (hardening.ioUring = deny): io_uring_setup"
+                ' returns ENOSYS; if the app fails because of it, set apps.<name>.ioUring = "allow"'
+            )
         fhs = g.get("fhs") or {}
         if fhs.get("check"):
             # architecture.md 5.10: package bwrap options are never applied
@@ -1070,7 +1149,7 @@ def cmd_report(argv):
             "filesystems": g["broadGrants"],
         }
         for r in rows
-        if r["decision"] == "wrapped"
+        if wraps(r)
         for g in r["groups"]
         if g.get("broadGrants") and not g.get("passthrough")
     ]
@@ -1084,7 +1163,7 @@ def cmd_report(argv):
             "grants": g["userHomeGrants"],
         }
         for r in rows
-        if r["decision"] == "wrapped"
+        if wraps(r)
         for g in r["groups"]
         if g.get("userHomeGrants") and not g.get("passthrough")
     ]
@@ -1097,7 +1176,7 @@ def cmd_report(argv):
             "grants": g["runtimeDirGrants"],
         }
         for r in rows
-        if r["decision"] == "wrapped"
+        if wraps(r)
         for g in r["groups"]
         if g.get("runtimeDirGrants") and not g.get("passthrough")
     ]
@@ -1141,7 +1220,7 @@ def cmd_report(argv):
     # (both corroborated) are expected.
     by_id = {}
     for r in rows:
-        if r["decision"] != "wrapped":
+        if not wraps(r):
             continue
         for g in r["groups"]:
             if not g.get("passthrough") and g.get("source") != "flathub":
@@ -1191,7 +1270,7 @@ def cmd_report(argv):
         # one summary instead of a column, since it is on for nearly every app.
         theming = {True: [], False: []}
         for r in rows:
-            if r["decision"] != "wrapped":
+            if not wraps(r):
                 continue
             for g in r["groups"]:
                 if not g.get("passthrough") and g.get("hostTheming") is not None:
@@ -1249,7 +1328,7 @@ def cmd_report(argv):
                 )
         if components:
             f.write(
-                "\nUnsandboxed: desktop components (package-declared signals; set"
+                "\nCHECK: Unsandboxed: desktop components (package-declared signals; set"
                 ' desktopComponents = "report-only" to sandbox them):\n'
             )
             for c in components:
@@ -1311,6 +1390,7 @@ COMMANDS = {
     "parse-finish-args": cmd_parse_finish_args,
     "check-profile": cmd_check_profile,
     "report": cmd_report,
+    "cli-report": cmd_cli_report,
     "fhs-launchers": cmd_fhs_launchers,
 }
 

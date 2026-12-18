@@ -89,14 +89,26 @@ are ordered by the highest priority they contain.
 
 ## Updates, identity and Flathub database trust
 
-- [ ] **Verify Flathub DB provenance**: GPG-verify `summary.idx.sig` and
-  checksum-verify the AppStream OSTree objects (`load_subsummary` and
-  `fetch_appstream` in `db/scrape.py`).
+- [ ] **Verify the AppStream objects**: the summary's signature is
+  verified, so every permission is covered; the AppStream `.commit`,
+  `.dirtree` and `.filez` objects behind `desktop-id-index.json` are not.
+  Recompute their sha256 against the OSTree object names, from the
+  `appstream2/<arch>` commit that the signed summary lists
+  (`fetch_appstream` in `db/scrape.py`).
   [`db/README.md`](db/README.md#what-is-verified-and-what-is-not) states
-  what is checked today. (P2, M)
+  what is checked today. (P2, S)
 - [ ] **Use the `verified` and FLOSS flags**: the database records them
   (`verified` and `floss` in `db/scrape.py`). Show them in the report and
   offer an optional policy for unverified entries. (P2, S)
+- [ ] **"Became unsandboxed" in `flatnix-permissions-diff`**: an app that
+  an update moves from sandboxed to unsandboxed (new desktop-component
+  signals, `passthru.flatnixSkip`) drops out of the permissions manifest
+  and is shown as `removed`; `--exit-code` ignores it. Record the
+  unsandboxed packages of a generation in the manifest (the builder's
+  `nix-support/flatnix-manifest.json` of passthrough wrappers, and the
+  packages skipped at evaluation time) and count the move as widening
+  ([security-tradeoffs.md 4.8](docs/security-tradeoffs.md#48-permission-changes-on-update-shown-not-prompted),
+  `launcher/src/permdiff.rs`). (P2, M)
 - [ ] **Per-app update and rollback pattern**: document how to pin or
   overlay one app; optionally add a helper. (P2, M)
 - [ ] **`wrap` helper for imperative use**: optionally add a
