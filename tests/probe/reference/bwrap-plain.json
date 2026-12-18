@@ -319,7 +319,7 @@
       "verdict": "allowed"
     },
     "io_uring_setup": {
-      "call": "io_uring_setup(0,NULL) (not filtered by flatpak)",
+      "call": "io_uring_setup(0,NULL) (not filtered by flatpak; ENOSYS with hardening.ioUring = deny)",
       "result": "EFAULT",
       "verdict": "allowed"
     },

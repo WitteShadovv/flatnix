@@ -126,8 +126,8 @@ The rules:
   `x11` (`deny < wayland-preferred < flatpak`), `spawn`
   (`none < sandbox < all`), `landlock` and `waylandSecurityContext`
   (`require < auto < off`), `readOnlyRoot`, `runtimeOverrides`,
-  `hostTheming`, `a11yBus`, `documentPortal` and `userNamespaces`
-  (`apps.<name>.allowUserNamespaces`). For CLI sandboxes, a bind added to
+  `hostTheming`, `a11yBus`, `documentPortal`, `userNamespaces`
+  (`apps.<name>.allowUserNamespaces`) and `ioUring` (`deny < allow`). For CLI sandboxes, a bind added to
   `cli.binds`, `nixStore` going from `closure` to `all`, and `sessionBus`,
   `nixDaemon`, `userNamespaces` or `inheritPath` turned on, and
   `nixDaemonTrust` going from `untrusted` to `inherit` or `nixDaemonProxy`

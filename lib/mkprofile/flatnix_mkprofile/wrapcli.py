@@ -14,6 +14,7 @@
 #   share/flatnix/org.flatnix.cli.<name>.closure
 #   nix-support/flatnix-manifest.json              {"decision": "wrapped-cli", ...}
 
+import copy
 import json
 import os
 import re
@@ -25,12 +26,28 @@ import time
 
 from . import component as comp_mod
 from . import engine as engine_mod
-from .context import Context, ContextError, parse_finish_args
+from .context import (
+    LANDLOCK_MODES,
+    MODE_RO,
+    MODE_RW,
+    Context,
+    ContextError,
+    canonical_host_path,
+    escape_filesystem_reason,
+    home_filesystem,
+    parse_finish_args,
+    runtime_dir_filesystem,
+    runtime_dir_grants,
+    strip_escape_grants,
+    unparse_filesystem_flags,
+    writable_home_grants,
+)
 from .wrap import (
     CHROMIUM_NO_SANDBOX_ARGS,
     ELECTRON_NO_SANDBOX_ARGS,
     MANIFEST_REL,
     BuildError,
+    Plan,
     _sq,
     store_root,
 )
@@ -39,6 +56,25 @@ NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}\Z")
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 PROGRAM_RE = re.compile(r"^[^/\x00\n.][^/\x00\n]*\Z")
 REL_RE = re.compile(r"^[^/\x00\n]+\Z")
+# an absolute spelling of a path in a home directory, and the rest of it
+ABS_HOME_RE = re.compile(r"^(?:/home/[^/]+|/root)/(.+)\Z")
+# bind sources refused (after canonical_host_path): the runtime directory,
+# a path in it or a directory above it; /nix, above Nix's state
+REFUSED_SRC_RE = re.compile(r"^(/run(/user(/.*)?)?|/nix)\Z")
+
+
+def home_spelling(p):
+    """`p` (canonical) in the ~/ spelling the GUI classifiers know when it
+    is an absolute path in a home directory, else `p`."""
+    m = ABS_HOME_RE.match(p)
+    return "~/" + m.group(1) if m else p
+
+
+def escape_reason(p, mode):
+    """escape_filesystem_reason for a path in any spelling of a home
+    directory."""
+    c = canonical_host_path(p) if p.startswith("/") else p
+    return escape_filesystem_reason(c, mode) or escape_filesystem_reason(home_spelling(c), mode)
 
 
 def closure_of(graph, roots):
@@ -375,6 +411,14 @@ def plan(spec, graph, nix_probe=None):
                 raise BuildError(f"cli.{name}.binds: {v!r} must be absolute or start with ~/")
         if mode not in ("ro", "rw"):
             raise BuildError(f"cli.{name}.binds: mode {mode!r} is not ro or rw")
+        # the runtime directory, in it or above it: every host socket there
+        # and flatnix's own state (as for filesystems,
+        # refused_filesystem_reason); /nix: Nix's state, the daemon socket
+        if src.startswith("/") and REFUSED_SRC_RE.match(canonical_host_path(src)):
+            raise BuildError(
+                f"cli.{name}.binds: source {src} is the runtime directory, in it or above"
+                " it, or /nix"
+            )
         # paths below the bind made read-only (docs/cli-sandbox.md 5.5)
         bind_ro = list(b.get("readOnly") or [])
         for r in bind_ro:
@@ -409,6 +453,14 @@ def plan(spec, graph, nix_probe=None):
     else:
         default = [shell]
     defaults = spec["profileDefaults"]
+    landlock = (defaults.get("options") or {}).get("landlock", "auto")
+    if landlock not in LANDLOCK_MODES:
+        raise BuildError(
+            f"cli.{name}.landlock: {landlock!r} is not one of {', '.join(LANDLOCK_MODES)}"
+        )
+    io_uring = (defaults.get("options") or {}).get("ioUring") or "allow"
+    if io_uring not in ("allow", "deny"):
+        raise BuildError(f"options.ioUring: {io_uring!r} is not one of allow, deny")
     pkgm = {"name": pkg["name"] if pkg else "flatnix-cli-" + name, "outputs": {}}
     if pkg:
         for k in ("pname", "version"):
@@ -454,8 +506,12 @@ def plan(spec, graph, nix_probe=None):
             # nothing of the host's home beyond what the entry grants
             # (docs/cli-sandbox.md 5.12): no host theming
             "hostTheming": False,
-            # Landlock IPC scoping as for apps (security.flatnix.landlock)
-            "landlock": (defaults.get("options") or {}).get("landlock", "auto"),
+            # Landlock IPC scoping: cli.<name>.landlock, else
+            # security.flatnix.landlock (resolved by the module)
+            "landlock": landlock,
+            # the stacked no-io-uring.bpf (hardening.ioUring or
+            # cli.<name>.ioUring; docs/security-tradeoffs.md 1.5); absent = allow
+            **({"ioUring": "deny"} if io_uring == "deny" else {}),
         },
         "cli": {
             "name": name,
@@ -518,6 +574,93 @@ def grants(spec, nix_store):
     if spec.get("permissions"):
         g.append("permissions=" + " ".join(spec["permissions"]))
     return g
+
+
+def report_checks(spec):
+    """The CHECK lines of a cli entry in the report (docs/cli-sandbox.md
+    6.1), from the generic classifiers of the GUI report (context.py,
+    Plan.userns_identity_grants) applied to the entry's `permissions` and
+    `binds`. Which host program uses which path or socket is not known at
+    build time, so every such grant is marked."""
+    name = spec["name"]
+    c = spec.get("cli") or {}
+    ctx = Context()
+    perms = list(spec.get("permissions") or [])
+    if perms:
+        try:
+            ctx.merge(parse_finish_args(perms))
+        except ContextError as e:
+            raise BuildError(f"cli.{name}.permissions: {e}") from e
+    dropped = []
+    strip_escape_grants(copy.deepcopy(ctx), dropped)
+    escape = [d["value"] for d in dropped]
+    rundir = [unparse_filesystem_flags(k, m) for k, m in runtime_dir_grants(ctx).items()]
+    # writable home grants, absolute spellings (/home/<user>/..., /root/...)
+    # included; one whose ~/ spelling is a host-escape location is an escape
+    home = []
+    for k, m in writable_home_grants(ctx).items():
+        shown = unparse_filesystem_flags(k, m)
+        if shown in escape:
+            continue
+        (escape if escape_reason(k, m) else home).append(shown)
+    bind_srcs = []
+    for b in c.get("binds") or []:
+        src, mode = b["src"], b.get("mode") or "ro"
+        shown = f"bind {src} {mode}"
+        bind_srcs.append(src)
+        is_escape = escape_reason(src, MODE_RW if mode == "rw" else MODE_RO)
+        if is_escape:
+            escape.append(shown)
+        if runtime_dir_filesystem(src):
+            rundir.append(shown)
+        # also with readOnly: the rest of the directory stays writable
+        if mode == "rw" and (src.startswith("~/") or home_filesystem(src)) and not is_escape:
+            home.append(shown)
+    out = []
+    if escape:
+        out.append(
+            "CHECK: host-escape grant: {} (the tool can run code outside the sandbox"
+            " through it)".format(" ".join(escape))
+        )
+    if rundir:
+        out.append(
+            "CHECK: runtime-directory grant: {} (the tool can connect to the host"
+            " sockets there, even read-only)".format(" ".join(rundir))
+        )
+    if home:
+        out.append(
+            "CHECK: writable home path: {} (a host program that later runs or loads"
+            " files from it runs code the tool wrote; bind read-only or use"
+            " readOnly)".format(" ".join(home))
+        )
+    if spec.get("allowUserNamespaces"):
+        pctx = ctx.profile_permissions()["context"]
+        pctx["filesystems"] = list(pctx.get("filesystems") or []) + bind_srcs
+        ident = Plan.userns_identity_grants(
+            {"permissions": {"context": pctx}, "options": {"waylandSecurityContext": "auto"}}
+        )
+        if ident:
+            out.append(
+                "CHECK: user namespaces with {} (with chroot the tool can hide or forge"
+                " its /.flatpak-info towards services that identify a directly connected"
+                " client by it)".format(" ".join(ident))
+            )
+    return out
+
+
+def cli_report(entries):
+    """(report.txt, report.json) of the cli section: per entry its grants
+    as the module lists them at evaluation time, then report_checks."""
+    rows = []
+    for e in entries:
+        grants = list(e["grants"]) + report_checks(e["spec"])
+        rows.append(
+            {"name": e["name"], "appId": e["appId"], "package": e["package"], "grants": grants}
+        )
+    txt = "".join(
+        "{}  {}  {}\n".format(r["appId"], r["package"], ", ".join(r["grants"])) for r in rows
+    )
+    return txt, {"schemaVersion": 1, "cli": rows}
 
 
 def write(result, out):

@@ -21,6 +21,12 @@
 #     `systemd.packages` (/etc/systemd/user); evolution-data-server and
 #     GNOME Online Accounts keep their D-Bus services; the user profile exposes only icon
 #     themes, never its package list;
+#   * hardening.ioUring = "deny" (docs/security-tradeoffs.md 1.5) for one
+#     app and one cli sandbox: the app's dry run stacks the flatnix-only
+#     filter (two --add-seccomp-fd, no --seccomp) while the other app keeps
+#     Flatpak's single --seccomp; the cli sandbox starts under the stacked
+#     filters, where io_uring returns ENOSYS and the socket families stay
+#     filtered; the report notes both;
 #   * /etc/flatnix/host.json and system.build.flatnixReport.
 {
   pkgs,
@@ -32,6 +38,13 @@
 
 let
   report = nodes: nodes.machine.system.build.flatnixReport or null;
+  # seccomp/tests/probe.py as a command-line tool (cli sandbox `iouprobe`)
+  iouProbe = pkgs.runCommand "flatnix-vmtest-iouprobe-1.0" { } ''
+    mkdir -p $out/bin
+    printf '#!${pkgs.runtimeShell}\nexec ${pkgs.python3}/bin/python3 -I ${../../seccomp/tests/probe.py} "$@"\n' \
+      > $out/bin/flatnix-vmtest-iouprobe
+    chmod +x $out/bin/flatnix-vmtest-iouprobe
+  '';
 in
 {
   name = "flatnix-basic";
@@ -43,10 +56,19 @@ in
         flatnixModule
         common.sessionModule
       ];
-      security.flatnix.enable = true;
-      # an extra host closure root: host.json must list it (and only roots
-      # from §6.4 or this option)
-      security.flatnix.extraHostClosureRoots = [ config.i18n.glibcLocales ];
+      security.flatnix = {
+        enable = true;
+        # an extra host closure root: host.json must list it (and only roots
+        # from §6.4 or this option)
+        extraHostClosureRoots = [ config.i18n.glibcLocales ];
+        # docs/security-tradeoffs.md 1.5: io_uring denied for one app (the
+        # other keeps the default) and for a cli sandbox that runs a probe
+        apps.gnome-text-editor.ioUring = "deny";
+        cli.iouprobe = {
+          package = iouProbe;
+          ioUring = "deny";
+        };
+      };
       environment.systemPackages = [
         pkgs.gnome-text-editor
         pkgs.hello
@@ -76,6 +98,7 @@ in
         userIcons = "${common.userIcons}";
         report = if report nodes == null then null else "${report nodes}";
         python3 = "${pkgs.python3}/bin/python3";
+        probePy = "${../../seccomp/tests/probe.py}";
       }
       // common.nodeCfg nodes
     )
@@ -151,7 +174,7 @@ in
                   f"{CFG['hostcheck']} store-roots /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-bundle.crt "
                   "/etc/pki/tls/certs/ca-bundle.crt /etc/zoneinfo /etc/fonts /etc/asound.conf /etc/alsa/conf.d"
               ).split())
-              check_bwrap_argv(out[1:], "org.gnome.TextEditor", allowed_store_paths(prof), file_roots, forbidden_store_roots(), prof["permissions"]["context"])
+              check_bwrap_argv(out[1:], "org.gnome.TextEditor", allowed_store_paths(prof), file_roots, forbidden_store_roots(), prof["permissions"]["context"], io_uring=prof["options"].get("ioUring"))
               ops, _ = parse_bwrap_argv(out[1:])
               # filesystems=host implies host-root: / at /run/host/root with /nix hidden
               check(any(o in ("--bind", "--ro-bind") and a == ["/", "/run/host/root"] for o, a in ops), "filesystems=host without host-root")
@@ -162,6 +185,30 @@ in
               ops2, _ = parse_bwrap_argv(out2[1:])
               check(("--unshare-net", []) in ops2, "strict profile shares the network")
               check(("--tmpfs", [HOME]) in ops2, "strict profile: $HOME is not an ephemeral tmpfs")
+
+          with subtest("hardening.ioUring = deny stacks a second seccomp filter"):
+              # docs/security-tradeoffs.md 1.5: Flatpak's filter and the
+              # flatnix-only one, both through --add-seccomp-fd (bwrap refuses
+              # them next to --seccomp); swayimg keeps Flatpak's --seccomp
+              check(prof["options"].get("ioUring") == "deny", f"TextEditor options.ioUring {prof['options'].get('ioUring')}")
+              check("ioUring" not in prof2["options"], f"swayimg options.ioUring {prof2['options'].get('ioUring')}")
+              sec = [(o, a) for o, a in ops if o in ("--seccomp", "--add-seccomp-fd")]
+              check([o for o, _ in sec] == ["--add-seccomp-fd", "--add-seccomp-fd"], f"TextEditor seccomp options {sec}")
+              sec2 = [o for o, _ in ops2 if o in ("--seccomp", "--add-seccomp-fd")]
+              check(sec2 == ["--seccomp"], f"swayimg seccomp options {sec2}")
+              # a real launch under both filters: the tool starts, io_uring is
+              # ENOSYS, a socket family Flatpak's filter refuses stays refused
+              alice(f"mkdir -p {HOME}/iouproj")
+              out = alice(f"cd {HOME}/iouproj && flatnix-vmtest-iouprobe io_uring_setup io_uring_enter "
+                          "io_uring_register sock_AF_ALG sock_AF_UNIX exec_subprocess")
+              got = dict(ln.split(" ", 1) for ln in out.splitlines() if " " in ln)
+              want = {"io_uring_setup": "ENOSYS", "io_uring_enter": "ENOSYS", "io_uring_register": "ENOSYS",
+                      "sock_AF_ALG": "EAFNOSUPPORT", "sock_AF_UNIX": "ok", "exec_subprocess": "ok"}
+              check(got == want, f"iouprobe in its sandbox: {got}")
+              # without a sandbox, io_uring is not ENOSYS on this kernel
+              host = alice(f"{CFG['python3']} -I {CFG['probePy']} io_uring_setup")
+              check(host.strip() != "io_uring_setup ENOSYS", f"io_uring_setup on the host: {host}")
+              alice(f"rm -rf {HOME}/iouproj")
 
           with subtest("a terminal file argument the sandbox cannot see gets a hint (interfaces.md 2)"):
               alice(f"mkdir -p {HOME}/hint && touch {HOME}/hint/pic.png")
@@ -261,5 +308,11 @@ in
               sh(f"test -s {CFG['report']}/report.txt")
               check("org.gnome.TextEditor" in rep and "hello" in rep, "report lacks text-editor or hello")
               check("no-gui-entry" in rep, "report lacks hello's passthrough reason")
+              txt = sh(f"cat {CFG['report']}/report.txt")
+              lines = [ln for ln in txt.splitlines() if "io_uring denied" in ln]
+              check(any("org.gnome.TextEditor" in ln for ln in lines), f"no io_uring NOTE for the TextEditor:\n{lines}")
+              check(not any("org.flatnix.swayimg" in ln for ln in lines), f"io_uring NOTE for swayimg:\n{lines}")
+              check(any("iouprobe" in ln for ln in lines) or "NOTE: io_uring denied" in txt.split("cli sandboxes", 1)[-1],
+                    "no io_uring NOTE for the cli sandbox")
     '';
 }

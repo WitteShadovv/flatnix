@@ -207,6 +207,17 @@ The first release (v1). Everything below is new.
   automatically, and a missing `CHECK` proves nothing
   ([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
   1.3 now also says that the multiarch filter allows `modify_ldt`.
+- `security.flatnix.hardening.ioUring` (`"allow"` by default, as Flatpak),
+  with `apps.<name>.ioUring` and `cli.<name>.ioUring`. With `"deny"` a
+  second, flatnix-only seccomp filter (`stacked/no-io-uring.bpf`) is
+  stacked on Flatpak's unchanged one, so `io_uring_setup`,
+  `io_uring_enter` and `io_uring_register` return `ENOSYS`, also for the
+  32-bit ABI of the `multiarch` filter and in Spawn sub-sandboxes. seccomp
+  cannot inspect operations submitted through io_uring, so argument rules
+  do not apply to them. Programs that need
+  io_uring and have no fallback fail; the report marks each sandbox with a
+  `NOTE`
+  ([security-tradeoffs.md 1.5](docs/security-tradeoffs.md#15-io_uring-hardeningiouring)).
 - Opt-in `apps.<name>.allowUserNamespaces` for apps that build their own
   namespace sandbox, such as Gecko-based browsers
   ([Firefox-based browsers](docs/apps.md#firefox-based-browsers)). It is
@@ -399,12 +410,15 @@ The first release (v1). Everything below is new.
     format);
   - files that host programs run by themselves read-only when present
     (`protectHostExecuted`). The default list is a repository's
-    `.git/config`, `.git/config.worktree` and `.git/hooks`, and `.envrc`
-    and `.direnv` at the project root. It is the one built-in list, a
-    documented exception to the rule that flatnix has no per-tool
-    knowledge. The launcher says when the root is a directory of
-    repositories it does not cover, and refuses to start when a link was
-    planted at one of the paths;
+    `.git/config`, `.git/config.worktree`, `.git/hooks` and
+    `.git/commondir`, and `.envrc` and `.direnv`, at the project root and
+    in up to 32 directories directly below it (a directory of checkouts).
+    It is the one built-in list, a documented exception to the rule that
+    flatnix has no per-tool knowledge. The launcher says when the root
+    holds more repositories than it covers, refuses to start when a link
+    was planted at one of the paths, and reports at exit the paths that
+    were missing at launch and appeared while the tool ran (a new `.envrc`,
+    `git init`, a `commondir`);
   - the paths you list in `projectReadOnly` read-only;
   - no session bus, display, network, SSH agent or Nix daemon unless
     granted.
@@ -418,9 +432,13 @@ The first release (v1). Everything below is new.
 - Grants: `network`, `portals`, `allowSshAgent`, `allowNixDaemon`,
   `allowUserNamespaces` (with flatnix-only `userns` seccomp variants),
   `binds`, `envPassthrough`, `inheritPath`, `homePerProject`.
-- Landlock IPC scoping follows `security.flatnix.landlock` as for apps:
-  host abstract sockets and signals are out of reach, also with `network`.
-  Host theming is off: the launcher ignores `hostTheming` for CLI profiles.
+- Landlock IPC scoping follows `cli.<name>.landlock`, or
+  `security.flatnix.landlock` when it is `null` (the default): host
+  abstract sockets and signals are out of reach, also with `network`.
+  `"require"` for a networked agent leaves GUI apps alone, and `"off"`
+  for one tool that needs a host abstract socket leaves Landlock on for
+  everything else. Host theming is off: the launcher ignores
+  `hostTheming` for CLI profiles.
 - `allowNixDaemon` binds the host's Nix configuration file by file at its
   resolved target. On NixOS the files in `/etc/nix/` link into
   `/etc/static`, and without this `nix` inside the sandbox runs without
@@ -876,6 +894,18 @@ Hardening against hostile packages:
 - CLI sandboxes: a path of `projectReadOnly` or `protectHostExecuted` that
   cannot be checked (`EACCES`) refuses the launch instead of counting as
   missing.
+- CLI sandboxes: `protectHostExecuted` also covers the repositories
+  directly below the project root (up to 32), so a tool started in a
+  directory of checkouts cannot change their git configuration and hooks.
+  Above that, none is covered and the launcher names every one of them,
+  whatever the root has. `.git/commondir` is on the default list. When the
+  sandbox exits, the launcher prints one line for each protected path that
+  was missing at launch and appeared while the tool ran, or that it can no
+  longer check, and for each new repository or `.envrc` directly below the
+  root. Names in these lines have their control characters escaped. Each
+  covered directory is a mount point, so `git mv` between two of them
+  fails with `EXDEV`
+  ([security-tradeoffs.md 8.1](docs/security-tradeoffs.md#81-the-project-is-writable-protecthostexecuted)).
 - Font, font-cache and icon directories are bound by file descriptor,
   never through a link out of the store.
 - More host-escape grants are not taken from Flathub: desktop-shell and
@@ -954,6 +984,29 @@ Hardening against hostile packages:
   apps whose X11 the policy withheld, also for a conditional
   `--share-if=network:<condition>` whose condition can hold at a launch.
   The manifest's `x11` object gains `network`.
+- CLI sandboxes with `network` warn at each launch when no abstract-socket
+  scope applies (no Landlock, or a setuid `bwrap`) and `DISPLAY` is local:
+  the X server's abstract socket is then reachable although a CLI entry
+  has no X11 grant. Not when the entry's `landlock` (its own, or the
+  global one when that is `null`) is `"off"`; the report marks that with
+  `CHECK: landlock = off with the network`
+  ([security-tradeoffs.md 1.2](docs/security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)).
+- The CLI report marks grants with the GUI report's generic classifiers:
+  host-escape and runtime-directory grants in `permissions` or binds,
+  read-write binds into a home directory and writable home grants, user
+  namespaces together with a socket of a service that identifies its
+  clients by `/.flatpak-info`, and `allowSshAgent`, each with a `CHECK`
+  ([security-tradeoffs.md 8.3](docs/security-tradeoffs.md#83-other-cli-grants)).
+  Writable home grants in `permissions` count in their absolute spellings
+  too (`/home/<user>/…`, `/root/…`, `/home`). The section is now built by
+  `flatnix-mkprofile cli-report`: `system.build.flatnixCliReport` is still
+  a text file, now the `txt` output of that derivation. It has no `.text`
+  attribute any more; its content is known only once it is built.
+- `cli.<name>.binds` refuses a `src` that is the runtime directory, in it
+  or above it (`/run`, `/run/user`, in any spelling) and `/nix`, at
+  evaluation, in the builder and in the launcher: such a bind showed
+  every host socket in the runtime directory, flatnix's own state, or
+  the Nix daemon's socket.
 - NixOS: evaluation warns when the configured kernel is 6.12 or later and
   the last `lsm=` in `boot.kernelParams`, the one the kernel keeps, leaves
   out `landlock`, as long as some app or CLI sandbox (Home Manager users'
@@ -1012,3 +1065,32 @@ Hardening against hostile packages:
   `-listen tcp` alone and `ssh -X` as a client open no listener and do not
   warn. Home Manager cannot see these host options
   ([security-tradeoffs.md 2.2](docs/security-tradeoffs.md#22-x11-over-tcp)).
+- Compositor IPC sockets are host-escape grants: a Flathub grant of
+  Hyprland's (`xdg-run/hypr`), sway's (`xdg-run/sway-ipc.*`), niri's
+  (`xdg-run/niri.*`) or i3's (`xdg-run/i3`) socket, read-only ones
+  included, is dropped and
+  reported with the other `escapeGrantsDropped`; `apps.<name>.permissions`
+  can grant it again. Two Flathub apps grant Hyprland's. A grant you add
+  gets `CHECK: compositor IPC socket: runs programs outside any sandbox`.
+  An absolute `/var/run/user/<uid>/systemd` grant is now dropped as
+  `xdg-run/systemd` is
+  ([security-tradeoffs.md 4.3](docs/security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub)).
+- `host` and `host-root`, in any mode and from any layer, are marked
+  `CHECK: not meaningfully sandboxed` in the report instead of the broad
+  grant `NOTE`: they reach the raw session bus and the compositor,
+  PipeWire and PulseAudio sockets under `/run/host/root`, read-only too.
+  The manifest and `report.json` list them as `hostGrants`. A writable
+  `home`, `xdg-config` or `xdg-data` gets `NOTE: write access to your
+  home` ([security-tradeoffs.md 6.2](docs/security-tradeoffs.md#62-filesystemshost-and-host-root)).
+- Grants you add: `host` and `host-root` in any mode count as
+  runtime-directory grants, and absolute paths under `/home` and `/root`
+  (`--filesystem=/home/alice/.local/bin`, an `rw` `extraBinds` source) as
+  home grants, so the report marks them `CHECK`. A `host` grant you add
+  gets the one `not meaningfully sandboxed` line, not the home and
+  runtime-directory lines as well
+  ([security-tradeoffs.md 6.3](docs/security-tradeoffs.md#63-grants-you-add-writable-home-and-runtime-directory-grants)).
+- `extraBinds` refuses the sources `/`, `/run` and `/run/user` (any
+  spelling): they hold the runtime directory's `.flatpak` and
+  `.dbus-proxy` directories, which `--filesystem=host` masks and a bind
+  does not. The documentation already listed `/` as refused
+  ([configuration.md, Extra binds](docs/configuration.md#extra-binds)).

@@ -30,6 +30,7 @@ full reference with every option's description.
 | Option | Default | Meaning |
 |---|---|---|
 | `hardening.readOnlyRoot` | `true` | `--remount-ro /`, with `$HOME` as a tmpfs. |
+| `hardening.ioUring` | `"allow"` | io_uring: `allow` (as Flatpak) or `deny` (a second seccomp filter makes `io_uring_setup`, `io_uring_enter` and `io_uring_register` return `ENOSYS`). See [trade-off 1.5](security-tradeoffs.md#15-io_uring-hardeningiouring). |
 | `wayland.securityContext` | `"auto"` | Wayland security-context-v1: `auto` (the context when the compositor offers it, else the raw socket), `require` (apps with Wayland access refuse to start without it, also in X11 sessions) or `off`. One setting for every app; only `require` guarantees the context for apps with `allowUserNamespaces`, which warn on the raw socket under `auto`. See [trade-off 2.3](security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket). |
 | `x11` | `"wayland-preferred"` | The X11 policy: `flatpak`, `wayland-preferred` or `deny` (below). |
 | `landlock` | `"auto"` | Landlock scoping of abstract Unix sockets and signals: `auto`, `require` or `off`. |
@@ -210,6 +211,7 @@ The per-app options:
 | `hostTheming` | `null` | Override `hostTheming` for this app. |
 | `x11` | `null` | The X11 policy for this app. `null` uses the global value. |
 | `landlock` | `null` | Landlock IPC scoping for this app. `null` uses the global value. |
+| `ioUring` | `null` | io_uring for this app and its Spawn sub-sandboxes: `allow` or `deny`. `null` uses `hardening.ioUring`. |
 | `dynamicLauncher` | `false` | Let the app reach the DynamicLauncher portal ([The DynamicLauncher portal is opt-in](desktop-integration.md#the-dynamiclauncher-portal-is-opt-in)). |
 | `allowUserNamespaces` | `false` | Let the app create user namespaces and `chroot` ([Firefox-based browsers](apps.md#firefox-based-browsers)). |
 
@@ -277,7 +279,10 @@ describes the trade-off.
 `extraBinds` refuses destinations and sources that would break the
 sandbox, such as `/`, `/proc`, `/run/flatpak`, the bus, Wayland, `at-spi`
 and `doc` sockets in the runtime directory, `/run/systemd`, `/nix/var` and
-`~/.var`.
+`~/.var`. It refuses the sources `/`, `/run` and `/run/user` at any
+destination: they hold the runtime directory's `.flatpak` and `.dbus-proxy`
+directories, which a bind does not mask. Use `--filesystem=host`, which
+masks them, or bind the directories the app needs.
 
 ## Packages installed through other options
 
@@ -530,14 +535,18 @@ is a way out of the sandbox, under Flatpak as under flatnix.
 
 flatnix leaves out of the Flathub permissions the grants of well-known
 locations that the host runs code from by itself: autostart, systemd user
-units and shell start-up files (see
-[Host-escape grants](flatpak-comparison.md#what-a-package-can-claim)).
+units, shell start-up files, a compositor's configuration and its IPC
+socket (Hyprland's, sway's, niri's, i3's), and the others in
+[trade-off 4.3](security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub).
 Flathub's other grants are applied, including narrow ones that a
-particular host program may load code or commands from, such as a desktop
-shell's extension directory or a compositor's configuration or IPC socket.
-The report lists only the broad ones (`home`, `host` and others) as `NOTE`.
-Check the Flathub permissions of an app before you trust it, and narrow
-them with `apps.<name>.permissions` (`--nofilesystem=...`).
+particular host program may load code or commands from, such as a
+directory a tool reads plugins from. The report marks the broad ones:
+`host` and `host-root` with `CHECK: not meaningfully sandboxed`, even
+read-only ([trade-off 6.2](security-tradeoffs.md#62-filesystemshost-and-host-root));
+a writable `home`, `xdg-config` or `xdg-data` with
+`NOTE: write access to your home`; the others with `NOTE`. Check the
+Flathub permissions of an app before you trust it, and narrow them with
+`apps.<name>.permissions` (`--nofilesystem=...`).
 
 flatnix also applies every grant you add yourself. Which unsandboxed
 program uses which path is not known when the configuration is built, so
@@ -546,16 +555,18 @@ the report marks the grants you add.
 ### Writable grants into your home directory
 
 The report marks every writable grant into your home directory (`home`,
-`host`, `host-root`, `~/...`, `xdg-*` except `xdg-run`) that
+`host`, `host-root`, `~/...`, `xdg-*` except `xdg-run`, and absolute
+paths under `/home` or `/root`) that
 `apps.<name>.permissions` or `apps.<name>.extraBinds` add, with
 `CHECK: writable home grant added by apps.<name>...`. It lists them under
 "Writable home grants added by this configuration" (`userHomeGrants` in
 `report.json`).
 
 Not marked: read-only grants, grants revoked by a later entry, and grants
-outside the home directory. An absolute path into the home directory
-(`--filesystem=/home/...`, an `extraBinds` source `/home/...`) is not
-recognised as one, so spell home paths with `~/`.
+outside the home directory. An absolute path counts when its first
+component is `home` or `root` (`--filesystem=/home/alice/.local/bin`, an
+`rw` `extraBinds` source `/home/alice/x`), whichever user's home it is in;
+`/homework` does not.
 
 ### Grants into the runtime directory
 
@@ -563,14 +574,22 @@ The report also marks every grant into the runtime directory
 (`xdg-run/<x>`, `/run/user/<uid>/<x>`, an `extraBinds` source in
 `$XDG_RUNTIME_DIR`) that `apps.<name>.permissions` or
 `apps.<name>.extraBinds` add, read-only ones included, with
-`CHECK: runtime-directory grant added by apps.<name>...`. It lists them
-under "Runtime-directory grants added by this configuration"
-(`runtimeDirGrants` in `report.json`).
+`CHECK: runtime-directory grant added by apps.<name>...`. `host` and
+`host-root` count too, in any mode: they bind the host's `/`, your runtime
+directory included, at `/run/host/root`. Their row shows
+`CHECK: not meaningfully sandboxed` for them in place of this line and the
+writable home line. The report lists them under
+"Runtime-directory grants added by this configuration" (`runtimeDirGrants`
+in `report.json`).
 
 Read-only grants are marked here because the sockets there belong to host
 services, and a read-only bind does not keep the app from connecting to
-them. A service that starts programs on request, such as a compositor's IPC
-socket, is a way out of the sandbox.
+them. A service that starts programs on request is a way out of the
+sandbox. A compositor's IPC socket is one: Hyprland's (`xdg-run/hypr`),
+sway's (`xdg-run/sway-ipc.*`), niri's (`xdg-run/niri.*`) and i3's
+(`xdg-run/i3`) get
+`CHECK: compositor IPC socket: runs programs outside any sandbox` instead
+of the generic line.
 
 ### What to do with a marked grant
 

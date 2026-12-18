@@ -91,23 +91,31 @@ let
   # only: `auto` stays `auto` (the running kernel differs from the
   # configured one until the reboot, and older generations boot too).
 
-  # Whether some sandbox uses Landlock: the global value (GUI apps and cli
-  # sandboxes) or an `apps.*` entry that is not "off", here or in a Home
+  # Whether some sandbox uses Landlock: the global value (GUI apps), an
+  # `apps.*` entry that is not "off", or an enabled `cli.*` entry whose own
+  # `landlock`, else the global value, is not "off"; here or in a Home
   # Manager user that loads the flatnix HM module (its `apps` on top of
   # the NixOS ones, as modules/home-manager.nix merges them). An `apps`
   # entry counts without a matching installed package: app-ID keys are
   # only resolved at build time (a stray warning at worst).
   appsUseLandlock =
     apps: lib.any (a: (a.landlock or null) != null && a.landlock != "off") (lib.attrValues apps);
+  cliUsesLandlock =
+    global: cli:
+    lib.any (
+      e: (e.enable or true) && (if (e.landlock or null) == null then global else e.landlock) != "off"
+    ) (lib.attrValues cli);
   hmLandlockUsed =
     u:
     let
       c = u.security.flatnix;
-      hmCli = lib.any (e: e.enable or true) (lib.attrValues (c.cli or { }));
     in
-    ((c.enable || hmCli) && c.landlock != "off") || (c.enable && appsUseLandlock (cfg.apps // c.apps));
+    (c.enable && c.landlock != "off")
+    || cliUsesLandlock c.landlock (c.cli or { })
+    || (c.enable && appsUseLandlock (cfg.apps // c.apps));
   landlockUsed =
-    ((cfg.enable || cliEnabled) && cfg.landlock != "off")
+    (cfg.enable && cfg.landlock != "off")
+    || cliUsesLandlock cfg.landlock cfg.cli
     || (cfg.enable && appsUseLandlock cfg.apps)
     || lib.any hmLandlockUsed (
       lib.attrValues (lib.filterAttrs (_: u: u ? security && u.security ? flatnix) hmUsers)
@@ -199,7 +207,7 @@ let
 
   # security.flatnix.cli.* (docs/cli-sandbox.md)
   cliGlue = import ./cli.nix {
-    inherit lib pkgs glue;
+    inherit lib glue;
     inherit (cfg) cli;
     defaultShell = cfg.cliShell.default;
     nixPackage = config.nix.package;

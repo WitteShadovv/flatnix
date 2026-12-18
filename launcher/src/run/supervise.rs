@@ -108,6 +108,12 @@ static CLEANUP: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new()
 /// (`std::process::exit` runs no destructors).
 static NIX_PROXY: std::sync::Mutex<Option<super::nixdaemon::Proxy>> = std::sync::Mutex::new(None);
 
+/// cli mode: the paths to check when the sandbox has exited
+/// (docs/cli-sandbox.md 5.4).
+static WATCH: std::sync::Mutex<Option<crate::run::cli::SessionWatch>> = std::sync::Mutex::new(None);
+
+/// Runs once the sandbox has exited, on both ways out (an exit code, or
+/// the signal that killed it, die_of).
 fn run_cleanup() {
     if let Ok(mut v) = CLEANUP.lock() {
         for p in v.drain(..) {
@@ -117,6 +123,19 @@ fn run_cleanup() {
     if let Ok(mut p) = NIX_PROXY.lock() {
         if let Some(mut p) = p.take() {
             p.stop();
+        }
+    }
+    if let Some(w) = WATCH.lock().ok().and_then(|mut w| w.take()) {
+        let notices = w.notices();
+        // SAFETY: isatty has no preconditions.
+        if !notices.is_empty() && unsafe { libc::isatty(2) } == 1 {
+            // the tool may have left the terminal concealing text (SGR 8)
+            // or in another colour: reset the attributes first
+            use std::io::Write;
+            let _ = std::io::stderr().lock().write_all(b"\x1b[0m");
+        }
+        for n in notices {
+            crate::error(&n);
         }
     }
 }
@@ -315,6 +334,9 @@ pub fn run(l: Launch) -> Error {
     }
     if let Ok(mut p) = NIX_PROXY.lock() {
         *p = l.nix_proxy.take();
+    }
+    if let Ok(mut w) = WATCH.lock() {
+        *w = l.watch.take();
     }
     // bwrap runs: drop our copies of everything passed to it (the proxy's
     // sync fd must close when the sandbox exits) and the per-app lock.

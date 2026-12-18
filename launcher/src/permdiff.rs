@@ -512,6 +512,12 @@ fn option_rank(key: &str, v: Option<&Value>) -> Option<i32> {
         "documentPortal" => Some(if b.unwrap_or(true) { 1 } else { 0 }),
         // apps.<name>.allowUserNamespaces (absent = false)
         "userNamespaces" => Some(if b.unwrap_or(false) { 1 } else { 0 }),
+        // hardening.ioUring (absent = allow): denied is narrower
+        "ioUring" => match s.unwrap_or("allow") {
+            "deny" => Some(0),
+            "allow" => Some(1),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -889,10 +895,22 @@ mod tests {
             Some(&json!({"documentPortal": false})),
             &mut out,
         );
+        // hardening.ioUring: allow (absent) -> deny narrows, back widens
+        diff_options(Some(&json!({})), Some(&json!({"ioUring": "deny"})), &mut out);
+        diff_options(Some(&json!({"ioUring": "deny"})), Some(&json!({})), &mut out);
         let dirs: Vec<Dir> = out.iter().map(|c| c.dir).collect();
         assert_eq!(
             dirs,
-            vec![Dir::Widen, Dir::Widen, Dir::Narrow, Dir::Other, Dir::Widen, Dir::Narrow]
+            vec![
+                Dir::Widen,
+                Dir::Widen,
+                Dir::Narrow,
+                Dir::Other,
+                Dir::Widen,
+                Dir::Narrow,
+                Dir::Narrow,
+                Dir::Widen
+            ]
         );
     }
 

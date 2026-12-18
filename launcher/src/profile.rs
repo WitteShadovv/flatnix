@@ -480,6 +480,23 @@ pub struct Options {
     /// not the mount syscalls, unlike `cli.userNamespaces`). Absent = false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub user_namespaces: bool,
+    /// [+] io_uring (`hardening.ioUring`, docs/security-tradeoffs.md 1.5):
+    /// `allow` (Flatpak's filter alone) or `deny` (the flatnix-only
+    /// `stacked/no-io-uring.bpf` stacked on it: io_uring_setup,
+    /// io_uring_enter and io_uring_register return ENOSYS). Absent = allow.
+    #[serde(default = "default_io_uring", skip_serializing_if = "is_default_io_uring")]
+    pub io_uring: String,
+}
+
+/// `options.ioUring` values (the first is the default).
+pub const IO_URING_MODES: [&str; 2] = ["allow", "deny"];
+
+fn default_io_uring() -> String {
+    IO_URING_MODES[0].into()
+}
+
+fn is_default_io_uring(s: &str) -> bool {
+    s == IO_URING_MODES[0]
 }
 
 fn default_x11() -> String {
@@ -596,6 +613,13 @@ impl Profile {
         } else {
             None
         }
+    }
+
+    /// [+] Whether io_uring is denied (`options.ioUring = "deny"`): the
+    /// launch, and every Spawn sub-sandbox of it, stacks
+    /// `stacked/no-io-uring.bpf` on top of Flatpak's filter.
+    pub fn io_uring_denied(&self) -> bool {
+        self.options.io_uring == "deny"
     }
 
     /// Schema-level and semantic checks that do not touch the filesystem.
@@ -741,6 +765,9 @@ impl Profile {
         }
         if !matches!(o.landlock.as_str(), "auto" | "require" | "off") {
             return Err(format!("invalid options.landlock {:?}", o.landlock));
+        }
+        if !IO_URING_MODES.contains(&o.io_uring.as_str()) {
+            return Err(format!("invalid options.ioUring {:?} (allow or deny)", o.io_uring));
         }
         if let Some(why) = context::x11_policy_conflict(&self.permissions.context.sockets, &o.x11) {
             return Err(format!(
@@ -924,6 +951,35 @@ mod tests {
         assert!(!Profile::from_json(&v.to_string()).unwrap().options.runtime_overrides);
         v["options"]["runtimeOverrides"] = serde_json::json!(true);
         assert!(Profile::from_json(&v.to_string()).unwrap().options.runtime_overrides);
+    }
+
+    #[test]
+    fn io_uring_option_round_trip() {
+        // absent (every profile built before the option, and every "allow"):
+        // allow, and not written back
+        let p = Profile::from_json(EX1).unwrap();
+        assert_eq!(p.options.io_uring, "allow");
+        assert!(!p.io_uring_denied());
+        assert!(!serde_json::to_string(&p).unwrap().contains("ioUring"));
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        v["options"]["ioUring"] = serde_json::json!("allow");
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        assert!(!p.io_uring_denied());
+        assert!(!serde_json::to_string(&p).unwrap().contains("ioUring"));
+        v["options"]["ioUring"] = serde_json::json!("deny");
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        assert!(p.io_uring_denied());
+        let back = serde_json::to_string(&p).unwrap();
+        assert!(back.contains("\"ioUring\":\"deny\""), "{}", back);
+        assert_eq!(Profile::from_json(&back).unwrap(), p);
+        for bad in [
+            serde_json::json!("off"),
+            serde_json::json!("Deny"),
+            serde_json::json!(true),
+        ] {
+            v["options"]["ioUring"] = bad.clone();
+            assert!(Profile::from_json(&v.to_string()).is_err(), "{}", bad);
+        }
     }
 
     #[test]
