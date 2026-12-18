@@ -955,7 +955,10 @@ let
             microphones and screen-cast streams), PipeWire's PulseAudio
             server (measured: no gain there, since any of its clients may
             declare itself a sound manager), and Wayland compositors
-            without the security context. Portals, D-Bus,
+            without the security context (under
+            `wayland.securityContext = "auto"` the launcher warns when the
+            app gets the raw socket; `"require"` refuses to start
+            instead). Portals, D-Bus,
             Spawn and compositors with the security context are not
             affected. Flatpak forbids user namespaces for this class of
             problem. (3) Spawn requests that would join the app's pid
@@ -1456,10 +1459,16 @@ in
           (screen capture, clipboard, input injection, ...) that socket
           gives the app, if it offers any (docs/security-tradeoffs.md 2.3);
           `require` refuses to start without it; `off` always binds the raw
-          socket, without a warning. `require` stops every app with Wayland
-          access on compositors without the protocol (Mutter/GNOME, Weston,
-          Wayfire, Cage, gamescope) and in X11 sessions; set it only when
-          every session you use supports the protocol.
+          socket, without a warning. Under `auto`, an app with
+          `allowUserNamespaces` that gets the raw socket also starts with a
+          warning: with `chroot` it can hide or forge its app ID towards a
+          compositor that identifies clients by `/.flatpak-info`. `auto`
+          protects such apps only where the compositor offers the protocol;
+          `require` guarantees it (docs/security-tradeoffs.md 1.1).
+          The setting applies to every app: `require` stops every app with
+          Wayland access on compositors without the protocol (Mutter/GNOME,
+          Weston, Wayfire, Cage, gamescope) and in X11 sessions; set it only
+          when every session you use supports the protocol.
         '';
       }
       // dflt [ "wayland" "securityContext" ] "auto" null
@@ -1492,7 +1501,12 @@ in
           adds Wayland (grant it with `apps.<name>.permissions`). For an app
           that shares the network, withholding X11 needs Landlock (see
           `landlock`): without it the X server's abstract socket stays
-          reachable and the launcher only warns.
+          reachable and the launcher only warns. "The session has a Wayland
+          display" is Flatpak's test of `$WAYLAND_DISPLAY` (`wayland-0` when
+          unset): an app started from an environment without the session's
+          `WAYLAND_DISPLAY` on a compositor listening on `wayland-1` gets
+          X11, and the launcher warns, naming the live socket and how to
+          import the variable (docs/security-tradeoffs.md 2.1).
 
           `deny`: no app gets the X11 socket or `DISPLAY`. X11-only apps do
           not start, and apps that share the network refuse to start without
@@ -1523,9 +1537,16 @@ in
           the launcher warns then. On Linux 6.12 or later, where upstream
           Landlock has ABI 6, `auto` also warns at each launch without it and names the
           cause (not in `lsm=`, not built in, or blocked by seccomp); on
-          older kernels it logs at debug level only. `off` is silent. To
-          check: `FLATNIX_DEBUG=1 <app>` prints `landlock: ABI N, scoped ...`.
-          Per app: `apps.<name>.landlock`.
+          older kernels it logs at debug level only. `off` is silent at
+          launch; the report marks every app that shares the network and has
+          `off` with a CHECK. `require` refuses to start on an older or
+          rescue kernel too, including the old kernel that keeps running
+          after a switch until the reboot. On NixOS, evaluation warns when
+          the configured kernel is 6.12 or later and the last `lsm=` in
+          `boot.kernelParams` leaves out `landlock`; a configured kernel
+          older than 6.12 gets a CHECK in the report instead. To check:
+          `cat /sys/kernel/security/lsm`, and `FLATNIX_DEBUG=1 <app>` prints
+          `landlock: ABI N, scoped ...`. Per app: `apps.<name>.landlock`.
         '';
       }
       // dflt [ "landlock" ] "auto" null

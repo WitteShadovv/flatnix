@@ -683,6 +683,135 @@ in
     ) "eval-host-userns: asserted with enable = false";
     evalCheck "eval-host-userns" (builtins.head noUserns);
 
+  # docs/security-tradeoffs.md 1.2: the configured kernel and Landlock. A
+  # warning only for a provable misconfiguration (a 6.12 or later kernel
+  # whose effective, that is last, lsm= lacks landlock); a configured kernel
+  # older than 6.12 only sets the report flag, which no wrapper depends on.
+  eval-landlock-kernel =
+    let
+      # a real (non-container) host
+      host =
+        extra:
+        mkSystem (
+          { lib, ... }:
+          {
+            imports = [ extra ];
+            boot.isContainer = lib.mkForce false;
+            boot.loader.grub.enable = false;
+            fileSystems."/" = {
+              device = "/dev/vda";
+              fsType = "ext4";
+            };
+            security.flatnix.enable = true;
+          }
+        );
+      warned =
+        sys: lib.filter (lib.hasPrefix "security.flatnix: the configured kernel") sys.config.warnings;
+      oldKernel = sys: sys.config.system.build.flatnixReport.flatnix.host.landlockOldKernel or null;
+      warns =
+        what: sys:
+        lib.assertMsg (
+          lib.length (warned sys) == 1 && lib.hasInfix "landlock" (lib.head (warned sys))
+        ) "eval-landlock-kernel: ${what}: want one warning, got ${toString (warned sys)}";
+      quiet =
+        what: sys:
+        lib.assertMsg (warned sys == [ ] && oldKernel sys == null)
+          "eval-landlock-kernel: ${what}: unexpected ${toString (warned sys)} / ${toString (oldKernel sys)}";
+      default = host { };
+      noLandlock = host ({ lib, ... }: { security.lsm = lib.mkForce [ "yama" ]; });
+      # the user's lsm= comes last: it is the one the kernel keeps
+      lastLsm = host (
+        { lib, ... }:
+        {
+          boot.kernelParams = lib.mkAfter [ "lsm=yama,bpf" ];
+        }
+      );
+      ownLsmOnly = host (
+        { lib, ... }:
+        {
+          security.lsm = lib.mkForce [ ];
+          boot.kernelParams = [ "lsm=yama,apparmor" ];
+        }
+      );
+      # the user's lsm= first, the module's (with landlock) last
+      userLsmFirst = host { boot.kernelParams = [ "lsm=yama,bpf" ]; };
+      # no lsm= at all: the kernel's built-in CONFIG_LSM decides
+      noLsm = host ({ lib, ... }: { security.lsm = lib.mkForce [ ]; });
+      allOff = host (
+        { lib, ... }:
+        {
+          security = {
+            lsm = lib.mkForce [ "yama" ];
+            flatnix.landlock = "off";
+          };
+        }
+      );
+      # one app still uses Landlock
+      oneApp = host (
+        { lib, ... }:
+        {
+          security = {
+            lsm = lib.mkForce [ "yama" ];
+            flatnix.landlock = "off";
+            flatnix.apps.swayimg.landlock = "require";
+          };
+        }
+      );
+      lts = host ({ pkgs, ... }: { boot.kernelPackages = pkgs.linuxPackages_6_6; });
+      ltsOff = host (
+        { pkgs, ... }:
+        {
+          boot.kernelPackages = pkgs.linuxPackages_6_6;
+          security.flatnix.landlock = "off";
+        }
+      );
+      container = mkSystem (
+        { pkgs, ... }:
+        {
+          boot.kernelPackages = pkgs.linuxPackages_6_6;
+          security = {
+            flatnix.enable = true;
+            lsm = lib.mkForce [ "yama" ];
+          };
+        }
+      );
+      ltsVersion = lts.config.boot.kernelPackages.kernel.version;
+      calc = sys: (byName sys "gnome-calculator").drvPath;
+    in
+    assert lib.assertMsg (lib.versionAtLeast default.config.boot.kernelPackages.kernel.version "6.12")
+      "eval-landlock-kernel: the default kernel is older than 6.12";
+    assert quiet "the default host" default;
+    assert warns "security.lsm without landlock" noLandlock;
+    assert lib.assertMsg (lib.hasInfix "lsm=yama" (
+      lib.head (warned noLandlock)
+    )) "eval-landlock-kernel: the warning does not name the lsm= list";
+    assert warns "a last user lsm= without landlock" lastLsm;
+    assert warns "security.lsm = [ ] and a user lsm= without landlock" ownLsmOnly;
+    assert quiet "a user lsm= followed by the module's lsm= with landlock" userLsmFirst;
+    assert quiet "security.lsm = mkForce [ ]" noLsm;
+    assert quiet "landlock = off everywhere" allOff;
+    assert warns "one app with landlock = require" oneApp;
+    assert lib.assertMsg (lib.versionOlder ltsVersion "6.12")
+      "eval-landlock-kernel: linuxPackages_6_6 is ${ltsVersion}";
+    assert lib.assertMsg (
+      warned lts == [ ]
+    ) "eval-landlock-kernel: 6.6 warns: ${toString (warned lts)}";
+    assert lib.assertMsg (
+      oldKernel lts == ltsVersion
+    ) "eval-landlock-kernel: 6.6: report flag ${toString (oldKernel lts)}";
+    assert quiet "6.6 with landlock = off" ltsOff;
+    assert quiet "a container" container;
+    # report-only: the kernel never changes a wrapper
+    assert lib.assertMsg (
+      calc lts == calc default
+    ) "eval-landlock-kernel: the kernel changes the gnome-calculator wrapper";
+    evalCheck "eval-landlock-kernel" (
+      builtins.toJSON {
+        lts = oldKernel lts;
+        warning = lib.head (warned noLandlock);
+      }
+    );
+
   # enable = false must not change the system at all.
   eval-nixos-disabled =
     assert lib.assertMsg (

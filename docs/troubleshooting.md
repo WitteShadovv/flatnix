@@ -29,6 +29,12 @@ user's own report. `report.json`, next to `report.txt`, has the lists in
 machine-readable form, such as `broadGrants`, `userHomeGrants` and
 `runtimeDirGrants`.
 
+On NixOS, when the configured kernel (`boot.kernelPackages`) is older than
+6.12 and some app or CLI sandbox uses Landlock, the report starts with
+`CHECK: configured kernel <version> is older than 6.12: ...` (`host` in
+`report.json`): no Landlock IPC scoping on that kernel ([trade-off
+1.2](security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)).
+
 The line `Spawn: <status>` at the top says whether the Spawn portal is wired
 for flatnix apps, for example `Spawn: off (Flatpak enabled, see warning)`.
 When `spawn.defaultAccess` is not `none`, it also names that level, for
@@ -109,6 +115,8 @@ explains the signals.
 | `NOTE: X11 denied (x11 = deny)` | The app gets no X11. | Nothing. |
 | `CHECK: X11 + network: abstract-socket scoping off (Landlock scopes signals only)` | An app with X11 and the network keeps the host's abstract sockets. | See [Landlock IPC scoping](flatpak-comparison.md#landlock-ipc-scoping). |
 | `CHECK: X11 withheld, but landlock = off with the network` | The policy withholds X11, but `landlock = "off"` leaves the X server's abstract socket reachable. | Turn Landlock on for the app. |
+| `CHECK: landlock = off with the network` | The app shares the network and has `landlock = "off"`: no IPC scopes, so the host's abstract unix sockets (X server, other sandboxes, legacy D-Bus or IBus) stay reachable, as under Flatpak. | Remove `apps.<name>.landlock = "off"` unless the app needs those sockets ([trade-off 1.2](security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)). |
+| `CHECK: configured kernel <version> is older than 6.12` | The NixOS configuration boots a kernel without Landlock ABI 6. Every app with the network reaches the host's abstract unix sockets, as under Flatpak; `landlock = "require"` apps, and `x11 = "deny"` apps with the network, refuse to start. | Nothing, if you pin that kernel on purpose. Otherwise use a 6.12 or later kernel ([trade-off 1.2](security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)). |
 | `CHECK: X11 withheld, but network + home access` | An X server on TCP stays usable to an app that has the network and can read the X authority cookie. | See [X11 over TCP](apps.md#x11-over-tcp). |
 
 ### `buildFHSEnv` packages
@@ -142,6 +150,8 @@ Common symptoms and the grant that usually fixes them:
 | No sound | `--socket=pulseaudio` |
 | No tray icon, or a missing D-Bus service | Find the name with `FLATNIX_LOG_DBUS=session <app>`, then `--talk-name=<name>`. |
 | Cannot save to `~/Downloads` | `--filesystem=xdg-download` |
+| `warning: a Wayland compositor is running (wayland-1) but WAYLAND_DISPLAY is not set in this launch environment, so the app gets X11 instead of Wayland` | The app was started from an environment (often the D-Bus or systemd activation environment) without the session's `WAYLAND_DISPLAY`. Run `systemctl --user import-environment WAYLAND_DISPLAY` and `dbus-update-activation-environment --systemd WAYLAND_DISPLAY` from the compositor's start-up ([trade-off 2.1](security-tradeoffs.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence)). |
+| `warning: allowUserNamespaces: the compositor has no Wayland security context; ...` | The app has `allowUserNamespaces` and runs on the raw Wayland socket. Use a compositor with `wp_security_context_v1`, set `wayland.securityContext = "require"` if every session you use supports it, or accept the risk ([trade-off 1.1](security-tradeoffs.md#11-appsnameallowusernamespaces)). |
 
 If none of this helps, open an issue with the
 [bug report template](../.github/ISSUE_TEMPLATE/bug_report.md).
