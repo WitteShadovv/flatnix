@@ -14,7 +14,8 @@
 #     it from systemPackages like a GUI app (as it would Steam);
 #   * flatnix-vmtest-fhs-nomulti: the same root with `--disallow=multiarch`;
 #   * flatnix-vmtest-fhs-two: two launchers (bubblewrap scripts) that share
-#     one FHS root but have different runScripts;
+#     one FHS root but have different runScripts; its desktop entry names
+#     the first by its absolute path ($out/bin/<name>);
 #   * steam-run (nixpkgs' steam-run-free, the FHS root of Steam without
 #     Steam), forced with extraPackagesToWrap since it has no desktop entry.
 #
@@ -29,7 +30,8 @@
 # passes the common sandbox checks from inside the FHS root; without
 # multiarch the 32-bit program dies of SIGSYS while the 64-bit side works;
 # steam-run runs the 32-bit program from the app's data directory; each of
-# the two launchers runs its own runScript inside the sandbox.
+# the two launchers runs its own runScript inside the sandbox, also when the
+# desktop entry names it by its absolute path.
 #
 # Not covered (needs the network or real hardware): Steam itself (its
 # bootstrapper downloads the client), see tests/vm/README.md.
@@ -110,8 +112,9 @@ let
   twoEnv = mkTwo "a" ''
     ln -s ${twoB}/bin/flatnix-vmtest-fhs-two-b $out/bin/flatnix-vmtest-fhs-two-b
     mkdir -p $out/share/applications
-    printf '[Desktop Entry]\nType=Application\nName=two\nExec=flatnix-vmtest-fhs-two-a %%F\n' \
-      > $out/share/applications/flatnix-vmtest-fhs-two.desktop
+    # the launcher by its absolute path, as nixpkgs packages write it
+    printf '[Desktop Entry]\nType=Application\nName=two\nExec=%s %%F\n' \
+      "$out/bin/flatnix-vmtest-fhs-two-a" > $out/share/applications/flatnix-vmtest-fhs-two.desktop
   '';
 in
 {
@@ -357,6 +360,18 @@ in
                   check(f"runscript={other}" not in out, f"launcher {x} ran {other}'s runScript")
                   check("Seccomp:\t2" in out and "NoNewPrivs:\t1" in out, f"launcher {x}: not in the sandbox")
                   check(f"name={TAPP}" in out and "fhs-root" in out, f"launcher {x}: app or root")
+
+          with subtest("launcher named by its absolute path: desktop Exec and default command"):
+              # the desktop entry names $out/bin/flatnix-vmtest-fhs-two-a, the
+              # package's bubblewrap script, which is not in the sandbox
+              check(tprof["command"]["default"] == [inits["a"]], f"default {tprof['command']['default']}")
+              desk = sh("cat /run/current-system/sw/share/applications/flatnix-vmtest-fhs-two.desktop")
+              ex = [ln.split("=", 1)[1] for ln in desk.splitlines() if ln.startswith("Exec=")]
+              check(len(ex) == 1 and f" -- {inits['a']} " in ex[0], f"desktop Exec {ex}")
+              out = alice_run(ex[0].replace(" @@ %F @@", ""), "/tmp/fhs-two-desktop.err")
+              check(out.splitlines()[:1] == ["runscript=a"], f"desktop Exec ran: {out}")
+              out = alice_run(f"{trun} --profile {tprof_path}", "/tmp/fhs-two-default.err")
+              check(out.splitlines()[:1] == ["runscript=a"], f"default command ran: {out}")
 
           with subtest("steam-run (nixpkgs) runs a 32-bit program from the app's data"):
               srun, sprof_path, sprof = fhs_profile(SRUN)

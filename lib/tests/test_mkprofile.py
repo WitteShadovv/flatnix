@@ -2119,6 +2119,50 @@ class FhsMode(unittest.TestCase):
         out, check = self.plan({"extraPreBwrapCmds": " x "}).fhs_dropped()
         self.assertTrue(check)
 
+    def test_launcher_by_absolute_path(self):
+        # A desktop entry, D-Bus service or unit naming a launcher by its
+        # path ($out/bin/<name>, a link to the bubblewrap script) runs the
+        # launcher's init script; the bubblewrap script is not in the
+        # sandbox. Bare names map to command.binaries in every mode.
+        import tempfile
+
+        from flatnix_mkprofile.wrap import SELF
+
+        init = "/nix/store/" + "i" * 32 + "-launchers/bin/app"
+        with tempfile.TemporaryDirectory() as d:
+            real = os.path.join(d, "app-bwrap")
+            with open(real, "w") as f:
+                f.write("bwrap\n")
+            os.makedirs(os.path.join(d, "out/bin"))
+            own = os.path.join(d, "out/bin/app")
+            os.symlink(real, own)
+
+            class G:
+                owners = {SELF}
+                binaries = {"app": init}
+
+            g = G()
+            p = self.plan({"rootfs": "/r"})
+            p.fhs_inits = {real: init}
+            self.assertEqual(p.own_program(g, own), init)
+            self.assertEqual(p.own_program(g, real), init)
+            self.assertEqual(p.own_program(g, "app"), init)
+            self.assertEqual(p.own_program(g, "other"), "other")
+            self.assertEqual(p.own_program(g, "/bin/sh"), "/bin/sh")
+            self.assertEqual(p.own_exec_line(g, f"{own} --x  %U"), f"{init} --x  %U")
+            self.assertEqual(p.own_exec_line(g, f"env A=1 {own} --x"), f"env A=1 {init} --x")
+            self.assertEqual(p.own_exec_line(g, "app --daemon"), f"{init} --daemon")
+            # quoted, relative or unknown program words are left alone
+            for line in (f'"{own}" --x', "./app", "/bin/sh -c app", "env -S app"):
+                self.assertEqual(p.own_exec_line(g, line), line)
+            # outside FHS mode nothing is rewritten in unparsed lines, and an
+            # absolute path stays as written
+            q = self.plan(None)
+            q.fhs_inits = {}
+            self.assertEqual(q.own_exec_line(g, f"{own} --x"), f"{own} --x")
+            self.assertEqual(q.own_program(g, own), own)
+            self.assertEqual(q.own_program(g, "app"), init)
+
     def test_multiarch_filter_flag(self):
         # F2: the root's grant is flagged while it is in effect
         from flatnix_mkprofile.wrap import FHS_MULTIARCH_LAYER, Plan
@@ -5804,6 +5848,7 @@ class EscapeRegressions(unittest.TestCase):
             g.units.append(u)
         plan = W.Plan.__new__(W.Plan)
         plan.launcher = "/L"
+        plan.fhs_env = None
         plan.group_roots = lambda g: set()
         plan.service_exportable = lambda g, n: False
         it = It()
