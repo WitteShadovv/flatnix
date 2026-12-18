@@ -21,6 +21,11 @@
 #     management), "auto" runs the app on the raw socket and warns, naming
 #     exactly the privileged globals the app then sees; "require" refuses to
 #     start without the warning; "off" stays silent;
+#   * allowUserNamespaces on that compositor (security-tradeoffs.md 1.1):
+#     the same app with options.userNamespaces under "auto" runs on the raw
+#     socket and prints one warning that it can hide or forge its app ID,
+#     also without FLATNIX_DEBUG; none without the option, with "off", with
+#     "require" (refuses to start) or under sway (context created);
 #   * a sandboxed window carries the context's metadata in sway's IPC tree:
 #     sandbox_engine "org.flatpak", sandbox_app_id = the app ID and
 #     sandbox_instance_id = the live flatnix instance;
@@ -268,6 +273,67 @@ in
               # off: the user's explicit choice, no warning
               alice_run(f"WAYLAND_DISPLAY={CAGE_WL} {run} --profile /tmp/wl-off.profile.json -- {orig}", "/tmp/wl-cage-off.err")
               check(RAW_WARNING not in sh("cat /tmp/wl-cage-off.err"), "cage off: raw-socket warning")
+
+          with subtest("allowUserNamespaces on a compositor without wp_security_context_v1 (cage): auto warns"):
+              # With user namespaces the app can chroot and so hide or forge
+              # the /.flatpak-info a compositor may read on the raw socket
+              # (security-tradeoffs.md 1.1). One warning per launch, also
+              # without FLATNIX_DEBUG; none for "off", "require" (refuses),
+              # the same app without the option, or sway (context created).
+              USERNS_WARNING = "allowUserNamespaces: the compositor has no Wayland security context"
+
+              def ns_variant(name: str, mode: str, userns: bool) -> str:
+                  out = f"/tmp/wl-{name}.profile.json"
+                  sh(
+                      f"{CFG['python']} -I -c 'import json,sys; p=json.load(open(sys.argv[1])); o=p[\"options\"]; "
+                      f"o[\"waylandSecurityContext\"]=sys.argv[3]; o[\"userNamespaces\"]=sys.argv[4]==\"1\"; "
+                      f"json.dump(p,open(sys.argv[2],\"w\"))' {prof_path} {out} {mode} {int(userns)} && chmod 0644 {out}"
+                  )
+                  return out
+
+              def cage_launch(tag: str, profile: str, debug: bool = True) -> tuple[int, str, str]:
+                  env = f"WAYLAND_DISPLAY={CAGE_WL} " + ("FLATNIX_DEBUG=1 " if debug else "")
+                  status, out = machine.execute(as_alice(f"{env}{run} --profile {profile} -- {orig} 2>/tmp/wl-{tag}.err"))  # noqa: F821
+                  return status, out, sh(f"cat /tmp/wl-{tag}.err")
+
+              ns_auto = ns_variant("ns-auto", "auto", True)
+              alice_run(f"FLATNIX_DEBUG=1 {run} --profile {ns_auto} --print-bwrap-args >/dev/null", "/tmp/wl-ns-dry.err")
+              dry = sh("cat /tmp/wl-ns-dry.err")
+              check(re.search(r"seccomp filter \S*nsnomount\.bpf", dry) is not None, f"the opted-in profile has no nsnomount filter:\n{dry[-3000:]}")
+
+              # opted in, auto: raw socket, the app works, exactly one warning
+              st, out, err = cage_launch("ns-auto", ns_auto)
+              check(st == 0, f"userns + auto on cage exited {st}:\n{err[-3000:]}")
+              check("does not support security_context_manager_v1" in err, f"userns + auto: not the Unavailable path:\n{err[-3000:]}")
+              check("Using ordinary Wayland socket, without security context" in err, f"userns + auto: no raw socket:\n{err[-3000:]}")
+              check(err.count(USERNS_WARNING) == 1, f"userns + auto: {err.count(USERNS_WARNING)} warnings:\n{err[-3000:]}")
+              check(f"flatnix-run[{APP}]: warning: {USERNS_WARNING}; a compromised app can hide or forge its app ID" in err, f"userns + auto: wrong warning:\n{err[-3000:]}")
+              check('set wayland.securityContext = "require" to refuse' in err, f"userns + auto: no advice:\n{err[-3000:]}")
+              # next to, not instead of, the privileged-globals warning
+              check(warned_globals(err) == exposed, f"userns + auto: privileged-globals warning changed:\n{err[-3000:]}")
+              got = wl_globals(out)
+              check(got == cage_host, f"userns + auto: sandbox differs from the host: +{sorted(got - cage_host)} -{sorted(cage_host - got)}")
+              st, out, err = cage_launch("ns-auto-nodebug", ns_auto, debug=False)
+              check(st == 0 and err.count(USERNS_WARNING) == 1 and "debug:" not in err, f"userns + auto without FLATNIX_DEBUG ({st}):\n{err[-3000:]}")
+
+              # controls: the same app without the option, and the option with "off"
+              check(USERNS_WARNING not in sh("cat /tmp/wl-cage-auto.err"), "auto without userns: userns warning")
+              for name, mode, userns in [("plain-auto", "auto", False), ("ns-off", "off", True)]:
+                  st, out, err = cage_launch(name, ns_variant(name, mode, userns))
+                  check(st == 0, f"{name} on cage exited {st}:\n{err[-3000:]}")
+                  check("Using ordinary Wayland socket, without security context" in err, f"{name}: no raw socket:\n{err[-3000:]}")
+                  check(USERNS_WARNING not in err, f"{name}: userns warning:\n{err[-3000:]}")
+              # "require": refuses to start, no warning about a socket it never binds
+              st, out, err = cage_launch("ns-require", ns_variant("ns-require", "require", True))
+              check(st != 0, f"userns + require on cage started:\n{err[-3000:]}")
+              check("does not support wp_security_context_manager_v1" in err, f"userns + require: wrong error:\n{err[-3000:]}")
+              check(USERNS_WARNING not in err, f"userns + require: userns warning:\n{err[-3000:]}")
+              # sway has the protocol: the context is created, no warning
+              out = alice_run(f"FLATNIX_DEBUG=1 {run} --profile {ns_auto} -- {orig}", "/tmp/wl-ns-auto-sway.err")
+              err = sh("cat /tmp/wl-ns-auto-sway.err")
+              check("Created Wayland socket with security context" in err, f"userns + auto on sway: no security context:\n{err[-3000:]}")
+              check(USERNS_WARNING not in err, f"userns + auto on sway: userns warning:\n{err[-3000:]}")
+              check(not (wl_globals(out) & PRIVILEGED), "userns + auto on sway: privileged globals visible")
               # [b]: the pattern must not match the shell running pkill
               sh("pkill -f '[b]in/cage -- sh -c' || true")
 

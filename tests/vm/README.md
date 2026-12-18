@@ -314,6 +314,19 @@ context was created and exactly one new `.flatpak/wl` socket appeared.
 Control: the same profile with `waylandSecurityContext = "off"` (raw socket)
 sees exactly the host's globals.
 
+`allowUserNamespaces` on a compositor without the security context
+(headless cage next to sway, checked to offer no
+`wp_security_context_manager_v1`): the profile with
+`options.userNamespaces` (its dry run uses the `nsnomount` filter) and
+`waylandSecurityContext = "auto"` starts on the raw socket, sees exactly
+the globals cage offers the host, and prints `flatnix-run[<app ID>]:
+warning: allowUserNamespaces: the compositor has no Wayland security context; a
+compromised app can hide or forge its app ID ...` exactly once, next to
+the privileged-globals warning, also without `FLATNIX_DEBUG`. No such
+warning for the same profile without `userNamespaces`, with `"off"`, or
+under sway (context created, privileged globals hidden); with `"require"`
+the launch fails with "does not support wp_security_context_manager_v1".
+
 A sandboxed window (`weston-flower`) shows up in sway's IPC tree with
 `sandbox_engine = org.flatpak`, `sandbox_app_id` = the app ID and
 `sandbox_instance_id` = the live instance (whose `info` names the app).
@@ -889,11 +902,21 @@ with cookie authentication under headless sway. Test apps built with
 its profile and `/.flatpak-info` and the `policy:x11=wayland-preferred`
 layer; inside there is no `DISPLAY`, `/tmp/.X11-unix` is empty and
 `xdpyinfo` fails while the Wayland socket exists, and with `WAYLAND_DISPLAY`
-naming no socket it gets X11 (fallback). `xo` (`x11` only) keeps X11
+naming no socket it gets X11 (fallback). Sway listens on `wayland-1`; the
+launcher keeps that X11 grant and warns `WAYLAND_DISPLAY=… names no
+socket, but wayland-1 is live, so the app gets X11 instead of Wayland`,
+with the `systemctl --user import-environment WAYLAND_DISPLAY` advice.
+With `WAYLAND_DISPLAY` removed from the launch environment (`env -u`) `wx`
+also gets X11, and the launcher warns once that a Wayland compositor is
+running (`wayland-1`) but `WAYLAND_DISPLAY` is not set. No warning for the
+normal launch with `WAYLAND_DISPLAY` set, for `x11 = "flatpak"` (debug
+line `live-wayland=unchecked`), for `xo` (X11 declared, not a fallback),
+or with `XDG_SESSION_TYPE=x11` (a nested compositor: the message is in the
+debug log only). `xo` (`x11` only) keeps X11
 (`xdpyinfo` works). `apps.<n>.x11 = "flatpak"` keeps raw `x11` next to
 `wayland`; `apps.<n>.x11 = "deny"` gives no X11 on either session.
 `/.flatpak-info` `sockets=` equals the profile for each. `FLATNIX_DEBUG=1`
-logs `x11: policy=… has-wayland=… allowed=…`.
+logs `x11: policy=… has-wayland=… allowed=… live-wayland=…`.
 
 `condwl` (`--socket-if=wayland:has-wayland` + `x11`) counts as a Wayland
 app: `fallback-x11;if:wayland:has-wayland`, no X11 but the Wayland socket on
@@ -1366,7 +1389,9 @@ nix build -L "path:$PWD#checks.x86_64-linux.vm-sandbox"
 ```
 
 In the dev shell, `just test <name>` runs one test, `just test-group
-<group>` one CI group, and `just test-all` all of them.
+<group>` one CI group, and `just test-all` all of them. Without KVM,
+`just ci-vm <name-or-group> [branch]` runs them on GitHub Actions on a
+pushed branch (CONTRIBUTING.md, "Running a VM test on GitHub").
 
 A passed test is a store path, so neither CI nor `just test` runs it again
 until its inputs change, and a flaky test can hide behind one cached pass.

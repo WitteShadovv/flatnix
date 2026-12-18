@@ -184,7 +184,22 @@ uses neither. The `ELECTRON_DISABLE_SANDBOX`/`--no-sandbox` rule
   override files can only narrow (architecture.md §6.11). If an override
   removes `wayland`, an app with `fallback-x11` has no display on a
   Wayland session. That is Flatpak's behaviour too.
-* `FLATNIX_DEBUG=1` logs `x11: policy=<mode> has-wayland=<b> allowed=<b>`.
+* `has-wayland` is Flatpak's test: `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`
+  (`wayland-0` when unset) is a socket, or `WAYLAND_SOCKET` is set. When
+  X11 was granted only through `fallback-x11`, `DISPLAY` names an X
+  server and `has-wayland` is false, the launcher lists the `wayland-N`
+  sockets directly in `$XDG_RUNTIME_DIR` (not `.flatpak/wl`, at most 32)
+  and keeps those that accept a `connect()`. If one is live, the launch
+  environment lacks the session's `WAYLAND_DISPLAY` (an activation
+  environment that imported only `DISPLAY`, a compositor on `wayland-1`).
+  The app keeps X11, and the launcher warns under `wayland-preferred`,
+  naming the live sockets and how to import the variable. Under `flatpak`,
+  or with `XDG_SESSION_TYPE=x11` (a nested compositor on an X11 session),
+  the message is only logged with `FLATNIX_DEBUG=1`
+  (security-tradeoffs.md §2.1). Other launches do no extra I/O.
+* `FLATNIX_DEBUG=1` logs `x11: policy=<mode> has-wayland=<b> allowed=<b>
+  live-wayland=<sockets>`, where `<sockets>` is a comma-separated list,
+  `none`, or `unchecked` when the case above does not apply.
 
 ### 2.5 Report
 
@@ -215,6 +230,10 @@ The manifest has `x11: {mode, effective, action, …}`. `action` is one of
 * `CHECK: X11 withheld, but landlock = off with the network: the X
   server's abstract socket stays reachable` when the policy withholds X11
   from an app with `shared=network` and its `landlock` is `off`;
+* `CHECK: landlock = off with the network: …` (manifest `x11.network`)
+  for every other app with `shared=network` and `landlock = "off"`,
+  whatever its X11 policy and also without X11: no IPC scopes, so the
+  host's abstract unix sockets stay reachable, as under Flatpak;
 * `CHECK: X11 withheld, but network + home access: …` (manifest
   `x11.tcpWithHome`) when the policy withholds X11 from an app with
   `shared=network` and `filesystems=home` or `host`: an X server that
@@ -658,8 +677,19 @@ because `require` lets a user insist on the guarantee that makes
 * `off` is for an app that needs host abstract sockets (§3.5). It does
   not warn about the missing Landlock (only a setuid `bwrap` still warns).
 
-To check that Landlock is in use, `FLATNIX_DEBUG=1 <app>` prints
-`landlock: ABI N, scoped ...`, and the dry run shows the plan.
+On NixOS the module also reads the configured kernel, unless every
+sandbox has `off` or the system is a container. Evaluation warns when
+that kernel is 6.12 or later and the last `lsm=` in `boot.kernelParams`
+(the one the kernel keeps) leaves out `landlock`. A configured kernel
+older than 6.12 gets the report line `CHECK: configured kernel <version>
+is older than 6.12: ...` instead of a warning, and no wrapper changes
+([security-tradeoffs.md 1.2](security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)).
+Home Manager cannot see the kernel; there the launch warning of §3.2 is
+the signal.
+
+To check that Landlock is in use, `cat /sys/kernel/security/lsm` lists
+`landlock`, `FLATNIX_DEBUG=1 <app>` prints `landlock: ABI N, scoped ...`,
+and the dry run shows the plan.
 
 The profile carries `options.landlock`.
 
@@ -741,6 +771,8 @@ case.
 * `launcher/src/run/landlock.rs`: the syscalls and the scope decision (a
   pure function, unit-tested). `run/supervise.rs`: the child hook.
   `run/mod.rs`: the launch-time decision and the debug log.
+  `run/fallback_x11.rs`: the report of X11 granted through `fallback-x11`
+  while a compositor socket is live (§2.4).
   `bin/flatnix-run.rs`: the dry-run JSON. `run/sub.rs`: the domain of
   Spawn sub-sandboxes.
 * `launcher/src/run/x11tcp.rs`: the TCP X display warning (§8.8): the
@@ -748,7 +780,10 @@ case.
 
 ## 6. Tests
 
-**Unit (Rust):** the ABI gating table (ENOSYS, EOPNOTSUPP, ABI 5, ABI 6,
+**Unit (Rust):** the live `wayland-N` scan over a temporary runtime
+directory (a listening socket counts; a stale socket file, a regular file,
+`.lock` files, other names, `.flatpak/wl` and the tested display do not)
+and the table of when the X11 fallback is reported (§2.4); the ABI gating table (ENOSYS, EOPNOTSUPP, ABI 5, ABI 6,
 ABI 7 with debug); the scope decision from `(x11_allowed, display_local,
 network, mode, bwrap_setuid)` to scopes or refusal; the 24-byte attribute
 layout; profile validation of `options.x11` and `options.landlock`,
@@ -805,7 +840,11 @@ cookie, `DISPLAY` set), with test apps built with `replacePermissions`:
 3. `apps.<name>.x11 = "flatpak"` keeps `x11`;
 4. a `deny` variant: case 2 has no `DISPLAY`, and the report has the
    "will not start" `CHECK`;
-5. a session without `WAYLAND_DISPLAY`: case 1 gets X11 (fallback);
+5. a session without a Wayland display for the launch
+   (`WAYLAND_DISPLAY` names no socket, or is unset while sway's socket is
+   not `wayland-0`): case 1 gets X11 (fallback), and the launcher warns
+   that sway's socket is live. No warning when `WAYLAND_DISPLAY` is set,
+   for `x11 = "flatpak"` (debug log only) or with `XDG_SESSION_TYPE=x11`;
 6. `--check-profile` and a launch refuse a hand-edited inconsistent
    profile (exit 125);
 7. an app whose package ships a program that imports `XOpenDisplay` keeps

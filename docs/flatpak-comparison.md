@@ -278,7 +278,8 @@ Without Landlock (an older kernel, Landlock not in `lsm=`, or
 server's abstract socket, as under Flatpak. X servers that accept local
 clients without a cookie (wlroots' Xwayland) then give it full X11 access.
 The launcher prints a warning on every such launch when `DISPLAY` names a
-local display, and the report has a `CHECK` for `landlock = "off"`.
+local display, and the report has a `CHECK` for every app with the
+network and `landlock = "off"`.
 
 What happens without Landlock depends on the X11 policy:
 
