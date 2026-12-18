@@ -298,6 +298,27 @@ class Permissions:
         p = self.table.get(name)
         return bool(p and p.allowed)
 
+    def may_allow(self, name):
+        """Whether the launcher can grant `name` at some launch: allowed,
+        or a conditional that can hold (launcher compute_allowed: `true`
+        always holds, has-wayland and has-usb-portal depend on the session,
+        and false, has-input-device and has-usb-device always evaluate to
+        false, so only their negations hold). For report lines, which
+        must not miss a grant."""
+        p = self.table.get(name)
+        if p is None:
+            return False
+        if p.allowed:
+            return True
+        for c in p.conditionals:
+            negated = c.startswith("!")
+            base = c[1:] if negated else c
+            if base not in CONDITIONS:
+                continue
+            if base in ("has-wayland", "has-usb-portal") or negated != (base == "true"):
+                return True
+        return False
+
 
 # ---------------------------------------------------------------------------
 # filesystems

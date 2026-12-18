@@ -325,7 +325,9 @@ Options are under `security.flatnix`.
   `require` (exit 126).
 
   The report marks every app that shares the network and has
-  `landlock = "off"` with a `CHECK`. For an app whose X11 the policy
+  `landlock = "off"` with a `CHECK`. A conditional grant
+  (`--share-if=network:<condition>`) counts when its condition can hold
+  at a launch. For an app whose X11 the policy
   withheld, that `CHECK` names the X server's abstract socket. An app
   without the network gets no `CHECK`: it has its own network namespace,
   so the host's abstract sockets are out of its reach with or without
@@ -333,18 +335,23 @@ Options are under `security.flatnix`.
 
   The NixOS module also looks at the configured kernel
   (`boot.kernelPackages`) and its kernel command line, as long as some
-  app or CLI sandbox uses Landlock (`landlock` is not `"off"` everywhere)
-  and the system is not a container (`boot.isContainer`, which runs the
-  host's kernel):
+  app or CLI sandbox uses Landlock (`landlock` is not `"off"` everywhere,
+  counting the Home Manager users that load the flatnix module) and the
+  system boots a kernel of its own (not `boot.isContainer`, which runs
+  the host's kernel, and not `boot.kernel.enable = false`). An
+  `apps.<name>.landlock` entry counts even when no installed package
+  matches it, because app-ID keys are only resolved when the wrappers
+  are built.
   - Evaluation warns when the configured kernel is 6.12 or later and the
     effective `lsm=` leaves out `landlock`. The effective `lsm=` is the
     last one in `boot.kernelParams`, because the kernel keeps the last
     value. NixOS renders `security.lsm` into one `lsm=` that comes after
-    the ones you add at the default priority, so such an `lsm=` of your
+    the ones you add without `lib.mkAfter`, so such an `lsm=` of your
     own is overridden while `security.lsm` is set; one added with
     `lib.mkAfter` comes last and wins. The warning names the `lsm=` it
     read. The fix is `landlock` in `security.lsm`, or in your own `lsm=`
-    when it comes last. With no `lsm=` at all (`security.lsm = [ ]`),
+    when it comes last. Quotes around the list (`lsm="yama,landlock"`)
+    are removed, as the kernel does. With no `lsm=` at all (`security.lsm = [ ]`),
     the kernel's built-in list decides, which the module cannot see, so
     there is no warning.
   - A configured kernel older than 6.12 gets no warning, because pinning
@@ -353,8 +360,10 @@ Options are under `security.flatnix`.
     with a `CHECK` line instead
     (`CHECK: configured kernel <version> is older than 6.12: ...`).
 
-  Home Manager cannot see the kernel. There the launcher's warning at each
-  launch is the signal.
+  Standalone Home Manager cannot see the kernel. There the launcher's
+  warning at each launch is the signal on a 6.12 or later kernel; on an
+  older kernel only `FLATNIX_DEBUG=1` shows that Landlock is not in use,
+  and the report's per-app `CHECK` lines for `landlock = "off"` remain.
 - **Who is affected.** Hosts with kernels older than 6.12 or without
   Landlock enabled; 2593 Flathub apps share the network. On a 6.12 or
   later host without Landlock, every launch warns until Landlock is
@@ -440,21 +449,36 @@ Options are under `security.flatnix`.
   flathub:com.valvesoftware.Steam, nix-fhs:multiarch`. The manifest
   records the same list as the group's `multiarch.from`.
 
-  When the filter is off for a package that is not in FHS mode, the build
-  looks for dynamically linked 32-bit programs in what the app runs: its
-  programs, the programs their wrappers start, and every ELF file of those
-  programs' own packages, within the same file and depth bounds as the
-  other program scans. It counts 32-bit ELF programs (`ET_EXEC` or
-  `ET_DYN`) for the 32-bit half of the host architecture (i386 on x86_64,
-  32-bit Arm on aarch64) that have a program interpreter. Statically
-  linked 32-bit images, such as boot ROMs and boot loader images, and
-  relocatable objects, such as boot loader modules, do not count: the app
-  does not run them as programs. For each one found, up to eight, the
-  report says `CHECK: <path> is a 32-bit program; without multiarch
-  seccomp kills it (Bad system call)`, and the manifest lists them in
-  `compatPrograms`. The search never grants the filter and never removes
-  it. FHS packages are not searched: a multi-arch root always carries
-  32-bit glibc.
+  When no layer grants the filter outright, the build looks for
+  dynamically linked 32-bit programs in what the app runs: its programs,
+  the programs their wrappers start, and every ELF file of those programs'
+  own packages, within the same file and depth bounds as the other
+  program scans. It counts 32-bit ELF programs (`ET_EXEC` or `ET_DYN`)
+  for the 32-bit companion of the profile's architecture (i386 on x86_64,
+  32-bit Arm on aarch64) whose program interpreter is a loader in the Nix
+  store, as in nixpkgs' i686 and armv7l builds. These do not count:
+  - statically linked 32-bit images, such as boot ROMs and boot loader
+    images, and relocatable objects, such as boot loader modules, because
+    the app does not run them as programs;
+  - programs whose interpreter is outside the store, such as
+    `/lib/ld-linux.so.2` in a prebuilt program for another distribution.
+    A sandbox outside FHS mode has no `/lib`, so `execve()` fails with
+    `ENOENT` before the program makes a system call. The multiarch filter
+    would not make it run.
+
+  For each one found, up to eight, the report says `CHECK: <path> is a
+  32-bit program; without multiarch seccomp kills it (Bad system call)`,
+  and the manifest lists them in `compatPrograms`. When the filter is
+  granted only under conditions (`--allow-if=multiarch:<condition>`), it
+  is off wherever a condition is false at run time. The build then
+  searches too, the `CHECK` says `multiarch is granted only if
+  <conditions>`, and the manifest lists the conditions as
+  `compatPrograms.onlyIf`. The search never grants the filter and never
+  removes it. Packages with a multi-arch FHS root are not searched,
+  because the root turns the filter on (`nix-fhs:multiarch`). A
+  single-arch FHS root is searched: it has no 32-bit loader in `/lib`, but
+  a program whose loader is in the store starts there and is killed
+  without the filter.
 - **Who is affected.**
   - Sandboxed nixpkgs packages matched to a Flathub entry with `multiarch`,
     for example Steam, Lutris, Bottles, Heroic, RetroArch, PeaZip, Adobe
@@ -501,9 +525,11 @@ Options are under `security.flatnix`.
   package matched to a Flathub entry with `multiarch` gets the `CHECK`
   with `flathub:<id>`, `--disallow=multiarch` removes it, single-arch
   packages get none), `compat32-report` (the `CHECK` names a dynamically
-  linked 32-bit program and does not appear with `--allow=multiarch`, for
-  a Flathub app that declares multiarch, for a static 32-bit image or in
-  FHS mode, and the profile is unchanged) and `fhs-report`; the
+  linked 32-bit program, names the condition of `--allow-if=multiarch`,
+  and does not appear with `--allow=multiarch`, for a Flathub app that
+  declares multiarch, for a static 32-bit image, for a program whose
+  loader is `/lib/ld-linux.so.2` or for a single-arch FHS root without
+  32-bit programs, and the profile is unchanged) and `fhs-report`; the
   `MultiarchGrants` and `CompatPrograms` unit tests in
   `lib/tests/test_mkprofile.py`.
 
@@ -1097,7 +1123,7 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
     confined itself can start an unconfined copy`.
   - `spawn.defaultAccess = "all"` gives an evaluation warning that names
     the level and says that it applies to every app without its own
-    `apps.<name>.spawn`. The report's first line then reads
+    `apps.<name>.spawn`. The report's `Spawn:` line then reads
     `Spawn: <status>, default access all (every app without
     apps.<name>.spawn)`, and the apps are not marked one by one, so the
     report stays readable. `"sandbox"` gives no warning, because a
@@ -2139,18 +2165,19 @@ Evidence: [Using CLI sandboxes](cli-sandbox.md#using-cli-sandboxes). Checks:
 ## 9. Smaller trade-offs
 
 These change behaviour more than risk. Each is documented where it is
-implemented.
+implemented. Gaps that are not a choice (dconf binds, paths the tests do
+not exercise) are listed under [Known gaps](../README.md#known-gaps) in the
+README.
 
-| What | Risk or cost | Default | Who is affected, how to choose | Evidence |
-|---|---|---|---|---|
-| Export sanitisation: Flatpak's desktop-entry, action and D-Bus key allowlists, MIME rewriting, search providers disabled, KRunner filter | apps lose features that need dropped keys; other launch points (KDE service menus, file-manager actions, contractor files) are rewritten through the launcher but not key-filtered | on | see the table in architecture.md §5.4.1; no switch, `exclude` gives up the sandbox | [architecture.md §5.4.1](architecture.md#541-export-sanitisation-flatpaks-export-rules); check `export-sanitisation` |
-| User units: directives outside an allowlist (`Environment=`, `EnvironmentFile=` and others) removed; drop-ins for foreign units removed; socket paths removed | an app unit loses an environment variable or a path socket | on | set variables with `--env=`; define a needed socket unit yourself | [architecture.md §5.4](architecture.md#54-desktop-files-d-bus-services-systemd-units-autostart) |
-| Code that host programs load (shell start-up and completion scripts, Qt, GTK, GStreamer and audio plugin directories) is not exported | packages lose shell completions and plugins for host programs | on | if a host program needs them, `exclude` the package (it then runs unsandboxed) | [architecture.md §5.4](architecture.md#54-desktop-files-d-bus-services-systemd-units-autostart) |
-| Extra outputs (`doc`, `dev` and others) are inert mirrors | a program outside the mirrored trees of a non-installed output is missing | on | `exclude` the package, or install that output unwrapped | [architecture.md §5.7](architecture.md#57-wrapper-output-layout) |
-| User font and icon directories: a symlink outside the store is not mounted | a link of your own (a synced folder) is ignored with a warning | on | use a real directory or `extraBinds` | [architecture.md §6.3](architecture.md#63-bwrap-argv-canonical-order) (row K) |
-| Read-only root (`--remount-ro /`, `$HOME` as tmpfs) | apps that write outside their directories fail | on (`hardening.readOnlyRoot`) | stricter than Flatpak | [architecture.md §6.11](architecture.md#611-hardening-beyond-flatpak-all-) |
-| Environment allowlist | host variables an app expects are missing | on | `apps.<name>.envPassthrough` | [architecture.md §6.6](architecture.md#66-environment-allowlist-deliberately-stricter-than-flatpak) |
-| ALSA configuration only with sound access | only ALSA's error message changes | on | no switch | [architecture.md §7](architecture.md#7-parity-table-what-is-exact-and-what-is-different) |
-| `documentPortal` and `a11yBus` are global | no per-app `no-documents-portal` or `no-a11y-bus` | on | global switch only | [`TODO.md`](../TODO.md) |
-| dconf `[X-DConf]` binds are not implemented | apps that rely on `migrate-path` do not migrate their settings | not implemented | apps with `[X-DConf]` metadata; no switch | [Not implemented](flatpak-comparison.md#not-implemented) |
-| Not exercised in tests: pcsc, cups, `per-app-dev-shm`, real Xorg, PulseAudio itself, real GPUs, systemd scope naming, aarch64 hardware | untested paths may differ from Flatpak | not applicable | users of those paths | [`tests/vm/README.md`](../tests/vm/README.md) |
+| What | Risk or cost | Default | Who is affected, how to choose | Recommended | Evidence |
+|---|---|---|---|---|---|
+| Export sanitisation: Flatpak's desktop-entry, action and D-Bus key allowlists, MIME rewriting, search providers disabled, KRunner filter. The other launch points (KDE service menus, file-manager actions, contractor files, kglobalaccel components) are key-filtered per format and fail closed: every such file of the package is checked (a link into another store path, any case of the suffix, KF5 service menus at the top of `share/kservices5`), only actions that start the app stay, a file with none left is removed, and a kglobalaccel component must be named after the app ID or one of its desktop IDs | apps lose features that need dropped keys; service-menu and file-manager actions that run another program than the app are removed, and file-manager menus (`Type=Menu`) with them; kglobalaccel components lose their default shortcut, and a component under another name is removed (otherwise it would receive the shortcuts the user gave the app of that name) | on | see the table in architecture.md §5.4.1; `match.dropped` in the report names every removed file and action; no switch, `exclude` gives up the sandbox | keep the default | [architecture.md §5.4.1](architecture.md#541-export-sanitisation-flatpaks-export-rules); lib checks `export-sanitisation`, `extra-launch-points`; `ExportPlan` and `LaunchDiscovery` unit tests |
+| Links out of the store: in a sandboxed package's `bin/`, `sbin/`, `etc/`, `lib/` and `share/`, every symlink that leaves the store on any hop is removed from the wrapper, a directory link with its contents | what such a link points at is chosen after the build, by the host or by the app itself (it may write `$XDG_RUNTIME_DIR/app/<appId>`), and host programs would read it with none of the export sanitising: a service-menu or autostart directory, a program on `PATH`. The cost: a package that links one of these paths to `/run`, `/etc` or `/var` lacks that link in your profile; the app itself runs from its store paths and keeps it | on | packages that ship such links (rare among GUI apps); `match.dropped` and the manifest's `exports` name each removed link. If a host program needs one, create the link in your own configuration, or `exclude` the package (it then runs unsandboxed) | keep the default | [architecture.md §5.4](architecture.md#54-desktop-files-d-bus-services-systemd-units-autostart); lib check `export-links-outside-store`; `LaunchDiscovery.test_links_outside_the_store_are_removed` |
+| User units: directives outside an allowlist (`Environment=`, `EnvironmentFile=` and others) removed; drop-ins for foreign units removed; socket paths removed | an app unit loses an environment variable or a path socket | on | set variables with `--env=`; define a needed socket unit yourself | keep the default | [architecture.md §5.4](architecture.md#54-desktop-files-d-bus-services-systemd-units-autostart) |
+| Code that host programs load is not exported: shell start-up and completion scripts; Qt, GTK, GIO-module, GStreamer and audio plugin directories (LADSPA, LV2, DSSI, VST, VST3, LXVST, CLAP); Mozilla plugins and PKCS#11 modules, p11-kit modules; Nautilus and GNOME Shell extensions; IBus components; systemd user generators and `environment.d`; Plasma `env` and `shutdown` scripts; Vulkan layers and drivers (`share/vulkan/{implicit_layer.d,explicit_layer.d,icd.d}`, `etc/xdg/vulkan`); KWin scripts and effects (`share/kwin`, `share/kwin-wayland`, `share/kwin-x11`) and Plasma packages (`share/plasma`); OpenXR API layers (`share/openxr/1/api_layers`, `etc/xdg/openxr`); Nemo actions, search helpers and extensions (`share/nemo`, `share/nemo-python`, `lib/nemo`); Cinnamon applets, desklets and extensions (`share/cinnamon`) | packages lose shell completions, plugins, Vulkan and OpenXR layers and drivers, KWin scripts, Plasma widgets, Nemo actions and Cinnamon applets for host programs; the app itself keeps them | on | packages that ship such files for other programs (a Vulkan overlay layer, a KWin script, a Plasma widget, a Nemo action); the manifest's `swept` names each removed tree. If a host program needs them, `exclude` the package (it then runs unsandboxed) | keep the default | [architecture.md §5.4](architecture.md#54-desktop-files-d-bus-services-systemd-units-autostart); lib checks `host-code-removed`, `export-sanitisation` |
+| Extra outputs (`doc`, `dev` and others) are inert mirrors | a program outside the mirrored trees of a non-installed output is missing | on | `exclude` the package, or install that output unwrapped | keep the default | [architecture.md §5.7](architecture.md#57-wrapper-output-layout) |
+| User font and icon directories: a symlink outside the store is not mounted | a link of your own (a synced folder) is ignored with a warning | on | use a real directory or `extraBinds` | keep the default | [architecture.md §6.3](architecture.md#63-bwrap-argv-canonical-order) (row K) |
+| Read-only root (`--remount-ro /`, `$HOME` as tmpfs) | apps that write outside their directories fail | on (`hardening.readOnlyRoot`) | stricter than Flatpak | keep the default | [architecture.md §6.11](architecture.md#611-hardening-beyond-flatpak-all-) |
+| Environment allowlist | host variables an app expects are missing | on | `apps.<name>.envPassthrough` | keep the default; pass a variable to the one app that needs it | [architecture.md §6.6](architecture.md#66-environment-allowlist-deliberately-stricter-than-flatpak) |
+| ALSA configuration only with sound access | only ALSA's error message changes | on | no switch | keep the default | [architecture.md §7](architecture.md#7-parity-table-what-is-exact-and-what-is-different) |
+| `documentPortal` and `a11yBus` are global | no per-app `no-documents-portal` or `no-a11y-bus` | on | global switch only | keep the default | [`TODO.md`](../TODO.md) |
