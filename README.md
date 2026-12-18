@@ -404,7 +404,11 @@ Using flatnix:
 - [Desktop integration](docs/desktop-integration.md): background apps,
   autostart, launchers, the `flatpak` shim and theming.
 - [CLI sandboxes](docs/cli-sandbox.md#using-cli-sandboxes): sandboxes for
-  command-line tools and coding agents.
+  command-line tools and coding agents. The project stays writable: files
+  the host runs by itself are read-only when present, and the launcher
+  reports at exit the ones that appeared during the session. Review them
+  before you run git on the host
+  ([trade-offs](docs/security-tradeoffs.md#81-the-project-is-writable-protecthostexecuted)).
 - [Troubleshooting](docs/troubleshooting.md): the report, debugging
   commands, exit codes, effective permissions.
 - [Updates](docs/updates.md): the database's age, permission changes

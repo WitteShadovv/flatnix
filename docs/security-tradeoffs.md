@@ -1885,39 +1885,85 @@ agents (`security.flatnix.cli.<name>`). The design and threat model are in
 ### 8.1 The project is writable: `protectHostExecuted`
 
 - **What.** The project directory is read-write. Some host programs run or
-  obey project files by themselves: git's repository configuration and
-  hooks, direnv's `.envrc` and `.direnv`. `protectHostExecuted` makes the
-  well-known ones read-only at the project root when they exist at launch.
+  obey project files by themselves: git's repository configuration,
+  hooks and `commondir`, direnv's `.envrc` and `.direnv`.
+  `protectHostExecuted` makes the well-known ones read-only when they exist
+  at launch, at the project root and in up to 32 directories directly
+  below it. When the sandbox exits, the launcher reports the ones that
+  were missing at launch and appeared while the tool ran.
 - **Why.** flatnix contains no knowledge of specific tools, and this
   built-in list is the one exception. It is allowed because these files
   are conventions of security-critical programs on the host, which the
   sandbox exists to protect, not configuration of the sandboxed tool.
-- **Risk.** It is defence in depth, not a boundary. It does not cover:
-  - files the tool adds (a `commondir` or `config.worktree`, a nested
-    repository recorded as a submodule, a repository in a subdirectory, a
-    half-finished rebase);
-  - repositories below the project root;
-  - missing paths;
+  Missing paths are not masked: a mask leaves a mount point in the project
+  on the host (an empty `.git` or `.envrc`), which changes how git and
+  direnv see it.
+- **Risk.** It is defence in depth, not a boundary. It does not protect:
+  - paths missing at launch: the tool can create `.envrc`, a whole new
+    `.git`, or `.git/commondir`, which makes git load the configuration
+    and hooks of a directory the tool made. They are reported at exit, but
+    a host program can run them before (a git-aware prompt in another
+    terminal), and a launcher killed with `SIGKILL` reports nothing;
+  - other files the tool adds: a nested repository recorded as a gitlink
+    in the index (a plain `git status` then runs git in it, with its
+    configuration), a `config.worktree` (when `extensions.worktreeConfig`
+    is on), a half-finished rebase with `exec` lines;
+  - the existing `commondir` of a linked worktree,
+    `.git/worktrees/<name>/commondir`: a worktree outside the project then
+    runs the configuration of a directory the tool made;
+  - submodules' git directories (`.git/modules/*`) and their `.git` files
+    inside a superproject;
+  - repositories two or more levels below the root, and all of them when
+    more than 32 directories below the root have something to protect
+    (then the launcher prints a notice);
   - git directories inside the project that a `.git` file points to.
 
   The tool can read every project file, including untracked secrets, and
   with `network` send it anywhere. Commands that change the repository's
-  configuration fail inside the sandbox, and setting an upstream fails
-  quietly.
+  configuration fail inside the sandbox, at the root and in the
+  repositories directly below it, and setting an upstream fails quietly.
+  The repositories directly below the root are mount points: the tool
+  cannot rename or delete them.
 - **Default.** `.git/config`, `.git/config.worktree`, `.git/hooks`,
-  `.envrc`, `.direnv`. Mercurial is not on the list.
-- **Who is affected.** Every CLI sandbox.
+  `.git/commondir`, `.envrc`, `.direnv`, at the root and in up to 32
+  directories directly below it that have `.git`, `.envrc` or `.direnv`.
+  The check at exit is always on while the list is not empty. Mercurial is
+  not on the list.
+- **Who is affected.** Every CLI sandbox. Tools started in a directory of
+  checkouts cannot change those checkouts' git configuration.
 - **How to decide.** Add every file your host runs or loads from your
-  projects to `projectReadOnly`, which also masks missing paths. Start the
-  tool inside the repository you work on, not in a directory of checkouts.
+  projects to `projectReadOnly`. A missing `projectReadOnly` path is
+  masked: bubblewrap leaves an empty directory at that path in the project
+  on the host, so list only paths whose projects you want to carry it.
+  Start the tool inside the repository you work on, not in a directory of
+  checkouts. If direnv's whitelist (`prefix` or `exact` in `direnv.toml`)
+  covers a directory, a new `.envrc` there runs on the next `cd` without
+  `direnv allow`: do not whitelist directories where sandboxed tools run.
 - **Recommended.** Keep the default list and add `projectReadOnly` entries
-  for your own hooks and tools. After a session, run git on the project
-  inside `flatnix-shell`, or inspect `.git` before you run git on the host.
+  for your own hooks and tools. Read the lines the launcher prints at exit.
+  Before you run git on the host after a session, run it inside a
+  separate review entry without network, whose home is per project, so
+  that code planted in one project cannot persist in that entry's home:
+
+  ```nix
+  security.flatnix.cli.review = {
+    extraPackages = [ pkgs.git ];
+    homePerProject = true;
+  };
+  ```
+
+  Then run `flatnix-shell -s review -- git status` in the project. Do
+  not use the tool's own entry for this: it usually has network and
+  shares the tool's home.
 - **Evidence.** [Files your host runs by itself](cli-sandbox.md#files-your-host-runs-by-itself-protecthostexecuted);
-  [cli-sandbox.md §4, §9](cli-sandbox.md); the list and its reasons in
-  `lib/cli-host-executed.nix`. Check: `vm-cli` ("protectHostExecuted:
-  worktree and submodule in the project, missing paths, turned off",
-  "projectReadOnly", "a planted link cannot choose the next project").
+  [cli-sandbox.md §4.3, §5.4, §9](cli-sandbox.md); the list and its
+  reasons in `lib/cli-host-executed.nix`. Checks: `launcher` unit tests
+  `below_root_protection`, `below_root_cap`, `unprotected_below_notice`,
+  `session_watch` (`launcher/src/run/cli.rs`); `vm-cli`
+  ("protectHostExecuted: worktree and submodule in the project, missing
+  paths, turned off", "protectHostExecuted: paths that appear while the
+  tool runs are reported at exit", "projectReadOnly", "a planted link
+  cannot choose the next project").
 
 ### 8.2 `allowNixDaemon`
 

@@ -138,10 +138,12 @@ programs, not configuration of the sandboxed tool. The default:
 |---|---|
 | `.git/config`, `.git/config.worktree` | every git command obeys it, including the one your prompt runs: `core.fsmonitor`, `core.pager`, `core.hooksPath`, aliases, filter and diff drivers run commands (`config.worktree` with `extensions.worktreeConfig`) |
 | `.git/hooks` | run by commit, merge, checkout and push |
+| `.git/commondir` | git loads the configuration and hooks of the directory it names; a main repository has none, so this entry mostly makes a new one show up in the check at exit |
 | `.envrc` | direnv runs it on `cd` (once allowed, or at once under a trusted prefix) |
 | `.direnv` | direnv's directory: environments that extensions such as nix-direnv load from cache without a new `direnv allow`, and `bin` directories that `layout` puts on `PATH` |
 
-Each path that exists when the sandbox starts is read-only inside. The
+Each path that exists when the sandbox starts is read-only inside, at the
+project root and in the directories directly below it (see below). The
 directories above it cannot be renamed. A symbolic link on the way, or a
 directory on the way that cannot be searched, refuses the launch.
 
@@ -164,15 +166,38 @@ A path that does not exist is left alone, and the tool can create it.
 Blocking it would need a mount point in your project on the host (an
 empty `.git` or `.envrc` directory there), which changes how git and
 direnv see the project. direnv still asks before it runs a new `.envrc`,
-unless you trust the directory by prefix.
+unless the directory is in direnv's whitelist (`prefix` or `exact` in
+`direnv.toml`): then a new `.envrc` runs on the next `cd` without `direnv
+allow`. Do not whitelist directories where sandboxed tools run.
 
-The paths are relative to the project root only. Repositories below it
-are not protected. If you start the tool in a directory of checkouts
-(`cd ~/src`), a workspace with vendored clones, or a repository that holds
-another one (not a submodule), the tool can change `repo/.git/config` and
-`repo/.git/hooks` of each of them. The launcher prints a notice when the
-root has none of the paths but a directory right below it does. Start the
-tool inside the repository you work on.
+When the sandbox has exited, the launcher looks at the missing paths again
+and prints one line for each one that appeared while the tool ran:
+
+```
+flatnix-run: .git appeared in /home/me/proj while the tool ran: it is a path of protectHostExecuted, ...
+```
+
+It does the same for new `<dir>/.git`, `<dir>/.envrc` and `<dir>/.direnv`
+directly below the root (the first component of each entry). A tool that
+ran `git init`, or wrote an `.envrc` or a `.git/commondir`, is reported
+this way. Inspect what appeared before you run git or `cd` into the
+directory on the host, or run git there inside `flatnix-shell`. This is
+detection, not protection: a host program can run the file before the
+session ends (a git-aware prompt in another terminal), the line can also
+mean that you or another sandbox created the path, and a launcher killed
+with `SIGKILL` checks nothing.
+
+The paths also apply one level down. Each directory directly below the
+project root that has the first component of an entry (`.git`, `.envrc`,
+`.direnv` by default) gets the same protection, existing paths only. If
+you start the tool in a directory of checkouts (`cd ~/src`), each
+`repo/.git/config` and `repo/.git/hooks` is read-only. Those directories
+become mount points: the tool cannot rename or delete them, and `git
+config` in them fails, as at the root. At most 32 such directories are
+covered, because each one costs a few mounts. With more, none of them is,
+and the launcher prints a notice that names them. Repositories deeper down
+(`~/src/group/repo`) are not covered. Start the tool inside the repository
+you work on.
 
 If a symbolic link sits at one of the paths, the launcher refuses to
 start: the path cannot be protected, and a sandboxed tool may have planted
@@ -522,16 +547,20 @@ still get code run on the host, and a list of paths cannot cover them
 read it):
 
 * **A `commondir` file.** Git then loads the configuration and hooks of a
-  directory the tool made. The existing `commondir` of a linked worktree,
-  `.git/worktrees/<name>/commondir`, is writable too. So a worktree outside
-  the project, which the tool cannot see, runs the configuration of a
-  directory the tool made inside the project on its next `git status`.
+  directory the tool made. A new `.git/commondir` at the root (or in a
+  checkout directly below it) is reported when the sandbox exits. The
+  existing `commondir` of a linked worktree,
+  `.git/worktrees/<name>/commondir`, is writable and not reported. So a
+  worktree outside the project, which the tool cannot see, runs the
+  configuration of a directory the tool made inside the project on its
+  next `git status`.
 * **A `config.worktree` file**, with `extensions.worktreeConfig`.
 * **A nested repository recorded as a gitlink in the index.** A plain `git
   status` in the user's checkout runs `git status` in it, with its
   configuration.
 * **A repository in a subdirectory.** It runs when a git-aware prompt shows
-  that directory.
+  that directory. A new one directly below the root is reported when the
+  sandbox exits; a deeper one is not.
 * **A planted `rebase-merge/git-rebase-todo` with `exec` lines.** It runs
   on `git rebase --continue`.
 * **Submodules.** In a superproject the submodules' git directories
@@ -539,16 +568,16 @@ read it):
   `.git` files stay writable, and `git status` in the superproject runs
   `git status` in each submodule. The default does not follow them; a
   gitlink reaches the same trigger anyway.
-* **Repositories that already exist below the project root.** Every path
-  is relative to the root. When the root is a directory of checkouts (`cd
-  ~/src` and start the tool), a workspace with vendored clones, or a
-  repository with a nested one that is not a submodule, each
-  `sub/.git/config` and `sub/.git/hooks` stays writable.
-  `projectRootMarkers` does not help when the root has no marker. The
-  launcher prints a notice when the root has none of the entries but a
-  directory directly below it does (§5.4).
+* **Repositories deeper below the project root.** The entries apply at
+  the root and in up to 32 directories directly below it (§5.4). A
+  repository two levels down (`~/src/group/repo`), or any of them when
+  more than 32 directories below the root have something to protect,
+  keeps a writable `.git/config` and `.git/hooks`; in the second case the
+  launcher prints a notice. `projectRootMarkers` does not help when the
+  root has no marker.
 * **A missing default path** (no `.envrc`, no `.git` yet) can be created
-  (§5.4).
+  (§5.4). The launcher reports it when the sandbox exits, but a host
+  program can run it before then.
 
 Git's own `diff.ignoreSubmodules = dirty` stops the `git status` trigger
 of the gitlink case, but not `git diff`. With `all`, a check with git 2.56
@@ -559,7 +588,8 @@ Build files, scripts, `.envrc` (direnv runs it on `cd`), a flake's
 `shellHook`, editor task files and the code itself are ordinary project
 files. Anything the tool changed there is code the tool wrote.
 
-What to do: review the diff before you run anything on the host. Run git
+What to do: review the diff before you run anything on the host, and read
+the lines the launcher prints at exit about paths that appeared. Run git
 and builds on the project inside `flatnix-shell` (§5.11) after a session,
 or inspect the repository directory and new nested repositories first.
 `protectHostExecuted` and `projectReadOnly` are defence in depth, not a
@@ -747,9 +777,9 @@ Two options name project-relative paths that are made read-only:
 
 * `protectHostExecuted` (default: the list in `lib/cli-host-executed.nix`,
   §2) names files that host programs run or obey by themselves:
-  `.git/config`, `.git/config.worktree`, `.git/hooks`, `.envrc`,
-  `.direnv`. Only paths that exist at launch are protected; a missing one
-  gets no mount. The user can shorten the list or set `[ ]`. The report
+  `.git/config`, `.git/config.worktree`, `.git/hooks`, `.git/commondir`,
+  `.envrc`, `.direnv`. Only paths that exist at launch are protected; a
+  missing one gets no mount, and is checked again at exit (below). The user can shorten the list or set `[ ]`. The report
   then flags the entry (`CHECK: host-executed paths writable: …`). There
   is no warning: the default is the documented behaviour, and turning it
   off is your choice.
@@ -776,7 +806,8 @@ the path from the root (C4):
   an empty read-only directory (`--tmpfs` followed by `--remount-ro`), so
   neither it nor anything below it can be created. For
   `protectHostExecuted` the entry is skipped (no mount, not even for the
-  directories above it).
+  directories above it) and its first missing component is checked again
+  at exit.
 * **Every directory above it** is bound read-write at itself. That changes
   nothing about access, but makes it a mount point: the tool cannot rename
   it (`EBUSY`) and put a directory of its own in its place.
@@ -817,17 +848,59 @@ allow` (unless the directory is trusted by prefix). A new repository is
 like any repository the tool creates (§4.3). A user who wants a missing
 path blocked lists it in `projectReadOnly` and accepts the mount point.
 
-Every entry is relative to the project root: a repository below it (the
-root is a directory of checkouts, or a repository holds another one) is
-not protected. When the root has none of the first components of the
-`protectHostExecuted` entries (`.git`, `.envrc`, `.direnv` by default) but
-a directory directly below it has one, the launcher prints a notice naming
-those directories. It reads the root once (`readdir`) and compares the
-entries' first components; it knows no names. Starting the tool inside
-such a repository makes it the project.
+#### Directories directly below the root
 
-§4.3 lists what this does not cover: files the tool adds, such as a
-`commondir` file or a nested repository, and repositories below the root.
+The root may be a directory of checkouts, or a repository may hold another
+one. The launcher reads the root once (`readdir`, no link followed) and
+looks in each directory there for the first component of each
+`protectHostExecuted` entry (`.git`, `.envrc`, `.direnv` by default). A
+directory that has one gets every entry below it, as the root does
+(`repo/.git/config`, `repo/.git/hooks`, `repo/.envrc`, ...), through the
+same walk: existing paths only, so nothing is created on the host, and a
+symbolic link refuses the launch. A directory there that cannot be
+searched refuses the launch too when the user owns it (the tool could have
+made it so), and is skipped otherwise (`lost+found`, another user's
+directory, which the tool cannot write either). The launcher knows no
+names: it is the same list with a prefix.
+
+At most 32 directories are covered. The launcher holds an open file
+descriptor for every bind until it starts bubblewrap, and each directory
+adds four to six. With more than 32, none of them is covered, and the
+launcher prints a notice naming the directories that have a first
+component the root lacks (a root with `.envrc` and checkouts with `.git`
+below it). A directory whose name is not valid UTF-8 is never covered and
+is named in the same notice. Starting the tool inside a repository makes
+it the project.
+
+The cost: one `readdir` of the root and a few `lstat` calls per directory
+there at launch (and again for the check at exit, below), and four to six
+more binds per covered directory. The covered directories
+and their `.git` become mount points, so the tool cannot rename or delete
+those checkouts (`EBUSY`), and `git config` in them fails, as at the root.
+
+#### The check at exit
+
+The launcher waits for the sandbox (§5.13), so it can look at the project
+again when the sandbox has exited. `project_read_only` records, for each
+`protectHostExecuted` path missing at launch, its first missing component
+(`.git` when there is no `.git`, `.git/commondir` when `.git` exists
+without it). The launcher also records which `<dir>/<first component>`
+exist directly below the root. After the sandbox has exited, on both ways
+out (an exit code, or the signal that killed it), it runs `lstat` on the
+recorded paths again, without following links, and reads the root once
+more. For each path that exists now, it prints one line on stderr (at
+most eight, then a count). A `.git` file (`gitdir: ...`) is reported like
+a `.git` directory. A masked `projectReadOnly` path is not reported: its
+mount point is created by bubblewrap.
+
+This is detection, not a boundary. A host program can run the file while
+the session is still going (a git-aware prompt in another terminal), a
+launcher killed with `SIGKILL` checks nothing, and the line does not say
+who created the path: you or another sandbox on the same project may have.
+
+§4.3 lists what this does not cover: files the tool adds elsewhere, such
+as a gitlink or a `commondir` in `.git/worktrees`, and repositories
+deeper below the root.
 
 ### 5.5 Base context, sockets and buses
 
@@ -1331,6 +1404,8 @@ units of the package are not exported. The manifest has `"decision":
 | no built-in project format: `projectRootMarkers`, `projectReadOnly` and `binds` set by the user | search for the git root, protect git's configuration and hooks and bind `~/.gitconfig` by default | the rule of §2; built-in protection of git's layout can also be bypassed with files the tool adds (§4.3), so it would promise more than it holds |
 | one built-in list, `protectHostExecuted`, as plain paths "read-only if present" | no default and a module warning; a mandatory option; read-only dot-directories at the root; resolving `.git` files, `commondir` and submodule git directories in the launcher | safe by default for the common case (§2). Plain paths keep the launcher free of any file format. Resolving git's indirections does not hold anyway: a gitlink or a planted `commondir` reach the same trigger |
 | missing `protectHostExecuted` paths are not masked | an empty read-only directory or file as a placeholder; remove the placeholder on exit | a mount point stays in the project on the host and changes how git and direnv see it; removing it would lift another sandbox's mask (§9.4) |
+| missing paths that appear while the tool runs are reported at exit | nothing; a mask (above) | the launcher waits for the sandbox anyway; a few `lstat` calls and one `readdir` tell the user which new repository or `.envrc` to inspect. Detection only (§5.4) |
+| `protectHostExecuted` also in up to 32 directories directly below the root | only a notice; a recursive walk | a directory of checkouts is a common place to start a tool; one level costs one `readdir`; deeper walks cost launch time and mounts, and each mount holds a file descriptor until bubblewrap starts |
 | `projectReadOnly` fails closed (a link on the way refuses the launch) and binds from fds | warn and skip; bind by path | a protection the user asked for must not silently vanish; a path string can be swapped between check and bind |
 | `allowUserNamespaces` as a new seccomp variant | drop seccomp; allow only in `devel` | keeps every other Flatpak rule; explicit and reported |
 | `allowNixDaemon` forces the whole store | closure plus a live view of new outputs | new build outputs are unknown before the launch |
@@ -1380,7 +1455,8 @@ defaults) and `agent-open` (`protectHostExecuted = [ ]`).
 | a linked worktree `~/proj/wt-in` inside the project | `git config` there fails (common configuration read-only), `git commit` there works |
 | `~/proj5` without any of the paths | nothing appears in it on the host after a launch; the tool can create `.envrc` (§5.4) |
 | a link `~/proj5/.direnv -> /tmp` | exit 125; the message says the link may have been planted and does not suggest dropping the entry |
-| `~/ws` (no `.git`) with the repository `~/ws/repo1` | a notice that `repo1` below the root is not protected; from `~/ws/repo1` no notice, and its `.git/config` is `EROFS` |
+| `~/ws` (no `.git`) with the repository `~/ws/repo1` and `~/ws/env1/.envrc` | `repo1/.git/config`, a new hook and `env1/.envrc` are `EROFS`, `repo1` cannot be moved, other files in `repo1`, `env1` and `notes` are writable, host files unchanged, no notice; from `~/ws/repo1` its `.git/config` is `EROFS` |
+| `~/proj6` without `.git` or `.envrc` | a session that only writes ordinary files prints nothing at exit; one that writes `.envrc` and runs `git init` and `git init sub` gets a line each for `.envrc`, `.git` and `sub/.git`; a new `late/.git` is reported also when `timeout -s TERM` ends the session; the next session finds them protected and reports nothing |
 | `agent-open` (`protectHostExecuted = [ ]`) | a new hook, `.envrc` and `git config --local` are written to the host |
 | `cd ~/proj/notes` (a link to `~/.ssh`) and `flatnix-shell ~/proj/notes` | exit 125; a link inside the project is accepted |
 | `cd /tmp`, `cd /var/tmp`, `flatnix-shell /tmp`, `flatnix-shell /var` | exit 125 (a directory every user can write, or one that holds such a directory); a directory of alice's own below `/tmp` is accepted |
@@ -1432,7 +1508,13 @@ rewritten `TERMINFO_DIRS`.
   (shared directories by their mode, a root swapped after it was opened),
   the root bound from its fd, the `projectReadOnly` walk (ancestors,
   masks, links refused) and the if-present walk of `protectHostExecuted`
-  (missing paths get no mount, links refused), the environment build,
+  (missing paths get no mount and are listed, links refused), the
+  directories directly below the root (`a/.git/{config,hooks}` and
+  `b/.envrc` read-only with `a` and `b` writable, a `.git` file, a link
+  refused, an unsearchable directory refused, a non-UTF-8 name in the
+  notice, the cap of 32), the notice per first component, the check at
+  exit (a new `commondir`, `.envrc`, `.git` file and repository below the
+  root reported; changed existing paths and links not), the environment build,
   terminfo farm walking, `--project` refused for GUI profiles, and that
   removed options are unknown profile keys.
 * `seccomp-filters`, `seccomp-behaviour`: the 16 Flatpak variants are
@@ -1481,7 +1563,9 @@ The default list (§2, §5.4) is plain paths in one Nix file
 
 * `.git` files, `commondir` and submodule git directories are not
   resolved. The default protects the `.git` file itself, and a git
-  directory outside the project is invisible. Inside a superproject the
+  directory outside the project is invisible. `.git/commondir` is read-only
+  when it exists and reported when it appears; the `commondir` files in
+  `.git/worktrees/*` are not on the list. Inside a superproject the
   submodules' git directories stay writable (§4.3).
 * `.gitattributes`, `.git/info/attributes` and `.gitmodules` are not on
   the list. Attributes only select drivers that a configuration defines,
@@ -1518,7 +1602,7 @@ directory at that path in the project on the host. The launcher does not
 remove it when the sandbox exits. On Linux, removing a directory that is a
 mount point in another mount namespace detaches that mount there, so the
 cleanup would lift the mask of another sandbox still running on the same
-project.
+project. The check at exit (§5.4) does not report these directories.
 
 ### 9.5 Protection is per sandbox
 
