@@ -1114,11 +1114,19 @@ in
     assert lib.assertMsg (builtins.length cliWarnings == 3)
       "eval-cli: want 3 cli warnings (daemon, offline daemon, trusted users), got ${toString cliWarnings}";
     # protectHostExecuted: the documented default, not a warning
-    assert lib.assertMsg (
-      c.security.flatnix.cli.tool.protectHostExecuted == import ../lib/cli-host-executed.nix
-      && builtins.elem ".git/hooks" c.security.flatnix.cli.tool.protectHostExecuted
-      && builtins.elem ".envrc" c.security.flatnix.cli.tool.protectHostExecuted
-    ) "eval-cli: protectHostExecuted does not default to lib/cli-host-executed.nix";
+    assert lib.assertMsg
+      (
+        c.security.flatnix.cli.tool.protectHostExecuted == import ../lib/cli-host-executed.nix
+        && lib.all (p: builtins.elem p c.security.flatnix.cli.tool.protectHostExecuted) [
+          ".git/config"
+          ".git/config.worktree"
+          ".git/hooks"
+          ".git/commondir"
+          ".envrc"
+          ".direnv"
+        ]
+      )
+      "eval-cli: protectHostExecuted does not default to lib/cli-host-executed.nix with its documented entries";
     assert lib.assertMsg (
       c.security.flatnix.cli.open.protectHostExecuted == [ ]
     ) "eval-cli: protectHostExecuted = [ ] is not honoured";
