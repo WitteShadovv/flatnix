@@ -384,7 +384,7 @@ The flake checks (`nix flake check`; how to run them is in
 | seccomp | `seccomp-filters`, `seccomp-behaviour` (every filter under `bwrap`), `seccomp-sanitizers` |
 | Flathub database | `flathub-db`, `db-units`, `db-consistency` |
 | profiles and wrapper builder | `profile-schema` (the examples validate against the JSON Schema), `lib-tests` (the wrapper-builder suite: real wrappers of several apps, each profile accepted by `flatnix-run --check-profile`), `report-user-home-grants`, `app-index`, `flatpak-shim-index` |
-| module evaluation | `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-home-manager-nixos`, `eval-home-manager-standalone`, `eval-graphics-32bit`, `eval-allow-userns`, `eval-broad-grants`, `eval-chromium-sandbox`, `eval-cli`, `eval-desktop-components`, `eval-finish-arg-type`, `eval-flatpak-shim`, `eval-spawn-modes`, `eval-spawn-portal-version` |
+| module evaluation | `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-home-manager-nixos`, `eval-home-manager-standalone`, `eval-graphics-32bit`, `eval-host-userns`, `eval-allow-userns`, `eval-broad-grants`, `eval-chromium-sandbox`, `eval-cli`, `eval-desktop-components`, `eval-finish-arg-type`, `eval-flatpak-shim`, `eval-spawn-modes`, `eval-spawn-portal-version` |
 | Spawn | `spawn-units` (the Spawn tests in the launcher's `cargo test`), `spawn-report`, `spawn-host-portal-check`, `spawn-portal-conflict` |
 | Home Manager | `home-manager-standalone` and `report-home-manager-nixos` (the real Home Manager, from the checks-only flake input `home-manager`) |
 | consumer system | `consumer` (a minimal NixOS system using the module builds) |
@@ -892,9 +892,14 @@ reason.
     gnome-shell runs unsandboxed), `org.gnome.Mutter.RemoteDesktop`
     (keyboard and pointer input into any window), `org.kde.KWin` and
     `org.kde.kwin` (KWin scripts call D-Bus as KWin), `org.kde.plasmashell`
-    (`evaluateScript`), `org.kde.klauncher5`/`6` and `org.kde.krunner`
-    (start programs). A wildcard such as `org.kde.*=own` (15 KDE apps, used
-    for tray icons) or `org.gnome.Shell.Screenshot` is removed too;
+    (`evaluateScript`), `org.Cinnamon`,
+    `org.cinnamon.Muffin.RemoteDesktop`, `org.kde.klauncher5`/`6` and
+    `org.kde.krunner` (start programs). A wildcard such as `org.kde.*=own`
+    (15 KDE apps, used for tray icons) or `org.gnome.Shell.Screenshot` is
+    removed too. The other names these processes serve on the same
+    connection are not removed here: the launcher narrows a grant of one
+    of them to that service's own objects (§6.7, "Grants of names that
+    share a desktop shell's connection are narrowed");
   * the `session-bus` and `system-bus` sockets;
   * filesystems naming docker, podman, libvirt, containerd, incus or lxd
     sockets or the user manager's `xdg-run/systemd`;
@@ -1448,7 +1453,15 @@ package's script.
   returns `EAFNOSUPPORT`. While the grant is in effect after the user's
   overrides the manifest has `fhs.multiarchFilter = true` and the report
   says `CHECK`; `apps.<name>.permissions = [ "--disallow=multiarch" ]`
-  removes it (32-bit programs then die of SIGSYS). The profile's `fhs`
+  removes it (32-bit programs then die of SIGSYS). The `CHECK` is not
+  limited to FHS mode: whenever the filter is on after every layer, the
+  group's `multiarch.from` lists the layers that granted it
+  (`flathub:<id>`, `nix-overrides:<id>`, `nix-fhs:multiarch`,
+  `apps.<name>.permissions`; a `--disallow=multiarch` drops the layers
+  before it) and the report names them in one `CHECK` per group
+  (security-tradeoffs.md 1.3). A Flathub entry's grant was written for
+  Flathub's build; the nixpkgs build that receives it may be 64-bit
+  only. The profile's `fhs`
   object gains `rootfs`, `init`, `ldSoConf` (nixpkgs' `container-init` list,
   with the host's multiarch triplet, for example `aarch64-linux-gnu`, where
   `container-init` always writes `x86_64-linux-gnu`), `glibcEtc` and
@@ -1951,7 +1964,9 @@ computes Flatpak's proxy argv from Flatpak's source and compares it with
 the argv the launcher prints for the app's Flathub base layer. The only
 differences it accepts are the escape grants and sockets that flatnix does
 not take from Flathub ([security-tradeoffs.md 4.3](security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub))
-and the DynamicLauncher rules below ([3.1](security-tradeoffs.md#31-dynamiclauncher-is-opt-in)).
+the DynamicLauncher rules below ([3.1](security-tradeoffs.md#31-dynamiclauncher-is-opt-in))
+and the narrowed grants of names on a desktop shell's connection
+([4.9](security-tradeoffs.md#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed)).
 It then runs the real proxy with both argvs for a sample of apps, and
 every probe name must get the same reply to `RequestName`, `NameHasOwner`
 and a method call. Like Flatpak, the launcher grants no bus name beyond
@@ -2010,6 +2025,85 @@ name that connection owns. So without the option, the launcher also
   `org.freedesktop.portal.Desktop`), with exit status 126 and a message
   naming the option.
 
+[+] **Grants of names that share a desktop shell's connection are
+narrowed.** Some desktop shells serve several well-known names on one
+session-bus connection: their own names (§5.3) and ordinary services.
+xdg-dbus-proxy applies talk rights per connection, so flatnix narrows
+grants of such services to the named service's object paths and
+interfaces. The launcher (`launcher/src/run/proxy.rs`
+`SHARED_CONNECTIONS`, `shared_connection_policy`,
+`shared_connection_rules`) lowers a session-bus `talk` or `own` grant
+whose name covers one of these services (exactly or as `NAME.*`) to
+`see`, and adds, once per service, `--call=<service>=*@<path>` and
+`--broadcast=<service>=*@<path>` for each of the service's own object
+paths (`/x/*`: `/x` and below). Every interface on those objects stays
+reachable (introspection and properties included) and their signals
+still arrive; the rest of the connection answers `AccessDenied`. The
+table, from the processes' sources:
+
+| process (version read) | shell names (left as written) | narrowed services: object paths |
+|---|---|---|
+| gnome-shell 51.1, mutter 51.1 in-process | `org.gnome.Shell`, `org.gnome.Mutter.RemoteDesktop` | `org.gnome.Mutter.IdleMonitor`: `/org/gnome/Mutter/IdleMonitor/*`; `org.gnome.Mutter.DisplayConfig`: `/org/gnome/Mutter/DisplayConfig`; `org.gnome.Mutter.ScreenCast`: `/org/gnome/Mutter/ScreenCast/*`; `org.gtk.Notifications`: `/org/gtk/Notifications`; `org.gnome.keyring.SystemPrompter`: `/org/gnome/keyring/Prompter/*`; `org.gtk.MountOperationHandler`: `/org/gtk/MountOperationHandler`; no paths (`see` only): `org.gnome.Mutter.InputCapture`, `.InputMapping`, `.ServiceChannel`, `.DebugControl`, `.Devkit`, `.X11`, `org.freedesktop.a11y.Manager` |
+| kwin_wayland 6.8.4, KScreenLocker and kglobalacceld 6.8.4 in-process | `org.kde.KWin`, `org.kde.kwin` | `org.freedesktop.ScreenSaver`: `/ScreenSaver`, `/org/freedesktop/ScreenSaver`; `org.kde.screensaver`: `/ScreenSaver`; `org.kde.kglobalaccel`: `/kglobalaccel`, `/component/*`; `org.kde.keyboard`: `/Layouts`; no paths: `org.kde.kappmenuview`, `org.kde.touchpad`, `org.freedesktop.a11y.Manager` |
+| plasmashell 6.8.4 | `org.kde.plasmashell` | `org.freedesktop.Notifications`: `/org/freedesktop/Notifications`; `org.kde.JobViewServer`, `org.kde.kuiserver`: `/JobViewServer`, `/org/kde/notificationmanager/jobs/*`; `org.kde.klipper`: `/klipper`; `com.canonical.Unity` (the task manager applet of plasma-desktop 6.8.4, on the default panel): `/Unity`; no paths: `org.kde.kappmenuview`, `org.freedesktop.impl.portal.desktop.plasmanotify` |
+| cinnamon 6.8.4, muffin 6.8.6 in-process (internal screensaver and notification daemon on by default) | `org.Cinnamon`, `org.cinnamon.Muffin.RemoteDesktop` | `org.cinnamon.ScreenSaver`: `/org/cinnamon/ScreenSaver`; `org.cinnamon.Screenshot`: `/org/cinnamon/Screenshot`; `org.cinnamon.Muffin.IdleMonitor`: `/org/cinnamon/Muffin/IdleMonitor/*`; `org.cinnamon.Muffin.DisplayConfig`: `/org/cinnamon/Muffin/DisplayConfig`; `org.cinnamon.Muffin.ScreenCast`: `/org/cinnamon/Muffin/ScreenCast/*`; `org.freedesktop.Notifications`, `org.gtk.MountOperationHandler`, `org.gnome.keyring.SystemPrompter`: as above; `org.gnome.Magnifier`: `/org/gnome/Magnifier/*`; no paths: `org.cinnamon.Muffin.Debug`, `org.gnome.Caribou.Keyboard`, `org.gnome.Panel` |
+
+* Whoever wrote the grant (Flathub metadata, `apps.<name>.permissions`, an
+  override file), and on every desktop: the launcher does not ask which
+  process owns a name (the owner can change while the app runs). On a
+  desktop where a standalone daemon owns the name (e.g. a notification
+  daemon), the app still reaches that daemon's own objects, which is
+  what clients of the service use.
+* A grant of a shell name, of a name below one or of a wildcard over
+  one (`org.gnome.Shell`, `org.kde.KWin.NightLight`, `org.kde.*`) is left
+  as written: it is a grant of the whole connection, which §5.3 never
+  takes from the Flathub database. That is also how to keep the whole
+  connection for one app: `apps.<name>.permissions = [
+  "--talk-name=org.kde.plasmashell" ]` (the proxy merges the rules of
+  every name of a connection).
+* A wildcard above a service (`org.freedesktop.*`, `org.gtk.*`) is
+  lowered as a whole, with a warning on stderr at every launch: it loses
+  `talk` to every other name it covers, which then needs its own grant.
+  Narrowing a grant of the service itself, or of `<service>.*`, is
+  logged with `FLATNIX_DEBUG=1` only.
+* `own` of one of these names becomes `see` as well: the app cannot own
+  it (only its objects on the current owner are reachable).
+* The implicit `--own=<appId>.*` is not narrowed, so an app ID whose
+  `<appId>.*` covers one of these services or shell names, or that lies
+  below a shell name (`org.gnome.Mutter.IdleMonitor`,
+  `org.kde.klipper`, `org.gnome.Shell.Screenshot`,
+  `org.cinnamon.Muffin`), is refused at launch with exit status 126,
+  whoever chose it (no Flathub app ID is affected).
+* The list is a denylist of known processes and cannot be complete: a
+  process not in it (another shell, a plugin that registers a name in
+  plasmashell or kwin) is not covered.
+
+Who is affected, in the vendored database (after §5.3's filter): 494
+apps have at least one such grant. Grants of
+`org.freedesktop.Notifications`: 392, `org.freedesktop.ScreenSaver`:
+115, `org.gnome.Mutter.IdleMonitor` (or `.IdleMonitor.*`): 30,
+`com.canonical.Unity`: 17, `org.gnome.keyring.SystemPrompter`: 10,
+`org.kde.kglobalaccel`: 9, `org.cinnamon.ScreenSaver`: 8,
+`org.gtk.Notifications`: 5, `org.kde.JobViewServer`: 4,
+`org.gnome.Mutter.DisplayConfig`, `org.gtk.MountOperationHandler`,
+`org.kde.kuiserver`: 3 each, `org.kde.klipper`,
+`org.gnome.Mutter.ScreenCast`: 2 each, `org.kde.keyboard`: 1; none is a
+wildcard above a service. Clients of these services call the service's
+own objects, so they keep working; what an app loses is the rest of the
+desktop process's connection.
+Tests: `proxy.rs` unit tests `shared_connection_grants_reach_only_their_service`
+(every service, by the granted and by the unique name, against calls on
+the connection's other objects),
+`shared_connection_grants_keep_their_signals`,
+`shared_connection_explicit_and_unrelated_grants_unchanged`,
+`shared_connection_wildcards_lowered`, `shared_connection_table` and
+`app_id_covering_a_shared_connection_is_refused`
+(well-formed paths, none reaching those objects, shell names in
+lib/mkprofile's `ESCAPE_BUS_NAMES`); `vm-sockets` ("session bus: names on
+a desktop shell's connection reach only their objects") runs the
+launcher's proxy against a host process that owns such names on one
+connection.
+
 Apps with the whole session bus (`--socket=session-bus`) have no proxy and
 reach every service on the bus, DynamicLauncher included, whatever the
 option says; that grant already reaches the host's session services, and
@@ -2033,11 +2127,17 @@ then calls `create_listener(listen_fd, close_fd=<sync write end>)`,
 done in-process (Rust `wayland-client`); there is no helper binary.
 `profile.tools.waylandSecurityContext` is `"builtin"`. Fallback when the
 global is missing: ro-bind the raw compositor socket (Flatpak's behaviour).
+Unlike Flatpak, `auto` then warns once per launch when the compositor's
+registry, already read for the bind attempt, offers privileged globals
+(`PRIVILEGED_GLOBALS`, protocol names only), and names them
+([security-tradeoffs.md 2.3](security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
 `options.waylandSecurityContext = "require"` turns the fallback into an
 error. Verified with sway (offers the protocol and reports
 `sandbox_engine`, `sandbox_app_id` and `sandbox_instance_id` for each window)
-and with weston (no protocol: the fallback). The sandbox engine name is `org.flatpak`,
-not `org.flatnix`, so that compositors apply their Flatpak policy.
+and with weston and cage (no protocol: the fallback; cage offers
+privileged globals, so `auto` warns there, `vm-wayland`). The sandbox
+engine name is `org.flatpak`, not `org.flatnix`, so that compositors apply
+their Flatpak policy.
 
 ### 6.9 X11
 
@@ -2072,8 +2172,11 @@ loses the host's abstract sockets, including the X server's
 is a local display and the network is shared, only the signal scope is
 used, because libxcb falls back from the abstract to the path socket only on
 `ENOENT`/`ECONNREFUSED`. `options.landlock`: `auto` (ABI < 6, Landlock not
-enabled or a setuid `bwrap`: without it; the reason is a debug log line, a
-warning for a setuid `bwrap`), `require` (exit 126 instead), `off`. Under
+enabled or a setuid `bwrap`: without it; on Linux 6.12 or later, where
+upstream Landlock has ABI 6, the reason is a warning that names the cause from the
+probe's errno, on older kernels a debug log line; a setuid `bwrap` always
+warns), `require` (exit 126 instead, and the error names the same cause),
+`off`. Under
 `options.x11 = "deny"` with `shared=network`, `auto` acts as `require`: the
 abstract-socket scope is all that keeps such an app off the X server. When
 an X11 policy other than `flatpak` withholds X11 from an app with
@@ -2186,10 +2289,13 @@ X server's abstract socket stays reachable. Dry runs print the decision as
   `/nix/store` (except ro store paths). No source or destination under
   `.flatpak`, `.flatpak-helper`, `.dbus-proxy` or `.flatnix`. `dev` mode
   only for `/dev/*`. Paths are canonicalised first (`//`, `/./`; `/var/run`
-  becomes `/run`, `/run/user/<n>` becomes `$XDG_RUNTIME_DIR`). The modules refuse more
+  becomes `/run`, `/run/user/<n>` becomes `$XDG_RUNTIME_DIR`). The modules
+  and the Nix library (`wrapPackage`, `mkWrapFn` overrides) refuse more
   at evaluation time: under `$XDG_RUNTIME_DIR` also `at-spi`, `doc`, `app`
   and `wayland-*`; `/run/systemd`, `/nix/var` (the daemon socket),
-  `/tmp/.X11-unix`, `/run/dbus`, `/run/flatpak` and `/proc`; and `~/.var`.
+  `/tmp/.X11-unix`, `/run/dbus`, `/run/flatpak` and `/proc`, each with
+  every directory above it (a source `/tmp` or `/nix` is refused, whatever
+  the destination); and `~/.var`.
 * Read-only `extraBinds` (and cli `binds`) whose symlinks lead into the
   store (`launcher/src/run/storelinks.rs`). A NixOS `environment.etc`
   directory is a real directory of links to `/etc/static/...`; in the

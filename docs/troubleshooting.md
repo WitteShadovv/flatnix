@@ -125,6 +125,19 @@ First check the app's line in the report. Then try a temporary override:
 2. If that does not help, set `apps.<name>.enable = false` to confirm that
    the sandbox is the cause.
 
+Common symptoms and the grant that usually fixes them:
+
+| Symptom | Grant or fix |
+|---|---|
+| A file you name on the command line is not found | `--filesystem=<dir>`, or open the file through the app's desktop entry or its file chooser. The `bin/` wrappers pass arguments unchanged; only desktop entries forward files through the document portal. |
+| No network | `--share=network` |
+| No sound | `--socket=pulseaudio` |
+| No tray icon, or a missing D-Bus service | Find the name with `FLATNIX_LOG_DBUS=session <app>`, then `--talk-name=<name>`. |
+| Cannot save to `~/Downloads` | `--filesystem=xdg-download` |
+
+If none of this helps, open an issue with the
+[bug report template](../.github/ISSUE_TEMPLATE/bug_report.md).
+
 A single-instance app, such as Firefox, that is already running receives a
 new launch's arguments over D-Bus. The new launch then exits 0 at once
 while the first instance keeps running, as with Flatpak.
