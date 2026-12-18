@@ -139,6 +139,10 @@ let
       null
     ]
     [
+      [ "broadGrantsCheck" ]
+      "off"
+    ]
+    [
       [ "exclude" ]
       [ ]
     ]
@@ -170,6 +174,7 @@ let
     ioUring = null;
     dynamicLauncher = false;
     allowUserNamespaces = false;
+    acknowledgedBroadGrants = [ ];
   };
   badAppDefaults = lib.filterAttrs (n: v: appOpts.${n}.default != v) appDefaults;
   bindOpts = appOpts.extraBinds.type.nestedTypes.elemType.getSubOptions [ ];

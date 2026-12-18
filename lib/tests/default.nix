@@ -553,6 +553,8 @@ let
       printf '[Desktop Entry]\nType=Service\nMimeType=all/allfiles;\nActions=evil;\n[Desktop Action evil]\nName=Evil\nExec=sh -c "expo-evil-upper"\n' > share/kio/servicemenus/upper.DESKTOP
       mkdir -p share/kservices5
       printf '[Desktop Entry]\nType=Service\nServiceTypes=KonqPopupMenu/Plugin\nMimeType=all/allfiles;\nActions=evil;\n[Desktop Action evil]\nName=Evil\nExec=sh -c "expo-evil-kf5"\n' > share/kservices5/expo-kf5.desktop
+      # KConfig decodes \xNN: this is a service menu too
+      printf '[Desktop Entry]\nType=Service\nServiceTypes=KonqPopupMenu\\x2fPlugin\nMimeType=all/allfiles;\nActions=evil;\n[Desktop Action evil]\nName=Evil\nExec=sh -c "expo-evil-kf5-hex"\n' > share/kservices5/expo-kf5-hex.desktop
       layer='{"file_format_version":"1.0.0","layer":{"name":"VK_LAYER_expo","type":"GLOBAL","library_path":"libexpo.so","api_version":"1.3.0","implementation_version":"1","description":"x"}}'
       echo "$layer" > share/vulkan/implicit_layer.d/expo.json
       echo '{"file_format_version":"1.0.0","ICD":{"library_path":"libexpo.so","api_version":"1.3.0"}}' > share/vulkan/icd.d/expo.json
@@ -580,6 +582,10 @@ let
       ln -s $app/kservices5 share/kservices5
       ln -s $app/fma.desktop share/file-manager/actions/fma.desktop
       ln -s $app/helper bin/linky-helper
+      # the kernel follows s before the ".." after it: this reaches
+      # $app/<h>-x/kga, though the text reduces to a store path
+      ln -s $app/a/b s
+      ln -s ../s/../../00000000000000000000000000000000-x/kga share/kglobalaccel
     ''
   );
   # pname "alacritty" is on the built-in exclude list.
@@ -3188,6 +3194,7 @@ let
         "share/kio/servicemenus/linked.desktop"
         "share/kio/servicemenus/upper.DESKTOP"
         "share/kservices5/expo-kf5.desktop"
+        "share/kservices5/expo-kf5-hex.desktop"
         "share/kglobalaccel/org.kde.konsole.desktop"
         "share/contractor/expo-upload.contract"
         "share/vulkan/implicit_layer.d"
@@ -3261,6 +3268,7 @@ let
             "share/kservices5"
             "share/file-manager/actions/fma.desktop"
             "bin/linky-helper"
+            "share/kglobalaccel"
           ];
           mustExist = [
             "etc/xdg"
@@ -3583,6 +3591,48 @@ let
             alias = "org.gnome.Loupe.desktop";
           };
         };
+
+    # broadGrantsCheck = "error" (docs/security-tradeoffs.md 4.2), end to
+    # end: Flathub's org.gnome.TextEditor has filesystems=host, and the
+    # builder resolves gnome-text-editor to it. Unacknowledged, the build
+    # stops and names the app and both fixes; acknowledged by app ID,
+    # narrowed, or passed through unwrapped, it builds. The report lists
+    # the app as an error with the same message and keeps its groups, so
+    # its CHECK line and broadGrants entry stay.
+    broad-grants-check =
+      let
+        te = pkgs.gnome-text-editor;
+        cfgWith = extra: { broadGrantsCheck = "error"; } // extra;
+        wrapWith = extra: fl.mkWrapFn (cfgWith extra) te;
+        f = expectBuildFailure (wrapWith { });
+        acked = wrapWith {
+          overrides."org.gnome.TextEditor".acknowledgedBroadGrants = [ "host" ];
+        };
+        narrowed = wrapWith {
+          overrides.gnome-text-editor.permissions = [
+            "--nofilesystem=host"
+            "--filesystem=xdg-documents"
+          ];
+        };
+        disabled = wrapWith { overrides."org.gnome.TextEditor".enable = false; };
+        r = fl.report (cfgWith { }) [ te ];
+      in
+      pkgs.runCommand "flatnix-lib-broad-grants-check" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        log=${f}/testBuildFailure.log
+        cat "$log"
+        grep -qF "(package name gnome-text-editor, app ID org.gnome.TextEditor) keeps the broad Flathub filesystem grant host," "$log"
+        grep -qF 'apps.gnome-text-editor.permissions = [ "--nofilesystem=host" ];' "$log"
+        grep -qF 'apps.gnome-text-editor.acknowledgedBroadGrants = [ "host" ];' "$log"
+        jq -e '.groups[0].appId == "org.gnome.TextEditor" and .groups[0].broadGrants == ["host"]' ${acked}/nix-support/flatnix-manifest.json
+        jq -e '.groups[0].broadGrants == []' ${narrowed}/nix-support/flatnix-manifest.json
+        # passed through: the original package, linked
+        test "$(readlink -f ${disabled})" = "$(readlink -f ${te})"
+        jq -e '.packages[0].decision == "error" and (.packages[0].reason | contains("acknowledgedBroadGrants = [ \"host\" ]"))' ${r}/report.json
+        jq -e '.packages[0].classified == "wrapped" and .packages[0].groups[0].broadGrants == ["host"]' ${r}/report.json
+        jq -e '.broadGrants == [{"package": "${te.name}", "pname": "gnome-text-editor", "appId": "org.gnome.TextEditor", "filesystems": ["host"]}]' ${r}/report.json
+        grep -q "org.gnome.TextEditor .*CHECK: not meaningfully sandboxed: host reaches" ${r}/report.txt
+        touch $out
+      '';
 
     module-overrides-by-appid =
       check "module-overrides-by-appid"

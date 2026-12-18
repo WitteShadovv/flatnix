@@ -96,6 +96,9 @@ let
     dynamicLauncher = false;
     # docs/apps.md, "Firefox-based browsers": opt-in only, never set by flatnix
     allowUserNamespaces = false;
+    # docs/security-tradeoffs.md 4.2 (in the spec only when not empty,
+    # see specEntry)
+    acknowledgedBroadGrants = [ ];
   };
 
   # docs/spawn.md 6.4: what happens to Chromium's own sandbox. Defaults for
@@ -140,7 +143,18 @@ let
     ioUring = if b.ioUring != null then b.ioUring else a.ioUring;
     dynamicLauncher = a.dynamicLauncher || b.dynamicLauncher;
     allowUserNamespaces = a.allowUserNamespaces || b.allowUserNamespaces;
+    acknowledgedBroadGrants = lib.unique (a.acknowledgedBroadGrants ++ b.acknowledgedBroadGrants);
   };
+
+  # An entry as the spec carries it: without an empty
+  # acknowledgedBroadGrants, so that the default leaves every wrapper's
+  # spec as it was.
+  specEntry =
+    e:
+    if e.acknowledgedBroadGrants or [ ] == [ ] then
+      builtins.removeAttrs e [ "acknowledgedBroadGrants" ]
+    else
+      e;
 
   nameOf = p: if builtins.isString p then p else lib.getName p;
 
@@ -352,7 +366,6 @@ let
           if given != null then given.extraBwrapArgs or [ ] else a.extraBwrapArgs or [ ]
         );
         extraPreBwrapCmds = if given != null then "" else toString (a.extraPreBwrapCmds or "");
-        privateTmp = a.privateTmp or false;
         # multiarch triplet of the /etc/ld.so.conf entries (x86_64-linux-gnu,
         # aarch64-linux-gnu, ...)
         triplet =
@@ -395,7 +408,9 @@ let
       sel = selectOverrides cfg pname;
       pnameEntry = mergeEntry (sel.${pname} or emptyEntry) (normEntry direct);
       overrides = checkBinds package.name (
-        sel // lib.optionalAttrs (pnameEntry != emptyEntry) { ${pname} = pnameEntry; }
+        lib.mapAttrs (_: specEntry) (
+          sel // lib.optionalAttrs (pnameEntry != emptyEntry) { ${pname} = pnameEntry; }
+        )
       );
       outs = outputsOf package;
       built = builtOutputsOf package;
@@ -439,7 +454,7 @@ let
       # entry.
       launcherOverrides = lib.optionalAttrs (isLocalOnly package || userLauncherOf cfg package != null) (
         checkBinds package.name (
-          lib.mapAttrs (_: normEntry) (
+          lib.mapAttrs (_: e: specEntry (normEntry e)) (
             lib.filterAttrs (k: _: k != pname && !lib.hasInfix "." k) (cfg.overrides or { })
           )
         )
@@ -456,6 +471,13 @@ let
         nixOverrides = "${data.nixOverrides}";
       };
       policy = cfg.policy or "strict";
+    }
+    # docs/security-tradeoffs.md 4.2: only when on, so that the default
+    # leaves every wrapper's spec as it was
+    // lib.optionalAttrs ((cfg.broadGrantsCheck or "off") != "off") {
+      inherit (cfg) broadGrantsCheck;
+    }
+    // {
       # architecture.md 5.1.1: "unsandboxed" or "report-only"
       desktopComponents = cfg.desktopComponents or "unsandboxed";
       force = force || (cfg.force or false);
@@ -682,6 +704,7 @@ let
       ioUring ? null,
       dynamicLauncher ? false,
       allowUserNamespaces ? false,
+      acknowledgedBroadGrants ? [ ],
       policy ? "strict",
       desktopComponents ? "unsandboxed",
       force ? false,
@@ -692,6 +715,7 @@ let
       tools ? { },
       chromiumSandboxDefaults ? { },
       fhs ? { },
+      broadGrantsCheck ? "off",
     }:
     let
       cfg = {
@@ -703,6 +727,7 @@ let
           hostClosures
           tools
           fhs
+          broadGrantsCheck
           ;
         chromiumSandbox = chromiumSandboxDefaults;
       }
@@ -726,6 +751,7 @@ let
           ioUring
           dynamicLauncher
           allowUserNamespaces
+          acknowledgedBroadGrants
           ;
         enable = true;
       };
@@ -744,6 +770,7 @@ let
         desktopComponents = args.desktopComponents or "unsandboxed";
         chromiumSandbox = args.chromiumSandboxDefaults or { };
         fhs = args.fhs or { };
+        broadGrantsCheck = args.broadGrantsCheck or "off";
       }
       // userLauncherCfg args;
       oti = outputsToInstallOf package;
@@ -762,6 +789,7 @@ let
         ioUring = args.ioUring or null;
         dynamicLauncher = args.dynamicLauncher or false;
         allowUserNamespaces = args.allowUserNamespaces or false;
+        acknowledgedBroadGrants = args.acknowledgedBroadGrants or [ ];
         enable = true;
       };
       spec = mkSpec cfg {

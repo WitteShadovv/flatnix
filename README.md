@@ -347,8 +347,12 @@ Flathub grants `--filesystem=home` or `--socket=x11` can read your home
 directory or log your X11 keystrokes, as it can under Flatpak.
 Some apps keep such a `home` or `host` grant from Flathub:
 `gnome-text-editor`, for example, has `filesystems=host` and can write
-`~/.ssh`. Set `security.flatnix.warnBroadGrants = true` to list them, and
-narrow one as in the [per-app override example](docs/configuration.md#per-app-overrides).
+`~/.ssh`. A writable grant like that, or one of the whole `~/.config`
+or `~/.local`, equals running code outside the sandbox. Set `security.flatnix.warnBroadGrants = true` to list them, or
+`security.flatnix.broadGrantsCheck = "error"` to make each one a build
+error until you narrow or acknowledge it, and narrow one as in the
+[per-app override example](docs/configuration.md#per-app-overrides)
+([security-tradeoffs 4.2](docs/security-tradeoffs.md#42-flathubs-broad-grants-and-warnbroadgrants)).
 
 An app without a Flathub match gets the strict profile:
 `--share=ipc --socket=wayland --socket=fallback-x11 --device=dri`. That is a
@@ -391,6 +395,11 @@ configuration.
 - Built-in excludes: terminal emulators, desktop shells, file managers,
   editors and IDEs, FHS game launchers other than Steam, and admin tools
   (`lib/data/excludes.json`).
+- With `fhs.enable = false`: every `buildFHSEnv` package, Steam included.
+  The modules warn and name each one in the system's, the users' and Home
+  Manager's package lists. To take a single FHS package out of
+  the sandbox, add it to `exclude` instead
+  ([security-tradeoffs.md 7.1](docs/security-tradeoffs.md#71-fhs-packages-their-own-sandbox-options-are-not-applied)).
 - Desktop and system components: bars, shells, notification daemons,
   portal backends and other packages that are part of the session. The
   report lists each one with its evidence.

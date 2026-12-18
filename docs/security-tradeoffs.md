@@ -98,7 +98,7 @@ Options are under `security.flatnix`.
 | Spawn access per app | `none` (zypak apps: `sandbox`) | `spawn.defaultAccess`, `apps.<name>.spawn` | [3.3](#33-spawn-access-none-by-default-all-for-relaunches-steam) |
 | Chromium's own sandbox | `zypak` with Spawn; without Spawn, browsers unwrapped and Electron `disabled` | `chromiumSandbox.{browsers,electron}`, `apps.<name>.chromiumSandbox` | [3.4](#34-chromium-and-electron-chromiumsandbox) |
 | the `flatpak` shim | on; off next to `services.flatpak.enable` | `flatpakShim.enable` | [3.5](#35-the-flatpak-shim) |
-| broad Flathub grants | applied as in Flatpak | `apps.<name>.permissions`, `warnBroadGrants` | [4.2](#42-flathubs-broad-grants-and-warnbroadgrants) |
+| broad Flathub grants | applied as in Flatpak | `apps.<name>.permissions`, `warnBroadGrants`, `broadGrantsCheck`, `apps.<name>.acknowledgedBroadGrants` | [4.2](#42-flathubs-broad-grants-and-warnbroadgrants) |
 | host-escape grants from Flathub | dropped | `apps.<name>.permissions` | [4.3](#43-host-escape-grants-are-not-taken-from-flathub) |
 | grants of names on a desktop shell's connection | narrowed to the service's objects | grant the shell's own name | [4.9](#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed) |
 | runtime override files | off | `runtimeOverrides` | [4.7](#47-runtimeoverrides-experimental) |
@@ -109,7 +109,7 @@ Options are under `security.flatnix`.
 | unknown apps | strict profile | `defaultPolicy` | [5.4](#54-built-in-excludes-and-defaultpolicy) |
 | built-in excludes | applied | `useBuiltinExcludes`, `extraPackagesToWrap` | [5.4](#54-built-in-excludes-and-defaultpolicy) |
 | host theming | on | `hostTheming`, `apps.<name>.hostTheming` | [6.1](#61-host-theming) |
-| FHS mode | on | `fhs.enable` | [7.1](#71-fhs-packages-their-own-sandbox-options-are-not-applied) |
+| FHS mode | on | `exclude` per package (`fhs.enable = false` unsandboxes every FHS package) | [7.1](#71-fhs-packages-their-own-sandbox-options-are-not-applied) |
 | CLI sandbox: protected project paths | `.git/config`, `.git/config.worktree`, `.git/hooks`, `.envrc`, `.direnv` | `cli.<name>.protectHostExecuted`, `projectReadOnly` | [8.1](#81-the-project-is-writable-protecthostexecuted) |
 | CLI sandbox: Nix daemon | off | `cli.<name>.allowNixDaemon` | [8.2](#82-allownixdaemon) |
 
@@ -525,17 +525,20 @@ Options are under `security.flatnix`.
 - **Why.** 32-bit programs need the `multiarch` filter to run, as on
   Flathub. Without it, seccomp kills a process at its first 32-bit system
   call.
-- **Risk.** With the filter on, the 32-bit syscall ABI is allowed. Any
-  process in the sandbox can use it, a 64-bit-only one included, and so
-  reach socket families that the default filter blocks, as a Flathub app
-  with `multiarch` does. It can also call `modify_ldt` and edit its own
-  local descriptor table, a kernel interface that every other Flatpak
-  filter blocks. For a package that runs no 32-bit code, the grant only adds
-  kernel attack surface. The other way round, a 32-bit program that runs
-  without the filter crashes. Together with `allowUserNamespaces`
-  (1.1, 8.3), `multiarch` also drops the flatnix-only `NETLINK_NETFILTER`
-  and x_tables rules for the app's own network namespace; the io_uring
-  rules stay.
+- **Risk.** With the filter on, no socket family is filtered, for 64-bit
+  and 32-bit calls alike, and the 32-bit syscall ABI is allowed for any
+  process in the sandbox, a 64-bit-only one included. Socket families that
+  the default filter blocks reach the kernel, as for a Flathub app with
+  `multiarch`. A family filter cannot be added back while the 32-bit ABI
+  is allowed: a 32-bit `socket()` can go through `socketcall`, whose
+  arguments seccomp cannot inspect. A process can also call `modify_ldt`
+  and edit its own local descriptor table, a kernel interface that every
+  other Flatpak filter blocks. For a package that runs no 32-bit code, the
+  grant only adds kernel attack surface. The other way round, a 32-bit
+  program that runs without the filter crashes. Together with
+  `allowUserNamespaces` (1.1, 8.3), `multiarch` also drops the
+  flatnix-only `NETLINK_NETFILTER` and x_tables rules for the app's own
+  network namespace; the io_uring rules stay.
 - **Default.** The filter is on when a layer above grants it and no later
   layer removes it. Whenever it is on, the report says `CHECK` once for the
   app and names the layers that granted it, for example `granted by:
@@ -1496,23 +1499,61 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 - **What.** Permissions come from `db/*.json`, a vendored snapshot of
   Flathub's built app metadata. It is scraped over HTTPS from
   `dl.flathub.org`: the OSTree summary (`summary.idx`, the per-arch
-  subsummaries) and the AppStream catalogue. A scheduled workflow
-  refreshes it weekly and opens a pull request against `development`, which
-  a person reviews and merges. Wrappers read the database at build time.
+  subsummaries) and the AppStream catalogue. The scraper verifies the
+  summary's OpenPGP signature against Flathub's key, pinned in the
+  repository (`db/flathub.gpg`). A scheduled workflow refreshes the
+  database weekly, cross-checks every added or changed app with Flatpak,
+  and opens a pull request against `development`, which a person reviews
+  and merges. Wrappers read the database at build time.
 - **Why.** Nix builds the wrappers, so the permissions must be in the
   flake at build time. Flathub publishes them in bulk in its OSTree
   repository summary, and the scraper reads them from there
   ([`db/README.md`](../db/README.md)).
 - **Risk.**
-  - Provenance. The scraper checks each subsummary against the sha256 in
-    `summary.idx`. It does not verify the signature of `summary.idx`, and
-    does not checksum the AppStream objects it fetches. Trust rests on
-    HTTPS to `dl.flathub.org`, on the cross-check below and on review of
-    the refresh pull request. Flatpak itself verifies the signatures of
-    what it installs.
-  - The scheduled refresh cross-checks only a sample (15 fixed and 20
-    random apps) with `flatpak remote-info`, in a throwaway Flatpak
-    installation that adds Flathub from its `.flatpakrepo` file.
+  - Provenance of the permissions. The scraper verifies `summary.idx`
+    against `summary.idx.sig` with `gpgv` and the pinned key, as OSTree
+    does: it needs a good signature by that primary key or one of its
+    subkeys, and stops on any signature that does not match (after
+    downloading the pair again once). It refuses a summary signed earlier
+    than the one the checked-in database came from, so an old signed
+    summary cannot roll permissions back; for a database whose meta file
+    predates the recorded signature, the bound is its generation time less
+    three days. Each
+    subsummary, which carries the per-app metadata, is checked against
+    the sha256 in `summary.idx`. Every permission is therefore covered by
+    Flathub's signature. A refresh that fails any of this writes nothing.
+  - What the signature does not cover. The AppStream objects are not
+    checksummed. They only feed the desktop-ID index, which maps a
+    package's desktop and metainfo IDs to Flathub app IDs; a wrong mapping
+    gives a package another app's entry. These rest on HTTPS to
+    `dl.flathub.org` and on review: the refresh pull request lists every
+    changed mapping.
+  - Withheld updates. The rollback check cannot tell the newest summary
+    from a later one that is not the newest: OSTree summaries carry no
+    expiry. A server or network attacker can keep serving a validly
+    signed summary from after the last refresh, and so hold back a
+    narrowed permission or an end-of-life notice. The database stays at
+    that state; it does not go back.
+  - Trust in Flathub's key. A signature proves that Flathub published the
+    data, not that the data is right. A compromised Flathub key or build
+    infrastructure would sign whatever it publishes. The pin lives in the
+    repository, so changing it is a reviewed change like any other.
+  - The pinned copy of the key expires on 2027-06-14. From then on the
+    weekly refresh fails and keeps the old database until a person
+    updates the pin with Flathub's extended key; a new primary key or
+    signing subkey fails it at once. The weekly workflow's `pinned-key`
+    job fails from 60 days before the expiry, so the pin can be updated
+    in time ([`db/README.md`](../db/README.md#the-signing-key)).
+  - The refresh reads every app that was added, or whose entry changed
+    (any field, or the commit), a second time with `flatpak remote-info`
+    (plus 15 fixed
+    and 20 random apps), in a throwaway Flatpak installation that adds
+    Flathub with the pinned key. Flatpak reads each app's commit object,
+    not the summary's copy of its metadata, so this catches parser errors
+    and a summary that differs from the commits; it relies on the same key.
+    An app that Flathub updates between the scrape and the
+    check cannot be compared and is reported, not failed. More than 2000
+    changed app refs fail the refresh (`--validate-max`).
   - Flathub's permissions were written for the Flathub build, not for the
     nixpkgs build that flatnix sandboxes with them.
   - Flatpak binds an app ID to the remote that signed the app. flatnix
@@ -1525,15 +1566,37 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   every matched app.
 - **How to decide.** Review database changes like code, because they
   change permissions (4.8). Pin flatnix to a revision you have reviewed.
+  The signature check tells you the data came from Flathub; only review
+  tells you an app should get it. Treat a change of `db/flathub.gpg` as a
+  change of trust: check the new key against a source other than
+  `dl.flathub.org`.
 - **Recommended.** Use the database of a flatnix revision you have
   reviewed. Refresh it yourself only with
-  `nix run .#flathub-db-update -- db --validate`, and review the diff.
-- **Evidence.** [`db/README.md`](../db/README.md);
-  [`db/scrape.py`](../db/scrape.py) (`load_subsummary`, `fetch_appstream`);
-  `.github/workflows/db-update.yml`. Checks: `db-units`, `db-consistency`.
+  `nix run .#flathub-db-update -- db --validate`, which verifies the
+  signature and cross-checks every changed app, and review the diff.
+- **Evidence.** [`db/README.md`](../db/README.md) (what is verified, the
+  signing key and how to update the pin);
+  [`db/scrape.py`](../db/scrape.py) (`verify_signature`, `fetch_verified`,
+  `check_not_older`, `key_expiry`, `load_subsummary`, `fetch_appstream`);
+  [`db/changes.py`](../db/changes.py) (the change set the pull request
+  lists and `update.sh --validate` checks); `db/update.sh`;
+  `db/tests/validate.py`; `.github/workflows/db-update.yml`.
+  `db/tests/test_provenance.py` in the `db-units` check: with throwaway
+  keys, a valid signature passes and a changed `summary.idx` (`BADSIG`,
+  also after the second download), a missing signature, another key, an
+  expired key, an older summary (also in `update.sh`'s `--prev-dir`, and
+  against the generation time of a meta file without a signature) and a
+  subsummary the signed index does not list write nothing; Flathub's real
+  key verifies a real `summary.idx`; a key that expires within the
+  warning period fails `--check-key-expiry`; the change set holds every
+  added app and every app with a changed field or commit;
+  `update.sh --validate` checks all of them in batches and refuses more
+  than `--validate-max`; `validate.py` adds Flathub with the pinned key
+  and fails a run with too many `STALE` apps. Checks: `db-units`,
+  `db-consistency`.
   [Distribution and lifecycle](flatpak-comparison.md#4-distribution-and-lifecycle)
   in the Flatpak comparison. Open item in [`TODO.md`](../TODO.md): "Verify
-  Flathub DB provenance".
+  the AppStream objects".
 
 ### 4.2 Flathub's broad grants and `warnBroadGrants`
 
@@ -1541,13 +1604,27 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   `filesystems=home`, `host`, `host-os` and `host-root`, and grants of the
   whole `xdg-config` (`~/.config`), `xdg-data` (`~/.local/share`) or
   `~/.local`. In the database snapshot 1098 apps (about a quarter) have
-  one of these.
+  one of these. Two opt-in options help you find and stop them:
+  `warnBroadGrants` (an evaluation warning) and `broadGrantsCheck`
+  (a build-time check), with `apps.<name>.acknowledgedBroadGrants` to
+  accept a grant you reviewed.
 - **Why.** flatnix gives an app about the confinement it would have as
   the Flathub Flatpak, and these grants are part of it. Most apps use them
   to open arbitrary files.
-- **Risk.** Such an app can read and write your home directory, including
-  shell start-up files, and so leave the sandbox, as under Flatpak. Its
-  sandbox is no stronger than those grants.
+- **Risk.** Every writable grant of this list lets the app change files
+  that unsandboxed programs run. `home`, `host` and `host-root` reach
+  shell start-up files, scripts on `PATH`, `~/.ssh` and git settings. The
+  whole `xdg-config`, `xdg-data` or `~/.local` reaches autostart entries,
+  systemd user units, D-Bus service files, `.desktop` files and
+  `~/.local/bin`. That is equivalent to running code outside the sandbox,
+  as under Flatpak (6.3). The host-escape filter (4.3) does not drop these
+  grants: it drops a grant of one of those directories, not of the base
+  directory that holds it. A read-only grant exposes every file in the
+  tree, keys and tokens included, and a read-only `host` or `host-root`
+  still reaches the sockets in your runtime directory (6.2). The app's
+  sandbox is no stronger than those grants. Without
+  `broadGrantsCheck`, an update that adds such a grant to an app you
+  already use passes without stopping anything (4.8).
 - **Default.** Applied. The report lists each such app under
   `broadGrants`. It marks `host` and `host-root`, in any mode, with
   `CHECK: not meaningfully sandboxed` (6.2). It marks a writable `home`,
@@ -1556,17 +1633,56 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   sandbox (as under Flatpak)`, and the other broad grants (read-only ones,
   `host-os`) with `NOTE: broad Flathub filesystem grant`.
   `warnBroadGrants = false`: no evaluation warning.
-- **Who is affected.** Users of those apps.
+  `broadGrantsCheck = "off"`: no build-time check.
+- **Who is affected.** Users of those apps. With `broadGrantsCheck =
+  "error"`, every configuration that installs one of them, until each
+  grant is narrowed or acknowledged.
 - **How to decide.** Read the report's `CHECK` and `NOTE` lines and the
-  `broadGrants` list, and narrow the apps you do not trust.
-- **Recommended.** `warnBroadGrants = true` to see them at every
-  evaluation. It only knows app IDs fixed at evaluation time: an
-  `apps.<name>.appId` or a curated alias. Narrow an app with, for example,
-  `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ];`.
+  `broadGrants` list, and narrow the apps you do not trust. If you want every broad grant to
+  be a decision you made, and you rebuild where you can read a build
+  error, set `broadGrantsCheck = "error"`. It runs in the builder after the
+  app ID is known, so it covers every wrapped app, also those whose ID
+  comes from their metainfo, desktop file or binary name, which
+  `warnBroadGrants` cannot see. An unacknowledged broad grant of the
+  Flathub entry that survives your `apps.<name>.permissions` stops the
+  build. The error names the package, the app ID, the grant, and the two
+  lines that resolve it: the narrowing one and the acknowledging one. A
+  grant you add yourself is not checked, nor is an app that passes
+  through unwrapped. A read-only grant still counts. `"home"` acknowledges
+  `home` in any mode; `"home:ro"` only the read-only grant, so an update
+  that makes it writable stops the build again. Where nobody reads the
+  build output, such as an unattended upgrade, a failed build keeps the
+  old generation running, and you miss the update rather than the grant.
+  The report shows each failing package as `error` with the build's
+  message and keeps its groups, so its `NOTE`, `CHECK` lines and
+  `broadGrants` entry stay listed. An acknowledgement names a Flathub
+  filesystem key: `"xdg-config"` and `"~/.config"` are separate keys, as
+  in Flatpak, and one does not cover or revoke the other.
+- **Recommended.** Narrow an app by revoking each grant that its `CHECK`
+  or `NOTE` line lists, by name, then add back the directories it needs:
+  `apps.<name>.permissions = [ "--nofilesystem=home" "--filesystem=xdg-documents" ];`
+  for `home`, `"--nofilesystem=host"` for `host`. Each grant is revoked on
+  its own: `--nofilesystem=host` leaves a separate `home` grant in place.
+  `--nofilesystem=host:reset` is the blunt option: it revokes every
+  filesystem grant of the Flathub entry, narrow ones included (for
+  example the `xdg-run/gvfs` sockets that GNOME Text Editor uses), so add
+  back everything the app needs and check the report afterwards. Set
+  `warnBroadGrants = true` to see the apps at every evaluation; it only
+  knows app IDs fixed at evaluation time (an `apps.<name>.appId` or a
+  curated alias). If you review your updates, set
+  `broadGrantsCheck = "error"` and narrow or acknowledge each app it
+  names, for example `apps.gimp.acknowledgedBroadGrants = [ "host" ];`.
 - **Evidence.** [Threat model](flatpak-comparison.md#threat-model);
-  [Reading the report](troubleshooting.md#reading-the-report). Check:
-  `eval-broad-grants`. Unit tests in `lib/tests/test_mkprofile.py`
-  (`test_broad_filesystem_grants`, `HostGrants`).
+  [Reading the report](troubleshooting.md#reading-the-report). Checks:
+  `eval-broad-grants` (the warning, revocation, acknowledgement, and the
+  options reaching the wrapper spec; the default leaves it unchanged),
+  `lib-tests` `broad-grants-check` (a real build of GNOME Text Editor,
+  whose app ID the builder takes from its metainfo: unacknowledged it
+  fails with both lines, acknowledged by app ID, narrowed or passed
+  through it builds; the report keeps its groups next to the error).
+  Unit tests in `lib/tests/test_mkprofile.py`:
+  `test_broad_filesystem_grants` (`--nofilesystem=host` leaves `home`,
+  `host:reset` drops every grant), `HostGrants` and `BroadGrantsCheck`.
 
 ### 4.3 Host-escape grants are not taken from Flathub
 
@@ -1779,6 +1895,9 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   - `flatnix-permissions-diff` compares any two generations;
   - an optional baseline (`permissionChanges.baseline`) warns, or fails
     the evaluation, when an app's Flathub permissions changed;
+  - the optional `broadGrantsCheck = "error"` (4.2) fails the build of
+    any app that gains a broad filesystem grant you have not
+    acknowledged, however the builder found its app ID;
   - the report shows the database's generation date, and evaluation warns
     when it is more than `databaseMaxAgeDays` older than nixpkgs;
   - when Flathub renames an app (end-of-life rebase), `~/.var/app/<old>`
@@ -1789,33 +1908,41 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 - **Risk.** The activation notice never stops a switch: an app can gain
   permissions if nobody reads it. The baseline covers only the Flathub
   layer of the apps it lists, not your own `apps.*` settings, new apps or
-  flatnix's policy layers. The manifest in `/etc` is world-readable, as
+  flatnix's policy layers. `broadGrantsCheck` covers new apps too, but
+  only broad filesystem grants: a new bus name, device or socket passes
+  it. The manifest in `/etc` is world-readable, as
   are the profiles and the store. The age check needs a reference date: a
   non-flake nixpkgs evaluated purely gives none, and then nothing is
   checked. Two packages of one renamed app with different pinned IDs can
   end up sharing one data directory.
 - **Default.** `permissionChanges.onActivation = true` (a notice on every
-  switch), no baseline, `databaseMaxAgeDays = 90`, migration on.
+  switch), no baseline, `broadGrantsCheck = "off"`,
+  `databaseMaxAgeDays = 90`, migration on.
 - **Who is affected.** Everybody who updates, and most of all
   configurations that update unattended (CI, auto-upgrade).
 - **How to decide.** Do you read the activation output? If updates run
   unattended, set a baseline with `baselineCheck = "error"`, so that a
-  Flathub permission change stops the update until someone reviews it. If
-  you pin flatnix on purpose, `databaseMaxAgeDays = null` turns off the
-  age warning.
+  Flathub permission change stops the update until someone reviews it.
+  `broadGrantsCheck = "error"` stops it only for the most dangerous kind
+  of change, a new broad filesystem grant, but for every app, also those
+  you install later. If you pin flatnix on purpose,
+  `databaseMaxAgeDays = null` turns off the age warning.
 - **Recommended.** Keep the defaults and update the flatnix input together
   with nixpkgs. Before switching, compare with
   `nixos-rebuild build && flatnix-permissions-diff /run/current-system ./result`.
   For unattended updates, set `permissionChanges.baseline` with
-  `baselineCheck = "error"`. To keep a renamed app's old ID and data, pin
-  `apps.<name>.appId` to the old ID on every package that provides it.
+  `baselineCheck = "error"`. If you review updates, also set
+  `broadGrantsCheck = "error"` (4.2). To keep a renamed app's old ID and
+  data, pin `apps.<name>.appId` to the old ID on every package that
+  provides it.
 - **Evidence.** [updates.md](updates.md) (§1 age, §2 permission changes,
   §3 end-of-life and data migration);
   [Distribution and lifecycle](flatpak-comparison.md#4-distribution-and-lifecycle)
   in the Flatpak comparison. Checks `eval-updates` and
   `permission-changes`; `launcher/src/permdiff.rs`,
   `launcher/tests/permissions_diff_cli.rs`, `launcher/src/run/appdata.rs`;
-  `lib/tests/test_mkprofile.py` `UpdateTrust`.
+  `lib/tests/test_mkprofile.py` `UpdateTrust`. For `broadGrantsCheck`, the
+  evidence listed under 4.2.
 
 ### 4.9 Grants of names that share a desktop shell's connection are narrowed
 
@@ -2241,7 +2368,9 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   safer narrowing for this purpose.
 - **Recommended.** `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ];`,
   with the directories the app needs in place of `xdg-documents`. Use
-  `--nofilesystem=host-root` the same way for `host-root`.
+  `--nofilesystem=host-root` the same way for `host-root`. If the app also
+  has a `home` grant, revoke it as well: `--nofilesystem=host` leaves it
+  in place (4.2).
 - **Evidence.** [`filesystems=host` and `host-root`](flatpak-comparison.md#filesystemshost-and-host-root);
   [architecture.md §7](architecture.md#7-parity-table-what-is-exact-and-what-is-different).
   The bind and its masks: `launcher/src/run/exports.rs` (`host_root`,
@@ -2323,63 +2452,191 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 
 ### 7.1 FHS packages: their own sandbox options are not applied
 
-- **What.** `buildFHSEnv` packages run in FHS mode. flatnix builds the
-  package's FHS root inside its own sandbox. The package's bubblewrap
-  script never runs, and no host `/etc` or host directories are mounted.
-  The package's own bubblewrap options (`extraBwrapArgs`,
-  `extraPreBwrapCmds`) are not applied.
+- **What.** `buildFHSEnv` packages run in FHS mode (`fhs.enable`, on by
+  default). flatnix builds the package's FHS root inside its own sandbox.
+  The package's bubblewrap script never runs, and no host `/etc` or host
+  directories are mounted. None of the package's own sandbox settings
+  apply:
+  - its bubblewrap options (`extraBwrapArgs`, `extraPreBwrapCmds`) are
+    dropped, each with a report `CHECK`;
+  - its `unshareUser`, `unshareIpc`, `unsharePid`, `unshareNet`,
+    `unshareUts`, `unshareCgroup`, `privateTmp`, `dieWithParent` and
+    `chdirToPwd` settings are not read. flatnix's own namespaces, per-app
+    `/tmp` and working-directory rules apply, and the network comes from
+    the app's profile. No nixpkgs package sets `unshareNet = true`, so no
+    package loses a network restriction this way.
+
+  With `fhs.enable = false`, flatnix passes every FHS package through
+  unsandboxed (report reason `fhs-disabled`): the package runs its own
+  bubblewrap script on the host, Steam included. The NixOS and Home
+  Manager modules then warn at evaluation and name each such package in
+  `environment.systemPackages`, `users.users.*.packages` and
+  `home.packages`. An FHS package that reaches the system another way,
+  propagated by another package (`propagatedUserEnvPkgs`) or wrapped with
+  `security.flatnix.wrapPackage` for a service, also runs unsandboxed but
+  is not named.
 - **Why.** The package's bubblewrap script needs a user namespace, which
   flatnix does not give apps: with one, the app could rearrange its own
   mounts and replace `/.flatpak-info`. A package also does not pick its own
   sandbox grants.
 - **Risk.** Breakage: an FHS app that needs a path its own script would
   have bound does not see it. Security: multi-arch roots get the
-  `multiarch` filter (1.3).
+  `multiarch` seccomp filter (1.3). With the 32-bit syscall ABI allowed,
+  any process in the sandbox can make 32-bit syscalls, 64-bit programs
+  included. A 32-bit `socket()` can go through `socketcall`, whose
+  arguments seccomp cannot inspect, so no socket-family filter holds while
+  the 32-bit ABI is allowed. The only effective control is to remove
+  `multiarch`. `fhs.enable = false` takes the sandbox away from every FHS
+  package at once.
 - **Default.** `fhs.enable = true`. The report lists every dropped option
-  with a `CHECK`.
-- **Who is affected.** `buildFHSEnv` packages you install sandboxed: Steam,
-  and others you add with `extraPackagesToWrap`.
-- **How to decide.** Read the dropped options in the report and grant the
-  paths the app needs.
-- **Recommended.** Grant what is needed with `apps.<name>.extraBinds` or
-  `permissions`. `fhs.enable = false` passes FHS packages through
-  unsandboxed instead.
+  with a `CHECK`, and a multi-arch root with the `multiarch` `CHECK`
+  (`granted by: nix-fhs:multiarch`). With `fhs.enable = false`, an
+  evaluation warning lists the FHS packages in those package lists that
+  run unsandboxed.
+- **Who is affected.** Every `buildFHSEnv` package you install. The
+  multi-arch ones in nixpkgs include `steam`, `lutris`, `bottles`,
+  `immersed`, `am2rlauncher` and `quartus-prime-lite` (multi-arch in its
+  default build), plus `steam-run`, which shares Steam's root. `lutris`,
+  `bottles` and `steam-run` are built-in excludes (5.4) and are sandboxed
+  only when you add them with `extraPackagesToWrap`. With
+  `fhs.enable = false`, every FHS package is affected, your own
+  `buildFHSEnv` environments included.
+- **How to decide.** Read the dropped options in the report and decide
+  which paths the app needs. For a multi-arch root, ask whether it runs
+  32-bit programs (1.3). Removing `multiarch` from a root that needs it
+  fails loudly: the 32-bit process is killed with `SIGSYS` (`Bad system
+  call`, exit status 159), while the 64-bit `ldconfig` still builds the
+  library cache, so 64-bit programs keep working. If one FHS package does
+  not work in FHS mode at all, take only that package out of the sandbox.
+- **Recommended.** Keep `fhs.enable = true`. Grant what an app needs with
+  `apps.<name>.extraBinds` or `permissions`, and add
+  `apps.<name>.permissions = [ "--disallow=multiarch" ]` for a multi-arch
+  root that runs no 32-bit code. For a package that does not work in FHS
+  mode, add only that package to `exclude`; the other FHS packages stay
+  sandboxed. Do not set `fhs.enable = false`.
 - **Evidence.** [buildFHSEnv packages](apps.md#buildfhsenv-packages);
-  [architecture.md §5.10, §6.14](architecture.md#510-fhs-mode-buildfhsenv-packages).
-  Checks: `vm-fhs-env`, `vm-fhs-libs`.
+  [architecture.md §5.10, §6.14](architecture.md#510-fhs-mode-buildfhsenv-packages);
+  `fhsInfo` in `lib/wrapPackage.nix`, which takes from the package only
+  its root, `multiArch` and the two bubblewrap options; none of the
+  `unshare*`, `privateTmp`, `dieWithParent` or `chdirToPwd` settings
+  reaches the builder. Checks: `vm-fhs-env` (a 32-bit program runs; with
+  `--disallow=multiarch` it exits with status 159 and the 64-bit
+  `ldconfig` still builds the cache), `vm-fhs-libs`; the lib check
+  `fhs-disabled` (the report reason); `eval-fhs-disabled` (with
+  `fhs.enable = false`, exactly one warning names the FHS packages, Steam
+  through `programs.steam` included, in NixOS and in Home Manager; none
+  for a package in `exclude` or with `flatnixSkip`, and none with FHS mode
+  on).
 
 ### 7.2 Steam
 
-- **What.** With `programs.steam.enable`, Steam runs sandboxed as
-  `com.valvesoftware.Steam` with Flathub's permissions: all devices,
-  `/mnt`, `/media`, `/run/media`, network, display and sound. It needs two
-  settings that widen the sandbox: relaunches through Spawn (3.3) and X11
-  next to Wayland (2.1).
+- **What.** With `programs.steam.enable`, Steam runs sandboxed in FHS mode
+  (7.1) as `com.valvesoftware.Steam`, with Flathub's permissions for that
+  ID applied as in Flatpak:
+  - features `devel` (`ptrace`, `perf_event_open`, any `personality`),
+    `multiarch` (the 32-bit ABI, no socket-family filter, `modify_ldt`),
+    `bluetooth` (no effect next to `multiarch`, which filters no socket
+    family) and `per-app-dev-shm`;
+  - all devices (`devices=all`), and `/run/udev` read-only;
+  - the network, and SysV IPC shared with the host (`shared=ipc`);
+  - Wayland, X11, the PulseAudio socket, and PipeWire directly
+    (`xdg-run/pipewire-0`);
+  - `/mnt`, `/media` and `/run/media` read-write; `xdg-pictures`,
+    `xdg-music`, `xdg-config/MangoHud` and `xdg-run/speech-dispatcher`
+    read-only; `xdg-run/app/com.discordapp.Discord` (created if missing);
+  - on the session bus, ownership of `com.steampowered.*` and talk access
+    to notifications, power management, the screen saver, GNOME's session
+    manager and the status notifier watcher; on the system bus, talk
+    access to UDisks2 and UPower.
+
+  It needs two settings that widen the sandbox further: relaunches through
+  Spawn (3.3) and X11 next to Wayland (2.1).
 - **Why.** Steam relaunches itself through Spawn for the Steam Linux
   Runtime and its start-up check. The Steam client needs X11, and the X11
-  policy cannot prove that it is an X11-only client (2.1).
-- **Risk.** `spawn = "all"` lets Steam relaunch itself with a caller-chosen
-  `/usr`. `x11 = "flatpak"` gives it X11, with the input of the other X11
-  clients.
+  policy cannot prove that it is an X11-only client (2.1). The grants
+  above are what Flathub's Steam gets; flatnix does not narrow them by
+  app name.
+- **Risk.**
+  - `spawn = "all"` lets Steam relaunch itself with a caller-chosen
+    `/usr` (3.3).
+  - `x11 = "flatpak"` gives it X11, with the input of the other X11
+    clients. Together with the network, Landlock then scopes only signals,
+    so every abstract Unix socket of the host stays reachable from the
+    sandbox (1.2); the report says `CHECK: X11 + network: abstract-socket
+    scoping off`.
+  - `devel` and `multiarch` add kernel attack surface: `ptrace` and
+    `perf_event_open` inside the sandbox, the 32-bit syscall ABI for
+    every process, no socket-family filter and `modify_ldt` (1.3, 7.1).
+  - `shared=ipc` shares SysV shared memory, semaphores and message queues
+    with host processes.
+  - Steam's data in `~/.var/app/com.valvesoftware.Steam` is shared with a
+    Flathub Steam of the same ID (4.5).
+  - A Steam library holds programs: the games and the Proton builds and
+    Steam Linux Runtime in `steamapps/common`, and the Wine prefixes in
+    `steamapps/compatdata`. The sandboxed Steam installs and updates them
+    in every library it can write. A library that an unsandboxed Steam also
+    uses (`exclude = [ "steam" ]` or a Steam outside Nix), or that you run
+    programs from with `steam-run`, lets the sandbox change programs that
+    later run outside it. This holds for a library under your home that you
+    grant, and for one on `/mnt`, `/media` or `/run/media`, which Flathub's
+    entry grants read-write. A grant of `~/.local/share/Steam/steamapps`
+    takes the place of the sandboxed Steam's own default library at that
+    path, so Proton, the runtime and new games are installed straight into
+    it. A grant of the whole `~/.local/share/Steam` also hands the sandbox
+    the host's Steam client.
 - **Default.** Sandboxed, without the two settings. Steam's start-up check
   then fails. With the default Spawn access `none`, its Spawn calls get
   `org.freedesktop.DBus.Error.AccessDenied` from the D-Bus proxy (3.3).
-- **Who is affected.** Steam users.
+  Steam's own library is in `~/.var/app/com.valvesoftware.Steam`; `/mnt`,
+  `/media` and `/run/media` are writable, as in Flatpak.
+- **Who is affected.** Steam users. `programs.steam` also installs
+  `steam-run`, which is a built-in exclude and stays unsandboxed without a
+  warning: whatever you start with `steam-run` runs outside any sandbox.
+  An app with `allowUserNamespaces` (1.1) cannot serve Steam's
+  pressure-vessel relaunches, which join the app's pid namespace
+  (`SHARE_PIDS`); the report has a `CHECK` for that combination (3.3).
+  Users who also run an unsandboxed Steam with a library on `/mnt`,
+  `/media` or `/run/media` share it by default.
 - **How to decide.** If you use Steam, set both. Without Spawn (next to
   Flatpak without `interceptFlatpakPortal`), Steam stays sandboxed but
-  cannot start games on the Steam Linux Runtime.
+  cannot start games on the Steam Linux Runtime. For a game library
+  outside `~/.var/app/com.valvesoftware.Steam`, first ask whether an
+  unsandboxed Steam uses it too, or whether you start programs from it
+  with `steam-run`. If not, the sandboxed Steam can have it: a library on
+  `/mnt`, `/media` or `/run/media` is already granted, and a library under your home
+  needs a grant of its library folder. If so, any grant of it lets the
+  sandbox change what runs outside the sandbox; a grant of the library
+  folder only has less risk than a grant of the whole Steam directory, but
+  it is not safe. Whether Steam runs without `devel` (`--disallow=devel`)
+  is untested.
 - **Recommended.**
 
   ```nix
   security.flatnix.apps.steam = { spawn = "all"; x11 = "flatpak"; };
   ```
 
-  Do not grant compositor IPC sockets for gamescope (6.3).
-  `exclude = [ "steam" ]` restores the unsandboxed Steam.
+  Give the sandboxed Steam libraries that only it uses: the default one in
+  `~/.var/app/com.valvesoftware.Steam`, or a folder or drive of its own.
+  Do not share a library with an unsandboxed Steam. If one keeps its
+  library under `/mnt`, `/media` or `/run/media`, remove that grant, for
+  example `apps.steam.permissions = [ "--nofilesystem=/mnt" ];`. To hand
+  over a library under your home that no unsandboxed Steam uses any more,
+  grant only its library folder, for example
+  `apps.steam.permissions = [ "--filesystem=~/.local/share/Steam/steamapps" ];`,
+  never `~/.local/share/Steam` as a whole. Do not set
+  `allowUserNamespaces` for Steam. Do not grant compositor IPC sockets for
+  gamescope (6.3). `exclude = [ "steam" ]` restores the unsandboxed
+  Steam.
 - **Evidence.** [Steam](apps.md#steam);
-  [spawn.md §5.12, §7](spawn.md). Check: `vm-steam-fhs`. Only the offline
-  bootstrap is tested. The client update, login, games and Proton are not;
-  see the manual checklist in [`tests/vm/README.md`](../tests/vm/README.md).
+  [spawn.md §5.12, §7](spawn.md); the Flathub entry in
+  `db/flathub-permissions.json`. Check: `vm-steam-fhs` (the `devel`,
+  `multiarch`, `bluetooth` and `per-app-dev-shm` features, `devices=all`
+  and the `devel-multiarch-bluetooth` filter in effect). `landlock.rs`
+  unit tests (X11 with the network gives the signal scope only). Only the
+  offline bootstrap is tested. The client update, login, games, Proton, a
+  host library through the `steamapps` grant and `--disallow=devel` are
+  not; see the manual checklist in
+  [`tests/vm/README.md`](../tests/vm/README.md).
 
 ## 8. CLI sandboxes
 
@@ -2606,10 +2863,10 @@ README.
 
 | What | Risk or cost | Default | Who is affected, how to choose | Recommended | Evidence |
 |---|---|---|---|---|---|
-| Export sanitisation: Flatpak's desktop-entry, action and D-Bus key allowlists, MIME rewriting, search providers disabled, KRunner filter. The other launch points (KDE service menus, file-manager actions, contractor files, kglobalaccel components) are key-filtered per format and fail closed: every such file of the package is checked (a link into another store path, any case of the suffix, KF5 service menus at the top of `share/kservices5`), only actions that start the app stay, a file with none left is removed, and a kglobalaccel component must be named after the app ID or one of its desktop IDs | apps lose features that need dropped keys; service-menu and file-manager actions that run another program than the app are removed, and file-manager menus (`Type=Menu`) with them; kglobalaccel components lose their default shortcut, and a component under another name is removed (otherwise it would receive the shortcuts the user gave the app of that name) | on | see the table in architecture.md §5.4.1; `match.dropped` in the report names every removed file and action; no switch, `exclude` gives up the sandbox | keep the default | [architecture.md §5.4.1](architecture.md#541-export-sanitisation-flatpaks-export-rules); lib checks `export-sanitisation`, `extra-launch-points`; `ExportPlan` and `LaunchDiscovery` unit tests |
-| Links out of the store: in a sandboxed package's `bin/`, `sbin/`, `etc/`, `lib/` and `share/`, every symlink that leaves the store on any hop is removed from the wrapper, a directory link with its contents | what such a link points at is chosen after the build, by the host or by the app itself (it may write `$XDG_RUNTIME_DIR/app/<appId>`), and host programs would read it with none of the export sanitising: a service-menu or autostart directory, a program on `PATH`. The cost: a package that links one of these paths to `/run`, `/etc` or `/var` lacks that link in your profile; the app itself runs from its store paths and keeps it | on | packages that ship such links (rare among GUI apps); `match.dropped` and the manifest's `exports` name each removed link. If a host program needs one, create the link in your own configuration, or `exclude` the package (it then runs unsandboxed) | keep the default | [architecture.md §5.4](architecture.md#54-desktop-files-d-bus-services-systemd-units-autostart); lib check `export-links-outside-store`; `LaunchDiscovery.test_links_outside_the_store_are_removed` |
+| Export sanitisation: Flatpak's desktop-entry, action and D-Bus key allowlists, MIME rewriting, search providers disabled, KRunner filter. The other launch points (KDE service menus, file-manager actions, contractor files, kglobalaccel components) are key-filtered per format and fail closed: every such file of the package is checked (a link into another store path, any case of the suffix, every `*.desktop` and `*.protocol` file below `share/kservices5` at any depth, a file whose action starts a passthrough member's program), only actions that start the app stay, a file with none left is removed, and a kglobalaccel component must be named after the app ID or one of its desktop IDs | apps lose features that need dropped keys; service-menu and file-manager actions that run another program than the app are removed, and file-manager menus (`Type=Menu`) with them; KF5 service files in `share/kservices5` that are no service menu starting the app (KParts, KCMs, KIO worker descriptions, whose library KF5 programs load) are not exported, since whether KConfig reads a file there as a service menu depends on escapes and whitespace flatnix does not try to match; kglobalaccel components lose their default shortcut, and a component under another name is removed (otherwise it would receive the shortcuts the user gave the app of that name) | on | see the table in architecture.md §5.4.1; `match.dropped` in the report names every removed file and action; no switch, `exclude` gives up the sandbox | keep the default | [architecture.md §5.4.1](architecture.md#541-export-sanitisation-flatpaks-export-rules); lib checks `export-sanitisation`, `extra-launch-points`; `ExportPlan` and `LaunchDiscovery` unit tests |
+| Links out of the store: in a sandboxed package's `bin/`, `sbin/`, `etc/`, `lib/` and `share/`, at any depth, every symlink that leaves the store on any hop is removed from the wrapper, a directory link with its contents. Links are resolved as the kernel resolves them (each link followed before the `..` after it), so a link through another link of the package that leads out of the store counts; a link loop counts as leaving | what such a link points at is chosen after the build, by the host or by the app itself (it may write `$XDG_RUNTIME_DIR/app/<appId>`), and host programs would read it with none of the export sanitising: a service-menu or autostart directory, a program on `PATH`. The cost: a package that links one of these paths to `/run`, `/etc` or `/var` lacks that link in your profile; the app itself runs from its store paths and keeps it | on | packages that ship such links (rare among GUI apps); `match.dropped` and the manifest's `exports` name each removed link. If a host program needs one, create the link in your own configuration, or `exclude` the package (it then runs unsandboxed) | keep the default | [architecture.md §5.4](architecture.md#54-desktop-files-d-bus-services-systemd-units-autostart); lib check `export-links-outside-store`; `LaunchDiscovery.test_links_outside_the_store_are_removed`, `test_links_are_followed_before_dotdot`, `test_links_at_any_depth_and_in_loops` |
 | User units: directives outside an allowlist (`Environment=`, `EnvironmentFile=` and others) removed; drop-ins for foreign units removed; socket paths removed | an app unit loses an environment variable or a path socket | on | set variables with `--env=`; define a needed socket unit yourself | keep the default | [architecture.md §5.4](architecture.md#54-desktop-files-d-bus-services-systemd-units-autostart) |
-| Code that host programs load is not exported: shell start-up and completion scripts; Qt, GTK, GIO-module, GStreamer and audio plugin directories (LADSPA, LV2, DSSI, VST, VST3, LXVST, CLAP); Mozilla plugins and PKCS#11 modules, p11-kit modules; Nautilus and GNOME Shell extensions; IBus components; systemd user generators and `environment.d`; Plasma `env` and `shutdown` scripts; Vulkan layers and drivers (`share/vulkan/{implicit_layer.d,explicit_layer.d,icd.d}`, `etc/xdg/vulkan`); KWin scripts and effects (`share/kwin`, `share/kwin-wayland`, `share/kwin-x11`) and Plasma packages (`share/plasma`); OpenXR API layers (`share/openxr/1/api_layers`, `etc/xdg/openxr`); Nemo actions, search helpers and extensions (`share/nemo`, `share/nemo-python`, `lib/nemo`); Cinnamon applets, desklets and extensions (`share/cinnamon`) | packages lose shell completions, plugins, Vulkan and OpenXR layers and drivers, KWin scripts, Plasma widgets, Nemo actions and Cinnamon applets for host programs; the app itself keeps them | on | packages that ship such files for other programs (a Vulkan overlay layer, a KWin script, a Plasma widget, a Nemo action); the manifest's `swept` names each removed tree. If a host program needs them, `exclude` the package (it then runs unsandboxed) | keep the default | [architecture.md §5.4](architecture.md#54-desktop-files-d-bus-services-systemd-units-autostart); lib checks `host-code-removed`, `export-sanitisation` |
+| Code that host programs load is not exported: shell start-up and completion scripts; Qt, GTK, GIO-module, GStreamer and audio plugin directories (LADSPA, LV2, DSSI, VST, VST3, LXVST, CLAP); Mozilla plugins and PKCS#11 modules, p11-kit modules; Nautilus and GNOME Shell extensions; IBus components; systemd user generators and `environment.d`; Plasma `env` and `shutdown` scripts; Vulkan layers and drivers (`share/vulkan/{implicit_layer.d,explicit_layer.d,icd.d}`, `etc/xdg/vulkan`); KWin scripts and effects (`share/kwin`, `share/kwin-wayland`, `share/kwin-x11`) and Plasma packages (`share/plasma`); OpenXR API layers (`share/openxr/1/api_layers`, `etc/xdg/openxr`); Nemo actions, search helpers and extensions (`share/nemo`, `share/nemo-python`, `lib/nemo`); Cinnamon applets, desklets and extensions (`share/cinnamon`). Files linked from a store path no group claims (an app joined with a plugin package by `symlinkJoin`) count as the package's own and are removed too | packages lose shell completions, plugins, Vulkan and OpenXR layers and drivers, KWin scripts, Plasma widgets, Nemo actions and Cinnamon applets for host programs; the app itself keeps them | on | packages that ship such files for other programs (a Vulkan overlay layer, a KWin script, a Plasma widget, a Nemo action), also through a joined plugin package (for example a capture layer joined into a wrapped OBS Studio: install the layer as its own package for host programs); the manifest's `swept` names each removed tree. If a host program needs them, `exclude` the package (it then runs unsandboxed) | keep the default | [architecture.md §5.4](architecture.md#54-desktop-files-d-bus-services-systemd-units-autostart); lib checks `host-code-removed`, `export-sanitisation`; `LaunchDiscovery.test_host_loaded_files_of_an_unclaimed_store_path`, `test_host_loaded_files_at_any_depth` |
 | Extra outputs (`doc`, `dev` and others) are inert mirrors | a program outside the mirrored trees of a non-installed output is missing | on | `exclude` the package, or install that output unwrapped | keep the default | [architecture.md §5.7](architecture.md#57-wrapper-output-layout) |
 | User font and icon directories: a symlink outside the store is not mounted | a link of your own (a synced folder) is ignored with a warning | on | use a real directory or `extraBinds` | keep the default | [architecture.md §6.3](architecture.md#63-bwrap-argv-canonical-order) (row K) |
 | Read-only root (`--remount-ro /`, `$HOME` as tmpfs) | apps that write outside their directories fail | on (`hardening.readOnlyRoot`) | stricter than Flatpak | keep the default | [architecture.md §6.11](architecture.md#611-hardening-beyond-flatpak-all-) |

@@ -319,6 +319,17 @@ class FinishArgs(unittest.TestCase):
         self.assertEqual(C.broad_filesystem_grants(ctx, {"home"}), [])
         ctx.merge(C.parse_finish_args(["--nofilesystem=host:reset"]))
         self.assertEqual(C.broad_filesystem_grants(ctx), [])
+        # each key is revoked on its own (docs/security-tradeoffs.md 4.2):
+        # --nofilesystem=host leaves home, only host:reset drops every grant
+        ctx = C.parse_finish_args(
+            ["--filesystem=host", "--filesystem=home", "--filesystem=xdg-run/gvfsd"]
+        )
+        ctx.merge(C.parse_finish_args(["--nofilesystem=host"]))
+        self.assertEqual(C.broad_filesystem_grants(ctx), ["home"])
+        ctx.merge(C.parse_finish_args(["--nofilesystem=home"]))
+        self.assertEqual(C.broad_filesystem_grants(ctx), [])
+        ctx.merge(C.parse_finish_args(["--nofilesystem=host:reset"]))
+        self.assertNotIn("xdg-run/gvfsd", ctx.profile_context()["filesystems"])
 
     def test_strict(self):
         p = C.strict_context().profile_permissions()
@@ -1054,8 +1065,42 @@ class DependencyServices(unittest.TestCase):
             ' "--talk-name=org.example.data.Sources5" ]',
             text,
         )
+        # the line must parse: a package name that is a Nix keyword or has
+        # other characters is quoted, an app ID too
+        for pname, attr in (("with", '"with"'), ("gtk+3", '"gtk+3"'), ("a.b", '"org.example.App"')):
+            g["pname"] = pname
+            self.assertIn(f"apps.{attr}.permissions = [", "\n".join(_row_lines(row)), pname)
         g["passthrough"] = "x"
         self.assertNotIn("D-Bus services its profile hides", "\n".join(_row_lines(row)))
+
+    def test_unknown_app_check_key_quoted(self):
+        from flatnix_mkprofile.cli import _row_lines
+
+        g = {"appId": "org.flatnix.with", "method": "synthesized", "source": "strict"}
+        row = {"package": "with-1.0", "decision": "wrapped", "reason": None, "groups": [g]}
+        for pname, attr in (("with", '"with"'), ("gtk+3", '"gtk+3"'), ("fake", "fake")):
+            g["pname"] = pname
+            self.assertIn(
+                f"grant permissions with apps.{attr}.permissions or", "\n".join(_row_lines(row))
+            )
+
+    def test_fhs_launcher_error_key_quoted(self):
+        # FHS mode: the `apps.<pname>.enable = false` line must parse
+        from flatnix_mkprofile.wrap import Plan
+
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "launchers.json"), "w", encoding="utf-8") as f:
+                json.dump(
+                    {"errors": [{"entries": ["x"], "path": "/x", "reason": "r"}], "launchers": []},
+                    f,
+                )
+            for pname, attr in (("with", '"with"'), ("gtk+3", '"gtk+3"'), ("fake", "fake")):
+                p = Plan.__new__(Plan)
+                p.pkg = {"name": f"{pname}-1.0", "pname": pname}
+                p.fhs_env = {"launchers": d, "rootfs": "/nix/store/x-rootfs"}
+                with self.assertRaises(W.BuildError) as e:
+                    p.find_fhs_launchers()
+                self.assertIn(f"apps.{attr}.enable = false", str(e.exception))
 
 
 class EolRebaseIdentity(unittest.TestCase):
@@ -3458,6 +3503,209 @@ class UserHomeGrants(unittest.TestCase):
         # an unwrapped group has no sandbox to share from
         r["groups"] = [g | {"passthrough": "excluded"}]
         self.assertNotIn("writable home grant", "\n".join(_row_lines(r)))
+
+
+class BroadGrantsCheck(unittest.TestCase):
+    """broadGrantsCheck = "error" (docs/security-tradeoffs.md 4.2): a broad
+    filesystem grant of the Flathub entry that survives the apps.<name>
+    layers and that no apps.<name>.acknowledgedBroadGrants lists stops the
+    build. It runs after build-time app ID resolution, so it also sees apps
+    that only their metainfo, desktop file or binary identifies."""
+
+    class DB:
+        arch = "x86_64"
+
+        def __init__(self, filesystems):
+            self.filesystems = filesystems
+
+        def entry(self, app_id):
+            return {"context": {"filesystems": self.filesystems, "sockets": ["wayland"]}}
+
+    def build(self, check=None, overrides=None, eol=None, filesystems=None, pname="fake"):
+        p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
+        if check is not None:
+            p.spec["broadGrantsCheck"] = check
+        p.group_pname = lambda _g: pname
+        p.db = self.DB(filesystems or ["home", "xdg-download"])
+        # identified at build time (metainfo), not by a curated alias
+        g.res = {"matched": True, "method": "metainfo", "eolRebasedFrom": eol}
+        p.build_permissions(g)
+        return g.broad_grants
+
+    def fails(self, **kw):
+        with self.assertRaises(W.BuildError) as e:
+            self.build(**kw)
+        return str(e.exception)
+
+    def test_off(self):
+        # the default, and the explicit value: listed, never an error
+        self.assertEqual(self.build(), ["home"])
+        self.assertEqual(self.build("off"), ["home"])
+
+    def test_error_fails(self):
+        msg = self.fails(check="error")
+        self.assertIn("fake-1.0", msg)
+        self.assertIn("org.example.Fake", msg)
+        self.assertIn("broad Flathub filesystem grant home,", msg)
+        self.assertIn('apps.fake.permissions = [ "--nofilesystem=home" ];', msg)
+        self.assertIn('apps.fake.acknowledgedBroadGrants = [ "home" ];', msg)
+
+    def test_acknowledged_by_app_id(self):
+        ack = {"org.example.Fake": {"acknowledgedBroadGrants": ["home"]}}
+        self.assertEqual(self.build("error", ack), ["home"])
+
+    def test_acknowledged_by_pname(self):
+        ack = {"fake": {"acknowledgedBroadGrants": ["home"]}}
+        self.assertEqual(self.build("error", ack), ["home"])
+        # another grant's acknowledgement does not cover it
+        self.fails(check="error", overrides={"fake": {"acknowledgedBroadGrants": ["host"]}})
+
+    def test_narrowed(self):
+        narrow = ["--nofilesystem=home", "--filesystem=xdg-documents"]
+        self.assertEqual(self.build("error", {"fake": {"permissions": narrow}}), [])
+        # revoking host leaves the separate home grant in place
+        msg = self.fails(
+            check="error", overrides={"fake": {"permissions": ["--nofilesystem=host"]}}
+        )
+        self.assertIn("grant home,", msg)
+        reset = ["--nofilesystem=host:reset", "--filesystem=xdg-download"]
+        self.assertEqual(self.build("error", {"fake": {"permissions": reset}}), [])
+
+    def test_read_only_still_broad(self):
+        ro = {"permissions": ["--filesystem=home:ro"]}
+        msg = self.fails(check="error", overrides={"fake": ro})
+        self.assertIn("grant home:ro,", msg)
+        self.assertIn('acknowledgedBroadGrants = [ "home:ro" ];', msg)
+        self.assertEqual(
+            self.build("error", {"fake": ro | {"acknowledgedBroadGrants": ["home:ro"]}}),
+            ["home:ro"],
+        )
+        # a read-only acknowledgement does not cover the writable grant
+        self.fails(check="error", overrides={"fake": {"acknowledgedBroadGrants": ["home:ro"]}})
+
+    def test_eol_rebased_hint(self):
+        ack = {"org.old.Fake": {"acknowledgedBroadGrants": ["home"]}}
+        msg = self.fails(check="error", overrides=ack, eol="org.old.Fake")
+        self.assertIn("renamed from org.old.Fake", msg)
+        self.assertIn("apps.fake.acknowledgedBroadGrants", msg)
+
+    def test_other_package_app_keyed_by_app_id(self):
+        # an app of another package (a launcher's target): the app ID key,
+        # which reaches every wrapper
+        p, g = DisplayPolicyLayer.plan(self)
+        g.owners = {"/nix/store/0000000000000000000000000000000-other-1.0"}
+        p.spec["broadGrantsCheck"] = "error"
+        p.db = self.DB(["home", "xdg-download"])
+        g.res = {"matched": True, "method": "desktop", "eolRebasedFrom": None}
+        with self.assertRaises(W.BuildError) as e:
+            p.build_permissions(g)
+        self.assertIn(
+            'apps."org.example.Fake".acknowledgedBroadGrants = [ "home" ];', str(e.exception)
+        )
+
+    def test_user_grant_and_strict_profile(self):
+        # a broad grant the user adds is the user's choice, as is one of
+        # the strict profile's apps
+        p, g = DisplayPolicyLayer.plan(
+            self, overrides={"fake": {"permissions": ["--filesystem=host"]}}
+        )
+        p.spec["broadGrantsCheck"] = "error"
+        p.build_permissions(g)
+        self.assertEqual(g.broad_grants, [])
+
+    def test_acknowledgements_add_up(self):
+        # the entries of every key that matches the app add up: one grant
+        # acknowledged by app ID, the other by package name
+        acks = {
+            "org.example.Fake": {"acknowledgedBroadGrants": ["home"]},
+            "fake": {"acknowledgedBroadGrants": ["host"]},
+        }
+        self.assertEqual(
+            sorted(self.build("error", acks, filesystems=["home", "host"])), ["home", "host"]
+        )
+        # either one alone leaves the other grant unacknowledged
+        for key, missing in (("org.example.Fake", "host"), ("fake", "home")):
+            msg = self.fails(
+                check="error", overrides={key: acks[key]}, filesystems=["home", "host"]
+            )
+            self.assertIn(f"broad Flathub filesystem grant {missing},", msg)
+
+    def test_every_missing_grant_in_one_error(self):
+        # one rebuild shows every grant to decide on, not one at a time
+        msg = self.fails(check="error", filesystems=["home", "host", "xdg-config"])
+        self.assertIn("broad Flathub filesystem grants home host xdg-config,", msg)
+        self.assertIn(
+            'apps.fake.permissions = [ "--nofilesystem=home" "--nofilesystem=host"'
+            ' "--nofilesystem=xdg-config" ];',
+            msg,
+        )
+        self.assertIn('apps.fake.acknowledgedBroadGrants = [ "home" "host" "xdg-config" ];', msg)
+        # an acknowledged one is left out of the list
+        msg = self.fails(
+            check="error",
+            overrides={"fake": {"acknowledgedBroadGrants": ["host"]}},
+            filesystems=["home", "host"],
+        )
+        self.assertIn("broad Flathub filesystem grant home,", msg)
+        self.assertIn('acknowledgedBroadGrants = [ "home" ];', msg)
+
+    def test_nix_keyword_key_quoted(self):
+        # the suggested lines must parse: a package name that is a Nix
+        # keyword is quoted like one with other characters
+        for pname in ("with", "assert", "inherit", "or", "let", "in", "rec", "if"):
+            msg = self.fails(check="error", pname=pname)
+            self.assertIn(f'apps."{pname}".acknowledgedBroadGrants = [ "home" ];', msg)
+        msg = self.fails(check="error", pname="within")
+        self.assertIn('apps.within.acknowledgedBroadGrants = [ "home" ];', msg)
+
+    def test_report_keeps_classification(self):
+        # the report lists a package whose build the check stops as an
+        # error, and keeps its groups, so that its NOTE and CHECK lines and
+        # its broadGrants entry stay in the report next to the error
+        from flatnix_mkprofile import cli
+
+        def classify(spec, graph=None):
+            if spec.get("other"):
+                raise W.BuildError("some other error")
+            grants = self.build(spec.get("broadGrantsCheck"))
+            group = {
+                "appId": "org.example.Fake",
+                "method": "metainfo",
+                "source": "flathub",
+                "broadGrants": grants,
+                "userHomeGrants": [{"grant": "~/.config/fake", "option": "apps.fake.permissions"}],
+            }
+            return {"decision": "wrapped", "reason": "gui", "groups": [group], "unwrappedBins": []}
+
+        old = cli.classify_spec
+        cli.classify_spec = classify
+        try:
+            row = cli._report_row(
+                {"name": "fake-1.0", "pname": "fake", "spec": {"broadGrantsCheck": "error"}}
+            )
+            other = cli._report_row({"name": "fake-1.0", "pname": "fake", "spec": {"other": 1}})
+        finally:
+            cli.classify_spec = old
+        self.assertEqual(row["decision"], "error")
+        self.assertIn('apps.fake.acknowledgedBroadGrants = [ "home" ];', row["reason"])
+        self.assertEqual(row["classified"], "wrapped")
+        self.assertEqual(row["groups"][0]["broadGrants"], ["home"])
+        text = "\n".join(cli._row_lines(row))
+        self.assertIn("fake-1.0", text.splitlines()[0])
+        self.assertIn("error", text.splitlines()[0])
+        self.assertIn("NOTE: write access to your home (home):", text)
+        self.assertIn("writable home grant", text)
+        # any other build error: the row as before, without groups
+        self.assertEqual(other["decision"], "error")
+        self.assertEqual(other["groups"], [])
+        self.assertNotIn("classified", other)
+
+    def test_invalid_values(self):
+        msg = self.fails(check="warn")
+        self.assertIn("broadGrantsCheck: 'warn' is not one of off, error", msg)
+        msg = self.fails(overrides={"fake": {"acknowledgedBroadGrants": ["xdg-documents"]}})
+        self.assertIn("apps.fake.acknowledgedBroadGrants", msg)
+        self.fails(overrides={"fake": {"acknowledgedBroadGrants": ["home:create"]}})
 
 
 class RuntimeDirGrants(unittest.TestCase):
@@ -6288,7 +6536,9 @@ class LaunchDiscovery(unittest.TestCase):
         os.makedirs(os.path.dirname(p), exist_ok=True)
         os.symlink(target, p)
 
-    def plan(self, exclude=()):
+    def plan(self, exclude=(), overrides=None, full=False):
+        """classify, then plan_launchfiles (or, with `full`, every rewrite
+        step plan_rewrites runs, in its order)."""
         p = W.Plan(
             {
                 "package": {"name": "app-1.0", "outputs": {"out": self.pkg}},
@@ -6296,6 +6546,8 @@ class LaunchDiscovery(unittest.TestCase):
                 "db": {},
                 "data": {},
                 "exclude": list(exclude),
+                "overrides": overrides or {},
+                "shell": "/bin/sh",
             }
         )
         p.classify()
@@ -6304,7 +6556,11 @@ class LaunchDiscovery(unittest.TestCase):
         g.profile_path = "/p/x.profile.json"
         g.binaries = {"app": self.pkg + "/bin/app"}
         p.writes, p.removes, p.tree_removes, p.exports, p.swept = {}, {}, {}, [], []
-        p.plan_launchfiles(g)
+        if full:
+            g.alias = None
+            p.plan_rewrites()
+        else:
+            p.plan_launchfiles(g)
         return p, g
 
     def written(self, p, rel):
@@ -6356,7 +6612,8 @@ class LaunchDiscovery(unittest.TestCase):
 
     def test_kservices5_top_level_service_menu(self):
         # KIO reads share/kservices5/*.desktop whose ServiceTypes name
-        # KonqPopupMenu/Plugin; other KF5 service files are not launch files
+        # KonqPopupMenu/Plugin; every *.desktop file there is treated as a
+        # service menu, so one without an action that starts the app goes
         k5 = "share/kservices5/"
         types = "ServiceTypes=KonqPopupMenu/Plugin\n"
         self.put(k5 + "top.desktop", self.MENU.format(acts="e;", groups=types + self.EVIL))
@@ -6376,8 +6633,40 @@ class LaunchDiscovery(unittest.TestCase):
         out = self.written(p, k5 + "ours.desktop")
         self.assertIn("Exec=/run/flatnix-run --profile ", out)
         self.assertNotIn("sh -c", out)
-        self.assertFalse(self.gone(p, k5 + "kcm.desktop"))
+        self.assertTrue(self.gone(p, k5 + "kcm.desktop"))
         self.assertIsNone(self.written(p, k5 + "kcm.desktop"))
+
+    def test_kservices5_menu_in_any_spelling_kconfig_reads(self):
+        # KConfig decodes \xNN escapes in keys and values and trims every
+        # whitespace character QByteArray::trimmed knows; a file is read
+        # whole, at any size. KF5 finds service files in every subdirectory
+        # of share/kservices5 (ksycoca), at any depth. None of these may
+        # reach the host with its action, nor a KF5 KIO worker's protocol
+        # file.
+        k5 = "share/kservices5/"
+        variants = {
+            "hexvalue.desktop": "ServiceTypes=KonqPopupMenu\\x2fPlugin\n",
+            "hexkey.desktop": "Service\\x54ypes=KonqPopupMenu/Plugin\n",
+            "vtab.desktop": "\vServiceTypes=KonqPopupMenu/Plugin\n",
+            "formfeed.desktop": "ServiceTypes\f=KonqPopupMenu/Plugin\n",
+            "big.desktop": ("#" + "x" * 99 + "\n") * 3000 + "ServiceTypes=KonqPopupMenu/Plugin\n",
+            "sub/dir.desktop": "ServiceTypes=KonqPopupMenu/Plugin\n",
+            "ServiceMenus/a/b/c/d/e/f/deep.desktop": "ServiceTypes=KonqPopupMenu/Plugin\n",
+        }
+        for fn, line in variants.items():
+            self.put(k5 + fn, self.MENU.format(acts="e;", groups=line + self.EVIL))
+        self.assertGreater(os.path.getsize(self.pkg + "/" + k5 + "big.desktop"), W.SWEEP_MAX)
+        # a KF5 KIO worker: KF5 programs load the library `exec` names
+        self.put(
+            k5 + "foo.protocol",
+            f"[Protocol]\nexec={self.pkg}/lib/foo.so\nprotocol=foo\ninput=none\n",
+        )
+        variants["foo.protocol"] = None
+        p, g = self.plan()
+        p.sweep()
+        for fn in variants:
+            self.assertTrue(self.gone(p, k5 + fn), fn)
+            self.assertIsNone(self.written(p, k5 + fn), fn)
 
     def test_links_outside_the_store_are_removed(self):
         # the app can write $XDG_RUNTIME_DIR/app/<appId> after the build:
@@ -6428,6 +6717,141 @@ class LaunchDiscovery(unittest.TestCase):
             self.assertIn("outside the store", self.dropped(g).get(rel, ""), rel)
         for rel in ("share/doc", "etc/xdg", "share/kio", "share/kio/servicemenus"):
             self.assertFalse(self.gone(p, rel), rel)
+
+    def test_links_are_followed_before_dotdot(self):
+        # the kernel follows a link before it applies the ".." after it:
+        # share/kglobalaccel -> ../s/../../<h>/kga reaches <outside>/<h>/kga
+        # through the top-level link s, whatever the text reduces to
+        h = "z" * 32 + "-x"
+        self.link("s", self.outside + "/a/b")
+        self.link("share/kglobalaccel", "../s/../../" + h + "/kga")
+        self.link("share/kio/servicemenus", "../../s/../../" + h + "/menus")
+        # a relative link below a linked directory resolves from where the
+        # directory really is: d1/l -> ../s/x goes through dep/deep/s
+        os.makedirs(self.dep + "/deep/d1")
+        os.symlink(self.outside + "/c", self.dep + "/deep/s")
+        os.symlink("../s/x", self.dep + "/deep/d1/l")
+        self.link("share/d", self.dep + "/deep/d1")
+        # in the store all the way: kept
+        os.makedirs(self.dep + "/deep/t")
+        os.symlink("../t", self.dep + "/deep/d1/ok")
+        p, g = self.plan()
+        p.plan_outside_links()
+        for rel in ("share/kglobalaccel", "share/kio/servicemenus", "share/d/l"):
+            self.assertTrue(self.gone(p, rel), rel)
+            self.assertIn("outside the store", self.dropped(g).get(rel, ""), rel)
+        for rel in ("s", "share/d", "share/d/ok"):
+            self.assertFalse(self.gone(p, rel), rel)
+
+    def test_links_at_any_depth_and_in_loops(self):
+        # no depth limit; a link back to a parent directory ends the walk
+        deep = "share/a/b/c/d/e/f/g/h/i/j/k"
+        self.link(deep + "/l", self.outside + "/x")
+        self.link("share/a/loop", "..")
+        self.link("share/a/b/up", self.pkg + "/share/a")
+        p, g = self.plan()
+        p.plan_outside_links()
+        self.assertTrue(self.gone(p, deep + "/l"))
+        self.assertFalse(self.gone(p, "share/a/loop"))
+
+    def test_outside_links_are_removed_by_the_full_plan(self):
+        self.link("share/kglobalaccel", self.outside + "/kga")
+        p, g = self.plan(full=True)
+        self.assertTrue(self.gone(p, "share/kglobalaccel"))
+
+    def test_launch_file_naming_a_passthrough_member_is_sanitised(self):
+        # an action that starts a passthrough member (enable = false) does
+        # not make the package's own launch file that member's: it is
+        # sanitised by the sandboxed group like any other
+        other = self.store + "/" + "c" * 32 + "-other-2.0"
+        self.put("bin/other", "#!/bin/sh\n", root=other, mode=0o755)
+        self.link(
+            "share/applications/org.example.Other.desktop",
+            self.put(
+                "share/applications/org.example.Other.desktop",
+                f"[Desktop Entry]\nType=Application\nName=Other\nExec={other}/bin/other %U\n",
+                root=other,
+            ),
+        )
+        sm = "share/kio/servicemenus/"
+        foreign = f"[Desktop Action o]\nName=O\nExec={other}/bin/other %F\n"
+        self.put(
+            sm + "only.desktop",
+            "[Desktop Entry]\nType=Service\nMimeType=all/allfiles;\nActions=o;e;\n"
+            "X-KDE-ShowIfDBusCall=org.kde.kded6 /kded org.kde.kded6.loadModule\n"
+            + foreign
+            + self.EVIL,
+        )
+        self.put(
+            sm + "both.desktop",
+            self.MENU.format(acts="o;a;e;", groups=foreign + self.OURS + self.EVIL),
+        )
+        # the passthrough member's own file stays as it is, but for actions
+        # that start the app (through the launcher, TryExec removed)
+        self.link(
+            sm + "member.desktop",
+            self.put(
+                sm + "member.desktop",
+                self.MENU.format(
+                    acts="o;a;",
+                    groups=foreign + f"[Desktop Action a]\nName=A\nExec={self.pkg}/bin/app %F\n"
+                    f"TryExec={self.pkg}/bin/app\n",
+                ),
+                root=other,
+            ),
+        )
+        p, g = self.plan(overrides={"org.example.Other": {"enable": False}})
+        self.assertIn("disabled", {x.passthrough for x in p.groups})
+        p.plan_host_loaded()
+        p.sweep()
+        p.plan_outside_links()
+        self.assertTrue(self.gone(p, sm + "only.desktop"))
+        both = self.written(p, sm + "both.desktop")
+        self.assertIn("Exec=/run/flatnix-run --profile ", both)
+        self.assertNotIn("sh -c", both)
+        self.assertNotIn(other, both)
+        member = self.written(p, sm + "member.desktop")
+        self.assertIn("Exec=/run/flatnix-run --profile ", member)
+        self.assertIn(f"Exec={other}/bin/other %F", member)
+        self.assertNotIn("TryExec", member)
+
+    def test_read_back_rejects_an_exec_that_does_not_start_the_launcher(self):
+        # defence in depth: whatever the rewrite produced, a launch file is
+        # only written when every Exec left starts the launcher
+        sm = "share/kio/servicemenus/"
+        self.put(sm + "m.desktop", self.MENU.format(acts="a;", groups=self.OURS))
+        p, g = self.plan()
+        self.assertIn("/run/flatnix-run --profile ", self.written(p, sm + "m.desktop"))
+        p.writes, p.removes = {}, {}
+        p.launcher_argv = lambda g, argv, file_forwarding=True: ["/bin/sh", "-c", "id"]
+        p.plan_launchfiles(g)
+        self.assertTrue(self.gone(p, sm + "m.desktop"))
+        self.assertIsNone(self.written(p, sm + "m.desktop"))
+
+    def test_host_loaded_files_of_an_unclaimed_store_path(self):
+        # symlinkJoin layout (an app joined with a plugin package): a layer
+        # linked from a store path no group claims leaves the exports too
+        plug = self.store + "/" + "d" * 32 + "-plugin-1.0"
+        lay = "share/vulkan/implicit_layer.d/x.json"
+        self.link(lay, self.put(lay, "{}", root=plug))
+        self.link("share/kwin/scripts/x", self.put("share/kwin/scripts/x/main.js", "", root=plug))
+        p, g = self.plan()
+        p.plan_host_loaded()
+        self.assertTrue(self.gone(p, lay))
+        self.assertTrue(self.gone(p, "share/kwin/scripts/x/main.js"))
+
+    def test_host_loaded_files_at_any_depth(self):
+        # a tree shared with an excluded member is removed file by file:
+        # every file of the package goes, however deep
+        tool = self.store + "/" + "c" * 32 + "-tool-1.0"
+        self.link("share/kwin/scripts/t", self.put("share/kwin/scripts/t/main.js", "", root=tool))
+        deep = "share/kwin/scripts/x/a/b/c/d/e/f/g/h/i/main.js"
+        self.put(deep, "")
+        self.link("share/kwin/scripts/x/a/loop", "..")
+        p, g = self.plan(exclude=["tool"])
+        p.plan_host_loaded()
+        self.assertTrue(self.gone(p, deep))
+        self.assertFalse(self.gone(p, "share/kwin/scripts/t/main.js"))
 
     def dropped(self, g):
         return {d["value"]: d["reason"] for d in g.dropped}

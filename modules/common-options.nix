@@ -798,6 +798,20 @@ let
     "wayland-preferred"
     "deny"
   ];
+  # Filesystems whose grant is broad (docs/security-tradeoffs.md 4.2).
+  # Mirrors context.py BROAD_FILESYSTEMS.
+  broadFilesystems = [
+    "host"
+    "host-os"
+    "host-root"
+    "home"
+    "xdg-config"
+    "xdg-data"
+    "~/.config"
+    "~/.local"
+    "~/.local/share"
+  ];
+
   landlockType = types.enum [
     "auto"
     "require"
@@ -988,6 +1002,24 @@ let
             app that opts in with a `CHECK`.
           '';
         };
+        acknowledgedBroadGrants = mkOption {
+          type = types.listOf (types.enum (broadFilesystems ++ map (f: "${f}:ro") broadFilesystems));
+          default = [ ];
+          example = [ "home" ];
+          description = ''
+            Broad filesystem grants of the app's Flathub entry that you
+            accept for `security.flatnix.broadGrantsCheck = "error"`:
+            `"home"` accepts the `home` grant in any mode, `"home:ro"` only
+            the read-only one, so an update that makes it writable stops the
+            build again. An acknowledged grant is also left out of the
+            `warnBroadGrants` warning; nothing else changes, and the grant
+            is applied either way. Both kinds of key work: the package name
+            (the build error suggests it for a package's own app) and the
+            app ID, which reaches the app however the builder finds its ID,
+            also from its metainfo or desktop file.
+            See docs/security-tradeoffs.md 4.2.
+          '';
+        };
         allowUserNamespaces = mkOption {
           type = types.bool;
           default = false;
@@ -1099,6 +1131,7 @@ in
 {
   inherit
     acceptedFinishArgs
+    broadFilesystems
     finishArgType
     bindErrors
     appBindErrors
@@ -1328,17 +1361,47 @@ in
           Emit one informational warning listing the wrapped apps that keep a
           `filesystems=home`, `host`, `host-os` or `host-root` grant of their
           Flathub entry (about a quarter of Flathub uses one; Flatpak grants
-          the same). Narrow one with e.g.
-          `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ];`.
+          the same). Narrow one by revoking each grant it lists and adding
+          back what the app needs, e.g.
+          `apps.<name>.permissions = [ "--nofilesystem=home" "--filesystem=xdg-documents" ];`
+          (revoking `host` leaves a separate `home` grant in place).
           The warning only knows app IDs that are fixed at evaluation time
           (`apps.<name>.appId` or a curated alias in `lib/data/aliases.json`);
           the `broadGrants` section of
           ${if isNixOS then "`system.build.flatnixReport`" else "`home.flatnixReport`"}
           (`report.json`, `report.txt`) lists every app after app ID
-          resolution.
+          resolution, and `broadGrantsCheck` checks every app at build time.
+          Grants listed in `apps.<name>.acknowledgedBroadGrants` are left
+          out.
         '';
       }
       // dflt [ "warnBroadGrants" ] false null
+    );
+
+    broadGrantsCheck = mkOption (
+      {
+        type = types.enum [
+          "off"
+          "error"
+        ];
+        description = ''
+          `"error"` stops the build of a wrapper whose app keeps a broad
+          filesystem grant of its Flathub entry (`home`, `host`, `host-os`,
+          `host-root`, the whole `xdg-config`, `xdg-data` or `~/.local`)
+          that no `apps.<name>.acknowledgedBroadGrants` of the app lists.
+          The check runs after the builder has found the app ID, so it covers
+          every wrapped app, also those that `warnBroadGrants` cannot see.
+          A grant that your `apps.<name>.permissions` revoke does not count;
+          a read-only one still does. The error names the package, the app
+          ID, the grant, and the two lines that fix it: the narrowing one
+          and the acknowledging one. A database update that adds a broad
+          grant to an app you use then fails the build instead of passing
+          unnoticed. Apps that pass through unwrapped never fail.
+          `"off"` (the default) applies the grants as Flatpak does.
+          See docs/security-tradeoffs.md 4.2 and 4.8.
+        '';
+      }
+      // dflt [ "broadGrantsCheck" ] "off" null
     );
 
     databaseMaxAgeDays = mkOption (
@@ -1494,9 +1557,16 @@ in
           Flatpak, does not filter socket families (report `CHECK`; remove it
           with `apps.<name>.permissions = [ "--disallow=multiarch" ]`).
 
-          With `false`, such packages are passed through unsandboxed (reason
-          `fhs-disabled`), Steam included. The built-in excludes (Lutris,
-          steam-run and others) apply either way.
+          The package's `unshare*`, `privateTmp`, `dieWithParent` and
+          `chdirToPwd` settings are not read; flatnix's own namespaces apply.
+
+          With `false`, every such package is passed through UNSANDBOXED
+          (reason `fhs-disabled`), Steam included, and an evaluation warning
+          names each one in `environment.systemPackages`,
+          `users.users.*.packages` and `home.packages` (not one propagated
+          by another package or wrapped with `wrapPackage`). To take a single package that does not work in
+          FHS mode out of the sandbox, add it to `exclude` instead. The
+          built-in excludes (Lutris, steam-run and others) apply either way.
         '';
       }
       // dflt [ "fhs" "enable" ] true null

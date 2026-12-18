@@ -133,6 +133,7 @@ let
   unmatchedApps = glue.unmatchedAppKeys (builtins.attrNames cfg.apps) candidates;
   unmatchedExcludes = glue.unmatchedExcludes cfg.exclude candidates;
   excludedApps = glue.builtinExcludedApps candidates;
+  fhsDisabledApps = glue.fhsDisabledApps config.home.packages;
   broadGrantApps = lib.optionals cfg.warnBroadGrants (glue.broadGrants config.home.packages);
 
   # Programs started by store path (warnings only, see wrap.nix
@@ -461,15 +462,21 @@ in
               need the system bus or devices and do not work sandboxed); add them to
               `security.flatnix.exclude` to acknowledge and silence this warning.
             ''
+            ++ lib.optional (fhsDisabledApps != [ ]) (glue.fhsDisabledWarning "`home.packages`" fhsDisabledApps)
             ++ lib.optional (broadGrantApps != [ ]) ''
               security.flatnix (informational): these sandboxed apps in `home.packages`
               keep a home/host filesystem grant of their Flathub entry:
                 ${lib.concatStringsSep "\n  " broadGrantApps}
-              They are kept (Flatpak grants the same); narrow one with e.g.
-              `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ];`.
+              They are kept (Flatpak grants the same). Narrow one by revoking each
+              grant listed and adding back what the app needs, e.g. for `home`
+              `apps.<name>.permissions = [ "--nofilesystem=home" "--filesystem=xdg-documents" ];`
+              (revoking `host` leaves a `home` grant in place), or accept it with
+              `apps.<name>.acknowledgedBroadGrants = [ "home" ];`.
               Only app IDs known at evaluation time are listed; the `broadGrants`
-              section of `home.flatnixReport` lists every app. Set
-              `security.flatnix.warnBroadGrants = false` to silence this.
+              section of `home.flatnixReport` lists every app, and
+              `security.flatnix.broadGrantsCheck = "error"` checks every app at
+              build time. Set `security.flatnix.warnBroadGrants = false` to silence
+              this.
             ''
             # Inside NixOS with the NixOS module off, Spawn is unavailable
             # (the NixOS module wires it) and nothing else says what that
