@@ -146,6 +146,7 @@ let
   selfOptOuts = glue.selfOptOuts candidates;
   claimedWrappers = glue.claimedWrappers candidates;
   fhsDisabledApps = glue.fhsDisabledApps config.home.packages;
+  fhsSpawnNoneApps = glue.fhsSpawnNoneApps config.home.packages;
   broadGrantApps = lib.optionals cfg.warnBroadGrants (glue.broadGrants config.home.packages);
 
   # Programs started by store path (warnings only, see wrap.nix
@@ -496,6 +497,7 @@ in
               `security.flatnix.extraPackagesToWrap` to wrap them with your settings.
             ''
             ++ lib.optional (fhsDisabledApps != [ ]) (glue.fhsDisabledWarning "`home.packages`" fhsDisabledApps)
+            ++ lib.optional (fhsSpawnNoneApps != [ ]) (glue.fhsSpawnNoneWarning fhsSpawnNoneApps)
             ++ lib.optional (broadGrantApps != [ ]) ''
               security.flatnix (informational): these sandboxed apps in `home.packages`
               keep a home/host filesystem grant of their Flathub entry:
