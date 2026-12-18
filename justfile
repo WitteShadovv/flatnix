@@ -254,6 +254,11 @@ test-all:
 test-group name:
     scripts/ci-vm-group {{ name }}
 
+# e.g. `just ci-vm vm-spawn` or `just ci-vm session my-branch`; NIXPKGS_BRANCH=26.11 for the stable release.
+# Run one VM test or CI group on GitHub Actions, on a pushed branch (default: the current one); prints the run's URL. No KVM needed; needs gh.
+ci-vm target branch="":
+    scripts/ci-vm-dispatch {{ quote(target) }} {{ quote(branch) }}
+
 # Refresh db/*.json from Flathub, cross-checked against `flatpak remote-info`
 # (a throwaway flatpak user installation; the real ones are not touched).
 db-update *args="--validate":
