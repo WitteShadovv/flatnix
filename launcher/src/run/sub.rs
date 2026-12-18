@@ -529,6 +529,8 @@ pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
         sockets & SOCKET_WAYLAND != 0,
         false,
         &profile.options.wayland_security_context,
+        profile.user_namespaces(),
+        true,
     )
     .map_err(Error::setup)?;
     let hd = sockets::HostDirs {

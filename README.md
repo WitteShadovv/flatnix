@@ -318,7 +318,12 @@ It does not protect against:
   it does not review it;
 - apps installed or started imperatively ([What is not sandboxed](#what-is-not-sandboxed));
 - desktop components that stay unsandboxed, such as bars, shells and
-  portal backends.
+  portal backends;
+- an app you opt in with `allowUserNamespaces` hiding or forging its app ID
+  towards a compositor without the Wayland security context, which may
+  read `/.flatpak-info` instead; under the default
+  `wayland.securityContext = "auto"` the launcher warns at each start of
+  such an app, and `"require"` refuses to start it ([security-tradeoffs 1.1](docs/security-tradeoffs.md#11-appsnameallowusernamespaces)).
 
 flatnix gives an app roughly the confinement it would have as a Flathub
 Flatpak. The guarantee is no stronger than the permissions: an app that
@@ -342,6 +347,11 @@ Two defaults are stricter than Flatpak:
   shows it to be an X11-only client. This breaks some apps that need X11
   although they declare Wayland; the report marks each one, and
   [Apps that need X11](docs/apps.md#apps-that-need-x11) says what to do.
+  "Has a Wayland display" is Flatpak's test of `WAYLAND_DISPLAY`: an app
+  started from an environment without it, on a compositor that does not
+  listen on `wayland-0`, gets X11, and the launcher warns and names the
+  live socket
+  ([security-tradeoffs 2.1](docs/security-tradeoffs.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence)).
 - **Landlock IPC scoping** (`landlock = "auto"`, Linux 6.12 and later). The
   sandbox cannot connect to abstract Unix sockets created outside it or
   signal processes outside it.

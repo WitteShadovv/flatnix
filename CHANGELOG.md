@@ -818,6 +818,28 @@ Hardening against hostile packages:
   `report.json` has `spawn.defaultAccess`. `spawn.defaultAccess = "all"`
   gives an evaluation warning on NixOS and in Home Manager
   ([security-tradeoffs.md §3.3](docs/security-tradeoffs.md#33-spawn-access-none-by-default-all-for-relaunches-steam)).
+- Under `x11 = "wayland-preferred"`, the launcher warns when an app gets X11
+  through `fallback-x11` although a Wayland compositor is running, because
+  the launch environment does not set `WAYLAND_DISPLAY` (or names a socket
+  that does not exist). Only `wayland-N` sockets in the runtime directory
+  that accept a connection count, so a stale socket file does not. The
+  message names the live sockets and how to import the variable into the
+  systemd or D-Bus activation environment. Under `x11 = "flatpak"` or with
+  `XDG_SESSION_TYPE=x11` it goes to the `FLATNIX_DEBUG=1` log only, and
+  the `x11:` debug line gains `live-wayland=`. Grants are unchanged
+  ([security-tradeoffs.md 2.1](docs/security-tradeoffs.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence);
+  `run::fallback_x11` unit tests, `vm-x11-policy`).
+- An app with `allowUserNamespaces` that falls back to the raw Wayland
+  socket under `wayland.securityContext = "auto"`, because the compositor
+  has no `wp_security_context_v1`, now starts with a warning: with
+  `chroot` it can hide or forge its app ID towards compositors that
+  identify clients by `/.flatpak-info`. The app still starts. `"require"`
+  (refuse to start) and `"off"` (an explicit choice) print nothing, and a
+  Spawn sub-sandbox logs the line at debug level only. The documentation
+  now says that `"auto"` protects only where the compositor supports the
+  protocol and that `"require"`, which guarantees it, applies to every app
+  ([security-tradeoffs.md 1.1](docs/security-tradeoffs.md#11-appsnameallowusernamespaces),
+  2.3; a launcher unit test and `vm-wayland` on headless cage).
 - The file descriptor in `WAYLAND_SOCKET` is closed on exec on every path
   where the launcher does not pass it to the app, because `bwrap` hands
   every inherited file descriptor to the app and that connection has no
