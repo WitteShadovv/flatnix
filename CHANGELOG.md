@@ -212,6 +212,13 @@ The first release (v1). Everything below is new.
     default names are named; other paths under `/run` or the runtime
     directory, such as `/run/udev`, are not. The `wayland` socket is left
     out with `wayland.securityContext = "require"`.
+  - On the PulseAudio socket this gains nothing (`vm-sockets`, for apps
+    with `devices=all` and `devices=dri`). `pipewire-pulse` believes a
+    hidden or forged identity, but any client of the socket can declare
+    itself a sound manager and get full access, and every client can play
+    and record. The recommended configuration names the socket:
+    `--nosocket=pulseaudio` for apps that need neither sound nor the
+    microphone.
   - Spawn requests that join the app's pid namespace (`EXPOSE_PIDS`,
     `SHARE_PIDS`) are refused, and setting it together with
     `chromiumSandbox = "zypak"` is a build error.
