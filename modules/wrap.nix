@@ -74,8 +74,10 @@ let
       hostTheming
       x11
       landlock
+      ioUring
       dynamicLauncher
       allowUserNamespaces
+      acknowledgedBroadGrants
       ;
     extraBinds = map (b: {
       inherit (b)
@@ -119,7 +121,7 @@ let
       else
         throw "security.flatnix: refused extraBinds:\n  ${lib.concatStringsSep "\n  " bindErrors}";
     policy = cfg.defaultPolicy;
-    inherit (cfg) desktopComponents;
+    inherit (cfg) desktopComponents broadGrantsCheck;
     userLaunchers = {
       paths = map (p: builtins.unsafeDiscardStringContext (toString p)) userLaunchers;
       inherit desktopEntries;
@@ -130,7 +132,7 @@ let
     knownWrappers = map outPathOf cliWrappers;
     fhs = { inherit (cfg.fhs) enable; };
     options = {
-      inherit (cfg.hardening) readOnlyRoot;
+      inherit (cfg.hardening) readOnlyRoot ioUring;
       waylandSecurityContext = cfg.wayland.securityContext;
       inherit (cfg)
         systemdScope
@@ -221,18 +223,7 @@ let
   # builder's report has the authoritative list, see cli.py cmd_report).
   # Only app IDs fixed at evaluation time are known here: the `apps.<pname>`
   # appId override, else the curated pname alias.
-  # Mirrors context.py BROAD_FILESYSTEMS.
-  broadFilesystems = [
-    "host"
-    "host-os"
-    "host-root"
-    "home"
-    "xdg-config"
-    "xdg-data"
-    "~/.config"
-    "~/.local"
-    "~/.local/share"
-  ];
+  inherit (common) broadFilesystems;
   # "host:ro" -> "host", "~" -> "home" (context.py parse_filesystem)
   fsKey =
     f:
@@ -297,7 +288,12 @@ let
         )
       );
       gone = revoked ((nixOverrides.${appId} or [ ]) ++ lib.concatMap (e: e.permissions) entries);
-      kept = lib.filter (f: !(builtins.elem (fsKey f) gone)) grants;
+      # apps.<name>.acknowledgedBroadGrants: "home" covers any mode,
+      # "home:ro" the read-only grant (wrap.py check_broad_grants)
+      acked = lib.concatMap (e: e.acknowledgedBroadGrants) entries;
+      ackedGrant =
+        f: builtins.elem (fsKey f) acked || (lib.hasSuffix ":ro" f && builtins.elem "${fsKey f}:ro" acked);
+      kept = lib.filter (f: !(builtins.elem (fsKey f) gone) && !(ackedGrant f)) grants;
     in
     if
       appId == null || !(db ? ${appId}) || lib.any (e: e.replacePermissions) entries || kept == [ ]
@@ -718,6 +714,31 @@ in
           && !(builtins.elem n forcedNames)
         ) (map lib.getName (lib.filter (p: lib.isDerivation p && !(isSkipped p)) candidates))
       );
+
+  # FHS packages (lib/wrapPackage.nix isFhsPackage) of the hooked list
+  # `packages` that run unsandboxed only because `fhs.enable` is false: their
+  # wrapper's spec says `fhsEnv.disabled`, and the builder passes them through
+  # (reason `fhs-disabled`). Packages in `exclude`, the built-in excludes,
+  # `apps.<name>.enable = false` and flatnixSkip are never wrapped, so they
+  # are not listed. Evaluation only reads attributes (no IFD).
+  fhsDisabledApps =
+    packages:
+    lib.optionals (!(cfg.fhs.enable or true)) (
+      lib.unique (
+        map (p: lib.getName p.unwrapped) (
+          lib.filter (p: isGuiWrapper p && (p.flatnixSpec.fhsEnv.disabled or false)) packages
+        )
+      )
+    );
+  # The warning of both modules; `where` names the package list.
+  fhsDisabledWarning = where: names: ''
+    security.flatnix: `fhs.enable = false`, so these FHS environments
+    (`buildFHSEnv` packages) in ${where} run UNSANDBOXED:
+      ${lib.concatStringsSep ", " names}
+    Keep FHS mode on (the default) and add only a package that does not
+    work in it to `security.flatnix.exclude`; that also acknowledges it and
+    removes it from this warning.
+  '';
 
   # Wrapped packages (of the hooked list `packages`) that keep a broad
   # Flathub filesystem grant: [ "pname (appId): host home:ro" ].

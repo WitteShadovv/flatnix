@@ -126,8 +126,8 @@ The rules:
   `x11` (`deny < wayland-preferred < flatpak`), `spawn`
   (`none < sandbox < all`), `landlock` and `waylandSecurityContext`
   (`require < auto < off`), `readOnlyRoot`, `runtimeOverrides`,
-  `hostTheming`, `a11yBus`, `documentPortal` and `userNamespaces`
-  (`apps.<name>.allowUserNamespaces`). For CLI sandboxes, a bind added to
+  `hostTheming`, `a11yBus`, `documentPortal`, `userNamespaces`
+  (`apps.<name>.allowUserNamespaces`) and `ioUring` (`deny < allow`). For CLI sandboxes, a bind added to
   `cli.binds`, `nixStore` going from `closure` to `all`, and `sessionBus`,
   `nixDaemon`, `userNamespaces` or `inheritPath` turned on widen; a path
   added to `project.readOnly` or `project.readOnlyIfPresent` narrows.
@@ -202,6 +202,16 @@ after the review: copy `/etc/flatnix/permissions.json` of the new
 generation.
 
 **Default.** No baseline, so nothing is checked.
+
+**New broad grants.** `broadGrantsCheck = "error"` is a narrower check that
+covers what the baseline does not: it runs in the builder, after the app ID
+is known, for every wrapped app, newly installed ones and those that now
+resolve to another ID included. It fails the build when an app keeps a
+broad filesystem grant of its Flathub entry (`home`, `host` and the like)
+that no `apps.<name>.acknowledgedBroadGrants` lists, so an update that adds
+one stops before the new generation is built. It does not look at any other
+kind of permission. See
+[security-tradeoffs.md 4.2](security-tradeoffs.md#42-flathubs-broad-grants-and-warnbroadgrants).
 
 **Evidence.** `tests/flake-checks.nix` `eval-updates` covers a changed
 entry, a removed one, an unchanged one, a strict app that is not checked,

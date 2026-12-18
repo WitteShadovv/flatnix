@@ -145,6 +145,7 @@ let
   excludedApps = glue.builtinExcludedApps candidates;
   selfOptOuts = glue.selfOptOuts candidates;
   claimedWrappers = glue.claimedWrappers candidates;
+  fhsDisabledApps = glue.fhsDisabledApps config.home.packages;
   broadGrantApps = lib.optionals cfg.warnBroadGrants (glue.broadGrants config.home.packages);
 
   # Programs started by store path: user units and autostart entries.
@@ -172,7 +173,6 @@ let
   cliGlue = import ./cli.nix {
     inherit
       lib
-      pkgs
       glue
       nixPackage
       ;
@@ -462,15 +462,21 @@ in
               `security.flatnix.exclude` to acknowledge and silence this warning, or to
               `security.flatnix.extraPackagesToWrap` to wrap them with your settings.
             ''
+            ++ lib.optional (fhsDisabledApps != [ ]) (glue.fhsDisabledWarning "`home.packages`" fhsDisabledApps)
             ++ lib.optional (broadGrantApps != [ ]) ''
               security.flatnix (informational): these sandboxed apps in `home.packages`
               keep a home/host filesystem grant of their Flathub entry:
                 ${lib.concatStringsSep "\n  " broadGrantApps}
-              They are kept (Flatpak grants the same); narrow one with e.g.
-              `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ];`.
+              They are kept (Flatpak grants the same). Narrow one by revoking each
+              grant listed and adding back what the app needs, e.g. for `home`
+              `apps.<name>.permissions = [ "--nofilesystem=home" "--filesystem=xdg-documents" ];`
+              (revoking `host` leaves a `home` grant in place), or accept it with
+              `apps.<name>.acknowledgedBroadGrants = [ "home" ];`.
               Only app IDs known at evaluation time are listed; the `broadGrants`
-              section of `home.flatnixReport` lists every app. Set
-              `security.flatnix.warnBroadGrants = false` to silence this.
+              section of `home.flatnixReport` lists every app, and
+              `security.flatnix.broadGrantsCheck = "error"` checks every app at
+              build time. Set `security.flatnix.warnBroadGrants = false` to silence
+              this.
             ''
             # Inside NixOS with the NixOS module off, Spawn is unavailable
             # (the NixOS module wires it) and nothing else says what that

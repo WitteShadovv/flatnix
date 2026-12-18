@@ -325,7 +325,8 @@ It does not protect against:
 
 - kernel exploits: the sandbox shares the host kernel, as Flatpak does;
 - apps that keep a `home` or `host` grant: they can change your files,
-  including shell start-up files;
+  including shell start-up files, and `host`, even read-only, reaches the
+  raw session bus (the report marks it `CHECK`);
 - X11 apps reading each other's input and windows;
 - malicious code in nixpkgs itself: flatnix sandboxes what nixpkgs builds,
   it does not review it;
@@ -344,8 +345,12 @@ Flathub grants `--filesystem=home` or `--socket=x11` can read your home
 directory or log your X11 keystrokes, as it can under Flatpak.
 Some apps keep such a `home` or `host` grant from Flathub:
 `gnome-text-editor`, for example, has `filesystems=host` and can write
-`~/.ssh`. Set `security.flatnix.warnBroadGrants = true` to list them, and
-narrow one as in the [per-app override example](docs/configuration.md#per-app-overrides).
+`~/.ssh`. A writable grant like that, or one of the whole `~/.config`
+or `~/.local`, equals running code outside the sandbox. Set `security.flatnix.warnBroadGrants = true` to list them, or
+`security.flatnix.broadGrantsCheck = "error"` to make each one a build
+error until you narrow or acknowledge it, and narrow one as in the
+[per-app override example](docs/configuration.md#per-app-overrides)
+([security-tradeoffs 4.2](docs/security-tradeoffs.md#42-flathubs-broad-grants-and-warnbroadgrants)).
 
 An app without a Flathub match gets the strict profile:
 `--share=ipc --socket=wayland --socket=fallback-x11 --device=dri`. That is a
@@ -388,6 +393,11 @@ configuration.
 - Built-in excludes: terminal emulators, desktop shells, file managers,
   editors and IDEs, FHS game launchers other than Steam, and admin tools
   (`lib/data/excludes.json`).
+- With `fhs.enable = false`: every `buildFHSEnv` package, Steam included.
+  The modules warn and name each one in the system's, the users' and Home
+  Manager's package lists. To take a single FHS package out of
+  the sandbox, add it to `exclude` instead
+  ([security-tradeoffs.md 7.1](docs/security-tradeoffs.md#71-fhs-packages-their-own-sandbox-options-are-not-applied)).
 - Desktop and system components: bars, shells, notification daemons,
   portal backends and other packages that are part of the session. The
   report lists each one with its evidence.
@@ -417,7 +427,11 @@ Using flatnix:
 - [Desktop integration](docs/desktop-integration.md): background apps,
   autostart, launchers, the `flatpak` shim and theming.
 - [CLI sandboxes](docs/cli-sandbox.md#using-cli-sandboxes): sandboxes for
-  command-line tools and coding agents.
+  command-line tools and coding agents. The project stays writable: files
+  the host runs by itself are read-only when present, and the launcher
+  reports at exit the ones that appeared during the session. Review them
+  before you run git on the host
+  ([trade-offs](docs/security-tradeoffs.md#81-the-project-is-writable-protecthostexecuted)).
 - [Troubleshooting](docs/troubleshooting.md): the report, debugging
   commands, exit codes, effective permissions.
 - [Updates](docs/updates.md): the database's age, permission changes

@@ -131,8 +131,8 @@ model and its invariants.
   from `WAYLAND_SOCKET` into the sandbox, as in Flatpak
   ([trade-off 2.3](security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
 - Broad grants. `filesystems=host` and `host-root` expose the raw session
-  bus and Wayland sockets, as in Flatpak
-  ([below](#filesystemshost-and-host-root)).
+  bus and the compositor, PipeWire and PulseAudio sockets, read-only too,
+  as in Flatpak ([below](#filesystemshost-and-host-root)).
 
 ## Stricter than Flatpak
 
@@ -341,10 +341,12 @@ has the entry.
 
 ### `filesystems=host` and `host-root`
 
-These grants expose the raw session bus and Wayland sockets in your
-runtime directory, as in Flatpak. An app with these permissions is not
-meaningfully sandboxed. flatnix masks only its own and Flatpak's
-bookkeeping directories there.
+These grants expose your runtime directory under `/run/host/root`, as in
+Flatpak: the raw session bus and the compositor's Wayland and IPC, PipeWire
+and PulseAudio sockets. `:ro` does not help, because `connect()` works on
+a read-only bind. An app with these permissions is not meaningfully
+sandboxed, and the report says so with a `CHECK`. flatnix masks only its
+own and Flatpak's bookkeeping directories there.
 [Trade-off 6.2](security-tradeoffs.md#62-filesystemshost-and-host-root)
 has the entry.
 
@@ -362,6 +364,7 @@ flatnix limits what a package can get by declaring it:
     `org.freedesktop.systemd1` on the session bus;
   - the unfiltered `session-bus` and `system-bus` sockets;
   - docker, podman and libvirt sockets;
+  - Hyprland's, sway's, niri's and i3's IPC sockets, read-only ones too;
   - write access to autostart, systemd, D-Bus service, `~/.local/bin` or
     shell and session start-up locations, or to a directory between one of
     them and its base directory (such as `xdg-config/systemd`).
@@ -693,7 +696,7 @@ Abbreviations in the Evidence column:
 | permission diff on update | "New permissions ... Proceed?" | PARTIAL | Upstream, the weekly database pull request lists changed apps for review. For users, activation lists the sandboxes a new generation widens or narrows, `flatnix-permissions-diff` compares any two generations, and an optional evaluation-time baseline (`permissionChanges.baseline`) warns or fails on Flathub permission changes. There is no interactive prompt. | `launcher/src/permdiff.rs`; [updates.md §2](updates.md#2-permission-changes-between-generations); `FP:app/flatpak-cli-transaction.c:1264,1522` |
 | rollback | `update --commit` per ref | BETTER (atomic) | NixOS and Home Manager generations roll back apps, wrappers and the database together. | |
 | payload signatures | GPG on commits and summary | BY DESIGN via Nix | narinfo signatures, `trusted-public-keys`. | [Binary cache](../README.md#binary-cache) |
-| integrity of the Flathub database | not applicable | PARTIAL | Subsummaries are checked against their sha256. `summary.idx.sig` is not GPG-verified. AppStream objects are not checked against their checksum. A person reviews each refresh pull request. | `db/scrape.py:258-328`; [db/README.md](../db/README.md#what-is-verified-and-what-is-not); [trade-off 4.1](security-tradeoffs.md#41-the-flathub-database-trust-model) |
+| integrity of the Flathub database | not applicable | PARTIAL | `summary.idx` is verified against its signature and Flathub's pinned key (`db/flathub.gpg`), and subsummaries against their sha256 in it. AppStream objects are not checked against their checksum. A person reviews each refresh pull request. | `db/scrape.py` (`verify_signature`, `load_subsummary`); [db/README.md](../db/README.md#what-is-verified-and-what-is-not); [trade-off 4.1](security-tradeoffs.md#41-the-flathub-database-trust-model) |
 | freshness | live | PARTIAL | A weekly reviewed snapshot. The report shows its generation date, and evaluation warns when it is more than `databaseMaxAgeDays` (90) days older than nixpkgs. | `modules/wrap.nix` `databaseAgeWith`; [updates.md §1](updates.md#1-database-age) |
 | EOL, eol-rebase | warns, rebases, migrates `~/.var/app` data | EXACT (migration), DIFFERENT (notices, which ID) | A package that ships the old ID keeps it; a package that ships the new ID and declares the old one is a rename (`docs/updates.md` §3). The report shows EOL and rename notices, and on a rename `~/.var/app/<old>` is moved and symlinked at launch. An installed Flatpak of the old ID is left alone. | `launcher/src/run/appdata.rs`; `FP:common/flatpak-run.c:3436-3512` |
 | verified and FLOSS flags | shown by software centres | PARTIAL | Stored, unused. | `db/scrape.py:583` |

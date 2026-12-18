@@ -91,6 +91,10 @@ let
       true
     ]
     [
+      [ "broadGrantsCheck" ]
+      "error"
+    ]
+    [
       [ "databaseMaxAgeDays" ]
       30
     ]
@@ -125,6 +129,13 @@ let
         "readOnlyRoot"
       ]
       false
+    ]
+    [
+      [
+        "hardening"
+        "ioUring"
+      ]
+      "deny"
     ]
     [
       [
@@ -413,6 +424,19 @@ in
         &&
           count lsmWarning
             (hmLandlock { home-manager.users.alice.security.flatnix.landlock = "off"; }).config.warnings == 0
+        # a user's cli entry with its own landlock = require counts
+        &&
+          count lsmWarning
+            (hmLandlock {
+              home-manager.users.alice.security.flatnix = {
+                landlock = "off";
+                cli.tool = {
+                  package = pkgs.writeShellScriptBin "flatnix-hm-lsm-tool" "echo tool";
+                  network = true;
+                  landlock = "require";
+                };
+              };
+            }).config.warnings == 1
       )
       "eval-home-manager-guards: Home Manager Landlock and lsm=: ${
         toString (hmLandlock { }).config.warnings
