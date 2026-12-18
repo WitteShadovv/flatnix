@@ -16,7 +16,14 @@ import os
 import sys
 
 from . import fhs as fhs_mod
-from .context import ContextError, is_valid_app_id, parse_finish_args, x11_policy_conflict
+from .context import (
+    HOST_ROOT_FILESYSTEMS,
+    ContextError,
+    compositor_ipc_filesystem,
+    is_valid_app_id,
+    parse_finish_args,
+    x11_policy_conflict,
+)
 from .wrap import (
     FHS_GLIBC_ETC_MAX,
     FHS_MULTIARCH_LAYER,
@@ -428,6 +435,7 @@ GROUP_KEYS = (
     "escapeGrantsDropped",
     "escapeTrayNamesKept",
     "broadGrants",
+    "hostGrants",
     "multiarch",
     "eol",
     "userHomeGrants",
@@ -658,17 +666,113 @@ def user_home_check(grants):
     time, so every such grant is marked."""
     if not grants:
         return None
+    added = _by_option(grants)
+    return (
+        f"CHECK: writable home grant added by {added}: unsandboxed programs that use"
+        " the same paths read what the sandboxed app writes there (configuration,"
+        " scripts, plugins: a way out of the sandbox); see docs/configuration.md,"
+        " Sharing data with unsandboxed programs"
+    )
+
+
+def _compositor_ipc_grant(grant):
+    """True if a runtimeDirGrants entry (a finish-args filesystem with its
+    mode, or an extraBinds source) is a compositor's IPC socket."""
+    fs = grant.rsplit(":", 1)[0] if grant.endswith((":ro", ":rw", ":create")) else grant
+    if fs == "$XDG_RUNTIME_DIR" or fs.startswith("$XDG_RUNTIME_DIR/"):
+        fs = "xdg-run" + fs[len("$XDG_RUNTIME_DIR") :]
+    return compositor_ipc_filesystem(fs)
+
+
+def _by_option(grants):
+    """`option (grant ...); ...` of [{grant, option}] entries."""
     by_option = {}
     for x in grants:
         by_option.setdefault(x["option"], []).append(x["grant"])
+    return "; ".join(f"{o} ({' '.join(v)})" for o, v in sorted(by_option.items()))
+
+
+def compositor_ipc_check(grants):
+    """The CHECK of the compositor IPC sockets among the runtime-directory
+    grants an apps.<name> entry added (security-tradeoffs.md 4.3: Flathub's
+    own grants of them are dropped), or None."""
+    grants = [x for x in grants or [] if _compositor_ipc_grant(x["grant"])]
+    if not grants:
+        return None
+    added = _by_option(grants)
     return (
-        "CHECK: writable home grant added by {}: unsandboxed programs that use"
-        " the same paths read what the sandboxed app writes there (configuration,"
-        " scripts, plugins: a way out of the sandbox); see docs/configuration.md,"
-        " Sharing data with unsandboxed programs".format(
-            "; ".join(f"{o} ({' '.join(v)})" for o, v in sorted(by_option.items()))
+        f"CHECK: compositor IPC socket: runs programs outside any sandbox; added by {added};"
+        " see docs/configuration.md, Sharing data with unsandboxed programs"
+    )
+
+
+def host_grants_check(grants):
+    """The CHECK of the host and host-root grants of a group, from any
+    layer and in any mode (security-tradeoffs.md 6.2), or None."""
+    if not grants:
+        return None
+    revoke = " ".join(dict.fromkeys("--nofilesystem=" + x.partition(":")[0] for x in grants))
+    one = len(grants) == 1
+    return (
+        "CHECK: not meaningfully sandboxed: {} {} the raw session bus and the compositor,"
+        " PipeWire and PulseAudio sockets in your runtime directory, even read-only;"
+        " replace {} with the directories the app needs: remove {} from"
+        " apps.<name>.permissions if you added {} there, else add {} there, and"
+        " --filesystem=<dir>; see docs/security-tradeoffs.md 6.2".format(
+            " ".join(grants),
+            "reaches" if one else "reach",
+            "it" if one else "them",
+            "it" if one else "them",
+            "it" if one else "them",
+            revoke,
         )
     )
+
+
+def _host_grant(grant):
+    """True if a userHomeGrants/runtimeDirGrants entry is a host or
+    host-root grant (with its mode)."""
+    return grant.partition(":")[0] in HOST_ROOT_FILESYSTEMS
+
+
+def group_host_grants(g):
+    """A group's host and host-root grants: its hostGrants, or for a
+    manifest without them (an older one) those among its broadGrants, so
+    that they are never left without a mark."""
+    host = g.get("hostGrants")
+    if host is None:
+        host = [x for x in g.get("broadGrants") or [] if _host_grant(x)]
+    return host
+
+
+# Whole-home broad grants that are writable: the shell start-up files,
+# autostart and the systemd user directories are in them
+_HOME_BROAD = ("home", "xdg-config", "xdg-data", "~/.config", "~/.local", "~/.local/share")
+
+
+def broad_grant_notes(grants):
+    """The NOTEs of a group's broad Flathub grants (broadGrants) other
+    than host and host-root, which host_grants_check marks: writable
+    whole-home grants and the rest (read-only ones, host-os)."""
+    write, other = [], []
+    for x in grants or []:
+        fs, _sep, mode = x.partition(":")
+        if fs in HOST_ROOT_FILESYSTEMS:
+            continue
+        (write if fs in _HOME_BROAD and mode != "ro" else other).append(x)
+    out = []
+    if write:
+        out.append(
+            "NOTE: write access to your home ({}): can run code outside the sandbox"
+            " (as under Flatpak); narrow it with apps.<name>.permissions if not"
+            " needed".format(" ".join(write))
+        )
+    if other:
+        out.append(
+            "NOTE: broad Flathub filesystem grant: {}; narrow it with"
+            " apps.<name>.permissions if not needed".format(" ".join(other))
+        )
+    return out
 
 
 def runtime_dir_check(grants):
@@ -676,19 +780,16 @@ def runtime_dir_check(grants):
     (docs/configuration.md, "Sharing data with unsandboxed programs"), or
     None. Which socket there belongs to which host service, and what its
     protocol allows, is not known at build time, so every such grant is
-    marked."""
+    marked; compositor IPC sockets get compositor_ipc_check instead."""
+    grants = [x for x in grants or [] if not _compositor_ipc_grant(x["grant"])]
     if not grants:
         return None
-    by_option = {}
-    for x in grants:
-        by_option.setdefault(x["option"], []).append(x["grant"])
+    added = _by_option(grants)
     return (
-        "CHECK: runtime-directory grant added by {}: the app can connect to the"
+        f"CHECK: runtime-directory grant added by {added}: the app can connect to the"
         " host sockets there even read-only; a host service that starts programs"
         " on request (a compositor's IPC socket) is a way out of the sandbox; see"
-        " docs/configuration.md, Sharing data with unsandboxed programs".format(
-            "; ".join(f"{o} ({' '.join(v)})" for o, v in sorted(by_option.items()))
-        )
+        " docs/configuration.md, Sharing data with unsandboxed programs"
     )
 
 
@@ -853,17 +954,24 @@ def _row_lines(r, spawn=None):
                 " and grant that exact name with apps.<name>.permissions"
                 ' ("--own-name=<name>")'.format(" ".join(g["escapeTrayNamesKept"]))
             )
-        if g.get("broadGrants") and not g.get("passthrough"):
-            flags.append(
-                "NOTE: broad Flathub filesystem grant: {}; narrow it with"
-                " apps.<name>.permissions if not needed".format(" ".join(g["broadGrants"]))
-            )
-        home = None if g.get("passthrough") else user_home_check(g.get("userHomeGrants"))
-        if home:
-            flags.append(home)
-        rundir = None if g.get("passthrough") else runtime_dir_check(g.get("runtimeDirGrants"))
-        if rundir:
-            flags.append(rundir)
+        if not g.get("passthrough"):
+            host_grants = group_host_grants(g)
+            host = host_grants_check(host_grants)
+            if host:
+                flags.append(host)
+            flags += broad_grant_notes(g.get("broadGrants"))
+            # a host grant the configuration added is a writable home and a
+            # runtime-directory grant as well: the CHECK above covers it
+            covered = {x.partition(":")[0] for x in host_grants}
+            for c, key in (
+                (user_home_check, "userHomeGrants"),
+                (compositor_ipc_check, "runtimeDirGrants"),
+                (runtime_dir_check, "runtimeDirGrants"),
+            ):
+                grants = g.get(key) or []
+                line = c([x for x in grants if x["grant"].partition(":")[0] not in covered])
+                if line:
+                    flags.append(line)
         if g.get("innerSandboxDisabled"):
             # architecture.md 8.3 / spawn.md 6.4: chromiumSandbox = "disabled"
             flags.append(

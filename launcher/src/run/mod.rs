@@ -669,6 +669,8 @@ struct CliState {
     root_fd: OwnedFd,
     /// `projectReadOnly` (step M), below the project root.
     mounts: Vec<cli::Mount>,
+    /// `protectHostExecuted` paths missing at launch, checked at exit.
+    watch: Option<cli::SessionWatch>,
     /// `TERMINFO_DIRS` inside (read-only store directories).
     terminfo: Vec<String>,
     /// `TERMINFO` inside (a store directory, bound read-only).
@@ -708,16 +710,20 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
     let home = format!("{}/{}", h.home.trim_end_matches('/'), home_rel);
     // fail closed: a path the user wants read-only that cannot be protected
     // refuses the launch
-    let mounts = cli::project_read_only(
-        &project.root,
-        &c.project.read_only,
-        &c.project.read_only_if_present,
-        "projectReadOnly",
-    )
-    .map_err(Error::usage)?;
-    if let Some(n) = cli::unprotected_below(&project.root, &c.project.read_only_if_present) {
+    // protectHostExecuted also below the root, one level (cli.rs below_root)
+    let host_executed = &c.project.read_only_if_present;
+    let below = cli::below_root(&project.root, host_executed);
+    let if_present: Vec<String> = host_executed.iter().cloned().chain(below.entries).collect();
+    let ro = cli::project_read_only(&project.root, &c.project.read_only, &if_present, "projectReadOnly")
+        .map_err(Error::usage)?;
+    if let Some(n) = below.notice {
         crate::error(&n);
     }
+    // what was missing, checked again when the sandbox has exited; the
+    // paths below the root from the scan that chose what to protect
+    let watch = (!host_executed.is_empty())
+        .then(|| cli::SessionWatch::new(&project.root, host_executed, ro.missing, below.present));
+    let mounts = ro.mounts;
     let terminfo = std::env::var("TERMINFO_DIRS")
         .map(|v| cli::terminfo_dirs(&v))
         .unwrap_or_default();
@@ -741,6 +747,7 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
         home,
         home_rel,
         mounts,
+        watch,
         terminfo,
         terminfo_dir,
     })
@@ -762,6 +769,8 @@ pub struct Launch {
     pub spare_outer: bool,
     /// Landlock ruleset the child applies before it execs bwrap.
     pub landlock: Option<landlock::Ruleset>,
+    /// cli mode: what to check when the sandbox has exited.
+    pub watch: Option<cli::SessionWatch>,
 }
 
 /// Output of a dry run.
@@ -828,7 +837,7 @@ fn prepare_full(
     }
     let h = host_info()?;
     // [+] cli mode (docs/cli-sandbox.md): project root (C1), private home.
-    let cli_st = match &cli_cfg {
+    let mut cli_st = match &cli_cfg {
         Some(c) => Some(prepare_cli(c, opts, &h)?),
         None => None,
     };
@@ -2571,6 +2580,8 @@ fn prepare_full(
                 // the relaunch gets the profile's own decision, as a normal
                 // launch of it would (sub.rs does the same)
                 landlock,
+                // a relaunched cli profile is checked at exit as well
+                watch: cli_st.as_mut().and_then(|c| c.watch.take()),
             }),
             Some(rec),
         ));
@@ -2600,6 +2611,7 @@ fn prepare_full(
             cleanup,
             spare_outer: false,
             landlock,
+            watch: cli_st.as_mut().and_then(|c| c.watch.take()),
         }),
         None,
     ))
