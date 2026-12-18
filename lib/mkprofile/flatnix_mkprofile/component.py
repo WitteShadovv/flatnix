@@ -209,6 +209,11 @@ SCRIPT_ASSIGN_RE = re.compile(
     rb"|(?P<dn>" + _BACKEND_NAMES + rb")=[\"']?\$\{(?P=dn):?[-=]"
     rb"|(?P<rn>" + _BACKEND_NAMES + rb")=(?=\S))"
 )
+# A shell comment: `#` at the start of a word, to the end of the line.
+# A `#` after a space inside a quoted string looks like one too, and the
+# rest of that line is then not read (generated wrappers quote no such
+# text).
+SCRIPT_COMMENT_RE = re.compile(rb"(?m)(?:^|(?<=[ \t;&|(]))#[^\n]*")
 SCRIPT_UNSET_RE = re.compile(
     rb"(?m)(?:^|(?<=[;&|(]))[ \t]*unset[ \t]+(?:-v[ \t]+)?((?:[A-Za-z_][A-Za-z0-9_]*[ \t]*)+)"
 )
@@ -1242,10 +1247,12 @@ def wrapper_backend_env(data, script):
     already has stays), or None: unset, or set to a value the build cannot
     know (an expansion). A script's assignments and unsets
     (SCRIPT_ASSIGN_RE, SCRIPT_UNSET_RE) count in the order of the text,
-    also in a branch of a conditional; a binary wrapper's come from the
+    also in a branch of a conditional, but not in a comment; a binary wrapper's come from the
     makeCWrapper command it embeds (CWRAPPER_SET_RE)."""
     out = []
     if script:
+        # comments say nothing (SCRIPT_COMMENT_RE); same length keeps offsets
+        data = SCRIPT_COMMENT_RE.sub(lambda m: b" " * len(m.group()), data)
         for m in SCRIPT_ASSIGN_RE.finditer(data):
             if m.group("n"):
                 value = next((v for v in m.group("q", "dq", "b") if v is not None), b"")

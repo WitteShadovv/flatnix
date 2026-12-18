@@ -476,7 +476,7 @@ A default alone does not count. The launcher passes the host's
 environment as Flatpak does, so a value set in the session
 (`QT_QPA_PLATFORM=wayland` on many wlroots setups) wins over it, and the
 build cannot know the session. An assignment in a branch of a conditional
-counts as if it were unconditional.
+counts as if it were unconditional; one in a comment does not count.
 
 Programs that select the backend in their own code
 (`gdk_set_allowed_backends()`, `SDL_SetHint()`), from a file they read, or
