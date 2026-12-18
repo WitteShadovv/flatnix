@@ -790,6 +790,21 @@ Hardening against hostile packages:
   `monitor` directory and `pkcs11-flatpak-<pid>` socket.
 - Key files merge repeated groups as GKeyFile does. Rewritten desktop
   files are read back and must start the launcher in every `Exec`.
+- The other launch points of a sandboxed package fail closed: KDE service
+  menus, file-manager actions, contractor files and, newly covered,
+  kglobalaccel components (`share/kglobalaccel`). Only actions whose `Exec`
+  starts the app stay, rewritten through the launcher; other actions are
+  removed and listed in `match.dropped`, and a file with no action left is
+  not exported. Each format keeps only its display and match keys, so
+  `X-KDE-ShowIfDBusCall`, `X-KDE-SubstituteUID`, `ShowIfTrue`, `ExecuteAs`
+  and kglobalaccel's default shortcuts are dropped
+  ([architecture.md §5.4.1](docs/architecture.md#541-export-sanitisation-flatpaks-export-rules)).
+- Vulkan layer and driver manifests (`share/vulkan/{implicit_layer.d,explicit_layer.d,icd.d}`,
+  `etc/xdg/vulkan`), KWin scripts and effects (`share/kwin`,
+  `share/kwin-wayland`, `share/kwin-x11`) and Plasma packages
+  (`share/plasma`) of a sandboxed package are not exported: host programs
+  load them from every profile
+  ([security-tradeoffs.md §9](docs/security-tradeoffs.md#9-smaller-trade-offs)).
 - User units follow systemd's own line rules and a directive allowlist.
   Drop-ins are allowed only for the group's own units (no prefix or
   type-wide drop-ins, no in-package links naming another unit's drop-in

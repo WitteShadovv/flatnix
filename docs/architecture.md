@@ -1166,9 +1166,18 @@ symlink is replaced by the file).
   `lib/{ladspa,lv2,dssi,vst,vst3,lxvst,clap}`, `lib/mozilla/{plugins,pkcs11-modules}`),
   file-manager and shell extensions (`lib/nautilus`, `share/nautilus-python`,
   `share/gnome-shell/extensions`), `share/p11-kit/modules`,
-  `share/ibus/component`, systemd user generators and `environment.d`.
-  Files of excluded or passthrough members of an aggregate stay. Each
-  removed tree is listed in `swept` and `match.dropped`.
+  `share/ibus/component`, systemd user generators and `environment.d`,
+  Vulkan layer and driver manifests
+  (`share/vulkan/{implicit_layer.d,explicit_layer.d,icd.d}`,
+  `etc/xdg/vulkan`: the Vulkan loader reads them from `XDG_DATA_DIRS` and
+  `XDG_CONFIG_DIRS` and loads the library each one names into every Vulkan
+  program; an implicit layer or a driver needs no opt-in), KWin scripts
+  and effects (`share/kwin`, `share/kwin-wayland`, `share/kwin-x11`) and
+  Plasma packages (`share/plasma`: widgets, look-and-feel and shell
+  packages, run by the Plasma shell). Other files under `share/vulkan`
+  (the registry) stay. Files of excluded or passthrough members of an
+  aggregate stay. Each removed tree is listed in `swept` and
+  `match.dropped`.
 * **Autostart** (`etc/xdg/autostart/*.desktop`): rewritten like desktop
   files, without an alias.
 * **Key-file parsing** follows GKeyFile: a repeated group header
@@ -1178,9 +1187,22 @@ symlink is replaced by the file).
   must start the launcher, else the file is removed. So a second
   `[Desktop Entry]` group cannot keep an unwrapped `Exec` that GLib would
   run.
-* **Other launch points**: KDE service menus,
-  file-manager actions and contractor files are rewritten through the
-  launcher. A final fail-closed sweep over small text files in `share/`,
+* **Other launch points**: KDE service menus (`share/kio/servicemenus`,
+  `share/kservices{5,6}/ServiceMenus`), file-manager actions
+  (`share/file-manager/actions`), contractor files (`share/contractor`)
+  and kglobalaccel components (`share/kglobalaccel`, whose `Exec`
+  kglobalacceld runs on a global shortcut). A sandboxed package's own file
+  fails closed. It keeps only the keys of its format (5.4.1). Each action
+  whose `Exec` starts one of the group's programs is routed through the
+  launcher with file forwarding. Every other action is removed, together
+  with its name in `Actions=` or `Profiles=`, and listed in
+  `match.dropped` ("launch action removed: Exec does not start
+  `<appId>`"). The file is removed when no action is left, or when its own
+  `Exec` (contractor, kglobalaccel) does not start the app. The result is
+  read back, and every `Exec` must start the launcher. A file of a member
+  that is not sandboxed (a symlinkJoin member with an action that starts
+  the group's program) keeps its other actions; only the actions that
+  start the group's programs are rewritten. A final fail-closed sweep over small text files in `share/`,
   `etc/` and `lib/**/native-messaging-hosts` removes anything with an
   `Exec*=`/`TryExec=` line that names a sandboxed group's store path (e.g.
   thumbnailers with an absolute `Exec`). Browser native-messaging manifests
@@ -1211,7 +1233,7 @@ change is logged in the build log and listed in the manifest's `exports`
 also in the profile's `match.dropped` (and so in the report).
 
 * **Strict key-file parsing.** Desktop entries, D-Bus service files,
-  search providers and KRunner plugins are parsed with GKeyFile's rules
+  search providers, KRunner plugins and the other launch points are parsed with GKeyFile's rules
   (lines end at `\n` or `\r\n` only, leading whitespace is skipped also
   before a `[group]` header, a repeated group is merged, the last of
   repeated keys wins) and written back in one canonical form (one group per
@@ -1301,11 +1323,39 @@ also in the profile's `match.dropped` (and so in the report).
   (`<name>.*` only for a subtree the app owns). Other plugins and files
   are removed.
 
-Not covered: the other launch points (KDE service menus, file-manager
-actions, contractor files; Flatpak exports none of them) are rewritten
-through the launcher but not key-filtered, and icons and metainfo are
-mirrored without an app-ID name filter (desktop IDs are kept on purpose,
-5.4).
+* **Other launch points** (5.4; Flatpak exports none of them): service
+  menus, file-manager actions, contractor files and kglobalaccel
+  components are parsed like desktop entries and keep the keys
+  `exports.py` `LAUNCH_FORMATS` lists for their format; other groups are
+  dropped.
+  - KDE service menus keep their display and match keys (`Type`, `Name`,
+    `GenericName`, `Comment`, `Icon`, `MimeType`, `Actions`,
+    `ServiceTypes`, `X-KDE-ServiceTypes`, `ExcludeServiceTypes`,
+    `X-KDE-Submenu`, `X-KDE-Priority`, `X-KDE-Protocol`,
+    `X-KDE-Protocols`, the `X-KDE-*NumberOfUrls` keys and a few more) and
+    their restrictions (`X-KDE-AuthorizeAction`, `X-KDE-Require`,
+    `TryExec`, `OnlyShowIn`, `NotShowIn`). `[Desktop Action *]` keeps
+    `Name`, `Icon`, `Exec`, `TryExec` and `NoDisplay`.
+  - File-manager actions keep their display keys, `Profiles`, `ItemsList`
+    and match conditions (`MimeTypes`, `Basenames`, `Matchcase`,
+    `Folders`, `Schemes`, `Capabilities`, `SelectionCount`, `TryExec`,
+    `OnlyShowIn`, `NotShowIn`). `[X-Action-Profile *]` keeps `Name`,
+    `Exec` and the match conditions.
+  - Contractor files keep `Name`, `Description`, `Icon`, `MimeType`,
+    `Exec` and `MaxFileSize`.
+  - kglobalaccel components are sanitised as desktop entries.
+  - Dropped are, for example, `X-KDE-ShowIfDBusCall` (file managers built
+    on KDE Frameworks 5 call that D-Bus method on the host bus, with the
+    selected files, each time they show the menu), `X-KDE-ShowIfRunning`,
+    `X-KDE-SubstituteUID` and `X-KDE-Username` (run the action as another
+    user), the file-manager actions' `ShowIfTrue` (a command run each time
+    the menu is shown), `ShowIfRegistered`, `ShowIfRunning`, `ExecuteAs`
+    and `Path`, an `Exec` in a service menu's `[Desktop Entry]`, and
+    kglobalaccel's `X-KDE-Shortcuts` (the default global shortcut, which
+    desktop entries lose too).
+
+Not covered: icons and metainfo are mirrored without an app-ID name
+filter (desktop IDs are kept on purpose, 5.4).
 
 **Trade-offs** (no option; the opt-out for an app that needs a dropped
 key is to leave it unsandboxed with `exclude` or `apps.<name>.enable =
@@ -1322,6 +1372,7 @@ false`, which also gives up the sandbox):
 | MIME `<magic>` removed, glob weight 5, generated database removed (as Flatpak); `<root-XML>` and `<treemagic>` removed too (stricter) | an app takes over detection of other file types (for example makes HTML or PDF files open in it) | on | apps defining new types that need content sniffing or XML root matching: their files are recognised by name pattern only | keep it | `test_mime_rewrite`, `test_mime_refused`, `ExportPlan.test_mime` |
 | search providers `DefaultDisabled=true`, own `DesktopId` and `BusName` | every shell search sends the typed text to the app | on | GNOME users: enable the app in Settings, Search (once) | keep it, as Flatpak | `test_search_provider`, `ExportPlan.test_search_providers` |
 | KRunner plugin name and service filter | KRunner sends every query to a name the package picked, or the plugin shadows another one | on | KDE users of apps whose plugin file is not named after the app ID or an owned name: no KRunner plugin; enable kept plugins in KRunner's settings if they are off | keep it, as Flatpak | `ExportPlan.test_krunner` |
+| other launch points: key allowlist per format, only actions that start the app, file removed when none is left | a service menu or file-manager action runs a host command next to the app's own action (`Exec=sh -c ...`), runs it as another user, or makes the file manager call D-Bus or run a command each time it shows the menu; a kglobalaccel component runs a host command on a global shortcut | on | packages whose menus run programs other than the app: those actions are gone (`match.dropped` names each); kglobalaccel components of sandboxed apps have no default shortcut (assign one in System Settings, Shortcuts) | keep it; Flatpak exports none of these files | `ExportPlan.test_service_menu_keeps_only_attributed_actions`, `test_service_menu_without_attributed_action_is_removed`, `test_contractor_and_file_manager_actions`, `test_kglobalaccel_component`; lib check `export-sanitisation` |
 | strict parsing, malformed files removed | a file read one way by flatnix and another way by the host | on | packages with malformed key files or MIME XML (rare): that file is missing | keep it; report the malformed file upstream | `test_parser_differentials`, `test_malformed_refused` |
 
 ### 5.5 Propagated user-env packages

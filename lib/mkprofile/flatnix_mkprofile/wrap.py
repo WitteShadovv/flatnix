@@ -41,7 +41,7 @@ from .context import (
     x11_fallback_applies,
     x11_grants,
 )
-from .keyfile import ExecParseError, KeyFile, join_exec, parse_exec
+from .keyfile import ExecParseError, KeyFile, escape, join_exec, parse_exec
 
 # Profile options.spawn values (docs/spawn.md 5.1). The value comes only
 # from apps.<name>.spawn or the global default, never from the app ID: Flatpak
@@ -74,9 +74,12 @@ UNIT_HARMLESS_DIRS = ("/run/current-system/sw/bin/", "/bin/", "/usr/bin/")
 # Code that unsandboxed host programs load or source from every profile:
 # shell start-up and completion scripts, toolkit/media/audio plugin
 # directories, desktop-shell extensions, PKCS#11 modules, input-method
-# components, systemd user generators. Flatpak exports none of these; for a
-# sandboxed group they are removed from the wrapper (the app itself runs from
-# its original store paths and keeps them).
+# components, systemd user generators, Vulkan layers and drivers (the
+# Vulkan loader reads their manifests from XDG_DATA_DIRS and
+# XDG_CONFIG_DIRS and loads the library they name into every Vulkan
+# program), KWin scripts and effects, Plasma packages. Flatpak exports none
+# of these; for a sandboxed group they are removed from the wrapper (the
+# app itself runs from its original store paths and keeps them).
 HOST_LOADED_TREES = (
     "share/fish",
     "share/bash-completion",
@@ -111,6 +114,14 @@ HOST_LOADED_TREES = (
     "lib/systemd/user-environment-generators",
     "lib/environment.d",
     "share/environment.d",
+    "share/vulkan/implicit_layer.d",
+    "share/vulkan/explicit_layer.d",
+    "share/vulkan/icd.d",
+    "etc/xdg/vulkan",
+    "share/kwin",
+    "share/kwin-wayland",
+    "share/kwin-x11",
+    "share/plasma",
 )
 # Prefixes of further host-loaded trees (Qt plugins: lib/qt-5.15.x, lib/qt-6).
 HOST_LOADED_PREFIXES = ("lib/qt-",)
@@ -189,16 +200,29 @@ MANIFEST_REL = "nix-support/flatnix-manifest.json"
 LAUNCHER_RE = re.compile(r"^/nix/store/[0-9a-df-np-sv-z]{32}-flatnix-run[^/]*/bin/flatnix-run\Z")
 LAUNCH_SCRIPT_RE = re.compile(r'^#!/nix/store/\S+\nexec (\S+) --profile (\S+) -- .+ "\$@"\n\Z')
 # Other files through which host programs start an app's executables
-# (architecture.md 5.5 only names desktop/D-Bus/systemd/autostart).
-# Key-file based: rewritten through the launcher (file forwarding), or
-# removed when the command cannot be attributed to a sandboxed group.
+# (architecture.md 5.4.1): file-manager service menus and actions,
+# contractor, kglobalaccel components (kglobalacceld runs their Exec on a
+# global shortcut). Key-file based: a sandboxed package's file keeps the
+# keys of its format (exports.LAUNCH_FORMATS) and only the actions that
+# start the app, rewritten through the launcher (file forwarding); it is
+# removed when no action is left (rewrite_launchfile).
 EXTRA_KEYFILE_DIRS = (
     ("share/kio/servicemenus", ".desktop"),
     ("share/kservices5/ServiceMenus", ".desktop"),
     ("share/kservices6/ServiceMenus", ".desktop"),
     ("share/file-manager/actions", ".desktop"),
     ("share/contractor", ".contract"),
+    ("share/kglobalaccel", ".desktop"),
 )
+# the exports.LAUNCH_FORMATS entry of each EXTRA_KEYFILE_DIRS directory
+EXTRA_KEYFILE_FORMATS = {
+    "share/kio/servicemenus": "kio",
+    "share/kservices5/ServiceMenus": "kio",
+    "share/kservices6/ServiceMenus": "kio",
+    "share/file-manager/actions": "fma",
+    "share/contractor": "contractor",
+    "share/kglobalaccel": "desktop",
+}
 # share/thumbnailers/*.thumbnailer is left to the sweep: a thumbnailer whose
 # Exec names a sandboxed group's store path is removed (Flatpak does not
 # export thumbnailers either; host thumbnailers run them inside their own
@@ -3332,16 +3356,17 @@ class Plan:
         return new
 
     def plan_launchfiles(self, g):
-        """Other launch points (file-manager service menus, contractor)."""
+        """Other launch points (file-manager service menus and actions,
+        contractor, kglobalaccel)."""
         for it in g.launchfiles:
+            it.export_notes, it.dropped_actions = [], []
             try:
                 kf = self.rewrite_launchfile(g, it)
-            except (ExecParseError, BuildError) as e:
-                kf = None
-                why = str(e)
-            else:
-                why = f"no Exec could be attributed to {g.app_id}"
+            except (ExecParseError, BuildError, exports_mod.ExportError) as e:
+                self._export_remove(g, it.output, it.rel, f"launch file removed: {e}")
+                continue
             if kf is None:
+                why = f"no Exec could be attributed to {g.app_id}"
                 log(f"{it.rel}: removing launch file: {why}")
                 self.add_remove(it.output, it.rel)
                 g.dropped.append(
@@ -3351,45 +3376,122 @@ class Plan:
                         "reason": f"launch file removed: {why}",
                     }
                 )
-            elif kf is not False:
+                continue
+            for grp in it.dropped_actions:
+                log(f"{it.rel}: removing [{grp}]: Exec does not start {g.app_id}")
+                g.dropped.append(
+                    {
+                        "kind": "other",
+                        "value": f"{it.rel} [{grp}]",
+                        "reason": f"launch action removed: Exec does not start {g.app_id}",
+                    }
+                )
+            if kf is not False:
                 self.add_write(it.output, it.rel, kf.to_text())
+                self._export_note(g, it.output, it.rel, it.export_notes)
+
+    def _launch_exec_ours(self, g, roots, ex, argv):
+        """True if Exec `ex` (parsed: `argv`) starts one of the group's
+        programs."""
+        _prog, tgt = self.exec_target(argv)
+        i0 = env_prog_index(argv)
+        return (
+            (
+                tgt is not None
+                and store_root(os.path.realpath(tgt) if os.path.exists(tgt) else tgt) in roots
+            )
+            or (tgt is not None and self.owner_of(tgt) in g.owners)
+            or mentions(ex, roots)
+            or (i0 is not None and argv[i0] in g.binaries)
+        )
 
     def rewrite_launchfile(self, g, it):
-        """Key files with Exec= run by host programs (Dolphin service menus,
-        file-manager actions, contractor). Exec lines that start one of the
-        group's programs go through the launcher; returns False if nothing
-        refers to the group."""
+        """Key files with Exec= run by host programs (EXTRA_KEYFILE_DIRS).
+
+        A sandboxed package's own file fails closed: it keeps the keys of
+        its format (exports.LAUNCH_FORMATS), every action whose Exec starts
+        one of the group's programs goes through the launcher, every other
+        action is removed (listed in it.dropped_actions), and BuildError is
+        raised when no action is left or the file's own Exec does not start
+        the app.
+
+        A file of a package that is not sandboxed (a member of a
+        symlinkJoin or buildEnv whose action starts the group's program) is
+        left as it is but for the actions that start the group's programs;
+        returns False when nothing refers to the group."""
         if it.kf is None:
             return None
-        kf = KeyFile(it.kf.to_text())
         roots = self.group_roots(g)
-        changed = False
+        if self._export_group(it.path) is None:
+            kf = KeyFile(it.kf.to_text())
+            changed = False
+            for grp in kf.group_names():
+                ex = kf.get(grp, "Exec")
+                if not ex:
+                    continue
+                argv = parse_exec(ex)
+                if not self._launch_exec_ours(g, roots, ex, argv):
+                    continue
+                kf.set(grp, "Exec", join_exec(self.launcher_argv(g, argv)))
+                changed = True
+            for grp in kf.group_names():
+                te = kf.get(grp, "TryExec")
+                if te is not None and mentions(te, roots):
+                    kf.remove(grp, "TryExec")
+                    changed = True
+            return kf if changed else False
+        fmt = next(f for d, f in EXTRA_KEYFILE_FORMATS.items() if it.rel.startswith(d + "/"))
+        spec = exports_mod.LAUNCH_FORMATS[fmt]
+        text, it.export_notes = exports_mod.sanitise_launchfile(self.read_export(it.path), fmt)
+        kf = KeyFile(text)
+        main, prefix = spec["main"], spec["action_prefix"]
+        started = 0
+        removed = []
         for grp in kf.group_names():
-            ex = kf.get(grp, "Exec")
-            if not ex:
+            if grp == main:
+                if not spec["main_exec"]:
+                    continue
+            elif not (prefix and grp.startswith(prefix)):
                 continue
-            argv = parse_exec(ex)
-            _prog, tgt = self.exec_target(argv)
-            i0 = env_prog_index(argv)
-            ours = (
-                (
-                    tgt is not None
-                    and store_root(os.path.realpath(tgt) if os.path.exists(tgt) else tgt) in roots
-                )
-                or (tgt is not None and self.owner_of(tgt) in g.owners)
-                or mentions(ex, roots)
-                or (i0 is not None and argv[i0] in g.binaries)
-            )
+            ex = kf.get(grp, "Exec")
+            if ex is None:
+                continue
+            try:
+                argv = parse_exec(ex)
+                ours = self._launch_exec_ours(g, roots, ex, argv)
+            except ExecParseError:
+                ours = False
             if not ours:
+                if grp == main:
+                    raise BuildError(f"[{grp}] Exec does not start {g.app_id}")
+                removed.append(grp)
                 continue
             kf.set(grp, "Exec", join_exec(self.launcher_argv(g, argv)))
-            changed = True
-        for grp in kf.group_names():
             te = kf.get(grp, "TryExec")
             if te is not None and mentions(te, roots):
                 kf.remove(grp, "TryExec")
-                changed = True
-        return kf if changed else False
+            started += 1
+        for grp in removed:
+            kf.remove_group(grp)
+        if removed and spec["list_key"]:
+            gone = {grp[len(prefix) :] for grp in removed}
+            items = [a for a in kf.get_list(main, spec["list_key"]) if a and a not in gone]
+            kf.set_raw(
+                main,
+                spec["list_key"],
+                "".join(escape(a).replace(";", "\\;") + ";" for a in items),
+            )
+        it.dropped_actions = removed
+        if not started:
+            raise BuildError(f"no action starts {g.app_id}")
+        # Read the result back as a host program would: every Exec left
+        # must start the launcher.
+        check = KeyFile(kf.to_text())
+        for grp in check.group_names():
+            ex = check.get(grp, "Exec")
+            if ex is not None and parse_exec(ex)[:2] != [self.launcher, "--profile"]:
+                raise BuildError(f"[{grp}] Exec does not start the launcher after rewriting")
+        return kf
 
     def rewrite_desktop(self, g, it, exported_names):
         # Flatpak's key allowlist first (architecture.md 5.4.1); TryExec is

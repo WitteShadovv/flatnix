@@ -54,10 +54,10 @@ confines more. Flatpak is stronger in these places:
   ([What stays unsandboxed](#what-stays-unsandboxed)).
 - **Export filtering.** flatnix applies Flatpak's key allowlists, MIME
   rewriting and search-provider rules. It does not filter exported icons,
-  MIME packages and metainfo by app-ID prefix. It rewrites other launch
-  points (KDE service menus, file-manager actions, contractor files)
-  through the launcher but does not key-filter them; Flatpak exports none
-  of them.
+  MIME packages and metainfo by app-ID prefix. It exports other launch
+  points (KDE service menus, file-manager actions, contractor files,
+  kglobalaccel components), key-filtered and with only the actions that
+  start the app; Flatpak exports none of them.
 - **Spawn next to a system Flatpak.** With `services.flatpak.enable`,
   Spawn for flatnix apps is off unless you set
   `spawn.interceptFlatpakPortal`. Without Spawn, Chromium's own sandbox
@@ -653,7 +653,7 @@ Abbreviations in the Evidence column:
 | export name filter (app-ID prefix) | yes | PARTIAL | Desktop IDs are kept so that favourites keep working. Icons, MIME packages and metainfo are mirrored without a name filter. Every shipped Exec still runs sandboxed. | arch §5.4; `wrap.py:140-151` |
 | MIME package sanitisation | `rewrite_mime_xml` drops `<magic>` and forces glob weight 5 | HAVE (slightly stricter) | Also drops `<root-XML>`, `<treemagic>`, `<magic-deleteall/>`, `<glob-deleteall/>`, foreign elements and DTDs; the generated database is not exported. | arch §5.4.1; `mkp/exports.py`; `FP:common/flatpak-dir.c:8560-8615` |
 | search providers, KRunner plugins | `DefaultDisabled=true` forced for GNOME Shell search providers; KRunner D-Bus plugins filtered by name prefix and a key allowlist | HAVE (slightly stricter) | Search providers must also name one of the app's desktop IDs and a bus name it may own. KRunner plugins may also be named after an owned name, lose `Exec`, and must point at a bus name the app may own. | arch §5.4.1; `mkp/exports.py`; `FP:common/flatpak-dir.c:8500-8550,9098-9104`; `FP:common/flatpak-context.c:4380-4387` |
-| other launch points (KDE service menus, file-manager actions, contractor files) | not exported | PARTIAL | Rewritten through the launcher, but not key-filtered. | arch §5.4.1; [trade-off 9](security-tradeoffs.md#9-smaller-trade-offs) |
+| other launch points (KDE service menus, file-manager actions, contractor files, kglobalaccel components) | not exported | PARTIAL | Exported key-filtered; only actions that start the app stay, rewritten through the launcher. | arch §5.4.1; [trade-off 9](security-tradeoffs.md#9-smaller-trade-offs) |
 | D-Bus session services | `<appId>`, `<appId>.*` | HAVE (slightly wider) | Also names the context may own. Exec goes through the launcher. | `wrap.py:1627-1656`; `vm-sandbox` |
 | systemd user units, package autostart | not exported | NOT APPLICABLE (made safe) | Units and autostart entries are rewritten through the launcher; `.wants` links are dropped. | arch §5.4; `vm-basic` |
 | shell, plugin and extension code | not exported | HAVE | Swept and listed. | arch §5.4; `vm-basic` |
@@ -742,7 +742,7 @@ Abbreviations in the Evidence column:
 | host-escape grants in metadata | honoured | named grants stripped and reported as `CHECK`; read-write `home`, `host` and whole `xdg-config` or `xdg-data` kept and reported | flatnix stricter for named grants only |
 | override files | grant and restrict | Flatpak's files restrict only; runtime overrides hardened and opt-in; a malformed or unreadable file aborts the launch | flatnix stricter |
 | app identity | bound to a GPG-signed remote | heuristic, with a same-ID refusal | Flatpak stronger |
-| exported desktop and service files | key allowlist, name prefix, MIME rewrite, `DefaultDisabled` search providers | Flatpak's key allowlists, MIME rewrite and search-provider rules; no name-prefix filter for icons, MIME and metainfo; other launch points rewritten but not key-filtered; units, scripts and plugins neutralised | Flatpak stronger on name filtering; otherwise at parity or stricter |
+| exported desktop and service files | key allowlist, name prefix, MIME rewrite, `DefaultDisabled` search providers | Flatpak's key allowlists, MIME rewrite and search-provider rules; no name-prefix filter for icons, MIME and metainfo; other launch points exported key-filtered, with only the actions that start the app; units, scripts and plugins neutralised | Flatpak stronger on name filtering; otherwise at parity or stricter |
 | sub-sandboxes (Spawn, zypak) | every app | per-app access (default `none`); off next to a system Flatpak unless intercepted | identical where Spawn is available; flatnix stricter per app |
 | game launchers, FHS environments | Flathub builds are ordinary sandboxed apps; Steam games use Spawn sub-sandboxes | Steam sandboxed in FHS mode with Spawn relaunches; other FHS game launchers excluded and unsandboxed | Flatpak stronger for launchers other than Steam |
 | what is sandboxed | everything installed as a Flatpak | declared packages only; imperative Nix installs bypass | Flatpak stronger |
