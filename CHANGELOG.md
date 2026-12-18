@@ -864,8 +864,10 @@ Hardening against hostile packages:
   whatever the root has. `.git/commondir` is on the default list. When the
   sandbox exits, the launcher prints one line for each protected path that
   was missing at launch and appeared while the tool ran, or that it can no
-  longer check, and for each new repository or `.envrc` directly below the
-  root. Names in these lines have their control characters escaped. Each
+  longer check, and for each new `.git` or `.envrc` directly below the
+  root. A project root that cannot be listed refuses the launch and is
+  named at exit. Names in these lines and in the refusals have their
+  control characters escaped. Each
   covered directory is a mount point, so `git mv` between two of them
   fails with `EXDEV`
   ([security-tradeoffs.md 8.1](docs/security-tradeoffs.md#81-the-project-is-writable-protecthostexecuted)).
