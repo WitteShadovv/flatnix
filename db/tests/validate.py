@@ -130,6 +130,13 @@ def verdict(diffs, commit_differs, allow_stale):
     return "FAIL"
 
 
+def too_many_stale(skipped, total):
+    """A few apps update between the scrape and this check. More than a
+    tenth of them (at least 4) means the commits do not line up at all, and
+    nothing was really compared."""
+    return skipped > max(3, total // 10)
+
+
 _FLATPAK_ESCAPE = re.compile(r"\\(\\|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8})")
 
 
@@ -510,9 +517,7 @@ def main():
                 )
             )
     print(f"# {len(apps):d} apps checked, {failures:d} failures, {stale:d} with differing commit")
-    # A few apps update between the scrape and this check. Many more means
-    # the commits do not line up at all, and nothing was really compared.
-    if skipped > max(3, len(apps) // 10):
+    if too_many_stale(skipped, len(apps)):
         print(f"FAIL {skipped:d} of {len(apps):d} apps not compared (STALE): too many")
         failures += 1
     return 1 if failures else 0

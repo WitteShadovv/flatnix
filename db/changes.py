@@ -10,8 +10,9 @@ PREV_DIR and NEW_DIR hold flathub-permissions.json and desktop-id-index.json
 (a missing file counts as empty). The weekly workflow
 (.github/workflows/db-update.yml) prints `summary` into the pull request;
 update.sh --validate runs tests/validate.py on every `targets` line, on top
-of its fixed and random sample. Both use diff() below, so the apps a person
-is asked to review are among the ones flatpak confirmed.
+of its fixed and random sample. Every app that `summary` lists as added or
+with changed permissions is among the `targets`, so the apps a person is
+asked to review are among the ones flatpak confirmed.
 """
 
 import json
@@ -55,17 +56,26 @@ def diff(old, new):
     }
 
 
+def _fields(entry):
+    """An entry without what tells where it was built: commits and arches
+    (an arch gained has a new commit there)."""
+    return {k: v for k, v in entry.items() if k not in ("commits", "arches")}
+
+
 def validation_targets(old, new):
-    """Sorted (arch, appid) pairs to cross-check with flatpak: an added app
-    or one whose permissions changed on each of its arches, an app whose
-    commit changed on the arches where it changed (or that it gained)."""
-    d = diff(old, new)
+    """Sorted (arch, appid) pairs to cross-check with flatpak: an added app,
+    or one with any field other than its commits and arches changed (permissions, but
+    also runtime, extensions, end of life, subset membership, or what a
+    changed scraper reads), on each of its arches; an app whose commit
+    alone changed, on the arches where it changed (or that it gained)."""
     out = set()
-    for a in d["added"] + d["permissionsChanged"]:
-        out.update((arch, a) for arch in new[a].get("arches") or [])
-    for a in d["commitChanged"]:
-        oc, nc = old[a].get("commits") or {}, new[a].get("commits") or {}
-        out.update((arch, a) for arch in new[a].get("arches") or [] if oc.get(arch) != nc.get(arch))
+    for a, e in new.items():
+        arches = e.get("arches") or []
+        if a not in old or _fields(old[a]) != _fields(e):
+            out.update((arch, a) for arch in arches)
+            continue
+        oc, nc = old[a].get("commits") or {}, e.get("commits") or {}
+        out.update((arch, a) for arch in arches if oc.get(arch) != nc.get(arch))
     return sorted(out)
 
 

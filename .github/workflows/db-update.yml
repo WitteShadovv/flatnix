@@ -35,6 +35,19 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Fails from 60 days before the pinned copy of Flathub's key expires, so
+  # the pin is updated before the refresh starts failing (db/README.md,
+  # "The signing key"). It reads only the checked-in key.
+  pinned-key:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: development
+          persist-credentials: false
+      - name: Check the pinned key's expiry
+        run: python3 -I -B db/scrape.py --check-key-expiry 60
+
   propose:
     runs-on: ubuntu-24.04
     permissions:

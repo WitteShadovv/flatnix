@@ -23,7 +23,8 @@ signature file (summary.idx.sig, an a{sv} whose "ostree.gpgsigs" holds the
 OpenPGP signatures) with gpgv and Flathub's key pinned in flathub.gpg
 (FLATHUB_KEY_FINGERPRINT). Without a valid signature by that key, or with a
 signature older than the previous database's, nothing is written. The
-legacy summary is verified the same way (summary.sig).
+legacy summary is verified the same way (summary.sig). --check-key-expiry
+only checks that the pinned key does not expire within DAYS days.
 
 Desktop-file / metainfo IDs come from the appstream2/<arch> OSTree branch
 (one commit object, one dirtree object, one ~12 MB compressed appstream.xml).
@@ -35,6 +36,7 @@ Usage:
   scrape.py [--out-dir DIR] [--prev-dir DIR] [--arch x86_64 --arch aarch64]
             [--cache-dir DIR] [--no-appstream] [--no-subsets] [--legacy-summary]
             [--min-apps N] [--indent N] [--keyring FILE --key-fingerprint FPR]
+  scrape.py --check-key-expiry DAYS [--keyring FILE]
 
 Exit status is non-zero (and nothing is written) if the summary's signature
 does not verify, a requested arch is not available, fewer than --min-apps
@@ -80,6 +82,7 @@ SCHEMA_VERSION = 2
 FLATHUB_KEYRING = os.path.join(os.path.dirname(os.path.abspath(__file__)), "flathub.gpg")
 FLATHUB_KEY_FINGERPRINT = "6E5C05D979C76DAF93C081354184DD4D907A7CAE"  # pragma: allowlist secret
 SIG_T = "a{sv}"
+_TIME_FMT = "%Y-%m-%dT%H:%M:%SZ"
 
 # --------------------------------------------------------------------------
 # HTTP with optional on-disk cache
@@ -370,6 +373,19 @@ class SignatureError(ScrapeError):
     pinned key."""
 
 
+class BadSignatureError(SignatureError):
+    """A signature does not match the data (BADSIG)."""
+
+
+def gpg_time(ts):
+    """A time in GnuPG's status output: seconds since the epoch, or ISO 8601
+    in its basic form (20261218T150327, UTC) when it contains a "T"."""
+    if "T" in ts:
+        t = datetime.datetime.strptime(ts, "%Y%m%dT%H%M%S").replace(tzinfo=datetime.UTC)
+        return int(t.timestamp())
+    return int(ts)
+
+
 # gpgv status keywords that make a signature unusable
 _SIG_FAILURES = ("BADSIG", "ERRSIG", "EXPSIG", "EXPKEYSIG", "REVKEYSIG", "NO_PUBKEY")
 
@@ -433,7 +449,7 @@ def verify_signature(data, sig_file, keyring, fingerprint, gpgv="gpgv"):
             words = {st[0] for st in status}
             failed = sorted(words & set(_SIG_FAILURES))
             if "BADSIG" in words:
-                raise SignatureError(f"signature {i:d}: BADSIG: it does not match the data")
+                raise BadSignatureError(f"signature {i:d}: BADSIG: it does not match the data")
             valid = [st[1:] for st in status if st[0] == "VALIDSIG" and len(st) >= 11]
             if p.returncode != 0 or failed or "GOODSIG" not in words or not valid:
                 why = " ".join(failed) or "not valid"
@@ -443,26 +459,37 @@ def verify_signature(data, sig_file, keyring, fingerprint, gpgv="gpgv"):
             if primary.upper() != fingerprint:
                 problems.append(f"signature {i:d}: by {primary}, not the pinned key {fingerprint}")
                 continue
-            good.append((int(ts), signing.upper(), primary.upper()))
+            good.append((gpg_time(ts), signing.upper(), primary.upper()))
     if not good:
         raise SignatureError("no valid signature by the pinned key: " + "; ".join(problems))
     ts, signing, primary = max(good)
-    signed = datetime.datetime.fromtimestamp(ts, datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    signed = datetime.datetime.fromtimestamp(ts, datetime.UTC).strftime(_TIME_FMT)
     return {"primaryKey": primary, "signingKey": signing, "signed": signed}
 
 
 def fetch_verified(f, path, log, keyring=None, fingerprint=None):
     """Download `path` and `path`.sig and verify it with Flathub's pinned
     key, or the one given (verify_signature). Returns (data, signature info
-    for the meta)."""
-    data = f.get(path, cacheable=False)
-    try:
-        sig = f.get(path + ".sig", cacheable=False)
-    except RuntimeError as e:
-        raise SignatureError(f"no signature for {path}: {e}") from e
-    info = verify_signature(
-        data, sig, keyring or FLATHUB_KEYRING, fingerprint or FLATHUB_KEY_FINGERPRINT
-    )
+    for the meta).
+
+    The two are separate requests: a server or cache that changes them in
+    between serves a signature of another summary (BADSIG). The pair is
+    then downloaded again, once; a second BADSIG fails."""
+    for attempt in range(2):
+        data = f.get(path, cacheable=False)
+        try:
+            sig = f.get(path + ".sig", cacheable=False)
+        except RuntimeError as e:
+            raise SignatureError(f"no signature for {path}: {e}") from e
+        try:
+            info = verify_signature(
+                data, sig, keyring or FLATHUB_KEYRING, fingerprint or FLATHUB_KEY_FINGERPRINT
+            )
+            break
+        except BadSignatureError as e:
+            if attempt:
+                raise
+            log(f"{path}: {e}; downloading {path} and its signature again")
     log(f"{path}: signed {info['signed']} by {info['signingKey']} (key {info['primaryKey']})")
     return data, {"file": path + ".sig", **info}
 
@@ -478,19 +505,82 @@ def load_summary_index(f):
     return parse_summary_index(f.get("summary.idx", cacheable=False))
 
 
+# A previous database without a recorded signature (written before scrape.py
+# recorded it) has only its generation time; the summary it came from was
+# signed some time before that.
+GENERATED_SLACK = datetime.timedelta(days=3)
+
+
 def check_not_older(signature, prev_dir):
     """Refuse a summary signed before the one the previous database came
-    from: an old, validly signed summary would roll permissions back."""
+    from: an old, validly signed summary would roll permissions back.
+    Without the previous signature's time, refuse one signed more than
+    GENERATED_SLACK before the previous database was generated. Without
+    a previous database there is nothing to compare with."""
     try:
         with open(os.path.join(prev_dir, "flathub-permissions.meta.json")) as fh:
-            prev = (json.load(fh).get("signature") or {}).get("signed")
-    except (OSError, ValueError):
+            prev_meta = json.load(fh)
+    except FileNotFoundError:
         return
+    if not isinstance(prev_meta, dict):
+        raise SignatureError(f"{prev_dir}/flathub-permissions.meta.json is not an object")
+    prev = (prev_meta.get("signature") or {}).get("signed")
+    what = "the previous database's signature"
+    if not prev and prev_meta.get("generated"):
+        generated = datetime.datetime.strptime(prev_meta["generated"], _TIME_FMT)
+        prev = (generated - GENERATED_SLACK).strftime(_TIME_FMT)
+        what = (
+            f"the previous database's generation ({prev_meta['generated']}) less {GENERATED_SLACK}"
+        )
     if prev and signature["signed"] < prev:
         raise SignatureError(
-            f"the summary was signed {signature['signed']}, older than the previous "
-            f"database's ({prev}): refusing to roll back"
+            f"the summary was signed {signature['signed']}, older than {what} "
+            f"({prev}): refusing to roll back"
         )
+
+
+def key_expiry(keyring, gpg="gpg"):
+    """The earliest expiry (seconds since the epoch) of the primary keys and
+    subkeys in `keyring`, or None if none expires."""
+    exe = shutil.which(gpg)
+    if exe is None:
+        raise ScrapeError(f"{gpg} not found: install GnuPG (db/README.md)")
+    with tempfile.TemporaryDirectory(prefix="flatnix-gpg-") as home, open(keyring, "rb") as fh:
+        p = subprocess.run(
+            [exe, "--homedir", home, "--batch", "--with-colons", "--show-keys"],
+            stdin=fh,
+            capture_output=True,
+            check=False,
+        )
+        subprocess.run(
+            ["gpgconf", "--homedir", home, "--kill", "all"], capture_output=True, check=False
+        )
+    if p.returncode != 0:
+        raise ScrapeError(f"gpg cannot read {keyring}: {p.stderr.decode(errors='replace')}")
+    found = [
+        gpg_time(f[6])
+        for f in (line.split(":") for line in p.stdout.decode().splitlines())
+        if f[0] in ("pub", "sub") and len(f) > 6 and f[6]
+    ]
+    return min(found) if found else None
+
+
+def check_key_expiry(keyring, days, log):
+    """0 if no key in `keyring` expires within `days` days, else 1."""
+    expires = key_expiry(keyring)
+    if expires is None:
+        log(f"{keyring}: no expiry")
+        return 0
+    when = datetime.datetime.fromtimestamp(expires, datetime.UTC).strftime(_TIME_FMT)
+    left = (expires - time.time()) / 86400
+    if left < days:
+        log(
+            f"{keyring}: a key expires {when}, in {left:.0f} days: update the pin "
+            '(db/README.md, "The signing key")'
+        )
+        return 1
+    log(f"{keyring}: expires {when}, in {left:.0f} days")
+    return 0
 
 
 def load_subsummary(f, digest):
@@ -915,6 +1005,14 @@ def main():
         f"(default: {FLATHUB_KEY_FINGERPRINT})",
     )
     ap.add_argument(
+        "--check-key-expiry",
+        type=int,
+        default=None,
+        metavar="DAYS",
+        help="only check that no key of the keyring (--keyring) expires within DAYS days; "
+        "exit 1 if one does",
+    )
+    ap.add_argument(
         "--no-appstream",
         action="store_true",
         help="do not refresh desktop-id-index.json (the previous one is kept, marked stale)",
@@ -936,6 +1034,13 @@ def main():
     args = ap.parse_args()
     log = lambda *a: print(*a, file=sys.stderr)  # noqa: E731
     prev_dir = args.prev_dir or args.out_dir
+
+    if args.check_key_expiry is not None:
+        try:
+            return check_key_expiry(args.keyring or FLATHUB_KEYRING, args.check_key_expiry, log)
+        except (ScrapeError, OSError, ValueError) as e:
+            log(f"error: {type(e).__name__}: {e}")
+            return 1
 
     try:
         files, meta = scrape(args, log)

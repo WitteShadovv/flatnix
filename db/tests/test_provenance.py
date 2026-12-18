@@ -12,12 +12,16 @@ fixtures/; urllib itself is patched to fail.
 
 * scrape.py verifies summary.idx (or the legacy summary) against its
   OSTree signature file and Flathub's pinned key, and writes nothing unless
-  a signature by that key matches;
+  a signature by that key matches, the summary is not older than the
+  previous database's and every subsummary has the sha256 it lists;
+* scrape.py --check-key-expiry fails before the pinned key expires;
 * db/changes.py's change set (what the refresh pull request lists, and
   what update.sh --validate cross-checks with flatpak) holds every added
-  app and every app whose permissions or commit changed;
+  app and every app with a changed field or commit;
 * update.sh --validate runs tests/validate.py on that change set, per
-  architecture and in batches, and refuses a change set above its cap.
+  architecture and in batches, and refuses a change set above its cap;
+* tests/validate.py adds Flathub with the pinned key and fails a run in
+  which too many apps could not be compared (STALE).
 """
 
 import contextlib
@@ -180,7 +184,9 @@ class Keys:
 
 class FakeFetcher:
     """scrape.Fetcher over a dict {path: bytes}; a missing path fails as a
-    download does (after its retries)."""
+    download does (after its retries). A list of bytes is served in order,
+    its last item from then on: a file the server changed between two
+    downloads."""
 
     files = {}
 
@@ -188,13 +194,19 @@ class FakeFetcher:
         self.base = base
         self.bytes = 0
         self.requests = 0
+        self.served = {}
 
     def get(self, path, cacheable=True):
         if path not in self.files:
             raise RuntimeError(f"failed to fetch {self.base}{path}: HTTP Error 404: Not Found")
+        data = self.files[path]
+        if isinstance(data, list):
+            n = self.served.get(path, 0)
+            self.served[path] = n + 1
+            data = data[min(n, len(data) - 1)]
         self.requests += 1
-        self.bytes += len(self.files[path])
-        return self.files[path]
+        self.bytes += len(data)
+        return data
 
 
 IDX = fixture("summary.idx")
@@ -309,6 +321,14 @@ class VerifySignatureTest(KeyTest):
         with self.assertRaisesRegex(scrape.SignatureError, "EXPKEYSIG"):
             scrape.verify_signature(IDX, sig, ring, fpr)
 
+    def test_gpg_timestamps(self):
+        """gpgv prints a time as seconds since the epoch or in ISO 8601
+        (with a "T"); both are read."""
+        self.assertEqual(scrape.gpg_time("1797000000"), 1797000000)
+        self.assertEqual(scrape.gpg_time("20261218T150327"), 1797606207)
+        with self.assertRaises(ValueError):
+            scrape.gpg_time("yesterday")
+
     def test_missing_keyring(self):
         sig = sig_file(self.keys.sign(self.pinned, IDX))
         with self.assertRaisesRegex(scrape.SignatureError, "keyring"):
@@ -331,6 +351,28 @@ class PinnedKeyTest(unittest.TestCase):
             lines[i + 1].split(":")[9] for i, x in enumerate(lines) if x.startswith("pub:")
         ]
         self.assertEqual(primaries, [scrape.FLATHUB_KEY_FINGERPRINT])
+
+    def test_key_expiry(self):
+        """scrape.py --check-key-expiry DAYS (the weekly workflow) fails
+        when a key of the keyring expires within DAYS days, so the pin is
+        updated before the refresh starts failing."""
+        with tempfile.TemporaryDirectory() as tmp:
+            keys = Keys(tmp)
+            self.addCleanup(keys.close)
+            soon = keys.export(
+                os.path.join(tmp, "soon.gpg"), keys.new("soon", subkey=True, expire="30d")
+            )
+            never = keys.export(os.path.join(tmp, "never.gpg"), keys.new("never", subkey=True))
+            for ring, days, rc in ((soon, 60, 1), (soon, 10, 0), (never, 60, 0)):
+                with self.subTest(ring=os.path.basename(ring), days=days):
+                    err = io.StringIO()
+                    argv = ["scrape.py", "--keyring", ring, "--check-key-expiry", str(days)]
+                    with mock.patch.object(sys, "argv", argv), contextlib.redirect_stderr(err):
+                        self.assertEqual(scrape.main(), rc, err.getvalue())
+                    if rc:
+                        self.assertIn("expires", err.getvalue())
+            expires = scrape.key_expiry(scrape.FLATHUB_KEYRING)
+            self.assertIsInstance(expires, int)
 
     def test_real_flathub_signature(self):
         """A summary.idx and summary.idx.sig as Flathub served them."""
@@ -356,11 +398,20 @@ class ScrapeTest(KeyTest):
     only if the signature of the summary it read is valid and by the
     pinned key."""
 
-    def run_scrape(self, files, *extra, prev_meta=None):
+    def run_scrape(self, files, *extra, prev_meta=None, prev_dir_meta=None):
+        """prev_meta: the meta file in --out-dir (scrape.py's default
+        previous database); prev_dir_meta: in a separate --prev-dir, as
+        update.sh passes it (the checked-in db/, with an empty stage as
+        --out-dir)."""
         out = tempfile.mkdtemp(dir=self.tmp)
         if prev_meta is not None:
             with open(os.path.join(out, "flathub-permissions.meta.json"), "w") as f:
                 json.dump(prev_meta, f)
+        if prev_dir_meta is not None:
+            prev = tempfile.mkdtemp(dir=self.tmp)
+            with open(os.path.join(prev, "flathub-permissions.meta.json"), "w") as f:
+                json.dump(prev_dir_meta, f)
+            extra = ("--prev-dir", prev, *extra)
         argv = ["scrape.py", "--out-dir", out, "--arch", "x86_64", "--no-subsets"]
         argv += ["--no-appstream", "--min-apps", "1", *extra]
         err = io.StringIO()
@@ -427,6 +478,59 @@ class ScrapeTest(KeyTest):
         )
         self.assertEqual(rc, 0, err)
 
+    def test_rollback_check_reads_the_previous_database_of_update_sh(self):
+        """update.sh runs scrape.py --prev-dir db/ --out-dir STAGE: the
+        previous database is in --prev-dir, the stage is empty."""
+        sig = sig_file(self.keys.sign(self.pinned, IDX))
+        future = {"signature": {"signed": "2999-01-01T00:00:00Z"}}
+        past = {"signature": {"signed": "2020-01-01T00:00:00Z"}}
+        self.assert_refused(self.repo(sig), "older than", prev_dir_meta=future)
+        # --prev-dir wins over a meta file in --out-dir
+        self.assert_refused(self.repo(sig), "older than", prev_dir_meta=future, prev_meta=past)
+        rc, _w, err, _ = self.run_scrape(self.repo(sig), prev_dir_meta=past, prev_meta=future)
+        self.assertEqual(rc, 0, err)
+
+    def test_previous_database_without_a_signature(self):
+        """A previous database written before the signature was recorded
+        has only its generation time. The summary it came from was signed
+        before that; one signed more than scrape.GENERATED_SLACK earlier
+        is refused."""
+        sig = sig_file(self.keys.sign(self.pinned, IDX))
+        self.assert_refused(
+            self.repo(sig), "older than", prev_dir_meta={"generated": "2999-01-01T00:00:00Z"}
+        )
+        now = datetime.datetime.now(datetime.UTC)
+        for generated in (now, now + scrape.GENERATED_SLACK - datetime.timedelta(hours=1)):
+            with self.subTest(generated=generated):
+                rc, _w, err, _ = self.run_scrape(
+                    self.repo(sig),
+                    prev_dir_meta={"generated": generated.strftime("%Y-%m-%dT%H:%M:%SZ")},
+                )
+                self.assertEqual(rc, 0, err)
+        # no previous database at all: nothing to compare with
+        rc, _w, err, _ = self.run_scrape(self.repo(sig), prev_dir_meta={})
+        self.assertEqual(rc, 0, err)
+
+    def test_subsummary_not_listed_in_the_signed_index_is_refused(self):
+        """The signature covers the permissions only through the sha256
+        that the signed summary.idx lists for each subsummary."""
+        sig = sig_file(self.keys.sign(self.pinned, IDX))
+        files = self.repo(sig)
+        files[SUB_PATH] = gzip.compress(SUB + b"\0")
+        self.assert_refused(files, "checksum mismatch")
+
+    def test_signature_of_another_summary_is_fetched_again_once(self):
+        """A server or cache that serves summary.idx and summary.idx.sig
+        from different generations gives BADSIG; the pair is downloaded
+        again once. A second BADSIG fails as before."""
+        stale = sig_file(self.keys.sign(self.pinned, IDX + b"\0"))
+        good = sig_file(self.keys.sign(self.pinned, IDX))
+        rc, written, err, _ = self.run_scrape(self.repo([stale, good]))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("flathub-permissions.json", written)
+        self.assertIn("downloading summary.idx and its signature again", err)
+        self.assert_refused(self.repo([stale, stale, good]), "BADSIG")
+
     def test_legacy_summary_is_verified_too(self):
         files = {"summary": SUB}
         rc, written, err, _ = self.run_scrape(
@@ -484,6 +588,7 @@ EXPECTED_TARGETS = [
     ("aarch64", "org.example.NewArch"),
     ("aarch64", "org.example.Perms"),
     ("x86_64", "org.example.Added"),
+    ("x86_64", "org.example.Name"),  # a compared field, not a permission
     ("x86_64", "org.example.Perms"),
 ]
 
@@ -501,6 +606,47 @@ class ChangeSetTest(unittest.TestCase):
         import changes
 
         self.changes = changes
+
+    def test_every_sandbox_field_is_a_permission(self):
+        """A change of any of these is listed under "Permissions changed"
+        in the refresh pull request."""
+        for key in (
+            "context",
+            "sessionBus",
+            "systemBus",
+            "environment",
+            "usb",
+            "policy",
+            "archOverrides",
+            "dconf",
+        ):
+            with self.subTest(key=key):
+                old = {"org.example.A": entry({"x86_64": C1})}
+                new = {"org.example.A": entry({"x86_64": C1}, **{key: {"changed": True}})}
+                self.assertEqual(
+                    self.changes.diff(old, new)["permissionsChanged"], ["org.example.A"]
+                )
+
+    def test_any_other_compared_field_makes_a_target(self):
+        """A field validate.py compares that changed without a new commit
+        (a scraper change, end of life, subset membership) is cross-checked
+        too, on every arch of the app."""
+        for key, value in (
+            ("runtime", "org.example.Platform/x86_64/2"),
+            ("extensions", {"org.example.A.Ext": {"directory": "ext"}}),
+            ("otherGroups", {"X-Other": {"k": "v"}}),
+            ("extraData", [{"name": "x"}]),
+            ("eol", "gone"),
+            ("eolRebase", "org.example.B"),
+            ("verified", True),
+        ):
+            with self.subTest(key=key):
+                old = {"org.example.A": entry({"x86_64": C1, "aarch64": C2})}
+                new = {"org.example.A": entry({"x86_64": C1, "aarch64": C2}, **{key: value})}
+                self.assertEqual(
+                    self.changes.validation_targets(old, new),
+                    [("aarch64", "org.example.A"), ("x86_64", "org.example.A")],
+                )
 
     def test_diff(self):
         d = self.changes.diff(OLD, NEW)
@@ -620,18 +766,18 @@ class UpdateScriptTest(unittest.TestCase):
             self.assertLessEqual(len(apps), 2)
             checked += [(arch, a) for a in apps]
         self.assertEqual(sorted(checked), EXPECTED_TARGETS)
-        self.assertEqual(len(runs), 1 + 3 + 1)  # aarch64: 5 apps in 3 batches; x86_64: 2 in 1
+        self.assertEqual(len(runs), 1 + 3 + 2)  # aarch64: 5 apps in 3 batches; x86_64: 3 in 2
         with open(os.path.join(self.db, "flathub-permissions.json")) as f:
             self.assertEqual(json.load(f), NEW)
 
     def test_more_changes_than_the_cap_fail_and_change_nothing(self):
-        p = self.update("--validate", "--validate-max", "6")
+        p = self.update("--validate", "--validate-max", "7")
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("--validate-max", p.stderr)
         self.assertEqual(len(self.runs()), 1)  # only the sample ran
         with open(os.path.join(self.db, "flathub-permissions.json")) as f:
             self.assertEqual(json.load(f), OLD)
-        p = self.update("--validate", "--validate-max", "7")
+        p = self.update("--validate", "--validate-max", "8")
         self.assertEqual(p.returncode, 0, p.stderr)
 
 
@@ -647,6 +793,84 @@ class ValidateVerdictTest(unittest.TestCase):
         self.assertEqual(validate.verdict(["context"], False, True), "FAIL")
         self.assertEqual(validate.verdict(["context"], True, False), "FAIL")
         self.assertEqual(validate.verdict(["context"], True, True), "STALE")
+
+    def test_too_many_stale(self):
+        """More than a tenth of the apps (at least 4) not compared fails
+        the run: the commits do not line up at all."""
+        import validate
+
+        for skipped, total, want in (
+            (0, 0, False),
+            (3, 3, False),
+            (4, 4, True),
+            (4, 40, False),
+            (5, 40, True),
+            (10, 100, False),
+            (11, 100, True),
+        ):
+            with self.subTest(skipped=skipped, total=total):
+                self.assertIs(validate.too_many_stale(skipped, total), want)
+
+
+class ValidateMainTest(unittest.TestCase):
+    """tests/validate.py's main() with flatpak stubbed out."""
+
+    def validate(self, db, *args, show=lambda cmd: ""):
+        """(exit status, the flatpak command lines it ran)."""
+        import validate
+
+        calls = []
+
+        def fake_run(cmd, env, tries=1):
+            calls.append(cmd)
+            return show(cmd)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "db.json")
+            with open(path, "w") as f:
+                json.dump(db, f)
+            argv = ["validate.py", "--db", path, "--flatpak-user-dir", os.path.join(tmp, "fp")]
+            with (
+                mock.patch.object(validate, "run", fake_run),
+                mock.patch.object(sys, "argv", [*argv, *args]),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                return validate.main(), calls
+
+    def test_too_many_stale_apps_fail_the_run(self):
+        """Every app differs and flatpak shows another commit: with
+        --allow-stale each is STALE, and more than a tenth (at least 4)
+        fails the run."""
+
+        def show(cmd):
+            if "--show-commit" in cmd:
+                return C2 + "\n"
+            if "--show-metadata" in cmd:
+                return "[Application]\nname=org.example.Other\n"
+            return ""
+
+        for n, rc in ((3, 0), (4, 1)):
+            with self.subTest(apps=n):
+                apps = [f"org.example.App{i:d}" for i in range(n)]
+                db = {a: entry({"x86_64": C1}, name=a) for a in apps}
+                got, _ = self.validate(db, "--no-subsets", "--allow-stale", *apps, show=show)
+                self.assertEqual(got, rc)
+
+    def test_remotes_are_added_with_the_pinned_key(self):
+        """Flathub is added with the pinned key, not with the key of a
+        .flatpakrepo file downloaded at run time."""
+        _, calls = self.validate({}, "org.example.App")
+        adds = [c for c in calls if c[:2] == ["flatpak", "remote-add"]]
+        self.assertEqual(len(adds), 3)  # flathub, flathub-verified, flathub-floss
+        key = "--gpg-import=" + os.path.realpath(scrape.FLATHUB_KEYRING)
+        for cmd in adds:
+            with self.subTest(cmd=cmd):
+                imports = [a for a in cmd if a.startswith("--gpg-import=")]
+                self.assertEqual(
+                    [os.path.realpath(a.split("=", 1)[1]) for a in imports], [key.split("=", 1)[1]]
+                )
+                self.assertEqual(cmd[-1], "https://dl.flathub.org/repo/")
+                self.assertFalse(any(a.endswith(".flatpakrepo") for a in cmd))
 
 
 class FlatpakOutputTest(unittest.TestCase):
