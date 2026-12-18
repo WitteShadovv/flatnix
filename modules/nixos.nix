@@ -359,6 +359,62 @@ let
     report = u.home.flatnixReport;
   }) (lib.filterAttrs (_: u: u ? home && u.home ? flatnixReport) hmUsers);
 
+  # cli entries shadowed on PATH (docs/security-tradeoffs.md 8.4). A cli
+  # wrapper has priority only inside its own profile. A copy of the same
+  # tool in a profile that comes before it on PATH (the per-user profile,
+  # ~/.nix-profile) or that buildEnv merges with it at the same priority
+  # (home-manager-path next to users.users.<n>.packages) runs without the
+  # cli sandbox. Matched by package identity: lib.getName or
+  # meta.mainProgram, and the entry's `programs`.
+  cliIdsOf = p: [
+    (lib.getName p)
+    (p.meta.mainProgram or (lib.getName p))
+  ];
+  cliTargets =
+    entries:
+    lib.mapAttrsToList (n: e: {
+      name = n;
+      ids = lib.unique (cliIdsOf e.package ++ lib.optionals (e.programs != null) e.programs);
+    }) (lib.filterAttrs (_: e: (e.enable or true) && (e.package or null) != null) entries);
+  cliMatches = t: p: lib.any (i: builtins.elem i t.ids) (cliIdsOf p);
+  # The copies in `ps` of the tool of target `t` (a GUI-wrapped copy of a
+  # command-line tool keeps its programs unwrapped), unless `ps` holds a cli
+  # wrapper for it: that one wins inside the profile.
+  cliCopiesIn =
+    t: ps:
+    let
+      drvs = lib.filter lib.isDerivation ps;
+      covered = lib.any (p: p ? flatnixCli && cliMatches t p) drvs;
+    in
+    lib.optionals (!covered) (
+      lib.unique (map lib.getName (lib.filter (p: !(p ? flatnixCli) && cliMatches t p) drvs))
+    );
+  nixosCliTargets = cliTargets cfg.cli;
+  useUserPackages = config.home-manager.useUserPackages or false;
+  cliShadows = lib.concatLists (
+    lib.mapAttrsToList (
+      n: u:
+      let
+        hmCli = cliTargets (hmUsers.${n}.security.flatnix.cli or { });
+        line =
+          where: t: copies:
+          lib.optional (
+            copies != [ ]
+          ) "cli.${t.name}: ${lib.concatStringsSep ", " copies} in ${where} (user ${u.name})";
+        check =
+          where: targets: ps:
+          lib.concatMap (t: line where t (cliCopiesIn t ps)) targets;
+      in
+      check "users.users.${n}.packages" nixosCliTargets u.packages
+      ++ check "home-manager.users.${n}.home.packages" nixosCliTargets (hmUsers.${n}.home.packages or [ ])
+      # The user's Home Manager cli wrappers are in home-manager-path, which
+      # joins users.users.<n>.packages in one profile at the same priority.
+      ++ lib.optionals useUserPackages (
+        check "users.users.${n}.packages, next to Home Manager's cli wrapper" hmCli u.packages
+      )
+    ) config.users.users
+  );
+
   # ---------------------------------------------------------------------
   # diagnostics (warnings only; see wrap.nix)
 
@@ -459,24 +515,70 @@ let
     ) "\"-listen tcp\" in services.xserver.displayManager.xserverArgs";
   sshForwardsX11 = lib.any (lib.hasPrefix "services.openssh") hostX11Tcp;
 
-  # Places where NixOS modules start programs by store path: user units and
-  # XDG autostart entries in /etc/xdg/autostart.
-  unitSources =
-    kind: units:
-    lib.concatMapAttrs (n: u: {
-      "${kind}.${n}.ExecStart" = u.serviceConfig.ExecStart or null;
-      "${kind}.${n}.script" = u.script or null;
-    }) units;
-  autostartSources = lib.mapAttrs' (
-    n: e:
-    lib.nameValuePair "environment.etc.\"${n}\"" [
-      (e.text or null)
-      (e.source or null)
-    ]
-  ) (lib.filterAttrs (n: e: lib.hasPrefix "xdg/autostart/" n && e.enable) etc);
-  rawRefs = glue.rawReferences hookedPackages (
-    unitSources "systemd.user.services" config.systemd.user.services // autostartSources
-  );
+  # Places where NixOS modules start programs by store path (warnings only,
+  # docs/security-tradeoffs.md 5.5): enabled user units (ExecStart, script
+  # and XDG autostart entries count with any reference to a package; the
+  # other sources only with a reference to its programs), every
+  # environment.etc file, the session variables and the X session commands.
+  # /etc/set-environment and /etc/pam/environment are made from the
+  # variables, which are scanned under their own names.
+  rawSources =
+    let
+      exec = value: { inherit value; };
+      any = value: {
+        inherit value;
+        any = true;
+      };
+      unit =
+        n: u:
+        let
+          l = "systemd.user.services.${n}";
+          sc = u.serviceConfig or { };
+        in
+        {
+          "${l}.ExecStart" = any (sc.ExecStart or null);
+          "${l}.script" = any (u.script or null);
+          "${l}.preStart" = exec (u.preStart or null);
+          "${l}.postStart" = exec (u.postStart or null);
+        }
+        # ExecStartPre, ExecStartPost, ExecStop, ExecReload, ExecCondition,
+        # ..., and Environment
+        // lib.mapAttrs' (k: v: lib.nameValuePair "${l}.${k}" (exec v)) (
+          lib.filterAttrs (k: _: (lib.hasPrefix "Exec" k && k != "ExecStart") || k == "Environment") sc
+        )
+        # `path` reaches the unit as environment.PATH
+        // lib.mapAttrs' (k: v: lib.nameValuePair "${l}.environment.${k}" (exec v)) (u.environment or { });
+      etcFile =
+        n: e:
+        lib.nameValuePair "environment.etc.\"${n}\"" {
+          value = glue.fileValues e;
+          any = lib.hasPrefix "xdg/autostart/" (e.target or n);
+        };
+      session = config.environment.sessionVariables or { };
+    in
+    lib.concatMapAttrs unit (lib.filterAttrs (_: u: u.enable or true) config.systemd.user.services)
+    // lib.mapAttrs' etcFile (
+      lib.filterAttrs (_: e: e.enable) (
+        removeAttrs etc [
+          "set-environment"
+          "pam/environment"
+        ]
+      )
+    )
+    // lib.mapAttrs' (k: v: lib.nameValuePair "environment.sessionVariables.${k}" (exec v)) session
+    # environment.variables holds the session variables as well
+    // lib.mapAttrs' (k: v: lib.nameValuePair "environment.variables.${k}" (exec v)) (
+      removeAttrs (config.environment.variables or { }) (builtins.attrNames session)
+    )
+    // {
+      "services.xserver.displayManager.sessionCommands" = exec (
+        config.services.xserver.displayManager.sessionCommands or null
+      );
+    };
+  rawRefs = glue.rawReferences (
+    hookedPackages ++ lib.concatMap (u: u.home.packages or [ ]) (lib.attrValues hmUsers)
+  ) rawSources;
+
 in
 {
   _class = "nixos";
@@ -581,7 +683,17 @@ in
     # cli sandboxes: independent of `enable` (which governs GUI wrapping).
     {
       environment.systemPackages = cliGlue.packages;
-      inherit (cliGlue) assertions warnings;
+      inherit (cliGlue) assertions;
+      warnings =
+        cliGlue.warnings
+        ++ lib.optional (cliShadows != [ ]) ''
+          security.flatnix.cli: an unsandboxed copy of these tools is installed in a
+          profile that comes first on PATH (or is merged with the cli wrapper's
+          profile without priority), so that copy runs instead of the cli sandbox:
+            ${lib.concatStringsSep "\n  " cliShadows}
+          Remove the copy and install the tool only through its cli entry
+          (docs/security-tradeoffs.md 8.4).
+        '';
     }
 
     (mkIf cfg.enable {
@@ -679,13 +791,20 @@ in
           `flatnix.homeManagerModules.default` into those configurations or set
           `homeManager.enable = true`.
         ''
-        ++ lib.optional (rawRefs != [ ]) ''
+        ++ lib.optional (rawRefs.sandboxed != [ ]) ''
           security.flatnix: these programs are started by store path, bypassing the
           sandbox wrapper of the package that is installed sandboxed:
-            ${lib.concatStringsSep "\n  " rawRefs}
-          They run UNSANDBOXED. Point the module at the wrapper, e.g.
-          `services.<x>.package = config.security.flatnix.wrapPackage pkgs.<x>;`,
-          or disable the service.
+            ${lib.concatStringsSep "\n  " rawRefs.sandboxed}
+          They run UNSANDBOXED. Point the option at the wrapper, e.g.
+          `services.<x>.package = config.security.flatnix.wrapPackage pkgs.<x>;` or
+          "''${config.security.flatnix.wrapPackage pkgs.<x>}/bin/<x>", or remove it.
+        ''
+        ++ lib.optional (rawRefs.notInstalled != [ ]) ''
+          security.flatnix: these graphical apps are started by store path and are not
+          installed in this configuration, so nothing sandboxes them:
+            ${lib.concatStringsSep "\n  " rawRefs.notInstalled}
+          They run UNSANDBOXED. Use the wrapper instead, e.g.
+          "''${config.security.flatnix.wrapPackage pkgs.<x>}/bin/<x>".
         ''
         ++ lib.optional (unmatchedApps != [ ]) ''
           security.flatnix: these `apps.<name>` entries match no installed package

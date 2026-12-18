@@ -2181,26 +2181,123 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   `users.users.<name>.packages` and Home Manager's `home.packages`. On
   NixOS it also wraps `services.dbus.packages` and `systemd.packages` by
   default. It does not see:
-  - `nix profile install`, `nix-env -i`, `nix run` and `nix shell`;
-  - packages set through other options (`programs.<x>.package`,
-    `services.<x>.package`);
-  - a program started by its store path: a unit with
-    `ExecStart=${pkgs.foo}/bin/foo`, or an autostart entry that points into
-    the unwrapped package.
+  - `nix profile install`, `nix-env -i`, `nix run` and `nix shell`. On
+    NixOS the imperative profiles come first: `~/.nix-profile` and
+    `~/.local/state/nix/profile`, then `/etc/profiles/per-user/<user>`,
+    then `/run/current-system/sw`. This order holds for `XDG_DATA_DIRS` as
+    well as for `PATH`, so an unwrapped copy's desktop entries and session
+    D-Bus services with the same IDs shadow the wrapped ones in menus and
+    in D-Bus activation, and its programs shadow the wrapped programs on
+    `PATH`;
+  - the other store-path uses of a package set through an option. Many
+    modules add their `programs.<x>.package` to
+    `environment.systemPackages`, which is wrapped (`programs.firefox`,
+    `programs.thunderbird`). What escapes is the module's other uses of
+    the store path: a unit `ExecStart`, a generated script or a
+    configuration file that names `${cfg.package}/bin/<x>`. A
+    `services.<x>.package` that is not installed is not wrapped at all;
+  - a program started by its store path in your own configuration: a
+    unit with `ExecStart=${pkgs.foo}/bin/foo`, a compositor key binding
+    `exec ${pkgs.foo}/bin/foo`, a session variable such as `BROWSER`, or
+    an autostart entry that points into the unwrapped package.
 - **Why.** flatnix wraps the packages in the lists it is given at
   evaluation time. It cannot see what is installed or started outside
-  them.
-- **Risk.** Those programs run unsandboxed, and a copy earlier on `PATH`
-  wins over the wrapped one.
-- **Default.** Not wrapped. flatnix warns about the raw-store-path cases it
-  can see at evaluation time.
-- **Who is affected.** Users who install or run GUI apps imperatively, or
-  set packages through other options.
+  them, and a store path in a string is the unwrapped package.
+- **Risk.** Those programs run unsandboxed. A copy that comes first on
+  `PATH`, in `XDG_DATA_DIRS` or among the session D-Bus services wins over
+  the wrapped one, and nothing at launch shows the difference.
+- **Default.** Not wrapped. flatnix warns at evaluation time about the
+  store-path launches it can see:
+  - Where it looks. NixOS: every enabled user unit's `ExecStart`, other
+    `Exec*` keys (`ExecStartPre`, `ExecStop` and the rest), `script`,
+    `preStart`, `postStart`, `environment` (with the `PATH` that `path`
+    builds) and `serviceConfig.Environment`, every `environment.etc` file,
+    `environment.sessionVariables`, `environment.variables` and
+    `services.xserver.displayManager.sessionCommands`. A variable is
+    reported once, under its own name, not again under
+    `/etc/set-environment` or `/etc/pam/environment`, which are made from
+    it. Home Manager: every user unit's
+    `Service.Exec*` keys and `Service.Environment`, every `home.file`
+    entry (`xdg.configFile` and `xdg.dataFile` included) and
+    `home.sessionVariables`. For a file whose source is a derivation, the
+    `text` of a `pkgs.writeTextFile` and the `buildCommand` of a
+    `pkgs.runCommand` are read; HM's `sway` and `niri` modules and
+    `xdg.autostart.entries` build their files this way. The build command
+    is read as if it were the file, so a `runCommand` that runs a
+    graphical program only to build the file warns as well.
+  - What counts. In a unit's `ExecStart` and `script` and in an autostart
+    entry (an `environment.etc` entry whose target is under
+    `xdg/autostart/`), any reference to the package. Elsewhere only a
+    reference to a program: `<out>/bin`, `<out>/sbin` or `<out>/libexec`,
+    followed by anything that cannot continue a file name (`/`, a
+    separator, a quote, `$`, a bracket, the end). An icon, a wallpaper or
+    another data file of the package is not a launch.
+  - Which packages. A package that is installed sandboxed and whose name
+    looks like a graphical app (the last part of a Flathub app ID, a
+    curated alias or an `apps` key). And a nixpkgs package that is
+    installed nowhere in the configuration and that the curated data names
+    as a graphical app (`lib/data/aliases.json` or an `apps` key), unless
+    `exclude` or the built-in excludes leave it unsandboxed. The last parts
+    of Flathub IDs also name many command-line tools and services (`pass`,
+    `fuse`, `wine`), so they are not used for packages that are not
+    installed.
+  - The wrapper itself (`config.security.flatnix.wrapPackage`) and an
+    override of the package are other derivations and never warn.
+
+  `flatnix check` covers what evaluation cannot see. It is read-only and
+  lists, for the user who runs it, the programs earlier on `PATH` and the
+  desktop entries and session D-Bus services earlier in `XDG_DATA_HOME`
+  and `XDG_DATA_DIRS` that have the name of a sandboxed copy but do not
+  start through `flatnix-run`. D-Bus services are matched by their
+  `Name=` key, as the bus does. A desktop entry that starts the sandboxed
+  program by name, such as a menu editor's copy in
+  `~/.local/share/applications`, and a hidden entry are not reported.
+  Only a `flatnix-run` in the Nix store counts as the sandbox.
+- **Who is affected.** Users who install or run GUI apps imperatively,
+  name a program by store path in a configuration, or set packages
+  through other options.
 - **How to decide.** Install GUI apps through the declarative package
-  lists. Where another option takes a package, wrap it yourself.
+  lists. Where another option takes a package or a file names a program
+  by store path, use the wrapper. To keep a program unsandboxed on
+  purpose, list its package in `exclude`: the warning then stays quiet for
+  it.
 - **Recommended.** Use `config.security.flatnix.wrapPackage pkgs.foo`, for
-  example in `programs.<x>.package` or a unit's `ExecStart`.
-- **Evidence.** [Packages installed through other options](configuration.md#packages-installed-through-other-options);
+  example in `programs.<x>.package`, a unit's `ExecStart` or
+  `"${config.security.flatnix.wrapPackage pkgs.foo}/bin/foo"` in a
+  compositor configuration. Run `flatnix check` after an imperative
+  install and on a machine you did not set up yourself.
+- **Evidence.** `eval-warnings` (a compositor configuration in
+  `environment.etc` and `home.file`, a `writeTextFile` source, an
+  autostart directory and an autostart target, `ExecStartPre`,
+  `preStart`, `postStart`, a unit's `path` and `Environment`, the session
+  variables, `environment.variables`, the X session commands, a path
+  followed by `${PATH}`, and an app that is not installed, also in
+  `ExecStart`, each warn; a wallpaper path, the wrapper, a disabled unit,
+  an excluded app and an app installed unwrapped do not; a variable is
+  reported once), `eval-home-manager-guards` (`xdg.configFile` with the
+  real Home Manager, the app installed by Home Manager, by NixOS for
+  everyone or for the user, or not at all; NixOS counts a Home Manager
+  user's `home.packages` as installed), `eval-home-manager-nixos` (a real
+  Home Manager configuration gives no warning) and
+  `launcher/tests/flatnix_check_cli.rs` (`flatnix check` with a throwaway
+  home, `PATH` and `XDG_DATA_DIRS`: a `flatnix-run` outside the store, a
+  script without `#!` and a hidden entry; a D-Bus service under another
+  file name; an `Exec` that names a FIFO).
+  Not covered:
+  - a store path inside another derivation is not followed: a script
+    built with `pkgs.writeShellScript` that a unit runs, a file built
+    with `pkgs.replaceVars` or `pkgs.substituteAll`, a desktop entry built
+    as a package (`pkgs.makeDesktopItem` in a package list, Home Manager's
+    `xdg.desktopEntries`);
+  - a program outside `bin`, `sbin` and `libexec`, such as
+    `<out>/lib/firefox/firefox` or an Electron app's own directory,
+    except in a unit's `ExecStart` and `script` and in autostart entries;
+  - apps that look like GUI apps only at build time;
+  - `flatnix check` sees only the current user's session environment. For
+    D-Bus services it reads `XDG_DATA_HOME` and `XDG_DATA_DIRS` of the
+    shell that runs it; the bus uses its own environment and also reads
+    `$XDG_RUNTIME_DIR/dbus-1/services`.
+  [Packages installed through other options](configuration.md#packages-installed-through-other-options);
   [Distribution and lifecycle](flatpak-comparison.md#4-distribution-and-lifecycle)
   in the Flatpak comparison.
 
@@ -2914,22 +3011,56 @@ evaluation), and for `network` without Landlock the checks in 1.2.
 ### 8.4 An unsandboxed copy earlier on `PATH`
 
 - **What.** NixOS installs `cli.<name>` wrappers into the system profile
-  with high priority, which wins only inside that profile.
+  with high priority, which wins only inside that profile. Home Manager
+  installs its `cli.<name>` wrappers into `home.packages` the same way.
 - **Why.** A package's priority only orders packages within one profile.
   The order of profiles on `PATH` is set by the session, not by flatnix.
-- **Risk.** A copy of the same tool in a per-user profile
-  (`users.users.<name>.packages`, Home Manager with `useUserPackages`,
-  `~/.nix-profile`, `nix profile install`) or in `~/.local/bin` comes first
-  on `PATH` and runs unsandboxed.
-- **Default.** flatnix does not check other profiles or `~/.local/bin`.
+- **Risk.** A copy of the same tool that comes first on `PATH` runs
+  unsandboxed:
+  - a per-user profile (`users.users.<name>.packages`, Home Manager's
+    `home.packages`) or `~/.nix-profile` (`nix profile install`), which
+    come before the system profile;
+  - `~/.local/bin`;
+  - `nix run`, `nix shell` and dev shells (`nix develop`, `devShells`),
+    which put the unwrapped tool first on `PATH`;
+  - with Home Manager's `useUserPackages`, `users.users.<name>.packages`
+    next to a Home Manager cli wrapper: both are merged into one per-user
+    profile at the same priority, and either can win.
+
+  A copy bundled elsewhere, such as an editor extension that ships its own
+  binary of the tool, runs unsandboxed whatever `PATH` says.
+- **Default.** The NixOS module warns at evaluation time when
+  `users.users.<name>.packages`, or `home-manager.users.<name>.home.packages`
+  with the Home Manager NixOS module, holds a copy of a cli entry's
+  package, and when with `useUserPackages` `users.users.<name>.packages`
+  holds a copy of a Home Manager cli entry's package. A copy matches by
+  `lib.getName` or `meta.mainProgram`, or by a name in the entry's
+  `programs`. The warning names the entry, the copy, the profile and the
+  user. A copy in the wrapper's own profile does not warn: there the
+  wrapper's priority wins. `flatnix check` reports a copy earlier on `PATH`
+  for the user who runs it, which covers `~/.nix-profile`, `~/.local/bin`
+  and the shell it runs in.
 - **Who is affected.** Users who also have the tool installed outside the
-  CLI sandbox entry.
-- **How to decide.** Check where else the tool is installed for each user.
+  CLI sandbox entry, or who start it from a dev shell or an editor.
+- **How to decide.** Check where else the tool is installed for each user,
+  and how your editor and dev shells start it.
 - **Recommended.** Install the tool only through the CLI sandbox entry, or
-  use the Home Manager `cli` option for that user.
+  use the Home Manager `cli` option for that user, and remove the copies
+  the warning or `flatnix check` names. Do not add the tool to a dev
+  shell's packages.
 - **Evidence.** [An unsandboxed copy earlier on `PATH`](cli-sandbox.md#an-unsandboxed-copy-earlier-on-path)
-  in the CLI sandbox guide. The high priority is asserted in `lib/tests/default.nix` ("cli: not a
-  hiPrio wrapper").
+  in the CLI sandbox guide. The high priority is asserted in
+  `lib/tests/default.nix` ("cli: not a hiPrio wrapper"). `eval-cli` (a
+  copy in `users.users.alice.packages` warns, also when it matches only
+  by `meta.mainProgram` or by the entry's `programs`; a copy in the system
+  profile, a copy next to the cli wrapper in the same list, another
+  package and no copy do not),
+  `eval-home-manager-guards` (a NixOS entry with a copy in Home Manager's
+  `home.packages` and a Home Manager entry with a copy in
+  `users.users.alice.packages` warn; a Home Manager entry with the copy in
+  its own `home.packages` does not) and `launcher/tests/flatnix_check_cli.rs`.
+  Not covered: `nix run`, `nix shell`, dev shells and bundled copies are
+  not visible at evaluation time.
 
 ## 9. Smaller trade-offs
 

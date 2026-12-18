@@ -689,7 +689,7 @@ Abbreviations in the Evidence column:
 | Feature | Flatpak | flatnix | Detail | Evidence |
 |---|---|---|---|---|
 | remotes | OSTree remotes | BY DESIGN via Nix | Substituters, flake inputs. flatnix contacts Flathub only when the database is refreshed. | `db/README.md` |
-| install, uninstall | `flatpak install` | BY DESIGN via Nix, partial coverage | Only `environment.systemPackages`, `users.users.*.packages` and `home.packages`. `programs.*.package` needs `wrapPackage`. Imperative `nix profile`, `nix run`, `nix shell` and `nix-env` are not wrapped. | `modules/wrap.nix:278`; [trade-off 5.5](security-tradeoffs.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix) |
+| install, uninstall | `flatpak install` | BY DESIGN via Nix, partial coverage | Only `environment.systemPackages`, `users.users.*.packages` and `home.packages`. Store-path uses of a package outside these lists need `wrapPackage` (evaluation warnings name the ones flatnix sees). Imperative `nix profile`, `nix run`, `nix shell` and `nix-env` are not wrapped; `flatnix check` lists the copies that shadow a sandboxed app. | `modules/wrap.nix:278`; [trade-off 5.5](security-tradeoffs.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix) |
 | `uninstall --delete-data` | removes `~/.var/app/<appId>` | MISSING | | |
 | `--unused`, `pin`, `mask` | yes | BY DESIGN via Nix | Garbage collection, GC roots, pinning a nixpkgs version. | |
 | update one app | `flatpak update <ref>` | MISSING (Nix limitation) | Apps update with nixpkgs. | |

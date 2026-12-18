@@ -46,6 +46,11 @@ flatnix has one author and has had no outside security review.
   but the dconf binds are not implemented: apps that rely on
   `migrate-path` do not migrate their settings
   ([Not implemented](docs/flatpak-comparison.md#not-implemented)).
+- Imperative installs (`nix profile install`, `nix-env -i`) cannot be
+  seen at evaluation time. Their desktop entries, D-Bus services and
+  programs come first and shadow the sandboxed ones; `flatnix check` lists
+  them for your user
+  ([security-tradeoffs 5.5](docs/security-tradeoffs.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)).
 - Some paths are not exercised in tests and may differ from Flatpak: pcsc,
   cups, `per-app-dev-shm`, a real Xorg server, PulseAudio itself (the
   tests use pipewire-pulse), real GPUs, systemd scope naming and aarch64
@@ -402,11 +407,14 @@ configuration.
   portal backends and other packages that are part of the session. The
   report lists each one with its evidence.
 - Apps installed or started imperatively: `nix profile install`,
-  `nix-env -i`, `nix run`, `nix shell`.
+  `nix-env -i`, `nix run`, `nix shell`. `flatnix check` lists the copies
+  that shadow a sandboxed app or cli tool for your user.
 - Programs started by their raw store path, such as
-  `ExecStart=${pkgs.foo}/bin/foo`.
-- Packages set through other options, such as `programs.<x>.package` and
-  `services.<x>.package`, unless you wrap them yourself.
+  `ExecStart=${pkgs.foo}/bin/foo` or a compositor key binding
+  `exec ${pkgs.foo}/bin/foo`. flatnix warns about the ones it can see.
+- Packages set through other options, such as `services.<x>.package`,
+  unless you wrap them yourself, and the store-path uses of a
+  `programs.<x>.package` beyond the installed copy.
 - Chromium-family browsers when Spawn is not available, for example next
   to `services.flatpak.enable`, unless you set
   `chromiumSandbox.browsers = "disabled"`.
