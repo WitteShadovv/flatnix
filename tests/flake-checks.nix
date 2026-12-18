@@ -333,6 +333,20 @@ in
       database = p.flathub-db;
     }).all;
 
+  # The builder's (Python) and the launcher's (Rust) ports of Flatpak's
+  # permission parser agree with each other and with `flatpak override`
+  # (in a temporary home and installation) on every Flathub app's
+  # finish-args, the shared vectors and a mutated corpus
+  # (tests/context-parity.py).
+  context-parity =
+    pkgs.runCommand "flatnix-context-parity" { nativeBuildInputs = [ pkgs.python3 ]; }
+      ''
+        python3 -I -B ${root + "/tests/context-parity.py"} ${p.mkprofile}/lib/flatnix-mkprofile \
+          ${p.flatnix-run}/bin/flatnix-profile-tool ${pkgs.flatpak}/bin/flatpak \
+          ${p.flathub-db}/share/flatnix/flathub-permissions.json \
+          ${root + "/tests/fixtures/flatpak-vectors.json"} | tee $out
+      '';
+
   # ------------------------------------------------------------------ dbus
   # D-Bus proxy parity with Flatpak (tests/proxy_parity.py): for every app of
   # the Flathub database, the launcher's xdg-dbus-proxy rules are Flatpak's
@@ -377,6 +391,7 @@ in
     '';
 
   # -------------------------------------------------------------- modules
+  override-precedence = import ./eval/precedence.nix { inherit pkgs mkSystem; };
   # Evaluation checks. Run `nix flake check --option allow-import-from-derivation false`
   # to also prove that evaluating them needs no IFD.
   eval-nixos =

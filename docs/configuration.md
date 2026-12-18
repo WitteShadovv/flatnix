@@ -247,6 +247,8 @@ built:
 - any other option;
 - an unknown filesystem mode suffix such as `:rwx` or `:RO` (only `:ro`,
   `:rw` and `:create` are valid);
+- an unknown condition in `--share-if`, `--socket-if`, `--device-if` or
+  `--allow-if` (Flatpak accepts it, and the grant then never applies);
 - a path that would expose flatnix's or Flatpak's bookkeeping;
 - names that `/.flatpak-info` cannot hold as written, which Flatpak accepts
   and then leaves out of that file: an `--env` or `--unset-env` name that

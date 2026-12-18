@@ -269,7 +269,6 @@ fn usb_queries() {
     for ok in [
         "all",
         "cls:0e:*",
-        "cls:*:*",
         "cls:0E:01",
         "vnd:0fd9",
         "vnd:0fd9+dev:1234",
@@ -280,17 +279,32 @@ fn usb_queries() {
     }
     for (bad, msg) in [
         ("", "Empty USB query".to_string()),
-        ("cls:zz:00", r#"Invalid USB rule "cls:zz:00" in "cls:zz:00""#.into()),
-        ("cls:0e", r#"Invalid USB rule "cls:0e" in "cls:0e""#.into()),
+        // Flatpak's test-context.c refuses a wildcard class
+        ("cls:*:*", r#"Invalid USB class in "cls:*:*""#.into()),
+        ("cls:zz:00", r#"Invalid USB class in "cls:zz:00""#.into()),
+        ("cls:0e:zz", r#"Invalid USB subclass in "cls:0e:zz""#.into()),
+        (
+            "cls:0e",
+            "USB query rule 'cls' must be in the form CLASS:SUBCLASS or CLASS:*".into(),
+        ),
         (
             "cls:0e:00:00",
-            r#"Invalid USB rule "cls:0e:00:00" in "cls:0e:00:00""#.into(),
+            r#"USB device queries must be in the form TYPE:DATA: "cls:0e:00:00""#.into(),
         ),
-        ("vnd:12345", r#"Invalid USB rule "vnd:12345" in "vnd:12345""#.into()),
-        ("vnd:+234", r#"Invalid USB rule "vnd:" in "vnd:+234""#.into()),
-        ("all:x", r#"Invalid USB rule "all:x" in "all:x""#.into()),
-        ("a:b:c:d", r#"Invalid USB rule "a:b:c:d" in "a:b:c:d""#.into()),
-        ("vnd:1234+", r#"Invalid USB rule "" in "vnd:1234+""#.into()),
+        (
+            "vnd:12345",
+            "USB query rule 'vnd' must have a valid 4-digit hexadecimal id".into(),
+        ),
+        (
+            "vnd:+234",
+            "USB query rule 'vnd' must have a valid 4-digit hexadecimal id".into(),
+        ),
+        ("all:x", "USB device query 'all' must not have data".into()),
+        (
+            "a:b:c:d",
+            r#"USB device queries must be in the form TYPE:DATA: "a:b:c:d""#.into(),
+        ),
+        ("vnd:1234+", "Unknown USB query rule ".into()),
         (
             "vnd:1234+vnd:5678",
             r#"Multiple USB query rules of the same type is not supported: "vnd:1234+vnd:5678""#.into(),
