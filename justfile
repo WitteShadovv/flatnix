@@ -91,6 +91,13 @@ hygiene:
     for a in $(jq -r 'to_entries[] | select(.value != true) | .key' <<< "$same"); do
         echo "$groups: alias $a is not the same derivation as $(jq -r --arg a "$a" '.[$a]' <<< "$aliases")"; rc=1
     done
+    # test systems take the flake's package set (tests/shared-pkgs.nix): a
+    # nixosSystem with its own nixpkgs.hostPlatform evaluates every package
+    # it uses again (CONTRIBUTING.md, "Evaluation cost")
+    if own=$({{ files }} 'tests/*.nix' | xargs -r grep -nE 'nixpkgs\.hostPlatform|hostPlatform *=' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#') && [ -n "$own" ]; then
+        echo "a test system with a nixpkgs of its own (use tests/shared-pkgs.nix):"
+        echo "$own"; rc=1
+    fi
     # scripts/ci-docs-only lets a pull request that changes only Markdown
     # skip the builds and VM tests: nothing may read a .md file or anything
     # under docs/ but docs/examples (Nix paths, include_str!, file reads)
@@ -168,9 +175,15 @@ check: lint unit flake-eval
 check-changed:
     scripts/check-changed
 
-# Every output of the flake evaluates (nothing is built).
+# Every output of the flake but the VM tests evaluates (nothing is built),
+# in a few smaller processes instead of one `nix flake check --no-build`
+# (CONTRIBUTING.md, "Evaluation cost"). CI evaluates the VM tests.
 flake-eval:
-    nix flake check --no-build
+    scripts/flake-eval
+
+# Every output of the flake evaluates, the VM tests too (CI runs this).
+flake-eval-all:
+    scripts/flake-eval --all
 
 # Unit tests that need neither a VM nor Flatpak.
 unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps
@@ -243,6 +256,11 @@ test-all:
 # Run one CI group of VM tests (tests/vm/ci-groups.json) as CI does. Needs KVM.
 test-group name:
     scripts/ci-vm-group {{ name }}
+
+# e.g. `just ci-vm vm-spawn` or `just ci-vm session my-branch`; NIXPKGS_BRANCH=26.11 for the stable release.
+# Run one VM test or CI group on GitHub Actions, on a pushed branch (default: the current one); prints the run's URL. No KVM needed; needs gh.
+ci-vm target branch="":
+    scripts/ci-vm-dispatch {{ quote(target) }} {{ quote(branch) }}
 
 # Refresh db/*.json from Flathub, cross-checked against `flatpak remote-info`
 # (a throwaway flatpak user installation; the real ones are not touched).

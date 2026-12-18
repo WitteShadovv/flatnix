@@ -143,8 +143,11 @@ jobs:
           # AppArmor profile, such as anything from the Nix store.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           nix develop --command just unit
+      # what `nix flake check --no-build` evaluates, in several smaller
+      # processes (scripts/flake-eval; one process needs about 12 GiB, close
+      # to the runner's 16 GB)
       - name: Every output of the flake evaluates
-        run: nix flake check --no-build
+        run: nix develop --command just flake-eval-all
 
   # What the VM tests use from this flake (tests/vm/ci-groups.json
   # "prebuild": the launcher, the seccomp filters, the database, the wrapper

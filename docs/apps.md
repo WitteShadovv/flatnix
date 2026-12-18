@@ -7,6 +7,7 @@ build. This page covers the kinds of apps that need a decision from you.
 - [Chromium and Electron apps](#chromium-and-electron-apps)
 - [Steam](#steam)
 - [`buildFHSEnv` packages](#buildfhsenv-packages)
+- [32-bit programs outside FHS mode](#32-bit-programs-outside-fhs-mode)
 - [Apps that need X11](#apps-that-need-x11)
 
 ## Firefox-based browsers
@@ -31,7 +32,8 @@ some host services.
   identify their clients.
 
 If you turn it on, make sure your Wayland compositor supports the
-security context ([Recommended configuration](#recommended-configuration)).
+security context ([Recommended configuration](#recommended-configuration));
+if it does not, the launcher warns at every start of the app.
 flatnix takes the direct PipeWire socket away by itself
 ([The PipeWire socket is withheld](#the-pipewire-socket-is-withheld)).
 
@@ -141,15 +143,31 @@ any client of it can play, record and ask for full access, with or without
 the option, as under Flatpak. If the app needs neither sound nor the
 microphone, add `"--nosocket=pulseaudio"`.
 
-Leave `security.flatnix.wayland.securityContext` at `"auto"`, or set it to
-`"require"` so that apps refuse to start without the security context.
-With it, the compositor gets the app ID from the launcher, not from
-`/.flatpak-info`. Sway, Hyprland, KWin, niri, labwc, river, COSMIC and
-phoc support the context; Mutter (GNOME), Weston, Wayfire, Cage and
-gamescope do not. Set `"require"` only if every session you use supports
-it. On a compositor without the protocol, `"auto"` prints a warning at
-launch that names the privileged globals (screen capture, clipboard, input
-injection and similar) the app gets on the raw socket
+**Wayland.** With the security context, the compositor gets the app ID
+from the launcher, not from `/.flatpak-info`. Sway, Hyprland, KWin, niri,
+labwc, river, COSMIC and phoc support the context; Mutter (GNOME), Weston,
+Wayfire, Cage and gamescope do not. `"auto"`, the default of
+`security.flatnix.wayland.securityContext`, uses the context only where
+the compositor offers `wp_security_context_v1` and otherwise binds the raw
+socket. `"require"` gives the guarantee: apps refuse to start without the
+security context. The setting applies to every app, so `"require"` on a
+compositor without the protocol stops every Wayland app, not only the
+browser. Set `"require"` only if every session you use supports it.
+
+When an app with `allowUserNamespaces` falls back to the raw socket under
+`"auto"`, the launcher prints, to stderr or the journal:
+
+```
+flatnix-run[<app ID>]: warning: allowUserNamespaces: the compositor has no Wayland security context; a compromised app can hide or forge its app ID towards compositors that identify clients by /.flatpak-info; set wayland.securityContext = "require" to refuse
+```
+
+The app still starts. Many compositors without the protocol do not read
+`/.flatpak-info` at all, so the warning names a possibility, not a
+measured weakness of your compositor. Under `"off"` there is no such
+warning: that setting already says that no app gets the security context.
+On a compositor that offers privileged globals (screen capture,
+clipboard, input injection and similar) on the raw socket, `"auto"` also
+prints a warning that names them, for every app
 ([trade-off 2.3](security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
 
 ### Gecko's content sandbox
@@ -727,6 +745,32 @@ own VM test; `extraPackagesToWrap` sandboxes one anyway.
 and [1.3](security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)
 have the risks.
 
+## 32-bit programs outside FHS mode
+
+Outside FHS mode, an app gets the `multiarch` seccomp filter only from its
+Flathub metadata or from your `permissions`. Without that filter, seccomp
+kills a 32-bit program at its first system call, and the program dies with
+`Bad system call`.
+
+The build looks for dynamically linked 32-bit programs in what each app
+runs: its programs, the programs their wrappers start, and the ELF files
+of those programs' own packages. If it finds some and the profile has no
+multiarch grant, the report says `CHECK: <path> is a 32-bit program;
+without multiarch seccomp kills it (Bad system call)` for each of them,
+up to eight. flatnix never adds the grant itself. If those programs must
+run, grant it:
+
+```nix
+security.flatnix.apps.<name>.permissions = [ "--allow=multiarch" ];
+```
+
+The grant also turns off socket-family filtering and allows `modify_ldt`,
+as in Flatpak. If no `CHECK` appears, that proves nothing: game launchers
+and Wine front ends download their 32-bit code at run time, so the build
+never says that a package needs no multiarch grant.
+[Security trade-offs 1.3](security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)
+has the details.
+
 ## Apps that need X11
 
 Under Flatpak, an app that declares `wayland` and `x11` without
@@ -803,6 +847,32 @@ an app that can also read the X authority file: one with
 points below the home directory), or with an X server that accepts clients
 without a cookie (`xhost +`, `-ac`). The report marks such apps
 `CHECK: X11 withheld, but network + home access`.
+
+The build cannot see whether an X server listens on TCP, but the launcher
+can. At start it warns when the app has the network, is not granted X11,
+and something listens on TCP ports 6000 to 6063:
+
+```
+flatnix-run: warning: X11 is not granted (x11 = deny), but an X server listens on TCP 0.0.0.0:6006, [::]:6006 (display :6); this app shares the host network and can reach it, and with home access it can read the X authority cookie (docs/security-tradeoffs.md 2.2)
+```
+
+If display n has no local socket and `$DISPLAY` does not name it, the
+listener may be something else (TensorBoard uses 6006), and the warning
+says "a service listens on TCP …; if it is an X server, …". The check runs
+once at start and cannot see X servers on other hosts. A cli sandbox prints
+the warning once per login session for the same listeners.
+
+The NixOS module warns at evaluation when a host option opens such a
+listener: `services.openssh.settings.X11Forwarding = true` (sshd listens on
+`127.0.0.1:6010` and up during forwarded sessions and exposes the connecting
+client's display on this host), or `-listen tcp` in
+`services.xserver.displayManager.xserverArgs` that no later `-nolisten tcp`
+turns off. NixOS adds its own `-nolisten tcp` after the user's arguments
+unless `services.xserver.enableTCP = true`, so Xorg listens on TCP only
+with both. `enableTCP` alone, `-listen tcp` alone and `ssh -X` as a client
+open no listener here and do not warn.
+`security.flatnix.warnHostX11Exposure = false` silences the warning. Home
+Manager cannot see these host options.
 
 On a host that must not expose X11, do not let the X server listen on TCP
 (the default of current Xorg and Xwayland) and do not forward X11 over ssh.

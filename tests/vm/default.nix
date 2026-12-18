@@ -60,10 +60,12 @@ let
         globalTimeout = 1800;
       }
     );
+  # evaluated once for both of its names (nixos-basic below)
+  vm-sandbox = mk ./sandbox.nix { dbusImplementation = "broker"; };
 in
 {
+  inherit vm-sandbox;
   vm-basic = mk ./basic.nix { };
-  vm-sandbox = mk ./sandbox.nix { dbusImplementation = "broker"; };
   vm-sandbox-dbus-daemon = mk ./sandbox.nix { dbusImplementation = "dbus"; };
   vm-strict = mk ./strict.nix { };
   vm-process = mk ./process.nix { };
@@ -82,8 +84,9 @@ in
   # profiles, version check, portal dark mode (PyQt 5/6 pixels).
   vm-theming-qt = mk ./theming-qt.nix { };
   # architecture.md 4.6 names the VM check `nixos-basic`; the full session
-  # test is the one that matches its description.
-  nixos-basic = mk ./sandbox.nix { dbusImplementation = "broker"; };
+  # test is the one that matches its description: the same derivation,
+  # evaluated once.
+  nixos-basic = vm-sandbox;
   # Verification items (architecture.md 8.1); see README.md.
   vm-dbus-precedence-broker = mk ./precedence.nix { dbusImplementation = "broker"; };
   vm-dbus-precedence-dbus-daemon = mk ./precedence.nix { dbusImplementation = "dbus"; };

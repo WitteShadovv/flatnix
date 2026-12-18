@@ -30,7 +30,7 @@ full reference with every option's description.
 | Option | Default | Meaning |
 |---|---|---|
 | `hardening.readOnlyRoot` | `true` | `--remount-ro /`, with `$HOME` as a tmpfs. |
-| `wayland.securityContext` | `"auto"` | Wayland security-context-v1: `auto` (the context when the compositor offers it, else the raw socket), `require` (apps with Wayland access refuse to start without it, also in X11 sessions) or `off`. See [trade-off 2.3](security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket). |
+| `wayland.securityContext` | `"auto"` | Wayland security-context-v1: `auto` (the context when the compositor offers it, else the raw socket), `require` (apps with Wayland access refuse to start without it, also in X11 sessions) or `off`. One setting for every app; only `require` guarantees the context for apps with `allowUserNamespaces`, which warn on the raw socket under `auto`. See [trade-off 2.3](security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket). |
 | `x11` | `"wayland-preferred"` | The X11 policy: `flatpak`, `wayland-preferred` or `deny` (below). |
 | `landlock` | `"auto"` | Landlock scoping of abstract Unix sockets and signals: `auto`, `require` or `off`. |
 | `systemdScope` | `true` | One transient systemd scope per app instance. |
@@ -110,6 +110,7 @@ See [Theming](desktop-integration.md#theming).
 |---|---|---|
 | `wrapServicePackages` | `true` | Also wrap `services.dbus.packages`. |
 | `wrapSystemdPackages` | `true` | Also wrap `systemd.packages`. |
+| `warnHostX11Exposure` | `true` | Warn when sshd forwards X11 (`services.openssh.settings.X11Forwarding`) or `services.xserver.displayManager.xserverArgs` leave TCP on (`-listen tcp`): sandboxed apps with the network can reach X11 over TCP ([Security trade-offs 2.2](security-tradeoffs.md#22-x11-over-tcp)). |
 | `homeManager.enable` | `true` | Add the Home Manager module to `home-manager.sharedModules`. |
 | `extraHostClosureRoots` | `[ ]` | Extra roots for `/etc/flatnix/host.json`. |
 

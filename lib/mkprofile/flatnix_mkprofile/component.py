@@ -192,6 +192,14 @@ SCRIPT_CMD_RE = re.compile(
 )
 
 PT_LOAD, PT_DYNAMIC, PT_INTERP = 1, 2, 3
+ET_EXEC, ET_DYN = 2, 3
+# 32-bit programs a 64-bit profile runs only with the multiarch seccomp
+# filter (seccomp/README.md "Known gaps", docs/security-tradeoffs.md 1.3):
+# the 32-bit machine the filter's extra arch adds, by the profile's
+# flatpakInfo.arch (x86_64: SCMP_ARCH_X86, aarch64: SCMP_ARCH_ARM).
+EM_386, EM_ARM = 3, 40
+COMPAT_MACHINE = {"x86_64": EM_386, "aarch64": EM_ARM}
+MAX_COMPAT = 8  # 32-bit programs named in the manifest
 DT_NULL, DT_NEEDED, DT_STRTAB, DT_RPATH, DT_RUNPATH = 0, 1, 5, 15, 29
 
 
@@ -429,6 +437,27 @@ def elf_interp(path):
     return None
 
 
+def compat_program(path, machine):
+    """True when the file at `path` is a dynamically linked 32-bit program
+    for `machine` (COMPAT_MACHINE): ELFCLASS32, that e_machine, e_type
+    ET_EXEC or ET_DYN, and a PT_INTERP (it runs under a 32-bit dynamic
+    loader). Statically linked images (boot ROMs, boot loader and kernel
+    images that a package only carries) and relocatable objects (boot
+    loader modules) are no programs the app runs; x32 and other 32-bit
+    machines are not what the multiarch filter adds."""
+    try:
+        with open(path, "rb") as fh:
+            hdr = fh.read(20)
+    except OSError:
+        return False
+    if len(hdr) < 20 or hdr[:4] != b"\x7fELF" or hdr[4] != 1 or hdr[5] not in (1, 2):
+        return False
+    e_type, e_machine = struct.unpack_from("<HH" if hdr[5] == 1 else ">HH", hdr, 16)
+    if e_machine != machine or e_type not in (ET_EXEC, ET_DYN):
+        return False
+    return elf_interp(path) is not None
+
+
 def merge_ranges(spans, size):
     """(offset, size) spans clamped to [0, size), sorted and merged: every
     byte is searched at most once however many sections overlap."""
@@ -510,6 +539,7 @@ class ExecScanner:
         self._window = {}
         self._plugin_cache = {}  # (store root, own) -> (files, cut)
         self._imports = {}  # realpath -> X11_CONNECT_SYMBOLS it imports
+        self._compat = {}  # (realpath, machine) -> compat_program result
         self.files = 0
         self._budget = 0
         # the programs the last scan reached through exec targets only
@@ -893,6 +923,86 @@ class ExecScanner:
             if syms:
                 return list(chain) + [real], syms[0]
         return None
+
+    # -- 32-bit programs (docs/security-tradeoffs.md 1.3) -----------------
+
+    def compat_programs(self, entries, machine, limit=MAX_COMPAT):
+        """(found, cut) for the report: `found` lists, in search order, at
+        most `limit` dynamically linked 32-bit programs (compat_program)
+        among what the app runs: `entries` (its programs), the store
+        programs their wrapper scripts and binary wrappers exec (exec
+        targets only, at most MAX_CHAIN hops, as x11_client), and every ELF
+        file and shared object of the packages of those programs (the app's
+        own packages, _package_files). The packages of the libraries it
+        links are not searched. `cut` is True when there may be more: more
+        than `limit` found, or a bound left a file out. Positive evidence
+        only: launchers download most 32-bit code at run time, so finding
+        none says nothing."""
+        seen, roots, found = set(), [], []
+        cut = False
+
+        def add(real):
+            nonlocal cut
+            key = (real, machine)
+            hit = self._compat.get(key)
+            if hit is None:
+                hit = self._compat[key] = compat_program(real, machine)
+            if hit:
+                if len(found) >= limit:
+                    cut = True
+                else:
+                    found.append(real)
+
+        queue = [(p, 0) for p in entries]
+        while queue:
+            path, depth = queue.pop(0)
+            real = os.path.realpath(path)
+            if real in seen or not real.startswith(self.store):
+                continue
+            seen.add(real)
+            if len(seen) > MAX_WINDOW_FILES:
+                return found, True
+            add(real)
+            root = self._store_root(real)
+            if root not in roots:
+                roots.append(root)
+            refs = self._wrapper_targets(real)
+            if refs and depth >= MAX_CHAIN:
+                cut = True
+            elif refs:
+                queue += [(r, depth + 1) for r in refs]
+        for root in roots:
+            files, short = self._package_files(root, True)
+            cut = cut or short
+            for p in files:
+                if p in seen:
+                    continue
+                seen.add(p)
+                if len(seen) > MAX_WINDOW_FILES:
+                    return found, True
+                add(p)
+        return found, cut
+
+    def _wrapper_targets(self, real):
+        """The store programs a wrapper script or a binary wrapper (a small
+        ELF file) execs; () for anything else."""
+        try:
+            st = os.stat(real)
+            if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
+                return ()
+            with open(real, "rb") as f:
+                head = f.read(4)
+                if head[:2] == b"#!" and st.st_size <= SCRIPT_MAX:
+                    script = True
+                elif head == b"\x7fELF" and st.st_size <= SMALL_ELF:
+                    script = False
+                else:
+                    return ()
+                f.seek(0)
+                data = f.read()
+        except OSError:
+            return ()
+        return self._run_targets(data, real, script)[0]
 
     def _x11_file(self, real, follow=True):
         """(X11_CONNECT_SYMBOLS the file imports, the libraries of its

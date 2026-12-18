@@ -384,7 +384,7 @@ The flake checks (`nix flake check`; how to run them is in
 | seccomp | `seccomp-filters`, `seccomp-behaviour` (every filter under `bwrap`), `seccomp-sanitizers` |
 | Flathub database | `flathub-db`, `db-units`, `db-consistency` |
 | profiles and wrapper builder | `profile-schema` (the examples validate against the JSON Schema), `lib-tests` (the wrapper-builder suite: real wrappers of several apps, each profile accepted by `flatnix-run --check-profile`), `report-user-home-grants`, `app-index`, `flatpak-shim-index` |
-| module evaluation | `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-home-manager-nixos`, `eval-home-manager-standalone`, `eval-graphics-32bit`, `eval-host-userns`, `eval-allow-userns`, `eval-broad-grants`, `eval-chromium-sandbox`, `eval-cli`, `eval-desktop-components`, `eval-finish-arg-type`, `eval-flatpak-shim`, `eval-spawn-modes`, `eval-spawn-portal-version` |
+| module evaluation | `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-home-manager-nixos`, `eval-home-manager-standalone`, `eval-graphics-32bit`, `eval-host-userns`, `eval-landlock-kernel`, `eval-allow-userns`, `eval-broad-grants`, `eval-host-x11-tcp`, `eval-chromium-sandbox`, `eval-cli`, `eval-desktop-components`, `eval-finish-arg-type`, `eval-flatpak-shim`, `eval-spawn-modes`, `eval-spawn-portal-version` |
 | Spawn | `spawn-units` (the Spawn tests in the launcher's `cargo test`), `spawn-report`, `spawn-host-portal-check`, `spawn-portal-conflict` |
 | Home Manager | `home-manager-standalone` and `report-home-manager-nixos` (the real Home Manager, from the checks-only flake input `home-manager`) |
 | consumer system | `consumer` (a minimal NixOS system using the module builds) |
@@ -2186,7 +2186,12 @@ context once more, after runtime and Flatpak overrides, so that no override
 grants X11 against it. Under `wayland-preferred` an app with `wayland` (also
 a conditional grant) only has `fallback-x11`, so it gets X11 exactly when `$WAYLAND_DISPLAY` names no
 socket (Flatpak's `has-wayland`). `FLATNIX_DEBUG=1` logs
-`x11: policy=<mode> has-wayland=<b> allowed=<b>`.
+`x11: policy=<mode> has-wayland=<b> allowed=<b> live-wayland=<sockets>`.
+When X11 came from `fallback-x11` but a `wayland-N` socket in
+`$XDG_RUNTIME_DIR` accepts a connection, the launch environment did not
+name the session's socket: the launcher keeps X11 and warns under
+`wayland-preferred` (`run/fallback_x11.rs`, docs/security-tradeoffs.md
+§2.1).
 
 [+] **Landlock IPC scoping** (docs/wayland-only.md §3). The supervising
 launcher creates a Landlock ruleset without filesystem or network access

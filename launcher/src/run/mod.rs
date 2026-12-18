@@ -14,6 +14,7 @@ pub mod bwrap;
 pub mod cli;
 pub mod env;
 pub mod exports;
+pub mod fallback_x11;
 pub mod fhs;
 pub mod host;
 pub mod info;
@@ -30,6 +31,7 @@ pub mod supervise;
 pub mod theming;
 pub mod wayland;
 pub mod x11;
+pub mod x11tcp;
 
 #[cfg(test)]
 mod refusal_tests;
@@ -929,12 +931,40 @@ fn prepare_full(
         "allowed shares={:#x} sockets={:#x} devices={:#x} features={:#x}",
         shares, sockets, devices, features
     ));
+    // [+] X11 granted by fallback-x11 while a compositor listens on a
+    // socket the launch environment does not name (docs/security-tradeoffs.md
+    // 2.1): reported, not blocked. The runtime directory is scanned only then.
+    let has_wayland = wayland::has_wayland(&h.real_rt);
+    let wl_display = std::env::var("WAYLAND_DISPLAY").ok();
+    let session_type = std::env::var("XDG_SESSION_TYPE").ok();
+    let fb = fallback_x11::Facts {
+        policy: &profile.options.x11,
+        fallback_granted: ctx.sockets.allows_unconditionally("fallback-x11"),
+        x11_allowed: sockets & SOCKET_X11 != 0,
+        has_wayland,
+        wayland_socket_set: std::env::var_os("WAYLAND_SOCKET").is_some(),
+        display_ok: std::env::var("DISPLAY").is_ok_and(|d| x11::parse_display(&d).is_ok()),
+        wayland_display: wl_display.as_deref(),
+        session_type: session_type.as_deref(),
+    };
+    let live_wl =
+        fallback_x11::needs_scan(&fb).then(|| fallback_x11::live_wayland_sockets(&h.real_rt, &wayland::display_name()));
     crate::debug(&format!(
-        "x11: policy={} has-wayland={} allowed={}",
+        "x11: policy={} has-wayland={} allowed={} live-wayland={}",
         profile.options.x11,
-        wayland::has_wayland(&h.real_rt),
-        sockets & SOCKET_X11 != 0
+        has_wayland,
+        sockets & SOCKET_X11 != 0,
+        match &live_wl {
+            None => "unchecked".to_string(),
+            Some(l) if l.is_empty() => "none".to_string(),
+            Some(l) => l.join(","),
+        }
     ));
+    match fallback_x11::assess(&fb, live_wl.as_deref().unwrap_or_default()) {
+        fallback_x11::Hint::Warn(m) => crate::warn(&m),
+        fallback_x11::Hint::Debug(m) => crate::debug(&m),
+        fallback_x11::Hint::None => {}
+    }
 
     // [+] Landlock IPC scoping (docs/wayland-only.md 3), decided before
     // anything is set up so that `require` refuses cleanly.
@@ -981,6 +1011,29 @@ fn prepare_full(
              the X server's abstract socket stays reachable",
             profile.options.x11, why
         ));
+    }
+    // [+] TCP X displays (docs/security-tradeoffs.md 2.2): a host fact the
+    // build cannot see, so the launcher looks before the sandbox exists
+    // (still in the host network namespace). Warns only, under any policy;
+    // cli profiles once per login session for the same listeners.
+    if !x11_allowed && network {
+        let tcp = x11tcp::host_listeners();
+        crate::debug(&format!("x11 tcp: listeners on X11 ports {:?}", tcp));
+        let display = std::env::var("DISPLAY").ok();
+        if let Some(e) = x11tcp::assess(
+            x11_allowed,
+            network,
+            &tcp,
+            |n| util::exists(&format!("/tmp/.X11-unix/X{}", n)),
+            x11tcp::local_tcp_display(display.as_deref(), &x11::nodename()),
+        ) {
+            let m = x11tcp::message(&profile.options.x11, &e);
+            if !is_cli || dry || x11tcp::first_in_session(&format!("{}/.flatnix/x11tcp", h.real_rt), &m) {
+                crate::warn(&m);
+            } else {
+                crate::debug(&format!("already warned in this session: {}", m));
+            }
+        }
     }
 
     // [+] Desktop integration (fonts, icons, GPU host closures) only for
@@ -1927,6 +1980,7 @@ fn prepare_full(
         sockets & SOCKET_WAYLAND != 0,
         sockets & SOCKET_INHERIT_WAYLAND_SOCKET != 0,
         &opts_p.wayland_security_context,
+        userns,
     )
     .map_err(Error::setup)?;
     let hd = sockets::HostDirs {

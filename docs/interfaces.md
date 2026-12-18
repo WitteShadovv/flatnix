@@ -341,9 +341,14 @@ zypak and FHS mode add.
                                        //  "program": "xterm-412/bin/.xterm-wrapped", "symbol": "XtOpenApplication"}
         },
         "userGranted": false,          // the rewritten or denied X11 came from apps.<name>.permissions
+        "network": false,              // shared=network unconditionally; with landlock = off the report marks it (CHECK)
         "withNetwork": false,          // X11 kept together with shared=network (signal scope only)
         "withheldWithNetwork": false,  // X11 withheld from an app with shared=network
         "tcpWithHome": false           // ... that can also read the X cookie (home/host): a TCP X server stays usable
+      },
+      "compatPrograms": {              // non-FHS groups without a multiarch grant (security-tradeoffs.md 1.3);
+        "programs": [],                // null when not searched: dynamically linked 32-bit programs it runs
+        "cut": false                   // (at most 8; report CHECK); cut: there may be more
       },
       "landlock": "auto",              // effective options.landlock
       "dynamicLauncher": false         // options.dynamicLauncher (null for passthrough groups)
@@ -586,6 +591,7 @@ Spawn and Chromium sandboxing are in §6.5.
 | `wrapServicePackages` | bool | `true` | NixOS only: also `apply` on `services.dbus.packages` (architecture.md §8.1) |
 | `wrapSystemdPackages` | bool | `true` | NixOS only: also `apply` on `systemd.packages` (user units of GUI apps run sandboxed) |
 | `extraHostClosureRoots` | listOf package | `[ ]` | NixOS only: extra roots precomputed into `/etc/flatnix/host.json` |
+| `warnHostX11Exposure` | bool | `true` | NixOS only: one warning when `services.openssh.settings.X11Forwarding = true` (with `services.openssh.enable`) or `services.xserver.displayManager.xserverArgs` leave TCP on (`-listen tcp` not followed by `-nolisten tcp`, with `services.xserver.enable`), and flatnix wraps GUI apps, Home Manager users' apps or cli sandboxes: X11 over TCP is reachable from sandboxed apps with the network (security-tradeoffs.md §2.2) |
 | `homeManager.enable` | bool | `true` | NixOS only: add the Home Manager module to `home-manager.sharedModules` when Home Manager's NixOS module is present |
 | `flatpakShim.enable` | nullOr bool | `null` | the `flatpak` shim (architecture.md §6.15); `null`: on, except next to `services.flatpak.enable` on NixOS, where it is off, and next to a host `flatpak` under standalone Home Manager, where it passes every call to that `flatpak`; in both cases a warning says what that costs. Home Manager inside NixOS follows the NixOS setting |
 | `flatpakShim.active` | bool, read-only | computed | whether the shim serves flatnix apps |
@@ -676,6 +682,7 @@ Top-level keys of `report.json`:
 |---|---|---|
 | `schemaVersion` | `1` | |
 | `spawn` | `{ available, status }`: the module's Spawn availability (`spawn.available`, `spawn.status`; spawn.md §2.4) | first line `Spawn: <status>`, for example `Spawn: off (Flatpak enabled, see warning)` |
+| `host` | `{ landlockOldKernel }` from the NixOS module, or null: the configured kernel's version when it is older than 6.12 and some app or CLI sandbox uses Landlock (security-tradeoffs.md 1.2). Report only: no wrapper depends on it | first line `CHECK: configured kernel <version> is older than 6.12: ...`, before the `Spawn:` line |
 | `database` | `{ generated, age }`; `age` is `{ generated, days, maxDays, reference, referenceSource, stale }` from the modules, or null | `Flathub database: generated ...` after the `Spawn:` line, then a `CHECK` line when the database is older than `databaseMaxAgeDays` (updates.md §1) |
 | `packages` | one entry per candidate package, with its groups | one block per package |
 | `broadGrants` | `[{ package, pname, appId, filesystems }]`: groups of wrapped packages whose manifest `broadGrants` is not empty | the groups are marked `NOTE`; the list is repeated at the end |

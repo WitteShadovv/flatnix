@@ -85,12 +85,44 @@ let
     indexes = [ "/etc/flatnix/apps.json" ];
   };
 
+  # ---------------------------------------------------------------------
+  # Landlock and the configured kernel (docs/security-tradeoffs.md 1.2).
+  # IPC scoping needs Landlock ABI 6 (Linux 6.12). Report and warnings
+  # only: `auto` stays `auto` (the running kernel differs from the
+  # configured one until the reboot, and older generations boot too).
+
+  # Whether some sandbox uses Landlock: the global value (GUI apps and cli
+  # sandboxes) or an `apps.*` entry that is not "off".
+  landlockUsed =
+    ((cfg.enable || cliEnabled) && cfg.landlock != "off")
+    || (
+      cfg.enable
+      && lib.any (a: (a.landlock or null) != null && a.landlock != "off") (lib.attrValues cfg.apps)
+    );
+  kernelVersion = config.boot.kernelPackages.kernel.version or null;
+  # A container runs the host's kernel, which this configuration does not set.
+  landlockKernelChecked = landlockUsed && !config.boot.isContainer && kernelVersion != null;
+  landlockOldKernel = landlockKernelChecked && lib.versionOlder kernelVersion "6.12";
+  # The kernel keeps the LAST lsm= on its command line, and NixOS renders
+  # `security.lsm` as one more lsm= in `boot.kernelParams`. With no lsm=
+  # at all, the kernel's built-in CONFIG_LSM list decides, which evaluation
+  # cannot see: no warning then.
+  lsmParams = lib.filter (lib.hasPrefix "lsm=") config.boot.kernelParams;
+  lastLsm = if lsmParams == [ ] then null else lib.last lsmParams;
+  landlockNotInLsm =
+    landlockKernelChecked
+    && !landlockOldKernel
+    && lastLsm != null
+    && !(lib.elem "landlock" (lib.splitString "," (lib.removePrefix "lsm=" lastLsm)));
+
   glue = import ./wrap.nix {
     inherit lib pkgs cfg;
     hostClosures = {
       index = [ "/etc/flatnix/host.json" ];
       fallback = cfg.hostClosureFallback;
     };
+    # report only (modules/wrap.nix reportCfg): no wrapper depends on it
+    reportHost = if landlockOldKernel then { landlockOldKernel = kernelVersion; } else null;
   };
 
   # security.flatnix.cli.* (docs/cli-sandbox.md)
@@ -258,6 +290,61 @@ let
     )
   );
 
+  # Host options that make X11 reachable over TCP (docs/security-tradeoffs.md
+  # 2.2): sandboxed apps with the network reach it under every `x11` mode.
+  # Xorg applies -listen and -nolisten in order, the last one per transport
+  # wins, and "tcp" stands for inet and inet6. Without "-listen", Xorg 1.17
+  # and later do not listen on TCP, so `services.xserver.enableTCP` (it only
+  # drops "-nolisten tcp") opens no listener. xserver.nix puts that
+  # "-nolisten tcp" after the user's arguments, so "-listen tcp" needs
+  # enableTCP or lib.mkAfter. Not `programs.ssh.forwardX11`: an ssh client
+  # opens no listener on this host.
+  xserverListensTcp =
+    let
+      words = lib.filter (w: lib.isString w && w != "") (
+        builtins.split "[[:space:]]+" (toString config.services.xserver.displayManager.xserverArgs)
+      );
+      step =
+        st: i:
+        let
+          flag = builtins.elemAt words i;
+          t = builtins.elemAt words (i + 1);
+          ts =
+            if t == "tcp" then
+              [
+                "inet"
+                "inet6"
+              ]
+            else
+              lib.optional (lib.elem t [
+                "inet"
+                "inet6"
+              ]) t;
+        in
+        if
+          lib.elem flag [
+            "-listen"
+            "-nolisten"
+          ]
+        then
+          st // lib.genAttrs ts (_: flag == "-listen")
+        else
+          st;
+      last = lib.foldl' step {
+        inet = false;
+        inet6 = false;
+      } (lib.range 0 (builtins.length words - 2));
+    in
+    last.inet || last.inet6;
+  hostX11Tcp =
+    lib.optional (
+      config.services.openssh.enable && config.services.openssh.settings.X11Forwarding == true
+    ) "services.openssh.settings.X11Forwarding = true"
+    ++ lib.optional (
+      config.services.xserver.enable && xserverListensTcp
+    ) "\"-listen tcp\" in services.xserver.displayManager.xserverArgs";
+  sshForwardsX11 = lib.any (lib.hasPrefix "services.openssh") hostX11Tcp;
+
   # Places where NixOS modules start programs by store path: user units and
   # XDG autostart entries in /etc/xdg/autostart.
   unitSources =
@@ -351,6 +438,33 @@ in
           indexes = [ "/etc/flatnix/apps.json" ];
           reportDirs = [ "/etc/flatnix" ];
         })
+      ];
+    })
+
+    # docs/security-tradeoffs.md 2.2: X11 over TCP opened by host options.
+    # Also for Home Manager users' apps and cli sandboxes on this host.
+    (mkIf ((cfg.enable || hmEnabled || cliEnabled) && cfg.warnHostX11Exposure && hostX11Tcp != [ ]) {
+      warnings = [
+        ''
+          security.flatnix: X11 is reachable over TCP on this host:
+            ${lib.concatStringsSep "\n  " hostX11Tcp}
+          Sandboxed apps that share the network can connect to it, also under
+          `x11 = "deny"`: the X11 policy and Landlock withhold only the local
+          X11 sockets. The X server still checks its cookie, so an app gets
+          full X11 access (it can read the screen and the keyboard and inject
+          input) when it can also read ~/.Xauthority or $XAUTHORITY (home or
+          host access). The report marks these apps
+          `CHECK: X11 withheld, but network + home access`.
+          The launcher warns at start when it finds a listener on TCP ports
+          6000-6063.${lib.optionalString sshForwardsX11 ''
+
+            With X11Forwarding, sshd listens on 127.0.0.1:6010 and up (on all
+            addresses with X11UseLocalhost = no) while a forwarded session is
+            open. The display behind it is the ssh client's, and its cookie
+            is in ~/.Xauthority on this host.''}
+          See docs/security-tradeoffs.md 2.2. Set
+          `security.flatnix.warnHostX11Exposure = false` to silence this warning.
+        ''
       ];
     })
 
@@ -553,6 +667,27 @@ in
             "on (${spawnWiring.unitName}.service)";
       };
     }
+    # docs/security-tradeoffs.md 1.2: only a provable misconfiguration
+    # warns. A configured kernel older than 6.12 gets a report CHECK
+    # instead (reportHost above): a warning there could only be silenced
+    # with landlock = "off", which would outlive a later kernel upgrade.
+    (mkIf landlockNotInLsm {
+      warnings = [
+        ''
+          security.flatnix: the configured kernel ${kernelVersion} has Landlock IPC
+          scoping (Linux 6.12+), but the last `lsm=` in `boot.kernelParams`
+          (${lastLsm}) leaves out `landlock`, and the kernel uses only the last
+          one. It boots without Landlock: sandboxes with landlock = "auto" lose
+          the abstract-socket and signal scopes, so apps with the network reach
+          the host's abstract unix sockets (X server, other sandboxes, legacy
+          D-Bus or IBus); sandboxes with landlock = "require", and apps with
+          x11 = "deny" and the network, refuse to start. Add "landlock" to
+          `security.lsm`, or to your own lsm= when it comes last
+          (docs/security-tradeoffs.md 1.2).
+        ''
+      ];
+    })
+
     (mkIf (cfg.enable && spawnYields) {
       warnings = [
         (spawnWiring.offWarning {

@@ -860,6 +860,9 @@ let
         # { available; status; defaultAccess; } of the module (docs/spawn.md
         # 2.4, 5.1), or null
         spawn = cfg.spawn or null;
+        # { landlockOldKernel; } of the NixOS module (modules/nixos.nix,
+        # security-tradeoffs.md 1.2), or null
+        host = cfg.host or null;
         # docs/updates.md 1: when the DB was generated; with the modules,
         # its age against the nixpkgs date (modules/wrap.nix databaseAge)
         database = {

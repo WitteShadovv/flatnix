@@ -521,6 +521,11 @@ pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
     }
 
     // ---- sockets ----
+    // [+] `userns = false`: a sub-sandbox never has user namespaces of its
+    // own (`--disable-userns` or `--assert-userns-disabled` under "B: base"
+    // above, a filter without them from spawn::policy::sub_seccomp),
+    // so it cannot chroot and fake the /.flatpak-info a compositor may read.
+    // The app's own launch already reported that risk for the app.
     let wayland_socket = wayland::add_wayland_args(
         &mut bw,
         &h.real_rt,
@@ -529,6 +534,7 @@ pub fn prepare_sandbox(s: SubSandbox) -> Result<(Outcome, Option<Record>)> {
         sockets & SOCKET_WAYLAND != 0,
         false,
         &profile.options.wayland_security_context,
+        false,
     )
     .map_err(Error::setup)?;
     let hd = sockets::HostDirs {

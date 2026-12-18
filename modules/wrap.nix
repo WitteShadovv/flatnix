@@ -21,6 +21,9 @@
   # `xdg.desktopEntries.<key>` says, by derivation name ("<key>.desktop").
   userLaunchers ? cfg.userLaunchers,
   desktopEntries ? { },
+  # Host facts for the report only (`{ landlockOldKernel; }`, modules/nixos.nix),
+  # or null. Like `spawn` below, they never change a wrapper.
+  reportHost ? null,
 }:
 let
   common = import ./common-options.nix { inherit lib pkgs; };
@@ -143,6 +146,9 @@ let
       spawn = {
         inherit (cfg.spawn) available status defaultAccess;
       };
+    }
+    // lib.optionalAttrs (reportHost != null) {
+      host = reportHost;
     }
     // {
       # docs/updates.md 1 (reproducible: no current time)
