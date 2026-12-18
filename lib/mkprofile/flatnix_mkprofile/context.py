@@ -1077,6 +1077,19 @@ ESCAPE_BUS_NAMES = (
     "org.kde.klauncher6",
     "org.kde.krunner",
 )
+# Tray names that a dropped wildcard leaves, when it covers them: a
+# wildcard such as org.kde.*=own is how many Flathub apps grant their tray
+# item, and dropping it whole loses the tray (or crashes apps that do not
+# handle the refusal). KDE's StatusNotifierItem naming, used by Qt,
+# KStatusNotifierItem, Chromium/Electron and Avalonia, is
+# org.kde.StatusNotifierItem-<pid>-<n>, with n counting the process's tray
+# items from 1. The app is PID 2 in its sandbox, as under Flatpak; the
+# proxy matches a wildcard only at a dot, so the names are exact. Each kept
+# name is granted at most at the dropped wildcard's policy (security-
+# tradeoffs.md 4.3).
+TRAY_BUS_NAMES = {"org.kde.StatusNotifierWatcher": "talk"} | {
+    f"org.kde.StatusNotifierItem-2-{n}": "own" for n in range(1, 5)
+}
 ESCAPE_SOCKETS = ("session-bus", "system-bus")
 # container/VM engine sockets (root- or user-equivalent on the host) and the
 # user manager's private socket
@@ -1279,23 +1292,40 @@ def strip_escape_grants(ctx, dropped):
     `dropped` receives one entry per grant."""
 
     def note(kind, value, why):
-        dropped.append(
-            {
-                "kind": kind,
-                "value": value,
-                "reason": "host-escape grant not taken from the Flathub database ("
-                + why
-                + "); grant it explicitly with apps.<name>.permissions",
-            }
-        )
+        d = {
+            "kind": kind,
+            "value": value,
+            "reason": "host-escape grant not taken from the Flathub database ("
+            + why
+            + "); grant it explicitly with apps.<name>.permissions",
+        }
+        dropped.append(d)
+        return d
 
     # session bus only: the system manager needs polkit authorization, and
     # the session helper (org.freedesktop.Flatpak) has no system-bus twin
+    kept = {}
     for name in list(ctx.session_bus):
         pol = ctx.session_bus[name]
         if pol in ("talk", "own") and any(_bus_name_covers(name, n) for n in ESCAPE_BUS_NAMES):
             del ctx.session_bus[name]
-            note("bus-name", f"{name}={pol}", "runs commands or code on the host")
+            d = note("bus-name", f"{name}={pol}", "runs commands or code on the host")
+            # the tray names the wildcard covered (TRAY_BUS_NAMES)
+            pre = name[:-2] if name.endswith(".*") else None
+            tray = [
+                (t, tp)
+                for t, tp in TRAY_BUS_NAMES.items()
+                if pre is not None
+                and (t == pre or t.startswith(pre + "."))
+                and POLICIES.index(pol) >= POLICIES.index(tp)
+            ]
+            if tray:
+                d["kept"] = [f"{t}={tp}" for t, tp in tray]
+                for t, tp in tray:
+                    kept[t] = tp
+    for t, tp in kept.items():
+        if POLICIES.index(tp) > POLICIES.index(ctx.session_bus.get(t, "none")):
+            ctx.session_bus[t] = tp
     for s in ESCAPE_SOCKETS:
         p = ctx.sockets.table.get(s)
         if p is not None and (p.allowed or p.conditionals):

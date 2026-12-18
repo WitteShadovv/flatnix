@@ -940,9 +940,14 @@ reason.
     client's own tree (`xdg-data/Steam`, `~/.steam`, `~/.steam/steam`,
     `root`, `debian-installation`; not its library subdirectories).
 
+  A dropped bus-name wildcard leaves the tray names it covers
+  (context.py `TRAY_BUS_NAMES`: `org.kde.StatusNotifierWatcher=talk` and
+  `org.kde.StatusNotifierItem-2-1` to `-2-4` `=own`), at most at its own
+  policy; the dropped entry lists them as `kept`.
+
   The reason starts with `host-escape grant`. The manifest lists the
-  dropped grants as `escapeGrantsDropped`, and the report marks the group
-  `CHECK`. Re-granting one with `apps.<name>.permissions` restores
+  dropped grants as `escapeGrantsDropped` and the tray names kept as
+  `escapeTrayNamesKept`, and the report marks the group `CHECK`. Re-granting one with `apps.<name>.permissions` restores
   Flatpak's behaviour for that app.
 
   *Trade-off.* What: these grants are dropped although the real Flathub

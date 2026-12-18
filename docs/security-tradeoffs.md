@@ -897,6 +897,17 @@ Options are under `security.flatnix`.
     `xdg-config`, `xdg-data`, `~/.local`) is kept and reported as a broad
     grant instead (4.2).
 
+  A dropped bus-name wildcard that covers the tray names leaves them in
+  place, at most at the wildcard's policy: `org.kde.*=own` becomes
+  `org.kde.StatusNotifierWatcher=talk` and
+  `org.kde.StatusNotifierItem-2-1` to `-2-4` `=own`; `org.kde.*=talk`
+  becomes the watcher alone. Qt, KStatusNotifierItem, Chromium, Electron
+  and Avalonia name a tray item `org.kde.StatusNotifierItem-<pid>-<n>`,
+  `<n>` counting the process's tray items from 1, and the app runs as PID 2
+  in its sandbox, as under Flatpak. The proxy matches a wildcard only at a
+  dot, so `org.kde.StatusNotifierItem-*` cannot be granted and the names
+  are listed one by one.
+
   This is a denylist of known mechanisms, so it cannot be complete. Grants
   of the other names those desktop processes own on the same connection
   are narrowed at launch instead (4.9).
@@ -906,12 +917,18 @@ Options are under `security.flatnix`.
   that identity would run on the host.
 - **Risk.** Security: grants of other locations that a particular host
   program loads code from stay applied (4.2, 6.3). Breakage: apps lose
-  features the Flathub build has, for example tray icons of KDE apps that
-  own `org.kde.*`, browser integration of password managers, and GNOME
-  extension managers.
+  features the Flathub build has, for example browser integration of
+  password managers and GNOME extension managers. An app that granted its
+  tray with `org.kde.*` keeps it only when the tray item comes from the
+  app's first process and is among its first four. A tray item that
+  another process registers, such as a helper the app starts, gets a
+  different PID in its name and is refused. The kept names let the app
+  pose as another sandboxed app's tray item of the same PID-based name;
+  under Flatpak, `org.kde.*` allows the same.
 - **Default.** Dropped. The wrapper's manifest
   (`nix-support/flatnix-manifest.json`) lists them as
-  `escapeGrantsDropped`, and the report marks the app `CHECK`.
+  `escapeGrantsDropped`, and the report marks the app `CHECK`. The tray
+  names kept are listed as `escapeTrayNamesKept`, with their own `CHECK`.
 - **Who is affected.** Counted on the database when the rules were added:
   82 apps lose a grant to the desktop-shell and compositor bus names and
   the main list of writable locations, and 60 more to the second list
@@ -922,8 +939,8 @@ Options are under `security.flatnix`.
   has both lists, with examples of affected apps. The report of your
   configuration lists the apps it affects.
 - **How to decide.** Re-grant one only for a package you trust.
-- **Recommended.** The default. For a tray icon, grant only the tray
-  item's name, for example
+- **Recommended.** The default. For a tray icon that the kept names do not
+  cover, grant only the tray item's name, for example
   `apps.<name>.permissions = [ "--own-name=org.kde.StatusNotifierItem-2-1" ]`
   ([troubleshooting.md](troubleshooting.md#an-app-fails-when-it-asks-for-a-bus-name)).
   Re-grant a whole namespace such as `--own-name=org.kde.*` only for a
@@ -933,10 +950,12 @@ Options are under `security.flatnix`.
   Unit tests in `lib/tests/test_mkprofile.py` (`test_escape_grants`,
   `test_escape_grants_parent_directories`,
   `test_escape_grants_whole_database`,
+  `test_escape_grants_keep_tray_names`,
   `test_flathub_escape_grants_cover_desktop_shells`). Check:
-  `proxy-parity` (`tests/proxy_parity.py`: these drops are the only bus
-  differences from Flatpak's proxy rules across the database, apart from
-  3.1 and 4.9).
+  `proxy-parity` (`tests/proxy_parity.py`: these drops, and the tray names
+  kept from a dropped wildcard, are the only bus differences from Flatpak's
+  proxy rules across the database, apart from 3.1 and 4.9; a dropped
+  wildcard that does not leave its tray names fails the check).
 
 ### 4.4 App IDs that only the package chose
 

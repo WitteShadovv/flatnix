@@ -296,6 +296,7 @@ zypak and FHS mode add.
       "heuristicCandidates": [],       // recorded only, never adopted (architecture.md 5.2),
                                        // including uncorroborated desktop/metainfo ID hits
       "escapeGrantsDropped": [],       // host-escape grants of the Flathub entry not applied (architecture.md 5.3)
+      "escapeTrayNamesKept": [],       // tray names kept from a dropped wildcard, as NAME=POLICY (architecture.md 5.3)
       "broadGrants": ["host"],         // broad filesystems of the Flathub entry kept (home, host, host-os,
                                        // host-root, whole xdg-config, xdg-data, ~/.local)
                                        // after the overrides (informational, architecture.md 5.3)
