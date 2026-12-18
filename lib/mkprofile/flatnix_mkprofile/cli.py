@@ -453,6 +453,7 @@ GROUP_KEYS = (
     "x11",
     "compatPrograms",
     "landlock",
+    "ioUring",
     "dynamicLauncher",
     "layers",
     "launcher",
@@ -1037,6 +1038,12 @@ def _row_lines(r, spawn=None):
             flags.append(off)
         flags += spawn_access_checks(g, spawn)
         flags += x11_flags(g)
+        if g.get("ioUring") == "deny" and not g.get("passthrough"):
+            # docs/security-tradeoffs.md 1.5
+            flags.append(
+                "NOTE: io_uring denied (hardening.ioUring = deny): io_uring_setup"
+                ' returns ENOSYS; if the app fails because of it, set apps.<name>.ioUring = "allow"'
+            )
         fhs = g.get("fhs") or {}
         if fhs.get("check"):
             # architecture.md 5.10: package bwrap options are never applied

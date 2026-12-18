@@ -45,6 +45,20 @@ expect_rc 1 "missing output dir" "$gen" -o "$tmp/nope/x.bpf"
 "$gen" --no-native-arch --arch "$(uname -m | sed 's/^i.86$/i386/')" -o "$tmp/b.bpf" 2>/dev/null
 if cmp -s "$tmp/b.bpf" "$filters/base.bpf"; then ok "--no-native-arch is a no-op for the native arch"; else bad "--no-native-arch changed native output"; fi
 
+echo "# --no-io-uring (the stacked filter, flatnix only)"
+expect_rc 0 "--no-io-uring to file" "$gen" --no-io-uring -o "$tmp/nu.bpf"
+if cmp -s "$tmp/nu.bpf" "$filters/stacked/no-io-uring.bpf"; then ok "--no-io-uring output == stacked/no-io-uring.bpf"; else bad "--no-io-uring output != stacked/no-io-uring.bpf"; fi
+if cmp -s "$tmp/nu.bpf" "$filters/base.bpf"; then bad "--no-io-uring equals base.bpf"; else ok "--no-io-uring differs from base.bpf"; fi
+"$gen" --no-io-uring --pfc -o "$tmp/nu.pfc"
+if grep -q io_uring_setup "$tmp/nu.pfc" && ! grep -qE 'socket|clone3|keyctl' "$tmp/nu.pfc"; then
+  ok "--no-io-uring PFC has the io_uring rules and none of Flatpak's"
+else bad "--no-io-uring PFC: $(cat "$tmp/nu.pfc")"; fi
+for flag in --devel --multiarch --bluetooth --canbus --userns --nsnomount --personality-linux32; do
+  expect_rc 2 "--no-io-uring with $flag rejected" "$gen" --no-io-uring "$flag" -o "$tmp/x"
+done
+nu=$(nix eval --impure --raw --expr "($P.callPackage $seccomp/filters.nix {}).noIoUring")
+if [[ $nu == "$filters/stacked/no-io-uring.bpf" ]]; then ok "passthru.noIoUring -> stacked/no-io-uring.bpf"; else bad "noIoUring gave $nu"; fi
+
 echo "# Nix pathFor"
 F="($P.callPackage $seccomp/filters.nix {})"
 got=$(nix eval --impure --raw --expr "$F.pathFor { devel = true; canbus = true; }")

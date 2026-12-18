@@ -58,6 +58,8 @@ let
       options = {
         inherit (glue.wrapCfg.options) systemdScope;
         landlock = landlockOf e;
+        # the entry's value over the global hardening.ioUring
+        ioUring = if e.ioUring != null then e.ioUring else glue.wrapCfg.options.ioUring;
       };
     }
   ) (lib.filterAttrs (n: _: validName n) entries);
@@ -90,6 +92,9 @@ let
         "CHECK: landlock = off with the network (host abstract sockets, the X server's among them, are reachable)"
     ++ lib.optional e.allowNixDaemon "CHECK: nix-daemon"
     ++ lib.optional e.allowUserNamespaces "CHECK: user namespaces"
+    ++ lib.optional (
+      (if e.ioUring != null then e.ioUring else glue.wrapCfg.options.ioUring) == "deny"
+    ) "NOTE: io_uring denied"
     ++ lib.optional (e.nixStore == "all" || e.allowNixDaemon) "CHECK: whole /nix/store"
     ++ lib.optional (
       unprotectedOf e != [ ]

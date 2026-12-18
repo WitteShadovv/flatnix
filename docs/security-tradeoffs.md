@@ -38,6 +38,7 @@ running as your user are trusted.
   - [1.2 Landlock IPC scoping is best effort](#12-landlock-ipc-scoping-is-best-effort)
   - [1.3 Seccomp: the multiarch filter and i386](#13-seccomp-the-multiarch-filter-and-i386)
   - [1.4 Host requirement: unprivileged user namespaces](#14-host-requirement-unprivileged-user-namespaces)
+  - [1.5 io_uring: `hardening.ioUring`](#15-io_uring-hardeningiouring)
 - [2. Display](#2-display)
   - [2.1 X11 policy: Wayland preferred, X11 only on positive evidence](#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence)
   - [2.2 X11 over TCP](#22-x11-over-tcp)
@@ -89,6 +90,7 @@ Options are under `security.flatnix`.
 | user namespaces and `chroot` for an app | off | `apps.<name>.allowUserNamespaces` | [1.1](#11-appsnameallowusernamespaces) |
 | Landlock IPC scoping | `auto` (used when the kernel has it) | `landlock`, `apps.<name>.landlock`, `cli.<name>.landlock` | [1.2](#12-landlock-ipc-scoping-is-best-effort) |
 | unprivileged user namespaces on the host | required; flatnix changes no host setting | a host sysctl or an AppArmor profile (Ubuntu) | [1.4](#14-host-requirement-unprivileged-user-namespaces) |
+| io_uring in the sandbox | `allow` (as Flatpak) | `hardening.ioUring`, `apps.<name>.ioUring`, `cli.<name>.ioUring` | [1.5](#15-io_uring-hardeningiouring) |
 | X11 next to Wayland | `wayland-preferred` | `x11`, `apps.<name>.x11` | [2.1](#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence) |
 | Wayland security context | `auto` (raw socket without it) | `wayland.securityContext` | [2.3](#23-wayland-security-context-falls-back-to-the-raw-socket) |
 | DynamicLauncher portal | off per app | `apps.<name>.dynamicLauncher` | [3.1](#31-dynamiclauncher-is-opt-in) |
@@ -690,6 +692,80 @@ Options are under `security.flatnix`.
   [`CONTRIBUTING.md`](../CONTRIBUTING.md) (the same sysctl for the
   seccomp unit tests). Not tested: no CI job runs on Ubuntu or with the
   restriction on.
+
+### 1.5 io_uring: `hardening.ioUring`
+
+- **What.** io_uring is a Linux interface for asynchronous I/O. A program
+  sets up a ring with `io_uring_setup`, then submits operations through
+  it (read, write, open a file, create or connect a socket, and more).
+  Flatpak's seccomp filter does not restrict io_uring, and with the
+  default `hardening.ioUring = "allow"` neither does flatnix, except in
+  the seccomp variants that `allowUserNamespaces` selects for apps and
+  CLI sandboxes, which always refuse it
+  ([1.1](#11-appsnameallowusernamespaces)). With
+  `"deny"`, the launcher stacks a second, flatnix-only filter on top of
+  Flatpak's: `io_uring_setup`, `io_uring_enter` and `io_uring_register`
+  return `ENOSYS`, as on a kernel built without io_uring. Flatpak's filter
+  stays byte-identical, and the second filter changes nothing else. It
+  also covers the 32-bit syscall ABI that the `multiarch` filter allows
+  ([1.3](#13-seccomp-the-multiarch-filter-and-i386)). Per app:
+  `apps.<name>.ioUring`; per CLI sandbox: `cli.<name>.ioUring`. Spawn
+  sub-sandboxes get the setting of the app that starts them.
+- **Why.** seccomp sees system calls and their arguments, not the
+  operations a program submits through an io_uring ring, so the argument
+  rules of Flatpak's filter do not apply to those operations. Landlock, the mount namespace and the
+  network namespace still do: io_uring cannot open a file the sandbox
+  does not see. io_uring is also a large and complex part of the kernel,
+  which is attack surface in its own right. Container runtimes (Docker,
+  containerd, Podman), Android and ChromeOS block it by default. It stays
+  allowed by default here because Flatpak allows it, and because some
+  programs need it.
+- **Risk.** With `allow`, the argument rules of the seccomp filter do not
+  apply to operations an app submits through io_uring, and the app can
+  reach the io_uring code of the kernel. With `deny`, programs that use io_uring
+  must fall back to other I/O. Most do: libraries treat `ENOSYS` as a
+  kernel without io_uring. Programs that need io_uring and have no
+  fallback fail, for example QEMU with `aio=io_uring`, and some databases
+  and storage tools built on io_uring-only runtimes.
+- **Default.** `allow`. Every sandbox gets Flatpak's filter alone,
+  through `bwrap --seccomp`. With `deny`, bwrap gets both filters
+  through `--add-seccomp-fd` (it refuses `--seccomp` together with
+  `--add-seccomp-fd`), and the report marks each sandbox with
+  `NOTE: io_uring denied`.
+- **Who is affected.** With `allow`, every sandbox: the gap does not
+  depend on the app's permissions. With `deny`, apps and tools that need
+  io_uring. GUI apps rarely do: GLib, Mesa, Wine and Steam are not known
+  to need it, libuv (Node.js, Electron) is built to fall back when
+  io_uring is unavailable, and Chromium's renderer sandbox already blocks
+  it. CLI tools are more likely to: virtual
+  machines, databases, storage and benchmark tools. Such a program fails
+  with an error that names `io_uring_setup` or `ENOSYS`, or "function not
+  implemented".
+- **How to decide.** Ask whether any of your sandboxed programs needs
+  io_uring. If none does, deny it. If one does, deny it globally and
+  allow it for that app or tool only.
+- **Recommended.** `security.flatnix.hardening.ioUring = "deny"`, with
+  `apps.<name>.ioUring = "allow"` or `cli.<name>.ioUring = "allow"` for a
+  program that fails without it. Alternatively, turn io_uring off for the
+  whole machine with `boot.kernel.sysctl."kernel.io_uring_disabled" = 2`
+  (Linux 6.6 and later). That covers unsandboxed programs as well, and
+  `io_uring_setup` then returns `EPERM`.
+- **Evidence.** [`seccomp/README.md`](../seccomp/README.md) (the stacked
+  filter); `launcher/src/run/mod.rs` (`SeccompFilters`). Checks:
+  `seccomp-behaviour` (every one of the 48 filters, alone and with the
+  stacked filter: io_uring returns `ENOSYS`, every other probe, the
+  socket families included, gives what the filter alone gives; the i386
+  ABI of the `multiarch` filters as well), `seccomp-golden` (Flatpak's 16
+  filters unchanged), `seccomp/tests/cli-and-nix.sh` (generator options);
+  the launcher's `io_uring_deny_stacks_the_seccomp_filters` (bwrap argv of
+  apps and CLI sandboxes), `sub_sandboxes_inherit_io_uring_deny` (bwrap
+  argv of a Spawn sub-sandbox), `missing_stacked_filter_fails_closed` (a
+  filters directory without the stacked filter refuses a `deny` launch),
+  `check_profile_needs_the_stacked_filter_for_io_uring_deny` and
+  `io_uring_option_round_trip`; the lib checks
+  `io-uring-*` and `cli`; `eval-option-plumbing`; `vm-basic` (an app's dry
+  run, and a CLI sandbox that starts under both filters and probes them).
+  Not tested: which packaged apps need io_uring; no survey was made.
 
 ## 2. Display
 

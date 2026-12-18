@@ -289,6 +289,9 @@ def plan(spec, graph):
         raise BuildError(
             f"cli.{name}.landlock: {landlock!r} is not one of {', '.join(LANDLOCK_MODES)}"
         )
+    io_uring = (defaults.get("options") or {}).get("ioUring") or "allow"
+    if io_uring not in ("allow", "deny"):
+        raise BuildError(f"options.ioUring: {io_uring!r} is not one of allow, deny")
     pkgm = {"name": pkg["name"] if pkg else "flatnix-cli-" + name, "outputs": {}}
     if pkg:
         for k in ("pname", "version"):
@@ -337,6 +340,9 @@ def plan(spec, graph):
             # Landlock IPC scoping: cli.<name>.landlock, else
             # security.flatnix.landlock (resolved by the module)
             "landlock": landlock,
+            # the stacked no-io-uring.bpf (hardening.ioUring or
+            # cli.<name>.ioUring; docs/security-tradeoffs.md 1.5); absent = allow
+            **({"ioUring": "deny"} if io_uring == "deny" else {}),
         },
         "cli": {
             "name": name,
