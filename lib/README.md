@@ -12,7 +12,7 @@ flatnix.mkWrapFn { overrides = { ... }; exclude = [ ... ]; }   # for `apply = ma
 | Attribute | What it is |
 |---|---|
 | `wrapPackage { package, appId?, permissions?, replacePermissions?, extraBinds?, environment?, envPassthrough?, spawn?, chromiumSandbox?, hostTheming?, x11?, landlock?, dynamicLauncher?, allowUserNamespaces?, policy?, desktopComponents?, force?, userLauncher?, overrides?, options?, hostClosures?, tools?, chromiumSandboxDefaults?, fhs? }` | the wrapper derivation, without the evaluation-time identity rules |
-| `mkWrapFn cfg`, `wrapPackages cfg` | the evaluation-time identity rules (not a derivation, `flatnixSkip`, already wrapped, `home-manager-path`, excludes, `apps.<pname>.enable = false`), then `wrapPackage`. Propagated user-environment packages are wrapped with the same function |
+| `mkWrapFn cfg`, `wrapPackages cfg` | the evaluation-time identity rules (not a derivation, `flatnixSkip` unless in `extraPackagesToWrap`, a wrapper made with this `cfg` or listed in `cfg.knownWrappers`, Home Manager's environment: the exact name `home-manager-path`, or with `cfg.homeManagerPaths` a store path in that list; excludes, `apps.<pname>.enable = false`), then `wrapPackage`. Propagated user-environment packages are wrapped with the same function |
 | `mkProfile args` | profiles only: `$out/<appId>.profile.json`, `<appId>.closure` and `manifest.json`, at the top of `$out` |
 | `resolveAppId { package, appId?, overrides?, policy? }` | the classification as JSON: decision, groups, app IDs, match methods |
 | `parseFinishArgs [ "--share=network" ... ]` | the parsed context layer as JSON; the build fails on invalid strings |
@@ -98,8 +98,9 @@ cases.
 - The manifest is also the build-time "already wrapped" marker, but it is
   trusted only after verification: every executable, desktop entry and
   D-Bus service that is a real file of that store path must go through a
-  `flatnix-run` launcher. The evaluation-time `passthru.flatnixWrapped` is
-  the primary check.
+  `flatnix-run` launcher. At evaluation time `flatnixWrapped` counts only
+  for a wrapper that the same `cfg` made (`genuineWrapper`); any other
+  element is wrapped, and this check decides.
 - Only the first output and `outputsToInstall` are built and are inputs.
   The result's other outputs (`dev`, `devdoc`, `debug` and others) are the
   original package's, so wrapping never fetches them.

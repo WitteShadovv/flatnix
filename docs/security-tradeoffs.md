@@ -65,6 +65,7 @@ running as your user are trusted.
   - [5.3 Launcher entries and `userLaunchers`](#53-launcher-entries-and-userlaunchers)
   - [5.4 Built-in excludes and `defaultPolicy`](#54-built-in-excludes-and-defaultpolicy)
   - [5.5 Imperative installs and raw store paths bypass flatnix](#55-imperative-installs-and-raw-store-paths-bypass-flatnix)
+  - [5.6 Package attributes that skip wrapping](#56-package-attributes-that-skip-wrapping)
 - [6. Host exposure](#6-host-exposure)
   - [6.1 Host theming](#61-host-theming)
   - [6.2 `filesystems=host` and `host-root`](#62-filesystemshost-and-host-root)
@@ -106,6 +107,7 @@ Options are under `security.flatnix`.
 | desktop components | unsandboxed | `desktopComponents`, `extraPackagesToWrap` | [5.1](#51-desktop-components-detected-by-package-controlled-signals) |
 | unknown apps | strict profile | `defaultPolicy` | [5.4](#54-built-in-excludes-and-defaultpolicy) |
 | built-in excludes | applied | `useBuiltinExcludes`, `extraPackagesToWrap` | [5.4](#54-built-in-excludes-and-defaultpolicy) |
+| packages that opt out (`passthru.flatnixSkip`) | honoured, with a warning | `exclude` (acknowledge), `extraPackagesToWrap` (sandbox) | [5.6](#56-package-attributes-that-skip-wrapping) |
 | host theming | on | `hostTheming`, `apps.<name>.hostTheming` | [6.1](#61-host-theming) |
 | FHS mode | on | `fhs.enable` | [7.1](#71-fhs-packages-their-own-sandbox-options-are-not-applied) |
 | CLI sandbox: protected project paths | `.git/config`, `.git/config.worktree`, `.git/hooks`, `.envrc`, `.direnv` | `cli.<name>.protectHostExecuted`, `projectReadOnly` | [8.1](#81-the-project-is-writable-protecthostexecuted) |
@@ -1577,7 +1579,10 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   are the profiles and the store. The age check needs a reference date: a
   non-flake nixpkgs evaluated purely gives none, and then nothing is
   checked. Two packages of one renamed app with different pinned IDs can
-  end up sharing one data directory.
+  end up sharing one data directory. An app that an update leaves
+  unsandboxed (5.1, 5.6) drops out of the manifest: the notice and
+  `flatnix-permissions-diff` show it as `removed`, and `--exit-code` does
+  not count it. The report lists it, and for 5.6 evaluation warns.
 - **Default.** `permissionChanges.onActivation = true` (a notice on every
   switch), no baseline, `databaseMaxAgeDays = 90`, migration on.
 - **Who is affected.** Everybody who updates, and most of all
@@ -1730,7 +1735,7 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   is sandboxed and does not work until you exclude it.
 - **Default.** `desktopComponents = "unsandboxed"`. The report lists every
   detected component with its evidence in the section
-  `Unsandboxed: desktop components`.
+  `CHECK: Unsandboxed: desktop components`.
 - **Who is affected.** Every configuration with desktop components, and
   anybody who installs packages from sources they do not trust.
 - **How to decide.** Read the report's list after adding packages.
@@ -1738,9 +1743,21 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   `extraPackagesToWrap` sandboxes one.
 - **Recommended.** The default, with a look at the list. Use
   `extraPackagesToWrap` for a package that shows up there and should not.
+  If you install packages from sources you do not fully trust (third-party
+  flakes or overlays), set `desktopComponents = "report-only"` and list the
+  components you use in `exclude`. A package then cannot become an
+  unsandboxed desktop component by carrying these signals, and an update
+  that adds signals to a package changes nothing. This covers desktop
+  components only: system components (5.2) still stay unsandboxed, and
+  `exclude` matches package names, so another package with the name of a
+  listed component is left unsandboxed too. Inside NixOS the Home Manager
+  module takes `desktopComponents` and `exclude` from the NixOS module; a
+  standalone Home Manager configuration sets them itself. Permission
+  changes on update are covered in 4.8.
 - **Evidence.** [Desktop components](flatpak-comparison.md#desktop-components);
   [architecture.md §5.1.1](architecture.md#511-desktop-components). Check:
-  `eval-desktop-components`. Unit tests in `lib/tests/test_mkprofile.py`.
+  `eval-desktop-components`. Unit tests in `lib/tests/test_mkprofile.py`
+  (`test_package_opt_outs_report` for the section's `CHECK`).
 
 ### 5.2 System components
 
@@ -1841,6 +1858,63 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 - **Evidence.** [Packages installed through other options](configuration.md#packages-installed-through-other-options);
   [Distribution and lifecycle](flatpak-comparison.md#4-distribution-and-lifecycle)
   in the Flatpak comparison.
+
+### 5.6 Package attributes that skip wrapping
+
+- **What.** The hooks leave some packages unwrapped at evaluation time,
+  before the builder looks at them:
+  - a package with `passthru.flatnixSkip = true`. flatnix's own helper
+    packages use it: the `flatpak` shim, `flatnix-migrate`, the `flatnix`
+    command and `flatnix-permissions-diff`;
+  - a flatnix wrapper (`flatnixWrapped`), but only one that the same
+    settings made: wrapping its `unwrapped` package gives the same
+    derivation. The module's CLI sandboxes are recognised by store path.
+    Any other package that carries `flatnixWrapped` is wrapped like every
+    package. The builder then passes a real wrapper through after checking
+    its files (`already-wrapped`) and classifies anything else as the
+    package it is;
+  - Home Manager's environment `home-manager-path` in
+    `users.users.<name>.packages`. The NixOS module recognises it by store
+    path (each user's `home.path`); the library without the module, by
+    its exact name;
+  - the system profile `system-path` in `services.dbus.packages`,
+    recognised by store path (`config.system.path`).
+
+  `extraPackagesToWrap` overrides `passthru.flatnixSkip`.
+- **Why.** flatnix's helper packages have no desktop entries and need no
+  wrapper. Wrapping a wrapper again would only add a derivation. Home
+  Manager's environment and the system profile hold packages that their
+  own hooks have already wrapped one by one. `passthru.flatnixSkip` is
+  kept because package authors were offered it as the way to opt out.
+- **Risk.** `passthru.flatnixSkip` is set by the package author, so a
+  package from a source you do not trust can use it to run unsandboxed.
+  The other attributes no longer let a package skip wrapping: a package
+  that only claims to be a wrapper or one of the two environments is
+  wrapped.
+- **Default.** `passthru.flatnixSkip` is honoured. Both modules warn about
+  every installed package that sets it, unless `exclude` lists it or it is
+  one of flatnix's own. The report marks its row
+  `CHECK: opts itself out of sandboxing (passthru.flatnixSkip); list it in exclude to acknowledge`.
+- **Who is affected.** Users who install packages that set
+  `passthru.flatnixSkip`. Also anyone who puts a wrapper made with other
+  settings into a hooked list, for example a `wrapPackage` result with
+  direct arguments, or a NixOS wrapper in Home Manager's `home.packages`:
+  it is wrapped again, which adds one small derivation that the build
+  passes through unchanged.
+- **How to decide.** For each package the warning names: if you know why
+  it opts out and you want it unsandboxed, list it in `exclude`. To
+  sandbox it, list it in `extraPackagesToWrap`.
+- **Recommended.** Acknowledge with `exclude` only packages whose source
+  you trust, and use `extraPackagesToWrap` for the others.
+- **Evidence.** [architecture.md §5.1, §5.6](architecture.md#56-bundles-home-manager-and-opt-outs).
+  Checks: `lib-tests` (the `eval-rules` cases for forged wrappers,
+  `home-manager-path-x`, `homeManagerPaths` and the report's `selfOptOut`;
+  `forged-wrapper` and `foreign-wrapper` build the wrappers),
+  `eval-warnings` (the warning, its silencing by `exclude`, no warning for
+  flatnix's own packages, NixOS and Home Manager), `eval-systemd-packages`
+  (a fake `system-path` is wrapped) and `eval-home-manager-nixos` (a fake
+  `home-manager-path` is wrapped). Unit test:
+  `test_package_opt_outs_report` in `lib/tests/test_mkprofile.py`.
 
 ## 6. Host exposure
 

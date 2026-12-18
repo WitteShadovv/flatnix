@@ -427,11 +427,18 @@ Eval-time identity (no wrapper derivation is created) when any of these
 hold:
 * the element is not a derivation (`!lib.isDerivation p`);
 * `p.flatnixSkip or p.passthru.flatnixSkip or false` (passthru attributes
-  appear at the top level of a derivation);
-* `p.flatnixWrapped or false` (already wrapped);
-* `p.name == "home-manager-path"` or `lib.hasPrefix "home-manager-path" p.name`
-  (Home Manager's aggregate environment; the Home Manager module wraps its
-  members, §5.6);
+  appear at the top level of a derivation), unless `p` is in
+  `extraPackagesToWrap`. The modules warn about it (§5.6);
+* `p` is a wrapper that these settings made: `p.flatnixWrapped` and
+  wrapping `p.unwrapped` gives `p` itself (same `drvPath`), or `p` is one
+  of the module's cli sandbox wrappers (`knownWrappers`, by store path).
+  The attribute alone is the package's own and proves nothing: any other
+  element is wrapped, and the builder passes a real wrapper through
+  (`already-wrapped`) after the marker check of rule 4 below;
+* Home Manager's aggregate environment (the Home Manager module wraps its
+  members, §5.6): named exactly `home-manager-path`, and with the NixOS
+  module also one of the users' `home.path` (`homeManagerPaths`, by store
+  path);
 * `lib.getName p` is in the `exclude` list or in the built-in excludes, unless
   `p` is in `extraPackagesToWrap`;
 * the app is disabled through `apps.<name>.enable = false` with
@@ -640,7 +647,8 @@ commands may use no field code but `%f %F %u %U %c %i`, and with `%c` or
 the name runs nothing but the configuration's commands. Package
 attributes such as `preferLocalBuild`, `allowSubstitutes` and the
 derivation name are never trust: any flake or overlay package built with a
-trivial builder has them. An entry named like one but saying something
+trivial builder has them. The one package attribute that still decides
+anything is `passthru.flatnixSkip` (§5.6), and the modules flag it. An entry named like one but saying something
 else is classified as any other (rule 5), and the report says why.
 
 1. The target is excluded, a system or desktop component, disabled, or
@@ -1336,9 +1344,21 @@ never sandboxing.
 
 ### 5.6 Bundles, Home Manager and opt-outs
 
-* `passthru.flatnixSkip = true` is respected everywhere. It is the
-  documented escape hatch for package authors.
-* `home-manager-path` is identity in the NixOS hook. The Home Manager module wraps
+* `passthru.flatnixSkip = true` is respected everywhere, unless the
+  package is in `extraPackagesToWrap`. It is the escape hatch for package
+  authors, so the package decides, not the configuration: both modules
+  warn about every installed package that sets it, unless `exclude` lists
+  it (the acknowledgement) or it is one of flatnix's own (the `flatpak`
+  shim, `flatnix-migrate`, the `flatnix` command and
+  `flatnix-permissions-diff`, compared by store path, `ownPackages`). The
+  report marks the row `CHECK` (`selfOptOut`)
+  ([security-tradeoffs.md 5.6](security-tradeoffs.md#56-package-attributes-that-skip-wrapping)).
+* `flatnixWrapped`, the name `home-manager-path` and, in
+  `services.dbus.packages`, the name `system-path` decide nothing on their
+  own: the hooks compare a wrapper with what they would build, and the
+  environments by store path with each user's `home.path` and
+  `config.system.path`.
+* Home Manager's environment is identity in the NixOS hook. The Home Manager module wraps
   `home.packages` itself, whatever `useUserPackages` says. If the NixOS
   module sees `options ? home-manager` and
   `security.flatnix.homeManager.enable` (default true), it injects the Home Manager

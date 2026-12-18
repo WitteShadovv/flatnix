@@ -417,8 +417,11 @@ zypak and FHS mode add.
     }: <derivation>;
 
   # What the modules use: a single-argument function suitable for `apply = map (mkWrapFn cfg)`.
-  # Applies all eval-time identity rules (non-derivation, flatnixSkip, flatnixWrapped, home-manager-path,
-  # excludes, apps.<pname>.enable = false) and selects the relevant `overrides` (architecture.md 5.9).
+  # Applies all eval-time identity rules (non-derivation, flatnixSkip, a wrapper made with this cfg,
+  # home-manager-path, excludes, apps.<pname>.enable = false; architecture.md 5.1) and selects the
+  # relevant `overrides` (architecture.md 5.9). Module-only keys: knownWrappers (store paths of wrappers
+  # to leave alone), homeManagerPaths (store paths of Home Manager environments; without it the exact
+  # name), ownPackages (report: flatnix's own flatnixSkip packages, no selfOptOut CHECK).
   mkWrapFn =
     { overrides ? { }, policy ? "strict", desktopComponents ? "unsandboxed", exclude ? [ ]
     , useBuiltinExcludes ? true, extraPackagesToWrap ? [ ], options ? { }, hostClosures ? { ... }
@@ -691,9 +694,16 @@ Top-level keys of `report.json`:
 | `userHomeGrants` | `[{ package, pname, appId, grants }]`: writable home grants the configuration added | a `CHECK` section at the end |
 | `runtimeDirGrants` | `[{ package, pname, appId, grants }]`: runtime-directory grants the configuration added | a `CHECK` section at the end |
 | `sharedAppIds` | `{ <appId>: [ package, ... ] }`: app IDs that sandboxed groups of more than one package use without a Flathub match | `CHECK` |
-| `unsandboxedComponents` | `[{ package, owner, evidence, desktopFiles? }]`: what stays unsandboxed because of a package-level signal; `desktopFiles` for a component started by launcher entries of another package | section `Unsandboxed: desktop components` |
+| `unsandboxedComponents` | `[{ package, owner, evidence, desktopFiles? }]`: what stays unsandboxed because of a package-level signal; `desktopFiles` for a component started by launcher entries of another package | section `CHECK: Unsandboxed: desktop components` |
 | `unsandboxedLaunchers` | `[{ package, desktopFiles, reason, evidence }]`: launcher entries left unsandboxed (entries that start an already wrapped program are not listed) | section `Unsandboxed: launcher entries` |
 | `sections` | `[{ label, report }]`: appended reports | `=== <label> ===` |
+
+A package that evaluation leaves unwrapped has `decision = "not-wrapped"`
+and its rule as `reason` (`flatnixSkip`, `already-wrapped`, `excluded`,
+...). With `reason = "flatnixSkip"` it also has `selfOptOut: true` unless
+`exclude` lists it or it is one of flatnix's own packages; `report.txt`
+then adds `CHECK: opts itself out of sandboxing (passthru.flatnixSkip)`
+(security-tradeoffs.md 5.6).
 
 App IDs land in `sharedAppIds` when two unmatched packages have the same
 `pname`, or when a package claims another package's own ID. Such packages

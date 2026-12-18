@@ -129,8 +129,8 @@ security.flatnix.apps.gimp.enable = false;   # by package name
 security.flatnix.exclude = [ "gimp" ];      # names or packages
 ```
 
-or `passthru.flatnixSkip = true` on the package. The report then lists the
-app as not wrapped. Turning an app off is also the first step to find out
+or `passthru.flatnixSkip = true` on the package, which also warns until
+`exclude` lists the package. The report then lists the app as not wrapped. Turning an app off is also the first step to find out
 whether the sandbox causes a problem ([Debugging commands](troubleshooting.md#debugging-commands)).
 
 ## How much slower do apps start?

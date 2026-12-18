@@ -813,6 +813,20 @@ Hardening against hostile packages:
   compositor services, D-Bus activation, extension, Flatpak, `~/.ssh`,
   `~/.gnupg`, `~/.gitconfig` and further start-up locations. Whole
   `xdg-config` and `xdg-data` grants are reported as broad.
+- A package's own attributes no longer leave it unwrapped by themselves.
+  `flatnixWrapped` counts only for a wrapper that the same settings made
+  (or one of the module's CLI sandboxes); any other element is wrapped,
+  and the builder passes a real wrapper through after checking its files.
+  Home Manager's `home-manager-path` and the `system-path` in
+  `services.dbus.packages` are recognised by store path, and the library
+  without the module takes only the exact name `home-manager-path`. The
+  report and the warnings show such a package under its own name.
+- `passthru.flatnixSkip` is still honoured, but both modules warn about
+  every installed package that sets it, unless `exclude` lists it or it is
+  one of flatnix's own, and the report marks its row `CHECK`.
+  `extraPackagesToWrap` now overrides it. The report's
+  `Unsandboxed: desktop components` header starts with `CHECK`
+  ([security-tradeoffs.md §5.6](docs/security-tradeoffs.md#56-package-attributes-that-skip-wrapping)).
 - Spawn access is visible: the report marks every app with
   `apps.<name>.spawn = "all"` (`CHECK: Spawn access all`: it can relaunch
   itself with a `/usr` and `/app` of its choosing), and every app with
