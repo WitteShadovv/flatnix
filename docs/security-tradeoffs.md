@@ -394,7 +394,9 @@ Options are under `security.flatnix`.
   The NixOS module also looks at the configured kernel
   (`boot.kernelPackages`) and its kernel command line, as long as some
   app or CLI sandbox uses Landlock (`landlock` is not `"off"` everywhere,
-  counting the Home Manager users that load the flatnix module) and the
+  counting the Home Manager users that load the flatnix module; an
+  enabled `cli.<name>` entry counts with its own `landlock`, or the
+  global value when that is `null`) and the
   system boots a kernel of its own (not `boot.isContainer`, which runs
   the host's kernel, and not `boot.kernel.enable = false`). An
   `apps.<name>.landlock` entry counts even when no installed package
@@ -481,7 +483,9 @@ Options are under `security.flatnix`.
   `require` and `x11 = "deny"` name it); `eval-landlock-kernel` (the
   evaluation warning for a 6.12 or later kernel whose last `lsm=` lacks
   `landlock`, none for a user `lsm=` that the module's own `lsm=`
-  follows, none without any `lsm=`, none with `landlock = "off"`, and the
+  follows, none without any `lsm=`, none with `landlock = "off"`, one for
+  a global `"off"` with a `cli.<name>.landlock = "require"` entry, none
+  when every CLI sandbox has `"off"`, and the
   report flag instead of a warning for `linuxPackages_6_6`); the unit
   tests `missing_cause_by_release_and_errno` and
   `unused_notice_and_refusal_cause` in `launcher/src/run/landlock.rs`;
@@ -2180,7 +2184,7 @@ agents (`security.flatnix.cli.<name>`). The design and threat model are in
 | `allowSshAgent` | off | every key in your agent can be used, for any host, while the tool runs: to authenticate and to sign, for example git commits and tags. The report marks it `CHECK` |
 | `portals` | off | a session bus filtered to the desktop portals |
 | `allowUserNamespaces` | off | the flatnix-only `userns` seccomp variant: namespaces, `chroot` and the mount calls a nested bubblewrap needs; more kernel attack surface than the GUI option (1.1). Packet filter configuration stays refused (`NETLINK_NETFILTER`, the x_tables socket options; not with `multiarch`), and so does io_uring (`ENOSYS`), so a tool that sets up a firewall in its own network namespace fails at that step and one that needs io_uring fails. Prefer turning the tool's own sandbox off |
-| `binds`, `inheritPath`, `permissions` | none | what you grant. The main risk is code the host later runs from a read-write bind: a host program that runs or loads files from it (hooks, plugins, a settings file that defines commands) runs what the tool wrote ([cli-sandbox.md §4.3](cli-sandbox.md#43-residual-host-escape-code-you-run-later)); `readOnly` covers only the paths it names. A bound configuration file is readable with any token in it. The report marks read-write binds into a home directory, host-escape and runtime-directory grants (in `permissions` or as binds), writable home grants in `permissions`, and user namespaces together with a socket of a service that identifies its clients by `/.flatpak-info`, each with a `CHECK` |
+| `binds`, `inheritPath`, `permissions` | none | what you grant. The main risk is code the host later runs from a read-write bind: a host program that runs or loads files from it (hooks, plugins, a settings file that defines commands) runs what the tool wrote ([cli-sandbox.md §4.3](cli-sandbox.md#43-residual-host-escape-code-you-run-later)); `readOnly` covers only the paths it names. A bound configuration file is readable with any token in it. Binds of the runtime directory, of a path in it or of a directory above it (`/run`, `/run/user`) and of `/nix` are refused. The report marks read-write binds into a home directory, host-escape grants (in `permissions` or as binds), runtime-directory grants in `permissions`, writable home grants in `permissions` (also as absolute paths such as `/home/<user>/…`), and user namespaces together with a socket of a service that identifies its clients by `/.flatpak-info`, each with a `CHECK` |
 
 The report's `CHECK` lines for `binds` and `permissions` come from the
 same generic classifiers as the GUI report's (4.3, 6.3); they name the
@@ -2195,9 +2199,11 @@ with `--unshare-net`, runs; `NETLINK_NETFILTER` and
 `IPT_SO_SET_REPLACE` are refused in the tool's own network namespace, and
 `io_uring_setup` fails with `ENOSYS`), `seccomp-behaviour`,
 `vm-cli` (the report's `CHECK` for a read-write bind and for the SSH
-agent), `test_report_checks` and `test_cli_report` in
-`lib/tests/test_mkprofile.py`, and for `network` without Landlock the
-checks in 1.2.
+agent), `test_report_checks`, `test_cli_report` and
+`test_bind_source_above_runtime_dir` in `lib/tests/test_mkprofile.py`,
+`user_binds` in `launcher/src/run/cli.rs` (binds of the runtime
+directory, above it and of `/nix` refused), `eval-cli` (the same at
+evaluation), and for `network` without Landlock the checks in 1.2.
 
 ### 8.4 An unsandboxed copy earlier on `PATH`
 

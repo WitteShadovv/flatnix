@@ -874,8 +874,13 @@ A bind is `{ src; dest ? null; mode ? "ro"; optional ? false; create ?
 false; readOnly ? [ ]; }`. In `src`, `~` is your real home; in `dest`, `~`
 is the sandbox's home (the private home). `dest` defaults to `src` (with
 `~` the private home). Validation is that of `extraBinds`
-(architecture.md §6.11), plus: no `src` at or above `$HOME`, under `~/.var`
-or under `/nix/var`. A read-only bind whose symlinks lead into the store
+(architecture.md §6.11), plus: no `src` at or above `$HOME` or under
+`~/.var`; none in the runtime directory, the runtime directory itself or
+a directory above it (`/run`, `/run/user`, in any spelling such as
+`/var/run/user`), which would show every host socket there and flatnix's
+own state; and neither `/nix` nor a path under `/nix/var` (Nix's state,
+the daemon socket). The module refuses these at evaluation, the builder
+and the launcher again. A read-only bind whose symlinks lead into the store
 (a NixOS `environment.etc` directory) gets those store paths with their
 closures, as for `extraBinds`.
 
@@ -1200,8 +1205,11 @@ windows and inject input. The launcher warns at each launch while
 `DISPLAY` names a local display and the entry is not granted X11:
 `the sandbox shares the host network and Landlock is not used (<why>):
 host abstract sockets, including the X server's, are reachable`. It does
-not warn for `landlock = "off"`, which is the entry's own choice; the
+not warn when `landlock` is `"off"`, set on the entry or, with the
+entry's `null`, globally; the
 report marks an entry with `network` and `off` with a `CHECK` instead.
+Without a local `DISPLAY` the launcher says nothing, but the entry still
+shares the host's other abstract sockets.
 
 For a networked tool, such as a coding agent, on a host whose kernel has
 Landlock, set `cli.<name>.landlock = "require"`: the tool then never runs
@@ -1319,13 +1327,17 @@ the generic classifiers that the GUI report uses
   ([security-tradeoffs.md](security-tradeoffs.md) §4.3), such as
   `--talk-name=org.freedesktop.Flatpak`, `--socket=session-bus`, a
   container engine socket or a writable `~/.config/autostart`;
-* `CHECK: runtime-directory grant: …` for grants and binds in
+* `CHECK: runtime-directory grant: …` for grants in `permissions` in
   `$XDG_RUNTIME_DIR`, read-only ones too: a socket there can be connected
-  to through a read-only bind;
+  to through a read-only bind (binds there are refused, §5.5);
 * `CHECK: writable home path: …` for read-write binds into a home
   directory (`~/`, `/home`, `/root`, with or without `readOnly`) and
-  writable home grants in `permissions`: a host program that later runs
-  or loads files from there runs code the tool wrote (§4.3);
+  writable home grants in `permissions`, in the `~/` and XDG spellings
+  and as absolute paths (`/home/<user>/…`, `/root/…`, `/home`): a host
+  program that later runs or loads files from there runs code the tool
+  wrote (§4.3). An absolute path in a home directory that is a
+  host-escape path in its `~/` spelling (`/home/<user>/.config/autostart`)
+  gets the host-escape `CHECK` instead;
 * `CHECK: user namespaces with …` for `allowUserNamespaces` together with
   a socket of a service that may identify its clients by `/.flatpak-info`
   (PulseAudio, PipeWire, Wayland without the security context): with
@@ -1520,8 +1532,9 @@ rewritten `TERMINFO_DIRS`.
 * `lib-tests` (`CliWrapper` in `lib/tests/test_mkprofile.py`): the
   report's `CHECK` lines from the generic classifiers (writable home
   binds, host-escape, runtime-directory and user-namespace identity
-  grants; none for a default entry), `flatnix-mkprofile cli-report`, and
-  an invalid `landlock` value refused.
+  grants, also for absolute home paths; none for a default entry),
+  `flatnix-mkprofile cli-report`, an invalid `landlock` value refused, and
+  bind sources in or above the runtime directory, or `/nix`, refused.
 * `launcher` (cargo test): `cli_networked_without_landlock_warns` in
   `launcher/src/run/landlock.rs`: the launch warning for a networked cli
   profile without the abstract-socket scope and with a local `DISPLAY`;
