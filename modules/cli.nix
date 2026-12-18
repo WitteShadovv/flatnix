@@ -58,6 +58,8 @@ let
       inherit (glue.wrapCfg) hostClosures tools;
       options = {
         inherit (glue.wrapCfg.options) systemdScope landlock;
+        # the entry's value over the global hardening.ioUring
+        ioUring = if e.ioUring != null then e.ioUring else glue.wrapCfg.options.ioUring;
       };
     }
   ) (lib.filterAttrs (n: _: validName n) entries);
@@ -84,6 +86,9 @@ let
     ++ lib.optional e.allowSshAgent "ssh-agent"
     ++ lib.optional e.allowNixDaemon "CHECK: nix-daemon"
     ++ lib.optional e.allowUserNamespaces "CHECK: user namespaces"
+    ++ lib.optional (
+      (if e.ioUring != null then e.ioUring else glue.wrapCfg.options.ioUring) == "deny"
+    ) "NOTE: io_uring denied"
     ++ lib.optional (e.nixStore == "all" || e.allowNixDaemon) "CHECK: whole /nix/store"
     ++ lib.optional (
       unprotectedOf e != [ ]

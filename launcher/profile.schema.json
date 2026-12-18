@@ -364,7 +364,7 @@
       "required": ["filtersDir"],
       "properties": {
         "filtersDir": {
-          "description": "Output of seccomp/filters.nix. File = <filtersDir>/<name>.bpf, name = 'base' or enabled flags of devel,multiarch,bluetooth,canbus joined by '-' in that order.",
+          "description": "Output of seccomp/filters.nix. File = <filtersDir>/<name>.bpf, name = 'base' or enabled flags of devel,multiarch,bluetooth,canbus joined by '-' in that order. With options.ioUring = deny also <filtersDir>/stacked/no-io-uring.bpf.",
           "$ref": "#/$defs/storePath"
         }
       }
@@ -428,6 +428,7 @@
         "landlock": { "enum": ["auto", "require", "off"], "description": "Landlock IPC scoping of the sandbox (wayland-only.md 3). Absent = auto." },
         "dynamicLauncher": { "type": "boolean", "description": "Let the app call the DynamicLauncher portal (org.freedesktop.portal.DynamicLauncher; architecture.md 6.7). Absent = false: the session-bus proxy allows every other portal interface." },
         "userNamespaces": { "type": "boolean", "description": "Allow user namespaces (apps.<name>.allowUserNamespaces, opt-in): no --disable-userns, the flatnix-only nsnomount seccomp variant: namespaces and chroot, no mount syscalls (I4 exception; docs/apps.md, Firefox-based browsers). Absent = false." },
+        "ioUring": { "enum": ["allow", "deny"], "description": "hardening.ioUring (docs/security-tradeoffs.md 1.5): deny stacks the flatnix-only <filtersDir>/stacked/no-io-uring.bpf on Flatpak's filter (io_uring_setup, io_uring_enter and io_uring_register return ENOSYS; both through bwrap --add-seccomp-fd), also in Spawn sub-sandboxes. Absent = allow." },
         "extraEnvPassthrough": {
           "type": "array",
           "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }

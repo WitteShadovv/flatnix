@@ -2363,6 +2363,59 @@ let
           decision = "wrapped";
           groups."io.example.ElApp".options.dynamicLauncher = null;
         };
+    # hardening.ioUring (docs/security-tradeoffs.md 1.5): absent from the
+    # profile with the default "allow"; "deny" per app, globally, and an
+    # app's "allow" over a global "deny" (app ID key over the global value)
+    io-uring-default-allow = check "io-uring-default-allow" (w fakeElectronApp) fakeElectronApp {
+      decision = "wrapped";
+      groups."io.example.ElApp" = {
+        options.ioUring = null;
+        ioUring = "allow";
+      };
+    };
+    io-uring-deny-per-app =
+      check "io-uring-deny-per-app"
+        (fl.wrapPackage {
+          package = fakeElectronApp;
+          ioUring = "deny";
+        })
+        fakeElectronApp
+        {
+          decision = "wrapped";
+          groups."io.example.ElApp" = {
+            options.ioUring = "deny";
+            ioUring = "deny";
+          };
+        };
+    io-uring-deny-global =
+      check "io-uring-deny-global"
+        (fl.wrapPackage {
+          package = fakeElectronApp;
+          options.ioUring = "deny";
+        })
+        fakeElectronApp
+        {
+          decision = "wrapped";
+          groups."io.example.ElApp" = {
+            options.ioUring = "deny";
+            ioUring = "deny";
+          };
+        };
+    io-uring-allow-over-global =
+      check "io-uring-allow-over-global"
+        (fl.wrapPackage {
+          package = fakeElectronApp;
+          options.ioUring = "deny";
+          overrides."io.example.ElApp".ioUring = "allow";
+        })
+        fakeElectronApp
+        {
+          decision = "wrapped";
+          groups."io.example.ElApp" = {
+            options.ioUring = null;
+            ioUring = "allow";
+          };
+        };
     # Wayland/X11 client detection (docs/wayland-only.md 2.6): wayland + x11
     # keeps X11 (profile x11 = "flatpak") only when no program the app runs
     # can open a Wayland window (a complete search through its wrapper
@@ -3705,6 +3758,13 @@ let
           name = "sh-only";
           protectHostExecuted = [ ".hg/hgrc" ];
         };
+        # hardening.ioUring = "deny" for a cli sandbox (the module passes
+        # the global or the entry's value as options.ioUring)
+        ioUringDeny = fl.wrapCli {
+          name = "iou";
+          package = tool;
+          options.ioUring = "deny";
+        };
         # portals: the session bus (filtered to the portals) and the
         # document portal, nothing else
         portals = fl.wrapCli {
@@ -3735,7 +3795,7 @@ let
         }
         ''
           set -x
-          for p in ${prof all} ${prof one} ${prof electron} ${prof electronUserns} ${prof shellOnly} ${prof portals}; do
+          for p in ${prof all} ${prof one} ${prof electron} ${prof electronUserns} ${prof shellOnly} ${prof portals} ${prof ioUringDeny}; do
             PYTHONPATH=${mkprofileLib} python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from flatnix_mkprofile.cli import main; sys.exit(main(sys.argv[2:]))' \
               ${mkprofileLib} check-profile --schema ${schema} "$p"
           done
@@ -3748,6 +3808,8 @@ let
           jq -e '.permissions.environment == {"FOO": "bar"} and .options.extraEnvPassthrough == ["MY_KEY"]' ${prof all}
           jq -e '.cli.project.readOnly == [".envrc"] and .cli.binds[0].dest == "~/.ssh/known_hosts" and .cli.sessionBus == false' ${prof all}
           jq -e '.options.a11yBus == false and .options.documentPortal == false' ${prof all}
+          jq -e '.options.ioUring == null' ${prof all}
+          jq -e '.options.ioUring == "deny"' ${prof ioUringDeny}
           jq -e '.cli.sessionBus == true and .options.documentPortal == true and .options.a11yBus == false' ${prof portals}
           jq -e '(.permissions.sessionBus // {}) == {} and (.permissions.systemBus // {}) == {} and (.permissions.context.sockets // []) == []' ${prof portals}
           jq -e '.cli.project.mode == "cwd" and .cli.project.rootMarkers == ["flake.nix"]' ${prof all}

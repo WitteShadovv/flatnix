@@ -1752,6 +1752,7 @@ B  --unshare-user --disable-userns   (only if bwrap is not setuid; else nothing)
            --symlink ../usr/share/zoneinfo/<TZ> /etc/localtime ; --ro-bind-data /etc/timezone "<TZ>\n"   [=]
            --symlink ../usr/share/zoneinfo /etc/zoneinfo                                   [+ nix glibc TZDIR default]
    --seccomp <fd of <filtersDir>/<name>.bpf>                                               [=] (byte-identical filter)
+       [+] options.ioUring = deny: --add-seccomp-fd <that fd> --add-seccomp-fd <fd of <filtersDir>/stacked/no-io-uring.bpf> instead (§6.5)
    monitor: try org.freedesktop.Flatpak.SessionHelper.RequestSession → as Flatpak          [≈]
             [+] only the helper's own paths are used: monitor = <runtime dir>/.flatpak-helper/monitor
             (a directory), pkcs11 socket = <runtime dir>/.flatpak-helper/pkcs11-flatpak-<pid> (a socket),
@@ -1925,6 +1926,16 @@ profiles). The file is `<seccomp.filtersDir>/<name>.bpf`. A missing file is
 a hard error (I4). It is opened O_RDONLY without CLOEXEC and passed as
 `--seccomp <fd>`. The launcher calls `personality(PER_LINUX)` before
 execve, as Flatpak does.
+
+[+] With `options.ioUring = "deny"` the launcher also opens
+`<seccomp.filtersDir>/stacked/no-io-uring.bpf` (missing: a hard error) and
+passes both files as `--add-seccomp-fd <fd>`, Flatpak's first, because
+bwrap refuses `--seccomp` together with `--add-seccomp-fd`. The stacked
+filter returns `ENOSYS` for `io_uring_setup`, `io_uring_enter` and
+`io_uring_register` and allows everything else; the kernel applies the
+strictest result of all loaded filters, so Flatpak's filter acts as
+before. Spawn sub-sandboxes stack it too when their caller's profile
+says `deny` (security-tradeoffs.md 1.5, seccomp/README.md).
 
 ### 6.6 Environment (allowlist, deliberately stricter than Flatpak)
 
