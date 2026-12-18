@@ -455,6 +455,28 @@ The first release (v1). Everything below is new.
   resolved target. On NixOS the files in `/etc/nix/` link into
   `/etc/static`, and without this `nix` inside the sandbox runs without
   `nix.conf`. Files only some users can read, such as a `netrc`, stay out.
+- `allowNixDaemon` makes the tool an untrusted client of the Nix daemon,
+  also when you are in `trusted-users`. Each launch starts
+  `nix daemon --force-untrusted` from the entry's Nix package in a
+  bubblewrap sandbox of its own, without your user Nix configuration, and
+  binds its socket at `/nix/var/nix/daemon-socket/socket`. The launcher
+  kills it when the sandbox exits. The wrapper build checks that the Nix
+  package supports this (experimental feature `daemon-trust-override`);
+  without it the sandbox gets the host's socket and the build log says
+  so. A check that hangs, crashes or cannot run the Nix package on the
+  build machine fails the build. A proxy that does not start or does not
+  answer "not trusted" stops the launch. Restricted settings,
+  unsigned imports and other trusted-only operations then fail inside the
+  sandbox; `cli.<name>.nixDaemonTrust = "inherit"` restores the direct
+  socket with your own trust
+  ([security-tradeoffs.md 8.2](docs/security-tradeoffs.md#82-allownixdaemon)).
+- When a CLI sandbox uses the host's daemon socket directly, the launcher
+  asks the daemon at each launch whether you are trusted and warns if you
+  are. Home Manager no longer prints an unconditional trusted-user
+  warning. The NixOS module reads `extra-trusted-users` and the
+  `trusted-users`, `extra-trusted-users` and `sandbox` (also
+  `build-use-sandbox`, `build-use-chroot`) lines of `nix.extraOptions`,
+  and names the `include` lines it cannot read.
 - `/etc/hostname` is synthesised: the host name, as `uname -n` shows it.
 - The CLI sandboxes and their grants are a section of
   `system.build.flatnixReport` and `home.flatnixReport`.

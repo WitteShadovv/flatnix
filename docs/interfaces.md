@@ -451,7 +451,9 @@ zypak and FHS mode add.
   reportWithSections = cfg: packages: sections: <derivation>;
   # A CLI sandbox (cli-sandbox.md 6.1): arguments as the module entry
   # security.flatnix.cli.<name>, plus nixPackage (put on PATH with
-  # allowNixDaemon), hostClosures, tools and options.systemdScope. Returns the
+  # allowNixDaemon; it also runs the untrusted daemon proxy, so without it
+  # the sandbox gets the host's daemon socket), hostClosures, tools and
+  # options.systemdScope. Returns the
   # wrapper (hiPrio; passthru flatnixWrapped and
   # flatnixCli = { name; appId; profile; shellPath; }).
   wrapCli = { name, package ? null, programs ? null, ... }: <derivation>;

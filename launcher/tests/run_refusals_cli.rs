@@ -645,6 +645,65 @@ fn io_uring_deny_stacks_the_seccomp_filters() {
     assert!(PathBuf::from(&e.s.filters).join("stacked/no-io-uring.bpf").is_file());
 }
 
+/// allowNixDaemon (docs/cli-sandbox.md 5.9): with the untrusted proxy in
+/// the profile the sandbox's daemon socket directory is the proxy's (in
+/// the instance's private directory), never the host's; without it, the
+/// host's. A dry run starts no proxy. Skipped where the host has no Nix
+/// daemon socket (the launcher then binds none).
+#[test]
+fn nix_daemon_socket_is_the_proxy_s_when_there_is_one() {
+    const SOCK: &str = "/nix/var/nix/daemon-socket";
+    if !std::path::Path::new(SOCK).is_dir() {
+        eprintln!("skipped: no {}", SOCK);
+        return;
+    }
+    let Some(e) = Env::new("nixdaemon") else { return };
+    let proj = format!("{}/proj", e.home());
+    std::fs::create_dir_all(&proj).unwrap();
+    let nix = e.s.a_exe.clone();
+    for proxy in [true, false] {
+        let nix = nix.clone();
+        e.cli_profile(move |v| {
+            v["cli"]["nixStore"] = json!("all");
+            v["cli"]["nixDaemon"] = json!(true);
+            v["cli"]["nixDaemonTrust"] = json!("untrusted");
+            if proxy {
+                v["cli"]["nixDaemonProxy"] = json!(nix);
+            }
+        });
+        let prof = e.p("profile.json");
+        let o = e
+            .cmd(&["--profile", &prof, "--print-bwrap-args=json"])
+            .current_dir(&proj)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "proxy {}: {}", proxy, stderr(&o));
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        let a: Vec<String> = v["bwrap"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap().to_string())
+            .collect();
+        let srcs: Vec<&String> = a
+            .windows(3)
+            .filter(|w| w[0] == "--ro-bind" && w[2] == SOCK)
+            .map(|w| &w[1])
+            .collect();
+        assert_eq!(srcs.len(), 1, "proxy {}: {:?}", proxy, a);
+        if proxy {
+            assert!(
+                srcs[0].ends_with("-private/nix-daemon") && srcs[0].starts_with(&e.rt()),
+                "proxy: the sandbox gets {}",
+                srcs[0]
+            );
+        } else {
+            assert_eq!(srcs[0], SOCK);
+        }
+        assert_eq!(v["env"]["NIX_REMOTE"], json!("daemon"), "proxy {}", proxy);
+    }
+}
+
 const FLATPAK_PORTAL: &str = "org.freedesktop.portal.Flatpak";
 
 /// A runtime directory whose `.dbus-proxy/session-bus-proxy-XXXXXX` fits

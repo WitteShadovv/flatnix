@@ -4731,6 +4731,142 @@ class CliWrapper(unittest.TestCase):
             WC.plan(*self.full_spec(binds=[dict(b, mode="ro", readOnly=["hooks"])]))
 
 
+class NixDaemonTrust(unittest.TestCase):
+    """allowNixDaemon (docs/cli-sandbox.md 5.9): the launcher starts an
+    untrusted proxy (`nix daemon --force-untrusted`) when the entry's Nix
+    passes the build-time probe; `nixDaemonTrust = "inherit"` or a Nix
+    without the feature keep the direct socket."""
+
+    NIX = "/nix/store/" + "1" * 32 + "-nix-2.35.6/bin/nix"
+
+    @staticmethod
+    def reply(minor=38, version=b"2.35.6", trust=2):
+        import struct
+
+        out = struct.pack("<QQ", 0x6478696F, (1 << 8) | minor)
+        if minor >= 33:
+            out += struct.pack("<Q", len(version)) + version + b"\0" * (-len(version) % 8)
+        if minor >= 35:
+            out += struct.pack("<Q", trust)
+        return out + struct.pack("<Q", 0x616C7473)
+
+    def plan_cli(self, probe_result=True, **cli):
+        calls = []
+
+        def probe(nix):
+            calls.append(nix)
+            return probe_result, "probe said so"
+
+        spec, graph = CliWrapper().full_spec(**cli)
+        res = WC.plan(spec, graph, nix_probe=probe)
+        return res["profile"]["cli"], calls
+
+    def test_proxy_when_the_probe_passes(self):
+        cli, calls = self.plan_cli(True, allowNixDaemon=True, nixDaemonNix=self.NIX)
+        self.assertEqual(calls, [self.NIX])
+        self.assertEqual(cli["nixDaemonTrust"], "untrusted")
+        self.assertEqual(cli["nixDaemonProxy"], self.NIX)
+
+    def test_direct_socket_when_the_probe_fails(self):
+        cli, calls = self.plan_cli(False, allowNixDaemon=True, nixDaemonNix=self.NIX)
+        self.assertEqual(calls, [self.NIX])
+        self.assertEqual(cli["nixDaemonTrust"], "untrusted")
+        self.assertNotIn("nixDaemonProxy", cli)
+
+    def test_inherit_and_no_daemon_never_probe(self):
+        cli, calls = self.plan_cli(
+            True, allowNixDaemon=True, nixDaemonNix=self.NIX, nixDaemonTrust="inherit"
+        )
+        self.assertEqual((calls, cli["nixDaemonTrust"]), ([], "inherit"))
+        self.assertNotIn("nixDaemonProxy", cli)
+        cli, calls = self.plan_cli(True, nixDaemonNix=self.NIX)
+        self.assertEqual(calls, [])
+        self.assertNotIn("nixDaemonProxy", cli)
+        self.assertNotIn("nixDaemonTrust", cli)
+        # without a Nix package (lib.wrapCli without nixPackage)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli, calls = self.plan_cli(True, allowNixDaemon=True)
+        self.assertEqual(calls, [])
+        self.assertNotIn("nixDaemonProxy", cli)
+        # the build log says why the sandbox gets the direct socket
+        self.assertIn("no Nix package", out.getvalue())
+        self.assertIn("daemon socket directly", out.getvalue())
+        with self.assertRaises(W.BuildError):
+            self.plan_cli(True, allowNixDaemon=True, nixDaemonTrust="trusted")
+
+    def test_parse_hello(self):
+        self.assertEqual(WC.parse_hello(self.reply(trust=2)), ("2.35.6", 2))
+        self.assertEqual(WC.parse_hello(self.reply(trust=1)), ("2.35.6", 1))
+        self.assertEqual(WC.parse_hello(self.reply(minor=34)), ("2.35.6", 0))
+        for bad in (b"", b"\0" * 16, self.reply()[:20], self.reply(trust=5)):
+            with self.assertRaises(ValueError):
+                WC.parse_hello(bad)
+
+    def fake_nix(self, d, reply, code=0, then=""):
+        p = os.path.join(d, "nix")
+        with open(p, "w") as f:
+            f.write(
+                f"#!{sys.executable} -I\n"
+                "import os, signal, sys, time\n"
+                "sys.stdin.buffer.read(32)\n"
+                "open(sys.argv[0] + '.args', 'w').write(repr(sys.argv[1:]))\n"
+                "open(sys.argv[0] + '.env', 'w').write(repr(dict(os.environ)))\n"
+                f"sys.stdout.buffer.write({reply!r})\n"
+                "sys.stdout.buffer.flush()\n"
+                f"{then}\n"
+                f"sys.exit({code})\n"
+            )
+        os.chmod(p, 0o755)
+        return p
+
+    def test_probe_runs_the_handshake_against_nix(self):
+        with tempfile.TemporaryDirectory() as d:
+            nix = self.fake_nix(d, self.reply(trust=2))
+            ok, why = WC.probe_force_untrusted(nix)
+            self.assertTrue(ok, why)
+            with open(nix + ".args") as f:
+                args = f.read()
+            for a in ("daemon-trust-override", "'--stdio'", "'--force-untrusted'", "dummy://"):
+                self.assertIn(a, args)
+            # no configuration of the user's
+            with open(nix + ".env") as f:
+                env = eval(f.read())
+            self.assertEqual(env.get("NIX_USER_CONF_FILES"), "")
+            self.assertNotIn("NIX_CONFIG", env)
+            # a daemon that trusts us anyway, garbage, or a refusal
+            for reply, code in ((self.reply(trust=1), 0), (b"error", 1), (b"", 1)):
+                ok, why = WC.probe_force_untrusted(self.fake_nix(d, reply, code))
+                self.assertFalse(ok, (reply, why))
+
+    def test_a_probe_that_hangs_or_crashes_fails_the_build(self):
+        # Only a Nix that refuses the command (an exit status) means the
+        # feature is missing. A probe that hangs (a loaded builder) or dies
+        # of a signal says nothing about the feature: the build fails
+        # rather than store the direct socket for good.
+        with tempfile.TemporaryDirectory() as d:
+            hang = self.fake_nix(d, b"", then="time.sleep(60)")
+            with self.assertRaisesRegex(W.BuildError, "did not answer"):
+                WC.probe_force_untrusted(hang, timeout=0.5)
+            crash = self.fake_nix(d, b"", then="os.kill(os.getpid(), signal.SIGSEGV)")
+            with self.assertRaisesRegex(W.BuildError, "signal"):
+                WC.probe_force_untrusted(crash)
+            # a Nix that cannot run on the build machine (a cross build,
+            # a missing or foreign binary) says nothing about the feature
+            with self.assertRaisesRegex(W.BuildError, "cannot run"):
+                WC.probe_force_untrusted(os.path.join(d, "nonexistent", "nix"))
+            foreign = os.path.join(d, "foreign")
+            with open(foreign, "wb") as f:
+                f.write(b"\x7fELF\x02\x01\x01" + b"\0" * 57)
+            os.chmod(foreign, 0o755)
+            with self.assertRaisesRegex(W.BuildError, "cannot run"):
+                WC.probe_force_untrusted(foreign)
+            # through the planner as well: no profile, the error
+            with self.assertRaises(W.BuildError):
+                spec, graph = CliWrapper().full_spec(allowNixDaemon=True, nixDaemonNix=crash)
+                WC.plan(spec, graph)
+
+
 def _elf64(rodata=b"", other=b"", dynsym=None):
     """A minimal little-endian ELF64 image with section headers: [null,
     .shstrtab, .rodata, .data] and, with `dynsym` ([(name, defined, bind)],

@@ -3795,6 +3795,15 @@ let
           allowNixDaemon = true;
           nixPackage = pkgs.nix;
         };
+        # the daemon with the user's own trust: no proxy
+        oneInherit = fl.wrapCli {
+          name = "one-inherit";
+          package = tool;
+          programs = [ "tool" ];
+          allowNixDaemon = true;
+          nixDaemonTrust = "inherit";
+          nixPackage = pkgs.nix;
+        };
         electron = fl.wrapCli {
           name = "el";
           package = fakeElectronApp;
@@ -3885,7 +3894,7 @@ let
         }
         ''
           set -x
-          for p in ${prof all} ${prof one} ${prof electron} ${prof electronUserns} ${prof shellOnly} ${prof portals} ${prof llReq} ${prof ioUringDeny}; do
+          for p in ${prof all} ${prof one} ${prof oneInherit} ${prof electron} ${prof electronUserns} ${prof shellOnly} ${prof portals} ${prof llReq} ${prof ioUringDeny}; do
             PYTHONPATH=${mkprofileLib} python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from flatnix_mkprofile.cli import main; sys.exit(main(sys.argv[2:]))' \
               ${mkprofileLib} check-profile --schema ${schema} "$p"
           done
@@ -3913,6 +3922,11 @@ let
           jq -e '.cli.project == {"mode": "cwd", "path": null, "rootMarkers": [], "readOnly": [], "readOnlyIfPresent": ${hostExecutedJSON}}' ${prof one}
           jq -e '.cli.project.readOnlyIfPresent == [".hg/hgrc"]' ${prof shellOnly}
           jq -e '.cli.nixDaemon and .cli.nixStore == "all" and (.command.path | map(test("-nix-")) | any)' ${prof one}
+          # the build-time probe: the pinned Nix runs the untrusted daemon
+          # proxy (docs/cli-sandbox.md 5.9)
+          jq -e '.cli.nixDaemonTrust == "untrusted" and .cli.nixDaemonProxy == "${lib.getBin pkgs.nix}/bin/nix"' ${prof one}
+          jq -e '.cli.nixDaemonTrust == "inherit" and (.cli | has("nixDaemonProxy") | not)' ${prof oneInherit}
+          jq -e '(.cli | has("nixDaemonTrust") | not) and (.cli | has("nixDaemonProxy") | not)' ${prof all}
           jq -e '.permissions.environment.ELECTRON_DISABLE_SANDBOX == "1"' ${prof electron}
           jq -e '.permissions.environment | has("ELECTRON_DISABLE_SANDBOX") | not' ${prof electronUserns}
           jq -e '.cli.userNamespaces' ${prof electronUserns}

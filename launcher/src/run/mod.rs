@@ -20,6 +20,7 @@ pub mod host;
 pub mod info;
 pub mod instance;
 pub mod landlock;
+pub mod nixdaemon;
 pub mod portal;
 pub mod proxy;
 pub mod qttheme;
@@ -830,6 +831,9 @@ pub struct Launch {
     pub spare_outer: bool,
     /// Landlock ruleset the child applies before it execs bwrap.
     pub landlock: Option<landlock::Ruleset>,
+    /// The untrusted Nix daemon proxy (`allowNixDaemon`): killed when the
+    /// launcher exits.
+    pub nix_proxy: Option<Box<nixdaemon::Proxy>>,
     /// cli mode: what to check when the sandbox has exited.
     pub watch: Option<cli::SessionWatch>,
 }
@@ -2299,6 +2303,8 @@ fn prepare_full(
     // [+] cli mode: read-only project paths, the user's binds, the Nix
     // daemon, the terminal database, and the working directory
     // (docs/cli-sandbox.md 5.3-5.9).
+    // the untrusted Nix daemon proxy (allowNixDaemon), killed with the launch
+    let mut nix_proxy: Option<Box<nixdaemon::Proxy>> = None;
     if let (Some(c), Some(cfg)) = (&cli_st, &cli_cfg) {
         // Bind sources are fds opened below the project root without
         // following a link, so a link swapped in after the check cannot
@@ -2416,12 +2422,46 @@ fn prepare_full(
             }
         }
         if cfg.nix_daemon {
-            let sock_dir = "/nix/var/nix/daemon-socket";
-            if util::is_dir(sock_dir) {
-                bw.add(&["--ro-bind", sock_dir, sock_dir]);
-                bw.set_env("NIX_REMOTE", "daemon");
-            } else {
+            let sock_dir = nixdaemon::HOST_SOCKET_DIR;
+            if !util::is_dir(sock_dir) {
                 crate::warn("allowNixDaemon: /nix/var/nix/daemon-socket does not exist");
+            } else {
+                // With a proxy the tool reaches the daemon as an untrusted
+                // client, through a per-instance `nix daemon
+                // --force-untrusted` (docs/cli-sandbox.md 5.9). A proxy
+                // that does not start or does not answer "untrusted"
+                // refuses the launch: it never falls back to the socket
+                // with the user's trust.
+                let socket = nixdaemon::choose(
+                    cfg.nix_daemon_proxy.as_deref(),
+                    cfg.nix_daemon_trust.as_deref(),
+                    &format!("{}-private/nix-daemon", instance_dir),
+                    |nix, dir| {
+                        if dry {
+                            return Ok(None);
+                        }
+                        util::mkdir_p(dir, 0o700).map_err(|e| format!("{}: {}", dir, e))?;
+                        let (conf, _) = cli::nix_config_files("/etc/nix");
+                        let argv = nixdaemon::proxy_argv(&bwrap_path, nix, dir, &conf);
+                        crate::debug(&format!(
+                            "allowNixDaemon: starting the untrusted daemon proxy: {}",
+                            argv.join(" ")
+                        ));
+                        let sock = format!("{}/socket", dir);
+                        nixdaemon::Proxy::start(&argv, &sock, nixdaemon::START_TIMEOUT).map(Some)
+                    },
+                )
+                .map_err(|e| Error::setup(nixdaemon::refusal(&cfg.name, &e)))?;
+                bw.add(&["--ro-bind", socket.source(), sock_dir]);
+                bw.set_env("NIX_REMOTE", "daemon");
+                match socket {
+                    nixdaemon::Socket::Proxy { proxy, .. } => nix_proxy = proxy.map(Box::new),
+                    nixdaemon::Socket::Direct { why } => {
+                        if !dry {
+                            nixdaemon::warn_if_trusted(&format!("{}/socket", sock_dir), why);
+                        }
+                    }
+                }
             }
             // the host's Nix configuration, file by file at its resolved
             // target: on NixOS /etc/nix/* are links into /etc/static, which
@@ -2639,6 +2679,7 @@ fn prepare_full(
                 // the relaunch gets the profile's own decision, as a normal
                 // launch of it would (sub.rs does the same)
                 landlock,
+                nix_proxy,
                 // a relaunched cli profile is checked at exit as well
                 watch: cli_st.as_mut().and_then(|c| c.watch.take()),
             }),
@@ -2670,6 +2711,7 @@ fn prepare_full(
             cleanup,
             spare_outer: false,
             landlock,
+            nix_proxy,
             watch: cli_st.as_mut().and_then(|c| c.watch.take()),
         }),
         None,
