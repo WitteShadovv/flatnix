@@ -108,6 +108,7 @@ explains the signals.
 | `NOTE: X11 denied (x11 = deny)` | The app gets no X11. | Nothing. |
 | `CHECK: X11 + network: abstract-socket scoping off (Landlock scopes signals only)` | An app with X11 and the network keeps the host's abstract sockets. | See [Landlock IPC scoping](flatpak-comparison.md#landlock-ipc-scoping). |
 | `CHECK: X11 withheld, but landlock = off with the network` | The policy withholds X11, but `landlock = "off"` leaves the X server's abstract socket reachable. | Turn Landlock on for the app. |
+| `CHECK: landlock = off with the network` | The app shares the network and has `landlock = "off"`: no IPC scopes, so the host's abstract unix sockets (X server, other sandboxes, legacy D-Bus or IBus) stay reachable, as under Flatpak. | Remove `apps.<name>.landlock = "off"` unless the app needs those sockets ([trade-off 1.2](security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)). |
 | `CHECK: X11 withheld, but network + home access` | An X server on TCP stays usable to an app that has the network and can read the X authority cookie. | See [X11 over TCP](apps.md#x11-over-tcp). |
 
 ### `buildFHSEnv` packages

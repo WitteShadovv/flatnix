@@ -813,6 +813,10 @@ Hardening against hostile packages:
   passes a raw compositor connection even where the context exists. Unit
   tests pin that inherited connection (kept open across exec only with
   the grant) and `"require"` without a Wayland socket.
+- The report marks every app that shares the network and has
+  `landlock = "off"` (`CHECK: landlock = off with the network`), not only
+  apps whose X11 the policy withheld. The manifest's `x11` object gains
+  `network`.
 - New warnings: Home Manager inside NixOS without the NixOS module
   (Chromium fallback), and CLI sandboxes with `allowNixDaemon` when
   `nix.settings.sandbox` is not `true`. The limits of CLI wrappers in
