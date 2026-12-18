@@ -3420,6 +3420,44 @@ let
           };
         };
 
+    # broadGrantsCheck = "error" (docs/security-tradeoffs.md 4.2), end to
+    # end: Flathub's org.gnome.TextEditor has filesystems=host, and the
+    # builder resolves gnome-text-editor to it. Unacknowledged, the build
+    # stops and names the app and both fixes; acknowledged by app ID,
+    # narrowed, or passed through unwrapped, it builds. The report lists
+    # the app as an error with the same message.
+    broad-grants-check =
+      let
+        te = pkgs.gnome-text-editor;
+        cfgWith = extra: { broadGrantsCheck = "error"; } // extra;
+        wrapWith = extra: fl.mkWrapFn (cfgWith extra) te;
+        f = expectBuildFailure (wrapWith { });
+        acked = wrapWith {
+          overrides."org.gnome.TextEditor".acknowledgedBroadGrants = [ "host" ];
+        };
+        narrowed = wrapWith {
+          overrides.gnome-text-editor.permissions = [
+            "--nofilesystem=host"
+            "--filesystem=xdg-documents"
+          ];
+        };
+        disabled = wrapWith { overrides."org.gnome.TextEditor".enable = false; };
+        r = fl.report (cfgWith { }) [ te ];
+      in
+      pkgs.runCommand "flatnix-lib-broad-grants-check" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        log=${f}/testBuildFailure.log
+        cat "$log"
+        grep -qF "(package name gnome-text-editor, app ID org.gnome.TextEditor) keeps the broad Flathub filesystem grant host," "$log"
+        grep -qF 'apps.gnome-text-editor.permissions = [ "--nofilesystem=host" ];' "$log"
+        grep -qF 'apps.gnome-text-editor.acknowledgedBroadGrants = [ "host" ];' "$log"
+        jq -e '.groups[0].appId == "org.gnome.TextEditor" and .groups[0].broadGrants == ["host"]' ${acked}/nix-support/flatnix-manifest.json
+        jq -e '.groups[0].broadGrants == []' ${narrowed}/nix-support/flatnix-manifest.json
+        # passed through: the original package, linked
+        test "$(readlink -f ${disabled})" = "$(readlink -f ${te})"
+        jq -e '.packages[0].decision == "error" and (.packages[0].reason | contains("acknowledgedBroadGrants = [ \"host\" ]"))' ${r}/report.json
+        touch $out
+      '';
+
     module-overrides-by-appid =
       check "module-overrides-by-appid"
         (

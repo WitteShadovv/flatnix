@@ -55,7 +55,7 @@ Flags follow in parentheses. Lines marked `CHECK` need a look; lines marked
 | `CHECK: tray names kept from the dropped wildcards: <names>` | A dropped wildcard such as `org.kde.*=own` covered the tray names; flatnix keeps those ([security-tradeoffs.md 4.3](security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub)). | Nothing if the tray icon shows. Otherwise find the refused name ([An app fails when it asks for a bus name](#an-app-fails-when-it-asks-for-a-bus-name)) and grant that exact name. |
 | `NOTE: may own its own ID <ID> (Flathub's ID differs only in case)` | The package's own ID differs from its Flathub ID only in case (meld: `org.gnome.Meld` and `org.gnome.meld`). The app may own `<ID>.*` as well, so its single-instance name works ([architecture.md 5.2](architecture.md#52-app-id-resolution-per-group)). | Nothing. |
 | `CHECK: links <package>, whose session D-Bus services its profile hides: <names>` | The app links a library whose package ships a session D-Bus service, and its profile does not let it reach that name. The app then talks to the host's instance of that service, if any. Flathub's build often bundles such a service inside the app and renames it under the app ID. See [An app cannot reach a service it links](#an-app-cannot-reach-a-service-it-links). | Nothing if the app works. Otherwise grant the names the line lists. |
-| `NOTE: broad Flathub filesystem grant: <grants>` | The app keeps a `filesystems=home`, `host`, `host-os` or `host-root` grant of its Flathub entry. flatnix applies these as Flatpak does. | Narrow it with `apps.<name>.permissions = [ "--nofilesystem=host" ]` if the app does not need it. |
+| `NOTE: broad Flathub filesystem grant: <grants>` | The app keeps a `filesystems=home`, `host`, `host-os` or `host-root` grant of its Flathub entry. flatnix applies these as Flatpak does. | If the app does not need it, revoke each grant listed, by name (`apps.<name>.permissions = [ "--nofilesystem=home" ]` for `home`; revoking `host` leaves `home`), and add back the directories it needs. See [security-tradeoffs.md 4.2](security-tradeoffs.md#42-flathubs-broad-grants-and-warnbroadgrants). |
 | `CHECK: writable home grant added by apps.<name>...` | A writable grant into your home directory that your configuration added. | See [Sharing data with unsandboxed programs](configuration.md#sharing-data-with-unsandboxed-programs). |
 | `CHECK: runtime-directory grant added by apps.<name>...` | A grant into `$XDG_RUNTIME_DIR` that your configuration added, read-only ones included. | The same. |
 | `CHECK: one app ID for several packages` (a section at the end) | Several packages resolved to one app ID. They share `~/.var/app/<appId>` and portal permissions. | Give one of them an `apps.<name>.appId`. |
@@ -63,7 +63,10 @@ Flags follow in parentheses. Lines marked `CHECK` need a look; lines marked
 The section "Broad filesystem grants kept from Flathub" at the end lists
 every app with a `NOTE: broad Flathub filesystem grant`.
 `warnBroadGrants = true` also lists them in one evaluation warning, for the
-app IDs that are known at evaluation time.
+app IDs that are known at evaluation time. With `broadGrantsCheck = "error"`
+each of them that no `apps.<name>.acknowledgedBroadGrants` lists fails the
+build instead; the report then shows the package as `error` with the
+message, which names the lines that fix it.
 
 ### What stays unsandboxed
 

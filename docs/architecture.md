@@ -1014,7 +1014,10 @@ reason.
   `broadGrants`, the report marks the group `NOTE` and collects them in a
   `broadGrants` section, and the opt-in module option `warnBroadGrants`
   repeats them in one evaluation warning for app IDs known at evaluation
-  time.
+  time. With the opt-in `broadGrantsCheck = "error"` (spec
+  `broadGrantsCheck`, present only when on) the builder fails on each of
+  them that no `acknowledgedBroadGrants` of the group's `apps.*` entries
+  lists (security-tradeoffs.md 4.2).
 * **`[Environment]` layout filter.** Applies to layer 1 only; overrides are
   trusted. Drop a variable when its value, or any `:`-separated element of
   it, is an absolute path whose first component is `/app`, `/usr`, `/lib`,

@@ -367,6 +367,28 @@ class BuildError(Exception):
     pass
 
 
+# broadGrantsCheck (docs/security-tradeoffs.md 4.2) and the values of
+# apps.<name>.acknowledgedBroadGrants: a broad filesystem, or its
+# read-only grant
+BROAD_GRANTS_CHECKS = ("off", "error")
+BROAD_GRANT_ACKS = frozenset(BROAD_FILESYSTEMS) | {f + ":ro" for f in BROAD_FILESYSTEMS}
+
+
+# a Nix attribute name that needs no quotes
+NIX_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_'-]*")
+
+
+def broad_grant_key(grant):
+    """ "home:ro" -> "home" (a grant of broad_filesystem_grants)."""
+    return re.sub(r":(ro|create)$", "", grant)
+
+
+def broad_grant_ack(grant):
+    """The acknowledgement that covers exactly `grant`'s access: the
+    read-only one for a read-only grant, else the filesystem."""
+    return grant if grant.endswith(":ro") else broad_grant_key(grant)
+
+
 def log(msg):
     sys.stderr.write(f"flatnix-mkprofile: {msg}\n")
 
@@ -2426,6 +2448,7 @@ class Plan:
         # broad grants that come from the Flathub entry and survive the
         # overrides (an override that grants one itself is the user's choice)
         g.broad_grants = broad_filesystem_grants(ctx, flathub_broad)
+        self.check_broad_grants(g, entries)
         # the layers whose multiarch grant survives every layer
         g.multiarch_from = multiarch_granted_by(multiarch, ctx)
         # ... the sockets the nix-userns:pipewire layer withheld that no
@@ -2453,6 +2476,68 @@ class Plan:
             if fs in still
         ] + [{"grant": src, "option": opt} for src, opt in runtime_dir_binds]
         return source, layers, ctx.profile_permissions(dconf, extra_binds), passthrough_env, ctx
+
+    def check_broad_grants(self, g, entries):
+        """broadGrantsCheck = "error" (docs/security-tradeoffs.md 4.2): stop
+        the build for a broad Flathub grant that survived the apps.<name>
+        layers (g.broad_grants) and that no apps.<name>.acknowledgedBroadGrants
+        of the group lists. "home" acknowledges home in any mode, "home:ro"
+        only the read-only grant. Runs after build-time app ID resolution;
+        passthrough groups never get here."""
+        check = self.spec.get("broadGrantsCheck", "off")
+        if check not in BROAD_GRANTS_CHECKS:
+            raise BuildError(
+                f"broadGrantsCheck: {check!r} is not one of {', '.join(BROAD_GRANTS_CHECKS)}"
+            )
+        acked = set()
+        for key, ent in entries:
+            for a in ent.get("acknowledgedBroadGrants") or []:
+                if a not in BROAD_GRANT_ACKS:
+                    raise BuildError(
+                        f"apps.{key}.acknowledgedBroadGrants: {a!r} is not a broad filesystem"
+                        f" grant (one of {', '.join(BROAD_FILESYSTEMS)}, optionally with :ro)"
+                    )
+                acked.add(a)
+        if check == "off":
+            return
+        missing = [
+            x
+            for x in g.broad_grants
+            if broad_grant_key(x) not in acked and not (x.endswith(":ro") and x in acked)
+        ]
+        if not missing:
+            return
+        # the package-name key for the package's own app (a change rebuilds
+        # only this wrapper, docs/configuration.md "Per-app overrides"),
+        # else the app ID, which reaches every wrapper
+        key = self.group_pname(g) if SELF in g.owners else g.app_id
+        attr = "apps." + (key if NIX_IDENT_RE.fullmatch(key) else f'"{key}"')
+        renamed = (g.res or {}).get("eolRebasedFrom")
+        hint = ""
+        if renamed:
+            hint = (
+                f" The app ID was renamed from {renamed} (Flathub end-of-life rebase):"
+                " apps entries keyed by the old ID no longer apply."
+            )
+        raise BuildError(
+            "{} (package name {}, app ID {}) keeps the broad Flathub filesystem {} {},"
+            ' which no acknowledgedBroadGrants lists (broadGrantsCheck = "error").{}'
+            " Narrow it with {}.permissions = [ {} ]; and add back the directories the"
+            ' app needs (such as "--filesystem=xdg-documents"), or accept it with'
+            " {}.acknowledgedBroadGrants = [ {} ];"
+            " (docs/security-tradeoffs.md 4.2)".format(
+                self.pkg["name"],
+                self.group_pname(g),
+                g.app_id,
+                "grants" if len(missing) > 1 else "grant",
+                " ".join(missing),
+                hint,
+                attr,
+                " ".join(f'"--nofilesystem={broad_grant_key(x)}"' for x in missing),
+                attr,
+                " ".join(f'"{broad_grant_ack(x)}"' for x in missing),
+            )
+        )
 
     def app_option(self, entries, key, allowed, default):
         """Per-app `apps.<name>.<key>` (the last entry that sets it: app ID,

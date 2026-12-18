@@ -90,6 +90,10 @@ let
       true
     ]
     [
+      [ "broadGrantsCheck" ]
+      "error"
+    ]
+    [
       [ "databaseMaxAgeDays" ]
       30
     ]

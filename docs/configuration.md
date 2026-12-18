@@ -19,6 +19,7 @@ full reference with every option's description.
 | `desktopComponents` | `"unsandboxed"` | Detected desktop components: `unsandboxed`, or `report-only` to sandbox them anyway. |
 | `userLaunchers` | `[ ]` | Launcher packages your configuration wrote, trusted like the configuration. Home Manager's `xdg.desktopEntries` are recognised without this. |
 | `warnBroadGrants` | `false` | One informational warning that lists the apps that keep a broad Flathub filesystem grant, such as `home`, `host` or the whole `xdg-config`. |
+| `broadGrantsCheck` | `"off"` | `"error"` fails the build of every app that keeps a broad Flathub filesystem grant you have not acknowledged. See [Narrowing broad grants](#narrowing-broad-grants). |
 | `databaseMaxAgeDays` | `90` | Warn when the Flathub database is this many days older than the nixpkgs you build with. Needs impure evaluation (the current time). `null` turns it off. See [Updates](updates.md). |
 | `permissionChanges.onActivation` | `true` | Print the sandboxes a new generation widens, narrows, adds or removes when it is activated. |
 | `permissionChanges.baseline` | `null` | A reviewed copy of `/etc/flatnix/permissions.json`. Evaluation warns when an app's Flathub permissions differ from it. |
@@ -212,6 +213,7 @@ The per-app options:
 | `landlock` | `null` | Landlock IPC scoping for this app. `null` uses the global value. |
 | `dynamicLauncher` | `false` | Let the app reach the DynamicLauncher portal ([The DynamicLauncher portal is opt-in](desktop-integration.md#the-dynamiclauncher-portal-is-opt-in)). |
 | `allowUserNamespaces` | `false` | Let the app create user namespaces and `chroot` ([Firefox-based browsers](apps.md#firefox-based-browsers)). |
+| `acknowledgedBroadGrants` | `[ ]` | Broad Flathub filesystem grants you accept under `broadGrantsCheck = "error"`, such as `[ "home" ]` ([Narrowing broad grants](#narrowing-broad-grants)). |
 
 In Home Manager inside NixOS, these entries are merged over the NixOS
 `security.flatnix.apps`; a Home Manager entry replaces a NixOS entry of the
@@ -278,6 +280,58 @@ describes the trade-off.
 sandbox, such as `/`, `/proc`, `/run/flatpak`, the bus, Wayland, `at-spi`
 and `doc` sockets in the runtime directory, `/run/systemd`, `/nix/var` and
 `~/.var`.
+
+### Narrowing broad grants
+
+About a quarter of Flathub's apps have a broad filesystem grant: `home`,
+`host`, `host-os`, `host-root`, or the whole `xdg-config`, `xdg-data` or
+`~/.local`. flatnix applies them as Flatpak does. A writable `home`,
+`host` or `host-root` grant lets the app change your shell start-up files
+and the scripts on your `PATH`, which equals running code outside the
+sandbox ([Sharing data with unsandboxed programs](#sharing-data-with-unsandboxed-programs)).
+The report marks each such app with
+`NOTE: broad Flathub filesystem grant: <grants>`.
+
+To narrow an app, revoke each grant that its `NOTE` line lists, by name,
+then add back the directories the app needs:
+
+```nix
+# the NOTE line says: home
+security.flatnix.apps.someapp.permissions = [
+  "--nofilesystem=home"
+  "--filesystem=xdg-documents"
+];
+```
+
+Each grant is revoked on its own: `--nofilesystem=host` removes a `host`
+grant and leaves a separate `home` grant in place. `--nofilesystem=host:reset`
+revokes every filesystem grant of the Flathub entry, the narrow ones
+too, so add back everything the app needs and check the report afterwards.
+
+To make every broad grant a decision of yours, set
+`security.flatnix.broadGrantsCheck = "error"`. The builder then fails for
+each app that keeps a broad grant of its Flathub entry which no
+`apps.<name>.acknowledgedBroadGrants` lists. It runs after the builder has
+found the app ID, so it also covers apps whose ID comes from their
+metainfo or desktop file. The error names the package, the app ID and the
+grant, and gives both ways out:
+
+```nix
+# narrow it
+security.flatnix.apps.someapp.permissions = [ "--nofilesystem=home" ];
+# or accept it
+security.flatnix.apps.someapp.acknowledgedBroadGrants = [ "home" ];
+```
+
+`"home"` accepts the grant in any mode. `"home:ro"` accepts only the
+read-only grant, so an update that makes it writable fails the build
+again. A grant you add with `permissions` is not checked, and an app that
+is not wrapped never fails. Without the option, an update of the database
+that adds a broad grant to an app you use passes without notice; with it,
+the build stops. `system.build.flatnixReport` (Home Manager:
+`home.flatnixReport`) shows each failing package as `error` with the same
+message, so one report build lists them all. See
+[security-tradeoffs.md 4.2](security-tradeoffs.md#42-flathubs-broad-grants-and-warnbroadgrants).
 
 ## Packages installed through other options
 

@@ -318,6 +318,17 @@ class FinishArgs(unittest.TestCase):
         self.assertEqual(C.broad_filesystem_grants(ctx, {"home"}), [])
         ctx.merge(C.parse_finish_args(["--nofilesystem=host:reset"]))
         self.assertEqual(C.broad_filesystem_grants(ctx), [])
+        # each key is revoked on its own (docs/security-tradeoffs.md 4.2):
+        # --nofilesystem=host leaves home, only host:reset drops every grant
+        ctx = C.parse_finish_args(
+            ["--filesystem=host", "--filesystem=home", "--filesystem=xdg-run/gvfsd"]
+        )
+        ctx.merge(C.parse_finish_args(["--nofilesystem=host"]))
+        self.assertEqual(C.broad_filesystem_grants(ctx), ["home"])
+        ctx.merge(C.parse_finish_args(["--nofilesystem=home"]))
+        self.assertEqual(C.broad_filesystem_grants(ctx), [])
+        ctx.merge(C.parse_finish_args(["--nofilesystem=host:reset"]))
+        self.assertNotIn("xdg-run/gvfsd", ctx.profile_context()["filesystems"])
 
     def test_strict(self):
         p = C.strict_context().profile_permissions()
@@ -3102,6 +3113,117 @@ class UserHomeGrants(unittest.TestCase):
         # an unwrapped group has no sandbox to share from
         r["groups"] = [g | {"passthrough": "excluded"}]
         self.assertNotIn("writable home grant", "\n".join(_row_lines(r)))
+
+
+class BroadGrantsCheck(unittest.TestCase):
+    """broadGrantsCheck = "error" (docs/security-tradeoffs.md 4.2): a broad
+    filesystem grant of the Flathub entry that survives the apps.<name>
+    layers and that no apps.<name>.acknowledgedBroadGrants lists stops the
+    build. It runs after build-time app ID resolution, so it also sees apps
+    that only their metainfo, desktop file or binary identifies."""
+
+    class DB:
+        arch = "x86_64"
+
+        def entry(self, app_id):
+            return {"context": {"filesystems": ["home", "xdg-download"], "sockets": ["wayland"]}}
+
+    def build(self, check=None, overrides=None, eol=None):
+        p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
+        if check is not None:
+            p.spec["broadGrantsCheck"] = check
+        p.db = self.DB()
+        # identified at build time (metainfo), not by a curated alias
+        g.res = {"matched": True, "method": "metainfo", "eolRebasedFrom": eol}
+        p.build_permissions(g)
+        return g.broad_grants
+
+    def fails(self, **kw):
+        with self.assertRaises(W.BuildError) as e:
+            self.build(**kw)
+        return str(e.exception)
+
+    def test_off(self):
+        # the default, and the explicit value: listed, never an error
+        self.assertEqual(self.build(), ["home"])
+        self.assertEqual(self.build("off"), ["home"])
+
+    def test_error_fails(self):
+        msg = self.fails(check="error")
+        self.assertIn("fake-1.0", msg)
+        self.assertIn("org.example.Fake", msg)
+        self.assertIn("broad Flathub filesystem grant home,", msg)
+        self.assertIn('apps.fake.permissions = [ "--nofilesystem=home" ];', msg)
+        self.assertIn('apps.fake.acknowledgedBroadGrants = [ "home" ];', msg)
+
+    def test_acknowledged_by_app_id(self):
+        ack = {"org.example.Fake": {"acknowledgedBroadGrants": ["home"]}}
+        self.assertEqual(self.build("error", ack), ["home"])
+
+    def test_acknowledged_by_pname(self):
+        ack = {"fake": {"acknowledgedBroadGrants": ["home"]}}
+        self.assertEqual(self.build("error", ack), ["home"])
+        # another grant's acknowledgement does not cover it
+        self.fails(check="error", overrides={"fake": {"acknowledgedBroadGrants": ["host"]}})
+
+    def test_narrowed(self):
+        narrow = ["--nofilesystem=home", "--filesystem=xdg-documents"]
+        self.assertEqual(self.build("error", {"fake": {"permissions": narrow}}), [])
+        # revoking host leaves the separate home grant in place
+        msg = self.fails(
+            check="error", overrides={"fake": {"permissions": ["--nofilesystem=host"]}}
+        )
+        self.assertIn("grant home,", msg)
+        reset = ["--nofilesystem=host:reset", "--filesystem=xdg-download"]
+        self.assertEqual(self.build("error", {"fake": {"permissions": reset}}), [])
+
+    def test_read_only_still_broad(self):
+        ro = {"permissions": ["--filesystem=home:ro"]}
+        msg = self.fails(check="error", overrides={"fake": ro})
+        self.assertIn("grant home:ro,", msg)
+        self.assertIn('acknowledgedBroadGrants = [ "home:ro" ];', msg)
+        self.assertEqual(
+            self.build("error", {"fake": ro | {"acknowledgedBroadGrants": ["home:ro"]}}),
+            ["home:ro"],
+        )
+        # a read-only acknowledgement does not cover the writable grant
+        self.fails(check="error", overrides={"fake": {"acknowledgedBroadGrants": ["home:ro"]}})
+
+    def test_eol_rebased_hint(self):
+        ack = {"org.old.Fake": {"acknowledgedBroadGrants": ["home"]}}
+        msg = self.fails(check="error", overrides=ack, eol="org.old.Fake")
+        self.assertIn("renamed from org.old.Fake", msg)
+        self.assertIn("apps.fake.acknowledgedBroadGrants", msg)
+
+    def test_other_package_app_keyed_by_app_id(self):
+        # an app of another package (a launcher's target): the app ID key,
+        # which reaches every wrapper
+        p, g = DisplayPolicyLayer.plan(self)
+        g.owners = {"/nix/store/0000000000000000000000000000000-other-1.0"}
+        p.spec["broadGrantsCheck"] = "error"
+        p.db = self.DB()
+        g.res = {"matched": True, "method": "desktop", "eolRebasedFrom": None}
+        with self.assertRaises(W.BuildError) as e:
+            p.build_permissions(g)
+        self.assertIn(
+            'apps."org.example.Fake".acknowledgedBroadGrants = [ "home" ];', str(e.exception)
+        )
+
+    def test_user_grant_and_strict_profile(self):
+        # a broad grant the user adds is the user's choice, as is one of
+        # the strict profile's apps
+        p, g = DisplayPolicyLayer.plan(
+            self, overrides={"fake": {"permissions": ["--filesystem=host"]}}
+        )
+        p.spec["broadGrantsCheck"] = "error"
+        p.build_permissions(g)
+        self.assertEqual(g.broad_grants, [])
+
+    def test_invalid_values(self):
+        self.assertIn("broadGrantsCheck", self.fails(check="warn"))
+        msg = self.fails(overrides={"fake": {"acknowledgedBroadGrants": ["xdg-documents"]}})
+        self.assertIn("apps.fake.acknowledgedBroadGrants", msg)
+        self.fails(overrides={"fake": {"acknowledgedBroadGrants": ["home:create"]}})
 
 
 class RuntimeDirGrants(unittest.TestCase):

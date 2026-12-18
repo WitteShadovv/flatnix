@@ -553,14 +553,47 @@ in
   # The aggregated informational warning (eval-time app IDs only).
   eval-broad-grants =
     let
-      on = broadWarnings (broad { });
-      revoked = broadWarnings (broad {
+      base = broad { };
+      on = broadWarnings base;
+      revokedSys = broad {
         security.flatnix.apps.gimp.permissions = [ "--nofilesystem=host" ];
-      });
+      };
+      revoked = broadWarnings revokedSys;
       replaced = broadWarnings (broad {
         security.flatnix.apps."org.gimp.GIMP".replacePermissions = true;
       });
+      # broadGrantsCheck (docs/security-tradeoffs.md 4.2; the build-time
+      # check itself is lib-tests broad-grants-check): the default adds
+      # nothing to a wrapper's spec, and the option and the app-ID-keyed
+      # acknowledgement reach every wrapper's spec, since app IDs are
+      # resolved at build time
+      specOf = sys: n: (byName sys n).flatnixSpec;
+      offSys = broad { security.flatnix.broadGrantsCheck = "off"; };
+      checked = broad {
+        security.flatnix = {
+          broadGrantsCheck = "error";
+          apps."org.gimp.GIMP".acknowledgedBroadGrants = [ "host" ];
+        };
+      };
     in
+    assert lib.assertMsg (
+      !((specOf base "gimp") ? broadGrantsCheck)
+      && !((specOf revokedSys "gimp").overrides.gimp ? acknowledgedBroadGrants)
+    ) "eval-broad-grants: the default changes the wrapper spec";
+    assert lib.assertMsg (
+      (byName offSys "gimp").drvPath == (byName base "gimp").drvPath
+    ) "eval-broad-grants: broadGrantsCheck = \"off\" rebuilds the wrapper";
+    assert lib.assertMsg (
+      (specOf checked "gimp").broadGrantsCheck == "error"
+      && (specOf checked "swayimg").broadGrantsCheck == "error"
+    ) "eval-broad-grants: broadGrantsCheck does not reach the spec";
+    assert lib.assertMsg (
+      (specOf checked "swayimg").overrides."org.gimp.GIMP".acknowledgedBroadGrants == [ "host" ]
+    ) "eval-broad-grants: acknowledgedBroadGrants does not reach the spec";
+    # an acknowledged grant is not warned about either
+    assert lib.assertMsg (
+      broadWarnings checked == [ ]
+    ) "eval-broad-grants: acknowledged grant still warned: ${toString (broadWarnings checked)}";
     assert lib.assertMsg (
       builtins.length on == 1
     ) "eval-broad-grants: expected one warning, got ${toString on}";

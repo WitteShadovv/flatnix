@@ -331,8 +331,12 @@ Flathub grants `--filesystem=home` or `--socket=x11` can read your home
 directory or log your X11 keystrokes, as it can under Flatpak.
 Some apps keep such a `home` or `host` grant from Flathub:
 `gnome-text-editor`, for example, has `filesystems=host` and can write
-`~/.ssh`. Set `security.flatnix.warnBroadGrants = true` to list them, and
-narrow one as in the [per-app override example](docs/configuration.md#per-app-overrides).
+`~/.ssh`. A writable grant like that equals running code outside the
+sandbox. Set `security.flatnix.warnBroadGrants = true` to list them, or
+`security.flatnix.broadGrantsCheck = "error"` to make each one a build
+error until you narrow or acknowledge it, and narrow one as in the
+[per-app override example](docs/configuration.md#per-app-overrides)
+([security-tradeoffs 4.2](docs/security-tradeoffs.md#42-flathubs-broad-grants-and-warnbroadgrants)).
 
 An app without a Flathub match gets the strict profile:
 `--share=ipc --socket=wayland --socket=fallback-x11 --device=dri`. That is a
