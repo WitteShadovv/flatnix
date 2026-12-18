@@ -205,8 +205,8 @@ fn flatpak_override_grants_are_named_not_applied() {
     let plain = stdout(&e.show());
     for (body, want) in [
         (
-            "[Context]\nfilesystems=xdg-download;~/Notes:ro;\n",
-            vec!["filesystem xdg-download", "filesystem ~/Notes:ro"],
+            "[Context]\nfilesystems=xdg-download;/srv/data:ro;\n",
+            vec!["filesystem xdg-download", "filesystem /srv/data:ro"],
         ),
         (
             "[Session Bus Policy]\norg.example.New=talk\norg.gtk.vfs.*=own\n",
@@ -268,6 +268,39 @@ fn flatpak_override_grants_are_named_not_applied() {
     assert_eq!(o.status.code(), Some(125), "{}", stderr(&o));
     assert!(stdout(&o).is_empty(), "{}", stdout(&o));
     assert!(!stderr(&o).contains(" grant "), "{}", stderr(&o));
+}
+
+/// The warning names at most ten grants and the number of the others;
+/// `--show-permissions` lists them all. A grant that a broader one of the
+/// launch already gives (`~/` paths under `host`) is not named.
+#[test]
+fn flatpak_override_grants_warning_is_capped() {
+    let e = Env::new("fpgrants-cap");
+    let dirs: Vec<String> = (0..12).map(|i| format!("/srv/d{:02}", i)).collect();
+    e.put(
+        &format!("fp-user/overrides/{}", APP),
+        &format!("[Context]\nfilesystems=~/Notes;{};\n", dirs.join(";")),
+    );
+    let o = e.show();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let (out, err) = (stdout(&o), stderr(&o));
+    let warn: Vec<&str> = err.lines().filter(|l| l.contains(" grant ")).collect();
+    assert_eq!(warn.len(), 1, "{}", err);
+    assert!(warn[0].contains("filesystem /srv/d09 and 2 more;"), "{}", warn[0]);
+    assert!(!warn[0].contains("/srv/d10"), "{}", warn[0]);
+    let ignored = out
+        .split_once(IGNORED_HEADING)
+        .map(|x| x.1)
+        .unwrap_or_else(|| panic!("{}", out));
+    for d in &dirs {
+        assert!(
+            ignored.lines().any(|l| l == format!("#   filesystem {}", d)),
+            "{}: {}",
+            d,
+            ignored
+        );
+    }
+    assert!(!out.contains("~/Notes") && !err.contains("~/Notes"), "{}{}", out, err);
 }
 
 /// A grant the runtime overrides (`runtimeOverrides`) already made is not

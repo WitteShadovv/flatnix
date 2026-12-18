@@ -887,14 +887,17 @@ pub struct Context {
     pub dconf: BTreeMap<String, String>,
 }
 
-/// [+] `s` for a terminal line: control characters escaped (`\u{1b}`), and
-/// at most `max` characters, the last one `…` when it was cut. For text
-/// that came from a file another program could have written.
+/// [+] `s` for a terminal line: every character but a space that is not
+/// graphic (`g_unichar_isgraph`: control and format characters such as
+/// bidirectional overrides, other spaces, unassigned code points) escaped
+/// (`\u{1b}`, `\u{202e}`), and at most `max` characters, the last one `…`
+/// when it was cut. For text that came from a file another program could
+/// have written.
 pub fn for_terminal(s: &str, max: usize) -> String {
     let mut out: String = s
         .chars()
         .flat_map(|c| {
-            if c.is_control() {
+            if c != ' ' && !crate::unichar::is_graph(c) {
                 c.escape_default().collect::<Vec<_>>()
             } else {
                 vec![c]
@@ -1194,8 +1197,23 @@ impl Context {
                 out.push(s);
             }
         }
+        // a grant that a broader one the launch keeps already gives is not
+        // one the files add: `host` gives `home` and `~/` paths, `home` gives
+        // `~/` paths (not `xdg-*`: where those are is only known at launch)
+        let kept = |k: &str| {
+            self.filesystem_mode(k)
+                .unwrap_or(FsMode::None)
+                .min(f.filesystem_mode(k).unwrap_or(FsMode::None))
+        };
         for (k, m) in &f.filesystems {
-            if *m > self.filesystem_mode(k).unwrap_or(FsMode::None) {
+            let mut has = self.filesystem_mode(k).unwrap_or(FsMode::None);
+            if k == "home" || k.starts_with("~/") {
+                has = has.max(kept("host"));
+            }
+            if k.starts_with("~/") {
+                has = has.max(kept("home"));
+            }
+            if *m > has {
                 out.push(format!("filesystem {}", unparse_filesystem_flags(k, *m)));
             }
         }
@@ -1215,6 +1233,21 @@ impl Context {
         }
         for q in f.usb_enumerable.iter().filter(|q| !self.usb_enumerable.contains(q)) {
             out.push(format!("usb {}", q));
+        }
+        // generic policies (`[Policy <subsystem>]`): values the files add,
+        // not the ones they remove (`!value`)
+        for (k, vals) in &f.generic_policy {
+            let mine = self.generic_policy.get(k);
+            for v in vals {
+                if !v.starts_with('!') && !mine.is_some_and(|m| m.contains(v)) {
+                    out.push(format!("policy {}={}", k, v));
+                }
+            }
+        }
+        for (k, v) in &f.dconf {
+            if self.dconf.get(k) != Some(v) {
+                out.push(format!("dconf {}", k));
+            }
         }
         for (k, v) in &f.env {
             if v.is_some() && self.env.get(k) != Some(v) {

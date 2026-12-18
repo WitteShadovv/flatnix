@@ -471,6 +471,123 @@ fn ignored_grants_names_what_restrict_to_drops() {
     assert!(got.iter().all(|g| !g.chars().any(char::is_control)));
 }
 
+/// security-tradeoffs.md 4.6: the other kinds of grant an override file can
+/// hold are named too: USB queries, accessibility-bus names, generic
+/// policies (`[Policy <subsystem>]`) and `[X-DConf]` keys.
+#[test]
+fn ignored_grants_names_usb_a11y_policy_and_dconf() {
+    let kf = |t: &str| crate::keyfile::KeyFile::parse(t);
+    let mut ctx = Context::new();
+    let mut d = Vec::new();
+    ctx.load_metadata(
+        &kf("[Context]\nsockets=wayland;\n\
+             [USB Devices]\nenumerable-devices=vnd:0001;\n\
+             [Policy sub]\nkept=a;\n\
+             [X-DConf]\npaths=/org/example/;\n"),
+        &mut d,
+    )
+    .unwrap();
+    let mut f = ctx.clone();
+    let mut o = Context::new();
+    o.load_metadata(
+        &kf("[USB Devices]\nenumerable-devices=vnd:0001;all;\n\
+             [Accessibility Bus Policy]\norg.a11y.atspi.Registry=talk\n\
+             [Policy sub]\nkept=a;!gone;\nnew=b;\n\
+             [X-DConf]\npaths=/org/example/;\nmigrate-path=/org/other/\n"),
+        &mut d,
+    )
+    .unwrap();
+    assert!(d.is_empty(), "{:?}", d);
+    f.merge(&o);
+    assert_eq!(
+        ctx.ignored_grants(&f),
+        vec![
+            "a11y bus org.a11y.atspi.Registry=talk",
+            "usb all",
+            "policy sub.new=b",
+            "dconf migrate-path",
+        ]
+    );
+    // restrict_to applies none of them
+    let mut r = ctx.clone();
+    r.restrict_to(&f);
+    assert_eq!(r.usb_enumerable, ctx.usb_enumerable);
+    assert!(r.a11y_bus.is_empty());
+    assert_eq!(r.generic_policy, ctx.generic_policy);
+    assert_eq!(r.dconf, ctx.dconf);
+}
+
+/// Unicode format characters (bidirectional overrides and the like) in a
+/// name from an override file are escaped as well: they could make the
+/// warning read differently from what the file says.
+#[test]
+fn ignored_grants_escapes_format_characters() {
+    let ctx = Context::new();
+    let mut f = ctx.clone();
+    f.shares.set_allowed("net\u{202e}krow");
+    f.env.insert("A\u{200b}B".into(), Some("1".into()));
+    let got = ctx.ignored_grants(&f);
+    assert_eq!(got, vec!["share net\\u{202e}krow", "env A\\u{200b}B"]);
+    assert_eq!(for_terminal("a b\u{a0}c é", 100), "a b\\u{a0}c é");
+}
+
+/// A filesystem grant that a broader grant of the launch already gives is
+/// not named: `host` gives `home` and every `~/` path, `home` every `~/`
+/// path, each at its own mode, as long as the files keep it. `xdg-*`
+/// locations are named: where they are is only known at launch.
+#[test]
+fn ignored_grants_skips_filesystems_a_broader_grant_gives() {
+    let with = |fs: &[(&str, FsMode)]| {
+        let mut c = Context::new();
+        for (k, m) in fs {
+            c.take_filesystem(k.to_string(), *m);
+        }
+        c
+    };
+    let named = |ctx: &Context| {
+        let mut f = ctx.clone();
+        for (k, m) in [
+            ("~/Documents", FsMode::ReadWrite),
+            ("xdg-config/gtk-3.0", FsMode::ReadOnly),
+            ("/srv/data", FsMode::ReadOnly),
+            ("host-etc", FsMode::ReadOnly),
+        ] {
+            f.take_filesystem(k.to_string(), m);
+        }
+        ctx.ignored_grants(&f)
+    };
+    let rest = [
+        "filesystem xdg-config/gtk-3.0:ro",
+        "filesystem /srv/data:ro",
+        "filesystem host-etc:ro",
+    ];
+    assert_eq!(named(&with(&[("host", FsMode::ReadWrite)])), rest);
+    assert_eq!(named(&with(&[("home", FsMode::ReadWrite)])), rest);
+    // a read-only one gives the read-only grants only
+    let mut want = vec!["filesystem ~/Documents"];
+    want.extend(rest);
+    assert_eq!(named(&with(&[("host", FsMode::ReadOnly)])), want);
+    assert_eq!(named(&with(&[("home", FsMode::ReadOnly)])), want);
+    // nothing broader: all of them
+    assert_eq!(named(&Context::new()).len(), 4);
+    // `host` gives `home` too
+    let home = |has: FsMode, asked: FsMode| {
+        let ctx = with(&[("host", has)]);
+        let mut f = ctx.clone();
+        f.take_filesystem("home".into(), asked);
+        ctx.ignored_grants(&f)
+    };
+    assert!(home(FsMode::ReadWrite, FsMode::ReadWrite).is_empty());
+    assert!(home(FsMode::ReadOnly, FsMode::ReadOnly).is_empty());
+    assert_eq!(home(FsMode::ReadOnly, FsMode::ReadWrite), vec!["filesystem home"]);
+    // a file that also takes the broader grant away: the launch has neither
+    let ctx = with(&[("host", FsMode::ReadWrite)]);
+    let mut f = ctx.clone();
+    f.take_filesystem("host".into(), FsMode::None);
+    f.take_filesystem("~/Documents".into(), FsMode::ReadWrite);
+    assert_eq!(ctx.ignored_grants(&f), vec!["filesystem ~/Documents"]);
+}
+
 /// docs/wayland-only.md 2.4: the launch-time policy (after runtime
 /// overrides) gives the same socket table as mkprofile's layer, and its
 /// result never conflicts with the policy.
