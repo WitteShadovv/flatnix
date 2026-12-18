@@ -46,12 +46,19 @@
  *                     clone(CLONE_NEWUSER), so that a nested bubblewrap can
  *                     start (flatnix cli sandboxes with allowUserNamespaces).
  *                     setns, clone3, the new mount API, TIOCSTI/TIOCLINUX
- *                     and the socket families stay blocked.
+ *                     and the socket families stay blocked. Adds rules
+ *                     that refuse netfilter configuration:
+ *                     socket(AF_NETLINK, *, NETLINK_NETFILTER) with
+ *                     EAFNOSUPPORT, and setsockopt() of the x_tables
+ *                     replace and add-counters options (SOL_IP, SOL_IPV6)
+ *                     with EPERM. Not with i386 in the filter (multiarch),
+ *                     like the socket family rules.
  *   --nsnomount       leaves out only the rules for unshare, chroot and
  *                     clone(CLONE_NEWUSER): the app can create namespaces
  *                     and chroot, as a browser's own sandbox does, but
  *                     mount, umount, umount2 and pivot_root stay blocked
- *                     with everything --userns keeps (GUI apps with
+ *                     with everything --userns keeps, and the same
+ *                     netfilter rules (GUI apps with
  *                     apps.<name>.allowUserNamespaces). Excludes --userns.
  */
 
@@ -71,6 +78,8 @@
 #include <sys/personality.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <netinet/in.h>
+#include <linux/netlink.h>
 
 #include "flatpak-syscalls-private.h"
 
@@ -95,7 +104,8 @@ enum
   FLATNIX_FLAG_USERNS = 1 << 16,
   /* flatnix-only: like FLATNIX_FLAG_USERNS, but the mount syscalls stay
    * blocked (GUI apps with apps.<name>.allowUserNamespaces: namespaces
-   * and chroot for the app's own sandbox, no mounts). */
+   * and chroot for the app's own sandbox, no mounts). Both flatnix-only
+   * flags also refuse netfilter configuration (end of setup_seccomp()). */
   FLATNIX_FLAG_NSNOMOUNT = 1 << 17,
 };
 
@@ -526,6 +536,56 @@ setup_seccomp (int out_fd, int pfc, const char *arch, unsigned long allowed_pers
   /* Blocklist the rest */
   seccomp_rule_add_exact (seccomp, SCMP_ACT_ERRNO (EAFNOSUPPORT), SCMP_SYS (socket), 1,
                           SCMP_A0 (SCMP_CMP_GE, last_allowed_family + 1));
+
+  /* flatnix --userns/--nsnomount (not upstream): in a network namespace of
+   * its own the process holds CAP_NET_ADMIN, which reaches the kernel's
+   * packet filter configuration. Refuse its interfaces: netlink protocol
+   * NETLINK_NETFILTER (nf_tables and the other nfnetlink subsystems) and
+   * the x_tables replace and add-counters socket options of iptables,
+   * ip6tables, arptables and ebtables. Each needs CAP_NET_ADMIN, so a
+   * process without a network namespace of its own loses nothing; nested
+   * bubblewrap and browser sandboxes configure their namespace through
+   * NETLINK_ROUTE only.
+   *
+   * The arguments are ints: compare the low 32 bits only, as for TIOCSTI,
+   * or a raw system call with high bits set would pass. Added like the
+   * socket family rules above, with seccomp_rule_add_exact and the result
+   * ignored: with i386 in the filter (multiarch) libseccomp cannot express
+   * them for socketcall() and leaves them out for every arch. */
+  if (userns || nsnomount)
+    {
+      static const struct
+      {
+        int level;
+        int optname;
+      } xt_set_opts[] = {
+        { SOL_IP, 64 },   /* IPT_SO_SET_REPLACE */
+        { SOL_IP, 65 },   /* IPT_SO_SET_ADD_COUNTERS */
+        { SOL_IP, 96 },   /* ARPT_SO_SET_REPLACE */
+        { SOL_IP, 97 },   /* ARPT_SO_SET_ADD_COUNTERS */
+        { SOL_IP, 128 },  /* EBT_SO_SET_ENTRIES */
+        { SOL_IP, 129 },  /* EBT_SO_SET_COUNTERS */
+        { SOL_IPV6, 64 }, /* IP6T_SO_SET_REPLACE */
+        { SOL_IPV6, 65 }, /* IP6T_SO_SET_ADD_COUNTERS */
+      };
+
+      r = seccomp_rule_add_exact (seccomp, SCMP_ACT_ERRNO (EAFNOSUPPORT), SCMP_SYS (socket), 2,
+                                  SCMP_A0 (SCMP_CMP_MASKED_EQ, 0xFFFFFFFFu, AF_NETLINK),
+                                  SCMP_A2 (SCMP_CMP_MASKED_EQ, 0xFFFFFFFFu, NETLINK_NETFILTER));
+      if (r < 0 && verbose)
+        fprintf (stderr, "socket(AF_NETLINK, NETLINK_NETFILTER) not filtered: %s\n",
+                 seccomp_strerror (r));
+      for (i = 0; i < N_ELEMENTS (xt_set_opts); i++)
+        {
+          r = seccomp_rule_add_exact (
+              seccomp, SCMP_ACT_ERRNO (EPERM), SCMP_SYS (setsockopt), 2,
+              SCMP_A1 (SCMP_CMP_MASKED_EQ, 0xFFFFFFFFu, xt_set_opts[i].level),
+              SCMP_A2 (SCMP_CMP_MASKED_EQ, 0xFFFFFFFFu, xt_set_opts[i].optname));
+          if (r < 0 && verbose)
+            fprintf (stderr, "setsockopt(%d, %d) not filtered: %s\n", xt_set_opts[i].level,
+                     xt_set_opts[i].optname, seccomp_strerror (r));
+        }
+    }
 
   if (pfc)
     return export_pfc_checked (seccomp, out_fd);
