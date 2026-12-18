@@ -193,15 +193,21 @@ project root that has the first component of an entry (`.git`, `.envrc`,
 you start the tool in a directory of checkouts (`cd ~/src`), each
 `repo/.git/config` and `repo/.git/hooks` is read-only. Those directories
 become mount points: the tool cannot rename or delete them, and `git
-config` in them fails, as at the root. At most 32 such directories are
-covered, because each one costs a few mounts. With more, none of them is,
-and the launcher prints a notice that names them. Repositories deeper down
-(`~/src/group/repo`) are not covered. Start the tool inside the repository
-you work on.
+config` in them fails, as at the root. A file cannot be renamed from one
+of them into another, or between one of them and the rest of the project:
+`rename` fails with `EXDEV`, so `git mv web/x api/x` fails inside the
+sandbox (`mv` copies instead). This holds for any directory there with
+`.git`, `.envrc` or `.direnv`, such as the packages of a monorepo. At most
+32 such directories are covered, because each one costs a few mounts.
+With more, none of them is, and the launcher prints a notice that names
+them. Repositories deeper down (`~/src/group/repo`) are not covered. Start
+the tool inside the repository you work on.
 
 If a symbolic link sits at one of the paths, the launcher refuses to
 start: the path cannot be protected, and a sandboxed tool may have planted
-the link. Check where it points and remove it.
+the link. Check where it points and remove it. This applies one level down
+too: a monorepo whose packages link `.envrc` to the root's
+(`svc/.envrc -> ../.envrc`) does not start with the default list.
 
 Mercurial is not on the list. hg reads several files that the tool can
 add next to `.hg/hgrc` (`hgrc-not-shared`, and a `sharedpath` with
@@ -813,7 +819,9 @@ the path from the root (C4):
   at exit.
 * **Every directory above it** is bound read-write at itself. That changes
   nothing about access, but makes it a mount point: the tool cannot rename
-  it (`EBUSY`) and put a directory of its own in its place.
+  it (`EBUSY`) and put a directory of its own in its place. A file cannot
+  be renamed into or out of it either (`EXDEV`): `rename` does not cross
+  mounts.
 * **A symbolic link on the way** refuses the launch (exit 125), for both
   options: the path cannot be protected, and a launch that silently left
   it writable would fail open. For a `protectHostExecuted` entry the
@@ -863,23 +871,30 @@ same walk: existing paths only, so nothing is created on the host, and a
 symbolic link refuses the launch. A directory there that cannot be
 searched refuses the launch too when the user owns it (the tool could have
 made it so), and is skipped otherwise (`lost+found`, another user's
-directory, which the tool cannot write either). The launcher knows no
-names: it is the same list with a prefix.
+directory, which the tool cannot write either). The root's own `.git`,
+`.envrc` and `.direnv` (a directory named like a first component) are
+paths of the list, not directories below the root, and are not looked
+into. The launcher knows no names: it is the same list with a prefix.
 
 At most 32 directories are covered. The launcher holds an open file
 descriptor for every bind until it starts bubblewrap, and each directory
 adds four to six. With more than 32, none of them is covered, and the
-launcher prints a notice naming the directories that have a first
-component the root lacks (a root with `.envrc` and checkouts with `.git`
-below it). A directory whose name is not valid UTF-8 is never covered and
-is named in the same notice. Starting the tool inside a repository makes
-it the project.
+launcher prints a notice naming them (the first three, then a count),
+whatever the root has. A directory whose name is not valid UTF-8 is never
+covered and is named in the same notice. A tool can create directories
+with `.git` or `.envrc` to push the count over 32; the session that
+created them reports them at exit, and every later launch prints the
+notice. Starting the tool inside a repository makes it the project.
 
-The cost: one `readdir` of the root and a few `lstat` calls per directory
-there at launch (and again for the check at exit, below), and four to six
-more binds per covered directory. The covered directories
-and their `.git` become mount points, so the tool cannot rename or delete
-those checkouts (`EBUSY`), and `git config` in them fails, as at the root.
+The cost: one `readdir` of the root and one `lstat` per entry there and
+per first component of the list (three by default), at launch and again
+for the check at exit (below), so a root with very many entries, such as
+a large flat data directory, pays it twice; and four to six more binds
+per covered directory. The covered directories and their `.git` become
+mount points, so the tool cannot rename or delete those checkouts
+(`EBUSY`), `git config` in them fails, as at the root, and a file cannot
+be renamed from one of them into another or into the rest of the project
+(`EXDEV`).
 
 #### The check at exit
 
@@ -888,13 +903,22 @@ again when the sandbox has exited. `project_read_only` records, for each
 `protectHostExecuted` path missing at launch, its first missing component
 (`.git` when there is no `.git`, `.git/commondir` when `.git` exists
 without it). The launcher also records which `<dir>/<first component>`
-exist directly below the root. After the sandbox has exited, on both ways
-out (an exit code, or the signal that killed it), it runs `lstat` on the
-recorded paths again, without following links, and reads the root once
-more. For each path that exists now, it prints one line on stderr (at
-most eight, then a count). A `.git` file (`gitdir: ...`) is reported like
-a `.git` directory. A masked `projectReadOnly` path is not reported: its
-mount point is created by bubblewrap.
+exist directly below the root, from the same `readdir` that chose the
+directories to protect. After the sandbox has exited, on both ways out (an
+exit code, or the signal that killed it), it runs `lstat` on the recorded
+paths again, without following links, and reads the root once more. For
+each path that exists now, it prints one line on stderr (at most eight,
+then a count). A `.git` file (`gitdir: ...`) or a dangling link is
+reported like a `.git` directory. A path that cannot be checked (`lstat`
+fails with anything but "does not exist", because a directory on the way
+was made unsearchable) is reported with the error: a tool could hide a
+path it created that way. A path at or below a masked `projectReadOnly`
+path is not reported: the mask's mount point is created by bubblewrap,
+and the tool cannot write below it. Names in these lines, and in the
+notice at launch, are shown with control and bidirectional formatting
+characters escaped (`\u{1b}`, `\n`) and bytes that are not UTF-8 as
+`\xff`, so a name the tool chose cannot hide or forge lines. When stderr
+is a terminal, the launcher resets its attributes before the lines.
 
 This is detection, not a boundary. A host program can run the file while
 the session is still going (a git-aware prompt in another terminal), a
@@ -1515,9 +1539,12 @@ rewritten `TERMINFO_DIRS`.
   directories directly below the root (`a/.git/{config,hooks}` and
   `b/.envrc` read-only with `a` and `b` writable, a `.git` file, a link
   refused, an unsearchable directory refused, a non-UTF-8 name in the
-  notice, the cap of 32), the notice per first component, the check at
-  exit (a new `commondir`, `.envrc`, `.git` file and repository below the
-  root reported; changed existing paths and links not), the environment build,
+  notice, the cap of 32), the notice for every directory left unprotected
+  whatever the root has, names escaped, the check at exit (a new
+  `commondir`, `.envrc`, `.git` file, dangling link and repository below
+  the root reported, a path that can no longer be checked reported, the
+  root's own `.git` not looked into; changed existing paths and a link
+  directly below the root not), the environment build,
   terminfo farm walking, `--project` refused for GUI profiles, and that
   removed options are unknown profile keys.
 * `seccomp-filters`, `seccomp-behaviour`: the 16 Flatpak variants are

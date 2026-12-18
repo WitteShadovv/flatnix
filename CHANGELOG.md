@@ -840,12 +840,14 @@ Hardening against hostile packages:
 - CLI sandboxes: `protectHostExecuted` also covers the repositories
   directly below the project root (up to 32), so a tool started in a
   directory of checkouts cannot change their git configuration and hooks.
-  Above that, the notice names them, also when the root has another of
-  the paths (a root with `.envrc` and checkouts with `.git` below it got
-  no notice before). `.git/commondir` is on the default list. When the sandbox exits, the launcher prints one
-  line for each protected path that was missing at launch and appeared
-  while the tool ran, and for each new repository or `.envrc` directly
-  below the root
+  Above that, none is covered and the launcher names every one of them,
+  whatever the root has. `.git/commondir` is on the default list. When the
+  sandbox exits, the launcher prints one line for each protected path that
+  was missing at launch and appeared while the tool ran, or that it can no
+  longer check, and for each new repository or `.envrc` directly below the
+  root. Names in these lines have their control characters escaped. Each
+  covered directory is a mount point, so `git mv` between two of them
+  fails with `EXDEV`
   ([security-tradeoffs.md 8.1](docs/security-tradeoffs.md#81-the-project-is-writable-protecthostexecuted)).
 - Font, font-cache and icon directories are bound by file descriptor,
   never through a link out of the store.

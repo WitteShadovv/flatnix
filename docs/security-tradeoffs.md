@@ -2061,23 +2061,38 @@ agents (`security.flatnix.cli.<name>`). The design and threat model are in
   with `network` send it anywhere. Commands that change the repository's
   configuration fail inside the sandbox, at the root and in the
   repositories directly below it, and setting an upstream fails quietly.
-  The repositories directly below the root are mount points: the tool
-  cannot rename or delete them.
+  The covered directories directly below the root are mount points: the
+  tool cannot rename or delete them, and renaming a file between two of
+  them, or between one of them and the rest of the project, fails with
+  `EXDEV`. `git mv web/x api/x` fails inside the sandbox; `mv` copies
+  instead. A symbolic link at one of the paths refuses the launch, at the
+  root and one level down (`svc/.envrc -> ../.envrc`). A tool can create
+  more than 32 directories with `.git` or `.envrc` below the root, so that
+  later sessions cover none of them; the launcher then names them at every
+  launch.
 - **Default.** `.git/config`, `.git/config.worktree`, `.git/hooks`,
   `.git/commondir`, `.envrc`, `.direnv`, at the root and in up to 32
   directories directly below it that have `.git`, `.envrc` or `.direnv`.
   The check at exit is always on while the list is not empty. Mercurial is
   not on the list.
 - **Who is affected.** Every CLI sandbox. Tools started in a directory of
-  checkouts cannot change those checkouts' git configuration.
+  checkouts cannot change those checkouts' git configuration. Tools
+  started in a monorepo whose top-level directories have `.git`, `.envrc`
+  or `.direnv` cannot move files between those directories with `git mv`,
+  and a monorepo whose top-level directories link their `.envrc` to the
+  root's does not start.
 - **How to decide.** Add every file your host runs or loads from your
   projects to `projectReadOnly`. A missing `projectReadOnly` path is
   masked: bubblewrap leaves an empty directory at that path in the project
   on the host, so list only paths whose projects you want to carry it.
   Start the tool inside the repository you work on, not in a directory of
-  checkouts. If direnv's whitelist (`prefix` or `exact` in `direnv.toml`)
-  covers a directory, a new `.envrc` there runs on the next `cd` without
-  `direnv allow`: do not whitelist directories where sandboxed tools run.
+  checkouts. If `git mv` across top-level directories or `.envrc` links
+  in them matter more than their protection, start the tool in the
+  directory you work on, or set `protectHostExecuted = [ ]` for that entry
+  and list the root's paths in `projectReadOnly`. If direnv's whitelist
+  (`prefix` or `exact` in `direnv.toml`) covers a directory, a new
+  `.envrc` there runs on the next `cd` without `direnv allow`: do not
+  whitelist directories where sandboxed tools run.
 - **Recommended.** Keep the default list and add `projectReadOnly` entries
   for your own hooks and tools. Read the lines the launcher prints at exit.
   Before you run git on the host after a session, run it inside a
@@ -2097,8 +2112,10 @@ agents (`security.flatnix.cli.<name>`). The design and threat model are in
 - **Evidence.** [Files your host runs by itself](cli-sandbox.md#files-your-host-runs-by-itself-protecthostexecuted);
   [cli-sandbox.md §4.3, §5.4, §9](cli-sandbox.md); the list and its
   reasons in `lib/cli-host-executed.nix`. Checks: `launcher` unit tests
-  `below_root_protection`, `below_root_cap`, `unprotected_below_notice`,
-  `session_watch` (`launcher/src/run/cli.rs`); `vm-cli`
+  `below_root_protection`, `below_root_cap`,
+  `below_root_cap_root_has_all`, `below_root_non_utf8_root_repository`,
+  `unprotected_below_notice`, `notices_escape_names`, `session_watch`,
+  `session_watch_fails_closed` (`launcher/src/run/cli.rs`); `vm-cli`
   ("protectHostExecuted: worktree and submodule in the project, missing
   paths, turned off", "protectHostExecuted: paths that appear while the
   tool runs are reported at exit", "projectReadOnly", "a planted link
