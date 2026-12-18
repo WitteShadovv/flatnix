@@ -87,9 +87,16 @@ declare -A netns_refused=(
   [netns_ip6t_replace]=EPERM [netns_ip6t_add_counters]=EPERM
   [netns_ipt_replace_hibits]=EPERM [netns_ip6t_replace_hibits]=EPERM)
 netns_kept=(netns_nl_route netns_lo_up netns_ip_tos netns_ipv6_v6only netns_udp_opt64)
+# io_uring: seccomp does not see the requests submitted through a ring, so
+# the flatnix-only variants refuse io_uring itself with ENOSYS, multiarch
+# included (plain system calls, no socketcall). netns_uring_nl_netfilter
+# opens a NETLINK_NETFILTER socket through a ring in a new user+network
+# namespace; that fails at io_uring_setup.
+uring_probes=(io_uring_setup io_uring_enter io_uring_register netns_uring_nl_netfilter)
 # What probe32.c probes through the i386 ABI, and the x86_64 results of the
 # same probes per filter ("<filter>:<probe>").
-probe32_names=(ns_mount ns_umount2 ns_pivot_root unshare_NEWUSER clone3 ioctl_TIOCSTI ioctl_TIOCLINUX)
+probe32_names=(ns_mount ns_umount2 ns_pivot_root unshare_NEWUSER clone3 ioctl_TIOCSTI ioctl_TIOCLINUX
+               io_uring_setup io_uring_enter io_uring_register)
 declare -A x64=()
 
 for f in "$filters"/*.bpf; do
@@ -147,6 +154,17 @@ for f in "$filters"/*.bpf; do
     fi
   done
 
+  for p in "${uring_probes[@]}"; do
+    [[ ${base[$p]} == unshare_* ]] && continue # noted below
+    if has userns || has nsnomount; then
+      check "$name" "$p" "${got[$p]}" ENOSYS
+    elif [[ $p == netns_* ]]; then
+      check "$name" "$p" "${got[$p]}" unshare_EPERM
+    else
+      check "$name" "$p" "${got[$p]}" "${base[$p]}"
+    fi
+  done
+
   # Flatpak quirk (faithfully kept): with multiarch the x86 (socketcall) arch
   # makes seccomp_rule_add_exact() fail, so NO socket family filtering at all.
   sockexp() { if has multiarch || { [[ -n ${2:-} ]] && has "$2"; }; then echo "${base[$1]}"; else echo EAFNOSUPPORT; fi; }
@@ -191,6 +209,13 @@ if [[ -n ${FLATNIX_SECCOMP_PROBE32:-} ]]; then
     else
       check "i386 $name" unshare_NEWUSER "${got[unshare_NEWUSER]:-}" EPERM
     fi
+    for p in io_uring_setup io_uring_enter io_uring_register; do
+      if has userns || has nsnomount; then
+        check "i386 $name" "$p" "${got[$p]:-}" ENOSYS
+      else
+        check "i386 $name" "$p" "${got[$p]:-}" "${base32[$p]:-}"
+      fi
+    done
     for p in ns_mount ns_umount2 ns_pivot_root; do
       [[ ${base32[$p]:-} == unshare_* ]] && continue # noted for the x86_64 probe
       if has userns; then
@@ -227,6 +252,16 @@ for p in "${!netns_refused[@]}"; do
     notes=$((notes + 1)); echo "note: $p is already ${base[$p]} without seccomp on this host (inconclusive)"
   fi
 done
+for p in "${uring_probes[@]}"; do
+  if [[ ${base[$p]} == unshare_* ]]; then
+    notes=$((notes + 1)); echo "note: $p: no nested user+network namespace without seccomp on this host (not probed)"
+  elif [[ ${base[$p]} == ENOSYS ]]; then
+    notes=$((notes + 1)); echo "note: $p is already ENOSYS without seccomp on this host (inconclusive)"
+  fi
+done
+if [[ ${base[netns_uring_nl_netfilter]} != ok && ${base[netns_uring_nl_netfilter]} != unshare_* ]]; then
+  notes=$((notes + 1)); echo "note: netns_uring_nl_netfilter is ${base[netns_uring_nl_netfilter]} without seccomp on this host (io_uring socket requests need Linux 5.19)"
+fi
 for p in "${netns_kept[@]}"; do
   if [[ ${base[$p]} == unshare_* ]]; then
     notes=$((notes + 1)); echo "note: $p: no nested user+network namespace without seccomp on this host (not probed)"

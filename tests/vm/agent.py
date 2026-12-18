@@ -16,7 +16,8 @@ ops JSON      run the operations of the JSON list and print one line
                 ["syscalls"]              unshare(NEWUSER), setns, clone3 errno or "OK"
                 ["netfilter"]             in a new user+network namespace:
                                           NETLINK_NETFILTER and NETLINK_ROUTE
-                                          sockets, IPT_SO_SET_REPLACE: "OK" or
+                                          sockets, IPT_SO_SET_REPLACE,
+                                          io_uring_setup(1, NULL): "OK" or
                                           errno name ("unshare_<errno>")
                 ["term"]                  curses.setupterm($TERM): "OK" or "ERR:<msg>"
 exit N        exit with status N
@@ -138,6 +139,12 @@ def op(o: list) -> object:
                             out[name] = "OK"
                         except OSError as e:
                             out[name] = errno.errorcode.get(e.errno or 0, str(e.errno))
+                    # io_uring_setup(1, NULL): EFAULT when permitted
+                    libc.syscall.restype = ctypes.c_long
+                    ctypes.set_errno(0)
+                    r = libc.syscall(ctypes.c_long(425), ctypes.c_long(1), ctypes.c_long(0))
+                    err = errno.errorcode.get(ctypes.get_errno(), "?")
+                    out["io_uring"] = "OK" if r >= 0 else err
                 os.write(w, json.dumps(out).encode())
                 os._exit(0)
             os.close(w)

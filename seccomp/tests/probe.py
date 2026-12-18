@@ -10,9 +10,11 @@ Every probe is harmless whether or not it is permitted.
 import ctypes
 import errno
 import fcntl
+import mmap
 import os
 import platform
 import socket
+import struct
 import subprocess
 import sys
 import termios
@@ -50,6 +52,9 @@ NR = {
         mount_setattr=442,
         socket=41,
         setsockopt=54,
+        io_uring_setup=425,
+        io_uring_enter=426,
+        io_uring_register=427,
     ),
     "aarch64": dict(
         syslog=116,
@@ -75,6 +80,9 @@ NR = {
         mount_setattr=442,
         socket=198,
         setsockopt=208,
+        io_uring_setup=425,
+        io_uring_enter=426,
+        io_uring_register=427,
     ),
 }[ARCH]
 
@@ -264,6 +272,65 @@ def in_new_netns(fn):
     return out or "EXC:child"
 
 
+def uring_socket(family, type_, proto):
+    """socket() submitted through an io_uring ring (IORING_OP_SOCKET):
+    seccomp sees only io_uring_setup and io_uring_enter, not the socket
+    request. "ok" when the ring returns a socket, the errno name of the
+    failing step otherwise."""
+    IORING_OFF_CQ_RING, IORING_OFF_SQES = 0x8000000, 0x10000000
+    IORING_OP_SOCKET, IORING_ENTER_GETEVENTS = 45, 1
+    params = ctypes.create_string_buffer(120)  # struct io_uring_params
+    ctypes.set_errno(0)
+    fd = libc.syscall(
+        ctypes.c_long(NR["io_uring_setup"]),
+        ctypes.c_long(1),
+        ctypes.c_void_p(ctypes.addressof(params)),
+    )
+    if fd < 0:
+        return res(-1)
+    try:
+        sq_entries, cq_entries = struct.unpack_from("II", params, 0)
+        # struct io_sqring_offsets and io_cqring_offsets
+        sq_head, sq_tail, sq_mask, _, _, _, sq_array = struct.unpack_from("7I", params, 40)
+        cq_head, cq_tail, cq_mask, _, _, cqes = struct.unpack_from("6I", params, 80)
+        prot = mmap.PROT_READ | mmap.PROT_WRITE
+        sq = mmap.mmap(fd, sq_array + 4 * sq_entries, mmap.MAP_SHARED, prot, offset=0)
+        cq = mmap.mmap(fd, cqes + 16 * cq_entries, mmap.MAP_SHARED, prot, offset=IORING_OFF_CQ_RING)
+        sqes = mmap.mmap(fd, 64 * sq_entries, mmap.MAP_SHARED, prot, offset=IORING_OFF_SQES)
+        # struct io_uring_sqe: opcode, fd = family, off = type, len = protocol
+        sqe = bytearray(64)
+        struct.pack_into("BBHiQQI", sqe, 0, IORING_OP_SOCKET, 0, 0, family, type_, 0, proto)
+        sqes[0:64] = bytes(sqe)
+        (tail,) = struct.unpack_from("I", sq, sq_tail)
+        (mask,) = struct.unpack_from("I", sq, sq_mask)
+        struct.pack_into("I", sq, sq_array + 4 * (tail & mask), 0)
+        struct.pack_into("I", sq, sq_tail, tail + 1)
+        ctypes.set_errno(0)
+        r = libc.syscall(
+            ctypes.c_long(NR["io_uring_enter"]),
+            ctypes.c_long(fd),
+            ctypes.c_long(1),
+            ctypes.c_long(1),
+            ctypes.c_long(IORING_ENTER_GETEVENTS),
+            ctypes.c_void_p(0),
+            ctypes.c_long(0),
+        )
+        if r < 0:
+            return res(-1)
+        (head,) = struct.unpack_from("I", cq, cq_head)
+        (tail,) = struct.unpack_from("I", cq, cq_tail)
+        if head == tail:
+            return "EXC:nocqe"
+        (mask,) = struct.unpack_from("I", cq, cq_mask)
+        (cres,) = struct.unpack_from("i", cq, cqes + 16 * (head & mask) + 8)
+        if cres < 0:
+            return errno.errorcode.get(-cres, str(-cres))
+        os.close(cres)
+        return "ok"
+    finally:
+        os.close(fd)
+
+
 def pty_ioctl(req, arg):
     m, s = os.openpty()
     try:
@@ -327,6 +394,16 @@ probes = {
     "netns_ipv6_v6only": lambda: in_new_netns(lambda: setsockopt(socket.AF_INET6, SOL_IPV6, 26, 1)),
     # x_tables' option number at another level: not refused
     "netns_udp_opt64": lambda: in_new_netns(lambda: setsockopt(socket.AF_INET, SOL_UDP, 64)),
+    # the same NETLINK_NETFILTER socket through io_uring, which seccomp
+    # does not see into: the flatnix-only variants refuse io_uring itself
+    "netns_uring_nl_netfilter": lambda: in_new_netns(
+        lambda: uring_socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_NETFILTER)
+    ),
+    # io_uring (refused with ENOSYS by the flatnix-only variants; NULL
+    # parameters and fd -1, so the kernel's own error when permitted)
+    "io_uring_setup": lambda: sc("io_uring_setup", 1, 0),
+    "io_uring_enter": lambda: sc("io_uring_enter", -1, 0, 0, 0, 0, 0),
+    "io_uring_register": lambda: sc("io_uring_register", -1, 0, 0, 0),
     # --- always blocked ---
     "clone_CLONE_NEWUSER": clone_newuser,
     "unshare_NEWUSER": lambda: sc("unshare", CLONE_NEWUSER),

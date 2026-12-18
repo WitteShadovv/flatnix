@@ -33,9 +33,9 @@
 #     options.userNamespaces, its own python in the sandbox): create user,
 #     mount and pid namespaces and chroot, but not mount (tmpfs), umount2
 #     or pivot_root in them (`nsnomount` filter); in its own user and
-#     network namespace NETLINK_ROUTE works, but NETLINK_NETFILTER and
-#     IPT_SO_SET_REPLACE are refused; the strict app itself cannot create
-#     a user namespace at all.
+#     network namespace NETLINK_ROUTE works, but NETLINK_NETFILTER,
+#     IPT_SO_SET_REPLACE and io_uring are refused; the strict app itself
+#     cannot create a user namespace at all.
 #   * the PipeWire socket (nix-userns:pipewire layer): PipeWire runs in
 #     alice's session; three generic test apps get their own entries in the
 #     test's database (Flathub-style profiles that grant PipeWire's
@@ -271,6 +271,8 @@ in
           "nl_netfilter": child(in_netns(lambda: socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 12).close())),
           "ipt_replace": child(in_netns(ipt_replace)),
           "nl_route": child(in_netns(lambda: socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0).close())),
+          # io_uring_setup(1, NULL): EFAULT when permitted
+          "io_uring_setup": child(lambda: (ctypes.set_errno(0), en(libc.syscall(ctypes.c_long(425), ctypes.c_long(1), ctypes.c_long(0))))[1]),
       }))
       """
       failures: list[str] = []
@@ -447,6 +449,10 @@ in
               check(on_res["nl_netfilter"] == "EAFNOSUPPORT", f"opted-in: NETLINK_NETFILTER in its own namespaces: {on_res}")
               check(on_res["ipt_replace"] == "EPERM", f"opted-in: IPT_SO_SET_REPLACE in its own namespaces: {on_res}")
               check(on_res["nl_route"] == "ok", f"opted-in: NETLINK_ROUTE in its own namespaces: {on_res}")
+              # io_uring is refused (seccomp does not see requests made
+              # through a ring); the strict app's Flatpak filter permits it
+              check(on_res["io_uring_setup"] == "ENOSYS", f"opted-in: io_uring_setup: {on_res}")
+              check(off_res["io_uring_setup"] == "EFAULT", f"strict app: io_uring_setup: {off_res}")
               for k in ("mount_tmpfs", "umount2_proc", "pivot_root", "chroot", "nl_netfilter", "ipt_replace", "nl_route"):
                   check(off_res[k] == "unshare_EPERM", f"strict app: {k}: a user namespace was created: {off_res}")
               check(off_res["unshare_user_pid"] == "EPERM", f"strict app: user+pid namespace: {off_res}")
