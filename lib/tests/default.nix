@@ -29,8 +29,8 @@ let
   };
   # The database with one more entry, a Gecko-style app whose Flathub
   # profile grants PipeWire's socket (read-only: connect() works anyway),
-  # as Flathub's net.waterfox.waterfox and com.ghostery.browser do. Its
-  # own entry, so that the tests do not follow Flathub's data.
+  # as some Gecko browsers' Flathub profiles do. Its own entry, so that the
+  # tests do not follow Flathub's data.
   pwDatabase = pkgs.runCommand "flatnix-test-db-pipewire" { nativeBuildInputs = [ pkgs.jq ]; } ''
     mkdir -p $out/share/flatnix
     for f in ${database}/share/flatnix/*.json; do
@@ -2750,11 +2750,11 @@ let
         jq -e '.packages[0].groups[0].userNamespacesWithheld == ["xdg-run/pipewire-0"]' ${rWithheld}/report.json
         jq -e '.packages[0].groups[0].userNamespacesIdentity == ["pulseaudio", "wayland"]' ${rWithheld}/report.json
         grep -qF "NOTE: direct PipeWire socket withheld because of allowUserNamespaces (xdg-run/pipewire-0); re-grant in apps.<name>.permissions" ${rWithheld}/report.txt
-        grep -qF "reached through: pulseaudio wayland (docs/apps.md" ${rWithheld}/report.txt
+        grep -qF "reached through: pulseaudio wayland (only without the security context) (docs/apps.md" ${rWithheld}/report.txt
         cat ${rRegrant}/report.txt
         jq -e '.packages[0].groups[0].userNamespacesWithheld == null' ${rRegrant}/report.json
         jq -e '.packages[0].groups[0].userNamespacesIdentity == ["pulseaudio", "wayland", "xdg-run/pipewire-0"]' ${rRegrant}/report.json
-        grep -qF "reached through: pulseaudio wayland xdg-run/pipewire-0 (docs/apps.md" ${rRegrant}/report.txt
+        grep -qF "reached through: pulseaudio wayland (only without the security context) xdg-run/pipewire-0 (docs/apps.md" ${rRegrant}/report.txt
         if grep -qF "withheld because of allowUserNamespaces" ${rRegrant}/report.txt; then exit 1; fi
         set +x
         touch $out

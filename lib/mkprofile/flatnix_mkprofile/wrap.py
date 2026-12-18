@@ -318,11 +318,16 @@ FHS_MULTIARCH_LAYER = "nix-fhs:multiarch"
 # apps.<name>.allowUserNamespaces (docs/apps.md, "Firefox-based browsers"): a
 # chrooted process can hide or forge its /.flatpak-info, by which PipeWire
 # identifies a client that connects to its socket directly. The layer
-# withholds the sockets that the Flathub and nix-overrides layers grant;
-# apps.<name>.permissions merge after it and can grant them again.
-# pipewire-0-manager: unrestricted access in PipeWire's stock configuration
-USERNS_PIPEWIRE_SOCKETS = ("xdg-run/pipewire-0", "xdg-run/pipewire-0-manager")
+# withholds every PipeWire socket in the runtime directory that a lower
+# layer grants (pipewire-0, pipewire-0-manager, ..., as xdg-run/... or
+# /run/user/<uid>/...); apps.<name>.permissions merge after it and can
+# grant them again. The PulseAudio socket is not one of them.
+USERNS_PIPEWIRE_SOCKET_RE = re.compile(r"(?:xdg-run|(?:/var)?/run/user/[0-9]+)/pipewire-[^/]*")
 USERNS_PIPEWIRE_LAYER = "nix-userns:pipewire"
+USERNS_PIPEWIRE_REASON = (
+    "withheld: allowUserNamespaces (the app could hide or forge its identity towards"
+    " PipeWire); grant it again in apps.<name>.permissions"
+)
 
 
 def multiarch_layer(ctx):
@@ -599,8 +604,8 @@ class Group:
         # apps.<name>.allowUserNamespaces (opt-in only; docs/apps.md,
         # "Firefox-based browsers"): profile options.userNamespaces
         self.userns = False
-        # USERNS_PIPEWIRE_SOCKETS that the nix-userns:pipewire layer
-        # withheld and no later layer granted again
+        # PipeWire socket grants (USERNS_PIPEWIRE_SOCKET_RE) that the
+        # nix-userns:pipewire layer withheld and no later layer granted again
         self.userns_withheld = []
         self.engine = False  # engine.Engine or None once detected
         self.evidence = []  # why a launcher entry got its decision
@@ -2327,19 +2332,6 @@ class Plan:
             ctx.merge(layer)
             layers.append(FHS_MULTIARCH_LAYER)
             multiarch.append((FHS_MULTIARCH_LAYER, multiarch_layer(layer)))
-        withheld = []
-        if g.userns:
-            # docs/apps.md, "Firefox-based browsers": with chroot the app could
-            # hide or forge its identity towards PipeWire; any mode counts,
-            # since a read-only bind does not stop connect()
-            withheld = [
-                fs
-                for fs in USERNS_PIPEWIRE_SOCKETS
-                if ctx.filesystems.get(fs, MODE_NONE) != MODE_NONE
-            ]
-            if withheld:
-                ctx.merge(parse_finish_args(["--nofilesystem=" + fs for fs in withheld]))
-                layers.append(USERNS_PIPEWIRE_LAYER)
         g.extra_args = []
         g.wrapper = []
         kind, why, helper, mode = g.inner or (None, None, None, None)
@@ -2356,6 +2348,20 @@ class Plan:
         elif kind == "chromium":
             g.extra_args = list(CHROMIUM_NO_SANDBOX_ARGS)
             layers.append("nix-chromium:" + why)
+        withheld = []
+        if g.userns and not g.passthrough:
+            # docs/apps.md, "Firefox-based browsers": with chroot the app could
+            # hide or forge its identity towards PipeWire; any mode counts,
+            # since a read-only bind does not stop connect(). After every
+            # generated layer, before the user's apps.<name> layers
+            withheld = sorted(
+                fs
+                for fs, m in ctx.filesystems.items()
+                if m != MODE_NONE and USERNS_PIPEWIRE_SOCKET_RE.fullmatch(fs)
+            )
+            if withheld:
+                ctx.merge(parse_finish_args(["--nofilesystem=" + fs for fs in withheld]))
+                layers.append(USERNS_PIPEWIRE_LAYER)
         extra_binds = []
         passthrough_env = []
         # writable home grants the apps.<name> entries add: filesystem ->
@@ -2424,6 +2430,10 @@ class Plan:
         g.userns_withheld = [
             fs for fs in withheld if ctx.filesystems.get(fs, MODE_NONE) == MODE_NONE
         ]
+        dropped.extend(
+            {"kind": "filesystem", "value": fs, "reason": USERNS_PIPEWIRE_REASON}
+            for fs in g.userns_withheld
+        )
         # ... and the writable home grants the user added that are still
         # writable after every layer (docs/configuration.md, "Sharing data
         # with unsandboxed programs")
