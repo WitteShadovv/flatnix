@@ -445,11 +445,37 @@ let
       description = "absolute or `~/…` path without `.`, `..` or empty components";
     };
 
+  # a bind source: not the runtime directory, in it or above it (/run,
+  # /run/user: every host socket there and flatnix's own state), and not
+  # /nix (above Nix's state); the launcher refuses them as well
+  cliSrcPathType =
+    types.addCheck cliPathType (
+      s:
+      let
+        p = parseBindPath s;
+      in
+      !(
+        p.base == "/"
+        && lib.elem p.comps [
+          [ "run" ]
+          [
+            "run"
+            "user"
+          ]
+          [ "nix" ]
+        ]
+      )
+    )
+    // {
+      name = "flatnixCliSrcPath";
+      description = "absolute or `~/…` path without `.`, `..` or empty components; not /run, /run/user, the runtime directory or /nix";
+    };
+
   cliBindType = types.submodule {
     options = {
       src = mkOption {
-        type = cliPathType;
-        description = "Host path: absolute or `~/…` (your real home).";
+        type = cliSrcPathType;
+        description = "Host path: absolute or `~/…` (your real home). Not `/run`, `/run/user`, the runtime directory or a path in it, and not `/nix`.";
       };
       dest = mkOption {
         type = types.nullOr cliPathType;
@@ -714,6 +740,15 @@ let
             every key in it, for any host, while it runs.
           '';
         };
+        ioUring = mkOption {
+          type = types.nullOr ioUringType;
+          default = null;
+          example = "allow";
+          description = ''
+            io_uring for this tool (see `security.flatnix.hardening.ioUring`);
+            `null` uses the global value.
+          '';
+        };
         allowUserNamespaces = mkOption {
           type = types.bool;
           default = false;
@@ -735,6 +770,25 @@ let
             `apps.<name>.permissions`).
           '';
         };
+        landlock = mkOption {
+          type = types.nullOr landlockType;
+          default = null;
+          example = "require";
+          description = ''
+            Landlock IPC scoping for this entry (see
+            `security.flatnix.landlock`); `null` uses the global value.
+            With `network`, the sandbox shares the host's abstract sockets,
+            the X server's `@/tmp/.X11-unix/X0` among them; only Landlock's
+            abstract-socket scope keeps the tool off them. Without it the
+            launcher warns at each launch while `$DISPLAY` names a local
+            display (not with `"off"`). `"require"` refuses to start
+            without Landlock: recommended for networked tools on a kernel
+            that has it (docs/cli-sandbox.md §5.12). `"off"` lets a tool
+            that needs a host abstract socket reach it without turning
+            Landlock off for every app; the report marks it with a CHECK
+            when the entry has `network`.
+          '';
+        };
       };
     }
   );
@@ -748,6 +802,10 @@ let
     "auto"
     "require"
     "off"
+  ];
+  ioUringType = types.enum [
+    "allow"
+    "deny"
   ];
 
   appType = types.submodule (
@@ -899,6 +957,16 @@ let
           description = ''
             Landlock IPC scoping for this entry (see
             `security.flatnix.landlock`); `null` uses the global value.
+          '';
+        };
+        ioUring = mkOption {
+          type = types.nullOr ioUringType;
+          default = null;
+          example = "allow";
+          description = ''
+            io_uring for this entry (see `security.flatnix.hardening.ioUring`);
+            `null` uses the global value. Its Spawn sub-sandboxes get the
+            same setting.
           '';
         };
         dynamicLauncher = mkOption {
@@ -1129,7 +1197,7 @@ in
     seccompFilters = mkOption (
       {
         type = types.package;
-        description = "Pre-generated seccomp BPF filters: the 16 Flatpak variants, and the same 16 with flatnix's `userns` and `nsnomount` flags (48 files).";
+        description = "Pre-generated seccomp BPF filters: the 16 Flatpak variants, and the same 16 with flatnix's `userns` and `nsnomount` flags (48 files), and the stacked `stacked/no-io-uring.bpf` of `hardening.ioUring`.";
       }
       // (
         if inherit' then
@@ -1445,6 +1513,35 @@ in
       // dflt [ "hardening" "readOnlyRoot" ] true null
     );
 
+    hardening.ioUring = mkOption (
+      {
+        type = ioUringType;
+        example = "deny";
+        description = ''
+          io_uring in the sandboxes (docs/security-tradeoffs.md 1.5). seccomp
+          cannot inspect the operations an app submits through io_uring, so
+          the argument rules of Flatpak's filter do not apply to them.
+
+          `allow`: as Flatpak, which does not filter io_uring.
+
+          `deny`: a second, flatnix-only seccomp filter is stacked on top of
+          Flatpak's (unchanged) one, so `io_uring_setup`, `io_uring_enter`
+          and `io_uring_register` return `ENOSYS`, as on a kernel built
+          without io_uring. Most programs fall back to other I/O. Programs
+          that need io_uring fail (QEMU with `aio=io_uring`, some databases
+          and storage tools). Applies to apps, command-line sandboxes and
+          their Spawn sub-sandboxes; the report marks each sandbox with a
+          `NOTE`. Per app: `apps.<name>.ioUring`; per tool:
+          `cli.<name>.ioUring`.
+
+          Recommended: `deny`, or the host-wide sysctl
+          `boot.kernel.sysctl."kernel.io_uring_disabled" = 2`, which turns
+          io_uring off for every process on the machine.
+        '';
+      }
+      // dflt [ "hardening" "ioUring" ] "allow" null
+    );
+
     wayland.securityContext = mkOption (
       {
         type = types.enum [
@@ -1534,8 +1631,9 @@ in
           uses it. An app that is granted X11 and shares the network only
           gets the signal scope (libxcb cannot fall back from a refused
           abstract X11 socket). Without Landlock a network app can reach the
-          X server's abstract socket even when the X11 policy withholds X11;
-          the launcher warns then. On Linux 6.12 or later, where upstream
+          X server's abstract socket even when the X11 policy withholds X11,
+          and so can a CLI sandbox with `network`; the launcher warns then
+          (for a CLI sandbox not with `"off"`). On Linux 6.12 or later, where upstream
           Landlock has ABI 6, `auto` also warns at each launch without it and names the
           cause (not in `lsm=`, not built in, or blocked by seccomp); on
           older kernels it logs at debug level only. `off` is silent at
@@ -1547,7 +1645,8 @@ in
           `boot.kernelParams` leaves out `landlock`; a configured kernel
           older than 6.12 gets a CHECK in the report instead. To check:
           `cat /sys/kernel/security/lsm`, and `FLATNIX_DEBUG=1 <app>` prints
-          `landlock: ABI N, scoped ...`. Per app: `apps.<name>.landlock`.
+          `landlock: ABI N, scoped ...`. Per app: `apps.<name>.landlock`;
+          per CLI sandbox: `cli.<name>.landlock`.
         '';
       }
       // dflt [ "landlock" ] "auto" null

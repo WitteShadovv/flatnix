@@ -87,6 +87,13 @@ fn check_profile(files: &[String]) -> i32 {
             }
             Err(e) => errs.push(format!("permissions: {}", e)),
         }
+        // [+] options.ioUring = "deny": the stacked filter as well
+        if p.io_uring_denied() {
+            let bpf = format!("{}/stacked/no-io-uring.bpf", p.seccomp.filters_dir);
+            if !flatnix::util::is_regular(&bpf) {
+                errs.push(format!("seccomp filter {} does not exist", bpf));
+            }
+        }
         for (what, path) in [
             ("seccomp.filtersDir", &p.seccomp.filters_dir),
             ("tools.bwrap", &p.tools.bwrap),

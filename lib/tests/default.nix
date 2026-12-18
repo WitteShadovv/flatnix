@@ -2363,6 +2363,59 @@ let
           decision = "wrapped";
           groups."io.example.ElApp".options.dynamicLauncher = null;
         };
+    # hardening.ioUring (docs/security-tradeoffs.md 1.5): absent from the
+    # profile with the default "allow"; "deny" per app, globally, and an
+    # app's "allow" over a global "deny" (app ID key over the global value)
+    io-uring-default-allow = check "io-uring-default-allow" (w fakeElectronApp) fakeElectronApp {
+      decision = "wrapped";
+      groups."io.example.ElApp" = {
+        options.ioUring = null;
+        ioUring = "allow";
+      };
+    };
+    io-uring-deny-per-app =
+      check "io-uring-deny-per-app"
+        (fl.wrapPackage {
+          package = fakeElectronApp;
+          ioUring = "deny";
+        })
+        fakeElectronApp
+        {
+          decision = "wrapped";
+          groups."io.example.ElApp" = {
+            options.ioUring = "deny";
+            ioUring = "deny";
+          };
+        };
+    io-uring-deny-global =
+      check "io-uring-deny-global"
+        (fl.wrapPackage {
+          package = fakeElectronApp;
+          options.ioUring = "deny";
+        })
+        fakeElectronApp
+        {
+          decision = "wrapped";
+          groups."io.example.ElApp" = {
+            options.ioUring = "deny";
+            ioUring = "deny";
+          };
+        };
+    io-uring-allow-over-global =
+      check "io-uring-allow-over-global"
+        (fl.wrapPackage {
+          package = fakeElectronApp;
+          options.ioUring = "deny";
+          overrides."io.example.ElApp".ioUring = "allow";
+        })
+        fakeElectronApp
+        {
+          decision = "wrapped";
+          groups."io.example.ElApp" = {
+            options.ioUring = null;
+            ioUring = "allow";
+          };
+        };
     # Wayland/X11 client detection (docs/wayland-only.md 2.6): wayland + x11
     # keeps X11 (profile x11 = "flatpak") only when no program the app runs
     # can open a Wayland window (a complete search through its wrapper
@@ -3705,6 +3758,13 @@ let
           name = "sh-only";
           protectHostExecuted = [ ".hg/hgrc" ];
         };
+        # hardening.ioUring = "deny" for a cli sandbox (the module passes
+        # the global or the entry's value as options.ioUring)
+        ioUringDeny = fl.wrapCli {
+          name = "iou";
+          package = tool;
+          options.ioUring = "deny";
+        };
         # portals: the session bus (filtered to the portals) and the
         # document portal, nothing else
         portals = fl.wrapCli {
@@ -3712,6 +3772,46 @@ let
           package = tool;
           portals = true;
         };
+        # Landlock per entry (cli.<name>.landlock reaches wrapCli as options)
+        llReq = fl.wrapCli {
+          name = "llreq";
+          package = tool;
+          network = true;
+          options.landlock = "require";
+        };
+        # the report section: the eval-time grants, then the CHECKs of the
+        # generic classifiers (docs/cli-sandbox.md 6.1)
+        report = fl.cliReport [
+          {
+            name = "a";
+            appId = "org.flatnix.cli.a";
+            package = "a-1";
+            grants = [ "network" ];
+            spec = {
+              name = "a";
+              permissions = [ "--talk-name=org.freedesktop.Flatpak" ];
+              allowUserNamespaces = false;
+              cli.binds = [
+                {
+                  src = "~/x";
+                  mode = "rw";
+                }
+              ];
+            };
+          }
+          {
+            name = "b";
+            appId = "org.flatnix.cli.b";
+            package = "(shell only)";
+            grants = [ "home ~/.var/cli/b" ];
+            spec = {
+              name = "b";
+              permissions = [ ];
+              allowUserNamespaces = false;
+              cli.binds = [ ];
+            };
+          }
+        ];
         # the default of protectHostExecuted (the one documented exception
         # to the no-per-tool-knowledge rule) reaches the profile as data
         hostExecutedJSON = builtins.toJSON (import ../cli-host-executed.nix);
@@ -3735,7 +3835,7 @@ let
         }
         ''
           set -x
-          for p in ${prof all} ${prof one} ${prof electron} ${prof electronUserns} ${prof shellOnly} ${prof portals}; do
+          for p in ${prof all} ${prof one} ${prof electron} ${prof electronUserns} ${prof shellOnly} ${prof portals} ${prof llReq} ${prof ioUringDeny}; do
             PYTHONPATH=${mkprofileLib} python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from flatnix_mkprofile.cli import main; sys.exit(main(sys.argv[2:]))' \
               ${mkprofileLib} check-profile --schema ${schema} "$p"
           done
@@ -3748,6 +3848,15 @@ let
           jq -e '.permissions.environment == {"FOO": "bar"} and .options.extraEnvPassthrough == ["MY_KEY"]' ${prof all}
           jq -e '.cli.project.readOnly == [".envrc"] and .cli.binds[0].dest == "~/.ssh/known_hosts" and .cli.sessionBus == false' ${prof all}
           jq -e '.options.a11yBus == false and .options.documentPortal == false' ${prof all}
+          jq -e '.options.landlock == "require"' ${prof llReq}
+          jq -e '.options.landlock == "auto"' ${prof all}
+          grep -q '^org.flatnix.cli.a  a-1  network, CHECK: host-escape grant: org.freedesktop.Flatpak=talk ' ${report}/report.txt
+          grep -q 'CHECK: writable home path: bind ~/x rw ' ${report}/report.txt
+          grep -qx 'org.flatnix.cli.b  (shell only)  home ~/.var/cli/b' ${report}/report.txt
+          cmp ${report}/report.txt ${report.txt}
+          jq -e '.schemaVersion == 1 and (.cli | map(.name)) == ["a", "b"] and .cli[1].grants == ["home ~/.var/cli/b"]' ${report}/report.json
+          jq -e '.options.ioUring == null' ${prof all}
+          jq -e '.options.ioUring == "deny"' ${prof ioUringDeny}
           jq -e '.cli.sessionBus == true and .options.documentPortal == true and .options.a11yBus == false' ${prof portals}
           jq -e '(.permissions.sessionBus // {}) == {} and (.permissions.systemBus // {}) == {} and (.permissions.context.sockets // []) == []' ${prof portals}
           jq -e '.cli.project.mode == "cwd" and .cli.project.rootMarkers == ["flake.nix"]' ${prof all}
@@ -4264,10 +4373,15 @@ let
         jq -e '.packages[2].reason == "builtin-exclude" and .packages[3].reason == "excluded"' ${r}/report.json
         jq -e '.packages[4].groups[0].appId == "org.flatnix.swayimg"' ${r}/report.json
         grep -q "org.flatnix.swayimg .*(CHECK: unknown app sandboxed with the strict profile" ${r}/report.txt
-        # informational broad-grant listing (Flathub org.gnome.TextEditor has filesystems=host)
-        grep -q "NOTE: broad Flathub filesystem grant: host" ${r}/report.txt
+        # Flathub org.gnome.TextEditor has filesystems=host: a CHECK, not
+        # the plain broad-grant NOTE (security-tradeoffs.md 6.2); still in
+        # the broad-grant listing
+        grep -q "org.gnome.TextEditor .*CHECK: not meaningfully sandboxed: host reaches the raw session bus and the compositor, PipeWire and PulseAudio sockets in your runtime directory, even read-only" ${r}/report.txt
+        (! grep -q "NOTE: broad Flathub filesystem grant: host" ${r}/report.txt)
         grep -q "^Broad filesystem grants kept from Flathub" ${r}/report.txt
         jq -e '.packages[0].groups[0].broadGrants == ["host"]' ${r}/report.json
+        jq -e '.packages[0].groups[0].hostGrants == ["host"]' ${r}/report.json
+        jq -e '.packages[4].groups[0].hostGrants == []' ${r}/report.json
         jq -e '[.broadGrants[] | select(.appId == "org.gnome.TextEditor")] | length == 1' ${r}/report.json
         jq -e '[.broadGrants[] | select(.appId == "org.flatnix.swayimg")] | length == 0' ${r}/report.json
         touch $out

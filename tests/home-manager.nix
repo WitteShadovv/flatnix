@@ -320,7 +320,9 @@ in
       grep -q "org.flatnix.swayimg .*CHECK: unknown app" hm.txt
       # the user's cli sandboxes and their grants (docs/cli-sandbox.md 6.1)
       grep -q "^=== cli sandboxes (security.flatnix.cli) ===$" hm.txt
-      grep -q "^org.flatnix.cli.hm-tool  flatnix-hm-tool  network, bind ~/.config/hm-tool rw (read-only inside: hooks), home ~/.var/cli/hm-tool$" hm.txt
+      # then the CHECKs of the generic classifiers: a read-write bind into
+      # the home is marked, readOnly or not
+      grep -q "^org.flatnix.cli.hm-tool  flatnix-hm-tool  network, bind ~/.config/hm-tool rw (read-only inside: hooks), home ~/.var/cli/hm-tool, CHECK: writable home path: bind ~/.config/hm-tool rw (" hm.txt
       touch $out
     '';
 }

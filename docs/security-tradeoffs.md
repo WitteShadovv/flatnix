@@ -38,6 +38,7 @@ running as your user are trusted.
   - [1.2 Landlock IPC scoping is best effort](#12-landlock-ipc-scoping-is-best-effort)
   - [1.3 Seccomp: the multiarch filter and i386](#13-seccomp-the-multiarch-filter-and-i386)
   - [1.4 Host requirement: unprivileged user namespaces](#14-host-requirement-unprivileged-user-namespaces)
+  - [1.5 io_uring: `hardening.ioUring`](#15-io_uring-hardeningiouring)
 - [2. Display](#2-display)
   - [2.1 X11 policy: Wayland preferred, X11 only on positive evidence](#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence)
   - [2.2 X11 over TCP](#22-x11-over-tcp)
@@ -87,8 +88,9 @@ Options are under `security.flatnix`.
 | Trade-off | Default | Change it with | Entry |
 |---|---|---|---|
 | user namespaces and `chroot` for an app | off | `apps.<name>.allowUserNamespaces` | [1.1](#11-appsnameallowusernamespaces) |
-| Landlock IPC scoping | `auto` (used when the kernel has it) | `landlock`, `apps.<name>.landlock` | [1.2](#12-landlock-ipc-scoping-is-best-effort) |
+| Landlock IPC scoping | `auto` (used when the kernel has it) | `landlock`, `apps.<name>.landlock`, `cli.<name>.landlock` | [1.2](#12-landlock-ipc-scoping-is-best-effort) |
 | unprivileged user namespaces on the host | required; flatnix changes no host setting | a host sysctl or an AppArmor profile (Ubuntu) | [1.4](#14-host-requirement-unprivileged-user-namespaces) |
+| io_uring in the sandbox | `allow` (as Flatpak) | `hardening.ioUring`, `apps.<name>.ioUring`, `cli.<name>.ioUring` | [1.5](#15-io_uring-hardeningiouring) |
 | X11 next to Wayland | `wayland-preferred` | `x11`, `apps.<name>.x11` | [2.1](#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence) |
 | Wayland security context | `auto` (raw socket without it) | `wayland.securityContext` | [2.3](#23-wayland-security-context-falls-back-to-the-raw-socket) |
 | DynamicLauncher portal | off per app | `apps.<name>.dynamicLauncher` | [3.1](#31-dynamiclauncher-is-opt-in) |
@@ -351,7 +353,9 @@ Options are under `security.flatnix`.
   sockets, as under Flatpak. In particular it can reach the X server's
   abstract socket even when the X11 policy took X11 away from it. An X
   server that accepts local clients without a cookie (wlroots' Xwayland)
-  then gives it full X11 access. With Landlock there are two exceptions:
+  then gives it full X11 access. The same holds for a CLI sandbox
+  (`security.flatnix.cli.<name>`) with `network`, which has no X11 grant
+  at all. With Landlock there are two exceptions:
   an app that is granted a local X11 display and the network gets only the
   signal scope, because libxcb does not fall back to the path socket. And
   two instances of one network app cannot reach each other's abstract
@@ -369,12 +373,19 @@ Options are under `security.flatnix`.
   silent. Sub-sandboxes started through Spawn log at debug level, because
   the app's own launch already warned. The launcher also warns at each
   launch when the X11 policy withheld X11, the app has the network,
-  `DISPLAY` is local and no scope applies. Under `x11 = "deny"` an app
+  `DISPLAY` is local and no scope applies. A CLI sandbox has no X11
+  policy; for one with `network` that is not granted X11, the launcher
+  gives the same warning at each launch while `DISPLAY` is local and no
+  scope applies (`the sandbox shares the host network and Landlock is not
+  used (<why>): host abstract sockets, including the X server's, are
+  reachable`), except with `landlock = "off"`. A CLI sandbox takes
+  `cli.<name>.landlock`, or the global `landlock` when that is `null` (the
+  default). Under `x11 = "deny"` an app
   with the network refuses to start without Landlock: `auto` acts as
   `require` (exit 126).
 
-  The report marks every app that shares the network and has
-  `landlock = "off"` with a `CHECK`. A conditional grant
+  The report marks every app and every CLI sandbox that shares the
+  network and has `landlock = "off"` with a `CHECK`. A conditional grant
   (`--share-if=network:<condition>`) counts when its condition can hold
   at a launch. For an app whose X11 the policy
   withheld, that `CHECK` names the X server's abstract socket. An app
@@ -385,7 +396,9 @@ Options are under `security.flatnix`.
   The NixOS module also looks at the configured kernel
   (`boot.kernelPackages`) and its kernel command line, as long as some
   app or CLI sandbox uses Landlock (`landlock` is not `"off"` everywhere,
-  counting the Home Manager users that load the flatnix module) and the
+  counting the Home Manager users that load the flatnix module; an
+  enabled `cli.<name>` entry counts with its own `landlock`, or the
+  global value when that is `null`) and the
   system boots a kernel of its own (not `boot.isContainer`, which runs
   the host's kernel, and not `boot.kernel.enable = false`). An
   `apps.<name>.landlock` entry counts even when no installed package
@@ -418,7 +431,10 @@ Options are under `security.flatnix`.
   later host without Landlock, every launch warns until Landlock is
   enabled or `landlock = "off"` is set. Apps that rely on
   abstract sockets of the host or of their own other instances need
-  `apps.<name>.landlock = "off"`.
+  `apps.<name>.landlock = "off"`. CLI sandboxes with `network` warn on
+  hosts without Landlock while `DISPLAY` is local, typically a terminal
+  in a graphical session; a tool that needs a host abstract socket needs
+  `cli.<name>.landlock = "off"`.
 - **How to decide.** If your kernel has Landlock ABI 6, keep `auto`, or set
   `require` to refuse launches without it. On an older kernel, `auto` gives
   Flatpak's behaviour. `require` refuses to start any app (exit 126) on a
@@ -431,7 +447,12 @@ Options are under `security.flatnix`.
   accepts the risk above. Otherwise set `apps.<name>.landlock = "off"`
   only for an app that needs the abstract sockets of the host or of its
   own other instances. If it shares the network, the report then lists it
-  with a `CHECK`.
+  with a `CHECK`. A CLI sandbox with `network`, such as a coding agent
+  that runs commands from what it reads, is where a reachable X server
+  matters most: on a host whose kernel has Landlock, set
+  `cli.<name>.landlock = "require"` for it, so that it never runs without
+  the scope, also not on an older or rescue kernel. The per-entry value
+  leaves GUI apps and other entries as they are, in both directions.
 - **How to verify.** `cat /sys/kernel/security/lsm` shows whether the
   running kernel has Landlock enabled (`landlock` in the list), and
   `uname -r` its version. `FLATNIX_DEBUG=1 <app>` prints
@@ -443,7 +464,16 @@ Options are under `security.flatnix`.
   without it. `system.build.flatnixReport` lists the `CHECK` lines above.
 - **Recommended.** Linux 6.12 or later with Landlock enabled (on NixOS the
   default `security.lsm` includes it) and `landlock = "auto"`. Use
-  `"require"` on hosts where you want a guarantee.
+  `"require"` on hosts where you want a guarantee, and
+  `cli.<name>.landlock = "require"` for CLI sandboxes with `network`:
+
+  ```nix
+  security.flatnix.cli.my-agent = {
+    package = pkgs.my-agent;
+    network = true;
+    landlock = "require";
+  };
+  ```
 - **Evidence.** [Landlock IPC scoping](flatpak-comparison.md#landlock-ipc-scoping)
   in the Flatpak comparison;
   [architecture.md §6.9](architecture.md#69-x11);
@@ -455,12 +485,24 @@ Options are under `security.flatnix`.
   `require` and `x11 = "deny"` name it); `eval-landlock-kernel` (the
   evaluation warning for a 6.12 or later kernel whose last `lsm=` lacks
   `landlock`, none for a user `lsm=` that the module's own `lsm=`
-  follows, none without any `lsm=`, none with `landlock = "off"`, and the
+  follows, none without any `lsm=`, none with `landlock = "off"`, one for
+  a global `"off"` with a `cli.<name>.landlock = "require"` entry, none
+  when every CLI sandbox has `"off"`, and the
   report flag instead of a warning for `linuxPackages_6_6`); the unit
   tests `missing_cause_by_release_and_errno` and
   `unused_notice_and_refusal_cause` in `launcher/src/run/landlock.rs`;
   the report lines in `lib/tests/test_mkprofile.py` (`test_report_lines`,
   `test_landlock_off_network_report`, `test_landlock_kernel_report`).
+  CLI sandboxes: the unit test `cli_networked_without_landlock_warns`
+  (`launcher/src/run/landlock.rs`: the warning with the network, no scope
+  and a local `DISPLAY`; none without the network, with a remote display,
+  with X11 granted or with `off`); `vm-landlock` and
+  `vm-landlock-unavailable` with networked cli entries (with Landlock the
+  X server's abstract socket gives `EPERM` and nothing warns; without it
+  the entry reaches it and warns once per launch, `off` does not, and
+  `require` refuses to start); `eval-cli` (`cli.<name>.landlock` reaches
+  the profile, `null` is the global value, the report's `CHECK`);
+  `test_landlock_per_entry` in `lib/tests/test_mkprofile.py`.
 
 ### 1.3 Seccomp: the multiarch filter and i386
 
@@ -650,6 +692,80 @@ Options are under `security.flatnix`.
   [`CONTRIBUTING.md`](../CONTRIBUTING.md) (the same sysctl for the
   seccomp unit tests). Not tested: no CI job runs on Ubuntu or with the
   restriction on.
+
+### 1.5 io_uring: `hardening.ioUring`
+
+- **What.** io_uring is a Linux interface for asynchronous I/O. A program
+  sets up a ring with `io_uring_setup`, then submits operations through
+  it (read, write, open a file, create or connect a socket, and more).
+  Flatpak's seccomp filter does not restrict io_uring, and with the
+  default `hardening.ioUring = "allow"` neither does flatnix, except in
+  the seccomp variants that `allowUserNamespaces` selects for apps and
+  CLI sandboxes, which always refuse it
+  ([1.1](#11-appsnameallowusernamespaces)). With
+  `"deny"`, the launcher stacks a second, flatnix-only filter on top of
+  Flatpak's: `io_uring_setup`, `io_uring_enter` and `io_uring_register`
+  return `ENOSYS`, as on a kernel built without io_uring. Flatpak's filter
+  stays byte-identical, and the second filter changes nothing else. It
+  also covers the 32-bit syscall ABI that the `multiarch` filter allows
+  ([1.3](#13-seccomp-the-multiarch-filter-and-i386)). Per app:
+  `apps.<name>.ioUring`; per CLI sandbox: `cli.<name>.ioUring`. Spawn
+  sub-sandboxes get the setting of the app that starts them.
+- **Why.** seccomp sees system calls and their arguments, not the
+  operations a program submits through an io_uring ring, so the argument
+  rules of Flatpak's filter do not apply to those operations. Landlock, the mount namespace and the
+  network namespace still do: io_uring cannot open a file the sandbox
+  does not see. io_uring is also a large and complex part of the kernel,
+  which is attack surface in its own right. Container runtimes (Docker,
+  containerd, Podman), Android and ChromeOS block it by default. It stays
+  allowed by default here because Flatpak allows it, and because some
+  programs need it.
+- **Risk.** With `allow`, the argument rules of the seccomp filter do not
+  apply to operations an app submits through io_uring, and the app can
+  reach the io_uring code of the kernel. With `deny`, programs that use io_uring
+  must fall back to other I/O. Most do: libraries treat `ENOSYS` as a
+  kernel without io_uring. Programs that need io_uring and have no
+  fallback fail, for example QEMU with `aio=io_uring`, and some databases
+  and storage tools built on io_uring-only runtimes.
+- **Default.** `allow`. Every sandbox gets Flatpak's filter alone,
+  through `bwrap --seccomp`. With `deny`, bwrap gets both filters
+  through `--add-seccomp-fd` (it refuses `--seccomp` together with
+  `--add-seccomp-fd`), and the report marks each sandbox with
+  `NOTE: io_uring denied`.
+- **Who is affected.** With `allow`, every sandbox: the gap does not
+  depend on the app's permissions. With `deny`, apps and tools that need
+  io_uring. GUI apps rarely do: GLib, Mesa, Wine and Steam are not known
+  to need it, libuv (Node.js, Electron) is built to fall back when
+  io_uring is unavailable, and Chromium's renderer sandbox already blocks
+  it. CLI tools are more likely to: virtual
+  machines, databases, storage and benchmark tools. Such a program fails
+  with an error that names `io_uring_setup` or `ENOSYS`, or "function not
+  implemented".
+- **How to decide.** Ask whether any of your sandboxed programs needs
+  io_uring. If none does, deny it. If one does, deny it globally and
+  allow it for that app or tool only.
+- **Recommended.** `security.flatnix.hardening.ioUring = "deny"`, with
+  `apps.<name>.ioUring = "allow"` or `cli.<name>.ioUring = "allow"` for a
+  program that fails without it. Alternatively, turn io_uring off for the
+  whole machine with `boot.kernel.sysctl."kernel.io_uring_disabled" = 2`
+  (Linux 6.6 and later). That covers unsandboxed programs as well, and
+  `io_uring_setup` then returns `EPERM`.
+- **Evidence.** [`seccomp/README.md`](../seccomp/README.md) (the stacked
+  filter); `launcher/src/run/mod.rs` (`SeccompFilters`). Checks:
+  `seccomp-behaviour` (every one of the 48 filters, alone and with the
+  stacked filter: io_uring returns `ENOSYS`, every other probe, the
+  socket families included, gives what the filter alone gives; the i386
+  ABI of the `multiarch` filters as well), `seccomp-golden` (Flatpak's 16
+  filters unchanged), `seccomp/tests/cli-and-nix.sh` (generator options);
+  the launcher's `io_uring_deny_stacks_the_seccomp_filters` (bwrap argv of
+  apps and CLI sandboxes), `sub_sandboxes_inherit_io_uring_deny` (bwrap
+  argv of a Spawn sub-sandbox), `missing_stacked_filter_fails_closed` (a
+  filters directory without the stacked filter refuses a `deny` launch),
+  `check_profile_needs_the_stacked_filter_for_io_uring_deny` and
+  `io_uring_option_round_trip`; the lib checks
+  `io-uring-*` and `cli`; `eval-option-plumbing`; `vm-basic` (an app's dry
+  run, and a CLI sandbox that starts under both filters and probes them).
+  Not tested: which packaged apps need io_uring; no survey was made.
 
 ## 2. Display
 
@@ -1432,20 +1548,25 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 - **Risk.** Such an app can read and write your home directory, including
   shell start-up files, and so leave the sandbox, as under Flatpak. Its
   sandbox is no stronger than those grants.
-- **Default.** Applied. The report marks each such app with a `NOTE` and
-  lists it under `broadGrants`. `warnBroadGrants = false`: no evaluation
-  warning.
+- **Default.** Applied. The report lists each such app under
+  `broadGrants`. It marks `host` and `host-root`, in any mode, with
+  `CHECK: not meaningfully sandboxed` (6.2). It marks a writable `home`,
+  `xdg-config`, `xdg-data`, `~/.config`, `~/.local` or `~/.local/share`
+  with `NOTE: write access to your home ... can run code outside the
+  sandbox (as under Flatpak)`, and the other broad grants (read-only ones,
+  `host-os`) with `NOTE: broad Flathub filesystem grant`.
+  `warnBroadGrants = false`: no evaluation warning.
 - **Who is affected.** Users of those apps.
-- **How to decide.** Read the report's `NOTE` lines and `broadGrants` list,
-  and narrow the apps you do not trust.
+- **How to decide.** Read the report's `CHECK` and `NOTE` lines and the
+  `broadGrants` list, and narrow the apps you do not trust.
 - **Recommended.** `warnBroadGrants = true` to see them at every
   evaluation. It only knows app IDs fixed at evaluation time: an
   `apps.<name>.appId` or a curated alias. Narrow an app with, for example,
   `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ];`.
 - **Evidence.** [Threat model](flatpak-comparison.md#threat-model);
   [Reading the report](troubleshooting.md#reading-the-report). Check:
-  `eval-broad-grants`. Unit test in `lib/tests/test_mkprofile.py`
-  (`test_broad_filesystem_grants`).
+  `eval-broad-grants`. Unit tests in `lib/tests/test_mkprofile.py`
+  (`test_broad_filesystem_grants`, `HostGrants`).
 
 ### 4.3 Host-escape grants are not taken from Flathub
 
@@ -1456,6 +1577,11 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   - desktop-shell and compositor services;
   - the unfiltered `session-bus` and `system-bus` sockets;
   - container and VM engine sockets;
+  - compositor IPC sockets in any mode, read-only included, because
+    `connect()` works on a read-only bind: Hyprland's
+    (`xdg-run/hypr`), sway's (`xdg-run/sway-ipc.*`), niri's
+    (`xdg-run/niri.*`) and i3's (`xdg-run/i3`), also spelled
+    `/run/user/<uid>/...`. Each starts host programs on request;
   - write access to locations whose contents host programs run or load:
     autostart, systemd and D-Bus service directories, `~/.local/bin`,
     shell start-up files, browser native-messaging manifests, Steam's tree,
@@ -1501,7 +1627,9 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   the main list of writable locations, and 60 more to the second list
   (native-messaging manifests, browser profiles, Steam's tree and others).
   This comes on top of the older Flatpak, container-socket and autostart,
-  systemd and shell cases.
+  systemd and shell cases. Compositor IPC sockets: 2 apps grant Hyprland's
+  (`xdg-run/hypr`, one read-only), none sway's, niri's or i3's. The loss
+  matters only on Hyprland.
   [architecture.md §5.3](architecture.md#53-permission-merge-mkprofile)
   has both lists, with examples of affected apps. The report of your
   configuration lists the apps it affects.
@@ -1516,6 +1644,7 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   [What a package can claim](flatpak-comparison.md#what-a-package-can-claim).
   Unit tests in `lib/tests/test_mkprofile.py` (`test_escape_grants`,
   `test_escape_grants_parent_directories`,
+  `test_escape_grants_compositor_ipc`, `test_compositor_ipc_regrant`,
   `test_escape_grants_whole_database`,
   `test_escape_grants_keep_tray_names`,
   `test_flathub_escape_grants_cover_desktop_shells`). Check:
@@ -2042,20 +2171,56 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 
 ### 6.2 `filesystems=host` and `host-root`
 
-- **What.** As in Flatpak, these grants expose the raw session bus and
-  Wayland sockets in your runtime directory, through `/run/host/root`.
-  flatnix masks only its own and Flatpak's bookkeeping directories there.
-- **Why.** flatnix applies Flathub's grants as Flatpak does (4.2).
-- **Risk.** An app with these permissions is not meaningfully sandboxed.
-- **Default.** Applied as Flathub declares them, and reported as broad
-  grants (4.2).
-- **Who is affected.** Apps with `filesystems=host` or `host-root`; the
-  report lists them under `broadGrants`.
-- **How to decide.** Narrow every such app you do not trust completely.
-- **Recommended.** `apps.<name>.permissions = [ "--nofilesystem=host" ]`,
-  plus the directories the app needs.
+- **What.** As in Flatpak, `host` and `host-root` bind the host's `/` at
+  `/run/host/root`, and `host` implies `host-root`. Your runtime directory
+  is part of that tree, with every socket in it: the raw session bus (and
+  through it `org.freedesktop.Flatpak`, which runs host commands, and
+  `org.freedesktop.systemd1`), the compositor's Wayland socket without the
+  security context, the compositor's IPC socket (`$SWAYSOCK`,
+  `$NIRI_SOCKET`, Hyprland's), PipeWire and PulseAudio. flatnix masks
+  only its own and Flatpak's bookkeeping directories there, and `/nix`.
+  `:ro` does not help: `connect()` works on a read-only bind, so
+  `host:ro` reaches the same sockets. A writable `host` also covers your
+  home directory with its shell start-up files.
+- **Why.** flatnix applies Flathub's grants as Flatpak does (4.2), and
+  dropping these would break the file managers, IDEs and other tools that
+  use them. It does not mask the sockets under `/run/host/root` either.
+  A mask is a list of known socket names and misses the next service.
+  A writable `host` can change `~/.bashrc` anyway. What is left is to
+  say so.
+- **Risk.** An app with one of these grants, read-only included, is not
+  meaningfully sandboxed: it can run commands on the host through the
+  session bus or a compositor's IPC socket.
+- **Default.** Applied as Flathub declares them. The report marks every
+  group that keeps `host` or `host-root` in any mode, from Flathub, from
+  `nix-overrides` or from `apps.<name>.permissions`, with
+  `CHECK: not meaningfully sandboxed: <grant> reaches the raw session bus
+  and the compositor, PipeWire and PulseAudio sockets in your runtime
+  directory, even read-only`, and tells you to remove a grant you added
+  or to revoke Flathub's with `--nofilesystem=`. The manifest and
+  `report.json` list them as `hostGrants`. Flathub's grants are also in
+  `broadGrants` (4.2), and grants you add are also listed as
+  runtime-directory grants (6.3); their row shows this one `CHECK` for
+  them, not three.
+- **Who is affected.** In the database snapshot, 434 apps have `host` on
+  x86_64: 375 read-write and 59 read-only. On aarch64 one more app has
+  `host:ro`. None has `host-root` directly. Find
+  yours with the report's `CHECK: not meaningfully sandboxed` lines or
+  `hostGrants` in `report.json`.
+- **How to decide.** Ask whether you would run the app unsandboxed. If
+  not, replace the grant with the directories it needs. `host:ro` is no
+  safer narrowing for this purpose.
+- **Recommended.** `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ];`,
+  with the directories the app needs in place of `xdg-documents`. Use
+  `--nofilesystem=host-root` the same way for `host-root`.
 - **Evidence.** [`filesystems=host` and `host-root`](flatpak-comparison.md#filesystemshost-and-host-root);
   [architecture.md §7](architecture.md#7-parity-table-what-is-exact-and-what-is-different).
+  The bind and its masks: `launcher/src/run/exports.rs` (`host_root`,
+  unit test `host_root_masks_guarded_runtime_dirs`). Unit tests in
+  `lib/tests/test_mkprofile.py` (`HostGrants`,
+  `RuntimeDirGrants.test_host_grants`). Checks: `lib-tests` (the report of
+  `gnome-text-editor`, whose Flathub entry has `host`) and
+  `report-user-home-grants` (`host-root:ro` added by the configuration).
 
 ### 6.3 Grants you add: writable home and runtime-directory grants
 
@@ -2071,16 +2236,33 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 - **Default.** Applied. The report marks with a `CHECK` every writable home
   grant and every runtime-directory grant that your
   `apps.<name>.permissions` or `extraBinds` add (`userHomeGrants` and
-  `runtimeDirGrants` in `report.json`). Absolute `/home/...` spellings are
-  not recognised.
+  `runtimeDirGrants` in `report.json`). Absolute paths under `/home` and
+  `/root` count as home grants, whoever's home they are in; `/homework`
+  does not. `host` and `host-root` count as runtime-directory grants in
+  any mode, because they carry the runtime directory under
+  `/run/host/root` (6.2); their row shows the `CHECK: not meaningfully
+  sandboxed` of 6.2 in place of the home and runtime-directory lines.
+  `extraBinds` refuses the sources `/`, `/run` and `/run/user`: they hold
+  the runtime directory with the bookkeeping directories that `host`
+  masks and a bind does not. A compositor IPC socket (4.3) gets its own
+  `CHECK: compositor IPC socket: runs programs outside any sandbox`.
+  Flathub's own grants of compositor IPC sockets are dropped (4.3); its
+  other narrow runtime-directory grants, such as `xdg-run/pipewire-0`, are
+  applied without a mark.
 - **Who is affected.** Configurations that add such grants.
 - **How to decide.** Prefer read-only grants or the file chooser, and grant
-  the narrowest directory.
+  the narrowest directory. For the runtime directory, `:ro` changes
+  nothing, and `host:ro` is no safe narrowing of `host` (6.2).
 - **Recommended.** Never grant a directory an unsandboxed program loads
   code or settings from, or one on your `PATH`. Never grant a compositor
   IPC socket.
 - **Evidence.** [Sharing data with unsandboxed programs](configuration.md#sharing-data-with-unsandboxed-programs);
-  [Gamescope](apps.md#gamescope). Check: `report-user-home-grants`.
+  [Gamescope](apps.md#gamescope). Check: `report-user-home-grants`
+  (absolute home paths, an `extraBinds` source under `/home`,
+  `host-root:ro`, `xdg-run/hypr`). Unit tests in
+  `lib/tests/test_mkprofile.py` (`UserHomeGrants`, `RuntimeDirGrants`,
+  `HostGrants.test_report_user_added`; the refused `extraBinds` sources in
+  `test_bind_and_fs_canonicalization`).
 
 ### 6.4 The document portal asks the installed Flatpak
 
@@ -2180,39 +2362,102 @@ agents (`security.flatnix.cli.<name>`). The design and threat model are in
 ### 8.1 The project is writable: `protectHostExecuted`
 
 - **What.** The project directory is read-write. Some host programs run or
-  obey project files by themselves: git's repository configuration and
-  hooks, direnv's `.envrc` and `.direnv`. `protectHostExecuted` makes the
-  well-known ones read-only at the project root when they exist at launch.
+  obey project files by themselves: git's repository configuration,
+  hooks and `commondir`, direnv's `.envrc` and `.direnv`.
+  `protectHostExecuted` makes the well-known ones read-only when they exist
+  at launch, at the project root and in up to 32 directories directly
+  below it. When the sandbox exits, the launcher reports the ones that
+  were missing at launch and appeared while the tool ran.
 - **Why.** flatnix contains no knowledge of specific tools, and this
   built-in list is the one exception. It is allowed because these files
   are conventions of security-critical programs on the host, which the
   sandbox exists to protect, not configuration of the sandboxed tool.
-- **Risk.** It is defence in depth, not a boundary. It does not cover:
-  - files the tool adds (a `commondir` or `config.worktree`, a nested
-    repository recorded as a submodule, a repository in a subdirectory, a
-    half-finished rebase);
-  - repositories below the project root;
-  - missing paths;
+  Missing paths are not masked: a mask leaves a mount point in the project
+  on the host (an empty `.git` or `.envrc`), which changes how git and
+  direnv see it.
+- **Risk.** It is defence in depth, not a boundary. It does not protect:
+  - paths missing at launch: the tool can create `.envrc`, a whole new
+    `.git`, or `.git/commondir`, which makes git load the configuration
+    and hooks of a directory the tool made. They are reported at exit, but
+    a host program can run them before (a git-aware prompt in another
+    terminal), and a launcher killed with `SIGKILL` reports nothing;
+  - other files the tool adds: a nested repository recorded as a gitlink
+    in the index (a plain `git status` then runs git in it, with its
+    configuration), a `config.worktree` (when `extensions.worktreeConfig`
+    is on), a half-finished rebase with `exec` lines;
+  - the existing `commondir` of a linked worktree,
+    `.git/worktrees/<name>/commondir`: a worktree outside the project then
+    runs the configuration of a directory the tool made;
+  - submodules' git directories (`.git/modules/*`) and their `.git` files
+    inside a superproject;
+  - repositories two or more levels below the root, and all of them when
+    more than 32 directories below the root have something to protect
+    (then the launcher prints a notice);
   - git directories inside the project that a `.git` file points to.
 
   The tool can read every project file, including untracked secrets, and
   with `network` send it anywhere. Commands that change the repository's
-  configuration fail inside the sandbox, and setting an upstream fails
-  quietly.
+  configuration fail inside the sandbox, at the root and in the
+  repositories directly below it, and setting an upstream fails quietly.
+  The covered directories directly below the root are mount points: the
+  tool cannot rename or delete them, and renaming a file between two of
+  them, or between one of them and the rest of the project, fails with
+  `EXDEV`. `git mv web/x api/x` fails inside the sandbox; `mv` copies
+  instead. A symbolic link at one of the paths refuses the launch, at the
+  root and one level down (`svc/.envrc -> ../.envrc`). A tool can create
+  more than 32 directories with `.git` or `.envrc` below the root, so that
+  later sessions cover none of them; the launcher then names them at every
+  launch.
 - **Default.** `.git/config`, `.git/config.worktree`, `.git/hooks`,
-  `.envrc`, `.direnv`. Mercurial is not on the list.
-- **Who is affected.** Every CLI sandbox.
+  `.git/commondir`, `.envrc`, `.direnv`, at the root and in up to 32
+  directories directly below it that have `.git`, `.envrc` or `.direnv`.
+  The check at exit is always on while the list is not empty. Mercurial is
+  not on the list.
+- **Who is affected.** Every CLI sandbox. Tools started in a directory of
+  checkouts cannot change those checkouts' git configuration. Tools
+  started in a monorepo whose top-level directories have `.git`, `.envrc`
+  or `.direnv` cannot move files between those directories with `git mv`,
+  and a monorepo whose top-level directories link their `.envrc` to the
+  root's does not start.
 - **How to decide.** Add every file your host runs or loads from your
-  projects to `projectReadOnly`, which also masks missing paths. Start the
-  tool inside the repository you work on, not in a directory of checkouts.
+  projects to `projectReadOnly`. A missing `projectReadOnly` path is
+  masked: bubblewrap leaves an empty directory at that path in the project
+  on the host, so list only paths whose projects you want to carry it.
+  Start the tool inside the repository you work on, not in a directory of
+  checkouts. If `git mv` across top-level directories or `.envrc` links
+  in them matter more than their protection, start the tool in the
+  directory you work on, or set `protectHostExecuted = [ ]` for that entry
+  and list the root's paths in `projectReadOnly`. If direnv's whitelist
+  (`prefix` or `exact` in `direnv.toml`) covers a directory, a new
+  `.envrc` there runs on the next `cd` without `direnv allow`: do not
+  whitelist directories where sandboxed tools run.
 - **Recommended.** Keep the default list and add `projectReadOnly` entries
-  for your own hooks and tools. After a session, run git on the project
-  inside `flatnix-shell`, or inspect `.git` before you run git on the host.
+  for your own hooks and tools. Read the lines the launcher prints at exit.
+  Before you run git on the host after a session, run it inside a
+  separate review entry without network, whose home is per project, so
+  that code planted in one project cannot persist in that entry's home:
+
+  ```nix
+  security.flatnix.cli.review = {
+    extraPackages = [ pkgs.git ];
+    homePerProject = true;
+  };
+  ```
+
+  Then run `flatnix-shell -s review -- git status` in the project. Do
+  not use the tool's own entry for this: it usually has network and
+  shares the tool's home.
 - **Evidence.** [Files your host runs by itself](cli-sandbox.md#files-your-host-runs-by-itself-protecthostexecuted);
-  [cli-sandbox.md §4, §9](cli-sandbox.md); the list and its reasons in
-  `lib/cli-host-executed.nix`. Check: `vm-cli` ("protectHostExecuted:
-  worktree and submodule in the project, missing paths, turned off",
-  "projectReadOnly", "a planted link cannot choose the next project").
+  [cli-sandbox.md §4.3, §5.4, §9](cli-sandbox.md); the list and its
+  reasons in `lib/cli-host-executed.nix`. Checks: `launcher` unit tests
+  `below_root_protection`, `below_root_cap`,
+  `below_root_cap_root_has_all`, `below_root_non_utf8_root_repository`,
+  `unprotected_below_notice`, `notices_escape_names`, `session_watch`,
+  `session_watch_fails_closed` (`launcher/src/run/cli.rs`); `vm-cli`
+  ("protectHostExecuted: worktree and submodule in the project, missing
+  paths, turned off", "protectHostExecuted: paths that appear while the
+  tool runs are reported at exit", "projectReadOnly", "a planted link
+  cannot choose the next project").
 
 ### 8.2 `allowNixDaemon`
 
@@ -2243,18 +2488,31 @@ agents (`security.flatnix.cli.<name>`). The design and threat model are in
 
 | Grant | Default | Risk |
 |---|---|---|
-| `network` | off | the host network namespace: anything reachable, loopback services included; abstract sockets only where Landlock is not used |
-| `allowSshAgent` | off | every key in your agent can be used, for any host, while the tool runs |
+| `network` | off | the host network namespace: anything reachable, loopback services included. Where Landlock is not used, also the host's abstract sockets, the X server's among them: with an X server that accepts local clients without a cookie that is X11 access to your desktop without any X11 grant. The launcher warns at each launch then (1.2). On a host whose kernel has Landlock, set `cli.<name>.landlock = "require"` for networked agents |
+| `landlock` | `null`: the global `landlock` | `"off"` leaves a networked entry with the host's abstract sockets, without a launch warning; the report marks it `CHECK` (1.2) |
+| `allowSshAgent` | off | every key in your agent can be used, for any host, while the tool runs: to authenticate and to sign, for example git commits and tags. The report marks it `CHECK` |
 | `portals` | off | a session bus filtered to the desktop portals |
 | `allowUserNamespaces` | off | the flatnix-only `userns` seccomp variant: namespaces, `chroot` and the mount calls a nested bubblewrap needs; more kernel attack surface than the GUI option (1.1). Packet filter configuration stays refused (`NETLINK_NETFILTER`, the x_tables socket options; not with `multiarch`), and so does io_uring (`ENOSYS`), so a tool that sets up a firewall in its own network namespace fails at that step and one that needs io_uring fails. Prefer turning the tool's own sandbox off |
-| `binds`, `inheritPath`, `permissions` | none | what you grant; a bound configuration file is readable with any token in it |
+| `binds`, `inheritPath`, `permissions` | none | what you grant. The main risk is code the host later runs from a read-write bind: a host program that runs or loads files from it (hooks, plugins, a settings file that defines commands) runs what the tool wrote ([cli-sandbox.md §4.3](cli-sandbox.md#43-residual-host-escape-code-you-run-later)); `readOnly` covers only the paths it names. A bound configuration file is readable with any token in it. Binds of the runtime directory, of a path in it or of a directory above it (`/run`, `/run/user`) and of `/nix` are refused. The report marks read-write binds into a home directory, host-escape grants (in `permissions` or as binds), runtime-directory grants in `permissions`, writable home grants in `permissions` (also as absolute paths such as `/home/<user>/…`), and user namespaces together with a socket of a service that identifies its clients by `/.flatpak-info`, each with a `CHECK` |
 
-Evidence: [Using CLI sandboxes](cli-sandbox.md#using-cli-sandboxes). Checks:
+The report's `CHECK` lines for `binds` and `permissions` come from the
+same generic classifiers as the GUI report's (4.3, 6.3); they name the
+grant, not a tool. Review each one: keep binds into your home read-only
+where the tool only reads, and drop a host-escape grant unless the tool
+needs to run code on the host.
+
+Evidence: [Using CLI sandboxes](cli-sandbox.md#using-cli-sandboxes),
+[the report](cli-sandbox.md#report). Checks: `eval-cli`,
 `vm-cli-grants` (with `allowUserNamespaces`: a nested bubblewrap, also
 with `--unshare-net`, runs; `NETLINK_NETFILTER` and
 `IPT_SO_SET_REPLACE` are refused in the tool's own network namespace, and
-`io_uring_setup` fails with `ENOSYS`),
-`seccomp-behaviour`, `eval-cli`.
+`io_uring_setup` fails with `ENOSYS`), `seccomp-behaviour`,
+`vm-cli` (the report's `CHECK` for a read-write bind and for the SSH
+agent), `test_report_checks`, `test_cli_report` and
+`test_bind_source_above_runtime_dir` in `lib/tests/test_mkprofile.py`,
+`user_binds` in `launcher/src/run/cli.rs` (binds of the runtime
+directory, above it and of `/nix` refused), `eval-cli` (the same at
+evaluation), and for `network` without Landlock the checks in 1.2.
 
 ### 8.4 An unsandboxed copy earlier on `PATH`
 

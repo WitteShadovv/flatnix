@@ -239,7 +239,29 @@ let
       fi
       exec ${flatnix-run}/bin/flatnix-run --profile "$profile" -- "$@"
     '';
+  # The cli section of the report (docs/cli-sandbox.md 6.1), built by
+  # `flatnix-mkprofile cli-report`: `entries` = [ { name; appId; package;
+  # grants; spec; } ], `grants` the lines known at evaluation time, `spec`
+  # what the CHECKs of the generic classifiers read ({ name; permissions;
+  # allowUserNamespaces; cli.binds; }). `out` holds report.txt and
+  # report.json; the `txt` output is report.txt alone.
+  cliReport =
+    entries:
+    derivation {
+      name = "flatnix-cli-report";
+      system = pkgs.stdenv.buildPlatform.system;
+      builder = "${mkprofile}/bin/flatnix-mkprofile";
+      args = [ "cli-report" ];
+      outputs = [
+        "out"
+        "txt"
+      ];
+      __structuredAttrs = true;
+      preferLocalBuild = true;
+      allowSubstitutes = false;
+      flatnix = { inherit entries; };
+    };
 in
 {
-  inherit wrapCli mkCliShell;
+  inherit wrapCli mkCliShell cliReport;
 }

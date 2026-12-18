@@ -20,6 +20,7 @@ from . import exports as exports_mod
 from .context import (
     BROAD_FILESYSTEMS,
     ENV_NAME_RE,
+    HOST_ROOT_FILESYSTEMS,
     LANDLOCK_MODES,
     MODE_NONE,
     X11_MODES,
@@ -30,6 +31,7 @@ from .context import (
     canonical_host_path,
     entry_for_arch,
     flathub_base_context,
+    home_filesystem,
     is_valid_app_id,
     parse_finish_args,
     refused_filesystem_reason,
@@ -323,6 +325,8 @@ X11_COOKIE_FILESYSTEMS = ("home", "host")
 # Library defaults of the global options (lib/wrapPackage.nix sets them too).
 DEFAULT_X11 = "wayland-preferred"
 DEFAULT_LANDLOCK = "auto"
+# hardening.ioUring (docs/security-tradeoffs.md 1.5): the first is the default
+IO_URING_MODES = ("allow", "deny")
 # Launcher-only packages (architecture.md 5.1.2): nothing but desktop
 # entries and their icons (makeDesktopItem, Home Manager's
 # xdg.desktopEntries). Each entry is classified by the program it starts.
@@ -651,6 +655,8 @@ class Group:
         self.primary = None
         self.dropped = []
         self.broad_grants = []
+        # host/host-root grants that survive every layer (report CHECK)
+        self.host_grants = []
         # layers that turned the multiarch seccomp filter on (report CHECK)
         self.multiarch_from = []
         self.user_home_grants = []
@@ -2276,6 +2282,14 @@ class Plan:
                 ' apps.<name>.chromiumSandbox = "disabled"'
             )
 
+    def io_uring(self, g):
+        """`options.ioUring` (docs/security-tradeoffs.md 1.5): the last
+        `apps.<key>.ioUring` that is set (appId-keyed, then pname-keyed
+        entry), else the global `hardening.ioUring`, else "allow"."""
+        return self.app_option(
+            list(reversed(self.override_entries(g))), "ioUring", IO_URING_MODES, IO_URING_MODES[0]
+        )
+
     def user_namespaces(self, g):
         """`apps.<name>.allowUserNamespaces`: true when an entry that applies
         to the group (app ID or package name key) sets it. Opt-in only: no
@@ -2478,8 +2492,11 @@ class Plan:
                     runtime_dir.setdefault(fs, f"apps.{key}.permissions")
             for b in ent.get("extraBinds") or []:
                 extra_binds.append(self.check_bind(key, b))
-                if extra_binds[-1]["mode"] == "rw" and extra_binds[-1]["src"].startswith("~/"):
-                    user_home_binds.append((extra_binds[-1]["src"], f"apps.{key}.extraBinds"))
+                src = extra_binds[-1]["src"]
+                if extra_binds[-1]["mode"] == "rw" and (
+                    src.startswith("~/") or home_filesystem(src)
+                ):
+                    user_home_binds.append((src, f"apps.{key}.extraBinds"))
                 if extra_binds[-1]["src"].startswith("$XDG_RUNTIME_DIR"):
                     runtime_dir_binds.append((extra_binds[-1]["src"], f"apps.{key}.extraBinds"))
             for n in ent.get("envPassthrough") or []:
@@ -2501,6 +2518,10 @@ class Plan:
         # broad grants that come from the Flathub entry and survive the
         # overrides (an override that grants one itself is the user's choice)
         g.broad_grants = broad_filesystem_grants(ctx, flathub_broad)
+        # ... and every host/host-root grant, whichever layer added it: the
+        # runtime directory's sockets under /run/host/root, read-only too
+        # (security-tradeoffs.md 6.2)
+        g.host_grants = broad_filesystem_grants(ctx, HOST_ROOT_FILESYSTEMS)
         # the layers whose multiarch grant survives every layer
         g.multiarch_from = multiarch_granted_by(multiarch, ctx)
         # ... the sockets the nix-userns:pipewire layer withheld that no
@@ -2802,6 +2823,10 @@ class Plan:
         "$XDG_RUNTIME_DIR/.flatnix",
     ]
     RESERVED_COMPONENTS = (".flatpak", ".dbus-proxy", ".flatpak-helper", ".flatnix")
+    # sources that hold every user's runtime directory, with its .flatpak
+    # and .dbus-proxy directories, which a bind does not mask (--filesystem
+    # refuses /run and /run/user; host binds / with them masked)
+    FORBIDDEN_SRC = ("/", "/run", "/run/user")
 
     @staticmethod
     def canonical_bind_path(p):
@@ -2839,6 +2864,11 @@ class Plan:
         nsrc = self.canonical_bind_path(src)
         if norm in self.FORBIDDEN_DEST:
             raise BuildError(f"{where}: destination {dest} is forbidden")
+        if nsrc in self.FORBIDDEN_SRC:
+            raise BuildError(
+                f"{where}: source {src} holds the runtime directory's .flatpak and"
+                " .dbus-proxy directories; bind the directories the app needs"
+            )
         for f in self.FORBIDDEN_DEST_PREFIX:
             if norm == f or norm.startswith(f + "/"):
                 if f == "/nix/store" and mode == "ro" and nsrc == norm and store_root(norm):
@@ -3161,6 +3191,11 @@ class Plan:
                 opts["userNamespaces"] = True
             else:
                 opts.pop("userNamespaces", None)
+            # [+] the stacked no-io-uring.bpf (launcher; absent = allow)
+            if self.io_uring(g) == "deny":
+                opts["ioUring"] = "deny"
+            else:
+                opts.pop("ioUring", None)
             opts["extraEnvPassthrough"] = list(
                 dict.fromkeys(list(opts.get("extraEnvPassthrough") or []) + env_pass)
             )
@@ -4484,6 +4519,9 @@ class Plan:
                     )
                 ),
                 "broadGrants": list(g.broad_grants),
+                # host/host-root grants from any layer (report CHECK: not
+                # meaningfully sandboxed)
+                "hostGrants": list(g.host_grants),
                 # the multiarch seccomp filter and the layers that granted
                 # it (seccomp/README.md; the report says CHECK); null: off
                 "multiarch": {"from": list(g.multiarch_from)}
@@ -4499,6 +4537,8 @@ class Plan:
                 # not searched
                 "compatPrograms": None if g.passthrough else getattr(g, "compat_programs", None),
                 "landlock": getattr(g, "landlock", None),
+                # profile options.ioUring (docs/security-tradeoffs.md 1.5)
+                "ioUring": None if g.passthrough else self.io_uring(g),
                 # profile options.dynamicLauncher (architecture.md 6.7)
                 "dynamicLauncher": None if g.passthrough else self.dynamic_launcher(g),
                 "layers": (g.profile or {}).get("match", {}).get("layers", []),

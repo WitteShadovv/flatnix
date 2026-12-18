@@ -62,6 +62,7 @@ let
       hostTheming
       x11
       landlock
+      ioUring
       dynamicLauncher
       allowUserNamespaces
       ;
@@ -117,7 +118,7 @@ let
     inherit extraPackagesToWrap hostClosures;
     fhs = { inherit (cfg.fhs) enable; };
     options = {
-      inherit (cfg.hardening) readOnlyRoot;
+      inherit (cfg.hardening) readOnlyRoot ioUring;
       waylandSecurityContext = cfg.wayland.securityContext;
       inherit (cfg)
         systemdScope

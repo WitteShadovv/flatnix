@@ -12,8 +12,13 @@
 # tests/probe.py inside
 #   bwrap --ro-bind / / --dev /dev --proc /proc --seccomp 3 3<FILTER
 # and compares every probe against the result expected from Flatpak's rules
-# and the flatnix-only variants' additions (netfilter configuration refused)
-# (allowed probes must match an unfiltered bwrap baseline run).
+# and the flatnix-only variants' additions (netfilter configuration and
+# io_uring refused) (allowed probes must match an unfiltered bwrap baseline
+# run). Then it runs the probe again with the flatnix-only
+# stacked/no-io-uring.bpf added (hardening.ioUring = "deny"):
+#   bwrap ... --add-seccomp-fd 3 --add-seccomp-fd 4 3<FILTER 4<no-io-uring.bpf
+# where the io_uring syscalls must return ENOSYS and every other probe must
+# give what FILTER alone gives (the socket-family rules included).
 #
 # Optional (x86_64): FLATNIX_SECCOMP_PROBE32=<static i386 probe, probe32.nix>
 # also probes the i386 ABI under every *multiarch*.bpf (`int $0x80`), and
@@ -35,6 +40,8 @@ fi
 echo "# filters: $filters"
 
 BWRAP=(bwrap --ro-bind / / --dev /dev --proc /proc)
+# the flatnix-only filter that is stacked on top of one of the 48
+stacked=$filters/stacked/no-io-uring.bpf
 PY=(python3 -I "$here/probe.py")
 fails=0 passes=0 notes=0
 
@@ -98,6 +105,29 @@ uring_probes=(io_uring_setup io_uring_enter io_uring_register netns_uring_nl_net
 probe32_names=(ns_mount ns_umount2 ns_pivot_root unshare_NEWUSER clone3 ioctl_TIOCSTI ioctl_TIOCLINUX
                io_uring_setup io_uring_enter io_uring_register)
 declare -A x64=()
+# Not in Flatpak's filter (unfiltered there); ENOSYS with stacked/no-io-uring.bpf.
+io_uring=(io_uring_setup io_uring_enter io_uring_register)
+if [[ ! -f $stacked ]]; then
+  fails=$((fails + 1)); echo "FAIL stacked/no-io-uring.bpf is missing from $filters"
+fi
+
+# The stacked filter alone changes nothing but io_uring (the three syscalls,
+# and the io_uring socket request in a new namespace, which fails at
+# io_uring_setup).
+if [[ -f $stacked ]]; then
+  declare -A got=()
+  while read -r k v; do got[$k]=$v; done < <("${BWRAP[@]}" --add-seccomp-fd 3 "${PY[@]}" 3<"$stacked")
+  fails_before=$fails
+  for p in "${!base[@]}"; do
+    if [[ " ${uring_probes[*]} " == *" $p "* && ${base[$p]} != unshare_* ]]; then
+      check no-io-uring "$p" "${got[$p]:-}" ENOSYS
+    else
+      check no-io-uring "$p" "${got[$p]:-}" "${base[$p]}"
+    fi
+  done
+  if [[ $fails -eq $fails_before ]]; then echo "ok   [no-io-uring alone] ${#got[@]} probes"; else echo "FAIL [no-io-uring alone]"; fi
+  unset got
+fi
 
 for f in "$filters"/*.bpf; do
   name=$(basename "$f" .bpf)
@@ -182,6 +212,24 @@ for f in "$filters"/*.bpf; do
   if [[ $fails -eq $fails_before ]]; then echo "ok   [$name] ${#got[@]} probes"; else echo "FAIL [$name]"; fi
   # the x86_64 verdicts the i386 probe must repeat (below)
   for p in "${probe32_names[@]}"; do x64[$name:$p]=${got[$p]}; done
+
+  # Stacked with no-io-uring.bpf (bwrap: both through --add-seccomp-fd,
+  # which it refuses to combine with --seccomp): io_uring gets ENOSYS and
+  # every other probe what this filter alone gives.
+  if [[ -f $stacked ]]; then
+    fails_before=$fails
+    declare -A got2=()
+    while read -r k v; do got2[$k]=$v; done < <("${BWRAP[@]}" --add-seccomp-fd 3 --add-seccomp-fd 4 "${PY[@]}" 3<"$f" 4<"$stacked")
+    for p in "${!got[@]}"; do
+      if [[ " ${io_uring[*]} " == *" $p "* ]]; then
+        check "$name+no-io-uring" "$p" "${got2[$p]:-}" ENOSYS
+      else
+        check "$name+no-io-uring" "$p" "${got2[$p]:-}" "${got[$p]}"
+      fi
+    done
+    if [[ $fails -eq $fails_before ]]; then echo "ok   [$name+no-io-uring] ${#got2[@]} probes"; else echo "FAIL [$name+no-io-uring]"; fi
+    unset got2
+  fi
   unset got
 done
 
@@ -233,6 +281,19 @@ if [[ -n ${FLATNIX_SECCOMP_PROBE32:-} ]]; then
       [[ $p == ioctl_* && ${x64[$name:$p]} != EPERM ]] && continue
       check "i386 $name (= x86_64)" "$p" "${got[$p]:-}" "${x64[$name:$p]}"
     done
+    # the stacked filter covers the i386 ABI that a multiarch filter allows
+    if [[ -f $stacked ]]; then
+      declare -A got2=()
+      while read -r k v; do got2[$k]=$v; done < <("${BWRAP[@]}" --add-seccomp-fd 3 --add-seccomp-fd 4 "$FLATNIX_SECCOMP_PROBE32" 3<"$f" 4<"$stacked")
+      for p in "${probe32_names[@]}"; do
+        if [[ " ${io_uring[*]} " == *" $p "* ]]; then
+          check "i386 $name+no-io-uring" "$p" "${got2[$p]:-}" ENOSYS
+        else
+          check "i386 $name+no-io-uring" "$p" "${got2[$p]:-}" "${got[$p]:-}"
+        fi
+      done
+      unset got2
+    fi
     if [[ $fails -eq $fails_before ]]; then echo "ok   [i386 $name] ${#got[@]} probes"; else echo "FAIL [i386 $name]"; fi
     unset got
   done
@@ -300,6 +361,9 @@ else fails=$((fails + 1)); echo "FAIL bwrap --unshare-net under userns.bpf"; fi
 if out=$("${BWRAP[@]}" --seccomp 3 sh -c 'ls / >/dev/null && echo hello' 3<"$filters/base.bpf") && [[ $out == hello ]]; then
   passes=$((passes + 1)); echo "  sh/ls: works ($out)"
 else fails=$((fails + 1)); echo "FAIL normal program under filter"; fi
+if out=$("${BWRAP[@]}" --add-seccomp-fd 3 --add-seccomp-fd 4 sh -c 'ls / >/dev/null && echo hello' 3<"$filters/base.bpf" 4<"$stacked") && [[ $out == hello ]]; then
+  passes=$((passes + 1)); echo "  sh/ls under base.bpf + no-io-uring.bpf: works ($out)"
+else fails=$((fails + 1)); echo "FAIL normal program under base.bpf + no-io-uring.bpf"; fi
 
 if [[ -n ${FLATNIX_COMPARE_APP:-} ]]; then
   if "$here/compare-with-flatpak.sh" "$filters" "$FLATNIX_COMPARE_APP"; then passes=$((passes + 1)); else fails=$((fails + 1)); fi

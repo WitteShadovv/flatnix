@@ -945,6 +945,12 @@ reason.
   * the `session-bus` and `system-bus` sockets;
   * filesystems naming docker, podman, libvirt, containerd, incus or lxd
     sockets or the user manager's `xdg-run/systemd`;
+  * compositor IPC sockets in any mode (context.py `_COMPOSITOR_IPC_RE`):
+    Hyprland's `xdg-run/hypr` (`dispatch exec`), sway's
+    `xdg-run/sway-ipc.*` (`exec`), niri's `xdg-run/niri.*` (`spawn`) and
+    i3's `xdg-run/i3` (`exec`), and their `/run/user/<uid>/` spellings; `connect()` works on a
+    read-only bind. Absolute spellings are compared after
+    `canonical_host_path`, so `/var/run/user/<uid>/...` counts too;
   * writable (`rw`, `create`) grants of, below, or between the base
     directory and one of: in `xdg-config` (or `~/.config`): `autostart`,
     `systemd`, `environment.d`, `plasma-workspace`, `git`, `fish`; in
@@ -1004,7 +1010,8 @@ reason.
   download managers (Bitwarden, KeyGuard, OneKeePass), whose browser
   integration writes native-messaging manifests; GTK 3 theming tools and
   Inkscape (`gtk-3.0`); MangoHud front ends; `sway` and WiVRn
-  configuration tools. Default: dropped. How to choose: re-grant one only
+  configuration tools. Compositor IPC sockets drop a grant of 2 apps, both
+  of Hyprland's. Default: dropped. How to choose: re-grant one only
   for a package you trust, for example
   `apps.<name>.permissions = [ "--own-name=org.kde.*" ]` or
   `[ "--filesystem=~/.gnupg:create" ]`. Evidence: the vendored
@@ -1021,10 +1028,17 @@ reason.
   `xdg-config`, `~/.config`, `xdg-data` and `~/.local/share` are equally
   broad but are kept: about a quarter of Flathub uses one, mostly to open
   arbitrary files. The manifest lists those that survive the overrides as
-  `broadGrants`, the report marks the group `NOTE` and collects them in a
-  `broadGrants` section, and the opt-in module option `warnBroadGrants`
-  repeats them in one evaluation warning for app IDs known at evaluation
-  time.
+  `broadGrants`, the report collects them in a `broadGrants` section, and
+  the opt-in module option `warnBroadGrants` repeats them in one
+  evaluation warning for app IDs known at evaluation time. The report
+  marks `host` and `host-root`, in any mode and from any layer (manifest
+  `hostGrants`), with `CHECK: not meaningfully sandboxed`: their bind of
+  `/` at `/run/host/root` carries the runtime directory with the raw
+  session bus and the compositor, PipeWire and PulseAudio sockets, which
+  a read-only bind does not keep the app from connecting to
+  (security-tradeoffs.md 6.2). A writable whole-home grant gets
+  `NOTE: write access to your home`, the other broad grants a plain
+  `NOTE`.
 * **`[Environment]` layout filter.** Applies to layer 1 only; overrides are
   trusted. Drop a variable when its value, or any `:`-separated element of
   it, is an absolute path whose first component is `/app`, `/usr`, `/lib`,
@@ -1738,6 +1752,7 @@ B  --unshare-user --disable-userns   (only if bwrap is not setuid; else nothing)
            --symlink ../usr/share/zoneinfo/<TZ> /etc/localtime ; --ro-bind-data /etc/timezone "<TZ>\n"   [=]
            --symlink ../usr/share/zoneinfo /etc/zoneinfo                                   [+ nix glibc TZDIR default]
    --seccomp <fd of <filtersDir>/<name>.bpf>                                               [=] (byte-identical filter)
+       [+] options.ioUring = deny: --add-seccomp-fd <that fd> --add-seccomp-fd <fd of <filtersDir>/stacked/no-io-uring.bpf> instead (§6.5)
    monitor: try org.freedesktop.Flatpak.SessionHelper.RequestSession → as Flatpak          [≈]
             [+] only the helper's own paths are used: monitor = <runtime dir>/.flatpak-helper/monitor
             (a directory), pkcs11 socket = <runtime dir>/.flatpak-helper/pkcs11-flatpak-<pid> (a socket),
@@ -1911,6 +1926,16 @@ profiles). The file is `<seccomp.filtersDir>/<name>.bpf`. A missing file is
 a hard error (I4). It is opened O_RDONLY without CLOEXEC and passed as
 `--seccomp <fd>`. The launcher calls `personality(PER_LINUX)` before
 execve, as Flatpak does.
+
+[+] With `options.ioUring = "deny"` the launcher also opens
+`<seccomp.filtersDir>/stacked/no-io-uring.bpf` (missing: a hard error) and
+passes both files as `--add-seccomp-fd <fd>`, Flatpak's first, because
+bwrap refuses `--seccomp` together with `--add-seccomp-fd`. The stacked
+filter returns `ENOSYS` for `io_uring_setup`, `io_uring_enter` and
+`io_uring_register` and allows everything else; the kernel applies the
+strictest result of all loaded filters, so Flatpak's filter acts as
+before. Spawn sub-sandboxes stack it too when their caller's profile
+says `deny` (security-tradeoffs.md 1.5, seccomp/README.md).
 
 ### 6.6 Environment (allowlist, deliberately stricter than Flatpak)
 
