@@ -249,6 +249,10 @@ file `<name>.bpf` in it:
   flatnix-only flag `nsnomount` (`nsnomount.bpf`, `devel-nsnomount.bpf`):
   namespaces and `chroot` are allowed, mount syscalls are not.
 
+With `options.ioUring = "deny"` the launcher also opens
+`<filtersDir>/stacked/no-io-uring.bpf` and stacks it on that file (see
+[io_uring](#io_uring)).
+
 A missing file is fatal. The filters are generated for `flatpakInfo.arch`.
 The launcher does not check this; the modules and the library use matching
 `pkgs`.
@@ -293,6 +297,7 @@ Options marked [+] are flatnix additions with no Flatpak equivalent.
 | `x11` | `"flatpak"` when absent; the builder writes the effective policy | X11 policy (wayland-only.md 2): `flatpak`, `wayland-preferred` or `deny`; see [X11 policy](#x11-policy) |
 | `userNamespaces` | `false` (may be absent) | [+] allow user namespaces; see [User namespaces](#user-namespaces) |
 | `landlock` | `"auto"` | Landlock IPC scoping (wayland-only.md 3); see [Landlock](#landlock) |
+| `ioUring` | `"allow"` (absent when allow) | [+] `allow` or `deny`; see [io_uring](#io_uring) |
 | `dynamicLauncher` | `false` (absent when false) | [+] the session-bus proxy lets the app call `org.freedesktop.portal.DynamicLauncher`; see [DynamicLauncher](#dynamiclauncher) |
 | `runtimeOverrides` | `false` (may be absent) | experimental: merge permission override files at launch; see [Runtime overrides](#runtime-overrides) |
 | `spawn` | `"none"` (may be absent) | which Spawn requests this app's instances may make; see [Spawn](#spawn) |
@@ -341,6 +346,22 @@ never sets it on its own (see
   `SHARE_PIDS`) are refused with exit status 125.
 - The builder refuses it together with zypak.
 - The instance record's `seccomp` name records it.
+
+### io_uring
+
+`ioUring` comes from `security.flatnix.hardening.ioUring`, or the app's
+`apps.<name>.ioUring` or the CLI entry's `cli.<name>.ioUring`
+([security-tradeoffs.md 1.5](security-tradeoffs.md#15-io_uring-hardeningiouring)).
+With `deny`:
+
+- The launcher passes the Flatpak filter of [§6](#6-seccomp) and the
+  flatnix-only `stacked/no-io-uring.bpf` through two `--add-seccomp-fd`,
+  in that order, and no `--seccomp` (bwrap refuses the two options
+  together). `io_uring_setup`, `io_uring_enter` and `io_uring_register`
+  return `ENOSYS`; Flatpak's rules apply unchanged.
+- Spawn sub-sandboxes of the app get the same stacked filter.
+- A missing stacked filter is fatal, as a missing Flatpak filter is, and
+  `--check-profile` reports it.
 
 ### Landlock
 

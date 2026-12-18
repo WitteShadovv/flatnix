@@ -92,7 +92,8 @@ ENV_ALLOWED: set[str] = set(
 # Flatpak probe captures (tests/probe/reference/flatpak-*.json): probe key ->
 # errno the filter returns. Every listed
 # call must be blocked with exactly that errno. bpf, io_uring_setup,
-# userfaultfd and socket(AF_NETLINK) are *not* filtered by Flatpak.
+# userfaultfd and socket(AF_NETLINK) are *not* filtered by Flatpak
+# (io_uring_setup is ENOSYS with hardening.ioUring = "deny").
 FLATPAK_BLOCKED: dict[str, str] = {
     "unshare_newuser": "EPERM",
     "unshare_newuser_newnet": "EPERM",
@@ -488,7 +489,14 @@ def check_bwrap_argv(
     ops, cmd = parse_bwrap_argv(argv)
     check(cmd != [], "no command after --")
     names = [o for o, _ in ops]
-    check("--seccomp" in names, "no --seccomp (I4)")
+    # Flatpak's filter through --seccomp, or with hardening.ioUring = "deny"
+    # (docs/security-tradeoffs.md 1.5) it and the stacked filter through two
+    # --add-seccomp-fd (bwrap refuses the two options together)
+    sec = [o for o in names if o in ("--seccomp", "--add-seccomp-fd")]
+    check(
+        sec in (["--seccomp"], ["--add-seccomp-fd", "--add-seccomp-fd"]),
+        f"seccomp options {sec}: not Flatpak's filter (I4)",
+    )
     check(
         "--unshare-user" in names and "--disable-userns" in names,
         "no --unshare-user --disable-userns (I4)",

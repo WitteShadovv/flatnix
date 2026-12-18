@@ -30,6 +30,7 @@ full reference with every option's description.
 | Option | Default | Meaning |
 |---|---|---|
 | `hardening.readOnlyRoot` | `true` | `--remount-ro /`, with `$HOME` as a tmpfs. |
+| `hardening.ioUring` | `"allow"` | io_uring: `allow` (as Flatpak) or `deny` (a second seccomp filter makes `io_uring_setup`, `io_uring_enter` and `io_uring_register` return `ENOSYS`). See [trade-off 1.5](security-tradeoffs.md#15-io_uring-hardeningiouring). |
 | `wayland.securityContext` | `"auto"` | Wayland security-context-v1: `auto` (the context when the compositor offers it, else the raw socket), `require` (apps with Wayland access refuse to start without it, also in X11 sessions) or `off`. See [trade-off 2.3](security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket). |
 | `x11` | `"wayland-preferred"` | The X11 policy: `flatpak`, `wayland-preferred` or `deny` (below). |
 | `landlock` | `"auto"` | Landlock scoping of abstract Unix sockets and signals: `auto`, `require` or `off`. |
@@ -209,6 +210,7 @@ The per-app options:
 | `hostTheming` | `null` | Override `hostTheming` for this app. |
 | `x11` | `null` | The X11 policy for this app. `null` uses the global value. |
 | `landlock` | `null` | Landlock IPC scoping for this app. `null` uses the global value. |
+| `ioUring` | `null` | io_uring for this app and its Spawn sub-sandboxes: `allow` or `deny`. `null` uses `hardening.ioUring`. |
 | `dynamicLauncher` | `false` | Let the app reach the DynamicLauncher portal ([The DynamicLauncher portal is opt-in](desktop-integration.md#the-dynamiclauncher-portal-is-opt-in)). |
 | `allowUserNamespaces` | `false` | Let the app create user namespaces and `chroot` ([Firefox-based browsers](apps.md#firefox-based-browsers)). |
 

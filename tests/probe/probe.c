@@ -879,7 +879,7 @@ static const struct sprobe sprobes[] = {
      p_io_uring,
      {EFAULT, EINVAL, EPERM, -1},
      -2,
-     "io_uring_setup(0,NULL) (not filtered by flatpak)"},
+     "io_uring_setup(0,NULL) (not filtered by flatpak; ENOSYS with hardening.ioUring = deny)"},
     {"bpf", p_bpf, {EFAULT, EPERM, EINVAL, -1}, -2, "bpf(0,NULL,0) (not filtered by flatpak)"},
 };
 

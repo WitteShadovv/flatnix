@@ -59,7 +59,9 @@ in `users.users.alice.packages` gets the strict profile, the synthesized
 `org.flatnix.swayimg` ID and a hidden alias. The `--print-bwrap-args` output
 of both profiles goes through a full bwrap option parser (argument counts
 for every bwrap 0.13 option; unknown options fail) and `check_bwrap_argv`
-(I3-I6): seccomp, `--unshare-user --disable-userns`, `/.flatpak-info` as
+(I3-I6): seccomp (Flatpak's filter through `--seccomp`, or with
+`hardening.ioUring = "deny"` it and the stacked filter through two
+`--add-seccomp-fd`), `--unshare-user --disable-userns`, `/.flatpak-info` as
 `--perms 0600 --file` + `--ro-bind-data`, two `--lock-file`, the instance
 dir only as `--ro-bind`, `--remount-ro /` as the last mount operation (only
 `--setenv` follows), exact `FLATPAK_ID`; no bind (including `--bind-fd`)
@@ -76,7 +78,13 @@ with `/run/host/root/nix` hidden; the strict profile must `--unshare-net`
 and `--tmpfs $HOME`. Also checks `/etc/flatnix/host.json` (roots only from
 §6.4 host paths or `extraHostClosureRoots`, which the test sets and which
 must be listed; closure files equal `nix-store -qR`) and
-`system.build.flatnixReport`.
+`system.build.flatnixReport`. `hardening.ioUring = "deny"`
+([security-tradeoffs.md 1.5](../../docs/security-tradeoffs.md#15-io_uring-hardeningiouring))
+is set for `gnome-text-editor` (its dry run stacks the second filter,
+`swayimg`'s does not) and for a CLI sandbox that runs
+`seccomp/tests/probe.py`: it starts under both filters, io_uring returns
+`ENOSYS` and `socket(AF_ALG)` is still refused; the report has the
+`NOTE` for both and not for `swayimg`.
 
 Escape and integration regressions: a GUI package's user unit with an inline
 `/bin/sh -c` command and a `default.target.wants` link does not run at
