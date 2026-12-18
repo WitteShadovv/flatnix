@@ -445,11 +445,45 @@ let
       description = "absolute or `~/…` path without `.`, `..` or empty components";
     };
 
+  # a bind source: not the runtime directory, in it or above it (/run,
+  # /run/user: every host socket there and flatnix's own state); not /nix
+  # (above Nix's state); not at, under or above a path of sysSecret, as for
+  # extraBinds; not `/`, the whole home or `~/.var` (the data of the
+  # sandboxes). The launcher repeats this on the resolved path.
+  cliSrcPathType =
+    types.addCheck cliPathType (
+      s:
+      let
+        p = parseBindPath s;
+        sys = p.base == "/";
+      in
+      !(
+        (sys && p.comps == [ ])
+        || (
+          sys
+          && lib.elem p.comps [
+            [ "run" ]
+            [
+              "run"
+              "user"
+            ]
+            [ "nix" ]
+          ]
+        )
+        || (sys && lib.any (q: under q p.comps || above q p.comps) sysSecret)
+        || (p.base == "~" && (p.comps == [ ] || under [ ".var" ] p.comps))
+      )
+    )
+    // {
+      name = "flatnixCliSrcPath";
+      description = "absolute or `~/…` path without `.`, `..` or empty components; not /, /run, /run/user, the runtime directory, /nix, the whole home, ~/.var, or at, under or above /run/dbus, /run/systemd, /run/flatpak, /proc, /nix/var or /tmp/.X11-unix";
+    };
+
   cliBindType = types.submodule {
     options = {
       src = mkOption {
-        type = cliPathType;
-        description = "Host path: absolute or `~/…` (your real home).";
+        type = cliSrcPathType;
+        description = "Host path: absolute or `~/…` (your real home). Not `/`, `/run`, `/run/user`, the runtime directory or a path in it, `/nix`, your whole home or `~/.var`, and not at, under or above `/run/dbus`, `/run/systemd`, `/run/flatpak`, `/proc`, `/nix/var` or `/tmp/.X11-unix`.";
       };
       dest = mkOption {
         type = types.nullOr cliPathType;
@@ -700,10 +734,31 @@ let
             targets; a `netrc` only you or root can read stays out) and the
             whole store, and put Nix on `PATH`: `nix build` and
             `nix develop` work inside, with the host's settings.
-            The tool can then build and realise arbitrary derivations, the
-            daemon fetches from the network even when `network` is false,
-            and if you are in `nix.settings.trusted-users` this grant is
-            equivalent to root.
+            The tool can then build and realise arbitrary derivations, and
+            the daemon fetches from the network even when `network` is
+            false. The tool reaches the daemon as an untrusted client (see
+            `nixDaemonTrust`).
+          '';
+        };
+        nixDaemonTrust = mkOption {
+          type = types.enum [
+            "untrusted"
+            "inherit"
+          ];
+          default = "untrusted";
+          description = ''
+            How the tool reaches the Nix daemon with `allowNixDaemon`.
+            `"untrusted"`: through a per-launch `nix daemon --force-untrusted`
+            from Nix's package, so the daemon treats the tool as an
+            untrusted client even when you are in
+            `nix.settings.trusted-users`. Restricted settings such as
+            `substituters` and `sandbox` from the tool are ignored, and
+            unsigned imports are refused. If Nix cannot run that proxy
+            (checked at build time), the tool gets the daemon socket itself,
+            and each launch warns when you are a trusted user.
+            `"inherit"`: the daemon socket itself, with your own trust. If
+            you are a trusted user, the tool is then equivalent to root.
+            Each launch warns when that is the case.
           '';
         };
         allowSshAgent = mkOption {
@@ -712,6 +767,15 @@ let
           description = ''
             Your SSH agent (Flatpak's `--socket=ssh-auth`): the tool can use
             every key in it, for any host, while it runs.
+          '';
+        };
+        ioUring = mkOption {
+          type = types.nullOr ioUringType;
+          default = null;
+          example = "allow";
+          description = ''
+            io_uring for this tool (see `security.flatnix.hardening.ioUring`);
+            `null` uses the global value.
           '';
         };
         allowUserNamespaces = mkOption {
@@ -735,6 +799,25 @@ let
             `apps.<name>.permissions`).
           '';
         };
+        landlock = mkOption {
+          type = types.nullOr landlockType;
+          default = null;
+          example = "require";
+          description = ''
+            Landlock IPC scoping for this entry (see
+            `security.flatnix.landlock`); `null` uses the global value.
+            With `network`, the sandbox shares the host's abstract sockets,
+            the X server's `@/tmp/.X11-unix/X0` among them; only Landlock's
+            abstract-socket scope keeps the tool off them. Without it the
+            launcher warns at each launch while `$DISPLAY` names a local
+            display (not with `"off"`). `"require"` refuses to start
+            without Landlock: recommended for networked tools on a kernel
+            that has it (docs/cli-sandbox.md §5.12). `"off"` lets a tool
+            that needs a host abstract socket reach it without turning
+            Landlock off for every app; the report marks it with a CHECK
+            when the entry has `network`.
+          '';
+        };
       };
     }
   );
@@ -744,10 +827,28 @@ let
     "wayland-preferred"
     "deny"
   ];
+  # Filesystems whose grant is broad (docs/security-tradeoffs.md 4.2).
+  # Mirrors context.py BROAD_FILESYSTEMS.
+  broadFilesystems = [
+    "host"
+    "host-os"
+    "host-root"
+    "home"
+    "xdg-config"
+    "xdg-data"
+    "~/.config"
+    "~/.local"
+    "~/.local/share"
+  ];
+
   landlockType = types.enum [
     "auto"
     "require"
     "off"
+  ];
+  ioUringType = types.enum [
+    "allow"
+    "deny"
   ];
 
   appType = types.submodule (
@@ -901,6 +1002,16 @@ let
             `security.flatnix.landlock`); `null` uses the global value.
           '';
         };
+        ioUring = mkOption {
+          type = types.nullOr ioUringType;
+          default = null;
+          example = "allow";
+          description = ''
+            io_uring for this entry (see `security.flatnix.hardening.ioUring`);
+            `null` uses the global value. Its Spawn sub-sandboxes get the
+            same setting.
+          '';
+        };
         dynamicLauncher = mkOption {
           type = types.bool;
           default = false;
@@ -923,6 +1034,24 @@ let
             option, because its launchers then do not start, or start an
             installed Flatpak of the same ID with that Flatpak's
             permissions.
+          '';
+        };
+        acknowledgedBroadGrants = mkOption {
+          type = types.listOf (types.enum (broadFilesystems ++ map (f: "${f}:ro") broadFilesystems));
+          default = [ ];
+          example = [ "home" ];
+          description = ''
+            Broad filesystem grants of the app's Flathub entry that you
+            accept for `security.flatnix.broadGrantsCheck = "error"`:
+            `"home"` accepts the `home` grant in any mode, `"home:ro"` only
+            the read-only one, so an update that makes it writable stops the
+            build again. An acknowledged grant is also left out of the
+            `warnBroadGrants` warning; nothing else changes, and the grant
+            is applied either way. Both kinds of key work: the package name
+            (the build error suggests it for a package's own app) and the
+            app ID, which reaches the app however the builder finds its ID,
+            also from its metainfo or desktop file.
+            See docs/security-tradeoffs.md 4.2.
           '';
         };
         allowUserNamespaces = mkOption {
@@ -1036,6 +1165,7 @@ in
 {
   inherit
     acceptedFinishArgs
+    broadFilesystems
     finishArgType
     bindErrors
     appBindErrors
@@ -1134,7 +1264,7 @@ in
     seccompFilters = mkOption (
       {
         type = types.package;
-        description = "Pre-generated seccomp BPF filters: the 16 Flatpak variants, and the same 16 with flatnix's `userns` and `nsnomount` flags (48 files).";
+        description = "Pre-generated seccomp BPF filters: the 16 Flatpak variants, and the same 16 with flatnix's `userns` and `nsnomount` flags (48 files), and the stacked `stacked/no-io-uring.bpf` of `hardening.ioUring`.";
       }
       // (
         if inherit' then
@@ -1265,17 +1395,47 @@ in
           Emit one informational warning listing the wrapped apps that keep a
           `filesystems=home`, `host`, `host-os` or `host-root` grant of their
           Flathub entry (about a quarter of Flathub uses one; Flatpak grants
-          the same). Narrow one with e.g.
-          `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ];`.
+          the same). Narrow one by revoking each grant it lists and adding
+          back what the app needs, e.g.
+          `apps.<name>.permissions = [ "--nofilesystem=home" "--filesystem=xdg-documents" ];`
+          (revoking `host` leaves a separate `home` grant in place).
           The warning only knows app IDs that are fixed at evaluation time
           (`apps.<name>.appId` or a curated alias in `lib/data/aliases.json`);
           the `broadGrants` section of
           ${if isNixOS then "`system.build.flatnixReport`" else "`home.flatnixReport`"}
           (`report.json`, `report.txt`) lists every app after app ID
-          resolution.
+          resolution, and `broadGrantsCheck` checks every app at build time.
+          Grants listed in `apps.<name>.acknowledgedBroadGrants` are left
+          out.
         '';
       }
       // dflt [ "warnBroadGrants" ] false null
+    );
+
+    broadGrantsCheck = mkOption (
+      {
+        type = types.enum [
+          "off"
+          "error"
+        ];
+        description = ''
+          `"error"` stops the build of a wrapper whose app keeps a broad
+          filesystem grant of its Flathub entry (`home`, `host`, `host-os`,
+          `host-root`, the whole `xdg-config`, `xdg-data` or `~/.local`)
+          that no `apps.<name>.acknowledgedBroadGrants` of the app lists.
+          The check runs after the builder has found the app ID, so it covers
+          every wrapped app, also those that `warnBroadGrants` cannot see.
+          A grant that your `apps.<name>.permissions` revoke does not count;
+          a read-only one still does. The error names the package, the app
+          ID, the grant, and the two lines that fix it: the narrowing one
+          and the acknowledging one. A database update that adds a broad
+          grant to an app you use then fails the build instead of passing
+          unnoticed. Apps that pass through unwrapped never fail.
+          `"off"` (the default) applies the grants as Flatpak does.
+          See docs/security-tradeoffs.md 4.2 and 4.8.
+        '';
+      }
+      // dflt [ "broadGrantsCheck" ] "off" null
     );
 
     databaseMaxAgeDays = mkOption (
@@ -1368,7 +1528,9 @@ in
       description = ''
         Never wrap these. Strings are package names; packages are compared by
         `lib.getName`. A string that matches no installed package has no
-        effect, and evaluation warns about it.
+        effect, and evaluation warns about it. Listing a package that opts
+        itself out (`passthru.flatnixSkip`) acknowledges it and silences
+        its warning.
         ${lib.optionalString (!isNixOS) "Inside NixOS the NixOS list is appended."}
       '';
     };
@@ -1412,7 +1574,11 @@ in
       default = [ ];
       description = ''
         Force-wrap these packages, ignoring the no-GUI and system-component
-        heuristics and the built-in excludes (but not `exclude`). They are
+        heuristics, the built-in excludes, `passthru.flatnixSkip` and the
+        shape of a flatnix wrapper that this configuration did not make (but
+        not `exclude`). Packages are matched by `lib.getName`: the name of
+        one of flatnix's own helper packages (`flatnix-migrate`) forces that
+        helper too. They are
         also installed (added to ${if isNixOS then "`environment.systemPackages`" else "`home.packages`"}).
       '';
     };
@@ -1431,9 +1597,16 @@ in
           Flatpak, does not filter socket families (report `CHECK`; remove it
           with `apps.<name>.permissions = [ "--disallow=multiarch" ]`).
 
-          With `false`, such packages are passed through unsandboxed (reason
-          `fhs-disabled`), Steam included. The built-in excludes (Lutris,
-          steam-run and others) apply either way.
+          The package's `unshare*`, `privateTmp`, `dieWithParent` and
+          `chdirToPwd` settings are not read; flatnix's own namespaces apply.
+
+          With `false`, every such package is passed through UNSANDBOXED
+          (reason `fhs-disabled`), Steam included, and an evaluation warning
+          names each one in `environment.systemPackages`,
+          `users.users.*.packages` and `home.packages` (not one propagated
+          by another package or wrapped with `wrapPackage`). To take a single package that does not work in
+          FHS mode out of the sandbox, add it to `exclude` instead. The
+          built-in excludes (Lutris, steam-run and others) apply either way.
         '';
       }
       // dflt [ "fhs" "enable" ] true null
@@ -1448,6 +1621,35 @@ in
         '';
       }
       // dflt [ "hardening" "readOnlyRoot" ] true null
+    );
+
+    hardening.ioUring = mkOption (
+      {
+        type = ioUringType;
+        example = "deny";
+        description = ''
+          io_uring in the sandboxes (docs/security-tradeoffs.md 1.5). seccomp
+          cannot inspect the operations an app submits through io_uring, so
+          the argument rules of Flatpak's filter do not apply to them.
+
+          `allow`: as Flatpak, which does not filter io_uring.
+
+          `deny`: a second, flatnix-only seccomp filter is stacked on top of
+          Flatpak's (unchanged) one, so `io_uring_setup`, `io_uring_enter`
+          and `io_uring_register` return `ENOSYS`, as on a kernel built
+          without io_uring. Most programs fall back to other I/O. Programs
+          that need io_uring fail (QEMU with `aio=io_uring`, some databases
+          and storage tools). Applies to apps, command-line sandboxes and
+          their Spawn sub-sandboxes; the report marks each sandbox with a
+          `NOTE`. Per app: `apps.<name>.ioUring`; per tool:
+          `cli.<name>.ioUring`.
+
+          Recommended: `deny`, or the host-wide sysctl
+          `boot.kernel.sysctl."kernel.io_uring_disabled" = 2`, which turns
+          io_uring off for every process on the machine.
+        '';
+      }
+      // dflt [ "hardening" "ioUring" ] "allow" null
     );
 
     wayland.securityContext = mkOption (
@@ -1539,8 +1741,9 @@ in
           uses it. An app that is granted X11 and shares the network only
           gets the signal scope (libxcb cannot fall back from a refused
           abstract X11 socket). Without Landlock a network app can reach the
-          X server's abstract socket even when the X11 policy withholds X11;
-          the launcher warns then. On Linux 6.12 or later, where upstream
+          X server's abstract socket even when the X11 policy withholds X11,
+          and so can a CLI sandbox with `network`; the launcher warns then
+          (for a CLI sandbox not with `"off"`). On Linux 6.12 or later, where upstream
           Landlock has ABI 6, `auto` also warns at each launch without it and names the
           cause (not in `lsm=`, not built in, or blocked by seccomp); on
           older kernels it logs at debug level only. `off` is silent at
@@ -1552,7 +1755,8 @@ in
           `boot.kernelParams` leaves out `landlock`; a configured kernel
           older than 6.12 gets a CHECK in the report instead. To check:
           `cat /sys/kernel/security/lsm`, and `FLATNIX_DEBUG=1 <app>` prints
-          `landlock: ABI N, scoped ...`. Per app: `apps.<name>.landlock`.
+          `landlock: ABI N, scoped ...`. Per app: `apps.<name>.landlock`;
+          per CLI sandbox: `cli.<name>.landlock`.
         '';
       }
       // dflt [ "landlock" ] "auto" null

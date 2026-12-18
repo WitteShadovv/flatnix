@@ -87,6 +87,13 @@ let
   # apps that opt into DynamicLauncher: their launchers need the shim
   # (docs/security-tradeoffs.md 3.1, 3.5)
   dlApps = shimWiring.dynamicLauncherApps cfg.apps;
+  # flatnix-migrate and the `flatnix` command (below)
+  migratePackage = appIndex.migrate [ "/etc/flatnix/apps.json" ];
+  commandPackage = appIndex.command {
+    launcher = cfg.package;
+    indexes = [ "/etc/flatnix/apps.json" ];
+    reportDirs = [ "/etc/flatnix" ];
+  };
 
   # ---------------------------------------------------------------------
   # Landlock and the configured kernel (docs/security-tradeoffs.md 1.2).
@@ -94,17 +101,44 @@ let
   # only: `auto` stays `auto` (the running kernel differs from the
   # configured one until the reboot, and older generations boot too).
 
-  # Whether some sandbox uses Landlock: the global value (GUI apps and cli
-  # sandboxes) or an `apps.*` entry that is not "off".
+  # Whether some sandbox uses Landlock: the global value (GUI apps), an
+  # `apps.*` entry that is not "off", or an enabled `cli.*` entry whose own
+  # `landlock`, else the global value, is not "off"; here or in a Home
+  # Manager user that loads the flatnix HM module (its `apps` on top of
+  # the NixOS ones, as modules/home-manager.nix merges them). An `apps`
+  # entry counts without a matching installed package: app-ID keys are
+  # only resolved at build time (a stray warning at worst).
+  appsUseLandlock =
+    apps: lib.any (a: (a.landlock or null) != null && a.landlock != "off") (lib.attrValues apps);
+  cliUsesLandlock =
+    global: cli:
+    lib.any (
+      e: (e.enable or true) && (if (e.landlock or null) == null then global else e.landlock) != "off"
+    ) (lib.attrValues cli);
+  hmLandlockUsed =
+    u:
+    let
+      c = u.security.flatnix;
+    in
+    (c.enable && c.landlock != "off")
+    || cliUsesLandlock c.landlock (c.cli or { })
+    || (c.enable && appsUseLandlock (cfg.apps // c.apps));
   landlockUsed =
-    ((cfg.enable || cliEnabled) && cfg.landlock != "off")
-    || (
-      cfg.enable
-      && lib.any (a: (a.landlock or null) != null && a.landlock != "off") (lib.attrValues cfg.apps)
+    (cfg.enable && cfg.landlock != "off")
+    || cliUsesLandlock cfg.landlock cfg.cli
+    || (cfg.enable && appsUseLandlock cfg.apps)
+    || lib.any hmLandlockUsed (
+      lib.attrValues (lib.filterAttrs (_: u: u ? security && u.security ? flatnix) hmUsers)
     );
   kernelVersion = config.boot.kernelPackages.kernel.version or null;
-  # A container runs the host's kernel, which this configuration does not set.
-  landlockKernelChecked = landlockUsed && !config.boot.isContainer && kernelVersion != null;
+  # A container runs the host's kernel, which this configuration does not
+  # set; neither does one with `boot.kernel.enable = false` (a container
+  # that brings no kernel of its own).
+  landlockKernelChecked =
+    landlockUsed
+    && !config.boot.isContainer
+    && (config.boot.kernel.enable or true)
+    && kernelVersion != null;
   landlockOldKernel = landlockKernelChecked && lib.versionOlder kernelVersion "6.12";
   # The kernel keeps the LAST lsm= on its command line, and NixOS renders
   # `security.lsm` as one more lsm= in `boot.kernelParams`. With no lsm=
@@ -116,7 +150,10 @@ let
     landlockKernelChecked
     && !landlockOldKernel
     && lastLsm != null
-    && !(lib.elem "landlock" (lib.splitString "," (lib.removePrefix "lsm=" lastLsm)));
+    # the kernel takes `lsm="a,b"` as `a,b`
+    && !(lib.elem "landlock" (
+      lib.splitString "," (lib.replaceStrings [ "\"" ] [ "" ] (lib.removePrefix "lsm=" lastLsm))
+    ));
 
   glue = import ./wrap.nix {
     inherit lib pkgs cfg;
@@ -126,24 +163,85 @@ let
     };
     # report only (modules/wrap.nix reportCfg): no wrapper depends on it
     reportHost = if landlockOldKernel then { landlockOldKernel = kernelVersion; } else null;
+    cliWrappers = lib.attrValues cliGlue.wrapped;
+    # useUserPackages puts each user's `home.path` in users.users.<n>.packages
+    homeManagerPaths = lib.mapAttrsToList (
+      _: u: builtins.unsafeDiscardStringContext (toString u.home.path)
+    ) hmUsers;
+    ownPackages = lib.optional shimOn shimPackage ++ [
+      migratePackage
+      commandPackage
+    ];
   };
+
+  # The Nix daemon's trusted users and sandbox setting, for the warnings of
+  # cli sandboxes with allowNixDaemon (docs/cli-sandbox.md 5.9): nix.conf is
+  # nix.settings, then nix.extraOptions, whose lines win. A `trusted-users`
+  # line there replaces the list, `extra-trusted-users` adds to it, the last
+  # `sandbox` line decides (`build-use-sandbox` and `build-use-chroot` are
+  # Nix's other names for it). Files that extraOptions includes are not read.
+  nixSettings = config.nix.settings;
+  nixExtraLines = lib.splitString "\n" (config.nix.extraOptions or "");
+  nixLine =
+    l:
+    builtins.match "[[:space:]]*([A-Za-z-]+)[[:space:]]*=[[:space:]]*([^#]*[^#[:space:]])?[[:space:]]*(#.*)?" l;
+  nixWords = v: lib.filter (w: w != "" && !lib.isList w) (builtins.split "[[:space:]]+" v);
+  nixExtra = lib.filter (m: m != null) (map nixLine nixExtraLines);
+  trustedUsers = lib.foldl' (
+    acc: m:
+    let
+      key = builtins.elemAt m 0;
+      words = nixWords (toString (builtins.elemAt m 1));
+    in
+    if key == "trusted-users" then
+      words
+    else if key == "extra-trusted-users" then
+      acc ++ words
+    else
+      acc
+  ) ((nixSettings.trusted-users or [ ]) ++ (nixSettings.extra-trusted-users or [ ])) nixExtra;
+  nixSandbox = lib.foldl' (
+    acc: m:
+    let
+      v = toString (builtins.elemAt m 1);
+    in
+    if
+      !builtins.elem (builtins.elemAt m 0) [
+        "sandbox"
+        "build-use-sandbox"
+        "build-use-chroot"
+      ]
+    then
+      acc
+    else if v == "true" then
+      true
+    else if v == "false" then
+      false
+    else
+      v
+  ) (nixSettings.sandbox or true) nixExtra;
+  nixConfigUninspected = lib.filter (
+    l: builtins.match "[[:space:]]*!?include[[:space:]].*" l != null
+  ) nixExtraLines;
 
   # security.flatnix.cli.* (docs/cli-sandbox.md)
   cliGlue = import ./cli.nix {
-    inherit lib pkgs glue;
+    inherit lib glue;
     inherit (cfg) cli;
     defaultShell = cfg.cliShell.default;
     nixPackage = config.nix.package;
-    trustedUsers = config.nix.settings.trusted-users or [ ];
-    nixSandbox = config.nix.settings.sandbox or true;
+    inherit trustedUsers nixSandbox nixConfigUninspected;
   };
   cliEnabled = cliGlue.wrapped != { };
 
   # services.dbus.packages contains `config.system.path` (dbus.nix), whose
   # members are already wrapped by the systemPackages hook. Wrapping the
   # aggregate again would re-group every unwrapped member (e.g. excluded
-  # apps) at build time, so the system profile is left alone here.
-  isSystemPath = p: lib.isDerivation p && (p.name or "") == "system-path";
+  # apps) at build time, so the system profile is left alone here. It is
+  # recognised by store path: any package can take its name.
+  isSystemPath =
+    p:
+    lib.isDerivation p && (p.name or "") == "system-path" && toString p == toString config.system.path;
   applyIf =
     enabled: ps:
     if enabled then map (p: if isSystemPath p then p else builtins.head (glue.apply [ p ])) ps else ps;
@@ -272,13 +370,29 @@ let
     ++ lib.concatMap (u: u.packages) (lib.attrValues config.users.users);
   permissionsManifest = glue.permissionsManifest hookedPackages;
   candidates = glue.unwrapped hookedPackages;
-  # NixOS `apps` entries also apply to every Home Manager user.
-  hmCandidates = glue.unwrapped (lib.concatMap (u: u.home.packages or [ ]) (lib.attrValues hmUsers));
+  # NixOS `apps` entries also apply to every Home Manager user. Names only
+  # (a wrapper has the name of its package): the Home Manager module's
+  # wrappers are not this module's to unwrap.
+  hmCandidates = lib.filter (p: lib.isDerivation p && !(p ? flatnixCli)) (
+    lib.concatMap (u: u.home.packages or [ ]) (lib.attrValues hmUsers)
+  );
 
   unmatchedApps = glue.unmatchedAppKeys (builtins.attrNames cfg.apps) (candidates ++ hmCandidates);
   # NixOS `exclude` entries also apply to every Home Manager user.
   unmatchedExcludes = glue.unmatchedExcludes cfg.exclude (candidates ++ hmCandidates);
   excludedApps = glue.builtinExcludedApps candidates;
+  # The packages of every list the hooks wrap, for the warnings about
+  # packages that decide their own sandbox (security-tradeoffs.md 5.6):
+  # the D-Bus service and unit packages too, when their hooks are on.
+  serviceCandidates = glue.unwrapped (
+    lib.optionals cfg.wrapServicePackages (
+      lib.filter (p: !(isSystemPath p)) config.services.dbus.packages
+    )
+    ++ lib.optionals cfg.wrapSystemdPackages config.systemd.packages
+  );
+  selfOptOuts = glue.selfOptOuts (candidates ++ serviceCandidates);
+  claimedWrappers = glue.claimedWrappers (candidates ++ serviceCandidates);
+  fhsDisabledApps = glue.fhsDisabledApps hookedPackages;
   broadGrantApps = lib.optionals cfg.warnBroadGrants (glue.broadGrants hookedPackages);
   # Wrapped multi-arch FHS packages (architecture.md 5.10): their 32-bit programs
   # need the 32-bit GPU driver tree (/run/opengl-driver-32).
@@ -435,12 +549,8 @@ in
         "flatnix/report.json".source = "${config.system.build.flatnixReport}/report.json";
       };
       environment.systemPackages = [
-        (appIndex.migrate [ "/etc/flatnix/apps.json" ])
-        (appIndex.command {
-          launcher = cfg.package;
-          indexes = [ "/etc/flatnix/apps.json" ];
-          reportDirs = [ "/etc/flatnix" ];
-        })
+        migratePackage
+        commandPackage
       ];
     })
 
@@ -621,15 +731,43 @@ in
           need the system bus or devices and do not work sandboxed); add them to
           `security.flatnix.exclude` to acknowledge and silence this warning.
         ''
+        ++ lib.optional (selfOptOuts != [ ]) ''
+          security.flatnix: these installed packages (system, user, D-Bus service
+          or unit packages) opt themselves out of sandboxing
+          (`passthru.flatnixSkip`) and run UNSANDBOXED:
+            ${lib.concatStringsSep ", " selfOptOuts}
+          The package decides this, not your configuration. Add them to
+          `security.flatnix.exclude` to acknowledge and silence this warning, or
+          to `security.flatnix.extraPackagesToWrap` to sandbox them.
+        ''
+        ++ lib.optional (claimedWrappers != [ ]) ''
+          security.flatnix: these installed packages (system, user, D-Bus service
+          or unit packages) say they are flatnix wrappers (`flatnixWrapped`) that
+          this configuration did not make:
+            ${lib.concatStringsSep ", " claimedWrappers}
+          The build passes such a package through unchanged when its files have the
+          shape of a wrapper; its own files, not your configuration, then decide its
+          sandbox, and the report marks it CHECK. Add them to
+          `security.flatnix.exclude` to acknowledge and silence this warning, or to
+          `security.flatnix.extraPackagesToWrap` to wrap them with your settings.
+        ''
+        ++ lib.optional (fhsDisabledApps != [ ]) (
+          glue.fhsDisabledWarning "`environment.systemPackages` and `users.users.*.packages`" fhsDisabledApps
+        )
         ++ lib.optional (broadGrantApps != [ ]) ''
           security.flatnix (informational): these sandboxed apps keep a
           home/host filesystem grant of their Flathub entry:
             ${lib.concatStringsSep "\n  " broadGrantApps}
-          They are kept (Flatpak grants the same); narrow one with e.g.
-          `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ];`.
+          They are kept (Flatpak grants the same). Narrow one by revoking each
+          grant listed and adding back what the app needs, e.g. for `home`
+          `apps.<name>.permissions = [ "--nofilesystem=home" "--filesystem=xdg-documents" ];`
+          (revoking `host` leaves a `home` grant in place), or accept it with
+          `apps.<name>.acknowledgedBroadGrants = [ "home" ];`.
           Only app IDs known at evaluation time are listed; the `broadGrants`
-          section of `system.build.flatnixReport` lists every app. Set
-          `security.flatnix.warnBroadGrants = false` to silence this.
+          section of `system.build.flatnixReport` lists every app, and
+          `security.flatnix.broadGrantsCheck = "error"` checks every app at
+          build time. Set `security.flatnix.warnBroadGrants = false` to silence
+          this.
         ''
         ++ lib.optional (fhs32Apps != [ ] && !(config.hardware.graphics.enable32Bit or false)) ''
           security.flatnix: these sandboxed FHS environments have 32-bit

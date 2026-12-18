@@ -207,6 +207,17 @@ The first release (v1). Everything below is new.
   automatically, and a missing `CHECK` proves nothing
   ([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
   1.3 now also says that the multiarch filter allows `modify_ldt`.
+- `security.flatnix.hardening.ioUring` (`"allow"` by default, as Flatpak),
+  with `apps.<name>.ioUring` and `cli.<name>.ioUring`. With `"deny"` a
+  second, flatnix-only seccomp filter (`stacked/no-io-uring.bpf`) is
+  stacked on Flatpak's unchanged one, so `io_uring_setup`,
+  `io_uring_enter` and `io_uring_register` return `ENOSYS`, also for the
+  32-bit ABI of the `multiarch` filter and in Spawn sub-sandboxes. seccomp
+  cannot inspect operations submitted through io_uring, so argument rules
+  do not apply to them. Programs that need
+  io_uring and have no fallback fail; the report marks each sandbox with a
+  `NOTE`
+  ([security-tradeoffs.md 1.5](docs/security-tradeoffs.md#15-io_uring-hardeningiouring)).
 - Opt-in `apps.<name>.allowUserNamespaces` for apps that build their own
   namespace sandbox, such as Gecko-based browsers
   ([Firefox-based browsers](docs/apps.md#firefox-based-browsers)). It is
@@ -259,6 +270,25 @@ The first release (v1). Everything below is new.
     `allowUserNamespaces = true` alone
     ([security trade-offs](docs/security-tradeoffs.md) 1.1; `vm-userns`,
     lib tests `userns-pipewire-*`).
+  - The flatnix-only `nsnomount` and `userns` seccomp variants (GUI apps
+    and CLI sandboxes with `allowUserNamespaces`) refuse netfilter
+    configuration in the app's own network namespace:
+    `socket(AF_NETLINK, *, NETLINK_NETFILTER)` fails with `EAFNOSUPPORT`,
+    and `setsockopt` of the x_tables replace and add-counters options
+    (iptables, ip6tables, arptables, ebtables) with `EPERM`. Arguments are
+    compared on their low 32 bits. `NETLINK_ROUTE`, other socket options,
+    Gecko's content-process namespaces and a nested
+    `bwrap --unshare-net` keep working. A tool that sets up a firewall in
+    a network namespace of its own fails at that step. With `multiarch`
+    the rules are left out, like Flatpak's socket family rules. seccomp
+    does not see requests submitted through an io_uring ring, so these
+    variants also refuse `io_uring_setup`, `io_uring_enter` and
+    `io_uring_register` with `ENOSYS`, also with `multiarch`; programs
+    fall back to ordinary system calls, and one that requires io_uring
+    fails. The 16
+    Flatpak filters are unchanged ([security trade-offs](docs/security-tradeoffs.md)
+    1.1 and 8.3, [seccomp/README.md](seccomp/README.md);
+    `seccomp-behaviour`, `seccomp-golden`, `vm-userns`, `vm-cli-grants`).
 - Restrictions from `flatpak override` and Flatseal files apply to the
   flatnix app of the same ID; their grants do not. A broken override file
   (one GLib cannot parse, or with an invalid value) stops the launch with
@@ -318,6 +348,18 @@ The first release (v1). Everything below is new.
   `wrapSystemdPackages`, `homeManager.enable` and `extraHostClosureRoots`.
 - `warnBroadGrants`: one evaluation warning that lists apps keeping a
   Flathub `home` or `host` filesystem grant.
+- `broadGrantsCheck` (off by default) and `apps.<name>.acknowledgedBroadGrants`:
+  with `broadGrantsCheck = "error"`, every app that keeps a broad Flathub
+  filesystem grant (`home`, `host`, `host-os`, `host-root`, the whole
+  `xdg-config`, `xdg-data` or `~/.local`) that you have not acknowledged
+  fails its build. The error names the package, the app ID, the grant,
+  and the lines that narrow or acknowledge it. The check runs after the
+  builder has found the app ID, so it covers the apps that
+  `warnBroadGrants` cannot see, and an update that adds a broad grant
+  stops the build. `"home:ro"` acknowledges only the read-only grant.
+  An acknowledged grant also drops out of the `warnBroadGrants` warning.
+  The report lists a failing package as `error` and keeps its apps with
+  their `NOTE` and `CHECK` lines.
 - `runtimeOverrides` (experimental, off by default): read `flatpak
   override`-style files from `/etc/flatnix/overrides` and
   `$XDG_DATA_HOME/flatnix/overrides` at launch.
@@ -380,12 +422,15 @@ The first release (v1). Everything below is new.
     format);
   - files that host programs run by themselves read-only when present
     (`protectHostExecuted`). The default list is a repository's
-    `.git/config`, `.git/config.worktree` and `.git/hooks`, and `.envrc`
-    and `.direnv` at the project root. It is the one built-in list, a
-    documented exception to the rule that flatnix has no per-tool
-    knowledge. The launcher says when the root is a directory of
-    repositories it does not cover, and refuses to start when a link was
-    planted at one of the paths;
+    `.git/config`, `.git/config.worktree`, `.git/hooks` and
+    `.git/commondir`, and `.envrc` and `.direnv`, at the project root and
+    in up to 32 directories directly below it (a directory of checkouts).
+    It is the one built-in list, a documented exception to the rule that
+    flatnix has no per-tool knowledge. The launcher says when the root
+    holds more repositories than it covers, refuses to start when a link
+    was planted at one of the paths, and reports at exit the paths that
+    were missing at launch and appeared while the tool ran (a new `.envrc`,
+    `git init`, a `commondir`);
   - the paths you list in `projectReadOnly` read-only;
   - no session bus, display, network, SSH agent or Nix daemon unless
     granted.
@@ -399,13 +444,39 @@ The first release (v1). Everything below is new.
 - Grants: `network`, `portals`, `allowSshAgent`, `allowNixDaemon`,
   `allowUserNamespaces` (with flatnix-only `userns` seccomp variants),
   `binds`, `envPassthrough`, `inheritPath`, `homePerProject`.
-- Landlock IPC scoping follows `security.flatnix.landlock` as for apps:
-  host abstract sockets and signals are out of reach, also with `network`.
-  Host theming is off: the launcher ignores `hostTheming` for CLI profiles.
+- Landlock IPC scoping follows `cli.<name>.landlock`, or
+  `security.flatnix.landlock` when it is `null` (the default): host
+  abstract sockets and signals are out of reach, also with `network`.
+  `"require"` for a networked agent leaves GUI apps alone, and `"off"`
+  for one tool that needs a host abstract socket leaves Landlock on for
+  everything else. Host theming is off: the launcher ignores
+  `hostTheming` for CLI profiles.
 - `allowNixDaemon` binds the host's Nix configuration file by file at its
   resolved target. On NixOS the files in `/etc/nix/` link into
   `/etc/static`, and without this `nix` inside the sandbox runs without
   `nix.conf`. Files only some users can read, such as a `netrc`, stay out.
+- `allowNixDaemon` makes the tool an untrusted client of the Nix daemon,
+  also when you are in `trusted-users`. Each launch starts
+  `nix daemon --force-untrusted` from the entry's Nix package in a
+  bubblewrap sandbox of its own, without your user Nix configuration, and
+  binds its socket at `/nix/var/nix/daemon-socket/socket`. The launcher
+  kills it when the sandbox exits. The wrapper build checks that the Nix
+  package supports this (experimental feature `daemon-trust-override`);
+  without it the sandbox gets the host's socket and the build log says
+  so. A check that hangs, crashes or cannot run the Nix package on the
+  build machine fails the build. A proxy that does not start or does not
+  answer "not trusted" stops the launch. Restricted settings,
+  unsigned imports and other trusted-only operations then fail inside the
+  sandbox; `cli.<name>.nixDaemonTrust = "inherit"` restores the direct
+  socket with your own trust
+  ([security-tradeoffs.md 8.2](docs/security-tradeoffs.md#82-allownixdaemon)).
+- When a CLI sandbox uses the host's daemon socket directly, the launcher
+  asks the daemon at each launch whether you are trusted and warns if you
+  are. Home Manager no longer prints an unconditional trusted-user
+  warning. The NixOS module reads `extra-trusted-users` and the
+  `trusted-users`, `extra-trusted-users` and `sandbox` (also
+  `build-use-sandbox`, `build-use-chroot`) lines of `nix.extraOptions`,
+  and names the `include` lines it cannot read.
 - `/etc/hostname` is synthesised: the host name, as `uname -n` shows it.
 - The CLI sandboxes and their grants are a section of
   `system.build.flatnixReport` and `home.flatnixReport`.
@@ -635,8 +706,9 @@ The first release (v1). Everything below is new.
     interfaces without `org.freedesktop.portal.DynamicLauncher`, plus the
     standard `Properties`, `Introspectable` and `Peer` interfaces so that
     version discovery keeps working. It keeps `*` for the other portal
-    services (documents, Flatpak, input methods, search). Calls to the
-    DynamicLauncher interface get `AccessDenied`.
+    services (documents, input methods, search, and the Flatpak portal for
+    apps with Spawn access). Calls to the DynamicLauncher interface get
+    `AccessDenied`.
   - Without the option, a session-bus `talk` or `own` grant that covers a
     name of the portal's connection (`org.freedesktop.portal.Desktop`,
     `org.freedesktop.background.Monitor`, or a wildcard over them) is
@@ -689,9 +761,25 @@ The first release (v1). Everything below is new.
   data in `~/.var/app/<old ID>` moves to the new ID at its first launch,
   with a symlink left behind, as Flatpak does.
   Data of an installed Flatpak with the old ID is left alone.
+- The database refresh verifies Flathub's signature: `db/scrape.py` checks
+  `summary.idx` against `summary.idx.sig` with `gpgv` and Flathub's key,
+  pinned in `db/flathub.gpg`, and writes nothing unless a good signature by
+  that key matches. A summary signed before the checked-in database's is
+  refused. The subsummaries, which carry every app's permissions, are
+  checked against their sha256 in the signed `summary.idx`. The pinned
+  copy of the key expires on 2027-06-14; from then on the refresh fails
+  until the pin is updated, and a new primary key or signing subkey fails
+  it at once. The weekly workflow's `pinned-key` job fails from 60 days
+  before the expiry (`db/README.md`, "The signing key").
+- `db/update.sh --validate` cross-checks every app that was added, or whose
+  entry changed in any field or commit, with `flatpak remote-info`, on top
+  of the fixed and random sample, in a throwaway Flatpak installation that adds
+  Flathub with the pinned key. More than `--validate-max` (default 2000)
+  changed app refs fail the refresh. The refresh pull request and the
+  validation take their list of changes from the same `db/changes.py`.
 - `db/README.md` states what is verified about the downloaded Flathub
-  data: `summary.idx` is not signature-checked and the AppStream objects
-  are not checksummed.
+  data. The AppStream objects behind the desktop-ID index are not
+  checksummed yet.
 - `just check-aliases` (`db/check_aliases.py`) checks the alias table
   `lib/data/aliases.json` against Flathub (targets that are gone, end of
   life or renamed) and the locked nixpkgs (pnames, desktop files and
@@ -814,6 +902,37 @@ Hardening against hostile packages:
   `monitor` directory and `pkcs11-flatpak-<pid>` socket.
 - Key files merge repeated groups as GKeyFile does. Rewritten desktop
   files are read back and must start the launcher in every `Exec`.
+- The other launch points of a sandboxed package fail closed: KDE service
+  menus, file-manager actions, contractor files and, newly covered,
+  kglobalaccel components (`share/kglobalaccel`). Only actions whose `Exec`
+  starts the app stay, rewritten through the launcher; other actions are
+  removed and listed in `match.dropped`, and a file with no action left is
+  not exported. Each format keeps only its display and match keys, so
+  `X-KDE-ShowIfDBusCall`, `X-KDE-SubstituteUID`, `ShowIfTrue`, `ExecuteAs`
+  and kglobalaccel's default shortcuts are dropped. Every launch file of
+  the package is checked: links into other store paths, any case of the
+  suffix (`upper.DESKTOP`), every `*.desktop` and `*.protocol` file below
+  `share/kservices5` at any depth (KConfig decodes escapes there, so a file
+  is not judged by its text), and files whose action starts the program of
+  an app left unsandboxed (`enable = false`). A kglobalaccel
+  component must be named after the app ID or one of its desktop IDs
+  ([architecture.md §5.4.1](docs/architecture.md#541-export-sanitisation-flatpaks-export-rules)).
+- Links out of the store in a sandboxed package's `bin/`, `sbin/`, `etc/`,
+  `lib/` and `share/` are removed from the wrapper, at any depth and
+  resolved as the kernel resolves them: host programs would read whatever
+  is there after the build, for example a service-menu or autostart
+  directory linked to `$XDG_RUNTIME_DIR/app/<appId>`
+  ([security-tradeoffs.md §9](docs/security-tradeoffs.md#9-smaller-trade-offs)).
+- Vulkan layer and driver manifests (`share/vulkan/{implicit_layer.d,explicit_layer.d,icd.d}`,
+  `etc/xdg/vulkan`), OpenXR API layers (`share/openxr/1/api_layers`,
+  `etc/xdg/openxr`), KWin scripts and effects (`share/kwin`,
+  `share/kwin-wayland`, `share/kwin-x11`), Plasma packages
+  (`share/plasma`), Nemo actions, search helpers and extensions
+  (`share/nemo`, `share/nemo-python`, `lib/nemo`) and Cinnamon applets,
+  desklets and extensions (`share/cinnamon`) of a sandboxed package are
+  not exported, also when they are linked from a joined plugin package:
+  host programs load them from every profile
+  ([security-tradeoffs.md §9](docs/security-tradeoffs.md#9-smaller-trade-offs)).
 - User units follow systemd's own line rules and a directive allowlist.
   Drop-ins are allowed only for the group's own units (no prefix or
   type-wide drop-ins, no in-package links naming another unit's drop-in
@@ -826,12 +945,47 @@ Hardening against hostile packages:
 - CLI sandboxes: a path of `projectReadOnly` or `protectHostExecuted` that
   cannot be checked (`EACCES`) refuses the launch instead of counting as
   missing.
+- CLI sandboxes: `protectHostExecuted` also covers the repositories
+  directly below the project root (up to 32), so a tool started in a
+  directory of checkouts cannot change their git configuration and hooks.
+  Above that, none is covered and the launcher names every one of them,
+  whatever the root has. `.git/commondir` is on the default list. When the
+  sandbox exits, the launcher prints one line for each protected path that
+  was missing at launch and appeared while the tool ran, or that it can no
+  longer check, and for each new repository or `.envrc` directly below the
+  root. Names in these lines have their control characters escaped. Each
+  covered directory is a mount point, so `git mv` between two of them
+  fails with `EXDEV`
+  ([security-tradeoffs.md 8.1](docs/security-tradeoffs.md#81-the-project-is-writable-protecthostexecuted)).
 - Font, font-cache and icon directories are bound by file descriptor,
   never through a link out of the store.
 - More host-escape grants are not taken from Flathub: desktop-shell and
   compositor services, D-Bus activation, extension, Flatpak, `~/.ssh`,
   `~/.gnupg`, `~/.gitconfig` and further start-up locations. Whole
   `xdg-config` and `xdg-data` grants are reported as broad.
+- A package's own attributes no longer leave it unwrapped by themselves.
+  `flatnixWrapped` counts only for a wrapper that the same settings made
+  (same derivation and store path), or one of the module's CLI sandboxes;
+  any other element is wrapped, and both modules warn about it. A package
+  that names itself or a cycle as its `unwrapped` is wrapped instead of
+  stopping evaluation. Home Manager's `home-manager-path` and the
+  `system-path` in `services.dbus.packages` are recognised by store path,
+  and the library without the module takes only the exact name
+  `home-manager-path`. The report and the warnings show such a package
+  under its own name.
+- The builder still passes through a package with the shape of a flatnix
+  wrapper (its marker, and launch files that start a program named
+  `flatnix-run`), and it cannot tell a wrapper made elsewhere from a
+  package that ships such files. Every such package is now named in the
+  manifest and the report (`foreignWrappers`, a `CHECK`) and in the build
+  log, and `extraPackagesToWrap` wraps it, also inside another package.
+- `passthru.flatnixSkip` is still honoured, but both modules warn about
+  every package that sets it in a list their hooks wrap (with NixOS also
+  `services.dbus.packages` and `systemd.packages`), unless `exclude`
+  lists it or it is one of flatnix's own, and the report marks its row
+  `CHECK`. `extraPackagesToWrap` now overrides it. The report's
+  `Unsandboxed: desktop components` header starts with `CHECK`
+  ([security-tradeoffs.md §5.6](docs/security-tradeoffs.md#56-package-attributes-that-skip-wrapping)).
 - Spawn access is visible: the report marks every app with
   `apps.<name>.spawn = "all"` (`CHECK: Spawn access all`: it can relaunch
   itself with a `/usr` and `/app` of its choosing), and every app with
@@ -901,18 +1055,52 @@ Hardening against hostile packages:
   the grant) and `"require"` without a Wayland socket.
 - The report marks every app that shares the network and has
   `landlock = "off"` (`CHECK: landlock = off with the network`), not only
-  apps whose X11 the policy withheld. The manifest's `x11` object gains
-  `network`.
+  apps whose X11 the policy withheld, also for a conditional
+  `--share-if=network:<condition>` whose condition can hold at a launch.
+  The manifest's `x11` object gains `network`.
+- CLI sandboxes with `network` warn at each launch when no abstract-socket
+  scope applies (no Landlock, or a setuid `bwrap`) and `DISPLAY` is local:
+  the X server's abstract socket is then reachable although a CLI entry
+  has no X11 grant. Not when the entry's `landlock` (its own, or the
+  global one when that is `null`) is `"off"`; the report marks that with
+  `CHECK: landlock = off with the network`
+  ([security-tradeoffs.md 1.2](docs/security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)).
+- The CLI report marks grants with the GUI report's generic classifiers:
+  host-escape and runtime-directory grants in `permissions` or binds,
+  read-write binds into a home directory and writable home grants, user
+  namespaces together with a socket of a service that identifies its
+  clients by `/.flatpak-info`, and the SSH agent socket, each with a
+  `CHECK`
+  ([security-tradeoffs.md 8.3](docs/security-tradeoffs.md#83-other-cli-grants)).
+  The ssh-agent and `landlock = off with the network` `CHECK`s follow the
+  grants the profile gets, so `--socket=ssh-auth` and `--share=network`
+  in `permissions` are marked like `allowSshAgent` and `network`.
+  Writable home grants in `permissions` count in their absolute spellings
+  too (`/home/<user>/…`, `/root/…`, `/home`). The section is now built by
+  `flatnix-mkprofile cli-report`: `system.build.flatnixCliReport` is still
+  a text file, now the `txt` output of that derivation. It has no `.text`
+  attribute any more; its content is known only once it is built.
+- `cli.<name>.binds` refuses a `src` that is the runtime directory, in it
+  or above it (`/run`, `/run/user`, in any spelling) and `/nix`, at
+  evaluation, in the builder and in the launcher: such a bind showed
+  every host socket in the runtime directory, flatnix's own state, or
+  the Nix daemon's socket. It also refuses a `src` at, under or above a
+  path that `extraBinds` refuses (`/run/dbus`, `/run/systemd`,
+  `/run/flatpak`, `/proc`, `/nix/var`, `/tmp/.X11-unix`, so also `/tmp`),
+  and `/`, `~/` and `~/.var`; such a bind of `/tmp/.X11-unix` gave the raw
+  X11 sockets. The launcher checks a missing source before `create`
+  makes it.
 - NixOS: evaluation warns when the configured kernel is 6.12 or later and
   the last `lsm=` in `boot.kernelParams`, the one the kernel keeps, leaves
-  out `landlock`, as long as some app or CLI sandbox uses Landlock and the
-  system is not a container. Without any `lsm=` the kernel's built-in list
-  decides and nothing is said. A configured kernel older than 6.12 gets no
+  out `landlock`, as long as some app or CLI sandbox (Home Manager users'
+  included) uses Landlock and the system boots a kernel of its own (not a
+  container, not `boot.kernel.enable = false`). Without any `lsm=` the
+  kernel's built-in list decides and nothing is said. A configured kernel older than 6.12 gets no
   warning but a first report line,
   `CHECK: configured kernel <version> is older than 6.12`, and `host` in
   `report.json`; wrappers do not depend on it. Nothing switches to
-  `landlock = "require"` on its own. Home Manager cannot see the kernel;
-  the launcher's warning at each launch covers it
+  `landlock = "require"` on its own. Standalone Home Manager cannot see the
+  kernel; the launcher's warning at each launch covers it on 6.12 or later
   ([security-tradeoffs.md 1.2](docs/security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)).
 - New warnings: Home Manager inside NixOS without the NixOS module
   (Chromium fallback), and CLI sandboxes with `allowNixDaemon` when
@@ -930,6 +1118,18 @@ Hardening against hostile packages:
   ([security-tradeoffs.md 2.3](docs/security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
   Checks: unit tests in `run/wayland.rs` and `vm-wayland`, which runs a
   headless cage next to sway.
+- Apps with Spawn access `none` (the default) cannot reach Spawn at all:
+  the session-bus proxy answers `org.freedesktop.portal.Flatpak.Spawn` and
+  `SpawnSignal` with `AccessDenied`, so neither flatpak-portal's Spawn
+  handler nor `flatnix-spawn` sees their requests. The portal's `version`
+  and `supports` properties and `CreateUpdateMonitor` stay reachable. A
+  session-bus `talk` or `own` grant that covers the Flatpak portal's name
+  is lowered to `see` for these apps, and an app ID that covers it is
+  refused. Such an app now reports a D-Bus `AccessDenied` error instead of
+  exit status 125 from `flatnix-spawn`; the fix is still
+  `apps.<name>.spawn`. A grant or app ID that covers both the desktop
+  portal and the Flatpak portal gets a warning or error that names both
+  `dynamicLauncher` and `spawn`.
 - TCP X displays: at start the launcher reads the host's TCP tables and
   warns when something listens on an X11 port (6000 to 6063) and the app
   shares the network but is not granted X11, under every `x11` mode. It
@@ -948,3 +1148,57 @@ Hardening against hostile packages:
   `-listen tcp` alone and `ssh -X` as a client open no listener and do not
   warn. Home Manager cannot see these host options
   ([security-tradeoffs.md 2.2](docs/security-tradeoffs.md#22-x11-over-tcp)).
+- Compositor IPC sockets are host-escape grants: a Flathub grant of
+  Hyprland's (`xdg-run/hypr`), sway's (`xdg-run/sway-ipc.*`), niri's
+  (`xdg-run/niri.*`) or i3's (`xdg-run/i3`) socket, read-only ones
+  included, is dropped and
+  reported with the other `escapeGrantsDropped`; `apps.<name>.permissions`
+  can grant it again. Two Flathub apps grant Hyprland's. A grant you add
+  gets `CHECK: compositor IPC socket: runs programs outside any sandbox`.
+  An absolute `/var/run/user/<uid>/systemd` grant is now dropped as
+  `xdg-run/systemd` is
+  ([security-tradeoffs.md 4.3](docs/security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub)).
+- `host` and `host-root`, in any mode and from any layer, are marked
+  `CHECK: not meaningfully sandboxed` in the report instead of the broad
+  grant `NOTE`: they reach the raw session bus and the compositor,
+  PipeWire and PulseAudio sockets under `/run/host/root`, read-only too.
+  The manifest and `report.json` list them as `hostGrants`. A writable
+  `home`, `xdg-config` or `xdg-data` gets `NOTE: write access to your
+  home` ([security-tradeoffs.md 6.2](docs/security-tradeoffs.md#62-filesystemshost-and-host-root)).
+- Grants you add: `host` and `host-root` in any mode count as
+  runtime-directory grants, and absolute paths under `/home` and `/root`
+  (`--filesystem=/home/alice/.local/bin`, an `rw` `extraBinds` source) as
+  home grants, so the report marks them `CHECK`. A `host` grant you add
+  gets the one `not meaningfully sandboxed` line, not the home and
+  runtime-directory lines as well
+  ([security-tradeoffs.md 6.3](docs/security-tradeoffs.md#63-grants-you-add-writable-home-and-runtime-directory-grants)).
+- `extraBinds` refuses the sources `/`, `/run` and `/run/user` (any
+  spelling): they hold the runtime directory's `.flatpak` and
+  `.dbus-proxy` directories, which `--filesystem=host` masks and a bind
+  does not. The documentation already listed `/` as refused
+  ([configuration.md, Extra binds](docs/configuration.md#extra-binds)).
+- `fhs.enable = false` gives an evaluation warning on NixOS and in Home
+  Manager that names every FHS (`buildFHSEnv`) package in
+  `environment.systemPackages`, `users.users.*.packages` or
+  `home.packages` that it leaves unsandboxed, Steam included. Packages in `exclude` or with `flatnixSkip`
+  are not named. The documentation recommends a per-package `exclude`
+  instead ([security-tradeoffs.md 7.1](docs/security-tradeoffs.md#71-fhs-packages-their-own-sandbox-options-are-not-applied);
+  check: `eval-fhs-disabled`).
+- The FHS and Steam trade-offs are complete. 7.1 says which package
+  settings FHS mode does not read (`unshare*`, `privateTmp`,
+  `dieWithParent`, `chdirToPwd`), which nixpkgs packages are multi-arch
+  (examples),
+  why no socket-family filter holds while the 32-bit ABI is allowed, and
+  that a wrongly removed `multiarch` shows as `SIGSYS`. 7.2 lists Steam's
+  full Flathub grant set (`devel`, `multiarch`, `bluetooth`,
+  `per-app-dev-shm`, `shared=ipc`, the filesystem and bus grants), the
+  loss of Landlock's abstract-socket scope with `x11 = "flatpak"` and the
+  network, and that `steam-run` stays unsandboxed. The library advice
+  changed: a library the sandboxed Steam can write must not be used by an
+  unsandboxed Steam, because the sandboxed Steam installs games, Proton
+  and the Steam Linux Runtime into it, and that includes libraries on
+  `/mnt` and `/media`. A library under your home that only the sandboxed
+  Steam uses is granted by its folder, such as
+  `~/.local/share/Steam/steamapps`, never the whole `~/.local/share/Steam`,
+  which also holds the host's Steam client
+  ([security-tradeoffs.md 7.2](docs/security-tradeoffs.md#72-steam)).

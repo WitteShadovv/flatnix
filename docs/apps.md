@@ -203,7 +203,9 @@ Two things change in the sandbox, and nothing else:
 2. The seccomp filter is the flatnix-only `nsnomount` variant of the app's
    filter (`devel-nsnomount.bpf` for Flathub's Firefox, which has
    `features=devel`). This is Flatpak's filter without its rules for
-   `unshare`, `chroot` and `clone(CLONE_NEWUSER)`.
+   `unshare`, `chroot` and `clone(CLONE_NEWUSER)`, and with rules that
+   refuse the packet filter configuration interfaces and io_uring
+   (below).
 
 `vm-userns` checks that the `bwrap` argument list with the option is the
 same as without it, apart from `--disable-userns` and the filter file.
@@ -218,6 +220,20 @@ What the filters allow:
 | `setns` | `EPERM` | `EPERM` | `EPERM` |
 | `clone3`, the new mount API (`open_tree`, `fsopen`, `mount_setattr` and others) | `ENOSYS` | `ENOSYS` | `ENOSYS` |
 | `TIOCSTI`, `TIOCLINUX`, socket families such as `AF_PACKET`, `AF_ALG`, `AF_VSOCK` | blocked | blocked | blocked |
+| `socket(AF_NETLINK, *, NETLINK_NETFILTER)` | allowed | `EAFNOSUPPORT` | `EAFNOSUPPORT` |
+| `setsockopt` of the x_tables replace and add-counters options (iptables, ip6tables, arptables, ebtables) | allowed | `EPERM` | `EPERM` |
+| other netlink protocols (`NETLINK_ROUTE` and others), other socket options | allowed | allowed | allowed |
+| `io_uring_setup`, `io_uring_enter`, `io_uring_register` | allowed | `ENOSYS` | `ENOSYS` |
+
+With `multiarch` the `NETLINK_NETFILTER` and x_tables rows are allowed in
+every filter: like Flatpak's socket family rules, libseccomp cannot
+express them for the `socketcall()` ABI of the 32-bit architecture (i386
+or 32-bit Arm) and leaves them out. The io_uring row holds with
+`multiarch` too. seccomp does not see requests submitted through an
+io_uring ring, which can open a socket and set socket options, so the
+flatnix-only variants refuse io_uring itself; `ENOSYS` is what a kernel
+without io_uring answers, and programs fall back to ordinary system
+calls.
 
 That is what Gecko's sandbox calls. Traced in the VM:
 
@@ -250,13 +266,20 @@ What stays as it is:
 With the option the app can create user namespaces and, in them, network,
 IPC, UTS, cgroup, pid and mount namespaces. Inside its own namespaces it
 holds capabilities, so it can reach kernel code that is otherwise closed to
-it: network configuration, netfilter and more. Such code has been a
-frequent source of local privilege escalation bugs. The mount system calls
-stay blocked, so the mount code (tmpfs, overlayfs, `proc`, `pivot_root`)
-is not part of this surface.
+it: network configuration and more. Such code has been a frequent source
+of local privilege escalation bugs. The mount system calls stay blocked,
+so the mount code (tmpfs, overlayfs, `proc`, `pivot_root`) is not part of
+this surface. Packet filter configuration (nf_tables through
+`NETLINK_NETFILTER`, and the x_tables replace and add-counters socket
+options) is refused by the filter as well, directly and through io_uring.
+Gecko's sandbox uses neither: `vm-userns` checks that the content
+processes still get their own network namespaces. Routes, addresses,
+links and traffic control through `NETLINK_ROUTE` stay reachable, as do
+xfrm and the IPVS socket options.
 
 This is the same surface the browser has on a desktop without any sandbox,
-minus the mount calls and the other calls Flatpak's filter blocks. flatnix
+minus the mount calls, packet filter configuration, io_uring and the other
+calls Flatpak's filter blocks. flatnix
 itself needs unprivileged user namespaces on the host, so every
 unsandboxed process of your user can reach it already. flatnix's
 default, like Flatpak's, closes it. The surface belongs to the whole app,
@@ -613,7 +636,9 @@ security.flatnix.apps.steam = {
   Linux Runtime (pressure-vessel, needed by Proton) and for its own start-up
   check. flatnix allows relaunches only per app ([The Spawn
   portal](configuration.md#the-spawn-portal)). Without the setting, Steam's
-  `steam-runtime-check-requirements` fails. The report marks Steam with
+  `steam-runtime-check-requirements` fails: with the default access `none`
+  the D-Bus proxy refuses its Spawn calls with
+  `org.freedesktop.DBus.Error.AccessDenied`. The report marks Steam with
   `CHECK: Spawn access all (apps.<name>.spawn)`, as every app with `all`:
   a relaunch can use a `/usr` of the caller's choosing. That line is
   expected for Steam.
@@ -642,12 +667,29 @@ stop Steam with its error message before the client starts; no test covers
 this case. The report marks Steam with a `CHECK`.
 
 Steam's data lives in `~/.var/app/com.valvesoftware.Steam`, shared with a
-Flathub Steam of the same app ID. A library in `~/.local/share/Steam` is not
-visible until you move it there or grant it:
+Flathub Steam of the same app ID. Libraries on `/mnt`, `/media` and
+`/run/media` are visible and writable. A library under your home is not
+visible until you move it or grant its folder:
 
 ```nix
-security.flatnix.apps.steam.permissions = [ "--filesystem=~/.local/share/Steam" ];
+security.flatnix.apps.steam.permissions = [ "--filesystem=~/.local/share/Steam/steamapps" ];
 ```
+
+A library holds programs: games, Proton, the Steam Linux Runtime and the
+Wine prefixes, which the sandboxed Steam installs and updates. Share a
+library only if no unsandboxed Steam uses it and you do not start programs
+from it with `steam-run`; otherwise the sandbox can change programs that
+then run outside it. That holds for a library on `/mnt` or `/media` too:
+remove that grant (`--nofilesystem=/mnt`) if an unsandboxed Steam keeps
+its library there. The `steamapps` grant above has less risk than a grant
+of the whole `~/.local/share/Steam`, which also holds the host's Steam
+client, but it is safe only for a library no unsandboxed Steam uses. Using
+a host library through the `steamapps` grant is not tested.
+
+Besides the two settings, Flathub's entry gives Steam the `devel` and
+`multiarch` seccomp features, all devices, SysV IPC shared with the host
+and several D-Bus names. `steam-run`, which `programs.steam` also
+installs, stays unsandboxed (a built-in exclude).
 
 More than one game per Steam session needs bubblewrap 0.12 or later
 (nixpkgs 26.05 and newer): each game container then gets its own loader
@@ -734,12 +776,21 @@ inside its own sandbox.
   `extraPreBwrapCmds`) are not applied: a package does not pick its own
   sandbox grants. The report lists every one with a `CHECK`, and
   `apps.<name>.extraBinds` or `permissions` grant what is needed.
+- The package's `unshare*`, `privateTmp`, `dieWithParent` and
+  `chdirToPwd` settings are not read: flatnix's own namespaces, per-app
+  `/tmp` and working-directory rules apply, and the network comes from the
+  app's profile.
 - Each launcher of a package runs its own `runScript`. One whose program
   cannot be told apart fails the build.
 
 The other game launchers stay in the built-in excludes until each has its
 own VM test; `extraPackagesToWrap` sandboxes one anyway.
-`fhs.enable = false` passes every FHS package through unsandboxed instead.
+
+If one FHS package does not work in FHS mode, add only that package to
+`security.flatnix.exclude`. `fhs.enable = false` passes every FHS package
+through unsandboxed, Steam included; the modules then warn at evaluation
+and name each one in `environment.systemPackages`,
+`users.users.*.packages` and `home.packages`.
 
 [Security trade-offs 7.1](security-tradeoffs.md#71-fhs-packages-their-own-sandbox-options-are-not-applied)
 and [1.3](security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)

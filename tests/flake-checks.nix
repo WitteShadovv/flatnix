@@ -263,7 +263,13 @@ in
   inherit (p) flathub-db;
   db-units =
     pkgs.runCommand "flatnix-db-units"
-      { nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.pygobject3 ])) ]; }
+      {
+        nativeBuildInputs = [
+          (pkgs.python3.withPackages (ps: [ ps.pygobject3 ]))
+          # test_provenance.py: throwaway keys (gpg) and the scraper's gpgv
+          pkgs.gnupg
+        ];
+      }
       ''
         cp -r ${
           lib.fileset.toSource {
@@ -272,7 +278,12 @@ in
               (root + "/db/scrape.py")
               (root + "/db/gvariant.py")
               (root + "/db/check_aliases.py")
+              (root + "/db/changes.py")
+              (root + "/db/update.sh")
+              (root + "/db/flathub.gpg")
               (root + "/db/tests/test_units.py")
+              (root + "/db/tests/test_provenance.py")
+              (root + "/db/tests/validate.py")
               (root + "/db/tests/check_glib.py")
               (root + "/db/tests/fixtures")
               (root + "/db/tests/test_check_aliases.py")
@@ -291,6 +302,9 @@ in
         # db/check_aliases.py (lib/data/aliases.json against Flathub and
         # nixpkgs), with fixtures and no network
         python3 -I -B db/tests/test_check_aliases.py 2>&1 | tee -a $out
+        # the summary's signature (throwaway keys and Flathub's pinned one),
+        # the change set and update.sh --validate (offline)
+        python3 -I -B db/tests/test_provenance.py 2>&1 | tee -a $out
       '';
   # Cross-file consistency of the vendored DB and the curated lib/data.
   db-consistency =
@@ -553,14 +567,80 @@ in
   # The aggregated informational warning (eval-time app IDs only).
   eval-broad-grants =
     let
-      on = broadWarnings (broad { });
-      revoked = broadWarnings (broad {
+      base = broad { };
+      on = broadWarnings base;
+      revokedSys = broad {
         security.flatnix.apps.gimp.permissions = [ "--nofilesystem=host" ];
-      });
+      };
+      revoked = broadWarnings revokedSys;
       replaced = broadWarnings (broad {
         security.flatnix.apps."org.gimp.GIMP".replacePermissions = true;
       });
+      # broadGrantsCheck (docs/security-tradeoffs.md 4.2; the build-time
+      # check itself is lib-tests broad-grants-check): the default adds
+      # nothing to a wrapper's spec, and the option and the app-ID-keyed
+      # acknowledgement reach every wrapper's spec, since app IDs are
+      # resolved at build time
+      specOf = sys: n: (byName sys n).flatnixSpec;
+      offSys = broad { security.flatnix.broadGrantsCheck = "off"; };
+      checked = broad {
+        security.flatnix = {
+          broadGrantsCheck = "error";
+          apps."org.gimp.GIMP".acknowledgedBroadGrants = [ "host" ];
+        };
+      };
+      # the library's function forms (docs/interfaces.md 4) take both as
+      # arguments
+      fl = self.lib.${system};
+      fnArgs = {
+        package = pkgs.gimp;
+        broadGrantsCheck = "error";
+        acknowledgedBroadGrants = [ "host" ];
+      };
+      fnSpecs = {
+        wrapPackage = (fl.wrapPackage fnArgs).flatnixSpec;
+        mkProfile = (fl.mkProfile fnArgs).flatnix;
+      };
+      fnDefaults = {
+        wrapPackage = (fl.wrapPackage { package = pkgs.gimp; }).flatnixSpec;
+        mkProfile = (fl.mkProfile { package = pkgs.gimp; }).flatnix;
+      };
+      fnWrong = lib.attrNames (
+        lib.filterAttrs (
+          _: spec:
+          spec.broadGrantsCheck or null != "error"
+          || spec.overrides.gimp.acknowledgedBroadGrants or null != [ "host" ]
+        ) fnSpecs
+      );
+      fnDefaultWrong = lib.attrNames (
+        lib.filterAttrs (
+          _: spec: spec ? broadGrantsCheck || (spec.overrides.gimp or { }) ? acknowledgedBroadGrants
+        ) fnDefaults
+      );
     in
+    assert lib.assertMsg (fnWrong == [ ])
+      "eval-broad-grants: broadGrantsCheck or acknowledgedBroadGrants does not reach the spec of ${toString fnWrong}";
+    assert lib.assertMsg (
+      fnDefaultWrong == [ ]
+    ) "eval-broad-grants: the default changes the spec of ${toString fnDefaultWrong}";
+    assert lib.assertMsg (
+      !((specOf base "gimp") ? broadGrantsCheck)
+      && !((specOf revokedSys "gimp").overrides.gimp ? acknowledgedBroadGrants)
+    ) "eval-broad-grants: the default changes the wrapper spec";
+    assert lib.assertMsg (
+      (byName offSys "gimp").drvPath == (byName base "gimp").drvPath
+    ) "eval-broad-grants: broadGrantsCheck = \"off\" rebuilds the wrapper";
+    assert lib.assertMsg (
+      (specOf checked "gimp").broadGrantsCheck == "error"
+      && (specOf checked "swayimg").broadGrantsCheck == "error"
+    ) "eval-broad-grants: broadGrantsCheck does not reach the spec";
+    assert lib.assertMsg (
+      (specOf checked "swayimg").overrides."org.gimp.GIMP".acknowledgedBroadGrants == [ "host" ]
+    ) "eval-broad-grants: acknowledgedBroadGrants does not reach the spec";
+    # an acknowledged grant is not warned about either
+    assert lib.assertMsg (
+      broadWarnings checked == [ ]
+    ) "eval-broad-grants: acknowledged grant still warned: ${toString (broadWarnings checked)}";
     assert lib.assertMsg (
       builtins.length on == 1
     ) "eval-broad-grants: expected one warning, got ${toString on}";
@@ -899,7 +979,96 @@ in
           };
         }
       );
+      # global off, and the one apps entry off as well
+      appOff = host (
+        { lib, ... }:
+        {
+          security = {
+            lsm = lib.mkForce [ "yama" ];
+            flatnix.landlock = "off";
+            flatnix.apps.swayimg.landlock = "off";
+          };
+        }
+      );
+      # cli sandboxes only (enable = false) use Landlock too
+      cliOnly = host (
+        { lib, pkgs, ... }:
+        {
+          security = {
+            lsm = lib.mkForce [ "yama" ];
+            flatnix.enable = lib.mkForce false;
+            flatnix.cli.tool.package = pkgs.writeShellScriptBin "flatnix-lsm-tool" "echo tool";
+          };
+        }
+      );
+      # global off, one cli entry still uses Landlock
+      oneCli = host (
+        { lib, pkgs, ... }:
+        {
+          security = {
+            lsm = lib.mkForce [ "yama" ];
+            flatnix.landlock = "off";
+            flatnix.cli.tool = {
+              package = pkgs.writeShellScriptBin "flatnix-lsm-tool" "echo tool";
+              network = true;
+              landlock = "require";
+            };
+          };
+        }
+      );
+      # cli sandboxes only, every one with landlock = off: the global
+      # `auto` reaches no sandbox
+      cliAllOff = host (
+        { lib, pkgs, ... }:
+        {
+          security = {
+            lsm = lib.mkForce [ "yama" ];
+            flatnix = {
+              enable = lib.mkForce false;
+              cli.tool = {
+                package = pkgs.writeShellScriptBin "flatnix-lsm-tool" "echo tool";
+                landlock = "off";
+              };
+              # a disabled entry does not count
+              cli.unused = {
+                enable = false;
+                package = pkgs.writeShellScriptBin "flatnix-lsm-unused" "echo unused";
+              };
+            };
+          };
+        }
+      );
+      # the kernel strips quotes around a parameter's value
+      quoted =
+        list:
+        host (
+          { lib, ... }:
+          {
+            boot.kernelParams = lib.mkAfter [ "lsm=\"${list}\"" ];
+          }
+        );
       lts = host ({ pkgs, ... }: { boot.kernelPackages = pkgs.linuxPackages_6_6; });
+      # 6.6 has no IPC scopes to lose: no warning about lsm=, the report
+      # flag only
+      ltsNoLandlock = host (
+        { lib, pkgs, ... }:
+        {
+          boot.kernelPackages = pkgs.linuxPackages_6_6;
+          security.lsm = lib.mkForce [ "yama" ];
+        }
+      );
+      # no kernel of its own (systemd-like containers)
+      noKernel = host (
+        { lib, pkgs, ... }:
+        {
+          boot = {
+            kernel.enable = false;
+            initrd.enable = false;
+            kernelPackages = pkgs.linuxPackages_6_6;
+          };
+          security.lsm = lib.mkForce [ "yama" ];
+        }
+      );
       ltsOff = host (
         { pkgs, ... }:
         {
@@ -933,6 +1102,12 @@ in
     assert quiet "security.lsm = mkForce [ ]" noLsm;
     assert quiet "landlock = off everywhere" allOff;
     assert warns "one app with landlock = require" oneApp;
+    assert quiet "landlock = off and apps.swayimg.landlock = off" appOff;
+    assert warns "cli sandboxes only" cliOnly;
+    assert warns "global landlock = off, one cli entry with landlock = require" oneCli;
+    assert quiet "cli sandboxes only, each with landlock = off" cliAllOff;
+    assert warns "a quoted lsm= without landlock" (quoted "yama,bpf");
+    assert quiet "a quoted lsm= with landlock" (quoted "yama,landlock");
     assert lib.assertMsg (lib.versionOlder ltsVersion "6.12")
       "eval-landlock-kernel: linuxPackages_6_6 is ${ltsVersion}";
     assert lib.assertMsg (
@@ -942,6 +1117,9 @@ in
       oldKernel lts == ltsVersion
     ) "eval-landlock-kernel: 6.6: report flag ${toString (oldKernel lts)}";
     assert quiet "6.6 with landlock = off" ltsOff;
+    assert lib.assertMsg (warned ltsNoLandlock == [ ] && oldKernel ltsNoLandlock == ltsVersion)
+      "eval-landlock-kernel: 6.6 with security.lsm without landlock: ${toString (warned ltsNoLandlock)} / ${toString (oldKernel ltsNoLandlock)}";
+    assert quiet "boot.kernel.enable = false" noKernel;
     assert quiet "a container" container;
     # report-only: the kernel never changes a wrapper
     assert lib.assertMsg (
@@ -975,8 +1153,15 @@ in
               package = tool;
               network = true;
             };
+            # the default: the tool is an untrusted client (a proxy), so a
+            # trusted user is no warning
             dev = {
               allowNixDaemon = true;
+            };
+            # the daemon with the user's own trust
+            devi = {
+              allowNixDaemon = true;
+              nixDaemonTrust = "inherit";
             };
             # the built-in protection turned off: no warning (the report
             # flags it)
@@ -987,6 +1172,56 @@ in
         nix.settings.trusted-users = [
           "root"
           "alice"
+        ];
+      };
+      devWrapper = lib.findFirst (
+        x: (x.flatnixCli.name or null) == "dev"
+      ) null c.environment.systemPackages;
+      deviWrapper = lib.findFirst (
+        x: (x.flatnixCli.name or null) == "devi"
+      ) null c.environment.systemPackages;
+      # allowNixDaemon with nixDaemonTrust = "inherit": who is trusted, from
+      # every setting the module can read (nix.settings and nix.extraOptions)
+      trustWarnings =
+        nixCfg:
+        lib.filter (lib.hasInfix "trusted")
+          (mkSystem {
+            security.flatnix = {
+              enable = true;
+              cli.d = {
+                allowNixDaemon = true;
+                nixDaemonTrust = "inherit";
+              };
+            };
+            nix = nixCfg;
+          }).config.warnings;
+      # the same with the default trust: never a trusted-user warning
+      untrustedWarnings =
+        nixCfg:
+        lib.filter (lib.hasInfix "trusted-users")
+          (mkSystem {
+            security.flatnix = {
+              enable = true;
+              cli.d.allowNixDaemon = true;
+            };
+            nix = nixCfg;
+          }).config.warnings;
+      extraOptionWarnings =
+        text:
+        lib.filter (lib.hasPrefix "security.flatnix.cli")
+          (mkSystem {
+            security.flatnix = {
+              enable = true;
+              cli.d.allowNixDaemon = true;
+            };
+            nix.extraOptions = text;
+          }).config.warnings;
+      hmDaemon = lib.evalModules {
+        specialArgs = { inherit pkgs; };
+        modules = [
+          self.homeManagerModules.default
+          hmStubOptions
+          { security.flatnix.cli.d.allowNixDaemon = true; }
         ];
       };
       c = sys.config;
@@ -1010,6 +1245,9 @@ in
         ];
       };
       hmNames = map lib.getName hmCli.config.home.packages;
+      # with the hooks on, the module's own cli wrapper is left alone
+      # (compared by store path, security-tradeoffs.md 5.6)
+      hmCliOn = hmCli.extendModules { modules = [ { security.flatnix.enable = true; } ]; };
       cliLabel = "cli sandboxes (security.flatnix.cli)";
       # security.flatnix.cliShell.default must name an enabled entry
       shellFailed =
@@ -1036,9 +1274,12 @@ in
             };
             nix.settings.sandbox = v;
           }).config.warnings;
+      # the report's entries as the module hands them to its builder
+      reportEntries = s: s.config.system.build.flatnixCliReport.flatnix.entries;
+      grantsIn = s: n: (lib.findFirst (x: x.name == n) { grants = [ ]; } (reportEntries s)).grants;
       # nixStore = "all" alone (no daemon) is flagged in the report
-      storeAllReport =
-        (mkSystem {
+      storeAllReport = lib.concatStringsSep ", " (
+        grantsIn (mkSystem {
           security.flatnix = {
             enable = true;
             cli.s = {
@@ -1046,20 +1287,186 @@ in
               nixStore = "all";
             };
           };
-        }).config.system.build.flatnixCliReport.text;
+        }) "s"
+      );
+      # cli.<name>.landlock (null: the global value) reaches the wrapper's
+      # profile options and the report builder, which marks ssh-agent and
+      # landlock = "off" with the network from the merged grants and hands
+      # permissions and binds to the classifiers (lib/mkprofile wrapcli.py
+      # report_checks; test_report_checks_from_merged_grants)
+      llSys =
+        global:
+        mkSystem {
+          security.flatnix = {
+            enable = true;
+            landlock = global;
+            cli = {
+              req = {
+                package = tool;
+                network = true;
+                landlock = "require";
+                allowSshAgent = true;
+              };
+              dflt = {
+                package = tool;
+                network = true;
+              };
+              offnet = {
+                package = tool;
+                network = true;
+                landlock = "off";
+                permissions = [ "--filesystem=xdg-run/pipewire-0" ];
+                binds = [
+                  {
+                    src = "~/x";
+                    mode = "rw";
+                  }
+                ];
+              };
+              offlocal = {
+                package = tool;
+                landlock = "off";
+              };
+              userns = {
+                package = tool;
+                allowUserNamespaces = true;
+                permissions = [ "--socket=pulseaudio" ];
+              };
+            };
+          };
+        };
+      llOf =
+        s: n:
+        (lib.findFirst (x: (x.flatnixCli.name or null) == n) null s.config.environment.systemPackages)
+        .flatnix.profileDefaults.options.landlock;
+      llAuto = llSys "auto";
+      llOff = llSys "off";
+      specOf = s: n: (lib.findFirst (x: x.name == n) null (reportEntries s)).spec;
+      # a bind source the module refuses: the runtime directory, in it or
+      # above it, /nix (above Nix's state), the extraBinds sysSecret paths
+      # at, under or above them, /, the whole home and ~/.var
+      srcRefused =
+        src:
+        !(builtins.tryEval (
+          builtins.deepSeq
+            (mkSystem {
+              security.flatnix.cli.x = {
+                package = tool;
+                binds = [
+                  {
+                    inherit src;
+                    dest = "/hostrun";
+                  }
+                ];
+              };
+            }).config.security.flatnix.cli.x.binds
+            true
+        )).success;
     in
     assert lib.assertMsg (
       wrapper != null && wrapper.flatnixWrapped && wrapper.meta.priority < 5
     ) "eval-cli: no hiPrio wrapper for cli.tool";
+    assert lib.assertMsg (lib.any (
+      x: (x.flatnixCli.name or null) == "tool"
+    ) hmCliOn.config.home.packages) "eval-cli: Home Manager wraps its cli.tool wrapper again";
     assert lib.assertMsg (shell != null) "eval-cli: flatnix-shell is not installed";
     assert lib.assertMsg (builtins.length cliWarnings == 3)
       "eval-cli: want 3 cli warnings (daemon, offline daemon, trusted users), got ${toString cliWarnings}";
-    # protectHostExecuted: the documented default, not a warning
+    # docs/cli-sandbox.md 5.9: the trusted-user warning names the entries
+    # with nixDaemonTrust = "inherit" only; the default entry goes through
+    # the untrusted proxy
+    assert lib.assertMsg
+      (
+        let
+          w = lib.filter (lib.hasInfix "trusted-users") cliWarnings;
+        in
+        builtins.length w == 1
+        && lib.hasInfix "devi" (builtins.head w)
+        && !(lib.hasInfix "dev," (builtins.head w))
+      )
+      "eval-cli: the trusted-user warning does not name exactly the inherit entry: ${toString cliWarnings}";
     assert lib.assertMsg (
-      c.security.flatnix.cli.tool.protectHostExecuted == import ../lib/cli-host-executed.nix
-      && builtins.elem ".git/hooks" c.security.flatnix.cli.tool.protectHostExecuted
-      && builtins.elem ".envrc" c.security.flatnix.cli.tool.protectHostExecuted
-    ) "eval-cli: protectHostExecuted does not default to lib/cli-host-executed.nix";
+      devWrapper.flatnix.cli.nixDaemonTrust == "untrusted"
+      && lib.hasSuffix "/bin/nix" devWrapper.flatnix.cli.nixDaemonNix
+      && deviWrapper.flatnix.cli.nixDaemonTrust == "inherit"
+    ) "eval-cli: the wrappers do not carry nixDaemonTrust and the Nix of the proxy";
+    assert lib.assertMsg (
+      trustWarnings { settings.extra-trusted-users = [ "bob" ]; } != [ ]
+      && lib.hasInfix "bob" (
+        builtins.head (trustWarnings {
+          settings.extra-trusted-users = [ "bob" ];
+        })
+      )
+    ) "eval-cli: nix.settings.extra-trusted-users is not inspected";
+    assert lib.assertMsg (
+      lib.hasInfix "carol" (
+        toString (trustWarnings {
+          extraOptions = "trusted-users = root carol # x";
+        })
+      )
+      && lib.hasInfix "dave" (
+        toString (trustWarnings {
+          extraOptions = "  extra-trusted-users =  dave\n";
+        })
+      )
+    ) "eval-cli: trusted users in nix.extraOptions are not inspected";
+    assert lib.assertMsg (
+      trustWarnings { } == [ ] && trustWarnings { extraOptions = "trusted-users = root"; } == [ ]
+    ) "eval-cli: a trusted-user warning without a trusted user";
+    # a trusted-users line in nix.extraOptions replaces the list, as in Nix
+    assert lib.assertMsg (
+      trustWarnings {
+        settings.trusted-users = [ "alice" ];
+        extraOptions = "trusted-users = root";
+      } == [ ]
+    ) "eval-cli: a trusted-users line in nix.extraOptions does not replace nix.settings.trusted-users";
+    assert lib.assertMsg (
+      untrustedWarnings {
+        settings.trusted-users = [
+          "root"
+          "alice"
+        ];
+      } == [ ]
+      && untrustedWarnings { extraOptions = "extra-trusted-users = alice"; } == [ ]
+    ) "eval-cli: the default (untrusted) trust warns about trusted users";
+    assert lib.assertMsg (lib.any (lib.hasInfix "nix.settings.sandbox is false") (
+      extraOptionWarnings "sandbox = false"
+    )) "eval-cli: sandbox = false in nix.extraOptions does not warn";
+    # Nix's other names of `sandbox`
+    assert lib.assertMsg (
+      lib.any (lib.hasInfix "nix.settings.sandbox is false") (
+        extraOptionWarnings "build-use-sandbox = false"
+      )
+      && lib.any (lib.hasInfix ''nix.settings.sandbox is "relaxed"'') (
+        extraOptionWarnings "build-use-chroot = relaxed"
+      )
+      && extraOptionWarnings "build-use-sandbox = false\nsandbox = true" == extraOptionWarnings ""
+    ) "eval-cli: build-use-sandbox or build-use-chroot in nix.extraOptions is not read as sandbox";
+    assert lib.assertMsg (lib.any (lib.hasInfix "not inspected") (
+      extraOptionWarnings "!include /etc/nix/extra.conf"
+    )) "eval-cli: an include in nix.extraOptions is not reported as not inspected";
+    assert lib.assertMsg (
+      extraOptionWarnings "sandbox = true\nkeep-outputs = true" == extraOptionWarnings ""
+    ) "eval-cli: harmless nix.extraOptions warn";
+    # Home Manager cannot see the daemon's settings: the launcher asks the
+    # daemon at each launch instead of an unconditional warning
+    assert lib.assertMsg (
+      !(lib.any (lib.hasInfix "trusted-users") hmDaemon.config.warnings)
+    ) "eval-cli: Home Manager still warns about trusted users unconditionally";
+    # protectHostExecuted: the documented default, not a warning
+    assert lib.assertMsg
+      (
+        c.security.flatnix.cli.tool.protectHostExecuted == import ../lib/cli-host-executed.nix
+        && lib.all (p: builtins.elem p c.security.flatnix.cli.tool.protectHostExecuted) [
+          ".git/config"
+          ".git/config.worktree"
+          ".git/hooks"
+          ".git/commondir"
+          ".envrc"
+          ".direnv"
+        ]
+      )
+      "eval-cli: protectHostExecuted does not default to lib/cli-host-executed.nix with its documented entries";
     assert lib.assertMsg (
       c.security.flatnix.cli.open.protectHostExecuted == [ ]
     ) "eval-cli: protectHostExecuted = [ ] is not honoured";
@@ -1092,8 +1499,107 @@ in
     assert lib.assertMsg (
       sandboxWarnings true == [ ]
     ) "eval-cli: allowNixDaemon with nix.settings.sandbox = true warns";
+    # the report does not promise the proxy: the build falls back to the
+    # direct socket when the entry's Nix cannot run it
+    assert lib.assertMsg
+      (
+        lib.elem "CHECK: nix-daemon (untrusted client if Nix supports it)" (grantsIn sys "dev")
+        && lib.elem "CHECK: nix-daemon with your own Nix trust" (grantsIn sys "devi")
+      )
+      "eval-cli: the report's nix-daemon labels: dev ${builtins.toJSON (grantsIn sys "dev")}, devi ${builtins.toJSON (grantsIn sys "devi")}";
     assert lib.assertMsg (lib.hasInfix "CHECK: whole /nix/store" storeAllReport)
       "eval-cli: nixStore = \"all\" without the daemon is not flagged in the report: ${storeAllReport}";
+    assert lib.assertMsg (
+      map (llOf llAuto) [
+        "req"
+        "dflt"
+        "offnet"
+      ] == [
+        "require"
+        "auto"
+        "off"
+      ]
+      && llOf llOff "dflt" == "off"
+      && llOf llOff "req" == "require"
+    ) "eval-cli: cli.<name>.landlock does not reach the profile (or null is not the global value)";
+    assert lib.assertMsg
+      (
+        map (n: (specOf llAuto n).options.landlock) [
+          "req"
+          "dflt"
+          "offnet"
+          "offlocal"
+        ] == [
+          "require"
+          "auto"
+          "off"
+          "off"
+        ]
+        && (specOf llOff "dflt").options.landlock == "off"
+        && (specOf llAuto "dflt").network
+        && !(specOf llAuto "offlocal").network
+      )
+      "eval-cli: the report builder does not get the entry's landlock (null: the global value) and network";
+    assert lib.assertMsg (
+      (specOf llAuto "req").allowSshAgent && !(specOf llAuto "dflt").allowSshAgent
+    ) "eval-cli: the report builder does not get allowSshAgent";
+    assert lib.assertMsg (
+      specOf llAuto "offnet" == {
+        name = "offnet";
+        permissions = [ "--filesystem=xdg-run/pipewire-0" ];
+        network = true;
+        allowSshAgent = false;
+        allowUserNamespaces = false;
+        options.landlock = "off";
+        cli.binds = [
+          {
+            src = "~/x";
+            mode = "rw";
+          }
+        ];
+      }
+    ) "eval-cli: the report builder does not get the entry's permissions and binds";
+    assert lib.assertMsg (specOf llAuto "userns").allowUserNamespaces
+      "eval-cli: the report builder does not get allowUserNamespaces";
+    assert lib.assertMsg (lib.all srcRefused [
+      "/run"
+      "/run/user"
+      "/var/run"
+      "/var/run/user"
+      "/run/user/1000"
+      "/run/user/1000/bus"
+      "$XDG_RUNTIME_DIR/bus"
+      "/nix"
+    ]) "eval-cli: a bind of the runtime directory, above it or of /nix is accepted";
+    assert lib.assertMsg
+      (lib.all srcRefused [
+        "/"
+        "~/"
+        "~/.var"
+        "~/.var/cli/other"
+        "/run/dbus"
+        "/var/run/dbus/system_bus_socket"
+        "/run/systemd/private"
+        "/run/flatpak"
+        "/proc"
+        "/nix/var"
+        "/nix/var/nix/daemon-socket/socket"
+        "/tmp"
+        "/tmp/.X11-unix"
+        "/tmp/.X11-unix/X0"
+      ])
+      "eval-cli: a cli bind source that extraBinds refuses (sysSecret), /, the home or ~/.var is accepted";
+    assert lib.assertMsg (
+      !(lib.any srcRefused [
+        "/run/media"
+        "/srv/run"
+        "/nix/store"
+        "/tmp/work"
+        "/srv/proc"
+        "~/.varx"
+        "~/x"
+      ])
+    ) "eval-cli: a bind source next to a refused one is refused";
     assert lib.assertMsg (
       bad { x.programs = [ "a" ]; } != [ ]
     ) "eval-cli: programs without a package is accepted";
@@ -1995,21 +2501,42 @@ in
     '';
 
   # A writable home grant from apps.<name>.permissions is a report CHECK
-  # (docs/configuration.md, "Sharing data with unsandboxed programs"); a
-  # read-only one, one outside the home directory and Flathub's own grants are
-  # not. A runtime-directory grant (host sockets) is a CHECK of its own,
-  # read-only too: connect() works through a read-only bind.
+  # (docs/configuration.md, "Sharing data with unsandboxed programs"),
+  # absolute /home/... spellings and rw extraBinds included; a read-only one,
+  # one outside the home directory and Flathub's own grants are not. A
+  # runtime-directory grant (host sockets) is a CHECK of its own, read-only
+  # too: connect() works through a read-only bind. host-root:ro carries the
+  # runtime directory under /run/host/root (security-tradeoffs.md 6.2, 6.3):
+  # it is listed as one, and its row gets the host CHECK in place of the
+  # runtime-directory line. A compositor IPC socket gets its own CHECK.
   report-user-home-grants =
     let
       sys = mkSystem {
         security.flatnix = {
           enable = true;
-          apps.swayimg.permissions = [
-            "--filesystem=~/.local/share/example:create"
-            "--filesystem=xdg-pictures:ro"
-            "--filesystem=/srv/example"
-            "--filesystem=xdg-run/example:ro"
-          ];
+          apps.swayimg = {
+            permissions = [
+              "--filesystem=~/.local/share/example:create"
+              "--filesystem=xdg-pictures:ro"
+              "--filesystem=/srv/example"
+              "--filesystem=xdg-run/example:ro"
+              "--filesystem=/home/alice/.local/bin"
+              "--filesystem=/homework"
+              "--filesystem=/home/alice/notes:ro"
+              "--filesystem=host-root:ro"
+              "--filesystem=xdg-run/hypr"
+            ];
+            extraBinds = [
+              {
+                src = "/home/alice/x";
+                mode = "rw";
+              }
+              {
+                src = "/home/alice/y";
+                mode = "ro";
+              }
+            ];
+          };
         };
       };
       r = sys.config.system.build.flatnixReport;
@@ -2017,24 +2544,39 @@ in
     pkgs.runCommand "flatnix-report-user-home-grants-test" { nativeBuildInputs = [ pkgs.python3 ]; } ''
       cat ${r}/report.txt
       [ "$(grep -c 'CHECK: writable home grant' ${r}/report.txt)" = 1 ]
-      grep 'CHECK: writable home grant added by apps.swayimg.permissions (~/.local/share/example:create)' \
+      grep 'CHECK: writable home grant added by apps.swayimg.extraBinds (/home/alice/x); apps.swayimg.permissions (~/.local/share/example:create /home/alice/.local/bin)' \
         ${r}/report.txt | grep -q org.flatnix.swayimg
       [ "$(grep -c 'CHECK: runtime-directory grant' ${r}/report.txt)" = 1 ]
       grep 'CHECK: runtime-directory grant added by apps.swayimg.permissions (xdg-run/example:ro)' \
         ${r}/report.txt | grep -q org.flatnix.swayimg
+      [ "$(grep -c 'CHECK: compositor IPC socket: runs programs outside any sandbox' ${r}/report.txt)" = 1 ]
+      grep 'CHECK: compositor IPC socket: runs programs outside any sandbox; added by apps.swayimg.permissions (xdg-run/hypr)' \
+        ${r}/report.txt | grep -q org.flatnix.swayimg
+      [ "$(grep -c 'CHECK: not meaningfully sandboxed' ${r}/report.txt)" = 1 ]
+      grep 'CHECK: not meaningfully sandboxed: host-root:ro reaches the raw session bus' \
+        ${r}/report.txt | grep -q org.flatnix.swayimg
       python3 -I - ${r}/report.json <<'PY'
       import json, sys
       rep = json.load(open(sys.argv[1]))
+      opt = "apps.swayimg.permissions"
       u = rep["userHomeGrants"]
       assert [x["appId"] for x in u] == ["org.flatnix.swayimg"], u
       assert u[0]["grants"] == [
-          {"grant": "~/.local/share/example:create", "option": "apps.swayimg.permissions"}
+          {"grant": "~/.local/share/example:create", "option": opt},
+          {"grant": "/home/alice/.local/bin", "option": opt},
+          {"grant": "/home/alice/x", "option": "apps.swayimg.extraBinds"},
       ], u
       d = rep["runtimeDirGrants"]
       assert [x["appId"] for x in d] == ["org.flatnix.swayimg"], d
       assert d[0]["grants"] == [
-          {"grant": "xdg-run/example:ro", "option": "apps.swayimg.permissions"}
+          {"grant": "xdg-run/example:ro", "option": opt},
+          {"grant": "host-root:ro", "option": opt},
+          {"grant": "xdg-run/hypr", "option": opt},
       ], d
+      g = [g for p in rep["packages"] for g in p.get("groups") or []]
+      assert [x.get("hostGrants") for x in g if x.get("appId") == "org.flatnix.swayimg"] == [
+          ["host-root:ro"]
+      ], g
       PY
       touch $out
     '';

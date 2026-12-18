@@ -17,7 +17,8 @@
 #                               homeManager.enable = false, no portal, an
 #                               HM user unit started by store path; a NixOS
 #                               `apps` key matching only home.packages is
-#                               not reported as unmatched.
+#                               not reported as unmatched; a Home Manager
+#                               user's Landlock counts for the lsm= warning.
 {
   pkgs,
   self,
@@ -90,6 +91,10 @@ let
       true
     ]
     [
+      [ "broadGrantsCheck" ]
+      "error"
+    ]
+    [
       [ "databaseMaxAgeDays" ]
       30
     ]
@@ -124,6 +129,13 @@ let
         "readOnlyRoot"
       ]
       false
+    ]
+    [
+      [
+        "hardening"
+        "ioUring"
+      ]
+      "deny"
     ]
     [
       [
@@ -318,6 +330,27 @@ let
       };
     };
   rawWarning = "systemd.user.services.x.Service.ExecStart -> flameshot";
+
+  # docs/security-tradeoffs.md 1.2: a real host whose lsm= leaves out
+  # Landlock, flatnix only in Home Manager (the NixOS side off)
+  hmLandlock =
+    extra:
+    nixosWith (
+      { lib, ... }:
+      {
+        imports = [ extra ];
+        boot.isContainer = lib.mkForce false;
+        boot.loader.grub.enable = false;
+        fileSystems."/" = {
+          device = "/dev/vda";
+          fsType = "ext4";
+        };
+        security.lsm = lib.mkForce [ "yama" ];
+        security.flatnix.enable = false;
+        home-manager.users.alice.security.flatnix.enable = true;
+      }
+    );
+  lsmWarning = "security.flatnix: the configured kernel";
 in
 {
   eval-home-manager-inherit =
@@ -385,5 +418,28 @@ in
         && count rawWarning (alice (rawUnit "/run/current-system/sw/bin/true")).warnings == 0
       )
       "eval-home-manager-guards: an HM user unit started by store path: ${toString (alice (rawUnit "${pkgs.flameshot}/bin/flameshot")).warnings}";
+    assert lib.assertMsg
+      (
+        count lsmWarning (hmLandlock { }).config.warnings == 1
+        &&
+          count lsmWarning
+            (hmLandlock { home-manager.users.alice.security.flatnix.landlock = "off"; }).config.warnings == 0
+        # a user's cli entry with its own landlock = require counts
+        &&
+          count lsmWarning
+            (hmLandlock {
+              home-manager.users.alice.security.flatnix = {
+                landlock = "off";
+                cli.tool = {
+                  package = pkgs.writeShellScriptBin "flatnix-hm-lsm-tool" "echo tool";
+                  network = true;
+                  landlock = "require";
+                };
+              };
+            }).config.warnings == 1
+      )
+      "eval-home-manager-guards: Home Manager Landlock and lsm=: ${
+        toString (hmLandlock { }).config.warnings
+      }";
     evalCheck "eval-home-manager-guards" (toString hmOff.config.warnings);
 }

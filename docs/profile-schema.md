@@ -249,6 +249,10 @@ file `<name>.bpf` in it:
   flatnix-only flag `nsnomount` (`nsnomount.bpf`, `devel-nsnomount.bpf`):
   namespaces and `chroot` are allowed, mount syscalls are not.
 
+With `options.ioUring = "deny"` the launcher also opens
+`<filtersDir>/stacked/no-io-uring.bpf` and stacks it on that file (see
+[io_uring](#io_uring)).
+
 A missing file is fatal. The filters are generated for `flatpakInfo.arch`.
 The launcher does not check this; the modules and the library use matching
 `pkgs`.
@@ -293,6 +297,7 @@ Options marked [+] are flatnix additions with no Flatpak equivalent.
 | `x11` | `"flatpak"` when absent; the builder writes the effective policy | X11 policy (wayland-only.md 2): `flatpak`, `wayland-preferred` or `deny`; see [X11 policy](#x11-policy) |
 | `userNamespaces` | `false` (may be absent) | [+] allow user namespaces; see [User namespaces](#user-namespaces) |
 | `landlock` | `"auto"` | Landlock IPC scoping (wayland-only.md 3); see [Landlock](#landlock) |
+| `ioUring` | `"allow"` (absent when allow) | [+] `allow` or `deny`; see [io_uring](#io_uring) |
 | `dynamicLauncher` | `false` (absent when false) | [+] the session-bus proxy lets the app call `org.freedesktop.portal.DynamicLauncher`; see [DynamicLauncher](#dynamiclauncher) |
 | `runtimeOverrides` | `false` (may be absent) | experimental: merge permission override files at launch; see [Runtime overrides](#runtime-overrides) |
 | `spawn` | `"none"` (may be absent) | which Spawn requests this app's instances may make; see [Spawn](#spawn) |
@@ -342,6 +347,22 @@ never sets it on its own (see
 - The builder refuses it together with zypak.
 - The instance record's `seccomp` name records it.
 
+### io_uring
+
+`ioUring` comes from `security.flatnix.hardening.ioUring`, or the app's
+`apps.<name>.ioUring` or the CLI entry's `cli.<name>.ioUring`
+([security-tradeoffs.md 1.5](security-tradeoffs.md#15-io_uring-hardeningiouring)).
+With `deny`:
+
+- The launcher passes the Flatpak filter of [§6](#6-seccomp) and the
+  flatnix-only `stacked/no-io-uring.bpf` through two `--add-seccomp-fd`,
+  in that order, and no `--seccomp` (bwrap refuses the two options
+  together). `io_uring_setup`, `io_uring_enter` and `io_uring_register`
+  return `ENOSYS`; Flatpak's rules apply unchanged.
+- Spawn sub-sandboxes of the app get the same stacked filter.
+- A missing stacked filter is fatal, as a missing Flatpak filter is, and
+  `--check-profile` reports it.
+
 ### Landlock
 
 | value | effect |
@@ -385,14 +406,15 @@ app's instances may make (spawn.md 5.1, 5.3):
 
 | value | allowed |
 |---|---|
-| `none` | nothing; every request exits with 125 |
+| `none` | nothing; the D-Bus proxy refuses `Spawn` and `SpawnSignal` with `AccessDenied` |
 | `sandbox` | sub-sandboxes: `flatpak-spawn --sandbox`, zypak |
 | `all` | also relaunches of the same app, with pressure-vessel's `usr-fd` and `app-fd` |
 
 The builder takes the value from `apps.<name>.spawn`, else from
 `security.flatnix.spawn.defaultAccess` (default `none`), and gives apps in
 zypak mode at least `sandbox`. It never derives `all` from the app: Steam
-needs `apps.steam.spawn = "all"`. The instance record records the value.
+needs `apps.steam.spawn = "all"`. The instance record records the value,
+and the launcher builds the session-bus proxy rules from it.
 
 ## 10. `cli` (sandboxes for command-line tools)
 
@@ -416,6 +438,8 @@ Example:
 | `sessionBus` | bool | start the session-bus proxy (portals); `false` means no session bus at all |
 | `nixStore` | `closure`, `all` | `all` binds `/nix/store` read-only as a whole (exception to invariant I5) |
 | `nixDaemon` | bool | bind `/nix/var/nix/daemon-socket` and the files of `/etc/nix` that every user can read (each at its resolved target), set `NIX_REMOTE=daemon`; needs `nixStore = "all"` (cli-sandbox.md §5.9) |
+| `nixDaemonTrust` | `untrusted`, `inherit`, optional | with `nixDaemon`: how the tool reaches the daemon; absent means `inherit` (cli-sandbox.md §5.9) |
+| `nixDaemonProxy` | store path, optional | with `nixDaemon` and `nixDaemonTrust = "untrusted"`: the `nix` that runs the per-launch proxy `nix daemon --force-untrusted`, whose socket is bound at `/nix/var/nix/daemon-socket/socket` instead of the host's; set by the build only when that `nix` passed its check. Absent: the host's socket directory |
 | `userNamespaces` | bool | no `--disable-userns`, seccomp variant `userns` (exception to invariant I4) |
 | `inheritPath` | bool | keep the caller's `PATH` entries that are store directories and bind their closures |
 | `shell` | store path | `$SHELL` inside the sandbox |
