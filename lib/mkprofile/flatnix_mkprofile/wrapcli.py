@@ -23,13 +23,13 @@ from . import component as comp_mod
 from . import engine as engine_mod
 from .context import (
     LANDLOCK_MODES,
-    MODE_CREATE,
     MODE_RO,
     MODE_RW,
     Context,
     ContextError,
     canonical_host_path,
     escape_filesystem_reason,
+    home_filesystem,
     parse_finish_args,
     runtime_dir_filesystem,
     runtime_dir_grants,
@@ -51,8 +51,6 @@ NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}\Z")
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 PROGRAM_RE = re.compile(r"^[^/\x00\n.][^/\x00\n]*\Z")
 REL_RE = re.compile(r"^[^/\x00\n]+\Z")
-# a path in a home directory, or one: yours (~/) or anyone's
-HOME_SRC_RE = re.compile(r"^(~/|/home(/|\Z)|/root(/|\Z))")
 # an absolute spelling of a path in a home directory, and the rest of it
 ABS_HOME_RE = re.compile(r"^(?:/home/[^/]+|/root)/(.+)\Z")
 # bind sources refused (after canonical_host_path): the runtime directory,
@@ -421,20 +419,12 @@ def report_checks(spec):
     strip_escape_grants(copy.deepcopy(ctx), dropped)
     escape = [d["value"] for d in dropped]
     rundir = [unparse_filesystem_flags(k, m) for k, m in runtime_dir_grants(ctx).items()]
-    home = [
-        unparse_filesystem_flags(k, m)
-        for k, m in writable_home_grants(ctx).items()
-        if unparse_filesystem_flags(k, m) not in escape
-    ]
-    # absolute spellings of a home directory (/home/<user>/..., /root/...,
-    # /home itself), which the GUI classifiers know only as ~/...
-    for k, m in ctx.filesystems.items():
-        if m not in (MODE_RW, MODE_CREATE) or not k.startswith("/"):
-            continue
-        if not HOME_SRC_RE.match(canonical_host_path(k)):
-            continue
+    # writable home grants, absolute spellings (/home/<user>/..., /root/...)
+    # included; one whose ~/ spelling is a host-escape location is an escape
+    home = []
+    for k, m in writable_home_grants(ctx).items():
         shown = unparse_filesystem_flags(k, m)
-        if shown in escape or shown in home:
+        if shown in escape:
             continue
         (escape if escape_reason(k, m) else home).append(shown)
     bind_srcs = []
@@ -448,8 +438,7 @@ def report_checks(spec):
         if runtime_dir_filesystem(src):
             rundir.append(shown)
         # also with readOnly: the rest of the directory stays writable
-        canon = canonical_host_path(src) if src.startswith("/") else src
-        if mode == "rw" and HOME_SRC_RE.match(canon) and not is_escape:
+        if mode == "rw" and (src.startswith("~/") or home_filesystem(src)) and not is_escape:
             home.append(shown)
     out = []
     if escape:
