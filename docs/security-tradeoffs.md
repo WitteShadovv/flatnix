@@ -1428,9 +1428,9 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   - container and VM engine sockets;
   - compositor IPC sockets in any mode, read-only included, because
     `connect()` works on a read-only bind: Hyprland's
-    (`xdg-run/hypr`), sway's (`xdg-run/sway-ipc.*`) and niri's
-    (`xdg-run/niri.*`), also spelled `/run/user/<uid>/...`. Each starts
-    host programs on request;
+    (`xdg-run/hypr`), sway's (`xdg-run/sway-ipc.*`), niri's
+    (`xdg-run/niri.*`) and i3's (`xdg-run/i3`), also spelled
+    `/run/user/<uid>/...`. Each starts host programs on request;
   - write access to locations whose contents host programs run or load:
     autostart, systemd and D-Bus service directories, `~/.local/bin`,
     shell start-up files, browser native-messaging manifests, Steam's tree,
@@ -1477,7 +1477,7 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   (native-messaging manifests, browser profiles, Steam's tree and others).
   This comes on top of the older Flatpak, container-socket and autostart,
   systemd and shell cases. Compositor IPC sockets: 2 apps grant Hyprland's
-  (`xdg-run/hypr`, one read-only), none sway's or niri's. The loss
+  (`xdg-run/hypr`, one read-only), none sway's, niri's or i3's. The loss
   matters only on Hyprland.
   [architecture.md §5.3](architecture.md#53-permission-merge-mkprofile)
   has both lists, with examples of affected apps. The report of your
@@ -1967,10 +1967,8 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   dropping these would break the file managers, IDEs and other tools that
   use them. It does not mask the sockets under `/run/host/root` either.
   A mask is a list of known socket names and misses the next service.
-  Where Landlock (1.2) is not in effect, the host's `/proc` under
-  `/run/host/root` leads to the same runtime directory again through
-  `/proc/<pid>/root` of any of your unsandboxed processes. A writable
-  `host` can change `~/.bashrc` anyway. What is left is to say so.
+  A writable `host` can change `~/.bashrc` anyway. What is left is to
+  say so.
 - **Risk.** An app with one of these grants, read-only included, is not
   meaningfully sandboxed: it can run commands on the host through the
   session bus or a compositor's IPC socket.
@@ -1979,11 +1977,15 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   `nix-overrides` or from `apps.<name>.permissions`, with
   `CHECK: not meaningfully sandboxed: <grant> reaches the raw session bus
   and the compositor, PipeWire and PulseAudio sockets in your runtime
-  directory, even read-only`. The manifest and `report.json` list them as
-  `hostGrants`. Flathub's grants are also in `broadGrants` (4.2), and
-  grants you add are also runtime-directory grants (6.3).
-- **Who is affected.** In the database snapshot, 434 apps have `host`:
-  375 read-write and 59 read-only. None has `host-root` directly. Find
+  directory, even read-only`, and tells you to remove a grant you added
+  or to revoke Flathub's with `--nofilesystem=`. The manifest and
+  `report.json` list them as `hostGrants`. Flathub's grants are also in
+  `broadGrants` (4.2), and grants you add are also listed as
+  runtime-directory grants (6.3); their row shows this one `CHECK` for
+  them, not three.
+- **Who is affected.** In the database snapshot, 434 apps have `host` on
+  x86_64: 375 read-write and 59 read-only. On aarch64 one more app has
+  `host:ro`. None has `host-root` directly. Find
   yours with the report's `CHECK: not meaningfully sandboxed` lines or
   `hostGrants` in `report.json`.
 - **How to decide.** Ask whether you would run the app unsandboxed. If
@@ -2000,7 +2002,6 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   `RuntimeDirGrants.test_host_grants`). Checks: `lib-tests` (the report of
   `gnome-text-editor`, whose Flathub entry has `host`) and
   `report-user-home-grants` (`host-root:ro` added by the configuration).
-  The `/proc/<pid>/root` path is not tested.
 
 ### 6.3 Grants you add: writable home and runtime-directory grants
 
@@ -2020,7 +2021,11 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   `/root` count as home grants, whoever's home they are in; `/homework`
   does not. `host` and `host-root` count as runtime-directory grants in
   any mode, because they carry the runtime directory under
-  `/run/host/root` (6.2). A compositor IPC socket (4.3) gets its own
+  `/run/host/root` (6.2); their row shows the `CHECK: not meaningfully
+  sandboxed` of 6.2 in place of the home and runtime-directory lines.
+  `extraBinds` refuses the sources `/`, `/run` and `/run/user`: they hold
+  the runtime directory with the bookkeeping directories that `host`
+  masks and a bind does not. A compositor IPC socket (4.3) gets its own
   `CHECK: compositor IPC socket: runs programs outside any sandbox`.
   Flathub's own grants of compositor IPC sockets are dropped (4.3); its
   other narrow runtime-directory grants, such as `xdg-run/pipewire-0`, are
@@ -2036,7 +2041,9 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   [Gamescope](apps.md#gamescope). Check: `report-user-home-grants`
   (absolute home paths, an `extraBinds` source under `/home`,
   `host-root:ro`, `xdg-run/hypr`). Unit tests in
-  `lib/tests/test_mkprofile.py` (`UserHomeGrants`, `RuntimeDirGrants`).
+  `lib/tests/test_mkprofile.py` (`UserHomeGrants`, `RuntimeDirGrants`,
+  `HostGrants.test_report_user_added`; the refused `extraBinds` sources in
+  `test_bind_and_fs_canonicalization`).
 
 ### 6.4 The document portal asks the installed Flatpak
 

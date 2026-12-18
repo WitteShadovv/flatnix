@@ -364,7 +364,7 @@ flatnix limits what a package can get by declaring it:
     `org.freedesktop.systemd1` on the session bus;
   - the unfiltered `session-bus` and `system-bus` sockets;
   - docker, podman and libvirt sockets;
-  - Hyprland's, sway's and niri's IPC sockets, read-only ones too;
+  - Hyprland's, sway's, niri's and i3's IPC sockets, read-only ones too;
   - write access to autostart, systemd, D-Bus service, `~/.local/bin` or
     shell and session start-up locations, or to a directory between one of
     them and its base directory (such as `xdg-config/systemd`).

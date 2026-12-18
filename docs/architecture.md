@@ -947,8 +947,8 @@ reason.
     sockets or the user manager's `xdg-run/systemd`;
   * compositor IPC sockets in any mode (context.py `_COMPOSITOR_IPC_RE`):
     Hyprland's `xdg-run/hypr` (`dispatch exec`), sway's
-    `xdg-run/sway-ipc.*` (`exec`) and niri's `xdg-run/niri.*` (`spawn`),
-    and their `/run/user/<uid>/` spellings; `connect()` works on a
+    `xdg-run/sway-ipc.*` (`exec`), niri's `xdg-run/niri.*` (`spawn`) and
+    i3's `xdg-run/i3` (`exec`), and their `/run/user/<uid>/` spellings; `connect()` works on a
     read-only bind. Absolute spellings are compared after
     `canonical_host_path`, so `/var/run/user/<uid>/...` counts too;
   * writable (`rw`, `create`) grants of, below, or between the base

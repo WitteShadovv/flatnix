@@ -277,7 +277,10 @@ describes the trade-off.
 `extraBinds` refuses destinations and sources that would break the
 sandbox, such as `/`, `/proc`, `/run/flatpak`, the bus, Wayland, `at-spi`
 and `doc` sockets in the runtime directory, `/run/systemd`, `/nix/var` and
-`~/.var`.
+`~/.var`. It refuses the sources `/`, `/run` and `/run/user` at any
+destination: they hold the runtime directory's `.flatpak` and `.dbus-proxy`
+directories, which a bind does not mask. Use `--filesystem=host`, which
+masks them, or bind the directories the app needs.
 
 ## Packages installed through other options
 
@@ -528,7 +531,7 @@ is a way out of the sandbox, under Flatpak as under flatnix.
 flatnix leaves out of the Flathub permissions the grants of well-known
 locations that the host runs code from by itself: autostart, systemd user
 units, shell start-up files, a compositor's configuration and its IPC
-socket (Hyprland's, sway's, niri's), and the others in
+socket (Hyprland's, sway's, niri's, i3's), and the others in
 [trade-off 4.3](security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub).
 Flathub's other grants are applied, including narrow ones that a
 particular host program may load code or commands from, such as a
@@ -568,7 +571,9 @@ The report also marks every grant into the runtime directory
 `apps.<name>.extraBinds` add, read-only ones included, with
 `CHECK: runtime-directory grant added by apps.<name>...`. `host` and
 `host-root` count too, in any mode: they bind the host's `/`, your runtime
-directory included, at `/run/host/root`. The report lists them under
+directory included, at `/run/host/root`. Their row shows
+`CHECK: not meaningfully sandboxed` for them in place of this line and the
+writable home line. The report lists them under
 "Runtime-directory grants added by this configuration" (`runtimeDirGrants`
 in `report.json`).
 
@@ -576,7 +581,8 @@ Read-only grants are marked here because the sockets there belong to host
 services, and a read-only bind does not keep the app from connecting to
 them. A service that starts programs on request is a way out of the
 sandbox. A compositor's IPC socket is one: Hyprland's (`xdg-run/hypr`),
-sway's (`xdg-run/sway-ipc.*`) and niri's (`xdg-run/niri.*`) get
+sway's (`xdg-run/sway-ipc.*`), niri's (`xdg-run/niri.*`) and i3's
+(`xdg-run/i3`) get
 `CHECK: compositor IPC socket: runs programs outside any sandbox` instead
 of the generic line.
 

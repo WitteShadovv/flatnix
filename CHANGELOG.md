@@ -978,8 +978,9 @@ Hardening against hostile packages:
   warn. Home Manager cannot see these host options
   ([security-tradeoffs.md 2.2](docs/security-tradeoffs.md#22-x11-over-tcp)).
 - Compositor IPC sockets are host-escape grants: a Flathub grant of
-  Hyprland's (`xdg-run/hypr`), sway's (`xdg-run/sway-ipc.*`) or niri's
-  (`xdg-run/niri.*`) socket, read-only ones included, is dropped and
+  Hyprland's (`xdg-run/hypr`), sway's (`xdg-run/sway-ipc.*`), niri's
+  (`xdg-run/niri.*`) or i3's (`xdg-run/i3`) socket, read-only ones
+  included, is dropped and
   reported with the other `escapeGrantsDropped`; `apps.<name>.permissions`
   can grant it again. Two Flathub apps grant Hyprland's. A grant you add
   gets `CHECK: compositor IPC socket: runs programs outside any sandbox`.
@@ -996,5 +997,12 @@ Hardening against hostile packages:
 - Grants you add: `host` and `host-root` in any mode count as
   runtime-directory grants, and absolute paths under `/home` and `/root`
   (`--filesystem=/home/alice/.local/bin`, an `rw` `extraBinds` source) as
-  home grants, so the report marks them `CHECK`
+  home grants, so the report marks them `CHECK`. A `host` grant you add
+  gets the one `not meaningfully sandboxed` line, not the home and
+  runtime-directory lines as well
   ([security-tradeoffs.md 6.3](docs/security-tradeoffs.md#63-grants-you-add-writable-home-and-runtime-directory-grants)).
+- `extraBinds` refuses the sources `/`, `/run` and `/run/user` (any
+  spelling): they hold the runtime directory's `.flatpak` and
+  `.dbus-proxy` directories, which `--filesystem=host` masks and a bind
+  does not. The documentation already listed `/` as refused
+  ([configuration.md, Extra binds](docs/configuration.md#extra-binds)).
