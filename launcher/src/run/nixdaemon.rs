@@ -36,6 +36,9 @@ pub const CLIENT_VERSION: u64 = (1 << 8) | 37;
 const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
 /// Upper bound of the daemon's version string.
 const MAX_VERSION_LEN: u64 = 256;
+/// The daemon's log messages: the end of a work phase, and a log line.
+const STDERR_LAST: u64 = 0x616c_7473;
+const STDERR_NEXT: u64 = 0x6f6c_6d67;
 
 /// Where the proxy's socket directory is inside the proxy's own sandbox.
 pub const PROXY_DIR_INSIDE: &str = "/run/flatnix-nix-proxy";
@@ -122,6 +125,31 @@ pub fn handshake<S: Read + Write>(s: &mut S) -> Result<Hello, String> {
     Ok(Hello { version, trust })
 }
 
+/// Read on `s`, after [`handshake`], up to the end of the daemon's first
+/// work phase (`STDERR_LAST`, skipping log lines). A client that hangs up
+/// before then interrupts the daemon, which logs "unexpected Nix daemon
+/// error" (for the proxy: the host's daemon, which the proxy forwards
+/// to). Best effort: anything else ends the reading, and the trust word
+/// stands.
+pub fn finish_handshake<S: Read>(s: &mut S) {
+    for _ in 0..64 {
+        match read_u64(s) {
+            Ok(STDERR_LAST) => return,
+            Ok(STDERR_NEXT) => {
+                let n = match read_u64(s) {
+                    Ok(n) if n <= 65536 => n,
+                    _ => return,
+                };
+                let padded = n.div_ceil(8) * 8;
+                if std::io::copy(&mut s.take(padded), &mut std::io::sink()).ok() != Some(padded) {
+                    return;
+                }
+            }
+            _ => return,
+        }
+    }
+}
+
 /// Connect to the daemon socket at `path` (`timeout` for every read and
 /// write).
 pub fn connect(path: &str, timeout: Duration) -> std::io::Result<UnixStream> {
@@ -134,7 +162,9 @@ pub fn connect(path: &str, timeout: Duration) -> std::io::Result<UnixStream> {
 /// The handshake with the daemon listening at `path`.
 pub fn query(path: &str, timeout: Duration) -> Result<Hello, String> {
     let mut s = connect(path, timeout).map_err(|e| format!("{}: {}", path, e))?;
-    handshake(&mut s)
+    let h = handshake(&mut s)?;
+    finish_handshake(&mut s);
+    Ok(h)
 }
 
 /// How long the launcher waits for the proxy's answer.
@@ -368,6 +398,7 @@ impl Proxy {
             match connect(socket, Duration::from_secs(5)) {
                 Ok(mut s) => {
                     let h = handshake(&mut s)?;
+                    finish_handshake(&mut s);
                     if h.trust != Trust::NotTrusted {
                         return Err(format!("the daemon proxy reports trust {:?}, not untrusted", h.trust));
                     }
@@ -422,12 +453,12 @@ impl Drop for Proxy {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
 
-    fn tmpdir(tag: &str) -> PathBuf {
+    pub(crate) fn tmpdir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("flatnix-nixd-{}-{}", tag, std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -440,7 +471,7 @@ mod tests {
 
     /// A daemon's side of the handshake: protocol `minor`, version string,
     /// trust word (what a daemon of that protocol sends).
-    fn daemon_reply(minor: u64, version: &str, trust: u64) -> Vec<u8> {
+    pub(crate) fn daemon_reply(minor: u64, version: &str, trust: u64) -> Vec<u8> {
         let mut out = le(&[MAGIC_DAEMON, (1 << 8) | minor]);
         if minor >= 33 {
             out.extend(le(&[version.len() as u64]));
@@ -451,14 +482,13 @@ mod tests {
         if minor >= 35 {
             out.extend(le(&[trust]));
         }
-        // STDERR_LAST
-        out.extend(le(&[0x616c_7473]));
+        out.extend(le(&[STDERR_LAST]));
         out
     }
 
     /// A fake daemon on a socket in `dir`: answers one connection with
     /// `reply` and returns what the client sent.
-    fn fake_daemon(dir: &std::path::Path, reply: Vec<u8>) -> (String, std::thread::JoinHandle<Vec<u8>>) {
+    pub(crate) fn fake_daemon(dir: &std::path::Path, reply: Vec<u8>) -> (String, std::thread::JoinHandle<Vec<u8>>) {
         let path = dir.join("socket");
         let l = UnixListener::bind(&path).unwrap();
         let t = std::thread::spawn(move || {
@@ -581,9 +611,15 @@ mod tests {
         assert!(a.iter().position(|x| x == "--setenv").unwrap() > clear);
     }
 
-    fn alive(pid: u32) -> bool {
-        // SAFETY: signal 0 only checks that the process exists.
-        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    /// Whether `pid` runs (a zombie not yet reaped by whoever adopted it
+    /// does not).
+    pub(crate) fn alive(pid: u32) -> bool {
+        match std::fs::read_to_string(format!("/proc/{}/stat", pid)) {
+            Ok(st) => st
+                .rsplit_once(") ")
+                .is_some_and(|(_, rest)| !rest.starts_with('Z') && !rest.starts_with('X')),
+            Err(_) => false,
+        }
     }
 
     /// `name` on the test's PATH (the proxy runs with a clean environment).
@@ -598,7 +634,7 @@ mod tests {
 
     /// A stand-in proxy: a process that runs until killed, with the fake
     /// daemon answering on its socket.
-    fn sleeper() -> Vec<String> {
+    pub(crate) fn sleeper() -> Vec<String> {
         vec!["/bin/sh".into(), "-c".into(), format!("exec {} 600", bin("sleep"))]
     }
 
@@ -757,6 +793,150 @@ mod tests {
         let e = Proxy::start(&sleeper(), &sock, Duration::from_millis(300)).unwrap_err();
         assert!(e.contains("did not answer"), "{}", e);
         assert!(t0.elapsed() < Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A fake daemon that sends `head` (the handshake up to the trust
+    /// word), waits, and only then `tail` (the end of its first work
+    /// phase). Returns whether the client hung up before the tail.
+    fn slow_daemon(dir: &std::path::Path, head: Vec<u8>, tail: Vec<u8>) -> (String, std::thread::JoinHandle<bool>) {
+        let path = dir.join("socket");
+        let l = UnixListener::bind(&path).unwrap();
+        let t = std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let mut got = [0u8; 8];
+            c.read_exact(&mut got).unwrap();
+            c.write_all(&head).unwrap();
+            // the client's version, CPU affinity and reserveSpace, then
+            // nothing until it has the tail: a hang-up (0) is early
+            c.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+            let mut early = false;
+            let mut b = [0u8; 64];
+            loop {
+                match c.read(&mut b) {
+                    Ok(0) => {
+                        early = true;
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+            let _ = c.write_all(&tail);
+            c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let _ = c.read_to_end(&mut Vec::new());
+            early
+        });
+        (path.to_str().unwrap().to_string(), t)
+    }
+
+    #[test]
+    fn the_client_hangs_up_only_after_the_daemon_s_first_work_phase() {
+        // The daemon ends the handshake with STDERR_LAST, after the trust
+        // word. A client that hangs up before it interrupts the daemon,
+        // which logs "unexpected Nix daemon error" at every launch.
+        let full = daemon_reply(38, "2.35.6", 1);
+        let (head, tail) = full.split_at(full.len() - 8);
+        // a log line before it
+        let mut logged = le(&[STDERR_NEXT, 5]);
+        logged.extend(b"hello\0\0\0");
+        logged.extend(tail);
+        let d = tmpdir("lastq");
+        let (path, t) = slow_daemon(&d, head.to_vec(), logged);
+        assert_eq!(query(&path, Duration::from_secs(5)).unwrap().trust, Trust::Trusted);
+        assert!(!t.join().unwrap(), "query hung up before STDERR_LAST");
+        let _ = std::fs::remove_dir_all(&d);
+        // the proxy's check at start, too (the proxy forwards the
+        // connection to the host's daemon)
+        let full = daemon_reply(38, "2.35.6", 2);
+        let (head, tail) = full.split_at(full.len() - 8);
+        let d = tmpdir("lastp");
+        let (path, t) = slow_daemon(&d, head.to_vec(), tail.to_vec());
+        let p = Proxy::start(&sleeper(), &path, Duration::from_secs(10)).unwrap();
+        assert!(!t.join().unwrap(), "the proxy check hung up before STDERR_LAST");
+        drop(p);
+        let _ = std::fs::remove_dir_all(&d);
+        // a daemon that never sends it, or sends something else, still
+        // gives its trust word (the warning must not depend on it)
+        let d = tmpdir("lastn");
+        let (path, t) = fake_daemon(&d, head.to_vec());
+        assert_eq!(
+            query(&path, Duration::from_millis(300)).unwrap().trust,
+            Trust::NotTrusted
+        );
+        t.join().unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        let mut odd = head.to_vec();
+        odd.extend(le(&[0x6378_7470]));
+        let d = tmpdir("lasto");
+        let (path, t) = fake_daemon(&d, odd);
+        assert_eq!(query(&path, Duration::from_secs(5)).unwrap().trust, Trust::NotTrusted);
+        t.join().unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The environment variable that turns [`proxy_parent_helper`] into
+    /// the launcher of [`proxy_dies_with_the_launcher`]: the directory of
+    /// its fake daemon.
+    const HELPER_ENV: &str = "FLATNIX_TEST_PROXY_PARENT";
+
+    /// Not a test on its own: run by [`proxy_dies_with_the_launcher`] as
+    /// a separate process, which starts a proxy, writes its pid and waits
+    /// to be killed.
+    #[test]
+    #[ignore]
+    fn proxy_parent_helper() {
+        let Some(d) = std::env::var_os(HELPER_ENV) else {
+            return;
+        };
+        let d = PathBuf::from(d);
+        let (path, t) = fake_daemon(&d, daemon_reply(38, "2.35.6", 2));
+        let p = Proxy::start(&sleeper(), &path, Duration::from_secs(10)).unwrap();
+        t.join().unwrap();
+        std::fs::write(d.join("pid.tmp"), p.pid().unwrap().to_string()).unwrap();
+        std::fs::rename(d.join("pid.tmp"), d.join("pid")).unwrap();
+        std::thread::sleep(Duration::from_secs(600));
+        drop(p);
+    }
+
+    #[test]
+    fn proxy_dies_with_the_launcher() {
+        // A launcher killed by SIGKILL runs no cleanup: the parent-death
+        // signal ends the proxy, which would otherwise keep serving the
+        // daemon to nobody
+        let d = tmpdir("pdeath");
+        let mut helper = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "run::nixdaemon::tests::proxy_parent_helper",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(HELPER_ENV, &d)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pidf = d.join("pid");
+        let t0 = std::time::Instant::now();
+        while !pidf.exists() && t0.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let pid: u32 = std::fs::read_to_string(&pidf).unwrap().trim().parse().unwrap();
+        assert!(alive(pid), "the proxy is not running");
+        helper.kill().unwrap();
+        helper.wait().unwrap();
+        let t0 = std::time::Instant::now();
+        while alive(pid) && t0.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let survived = alive(pid);
+        if survived {
+            // SAFETY: plain syscall on the stray proxy.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        }
+        assert!(!survived, "the proxy outlived its launcher");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

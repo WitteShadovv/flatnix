@@ -498,6 +498,25 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_stops_the_nix_daemon_proxy() {
+        use super::super::nixdaemon::{tests as nd, Proxy};
+        let d = nd::tmpdir("cleanup");
+        let (path, t) = nd::fake_daemon(&d, nd::daemon_reply(38, "2.35.6", 2));
+        let p = Proxy::start(&nd::sleeper(), &path, std::time::Duration::from_secs(10)).unwrap();
+        t.join().unwrap();
+        let pid = p.pid().unwrap();
+        *NIX_PROXY.lock().unwrap() = Some(p);
+        run_cleanup();
+        assert!(!nd::alive(pid), "run_cleanup left the proxy running");
+        assert!(
+            !std::path::Path::new(&path).exists(),
+            "run_cleanup left the proxy's socket"
+        );
+        assert!(NIX_PROXY.lock().unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn status_of_reparented_pid1_when_bwrap_was_killed() {
         // bwrap killed by SIGTERM (status = signal number), pid 1 exited 115
         assert_eq!(final_status(libc::SIGTERM, Some(exited(115))), 115);
