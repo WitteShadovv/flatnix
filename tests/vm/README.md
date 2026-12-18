@@ -234,10 +234,11 @@ resumes the app; the sandbox's process group differs from the launcher's
 `kill(0, SIGTERM)` and `killpg(own group, SIGKILL)` kills only the sandbox:
 the `sh -c` that started the launcher gets 137, the launcher's cleanup
 removes the instance record (it was not killed with the app), and a `sleep`
-in the launcher's own process group survives. The pid namespace alone keeps
-`kill(-1)` in; `kill(0)` and `killpg` are kept in by both the pid namespace
-and the sandbox's own process group, so only removing both makes those two
-reach the launcher.
+in the launcher's own process group survives. `kill(-1)` is kept in by the
+pid namespace and by the Landlock signal scope; `kill(0)` and `killpg` also
+by the sandbox's own process group. Removing one layer leaves the check
+passing; with both the pid namespace and the signal scope removed,
+`kill(-1)` kills the `sh -c` and the `sleep` and the check fails.
 
 ### `vm-wayland`
 

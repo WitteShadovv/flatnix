@@ -19,9 +19,9 @@
 #     SIGCONT to the launcher resumes the sandbox;
 #   * process groups: an app that runs kill(-1, SIGTERM), kill(0, SIGTERM)
 #     and killpg(own group, SIGKILL) kills only the sandbox (the pid
-#     namespace keeps kill(-1) in; the pid namespace and the sandbox's own
-#     process group, checked under job control, each keep kill(0) and
-#     killpg in): the launcher (its
+#     namespace and the Landlock signal scope each keep all three in; the
+#     sandbox's own process group, checked under job control, also keeps
+#     kill(0) and killpg in): the launcher (its
 #     cleanup removes the instance record) and the `sh -c` that started it
 #     survive and get the app's death status (137), and a host process in
 #     the launcher's own process group lives on.
