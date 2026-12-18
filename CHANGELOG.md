@@ -876,18 +876,20 @@ Hardening against hostile packages:
   the grant) and `"require"` without a Wayland socket.
 - The report marks every app that shares the network and has
   `landlock = "off"` (`CHECK: landlock = off with the network`), not only
-  apps whose X11 the policy withheld. The manifest's `x11` object gains
-  `network`.
+  apps whose X11 the policy withheld, also for a conditional
+  `--share-if=network:<condition>` whose condition can hold at a launch.
+  The manifest's `x11` object gains `network`.
 - NixOS: evaluation warns when the configured kernel is 6.12 or later and
   the last `lsm=` in `boot.kernelParams`, the one the kernel keeps, leaves
-  out `landlock`, as long as some app or CLI sandbox uses Landlock and the
-  system is not a container. Without any `lsm=` the kernel's built-in list
-  decides and nothing is said. A configured kernel older than 6.12 gets no
+  out `landlock`, as long as some app or CLI sandbox (Home Manager users'
+  included) uses Landlock and the system boots a kernel of its own (not a
+  container, not `boot.kernel.enable = false`). Without any `lsm=` the
+  kernel's built-in list decides and nothing is said. A configured kernel older than 6.12 gets no
   warning but a first report line,
   `CHECK: configured kernel <version> is older than 6.12`, and `host` in
   `report.json`; wrappers do not depend on it. Nothing switches to
-  `landlock = "require"` on its own. Home Manager cannot see the kernel;
-  the launcher's warning at each launch covers it
+  `landlock = "require"` on its own. Standalone Home Manager cannot see the
+  kernel; the launcher's warning at each launch covers it on 6.12 or later
   ([security-tradeoffs.md 1.2](docs/security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)).
 - New warnings: Home Manager inside NixOS without the NixOS module
   (Chromium fallback), and CLI sandboxes with `allowNixDaemon` when

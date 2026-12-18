@@ -30,7 +30,8 @@ machine-readable form, such as `broadGrants`, `userHomeGrants` and
 `runtimeDirGrants`.
 
 On NixOS, when the configured kernel (`boot.kernelPackages`) is older than
-6.12 and some app or CLI sandbox uses Landlock, the report starts with
+6.12 and some app or CLI sandbox (a Home Manager user's included) uses
+Landlock, the report starts with
 `CHECK: configured kernel <version> is older than 6.12: ...` (`host` in
 `report.json`): no Landlock IPC scoping on that kernel ([trade-off
 1.2](security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)).
@@ -115,7 +116,7 @@ explains the signals.
 | `NOTE: X11 denied (x11 = deny)` | The app gets no X11. | Nothing. |
 | `CHECK: X11 + network: abstract-socket scoping off (Landlock scopes signals only)` | An app with X11 and the network keeps the host's abstract sockets. | See [Landlock IPC scoping](flatpak-comparison.md#landlock-ipc-scoping). |
 | `CHECK: X11 withheld, but landlock = off with the network` | The policy withholds X11, but `landlock = "off"` leaves the X server's abstract socket reachable. | Turn Landlock on for the app. |
-| `CHECK: landlock = off with the network` | The app shares the network and has `landlock = "off"`: no IPC scopes, so the host's abstract unix sockets (X server, other sandboxes, legacy D-Bus or IBus) stay reachable, as under Flatpak. | Remove `apps.<name>.landlock = "off"` unless the app needs those sockets ([trade-off 1.2](security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)). |
+| `CHECK: landlock = off with the network` | The app shares the network (also through a `--share-if=network:` condition that can hold) and has `landlock = "off"`: no IPC scopes, so the host's abstract unix sockets (X server, other sandboxes, legacy D-Bus or IBus) stay reachable, as under Flatpak. | Remove `apps.<name>.landlock = "off"` unless the app needs those sockets ([trade-off 1.2](security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)). |
 | `CHECK: configured kernel <version> is older than 6.12` | The NixOS configuration boots a kernel without Landlock ABI 6. Every app with the network reaches the host's abstract unix sockets, as under Flatpak; `landlock = "require"` apps, and `x11 = "deny"` apps with the network, refuse to start. | Nothing, if you pin that kernel on purpose. Otherwise use a 6.12 or later kernel ([trade-off 1.2](security-tradeoffs.md#12-landlock-ipc-scoping-is-best-effort)). |
 | `CHECK: X11 withheld, but network + home access` | An X server on TCP stays usable to an app that has the network and can read the X authority cookie. | See [X11 over TCP](apps.md#x11-over-tcp). |
 
