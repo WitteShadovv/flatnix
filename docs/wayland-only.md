@@ -238,7 +238,8 @@ The manifest has `x11: {mode, effective, action, …}`. `action` is one of
   `x11.tcpWithHome`) when the policy withholds X11 from an app with
   `shared=network` and `filesystems=home` or `host`: an X server that
   listens on TCP stays reachable, and the app can read the X authority
-  cookie (§8.8);
+  cookie (§8.8). The launcher warns at start when it finds a listener on
+  TCP ports 6000 to 6063;
 * `CHECK: X11 + network: abstract-socket scoping off (Landlock scopes
   signals only)` from §3.3.
 
@@ -748,7 +749,8 @@ case.
   server's Unix sockets. An X server that listens on TCP (`-listen tcp`,
   `ssh -X` forwarding on `localhost:60<n>`, a remote display) stays
   reachable for every network app, under `deny` too. It then still asks
-  for its cookie, which an app with `home` or `host` access can read (§8.8).
+  for its cookie, which an app with `home` or `host` access can read. The
+  launcher warns at start when it finds such a listener (§8.8).
 * **Unchanged:** apps granted X11 can still read the input of every X11
   client. Landlock adds no filesystem or network restriction (it handles
   no access rights). The launcher, bwrap and the proxy stay trusted. The
@@ -775,6 +777,8 @@ case.
   while a compositor socket is live (§2.4).
   `bin/flatnix-run.rs`: the dry-run JSON. `run/sub.rs`: the domain of
   Spawn sub-sandboxes.
+* `launcher/src/run/x11tcp.rs`: the TCP X display warning (§8.8): the
+  `/proc/net/tcp{,6}` parser and the decision, both unit-tested.
 
 ## 6. Tests
 
@@ -785,7 +789,13 @@ and the table of when the X11 fallback is reported (§2.4); the ABI gating table
 ABI 7 with debug); the scope decision from `(x11_allowed, display_local,
 network, mode, bwrap_setuid)` to scopes or refusal; the 24-byte attribute
 layout; profile validation of `options.x11` and `options.landlock`,
-including inconsistent contexts.
+including inconsistent contexts; the TCP X display check (§8.8): IPv4 and
+IPv6 rows of `/proc/net/tcp{,6}` (v4-mapped included), `LISTEN` against
+other states, the port bounds 6000 and 6063 against 5999 and 6064,
+malformed tables, `$DISPLAY` over TCP on this host, and the warning
+decision (none with X11 granted, without the network or without a
+listener; "an X server" with a local socket or a matching TCP `DISPLAY`,
+"a service" otherwise), and the once-per-session record of cli sandboxes.
 
 **Unit (Python, `lib-tests`):**
 
@@ -1015,10 +1025,40 @@ X11 range would mean listing every other port. flatnix does not do that.
 Instead the threat model (§4), the option text and
 [security-tradeoffs.md](security-tradeoffs.md) §2.2 describe the gap, the
 manifest has `x11.tcpWithHome`, and the report has a `CHECK` for apps that
-withhold X11 with the network and `home` or `host` access. `vm-landlock`
-asserts the behaviour (TCP reachable; the cookie decides) so that the
-documentation stays true. Current Xorg and Xwayland do not listen on TCP
-by default.
+withhold X11 with the network and `home` or `host` access. Current Xorg and
+Xwayland do not listen on TCP by default.
+
+The build cannot see whether a host exposes the gap, so the launcher
+checks at start (`launcher/src/run/x11tcp.rs`). Still in the host network
+namespace, it reads `/proc/net/tcp` and `/proc/net/tcp6` for sockets in
+state `LISTEN` on ports 6000 to 6063. This covers `-listen tcp` and sshd's
+X11 forwarding on `localhost:6010` and up. If the app is not granted X11
+and shares the network, it warns once, under every `x11` mode, and starts
+the app anyway. A listener counts as an X server when display n also has
+`/tmp/.X11-unix/X<n>` or `$DISPLAY` names display n over TCP on this host.
+For any other listener (TensorBoard on 6006, pprof on 6060) the warning
+says "if it is an X server". An unreadable table is logged with
+`FLATNIX_DEBUG=1` and skipped. A listener that starts after the app, and
+an X server on another host, are not seen. A cli sandbox, which tools
+such as `git` start many times, warns once per login session for the same
+listeners.
+
+`vm-landlock` asserts the behaviour (TCP reachable; the cookie decides) so
+that the documentation stays true, and the warning: an X server for
+`denynet` and `denyhome`, the softer wording for bare listeners on
+`127.0.0.1:6040` and `[::1]:6041` (the latter only in `/proc/net/tcp6`),
+nothing before a listener exists or after it stops, and nothing for apps
+granted X11 or without the network.
+
+The NixOS module warns at evaluation when a host option opens such a
+listener: sshd with `services.openssh.settings.X11Forwarding = true`, or
+`-listen tcp` in `services.xserver.displayManager.xserverArgs` that no
+later `-nolisten tcp` turns off, as Xorg reads them in order
+(`warnHostX11Exposure`, checked by `eval-host-x11-tcp`).
+`services.xserver.enableTCP` only drops `-nolisten tcp` and opens no
+listener on its own, so it does not warn. NixOS puts its `-nolisten tcp`
+after the user's arguments, so `-listen tcp` without `enableTCP` (or
+`lib.mkAfter`) opens none either and does not warn.
 
 ### 8.9 The consistency check parses like Flatpak
 
