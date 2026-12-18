@@ -967,10 +967,7 @@ fn prepare_full(
 
     // [+] Landlock IPC scoping (docs/wayland-only.md 3), decided before
     // anything is set up so that `require` refuses cleanly.
-    let display_local = std::env::var("DISPLAY")
-        .ok()
-        .and_then(|d| x11::parse_display(&d).ok())
-        .is_some_and(|pd| pd.x11_socket.is_some());
+    let display_local = landlock::display_local(std::env::var("DISPLAY").ok().as_deref());
     let x11_allowed = sockets & SOCKET_X11 != 0;
     let network = shares & SHARED_NETWORK != 0;
     let release = landlock::kernel_release();
@@ -998,18 +995,16 @@ fn prepare_full(
             landlock::Notice::Debug(m) => crate::debug(&m),
         },
     }
-    if landlock::x11_withheld_but_reachable(
-        &profile.options.x11,
+    let reach = landlock::Reach {
+        cli: is_cli,
+        policy: &profile.options.x11,
+        mode: &profile.options.landlock,
         x11_allowed,
         display_local,
         network,
-        landlock_plan.as_ref(),
-    ) {
-        crate::warn(&format!(
-            "x11 = {} withholds X11, but the sandbox shares the host network and Landlock is not used ({}): \
-             the X server's abstract socket stays reachable",
-            profile.options.x11, why
-        ));
+    };
+    if let Some(m) = landlock::reachable_warning(&reach, landlock_plan.as_ref(), &why) {
+        crate::warn(&m);
     }
 
     // [+] Desktop integration (fonts, icons, GPU host closures) only for
