@@ -5,7 +5,7 @@ run under flatnix. It runs weekly on GitHub Actions and on demand locally.
 This document is its design and reference: what it checks, the data it
 reads and writes, how it runs in CI and locally, and what a PASS means.
 [`tests/apps/README.md`](../tests/apps/README.md) lists the files and how
-to run the parts that exist.
+to run them.
 
 ## 1. How it works
 
@@ -74,11 +74,11 @@ popular.json (generated) + apps.json (curated)
    plan.json: per app test or skip(reason); shards
         │
         ▼  scripts/app-matrix run --shard K   (per shard, or --apps locally)
+   on the host, two apps at a time: realise, wrap, checks P1 to P4
    nixos-test-driver of checks.<system>.vm-app-matrix
      --test-script (legacyPackages.<system>.appMatrix.script)
        boot once, start the session
-       for each app: realise on the host (the next app prefetched),
-                     checks in the guest, out/<appId>/
+       for each app: checks in the guest, out/<appId>/
        retry FAILs and ERRORs in a fresh boot
         │
         ▼  scripts/app-matrix report
@@ -108,12 +108,14 @@ popular.json (generated) + apps.json (curated)
   and driver to the `flatnix` Cachix cache, from which the matrix
   substitutes them.
 - `legacyPackages.<system>.appMatrix` has the driver (`driver`), the
-  driver script that runs one job of the matrix (`script`), and the
-  revisions, database date and names of flatnix's own packages (`info`).
-  The matrix adds per app the wrapped package (`wrap.<flathubId>`: the
-  module's `security.flatnix.wrapPackage` of the image's configuration)
-  and what the planner reads (`plan`: the wrapper's `drvPath`, the app's
-  `outPath`, `pname`, `meta.mainProgram`, whether its licence is free,
+  driver script that runs one job of the matrix (`script`), the Flathub
+  database the wrappers are built with (`flathubDb`), the revisions,
+  database date and names of flatnix's own packages (`info`), and per app
+  of `apps.json` the wrapped package (`wrap.<flathubId>`: the module's
+  `security.flatnix.wrapPackage` of the image's configuration) and what
+  the planner reads (`plan.<flathubId>`: the app's and the wrapper's
+  `drvPath`, the app's output path as `appOutPath`, `pname`, `version`,
+  `meta.mainProgram`, the outputs to install, whether its licence is free,
   `meta.broken`, platform support; each app evaluated under
   `builtins.tryEval`, an error is SKIP `attr-error`). It is
   `legacyPackages`, not `checks`, so that `nix flake check` and normal CI
@@ -123,22 +125,34 @@ popular.json (generated) + apps.json (curated)
 
 ### 3.2 The host command: `scripts/app-matrix`
 
-Python with the standard library only, in the style of `scripts/bench`
-(its memory wait, `--vm-lock` and `--min-free-gib`). Subcommands:
+Python with the standard library only (`tests/apps/appmatrix/cli.py`).
+Subcommands:
 
 - `update [--count 100]` fetches the Flathub ranking, writes
   `tests/apps/popular.json`, and adds rows for new apps to
   `tests/apps/apps.json` with a proposed attribute (3.4). It runs by hand
   or through `just app-matrix-update`, and the result goes through a pull
   request. CI never tests an unreviewed list.
-- `plan [--apps ID|attr,...] [--shards N] [--allow-build none|repack|all]`
-  writes `plan.json` (5.3).
-- `run (--shard K --plan plan.json | --apps ...) [--out DIR] [--keep]`
-  builds the driver with `--out-link` and starts it with the matrix's
-  driver script and `-o DIR`. The job (the apps with their commands and
-  limits) is a JSON file named in `APP_MATRIX_JOB`.
-- `report --results DIR... [--baseline results.json] [--out DIR]` merges
-  and renders the results (section 8).
+- `plan [--apps ID|attr,...] [--shards N] [--allow-build none|repack|all]
+  [--baseline DIR]` writes `plan.json` (5.3). `plan --check` only checks
+  the rules of `apps.json` that its schema cannot express.
+- `run (--shard K --plan plan.json | --apps ...) [--out DIR]` builds the
+  driver, its script and the database with `--out-link`, then realises
+  and wraps the shard's apps on the host (two at a time, `--parallel`)
+  and runs checks P1 to P4 on them, all before the VM boots, so the guest
+  never looks up a store path the host has not finished. It then starts
+  the driver with the matrix's driver script and `-o DIR`; the job (the
+  apps with their commands and limits) is a JSON file named in
+  `APP_MATRIX_JOB`. `--budget-min` is the shard's time budget,
+  `--vm-lock` a lock file shared with other VM runs, `--min-free-gib`
+  host memory left free besides the VM's 4 GiB, `--gc-below-gib` collects
+  garbage (outside the run's own roots) when the store's disk gets
+  short, `--keep` opens the driver's interactive shell instead (run
+  `test_script()` there; the VM stays up afterwards).
+- `report --results DIR... [--plan plan.json] [--baseline results.json]
+  [--out DIR] [--fail-on regression|never] [--live]` merges and renders
+  the results (section 8). An app the plan tested but no shard reported
+  is ERROR; an app the plan skipped is SKIP with the plan's reason.
 
 Every store path the host side runs or hands to the guest (driver,
 wrappers, app closures) is held by an `--out-link` under the run directory
@@ -309,9 +323,16 @@ comparison stays readable.
   is in `popular.json` or the row is `dropped` (`scripts/app-matrix plan
   --check` checks what the schema cannot).
 
-The planner decides these skips itself; nobody writes them by hand:
-`attr-error`, `broken`, `unfree-policy`, `not-in-binary-cache`,
-`build-budget-exceeded` (7.3).
+The planner and the run decide these skips themselves; nobody writes them
+by hand: `attr-error`, `broken`, `unfree-policy`, `not-in-binary-cache`,
+`build-budget-exceeded` (7.3), and `not-sandboxed`. An app is
+`not-sandboxed` when flatnix leaves it as it is: the module's wrap
+function returns the package unchanged (one of flatnix's builtin
+excludes, `lib/data/excludes.json`, with that file's reason), or the
+wrapper build passes it through (the reason flatnix-mkprofile logs, such
+as no desktop entry). Such an app runs without a sandbox on a user's
+system too, so there is nothing of flatnix to test; the report lists it
+with the reason.
 
 ### 5.3 `plan.json` (one per run)
 
@@ -461,8 +482,9 @@ running app, but the diagnostics are still collected. The status is
   - X6 the Wayland socket inside the sandbox is a security-context socket
     of flatnix, not sway's own socket;
   - a process of the app's own package running outside the sandbox is a
-    FAIL; any other unsandboxed process in the cgroup but flatnix-run and
-    bwrap is WARN `outside-sandbox`.
+    FAIL; any other unsandboxed process in the cgroup but flatnix's own
+    (flatnix-run, bwrap, and flatnix-spawn, the host side of the Spawn
+    portal) is WARN `outside-sandbox`.
 - **S screenshot**: `grim -g <view rect>` gives the pixel statistics of
   the view's content: blank when one colour covers more than 99 % or there
   are fewer than 8 colours. Up to 3 tries 2 s apart. Still blank: FAIL
@@ -521,31 +543,37 @@ on:
 permissions: {contents: read, actions: read}
 concurrency: {group: "app-matrix-${{ github.ref }}", cancel-in-progress: true}
 jobs:
-  plan:    # if: not a pull request, or the label is app-matrix
-  shard:   # needs: plan; matrix from the plan's output; fail-fast: false; timeout-minutes: 45
-  report:  # needs: [plan, shard]; if: always()
+  plan:    # if: not a pull request, or the label is app-matrix; timeout-minutes: 30
+  shard:   # needs: plan; matrix from the plan's output; fail-fast: false; timeout-minutes: 75
+  report:  # needs: [plan, shard]; if: always(); timeout-minutes: 15
 ```
 
 Actions are pinned by SHA as in `ci.yml`, and actionlint and zizmor check
-the file. There are no secrets: Cachix is read-only (a public cache, no
+the file. GitHub starts scheduled workflows on the default branch
+(`main`); the weekly run checks out `development`, as the database update
+does, so that it tests what is about to be released. The workflow is
+separate from `ci.yml` and none of its jobs is a required check. There are no secrets: Cachix is read-only (a public cache, no
 token), so nothing built here is pushed, which also keeps unfree repacks
 out of Cachix. The trigger is `pull_request`, not `pull_request_target`.
 
-- **plan** (ubuntu-24.04, 20 min): checkout, Nix as in `ci.yml`, Cachix
+- **plan** (ubuntu-24.04, 30 min): checkout, Nix as in `ci.yml`, Cachix
   read-only, `scripts/app-matrix plan --shards $SHARDS --allow-build
   $ALLOW`, upload `plan.json`, output the shard matrix. It downloads the
   baseline results (7.4) first, for the timing-based packing and the build
   budget memo.
-- **shard** (ubuntu-24.04, 45 min): checkout; the "Enable KVM" step of
+- **shard** (ubuntu-24.04, 75 min): checkout; the "Enable KVM" step of
   `ci.yml`; `df -h /`, `nproc`, `free -g` and `uname -r` to the log; Nix
   with `system-features = kvm nixos-test` and `fallback = false`; Cachix
   read-only; `scripts/app-matrix run --shard $K --plan plan.json --out
-  out/` with a budget of 35 min. Past it no new app starts and the rest
-  are ERROR `shard-time-budget`, so the artifact is always uploaded.
+  out/ --gc-below-gib 10` with a budget of 45 min (realising, wrapping
+  and the VM together). Past it no new app starts and the rest are ERROR
+  `shard-time-budget`, so the artifact is always uploaded. A FAIL whose
+  retry the budget leaves no time for keeps its first verdict, with a
+  note.
   `out/` is uploaded as `app-matrix-shard-$K` (30 days). If free disk
   drops under 10 GiB, the run collects garbage outside its own
   `--out-link` roots before the next app.
-- **report** (ubuntu-24.04, 10 min): downloads the plan, the shard
+- **report** (ubuntu-24.04, 15 min): downloads the plan, the shard
   artifacts and the baseline, runs `scripts/app-matrix report`, writes
   `matrix.md` to `$GITHUB_STEP_SUMMARY` (cut to the 1 MiB limit, with a
   pointer to the HTML), adds `::error` annotations for regressions and
@@ -604,9 +632,14 @@ paid once per nixpkgs change.
 ### 7.4 Baseline and caching
 
 - The baseline is `app-matrix-results` of the last successful scheduled
-  run on `development` (`gh run list --workflow app-matrix.yml --branch
-  development --event schedule --status success -L 1`, then `gh run
-  download`; `actions: read`). Pull request runs compare against it too.
+  run (`gh run list --workflow app-matrix.yml --event schedule --status
+  success -L 1`, then `gh run download`; `actions: read`). GitHub starts
+  scheduled workflows on the default branch, `main`; the weekly run checks
+  out `development`, where changes land, so the baseline is the state of
+  `development` a week earlier. A run that found a regression is not
+  successful, so the baseline stays the last good run until the
+  regression is gone. Pull request and manual runs compare against it
+  too.
 - The VM image and driver are built and pushed by normal CI
   (`vm-app-matrix`); the matrix only substitutes them. flatnix-run, the
   seccomp filters, flatnix-mkprofile and the database come from Cachix as
@@ -619,15 +652,17 @@ paid once per nixpkgs change.
 
 ### 7.5 Time and cost
 
+Measured in the first runs (section 12):
+
 | | typical | worst |
 |---|---|---|
-| per app (realise overlapping the previous app, wrap, launch, 10 s alive, checks, teardown) | 25–45 s | about 2.5 min (window timeout plus control run) |
-| shard of 12–13 apps: setup 1 min, evaluation 0.5–1 min, image 0.5 min, boot 0.5 min, apps 8 min, retries 0–3 min | 10–14 min | about 25 min |
-| run: 8 shards, plan (5 min) and report (2 min) | about 110 runner-minutes, 15–20 min wall clock | |
+| per app (realise and wrap on the host, launch, 10 s alive, checks, teardown) | 20–45 s | about 2.5 min (window timeout plus control run), or a repack's compile (up to the 10 min budget) |
+| shard of 10–12 apps: setup 0.5 min, evaluation 1 min, realising 1–3 min, boot 0.5 min, apps 4–6 min, retries 0–2 min | 4.5–8.5 min | the 45 min budget |
+| run: 8 shards, plan (1 min) and report (0.5 min) | about 60 runner-minutes, 10 min wall clock | |
 
-Weekly that is about 480 runner-minutes a month, free on standard runners
-for a public repository. Disk: 10–15 GiB per shard. Network: about 3–5 GiB
-of downloads per shard. Artifacts: 20–50 MB per run.
+Weekly that is about 250 runner-minutes a month, free on standard runners
+for a public repository. Disk: up to 14 GiB per shard of 85 GiB free.
+Artifacts: about 25 MB per run.
 
 ## 8. Report
 
@@ -750,12 +785,24 @@ lines (`flatpak-proxy.c` of xdg-dbus-proxy 0.1.x):
 
 ## 12. Calibration
 
-The timeouts, the shard cap and the time estimates come from the design
-measurements. The first dispatched runs record disk, kernel, the guest's
-memory use and per-app times, and tune them: a run with gnome-calculator,
-firefox, kicad and spotify, then the full list. Blender and FreeCAD under
-llvmpipe in a 4-core guest are the apps most likely to need a longer
-window timeout.
+The first runs on GitHub's `ubuntu-24.04` runners (4 cores, 15 GiB of
+memory, 85 GiB of free disk, kernel 7.0 azure) measured:
+
+- a run of gnome-calculator, firefox, kicad and spotify in one shard:
+  plan 30 s, the shard 3 min (evaluation 1 min, realising and wrapping
+  under 30 s, the VM with four apps under 2 min); per app 16 to 21 s in
+  the guest and 2 to 6 s from launch to window. The image and driver came
+  from Cachix;
+- the full list in 8 shards: about 10 min from the first job to the
+  report, shards of 4.5 to 8.5 min, 26 s per app on average, the slowest
+  first window 11.6 s (Chromium and Electron apps 5 to 12 s), at most
+  14 GiB of disk per shard. Blender (2.0 s to its window) and FreeCAD
+  (2.8 s) start well within the 60 s timeout under llvmpipe. The longest
+  app was a repack the gate allowed that compiled for 4.5 min.
+
+So the defaults stay: a 60 s window timeout (90 s with zypak), 8 shards,
+the 14 GiB cap, and 45 s for an app without history. The shard's budget
+is 45 min, which a shard reaches only when apps time out in a row.
 
 Every flatnix bug the matrix finds gets a reproducing VM test (a fixture
 or a small `tests/vm` case) that fails before its fix.
