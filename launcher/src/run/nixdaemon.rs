@@ -154,23 +154,75 @@ pub fn refusal(name: &str, why: &str) -> String {
 pub const TRUSTED_WARNING: &str =
     "allowNixDaemon: you are a trusted Nix user; this tool has root-equivalent access through the daemon";
 
+/// What the sandbox gets at /nix/var/nix/daemon-socket.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Socket<P> {
+    /// The proxy's socket directory `dir`, with the running proxy.
+    Proxy { dir: String, proxy: P },
+    /// The host daemon's socket directory, with the user's own trust;
+    /// `why` for the trusted-user warning.
+    Direct { why: &'static str },
+}
+
+impl<P> Socket<P> {
+    /// The host directory bound at /nix/var/nix/daemon-socket.
+    pub fn source(&self) -> &str {
+        match self {
+            Socket::Proxy { dir, .. } => dir,
+            Socket::Direct { .. } => HOST_SOCKET_DIR,
+        }
+    }
+}
+
+/// The socket of a cli sandbox with `allowNixDaemon`: with a proxy
+/// (`proxy_nix`, the profile's `nixDaemonProxy`) the directory `dir` once
+/// `start(nix, dir)` has the proxy running; without one the host's socket.
+/// A proxy that does not start is the error: it never falls back to the
+/// host's socket, which has the user's own trust.
+pub fn choose<P>(
+    proxy_nix: Option<&str>,
+    trust: Option<&str>,
+    dir: &str,
+    start: impl FnOnce(&str, &str) -> Result<P, String>,
+) -> Result<Socket<P>, String> {
+    match proxy_nix {
+        Some(nix) => Ok(Socket::Proxy {
+            dir: dir.to_string(),
+            proxy: start(nix, dir)?,
+        }),
+        None if trust == Some("untrusted") => Ok(Socket::Direct {
+            why: "the entry's Nix cannot run the untrusted proxy",
+        }),
+        None => Ok(Socket::Direct {
+            why: "nixDaemonTrust = \"inherit\"",
+        }),
+    }
+}
+
+/// The warning for the daemon's answer `h` on the direct socket: only
+/// when it trusts us.
+pub fn trusted_warning(h: &Hello, why: &str) -> Option<String> {
+    (h.trust == Trust::Trusted).then(|| format!("{} ({})", TRUSTED_WARNING, why))
+}
+
 /// The direct socket (no proxy): ask the daemon at `socket` whether we are
 /// trusted and say so when we are. A daemon that does not answer is only
 /// a debug message: the sandbox starts as before.
 pub fn warn_if_trusted(socket: &str, why: &str) {
     match query(socket, Duration::from_secs(2)) {
-        Ok(h) if h.trust == Trust::Trusted => {
-            crate::warn(&format!("{} ({})", TRUSTED_WARNING, why));
-        }
-        Ok(h) => crate::debug(&format!("allowNixDaemon: the daemon reports trust {:?}", h.trust)),
+        Ok(h) => match trusted_warning(&h, why) {
+            Some(w) => crate::warn(&w),
+            None => crate::debug(&format!("allowNixDaemon: the daemon reports trust {:?}", h.trust)),
+        },
         Err(e) => crate::debug(&format!("allowNixDaemon: no handshake with the daemon: {}", e)),
     }
 }
 
 /// The proxy's command line: bwrap with the store and the host daemon's
 /// socket directory read-only, `dir` (the proxy's socket directory) at
-/// [`PROXY_DIR_INSIDE`], every namespace unshared and a clean environment,
-/// then `nix daemon --force-untrusted` forwarding to the host's daemon.
+/// [`PROXY_DIR_INSIDE`], every namespace unshared (and no further user
+/// namespace inside) and a clean environment, then `nix daemon
+/// --force-untrusted` forwarding to the host's daemon.
 ///
 /// Its Nix configuration is the host's only: `conf` (target, `/etc/nix/<name>`)
 /// as the sandbox gets it, never the user's (`NIX_USER_CONF_FILES` empty, no
@@ -185,6 +237,10 @@ pub fn proxy_argv(bwrap: &str, nix: &str, dir: &str, conf: &[(String, String)]) 
     let mut v: Vec<String> = [
         bwrap,
         "--unshare-all",
+        // a user namespace for certain, and no further one inside: the
+        // daemon only forwards, it needs none
+        "--unshare-user",
+        "--disable-userns",
         "--die-with-parent",
         "--new-session",
         "--ro-bind",
@@ -502,6 +558,7 @@ mod tests {
         assert_eq!(a[0], "/b/bwrap");
         for want in [
             "--unshare-all",
+            "--unshare-user --disable-userns",
             "--die-with-parent",
             "--clearenv",
             "--ro-bind /nix/store /nix/store",
@@ -623,12 +680,66 @@ mod tests {
 
     #[test]
     fn proxy_that_is_trusted_is_refused_and_killed() {
-        let d = tmpdir("trusted");
-        let (path, t) = fake_daemon(&d, daemon_reply(38, "2.35.6", 1));
-        let e = Proxy::start(&sleeper(), &path, Duration::from_secs(10)).unwrap_err();
-        assert!(e.contains("trusted"), "{}", e);
-        t.join().unwrap();
-        let _ = std::fs::remove_dir_all(&d);
+        // trusted, trust word 0, a daemon older than the trust word: only
+        // "not trusted" is accepted
+        for (minor, trust) in [(38, 1), (38, 0), (34, 2)] {
+            let d = tmpdir(&format!("trusted-{}-{}", minor, trust));
+            let (path, t) = fake_daemon(&d, daemon_reply(minor, "2.35.6", trust));
+            let e = Proxy::start(&sleeper(), &path, Duration::from_secs(10)).unwrap_err();
+            assert!(e.contains("not untrusted"), "minor {} trust {}: {}", minor, trust, e);
+            t.join().unwrap();
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
+    fn a_proxy_that_fails_refuses_the_launch() {
+        let dir = "/run/user/1/.flatpak/1-private/nix-daemon";
+        // the proxy fails to start: the error, never the host's socket
+        let e = choose::<()>(Some("/n/bin/nix"), Some("untrusted"), dir, |_, _| Err("boom".into())).unwrap_err();
+        assert_eq!(e, "boom");
+        // the proxy runs: the sandbox gets its directory, not the host's
+        let mut got = None;
+        let s = choose(Some("/n/bin/nix"), Some("untrusted"), dir, |nix, d| {
+            got = Some((nix.to_string(), d.to_string()));
+            Ok(7)
+        })
+        .unwrap();
+        assert_eq!(got, Some(("/n/bin/nix".to_string(), dir.to_string())));
+        assert_eq!(s.source(), dir);
+        assert_ne!(s.source(), HOST_SOCKET_DIR);
+        assert_eq!(
+            s,
+            Socket::Proxy {
+                dir: dir.to_string(),
+                proxy: 7
+            }
+        );
+        // no proxy in the profile: the host's socket, and no start
+        for (trust, why) in [
+            (Some("untrusted"), "cannot run the untrusted proxy"),
+            (Some("inherit"), "inherit"),
+            (None, "inherit"),
+        ] {
+            let s = choose::<()>(None, trust, dir, |_, _| panic!("started without a proxy")).unwrap();
+            assert_eq!(s.source(), HOST_SOCKET_DIR);
+            match s {
+                Socket::Direct { why: w } => assert!(w.contains(why), "{:?}: {}", trust, w),
+                _ => panic!("{:?}", trust),
+            }
+        }
+    }
+
+    #[test]
+    fn the_direct_socket_warns_only_when_trusted() {
+        let h = |trust| Hello {
+            version: Some("2.35.6".into()),
+            trust,
+        };
+        let w = trusted_warning(&h(Trust::Trusted), "why").unwrap();
+        assert!(w.starts_with(TRUSTED_WARNING) && w.ends_with("(why)"), "{}", w);
+        assert_eq!(trusted_warning(&h(Trust::NotTrusted), "why"), None);
+        assert_eq!(trusted_warning(&h(Trust::Unknown), "why"), None);
     }
 
     #[test]

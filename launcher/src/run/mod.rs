@@ -2351,38 +2351,42 @@ fn prepare_full(
             let sock_dir = nixdaemon::HOST_SOCKET_DIR;
             if !util::is_dir(sock_dir) {
                 crate::warn("allowNixDaemon: /nix/var/nix/daemon-socket does not exist");
-            } else if let Some(nix) = &cfg.nix_daemon_proxy {
-                // The tool reaches the daemon as an untrusted client,
-                // through a per-instance `nix daemon --force-untrusted`
-                // (docs/cli-sandbox.md 5.9). A proxy that does not start
-                // or does not answer "untrusted" refuses the launch: it
-                // never falls back to the socket with the user's trust.
-                let dir = format!("{}-private/nix-daemon", instance_dir);
-                if !dry {
-                    util::mkdir_p(&dir, 0o700).map_err(|e| Error::setup(format!("allowNixDaemon: {}: {}", dir, e)))?;
-                    let (conf, _) = cli::nix_config_files("/etc/nix");
-                    let argv = nixdaemon::proxy_argv(&bwrap_path, nix, &dir, &conf);
-                    crate::debug(&format!(
-                        "allowNixDaemon: starting the untrusted daemon proxy: {}",
-                        argv.join(" ")
-                    ));
-                    let socket = format!("{}/socket", dir);
-                    let p = nixdaemon::Proxy::start(&argv, &socket, nixdaemon::START_TIMEOUT)
-                        .map_err(|e| Error::setup(nixdaemon::refusal(&cfg.name, &e)))?;
-                    nix_proxy = Some(p);
-                }
-                bw.add(&["--ro-bind", &dir, sock_dir]);
-                bw.set_env("NIX_REMOTE", "daemon");
             } else {
-                bw.add(&["--ro-bind", sock_dir, sock_dir]);
+                // With a proxy the tool reaches the daemon as an untrusted
+                // client, through a per-instance `nix daemon
+                // --force-untrusted` (docs/cli-sandbox.md 5.9). A proxy
+                // that does not start or does not answer "untrusted"
+                // refuses the launch: it never falls back to the socket
+                // with the user's trust.
+                let socket = nixdaemon::choose(
+                    cfg.nix_daemon_proxy.as_deref(),
+                    cfg.nix_daemon_trust.as_deref(),
+                    &format!("{}-private/nix-daemon", instance_dir),
+                    |nix, dir| {
+                        if dry {
+                            return Ok(None);
+                        }
+                        util::mkdir_p(dir, 0o700).map_err(|e| format!("{}: {}", dir, e))?;
+                        let (conf, _) = cli::nix_config_files("/etc/nix");
+                        let argv = nixdaemon::proxy_argv(&bwrap_path, nix, dir, &conf);
+                        crate::debug(&format!(
+                            "allowNixDaemon: starting the untrusted daemon proxy: {}",
+                            argv.join(" ")
+                        ));
+                        let sock = format!("{}/socket", dir);
+                        nixdaemon::Proxy::start(&argv, &sock, nixdaemon::START_TIMEOUT).map(Some)
+                    },
+                )
+                .map_err(|e| Error::setup(nixdaemon::refusal(&cfg.name, &e)))?;
+                bw.add(&["--ro-bind", socket.source(), sock_dir]);
                 bw.set_env("NIX_REMOTE", "daemon");
-                if !dry {
-                    let why = if cfg.nix_daemon_trust.as_deref() == Some("untrusted") {
-                        "the entry's Nix cannot run the untrusted proxy"
-                    } else {
-                        "nixDaemonTrust = \"inherit\""
-                    };
-                    nixdaemon::warn_if_trusted(&format!("{}/socket", sock_dir), why);
+                match socket {
+                    nixdaemon::Socket::Proxy { proxy, .. } => nix_proxy = proxy,
+                    nixdaemon::Socket::Direct { why } => {
+                        if !dry {
+                            nixdaemon::warn_if_trusted(&format!("{}/socket", sock_dir), why);
+                        }
+                    }
                 }
             }
             // the host's Nix configuration, file by file at its resolved
