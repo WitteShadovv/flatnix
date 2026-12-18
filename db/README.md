@@ -46,10 +46,22 @@ three minutes for 600 app refs.
   subkeys (`VALIDSIG`). A signature that does not match the data
   (`BADSIG`) fails the refresh even next to a good one; signatures by
   other keys are ignored. Without a good signature nothing is written.
+  `summary.idx` and its signature are two downloads, so a server or cache
+  that changes them in between gives `BADSIG`; the pair is then
+  downloaded again once, and a second `BADSIG` fails the refresh.
 - A summary signed earlier than the one the checked-in database came from
-  is refused, so a server that replays an old, validly signed summary
-  cannot roll permissions back. The meta file records the signing key and
-  time (`signature`).
+  is refused, so a server that replays a summary older than that cannot
+  roll permissions back. The meta file records the signing key and time
+  (`signature`). A previous meta file without `signature` (one written
+  before the scraper recorded it) has only its generation time
+  (`generated`); a summary signed more than three days before that is
+  refused. Without a previous meta file there is nothing to compare with,
+  and an unreadable one fails the refresh.
+- The check cannot tell the newest summary from any later one. OSTree
+  summaries carry no expiry, so a server or network attacker can keep
+  serving a validly signed summary from after the last refresh, and so
+  hold back later changes: a narrowed permission, a new end-of-life
+  notice. The database then stays at that state; it does not go back.
 - Each subsummary is checked against the sha256 that `summary.idx` lists
   for it. The per-app metadata, and so every permission in the database,
   is covered by the signature.
@@ -61,9 +73,9 @@ three minutes for 600 app refs.
   permissions, but a wrong mapping would give a package another app's
   entry: its permissions and its `~/.var/app` directory. The refresh pull
   request lists every changed mapping for a person to review.
-- `--validate` reads every app that was added, or whose permissions or
-  commit changed, since the checked-in database with
-  `flatpak remote-info`, on each arch where it changed, plus a sample (15
+- `--validate` reads every app that was added, or whose entry changed,
+  since the checked-in database with `flatpak remote-info`, on each arch
+  where it changed, plus a sample (15
   fixed and 20 random apps), and compares all fields
   ([Validation](#validation)). The throwaway installation adds Flathub
   with the pinned key, so Flatpak checks its reads against the same key.
@@ -102,10 +114,16 @@ sub   rsa4096 2017-06-16 [S] [expires: 2027-06-14]
       54A6 CDDD 8919 FB20 4200  D8AC 5627 02E9 E3ED 7EE8
 ```
 
-When Flathub extends the key's expiry or moves to another key, the weekly
-refresh fails (`EXPKEYSIG`, or `NO_PUBKEY` and `ERRSIG`) and keeps the old
-database until the pin is updated. That failure is intended: a new key is
-a decision a person makes. To update the pin:
+The pinned copy expires on 2027-06-14. From then on the weekly refresh
+fails (`EXPKEYSIG`, because `gpgv` checks the expiry against the current
+time) and keeps the old database until the pin is updated with Flathub's
+extended key, whether or not Flathub has extended it by then. A new
+primary key, or a new signing subkey that the pinned file lacks, fails at
+once (`NO_PUBKEY` and `ERRSIG`). Both failures are intended: a new key is
+a decision a person makes. From 60 days before the pinned copy expires,
+the weekly workflow's `pinned-key` job fails
+(`scrape.py --check-key-expiry 60`) so the pin is updated in time. To
+update the pin:
 
 ```sh
 curl -sSf https://dl.flathub.org/repo/flathub.flatpakrepo \
@@ -182,7 +200,7 @@ It has two limits, both recorded in the meta file (`mode:
 | `tests/validate.py` | cross-checks apps against `flatpak remote-info` (in a throwaway `FLATPAK_USER_DIR`, with the pinned key) |
 | `tests/check_glib.py` | cross-checks every app ref and runtime against GLib's own GVariant and GKeyFile parsers (PyGObject) |
 | `tests/test_units.py` | offline: the GKeyFile reading against GLib on generated metadata (Unicode whitespace, line separators), the metadata groups, the desktop index, and a GVariant fuzz of the fixtures against GLib (PyGObject; `--require-glib` in the flake check and `just unit-db`) |
-| `tests/test_provenance.py` | offline (needs GnuPG): the summary signature check with throwaway keys (good, changed data, missing, another key, an expired key, an older summary) and with Flathub's real key and a real signature, the change set, and `update.sh --validate` with a stand-in scraper and validator |
+| `tests/test_provenance.py` | offline (needs GnuPG): the summary signature check with throwaway keys (good, changed data, missing, another key, an expired key, an older summary, a subsummary the signed index does not list, a signature of another summary fetched again once) and with Flathub's real key and a real signature, the key expiry check, the change set, `update.sh --validate` with a stand-in scraper and validator, and `validate.py` with flatpak stubbed out (the pinned key, the `STALE` limit) |
 | `tests/make_fixtures.py` | builds `tests/fixtures/` (a `summary.idx` and a subsummary of 20 real refs) with GLib.Variant |
 | `default.nix` | `pkgs.callPackage ./db { }` gives a derivation with `passthru.permissions`, `runtimes`, `desktopIndex`, `lookup`, `appIdForDesktopId` and `update` |
 
@@ -344,8 +362,8 @@ both.
 The refresh is safe to run unattended:
 
 - `scrape.py` exits non-zero and writes nothing if the summary's
-  signature is missing, does not verify, is not by the pinned key or is
-  older than the previous database's
+  signature is missing, does not verify (twice), is not by the pinned key
+  or is older than the previous database's
   ([What is verified](#what-is-verified-and-what-is-not)), a requested arch has no
   subsummary, `--legacy-summary` is combined with a non-x86_64 `--arch`,
   any arch yields fewer than `--min-apps` apps (default 1000), or any
@@ -378,8 +396,11 @@ data. A failed `flatpak remote-info` is retried twice.
 
 `update.sh --validate` runs it on a fixed and a random sample, then on
 every app ref that `changes.py targets` lists: each app added, or whose
-permissions or commit changed, compared with the checked-in database, on
-each arch where it changed. Those runs pass `--allow-stale`: an app that
+entry changed, compared with the checked-in database. An app with any
+changed field other than its commits (permissions, but also runtime,
+extensions, end of life, subset membership, or what a changed scraper
+reads) is checked on each of its arches, one whose commit alone changed
+on the arches where it changed. Those runs pass `--allow-stale`: an app that
 Flathub updated again between the scrape and the check shows another
 commit and cannot be compared, so it is reported as `STALE` instead of
 failing the refresh. More than a tenth of a run's apps (at least 4)

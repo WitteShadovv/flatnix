@@ -698,12 +698,14 @@ The first release (v1). Everything below is new.
   pinned in `db/flathub.gpg`, and writes nothing unless a good signature by
   that key matches. A summary signed before the checked-in database's is
   refused. The subsummaries, which carry every app's permissions, are
-  checked against their sha256 in the signed `summary.idx`. When Flathub
-  extends or changes its key, the refresh fails until the pin is updated
-  (`db/README.md`, "The signing key").
+  checked against their sha256 in the signed `summary.idx`. The pinned
+  copy of the key expires on 2027-06-14; from then on the refresh fails
+  until the pin is updated, and a new primary key or signing subkey fails
+  it at once. The weekly workflow's `pinned-key` job fails from 60 days
+  before the expiry (`db/README.md`, "The signing key").
 - `db/update.sh --validate` cross-checks every app that was added, or whose
-  permissions or commit changed, with `flatpak remote-info`, on top of the
-  fixed and random sample, in a throwaway Flatpak installation that adds
+  entry changed in any field or commit, with `flatpak remote-info`, on top
+  of the fixed and random sample, in a throwaway Flatpak installation that adds
   Flathub with the pinned key. More than `--validate-max` (default 2000)
   changed app refs fail the refresh. The refresh pull request and the
   validation take their list of changes from the same `db/changes.py`.

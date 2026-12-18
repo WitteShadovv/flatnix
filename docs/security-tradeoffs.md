@@ -1394,9 +1394,12 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   - Provenance of the permissions. The scraper verifies `summary.idx`
     against `summary.idx.sig` with `gpgv` and the pinned key, as OSTree
     does: it needs a good signature by that primary key or one of its
-    subkeys, and stops on any signature that does not match. It refuses a
-    summary signed earlier than the one the checked-in database came from,
-    so an old signed summary cannot roll permissions back. Each
+    subkeys, and stops on any signature that does not match (after
+    downloading the pair again once). It refuses a summary signed earlier
+    than the one the checked-in database came from, so an old signed
+    summary cannot roll permissions back; for a database whose meta file
+    predates the recorded signature, the bound is its generation time less
+    three days. Each
     subsummary, which carries the per-app metadata, is checked against
     the sha256 in `summary.idx`. Every permission is therefore covered by
     Flathub's signature. A refresh that fails any of this writes nothing.
@@ -1406,16 +1409,25 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
     gives a package another app's entry. These rest on HTTPS to
     `dl.flathub.org` and on review: the refresh pull request lists every
     changed mapping.
+  - Withheld updates. The rollback check cannot tell the newest summary
+    from a later one that is not the newest: OSTree summaries carry no
+    expiry. A server or network attacker can keep serving a validly
+    signed summary from after the last refresh, and so hold back a
+    narrowed permission or an end-of-life notice. The database stays at
+    that state; it does not go back.
   - Trust in Flathub's key. A signature proves that Flathub published the
     data, not that the data is right. A compromised Flathub key or build
     infrastructure would sign whatever it publishes. The pin lives in the
     repository, so changing it is a reviewed change like any other.
-  - When Flathub extends its key's expiry (the current one expires on
-    2027-06-14) or moves to another key, the weekly refresh fails and
-    keeps the old database until a person updates the pin
-    ([`db/README.md`](../db/README.md#the-signing-key)).
-  - The refresh reads every app that was added, or whose permissions or
-    commit changed, a second time with `flatpak remote-info` (plus 15 fixed
+  - The pinned copy of the key expires on 2027-06-14. From then on the
+    weekly refresh fails and keeps the old database until a person
+    updates the pin with Flathub's extended key; a new primary key or
+    signing subkey fails it at once. The weekly workflow's `pinned-key`
+    job fails from 60 days before the expiry, so the pin can be updated
+    in time ([`db/README.md`](../db/README.md#the-signing-key)).
+  - The refresh reads every app that was added, or whose entry changed
+    (any field, or the commit), a second time with `flatpak remote-info`
+    (plus 15 fixed
     and 20 random apps), in a throwaway Flatpak installation that adds
     Flathub with the pinned key. Flatpak reads each app's commit object,
     not the summary's copy of its metadata, so this catches parser errors
@@ -1446,17 +1458,22 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 - **Evidence.** [`db/README.md`](../db/README.md) (what is verified, the
   signing key and how to update the pin);
   [`db/scrape.py`](../db/scrape.py) (`verify_signature`, `fetch_verified`,
-  `check_not_older`, `load_subsummary`, `fetch_appstream`);
+  `check_not_older`, `key_expiry`, `load_subsummary`, `fetch_appstream`);
   [`db/changes.py`](../db/changes.py) (the change set the pull request
   lists and `update.sh --validate` checks); `db/update.sh`;
   `db/tests/validate.py`; `.github/workflows/db-update.yml`.
   `db/tests/test_provenance.py` in the `db-units` check: with throwaway
-  keys, a valid signature passes and a changed `summary.idx` (`BADSIG`), a
-  missing signature, another key, an expired key and an older summary
-  write nothing; Flathub's real key verifies a real `summary.idx`; the
-  change set holds every added app and every app whose permissions or
-  commit changed; `update.sh --validate` checks all of them in batches
-  and refuses more than `--validate-max`. Checks: `db-units`,
+  keys, a valid signature passes and a changed `summary.idx` (`BADSIG`,
+  also after the second download), a missing signature, another key, an
+  expired key, an older summary (also in `update.sh`'s `--prev-dir`, and
+  against the generation time of a meta file without a signature) and a
+  subsummary the signed index does not list write nothing; Flathub's real
+  key verifies a real `summary.idx`; a key that expires within the
+  warning period fails `--check-key-expiry`; the change set holds every
+  added app and every app with a changed field or commit;
+  `update.sh --validate` checks all of them in batches and refuses more
+  than `--validate-max`; `validate.py` adds Flathub with the pinned key
+  and fails a run with too many `STALE` apps. Checks: `db-units`,
   `db-consistency`.
   [Distribution and lifecycle](flatpak-comparison.md#4-distribution-and-lifecycle)
   in the Flatpak comparison. Open item in [`TODO.md`](../TODO.md): "Verify
