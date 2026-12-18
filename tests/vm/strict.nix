@@ -29,9 +29,12 @@
 #     socket the sandbox gets no session bus at all, never the host's;
 #   * an app ID the package picked itself is refused while another program
 #     owns a name below it, or the session bus would start another program
-#     for one; its own service file, its own second instance, and IDs from
-#     Flathub or the configuration are not; with no bus to ask, the launch
-#     goes ahead (fails open);
+#     for one, also from a service directory that only the bus
+#     configuration names (services.dbus.packages); its own service file,
+#     its own second instance, and IDs from Flathub or the configuration are
+#     not; with no session bus at all, the launch goes ahead;
+#   * a Flathub-matched app next to an installed Flatpak of the same ID
+#     starts, uses the shared ~/.var/app/<id> and says once what it shares;
 #   * the runtime-directory guard: a user override that grants
 #     xdg-run/.flatnix is refused, and the app cannot see or write the
 #     Spawn instance records ($XDG_RUNTIME_DIR/.flatnix/instances);
@@ -65,6 +68,14 @@ let
   # open for writing as well: no child process (bwrap's init would wait for
   # an orphaned one, so the proxy's bwrap would outlive the proxy), and no
   # `exec -a` on coreutils, which picks its tool by argv[0].
+  # a session service that only services.dbus.packages installs: its
+  # directory is a <servicedir> of /etc/dbus-1/session.conf, in no
+  # XDG_DATA_DIRS entry. Its name lies below an app ID a profile copy uses.
+  sysSvc = pkgs.writeTextDir "share/dbus-1/services/io.github.flatnixvmtest.SysSvc.Helper.service" ''
+    [D-BUS Service]
+    Name=io.github.flatnixvmtest.SysSvc.Helper
+    Exec=/bin/sh -c "echo RAN > /tmp/vmtest-syssvc-canary"
+  '';
   failProxy = pkgs.writeShellScript "vmtest-proxy-fail" "exit 1";
   hangProxy = pkgs.writeShellScript "vmtest-proxy-hang" ''
     fifo=/tmp/vmtest-proxy-hang.fifo
@@ -99,6 +110,7 @@ in
         ];
         runtimeOverrides = true;
       };
+      services.dbus.packages = [ sysSvc ];
       users.users.${common.user}.packages = [
         common.strictApp
         ownIdApp
@@ -431,8 +443,8 @@ in
                   st, err = ownid_launch(match_variant(field, value))
                   check(st == 0, f"match.{field}={value}: refused: exit {st}:\n{err[-2000:]}")
                   sh(f"test -f {omarker}")
-              # pinned: when the bus cannot be asked the check is skipped
-              # and the launch goes ahead (fails open)
+              # pinned: with no session bus to connect to there is nothing
+              # to ask, and the launch goes ahead (its sandbox gets no bus)
               st, err = ownid_launch(env="DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/vmtest-bus")
               machine.log(f"bus not reachable, {SQ} owned on the host bus: exit {st}")
               check(st == 0 and "covers the bus name" not in err, f"no bus to ask: exit {st}:\n{err[-2000:]}")
@@ -489,6 +501,62 @@ in
               check(st == 0, f"a second instance refused for its first instance's {SQ}: exit {st}:\n{err[-2000:]}")
               alice(f"touch {rel}")
               machine.wait_until_succeeds(f"! {owned(SQ)}", timeout=60)
+
+              # (f) a name the bus starts from a service directory that only
+              # its configuration names (services.dbus.packages): the
+              # launcher reads the bus's own directory list
+              # (/etc/dbus-1/session.conf), so an app ID above it is refused
+              SYS = "io.github.flatnixvmtest.SysSvc"
+              sys_canary = "/tmp/vmtest-syssvc-canary"
+              sh(f"rm -f {sys_canary}")
+              # not in the directories of XDG_DATA_DIRS (which is all the
+              # launcher searched before)
+              sh(
+                  f"test ! -e /run/current-system/sw/share/dbus-1/services/{SYS}.Helper.service"
+                  f" && test ! -e /etc/profiles/per-user/{CFG['user']}/share/dbus-1/services/{SYS}.Helper.service"
+              )
+              machine.wait_until_succeeds(
+                  as_alice(f"out=$({GD}.ListActivatableNames) && printf '%s' \"$out\" | grep -q \"'{SYS}.Helper'\""),
+                  timeout=30,
+              )
+              sys_prof = "/tmp/vmtest-syssvc.profile.json"
+              sh(
+                  f"{CFG['python']} -I -c 'import json,sys; p=json.load(open(sys.argv[1])); "
+                  f"p[\"appId\"]=sys.argv[3]; json.dump(p,open(sys.argv[2],\"w\"))' "
+                  f"{oprof_path} {sys_prof} {SYS} && chmod 0644 {sys_prof}"
+              )
+              st, err = ownid_launch(sys_prof)
+              check(st == 126 and f"covers the bus name {SYS}.Helper, which the session bus starts as another program" in err,
+                    f"{SYS}.Helper from the bus configuration's directory: exit {st}:\n{err[-2000:]}")
+              sh(f"test ! -e {sys_canary}")
+              # the same app with the ID set in the configuration starts
+              sh(
+                  f"{CFG['python']} -I -c 'import json,sys; p=json.load(open(sys.argv[1])); "
+                  f"p[\"match\"][\"method\"]=\"override\"; json.dump(p,open(sys.argv[2],\"w\"))' "
+                  f"{sys_prof} {sys_prof}.override && chmod 0644 {sys_prof}.override"
+              )
+              st, err = ownid_launch(f"{sys_prof}.override")
+              check(st == 0, f"{SYS} with an explicit appId: exit {st}:\n{err[-2000:]}")
+
+          with subtest("a Flathub-matched app next to an installed Flatpak of the same ID"):
+              # the identity is shared by design (security-tradeoffs.md 4.5):
+              # the launch goes ahead with the Flatpak's ~/.var/app/<id>, and
+              # says so once
+              flathub_prof = match_variant("source", "flathub")
+              alice(f"mkdir -p {HOME}/.local/share/flatpak/app/{OID}/current {HOME}/.var/app/{OID}/data")
+              alice(f"echo flatpak > {HOME}/.var/app/{OID}/data/vmtest-from-flatpak")
+              st, err = ownid_launch(flathub_prof)
+              check(st == 0, f"Flathub match next to the Flatpak: exit {st}:\n{err[-2000:]}")
+              sh(f"test -f {omarker}")
+              check(sh(f"cat {HOME}/.var/app/{OID}/data/vmtest-from-flatpak").strip() == "flatpak",
+                    "the Flatpak's data changed")
+              notice = f"app ID {OID} is also the ID of the Flatpak installed in {HOME}/.local/share/flatpak"
+              check(err.count(notice) == 1, f"no single notice:\n{err[-2000:]}")
+              check(f"~/.var/app/{OID}" in err and "security.flatnix.apps.<name>.appId" in err, err[-2000:])
+              # the same ID claimed only by the package is still refused
+              st, err = ownid_launch()
+              check(st == 126 and "belongs to the Flatpak installed" in err, f"own-id next to the Flatpak: exit {st}:\n{err[-2000:]}")
+              alice(f"rm -rf {HOME}/.local/share/flatpak {HOME}/.var/app/{OID}/data/vmtest-from-flatpak")
 
           with subtest("the runtime-directory guard: Spawn instance records"):
               # a user override granting the records' directory: refused
