@@ -62,6 +62,7 @@ Each numbered section is a page of its own.
   - [4.8 Permission changes on update: shown, not prompted](security-tradeoffs/04-identity-permissions-and-data.md#48-permission-changes-on-update-shown-not-prompted)
   - [4.9 Grants of names that share a desktop shell's connection are narrowed](security-tradeoffs/04-identity-permissions-and-data.md#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed)
   - [4.10 Apps that Flathub rebased: the package's ID wins](security-tradeoffs/04-identity-permissions-and-data.md#410-apps-that-flathub-rebased-the-packages-id-wins)
+  - [4.11 A Flathub ID the package ships: what corroborates it](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)
 - [5. What stays unsandboxed](security-tradeoffs/05-what-stays-unsandboxed.md#5-what-stays-unsandboxed)
   - [5.1 Desktop components, detected by package-controlled signals](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals)
   - [5.2 System components](security-tradeoffs/05-what-stays-unsandboxed.md#52-system-components)
@@ -108,6 +109,7 @@ Options are under `security.flatnix`.
 | permission changes on update | shown on activation, no baseline | `permissionChanges.{onActivation,baseline,baselineCheck}` | [4.8](security-tradeoffs/04-identity-permissions-and-data.md#48-permission-changes-on-update-shown-not-prompted) |
 | database age warning | older than 90 days | `databaseMaxAgeDays` | [4.8](security-tradeoffs/04-identity-permissions-and-data.md#48-permission-changes-on-update-shown-not-prompted) |
 | app ID of an app that Flathub rebased | the ID the package ships | `apps.<name>.appId` | [4.10](security-tradeoffs/04-identity-permissions-and-data.md#410-apps-that-flathub-rebased-the-packages-id-wins) |
+| a Flathub ID the package ships | adopted when a program name or `meta.homepage` agrees | `apps.<name>.appId` | [4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it) |
 | desktop components | unsandboxed | `desktopComponents`, `extraPackagesToWrap` | [5.1](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals) |
 | unknown apps | strict profile | `defaultPolicy` | [5.4](security-tradeoffs/05-what-stays-unsandboxed.md#54-built-in-excludes-and-defaultpolicy) |
 | built-in excludes | applied | `useBuiltinExcludes`, `extraPackagesToWrap` | [5.4](security-tradeoffs/05-what-stays-unsandboxed.md#54-built-in-excludes-and-defaultpolicy) |

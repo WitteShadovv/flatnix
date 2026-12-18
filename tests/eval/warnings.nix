@@ -45,6 +45,13 @@ let
     options.environment.systemPackages = lib.mkOption { };
   };
 
+  graphics32 = {
+    enable = true;
+    enable32Bit = true;
+  };
+  # the warning for a multi-arch FHS environment whose Spawn access is
+  # `none` by default (docs/spawn.md 5.1)
+  fhsSpawnInfix = "Spawn access `none`";
   fhs32 = pkgs.buildFHSEnv {
     name = "flatnix-eval-fhs32";
     multiArch = true;
@@ -471,17 +478,73 @@ let
       optOutInfix
     ]
   ]
-  ++ lib.optional pkgs.stdenv.hostPlatform.isx86_64 [
-    "32-bit FHS without enable32Bit"
-    { environment.systemPackages = [ fhs32 ]; }
-    {
-      environment.systemPackages = [ fhs32 ];
-      hardware.graphics = {
-        enable = true;
-        enable32Bit = true;
-      };
-    }
-    "flatnix-eval-fhs32"
+  ++ lib.optionals pkgs.stdenv.hostPlatform.isx86_64 [
+    [
+      "32-bit FHS without enable32Bit"
+      {
+        environment.systemPackages = [ fhs32 ];
+        security.flatnix.apps.flatnix-eval-fhs32.spawn = "none";
+      }
+      {
+        environment.systemPackages = [ fhs32 ];
+        security.flatnix.apps.flatnix-eval-fhs32.spawn = "none";
+        hardware.graphics = graphics32;
+      }
+      "flatnix-eval-fhs32"
+    ]
+    # docs/spawn.md 5.1: a multi-arch FHS environment whose Spawn access
+    # is `none` only because nothing set another; an explicit
+    # apps.<name>.spawn (any value) acknowledges it
+    [
+      "multi-arch FHS with Spawn access none by default"
+      {
+        environment.systemPackages = [ fhs32 ];
+        hardware.graphics = graphics32;
+      }
+      {
+        environment.systemPackages = [ fhs32 ];
+        hardware.graphics = graphics32;
+        security.flatnix.apps.flatnix-eval-fhs32.spawn = "none";
+      }
+      fhsSpawnInfix
+    ]
+    [
+      "multi-arch FHS: spawn.defaultAccess other than none silences"
+      {
+        environment.systemPackages = [ fhs32 ];
+        hardware.graphics = graphics32;
+      }
+      {
+        environment.systemPackages = [ fhs32 ];
+        hardware.graphics = graphics32;
+        security.flatnix.spawn.defaultAccess = "sandbox";
+      }
+      fhsSpawnInfix
+    ]
+    # Spawn off: the Spawn-off warning covers it (docs/spawn.md 2.4)
+    [
+      "multi-arch FHS: Spawn off silences"
+      {
+        environment.systemPackages = [ fhs32 ];
+        hardware.graphics = graphics32;
+      }
+      {
+        environment.systemPackages = [ fhs32 ];
+        hardware.graphics = graphics32;
+        security.flatnix.spawn.enable = false;
+      }
+      fhsSpawnInfix
+    ]
+    # Steam (programs.steam), keyed by its Flathub app ID
+    [
+      "Steam with Spawn access none by default"
+      steamModule
+      {
+        imports = [ steamModule ];
+        security.flatnix.apps."com.valvesoftware.Steam".spawn = "all";
+      }
+      fhsSpawnInfix
+    ]
   ];
 
   results = map (
@@ -632,7 +695,17 @@ let
       { home.packages = [ claimed ]; }
       claimedInfix
     ]
+  ]
+  ++ lib.optional pkgs.stdenv.hostPlatform.isx86_64 [
+    "multi-arch FHS with Spawn access none by default"
+    { home.packages = [ fhs32 ]; }
+    fhsSpawnInfix
   ];
+  # an explicit apps.<name>.spawn acknowledges it in Home Manager too
+  hmFhsSpawnAcked = count fhsSpawnInfix (hm {
+    home.packages = [ fhs32 ];
+    security.flatnix.apps.flatnix-eval-fhs32.spawn = "none";
+  });
   hmResults = map (c: {
     name = builtins.head c;
     with' = count (builtins.elemAt c 2) (hm (builtins.elemAt c 1));
@@ -772,6 +845,8 @@ in
       "eval-warnings: NixOS: a variable reported under the files made from it";
     assert lib.assertMsg (hmWrong == [ ]) "eval-warnings: Home Manager stub: ${json hmWrong}";
     assert lib.assertMsg (hmQuiet == [ ]) "eval-warnings: Home Manager stub: ${toString hmQuiet}";
+    assert lib.assertMsg (!pkgs.stdenv.hostPlatform.isx86_64 || hmFhsSpawnAcked == 0)
+      "eval-warnings: Home Manager stub: apps.<name>.spawn does not silence the multi-arch FHS Spawn warning";
     assert lib.assertMsg (
       hmOptOutExcluded == 0
     ) "eval-warnings: Home Manager stub: exclude does not acknowledge a flatnixSkip package";

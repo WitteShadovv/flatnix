@@ -645,10 +645,25 @@ flatnix's policy:
   `steam-runtime-check-requirements` relaunch Steam. With `sandbox`, a
   refused relaunch exits 125, and `flatnix-spawn`'s error on the caller's
   stderr names `apps.<name>.spawn = "all"`. With `none` the request never
-  reaches `flatnix-spawn`, so there is no such hint: the app reports
-  `org.freedesktop.DBus.Error.AccessDenied` for
-  `org.freedesktop.portal.Flatpak.Spawn`, which means it needs
+  reaches `flatnix-spawn`, so there is no such hint at run time. The app
+  reports the refusal in its own words: a client that shows the D-Bus
+  error names `org.freedesktop.DBus.Error.AccessDenied` for
+  `org.freedesktop.portal.Flatpak.Spawn`, and Steam's start-up check stops
+  its first start with a dialog that it "requires a working D-Bus session
+  bus and flatpak-portal service". Either means it needs
   `apps.<name>.spawn`.
+* **Multi-arch FHS environments get a warning, not a grant.** The NixOS
+  and Home Manager modules warn about every sandboxed `buildFHSEnv`
+  package with 32-bit libraries (`fhsEnv.multiArch`, FHS mode on, §7.2)
+  whose access is `none` only because neither `apps.<name>.spawn` (pname
+  or app ID key) nor `spawn.defaultAccess` sets another, while Spawn is
+  available. That is the shape of game launchers (Steam, and Lutris and
+  Heroic, which are built-in excludes), whose container runtimes use Spawn
+  inside a Flatpak sandbox. The signal is too weak for a grant (see the
+  `multiarch` point above), so it only names the apps before their first
+  start. Any `apps.<name>.spawn` value, `"none"` included, acknowledges an
+  app and silences the warning (`glue.fhsSpawnNoneApps` in
+  `modules/wrap.nix`; check `eval-warnings`).
 * **Every widening is visible** (security-tradeoffs.md §3.3). With Spawn
   on, the report (`system.build.flatnixReport`, `home.flatnixReport`)
   shows:
@@ -1603,10 +1618,14 @@ is still wrapped and starts in its sandbox, but its Spawn calls fail:
 
 `steam.sh` stops on that check's requirements-not-met status, so Steam is
 expected to show that message and exit before the client starts. No VM
-test covers this: `vm-steam-fhs` runs with Spawn on. The report marks Steam
-(`CHECK: Spawn access all but Spawn is off`; with Spawn on, the `all`
-`CHECK` of §5.1), and the first bullet of
-§2.4's warning covers it. The fix is
+test covers this: `vm-steam-fhs` runs with Spawn on. The same happens with
+Spawn on and no `apps.steam.spawn`, because the default access `none`
+refuses the check's Spawn call at the proxy (§5.1); the app matrix showed
+that dialog on Steam's first start, and the evaluation warning about
+multi-arch FHS environments with access `none` (§5.1) names Steam then.
+The report marks Steam (`CHECK: Spawn access all but Spawn is off`; with
+Spawn on, the `all` `CHECK` of §5.1), and the first bullet of §2.4's
+warning covers it. The fix is
 `security.flatnix.spawn.interceptFlatpakPortal = true`.
 
 ## 8. Interfaces (summary; details in interfaces.md §6)

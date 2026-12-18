@@ -5,7 +5,8 @@
 # by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
 #
 # Unit tests for flatnix-mkprofile (stdlib unittest).
-#   python3 -I -B lib/tests/test_mkprofile.py <path to lib/mkprofile> <fixture db dir>
+#   python3 -I -B lib/tests/test_mkprofile.py <path to lib/mkprofile> <fixture db dir> \
+#     [<db/flathub-permissions.json> [<lib/data/aliases.json>]]
 # Permission tests are ports of Flatpak's own internal tests
 # (common/flatpak-context.c, flatpak_permissions_test_*).
 #   Copyright © 2014-2018 Red Hat, Inc
@@ -36,6 +37,12 @@ FULLDB = (
     sys.argv.pop(1)
     if len(sys.argv) > 1
     else os.path.join(os.path.dirname(__file__), "..", "..", "db", "flathub-permissions.json")
+)
+
+ALIASES = (
+    sys.argv.pop(1)
+    if len(sys.argv) > 1
+    else os.path.join(os.path.dirname(__file__), "..", "data", "aliases.json")
 )
 
 from flatnix_mkprofile import appid as A  # noqa: E402
@@ -855,6 +862,91 @@ class Resolution(unittest.TestCase):
         res = self.r(program_names=["x"], desktop_ids=["io.example.Unknown.desktop"])
         self.assertEqual(res["method"], "own-id")
 
+    def test_corroboration_homepage_and_spelling(self):
+        good = dict(desktop_ids=["org.example.Good.desktop"])
+        # the package's meta.homepage is the Flathub app's: with the app's
+        # own ID in the package, two signals agree
+        res = self.r(program_names=["other"], homepage="https://Good.example.org", **good)
+        self.assertEqual((res["appId"], res["method"]), ("org.example.Good", "desktop-id"))
+        # another homepage, or none: not corroborated
+        for home in ("https://evil.example.org/", "https://good.example.org/sub", None):
+            res = self.r(program_names=["other"], pname="other", homepage=home, **good)
+            self.assertEqual(res["method"], "synthesized", home)
+        # a homepage alone, without the ID in the package, is a candidate only
+        res = self.r(program_names=["other"], homepage="https://good.example.org/")
+        self.assertEqual(
+            (res["method"], res["heuristicCandidates"]), ("synthesized", ["org.example.Good"])
+        )
+        # program names that differ only in word separators
+        self.db.perms["org.example.OrcaSlicer"] = {"command": "entrypoint"}
+        self.db.perms["org.example.launcher"] = {"command": "ExampleGamesLauncher"}
+        for name in ("orca-slicer", "orca_slicer", ".orca-slicer-wrapped", "Orca.Slicer"):
+            self.assertTrue(self.db.corroborated("org.example.OrcaSlicer", [name]), name)
+        self.assertTrue(self.db.corroborated("org.example.launcher", ["example-games-launcher"]))
+        for name in ("orca", "slicer", "orca-slicer2", "orcas-licer-x"):
+            self.assertFalse(self.db.corroborated("org.example.OrcaSlicer", [name]), name)
+
+    def test_alias_keys(self):
+        # the pname with the version's release line first, then the pname,
+        # the desktop IDs and the programs
+        self.assertEqual(
+            A.alias_keys("tb", "153.9.0esr", ["tb.desktop"], ["tb", "tb"]),
+            [
+                ("byPname", "tb@esr"),
+                ("byPname", "tb"),
+                ("byDesktopId", "tb.desktop"),
+                ("byBinary", "tb"),
+            ],
+        )
+        for version, tag in (
+            ("1.0-beta", "beta"),
+            ("2.0_RC", "rc"),
+            ("2.16.0", None),
+            ("1.0rc1", None),
+            ("unstable-2024-01-01", None),
+            ("", None),
+            (None, None),
+            ("esr", None),
+        ):
+            self.assertEqual(A.release_line(version), tag, version)
+
+    def test_plan_alias_keys_from_the_group_version(self):
+        # the build looks up <pname>@<release line> with the version of the
+        # group's owner: the package itself, or the dependency it came from
+        seen = []
+
+        def resolve(_db, **kw):
+            seen.append(kw["alias_keys"][:2])
+            return {"appId": "org.example.Good"}
+
+        p = W.Plan.__new__(W.Plan)
+        p.pkg = {"name": "tb-153.9.0esr", "pname": "tb", "version": "153.9.0esr"}
+        p.spec = {}
+        p.overrides = {}
+        p.db = self.db
+        dep = "/nix/store/" + "0" * 32 + "-dep-2.0esr"
+        orig = W.appid_mod.resolve
+        W.appid_mod.resolve = resolve
+        try:
+            for owners in ({W.SELF}, {dep}):
+                g = W.Group("tb")
+                g.owners = set(owners)
+                p.resolve_group(g)
+            # no version attribute: the one in the derivation name
+            p.pkg = {"name": "tb-153.9.0esr", "pname": "tb", "version": None}
+            g.owners = {W.SELF}
+            p.resolve_group(g)
+        finally:
+            W.appid_mod.resolve = orig
+        self.assertEqual(
+            seen,
+            [
+                [("byPname", "tb@esr"), ("byPname", "tb")],
+                [("byPname", "dep@esr"), ("byPname", "dep")],
+                [("byPname", "tb@esr"), ("byPname", "tb")],
+            ],
+        )
+
     def test_provenance(self):
         p = self.db.provenance("org.example.Good")
         self.assertEqual(p["dbRef"], "app/org.example.Good/x86_64/stable")
@@ -1204,6 +1296,83 @@ class EolRebaseIdentity(unittest.TestCase):
                 )
             cands, _ = A.parse_metainfo(p)
         self.assertEqual(cands, [("metainfo", "org.example.New"), ("replaces", "org.example.Old")])
+
+
+class RealPackageIdentity(unittest.TestCase):
+    """Packages whose Flathub identity the curated data or the package's
+    own files must give, with the real database and lib/data/aliases.json.
+    The inputs are what the nixpkgs packages ship (desktop and metainfo
+    IDs, programs, meta.homepage, version)."""
+
+    def setUp(self):
+        idx = os.path.join(os.path.dirname(FULLDB), "desktop-id-index.json")
+        if not (os.path.exists(FULLDB) and os.path.exists(idx)):
+            self.skipTest(f"no database at {FULLDB}")
+        self.db = A.Database(FULLDB, idx, None, ALIASES)
+
+    def r(self, pname, version, programs, desktop_ids=(), metainfo=(), homepage=None):
+        return A.resolve(
+            self.db,
+            override_id=None,
+            metainfo_cands=[("metainfo", m) for m in metainfo],
+            desktop_ids=list(desktop_ids),
+            alias_keys=A.alias_keys(pname, version, desktop_ids, programs),
+            heuristic_names=[],
+            homepage=homepage,
+            pname=pname,
+            program_names=list(programs) + [pname],
+        )
+
+    def assertApp(self, res, app_id):
+        self.assertEqual((res["appId"], res["matched"]), (app_id, True), res)
+
+    def test_own_flathub_id_with_the_same_homepage(self):
+        # ships the Flathub IDs; its program is named differently
+        res = self.r(
+            "protonup-qt",
+            "2.16.0",
+            ["protonup-qt", ".protonup-qt-wrapped"],
+            desktop_ids=["net.davidotek.pupgui2.desktop"],
+            metainfo=["net.davidotek.pupgui2"],
+            homepage="https://davidotek.github.io/protonup-qt/",
+        )
+        self.assertApp(res, "net.davidotek.pupgui2")
+
+    def test_own_flathub_id_program_spelled_with_separators(self):
+        # orca-slicer is the last ID component OrcaSlicer, with a hyphen
+        res = self.r(
+            "orca-slicer",
+            "2.5.3",
+            ["orca-slicer", ".orca-slicer-wrapped"],
+            desktop_ids=["com.orcaslicer.OrcaSlicer.desktop"],
+            homepage="https://github.com/OrcaSlicer/OrcaSlicer",
+        )
+        self.assertApp(res, "com.orcaslicer.OrcaSlicer")
+
+    def test_curated_alias(self):
+        res = self.r(
+            "epic-games-launcher",
+            "0.129.0",
+            ["epic-games-launcher"],
+            desktop_ids=["epic-games-launcher.desktop"],
+            homepage="https://launcher.epicgames.com/",
+        )
+        self.assertApp(res, "com.epicgames.launcher")
+
+    def test_release_line_in_the_version(self):
+        # thunderbird-esr has the pname of thunderbird; its version names
+        # the release line, which Flathub ships as another app
+        tb = dict(desktop_ids=["thunderbird.desktop"], homepage="https://www.thunderbird.net/")
+        res = self.r("thunderbird", "153.9.0esr", ["thunderbird"], **tb)
+        self.assertApp(res, "org.mozilla.thunderbird_esr")
+        res = self.r("thunderbird-esr-bin", "153.8.0esr", ["thunderbird"], **tb)
+        self.assertApp(res, "org.mozilla.thunderbird_esr")
+        res = self.r("thunderbird-bin", "153.8.0esr", ["thunderbird"], **tb)  # -unwrapped
+        self.assertApp(res, "org.mozilla.thunderbird_esr")
+        res = self.r("thunderbird", "162.0", ["thunderbird"], **tb)
+        self.assertApp(res, "org.mozilla.thunderbird")
+        res = self.r("thunderbird-bin", "161.0", ["thunderbird"], **tb)
+        self.assertApp(res, "org.mozilla.thunderbird")
 
 
 class UpdateTrust(unittest.TestCase):

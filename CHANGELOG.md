@@ -602,6 +602,14 @@ The first release (v1). Everything below is new.
     start-up check fails. The report marks Steam.
   - `apps.steam.x11 = "flatpak"`, so that the X11 policy keeps the X11
     socket the Steam client needs (Flathub also grants `wayland`).
+- An evaluation warning (NixOS and Home Manager) names every sandboxed
+  multi-arch FHS environment, such as Steam, whose Spawn access is `none`
+  only because nothing set another. Without `apps.<name>.spawn`, Steam's
+  first start stopped at a dialog saying that it needs a working D-Bus
+  session bus and flatpak-portal service, and nothing pointed at
+  `apps.steam.spawn`. Setting `apps.<name>.spawn` to any value, `"none"`
+  included, silences it. The default access stays `none`. Test:
+  `eval-warnings`.
 - A relaunch with a caller-supplied `/usr` of an FHS app gives every glibc
   of the FHS root (`fhs.glibcEtc`) the same read-only `<glibc>/etc` links
   to `/etc/ld.so.cache` and `/etc/ld.so.conf` as FHS mode. A Nix glibc
@@ -773,6 +781,15 @@ The first release (v1). Everything below is new.
   `bin/zoom`. The `ark` pname alias is gone: it gave `ark`, posit-dev's
   Jupyter kernel, KDE Ark's ID, and `kdePackages.ark` gets `org.kde.ark`
   from its own AppStream file.
+- App IDs found by the app matrix: a package that ships its Flathub ID
+  gets it when its `meta.homepage` is the app's homepage, or when a
+  program name differs from the app's only in word separators
+  (ProtonUp-Qt, OrcaSlicer). Before, these got `org.flatnix.<pname>` and
+  the strict profile. Alias keys can name a release line of the version:
+  `thunderbird-esr` (pname `thunderbird`) gets
+  `org.mozilla.thunderbird_esr`, not `org.mozilla.thunderbird`. The
+  Epic Games Launcher has an alias. See
+  [trade-off 4.11](docs/security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it).
 - See [`docs/updates.md`](docs/updates.md).
 
 #### Tooling

@@ -130,9 +130,15 @@ This deviates from architecture.md 5.2:
   set `appId`.
 - Desktop and metainfo ID matches (steps 2 and 3) need corroboration: one
   of the group's program names must equal the database's `command`, a
-  binary the index lists for the app, or the ID's last component
-  (`Database.corroborated`). An uncorroborated hit is only a candidate, and
-  a Flathub ID is never taken as the package's own ID (step 6a).
+  binary the index lists for the app, or the ID's last component (word
+  separators aside: `orca-slicer` is `OrcaSlicer`), or the package's
+  `meta.homepage` must be the app's homepage (`Database.corroborated`). An
+  uncorroborated hit is only a candidate, and a Flathub ID is never taken
+  as the package's own ID (step 6a).
+- Alias lookups (step 4, `appid.alias_keys`) try `<pname>@<release line>`
+  first: the letters the version ends with, so `thunderbird@esr` matches
+  thunderbird-esr (pname `thunderbird`, version `153.9.0esr`) and not
+  thunderbird.
 
 ### Permissions
 
