@@ -1,0 +1,53 @@
+{
+  "description": "Session bus names whose services run code or inject input on the host for their caller. lib/mkprofile drops grants of them from the Flathub layer (context.py ESCAPE_BUS_NAMES, security-tradeoffs.md 4.3) and refuses an app ID that only the package chose when its subtree <id>.* covers one of them or the ID lies below one (appid.py, 4.4); the launcher refuses such a profile when it is loaded (launcher/src/profile.rs). A desktop shell's names that launcher/src/run/proxy.rs SHARED_CONNECTIONS lists as shell names must be here (a launcher unit test checks).",
+  "names": [
+    {
+      "name": "org.freedesktop.Flatpak",
+      "why": "org.freedesktop.Flatpak.Development.HostCommand runs commands on the host"
+    },
+    {
+      "name": "org.freedesktop.systemd1",
+      "why": "StartTransientUnit on the user manager starts host programs"
+    },
+    {
+      "name": "org.gnome.Shell",
+      "why": "gnome-shell; org.gnome.Shell.Extensions installs and enables extensions. Talking to a name reaches every interface of the connection that owns it, so the shell's own name is enough to reach its extension API"
+    },
+    {
+      "name": "org.gnome.Mutter.RemoteDesktop",
+      "why": "Mutter remote desktop: keyboard and pointer input into any window"
+    },
+    {
+      "name": "org.kde.KWin",
+      "why": "KWin: /Scripting loads scripts that call D-Bus as KWin"
+    },
+    {
+      "name": "org.kde.kwin",
+      "why": "KWin, lower-case names"
+    },
+    {
+      "name": "org.kde.plasmashell",
+      "why": "Plasma shell: evaluateScript"
+    },
+    {
+      "name": "org.Cinnamon",
+      "why": "Cinnamon's shell, as gnome-shell"
+    },
+    {
+      "name": "org.cinnamon.Muffin.RemoteDesktop",
+      "why": "Muffin remote desktop, as Mutter's"
+    },
+    {
+      "name": "org.kde.klauncher5",
+      "why": "KLauncher starts programs"
+    },
+    {
+      "name": "org.kde.klauncher6",
+      "why": "KLauncher starts programs"
+    },
+    {
+      "name": "org.kde.krunner",
+      "why": "KRunner runs commands"
+    }
+  ]
+}
