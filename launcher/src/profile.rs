@@ -279,6 +279,11 @@ pub struct Dropped {
     pub kind: String,
     pub value: String,
     pub reason: String,
+    /// A dropped bus-name wildcard: the tray names it covered that the
+    /// builder granted anyway, as `name=policy` (profile-schema.md 1).
+    /// Informational, like the whole entry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -939,6 +944,42 @@ mod tests {
         v["command"]["extraArgs"] = serde_json::json!(["--no-sandbox", "https://example.org"]);
         assert!(Profile::from_json(&v.to_string()).is_err());
         v["command"]["extraArgs"] = serde_json::json!(vec!["--x"; EXTRA_ARGS_MAX + 1]);
+        assert!(Profile::from_json(&v.to_string()).is_err());
+    }
+
+    /// A dropped bus-name wildcard lists the tray names it left in `kept`
+    /// (lib/mkprofile context.strip_escape_grants): the reader accepts it,
+    /// keeps it on a round trip and does not write an empty one back.
+    #[test]
+    fn match_dropped_kept_round_trip() {
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        v["match"]["dropped"] = serde_json::json!([
+            {
+                "kind": "bus-name",
+                "value": "org.kde.*=own",
+                "reason": "host-escape grant not taken from the Flathub database",
+                "kept": ["org.kde.StatusNotifierWatcher=talk", "org.kde.StatusNotifierItem-2-1=own"]
+            },
+            {"kind": "bus-name", "value": "org.kde.KWin=talk", "reason": "host-escape grant"}
+        ]);
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        assert_eq!(
+            p.match_.dropped[0].kept,
+            [
+                "org.kde.StatusNotifierWatcher=talk",
+                "org.kde.StatusNotifierItem-2-1=own"
+            ]
+        );
+        assert!(p.match_.dropped[1].kept.is_empty());
+        let back: serde_json::Value = serde_json::to_value(&p).unwrap();
+        assert_eq!(back["match"]["dropped"][0]["kept"], v["match"]["dropped"][0]["kept"]);
+        assert!(back["match"]["dropped"][1].get("kept").is_none());
+        assert_eq!(Profile::from_json(&back.to_string()).unwrap(), p);
+        // still a closed object: no other unknown field
+        v["match"]["dropped"][1]["extra"] = serde_json::json!(1);
+        assert!(Profile::from_json(&v.to_string()).is_err());
+        v["match"]["dropped"][1].as_object_mut().unwrap().remove("extra");
+        v["match"]["dropped"][1]["kept"] = serde_json::json!("org.kde.X=own");
         assert!(Profile::from_json(&v.to_string()).is_err());
     }
 
