@@ -133,10 +133,19 @@ The first release (v1). Everything below is new.
     <symbol>) and has no Wayland client code` or `CHECK: X11 removed
     (wayland-preferred): no Wayland window code found, but no X11-only
     evidence either`. The manifest's `x11.detection` holds the evidence.
+  - An app whose own environment, desktop entry `Exec` line or wrapper
+    sets a toolkit's backend variable to X11 only (`SDL_VIDEODRIVER=x11`,
+    `SDL_VIDEO_DRIVER`, `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`,
+    `ELECTRON_OZONE_PLATFORM_HINT=x11`) keeps its declared X11 as well,
+    whatever Wayland code it carries. nixpkgs' ppsspp, which sets
+    `SDL_VIDEODRIVER=x11`, starts again on a Wayland session. A default
+    that the session's environment can override (`--set-default`) does
+    not count. The report says `CHECK: X11 kept: <wrapper> sets
+    <NAME>=<value>`, and the manifest's `x11.detection.x11.setting` holds
+    the value.
   - An explicit `apps.<name>.x11` overrides the detection, and the
-    detection never adds X11. Apps that have a Wayland backend but force
-    X11 themselves (`GDK_BACKEND=x11`, SDL's x11 driver) need
-    `apps.<name>.x11 = "flatpak"` as well.
+    detection never adds X11. Apps that have a Wayland backend but select
+    X11 in their own code need `apps.<name>.x11 = "flatpak"` as well.
 - `XDG_SESSION_TYPE` inside the sandbox names the only display the app
   has: `x11` when it has X11 and no Wayland socket, `wayland` when it has
   Wayland and no X11. With both or neither it keeps the host's value. A

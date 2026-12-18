@@ -367,8 +367,9 @@ Two defaults are stricter than Flatpak:
 
 - **X11 policy** (`x11 = "wayland-preferred"`). An app that declares Wayland
   gets no X11 while the session has a Wayland display, unless the build
-  shows it to be an X11-only client. This breaks some apps that need X11
-  although they declare Wayland; the report marks each one, and
+  shows it to be an X11-only client or forced to X11 by a toolkit backend
+  setting. This breaks some apps that need X11 although they declare
+  Wayland; the report marks each one, and
   [Apps that need X11](docs/apps.md#apps-that-need-x11) says what to do.
   "Has a Wayland display" is Flatpak's test of `WAYLAND_DISPLAY`: an app
   started from an environment without it, on a compositor that does not

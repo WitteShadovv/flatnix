@@ -780,16 +780,22 @@ Options are under `security.flatnix`.
 - **What.** With the default `x11 = "wayland-preferred"`, an app that
   declares Wayland gets no X11 while the session has a Wayland display:
   its `x11` grant becomes `fallback-x11`. It keeps its declared X11 only
-  when the build shows that it is an X11-only client: a complete search of
-  what it runs finds no Wayland window code, and finds an imported X11
-  connection call. Every unclear case loses X11. The policy never adds a
-  grant, and apps that declare only X11 keep it.
+  when the build shows that it needs X11: either a complete search of
+  what it runs finds no Wayland window code and finds an imported X11
+  connection call, or its own environment, its desktop entry's `Exec`
+  line or a wrapper it runs sets a toolkit's backend variable to X11 only
+  (`SDL_VIDEODRIVER=x11`, `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`,
+  `ELECTRON_OZONE_PLATFORM_HINT=x11`). Every unclear case loses X11. The
+  policy never adds a grant, and apps that declare only X11 keep it.
 - **Why.** X11 gives an app the input and windows of every other X11
   client on the same server, including every app that runs on Xwayland.
   It can log their keystrokes, read their windows and inject input.
 - **Risk.** Security: keeping X11 for an X11-only client is not a
   boundary. A package that declares X11 and ships an X11-only program keeps
-  the X11 it declared, as under Flatpak. For an app that shares the
+  the X11 it declared, as under Flatpak. The same holds for a package or
+  a Flathub manifest that sets a backend variable to X11: the app keeps
+  the X11 it declared even if it carries Wayland code, and even if the
+  variable belongs to a toolkit it does not use. For an app that shares the
   network, withholding X11 holds only while Landlock's abstract-socket
   scope applies (1.2): Linux 6.12 or later, Landlock in `lsm=`, and a
   `bwrap` that is not setuid. Without it the X server's abstract socket
@@ -803,8 +809,9 @@ Options are under `security.flatnix`.
   `x11` that the build shows to be X11-only clients. Breakage: an app that
   declares Wayland but needs X11 has no window on a Wayland session.
   Examples are Java apps, Python apps with Tk, the Steam client, apps that
-  select X11 in their own environment, and toolkits or native libraries
-  downloaded at run time. Launch environment: "the session has a Wayland
+  select X11 in their own code or only as a default that the session's
+  environment can override, and toolkits or native libraries downloaded at
+  run time. Launch environment: "the session has a Wayland
   display" is Flatpak's test of `$WAYLAND_DISPLAY` (`wayland-0` when
   unset). An app started from an environment without the session's
   `WAYLAND_DISPLAY`, such as a D-Bus or systemd activation environment
@@ -815,7 +822,11 @@ Options are under `security.flatnix`.
   apps get X11 on a Wayland session under Flatpak. Under this policy the
   908 X11-only apps still do, plus those of the 233 apps with `wayland` and
   `x11` (without `fallback-x11`) that the build shows to be X11-only
-  clients. With `x11 = "deny"` none do; apps with the network then need
+  clients or forced to X11. Two of the 233 force X11 in their Flathub
+  `environment` (`GDK_BACKEND=x11`, `ELECTRON_OZONE_PLATFORM_HINT=x11`);
+  in nixpkgs a349d4b, the wrappers of ppsspp (`SDL_VIDEODRIVER=x11`) and
+  viber (`QT_QPA_PLATFORM=xcb`) and the launch script of cura-appimage
+  force it for three more. With `x11 = "deny"` none do; apps with the network then need
   Landlock (1.2). When X11 came only from `fallback-x11` while a
   `wayland-N` socket in `$XDG_RUNTIME_DIR` accepts a connection, the app
   keeps X11 and the launcher warns, naming the socket and how to import
@@ -823,7 +834,9 @@ Options are under `security.flatnix`.
   only logs this with `FLATNIX_DEBUG=1`.
 - **Who is affected.** The report marks every app whose X11 grant was
   rewritten with `CHECK: x11 -> fallback-x11` or `CHECK: X11 removed`. Apps
-  that keep X11 are marked `CHECK: X11 app` or `CHECK: X11 kept`.
+  that keep X11 are marked `CHECK: X11 app` or `CHECK: X11 kept`; the
+  `CHECK: X11 kept` line names the X11 connection call or the backend
+  setting and where it is set.
   Apps started from an activation environment without `WAYLAND_DISPLAY`
   on sway, Hyprland or another compositor that listens on `wayland-1`
   print `warning: a Wayland compositor is running (wayland-1) but
@@ -834,7 +847,12 @@ Options are under `security.flatnix`.
 - **How to decide.** Read the report. Give X11 back to an app that shows no
   window with `apps.<name>.x11 = "flatpak"`. Take it from an X11-only
   client you do not trust with `apps.<name>.x11 = "deny"`, or with
-  `"wayland-preferred"`, which overrides the detection. Set `x11 = "deny"`
+  `"wayland-preferred"`, which overrides the detection. An app kept on X11
+  by a setting in its own environment may work on Wayland without it:
+  `apps.<name>.environment.<NAME> = null` unsets it, and the detection
+  then decides as for any other app. A wrapper's value cannot be unset
+  this way: with `"wayland-preferred"` such an app has no window on a
+  Wayland session. Set `x11 = "deny"`
   globally if you run no X11 app at all.
 - **Recommended.** The default, plus `apps.<name>.x11 = "flatpak"` only for
   apps that need it (Steam, see 7.2). For apps with the network the policy
@@ -856,7 +874,10 @@ Options are under `security.flatnix`.
   Flatpak comparison; [Apps that need X11](apps.md#apps-that-need-x11);
   [wayland-only.md §2.6](wayland-only.md#26-x11-client-detection);
   [Landlock IPC scoping](flatpak-comparison.md#landlock-ipc-scoping).
-  Checks: `vm-x11-policy`, `lib/tests/test_mkprofile.py`; `vm-landlock`
+  Checks: `vm-x11-policy`, `lib/tests/test_mkprofile.py`; `lib-tests`
+  (`x11-detect-forced*`: a wrapper script, a binary wrapper, the app's
+  environment and an `Exec` line that force an X11 backend keep X11, a
+  default or a list that names Wayland does not); `vm-landlock`
   (a network app without X11 gets `EPERM` on the X server's abstract
   socket, and the same app with `landlock = "off"` reaches it; an app
   granted X11 with the network gets only the signal scope, and X11 works;
