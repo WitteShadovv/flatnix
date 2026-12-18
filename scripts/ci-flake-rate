@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Run one NixOS VM test RUNS times and report how often it passed: the
+# weekly flake-rate run (.github/workflows/vm-flake-rate.yml). Locally (needs
+# KVM): scripts/ci-flake-rate vm-sockets 3
+#
+#   scripts/ci-flake-rate TEST [RUNS]     RUNS defaults to 5
+#
+# A VM test's result is a store path, so CI runs a test only when its inputs
+# change, and a flaky test hides behind a cached pass. Here the test is built
+# (or substituted) once, uncounted, and then rebuilt RUNS times with
+# `nix build --rebuild`, which runs it again whatever the store has. A rerun
+# whose output differs from the earlier one (its logs, screenshots and
+# timings do) is still a pass: nix reports "may not be deterministic" only
+# after the build itself succeeded. A test whose first build failed has no
+# output to compare with, so it is built normally until one run passes.
+#
+# Writes one line per run to stdout, a table row to $GITHUB_STEP_SUMMARY if
+# set, and exits 1 unless every run passed.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+test=${1:?usage: $0 TEST [RUNS]}
+runs=${2:-5}
+[[ $test =~ ^vm-[a-z0-9-]+$ ]] || { echo "$0: not a VM test name: $test" >&2; exit 2; }
+[[ $runs =~ ^[1-9][0-9]?$ ]] || { echo "$0: RUNS must be 1-99: $runs" >&2; exit 2; }
+
+system=$(nix eval --impure --raw --expr builtins.currentSystem)
+attr=".#checks.$system.$test"
+out=$(nix eval --raw "$attr.outPath")
+logs=$(mktemp -d)
+gha=${GITHUB_ACTIONS:-}
+
+echo "$test: priming (build or substitute once, not counted)"
+nix build -L --no-link --fallback "$attr" > "$logs/prime.log" 2>&1 || echo "$test: the priming build failed"
+
+passed=0
+failed_runs=()
+secs=()
+for i in $(seq "$runs"); do
+    log=$logs/run-$i.log
+    mode=()
+    if nix path-info "$out" > /dev/null 2>&1; then mode=(--rebuild); fi
+    start=$SECONDS
+    rc=0
+    nix build -L --no-link --fallback "${mode[@]}" "$attr" > "$log" 2>&1 || rc=$?
+    took=$((SECONDS - start))
+    secs+=("$took")
+    # the exit status of a rebuild whose output differs is 1 (nix 2.35) or
+    # 104 (older nix), the same as some failures: the log tells them apart
+    if [ "$rc" -eq 0 ] || { grep -q 'may not be deterministic: output .* differs' "$log" &&
+        ! grep -qE "builder for '[^']*' failed|Cannot build '" "$log"; }; then
+        passed=$((passed + 1))
+        echo "$test: run $i passed after ${took}s${mode:+ (rebuild)}"
+    else
+        failed_runs+=("$i")
+        echo "$test: run $i FAILED (exit $rc) after ${took}s"
+        if [ -n "$gha" ]; then echo "::group::$test run $i log"; fi
+        tail -n 200 "$log"
+        if [ -n "$gha" ]; then echo "::endgroup::"; fi
+        [ -z "$gha" ] || echo "::error title=VM test flaked::$test failed run $i of $runs"
+    fi
+done
+
+echo "$test: passed $passed of $runs (run times ${secs[*]} s)"
+[ -z "${GITHUB_STEP_SUMMARY:-}" ] ||
+    echo "| \`$test\` | $passed / $runs | ${failed_runs[*]:-none} | ${secs[*]} |" >> "$GITHUB_STEP_SUMMARY"
+[ "$passed" -eq "$runs" ]

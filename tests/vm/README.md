@@ -1254,6 +1254,13 @@ nix build -L "path:$PWD#checks.x86_64-linux.vm-sandbox"
 In the dev shell, `just test <name>` runs one test, `just test-group
 <group>` one CI group, and `just test-all` all of them.
 
+A passed test is a store path, so neither CI nor `just test` runs it again
+until its inputs change, and a flaky test can hide behind one cached pass.
+`scripts/ci-flake-rate <name> [runs]` runs a test again `runs` times (default
+5) with `nix build --rebuild` and counts the passes. The weekly workflow
+`.github/workflows/vm-flake-rate.yml` does this for the `display` and
+`fhs-gpu` groups, or for the groups given to a manual run.
+
 The same tests without the flake's `checks`:
 
 ```sh

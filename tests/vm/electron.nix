@@ -388,11 +388,20 @@ in
 
               with subtest(f"{name}: screenshot"):
                   alice(f"{SWAYMSG} '[pid={pid}]' focus; {SWAYMSG} '[pid={pid}]' fullscreen enable")
-                  machine.sleep(3)
+                  # grab every 0.5 s until the window has content (more
+                  # than 16 colours) and two grabs in a row agree, at most 30 s
                   png = f"/tmp/{name}.png"
-                  alice(f"{GRIM} {png} && {GRIM} -t ppm /tmp/{name}.ppm")
+                  deadline = time.monotonic() + 30
+                  prev = None
+                  while True:
+                      alice(f"{GRIM} -t ppm /tmp/{name}.ppm")
+                      st = json.loads(sh(f"{CFG['python']} -I ${ppmStat} /tmp/{name}.ppm"))
+                      if (st["colours"] > 16 and st == prev) or time.monotonic() >= deadline:
+                          break
+                      prev = st
+                      time.sleep(0.5)
+                  alice(f"{GRIM} {png}")
                   machine.copy_from_machine(png)
-                  st = json.loads(sh(f"{CFG['python']} -I ${ppmStat} /tmp/{name}.ppm"))
                   machine.log(f"{name}: screenshot {st}")
                   # an empty sway output is a single colour
                   check(st["colours"] > 16 and st["lit"] > 0.05, f"screenshot looks empty: {st}")
@@ -426,6 +435,19 @@ in
 
           def xe_log(unit):
               return machine.execute(f"journalctl --no-pager -o cat _SYSTEMD_USER_UNIT={unit}.service")[1]
+
+
+          def xe_logged(unit, text, timeout=30):
+              """Whether `text` reaches the unit's journal within `timeout` s
+              (the journal lags behind the window)."""
+              try:
+                  machine.wait_until_succeeds(
+                      f"journalctl --no-pager -o cat _SYSTEMD_USER_UNIT={unit}.service | grep -qF {shlex.quote(text)}",
+                      timeout=timeout,
+                  )
+                  return True
+              except Exception:
+                  return False
 
 
           def xe_browser():
@@ -496,12 +518,13 @@ in
           with subtest("x11-only Electron app picks X11 and maps an Xwayland window"):
               xe_start(XE_UNIT)
               mine = xe_window()
+              ozone, lock = xe_logged(XE_UNIT, "FLATNIX-VMTEST: ozone=x11"), xe_logged(XE_UNIT, "FLATNIX-VMTEST: lock")
               log = xe_log(XE_UNIT)
               machine.log(f"x11 electron: views {mine}\n{log[-4000:]}")
               check(bool(mine), f"no window titled {XE_TITLE}:\n{log[-4000:]}")
               check(mine[0]["shell"] == "xwayland", f"shell {mine[0]['shell']}")
-              check("FLATNIX-VMTEST: ozone=x11" in log, f"Ozone platform:\n{log[-4000:]}")
-              check("FLATNIX-VMTEST: lock" in log, f"single-instance lock:\n{log[-4000:]}")
+              check(ozone, f"Ozone platform:\n{log[-4000:]}")
+              check(lock, f"single-instance lock:\n{log[-4000:]}")
               bp = xe_browser()
               check(bp is not None, "no Electron browser process")
               # (its /proc/<pid>/environ is empty: Chromium reuses that memory
@@ -536,10 +559,11 @@ in
               alice(f"systemctl --user reset-failed {XE_UNIT} || true")
               xe_start(XE_UNIT + "-again")
               mine = xe_window()
+              lock = xe_logged(XE_UNIT + "-again", "FLATNIX-VMTEST: lock")
               log = xe_log(XE_UNIT + "-again")
               again = machine.execute(f"readlink {LOCK}")[1].strip()
               machine.log(f"after restart: SingletonLock {again} (stale {stale}); views {mine}\n{log[-3000:]}")
-              check(bool(mine) and "FLATNIX-VMTEST: lock" in log, f"restart after SIGKILL failed:\n{log[-4000:]}")
+              check(bool(mine) and lock, f"restart after SIGKILL failed:\n{log[-4000:]}")
               check(again.startswith(hostname + "-"), f"lock after restart: {again!r}")
               alice(f"systemctl --user stop {XE_UNIT}-again")
     '';

@@ -17,6 +17,9 @@
 #     "gap": seconds,              # pause between them
 #     "signal": {"sig": n, "pg": bool, "when": "ready"|"started"},
 #     "kill_after": seconds,       # SpawnSignal(SIGKILL) to whatever still runs
+#     "kill_when_ready": n,        # the same, once n calls printed READY and
+#                                  # every other call has exited (or 3 s
+#                                  # before the timeout, whichever is first)
 #     "timeout": seconds,
 #     "caller_env": {...},         # set in this process (the caller) first
 #     "split_stderr": bool         # payload stderr to its own pipe ("stderr")
@@ -222,7 +225,13 @@ def main() -> None:
                     )
                     signalled.add(p)
         ka = spec.get("kill_after")
-        if ka is not None and not killed and time.time() - t_start > ka:
+        kwr = spec.get("kill_when_ready")
+        due = ka is not None and time.time() - t_start > ka
+        if kwr is not None:
+            ready = [p for p in pids if b"READY" in out.get(p, b"")]
+            others_done = all(p in exited for p in pids if p not in ready)
+            due = due or (len(ready) >= kwr and others_done) or time.time() > deadline - 3
+        if due and not killed:
             killed = True
             for p in pids:
                 if p not in exited:

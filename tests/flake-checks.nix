@@ -215,6 +215,12 @@ in
         ];
       }
       ''
+        ${lib.optionalString (system == "x86_64-linux") ''
+          # the i386 ABI of the multiarch filters (seccomp/tests/probe32.nix)
+          export FLATNIX_SECCOMP_PROBE32=${
+            pkgs.pkgsi686Linux.callPackage (root + "/seccomp/tests/probe32.nix") { }
+          }/bin/flatnix-seccomp-probe32
+        ''}
         bash ${root + "/seccomp/tests"}/run.sh ${p.seccomp-filters} | tee $out
       '';
   # The generator under ASan and UBSan (seccomp/sanitizers.nix); built by
@@ -1980,6 +1986,11 @@ in
   consumer = enabled.config.system.build.toplevel;
 }
 // lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 {
+  # The 16 Flatpak filters keep their golden hashes (seccomp/tests/golden.nix; x86_64: the arch Flatpak's were compared on).
+  seccomp-golden = pkgs.callPackage (root + "/seccomp/tests/golden.nix") {
+    filters = p.seccomp-filters;
+    golden = root + "/seccomp/tests/golden-x86_64.json";
+  };
   # GPU host closures (architecture.md 6.4): with hardware.graphics the
   # roots of /run/opengl-driver and, with enable32Bit, /run/opengl-driver-32
   # (graphics-drivers-32bit) are keys of /etc/flatnix/host.json, exactly the

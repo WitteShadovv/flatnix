@@ -171,9 +171,14 @@ flake-eval:
 # Unit tests that need neither a VM nor Flatpak.
 unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate
 
-# The fuzz targets' properties over their committed seeds and the GLib
-# differentials (launcher/fuzz/tests/replay.rs) run here too.
+# The launcher's tests (the dry-run launches of
+# launcher/tests/run_refusals_cli.rs need real seccomp filters), and the fuzz
+# targets' properties over their committed seeds and the GLib differentials
+# (launcher/fuzz/tests/replay.rs).
 unit-launcher:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export FLATNIX_TEST_SECCOMP_FILTERS="${FLATNIX_TEST_SECCOMP_FILTERS:-$(nix build --no-link --print-out-paths .#packages.{{ system }}.seccomp-filters)}"
     cargo test --manifest-path launcher/Cargo.toml
     cargo test --manifest-path launcher/Cargo.toml --features probe-hook
     cargo test --manifest-path launcher/fuzz/Cargo.toml --features glib --test replay

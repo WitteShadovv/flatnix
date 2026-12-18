@@ -219,8 +219,7 @@
 
       def stop(unit: str, tag: str) -> None:
           alice(f"systemctl --user stop {unit}")
-          machine.sleep(3)
-          left = procs()
+          left = wait_gone(procs)
           soft(left == [], f"{tag}: processes left after stop:\n{table(left)}")
 
 

@@ -4,9 +4,12 @@
 # the first page target on 127.0.0.1:<port>, navigates it to <url> and prints
 # location.href and document.body.innerText. chrome:// pages opened from the
 # command line are redirected to the new-tab page, so chrome://sandbox is
-# read this way.
+# read this way. The page is read every 0.5 s until its text contains
+# <until> (default: "adequately sandboxed", the verdict line of
+# chrome://sandbox, whichever it is) or <wait> seconds (default 30) pass;
+# the last text read is printed either way.
 #
-#   cdp.py <port> <url> [wait seconds]
+#   cdp.py <port> <url> [wait seconds] [until]
 
 import base64
 import json
@@ -19,7 +22,8 @@ import urllib.request
 
 port = int(sys.argv[1])
 url = sys.argv[2]
-wait = float(sys.argv[3]) if len(sys.argv) > 3 else 5.0
+wait = float(sys.argv[3]) if len(sys.argv) > 3 else 30.0
+until = sys.argv[4] if len(sys.argv) > 4 else "adequately sandboxed"
 
 target = None
 last = None
@@ -96,10 +100,20 @@ def call(i, method, params):
 
 
 call(1, "Page.navigate", {"url": url})
-time.sleep(wait)
-r = call(
-    2,
-    "Runtime.evaluate",
-    {"expression": 'location.href + "\\n" + document.body.innerText', "returnByValue": True},
-)
-print(r.get("result", {}).get("result", {}).get("value"))
+deadline = time.monotonic() + wait
+i = 2
+while True:
+    r = call(
+        i,
+        "Runtime.evaluate",
+        {
+            "expression": 'location.href + "\\n" + (document.body ? document.body.innerText : "")',
+            "returnByValue": True,
+        },
+    )
+    text = r.get("result", {}).get("result", {}).get("value")
+    if (isinstance(text, str) and until in text) or time.monotonic() >= deadline:
+        break
+    i += 1
+    time.sleep(0.5)
+print(text)
