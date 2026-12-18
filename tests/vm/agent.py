@@ -143,8 +143,8 @@ def op(o: list) -> object:
                     libc.syscall.restype = ctypes.c_long
                     ctypes.set_errno(0)
                     r = libc.syscall(ctypes.c_long(425), ctypes.c_long(1), ctypes.c_long(0))
-                    err = errno.errorcode.get(ctypes.get_errno(), "?")
-                    out["io_uring"] = "OK" if r >= 0 else err
+                    uring_err = errno.errorcode.get(ctypes.get_errno(), "?")
+                    out["io_uring"] = "OK" if r >= 0 else uring_err
                 os.write(w, json.dumps(out).encode())
                 os._exit(0)
             os.close(w)
