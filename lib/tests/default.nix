@@ -1524,6 +1524,31 @@ let
         };
       };
       forgedBare = pkgs.hello.overrideAttrs { passthru.flatnixWrapped = true; };
+      # a package that names itself as its `unwrapped`, and a cycle of two
+      selfRef = pkgs.hello.overrideAttrs (
+        final: prev: {
+          passthru = (prev.passthru or { }) // {
+            flatnixWrapped = true;
+            unwrapped = final.finalPackage;
+          };
+        }
+      );
+      cycA = pkgs.hello // {
+        flatnixWrapped = true;
+        unwrapped = cycB;
+      };
+      cycB = te // {
+        flatnixWrapped = true;
+        unwrapped = cycA;
+      };
+      # a genuine wrapper's drvPath with another package's outPath
+      spoofed = pkgs.hello // {
+        flatnixWrapped = true;
+        unwrapped = te;
+        inherit (wte) drvPath;
+      };
+      # claims of a wrapper (flatnixWrapped) that the hooks send to the builder
+      claims = cfg: p: fl.isClaimedWrapper cfg p;
       hmLike = pkgs.buildEnv {
         name = "home-manager-path-x";
         paths = [ te ];
@@ -1553,6 +1578,18 @@ let
         "home-manager-path is identity" = same (wrapFn hm) hm;
         "forged flatnixWrapped is wrapped" = wrappedAgain forgedWrapped;
         "forged flatnixWrapped without unwrapped is wrapped" = wrappedAgain forgedBare;
+        "a package that is its own unwrapped is wrapped" = wrappedAgain selfRef;
+        "a cycle of unwrapped is wrapped" = wrappedAgain cycA;
+        "a wrapper's drvPath with another outPath is wrapped" = wrappedAgain spoofed;
+        "a wrapper of a wrapper of other settings is identity" = same (wrapFn (wrapFn foreign)) (
+          wrapFn foreign
+        );
+        "a forged flatnixWrapped is a claimed wrapper" = claims { } forgedWrapped;
+        "a wrapper of other settings is a claimed wrapper" = claims { } foreign;
+        "a wrapper these settings made is no claimed wrapper" = !(claims { } (fl.mkWrapFn { } te));
+        "extraPackagesToWrap is no claimed wrapper" =
+          !(claims { extraPackagesToWrap = [ "hello" ]; } forgedWrapped);
+        "exclude is no claimed wrapper" = !(claims { exclude = [ "hello" ]; } forgedWrapped);
         "home-manager-path-x is wrapped" = wrappedAgain hmLike;
         "a wrapper of other settings is wrapped again" = wrappedAgain foreign;
         "an output-specified wrapper is identity" = same (wrapFn evOut) evOut;

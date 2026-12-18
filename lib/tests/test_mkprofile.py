@@ -5218,7 +5218,7 @@ class ExportPlan(unittest.TestCase):
         p.orig = {"out": self.pkg}
         p.markers, p.components, p.excludes = {}, {}, {}
         p.user_excludes = set()
-        p._verified = {(self.other,): False}
+        p._verified = {(self.other,): (False, set())}
         p.writes, p.removes, p.exports = {}, {}, []
         p.launcher = "/run/flatnix-run"
         p.bin_index = {}
@@ -5887,6 +5887,166 @@ class LaunchDiscovery(unittest.TestCase):
 
     def dropped(self, g):
         return {d["value"]: d["reason"] for d in g.dropped}
+
+
+class ForeignWrappers(unittest.TestCase):
+    """security-tradeoffs.md 5.6: evaluation leaves alone the wrappers that
+    its own settings made, so every flatnix wrapper the builder passes
+    through was made elsewhere or forged: its own files decide its sandbox.
+    The builder cannot tell a forged wrapper from a real one (it checks only
+    the shape of the files), so it marks each such pass-through in the
+    manifest and the report (`foreignWrappers`, CHECK), and
+    extraPackagesToWrap wraps it."""
+
+    OWN = "/nix/store/" + "f" * 32 + "-flatnix-run-1.0/bin/flatnix-run"
+    FAKE = "/nix/store/" + "g" * 32 + "-flatnix-run-9.9/bin/flatnix-run"
+    SH = "/nix/store/" + "h" * 32 + "-bash-5.2/bin/sh"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = os.path.realpath(self._tmp.name) + "/store"
+        self._old_store = W.STORE
+        W.STORE = self.store
+
+    def tearDown(self):
+        W.STORE = self._old_store
+        self._tmp.cleanup()
+
+    def root(self, h, name):
+        r = self.store + "/" + h * 32 + "-" + name
+        os.makedirs(r)
+        return r
+
+    @staticmethod
+    def put(root, rel, text, mode=0o644):
+        p = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.chmod(p, mode)
+        return p
+
+    def marker(self, root, app_id):
+        self.put(
+            root,
+            W.MANIFEST_REL,
+            json.dumps({"decision": "wrapped", "groups": [{"appId": app_id}]}),
+        )
+
+    def wrapper(self, h, name, launcher, app_id, prog):
+        """A package shaped like a flatnix wrapper whose launch script and
+        desktop entry start `launcher`."""
+        r = self.root(h, name)
+        self.marker(r, app_id)
+        cmd = f"{launcher} --profile /dev/null -- {r}/libexec/{prog}"
+        self.put(r, "bin/" + prog, f'#!{self.SH}\nexec {cmd} "$@"\n', 0o755)
+        self.put(r, f"libexec/{prog}", "#!/bin/sh\n", 0o755)
+        self.put(
+            r,
+            f"share/applications/{app_id}.desktop",
+            f"[Desktop Entry]\nType=Application\nName={prog}\nExec={cmd} %f\n",
+        )
+        return r
+
+    def app(self, h, name, app_id, prog):
+        """An unwrapped app with a launch entry."""
+        r = self.root(h, name)
+        self.put(r, "bin/" + prog, "#!/bin/sh\n", 0o755)
+        self.put(
+            r,
+            f"share/applications/{app_id}.desktop",
+            f"[Desktop Entry]\nType=Application\nName={prog}\nExec={prog} %f\n",
+        )
+        return r
+
+    def spec(self, root, force=False):
+        return {
+            "package": {"name": W.store_name(root), "outputs": {"out": root}},
+            "launcher": self.OWN,
+            "db": {},
+            "data": {},
+            "force": force,
+            "profileDefaults": {},
+        }
+
+    def classify(self, root, force=False):
+        from flatnix_mkprofile.cli import classify_spec
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            return classify_spec(self.spec(root, force))
+
+    def test_forged_launcher(self):
+        # no passthru attribute: only the build-time marker and a program
+        # named flatnix-run that is not this configuration's launcher
+        evil = self.wrapper("a", "evil-app-1.0", self.FAKE, "io.example.Evil", "evil")
+        m = self.classify(evil)
+        self.assertEqual((m["decision"], m["reason"]), ("passthrough", "already-wrapped"))
+        self.assertEqual(m["foreignWrappers"], ["evil-app-1.0"])
+        m = self.classify(evil, force=True)
+        self.assertEqual(m["decision"], "wrapped")
+        self.assertEqual(m["foreignWrappers"], [])
+
+    def test_marker_with_a_member_entry(self):
+        # the marker and a desktop entry linked from an unwrapped package:
+        # the wrapper check does not look at entries that are not the
+        # package's own files
+        member = self.app("b", "probemember-1.0", "io.example.ProbeMember", "probemember")
+        p = self.root("a", "probe-1.0")
+        self.marker(p, "io.example.ProbeMember")
+        rel = "share/applications/io.example.ProbeMember.desktop"
+        os.makedirs(os.path.join(p, "share/applications"))
+        os.symlink(os.path.join(member, rel), os.path.join(p, rel))
+        m = self.classify(p)
+        self.assertEqual((m["decision"], m["reason"]), ("passthrough", "already-wrapped"))
+        self.assertEqual(m["foreignWrappers"], ["probe-1.0"])
+        m = self.classify(p, force=True)
+        self.assertEqual(m["decision"], "wrapped")
+        # without the marker it is wrapped anyway (the control)
+        os.unlink(os.path.join(p, W.MANIFEST_REL))
+        self.assertEqual(self.classify(p)["decision"], "wrapped")
+
+    def test_wrapper_members(self):
+        # an entry of another package that is shaped like a wrapper: one
+        # whose launcher is not this configuration's is marked; one that
+        # starts this configuration's launcher is not
+        fake = self.wrapper("b", "fake-1.0", self.FAKE, "io.example.Fake", "fake")
+        own = self.wrapper("c", "own-1.0", self.OWN, "io.example.Own", "own")
+        for member, app_id, marked in (
+            (fake, "io.example.Fake", True),
+            (own, "io.example.Own", False),
+        ):
+            agg = self.root("a" if marked else "d", f"bundle-{app_id}-1.0")
+            rel = f"share/applications/{app_id}.desktop"
+            os.makedirs(os.path.join(agg, "share/applications"))
+            os.symlink(os.path.join(member, rel), os.path.join(agg, rel))
+            m = self.classify(agg)
+            self.assertEqual(m["decision"], "passthrough", app_id)
+            self.assertEqual(m["foreignWrappers"], [W.store_name(member)] if marked else [])
+            if marked:
+                m = self.classify(agg, force=True)
+                self.assertEqual(m["decision"], "wrapped")
+
+    def test_report(self):
+        from flatnix_mkprofile import cli as CLI
+
+        evil = self.wrapper("a", "evil-app-1.0", self.FAKE, "io.example.Evil", "evil")
+        with contextlib.redirect_stderr(io.StringIO()):
+            row = CLI._report_row({"name": "evil-app-1.0", "spec": self.spec(evil)})
+        self.assertEqual(row["foreignWrappers"], ["evil-app-1.0"])
+        lines = CLI._row_lines(row)
+        self.assertEqual(
+            lines[1],
+            "    (CHECK: passed through as a flatnix wrapper that this configuration did"
+            " not make; its own files decide its sandbox; extraPackagesToWrap wraps it,"
+            " exclude acknowledges it)",
+        )
+        row = dict(row, package="bundle-1.0", reason="no-gui-entry")
+        self.assertEqual(
+            CLI._row_lines(row)[1],
+            "    (CHECK: leaves alone flatnix wrappers that this configuration did not"
+            " make: evil-app-1.0; their own files decide their sandbox;"
+            " extraPackagesToWrap wraps them)",
+        )
 
 
 if __name__ == "__main__":
