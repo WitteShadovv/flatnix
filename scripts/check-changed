@@ -18,6 +18,9 @@
 #   seccomp/                             unit-seccomp
 #   migrate/                             unit-migrate
 #   tests/apps/                          unit-apps json-lint
+#   scripts/changelog.py,
+#   scripts/check-md-links.py,
+#   scripts/tests/                       unit-scripts
 #   *.py, ruff.toml                      py-lint
 #   *.c, *.h, .clang-format              c-lint
 #   *.sh, shell shebangs                 sh-lint
@@ -29,13 +32,15 @@
 #   .pre-commit-config.yaml, scripts/check-changed
 #                                        everything (they change the tools
 #                                        or the checks themselves)
-#   Markdown, licences, the probe's reference captures, dotfiles:
+#   Markdown (changelog.d/ too), licences, the probe's reference
+#   captures, dotfiles:
 #                                        hygiene only
 #   anything else, and any file in a top-level directory this script
 #   does not know (a new component)      everything
 #
-# hygiene (file hygiene, the VM test groups) always runs. FLATNIX_FULL_CHECK=1
-# runs everything (`just check`), as does any file this list does not know.
+# hygiene (file hygiene, links, changelog fragments, the VM test groups)
+# always runs. FLATNIX_FULL_CHECK=1 runs everything (`just check`), as does
+# any file this list does not know.
 # FLATNIX_CHECK_DRY_RUN=1 only prints what would run.
 set -euo pipefail
 
@@ -92,7 +97,7 @@ while IFS= read -r f; do
         # below runs (its *.py would otherwise only get py-lint)
         */*)
             case "${f%%/*}" in
-                .github | db | docs | launcher | lib | migrate | modules | scripts | seccomp | tests | zypak) ;;
+                .github | changelog.d | db | docs | launcher | lib | migrate | modules | scripts | seccomp | tests | zypak) ;;
                 *) full "no rule for the directory of $f" ;;
             esac
             ;;
@@ -141,6 +146,10 @@ while IFS= read -r f; do
             add sh-lint flake-eval-all
             known=1
             ;;
+        scripts/changelog.py | scripts/check-md-links.py | scripts/tests/*)
+            add unit-scripts
+            known=1
+            ;;
     esac
     case "$f" in
         *.py | ruff.toml)
@@ -175,7 +184,7 @@ while IFS= read -r f; do
 done <<< "$files"
 
 # lint recipes first, in the order of `just lint`, then the unit tests
-order=(nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps flake-eval-all)
+order=(nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps unit-scripts flake-eval-all)
 recipes=()
 for r in "${order[@]}"; do [ -z "${want[$r]:-}" ] || recipes+=("$r"); done
 # a rule naming a recipe missing from the order would drop it silently

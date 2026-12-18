@@ -36,7 +36,8 @@ lint: nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene
 
 # The file checks of .pre-commit-config.yaml that need no hook environment
 # (CI does not run pre-commit): trailing whitespace and final newline (not in
-# verbatim data), JSON and TOML syntax, shebang <-> executable bit.
+# verbatim data), JSON and TOML syntax, shebang <-> executable bit; links
+# between the files and the changelog fragments.
 hygiene:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -109,6 +110,12 @@ hygiene:
         echo "documentation read by a build or test (scripts/ci-docs-only would skip it):"
         echo "$readers"; rc=1
     fi
+    # relative links and their anchors, repository paths with an anchor and
+    # the section numbers cited from docs/security-tradeoffs.md resolve
+    # (scripts/check-md-links.py); changelog.d/ holds only well-formed
+    # fragments (scripts/changelog.py, CONTRIBUTING.md "Changelog")
+    python3 -I scripts/check-md-links.py || rc=1
+    python3 -I scripts/changelog.py check || rc=1
     exit $rc
 
 nix-lint:
@@ -163,6 +170,11 @@ json-lint:
     check-jsonschema --schemafile launcher/profile.schema.json docs/examples/*.profile.json
     for s in popular apps plan result; do check-jsonschema --schemafile tests/apps/$s.schema.json tests/apps/testdata/examples/$s.json; done
 
+# e.g. `just changelog --dry-run` (prints the result, changes nothing).
+# Before a release: fold the changelog fragments (changelog.d/) into the [Unreleased] section of CHANGELOG.md and delete them.
+changelog *args:
+    python3 -I scripts/changelog.py assemble {{ args }}
+
 # Lint, run the unit tests, then evaluate every output of the flake (no VM tests built).
 check: lint unit flake-eval-all
 
@@ -186,7 +198,11 @@ flake-eval-all:
     scripts/flake-eval --all
 
 # Unit tests that need neither a VM nor Flatpak.
-unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps
+unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps unit-scripts
+
+# The link checker and the changelog fragment tool (scripts/tests).
+unit-scripts:
+    python3 -I -B scripts/tests/test_doc_tools.py
 
 # The launcher's tests (the dry-run launches of
 # launcher/tests/run_refusals_cli.rs need real seccomp filters), and the fuzz
