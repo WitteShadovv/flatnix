@@ -61,6 +61,11 @@ pub struct ProxyArgs {
     pub real_runtime_dir: String,
     /// Sockets created on the host (cleaned up on failure).
     pub created: Vec<String>,
+    /// [+] The host's D-Bus interface directories
+    /// (`<data dir>/dbus-1/interfaces`), searched for portal interfaces
+    /// newer than `PORTAL_INTERFACES` (`host_portal_interfaces`). Empty:
+    /// none (unit tests).
+    pub portal_interface_dirs: Vec<String>,
 }
 
 pub fn extract_unix_path(address: &str) -> Option<String> {
@@ -77,6 +82,7 @@ impl ProxyArgs {
             dry,
             real_runtime_dir: real_runtime_dir.into(),
             created: Vec::new(),
+            portal_interface_dirs: Vec::new(),
         }
     }
 
@@ -158,6 +164,11 @@ impl ProxyArgs {
         });
         self.args.extend(shared_connection_rules(&narrowed.into_inner()));
         self.args.extend(portal_call_rules(access));
+        if !access.dynamic_launcher {
+            for i in host_portal_interfaces(&self.portal_interface_dirs) {
+                self.args.push(format!("--call=org.freedesktop.portal.*={}.*", i));
+            }
+        }
         self.args
             .push("--broadcast=org.freedesktop.portal.*=@/org/freedesktop/portal/*".into());
         Ok(())
@@ -372,6 +383,56 @@ pub const PORTAL_INTERFACES: &[&str] = &[
     "org.freedesktop.portal.Usb",
     "org.freedesktop.portal.Wallpaper",
 ];
+
+/// Whether `s` is a D-Bus interface name: at least two elements of
+/// `[A-Za-z_][A-Za-z0-9_]*`, at most 255 bytes.
+fn is_interface_name(s: &str) -> bool {
+    s.len() <= 255
+        && s.split('.').count() >= 2
+        && s.split('.').all(|e| {
+            e.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                && e.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+}
+
+/// [+] The portal interfaces that the host's xdg-desktop-portal installs
+/// (`org.freedesktop.portal.<X>.xml` in `dirs`, its
+/// `share/dbus-1/interfaces`) and that `PORTAL_INTERFACES` does not list,
+/// sorted. `PORTAL_INTERFACES` is fixed at a portal version, and the
+/// portal runs on the host, whose version comes from the user's system:
+/// without these, a newer portal's interface would get `AccessDenied`
+/// while its `version` property says it exists (security-tradeoffs.md
+/// 3.1). Never `org.freedesktop.portal.DynamicLauncher`, and never the
+/// Flatpak portal's own interface `org.freedesktop.portal.Flatpak` (Spawn,
+/// whose rule `portal_call_rules` writes from `PortalAccess`; flatpak
+/// installs that file next to the portal's). Allowing an interface only
+/// lets calls on it reach the portal names, which serve what the portal
+/// implements; so a file planted in one of `dirs` gains nothing that
+/// Flatpak's `*` rule would not give, and neither of the two interfaces
+/// flatnix withholds.
+pub fn host_portal_interfaces(dirs: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for d in dirs {
+        let Ok(rd) = std::fs::read_dir(d) else { continue };
+        for e in rd.flatten() {
+            let name = e.file_name();
+            let Some(i) = name.to_str().and_then(|n| n.strip_suffix(".xml")) else {
+                continue;
+            };
+            if i.starts_with("org.freedesktop.portal.")
+                && is_interface_name(i)
+                && i != "org.freedesktop.portal.DynamicLauncher"
+                && i != FLATPAK_PORTAL
+                && !PORTAL_INTERFACES.contains(&i)
+                && !out.iter().any(|o| o == i)
+            {
+                out.push(i.to_string());
+            }
+        }
+    }
+    out.sort();
+    out
+}
 
 /// [+] The other services under `org.freedesktop.portal.*` (not owned by
 /// xdg-desktop-portal): they keep Flatpak's `*` rule by their exact name.
@@ -1262,6 +1323,86 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The portal allow-list follows the host's xdg-desktop-portal: an
+    /// interface newer than `PORTAL_INTERFACES` (upstream's next release
+    /// adds `org.freedesktop.portal.experimental.Credential`) is allowed as
+    /// under Flatpak, instead of `AccessDenied` while its `version`
+    /// property says it exists. DynamicLauncher stays denied, whatever the
+    /// host's directory holds.
+    #[test]
+    fn portal_rules_follow_the_hosts_portal_interfaces() {
+        let tmp = std::env::temp_dir().join(format!("flatnix-portal-ifaces-{}", std::process::id()));
+        let d = tmp.join("share/dbus-1/interfaces");
+        std::fs::create_dir_all(&d).unwrap();
+        for f in [
+            "org.freedesktop.portal.FileChooser.xml",
+            "org.freedesktop.portal.DynamicLauncher.xml",
+            // flatpak installs its portal's interface next to the others
+            "org.freedesktop.portal.Flatpak.xml",
+            "org.freedesktop.portal.experimental.Credential.xml",
+            "org.freedesktop.portal.Speech.xml",
+            "org.freedesktop.impl.portal.FileChooser.xml",
+            "org.freedesktop.portal.xml",
+            "org.freedesktop.portal.Bad=x@y.xml",
+            "org.freedesktop.portal.9bad.xml",
+            "org.freedesktop.portal.NotXml.txt",
+        ] {
+            std::fs::write(d.join(f), "").unwrap();
+        }
+        let ctx = Context::new();
+        let mut px = ProxyArgs::new(true, "/run/user/1000");
+        px.portal_interface_dirs = vec![d.to_string_lossy().into_owned(), "/nonexistent".into()];
+        px.add_session_filters(&ctx, "org.example.App", pa(false)).unwrap();
+        let r: Vec<String> = px.args.into_iter().filter(|a| a.starts_with("--call=")).collect();
+        let cred = "org.freedesktop.portal.experimental.Credential";
+        assert!(proxy_passes(&r, DESKTOP, P, Some(cred), "CreateCredential"), "{:?}", r);
+        assert!(proxy_passes(
+            &r,
+            DESKTOP,
+            P,
+            Some("org.freedesktop.portal.Speech"),
+            "Speak"
+        ));
+        // each new interface once, the listed ones not again
+        assert_eq!(r.iter().filter(|a| a.contains("FileChooser")).count(), 1);
+        assert_eq!(r.iter().filter(|a| a.contains(cred)).count(), 1);
+        // never DynamicLauncher, a backend interface, an invalid name or a
+        // call without an interface
+        for m in ["PrepareInstall", "Install", "Launch"] {
+            assert!(!proxy_passes(&r, DESKTOP, P, Some(DL), m), "{}", m);
+            assert!(!proxy_passes(&r, DESKTOP, P, None, m), "{}", m);
+        }
+        assert!(!r
+            .iter()
+            .any(|a| a.contains("DynamicLauncher") || a.contains("impl.portal")));
+        assert!(!r
+            .iter()
+            .any(|a| a.contains("Bad") || a.contains("9bad") || a.contains("NotXml")));
+        assert!(!r.contains(&"--call=org.freedesktop.portal.*=org.freedesktop.portal.*".to_string()));
+        // the Flatpak portal's own interface stays out: Spawn is withheld
+        // for spawn = none (security-tradeoffs.md 3.3) whatever the host
+        // installs
+        let mut px = ProxyArgs::new(true, "/run/user/1000");
+        px.portal_interface_dirs = vec![d.to_string_lossy().into_owned()];
+        px.add_session_filters(&ctx, "org.example.App", no_spawn(false))
+            .unwrap();
+        for m in ["Spawn", "SpawnSignal"] {
+            assert!(
+                !proxy_allows(&px.args, &[FLATPAK_PORTAL], FP_PATH, Some(FLATPAK_PORTAL), m),
+                "{} {:?}",
+                m,
+                px.args
+            );
+        }
+        assert!(proxy_allows(&px.args, &[DESKTOP], P, Some(cred), "CreateCredential"));
+        // with the opt-in, Flatpak's single rule, nothing added
+        let mut px = ProxyArgs::new(true, "/run/user/1000");
+        px.portal_interface_dirs = vec![d.to_string_lossy().into_owned()];
+        px.add_session_filters(&ctx, "org.example.App", pa(true)).unwrap();
+        assert!(!px.args.iter().any(|a| a.contains(cred)));
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
     #[test]

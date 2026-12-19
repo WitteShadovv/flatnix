@@ -676,6 +676,24 @@ fn check_extra_bind(src: &str, dest: &str, mode: &str, h: &Host, closure: &BTree
     Ok(())
 }
 
+/// [+] The host's D-Bus interface directories, where xdg-desktop-portal
+/// installs its interface files: `$XDG_DATA_DIRS` and the NixOS system
+/// profile, each with `dbus-1/interfaces` (proxy::host_portal_interfaces).
+fn portal_interface_dirs() -> Vec<String> {
+    let xdd = std::env::var("XDG_DATA_DIRS")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let mut dirs: Vec<String> = Vec::new();
+    for d in xdd.split(':').chain(std::iter::once("/run/current-system/sw/share")) {
+        let s = format!("{}/dbus-1/interfaces", d.trim_end_matches('/'));
+        if d.starts_with('/') && !dirs.contains(&s) {
+            dirs.push(s);
+        }
+    }
+    dirs
+}
+
 /// [+] realpath of the user's runtime override directory, if it exists.
 fn user_overrides_real(h: &Host) -> Option<String> {
     util::realpath(&format!("{}/flatnix/overrides", h.data_home))
@@ -2072,6 +2090,7 @@ fn prepare_full(
     let log = std::env::var("FLATNIX_LOG_DBUS").unwrap_or_default();
     let log_bus = |b: &str| log.split(',').any(|x| x.trim() == b);
     let mut px = proxy::ProxyArgs::new(dry, &h.real_rt);
+    px.portal_interface_dirs = portal_interface_dirs();
     // [+] cli mode: no session bus unless granted (C2)
     if session_bus {
         // [+] the same `options.spawn` the instance record carries

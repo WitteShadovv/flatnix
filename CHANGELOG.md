@@ -45,6 +45,17 @@ The first release (v1). Everything below is new.
 - A package whose own ID differs from its Flathub ID only in case (meld:
   `org.gnome.Meld` and `org.gnome.meld`) may also own `<its ID>.*`, so its
   single-instance name works (layer `nix-own-id:<ID>`, report `NOTE`).
+- The report marks an app with `CHECK` when the session proxy will refuse
+  a bus name its program registers at start: an own ID that was refused
+  (`refusedOwnIds`, with the reason), an ID the package declares next to
+  the app ID it runs as (`declaredIdsNotOwned`), and the tray name an
+  Electron 43 or 44 runtime asks for (`trayNameNotGranted`). Each line
+  names the grant that fixes it; nothing is granted.
+- Portal interfaces of a host xdg-desktop-portal newer than flatnix's list
+  stay reachable: the launcher allows the `org.freedesktop.portal.*`
+  interfaces it finds in the host's `dbus-1/interfaces` directories, never
+  DynamicLauncher or the Flatpak portal's Spawn interface. The flake check
+  `portal-interfaces` fails when nixpkgs' portal adds one the list lacks.
 - The report marks an app with `CHECK` when it links a package whose
   session D-Bus services its profile hides (Evolution and
   evolution-data-server), with the grant that reaches the host's service

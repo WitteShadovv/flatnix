@@ -1208,8 +1208,12 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 - **What.** Only apps with `apps.<name>.dynamicLauncher = true` can call
   the DynamicLauncher portal (menu launchers, web apps). For every other
   app the D-Bus proxy answers `AccessDenied`. Every other portal, and the
-  portal's `version` property, stays reachable. Without the option, a
-  session-bus `talk` or `own` grant that covers xdg-desktop-portal's
+  portal's `version` property, stays reachable, including interfaces of a
+  host portal newer than flatnix's list: the launcher reads them from the
+  host's interface files at launch (never DynamicLauncher, and never the
+  Flatpak portal's own interface, whose `Spawn` follows
+  [3.3](#33-spawn-access-none-by-default-all-for-relaunches-steam)).
+  Without the option, a session-bus `talk` or `own` grant that covers xdg-desktop-portal's
   connection (`org.freedesktop.portal.Desktop`,
   `org.freedesktop.background.Monitor`, or a wildcard over them) is lowered
   to `see` with a warning at launch. An app ID that covers one of those
@@ -1239,22 +1243,54 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   Background portal, which needs no flatnix option (3.5). An app with
   `--socket=session-bus` reaches the portal either way. flatnix never takes
   that grant from Flathub (4.3).
+
+  The list of reachable portal interfaces is not fixed in flatnix. The
+  launcher adds every `org.freedesktop.portal.<X>.xml` it finds in
+  `dbus-1/interfaces` below `$XDG_DATA_DIRS` (default
+  `/usr/local/share:/usr/share`) and `/run/current-system/sw/share`. Two
+  risks follow. First, an interface that a future host portal adds becomes
+  reachable at once, before anyone has looked at it. DynamicLauncher is
+  withheld because it was looked at; a future interface with the same kind
+  of effect would not be. Second, whoever can write to one of those
+  directories (on a per-user profile such as `~/.nix-profile`, the user
+  and any program running as the user outside a sandbox) decides which
+  interface names get a `--call` rule. Such a file does not create a
+  service: calls on an added interface still reach only the portal names,
+  which answer only for interfaces the running portal implements, and the
+  file can never add DynamicLauncher or `org.freedesktop.portal.Flatpak`
+  (Spawn stays under 3.3). This matches Flatpak, whose proxy allows every
+  interface on the portal names (`*`). Names are checked to be D-Bus
+  interface names and to start with `org.freedesktop.portal.`, so a file
+  cannot add a rule for another service or for a backend
+  (`org.freedesktop.impl.portal.*`).
 - **Default.** Off for every app. No Flathub app in the database has a
-  grant that the rule above lowers.
+  grant that the rule above lowers. The host interface lookup is always
+  on and has no option: without it, a portal newer than flatnix's list
+  advertises an interface through its `version` property and then answers
+  `AccessDenied`, which breaks apps that use it, and a fixed list would
+  need a flatnix release for every portal release.
 - **Who is affected.** Apps that add their own menu entries (a browser's
   "install as app", game or shortcut launchers): they report that the
   portal refused. A wildcard grant loses `talk` to the other names it
   covers, which then need their own grant.
 - **How to decide.** Turn it on only for an app whose launchers you want,
-  and only while the `flatpak` shim is on (3.5).
+  and only while the `flatpak` shim is on (3.5). For the host interface
+  lookup there is nothing to choose: keep the directories in
+  `$XDG_DATA_DIRS` writable only by their owner, as for any service or
+  desktop file found there, and read the portal's release notes when the
+  host's xdg-desktop-portal is updated.
 - **Recommended.** Leave it off, and set it per app.
 - **Evidence.** [The DynamicLauncher portal is opt-in](desktop-integration.md#the-dynamiclauncher-portal-is-opt-in);
   [architecture.md §6.7](architecture.md#67-d-bus-proxy). Unit tests in
-  `launcher/src/run/proxy.rs` (`portal_rules_deny_dynamic_launcher` and the
-  grant tests) and `launcher/src/profile.rs`
+  `launcher/src/run/proxy.rs` (`portal_rules_deny_dynamic_launcher`,
+  `portal_rules_follow_the_hosts_portal_interfaces` and the grant tests)
+  and `launcher/src/profile.rs`
   (`dynamic_launcher_default_off`). Checks: `vm-background`
   ("DynamicLauncher: not reachable without the opt-in, other portals are",
-  "an installed launcher starts the app sandboxed"); `proxy-parity` (the
+  "an installed launcher starts the app sandboxed"); `portal-interfaces`
+  (every portal interface of the packaged xdg-desktop-portal but
+  DynamicLauncher is in flatnix's fixed list, which a host without
+  interface files gets); `proxy-parity` (the
   portal rules, with the Spawn rule of 3.3, are the only other difference
   from Flatpak's proxy rules across the database). `eval-flatpak-shim`
   checks the build warning with the shim off (unset next to Flatpak, and
