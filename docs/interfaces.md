@@ -722,6 +722,7 @@ Top-level keys of `report.json`:
 | `schemaVersion` | `1` | |
 | `spawn` | `{ available, status }`: the module's Spawn availability (`spawn.available`, `spawn.status`; spawn.md §2.4) | the `Spawn:` line, `Spawn: <status>`, for example `Spawn: off (Flatpak enabled, see warning)` |
 | `host` | `{ landlockOldKernel }` from the NixOS module, or null: the configured kernel's version when it is older than 6.12 and some app or CLI sandbox, of the system or of a Home Manager user, uses Landlock (security-tradeoffs.md 1.2). Report only: no wrapper depends on it | first line `CHECK: configured kernel <version> is older than 6.12: ...`, before the `Spawn:` line |
+| `flatpakShim` | `{ active }`: whether the module's `flatpak` shim serves flatnix apps (`flatpakShim.active`), or null | the DynamicLauncher `CHECK` of a group says when the shim is off |
 | `database` | `{ generated, age }`; `age` is `{ generated, days, maxDays, reference, referenceSource, stale }` from the modules, or null | `Flathub database: generated ...` after the `Spawn:` line, then a `CHECK` line when the database is older than `databaseMaxAgeDays` (updates.md §1) |
 | `runtimeOverrides` | `options.runtimeOverrides` of the configuration (security-tradeoffs.md 4.7) | when true: `NOTE: runtimeOverrides is on: ...` after the `Spawn:` and database lines, then a `CHECK` listing the wrapped apps whose manifest `overrideDirGrants` is not empty |
 | `packages` | one entry per candidate package, with its decision, reason and groups. A package whose build fails has `decision: "error"`, the error as `reason` and no groups, except when `broadGrantsCheck` stops it: then it keeps its groups and `classified` holds the decision without the check (`"wrapped"`), and it stays in the lists below | one block per package |
@@ -766,6 +767,12 @@ Other markings in `report.txt`:
   `CHECK: Spawn access <access> but Spawn is <status>; its Spawn calls fail`.
   Access from `spawn.defaultAccess` alone is not marked: the `Spawn:` line
   covers every app.
+- Groups with `apps.<name>.dynamicLauncher` are marked `CHECK:
+  DynamicLauncher portal reachable (apps.<name>.dynamicLauncher)`. While
+  the `flatpak` shim does not serve flatnix apps (`flatpakShim.active` is
+  false), the same line adds that the launchers the app installs do not
+  start, or start a Flatpak of the same ID
+  (security-tradeoffs.md §3.1).
 - Each group carries `eol` (`{ message, rebasedFrom?, rebasedMessage?,
   rebasedTo? }` or null), marked `NOTE` (updates.md §3). `rebasedTo` is the
   ID Flathub's `eolRebase` points to when the package kept its own ID.

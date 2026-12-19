@@ -149,15 +149,29 @@ in
       flatnix report marks each such app.'';
 
   # The same, decided only at activation: apps in zypak mode were built for
-  # Spawn. `requests`: the settings that resolve to zypak.
+  # Spawn, and stay wrapped. `requests`: the settings that resolve to zypak.
+  # "disabled" comes first: it keeps the apps wrapped. "unsandboxed-app"
+  # unwraps browsers on a signal the package controls (docs/spawn.md 6.4,
+  # security-tradeoffs.md 3.4), and spawn.enable = false (the way to
+  # silence this warning) makes automatic browsers "unsandboxed-app" on the
+  # next build without an evaluation warning.
   offAffectsChromiumActivation =
     requests:
     lib.optional (requests != [ ]) ''
       Chromium-family browsers and Electron apps in zypak mode cannot start
       their sandboxed child processes (renderers) through zypak: they fail.
       Set to "zypak" here: ${lib.concatStringsSep ", " requests}. To run
-      them without Spawn, set security.flatnix.chromiumSandbox.browsers =
-      "unsandboxed-app" and .electron = "disabled".'';
+      them without Spawn and keep them wrapped (Chromium's own sandbox off,
+      the flatnix sandbox still isolates them), set
+        security.flatnix.chromiumSandbox.browsers = "disabled";
+        security.flatnix.chromiumSandbox.electron = "disabled";
+      and the same for any apps.<name>.chromiumSandbox named here.
+      "unsandboxed-app" for browsers instead leaves them unwrapped, with your
+      whole home and session and only Chromium's own sandbox, and trusts
+      names the package's programs contain, which any package can forge.
+      With security.flatnix.spawn.enable = false, browsers left automatic
+      become "unsandboxed-app" on the next build: set browsers = "disabled"
+      with it.'';
 
   # `spawn.defaultAccess = "all"` (docs/spawn.md 5.1, security-tradeoffs.md
   # 3.3): relaunches for every app without its own `apps.<name>.spawn`. The

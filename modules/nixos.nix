@@ -84,6 +84,9 @@ let
     realFlatpak = if flatpakEnabled then "${config.services.flatpak.package}/bin/flatpak" else null;
     indexes = [ "/etc/flatnix/apps.json" ];
   };
+  # apps that opt into DynamicLauncher: their launchers need the shim
+  # (docs/security-tradeoffs.md 3.1, 3.5)
+  dlApps = shimWiring.dynamicLauncherApps cfg.apps;
   # flatnix-migrate and the `flatnix` command (below)
   migratePackage = appIndex.migrate [ "/etc/flatnix/apps.json" ];
   commandPackage = appIndex.command {
@@ -1042,7 +1045,23 @@ in
       };
     })
     (mkIf (cfg.enable && flatpakEnabled && shimAsked == null) {
-      warnings = [ (shimWiring.offWarning "services.flatpak.enable is on.") ];
+      warnings = [
+        (shimWiring.offWarningWith {
+          why = "services.flatpak.enable is on.";
+          inherit dlApps;
+        })
+      ];
+    })
+    # an explicit `false` silences the warning above, but not for apps whose
+    # launchers need the shim (with or without Flatpak)
+    (mkIf (cfg.enable && shimAsked == false && dlApps != [ ]) {
+      warnings = [
+        (shimWiring.dynamicLauncherWarning {
+          inherit dlApps;
+          why = "security.flatnix.flatpakShim.enable = false";
+          fix = "security.flatnix.flatpakShim.enable = true;";
+        })
+      ];
     })
 
     # Home Manager's NixOS module present: inject the HM module. It reads its

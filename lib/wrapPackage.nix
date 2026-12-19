@@ -969,6 +969,9 @@ let
         # { landlockOldKernel; } of the NixOS module (modules/nixos.nix,
         # security-tradeoffs.md 1.2), or null
         host = cfg.host or null;
+        # { active; } of the module's `flatpak` shim
+        # (docs/security-tradeoffs.md 3.1), or null
+        flatpakShim = cfg.flatpakShim or null;
         # options.runtimeOverrides (security-tradeoffs.md 4.7): a report NOTE
         inherit (defaultOptions // (cfg.options or { })) runtimeOverrides;
         # docs/updates.md 1: when the DB was generated; with the modules,
