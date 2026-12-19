@@ -516,7 +516,12 @@ running app, but the diagnostics are still collected. The status is
     FAIL; any other unsandboxed process in the cgroup but flatnix's own
     (flatnix-run, bwrap, and flatnix-spawn, the host side of the Spawn
     portal) is WARN `outside-sandbox`. Zombies (exited processes their
-    parent has not reaped yet) are not counted.
+    parent has not reaped yet) are not counted, nor is a process that
+    exits while it is read: one whose `/proc/<pid>/exe` and
+    `/proc/<pid>/root` links both fail (the kernel drops both on exit; as
+    root both of a live process can be read). A zombie thread-group leader
+    with live threads is judged by a live thread's links, so a live
+    process outside the sandbox is never skipped.
 - **S screenshot**: `grim -g <view rect>` gives the pixel statistics of
   the view's content: blank when one colour covers more than 99 % or there
   are fewer than 8 colours. Up to 3 tries 2 s apart. Still blank: FAIL
