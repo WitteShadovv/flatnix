@@ -2249,6 +2249,10 @@ not take from Flathub ([security-tradeoffs.md 4.3](security-tradeoffs.md#43-host
 the DynamicLauncher rules below ([3.1](security-tradeoffs.md#31-dynamiclauncher-is-opt-in))
 and the narrowed grants of names on a desktop shell's connection
 ([4.9](security-tradeoffs.md#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed)).
+The check keeps its own copy of the host-escape services listed in
+[5.3](#53-permission-merge-mkprofile): a grant that mkprofile drops as an
+escape but that reaches none of them fails, so an escape filter that grows
+beyond the documented list shows up as a difference from Flatpak.
 It then runs the real proxy with both argvs for a sample of apps, and
 every probe name must get the same reply to `RequestName`, `NameHasOwner`
 and a method call. Like Flatpak, the launcher grants no bus name beyond

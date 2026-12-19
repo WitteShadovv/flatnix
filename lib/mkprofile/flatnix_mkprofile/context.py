@@ -1106,6 +1106,9 @@ with open(ESCAPE_BUS_NAMES_FILE, encoding="utf-8") as _f:
 # SHARED_CONNECTIONS, architecture.md 6.7). Its shell names must be in
 # this list (a launcher unit test checks). An app ID that only the package
 # chose must stay clear of them as well (appid.py own_id_ok).
+# docs/architecture.md 5.3 lists these names, and tests/proxy_parity.py
+# keeps its own copy (ESCAPE_REFERENCE): a grant dropped for a name missing
+# from the copy fails that check. Add a name to all three.
 ESCAPE_BUS_NAMES = tuple(e["name"] for e in _ESCAPE_BUS_DATA["names"])
 # Tray names that a dropped wildcard leaves, when it covers them: a
 # wildcard such as org.kde.*=own is how many Flathub apps grant their tray
