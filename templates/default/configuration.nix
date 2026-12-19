@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MIT-0
 #
 # The system of the flatnix template (flake.nix).
 { pkgs, ... }:

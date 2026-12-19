@@ -115,7 +115,7 @@ them.
 ## Quick start
 
 A new system from the template (flatnix, portals and a sample app,
-buildable as a VM): `nix flake init -t github:WitteShadovv/flatnix`.
+buildable as a VM, MIT-0): `nix flake init -t github:WitteShadovv/flatnix`.
 
 ```nix
 # flake.nix
@@ -509,3 +509,7 @@ notices:
   (context) parts of Flatpak's `common/flatpak-context.c`;
 - `launcher/src/context/tests.rs` and `lib/tests/test_mkprofile.py` port
   Flatpak's `flatpak_permissions_test_*` cases.
+
+The NixOS template in `templates/default/` is under the MIT No Attribution
+licence (MIT-0, see `LICENSES/MIT-0.txt`), so a configuration made from it
+can be used under any licence without keeping a notice.
