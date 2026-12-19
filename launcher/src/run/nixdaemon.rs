@@ -1,24 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The Nix daemon of a cli sandbox with `allowNixDaemon`
-// (docs/cli-sandbox.md 5.9).
-//
-// * The untrusted proxy: `nix daemon --force-untrusted` (experimental
-//   feature `daemon-trust-override`) from the entry's Nix package, started
-//   per instance in a bubblewrap sandbox of its own with a clean
-//   environment and the host's Nix configuration only. It listens on a socket in the
-//   instance's private directory, which the app's sandbox gets at
-//   /nix/var/nix/daemon-socket/socket. Nix applies every trusted-only check
-//   (restricted settings, unsigned imports, input-addressed
-//   `buildDerivation`) in the proxy before it forwards the connection to
-//   the host's daemon, so the tool is an untrusted client even when the
-//   user is in `trusted-users`. The launcher keeps it for the sandbox's
-//   lifetime and kills it on exit; it dies with the launcher.
-// * The handshake: the first messages of the daemon protocol, up to the
-//   daemon's answer whether the client is trusted. It checks that the
-//   proxy answers "not trusted" before the sandbox starts, and on the
-//   direct socket (`nixDaemonTrust = "inherit"`, or a Nix without the
-//   feature) it tells the user that the tool has root-equivalent access.
+//! The Nix daemon of a cli sandbox with `allowNixDaemon`
+//! (docs/cli-sandbox.md 5.9).
+//!
+//! * The untrusted proxy: `nix daemon --force-untrusted` (experimental
+//!   feature `daemon-trust-override`) from the entry's Nix package, started
+//!   per instance in a bubblewrap sandbox of its own with a clean
+//!   environment and the host's Nix configuration only. It listens on a socket in the
+//!   instance's private directory, which the app's sandbox gets at
+//!   /nix/var/nix/daemon-socket/socket. Nix applies every trusted-only check
+//!   (restricted settings, unsigned imports, input-addressed
+//!   `buildDerivation`) in the proxy before it forwards the connection to
+//!   the host's daemon, so the tool is an untrusted client even when the
+//!   user is in `trusted-users`. The launcher keeps it for the sandbox's
+//!   lifetime and kills it on exit; it dies with the launcher.
+//! * The handshake: the first messages of the daemon protocol, up to the
+//!   daemon's answer whether the client is trusted. It checks that the
+//!   proxy answers "not trusted" before the sandbox starts, and on the
+//!   direct socket (`nixDaemonTrust = "inherit"`, or a Nix without the
+//!   feature) it tells the user that the tool has root-equivalent access.
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;

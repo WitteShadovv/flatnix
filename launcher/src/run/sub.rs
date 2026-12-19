@@ -4,28 +4,28 @@
 // LGPL-2.1-or-later; distributed here under GPL-3.0-or-later as permitted
 // by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
 //
-// Sandbox-mode sub-instances (`flatpak run --sandbox`, docs/spawn.md 5.2):
-// the bwrap argv of flatnix-run's normal launch (mod.rs, architecture.md
-// 6.3) reduced to what a sub-sandbox may have. Flatpak's
-// flatpak_context_make_sandboxed + flatpak_run_app with
-// FLATPAK_RUN_FLAG_SANDBOX, adapted:
-//
-//   * permissions: the grants computed by spawn::policy (a subset of the
-//     caller's record), never a filesystem, persist, bus or D-Bus proxy;
-//   * store: the caller's storeClosure; GPU closures only with dri, ALSA
-//     only with sound, fonts always; for an FHS-mode caller its FHS root
-//     and its ld.so cache (docs/spawn.md 5.2);
-//   * $HOME is an empty tmpfs, /tmp and /var/tmp are private tmpfs, the
-//     runtime dir is a fresh tmpfs with only the granted sockets;
-//   * no ~/.var/app, no app data, no document portal, no per-app dirs;
-//   * exposes (verified by spawn::expose) are mounted object-based where
-//     the caller sees them;
-//   * pid namespace: a new one, or a child of the caller's
-//     (--parent-expose-pids), entered through namespace fds of the
-//     pidfd-verified caller pid 1;
-//   * always --die-with-parent and an own systemd scope;
-//   * an own instance (info with sandbox=true, no instance-path) and an
-//     instance record of kind sub-sandbox.
+//! Sandbox-mode sub-instances (`flatpak run --sandbox`, docs/spawn.md 5.2):
+//! the bwrap argv of flatnix-run's normal launch (mod.rs, architecture.md
+//! 6.3) reduced to what a sub-sandbox may have. Flatpak's
+//! flatpak_context_make_sandboxed + flatpak_run_app with
+//! FLATPAK_RUN_FLAG_SANDBOX, adapted:
+//!
+//!   * permissions: the grants computed by spawn::policy (a subset of the
+//!     caller's record), never a filesystem, persist, bus or D-Bus proxy;
+//!   * store: the caller's storeClosure; GPU closures only with dri, ALSA
+//!     only with sound, fonts always; for an FHS-mode caller its FHS root
+//!     and its ld.so cache (docs/spawn.md 5.2);
+//!   * $HOME is an empty tmpfs, /tmp and /var/tmp are private tmpfs, the
+//!     runtime dir is a fresh tmpfs with only the granted sockets;
+//!   * no ~/.var/app, no app data, no document portal, no per-app dirs;
+//!   * exposes (verified by spawn::expose) are mounted object-based where
+//!     the caller sees them;
+//!   * pid namespace: a new one, or a child of the caller's
+//!     (--parent-expose-pids), entered through namespace fds of the
+//!     pidfd-verified caller pid 1;
+//!   * always --die-with-parent and an own systemd scope;
+//!   * an own instance (info with sandbox=true, no instance-path) and an
+//!     instance record of kind sub-sandbox.
 
 use std::collections::BTreeSet;
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -56,7 +56,7 @@ pub struct SubSandbox<'a> {
     pub profile: &'a Profile,
     pub caller_id: &'a str,
     pub caller_root_id: &'a str,
-    /// O_PATH dir fd of the caller's /proc/<pid>/root and its pid.
+    /// O_PATH dir fd of the caller's `/proc/<pid>/root` and its pid.
     pub caller_proc_root: &'a OwnedFd,
     pub caller_pid: libc::pid_t,
     /// pidfd of `caller_pid`: checked again after the namespace fds are

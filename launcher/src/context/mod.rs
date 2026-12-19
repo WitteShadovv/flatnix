@@ -4,18 +4,20 @@
 // LGPL-2.1-or-later; distributed here under GPL-3.0-or-later as permitted
 // by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
 //
-// Port of Flatpak's permission model (common/flatpak-context.c at
-// flatpak 7f83d9ed987b3bc00aeff005cca4ff7df09f635a):
+//! Port of Flatpak's permission model (common/flatpak-context.c at
+//! flatpak 7f83d9ed987b3bc00aeff005cca4ff7df09f635a).
+//
+// Flatpak's notices for that file:
 //   Copyright © 2014-2018 Red Hat, Inc
 //   Copyright © 2024 GNOME Foundation, Inc.
 //   Authors: Alexander Larsson <alexl@redhat.com>
 //            Georges Basile Stavracas Neto <georges.stavracas@gmail.com>
 //            Hubert Figuière <hub@figuiere.net>
-//
-// Used by flatnix-run (evaluate + serialize to /.flatpak-info) and by
-// flatnix-profile-tool (parse finish-args, check profiles). The build-time
-// builder (lib/mkprofile, Python) carries its own port of the same code;
-// both mirror Flatpak's own permission test cases.
+//!
+//! Used by flatnix-run (evaluate + serialize to /.flatpak-info) and by
+//! flatnix-profile-tool (parse finish-args, check profiles). The build-time
+//! builder (lib/mkprofile, Python) carries its own port of the same code;
+//! both mirror Flatpak's own permission test cases.
 
 pub mod finish_args;
 
@@ -1354,15 +1356,6 @@ impl Context {
 
     pub fn needs_system_bus_proxy(&self) -> bool {
         !self.system_bus.is_empty()
-    }
-
-    /// Owned session-bus names (`flatpak_context_get_session_bus_policy_allowed_own_names`).
-    pub fn session_bus_own_names(&self) -> Vec<String> {
-        self.session_bus
-            .iter()
-            .filter(|(_, p)| **p == Policy::Own)
-            .map(|(k, _)| k.clone())
-            .collect()
     }
 
     /// `flatpak_context_load_metadata` (merge, not replace). Invalid

@@ -29,10 +29,10 @@
 #   * a sandboxed window carries the context's metadata in sway's IPC tree:
 #     sandbox_engine "org.flatpak", sandbox_app_id = the app ID and
 #     sandbox_instance_id = the live flatnix instance;
-#   * ALSA configuration (§6.4, a deviation from Flatpak, §7) is bound only
-#     with sound access: the strict profile's dry run binds neither
-#     /etc/alsa nor /etc/asound.conf nor the store paths behind them; the
-#     same profile with sockets=pulseaudio, or with xdg-run/pipewire-0,
+#   * ALSA configuration (architecture.md 6.4, a deviation from Flatpak,
+#     architecture.md 7) is bound only with sound access: the strict
+#     profile's dry run binds neither /etc/alsa nor /etc/asound.conf nor
+#     the store paths behind them; the same profile with sockets=pulseaudio, or with xdg-run/pipewire-0,
 #     binds all of them;
 #   * the launch time (time to exec inside the sandbox) is logged.
 {

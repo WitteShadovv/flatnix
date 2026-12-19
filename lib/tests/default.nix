@@ -185,7 +185,7 @@ let
   ];
   suidHelper = [ "SBX_CHROME_API_PRV" ];
   electronHost = suidHost ++ [ "ELECTRON_DISABLE_SANDBOX" ];
-  # Electron apps (architecture.md 8.3): an Electron host in the app's own
+  # Electron apps (architecture.md 8, item 3): an Electron host in the app's own
   # output that its script starts by a relative path (vendor builds), with
   # the setuid helper next to it; a host of at least engine.HOST_MIN bytes
   # (real ones are > 100 MiB), so the trailing bytes pad it.

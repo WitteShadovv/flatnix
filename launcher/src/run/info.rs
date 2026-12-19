@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// `flatnix-run --show-permissions` and `--file-access`: the counterparts of
-// `flatpak info --show-permissions` and `flatpak info --file-access`
-// (app/flatpak-builtins-info.c). Both answer for the permissions a launch
-// would apply: the profile's merged permissions (Flathub entry and Nix
-// options, merged at build time), then the runtime overrides when the
-// profile enables them, then the restrictions of Flatpak's override files,
-// then the X11 policy (run/mod.rs apply_overrides, the same code a launch
-// runs). `--show-permissions` then lists the grants of those files that
-// were not applied, as keyfile comments. Nothing is created on the host.
+//! `flatnix-run --show-permissions` and `--file-access`: the counterparts of
+//! `flatpak info --show-permissions` and `flatpak info --file-access`
+//! (app/flatpak-builtins-info.c). Both answer for the permissions a launch
+//! would apply: the profile's merged permissions (Flathub entry and Nix
+//! options, merged at build time), then the runtime overrides when the
+//! profile enables them, then the restrictions of Flatpak's override files,
+//! then the X11 policy (run/mod.rs apply_overrides, the same code a launch
+//! runs). `--show-permissions` then lists the grants of those files that
+//! were not applied, as keyfile comments. Nothing is created on the host.
 
 use super::*;
 

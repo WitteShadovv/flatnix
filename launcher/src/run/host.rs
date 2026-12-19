@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Host-dependent store paths (architecture.md 6.4): closures of host store
-// roots such as /run/opengl-driver and /etc/fonts, looked up in the module's
-// host.json index, with a `nix-store -qR` fallback cached per user, and
-// icon farms resolved to the `share/icons` directories their symlinks point
-// at.
-//
-// [+] The cache lives in `$XDG_RUNTIME_DIR/.flatnix/cache`, which no sandbox
-// can reach (refused xdg-run token, export guard, masked under host-root):
-// a cache in `$XDG_CACHE_HOME` would let any app with `~/.cache` access
-// choose the store paths bound into every other sandbox.
+//! Host-dependent store paths (architecture.md 6.4): closures of host store
+//! roots such as /run/opengl-driver and /etc/fonts, looked up in the module's
+//! host.json index, with a `nix-store -qR` fallback cached per user, and
+//! icon farms resolved to the `share/icons` directories their symlinks point
+//! at.
+//!
+//! [+] The cache lives in `$XDG_RUNTIME_DIR/.flatnix/cache`, which no sandbox
+//! can reach (refused xdg-run token, export guard, masked under host-root):
+//! a cache in `$XDG_CACHE_HOME` would let any app with `~/.cache` access
+//! choose the store paths bound into every other sandbox.
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -103,7 +103,7 @@ in
       ${enable}
       To keep Spawn off and silence this warning, set
         security.flatnix.spawn.enable = false;
-      See docs/spawn.md section 2.4.
+      See "Mode A next to a system Flatpak" in docs/spawn.md.
     '';
 
   # What Spawn off costs where it is decided when the configuration is
@@ -212,7 +212,7 @@ in
         Flatpak stays untouched; flatnix apps get no Spawn (no zypak, no
         flatpak-spawn --sandbox). Without the setting a warning says so.
 
-    See docs/spawn.md section 2.4.
+    See "Mode A next to a system Flatpak" in docs/spawn.md.
   '';
 
   # Standalone Home Manager cannot see a host Flatpak at evaluation time.
@@ -262,7 +262,7 @@ in
             echo "      to that flatpak unchanged)" >&2
             echo "    security.flatnix.spawn.enable = false; or remove the setting (no Spawn for" >&2
             echo "      flatnix apps; without the setting a warning says so)" >&2
-            echo "  See docs/spawn.md section 2.4." >&2
+            echo "  See \"Mode A next to a system Flatpak\" in docs/spawn.md." >&2
             exit 1
           fi
         ''
@@ -327,7 +327,7 @@ in
             echo "    security.flatnix.spawn.interceptFlatpakPortal = true; (the system's" >&2
             echo "    flatpak-portal then serves flatnix apps through flatnix-spawn);" >&2
             echo "  - set security.flatnix.spawn.enable = false; (no Spawn for flatnix apps)." >&2
-            echo "See docs/spawn.md section 2.2." >&2
+            echo "See \"Wiring (modules)\" in docs/spawn.md." >&2
             exit 1
           fi
         done

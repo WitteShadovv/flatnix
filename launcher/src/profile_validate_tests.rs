@@ -348,7 +348,7 @@ fn refused_filesystem_spellings() {
     // the profile check, with the message
     refused(
         EX1,
-        "refused filesystem \"xdg-run/./.flatpak\" (architecture.md 5.3)",
+        "refused filesystem \"xdg-run/./.flatpak\" (see \"Permission merge (mkprofile)\" in docs/architecture.md)",
         &|v| v["permissions"]["context"]["filesystems"] = json!(["xdg-run/./.flatpak"]),
     );
     for t in [

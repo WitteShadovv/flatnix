@@ -59,7 +59,7 @@ in
       security.flatnix = {
         enable = true;
         # an extra host closure root: host.json must list it (and only roots
-        # from §6.4 or this option)
+        # from architecture.md 6.4 or this option)
         extraHostClosureRoots = [ config.i18n.glibcLocales ];
         # docs/security-tradeoffs.md 1.5: io_uring denied for one app (the
         # other keeps the default) and for a cli sandbox that runs a probe
