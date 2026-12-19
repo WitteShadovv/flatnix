@@ -1322,6 +1322,9 @@ portal's file chooser open to its output. Its checks are loose bounds: a
 warm launch under 5 s, a launcher under 64 MiB, a running proxy, and a
 file chooser window from the portal.
 
+It is an on-demand test (`ondemand` in `ci-groups.json`): no CI group runs
+it. `just bench`, `just test vm-bench` or `just ci-vm vm-bench` do.
+
 ### `vm-home-manager-nixos`
 
 File: `home-manager.nix` (`mode = "nixos"`).
@@ -1374,7 +1377,7 @@ manager's `PATH`, which finds the shim).
 | File | Purpose |
 |---|---|
 | `default.nix` | `{ pkgs, self, packages ? self.packages.<sys>, flatnixModule ? self.nixosModules.flatnix, preconditionsOnly ? false, home-manager ? null, flatnixHomeModule ? self.homeManagerModules.flatnix }` gives an attribute set of the tests above (`vm-home-manager-*` only with `home-manager`) |
-| `ci-groups.json` | the CI groups of the VM tests, the packages CI builds first, and aliases ([`CONTRIBUTING.md`](../../CONTRIBUTING.md#vm-test-groups)) |
+| `ci-groups.json` | the CI groups of the VM tests, the on-demand VM tests, the packages CI builds first, and aliases ([`CONTRIBUTING.md`](../../CONTRIBUTING.md#vm-test-groups)) |
 | `common.nix` | the test apps; the session module (user `alice` with linger, `vmtest-sway`, `vmtest-session.target`, `vmtest-hostsecret`, `vmtest-listener`, portals); and `CFG` for the test script |
 | `testapp.nix` | builds a fake GUI app with `bin/<pname>-check` (`checker.py`), `bin/<pname>-probe` (the static probe of `tests/probe`, inside the app's closure) and `bin/<pname>-service` (`service.py`), plus a desktop file and optionally a D-Bus service or metainfo |
 | `checker.py` | in-sandbox JSON report: environment, `/.flatpak-info`, full `/nix/store` listing, paths, writes, `unshare`, network, file arguments, D-Bus `ListNames`, `Documents.Lookup`, `Ping`s (`--unique` adds a host unique name), `BecomeMonitor`, `UpdateActivationEnvironment`, `RequestName` (`--try-own`, `--own` keeps one), `--doc-add` (`Documents.Add`), `--system-bus` (the system bus through its address and its well-known path), `--connect` (unix sockets); `--hold-file` keeps the sandbox alive for host-side inspection |

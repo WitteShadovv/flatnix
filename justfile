@@ -16,7 +16,8 @@ system := `nix eval --impure --raw --expr builtins.currentSystem`
 
 # Every VM test (checks.<system>.<name>; tests/vm/README.md), from the CI
 # groups in tests/vm/ci-groups.json (`just hygiene` checks that each VM test
-# is in exactly one). nixos-basic is an alias of vm-sandbox and not repeated.
+# is in exactly one, or under `ondemand`). nixos-basic is an alias of
+# vm-sandbox and not repeated; the on-demand tests (vm-bench) are left out.
 vm_tests := `jq -r '[.groups[].tests[]] | join(" ")' tests/vm/ci-groups.json`
 
 [private]
@@ -59,9 +60,10 @@ hygiene:
     # groups name nothing else (tests/vm/ci-groups.json, tests/vm/README.md)
     groups=tests/vm/ci-groups.json
     vm=$(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | jq -r '.[] | select(startswith("vm-"))' | sort)
-    grouped=$(jq -r '.groups[].tests[]' "$groups" | sort)
+    # the on-demand VM tests (vm-bench) are in no group and run only when asked
+    grouped=$(jq -r '.groups[].tests[], (.ondemand | keys[])' "$groups" | sort)
     if dup=$(uniq -d <<< "$grouped") && [ -n "$dup" ]; then
-        echo "$groups: in more than one group:" $dup; rc=1
+        echo "$groups: in more than one group, or in a group and ondemand:" $dup; rc=1
     fi
     if [ "$vm" != "$(sort -u <<< "$grouped")" ]; then
         echo "$groups: the groups differ from the VM tests (< tests/vm, > groups):"

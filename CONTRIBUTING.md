@@ -285,7 +285,13 @@ name and result. A failure is named in the job's annotations and summary,
 and the other tests of the group still run.
 
 A new VM test goes into one group of `tests/vm/ci-groups.json`:
-`just hygiene` fails until every `checks.*.vm-*` is in exactly one group.
+`just hygiene` fails until every `checks.*.vm-*` is in exactly one group,
+or under `ondemand`. The on-demand tests run only when asked for, with
+`just test <name>`, `just ci-vm <name>` or their own script: `vm-bench`
+launches three apps dozens of times, wrapped and unwrapped, to measure
+launch time and memory for [`docs/performance.md`](docs/performance.md).
+That is slow, and its numbers on a shared runner say little, so
+`scripts/bench` (`just bench`) runs it rather than every CI run.
 
 The cost of grouping: re-running a failed job re-runs its whole group,
 which takes a few minutes. To run one test alone, use `just test <name>`
