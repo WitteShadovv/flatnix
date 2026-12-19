@@ -1348,6 +1348,10 @@ impl Context {
         }
     }
 
+    pub fn needs_session_bus_proxy(&self) -> bool {
+        !self.session_bus.is_empty()
+    }
+
     pub fn needs_system_bus_proxy(&self) -> bool {
         !self.system_bus.is_empty()
     }

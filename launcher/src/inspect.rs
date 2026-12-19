@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Inspecting installed flatnix apps: the `flatnix` command (`flatnix list`,
-// `flatnix info`, `flatnix report`, `flatnix check`; bin/flatnix.rs) and
-// the flatpak shim's answers to `flatpak list` and `flatpak info` for
-// flatnix apps (bin/flatpak-shim.rs) share this code. Apps are found through the app
-// indexes (shim.rs `indexed_apps`, `lookup_in`), under the same rules as
-// the shim's `flatpak run`; permissions come from run/info.rs, the code
-// behind `flatnix-run --show-permissions` and `--file-access`.
+//! Inspecting installed flatnix apps: the `flatnix` command (`flatnix list`,
+//! `flatnix info`, `flatnix report`, `flatnix check`; bin/flatnix.rs) and
+//! the flatpak shim's answers to `flatpak list` and `flatpak info` for
+//! flatnix apps (bin/flatpak-shim.rs) share this code. Apps are found through the app
+//! indexes (shim.rs `indexed_apps`, `lookup_in`), under the same rules as
+//! the shim's `flatpak run`; permissions come from run/info.rs, the code
+//! behind `flatnix-run --show-permissions` and `--file-access`.
 
 use std::ffi::OsString;
 

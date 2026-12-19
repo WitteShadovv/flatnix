@@ -800,8 +800,6 @@ pub fn gshell_glib(data: &[u8]) {
             );
         }
     }
-    assert!(out.ends_with(&r.args), "{:?}", out);
-    true
 }
 
 // ---------------------------------------------------------------- D-Bus

@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// flatnix: inspect the installed flatnix apps (inspect.rs). The modules
-// install it with its configuration (modules/app-index.nix `command`):
-//
-//   flatnix --flatnix-config=<store json> -- <arguments>
-//
-// Without a configuration it reads the system's: /etc/flatnix/apps.json and
-// /etc/flatnix/report.txt. It only reads; it never starts an app (`check`
-// reads the user's PATH and XDG directories as well).
+//! flatnix: inspect the installed flatnix apps (inspect.rs). The modules
+//! install it with its configuration (modules/app-index.nix `command`):
+//!
+//! ```text
+//! flatnix --flatnix-config=<store json> -- <arguments>
+//! ```
+//!
+//! Without a configuration it reads the system's: /etc/flatnix/apps.json and
+//! /etc/flatnix/report.txt. It only reads; it never starts an app (`check`
+//! reads the user's PATH and XDG directories as well).
 
 use std::ffi::OsString;
 use std::io::IsTerminal;
