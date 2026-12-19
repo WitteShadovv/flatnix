@@ -1999,8 +1999,8 @@ let
       pkgs.runCommand "flatnix-lib-dependency-services-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
         grep -F 'CHECK: links fake-dataserver-1.0, whose session D-Bus services its profile hides: io.example.data.Sources5;' ${r}/report.txt
         grep -F 'apps.fake-linker.permissions = [ "--talk-name=io.example.data.Sources5" ]' ${r}/report.txt
-        ! grep -e io.example.Indirect -e org.freedesktop.portal.Fake ${r}/report.txt
-        ! grep -F 'D-Bus services its profile hides' ${granted}/report.txt
+        (! grep -e io.example.Indirect -e org.freedesktop.portal.Fake ${r}/report.txt)
+        (! grep -F 'D-Bus services its profile hides' ${granted}/report.txt)
         jq -e '.sessionBus | has("io.example.data.Sources5") | not' ${w}/share/flatnix/io.example.Linker.profile.json
         touch $out
       '';
@@ -2081,12 +2081,12 @@ let
         g fake-tray-electron-1.0 '.trayNameNotGranted == null' ${granted}/report.json
         g fake-reserved-id-1.0 '.appId == "org.flatnix.fake-reserved-id" and .refusedOwnIds == [{"id": "org.gtk.ExampleDemo", "reason": "reserved bus-name namespace org.gtk"}]' ${r}/report.json
         grep -qF "CHECK: own ID org.gtk.ExampleDemo refused (reserved bus-name namespace org.gtk)" ${r}/report.txt
-        ! grep -qF "declares the app ID org.gtk.ExampleDemo" ${r}/report.txt
+        (! grep -qF "declares the app ID org.gtk.ExampleDemo" ${r}/report.txt)
         g fake-declared-1.0 '.appId == "io.example.Chosen" and .declaredIdsNotOwned == ["io.example.Upstream"]' ${r}/report.json
         grep -qF "CHECK: the package declares the app ID io.example.Upstream but runs as io.example.Chosen" ${r}/report.txt
         g fake-declared-1.0 '.declaredIdsNotOwned == []' ${granted}/report.json
-        ! grep -qF "CHECK: its Chromium asks" ${granted}/report.txt
-        ! grep -qF "CHECK: the package declares" ${granted}/report.txt
+        (! grep -qF "CHECK: its Chromium asks" ${granted}/report.txt)
+        (! grep -qF "CHECK: the package declares" ${granted}/report.txt)
         set +x
         touch $out
       '';
@@ -4848,7 +4848,7 @@ let
         grep -q "^    fake-notifier-1.0  *D-Bus session service org.freedesktop.Notifications$" ${r}/report.txt
         grep -q "org.flatnix.fake-xdgwin .*(CHECK: unknown app sandboxed with the strict profile (no network, no bus names, no host files): grant permissions with apps.fake-xdgwin.permissions or exclude it)" ${r}/report.txt
         # an apps.* entry acknowledges it
-        ! grep "org.flatnix.fake-catalog .*CHECK: unknown app" ${r}/report.txt
+        (! grep "org.flatnix.fake-catalog .*CHECK: unknown app" ${r}/report.txt)
         grep -q "org.gnome.Calculator .*method=metainfo .*source=flathub  (launcher: Exec starts gnome-calculator" ${r}/report.txt
         grep -q "^    launcher entries glue-launcher.desktop stay UNSANDBOXED (user-launcher): .*Exec: flatnix-test-glue %U; entry of security.flatnix.userLaunchers" ${r}/report.txt
         grep -q "^    CHECK: launcher entries glue-app-launcher.desktop stay UNSANDBOXED (user-launcher): .*by store path (UNSANDBOXED)" ${r}/report.txt
@@ -4924,7 +4924,7 @@ let
         grep -q "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix" ${r}/report.txt
         # no user namespaces without the opt-in, and no CHECK for them
         grep -q "namespaces are unavailable (as on Flathub) unless apps.<name>.allowUserNamespaces is set" ${r}/report.txt
-        ! grep -q "CHECK: user namespaces allowed" ${r}/report.txt
+        (! grep -q "CHECK: user namespaces allowed" ${r}/report.txt)
         jq -e '[.packages[].groups[] | select(.userNamespaces != null)] == []' ${r}/report.json
         cat ${rUserns}/report.txt
         jq -e '.packages[0].groups[0].gecko == true and .packages[0].groups[0].userNamespaces == true' ${rUserns}/report.json
