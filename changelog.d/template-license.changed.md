@@ -1,0 +1,2 @@
+- The NixOS template (`templates/default/`) is licensed MIT-0 instead of GPL-3.0-or-later, so configurations made from it carry no licence obligation.
+- `docs/performance.md` and `scripts/bench` describe the benchmark machine only roughly (system, threads, RAM), not by CPU model and kernel.
