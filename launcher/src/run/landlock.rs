@@ -352,6 +352,57 @@ pub fn x11_withheld_but_reachable(
         && !plan.is_some_and(|p| p.scoped & SCOPE_ABSTRACT_UNIX_SOCKET != 0)
 }
 
+/// Whether `$DISPLAY` names a local display: one that libxcb reaches
+/// through `@/tmp/.X11-unix/X<n>` first.
+pub fn display_local(display: Option<&str>) -> bool {
+    display
+        .and_then(|d| super::x11::parse_display(d).ok())
+        .is_some_and(|pd| pd.x11_socket.is_some())
+}
+
+/// The facts of [`reachable_warning`], all known before the fork.
+#[derive(Debug, Clone)]
+pub struct Reach<'a> {
+    /// A cli profile (docs/cli-sandbox.md): it carries no X11 policy.
+    pub cli: bool,
+    /// `options.x11`.
+    pub policy: &'a str,
+    /// `options.landlock`: auto | require | off.
+    pub mode: &'a str,
+    pub x11_allowed: bool,
+    /// [`display_local`] of the host's `$DISPLAY`.
+    pub display_local: bool,
+    /// `shared=network`.
+    pub network: bool,
+}
+
+/// The warning of a launch whose sandbox shares the host network while no
+/// abstract-socket scope applies, so that the local X server's
+/// `@/tmp/.X11-unix/X<n>` stays reachable without an X11 grant, or None.
+/// `why`: why Landlock is not used ([`decide`]). A cli profile has no X11
+/// policy to name: it warns whenever it was not granted X11, except with
+/// an explicit `landlock = "off"` (the entry's choice, which the report
+/// marks).
+pub fn reachable_warning(r: &Reach, plan: Option<&Plan>, why: &str) -> Option<String> {
+    if r.cli {
+        return (r.mode != "off" && x11_withheld_but_reachable("cli", r.x11_allowed, r.display_local, r.network, plan))
+            .then(|| {
+                format!(
+                    "the sandbox shares the host network and Landlock is not used ({}): \
+                 host abstract sockets, including the X server's, are reachable",
+                    why
+                )
+            });
+    }
+    x11_withheld_but_reachable(r.policy, r.x11_allowed, r.display_local, r.network, plan).then(|| {
+        format!(
+            "x11 = {} withholds X11, but the sandbox shares the host network and Landlock is not used ({}): \
+             the X server's abstract socket stays reachable",
+            r.policy, why
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -477,6 +528,71 @@ mod tests {
         }
         // flatpak: no policy promise
         assert!(!f("flatpak", false, true, true, None));
+    }
+
+    /// A cli profile carries no X11 policy (the default "flatpak"), so the
+    /// GUI check above never fires for it. With the network, no
+    /// abstract-socket scope and a local `$DISPLAY`, the host's abstract
+    /// sockets, the X server's among them, are reachable: it warns, except
+    /// with an explicit `landlock = "off"`. Without the network, with a
+    /// remote display or with the scope applied it does not.
+    #[test]
+    fn cli_networked_without_landlock_warns() {
+        let both = Plan {
+            abi: 7,
+            scoped: SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL,
+            flags: 0,
+        };
+        let sig = Plan {
+            abi: 7,
+            scoped: SCOPE_SIGNAL,
+            flags: 0,
+        };
+        let why = "Landlock unavailable: Operation not supported";
+        let cli = |mode, display: &str, network| Reach {
+            cli: true,
+            policy: "flatpak",
+            mode,
+            x11_allowed: false,
+            display_local: display_local(Some(display)),
+            network,
+        };
+        assert!(display_local(Some(":0")) && display_local(Some("unix:0")));
+        assert!(!display_local(Some("remote:0")) && !display_local(Some("[::1]:0")));
+        assert!(!display_local(Some("garbage")) && !display_local(None));
+        for mode in ["auto", "require"] {
+            let m = reachable_warning(&cli(mode, ":0", true), None, why).expect(mode);
+            assert!(
+                m.contains("the sandbox shares the host network and Landlock is not used")
+                    && m.contains(why)
+                    && m.contains("host abstract sockets, including the X server's, are reachable"),
+                "{}",
+                m
+            );
+            assert!(!m.contains("x11 = "), "{}", m);
+            assert!(reachable_warning(&cli(mode, ":0", true), Some(&sig), why).is_some());
+            assert!(reachable_warning(&cli(mode, ":0", true), Some(&both), why).is_none());
+            // no network, or a remote display: nothing local is reachable
+            assert!(reachable_warning(&cli(mode, ":0", false), None, why).is_none());
+            assert!(reachable_warning(&cli(mode, "remote:0", true), None, why).is_none());
+        }
+        // landlock = "off" for the entry: the user's choice, no warning
+        assert!(reachable_warning(&cli("off", ":0", true), None, "landlock = off").is_none());
+        // X11 granted to the cli entry: nothing is withheld
+        let mut r = cli("auto", ":0", true);
+        r.x11_allowed = true;
+        assert!(reachable_warning(&r, None, why).is_none());
+        // a cli profile that carries a policy all the same: the cli wording
+        r.x11_allowed = false;
+        r.policy = "wayland-preferred";
+        let m = reachable_warning(&r, None, why).unwrap();
+        assert!(!m.contains("x11 = ") && m.contains("host abstract sockets"), "{}", m);
+        // GUI profiles keep their policy-worded warning
+        r.cli = false;
+        let m = reachable_warning(&r, None, why).unwrap();
+        assert!(m.starts_with("x11 = wayland-preferred withholds X11"), "{}", m);
+        r.policy = "flatpak";
+        assert!(reachable_warning(&r, None, why).is_none());
     }
 
     /// A 6.12+ kernel without ABI 6 is unexpected: the note names the

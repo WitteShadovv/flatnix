@@ -57,6 +57,34 @@ def unwrapped_argv(argv: list[str]) -> list[str] | None:
     return None
 
 
+def fhs_package_argv(argv: list[str]) -> list[str]:
+    """`argv` for the control run (the app without flatnix). In FHS mode
+    the sandbox runs a launcher's init script, a file of the package's
+    `launchers` derivation (`<out>/bin/<name>`, listed in
+    `<out>/launchers.json`) that only works inside the FHS root; without
+    flatnix the package runs that launcher's bubblewrap script (its
+    `path`). The program word, also behind an `env` prefix, is replaced;
+    anything else is returned as it is."""
+    i = 0
+    if argv and os.path.basename(argv[0]) == "env":
+        i = 1
+        while i < len(argv) and "=" in argv[i] and not argv[i].startswith("-"):
+            i += 1
+    if i >= len(argv) or not argv[i].startswith("/"):
+        return argv
+    prog = argv[i]
+    index = os.path.join(os.path.dirname(os.path.dirname(prog)), "launchers.json")
+    try:
+        with open(index, encoding="utf-8") as f:
+            launchers = json.load(f).get("launchers") or []
+    except (OSError, ValueError, AttributeError):
+        return argv
+    for ln in launchers:
+        if isinstance(ln, dict) and ln.get("init") == prog and isinstance(ln.get("path"), str):
+            return argv[:i] + [ln["path"]] + argv[i + 1 :]
+    return argv
+
+
 def check_wrapper(
     wrapper: str,
     app_id: str,
@@ -68,8 +96,9 @@ def check_wrapper(
 ) -> dict[str, Any]:
     """{"failure": (category, reason) | None, "warnings": [...],
     "profile": {...}, "command": [...], "control": [...] | None,
-    "zypak": bool}. `db_path`: the flathub-permissions.json the wrapper
-    was built with; `arch`: the Flatpak arch of its entries."""
+    "zypak": bool, "sandboxAppId": the ID the app runs with}. `db_path`:
+    the flathub-permissions.json the wrapper was built with; `arch`: the
+    Flatpak arch of its entries."""
     hints = hints or {}
     res: dict[str, Any] = {
         "failure": None,
@@ -94,7 +123,16 @@ def check_wrapper(
         )
         return res
     groups = manifest["groups"]
-    group = next((g for g in groups if g.get("appId") == app_id), groups[0])
+
+    def renamed_to_app(g: dict[str, Any]) -> bool:
+        """The group kept an ID that Flathub renamed to `app_id`: the
+        package ships the old ID, and flatnix keeps it (docs/updates.md 3)."""
+        return ((g.get("eol") or {}).get("rebasedTo")) == app_id
+
+    group = next(
+        (g for g in groups if g.get("appId") == app_id),
+        next((g for g in groups if renamed_to_app(g)), groups[0]),
+    )
     prof_path = os.path.join(wrapper, group["profile"])
     try:
         with open(prof_path, encoding="utf-8") as f:
@@ -147,6 +185,8 @@ def check_wrapper(
         except OSError:
             pass
     ctl = unwrapped_argv(launch)
+    if ctl:
+        ctl = fhs_package_argv(ctl)
     res["control"] = (ctl + list(hints.get("args") or [])) if ctl else None
     res["command"] = res["command"] + list(hints.get("args") or [])
 
@@ -161,17 +201,34 @@ def check_wrapper(
         res["failure"] = ("profile", f"the command does not start flatnix-run: {launch[0]}")
         return res
 
-    # P3: the Flathub ID, from the Flathub database
-    if profile.get("appId") != app_id or match.get("source") != "flathub":
+    # P3: the Flathub ID, from the Flathub database. A package that ships
+    # the ID Flathub renamed to this one keeps it, with that entry's
+    # permissions: the app is tested under the ID it runs with.
+    sandbox_id = app_id
+    if (
+        match.get("source") == "flathub"
+        and profile.get("appId") != app_id
+        and renamed_to_app(group)
+    ):
+        sandbox_id = profile["appId"]
+        res["warnings"].append(
+            {
+                "kind": "old-app-id",
+                "sample": f"runs as {sandbox_id}, the ID its package ships; "
+                f"Flathub renamed it to {app_id}",
+            }
+        )
+    elif profile.get("appId") != app_id or match.get("source") != "flathub":
         res["failure"] = (
             "mapping",
             f"matched {profile.get('appId')} via {match.get('method')} "
             f"(source {match.get('source')}), expected {app_id} from Flathub",
         )
         return res
+    res["sandboxAppId"] = sandbox_id
 
     # P4: compared with the Flathub entry, by flatnix's own tool
-    d, err = flathub_comparison(wrapper, app_id, launch[0], db_path, arch, run)
+    d, err = flathub_comparison(wrapper, sandbox_id, launch[0], db_path, arch, run)
     if d is None:
         res["failure"] = ("profile", f"flatnix-permissions-diff: {err}")
         return res

@@ -14,6 +14,8 @@ the verdict each must get).
   exit      exits 1 before any window                   -> FAIL launch
   nowindow  runs and never maps a window                -> FAIL window
   blank     a window of one colour                      -> FAIL blank
+  dialog    only an error message box, with the app_id
+            of a generic dialog program (zenity)        -> FAIL window
   x11only   insists on X11, which its profile does not
             grant on a Wayland session                  -> FAIL launch, cause flatnix
 """
@@ -43,6 +45,9 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
+if MODE == "dialog":
+    # GTK takes the Wayland app_id from the program name
+    GLib.set_prgname("zenity")
 if not Gtk.init_check() or Gdk.Display.get_default() is None:
     print("amfixture: cannot open display", file=sys.stderr)
     sys.exit(1)
@@ -97,7 +102,12 @@ def hidden_call() -> None:
 
 def main() -> None:
     win = Gtk.Window(title=f"amfixture {MODE}", default_width=640, default_height=400)
-    if MODE == "blank":
+    if MODE == "dialog":
+        win.set_title("Error")
+        win.set_child(
+            Gtk.Label(label="Error: this program could not find its installation directory.")
+        )
+    elif MODE == "blank":
         win.set_decorated(False)
         css = Gtk.CssProvider()
         if hasattr(css, "load_from_string"):  # GTK >= 4.12

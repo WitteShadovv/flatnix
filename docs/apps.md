@@ -638,7 +638,11 @@ security.flatnix.apps.steam = {
   portal](configuration.md#the-spawn-portal)). Without the setting, Steam's
   `steam-runtime-check-requirements` fails: with the default access `none`
   the D-Bus proxy refuses its Spawn calls with
-  `org.freedesktop.DBus.Error.AccessDenied`. The report marks Steam with
+  `org.freedesktop.DBus.Error.AccessDenied`, and Steam's first start stops
+  at a dialog saying that it "requires a working D-Bus session bus and
+  flatpak-portal service". Evaluation warns about this beforehand: the
+  warning about multi-arch FHS environments with Spawn access `none` names
+  `steam` until `apps.steam.spawn` is set. The report marks Steam with
   `CHECK: Spawn access all (apps.<name>.spawn)`, as every app with `all`:
   a relaunch can use a `/usr` of the caller's choosing. That line is
   expected for Steam.
@@ -667,12 +671,29 @@ stop Steam with its error message before the client starts; no test covers
 this case. The report marks Steam with a `CHECK`.
 
 Steam's data lives in `~/.var/app/com.valvesoftware.Steam`, shared with a
-Flathub Steam of the same app ID. A library in `~/.local/share/Steam` is not
-visible until you move it there or grant it:
+Flathub Steam of the same app ID. Libraries on `/mnt`, `/media` and
+`/run/media` are visible and writable. A library under your home is not
+visible until you move it or grant its folder:
 
 ```nix
-security.flatnix.apps.steam.permissions = [ "--filesystem=~/.local/share/Steam" ];
+security.flatnix.apps.steam.permissions = [ "--filesystem=~/.local/share/Steam/steamapps" ];
 ```
+
+A library holds programs: games, Proton, the Steam Linux Runtime and the
+Wine prefixes, which the sandboxed Steam installs and updates. Share a
+library only if no unsandboxed Steam uses it and you do not start programs
+from it with `steam-run`; otherwise the sandbox can change programs that
+then run outside it. That holds for a library on `/mnt` or `/media` too:
+remove that grant (`--nofilesystem=/mnt`) if an unsandboxed Steam keeps
+its library there. The `steamapps` grant above has less risk than a grant
+of the whole `~/.local/share/Steam`, which also holds the host's Steam
+client, but it is safe only for a library no unsandboxed Steam uses. Using
+a host library through the `steamapps` grant is not tested.
+
+Besides the two settings, Flathub's entry gives Steam the `devel` and
+`multiarch` seccomp features, all devices, SysV IPC shared with the host
+and several D-Bus names. `steam-run`, which `programs.steam` also
+installs, stays unsandboxed (a built-in exclude).
 
 More than one game per Steam session needs bubblewrap 0.12 or later
 (nixpkgs 26.05 and newer): each game container then gets its own loader
@@ -759,12 +780,24 @@ inside its own sandbox.
   `extraPreBwrapCmds`) are not applied: a package does not pick its own
   sandbox grants. The report lists every one with a `CHECK`, and
   `apps.<name>.extraBinds` or `permissions` grant what is needed.
+- The package's `unshare*`, `privateTmp`, `dieWithParent` and
+  `chdirToPwd` settings are not read: flatnix's own namespaces, per-app
+  `/tmp` and working-directory rules apply, and the network comes from the
+  app's profile.
 - Each launcher of a package runs its own `runScript`. One whose program
-  cannot be told apart fails the build.
+  cannot be told apart fails the build. The package's desktop entries,
+  D-Bus services and user units may name a launcher by its bare name or by
+  its absolute path (`$out/bin/<name>`); both run the launcher's
+  `runScript` inside the sandbox.
 
 The other game launchers stay in the built-in excludes until each has its
 own VM test; `extraPackagesToWrap` sandboxes one anyway.
-`fhs.enable = false` passes every FHS package through unsandboxed instead.
+
+If one FHS package does not work in FHS mode, add only that package to
+`security.flatnix.exclude`. `fhs.enable = false` passes every FHS package
+through unsandboxed, Steam included; the modules then warn at evaluation
+and name each one in `environment.systemPackages`,
+`users.users.*.packages` and `home.packages`.
 
 [Security trade-offs 7.1](security-tradeoffs.md#71-fhs-packages-their-own-sandbox-options-are-not-applied)
 and [1.3](security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)
@@ -813,6 +846,12 @@ Only an app the build can show to be an X11-only client keeps its X11
 covers X11-only programs such as xterm, st, feh and emacs' Lucid build. The
 report then says
 `CHECK: X11 kept: <program> uses X11 (imports <symbol>) and has no Wayland client code`.
+So does an app whose wrapper, desktop entry `Exec` line or own environment
+sets a toolkit's backend variable to X11 only (`SDL_VIDEODRIVER=x11`,
+`GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`,
+`ELECTRON_OZONE_PLATFORM_HINT=x11`), such as nixpkgs' ppsspp. The report
+then says `CHECK: X11 kept: <wrapper> sets <NAME>=<value>, which selects
+X11 whatever Wayland code the app has`.
 
 Every other app that needs X11 has no window on a Wayland session until you
 set:
@@ -830,11 +869,10 @@ This applies to:
   `LD_LIBRARY_PATH`, which brings GTK's Wayland code along;
 - apps whose search a bound cut short;
 - apps whose toolkit has a Wayland backend that they do not use. They pick
-  X11 in code, or with `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb` or
-  `SDL_VIDEODRIVER=x11` in their own environment or `Exec` line, or they
-  link a library whose package ships a Wayland window backend they do not
-  use. For these you can also unset the variable with
-  `apps.<name>.environment` instead.
+  X11 in code, with a default only (`--set-default GDK_BACKEND x11`, which
+  a value in your session overrides), or through `bwrap --setenv` inside a
+  buildFHSEnv, or they link a library whose package ships a Wayland window
+  backend they do not use.
 
 The detection reads only what is in the Nix store when the wrapper is
 built. A toolkit or native library that an app downloads at run time (for

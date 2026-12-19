@@ -12,7 +12,7 @@ flatnix.mkWrapFn { overrides = { ... }; exclude = [ ... ]; }   # for `apply = ma
 | Attribute | What it is |
 |---|---|
 | `wrapPackage { package, appId?, permissions?, replacePermissions?, extraBinds?, environment?, envPassthrough?, spawn?, chromiumSandbox?, hostTheming?, x11?, landlock?, dynamicLauncher?, allowUserNamespaces?, policy?, desktopComponents?, force?, userLauncher?, overrides?, options?, hostClosures?, tools?, chromiumSandboxDefaults?, fhs? }` | the wrapper derivation, without the evaluation-time identity rules |
-| `mkWrapFn cfg`, `wrapPackages cfg` | the evaluation-time identity rules (not a derivation, `flatnixSkip`, already wrapped, `home-manager-path`, excludes, `apps.<pname>.enable = false`), then `wrapPackage`. Propagated user-environment packages are wrapped with the same function |
+| `mkWrapFn cfg`, `wrapPackages cfg` | the evaluation-time identity rules (not a derivation, `flatnixSkip` unless in `extraPackagesToWrap`, a wrapper made with this `cfg` or listed in `cfg.knownWrappers`, Home Manager's environment: the exact name `home-manager-path`, or with `cfg.homeManagerPaths` a store path in that list; excludes, `apps.<pname>.enable = false`), then `wrapPackage`. Propagated user-environment packages are wrapped with the same function |
 | `mkProfile args` | profiles only: `$out/<appId>.profile.json`, `<appId>.closure` and `manifest.json`, at the top of `$out` |
 | `resolveAppId { package, appId?, overrides?, policy? }` | the classification as JSON: decision, groups, app IDs, match methods |
 | `parseFinishArgs [ "--share=network" ... ]` | the parsed context layer as JSON; the build fails on invalid strings |
@@ -21,6 +21,7 @@ flatnix.mkWrapFn { overrides = { ... }; exclude = [ ... ]; }   # for `apply = ma
 | `wrapCli`, `mkCliShell` | CLI sandboxes ([`docs/cli-sandbox.md`](../docs/cli-sandbox.md)) |
 | `defaultChromiumSandbox` | the Chromium sandbox defaults for library users: `browsers = "unsandboxed-app"`, `electron = "disabled"`. The modules pass their own ([`docs/spawn.md`](../docs/spawn.md) 6.4) |
 | `strictContext`, `builtinExcludes` | data: the strict profile's context, the built-in excludes |
+| `genuineWrapper cfg p`, `isClaimedWrapper cfg p`, `isSelfOptOut cfg p` | the rules behind the modules' warnings about packages that decide their own sandbox ([`docs/security-tradeoffs.md`](../docs/security-tradeoffs.md) 5.6) |
 | `mkprofile`, `zypak` | the wrapper builder package, the zypak package |
 
 ## Builder
@@ -96,10 +97,21 @@ cases.
   wrapped apps never collide in Home Manager's `home.path` (a `buildEnv`
   without `ignoreCollisions`).
 - The manifest is also the build-time "already wrapped" marker, but it is
-  trusted only after verification: every executable, desktop entry and
-  D-Bus service that is a real file of that store path must go through a
-  `flatnix-run` launcher. The evaluation-time `passthru.flatnixWrapped` is
-  the primary check.
+  trusted only after a check of the package's shape: every executable,
+  desktop entry and D-Bus service that is a real file of that store path
+  must start a program named `flatnix-run` with a profile. The check
+  cannot tell a wrapper made elsewhere from a package that ships files of
+  that shape (with a `flatnix-run` of its own, or desktop entries linked
+  from another package). At evaluation time `flatnixWrapped` counts only
+  for a wrapper that the same `cfg` made (`genuineWrapper`), so every
+  package that the builder passes through as `already-wrapped` was made
+  elsewhere or forged: the manifest and the report name it
+  (`foreignWrappers`, a `CHECK`), and `extraPackagesToWrap` wraps it
+  ([security-tradeoffs.md 5.6](../docs/security-tradeoffs.md#56-package-attributes-that-skip-wrapping)).
+- Without `cfg.homeManagerPaths`, `mkWrapFn` leaves alone any package
+  named exactly `home-manager-path`. If you install packages you do not
+  trust through `mkWrapFn` without the modules, pass the store paths of
+  your Home Manager environments, or `homeManagerPaths = [ ]`.
 - Only the first output and `outputsToInstall` are built and are inputs.
   The result's other outputs (`dev`, `devdoc`, `debug` and others) are the
   original package's, so wrapping never fetches them.
@@ -118,9 +130,15 @@ This deviates from architecture.md 5.2:
   set `appId`.
 - Desktop and metainfo ID matches (steps 2 and 3) need corroboration: one
   of the group's program names must equal the database's `command`, a
-  binary the index lists for the app, or the ID's last component
-  (`Database.corroborated`). An uncorroborated hit is only a candidate, and
-  a Flathub ID is never taken as the package's own ID (step 6a).
+  binary the index lists for the app, or the ID's last component (word
+  separators aside: `orca-slicer` is `OrcaSlicer`), or the package's
+  `meta.homepage` must be the app's homepage (`Database.corroborated`). An
+  uncorroborated hit is only a candidate, and a Flathub ID is never taken
+  as the package's own ID (step 6a).
+- Alias lookups (step 4, `appid.alias_keys`) try `<pname>@<release line>`
+  first: the letters the version ends with, so `thunderbird@esr` matches
+  thunderbird-esr (pname `thunderbird`, version `153.9.0esr`) and not
+  thunderbird.
 
 ### Permissions
 

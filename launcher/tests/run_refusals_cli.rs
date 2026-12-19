@@ -581,6 +581,166 @@ fn missing_seccomp_filter_fails_closed() {
     assert!(PathBuf::from(&filters).join("devel.bpf").is_file());
 }
 
+/// A Flathub-matched app next to an installed Flatpak of the same ID: the
+/// launch goes ahead with the shared data directory, and says once what is
+/// shared (security-tradeoffs.md 4.5). An ID that only the package claims
+/// is still refused.
+#[test]
+fn same_id_as_an_installed_flatpak_warns_and_starts() {
+    let Some(e) = Env::new("sameid") else { return };
+    let quiet = e.dry(&[]);
+    assert!(quiet.status.success(), "{}", stderr(&quiet));
+    assert!(!stderr(&quiet).contains("Flatpak installed in"), "{}", stderr(&quiet));
+    std::fs::create_dir_all(e.p("fp-sys/app/org.gnome.TextEditor/current")).unwrap();
+    let o = e.dry(&[]);
+    assert!(o.status.success(), "{:?}: {}", o.status, stderr(&o));
+    let err = stderr(&o);
+    assert!(
+        err.contains(&format!(
+            "app ID {} is also the ID of the Flatpak installed in {}",
+            APP,
+            e.p("fp-sys")
+        )),
+        "{}",
+        err
+    );
+    assert_eq!(err.matches("Flatpak installed in").count(), 1, "{}", err);
+    // the package's own claim is refused, as before
+    e.profile(|v| {
+        v["match"]["source"] = json!("strict");
+        v["match"]["method"] = json!("own-id");
+    });
+    refused(
+        &e.dry(&[]),
+        126,
+        "belongs to the Flatpak installed in",
+        "own-id next to the Flatpak",
+    );
+}
+
+/// `options.ioUring = "deny"` (docs/security-tradeoffs.md 1.5): bwrap
+/// refuses `--seccomp` together with `--add-seccomp-fd`, so Flatpak's
+/// filter moves to `--add-seccomp-fd` as well, first, and the flatnix-only
+/// stacked/no-io-uring.bpf follows it. Without it (the default) the argv
+/// keeps Flatpak's single `--seccomp`. GUI and cli profiles alike.
+#[test]
+fn io_uring_deny_stacks_the_seccomp_filters() {
+    let Some(e) = Env::new("io-uring") else { return };
+    let seccomp_opts = |a: &[String]| -> Vec<String> {
+        a.windows(2)
+            .filter(|w| w[0] == "--seccomp" || w[0] == "--add-seccomp-fd")
+            .map(|w| format!("{} {}", w[0], w[1]))
+            .collect()
+    };
+    let flatpak = vec!["--seccomp {fd:seccomp}".to_string()];
+    let stacked = vec![
+        "--add-seccomp-fd {fd:seccomp}".to_string(),
+        "--add-seccomp-fd {fd:seccomp-no-io-uring}".to_string(),
+    ];
+    // the default: absent, and an explicit "allow"
+    e.profile(|_| {});
+    assert_eq!(seccomp_opts(&e.args(&[])), flatpak);
+    e.profile(|v| v["options"]["ioUring"] = json!("allow"));
+    assert_eq!(seccomp_opts(&e.args(&[])), flatpak);
+    // deny: both through --add-seccomp-fd, Flatpak's first
+    e.profile(|v| v["options"]["ioUring"] = json!("deny"));
+    assert_eq!(seccomp_opts(&e.args(&[])), stacked);
+    // with another Flatpak variant, too (devel.bpf below the stacked one)
+    e.profile(|v| {
+        v["options"]["ioUring"] = json!("deny");
+        v["permissions"]["context"]["features"] = json!(["devel"]);
+    });
+    assert_eq!(seccomp_opts(&e.args(&[])), stacked);
+    // a cli sandbox (run from a project directory below the home)
+    let proj = e.p("home/proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let cli_args = |e: &Env| -> Vec<String> {
+        let prof = e.p("profile.json");
+        let o = e
+            .cmd(&["--profile", &prof, "--print-bwrap-args=json"])
+            .current_dir(&proj)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", stderr(&o));
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        v["bwrap"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap().to_string())
+            .collect()
+    };
+    e.cli_profile(|v| v["options"]["ioUring"] = json!("deny"));
+    assert_eq!(seccomp_opts(&cli_args(&e)), stacked);
+    e.cli_profile(|_| {});
+    assert_eq!(seccomp_opts(&cli_args(&e)), flatpak);
+    // anything else is refused with the profile
+    e.profile(|v| v["options"]["ioUring"] = json!("off"));
+    let o = e.dry(&[]);
+    assert!(!o.status.success() && stderr(&o).contains("ioUring"), "{}", stderr(&o));
+    // the real filters directory has the stacked filter
+    assert!(PathBuf::from(&e.s.filters).join("stacked/no-io-uring.bpf").is_file());
+}
+
+/// allowNixDaemon (docs/cli-sandbox.md 5.9): with the untrusted proxy in
+/// the profile the sandbox's daemon socket directory is the proxy's (in
+/// the instance's private directory), never the host's; without it, the
+/// host's. A dry run starts no proxy. Skipped where the host has no Nix
+/// daemon socket (the launcher then binds none).
+#[test]
+fn nix_daemon_socket_is_the_proxy_s_when_there_is_one() {
+    const SOCK: &str = "/nix/var/nix/daemon-socket";
+    if !std::path::Path::new(SOCK).is_dir() {
+        eprintln!("skipped: no {}", SOCK);
+        return;
+    }
+    let Some(e) = Env::new("nixdaemon") else { return };
+    let proj = format!("{}/proj", e.home());
+    std::fs::create_dir_all(&proj).unwrap();
+    let nix = e.s.a_exe.clone();
+    for proxy in [true, false] {
+        let nix = nix.clone();
+        e.cli_profile(move |v| {
+            v["cli"]["nixStore"] = json!("all");
+            v["cli"]["nixDaemon"] = json!(true);
+            v["cli"]["nixDaemonTrust"] = json!("untrusted");
+            if proxy {
+                v["cli"]["nixDaemonProxy"] = json!(nix);
+            }
+        });
+        let prof = e.p("profile.json");
+        let o = e
+            .cmd(&["--profile", &prof, "--print-bwrap-args=json"])
+            .current_dir(&proj)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "proxy {}: {}", proxy, stderr(&o));
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        let a: Vec<String> = v["bwrap"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap().to_string())
+            .collect();
+        let srcs: Vec<&String> = a
+            .windows(3)
+            .filter(|w| w[0] == "--ro-bind" && w[2] == SOCK)
+            .map(|w| &w[1])
+            .collect();
+        assert_eq!(srcs.len(), 1, "proxy {}: {:?}", proxy, a);
+        if proxy {
+            assert!(
+                srcs[0].ends_with("-private/nix-daemon") && srcs[0].starts_with(&e.rt()),
+                "proxy: the sandbox gets {}",
+                srcs[0]
+            );
+        } else {
+            assert_eq!(srcs[0], SOCK);
+        }
+        assert_eq!(v["env"]["NIX_REMOTE"], json!("daemon"), "proxy {}", proxy);
+    }
+}
+
 const FLATPAK_PORTAL: &str = "org.freedesktop.portal.Flatpak";
 
 /// A runtime directory whose `.dbus-proxy/session-bus-proxy-XXXXXX` fits

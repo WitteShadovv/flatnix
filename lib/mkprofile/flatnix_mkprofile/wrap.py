@@ -36,6 +36,7 @@ from .context import (
     parse_finish_args,
     refused_filesystem_reason,
     runtime_dir_grants,
+    runtime_override_dir_grants,
     strict_context,
     unparse_filesystem_flags,
     verify_dbus_name,
@@ -224,13 +225,17 @@ EXTRA_KEYFILE_DIRS = (
     ("share/contractor", ".contract"),
     ("share/kglobalaccel", ".desktop"),
 )
-# KIO also reads the top level of share/kservices5: a *.desktop file there
-# whose ServiceTypes name KonqPopupMenu/Plugin is a service menu (the KF5
-# layout). The other KF5 service files there are no launch points.
+# share/kservices5: KIO 6 reads a *.desktop file at its top level as a
+# service menu when ServiceTypes names KonqPopupMenu/Plugin, KF5 finds
+# service files in every directory below it (ksycoca). Whether a file is a
+# service menu depends on how KConfig decodes it (\xNN escapes in keys and
+# values, its whitespace rules, the whole file at any size), so every
+# *.desktop file there, at any depth, is a launch file of format "kio": one
+# with no action that starts the app is removed (fail closed). So is every
+# *.protocol file, which has none: KF5 programs load the KIO worker library
+# its `exec` names. Flatpak does not export share/kservices5 at all.
 KIO_KF5_MENU_DIR = "share/kservices5"
-KIO_KF5_MENU_RE = re.compile(
-    r"(?mi)^[ \t]*(?:X-KDE-)?ServiceTypes[ \t]*(?:\[[^\]\n]*\][ \t]*)*=.*KonqPopupMenu/Plugin"
-)
+KIO_KF5_SUFFIXES = (".desktop", ".protocol")
 # the exports.LAUNCH_FORMATS entry of each EXTRA_KEYFILE_DIRS directory
 # (and of KIO_KF5_MENU_DIR)
 EXTRA_KEYFILE_FORMATS = {
@@ -247,7 +252,9 @@ EXTRA_KEYFILE_FORMATS = {
 # and units there, and what is outside the store is decided after the
 # build, e.g. by the app, which can write $XDG_RUNTIME_DIR/app/<appId>.
 OUTSIDE_LINK_TREES = ("bin", "sbin", "etc", "lib", "share")
-OUTSIDE_LINK_DEPTH = 8
+# _walk_tree: entries it visits at most before the build fails (fail closed:
+# links to sibling directories can make the paths below a tree exponential)
+WALK_MAX = 2_000_000
 # share/thumbnailers/*.thumbnailer is left to the sweep: a thumbnailer whose
 # Exec names a sandboxed group's store path is removed (Flatpak does not
 # export thumbnailers either; host thumbnailers run them inside their own
@@ -325,6 +332,8 @@ X11_COOKIE_FILESYSTEMS = ("home", "host")
 # Library defaults of the global options (lib/wrapPackage.nix sets them too).
 DEFAULT_X11 = "wayland-preferred"
 DEFAULT_LANDLOCK = "auto"
+# hardening.ioUring (docs/security-tradeoffs.md 1.5): the first is the default
+IO_URING_MODES = ("allow", "deny")
 # Launcher-only packages (architecture.md 5.1.2): nothing but desktop
 # entries and their icons (makeDesktopItem, Home Manager's
 # xdg.desktopEntries). Each entry is classified by the program it starts.
@@ -416,6 +425,43 @@ class BuildError(Exception):
     pass
 
 
+class BroadGrantsError(BuildError):
+    """broadGrantsCheck = "error" stopped the build (Plan.check_broad_grants).
+    The report catches it to keep the package's classification next to the
+    error."""
+
+
+# broadGrantsCheck (docs/security-tradeoffs.md 4.2) and the values of
+# apps.<name>.acknowledgedBroadGrants: a broad filesystem, or its
+# read-only grant
+BROAD_GRANTS_CHECKS = ("off", "error")
+BROAD_GRANT_ACKS = frozenset(BROAD_FILESYSTEMS) | {f + ":ro" for f in BROAD_FILESYSTEMS}
+
+
+# a Nix attribute name that needs no quotes: an identifier that is not a
+# keyword
+NIX_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_'-]*")
+NIX_KEYWORDS = frozenset(
+    ("assert", "else", "if", "in", "inherit", "let", "or", "rec", "then", "with")
+)
+
+
+def nix_attr_name(key):
+    """`key` as an attribute name in a Nix attribute path."""
+    return key if NIX_IDENT_RE.fullmatch(key) and key not in NIX_KEYWORDS else f'"{key}"'
+
+
+def broad_grant_key(grant):
+    """ "home:ro" -> "home" (a grant of broad_filesystem_grants)."""
+    return re.sub(r":(ro|create)$", "", grant)
+
+
+def broad_grant_ack(grant):
+    """The acknowledgement that covers exactly `grant`'s access: the
+    read-only one for a read-only grant, else the filesystem."""
+    return grant if grant.endswith(":ro") else broad_grant_key(grant)
+
+
 def log(msg):
     sys.stderr.write(f"flatnix-mkprofile: {msg}\n")
 
@@ -491,6 +537,37 @@ def env_prog_index(argv):
     return i if i < len(argv) else None
 
 
+def env_assignments(argv):
+    """What an `env [OPTION]... [NAME=VALUE]... PROG` argv does for PROG:
+    (it starts from an empty environment (`-i`), {name: value, or None for
+    `-u NAME`}); (False, {}) when argv[0] is not env or the program cannot
+    be determined (env_prog_index)."""
+    end = env_prog_index(argv)
+    if not end:
+        return False, {}
+    out = {}
+    clear = False
+    i = 1
+    while i < end:
+        a = argv[i]
+        if a in ("-i", "--ignore-environment", "-"):
+            clear = True
+        if a in ("-u", "--unset") and i + 1 < end:
+            out[argv[i + 1]] = None
+            i += 2
+            continue
+        if a.startswith("--unset="):
+            out[a[len("--unset=") :]] = None
+        elif a in ("-C", "--chdir"):
+            i += 2
+            continue
+        elif not a.startswith("-") and "=" in a:
+            k, _sep, v = a.partition("=")
+            out[k] = v
+        i += 1
+    return clear, out
+
+
 def field_codes(arg):
     """The field code letters in one Exec argument ("%" for "%%"). Desktops
     expand a code anywhere in an argument, not only as a whole one."""
@@ -528,21 +605,90 @@ def mentions(text, roots):
     return False
 
 
+def _walk_tree(top, stop=frozenset()):
+    """Every path below directory `top`, at any depth, through links to
+    directories too, but not into a directory whose path is in `stop` (the
+    caller may add the path it was just given). A directory that is
+    really one of the directories above it (a link back up) is not entered
+    again: what is below it is visited from there. BuildError past
+    WALK_MAX entries."""
+    if not os.path.isdir(top):
+        return
+    stack = [(top, (os.path.realpath(top),))]
+    n = 0
+    while stack:
+        d, above = stack.pop()
+        try:
+            names = sorted(os.listdir(d), reverse=True)
+        except OSError:
+            continue
+        for fn in names:
+            p = os.path.join(d, fn)
+            n += 1
+            if n > WALK_MAX:
+                raise BuildError(f"more than {WALK_MAX} entries below {top}")
+            yield p
+            if p not in stop and os.path.isdir(p):
+                rp = os.path.realpath(p)
+                if rp not in above:
+                    stack.append((p, above + (rp,)))
+
+
+class _LinkLoop(Exception):
+    pass
+
+
+def _off_store(path):
+    """True if `path` is neither in a store path nor the store directory or
+    one of its parents (which the app cannot change)."""
+    return store_root(path) is None and not (
+        path == STORE or STORE.startswith(path.rstrip("/") + "/")
+    )
+
+
+def _follow(cur, rel, hops):
+    """Resolve `rel` from the real directory `cur` the way the kernel does:
+    one component at a time, a link followed before the ".." after it is
+    applied (text normalisation would turn s/.. into the directory holding
+    s, wherever s points). Returns (real path, True if some component on
+    the way, a link's target included, is off the store). Components that
+    do not exist are kept as they are."""
+    off = False
+    if rel.startswith("/"):
+        cur = "/"
+    for comp in rel.split("/"):
+        if comp in ("", "."):
+            continue
+        if comp == "..":
+            cur = os.path.dirname(cur)
+            continue
+        nxt = os.path.join(cur, comp)
+        off = off or _off_store(nxt)
+        if os.path.islink(nxt):
+            hops[0] += 1
+            if hops[0] > 40:
+                raise _LinkLoop(nxt)
+            nxt, o = _follow(cur, os.readlink(nxt), hops)
+            off = off or o
+        cur = nxt
+    return cur, off
+
+
 def _leaves_store(p):
-    """True if `p` is a link that leaves the store on any hop: a link
-    through /run/... counts even where that leads back into the store at
-    build time."""
-    cur = p
-    for _ in range(40):
-        if not os.path.islink(cur):
-            return cur != p and store_root(os.path.realpath(cur)) is None
-        t = os.readlink(cur)
-        if not t.startswith("/"):
-            t = os.path.join(os.path.realpath(os.path.dirname(cur)), t)
-        cur = os.path.normpath(t)
-        if store_root(cur) is None:
-            return True
-    return True
+    """True if `p` is a link that leaves the store on any hop: every path
+    its target passes through counts, the links followed on the way and
+    their targets included, so a link through /run/... counts even where
+    that leads back into the store at build time. A loop counts as
+    leaving."""
+    if not os.path.islink(p):
+        return False
+    try:
+        # from the directory holding p as it really is (links there are
+        # checked where they are)
+        real, off = _follow(os.path.realpath(os.path.dirname(p)), os.readlink(p), [1])
+    except (_LinkLoop, OSError):
+        return True
+    return off or _off_store(real)
 
 
 def is_executable_file(path):
@@ -626,6 +772,9 @@ class Item:
         self.exec_owner = None
         self.exec_prog = None
         self.exec_path = None  # resolved Exec program (store path), if any
+        # what an `env` in front of the Exec program does: (clears the
+        # environment, {name: value, None for -u}) (env_assignments)
+        self.exec_env = (False, {})
         self.kf = None
         self.qualifies = False
         self.desktop_id = None
@@ -659,6 +808,9 @@ class Group:
         self.multiarch_from = []
         self.user_home_grants = []
         self.runtime_dir_grants = []
+        # writable grants that reach the runtimeOverrides user directory
+        # (report, with runtimeOverrides on)
+        self.override_dir_grants = []
         self.exported_services = []
         self.removed_services = []
         self.profile = None
@@ -744,7 +896,10 @@ class Plan:
         self.symlinks = {}
         self.profile_dir = None
         self.primary = None
-        self._verified = {}
+        self._verified = {}  # roots -> (verified, launchers)
+        # flatnix wrappers left alone that this configuration did not make
+        # (SELF or member store roots; verified_wrapper)
+        self.foreign_wrappers = set()
         self.swept = []  # [{output, rel, action, reason}]
         # export sanitisation (architecture.md 5.4.1):
         # [{output, file, action, appId, detail}]
@@ -839,7 +994,7 @@ class Plan:
                         "{} ({}): {}".format(" ".join(e["entries"]), e["path"], e["reason"])
                         for e in res["errors"]
                     ),
-                    pname,
+                    nix_attr_name(pname),
                     pname,
                 )
             )
@@ -957,16 +1112,15 @@ class Plan:
                             rel = os.path.relpath(os.path.join(dirpath, fn), root)
                             it = Item("launchfile", o, rel, root)
                             self.items.append(it)
-            for fn in self._listdir(os.path.join(root, KIO_KF5_MENU_DIR)):
-                p = os.path.join(root, KIO_KF5_MENU_DIR, fn)
-                if fn.lower().endswith(".desktop") and os.path.isfile(p):
-                    try:
-                        with open(p, "rb") as f:
-                            head = f.read(SWEEP_MAX).decode("utf-8", "replace")
-                    except OSError:
-                        continue
-                    if KIO_KF5_MENU_RE.search(head):
-                        self.items.append(Item("launchfile", o, KIO_KF5_MENU_DIR + "/" + fn, root))
+            found = {it.rel for it in self.items if it.kind == "launchfile" and it.output == o}
+            for p in _walk_tree(os.path.join(root, KIO_KF5_MENU_DIR)):
+                rel = os.path.relpath(p, root)
+                if (
+                    rel.lower().endswith(KIO_KF5_SUFFIXES)
+                    and rel not in found
+                    and not os.path.isdir(p)
+                ):
+                    self.items.append(Item("launchfile", o, rel, root))
             for md in ("share/metainfo", "share/appdata"):
                 for fn in self._listdir(os.path.join(root, md)):
                     if fn.endswith(".xml"):
@@ -998,25 +1152,48 @@ class Plan:
             it.owner = self.owner_of(it.path)
 
     def is_wrapper_owner(self, owner):
-        if owner in (None, SELF):
+        """True if the package `owner` is left alone as a flatnix wrapper.
+        One that does not start this build's launcher is recorded in
+        `foreign_wrappers` (the report's CHECK), or, with
+        extraPackagesToWrap, not taken as a wrapper."""
+        if owner in (None, SELF) or not self.verified_wrapper([owner]):
             return False
-        return self.verified_wrapper([owner])
+        if self.foreign_launcher([owner]):
+            if self.force:
+                return False
+            self.foreign_wrappers.add(owner)
+        return True
 
     def verified_wrapper(self, roots):
         """True if `roots` (the outputs of one package) carry the flatnix
-        marker AND look like a flatnix wrapper: every executable, desktop
-        entry and D-Bus service that is a real file of the package goes
-        through a flatnix launcher. The marker alone is never trusted (a
-        package could ship it and so disable sandboxing); the primary check
-        is the eval-time passthru.flatnixWrapped."""
+        marker and are shaped like a flatnix wrapper: every executable,
+        desktop entry and D-Bus service that is a real file of the package
+        starts a program named flatnix-run with a profile. The marker alone
+        is never trusted. This checks the shape only: a package can ship
+        files of this shape that start a program of its own, or entries
+        linked from another package, which are not checked. Evaluation
+        leaves alone the wrappers that its own settings made
+        (lib/wrapPackage.nix genuineWrapper), so every wrapper that reaches
+        the builder was made elsewhere or forged; the manifest and the
+        report name each one that is passed through (`foreignWrappers`,
+        security-tradeoffs.md 5.6)."""
         key = tuple(sorted(roots))
         if key in self._verified:
-            return self._verified[key]
-        ok = self._verify_wrapper(roots)
-        self._verified[key] = ok
+            return self._verified[key][0]
+        ok, launchers = self._verify_wrapper(roots)
+        self._verified[key] = (ok, launchers)
         return ok
 
+    def foreign_launcher(self, roots):
+        """True if the verified wrapper `roots` has a launch file that
+        starts another launcher than this build's, or none at all."""
+        if not self.verified_wrapper(roots):
+            return False
+        return self._verified[tuple(sorted(roots))][1] != {self.launcher}
+
     def _verify_wrapper(self, roots):
+        """(shape check passed, the launchers its own launch files start)."""
+        launchers = set()
         man = None
         for r in roots:
             mp = os.path.join(r, MANIFEST_REL)
@@ -1030,14 +1207,14 @@ class Plan:
                     man = None
                 break
         else:
-            return False
+            return False, launchers
         if (
             not isinstance(man, dict)
             or man.get("decision") != "wrapped"
             or not isinstance(man.get("groups"), list)
         ):
             log("warning: {}: ignoring unverifiable flatnix marker".format(",".join(roots)))
-            return False
+            return False, launchers
         live = [g for g in man["groups"] if isinstance(g, dict) and not g.get("passthrough")]
         if not live:
             log(
@@ -1045,7 +1222,7 @@ class Plan:
                     ",".join(roots)
                 )
             )
-            return False
+            return False, launchers
         allowed_links = set()
         for u in man.get("unwrappedBins") or []:
             if isinstance(u, dict) and isinstance(u.get("bin"), str):
@@ -1061,16 +1238,17 @@ class Plan:
 
         def bad(why):
             log("warning: {}: ignoring flatnix marker: {}".format(",".join(roots), why))
-            return False
+            return False, launchers
 
         def launcher_exec(v):
             try:
                 argv = parse_exec(v)
             except ExecParseError:
                 return False
-            return (
-                len(argv) >= 3 and LAUNCHER_RE.match(argv[0]) is not None and argv[1] == "--profile"
-            )
+            if len(argv) >= 3 and LAUNCHER_RE.match(argv[0]) is not None and argv[1] == "--profile":
+                launchers.add(argv[0])
+                return True
+            return False
 
         for r in roots:
             for bd in ("bin", "sbin"):
@@ -1090,6 +1268,7 @@ class Plan:
                     m = LAUNCH_SCRIPT_RE.match(txt)
                     if not m or not LAUNCHER_RE.match(m.group(1)):
                         return bad(f"{bd}/{fn} is not a launch script")
+                    launchers.add(m.group(1))
             checks = []
             appdir = os.path.join(r, "share/applications")
             for dirpath, _dn, filenames in os.walk(appdir, followlinks=True):
@@ -1127,7 +1306,7 @@ class Plan:
                     ex = kf.get(gname, "Exec")
                     if ex is not None and not launcher_exec(ex):
                         return bad(f"{p} [{gname}] Exec does not use the launcher")
-        return True
+        return True, launchers
 
     def owner_excluded(self, owner):
         """Reason or None. SELF is handled at package level."""
@@ -1180,6 +1359,7 @@ class Plan:
                     argv = parse_exec(ex)
                     it.exec_prog, tgt = self.exec_target(argv)
                     it.exec_path = tgt
+                    it.exec_env = env_assignments(argv)
                     if tgt:
                         it.exec_owner = (
                             self.owner_of(tgt) if os.path.exists(tgt) else store_root(tgt)
@@ -1240,7 +1420,22 @@ class Plan:
     def classify(self):
         self.scan()
         if self.verified_wrapper([self.orig[o] for o in self.oti]):
-            return self._passthrough("already-wrapped")
+            # made elsewhere or forged (verified_wrapper):
+            # extraPackagesToWrap wraps it like any package
+            if not self.force:
+                self.foreign_wrappers.add(SELF)
+                if not self.spec.get("subPlan"):
+                    log(
+                        "warning: {} passes through as a flatnix wrapper that this configuration"
+                        " did not make: its own files decide its sandbox (extraPackagesToWrap"
+                        " wraps it)".format(self.pkg["name"])
+                    )
+                return self._passthrough("already-wrapped")
+            log(
+                "{}: shaped like a flatnix wrapper, wrapped (extraPackagesToWrap)".format(
+                    self.pkg["name"]
+                )
+            )
         if self.fhs_disabled:
             # its own bubblewrap cannot run inside flatnix; forcing a normal
             # wrapper would only produce an app that fails to start
@@ -1399,6 +1594,9 @@ class Plan:
                 it.group = g
                 g.services.append(it)
             elif it.kind == "launchfile":
+                # a file whose real path is outside the store (owner None,
+                # "not-in-store") is skipped here: plan_outside_links removes
+                # the link that leads there
                 if self.owner_excluded(it.owner):
                     continue
                 cands = [
@@ -1447,6 +1645,7 @@ class Plan:
         self.merge_same_appid()
         for g in self.groups:
             self.check_group_policy(g)
+        self.rehome_launchfiles()
         live = [g for g in self.groups if not g.passthrough]
         if not live:
             reasons = sorted({g.passthrough for g in self.groups}) or ["no-gui-entry"]
@@ -1460,6 +1659,41 @@ class Plan:
                     " profile applies (no network, no bus names, no host files)"
                 )
         return self
+
+    def rehome_launchfiles(self):
+        """classify attributes a launch file to the group whose program one
+        of its actions starts. Once passthrough groups are known (enable =
+        false, an app left to its own sandbox), a passthrough group keeps
+        only its members' own files that start no sandboxed program. A
+        member's file that does goes to that sandboxed group (only the
+        actions that start it are rewritten); the file of any other owner is
+        sanitised by a sandboxed group (fail closed): the one of its owner,
+        else one whose program an action starts, else the package's own."""
+        live = [g for g in self.groups if not g.passthrough]
+        if not live:
+            return
+        for g in self.groups:
+            if not g.passthrough:
+                continue
+            keep = []
+            for it in g.launchfiles:
+                starts = next(
+                    (x for x in live if x.owners & set(getattr(it, "exec_owners", ()))), None
+                )
+                if (it.owner or SELF) in g.owners:
+                    h = starts
+                else:
+                    h = (
+                        next((x for x in live if it.owner in x.owners), None)
+                        or starts
+                        or self._live_owner_group(SELF)
+                    )
+                if h is None:
+                    keep.append(it)
+                    continue
+                it.group = h
+                h.launchfiles.append(it)
+            g.launchfiles = keep
 
     def _passthrough(self, reason):
         self.decision = "passthrough"
@@ -1714,6 +1948,7 @@ class Plan:
             spec["overrides"][pn] = ent
         spec["appIdOverride"] = (ent or {}).get("appId")
         spec["force"] = False
+        spec["subPlan"] = True
         sub = Plan(spec, mode="classify", db=self.db, scanner=self.scanner)
         sub.classify()
         self._subs[root] = sub
@@ -1911,6 +2146,10 @@ class Plan:
             if ex == "already-wrapped":
                 # The target is a flatnix wrapper: every command must start
                 # one of its programs (they sandbox themselves).
+                if self.foreign_launcher([root]):
+                    if self.force:
+                        return ("default",)
+                    self.foreign_wrappers.add(root)
                 sigs = [self.command_signature(e) for _g, e in self.exec_lines(it.kf)]
                 if trusted or (
                     sigs and all(s is not None and store_root(s[0]) == root for s in sigs)
@@ -2102,6 +2341,12 @@ class Plan:
         owner = sorted(o for o in g.owners if o != SELF)[0]
         return parse_drv_name(store_name(owner))[0]
 
+    def group_version(self, g):
+        if SELF in g.owners:
+            return self.pkg.get("version") or parse_drv_name(self.pkg["name"])[1]
+        owner = sorted(o for o in g.owners if o != SELF)[0]
+        return parse_drv_name(store_name(owner))[1]
+
     def spawn_access_per_app(self, g):
         """Whether an apps.<key>.spawn of the group is set (the report marks
         only these while Spawn is off, docs/spawn.md 2.4; an explicit `none`
@@ -2194,10 +2439,11 @@ class Plan:
             exec_names = [
                 os.path.basename(it.exec_prog) for it in g.desktops + g.autostart if it.exec_prog
             ]
-            alias_keys = (
-                [("byPname", pname)]
-                + [("byDesktopId", d) for d in desktop_ids]
-                + [("byBinary", n) for n in exec_names + [b.name for b in g.bins]]
+            alias_keys = appid_mod.alias_keys(
+                pname,
+                self.group_version(g),
+                desktop_ids,
+                exec_names + [b.name for b in g.bins],
             )
             names = (
                 [appid_mod.strip_desktop(d) for d in desktop_ids]
@@ -2279,6 +2525,14 @@ class Plan:
                 " user namespaces); remove allowUserNamespaces, or set"
                 ' apps.<name>.chromiumSandbox = "disabled"'
             )
+
+    def io_uring(self, g):
+        """`options.ioUring` (docs/security-tradeoffs.md 1.5): the last
+        `apps.<key>.ioUring` that is set (appId-keyed, then pname-keyed
+        entry), else the global `hardening.ioUring`, else "allow"."""
+        return self.app_option(
+            list(reversed(self.override_entries(g))), "ioUring", IO_URING_MODES, IO_URING_MODES[0]
+        )
 
     def user_namespaces(self, g):
         """`apps.<name>.allowUserNamespaces`: true when an entry that applies
@@ -2512,6 +2766,7 @@ class Plan:
         # runtime directory's sockets under /run/host/root, read-only too
         # (security-tradeoffs.md 6.2)
         g.host_grants = broad_filesystem_grants(ctx, HOST_ROOT_FILESYSTEMS)
+        self.check_broad_grants(g, entries)
         # the layers whose multiarch grant survives every layer
         g.multiarch_from = multiarch_granted_by(multiarch, ctx)
         # ... the sockets the nix-userns:pipewire layer withheld that no
@@ -2538,7 +2793,74 @@ class Plan:
             for fs, opt in runtime_dir.items()
             if fs in still
         ] + [{"grant": src, "option": opt} for src, opt in runtime_dir_binds]
+        # ... and the writable grants with which the app could plant a
+        # runtime override file (security-tradeoffs.md 4.7)
+        g.override_dir_grants = runtime_override_dir_grants(
+            ctx, [b["src"] for b in extra_binds if b["mode"] == "rw"]
+        )
         return source, layers, ctx.profile_permissions(dconf, extra_binds), passthrough_env, ctx
+
+    def check_broad_grants(self, g, entries):
+        """broadGrantsCheck = "error" (docs/security-tradeoffs.md 4.2): stop
+        the build for a broad Flathub grant that survived the apps.<name>
+        layers (g.broad_grants) and that no apps.<name>.acknowledgedBroadGrants
+        of the group lists. "home" acknowledges home in any mode, "home:ro"
+        only the read-only grant. Runs after build-time app ID resolution;
+        passthrough groups never get here."""
+        check = self.spec.get("broadGrantsCheck", "off")
+        if check not in BROAD_GRANTS_CHECKS:
+            raise BuildError(
+                f"broadGrantsCheck: {check!r} is not one of {', '.join(BROAD_GRANTS_CHECKS)}"
+            )
+        acked = set()
+        for key, ent in entries:
+            for a in ent.get("acknowledgedBroadGrants") or []:
+                if a not in BROAD_GRANT_ACKS:
+                    raise BuildError(
+                        f"apps.{key}.acknowledgedBroadGrants: {a!r} is not a broad filesystem"
+                        f" grant (one of {', '.join(BROAD_FILESYSTEMS)}, optionally with :ro)"
+                    )
+                acked.add(a)
+        if check == "off":
+            return
+        missing = [
+            x
+            for x in g.broad_grants
+            if broad_grant_key(x) not in acked and not (x.endswith(":ro") and x in acked)
+        ]
+        if not missing:
+            return
+        # the package-name key for the package's own app (a change rebuilds
+        # only this wrapper, docs/configuration.md "Per-app overrides"),
+        # else the app ID, which reaches every wrapper
+        key = self.group_pname(g) if SELF in g.owners else g.app_id
+        attr = "apps." + nix_attr_name(key)
+        renamed = (g.res or {}).get("eolRebasedFrom")
+        hint = ""
+        if renamed:
+            hint = (
+                f" The app ID was renamed from {renamed} (Flathub end-of-life rebase):"
+                " apps entries keyed by the old ID no longer apply."
+            )
+        raise BroadGrantsError(
+            "{} (package name {}, app ID {}) keeps the broad Flathub filesystem {} {},"
+            ' which no acknowledgedBroadGrants lists (broadGrantsCheck = "error").{}'
+            " Narrow it with {}.permissions = [ {} ]; and add back the directories the"
+            ' app needs (such as "--filesystem=xdg-documents"), or accept it with'
+            " {}.acknowledgedBroadGrants = [ {} ];"
+            " (docs/security-tradeoffs.md 4.2)".format(
+                self.pkg["name"],
+                self.group_pname(g),
+                g.app_id,
+                "grants" if len(missing) > 1 else "grant",
+                " ".join(missing),
+                hint,
+                attr,
+                " ".join(f'"--nofilesystem={broad_grant_key(x)}"' for x in missing),
+                attr,
+                " ".join(f'"{broad_grant_ack(x)}"' for x in missing),
+            )
+        )
 
     def app_option(self, entries, key, allowed, default):
         """Per-app `apps.<name>.<key>` (the last entry that sets it: app ID,
@@ -2555,18 +2877,40 @@ class Plan:
             raise BuildError(f"{where}: {val!r} is not one of {', '.join(allowed)}")
         return val
 
-    def wayland_client(self, g):
+    def wayland_client(self, g, env=None):
         """docs/wayland-only.md 2.6: whether a program of the group can open
         a Wayland window (component.ExecScanner.wayland_window over its bins
-        and the Exec targets of its entries), and, only when that search
-        found none and was complete, whether one of them is an X11 client
-        (ExecScanner.x11_client), with the evidence."""
+        and the Exec targets of its entries), and the X11-only evidence:
+        an X11 backend that the app's environment `env` (the context's) or
+        a wrapper forces (ExecScanner.x11_forced), whatever that search
+        found; else, only when it found none and was
+        complete, whether one of them is an X11 client
+        (ExecScanner.x11_client)."""
         progs = self.group_programs(g)
         chain, complete = self.scanner.wayland_window(progs)
         name = self.program_name
 
         x11 = None
-        if chain is None and complete:
+        forced = self.scanner.x11_forced(progs, env)
+        # ... or an `env NAME=value` in front of an entry's Exec program
+        for it in g.desktops + g.autostart:
+            if forced is not None:
+                break
+            clear, assigns = it.exec_env
+            if it.exec_path and assigns:
+                base = {} if clear else (env or {})
+                forced = self.scanner.x11_forced(
+                    [it.exec_path], {**base, **assigns}, source=it.path
+                )
+        if forced is not None:
+            path, setter, var, value = forced
+            x11 = {
+                "evidence": " -> ".join(name(p) for p in path),
+                # None: the app's own environment
+                "program": name(setter) if setter else None,
+                "setting": f"{var}={value}",
+            }
+        elif chain is None and complete:
             hit = self.scanner.x11_client(progs)
             if hit is not None:
                 x11 = {
@@ -2640,8 +2984,9 @@ class Plan:
         no `apps.<name>.x11` sets, an app keeps its X11 only on positive
         evidence (2.6): no program of it can open a Wayland window (a
         complete search) and one of them is an X11 client; its profile then
-        gets `flatpak`. Every other case loses X11 as without the
-        detection (fail-closed)."""
+        gets `flatpak`. So does an app whose wrapper forces an X11 backend
+        (`SDL_VIDEODRIVER=x11`), whatever Wayland code it carries. Every
+        other case loses X11 as without the detection (fail-closed)."""
         mode = self.app_option(list(reversed(entries)), "x11", X11_MODES, DEFAULT_X11)
         g.landlock = self.app_option(
             list(reversed(entries)), "landlock", LANDLOCK_MODES, DEFAULT_LANDLOCK
@@ -2659,7 +3004,7 @@ class Plan:
             and not any(ent.get("x11") is not None for _k, ent in entries)
             and x11_fallback_applies(ctx)
         ):
-            client = self.wayland_client(g)
+            client = self.wayland_client(g, ctx.env)
             if client["x11"] is not None:
                 policy = "flatpak"  # X11 as declared, also at launch
         action = apply_x11_policy(ctx, policy)
@@ -3181,6 +3526,11 @@ class Plan:
                 opts["userNamespaces"] = True
             else:
                 opts.pop("userNamespaces", None)
+            # [+] the stacked no-io-uring.bpf (launcher; absent = allow)
+            if self.io_uring(g) == "deny":
+                opts["ioUring"] = "deny"
+            else:
+                opts.pop("ioUring", None)
             opts["extraEnvPassthrough"] = list(
                 dict.fromkeys(list(opts.get("extraEnvPassthrough") or []) + env_pass)
             )
@@ -3267,7 +3617,7 @@ class Plan:
 
     def resolve_prog(self, prog, g, path):
         if prog.startswith("/"):
-            return prog
+            return self.own_program(g, prog)
         if "/" in prog:
             return None
         if prog in getattr(g, "binaries", {}):
@@ -3366,7 +3716,11 @@ class Plan:
                     self.add_remove(it.output, it.rel)
                     g.removed_services.append(it.name)
                     continue
-                kf.set_raw("D-BUS Service", "Exec", f"{launcher} --profile {P} -- {raw}")
+                kf.set_raw(
+                    "D-BUS Service",
+                    "Exec",
+                    f"{launcher} --profile {P} -- {self.own_exec_line(g, raw)}",
+                )
                 sd = kf.get("D-BUS Service", "SystemdService")
                 if sd and sd not in g.rewritten_units:
                     kf.remove("D-BUS Service", "SystemdService")
@@ -3417,14 +3771,48 @@ class Plan:
             roots |= self.self_roots
         return roots
 
+    def own_program(self, g, prog):
+        """The program the sandbox runs for `prog`, the program word of an
+        Exec line: a bare name of one of the group's bins is its original
+        executable (`command.binaries`). In FHS mode a path whose target is
+        one of the package's bubblewrap scripts (`$out/bin/<name>`, as
+        packages write it into their own desktop entries) is that
+        launcher's init script: the bubblewrap script is not in the
+        sandbox. Anything else is left as it is."""
+        if "/" not in prog:
+            return g.binaries.get(prog, prog)
+        if prog.startswith("/") and self.is_fhs_group(g):
+            return self.fhs_inits.get(os.path.realpath(prog), prog)
+        return prog
+
+    def own_exec_line(self, g, line):
+        """An unparsed command line (D-Bus service Exec=, unit Exec*=) with
+        its program word, also behind an `env` prefix, replaced as
+        own_program() does, in FHS mode only: there the package's bin/
+        directory is not on command.path and its bubblewrap scripts are
+        not in the sandbox. Quoted or escaped program words are left as
+        they are."""
+        if not self.is_fhs_group(g):
+            return line
+        parts = re.split(r"(\s+)", line)
+        words = parts[::2]
+        i0 = env_prog_index(words)
+        if i0 is None or i0 >= len(words) or not words[i0]:
+            return line
+        new = self.own_program(g, words[i0])
+        if new == words[i0] or not STORE_PATH_RE.match(store_root(new) or ""):
+            return line
+        parts[2 * i0] = new
+        return "".join(parts)
+
     def launcher_argv(self, g, argv, file_forwarding=True):
         """argv of an Exec line routed through the launcher; the program
         (also behind an `env` prefix) is resolved to the group's original
-        executable when it names one of its bins."""
+        executable when it names one of its bins (own_program)."""
         argv = list(argv)
         i0 = env_prog_index(argv) or 0
-        if i0 < len(argv) and "/" not in argv[i0] and argv[i0] in g.binaries:
-            argv[i0] = g.binaries[argv[i0]]
+        if i0 < len(argv):
+            argv[i0] = self.own_program(g, argv[i0])
         new = [self.launcher, "--profile", g.profile_path]
         if file_forwarding:
             new.append("--file-forwarding")
@@ -3526,7 +3914,7 @@ class Plan:
                 changed = True
             for grp in kf.group_names():
                 te = kf.get(grp, "TryExec")
-                if te is not None and mentions(te, roots):
+                if te is not None and (mentions(te, roots) or store_root(te.strip()) in roots):
                     kf.remove(grp, "TryExec")
                     changed = True
             return kf if changed else False
@@ -3568,7 +3956,7 @@ class Plan:
                 continue
             kf.set(grp, "Exec", join_exec(self.launcher_argv(g, argv)))
             te = kf.get(grp, "TryExec")
-            if te is not None and mentions(te, roots):
+            if te is not None and (mentions(te, roots) or store_root(te.strip()) in roots):
                 kf.remove(grp, "TryExec")
             started += 1
         for grp in removed:
@@ -3998,6 +4386,7 @@ class Plan:
                             parts = rest.split(None, 2)
                             rest = parts[0] + ((" " + parts[2]) if len(parts) > 2 else "")
                             prefix = prefix.replace("@", "")
+                        rest = self.own_exec_line(g, rest)
                         v = f"{prefix}{self.launcher} --profile {g.profile_path} -- {rest}"
                         changed = True
                 out.append(f"{k}={v}")
@@ -4112,21 +4501,16 @@ class Plan:
                     tops.append(rel)
             for top in tops:
                 p = os.path.join(base, top)
-                files = []
                 if os.path.isdir(p):
-                    for dirpath, dirnames, filenames in os.walk(p, followlinks=True):
-                        if os.path.relpath(dirpath, p).count("/") > 8:
-                            dirnames[:] = []
-                        files += [os.path.join(dirpath, f) for f in filenames]
+                    files = [q for q in _walk_tree(p) if not os.path.isdir(q)]
                 else:
                     files = [p]
                 owners = {(self.owner_of(f) or SELF) for f in files} or {self.owner_of(p) or SELF}
-                keep = {
-                    ow
-                    for ow in owners
-                    if self.owner_excluded(ow) or self._live_owner_group(ow) is None
-                }
-                groups = [self._live_owner_group(ow) for ow in owners - keep]
+                # an owner no group claims (a store path joined into the
+                # package) counts as the package's own (fail closed)
+                keep = {ow for ow in owners if self._unsandboxed_owner(ow)}
+                groups = [self._sandboxed_owner_group(ow) for ow in owners - keep]
+                groups = [x for x in groups if x is not None]
                 if not groups:
                     continue
                 g = groups[0]
@@ -4163,27 +4547,28 @@ class Plan:
                 if _leaves_store(top):
                     self._remove_outside_link(o, tree, top)
                     continue
-                if not os.path.isdir(top):
-                    continue
-                for dirpath, dirnames, filenames in os.walk(top, followlinks=True):
-                    reld = os.path.relpath(dirpath, base)
-                    deep = reld.count("/") >= OUTSIDE_LINK_DEPTH
-                    keep = []
-                    for fn in sorted(dirnames) + sorted(filenames):
-                        p = os.path.join(dirpath, fn)
-                        if _leaves_store(p):
-                            self._remove_outside_link(o, os.path.join(reld, fn), p)
-                        elif fn in dirnames and not deep:
-                            keep.append(fn)
-                    dirnames[:] = keep
+                leaving = set()
+                for p in _walk_tree(top, leaving):
+                    if _leaves_store(p):
+                        leaving.add(p)
+                        self._remove_outside_link(o, os.path.relpath(p, base), p)
+
+    def _unsandboxed_owner(self, owner):
+        """True for an excluded owner and a passthrough group's member."""
+        return bool(self.owner_excluded(owner)) or any(
+            h.passthrough and owner in h.owners for h in self.groups
+        )
+
+    def _sandboxed_owner_group(self, owner):
+        """The sandboxed group whose file a file of `owner` counts as: its
+        own, or the package's for an owner no group claims (fail closed);
+        None for an excluded or passthrough owner."""
+        if self._unsandboxed_owner(owner):
+            return None
+        return self._live_owner_group(owner) or self._live_owner_group(SELF)
 
     def _remove_outside_link(self, o, rel, p):
-        owner = self.owner_of(os.path.dirname(p)) or SELF
-        if self.owner_excluded(owner) or any(
-            h.passthrough and owner in h.owners for h in self.groups
-        ):
-            return
-        g = self._live_owner_group(owner) or self._live_owner_group(SELF)
+        g = self._sandboxed_owner_group(self.owner_of(os.path.dirname(p)) or SELF)
         if g is None:
             return
         why = f"link to {os.readlink(p)}, outside the store"
@@ -4515,6 +4900,9 @@ class Plan:
                 "eol": self.eol_notice(g),
                 "userHomeGrants": list(g.user_home_grants),
                 "runtimeDirGrants": list(g.runtime_dir_grants),
+                # writable grants that reach $XDG_DATA_HOME/flatnix/overrides
+                # (the report lists them while runtimeOverrides is on)
+                "overrideDirGrants": [] if g.passthrough else list(g.override_dir_grants),
                 "innerSandboxDisabled": self.inner_sandbox_disabled(g),
                 "hostTheming": None if g.passthrough else self.group_host_theming(g),
                 "x11": getattr(g, "x11", None),
@@ -4522,6 +4910,8 @@ class Plan:
                 # not searched
                 "compatPrograms": None if g.passthrough else getattr(g, "compat_programs", None),
                 "landlock": getattr(g, "landlock", None),
+                # profile options.ioUring (docs/security-tradeoffs.md 1.5)
+                "ioUring": None if g.passthrough else self.io_uring(g),
                 # profile options.dynamicLauncher (architecture.md 6.7)
                 "dynamicLauncher": None if g.passthrough else self.dynamic_launcher(g),
                 "layers": (g.profile or {}).get("match", {}).get("layers", []),
@@ -4602,6 +4992,10 @@ class Plan:
                 ],
             },
             "launcherOnly": self.launcher_only,
+            # security-tradeoffs.md 5.6: the report's CHECK
+            "foreignWrappers": sorted(
+                self.pkg["name"] if r == SELF else store_name(r) for r in self.foreign_wrappers
+            ),
         }
 
 

@@ -7,7 +7,8 @@
 // options, merged at build time), then the runtime overrides when the
 // profile enables them, then the restrictions of Flatpak's override files,
 // then the X11 policy (run/mod.rs apply_overrides, the same code a launch
-// runs). Nothing is created on the host.
+// runs). `--show-permissions` then lists the grants of those files that
+// were not applied, as keyfile comments. Nothing is created on the host.
 
 use super::*;
 
@@ -63,30 +64,50 @@ pub fn find_profile(app_id: &str, dirs: &[String], in_store: &dyn Fn(&str) -> bo
     )))
 }
 
-/// The effective permissions of the profile at `path`, and the profile.
-fn effective(path: &str) -> Result<(Profile, Context, Host)> {
+/// The effective permissions of the profile at `path`, the profile, and
+/// the grants of Flatpak's override files that were not applied.
+fn effective(path: &str) -> Result<(Profile, Context, Host, Vec<String>)> {
     let profile = Profile::load(path).map_err(Error::usage)?;
     crate::set_app_id(&profile.app_id);
     let mut ctx = Context::from_profile(&profile.permissions).map_err(Error::usage)?;
     let h = host_info()?;
-    apply_overrides(&mut ctx, &profile, &h)?;
-    Ok((profile, ctx, h))
+    let ignored = apply_overrides(&mut ctx, &profile, &h)?;
+    Ok((profile, ctx, h, ignored))
 }
 
 /// What `flatpak info --show-permissions [--file-access=<target>]` prints,
 /// for the profile at `path`: the permissions when `show`, then the
 /// file-access answer when a target is given.
 pub fn info(path: &str, show: bool, file_access_target: Option<&str>) -> Result<String> {
-    let (profile, ctx, h) = effective(path)?;
+    let (profile, ctx, h, ignored) = effective(path)?;
+    // on stderr: the keyfile on stdout stays flatpak's format
+    warn_same_id_flatpak(&profile, &h);
     let mut out = String::new();
     if show {
         out.push_str(&render_permissions(&ctx));
+        out.push_str(&render_ignored(&ignored));
     }
     if let Some(t) = file_access_target {
         out.push_str(file_access(&profile, &ctx, &h, t)?);
         out.push('\n');
     }
     Ok(out)
+}
+
+/// [+] The warning a launch prints when `profile`'s ID is also an installed
+/// Flatpak's (run/mod.rs same_id_flatpak_notice), on stderr.
+fn warn_same_id_flatpak(profile: &Profile, h: &Host) {
+    if let Some(n) = same_id_flatpak_notice(profile, &flatpak_installations(&h.data_home)) {
+        crate::warn(&n);
+    }
+}
+
+/// The same for `flatnix info` and `flatpak info` without the permission
+/// parts (inspect.rs): best effort, nothing when the host cannot be told.
+pub fn warn_same_id_flatpak_of(profile: &Profile) {
+    if let Ok(h) = host_info() {
+        warn_same_id_flatpak(profile, &h);
+    }
 }
 
 /// `flatpak info --show-permissions`: the effective context as a keyfile
@@ -96,6 +117,22 @@ pub fn render_permissions(ctx: &Context) -> String {
     let mut kf = KeyFile::new();
     ctx.save_metadata(true, &mut kf);
     kf.to_data()
+}
+
+/// [+] The grants of Flatpak's override files that were not applied
+/// (security-tradeoffs.md 4.6), under a heading after the permissions.
+/// Keyfile comments, so that the output stays a keyfile; nothing when
+/// there are none. The entries are escaped (Context::ignored_grants).
+pub fn render_ignored(ignored: &[String]) -> String {
+    if ignored.is_empty() {
+        return String::new();
+    }
+    let mut s =
+        String::from("\n# Not applied: grants in Flatpak override files (flatnix applies only their restrictions)\n");
+    for g in ignored {
+        s.push_str(&format!("#   {}\n", g));
+    }
+    s
 }
 
 /// `flatpak info --file-access`: how the filesystem permissions expose host

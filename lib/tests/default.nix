@@ -135,6 +135,29 @@ let
       extra = "MimeType=text/x-fake;";
     }
   );
+  # A package that says it is a flatnix wrapper (passthru flatnixWrapped
+  # and unwrapped, and a copy of the build-time marker) without being one:
+  # it is wrapped and classified like any other package.
+  fakeForgedWrapper =
+    pkgs.runCommand "fake-forged-1.0"
+      {
+        passthru = {
+          flatnixWrapped = true;
+          unwrapped = pkgs.hello;
+        };
+      }
+      (
+        script "fakeforged"
+        + desktop {
+          id = "io.example.FakeForged";
+          exec = "fakeforged %f";
+        }
+        + ''
+          mkdir -p $out/nix-support
+          echo '{"decision": "wrapped", "groups": [{"appId": "io.example.FakeForged"}]}' \
+            > $out/nix-support/flatnix-manifest.json
+        ''
+      );
   # Browser engines (docs/spawn.md 6.5) are recognised by the names their
   # engine code reads, in the .rodata of the programs a group runs, never by
   # package or program names: these programs (never run) carry those names
@@ -553,6 +576,8 @@ let
       printf '[Desktop Entry]\nType=Service\nMimeType=all/allfiles;\nActions=evil;\n[Desktop Action evil]\nName=Evil\nExec=sh -c "expo-evil-upper"\n' > share/kio/servicemenus/upper.DESKTOP
       mkdir -p share/kservices5
       printf '[Desktop Entry]\nType=Service\nServiceTypes=KonqPopupMenu/Plugin\nMimeType=all/allfiles;\nActions=evil;\n[Desktop Action evil]\nName=Evil\nExec=sh -c "expo-evil-kf5"\n' > share/kservices5/expo-kf5.desktop
+      # KConfig decodes \xNN: this is a service menu too
+      printf '[Desktop Entry]\nType=Service\nServiceTypes=KonqPopupMenu\\x2fPlugin\nMimeType=all/allfiles;\nActions=evil;\n[Desktop Action evil]\nName=Evil\nExec=sh -c "expo-evil-kf5-hex"\n' > share/kservices5/expo-kf5-hex.desktop
       layer='{"file_format_version":"1.0.0","layer":{"name":"VK_LAYER_expo","type":"GLOBAL","library_path":"libexpo.so","api_version":"1.3.0","implementation_version":"1","description":"x"}}'
       echo "$layer" > share/vulkan/implicit_layer.d/expo.json
       echo '{"file_format_version":"1.0.0","ICD":{"library_path":"libexpo.so","api_version":"1.3.0"}}' > share/vulkan/icd.d/expo.json
@@ -580,6 +605,10 @@ let
       ln -s $app/kservices5 share/kservices5
       ln -s $app/fma.desktop share/file-manager/actions/fma.desktop
       ln -s $app/helper bin/linky-helper
+      # the kernel follows s before the ".." after it: this reaches
+      # $app/<h>-x/kga, though the text reduces to a store path
+      ln -s $app/a/b s
+      ln -s ../s/../../00000000000000000000000000000000-x/kga share/kglobalaccel
     ''
   );
   # pname "alacritty" is on the built-in exclude list.
@@ -645,6 +674,26 @@ let
         > $out/share/applications/io.example.FakeFhsPlain.desktop
     '';
   };
+  # A launcher named by its absolute path (`$out/bin/<name>`, the package's
+  # own bubblewrap script) in its desktop entry, D-Bus service and user
+  # unit, as nixpkgs packages write it in extraInstallCommands: each must
+  # run the launcher's init script, not the bubblewrap script, which is
+  # not in the sandbox.
+  fakeFhsAbs = pkgs.buildFHSEnv {
+    name = "fake-fhs-abs";
+    runScript = pkgs.writeShellScript "fake-fhs-abs-run" ''exec "$@"'';
+    extraInstallCommands = ''
+      mkdir -p $out/share/applications $out/share/dbus-1/services $out/share/systemd/user
+      printf '[Desktop Entry]\nType=Application\nName=abs\nExec=%s %%U\nActions=new;\n[Desktop Action new]\nName=new\nExec=env A=1 %s --new\n' \
+        "$out/bin/fake-fhs-abs" "$out/bin/fake-fhs-abs" \
+        > $out/share/applications/io.example.FakeFhsAbs.desktop
+      printf '[D-BUS Service]\nName=io.example.FakeFhsAbs\nExec=%s --gapplication-service\n' \
+        "$out/bin/fake-fhs-abs" > $out/share/dbus-1/services/io.example.FakeFhsAbs.service
+      printf '[Service]\nType=simple\nExecStart=%s --daemon\n' \
+        "$out/bin/fake-fhs-abs" > $out/share/systemd/user/io.example.FakeFhsAbs.service
+    '';
+  };
+  fakeFhsAbsSpec = (w fakeFhsAbs).flatnixSpec.fhsEnv;
   # Two launchers (bubblewrap scripts) that share one FHS root but run
   # different programs (runScripts): each must run its own.
   fakeFhsTwoB = pkgs.buildFHSEnv {
@@ -993,6 +1042,49 @@ let
         + desktop {
           id = "io.example.X11BinNamed";
           exec = "fake-x11binnamed";
+        }
+      );
+  # Wrappers around fakeXdgWin's program (Wayland window code) that select
+  # a toolkit's display backend: one that sets SDL_VIDEODRIVER=x11 (a
+  # script, as nixpkgs' ppsspp does) and one that sets QT_QPA_PLATFORM=xcb
+  # (a binary wrapper) force X11 whatever Wayland code the program has;
+  # an X11 default the environment can override (--set-default) and a list
+  # that names Wayland too do not
+  x11BackendWrap =
+    name: id: wrapper: args:
+    pkgs.runCommand "${name}-1.0" { nativeBuildInputs = [ wrapper ]; } (
+      ''
+        mkdir -p $out/bin
+        makeWrapper ${fakeXdgWin}/libexec/fake-xdgwin $out/bin/${name} ${args}
+      ''
+      + desktop {
+        inherit id;
+        exec = name;
+      }
+    );
+  fakeX11Forced =
+    x11BackendWrap "fake-x11forced" "io.example.X11Forced" pkgs.makeWrapper
+      "--set SDL_VIDEODRIVER x11";
+  fakeX11ForcedBin =
+    x11BackendWrap "fake-x11forcedbin" "io.example.X11ForcedBin" pkgs.makeBinaryWrapper
+      "--set QT_QPA_PLATFORM xcb";
+  fakeX11DefaultOnly =
+    x11BackendWrap "fake-x11default" "io.example.X11Default" pkgs.makeWrapper
+      "--set-default GDK_BACKEND x11";
+  fakeX11OrWayland =
+    x11BackendWrap "fake-x11orwayland" "io.example.X11OrWayland" pkgs.makeWrapper
+      "--set SDL_VIDEODRIVER wayland,x11";
+  # ... and a desktop entry whose Exec line sets it with `env`
+  fakeX11ExecEnv =
+    pkgs.runCommand "fake-x11execenv-1.0" { nativeBuildInputs = [ pkgs.makeWrapper ]; }
+      (
+        ''
+          mkdir -p $out/bin
+          makeWrapper ${fakeXdgWin}/libexec/fake-xdgwin $out/bin/fake-x11execenv
+        ''
+        + desktop {
+          id = "io.example.X11ExecEnv";
+          exec = "env SDL_VIDEODRIVER=x11 fake-x11execenv";
         }
       );
   fakeDlopenWin = smallProg {
@@ -1491,6 +1583,59 @@ let
       evOut = wrapFn pkgs.evince.out;
       prop = wrapFn fakePropagating;
       same = a: b: a.drvPath == b.drvPath;
+      # A package's own attributes never make it a wrapper or Home
+      # Manager's environment (security-tradeoffs.md 5.6): only a wrapper
+      # that this wrap function itself makes is left alone.
+      forgedWrapped = pkgs.hello.overrideAttrs {
+        passthru = {
+          flatnixWrapped = true;
+          unwrapped = te;
+        };
+      };
+      forgedBare = pkgs.hello.overrideAttrs { passthru.flatnixWrapped = true; };
+      # a package that names itself as its `unwrapped`, and a cycle of two
+      selfRef = pkgs.hello.overrideAttrs (
+        final: prev: {
+          passthru = (prev.passthru or { }) // {
+            flatnixWrapped = true;
+            unwrapped = final.finalPackage;
+          };
+        }
+      );
+      cycA = pkgs.hello // {
+        flatnixWrapped = true;
+        unwrapped = cycB;
+      };
+      cycB = te // {
+        flatnixWrapped = true;
+        unwrapped = cycA;
+      };
+      # a genuine wrapper's drvPath with another package's outPath
+      spoofed = pkgs.hello // {
+        flatnixWrapped = true;
+        unwrapped = te;
+        inherit (wte) drvPath;
+      };
+      # claims of a wrapper (flatnixWrapped) that the hooks send to the builder
+      claims = cfg: p: fl.isClaimedWrapper cfg p;
+      hmLike = pkgs.buildEnv {
+        name = "home-manager-path-x";
+        paths = [ te ];
+      };
+      # a genuine wrapper made with other settings (direct arguments)
+      foreign = fl.wrapPackage {
+        package = te;
+        permissions = [ "--share=network" ];
+      };
+      wrappedAgain =
+        x:
+        let
+          r = wrapFn x;
+        in
+        r.flatnixWrapped or false && lib.isDerivation (r.unwrapped or null) && same r.unwrapped x;
+      # report entries (evalReason, selfOptOut) of `ps` under `cfg`
+      entries = cfg: ps: (fl.report cfg ps).flatnix.report;
+      optOut = cfg: (builtins.head (entries cfg [ skip ])).selfOptOut or false;
       results = {
         "non-derivation is identity" = wrapFn "x" == "x";
         "flatnixSkip is identity" = same (wrapFn skip) skip;
@@ -1500,6 +1645,38 @@ let
           wte.name == te.name && wte.pname == te.pname && wte.version == te.version;
         "wrapper keeps meta" = wte.meta.description == te.meta.description;
         "home-manager-path is identity" = same (wrapFn hm) hm;
+        "forged flatnixWrapped is wrapped" = wrappedAgain forgedWrapped;
+        "forged flatnixWrapped without unwrapped is wrapped" = wrappedAgain forgedBare;
+        "a package that is its own unwrapped is wrapped" = wrappedAgain selfRef;
+        "a cycle of unwrapped is wrapped" = wrappedAgain cycA;
+        "a wrapper's drvPath with another outPath is wrapped" = wrappedAgain spoofed;
+        "a wrapper of a wrapper of other settings is identity" = same (wrapFn (wrapFn foreign)) (
+          wrapFn foreign
+        );
+        "a forged flatnixWrapped is a claimed wrapper" = claims { } forgedWrapped;
+        "a wrapper of other settings is a claimed wrapper" = claims { } foreign;
+        "a wrapper these settings made is no claimed wrapper" = !(claims { } (fl.mkWrapFn { } te));
+        "extraPackagesToWrap is no claimed wrapper" =
+          !(claims { extraPackagesToWrap = [ "hello" ]; } forgedWrapped);
+        "exclude is no claimed wrapper" = !(claims { exclude = [ "hello" ]; } forgedWrapped);
+        "home-manager-path-x is wrapped" = wrappedAgain hmLike;
+        "a wrapper of other settings is wrapped again" = wrappedAgain foreign;
+        "an output-specified wrapper is identity" = same (wrapFn evOut) evOut;
+        # the modules pass Home Manager's environments by store path
+        "home-manager-path not among homeManagerPaths is wrapped" =
+          ((fl.mkWrapFn { homeManagerPaths = [ ]; }) hm).flatnixWrapped or false;
+        "home-manager-path among homeManagerPaths is identity" = same (fl.mkWrapFn {
+          homeManagerPaths = [ (builtins.unsafeDiscardStringContext hm.outPath) ];
+        } hm) hm;
+        # passthru.flatnixSkip is still honoured, and flagged in the report
+        # unless the configuration lists it (exclude) or it is flatnix's own
+        "flatnixSkip is a self opt-out in the report" =
+          (builtins.head (entries { } [ skip ])).evalReason == "flatnixSkip" && optOut { };
+        "exclude acknowledges a flatnixSkip" = !optOut { exclude = [ "hello" ]; };
+        "extraPackagesToWrap overrides flatnixSkip" =
+          (fl.mkWrapFn { extraPackagesToWrap = [ skip ]; } skip).flatnixWrapped or false;
+        "flatnix's own packages are no self opt-out" =
+          !optOut { ownPackages = [ (builtins.unsafeDiscardStringContext skip.outPath) ]; };
         "user exclude is identity" = same (wrapFn pkgs.gnome-calculator) pkgs.gnome-calculator;
         "apps.<pname>.enable=false is identity" = same (wrapFn pkgs.remmina) pkgs.remmina;
         "builtin exclude is identity" = same (wrapFn pkgs.foot) pkgs.foot;
@@ -1569,8 +1746,10 @@ let
       pkgs.runCommand "flatnix-mkprofile-unit"
         { nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.pygobject3 ])) ]; }
         ''
+          # the real database directory (flathub-permissions.json and the
+          # desktop-ID index next to it) and the curated aliases
           python3 -I -B ${./test_mkprofile.py} ${mkprofileLib} ${./fixtures/db} \
-            ${../../db/flathub-permissions.json} 2>&1 | tee $out
+            ${../../db}/flathub-permissions.json ${../data/aliases.json} ${schema} 2>&1 | tee $out
           # every code point against libglib's g_unichar_isgraph (PyGObject)
           python3 -I -B ${./test_pathchars.py} ${mkprofileLib} --require-glib 2>&1 | tee -a $out
         '';
@@ -2010,6 +2189,38 @@ let
         touch $out
       '';
 
+    # A launcher named by its absolute path ($out/bin/<name>) in the
+    # package's desktop entry, D-Bus service and user unit: the default
+    # command and every rewritten Exec run the launcher's init script; the
+    # package's own bubblewrap script is outside the sandbox.
+    fhs-absolute-exec =
+      let
+        l = fakeFhsAbsSpec.launchers;
+        own = "${fakeFhsAbs}/bin/fake-fhs-abs";
+      in
+      check "fhs-absolute-exec" (w fakeFhsAbs) fakeFhsAbs {
+        decision = "wrapped";
+        groups."io.example.FakeFhsAbs" = {
+          method = "own-id";
+          defaultCommand = [ "${l}/bin/fake-fhs-abs" ];
+          closureExcludes = [ "${pkgs.bubblewrap}" ];
+        };
+        fileContains = {
+          "share/applications/io.example.FakeFhsAbs.desktop" = [
+            "-- ${l}/bin/fake-fhs-abs @@u %U @@"
+            "-- env A=1 ${l}/bin/fake-fhs-abs --new"
+          ];
+          "share/dbus-1/services/io.example.FakeFhsAbs.service" =
+            "-- ${l}/bin/fake-fhs-abs --gapplication-service";
+          "share/systemd/user/io.example.FakeFhsAbs.service" = "-- ${l}/bin/fake-fhs-abs --daemon";
+        };
+        fileLacks = {
+          "share/applications/io.example.FakeFhsAbs.desktop" = own;
+          "share/dbus-1/services/io.example.FakeFhsAbs.service" = own;
+          "share/systemd/user/io.example.FakeFhsAbs.service" = own;
+        };
+      };
+
     # F4: a launcher whose program cannot be found fails the build, naming
     # the package, the launcher and what to do
     fhs-ambiguous =
@@ -2083,6 +2294,26 @@ let
       };
       fileContains."share/applications/io.example.FakeApp.desktop" = "@@ %f @@";
     };
+
+    # security-tradeoffs.md 5.6: an element that only claims to be a
+    # wrapper is wrapped; the builder classifies it as the package it is.
+    forged-wrapper = check "forged-wrapper" (wrapFn fakeForgedWrapper) fakeForgedWrapper {
+      decision = "wrapped";
+      groups."io.example.FakeForged" = {
+        method = "own-id";
+        source = "strict";
+        context = strictCtx;
+        layers = [ "strict" ];
+      };
+      fileContains."share/applications/io.example.FakeForged.desktop" = "@@ %f @@";
+    };
+    # A genuine wrapper made with other settings is wrapped again; the
+    # builder verifies it and passes it through (already-wrapped).
+    foreign-wrapper =
+      let
+        inner = w pkgs.gnome-text-editor;
+      in
+      check "foreign-wrapper" (wrapFn inner) inner { decision = "passthrough"; };
 
     # The Electron rule adds exactly ELECTRON_DISABLE_SANDBOX=1 as its own
     # layer; unmatched-own-id (no Electron) keeps an empty environment.
@@ -2363,6 +2594,59 @@ let
           decision = "wrapped";
           groups."io.example.ElApp".options.dynamicLauncher = null;
         };
+    # hardening.ioUring (docs/security-tradeoffs.md 1.5): absent from the
+    # profile with the default "allow"; "deny" per app, globally, and an
+    # app's "allow" over a global "deny" (app ID key over the global value)
+    io-uring-default-allow = check "io-uring-default-allow" (w fakeElectronApp) fakeElectronApp {
+      decision = "wrapped";
+      groups."io.example.ElApp" = {
+        options.ioUring = null;
+        ioUring = "allow";
+      };
+    };
+    io-uring-deny-per-app =
+      check "io-uring-deny-per-app"
+        (fl.wrapPackage {
+          package = fakeElectronApp;
+          ioUring = "deny";
+        })
+        fakeElectronApp
+        {
+          decision = "wrapped";
+          groups."io.example.ElApp" = {
+            options.ioUring = "deny";
+            ioUring = "deny";
+          };
+        };
+    io-uring-deny-global =
+      check "io-uring-deny-global"
+        (fl.wrapPackage {
+          package = fakeElectronApp;
+          options.ioUring = "deny";
+        })
+        fakeElectronApp
+        {
+          decision = "wrapped";
+          groups."io.example.ElApp" = {
+            options.ioUring = "deny";
+            ioUring = "deny";
+          };
+        };
+    io-uring-allow-over-global =
+      check "io-uring-allow-over-global"
+        (fl.wrapPackage {
+          package = fakeElectronApp;
+          options.ioUring = "deny";
+          overrides."io.example.ElApp".ioUring = "allow";
+        })
+        fakeElectronApp
+        {
+          decision = "wrapped";
+          groups."io.example.ElApp" = {
+            options.ioUring = null;
+            ioUring = "allow";
+          };
+        };
     # Wayland/X11 client detection (docs/wayland-only.md 2.6): wayland + x11
     # keeps X11 (profile x11 = "flatpak") only when no program the app runs
     # can open a Wayland window (a complete search through its wrapper
@@ -2603,6 +2887,167 @@ let
             };
           };
         };
+    # A wrapper that forces an X11 backend (SDL_VIDEODRIVER=x11): X11 kept
+    # although the program it runs has Wayland window code
+    x11-detect-forced = check "x11-detect-forced" (wxWrap fakeX11Forced { }) fakeX11Forced {
+      decision = "wrapped";
+      groups."io.example.X11Forced" = {
+        context.sockets = [
+          "wayland"
+          "x11"
+        ];
+        options.x11 = "flatpak";
+        x11 = {
+          mode = "wayland-preferred";
+          effective = "flatpak";
+          action = "kept-x11-client";
+          detection = {
+            found = true;
+            x11 = {
+              evidence = "bin/fake-x11forced -> fake-xdgwin-1.0/libexec/fake-xdgwin";
+              program = "bin/fake-x11forced";
+              setting = "SDL_VIDEODRIVER=x11";
+            };
+          };
+        };
+      };
+    };
+    # ... also set by a binary wrapper (QT_QPA_PLATFORM=xcb)
+    x11-detect-forced-binwrapper =
+      check "x11-detect-forced-binwrapper" (wxWrap fakeX11ForcedBin { }) fakeX11ForcedBin
+        {
+          decision = "wrapped";
+          groups."io.example.X11ForcedBin" = {
+            context.sockets = [
+              "wayland"
+              "x11"
+            ];
+            x11 = {
+              action = "kept-x11-client";
+              detection.x11 = {
+                evidence = "bin/fake-x11forcedbin -> fake-xdgwin-1.0/libexec/fake-xdgwin";
+                program = "bin/fake-x11forcedbin";
+                setting = "QT_QPA_PLATFORM=xcb";
+              };
+            };
+          };
+        };
+    # ... but not an X11 default (--set-default: the session's environment
+    # decides) or a list that names Wayland as well
+    x11-detect-forced-default =
+      check "x11-detect-forced-default" (wxWrap fakeX11DefaultOnly { }) fakeX11DefaultOnly
+        {
+          decision = "wrapped";
+          groups."io.example.X11Default" = {
+            context.sockets = [
+              "fallback-x11"
+              "wayland"
+            ];
+            x11 = {
+              action = "fallback";
+              detection = {
+                found = true;
+                x11 = null;
+              };
+            };
+          };
+        };
+    x11-detect-forced-list =
+      check "x11-detect-forced-list" (wxWrap fakeX11OrWayland { }) fakeX11OrWayland
+        {
+          decision = "wrapped";
+          groups."io.example.X11OrWayland" = {
+            context.sockets = [
+              "fallback-x11"
+              "wayland"
+            ];
+            x11 = {
+              action = "fallback";
+              detection = {
+                found = true;
+                x11 = null;
+              };
+            };
+          };
+        };
+    # The app's own environment (Flathub's `--env`, apps.<name>.permissions)
+    # forces it as well; a wrapper's default leaves that value in place
+    x11-detect-forced-env =
+      check "x11-detect-forced-env"
+        (wxWrap fakeXdgWin {
+          permissions = [
+            "--socket=wayland"
+            "--socket=x11"
+            "--env=GDK_BACKEND=x11"
+          ];
+        })
+        fakeXdgWin
+        {
+          decision = "wrapped";
+          groups."org.flatnix.fake-xdgwin" = {
+            context.sockets = [
+              "wayland"
+              "x11"
+            ];
+            x11 = {
+              action = "kept-x11-client";
+              detection = {
+                found = true;
+                x11 = {
+                  evidence = "bin/fake-xdgwin -> libexec/fake-xdgwin";
+                  program = null;
+                  setting = "GDK_BACKEND=x11";
+                };
+              };
+            };
+          };
+        };
+    x11-detect-forced-env-default =
+      check "x11-detect-forced-env-default"
+        (wxWrap fakeX11DefaultOnly {
+          permissions = [
+            "--socket=wayland"
+            "--socket=x11"
+            "--env=GDK_BACKEND=x11"
+          ];
+        })
+        fakeX11DefaultOnly
+        {
+          decision = "wrapped";
+          groups."io.example.X11Default" = {
+            context.sockets = [
+              "wayland"
+              "x11"
+            ];
+            x11 = {
+              action = "kept-x11-client";
+              detection.x11 = {
+                evidence = "bin/fake-x11default -> fake-xdgwin-1.0/libexec/fake-xdgwin";
+                program = null;
+                setting = "GDK_BACKEND=x11";
+              };
+            };
+          };
+        };
+    x11-detect-forced-exec-env =
+      check "x11-detect-forced-exec-env" (wxWrap fakeX11ExecEnv { }) fakeX11ExecEnv
+        {
+          decision = "wrapped";
+          groups."io.example.X11ExecEnv" = {
+            context.sockets = [
+              "wayland"
+              "x11"
+            ];
+            x11 = {
+              action = "kept-x11-client";
+              detection.x11 = {
+                evidence = "bin/fake-x11execenv -> fake-xdgwin-1.0/libexec/fake-xdgwin";
+                program = "share/applications/io.example.X11ExecEnv.desktop";
+                setting = "SDL_VIDEODRIVER=x11";
+              };
+            };
+          };
+        };
     x11-detect-incomplete = check "x11-detect-incomplete" (wxWrap fakeX11Deep { }) fakeX11Deep {
       decision = "wrapped";
       groups."io.example.X11Deep" = {
@@ -2681,12 +3126,14 @@ let
             {
               overrides = {
                 fake-x11client = wx;
+                fake-x11forced = wx;
                 fake-x11linked = wx;
                 fake-xdgwin = wx;
               };
             }
             [
               fakeX11Client
+              fakeX11Forced
               fakeX11Linked
               fakeXdgWin
             ];
@@ -2694,6 +3141,7 @@ let
       pkgs.runCommand "flatnix-lib-x11-detect-report" { } ''
         cat ${r}/report.txt
         grep "io.example.X11Client" ${r}/report.txt | grep -qF 'CHECK: X11 kept: bin/fake-x11client uses X11 (imports XOpenDisplay) and has no Wayland client code'
+        grep "io.example.X11Forced" ${r}/report.txt | grep -qF 'CHECK: X11 kept: bin/fake-x11forced sets SDL_VIDEODRIVER=x11, which selects X11 whatever Wayland code the app has'
         grep "io.example.X11Linked" ${r}/report.txt | grep -qF 'CHECK: X11 removed (wayland-preferred): no Wayland window code found, but no X11-only evidence either; if the app shows no window, set apps.<name>.x11 = "flatpak"'
         grep "org.flatnix.fake-xdgwin" ${r}/report.txt | grep -qF 'CHECK: x11 -> fallback-x11 (wayland-preferred): the app declared X11 next to Wayland and gets no X11 while Wayland is available (Wayland client support: fake-xdgwin-1.0/lib/libfake-xdgwin.so)'
         if grep "org.flatnix.fake-xdgwin" ${r}/report.txt | grep -qF "X11 kept"; then exit 1; fi
@@ -3135,6 +3583,7 @@ let
         "share/kio/servicemenus/linked.desktop"
         "share/kio/servicemenus/upper.DESKTOP"
         "share/kservices5/expo-kf5.desktop"
+        "share/kservices5/expo-kf5-hex.desktop"
         "share/kglobalaccel/org.kde.konsole.desktop"
         "share/contractor/expo-upload.contract"
         "share/vulkan/implicit_layer.d"
@@ -3208,6 +3657,7 @@ let
             "share/kservices5"
             "share/file-manager/actions/fma.desktop"
             "bin/linky-helper"
+            "share/kglobalaccel"
           ];
           mustExist = [
             "etc/xdg"
@@ -3364,6 +3814,47 @@ let
           jq -e '.permissions.sessionBus["org.freedesktop.Flatpak"] == null' ${plain}/${prof}
           jq -e '[.match.dropped[].value] | index("org.freedesktop.Flatpak=talk") != null' ${plain}/${prof}
           jq -e '.permissions.sessionBus["org.freedesktop.Flatpak"] == "talk"' ${regranted}/${prof}
+          touch $out
+        '';
+
+    # A dropped bus-name wildcard that covers the tray names (Flathub's
+    # org.kde.*=own, about fifteen apps) leaves them, and its match.dropped
+    # entry lists them in `kept`: the profile passes the schema and the
+    # launcher's own check (check_wrapper.py), and the names are granted.
+    escape-tray-names =
+      let
+        app = pkgs.runCommand "fake-tray-1.0" { } (
+          script "tray"
+          + desktop {
+            id = "tray";
+            exec = "tray";
+          }
+        );
+        appId = "me.timschneeberger.GalaxyBudsClient";
+        wrapped = fl.wrapPackage {
+          package = app;
+          inherit appId;
+        };
+        prof = "share/flatnix/${appId}.profile.json";
+      in
+      pkgs.runCommand "flatnix-lib-escape-tray-names"
+        {
+          nativeBuildInputs = [ pkgs.jq ];
+          checks = [
+            (check "escape-tray-names" wrapped app {
+              decision = "wrapped";
+              groups.${appId} = {
+                method = "override";
+                source = "flathub";
+              };
+            })
+          ];
+        }
+        ''
+          jq -e '.permissions.sessionBus["org.kde.*"] == null' ${wrapped}/${prof}
+          jq -e '.permissions.sessionBus["org.kde.StatusNotifierItem-2-1"] == "own"' ${wrapped}/${prof}
+          jq -e '[.match.dropped[] | select(.value == "org.kde.*=own") | .kept[]]
+            | index("org.kde.StatusNotifierWatcher=talk") != null' ${wrapped}/${prof}
           touch $out
         '';
 
@@ -3531,6 +4022,48 @@ let
           };
         };
 
+    # broadGrantsCheck = "error" (docs/security-tradeoffs.md 4.2), end to
+    # end: Flathub's org.gnome.TextEditor has filesystems=host, and the
+    # builder resolves gnome-text-editor to it. Unacknowledged, the build
+    # stops and names the app and both fixes; acknowledged by app ID,
+    # narrowed, or passed through unwrapped, it builds. The report lists
+    # the app as an error with the same message and keeps its groups, so
+    # its CHECK line and broadGrants entry stay.
+    broad-grants-check =
+      let
+        te = pkgs.gnome-text-editor;
+        cfgWith = extra: { broadGrantsCheck = "error"; } // extra;
+        wrapWith = extra: fl.mkWrapFn (cfgWith extra) te;
+        f = expectBuildFailure (wrapWith { });
+        acked = wrapWith {
+          overrides."org.gnome.TextEditor".acknowledgedBroadGrants = [ "host" ];
+        };
+        narrowed = wrapWith {
+          overrides.gnome-text-editor.permissions = [
+            "--nofilesystem=host"
+            "--filesystem=xdg-documents"
+          ];
+        };
+        disabled = wrapWith { overrides."org.gnome.TextEditor".enable = false; };
+        r = fl.report (cfgWith { }) [ te ];
+      in
+      pkgs.runCommand "flatnix-lib-broad-grants-check" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        log=${f}/testBuildFailure.log
+        cat "$log"
+        grep -qF "(package name gnome-text-editor, app ID org.gnome.TextEditor) keeps the broad Flathub filesystem grant host," "$log"
+        grep -qF 'apps.gnome-text-editor.permissions = [ "--nofilesystem=host" ];' "$log"
+        grep -qF 'apps.gnome-text-editor.acknowledgedBroadGrants = [ "host" ];' "$log"
+        jq -e '.groups[0].appId == "org.gnome.TextEditor" and .groups[0].broadGrants == ["host"]' ${acked}/nix-support/flatnix-manifest.json
+        jq -e '.groups[0].broadGrants == []' ${narrowed}/nix-support/flatnix-manifest.json
+        # passed through: the original package, linked
+        test "$(readlink -f ${disabled})" = "$(readlink -f ${te})"
+        jq -e '.packages[0].decision == "error" and (.packages[0].reason | contains("acknowledgedBroadGrants = [ \"host\" ]"))' ${r}/report.json
+        jq -e '.packages[0].classified == "wrapped" and .packages[0].groups[0].broadGrants == ["host"]' ${r}/report.json
+        jq -e '.broadGrants == [{"package": "${te.name}", "pname": "gnome-text-editor", "appId": "org.gnome.TextEditor", "filesystems": ["host"]}]' ${r}/report.json
+        grep -q "org.gnome.TextEditor .*CHECK: not meaningfully sandboxed: host reaches" ${r}/report.txt
+        touch $out
+      '';
+
     module-overrides-by-appid =
       check "module-overrides-by-appid"
         (
@@ -3692,6 +4225,15 @@ let
           allowNixDaemon = true;
           nixPackage = pkgs.nix;
         };
+        # the daemon with the user's own trust: no proxy
+        oneInherit = fl.wrapCli {
+          name = "one-inherit";
+          package = tool;
+          programs = [ "tool" ];
+          allowNixDaemon = true;
+          nixDaemonTrust = "inherit";
+          nixPackage = pkgs.nix;
+        };
         electron = fl.wrapCli {
           name = "el";
           package = fakeElectronApp;
@@ -3705,6 +4247,13 @@ let
           name = "sh-only";
           protectHostExecuted = [ ".hg/hgrc" ];
         };
+        # hardening.ioUring = "deny" for a cli sandbox (the module passes
+        # the global or the entry's value as options.ioUring)
+        ioUringDeny = fl.wrapCli {
+          name = "iou";
+          package = tool;
+          options.ioUring = "deny";
+        };
         # portals: the session bus (filtered to the portals) and the
         # document portal, nothing else
         portals = fl.wrapCli {
@@ -3712,6 +4261,46 @@ let
           package = tool;
           portals = true;
         };
+        # Landlock per entry (cli.<name>.landlock reaches wrapCli as options)
+        llReq = fl.wrapCli {
+          name = "llreq";
+          package = tool;
+          network = true;
+          options.landlock = "require";
+        };
+        # the report section: the eval-time grants, then the CHECKs of the
+        # generic classifiers (docs/cli-sandbox.md 6.1)
+        report = fl.cliReport [
+          {
+            name = "a";
+            appId = "org.flatnix.cli.a";
+            package = "a-1";
+            grants = [ "network" ];
+            spec = {
+              name = "a";
+              permissions = [ "--talk-name=org.freedesktop.Flatpak" ];
+              allowUserNamespaces = false;
+              cli.binds = [
+                {
+                  src = "~/x";
+                  mode = "rw";
+                }
+              ];
+            };
+          }
+          {
+            name = "b";
+            appId = "org.flatnix.cli.b";
+            package = "(shell only)";
+            grants = [ "home ~/.var/cli/b" ];
+            spec = {
+              name = "b";
+              permissions = [ ];
+              allowUserNamespaces = false;
+              cli.binds = [ ];
+            };
+          }
+        ];
         # the default of protectHostExecuted (the one documented exception
         # to the no-per-tool-knowledge rule) reaches the profile as data
         hostExecutedJSON = builtins.toJSON (import ../cli-host-executed.nix);
@@ -3735,7 +4324,7 @@ let
         }
         ''
           set -x
-          for p in ${prof all} ${prof one} ${prof electron} ${prof electronUserns} ${prof shellOnly} ${prof portals}; do
+          for p in ${prof all} ${prof one} ${prof oneInherit} ${prof electron} ${prof electronUserns} ${prof shellOnly} ${prof portals} ${prof llReq} ${prof ioUringDeny}; do
             PYTHONPATH=${mkprofileLib} python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from flatnix_mkprofile.cli import main; sys.exit(main(sys.argv[2:]))' \
               ${mkprofileLib} check-profile --schema ${schema} "$p"
           done
@@ -3748,12 +4337,26 @@ let
           jq -e '.permissions.environment == {"FOO": "bar"} and .options.extraEnvPassthrough == ["MY_KEY"]' ${prof all}
           jq -e '.cli.project.readOnly == [".envrc"] and .cli.binds[0].dest == "~/.ssh/known_hosts" and .cli.sessionBus == false' ${prof all}
           jq -e '.options.a11yBus == false and .options.documentPortal == false' ${prof all}
+          jq -e '.options.landlock == "require"' ${prof llReq}
+          jq -e '.options.landlock == "auto"' ${prof all}
+          grep -q '^org.flatnix.cli.a  a-1  network, CHECK: host-escape grant: org.freedesktop.Flatpak=talk ' ${report}/report.txt
+          grep -q 'CHECK: writable home path: bind ~/x rw ' ${report}/report.txt
+          grep -qx 'org.flatnix.cli.b  (shell only)  home ~/.var/cli/b' ${report}/report.txt
+          cmp ${report}/report.txt ${report.txt}
+          jq -e '.schemaVersion == 1 and (.cli | map(.name)) == ["a", "b"] and .cli[1].grants == ["home ~/.var/cli/b"]' ${report}/report.json
+          jq -e '.options.ioUring == null' ${prof all}
+          jq -e '.options.ioUring == "deny"' ${prof ioUringDeny}
           jq -e '.cli.sessionBus == true and .options.documentPortal == true and .options.a11yBus == false' ${prof portals}
           jq -e '(.permissions.sessionBus // {}) == {} and (.permissions.systemBus // {}) == {} and (.permissions.context.sockets // []) == []' ${prof portals}
           jq -e '.cli.project.mode == "cwd" and .cli.project.rootMarkers == ["flake.nix"]' ${prof all}
           jq -e '.cli.project == {"mode": "cwd", "path": null, "rootMarkers": [], "readOnly": [], "readOnlyIfPresent": ${hostExecutedJSON}}' ${prof one}
           jq -e '.cli.project.readOnlyIfPresent == [".hg/hgrc"]' ${prof shellOnly}
           jq -e '.cli.nixDaemon and .cli.nixStore == "all" and (.command.path | map(test("-nix-")) | any)' ${prof one}
+          # the build-time probe: the pinned Nix runs the untrusted daemon
+          # proxy (docs/cli-sandbox.md 5.9)
+          jq -e '.cli.nixDaemonTrust == "untrusted" and .cli.nixDaemonProxy == "${lib.getBin pkgs.nix}/bin/nix"' ${prof one}
+          jq -e '.cli.nixDaemonTrust == "inherit" and (.cli | has("nixDaemonProxy") | not)' ${prof oneInherit}
+          jq -e '(.cli | has("nixDaemonTrust") | not) and (.cli | has("nixDaemonProxy") | not)' ${prof all}
           jq -e '.permissions.environment.ELECTRON_DISABLE_SANDBOX == "1"' ${prof electron}
           jq -e '.permissions.environment | has("ELECTRON_DISABLE_SANDBOX") | not' ${prof electronUserns}
           jq -e '.cli.userNamespaces' ${prof electronUserns}
@@ -4155,7 +4758,7 @@ let
         grep -q "(UNSANDBOXED desktop component with desktop entries fake-panel.desktop: Wayland layer-shell+window-management" ${r}/report.txt
         # one line per component
         [ "$(grep -c "desktop entries fake-panel.desktop" ${r}/report.txt)" = 1 ]
-        grep -q "^Unsandboxed: desktop components" ${r}/report.txt
+        grep -q "^CHECK: Unsandboxed: desktop components" ${r}/report.txt
         grep -q "^    fake-notifier-1.0  *D-Bus session service org.freedesktop.Notifications$" ${r}/report.txt
         grep -q "org.flatnix.fake-xdgwin .*(CHECK: unknown app sandboxed with the strict profile (no network, no bus names, no host files): grant permissions with apps.fake-xdgwin.permissions or exclude it)" ${r}/report.txt
         # an apps.* entry acknowledges it

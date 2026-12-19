@@ -57,17 +57,20 @@ Rules that hold for every profile:
 | `desktopFiles` | the desktop files that share the profile, primary first |
 | `alias` | the name of the generated `<appId>.desktop`, or null |
 | `layers` | the permission layers in the order they were applied, for example `flathub:<id>`, `strict`, `nix-overrides:<id>`, generated layers such as `nix-fhs:multiarch` and `nix-userns:pipewire` (apps with `allowUserNamespaces`: the PipeWire sockets withheld, [apps.md](apps.md#the-pipewire-socket-is-withheld)), `module:apps.<name>` |
-| `dropped` | everything the filters removed, as `{kind, value, reason}` |
+| `dropped` | everything the filters removed, as `{kind, value, reason}`; the entry of a dropped bus-name wildcard adds `kept`, the tray names it covered that stay granted, as `name=policy` |
 
 The builder never produces the method `heuristic`; the value is reserved.
 Heuristic and prefix matches, and desktop or metainfo ID hits that the
-package's program names do not corroborate, are only listed in
+package's program names and homepage do not corroborate, are only listed in
 `heuristicCandidates` (architecture.md §5.2).
 
 Examples of `dropped` entries: an `[Environment]` value pointing into
 `/app`, a refused `xdg-run/.flatpak` filesystem, a Flathub grant that lets
 the app run commands on the host (its reason starts with
-`host-escape grant`), a PipeWire socket grant withheld from an app with
+`host-escape grant`; a wildcard such as `org.kde.*=own` lists the tray
+names it leaves in `kept`, for example
+`["org.kde.StatusNotifierWatcher=talk", "org.kde.StatusNotifierItem-2-1=own", ...]`),
+a PipeWire socket grant withheld from an app with
 `allowUserNamespaces` (its reason starts with `withheld:`), a unit's `.wants` link, and host-loaded trees such as
 `share/fish`.
 
@@ -249,6 +252,10 @@ file `<name>.bpf` in it:
   flatnix-only flag `nsnomount` (`nsnomount.bpf`, `devel-nsnomount.bpf`):
   namespaces and `chroot` are allowed, mount syscalls are not.
 
+With `options.ioUring = "deny"` the launcher also opens
+`<filtersDir>/stacked/no-io-uring.bpf` and stacks it on that file (see
+[io_uring](#io_uring)).
+
 A missing file is fatal. The filters are generated for `flatpakInfo.arch`.
 The launcher does not check this; the modules and the library use matching
 `pkgs`.
@@ -293,6 +300,7 @@ Options marked [+] are flatnix additions with no Flatpak equivalent.
 | `x11` | `"flatpak"` when absent; the builder writes the effective policy | X11 policy (wayland-only.md 2): `flatpak`, `wayland-preferred` or `deny`; see [X11 policy](#x11-policy) |
 | `userNamespaces` | `false` (may be absent) | [+] allow user namespaces; see [User namespaces](#user-namespaces) |
 | `landlock` | `"auto"` | Landlock IPC scoping (wayland-only.md 3); see [Landlock](#landlock) |
+| `ioUring` | `"allow"` (absent when allow) | [+] `allow` or `deny`; see [io_uring](#io_uring) |
 | `dynamicLauncher` | `false` (absent when false) | [+] the session-bus proxy lets the app call `org.freedesktop.portal.DynamicLauncher`; see [DynamicLauncher](#dynamiclauncher) |
 | `runtimeOverrides` | `false` (may be absent) | experimental: merge permission override files at launch; see [Runtime overrides](#runtime-overrides) |
 | `spawn` | `"none"` (may be absent) | which Spawn requests this app's instances may make; see [Spawn](#spawn) |
@@ -314,7 +322,8 @@ It also sets `XCURSOR_PATH` (architecture.md 6.13).
 
 The builder writes the effective policy. By default that is
 `wayland-preferred`. It writes `flatpak` for an app whose X11 it kept
-because the app is an X11-only client without Wayland window code
+because the app is an X11-only client without Wayland window code, or
+because its environment or a wrapper forces an X11 backend
 (wayland-only.md 2.6).
 
 The launcher refuses a profile whose `context.sockets` contradicts the
@@ -341,6 +350,22 @@ never sets it on its own (see
   `SHARE_PIDS`) are refused with exit status 125.
 - The builder refuses it together with zypak.
 - The instance record's `seccomp` name records it.
+
+### io_uring
+
+`ioUring` comes from `security.flatnix.hardening.ioUring`, or the app's
+`apps.<name>.ioUring` or the CLI entry's `cli.<name>.ioUring`
+([security-tradeoffs.md 1.5](security-tradeoffs.md#15-io_uring-hardeningiouring)).
+With `deny`:
+
+- The launcher passes the Flatpak filter of [§6](#6-seccomp) and the
+  flatnix-only `stacked/no-io-uring.bpf` through two `--add-seccomp-fd`,
+  in that order, and no `--seccomp` (bwrap refuses the two options
+  together). `io_uring_setup`, `io_uring_enter` and `io_uring_register`
+  return `ENOSYS`; Flatpak's rules apply unchanged.
+- Spawn sub-sandboxes of the app get the same stacked filter.
+- A missing stacked filter is fatal, as a missing Flatpak filter is, and
+  `--check-profile` reports it.
 
 ### Landlock
 
@@ -417,6 +442,8 @@ Example:
 | `sessionBus` | bool | start the session-bus proxy (portals); `false` means no session bus at all |
 | `nixStore` | `closure`, `all` | `all` binds `/nix/store` read-only as a whole (exception to invariant I5) |
 | `nixDaemon` | bool | bind `/nix/var/nix/daemon-socket` and the files of `/etc/nix` that every user can read (each at its resolved target), set `NIX_REMOTE=daemon`; needs `nixStore = "all"` (cli-sandbox.md §5.9) |
+| `nixDaemonTrust` | `untrusted`, `inherit`, optional | with `nixDaemon`: how the tool reaches the daemon; absent means `inherit` (cli-sandbox.md §5.9) |
+| `nixDaemonProxy` | store path, optional | with `nixDaemon` and `nixDaemonTrust = "untrusted"`: the `nix` that runs the per-launch proxy `nix daemon --force-untrusted`, whose socket is bound at `/nix/var/nix/daemon-socket/socket` instead of the host's; set by the build only when that `nix` passed its check. Absent: the host's socket directory |
 | `userNamespaces` | bool | no `--disable-userns`, seccomp variant `userns` (exception to invariant I4) |
 | `inheritPath` | bool | keep the caller's `PATH` entries that are store directories and bind their closures |
 | `shell` | store path | `$SHELL` inside the sandbox |

@@ -213,6 +213,15 @@ Octave keep X11 this way. The report says:
 CHECK: X11 kept: <program> uses X11 (imports <symbol>) and has no Wayland client code
 ```
 
+An app also keeps its X11 when its own environment, its desktop entry's
+`Exec` line or a wrapper it runs sets a toolkit's backend variable to X11
+only (`SDL_VIDEODRIVER=x11`, `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`,
+`ELECTRON_OZONE_PLATFORM_HINT=x11`), whatever Wayland code it carries:
+
+```text
+CHECK: X11 kept: <wrapper> sets <NAME>=<value>, which selects X11 whatever Wayland code the app has
+```
+
 Every unclear case loses X11, so the policy fails closed. That includes
 Python apps, toolkits loaded at run time, an incomplete search, Java apps
 (nixpkgs' OpenJDK links GTK 3 into every JVM, and Temurin's wrapper puts
@@ -223,7 +232,7 @@ CHECK: X11 removed (wayland-preferred): no Wayland window code found, but no X11
 ```
 
 The detection never adds X11. A package that declares X11 and carries an
-X11-only client keeps it, as under Flatpak. To enforce the rule for such
+X11-only client or forces an X11 backend keeps it, as under Flatpak. To enforce the rule for such
 an app, set `apps.<name>.x11 = "wayland-preferred"` or `"deny"`. Apps
 without Wayland keep X11, and the report marks them `CHECK: X11 app`.
 
@@ -312,7 +321,7 @@ that listen on TCP, which neither mechanism blocks.
 | GPU, fonts, icons | the host's `/run/opengl-driver` and NixOS fontconfig; the icon themes from your profiles | GL extensions, runtime fonts |
 | themes | the host's GTK themes, `~/.themes`, `~/.icons`, toolkit configuration and the selected Qt theme plugins from your Nix profiles, read-only (`hostTheming`, [trade-off 6.1](security-tradeoffs.md#61-host-theming)) | theme extensions; your files only with a `--filesystem` grant |
 | runtime-directory guard | an extra refusal of `.flatpak`, `.flatpak-helper`, `.dbus-proxy` and `.flatnix` paths, even under `host` | none |
-| app ID | from metainfo and desktop IDs (corroborated by the package's program names) and an alias table, never guessed; unknown apps get the strict profile | the manifest, bound to the signed remote |
+| app ID | from metainfo and desktop IDs (corroborated by the package's program names or homepage) and an alias table, never guessed; unknown apps get the strict profile | the manifest, bound to the signed remote |
 | Flathub grants of well-known host-run locations (the Flatpak and systemd bus names, container sockets, writes to autostart, systemd user units, shell start-up files) | not applied unless you grant them per app; Flathub's other grants are applied, including ones a host program may load code from ([Sharing data with unsandboxed programs](configuration.md#sharing-data-with-unsandboxed-programs)) | applied |
 | `flatpak override` and Flatseal files | their restrictions apply, their grants do not; a broken or unreadable file stops the launch | both apply; a broken file stops the launch, an unreadable one is ignored |
 | systemd scope | `app-flatnix-<appId>-<id>.scope`, and none inside a `.service` | `app-flatpak-...` |
@@ -492,7 +501,10 @@ A Flathub-matched app and the installed Flatpak of the same app share
 `~/.var/app/<appId>` and the per-app runtime directories. This is
 intended: they have the same identity. An app ID that only the package
 claims (no corroborated Flathub match, no `appId` setting) is refused
-while such a Flatpak is installed.
+while such a Flatpak is installed. When a Flathub match or an `appId`
+setting shares an installed Flatpak's ID, each launch, `flatnix-run
+--show-permissions` and `flatnix info` print one warning on stderr that
+names the installation and what the two share.
 [Trade-off 4.5](security-tradeoffs.md#45-sharing-varappid-with-a-real-flatpak-of-the-same-id)
 has the entry.
 
@@ -500,15 +512,20 @@ has the entry.
 
 An app may own, and so talk to, `<appId>.*` on the session bus. flatnix
 never takes such an ID in the `org.freedesktop`, `org.a11y`, `org.mpris`,
-`org.gtk` or `org.flatnix` namespaces, or above a Flathub ID. The launch
-is refused while another program owns a bus name below the ID, or while
-the session bus would start a host program for a name below it
+`org.gtk` or `org.flatnix` namespaces, above a Flathub ID, or at or below
+a desktop shell's or compositor's bus name (`org.gnome.Shell`,
+`org.kde.KWin`, `org.kde.plasmashell` and the rest of
+`lib/data/escape-bus-names.json`). The launch is refused while another
+program owns a bus name below the ID, or while the session bus would
+start a host program for a name below it. The launcher reads the bus's
+own service directories for that (`session.conf` and what it includes),
+and a name it cannot find a readable service file for is refused too. A
+session bus that does not answer these questions stops the launch
 ([architecture.md §5.2](architecture.md#52-app-id-resolution-per-group)).
 
 Not covered:
 
-- a service that starts after the app, or whose D-Bus service file is
-  outside `$XDG_DATA_HOME`, `$XDG_DATA_DIRS` and the system profile;
+- a service outside that list that starts after the app;
 - two unmatched packages with the same `pname`, which get the same
   `org.flatnix.<pname>` ID and share its data and portal permissions.
 
@@ -689,14 +706,14 @@ Abbreviations in the Evidence column:
 | Feature | Flatpak | flatnix | Detail | Evidence |
 |---|---|---|---|---|
 | remotes | OSTree remotes | BY DESIGN via Nix | Substituters, flake inputs. flatnix contacts Flathub only when the database is refreshed. | `db/README.md` |
-| install, uninstall | `flatpak install` | BY DESIGN via Nix, partial coverage | Only `environment.systemPackages`, `users.users.*.packages` and `home.packages`. `programs.*.package` needs `wrapPackage`. Imperative `nix profile`, `nix run`, `nix shell` and `nix-env` are not wrapped. | `modules/wrap.nix:278`; [trade-off 5.5](security-tradeoffs.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix) |
+| install, uninstall | `flatpak install` | BY DESIGN via Nix, partial coverage | Only `environment.systemPackages`, `users.users.*.packages` and `home.packages`. Store-path uses of a package outside these lists need `wrapPackage` (evaluation warnings name the ones flatnix sees). Imperative `nix profile`, `nix run`, `nix shell` and `nix-env` are not wrapped; `flatnix check` lists the copies that shadow a sandboxed app. | `modules/wrap.nix:278`; [trade-off 5.5](security-tradeoffs.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix) |
 | `uninstall --delete-data` | removes `~/.var/app/<appId>` | MISSING | | |
 | `--unused`, `pin`, `mask` | yes | BY DESIGN via Nix | Garbage collection, GC roots, pinning a nixpkgs version. | |
 | update one app | `flatpak update <ref>` | MISSING (Nix limitation) | Apps update with nixpkgs. | |
 | permission diff on update | "New permissions ... Proceed?" | PARTIAL | Upstream, the weekly database pull request lists changed apps for review. For users, activation lists the sandboxes a new generation widens or narrows, `flatnix-permissions-diff` compares any two generations, and an optional evaluation-time baseline (`permissionChanges.baseline`) warns or fails on Flathub permission changes. There is no interactive prompt. | `launcher/src/permdiff.rs`; [updates.md §2](updates.md#2-permission-changes-between-generations); `FP:app/flatpak-cli-transaction.c:1264,1522` |
 | rollback | `update --commit` per ref | BETTER (atomic) | NixOS and Home Manager generations roll back apps, wrappers and the database together. | |
 | payload signatures | GPG on commits and summary | BY DESIGN via Nix | narinfo signatures, `trusted-public-keys`. | [Binary cache](../README.md#binary-cache) |
-| integrity of the Flathub database | not applicable | PARTIAL | Subsummaries are checked against their sha256. `summary.idx.sig` is not GPG-verified. AppStream objects are not checked against their checksum. A person reviews each refresh pull request. | `db/scrape.py:258-328`; [db/README.md](../db/README.md#what-is-verified-and-what-is-not); [trade-off 4.1](security-tradeoffs.md#41-the-flathub-database-trust-model) |
+| integrity of the Flathub database | not applicable | PARTIAL | `summary.idx` is verified against its signature and Flathub's pinned key (`db/flathub.gpg`), and subsummaries against their sha256 in it. AppStream objects are not checked against their checksum. A person reviews each refresh pull request. | `db/scrape.py` (`verify_signature`, `load_subsummary`); [db/README.md](../db/README.md#what-is-verified-and-what-is-not); [trade-off 4.1](security-tradeoffs.md#41-the-flathub-database-trust-model) |
 | freshness | live | PARTIAL | A weekly reviewed snapshot. The report shows its generation date, and evaluation warns when it is more than `databaseMaxAgeDays` (90) days older than nixpkgs. | `modules/wrap.nix` `databaseAgeWith`; [updates.md §1](updates.md#1-database-age) |
 | EOL, eol-rebase | warns, rebases, migrates `~/.var/app` data | EXACT (migration), DIFFERENT (notices, which ID) | A package that ships the old ID keeps it; a package that ships the new ID and declares the old one is a rename (`docs/updates.md` §3). The report shows EOL and rename notices, and on a rename `~/.var/app/<old>` is moved and symlinked at launch. An installed Flatpak of the old ID is left alone. | `launcher/src/run/appdata.rs`; `FP:common/flatpak-run.c:3436-3512` |
 | verified and FLOSS flags | shown by software centres | PARTIAL | Stored, unused. | `db/scrape.py:583` |
