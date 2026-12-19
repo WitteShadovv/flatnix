@@ -113,6 +113,8 @@ let
     );
 
   wrapCfg = {
+    # build errors and the report name per-app settings by this option
+    origin.apps = "security.flatnix.apps";
     inherit chromiumSandbox;
     zypak = cfg.zypakPackage;
     overrides =
@@ -155,9 +157,11 @@ let
   # output of the wrapper (lib/wrapPackage.nix), so no re-selection here.
   wrap = flatnixLib.mkWrapFn wrapCfg;
 
-  # Spawn availability and default access for the report only
-  # (`spawn.available`/`status`/`defaultAccess`, docs/spawn.md 2.4, 5.1);
-  # not part of wrapCfg's profile inputs, so it never changes a wrapper.
+  # Spawn availability and default access (`spawn.available`/`status`/
+  # `defaultAccess`, docs/spawn.md 2.4, 5.1) and whether the `flatpak` shim
+  # serves flatnix apps (`flatpakShim.active`, docs/security-tradeoffs.md
+  # 3.1), for the report only; not part of wrapCfg's profile inputs, so they
+  # never change a wrapper.
   reportCfg =
     wrapCfg
     // lib.optionalAttrs (cfg.spawn ? available) {
@@ -167,6 +171,11 @@ let
     }
     // lib.optionalAttrs (reportHost != null) {
       host = reportHost;
+    }
+    // lib.optionalAttrs (cfg.flatpakShim ? active) {
+      flatpakShim = {
+        inherit (cfg.flatpakShim) active;
+      };
     }
     // {
       # docs/updates.md 1 (reproducible: no current time)

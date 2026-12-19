@@ -246,7 +246,8 @@ the fields of each entry.
 - **Default.** Dropped. The wrapper's manifest
   (`nix-support/flatnix-manifest.json`) lists them as
   `escapeGrantsDropped`, and the report marks the app `CHECK`. The tray
-  names kept are listed as `escapeTrayNamesKept`, with their own `CHECK`.
+  names kept are listed as `escapeTrayNamesKept`, with their own `CHECK`,
+  and in the profile as `kept` of the wildcard's `match.dropped` entry.
 - **Who is affected.** Counted on the database when the rules were added:
   82 apps lose a grant to the desktop-shell and compositor bus names and
   the main list of writable locations, and 60 more to the second list
@@ -364,6 +365,13 @@ the fields of each entry.
   way round. Permissions granted through portals to one apply to the
   other. The restrictions of Flatpak's override files for the ID apply to
   both. The document portal answers from the Flatpak's metadata (6.4).
+  While the `flatpak` shim is off (3.5), the autostart entries and
+  launchers that the portals write for the flatnix app start the Flatpak
+  instead, with the Flatpak's permissions and the command and arguments
+  the flatnix app chose. Those permissions can include grants that flatnix
+  withholds (4.3). The shim binds these lines to the flatnix app; one
+  installation per app, or another ID, removes the route, as it removes
+  the shared data directory.
 - **Default.** Shared for Flathub-matched apps and for an explicit `appId`
   that a Flatpak also uses. Each launch, `flatnix-run --show-permissions`,
   `--file-access` and `flatnix info` (and `flatpak info` through the shim)
@@ -381,7 +389,9 @@ the fields of each entry.
   refusal and the warning are in `launcher/src/run/mod.rs`. Check:
   `vm-strict` ("an app ID of an installed Flatpak is refused"; "a
   Flathub-matched app next to an installed Flatpak of the same ID": it
-  starts, uses the shared `~/.var/app/<id>` and warns once). Unit tests:
+  starts, uses the shared `~/.var/app/<id>` and warns once).
+  `eval-flatpak-shim` checks the build warning that names DynamicLauncher
+  apps while the shim is off. Unit tests:
   `launcher/tests/run_refusals_cli.rs`, `run_info_cli.rs` and
   `shim_cli.rs`. Open item in [`TODO.md`](../../TODO.md): an isolation
   switch.

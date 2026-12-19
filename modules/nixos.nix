@@ -84,6 +84,9 @@ let
     realFlatpak = if flatpakEnabled then "${config.services.flatpak.package}/bin/flatpak" else null;
     indexes = [ "/etc/flatnix/apps.json" ];
   };
+  # apps that opt into DynamicLauncher: their launchers need the shim
+  # (docs/security-tradeoffs.md 3.1, 3.5)
+  dlApps = shimWiring.dynamicLauncherApps cfg.apps;
   # flatnix-migrate and the `flatnix` command (below)
   migratePackage = appIndex.migrate [ "/etc/flatnix/apps.json" ];
   commandPackage = appIndex.command {
@@ -697,6 +700,36 @@ in
         '';
     }
 
+    # Wrappers made with the library (flatnix.lib.wrapPackage) run sandboxed
+    # without the module; say what the module would add (docs/configuration.md,
+    # "Using the library without the modules"). Not on the `apply` path: reads the final list.
+    (mkIf (!cfg.enable) {
+      warnings =
+        let
+          libWrappers = lib.filter (
+            p: lib.isDerivation p && (p.flatnixWrapped or false) && !(p ? flatnixCli)
+          ) config.environment.systemPackages;
+        in
+        lib.optional (libWrappers != [ ]) (
+          ''
+            security.flatnix: environment.systemPackages holds flatnix wrappers made
+            with the library (${lib.concatMapStringsSep ", " lib.getName libWrappers}), but
+            `security.flatnix.enable` is false. They run sandboxed, without what the
+            module adds:
+          ''
+          + lib.optionalString (!(hmEnabled || cliEnabled)) ''
+            - /etc/flatnix/host.json (the launcher computes the host closures with
+              nix-store at each user's first launch instead)
+          ''
+          + ''
+            - Spawn for flatnix apps, the `flatpak` shim and flatnix-migrate
+            - the permission changes on activation
+            - the sandboxing of the other GUI packages
+            Set `security.flatnix.enable = true` for those.
+          ''
+        );
+    })
+
     (mkIf cfg.enable {
       environment.systemPackages = cfg.extraPackagesToWrap ++ [ glue.permissionsDiffTool ];
 
@@ -730,7 +763,8 @@ in
             Spawn for flatnix apps, which is ${cfg.spawn.status} (zypak starts
             Chromium's child processes through the org.freedesktop.portal.Flatpak
             Spawn portal). With `services.flatpak.enable` Spawn needs
-            `security.flatnix.spawn.interceptFlatpakPortal = true` (docs/spawn.md 2.4).
+            `security.flatnix.spawn.interceptFlatpakPortal = true` (see "Mode A
+            next to a system Flatpak" in docs/spawn.md).
           '';
         }
         {
@@ -1042,7 +1076,23 @@ in
       };
     })
     (mkIf (cfg.enable && flatpakEnabled && shimAsked == null) {
-      warnings = [ (shimWiring.offWarning "services.flatpak.enable is on.") ];
+      warnings = [
+        (shimWiring.offWarningWith {
+          why = "services.flatpak.enable is on.";
+          inherit dlApps;
+        })
+      ];
+    })
+    # an explicit `false` silences the warning above, but not for apps whose
+    # launchers need the shim (with or without Flatpak)
+    (mkIf (cfg.enable && shimAsked == false && dlApps != [ ]) {
+      warnings = [
+        (shimWiring.dynamicLauncherWarning {
+          inherit dlApps;
+          why = "security.flatnix.flatpakShim.enable = false";
+          fix = "security.flatnix.flatpakShim.enable = true;";
+        })
+      ];
     })
 
     # Home Manager's NixOS module present: inject the HM module. It reads its

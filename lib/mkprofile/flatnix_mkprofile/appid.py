@@ -254,6 +254,15 @@ class Database:
         ids = set(self.perms) | set(self.index.get("apps") or {})
         return any(k.startswith(pre) for k in ids)
 
+    def flathub_id_below(self, app_id):
+        """The first (sorted) Flathub app ID below `app_id`, or None
+        (covers_flathub_id)."""
+        if not app_id:
+            return None
+        pre = app_id + "."
+        ids = set(self.perms) | set(self.index.get("apps") or {})
+        return min((k for k in ids if k.startswith(pre)), default=None)
+
     def known_flathub_id(self, app_id):
         """True if `app_id` is (or was) a Flathub app ID or one of the
         desktop/metainfo IDs a Flathub app ships."""
@@ -418,17 +427,63 @@ def own_id_variants(db, app_id, own_ids):
     return out
 
 
+def own_id_refusal(db, c):
+    """Why step 6a refuses the valid own ID `c` that is no Flathub app's ID,
+    or None: it lies in a reserved bus-name namespace, covers or lies below
+    a desktop shell's bus name (escape_bus_name), or lies above a Flathub
+    app's ID. The app then runs under another ID, and a program that
+    registers `c` on the session bus cannot start (the report's CHECK)."""
+    ns = reserved_namespace(c)
+    if ns:
+        return f"reserved bus-name namespace {ns}"
+    shell = escape_bus_name(c)
+    if shell:
+        return f"covers or lies below the desktop shell's bus name {shell}"
+    below = db.flathub_id_below(c)
+    if below:
+        return f"above the Flathub app ID {below}"
+    return None
+
+
+def other_declared_ids(db, app_id, declared, variants):
+    """The IDs among `declared` (the package's metainfo <id>s and its
+    primary desktop ID) that differ from `app_id` in more than case and that
+    the implicit --own=<appId>.* does not cover, for a Flathub match or an
+    explicit appId. A GApplication or KDBusService program registers its
+    own ID at start and exits when the proxy refuses it. None of them is
+    granted: a package can declare any ID, and only own_id_variants ties
+    the name to the app ID (architecture.md 5.2). The report names them
+    with the exact grant, so only IDs a user could grant are listed: valid
+    IDs that are no other Flathub app's, outside the reserved namespaces
+    and the desktop shells' names."""
+    out = []
+    for c in declared:
+        c = strip_desktop(c)
+        if c in out or c in variants or c == app_id or c.startswith(app_id + "."):
+            continue
+        if c.lower() == app_id.lower() or not is_valid_app_id(c):
+            continue
+        tied = db.lookup(c, "metainfo") == app_id or db.lookup(c, "desktop") == app_id
+        if (db.known_flathub_id(c) and not tied) or reserved_namespace(c) or escape_bus_name(c):
+            continue
+        out.append(c)
+    return out
+
+
 def resolve(db, *, metainfo_cands, desktop_ids, **kw):
-    """`_resolve` plus `ownIdVariants`: the package's own IDs that differ
-    from the resolved app ID only in case (own_id_variants), for a Flathub
-    match or an explicit appId; [] for an ID the package chose itself or a
-    synthesized one."""
+    """`_resolve` plus, for a Flathub match or an explicit appId,
+    `ownIdVariants`: the package's own IDs that differ from the resolved app
+    ID only in case (own_id_variants), and `otherDeclaredIds`: its metainfo
+    and primary desktop IDs that differ in more (other_declared_ids); both
+    [] for an ID the package chose itself or a synthesized one.
+    `desktop_ids` lists the primary desktop file first."""
     res = _resolve(db, metainfo_cands=metainfo_cands, desktop_ids=desktop_ids, **kw)
     own = [c for k, c in metainfo_cands if k != "replaces"] + list(desktop_ids)
-    res["ownIdVariants"] = (
-        own_id_variants(db, res["appId"], own)
-        if res["method"] not in ("own-id", "synthesized")
-        else []
+    chosen = res["method"] not in ("own-id", "synthesized")
+    res["ownIdVariants"] = own_id_variants(db, res["appId"], own) if chosen else []
+    declared = [c for k, c in metainfo_cands if k == "metainfo"] + list(desktop_ids[:1])
+    res["otherDeclaredIds"] = (
+        other_declared_ids(db, res["appId"], declared, res["ownIdVariants"]) if chosen else []
     )
     return res
 
@@ -493,7 +548,7 @@ def _resolve(
 
     # step 1
     if override_id:
-        found, eol = (override_id, None) if db.has(override_id) else (None, None)
+        found, _eol = (override_id, None) if db.has(override_id) else (None, None)
         res.update(appId=override_id, method="override", matched=found is not None)
         return res
     # step 2
@@ -551,11 +606,15 @@ def _resolve(
     # desktop shell's bus name (escape_bus_name): the app may own <id>.*
     # on the session bus. The launch-time check (launcher run/mod.rs) only
     # sees a shell that runs at that moment.
+    # A refused ID is recorded once (refusedOwnIds): the program still
+    # registers it, and the report says so (own_id_refusal).
     def own_id_ok(c):
         if not is_valid_app_id(c) or db.known_flathub_id(c):
             return False
-        if reserved_namespace(c) or escape_bus_name(c) or db.covers_flathub_id(c):
-            res.setdefault("refusedOwnIds", []).append(c)
+        if own_id_refusal(db, c):
+            refused = res.setdefault("refusedOwnIds", [])
+            if c not in refused:
+                refused.append(c)
             return False
         return True
 

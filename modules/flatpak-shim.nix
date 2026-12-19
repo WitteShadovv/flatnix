@@ -63,34 +63,91 @@ rec {
           --add-flags "--flatnix-config=$out/share/flatnix-shim/config.json --"
       '';
 
-  # The warning when the shim is off because of a (host) Flatpak and no
-  # choice was made. `why` ends the first sentence.
-  offWarning = why: ''
-    security.flatnix: the `flatpak` shim for flatnix apps is OFF: ${why}
-    Portals write `flatpak run --command=<cmd> <app id> <args>` command lines
-    for apps; without the shim they reach the real Flatpak, which does not
-    have flatnix apps:
-      - Background portal: flatnix apps that ask to be started at login
-        (RequestBackground with autostart) are not started;
-      - DynamicLauncher portal: launchers that flatnix apps install (web
-        apps, shortcuts) do not start;
-      - `flatpak run <flatnix app id>` in scripts;
-      - an installed Flatpak app of the same ID runs instead, and the
-        real Flatpak runs these lines without the shim's checks (a line
-        runs only for the app of its entry, never with
-        `--file-forwarding`).
-    `flatpak ps`, `flatpak kill` and the portal's background monitor are
-    unaffected (the real flatpak sees flatnix instances).
-    To turn the shim on, set
-      security.flatnix.flatpakShim.enable = true;
-    It then comes first in PATH as `flatpak`: `flatpak run` of a flatnix
-    app id starts the flatnix app, a line the portals wrote runs only for
-    the app it was written for, and every other call reaches the real
-    flatpak with its arguments unchanged.
-    To keep it off and silence this warning, set
-      security.flatnix.flatpakShim.enable = false;
-    See docs/desktop-integration.md, "Background apps, autostart and launchers".
+  # `apps.<name>` entries that opt into the DynamicLauncher portal (and
+  # are not disabled), as `apps.<name>` strings for warnings.
+  dynamicLauncherApps =
+    apps:
+    map (n: "apps.${lib.strings.escapeNixIdentifier n}") (
+      lib.attrNames (lib.filterAttrs (_: a: (a.enable or true) && (a.dynamicLauncher or false)) apps)
+    );
+
+  # What the launchers of `dlApps` (dynamicLauncherApps) do while the shim
+  # does not serve them (docs/security-tradeoffs.md 3.1, 3.5, 4.5).
+  dynamicLauncherLines = dlApps: ''
+    These apps have dynamicLauncher = true: ${lib.concatStringsSep ", " dlApps}.
+    The launchers they install do not start, or start an installed Flatpak
+    app of the same ID with that app's permissions, running the command and
+    arguments the flatnix app chose.
   '';
+
+  # The warning when the shim is off because of a (host) Flatpak and no
+  # choice was made. `why` ends the first sentence; `dlApps`
+  # (dynamicLauncherApps) adds what that means for the apps that opted in.
+  offWarning = why: offWarningWith { inherit why; };
+  offWarningWith =
+    {
+      why,
+      dlApps ? [ ],
+    }:
+    ''
+      security.flatnix: the `flatpak` shim for flatnix apps is OFF: ${why}
+      Portals write `flatpak run --command=<cmd> <app id> <args>` command lines
+      for apps; without the shim they reach the real Flatpak, which does not
+      have flatnix apps:
+        - Background portal: flatnix apps that ask to be started at login
+          (RequestBackground with autostart) are not started;
+        - DynamicLauncher portal: launchers that flatnix apps install (web
+          apps, shortcuts) do not start;
+        - `flatpak run <flatnix app id>` in scripts;
+        - an installed Flatpak app of the same ID runs instead, and the
+          real Flatpak runs these lines without the shim's checks (a line
+          runs only for the app of its entry, never with
+          `--file-forwarding`).
+    ''
+    + lib.optionalString (dlApps != [ ]) (dynamicLauncherLines dlApps)
+    + ''
+      `flatpak ps`, `flatpak kill` and the portal's background monitor are
+      unaffected (the real flatpak sees flatnix instances).
+      To turn the shim on, set
+        security.flatnix.flatpakShim.enable = true;
+      It then comes first in PATH as `flatpak`: `flatpak run` of a flatnix
+      app id starts the flatnix app, a line the portals wrote runs only for
+      the app it was written for, and every other call reaches the real
+      flatpak with its arguments unchanged.
+      To keep it off and silence this warning, set
+        security.flatnix.flatpakShim.enable = false;
+    ''
+    + lib.optionalString (dlApps != [ ]) ''
+      and remove dynamicLauncher from these apps.
+    ''
+    + ''
+      See docs/desktop-integration.md, "Background apps, autostart and launchers".
+    '';
+
+  # The warning when apps opt into DynamicLauncher while the shim is off by
+  # choice (`why`: where that choice is) or not installed for them. Nothing
+  # then serves the lines their launchers run.
+  dynamicLauncherWarning =
+    {
+      dlApps,
+      why,
+      fix,
+    }:
+    ''
+      security.flatnix: DynamicLauncher launchers of flatnix apps cannot start
+      them: the `flatpak` shim is off
+        (${why}).
+      Launchers that apps install through the DynamicLauncher portal run
+      `flatpak run --command=<cmd> <app id> <args>`, which without the shim
+      reaches the real flatpak, or none.
+    ''
+    + dynamicLauncherLines dlApps
+    + ''
+      To serve them, set
+        ${fix}
+      or remove dynamicLauncher from these apps.
+      See docs/security-tradeoffs.md, 3.1 and 3.5.
+    '';
 
   # Standalone Home Manager, after installPackages (the shim is then in the
   # profile). `yieldWarning` (`flatpakShim.enable = null`, the shim in

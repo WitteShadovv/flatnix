@@ -27,7 +27,9 @@
 #         --own-name grant makes it work without opening anything else.
 #   self-test  Mutations of flatnix's argv (no implicit own of the app ID,
 #         an implicit org.kde.* grant, a talk grant turned into own) must
-#         each fail the argv and live comparisons.
+#         each fail the argv and live comparisons, and a grant dropped as a
+#         host escape that reaches no service of ESCAPE_REFERENCE must fail
+#         the argv comparison.
 #
 #   python3 -I -B tests/proxy_parity.py --mkprofile <lib/flatnix-mkprofile> \
 #       --db <db dir> --launcher <flatnix-run> --profile <wrapper profile> \
@@ -119,7 +121,6 @@ DYNAMIC_LAUNCHER_DOC = (
     "docs/security-tradeoffs/03-portals-and-process-creation.md#31-dynamiclauncher-is-opt-in"
 )
 ESCAPE_DOC = "docs/security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub"  # noqa: E501
-SHARED_CONNECTION_DOC = "docs/security-tradeoffs/04-identity-permissions-and-data.md#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed"  # noqa: E501
 
 # Differences flatnix makes on purpose. Every difference the check finds
 # must be one of these; the doc anchor says why it is there.
@@ -133,7 +134,10 @@ ALLOWED = {
     "spawn-call-rule": SPAWN_ACCESS_DOC,
     "spawn-grant-lowered": SPAWN_ACCESS_DOC,
     "spawn-app-id-refused": SPAWN_ACCESS_DOC,
-    "shared-connection-narrowed": SHARED_CONNECTION_DOC,
+    "shared-connection-narrowed": (
+        "docs/security-tradeoffs.md"
+        "#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed"
+    ),
 }
 
 A11Y_FIXED = [
@@ -154,6 +158,28 @@ A11Y_FIXED = [
 WELL_KNOWN = re.compile(r"[A-Za-z_-][A-Za-z0-9_-]*(\.[A-Za-z_-][A-Za-z0-9_-]*)+")
 
 POLICY_RANK = {"none": 0, "see": 1, "talk": 2, "own": 3}
+
+# The host services whose grants flatnix does not take from Flathub, as
+# docs/architecture.md 5.3 lists them (docs/security-tradeoffs.md 4.3).
+# Written here and not read from mkprofile (lib/data/escape-bus-names.json):
+# a grant that mkprofile drops as a host escape but that reaches none of
+# these is a difference from Flatpak that no document explains, and fails.
+ESCAPE_REFERENCE = (
+    "org.freedesktop.Flatpak",
+    "org.freedesktop.systemd1",
+    "org.gnome.Shell",
+    "org.gnome.Mutter.RemoteDesktop",
+    "org.kde.KWin",
+    "org.kde.kwin",
+    "org.kde.plasmashell",
+    "org.Cinnamon",
+    "org.cinnamon.Muffin.RemoteDesktop",
+    "org.kde.klauncher5",
+    "org.kde.klauncher6",
+    "org.kde.krunner",
+)
+# The sockets that remove the proxy (an unfiltered bus).
+ESCAPE_SOCKETS = ("session-bus", "system-bus")
 
 # The tray names that flatnix keeps from a dropped escape wildcard which
 # covers them (security-tradeoffs.md 4.3): KDE's StatusNotifierItem names of
@@ -325,6 +351,16 @@ def name_covers(granted, target):
     return granted == target
 
 
+def reaches_escape(granted):
+    """Whether the grant `granted` reaches a service of ESCAPE_REFERENCE:
+    it covers the name, or names a connection below it (whose owner also
+    serves the service's interfaces, docs/architecture.md 5.3)."""
+    pre = granted[:-2] if granted.endswith(".*") else granted
+    return any(
+        name_covers(granted, n) or pre == n or pre.startswith(n + ".") for n in ESCAPE_REFERENCE
+    )
+
+
 def bus_rule_name(rule):
     """(flag, name) of a --see/--talk/--own rule, else None."""
     for flag in ("--see=", "--talk=", "--own="):
@@ -378,7 +414,7 @@ def tray_rules(granted, policy):
     ]
 
 
-def compare(app_id, ref, got, dropped):
+def compare(_app_id, ref, got, dropped):
     """Differences between Flatpak's argv `ref` and flatnix's `got` for one
     app, each (kind, bus, detail); kind is a key of ALLOWED or "UNEXPECTED".
     `ref` is Flatpak's argv for the entry without the sockets flatnix
@@ -420,7 +456,7 @@ def compare(app_id, ref, got, dropped):
             if bus != "session" or not fn or fn[0] not in ("talk", "own"):
                 continue
             lowered = f"--see={fn[1]}"
-            if fn[1] in dropped_names:
+            if fn[1] in dropped_names and reaches_escape(fn[1]):
                 missing.remove(m)
                 out.append(("escape-grant", bus, m))
                 for t in tray_rules(fn[1], fn[0]):
@@ -479,6 +515,9 @@ def run_argv_tier(args, launcher, ctxmod, db):
         # bus; compare with Flatpak's argv for the entry without the socket
         _, socks = escape_drops(dropped)
         socks = {s for s in socks if ref_socket(e, s)}
+        for s in sorted(socks - set(ESCAPE_SOCKETS)):
+            diffs.append(("UNEXPECTED", "-", f"--socket={s} dropped as a host escape"))
+        socks &= set(ESCAPE_SOCKETS)
         for s in sorted(socks):
             diffs.append(
                 ("escape-socket", s.split("-")[0], f"--socket={s} not taken: the bus is filtered")
@@ -814,9 +853,9 @@ MUTATIONS = {
         "session": [r for r in b["session"] if r != f"--own={app_id}.*"],
     },
     # an implicit org.kde.* grant (what a tray "fix" in the proxy would be)
-    "implicit-org-kde": lambda app_id, b: {**b, "session": b["session"] + ["--own=org.kde.*"]},
+    "implicit-org-kde": lambda _app_id, b: {**b, "session": b["session"] + ["--own=org.kde.*"]},
     # talk grants become own
-    "talk-as-own": lambda app_id, b: {
+    "talk-as-own": lambda _app_id, b: {
         **b,
         "session": [r.replace("--talk=", "--own=", 1) for r in b["session"]],
     },
@@ -932,6 +971,38 @@ def main():
             log(f"# self-test {mname}: caught in {caught}/{changed} apps it changes")
             if changed == 0 or caught < changed:
                 fails.append(f"self-test: mutation {mname} caught in {caught}/{changed} apps")
+
+        # self-test: a grant dropped as a host escape although it reaches no
+        # documented host-escape service (an escape filter that grew too
+        # broad) must fail the argv comparison
+        changed = caught = 0
+        for (app_id, _arch), ref, got, dropped in sample:
+            if not isinstance(ref.get("session"), list) or not isinstance(got.get("session"), list):
+                continue
+            # a grant Flatpak gives too, so that dropping it is a difference
+            grants = [
+                r
+                for r in got["session"]
+                if r in ref["session"]
+                and (bus_rule_name(r) or ("",))[0] in ("talk", "own")
+                and not r.startswith(f"--own={app_id}.")
+                and not r.startswith(f"--own=org.mpris.MediaPlayer2.{app_id}.")
+                and not reaches_escape(bus_rule_name(r)[1])
+            ]
+            if not grants:
+                continue
+            changed += 1
+            m = {**got, "session": [r for r in got["session"] if r != grants[0]]}
+            fake = {
+                "kind": "bus-name",
+                "value": bus_rule_name(grants[0])[1] + "=" + bus_rule_name(grants[0])[0],
+                "reason": "host-escape grant not taken from the Flathub database (self-test)",
+            }
+            if any(k == "UNEXPECTED" for k, _, _ in compare(app_id, ref, m, dropped + [fake])):
+                caught += 1
+        log(f"# self-test escape-overdrop: caught in {caught}/{changed} apps it changes")
+        if changed == 0 or caught < changed:
+            fails.append(f"self-test: mutation escape-overdrop caught in {caught}/{changed} apps")
 
         if not args.no_live and not proton:
             fails.append(

@@ -4,10 +4,10 @@
 // LGPL-2.1-or-later; distributed here under GPL-3.0-or-later as permitted
 // by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
 //
-// flatnix-run: assemble and exec the bwrap sandbox for one profile, in the
-// order of Flatpak's flatpak_run_app() (common/flatpak-run.c,
-// Copyright © 2014-2019 Red Hat, Inc) as adapted by
-// docs/architecture.md 6.3 (sections A-P below).
+//! flatnix-run: assemble and exec the bwrap sandbox for one profile, in the
+//! order of Flatpak's flatpak_run_app() (common/flatpak-run.c,
+//! Copyright © 2014-2019 Red Hat, Inc) as adapted by
+//! docs/architecture.md 6.3 (sections A-P below).
 
 pub mod appdata;
 pub mod busconf;
@@ -676,6 +676,24 @@ fn check_extra_bind(src: &str, dest: &str, mode: &str, h: &Host, closure: &BTree
     Ok(())
 }
 
+/// [+] The host's D-Bus interface directories, where xdg-desktop-portal
+/// installs its interface files: `$XDG_DATA_DIRS` and the NixOS system
+/// profile, each with `dbus-1/interfaces` (proxy::host_portal_interfaces).
+fn portal_interface_dirs() -> Vec<String> {
+    let xdd = std::env::var("XDG_DATA_DIRS")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let mut dirs: Vec<String> = Vec::new();
+    for d in xdd.split(':').chain(std::iter::once("/run/current-system/sw/share")) {
+        let s = format!("{}/dbus-1/interfaces", d.trim_end_matches('/'));
+        if d.starts_with('/') && !dirs.contains(&s) {
+            dirs.push(s);
+        }
+    }
+    dirs
+}
+
 /// [+] realpath of the user's runtime override directory, if it exists.
 fn user_overrides_real(h: &Host) -> Option<String> {
     util::realpath(&format!("{}/flatnix/overrides", h.data_home))
@@ -754,7 +772,7 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
     // refuses the launch
     // protectHostExecuted also below the root, one level (cli.rs below_root)
     let host_executed = &c.project.read_only_if_present;
-    let below = cli::below_root(&project.root, host_executed);
+    let below = cli::below_root(&project.root, host_executed).map_err(Error::usage)?;
     let if_present: Vec<String> = host_executed.iter().cloned().chain(below.entries).collect();
     let ro = cli::project_read_only(&project.root, &c.project.read_only, &if_present, "projectReadOnly")
         .map_err(Error::usage)?;
@@ -2072,6 +2090,7 @@ fn prepare_full(
     let log = std::env::var("FLATNIX_LOG_DBUS").unwrap_or_default();
     let log_bus = |b: &str| log.split(',').any(|x| x.trim() == b);
     let mut px = proxy::ProxyArgs::new(dry, &h.real_rt);
+    px.portal_interface_dirs = portal_interface_dirs();
     // [+] cli mode: no session bus unless granted (C2)
     if session_bus {
         // [+] the same `options.spawn` the instance record carries
@@ -2831,7 +2850,7 @@ fn path_to_file_uri(p: &[u8]) -> String {
 }
 
 /// Other Nix profiles whose `share/icons` (and, with host theming,
-/// `share/themes`) are exposed under /run/host/profile-share/<n>
+/// `share/themes`) are exposed under `/run/host/profile-share/<n>`
 /// (architecture.md 6.3 K). Returned as real paths, and only when those are
 /// in the store: `~/.nix-profile` is a user-writable link and must not steer
 /// a host directory into sandboxes.

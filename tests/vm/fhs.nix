@@ -185,7 +185,7 @@ in
 
 
       def report_line(app_id: str) -> str:
-          lines = [ln for ln in sh(f"cat {CFG['report']}/report.txt").splitlines() if ln.split()[:1] == [app_id]]
+          lines = [ln for ln in report_entries(sh(f"cat {CFG['report']}/report.txt")) if ln.split()[:1] == [app_id]]
           check(len(lines) == 1, f"report lines for {app_id}: {lines}")
           return lines[0]
 

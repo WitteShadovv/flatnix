@@ -39,10 +39,23 @@ The first release (v1). Everything below is new.
   A dropped bus-name wildcard such as `org.kde.*=own` leaves the tray
   names it covers (`org.kde.StatusNotifierWatcher` and
   `org.kde.StatusNotifierItem-2-1` to `-2-4`), so the app keeps its tray
-  icon.
+  icon. The wildcard's `match.dropped` entry in the profile lists them as
+  `kept`, and `flatnix-run` reads that field (profiles with it were
+  refused, so such an app could not start).
 - A package whose own ID differs from its Flathub ID only in case (meld:
   `org.gnome.Meld` and `org.gnome.meld`) may also own `<its ID>.*`, so its
   single-instance name works (layer `nix-own-id:<ID>`, report `NOTE`).
+- The report marks an app with `CHECK` when the session proxy will refuse
+  a bus name its program registers at start: an own ID that was refused
+  (`refusedOwnIds`, with the reason), an ID the package declares next to
+  the app ID it runs as (`declaredIdsNotOwned`), and the tray name an
+  Electron 43 or 44 runtime asks for (`trayNameNotGranted`). Each line
+  names the grant that fixes it; nothing is granted.
+- Portal interfaces of a host xdg-desktop-portal newer than flatnix's list
+  stay reachable: the launcher allows the `org.freedesktop.portal.*`
+  interfaces it finds in the host's `dbus-1/interfaces` directories, never
+  DynamicLauncher or the Flatpak portal's Spawn interface. The flake check
+  `portal-interfaces` fails when nixpkgs' portal adds one the list lacks.
 - The report marks an app with `CHECK` when it links a package whose
   session D-Bus services its profile hides (Evolution and
   evolution-data-server), with the grant that reaches the host's service
@@ -350,6 +363,13 @@ The first release (v1). Everything below is new.
     its runtime starts) stays unsandboxed.
   - The report lists the entries left alone with all their `Exec` lines,
     and marks `CHECK` those the configuration did not write.
+- A package whose desktop entries start bubblewrap themselves (nixpak and
+  similar tools) gets a report `CHECK` and a build warning: bubblewrap
+  cannot run inside flatnix's sandbox, so such an app does not start until
+  you install the plain package or leave it to the other tool with
+  `apps.<name>.enable = false`. The
+  detection never takes a package out of the sandbox on its own
+  ([security-tradeoffs.md §7.3](docs/security-tradeoffs/07-fhs-mode-and-steam.md#73-apps-already-sandboxed-by-another-bubblewrap-wrapper)).
 
 #### Configuration
 
@@ -422,6 +442,12 @@ The first release (v1). Everything below is new.
   happened to each package, its app ID, how it was matched and where its
   permissions came from. Unknown apps on the strict profile are marked
   `CHECK`. The NixOS report includes each Home Manager user's report.
+  `report.txt` starts with a summary line and a legend, then lists the
+  packages in `Need a look`, `Sandboxed` and `Not sandboxed` sections,
+  with one line per `CHECK` or `NOTE` and lines wrapped at 100 columns.
+  Grant labels name the option they came from
+  (`security.flatnix.apps.<name>...` or the `flatnix.lib.wrapPackage`
+  argument).
 - The report marks every writable home grant (`home`, `host`, `~/...`,
   `xdg-*` except `xdg-run`) that `apps.<name>.permissions` or `extraBinds`
   add with `CHECK: writable home grant added by ...`, and lists them in
@@ -539,6 +565,9 @@ The first release (v1). Everything below is new.
   - Standalone Home Manager does the same when activation finds a host
     Flatpak's portal: it prints the warning, succeeds, removes flatnix's
     D-Bus service file and stops flatnix's portal if it is running.
+    `spawn.available` and the report still say on there: apps are built
+    in zypak mode, stay wrapped, and fail to start their sandboxed child
+    processes.
   - An explicit `spawn.enable = true` there is an error.
 - `interceptFlatpakPortal` without `services.flatpak.enable` (standalone
   Home Manager: without `spawn.realFlatpak`), and `spawn.realFlatpak`
@@ -582,6 +611,13 @@ The first release (v1). Everything below is new.
   - Without Spawn, browsers are not wrapped and Electron apps run with
     `ELECTRON_DISABLE_SANDBOX=1`. The report and the Spawn-off warning say
     so.
+  - The standalone Home Manager activation warning about a host Flatpak's
+    portal suggests `chromiumSandbox.browsers = "disabled"` and
+    `.electron = "disabled"` first, which keep the apps wrapped. It names
+    `unsandboxed-app` only as the alternative that unwraps browsers on a
+    signal the package controls, and says that `spawn.enable = false`
+    makes browsers left automatic `unsandboxed-app` on the next build
+    ([security-tradeoffs.md §3.4](docs/security-tradeoffs/03-portals-and-process-creation.md#34-chromium-and-electron-chromiumsandbox)).
 - The CLI sandboxes (`security.flatnix.cli`) detect Electron and Chromium
   runtimes by the same engine signatures instead of store names.
 - `packages.<system>.zypak`: zypak with two patches (glibc 2.33 symbols,
@@ -742,6 +778,15 @@ The first release (v1). Everything below is new.
     not start.
   - The report marks apps that opt in with a `CHECK`
     ([architecture.md §6.7](docs/architecture.md#67-d-bus-proxy)).
+  - While the `flatpak` shim does not serve flatnix apps, the build warns
+    and names every app with `dynamicLauncher = true`: its launchers do
+    not start, or start an installed Flatpak of the same ID with that
+    Flatpak's permissions. The warning also appears after an explicit
+    `flatpakShim.enable = false`, and for Home Manager inside NixOS when
+    the NixOS shim is off. Standalone Home Manager in yield mode names the
+    apps in its activation warning. The report's `CHECK` line says that
+    the shim is off, and `report.json` has `flatpakShim: { active }`
+    ([security-tradeoffs.md §3.1](docs/security-tradeoffs/03-portals-and-process-creation.md#31-dynamiclauncher-is-opt-in)).
 - Tests: `cargo test` (argv parsing, lines naming another app,
   store-backed lookup, pass-through), `eval-flatpak-shim`,
   `flatpak-shim-index`, `vm-background` and `vm-background-flatpak`.
@@ -822,6 +867,9 @@ The first release (v1). Everything below is new.
 
 #### Tooling
 
+- `flatnix-mkprofile` and `flatnix-migrate` take `--help` and `--version`
+  and exit with status 125 on a usage error. `flatnix-shell` prints its
+  usage on `--help` to standard output and has bash and zsh completions.
 - `flatnix-migrate`, installed with the modules, copies chosen host data of
   an app (`~/.config/<x>`, `~/.local/share/<x>` and others) into its
   `~/.var/app/<appId>` directory, mapped by XDG base directory. It finds
@@ -869,6 +917,16 @@ The first release (v1). Everything below is new.
   (PipeWire and its pulse server), X11 under Xwayland, the accessibility
   bus, apps installed through Home Manager, and Electron and Chromium
   apps.
+- A flake template, `nix flake init -t github:WitteShadovv/flatnix`: a
+  NixOS system with flatnix, xdg-desktop-portal and one sample app that
+  builds as a VM (`template-default` checks it).
+- Compatibility checks: `programs.firefox` and `programs.thunderbird` (and
+  Home Manager's `programs.firefox`) get their packages wrapped
+  (`eval-programs-modules`, `eval-home-manager-firefox`); Firefox applies
+  `programs.firefox` policies with an `extraBinds` entry of `/etc/firefox`
+  at `/app/etc/firefox` (`vm-compat`); `flatnix.lib.wrapPackage` wrappers run sandboxed without
+  the module (`vm-compat-lib-*`), and a disabled module warns about what
+  it leaves out.
 - The app matrix's harness ([`docs/app-matrix.md`](docs/app-matrix.md)):
   a NixOS VM image with no app installed, a driver script that starts
   wrapped apps one by one and checks the window, liveness, a non-blank
@@ -905,6 +963,14 @@ The first release (v1). Everything below is new.
   GPL-3.0-or-later, as section 3 of the LGPL-2.1 permits, and keeps
   Flatpak's copyright notices. The verbatim
   `seccomp/src/flatpak-syscalls-private.h` stays LGPL-2.1-or-later.
+- REUSE-compliant: the licence texts are in `LICENSES/`, `REUSE.toml`
+  gives the copyright and licence of files without a header (the Flathub
+  data: `LicenseRef-Flathub-data`; the zypak patches: BSD-3-Clause), and
+  `just hygiene` runs `reuse lint`.
+- Several warnings, error messages and option descriptions name the
+  documentation section they point to by its title instead of its number.
+  `just hygiene` checks that every citation of the documentation in the
+  code resolves, by number or by title.
 
 ### Security
 
@@ -1004,8 +1070,10 @@ Hardening against hostile packages:
   whatever the root has. `.git/commondir` is on the default list. When the
   sandbox exits, the launcher prints one line for each protected path that
   was missing at launch and appeared while the tool ran, or that it can no
-  longer check, and for each new repository or `.envrc` directly below the
-  root. Names in these lines have their control characters escaped. Each
+  longer check, and for each new `.git` or `.envrc` directly below the
+  root. A project root that cannot be listed refuses the launch and is
+  named at exit. Names in these lines and in the refusals have their
+  control characters escaped. Each
   covered directory is a mount point, so `git mv` between two of them
   fails with `EXDEV`
   ([security-tradeoffs.md 8.1](docs/security-tradeoffs/08-cli-sandboxes.md#81-the-project-is-writable-protecthostexecuted)).

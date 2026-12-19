@@ -8,8 +8,12 @@ the fields of each entry.
 - **What.** Only apps with `apps.<name>.dynamicLauncher = true` can call
   the DynamicLauncher portal (menu launchers, web apps). For every other
   app the D-Bus proxy answers `AccessDenied`. Every other portal, and the
-  portal's `version` property, stays reachable. Without the option, a
-  session-bus `talk` or `own` grant that covers xdg-desktop-portal's
+  portal's `version` property, stays reachable, including interfaces of a
+  host portal newer than flatnix's list: the launcher reads them from the
+  host's interface files at launch (never DynamicLauncher, and never the
+  Flatpak portal's own interface, whose `Spawn` follows
+  [3.3](#33-spawn-access-none-by-default-all-for-relaunches-steam)).
+  Without the option, a session-bus `talk` or `own` grant that covers xdg-desktop-portal's
   connection (`org.freedesktop.portal.Desktop`,
   `org.freedesktop.background.Monitor`, or a wildcard over them) is lowered
   to `see` with a warning at launch. An app ID that covers one of those
@@ -21,26 +25,78 @@ the fields of each entry.
 - **Why.** Defence in depth: with the portal, an app can add menu entries
   that start it again later.
 - **Risk.** With the option, the app can add menu entries that run
-  `flatpak run` of itself, which the `flatpak` shim serves (3.5). An app
-  with `--socket=session-bus` reaches the portal either way. flatnix never
-  takes that grant from Flathub (4.3).
+  `flatpak run` of itself. The `flatpak` shim serves them (3.5). Without
+  the shim these lines reach the real `flatpak`: they do not start, or they
+  run under an installed Flatpak of the same ID with that Flatpak's
+  permissions (4.5). Those permissions can include grants that flatnix
+  withholds (4.3). The build then warns and names the apps that have the
+  option, also after an explicit `flatpakShim.enable = false`, and their
+  report `CHECK` line says that the shim is off. Standalone Home Manager
+  with `flatpakShim.enable = null` cannot see a host `flatpak` when the
+  configuration is evaluated: the shim is built in and yields to a host
+  `flatpak` found at run time. There `flatpakShim.active` and the report
+  still say on, and the activation warning about that `flatpak` names the
+  apps instead. The warning flags a
+  configuration whose launchers do not work. It does not close the route:
+  a compromised flatnix app reaches a same-ID Flatpak through the shared
+  data directory anyway (4.5) and, while the shim is off, through the
+  Background portal, which needs no flatnix option (3.5). An app with
+  `--socket=session-bus` reaches the portal either way. flatnix never takes
+  that grant from Flathub (4.3).
+
+  The list of reachable portal interfaces is not fixed in flatnix. The
+  launcher adds every `org.freedesktop.portal.<X>.xml` it finds in
+  `dbus-1/interfaces` below `$XDG_DATA_DIRS` (default
+  `/usr/local/share:/usr/share`) and `/run/current-system/sw/share`. Two
+  risks follow. First, an interface that a future host portal adds becomes
+  reachable at once, before anyone has looked at it. DynamicLauncher is
+  withheld because it was looked at; a future interface with the same kind
+  of effect would not be. Second, whoever can write to one of those
+  directories (on a per-user profile such as `~/.nix-profile`, the user
+  and any program running as the user outside a sandbox) decides which
+  interface names get a `--call` rule. Such a file does not create a
+  service: calls on an added interface still reach only the portal names,
+  which answer only for interfaces the running portal implements, and the
+  file can never add DynamicLauncher or `org.freedesktop.portal.Flatpak`
+  (Spawn stays under 3.3). This matches Flatpak, whose proxy allows every
+  interface on the portal names (`*`). Names are checked to be D-Bus
+  interface names and to start with `org.freedesktop.portal.`, so a file
+  cannot add a rule for another service or for a backend
+  (`org.freedesktop.impl.portal.*`).
 - **Default.** Off for every app. No Flathub app in the database has a
-  grant that the rule above lowers.
+  grant that the rule above lowers. The host interface lookup is always
+  on and has no option: without it, a portal newer than flatnix's list
+  advertises an interface through its `version` property and then answers
+  `AccessDenied`, which breaks apps that use it, and a fixed list would
+  need a flatnix release for every portal release.
 - **Who is affected.** Apps that add their own menu entries (a browser's
   "install as app", game or shortcut launchers): they report that the
   portal refused. A wildcard grant loses `talk` to the other names it
   covers, which then need their own grant.
-- **How to decide.** Turn it on only for an app whose launchers you want.
+- **How to decide.** Turn it on only for an app whose launchers you want,
+  and only while the `flatpak` shim is on (3.5). For the host interface
+  lookup there is nothing to choose: keep the directories in
+  `$XDG_DATA_DIRS` writable only by their owner, as for any service or
+  desktop file found there, and read the portal's release notes when the
+  host's xdg-desktop-portal is updated.
 - **Recommended.** Leave it off, and set it per app.
 - **Evidence.** [The DynamicLauncher portal is opt-in](../desktop-integration.md#the-dynamiclauncher-portal-is-opt-in);
   [architecture.md §6.7](../architecture.md#67-d-bus-proxy). Unit tests in
-  `launcher/src/run/proxy.rs` (`portal_rules_deny_dynamic_launcher` and the
-  grant tests) and `launcher/src/profile.rs`
+  `launcher/src/run/proxy.rs` (`portal_rules_deny_dynamic_launcher`,
+  `portal_rules_follow_the_hosts_portal_interfaces` and the grant tests)
+  and `launcher/src/profile.rs`
   (`dynamic_launcher_default_off`). Checks: `vm-background`
   ("DynamicLauncher: not reachable without the opt-in, other portals are",
-  "an installed launcher starts the app sandboxed"); `proxy-parity` (the
+  "an installed launcher starts the app sandboxed"); `portal-interfaces`
+  (every portal interface of the packaged xdg-desktop-portal but
+  DynamicLauncher is in flatnix's fixed list, which a host without
+  interface files gets); `proxy-parity` (the
   portal rules, with the Spawn rule of 3.3, are the only other difference
-  from Flatpak's proxy rules across the database).
+  from Flatpak's proxy rules across the database). `eval-flatpak-shim`
+  checks the build warning with the shim off (unset next to Flatpak, and
+  `false` with and without Flatpak), its absence with the shim on, and the
+  Home Manager cases. `test_report_dynamic_launcher_shim_off` in
+  `lib/tests/test_mkprofile.py` checks the report line.
 
 ## 3.2 Spawn: on by default, and what happens next to Flatpak
 
@@ -54,8 +110,13 @@ the fields of each entry.
   - With `services.flatpak.enable` and no explicit choice, flatnix gives
     way. Its service is not installed, Spawn for flatnix apps is off
     (`spawn.available = false`), and a warning says what that affects.
-    Standalone Home Manager does the same when activation finds a host
-    Flatpak's portal.
+  - Standalone Home Manager cannot see a host Flatpak when the
+    configuration is evaluated. When activation finds a host Flatpak's
+    portal, it warns and takes flatnix's service file out again, so Spawn
+    calls of flatnix apps reach the host's portal and fail. `spawn.available`
+    and the report still say on, because the configuration was built with
+    Spawn: apps are built in zypak mode, and their sandboxed child
+    processes fail to start. Nothing is unwrapped automatically.
   - `spawn.interceptFlatpakPortal = true` makes the system Flatpak's portal
     start `flatnix-spawn`. It serves flatnix callers and `execv`s the real
     `flatpak` unchanged for everyone else.
@@ -75,11 +136,17 @@ the fields of each entry.
   second layer. An app with `--socket=session-bus` has no proxy and can
   reach Spawn whatever its access; there only `flatnix-spawn`'s check
   applies, after it has parsed the request. flatnix never takes that grant
-  from Flathub (4.3). With `interceptFlatpakPortal`, a bug in the caller
-  check of `flatnix-spawn` would also affect real Flatpak apps' Spawn
-  calls. When
-  flatnix gives way, flatnix apps that need Spawn lose it: zypak apps
-  cannot start their renderers, Steam cannot start games, and the Chromium
+  from Flathub (4.3). With `interceptFlatpakPortal`, real Flatpak apps'
+  Spawn calls pass through `flatnix-spawn` too, but they depend only on its
+  argument parsing, its configuration load and its routing: a call without
+  either flatnix marker is passed to the real `flatpak` with argv,
+  environment and file descriptors unchanged, before any request parsing or
+  caller check. A routing error refuses rather than widens: a call with only
+  one of the two markers exits 125, and a real Flatpak app's call routed to
+  flatnix's side is refused by the caller check, which accepts only a
+  running flatnix instance of that app with flatnix's runtime. When flatnix
+  gives way, flatnix apps that need Spawn lose it: zypak apps cannot start
+  their renderers, Steam cannot start games, and on NixOS the Chromium
   defaults change (3.4).
 - **Default.** On, with flatnix's own portal (mode A in
   [spawn.md](../spawn.md)). Off with a warning next to
@@ -91,13 +158,15 @@ the fields of each entry.
   `interceptFlatpakPortal = true` if flatnix apps need Spawn (zypak
   browsers and Electron apps, Steam) and you accept that real Flatpak
   apps' Spawn calls pass through `flatnix-spawn`. Set `spawn.enable =
-  false` if they do not, to silence the warning.
+  false` if they do not, to silence the warning. With `spawn.enable =
+  false`, set `chromiumSandbox.browsers = "disabled"` too, or browsers left
+  automatic are not wrapped (3.4).
 - **Recommended.** The default. Next to Flatpak, with zypak or Steam in
   use, `spawn.interceptFlatpakPortal = true`. After a switch that changes
   the Spawn wiring, restart the portal unit once
   ([After changing the Spawn configuration](../configuration.md#after-changing-the-spawn-configuration)).
 - **Evidence.** [The Spawn portal](../configuration.md#the-spawn-portal);
-  [spawn.md §0 (D2a), §2.2, §2.4](../spawn.md#22-wiring-modules). Checks:
+  [spawn.md §0, §2.2, §2.4](../spawn.md#22-wiring-modules). Checks:
   `vm-spawn` ("a host process cannot use Spawn", "pass-through for
   non-flatnix callers is unchanged", identity checks),
   `vm-spawn-intercept`, `eval-spawn-modes`, `spawn-portal-conflict`,
@@ -192,6 +261,8 @@ the fields of each entry.
   needs `SHARE_PIDS` relaunches (Steam): those relaunches are refused.
 - **Recommended.** `security.flatnix.apps.steam.spawn = "all";` and nothing
   else unless an app asks for it. Keep `spawn.defaultAccess = "none"`.
+  Access needs Spawn (3.2: `interceptFlatpakPortal` next to Flatpak); see
+  7.2 for Steam's full settings.
 - **Evidence.** [spawn.md §5.1, §5.2](../spawn.md#51-who-may-spawn-what);
   [architecture.md §6.7](../architecture.md#67-d-bus-proxy). Checks:
   `vm-spawn` ("spawn = none: the proxy refuses Spawn and SpawnSignal;
@@ -255,7 +326,12 @@ the fields of each entry.
 - **Default.** With Spawn available (`spawn.available`): `zypak` for both.
   Without Spawn (for example next to `services.flatpak.enable` without
   `interceptFlatpakPortal`): browsers `unsandboxed-app`, Electron
-  `disabled`.
+  `disabled`. Standalone Home Manager decides at activation (3.2): the apps
+  are built in `zypak` mode and fail to start their child processes when a
+  host Flatpak's portal is found. They stay wrapped, and the activation
+  warning suggests `disabled` for both kinds. An explicit `spawn.enable =
+  false` there makes `spawn.available` false, so browsers left automatic
+  become `unsandboxed-app` on the next build.
 - **Who is affected.** Chromium-family browsers and Electron apps. The
   report marks `disabled` with `CHECK: Chromium's own sandbox is DISABLED`
   and `unsandboxed-app` with `CHECK`. Qt WebEngine and Gecko apps are not
@@ -266,12 +342,19 @@ the fields of each entry.
   unwrapped with Chromium's sandbox (`unsandboxed-app`).
 - **Recommended.** Make Spawn available (3.2) and keep the default. If you
   cannot, set `chromiumSandbox.browsers = "disabled"` so that no package can
-  stay unwrapped by claiming to be a browser.
+  stay unwrapped by claiming to be a browser. The Spawn-off warnings (the
+  NixOS evaluation warning and the standalone Home Manager activation
+  warning) suggest `"disabled"` first and name `"unsandboxed-app"` only as
+  the alternative that unwraps browsers on a signal the package controls.
 - **Evidence.** [Chromium and Electron apps](../apps.md#chromium-and-electron-apps);
   [spawn.md §6](../spawn.md);
   [architecture.md §1, §8 item 3, §9.2](../architecture.md#92-chromium-and-electron-zypak).
   Checks: `vm-zypak`, `vm-zypak-off`, `vm-electron`,
-  `vm-electron-inner-sandbox`, `eval-chromium-sandbox`.
+  `vm-electron-inner-sandbox`, `eval-chromium-sandbox`. `eval-spawn-modes`
+  checks the warning texts: the NixOS one names `browsers = "disabled"`,
+  and the standalone Home Manager activation warning names
+  `browsers = "disabled"` and `electron = "disabled"` before
+  `"unsandboxed-app"` and says what `spawn.enable = false` does.
 
 ## 3.5 The `flatpak` shim
 
@@ -310,8 +393,17 @@ the fields of each entry.
     `--cwd=` and the other per-run options are refused too.
   - Next to a real Flatpak the shim is off by default. The portal-written
     lines of flatnix apps then reach the real `flatpak` and fail, or start
-    a real Flatpak app of the same ID, and the real `flatpak` runs them
-    without the shim's checks.
+    a real Flatpak app of the same ID with that Flatpak's permissions and
+    the command and arguments that the flatnix app chose. The real
+    `flatpak` runs them without the shim's checks. The Background portal
+    needs only the portal's own consent, not a flatnix option, and its
+    permission store is shared with the same-ID Flatpak (4.5).
+    DynamicLauncher needs `apps.<name>.dynamicLauncher` (3.1). While the
+    shim is off, the build warns and names the apps that have it (standalone
+    Home Manager with `null`: the activation warning, 3.1). The
+    shim only binds these lines to the app they were written for. What
+    removes the route is 4.5's recommendation: one installation per app,
+    or another ID with `apps.<name>.appId`.
   - Standalone Home Manager: the shim is in `~/.nix-profile/bin`. Where the
     systemd user manager's `PATH` does not have it first, the lines reach
     another `flatpak`; activation warns.
@@ -325,7 +417,9 @@ the fields of each entry.
   Flatpak.
 - **How to decide.** Next to Flatpak, set `flatpakShim.enable = true` if the
   autostart entries and launchers of flatnix apps should work. Set it to
-  `false` to silence the warning if they need not.
+  `false` to silence the warning if they need not. With `false`, apps
+  with `dynamicLauncher = true` still get a warning: remove the option from
+  them too.
 - **Recommended.** The default without Flatpak; `true` next to Flatpak.
   Standalone Home Manager on another distribution: put `~/.nix-profile/bin`
   first in the user manager's `PATH` (`~/.config/environment.d/`).

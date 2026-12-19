@@ -28,6 +28,7 @@ runCommand "flatnix-mkprofile-0.1.0"
     };
     meta = {
       description = "Build-time wrapper and profile generator for flatnix";
+      homepage = "https://github.com/WitteShadovv/flatnix";
       license = lib.licenses.gpl3Plus;
       mainProgram = "flatnix-mkprofile";
       platforms = lib.platforms.linux;

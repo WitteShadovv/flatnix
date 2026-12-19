@@ -159,7 +159,12 @@
                 ]
               },
               "value": { "type": "string" },
-              "reason": { "type": "string" }
+              "reason": { "type": "string" },
+              "kept": {
+                "description": "A dropped bus-name wildcard: the tray names it covered that were granted anyway, as name=policy (informational).",
+                "type": "array",
+                "items": { "type": "string" }
+              }
             }
           }
         }

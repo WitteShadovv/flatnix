@@ -190,3 +190,55 @@ the fields of each entry.
   host library through the `steamapps` grant and `--disallow=devel` are
   not; see the manual checklist in
   [`tests/vm/README.md`](../../tests/vm/README.md).
+
+## 7.3 Apps already sandboxed by another bubblewrap wrapper
+
+- **What.** A package whose desktop entries start bubblewrap themselves
+  (made with nixpak or a similar tool) is still wrapped: flatnix sandboxes
+  it like any other app, and the report marks it `CHECK`
+  (`starts another tool's bubblewrap sandbox`), with a build warning. The
+  builder detects this from the program each entry starts: bwrap itself,
+  or a script that names a store path's `bin/bwrap`, directly or in a
+  small text file it names (nixpak's launcher reads bwrap's path from such
+  a JSON file). Compiled programs are not read, so an app that embeds
+  bwrap's path for its own helper sandboxes (glycin's image loaders) gets
+  no `CHECK`. FHS packages (`buildFHSEnv`, also nix-bwrapper's) are not
+  concerned: FHS mode runs their root in flatnix's sandbox and does not
+  apply their own bubblewrap options (7.1).
+- **Why.** The signal comes from the package's own files. If it took the
+  app out of flatnix's sandbox, any package could opt out by starting a
+  bwrap with a loose policy (or with `--bind / /`). Only your configuration
+  leaves a package unsandboxed.
+- **Risk.** Without further configuration such an app does not start:
+  bubblewrap cannot create its namespaces inside flatnix's sandbox
+  (`--disable-userns` and the seccomp filter). This fails closed. If you
+  leave the package alone with `apps.<name>.enable = false`, the app is
+  only as confined as the other tool's policy makes it, which flatnix does
+  not check: its file, D-Bus, device and network access can be wider than
+  Flathub's.
+- **Default.** Wrapped, with the report `CHECK` and a build warning. The
+  same with `extraPackagesToWrap` and for library wrappers with `force`.
+- **Who is affected.** Users who install apps through another bubblewrap
+  wrapper.
+- **How to decide.** For each such app, pick one sandbox:
+  - install the plain package instead: flatnix's sandbox and Flathub's
+    permissions, one sandbox;
+  - `apps.<name>.enable = false`: the other tool's sandbox only, if you
+    trust its policy for that app (the report then lists the package as
+    not wrapped, and the `CHECK` goes away).
+
+  `apps.<name>.allowUserNamespaces` is not a third choice: it allows user
+  namespaces and `chroot`, but the mount calls bubblewrap needs
+  (`mount`, `pivot_root`) stay blocked (1.1), so the other tool's
+  bubblewrap still cannot start, and the app would take the extra kernel
+  attack surface for nothing. There is no acknowledgement for this
+  `CHECK`: a package that keeps it does not start, so each of the two
+  choices above ends it.
+- **Recommended.** One sandbox per app: remove the wrapper and install the
+  plain package ([From nixpak or nix-bwrapper](../migrating.md#from-nixpak-or-nix-bwrapper)).
+- **Evidence.** `lib/mkprofile/flatnix_mkprofile/wrap.py`
+  (`bwrap_launcher`, `check_group_policy`); unit tests `OtherBubblewrap`
+  (`test_detection_never_unsandboxes`); lib checks `other-bubblewrap` and
+  `other-bubblewrap-wrapped`. Check: `vm-compat` (the detected package
+  stays wrapped and its own bubblewrap does not start; with
+  `enable = false` it runs in its own sandbox only).

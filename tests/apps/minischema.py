@@ -31,7 +31,7 @@ def errors(inst: Any, schema: dict[str, Any], root: dict[str, Any] | None = None
     return list(_check(inst, schema, root or schema, "$"))
 
 
-def _check(inst: Any, s: dict[str, Any], root: dict[str, Any], path: str):  # noqa: C901
+def _check(inst: Any, s: dict[str, Any], root: dict[str, Any], path: str):
     if "$ref" in s:
         ref = s["$ref"]
         if not ref.startswith("#/"):

@@ -15,9 +15,10 @@
   runCommand,
 }:
 let
-  # "Declared by" entries become repository-relative paths (no store paths,
-  # no assumed hosting URL).
+  # "Declared by" entries link to the file on GitHub (main, the branch users
+  # get) under its repository-relative name, never to a store path.
   root = toString ../.;
+  repoUrl = "https://github.com/WitteShadovv/flatnix/blob/main";
 
   transformOptions =
     opt:
@@ -31,7 +32,7 @@ let
         in
         if lib.hasPrefix root s then
           {
-            url = rel;
+            url = "${repoUrl}/${rel}";
             name = rel;
           }
         else
@@ -48,7 +49,10 @@ let
       eval = lib.evalModules {
         modules = [
           {
-            _file = if variant == "nixos" then ./nixos.nix else ./home-manager.nix;
+            # Every option, wrapPackage and home.flatnixReport included, is
+            # declared in common-options.nix; nixos.nix and home-manager.nix
+            # only mount it under security.flatnix.
+            _file = ./common-options.nix;
             options = {
               security.flatnix = common.options // {
                 wrapPackage = common.wrapPackageOption lib.id;
@@ -74,10 +78,28 @@ let
   nixos = docFor "nixos";
   hm = docFor "home-manager";
 in
-runCommand "flatnix-options-doc" { } ''
-  mkdir -p $out
-  cp ${nixos.optionsCommonMark} $out/nixos-options.md
-  cp ${hm.optionsCommonMark} $out/home-manager-options.md
-  cp ${nixos.optionsJSON}/share/doc/nixos/options.json $out/nixos-options.json
-  cp ${hm.optionsJSON}/share/doc/nixos/options.json $out/home-manager-options.json
-''
+runCommand "flatnix-options-doc"
+  {
+    meta = {
+      description = "Rendered option documentation of the flatnix NixOS and Home Manager modules";
+      homepage = "https://github.com/WitteShadovv/flatnix";
+      license = lib.licenses.gpl3Plus;
+      platforms = lib.platforms.linux;
+    };
+  }
+  ''
+    mkdir -p $out
+    cp ${nixos.optionsCommonMark} $out/nixos-options.md
+    cp ${hm.optionsCommonMark} $out/home-manager-options.md
+    cp ${nixos.optionsJSON}/share/doc/nixos/options.json $out/nixos-options.json
+    cp ${hm.optionsJSON}/share/doc/nixos/options.json $out/home-manager-options.json
+    for f in $out/*-options.md; do
+      # "Declared by" names the file that declares the options, as a link
+      if ! grep -qF '](${repoUrl}/modules/common-options.nix)' "$f"; then
+        echo "$f: no link to modules/common-options.nix" >&2; exit 1
+      fi
+      if grep -nE 'modules/(nixos|home-manager)\.nix|/nix/store/|evaluates to a\(n\)' "$f"; then
+        echo "$f: wrong declaration or an unrendered type above" >&2; exit 1
+      fi
+    done
+  ''

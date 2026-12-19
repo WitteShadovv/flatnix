@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// [+] The launch environment that does not name the session's Wayland
-// socket (docs/security-tradeoffs.md 2.1). `fallback-x11` grants X11 when
-// `has-wayland` is false, and `has-wayland` looks only at
-// `$XDG_RUNTIME_DIR/${WAYLAND_DISPLAY:-wayland-0}` (Flatpak's semantics,
-// kept). A launch from a D-Bus or systemd activation environment that
-// lacks WAYLAND_DISPLAY, on a compositor whose socket is not wayland-0,
-// therefore gets X11 on a Wayland session. The launcher keeps that grant
-// (withholding it would leave the app with no display) but says so.
+//! [+] The launch environment that does not name the session's Wayland
+//! socket (docs/security-tradeoffs.md 2.1). `fallback-x11` grants X11 when
+//! `has-wayland` is false, and `has-wayland` looks only at
+//! `$XDG_RUNTIME_DIR/${WAYLAND_DISPLAY:-wayland-0}` (Flatpak's semantics,
+//! kept). A launch from a D-Bus or systemd activation environment that
+//! lacks WAYLAND_DISPLAY, on a compositor whose socket is not wayland-0,
+//! therefore gets X11 on a Wayland session. The launcher keeps that grant
+//! (withholding it would leave the app with no display) but says so.
 
 use std::os::fd::{FromRawFd, OwnedFd};
 

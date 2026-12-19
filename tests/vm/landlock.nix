@@ -313,7 +313,7 @@ in
           with subtest("report: X11 withheld with the network and landlock = off"):
               rep = sh(f"cat {CFG['report']}/report.txt")
               ids = {n: read_json(wrapper_script(app(n))[1])["appId"] for n in ("denyoff", "denynet", "off", "net", "denyhome")}
-              line = {n: next((ln for ln in rep.splitlines() if i in ln and "method=" in ln), "") for n, i in ids.items()}
+              line = {n: next((ln for ln in report_entries(rep) if i in ln and "method=" in ln), "") for n, i in ids.items()}
               machine.log(f"report lines: {line}")  # noqa: F821
               for n in ("denyoff", "off"):
                   check("landlock = off with the network" in line[n], f"{n}: {line[n]}")

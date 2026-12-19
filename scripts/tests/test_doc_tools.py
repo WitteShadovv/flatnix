@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Unit tests for scripts/check-md-links.py and scripts/changelog.py.
+"""Unit tests for scripts/check-md-links.py, scripts/changelog.py and the
+split-document rule of scripts/check-doc-citations.py.
 
   python3 -I -B scripts/tests/test_doc_tools.py
 
@@ -27,6 +28,7 @@ def load(name, filename):
 
 links = load("check_md_links", "check-md-links.py")
 changelog = load("changelog", "changelog.py")
+citations = load("check_doc_citations", "check-doc-citations.py")
 
 
 class Tree(unittest.TestCase):
@@ -150,14 +152,19 @@ class RepoPaths(Tree):
         self.assertEqual(1, len(links.check(self.root, self.files())))
 
 
+def put_split_document(tree):
+    """docs/security-tradeoffs.md with its sections in files of their own."""
+    tree.put("docs/security-tradeoffs.md", "# Security trade-offs\n\n## At a glance\n")
+    tree.put("docs/security-tradeoffs/01-kernel.md", "# 1. Kernel\n\n## 1.5 io_uring\n")
+    tree.put("docs/security-tradeoffs/02-display.md", "# 2. Display\n\n## 2.2 X11 over TCP\n")
+
+
 class SectionNumbers(Tree):
     """`security-tradeoffs.md 1.5` names a section by its number."""
 
     def setUp(self):
         super().setUp()
-        self.put("docs/security-tradeoffs.md", "# Security trade-offs\n\n## At a glance\n")
-        self.put("docs/security-tradeoffs/01-kernel.md", "# 1. Kernel\n\n## 1.5 io_uring\n")
-        self.put("docs/security-tradeoffs/02-display.md", "# 2. Display\n\n## 2.2 X11 over TCP\n")
+        put_split_document(self)
 
     def check(self):
         return links.check(self.root, self.files())
@@ -184,6 +191,38 @@ class SectionNumbers(Tree):
         errors = self.check()
         self.assertEqual(1, len(errors), errors)
         self.assertIn("9.1", errors[0])
+
+
+class SplitCitations(Tree):
+    """scripts/check-doc-citations.py reads a split document's section files."""
+
+    # The fixtures name the page through DOC, so that `just hygiene`, which
+    # runs the citation check over this file too, does not take them for
+    # citations of the repository's own page.
+    DOC = "docs/security-tradeoffs" + ".md"
+
+    def setUp(self):
+        super().setUp()
+        put_split_document(self)
+
+    def cite(self, rel, *lines):
+        self.put(rel, "".join(line.format(doc=self.DOC) + "\n" for line in lines))
+        return citations.check([rel], self.root)
+
+    def test_numbers_and_titles_in_section_files(self):
+        errors = self.cite(
+            "launcher/src/a.rs",
+            "// {doc} 1.5, 2.2",
+            '// "X11 over TCP" in {doc}',
+            '// "At a glance" in {doc}',
+        )
+        self.assertEqual([], errors)
+
+    def test_missing_number_and_title(self):
+        errors = self.cite("modules/a.nix", "  # {doc} 4.8", '  # "Wayland" in {doc}')
+        self.assertEqual(2, len(errors), errors)
+        self.assertIn("4.8", errors[0])
+        self.assertIn("Wayland", errors[1])
 
 
 class Fragments(Tree):

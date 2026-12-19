@@ -1,39 +1,39 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Start bwrap as a child in its own process group and supervise it
-// (architecture.md 6.12).
-//
-// Flatpak 1.18.4+ puts bwrap in a new process group before it execs it, so
-// that `kill(0, sig)` from inside the sandbox cannot reach processes outside
-// it (CVE-2026-97029). Done in a process that then execs bwrap, that move
-// takes the sandbox out of its caller's process group: `timeout`, a shell
-// without job control or a terminal's ^C signal the caller's group and miss
-// the sandbox; the outer bwrap (the caller's only child) dies of a direct
-// signal while the app inside keeps running; and a terminal program is no
-// longer in the terminal's foreground group, so reading stdin stops it
-// (SIGTTIN). flatnix-run therefore stays in the caller's process group as a
-// small supervisor:
-//
-// * the child execs bwrap in a new process group (the CVE mitigation is
-//   kept: the launcher is outside the sandbox's group) and, if the launcher
-//   was in the terminal's foreground group, makes that group the
-//   foreground group;
-// * signals sent to the launcher (SIGTERM, SIGINT, SIGHUP, SIGQUIT,
-//   SIGUSR1/2, SIGALRM, SIGWINCH, SIGTSTP, SIGCONT) are forwarded to the
-//   sandbox's process group; signals the caller ignored stay ignored and are
-//   inherited, as with exec;
-// * bwrap does not forward signals, so a signal that kills the outer bwrap
-//   leaves the app running in its pid namespace. The launcher is a child
-//   subreaper: the sandbox's pid 1 is then reparented to it, and the
-//   launcher returns only when that has exited, with its status (the app's
-//   status, as bwrap would have reported it);
-// * job control: when the sandbox is stopped (^Z, SIGTTIN) the launcher
-//   takes the terminal back and stops itself, so the shell sees a stopped
-//   job; on SIGCONT it hands the terminal back (if it is in the foreground)
-//   and continues the sandbox;
-// * exit status: bwrap's exit code; if bwrap was killed by a signal, the
-//   status of the reparented sandbox pid 1 or, failing that, the same
-//   signal raised on the launcher.
+//! Start bwrap as a child in its own process group and supervise it
+//! (architecture.md 6.12).
+//!
+//! Flatpak 1.18.4+ puts bwrap in a new process group before it execs it, so
+//! that `kill(0, sig)` from inside the sandbox cannot reach processes outside
+//! it (CVE-2026-97029). Done in a process that then execs bwrap, that move
+//! takes the sandbox out of its caller's process group: `timeout`, a shell
+//! without job control or a terminal's ^C signal the caller's group and miss
+//! the sandbox; the outer bwrap (the caller's only child) dies of a direct
+//! signal while the app inside keeps running; and a terminal program is no
+//! longer in the terminal's foreground group, so reading stdin stops it
+//! (SIGTTIN). flatnix-run therefore stays in the caller's process group as a
+//! small supervisor:
+//!
+//! * the child execs bwrap in a new process group (the CVE mitigation is
+//!   kept: the launcher is outside the sandbox's group) and, if the launcher
+//!   was in the terminal's foreground group, makes that group the
+//!   foreground group;
+//! * signals sent to the launcher (SIGTERM, SIGINT, SIGHUP, SIGQUIT,
+//!   SIGUSR1/2, SIGALRM, SIGWINCH, SIGTSTP, SIGCONT) are forwarded to the
+//!   sandbox's process group; signals the caller ignored stay ignored and are
+//!   inherited, as with exec;
+//! * bwrap does not forward signals, so a signal that kills the outer bwrap
+//!   leaves the app running in its pid namespace. The launcher is a child
+//!   subreaper: the sandbox's pid 1 is then reparented to it, and the
+//!   launcher returns only when that has exited, with its status (the app's
+//!   status, as bwrap would have reported it);
+//! * job control: when the sandbox is stopped (^Z, SIGTTIN) the launcher
+//!   takes the terminal back and stops itself, so the shell sees a stopped
+//!   job; on SIGCONT it hands the terminal back (if it is in the foreground)
+//!   and continues the sandbox;
+//! * exit status: bwrap's exit code; if bwrap was killed by a signal, the
+//!   status of the reparented sandbox pid 1 or, failing that, the same
+//!   signal raised on the launcher.
 
 use std::ffi::CString;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -473,7 +473,7 @@ fn kill_group_except_leader(pgid: libc::pid_t, sig: libc::c_int) {
     }
 }
 
-/// The process group (field 5) of a /proc/<pid>/stat line; the command
+/// The process group (field 5) of a `/proc/<pid>/stat` line; the command
 /// name (field 2) may contain spaces and parentheses.
 fn stat_pgrp(stat: &str) -> Option<libc::pid_t> {
     let rest = &stat[stat.rfind(')')? + 1..];

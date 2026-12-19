@@ -23,7 +23,7 @@ nixpkgs=${NIXPKGS_BRANCH:-unstable}
 gh=${GH:-gh}
 
 [ -n "$branch" ] || { echo "$0: no branch given, and HEAD is detached" >&2; exit 2; }
-if ! jq -e --arg t "$target" '[.groups[].name, .groups[].tests[]] | index($t)' "$groups" > /dev/null; then
+if ! jq -e --arg t "$target" '[.groups[].name, .groups[].tests[], (.ondemand | keys[])] | index($t)' "$groups" > /dev/null; then
     echo "$0: '$target' is neither a VM test nor a CI group in $groups" >&2
     exit 2
 fi

@@ -120,6 +120,7 @@ Before pushing a change that cuts across components, run
 | Check | What it covers |
 |---|---|
 | `launcher`, `spawn-units`, `launcher-probe` | the Rust launcher with `cargo test`; `spawn-units` is the same build, named for the Spawn tests; `launcher-probe` is the launcher built with the probe hook |
+| `portal-interfaces` | the launcher's fixed portal allow-list has every portal interface of nixpkgs' xdg-desktop-portal but DynamicLauncher |
 | `seccomp-filters`, `seccomp-behaviour` | the 48 filters (16 Flatpak variants, plus 16 with the flatnix-only `userns` flag and 16 with `nsnomount`), each exercised under `bwrap`; on x86_64 the multiarch ones also through the i386 ABI |
 | `seccomp-golden` | the 16 Flatpak variants keep their recorded sha256, per libseccomp version (`seccomp/tests/golden-x86_64.json`, whose `_provenance` says which entries were compared with Flatpak's BPF; x86_64 only) |
 | `seccomp-sanitizers` | the generator under ASan and UBSan, for every filter and its error paths (weekly, `.github/workflows/fuzz.yml`) |
@@ -132,7 +133,8 @@ Before pushing a change that cuts across components, run
 | `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-broad-grants`, `eval-host-x11-tcp`, `eval-graphics-32bit`, `eval-host-userns`, `eval-landlock-kernel`, `eval-fhs-disabled` | module evaluation; with `enable = false` the system is unchanged; the `warnBroadGrants` warning; `fhs.enable = false` names the FHS packages it leaves unsandboxed; the warning for sshd `X11Forwarding` and Xorg `-listen tcp` that stays on, and none for `enableTCP` alone or an ssh client; a host without unprivileged user namespaces is refused; with `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` (x86_64 only); a 6.12 or later kernel whose last `lsm=` lacks `landlock` warns, (also for CLI sandboxes only, and for a quoted list), an older one sets the report's kernel line instead; none of it for `landlock = "off"` everywhere or without a kernel of its own |
 | `eval-home-manager-nixos`, `eval-home-manager-standalone`, `home-manager-standalone` | the real Home Manager: as a NixOS module (`useUserPackages`) each package is wrapped on its own and `home-manager-path` passes the NixOS hook untouched; a standalone configuration evaluates without warnings and its `activationPackage` builds |
 | `eval-spawn-modes`, `eval-spawn-portal-version`, `eval-flatpak-shim`, `eval-cli`, `eval-chromium-sandbox`, `eval-allow-userns`, `eval-desktop-components`, `eval-finish-arg-type` | evaluation of the Spawn modes and the required flatpak-portal version, the `flatpak` shim, CLI sandboxes, the Chromium sandbox defaults, `allowUserNamespaces`, `desktopComponents`, and the type check of `apps.<name>.permissions` |
-| `spawn-host-portal-check`, `spawn-portal-conflict`, `spawn-report`, `report-user-home-grants`, `report-home-manager-nixos`, `flatpak-shim-index` | built checks of the report, the Spawn portal set-up and the shim's app index |
+| `spawn-host-portal-check`, `spawn-portal-conflict`, `spawn-report`, `report-user-home-grants`, `report-home-manager-nixos`, `report-runtime-overrides`, `report-stock-system`, `flatpak-shim-report`, `flatpak-shim-index` | built checks of the report, the Spawn portal set-up and the shim's app index |
+| `eval-programs-modules`, `eval-home-manager-firefox`, `eval-library-without-module`, `template-default` | `programs.firefox` and `programs.thunderbird` (NixOS) and `programs.firefox` (Home Manager) put flatnix wrappers into the package lists; a `flatnix.lib.wrapPackage` wrapper without the module; the flake template evaluates |
 | `consumer` | a minimal NixOS system that uses the module builds |
 | `vm-*` (alias `nixos-basic` for `vm-sandbox`) | VM tests: real launches under a headless compositor, the probe inside the sandbox, the invariants of `docs/architecture.md` §1 ([`tests/vm/README.md`](tests/vm/README.md)) |
 | `options-doc`, `probe` | the rendered option documentation; the static probe |
@@ -287,7 +289,13 @@ name and result. A failure is named in the job's annotations and summary,
 and the other tests of the group still run.
 
 A new VM test goes into one group of `tests/vm/ci-groups.json`:
-`just hygiene` fails until every `checks.*.vm-*` is in exactly one group.
+`just hygiene` fails until every `checks.*.vm-*` is in exactly one group,
+or under `ondemand`. The on-demand tests run only when asked for, with
+`just test <name>`, `just ci-vm <name>` or their own script: `vm-bench`
+launches three apps dozens of times, wrapped and unwrapped, to measure
+launch time and memory for [`docs/performance.md`](docs/performance.md).
+That is slow, and its numbers on a shared runner say little, so
+`scripts/bench` (`just bench`) runs it rather than every CI run.
 
 The cost of grouping: re-running a failed job re-runs its whole group,
 which takes a few minutes. To run one test alone, use `just test <name>`
@@ -429,9 +437,13 @@ without changing anything. The section is then renamed for the release.
 - Keep the section numbers of the design documents (`docs/architecture.md`,
   `docs/spawn.md`, `docs/cli-sandbox.md`, `docs/wayland-only.md`,
   `docs/interfaces.md`, `docs/profile-schema.md`,
-  `docs/security-tradeoffs.md`). Code comments, option descriptions and
-  error messages cite them by number. When you change a heading's text,
-  update every link to its anchor.
+  `docs/security-tradeoffs.md`). Code comments cite them by number
+  (`architecture.md 6.4`); option descriptions and error messages name
+  them by title (`"D-Bus proxy" in docs/architecture.md`). `just hygiene`
+  checks that both resolve (`scripts/check-doc-citations.py`); a number
+  of `security-tradeoffs.md` is a section of one of the files under
+  `docs/security-tradeoffs/`. When you change a heading's text, update
+  every link to its anchor.
 - `just hygiene` checks the links (`scripts/check-md-links.py`): every
   relative link in a Markdown file and its anchor, every repository path
   with an anchor in code, comments and messages
@@ -477,12 +489,15 @@ changelog.d/            changelog fragments, one per pull request (CONTRIBUTING.
 
 ## Code and licence
 
-- Rust: `cargo fmt`, clippy with `-D warnings`. Python: standard library
+- Rust: `cargo fmt`, clippy with `-D warnings`, `cargo doc` without
+  warnings (module docs as `//!`). Python: standard library
   only in `lib/mkprofile` and `db/`, `ruff`. Nix: `nixfmt`, `deadnix`,
   `statix`. C: `clang-format`.
 - flatnix is GPL-3.0-or-later. By contributing you agree that your
   contribution is licensed under GPL-3.0-or-later. Start every new source
-  file with `SPDX-License-Identifier: GPL-3.0-or-later`.
+  file with `SPDX-License-Identifier: GPL-3.0-or-later`; a file that
+  cannot carry a header gets an entry in `REUSE.toml` (`reuse lint`, in
+  `just hygiene`, checks both).
 - Code ported from Flatpak (LGPL-2.1-or-later) keeps Flatpak's copyright
   notice and names the upstream file. Its header also says that it is
   derived from Flatpak and distributed under GPL-3.0-or-later, as section 3

@@ -397,6 +397,7 @@ The flake checks (`nix flake check`; how to run them is in
 | module evaluation | `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-home-manager-nixos`, `eval-home-manager-standalone`, `eval-graphics-32bit`, `eval-host-userns`, `eval-landlock-kernel`, `eval-allow-userns`, `eval-broad-grants`, `eval-host-x11-tcp`, `eval-chromium-sandbox`, `eval-cli`, `eval-desktop-components`, `eval-finish-arg-type`, `eval-flatpak-shim`, `eval-spawn-modes`, `eval-spawn-portal-version`, `eval-fhs-disabled` |
 | Spawn | `spawn-units` (the Spawn tests in the launcher's `cargo test`), `spawn-report`, `spawn-host-portal-check`, `spawn-portal-conflict` |
 | Home Manager | `home-manager-standalone` and `report-home-manager-nixos` (the real Home Manager, from the checks-only flake input `home-manager`) |
+| other modules, library, template | `eval-programs-modules`, `eval-home-manager-firefox`, `eval-library-without-module`, `template-default` |
 | consumer system | `consumer` (a minimal NixOS system using the module builds) |
 
 The VM tests enable the module, start wrapped apps (under a headless
@@ -412,7 +413,8 @@ PulseAudio, X11 under Xwayland, the a11y bus), `vm-theming` and
 `vm-theming-qt` (host theming, §6.13, with screenshots),
 `vm-dbus-precedence-broker`, `vm-dbus-precedence-dbus-daemon`,
 `vm-electron`, `vm-electron-inner-sandbox`, `vm-zypak`, `vm-zypak-off`,
-`vm-userns`, `vm-spawn`, `vm-spawn-intercept`, `vm-fhs-env`,
+`vm-userns`, `vm-compat`, `vm-compat-lib-disabled`,
+`vm-compat-lib-none`, `vm-spawn`, `vm-spawn-intercept`, `vm-fhs-env`,
 `vm-fhs-libs`, `vm-steam-fhs`, `vm-background`, `vm-background-flatpak`,
 `vm-cli`, `vm-cli-grants`, `vm-home-manager-nixos` and
 `vm-home-manager-standalone`.
@@ -817,9 +819,12 @@ nothing listening on it), the launch goes on without a session bus: the
 sandbox gets no bus proxy, so a bus that comes up at that address later
 stays out of the app's reach.
 
-A refused own ID falls back to 6b (`org.flatnix.<pname>`, logged as a
-warning in the build log). To keep the package's own ID anyway, set
-`apps.<name>.appId`.
+A refused own ID falls back to the next own ID or to 6b
+(`org.flatnix.<pname>`). The manifest lists it once, with the reason, as
+`refusedOwnIds` (`{id, reason}`), and the report marks the group `CHECK`:
+a GApplication or KDBusService program still registers that ID at start
+and exits when the proxy refuses it. To keep the package's own ID anyway,
+set `apps.<name>.appId`.
 
 **Own IDs that differ only in case.** Flathub's build sometimes changes the
 case of an upstream ID (meld is `org.gnome.Meld` upstream and in nixpkgs,
@@ -837,7 +842,13 @@ ID. IDs that differ in more than case are
 never granted: a package can declare any ID, and only the case-only rule
 ties the name to the app ID the database or the user chose. The report
 lists the variant as a `NOTE`. An app whose upstream ID Flathub renamed
-in another way needs `apps.<name>.permissions = [ "--own-name=<ID>" ]`.
+in another way needs `apps.<name>.permissions = [ "--own-name=<ID>" ]`:
+the manifest lists the package's metainfo IDs and primary desktop ID that
+differ from the app ID in more than case, that `<appId>.*` does not cover
+and that the final profile does not let it own, as `declaredIdsNotOwned`,
+and the report marks each with a `CHECK` that names that grant. IDs that
+are no valid app ID, another Flathub app's ID, in a reserved namespace or
+a desktop shell's name are left out: they are never granted.
 
 **Residual risk.** Two cases remain:
 
@@ -2240,6 +2251,10 @@ not take from Flathub ([security-tradeoffs.md 4.3](security-tradeoffs/04-identit
 the DynamicLauncher rules below ([3.1](security-tradeoffs/03-portals-and-process-creation.md#31-dynamiclauncher-is-opt-in))
 and the narrowed grants of names on a desktop shell's connection
 ([4.9](security-tradeoffs/04-identity-permissions-and-data.md#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed)).
+The check keeps its own copy of the host-escape services listed in
+[5.3](#53-permission-merge-mkprofile): a grant that mkprofile drops as an
+escape but that reaches none of them fails, so an escape filter that grows
+beyond the documented list shows up as a difference from Flatpak.
 It then runs the real proxy with both argvs for a sample of apps, and
 every probe name must get the same reply to `RequestName`, `NameHasOwner`
 and a method call. Like Flatpak, the launcher grants no bus name beyond
@@ -2263,6 +2278,22 @@ xdg-dbus-proxy has no deny rule, so the launcher replaces Flatpak's
   object path. Version discovery (`Properties.Get`/`GetAll`, also of
   `DynamicLauncher`'s `version`), introspection, `Request` and `Session`
   objects keep working;
+* the same rule for every portal interface the host's xdg-desktop-portal
+  installs that the fixed list does not have
+  (`host_portal_interfaces`: `org.freedesktop.portal.<X>.xml` in
+  `$XDG_DATA_DIRS/dbus-1/interfaces` and
+  `/run/current-system/sw/share/dbus-1/interfaces`, valid interface names
+  only, never `DynamicLauncher` and never `org.freedesktop.portal.Flatpak`,
+  whose file flatpak installs next to the portal's and whose `Spawn` has
+  its own rule, below). The portal runs on the host, so its
+  version comes from the user's system, not from flatnix's nixpkgs. Without
+  this, an interface of a newer portal (upstream's next release adds
+  `org.freedesktop.portal.experimental.Credential`) would get
+  `AccessDenied` while its `version` property says it exists. A file
+  planted in one of those directories only allows calls on an interface
+  name, which reach nothing the portal does not implement; the flake check
+  `portal-interfaces` fails when nixpkgs' portal has an interface the fixed
+  list misses;
 * `--call=<name>=*` for the other services of the namespace, which
   xdg-desktop-portal does not own and which export interfaces outside the
   portal API: `org.freedesktop.portal.Documents`, `.IBus`, `.Fcitx` and

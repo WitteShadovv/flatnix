@@ -28,6 +28,7 @@ from .context import (
     ContextError,
     apply_x11_policy,
     broad_filesystem_grants,
+    bus_policy,
     canonical_host_path,
     entry_for_arch,
     flathub_base_context,
@@ -45,6 +46,39 @@ from .context import (
     x11_grants,
 )
 from .keyfile import ExecParseError, KeyFile, escape, join_exec, parse_exec
+
+# The tray name a Chromium 150-152 host asks for first (engine.SNI_WELL_KNOWN;
+# the app is PID 2 in its sandbox, and its first tray icon is 1).
+CHROMIUM_TRAY_NAME = "org.freedesktop.StatusNotifierItem-2-1"
+
+
+def tray_name_not_granted(tray_name, ctx):
+    """CHROMIUM_TRAY_NAME when a Chromium host that asks for it
+    (`tray_name`, engine.Engine.tray_name) runs under the final context
+    `ctx`, which lets it talk to the tray watcher but not own that name: its
+    tray icon then falls back to XEmbed, which Wayland desktops do not show,
+    under Flatpak too (troubleshooting.md, "Electron tray icons"). Else
+    None; without the watcher there is no tray icon anyway, as the profile
+    says. Not modelled: the launcher lowers a talk or own grant that covers
+    a portal name the app's options withhold (launcher/src/run/proxy.rs
+    portal_grant_policy) to see, so a wildcard such as
+    `--own-name=org.freedesktop.*` without dynamicLauncher counts here as
+    owning the tray name although the launch refuses it."""
+    if not tray_name:
+        return None
+    if bus_policy(ctx, "org.kde.StatusNotifierWatcher") not in ("talk", "own"):
+        return None
+    if bus_policy(ctx, CHROMIUM_TRAY_NAME) == "own":
+        return None
+    return CHROMIUM_TRAY_NAME
+
+
+def declared_ids_not_owned(ids, ctx):
+    """The IDs of `ids` (appid.other_declared_ids) that the final context
+    `ctx` does not let the app own: the report's CHECK, gone once the user
+    grants the name."""
+    return [c for c in ids if bus_policy(ctx, c) != "own"]
+
 
 # Profile options.spawn values (docs/spawn.md 5.1). The value comes only
 # from apps.<name>.spawn or the global default, never from the app ID: Flatpak
@@ -193,7 +227,7 @@ UNIT_ALLOWED_KEYS = {
     },
 }  # fmt: skip
 # [Socket] addresses; only network ports and abstract sockets are kept
-# (rewrite_unit)
+# (see rewrite_unit)
 UNIT_LISTEN_KEYS = ("ListenStream", "ListenDatagram", "ListenSequentialPacket")
 # StandardInput/Output/Error values that open no file
 UNIT_STDIO_VALUES = {
@@ -290,7 +324,7 @@ SWEEP_SKIP = {
 SWEEP_MAX = 256 * 1024
 SWEEP_EXEC_RE = re.compile(r"(?m)^[ \t]*(?:Try)?Exec[A-Za-z]*[ \t]*=.*$")
 SWEEP_JSON_PATH_RE = re.compile(r'"path"\s*:\s*"(/nix/store/[^"]+)"')
-# Electron apps (architecture.md 8.3): the sandbox has no user namespaces
+# Electron apps (architecture.md 8, item 3): the sandbox has no user namespaces
 # (--disable-userns + seccomp) and no setuid helper (NoNewPrivs), so
 # Chromium's own sandbox cannot start ("No usable sandbox!") and the app
 # dies unless zypak stands in for the helper (docs/spawn.md 6) or the
@@ -699,6 +733,68 @@ def is_executable_file(path):
     return stat.S_ISREG(st.st_mode) and bool(st.st_mode & 0o111)
 
 
+# Another tool's bubblewrap sandbox (security-tradeoffs.md 7.3): the program
+# a desktop entry starts is bwrap itself, or a script that names a store
+# path's bin/bwrap, directly or in a small text file it names (the JSON or
+# argument file of a launcher such as nixpak's). Inside flatnix's sandbox
+# bwrap cannot create its namespaces, so wrapping such an app only gives an
+# app that fails to start. Compiled programs are never read: glycin and
+# others embed bwrap's path for their own helper sandboxes, and those apps
+# must stay sandboxed. FHS packages (buildFHSEnv) are not concerned: FHS mode
+# replaces their bubblewrap script.
+BWRAP_SCRIPT_MAX = 64 * 1024
+
+
+def _short(p):
+    """<store>/<hash>-name/rest -> name/rest."""
+    rest = p[len(STORE) + 1 :] if p.startswith(STORE + "/") else p
+    head, _, tail = rest.partition("/")
+    return store_name(head) + ("/" + tail if tail else "")
+
+
+def _bwrap_paths(text):
+    pat = re.compile(re.escape(STORE) + r"/[^/\s'\"`;:=]+/bin/bwrap(?![\w.+-])")
+    return sorted({p for p in pat.findall(text) if is_executable_file(p)})
+
+
+def _small_text(path):
+    """The text of a regular file of at most BWRAP_SCRIPT_MAX bytes without
+    NUL bytes (no compiled program), else None."""
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return None
+        with open(path, "rb") as f:
+            data = f.read(BWRAP_SCRIPT_MAX + 1)
+    except OSError:
+        return None
+    if len(data) > BWRAP_SCRIPT_MAX or b"\0" in data:
+        return None
+    return data.decode("utf-8", "replace")
+
+
+def bwrap_launcher(path):
+    """Why the program at `path` starts another tool's bubblewrap sandbox
+    (a string), or None."""
+    real = os.path.realpath(path)
+    if _bwrap_paths(real) == [real]:
+        return "runs " + _short(real)
+    text = _small_text(real)
+    if text is None or not text.startswith("#!"):
+        return None
+    hit = _bwrap_paths(text)
+    if hit:
+        return f"{_short(real)} is a script that runs {_short(hit[0])}"
+    refs = re.findall(re.escape(STORE) + r"/[^\s'\"`;:=]+", text)
+    for ref in sorted(set(refs)):
+        sub = None if os.path.realpath(ref) == real else _small_text(ref)
+        hit = _bwrap_paths(sub) if sub else []
+        if hit:
+            return (
+                f"{_short(real)} is a script that names {_short(ref)}, which names {_short(hit[0])}"
+            )
+    return None
+
+
 # ---------------------------------------------------------------------------
 
 
@@ -829,6 +925,9 @@ class Group:
         self.userns_withheld = []
         self.engine = False  # engine.Engine or None once detected
         self.evidence = []  # why a launcher entry got its decision
+        # launcher entries that start another tool's bubblewrap
+        # (bwrap_launcher; security-tradeoffs.md 7.3): report CHECK only
+        self.other_bwrap = []
         self.launcher = False  # entries of a launcher-only package (5.1.2)
         # entries of a launcher-only package that follow no app: their own
         # identity, never a Flathub one (appid.resolve adopt=False)
@@ -902,7 +1001,7 @@ class Plan:
         self.foreign_wrappers = set()
         self.swept = []  # [{output, rel, action, reason}]
         # export sanitisation (architecture.md 5.4.1):
-        # [{output, file, action, appId, detail}]
+        # entries {output, file, action, appId, detail}
         self.exports = []
         self.tree_removes = {}  # output -> [rel] (whole subtrees)
         self.unsandboxed_gui = []
@@ -941,7 +1040,7 @@ class Plan:
         except OSError:
             return []
 
-    def _marker_starts_owner(self, path, owner, root):
+    def _marker_starts_owner(self, path, owner):
         """True if system-component marker file `path` refers to its owner:
         it names one of the owner's store paths, an Exec*= program is one of
         the package's executables, or (portal files) its DBusName= is a D-Bus
@@ -1142,7 +1241,7 @@ class Plan:
                         if m == "share/polkit-1/actions" and not _polkit_has_exec(fp):
                             continue
                         ow = self.owner_of(fp) or SELF
-                        if self._marker_starts_owner(fp, ow, root):
+                        if self._marker_starts_owner(fp, ow):
                             owners.setdefault(ow, True)
                         else:
                             self.ignored_markers.append(os.path.relpath(fp, root))
@@ -1381,7 +1480,7 @@ class Plan:
                     it.kf = KeyFile.load(it.path)
                     ex = it.kf.get("D-BUS Service", "Exec")
                     if ex:
-                        prog, tgt = self.exec_target(parse_exec(ex))
+                        _prog, tgt = self.exec_target(parse_exec(ex))
                         if tgt:
                             it.exec_owner = (
                                 self.owner_of(tgt) if os.path.exists(tgt) else store_root(tgt)
@@ -2347,6 +2446,22 @@ class Plan:
         owner = sorted(o for o in g.owners if o != SELF)[0]
         return parse_drv_name(store_name(owner))[1]
 
+    def option_name(self, key, sub=None):
+        """How errors and the report name `<sub>` of the per-app entry `key`
+        (spec.origin): the module option (security.flatnix.apps.<key>.<sub>),
+        a flatnix.lib function's own argument (wrapPackage argument <sub>),
+        or its `overrides.<key>.<sub>`; `apps.<key>.<sub>` without an origin."""
+        origin = self.spec.get("origin") or {}
+        name = "{}.{}".format(origin.get("apps") or "apps", key)
+        if sub:
+            name += "." + sub
+        direct = origin.get("direct")
+        if direct and key == direct.get("key"):
+            via = direct.get("via") or "flatnix.lib"
+            arg = f"{via} argument {sub}" if sub else f"{via} arguments"
+            return f"{arg} or {name}" if direct.get("alsoOverride") else arg
+        return name
+
     def spawn_access_per_app(self, g):
         """Whether an apps.<key>.spawn of the group is set (the report marks
         only these while Spawn is off, docs/spawn.md 2.4; an explicit `none`
@@ -2361,7 +2476,7 @@ class Plan:
             v = ent.get("spawn")
             if v is not None:
                 if v not in SPAWN_ACCESS:
-                    raise BuildError(f"apps.{key}.spawn: invalid value {v!r}")
+                    raise BuildError(f"{self.option_name(key, 'spawn')}: invalid value {v!r}")
                 return v
         v = (self.spec["profileDefaults"].get("options") or {}).get("spawn")
         if v is not None and v not in SPAWN_ACCESS:
@@ -2467,9 +2582,10 @@ class Plan:
             )
             for c in g.res.get("refusedOwnIds", []):
                 log(
-                    f"warning: {self.pkg['name']}: not using its own ID {c} as app ID: it is in a"
-                    " reserved bus-name namespace or above a Flathub app's ID (using"
-                    f" {g.res['appId']}; set apps.<name>.appId to choose one)"
+                    f"warning: {self.pkg['name']}: not using its own ID {c} as app ID"
+                    f" ({appid_mod.own_id_refusal(self.db, c)}; using {g.res['appId']}):"
+                    f" an app that registers {c} on D-Bus cannot start; set"
+                    " apps.<name>.appId to choose one"
                 )
         g.app_id = g.res["appId"]
 
@@ -2499,6 +2615,21 @@ class Plan:
                 merged.append(g)
         self.groups = merged
 
+    def other_bubblewrap(self, g):
+        """Evidence that every launcher entry of the group starts another
+        tool's bubblewrap sandbox (bwrap_launcher), or []. FHS packages are
+        never concerned: FHS mode runs their root in flatnix's sandbox."""
+        if self.fhs_env or self.fhs_disabled:
+            return []
+        entries = [it for it in g.desktops + g.autostart if it.qualifies and it.exec_path]
+        out = []
+        for it in entries:
+            why = bwrap_launcher(it.exec_path)
+            if not why:
+                return []
+            out.append(f"{it.desktop_id}: {why}")
+        return out
+
     def check_group_policy(self, g):
         if g.passthrough:
             return
@@ -2506,6 +2637,12 @@ class Plan:
             if ent.get("enable") is False:
                 g.passthrough = "disabled"
                 return
+        # security-tradeoffs.md 7.3: the signal comes from the package's own
+        # files, so it never takes the app out of flatnix's sandbox; only
+        # the configuration does (apps.<name>.enable = false, above). The
+        # report names it, and the build says why the app may not start
+        # (below, once no later rule passes the group through).
+        g.other_bwrap = self.other_bubblewrap(g)
         if not g.res["matched"] and g.res["method"] != "override" and self.policy == "unsandboxed":
             g.passthrough = "unmatched"
             return
@@ -2513,6 +2650,14 @@ class Plan:
         if g.inner and g.inner[3] == "unsandboxed-app":
             g.passthrough = "chromium-own-sandbox"
             return
+        if g.other_bwrap:
+            log(
+                "warning: {}: starts another tool's bubblewrap sandbox ({}); sandboxed by"
+                " flatnix, where that bubblewrap cannot start: install the plain package,"
+                " or set apps.<name>.enable = false (security-tradeoffs.md 7.3)".format(
+                    g.app_id, "; ".join(g.other_bwrap)
+                )
+            )
         g.gecko = self.is_gecko(g)
         g.userns = self.user_namespaces(g)
         if g.userns and g.inner and g.inner[3] == "zypak":
@@ -2715,8 +2860,8 @@ class Plan:
                         parse_finish_args([a])
                     except ContextError as e:
                         raise BuildError(
-                            "apps.{}.permissions ({}): invalid finish-arg {!r}: {}".format(
-                                key, self.pkg["name"], a, e
+                            "{} ({}): invalid finish-arg {!r}: {}".format(
+                                self.option_name(key, "permissions"), self.pkg["name"], a, e
                             )
                         ) from e
                 args = list(perms)
@@ -2727,25 +2872,29 @@ class Plan:
                     layer = parse_finish_args(args)
                     ctx.merge(layer)
                 except ContextError as e:
-                    raise BuildError(f"apps.{key} ({self.pkg['name']}): {e}") from e
+                    raise BuildError(f"{self.option_name(key)} ({self.pkg['name']}): {e}") from e
                 layers.append("module:apps." + key)
-                multiarch.append((f"apps.{key}.permissions", multiarch_layer(layer)))
+                multiarch.append((self.option_name(key, "permissions"), multiarch_layer(layer)))
                 for fs in writable_home_grants(layer):
-                    user_home.setdefault(fs, f"apps.{key}.permissions")
+                    user_home.setdefault(fs, self.option_name(key, "permissions"))
                 for fs in runtime_dir_grants(layer):
-                    runtime_dir.setdefault(fs, f"apps.{key}.permissions")
+                    runtime_dir.setdefault(fs, self.option_name(key, "permissions"))
             for b in ent.get("extraBinds") or []:
                 extra_binds.append(self.check_bind(key, b))
                 src = extra_binds[-1]["src"]
                 if extra_binds[-1]["mode"] == "rw" and (
                     src.startswith("~/") or home_filesystem(src)
                 ):
-                    user_home_binds.append((src, f"apps.{key}.extraBinds"))
+                    user_home_binds.append((src, self.option_name(key, "extraBinds")))
                 if extra_binds[-1]["src"].startswith("$XDG_RUNTIME_DIR"):
-                    runtime_dir_binds.append((extra_binds[-1]["src"], f"apps.{key}.extraBinds"))
+                    runtime_dir_binds.append(
+                        (extra_binds[-1]["src"], self.option_name(key, "extraBinds"))
+                    )
             for n in ent.get("envPassthrough") or []:
                 if not ENV_NAME_RE.match(n):
-                    raise BuildError(f"apps.{key}.envPassthrough: invalid variable name {n!r}")
+                    raise BuildError(
+                        f"{self.option_name(key, 'envPassthrough')}: invalid variable name {n!r}"
+                    )
                 if n not in passthrough_env:
                     passthrough_env.append(n)
         # X11 policy: last layer, over the user's (the profile, the report
@@ -2817,7 +2966,8 @@ class Plan:
             for a in ent.get("acknowledgedBroadGrants") or []:
                 if a not in BROAD_GRANT_ACKS:
                     raise BuildError(
-                        f"apps.{key}.acknowledgedBroadGrants: {a!r} is not a broad filesystem"
+                        f"{self.option_name(key, 'acknowledgedBroadGrants')}: {a!r} is not a"
+                        " broad filesystem"
                         f" grant (one of {', '.join(BROAD_FILESYSTEMS)}, optionally with :ro)"
                     )
                 acked.add(a)
@@ -2869,7 +3019,7 @@ class Plan:
         for name, ent in entries:
             if ent.get(key) is not None:
                 val = ent[key]
-                where = f"apps.{name}.{key}"
+                where = self.option_name(name, key)
                 break
         else:
             where = key
@@ -3100,7 +3250,9 @@ class Plan:
             v = ent.get("chromiumSandbox")
             if v is not None:
                 if v not in CHROMIUM_SANDBOX_MODES:
-                    raise BuildError(f"apps.{key}.chromiumSandbox: invalid value {v!r}")
+                    raise BuildError(
+                        f"{self.option_name(key, 'chromiumSandbox')}: invalid value {v!r}"
+                    )
                 mode = v
                 break
         if mode is None:
@@ -3183,7 +3335,7 @@ class Plan:
         src = b.get("src")
         dest = b.get("dest") or src
         mode = b.get("mode") or "ro"
-        where = "apps.{}.extraBinds ({})".format(key, self.pkg["name"])
+        where = "{} ({})".format(self.option_name(key, "extraBinds"), self.pkg["name"])
         if (
             not isinstance(src, str)
             or not isinstance(dest, str)
@@ -4082,6 +4234,15 @@ class Plan:
                 p = os.path.join(dirpath, fn)
                 yield os.path.relpath(p, base), p, dirpath == d
 
+    def declared_ids_not_owned(self, g):
+        """The package's other declared IDs (appid.other_declared_ids) that
+        the group's final permissions do not let it own: [] for passthrough
+        groups and without permissions."""
+        ctx = getattr(g, "ctx", None)
+        if g.passthrough or ctx is None:
+            return []
+        return declared_ids_not_owned((g.res or {}).get("otherDeclaredIds", []), ctx)
+
     def dependency_services(self, g):
         """Session D-Bus services of the packages that the group's own
         store paths reference directly (the libraries it links), whose
@@ -4705,7 +4866,7 @@ class Plan:
                         ]
                         if jpaths:
                             g = root_group[store_root(jpaths[0])]
-                            new = self._rewrite_native_host(g, o, text, jpaths)
+                            new = self._rewrite_native_host(g, o, text)
                             if new is None:
                                 self._sweep_remove(
                                     g,
@@ -4730,7 +4891,7 @@ class Plan:
         g.dropped.append({"kind": "other", "value": rel, "reason": "removed: " + why})
         self.swept.append({"output": o, "file": rel, "action": "removed", "appId": g.app_id})
 
-    def _rewrite_native_host(self, g, o, text, jpaths):
+    def _rewrite_native_host(self, g, o, text):
         """Browser native-messaging host manifest: point "path" at the
         group's wrapper script (runs in the app's sandbox, stdio is kept)."""
         try:
@@ -4806,7 +4967,7 @@ class Plan:
         for key, ent in self.override_entries(g):
             v = ent.get("dynamicLauncher")
             if v not in (None, True, False):
-                raise BuildError(f"apps.{key}.dynamicLauncher: invalid value {v!r}")
+                raise BuildError(f"{self.option_name(key, 'dynamicLauncher')}: invalid value {v!r}")
             on = on or v
         return bool(on)
 
@@ -4872,6 +5033,16 @@ class Plan:
                 # the package's own ID in another case, granted own
                 # (appid.own_id_variants)
                 "ownIdVariants": [] if g.passthrough else (g.res or {}).get("ownIdVariants", []),
+                # own IDs refused at step 6a, with the reason (report CHECK)
+                "refusedOwnIds": []
+                if g.passthrough
+                else [
+                    {"id": c, "reason": appid_mod.own_id_refusal(self.db, c)}
+                    for c in (g.res or {}).get("refusedOwnIds", [])
+                ],
+                # the package's other IDs that the profile does not let it
+                # own (appid.other_declared_ids; report CHECK)
+                "declaredIdsNotOwned": self.declared_ids_not_owned(g),
                 # session services of directly linked packages the profile
                 # hides (report CHECK; dependency_services)
                 "dependencyServices": self.dependency_services(g),
@@ -4920,6 +5091,7 @@ class Plan:
                 "launcherTrusted": g.launcher_trusted,
                 "launcherTargets": list(g.launcher_targets),
                 "evidence": list(g.evidence),
+                "otherBubblewrap": [] if g.passthrough else list(g.other_bwrap),
                 # the `apps.<pname>` key that applies to the group
                 "pname": self.group_pname(g) if g.owners else None,
                 # profile options.spawn (docs/spawn.md 5.1); null: none
@@ -4935,6 +5107,16 @@ class Plan:
                 d["chromiumKind"] = g.inner[0]
             if g.engine:
                 d["engine"] = self.engine_evidence(g)
+                # a Chromium host that asks for a tray name the final
+                # profile refuses (report CHECK)
+                ctx = getattr(g, "ctx", None)
+                tray = (
+                    tray_name_not_granted(g.engine.tray_name, ctx)
+                    if ctx is not None and not g.passthrough
+                    else None
+                )
+                if tray:
+                    d["trayNameNotGranted"] = tray
             if g.gecko and not g.passthrough:
                 d["gecko"] = True
             if g.userns and not g.passthrough:

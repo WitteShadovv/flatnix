@@ -82,7 +82,7 @@ def op(o: list) -> object:
             try:
                 with urllib.request.urlopen(o[1], timeout=5) as r:
                     return "OK:" + r.read().decode()[:200]
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 return "ERR:" + type(e).__name__ + ":" + str(e)[:200]
         if k == "unix":
             s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -158,7 +158,7 @@ def op(o: list) -> object:
             try:
                 curses.setupterm(os.environ.get("TERM"), sys.stdout.fileno())
                 return "OK"
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 return "ERR:" + str(e)
         return "ERR:unknown-op"
     except OSError as e:

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The checks behind the fuzz targets (fuzz_targets/*.rs, README.md). Each
-// target hands its input to one function here; a function panics when a
-// parser panics or a property fails, which libFuzzer reports as a crash.
+//! The checks behind the fuzz targets (fuzz_targets/*.rs, README.md). Each
+//! target hands its input to one function here; a function panics when a
+//! parser panics or a property fails, which libFuzzer reports as a crash.
 
 use arbitrary::{Arbitrary, Result as AResult, Unstructured};
 use flatnix::context::{self, parse_filesystem, unparse_filesystem_flags, Context, FsMode, Policy};
@@ -20,6 +20,9 @@ pub mod glib_ffi;
 
 // ---------------------------------------------------------------- keyfile
 
+/// A key file's groups, each with its keys and their raw values.
+type KeyFileShape = Vec<(String, Vec<(String, Option<String>)>)>;
+
 /// Any text: the parser and the getters must not panic, and what
 /// `to_data` writes must parse back to the same key file.
 pub fn keyfile(data: &[u8]) {
@@ -34,7 +37,7 @@ pub fn keyfile(data: &[u8]) {
     // A raw value that ends in `\r` loses it: `to_data` ends the line with
     // `\n`, and a reader drops a `\r` before it (GLib's format does the same).
     let again = KeyFile::parse(&kf.to_data());
-    let shape = |k: &KeyFile| -> Vec<(String, Vec<(String, Option<String>)>)> {
+    let shape = |k: &KeyFile| -> KeyFileShape {
         k.groups()
             .map(|g| {
                 let kv = k

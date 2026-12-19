@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// libglib-2.0 itself as the oracle (feature `glib`): GKeyFile loading,
-// reading and writing, `g_shell_parse_argv` and `g_shell_quote`, and
-// `g_unichar_isgraph`, called through its C API. Used by the targets
-// keyfile_glib, keyfile_write_glib, overrides_glib and gshell_glib, and by
-// tests/replay.rs (README.md).
+//! libglib-2.0 itself as the oracle (feature `glib`): GKeyFile loading,
+//! reading and writing, `g_shell_parse_argv` and `g_shell_quote`, and
+//! `g_unichar_isgraph`, called through its C API. Used by the targets
+//! keyfile_glib, keyfile_write_glib, overrides_glib and gshell_glib, and by
+//! tests/replay.rs (README.md).
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::ptr;

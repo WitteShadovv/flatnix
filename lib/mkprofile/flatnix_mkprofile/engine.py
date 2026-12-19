@@ -38,7 +38,15 @@ ELECTRON_SWITCH = "ELECTRON_DISABLE_SANDBOX"
 # 55); libxul itself is loaded with dlopen, so the program is what we see.
 GECKO_BOOTSTRAP = "XRE_GetBootstrap"
 
-NEEDLES = (SUID_HOST, SUID_API, ELECTRON_SWITCH, GECKO_BOOTSTRAP)
+# Chromium 150-152 (Electron 43 and 44) takes the well-known tray name
+# org.freedesktop.StatusNotifierItem-<pid>-<n> for each tray icon
+# (status_icon_linux_dbus.cc); earlier and later versions register the
+# tray item by their unique connection name, which needs no grant. The
+# prefix of that name in a host is the signal (Engine.tray_name): it goes
+# away by itself when nixpkgs moves the app to another Electron.
+SNI_WELL_KNOWN = "org.freedesktop.StatusNotifierItem-"
+
+NEEDLES = (SUID_HOST, SUID_API, ELECTRON_SWITCH, GECKO_BOOTSTRAP, SNI_WELL_KNOWN)
 
 # A setuid helper is a small program (Chromium's is ~15-45 KiB); files next
 # to a host larger than this are not read when looking for it, nor more
@@ -59,13 +67,16 @@ class Engine:
     """kind: "chromium" (a Chromium host that is not Electron), "electron"
     or "gecko"; program: the ELF that carries the signature; chain: how it
     was reached from the group's programs ([program] when found in the
-    group's own outputs); helper: the setuid helper found (path) or None."""
+    group's own outputs); helper: the setuid helper found (path) or None;
+    tray_name: a Chromium host that asks for a well-known tray name
+    (SNI_WELL_KNOWN)."""
 
-    def __init__(self, kind, program, chain, helper=None):
+    def __init__(self, kind, program, chain, helper=None, tray_name=False):
         self.kind = kind
         self.program = program
         self.chain = chain
         self.helper = helper
+        self.tray_name = tray_name
 
 
 def detect(programs, own_roots, scanner):
@@ -94,7 +105,9 @@ def detect(programs, own_roots, scanner):
         helper = next((h.real for h in hits if is_helper(h.signatures)), None)
         if helper is None:
             helper = helper_next_to(host.real, scanner)
-        return Engine(kind, host.real, host.chain, helper)
+        return Engine(
+            kind, host.real, host.chain, helper, tray_name=SNI_WELL_KNOWN in host.signatures
+        )
     gecko = next((h for h in ran if GECKO_BOOTSTRAP in h.signatures), None)
     if gecko is not None:
         return Engine("gecko", gecko.real, gecko.chain)

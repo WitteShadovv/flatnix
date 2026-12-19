@@ -49,6 +49,7 @@ stdenv.mkDerivation {
 
   meta = {
     description = "Sandbox introspection probe emitting a JSON report (flatnix tests)";
+    homepage = "https://github.com/WitteShadovv/flatnix";
     license = lib.licenses.gpl3Plus;
     platforms = lib.platforms.linux;
     mainProgram = "probe";

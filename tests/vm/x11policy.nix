@@ -397,7 +397,7 @@ in
               rep = sh(f"cat {CFG['report']}/report.txt")
               machine.log(rep)  # noqa: F821
               lines = {
-                  n: next((ln for ln in rep.splitlines() if prof[n]["appId"] in ln and "method=" in ln), "")
+                  n: next((ln for ln in report_entries(rep) if prof[n]["appId"] in ln and "method=" in ln), "")
                   for n in prof
               }
               check("CHECK: X11 app: can read input of other X11 apps" in lines["xo"], f"xo: {lines['xo']}")

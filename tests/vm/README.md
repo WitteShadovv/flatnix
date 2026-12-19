@@ -37,6 +37,9 @@ behaviour described in `docs/architecture.md`, `docs/interfaces.md` and
 | [`vm-background`](#vm-background) | `background.nix` | the `flatpak` shim, Background and DynamicLauncher portals |
 | [`vm-background-flatpak`](#vm-background-flatpak) | `background.nix` | the same next to a system Flatpak |
 | [`vm-userns`](#vm-userns) | `userns.nix` | `apps.<name>.allowUserNamespaces` with Firefox |
+| [`vm-compat`](#vm-compat) | `compat.nix` | `programs.firefox` and its policies, other bubblewrap wrappers |
+| [`vm-compat-lib-disabled`, `vm-compat-lib-none`](#vm-compat-lib-disabled-vm-compat-lib-none) | `compat-lib.nix` | `flatnix.lib.wrapPackage` without the module |
+| [`vm-bench`](#vm-bench) | `bench.nix` | launch latency and memory against unwrapped programs (`scripts/bench`), the file chooser screenshot |
 | [`vm-home-manager-nixos`](#vm-home-manager-nixos) | `home-manager.nix` | Home Manager as a NixOS module |
 | [`vm-home-manager-standalone`](#vm-home-manager-standalone) | `home-manager.nix` | standalone Home Manager, Spawn and the shim there |
 | [`vm-app-matrix`](#vm-app-matrix) | `../apps/vm.nix` | the app matrix's harness on fixture apps, one per verdict |
@@ -1305,6 +1308,65 @@ user's layer follows the generated one, the socket is back, the identity
 grants list it, and `pw-cli info 0` works through the read-only bind.
 `pipewire-0-manager` is never visible.
 
+### `vm-compat`
+
+File: `compat.nix`.
+
+Other modules and sandboxes. `programs.firefox`: its `finalPackage` is the
+wrapper of `org.mozilla.firefox`. Its policies
+(`/etc/firefox/policies/policies.json`, a marker preference) are not in the
+sandbox without an `extraBinds` entry (control profile: no file, and the
+headless browser has no marker preference over Marionette). Firefox reads
+its system configuration from `/app/etc` when it sees `/.flatpak-info`: a
+bind at `/etc/firefox` makes the file readable, but the policies stay
+inactive.
+With this entry the file is readable there and the preference is applied
+and locked:
+`apps.firefox.extraBinds = [ { src = "/etc/firefox"; dest = "/app/etc/firefox"; mode = "ro"; } ]`.
+
+A nixpak-style package (a desktop entry and a `bin/` script that starts
+bwrap) is still wrapped: its `bin/` is a flatnix wrapper, its own script
+runs in flatnix's sandbox, its own bwrap fails to set up its namespaces
+there (the inner program never runs), and the report has the `CHECK`. A
+second copy with `apps.<name>.enable = false` is left alone: its own script
+runs on the host and starts its own sandbox (no `/.flatpak-info`, its tmpfs
+home: alice's `~/.ssh`, which the host has, is not there), and the report
+lists it as not wrapped.
+A `buildFHSEnv` sandbox (nix-bwrapper's shape)
+runs in FHS mode in flatnix's sandbox, and the report lists its dropped
+bubblewrap option.
+
+### `vm-compat-lib-disabled`, `vm-compat-lib-none`
+
+File: `compat-lib.nix`.
+
+`flatnix.lib.wrapPackage` without the module (imported with
+`enable = false`, or not imported). The wrapper of the matched test app
+runs sandboxed (`/.flatpak-info`, seccomp, closure-only store, no home, the
+checks of `vm-sandbox`), and the document portal grants a document to
+exactly its app ID. The host closures come from `nix-store` (there is no
+`/etc/flatnix/host.json`), there is no Spawn portal and no `flatpak` shim,
+and only the disabled module warns about what it leaves out.
+
+### `vm-bench`
+
+File: `bench.nix` (helper: `benchprobe.py`).
+
+Launch overhead for [performance.md](../../docs/performance.md) of three
+wrapped apps (gnome-text-editor, evince, qalculate-qt) against their
+unwrapped programs. Time to exec inside the sandbox, warm and cold (the
+launcher's cache removed and the guest's page cache dropped), with the
+`FLATNIX_DEBUG=1` timestamps of the D-Bus proxy start and of the exec of
+bwrap. Time to the first window (sway's `window` event). VmRSS and PSS of
+the launcher, `xdg-dbus-proxy` and bwrap while the window is up. The test
+writes `bench.json` and a screenshot of the wrapped Text Editor with the
+portal's file chooser open to its output. Its checks are loose bounds: a
+warm launch under 5 s, a launcher under 64 MiB, a running proxy, and a
+file chooser window from the portal.
+
+It is an on-demand test (`ondemand` in `ci-groups.json`): no CI group runs
+it. `just bench`, `just test vm-bench` or `just ci-vm vm-bench` do.
+
 ### `vm-home-manager-nixos`
 
 File: `home-manager.nix` (`mode = "nixos"`).
@@ -1357,7 +1419,7 @@ manager's `PATH`, which finds the shim).
 | File | Purpose |
 |---|---|
 | `default.nix` | `{ pkgs, self, packages ? self.packages.<sys>, flatnixModule ? self.nixosModules.flatnix, preconditionsOnly ? false, home-manager ? null, flatnixHomeModule ? self.homeManagerModules.flatnix }` gives an attribute set of the tests above (`vm-home-manager-*` only with `home-manager`) |
-| `ci-groups.json` | the CI groups of the VM tests, the packages CI builds first, and aliases ([`CONTRIBUTING.md`](../../CONTRIBUTING.md#vm-test-groups)) |
+| `ci-groups.json` | the CI groups of the VM tests, the on-demand VM tests, the packages CI builds first, and aliases ([`CONTRIBUTING.md`](../../CONTRIBUTING.md#vm-test-groups)) |
 | `common.nix` | the test apps; the session module (user `alice` with linger, `vmtest-sway`, `vmtest-session.target`, `vmtest-hostsecret`, `vmtest-listener`, portals); and `CFG` for the test script |
 | `testapp.nix` | builds a fake GUI app with `bin/<pname>-check` (`checker.py`), `bin/<pname>-probe` (the static probe of `tests/probe`, inside the app's closure) and `bin/<pname>-service` (`service.py`), plus a desktop file and optionally a D-Bus service or metainfo |
 | `checker.py` | in-sandbox JSON report: environment, `/.flatpak-info`, full `/nix/store` listing, paths, writes, `unshare`, network, file arguments, D-Bus `ListNames`, `Documents.Lookup`, `Ping`s (`--unique` adds a host unique name), `BecomeMonitor`, `UpdateActivationEnvironment`, `RequestName` (`--try-own`, `--own` keeps one), `--doc-add` (`Documents.Add`), `--system-bus` (the system bus through its address and its well-known path), `--connect` (unix sockets); `--hold-file` keeps the sandbox alive for host-side inspection |

@@ -78,6 +78,7 @@ Each numbered section is a page of its own.
 - [7. FHS mode and Steam](security-tradeoffs/07-fhs-mode-and-steam.md#7-fhs-mode-and-steam)
   - [7.1 FHS packages: their own sandbox options are not applied](security-tradeoffs/07-fhs-mode-and-steam.md#71-fhs-packages-their-own-sandbox-options-are-not-applied)
   - [7.2 Steam](security-tradeoffs/07-fhs-mode-and-steam.md#72-steam)
+  - [7.3 Apps already sandboxed by another bubblewrap wrapper](security-tradeoffs/07-fhs-mode-and-steam.md#73-apps-already-sandboxed-by-another-bubblewrap-wrapper)
 - [8. CLI sandboxes](security-tradeoffs/08-cli-sandboxes.md#8-cli-sandboxes)
   - [8.1 The project is writable: `protectHostExecuted`](security-tradeoffs/08-cli-sandboxes.md#81-the-project-is-writable-protecthostexecuted)
   - [8.2 `allowNixDaemon`](security-tradeoffs/08-cli-sandboxes.md#82-allownixdaemon)
@@ -117,5 +118,6 @@ Options are under `security.flatnix`.
 | packages with the shape of a flatnix wrapper that this configuration did not make | passed through, with a `CHECK` | `exclude` (acknowledge), `extraPackagesToWrap` (wrap) | [5.6](security-tradeoffs/05-what-stays-unsandboxed.md#56-package-attributes-that-skip-wrapping) |
 | host theming | on | `hostTheming`, `apps.<name>.hostTheming` | [6.1](security-tradeoffs/06-host-exposure.md#61-host-theming) |
 | FHS mode | on | `exclude` per package (`fhs.enable = false` unsandboxes every FHS package) | [7.1](security-tradeoffs/07-fhs-mode-and-steam.md#71-fhs-packages-their-own-sandbox-options-are-not-applied) |
+| apps that start their own bubblewrap (nixpak and similar) | wrapped, report `CHECK` (the app fails to start) | install the plain package, or `apps.<name>.enable = false` (other sandbox only) | [7.3](security-tradeoffs/07-fhs-mode-and-steam.md#73-apps-already-sandboxed-by-another-bubblewrap-wrapper) |
 | CLI sandbox: protected project paths | `.git/config`, `.git/config.worktree`, `.git/hooks`, `.envrc`, `.direnv` | `cli.<name>.protectHostExecuted`, `projectReadOnly` | [8.1](security-tradeoffs/08-cli-sandboxes.md#81-the-project-is-writable-protecthostexecuted) |
 | CLI sandbox: Nix daemon | off; untrusted client when on | `cli.<name>.allowNixDaemon`, `cli.<name>.nixDaemonTrust` | [8.2](security-tradeoffs/08-cli-sandboxes.md#82-allownixdaemon) |

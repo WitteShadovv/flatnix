@@ -42,6 +42,10 @@ agents (`security.flatnix.cli.<name>`). The design and threat model are in
   - repositories two or more levels below the root, and all of them when
     more than 32 directories below the root have something to protect
     (then the launcher prints a notice);
+  - a directory below the root that the tool turns into a bare repository
+    (`HEAD`, `objects`, `refs`, `config`, no `.git`): it is neither
+    protected nor reported at exit, because the launcher looks for the
+    names on the list only;
   - git directories inside the project that a `.git` file points to.
 
   The tool can read every project file, including untracked secrets, and
@@ -56,7 +60,10 @@ agents (`security.flatnix.cli.<name>`). The design and threat model are in
   root and one level down (`svc/.envrc -> ../.envrc`). A tool can create
   more than 32 directories with `.git` or `.envrc` below the root, so that
   later sessions cover none of them; the launcher then names them at every
-  launch.
+  launch, and changes to their existing files are not reported at exit
+  (the check covers paths that appear). A project root that cannot be
+  listed (a tool can `chmod` it) refuses the launch, and at exit the
+  launcher says that it could not list it.
 - **Default.** `.git/config`, `.git/config.worktree`, `.git/hooks`,
   `.git/commondir`, `.envrc`, `.direnv`, at the root and in up to 32
   directories directly below it that have `.git`, `.envrc` or `.direnv`.
@@ -101,8 +108,11 @@ agents (`security.flatnix.cli.<name>`). The design and threat model are in
   reasons in `lib/cli-host-executed.nix`. Checks: `launcher` unit tests
   `below_root_protection`, `below_root_cap`,
   `below_root_cap_root_has_all`, `below_root_non_utf8_root_repository`,
-  `unprotected_below_notice`, `notices_escape_names`, `session_watch`,
-  `session_watch_fails_closed` (`launcher/src/run/cli.rs`); `vm-cli`
+  `unprotected_below_notice`, `unreadable_root_refuses`,
+  `refusal_messages_escape_names`, `notices_escape_names`,
+  `session_watch`, `session_watch_fails_closed`,
+  `session_watch_unreadable_root`, `session_watch_replaced_directory`
+  (`launcher/src/run/cli.rs`); `vm-cli`
   ("protectHostExecuted: worktree and submodule in the project, missing
   paths, turned off", "protectHostExecuted: paths that appear while the
   tool runs are reported at exit", "projectReadOnly", "a planted link

@@ -212,6 +212,29 @@ in
   # The Spawn unit and CLI tests (launcher/src/spawn, launcher/tests) are
   # part of the launcher's cargo test; named separately for docs/spawn.md 10.1.
   spawn-units = p.flatnix-run;
+  # The launcher's fixed portal allow-list (PORTAL_INTERFACES in
+  # launcher/src/run/proxy.rs) lists every portal interface of nixpkgs'
+  # xdg-desktop-portal but DynamicLauncher. At launch the launcher adds the
+  # host's newer ones (host_portal_interfaces); the fixed list is what a
+  # host without interface files gets, and this fails when a nixpkgs bump
+  # brings a portal interface the list misses.
+  portal-interfaces = pkgs.runCommand "flatnix-portal-interfaces" { } ''
+    # only the PORTAL_INTERFACES block: other lists in proxy.rs name
+    # portal interfaces too
+    sed -n '/^pub const PORTAL_INTERFACES/,/^];/p' ${root + "/launcher/src/run/proxy.rs"} > list
+    [ -s list ] || { echo "PORTAL_INTERFACES not found in proxy.rs"; exit 1; }
+    missing=0
+    for f in ${pkgs.xdg-desktop-portal}/share/dbus-1/interfaces/org.freedesktop.portal.*.xml; do
+      i=$(basename "$f" .xml)
+      [ "$i" = org.freedesktop.portal.DynamicLauncher ] && continue
+      if ! grep -qF "\"$i\"," list; then
+        echo "PORTAL_INTERFACES misses $i (xdg-desktop-portal ${pkgs.xdg-desktop-portal.version})"
+        missing=1
+      fi
+    done
+    [ "$missing" = 0 ]
+    echo ok > $out
+  '';
   launcher-probe = p.flatnix-run-probe;
   inherit (p) mkprofile; # the build imports the CLI once
   inherit (p) options-doc;
@@ -1143,6 +1166,122 @@ in
       disabled.config.system.build.toplevel.drvPath == baseline.config.system.build.toplevel.drvPath
     ) "eval-nixos-disabled: enable = false changes the system";
     evalCheck "eval-nixos-disabled" disabled.config.system.build.toplevel.drvPath;
+
+  # NixOS modules that put their package into environment.systemPackages
+  # are wrapped like any other package: programs.firefox (its finalPackage,
+  # with a custom package and native messaging hosts) and
+  # programs.thunderbird. Each list element is a flatnix wrapper of exactly
+  # the module's package, whose name the curated aliases match to the
+  # Flathub ID; the unwrapped package is not in the list. (vm-compat runs
+  # the firefox and checks the app ID; Home Manager's programs.firefox is
+  # in tests/home-manager.nix.)
+  eval-programs-modules =
+    let
+      aliases = (lib.importJSON (root + "/lib/data/aliases.json")).byPname;
+      nmh = pkgs.writeTextDir "lib/mozilla/native-messaging-hosts/org.flatnix.eval.json" (
+        builtins.toJSON {
+          name = "org.flatnix.eval";
+          path = "/bin/true";
+          type = "stdio";
+          allowed_extensions = [ "eval@flatnix.invalid" ];
+        }
+      );
+      sys = mkSystem (
+        { pkgs, ... }:
+        {
+          security.flatnix.enable = true;
+          programs.firefox = {
+            enable = true;
+            package = pkgs.firefox-esr;
+            nativeMessagingHosts.packages = [ nmh ];
+            policies.DisableTelemetry = true;
+          };
+          programs.thunderbird.enable = true;
+        }
+      );
+      cfg = sys.config;
+      sp = cfg.environment.systemPackages;
+      # the wrapper of `p` in the list, or null
+      wrapperOf =
+        p: lib.findFirst (x: (x.flatnixWrapped or false) && x.unwrapped.drvPath == p.drvPath) null sp;
+      unwrappedIn = p: lib.any (x: x.drvPath == p.drvPath) sp;
+      matches =
+        id: p:
+        let
+          w = wrapperOf p;
+        in
+        w != null && !(unwrappedIn p) && (aliases.${toString w.flatnixSpec.package.pname} or null) == id;
+      ff = cfg.programs.firefox.finalPackage;
+      tb = cfg.programs.thunderbird.package;
+    in
+    assert lib.assertMsg (
+      cfg.warnings == [ ]
+    ) "eval-programs-modules: unexpected warnings: ${toString cfg.warnings}";
+    # the module's own package, not the plain one
+    assert lib.assertMsg (
+      ff.drvPath != pkgs.firefox-esr.drvPath
+    ) "eval-programs-modules: programs.firefox.finalPackage is the plain package";
+    assert lib.assertMsg (matches "org.mozilla.firefox" ff)
+      "eval-programs-modules: programs.firefox.finalPackage is not a flatnix wrapper matched to org.mozilla.firefox";
+    assert lib.assertMsg (matches "org.mozilla.thunderbird" tb)
+      "eval-programs-modules: programs.thunderbird.package is not a flatnix wrapper matched to org.mozilla.thunderbird";
+    # the policies stay a host /etc file (vm-compat: not in the sandbox
+    # without an extraBinds entry)
+    assert lib.assertMsg (
+      cfg.environment.etc ? "firefox/policies/policies.json"
+    ) "eval-programs-modules: no /etc/firefox/policies/policies.json";
+    evalCheck "eval-programs-modules" (
+      (wrapperOf ff).drvPath + " " + (wrapperOf tb).drvPath + " " + cfg.system.build.toplevel.drvPath
+    );
+
+  # The library without the module (docs/configuration.md, "Using the
+  # library without the modules"): a flatnix.lib.wrapPackage wrapper in
+  # environment.systemPackages, with the module imported but disabled and
+  # without the module. The list holds that very wrapper; the disabled
+  # module adds nothing to the system and warns about what it would add,
+  # the system without it has no warning.
+  # vm-compat-lib-* run the wrapper.
+  eval-library-without-module =
+    let
+      wrapped = self.lib.wrapPackage {
+        inherit pkgs;
+        package = pkgs.swayimg;
+      };
+      app = {
+        environment.systemPackages = [ wrapped ];
+      };
+      off = mkSystem {
+        imports = [ app ];
+        security.flatnix.enable = false;
+      };
+      none = baseline.extendModules { modules = [ app ]; };
+      held = sys: lib.filter (x: x.drvPath == wrapped.drvPath) sys.config.environment.systemPackages;
+      offWarn = lib.filter (lib.hasInfix "flatnix wrappers made") off.config.warnings;
+    in
+    assert lib.assertMsg (
+      wrapped.flatnixWrapped && held off == [ wrapped ] && held none == [ wrapped ]
+    ) "eval-library-without-module: the wrapper is not in environment.systemPackages as it is";
+    assert lib.assertMsg (
+      !(off.config.environment.etc ? "flatnix/host.json")
+    ) "eval-library-without-module: the disabled module adds /etc/flatnix/host.json";
+    assert lib.assertMsg
+      (
+        builtins.length offWarn == 1
+        && lib.all (t: lib.hasInfix t (builtins.head offWarn)) [
+          "(swayimg)"
+          "/etc/flatnix/host.json"
+          "Spawn for flatnix apps"
+          "security.flatnix.enable = true"
+        ]
+      )
+      "eval-library-without-module: the disabled module does not say what it would add: ${toString off.config.warnings}";
+    assert lib.assertMsg (lib.length off.config.warnings == 1 && none.config.warnings == [ ])
+      "eval-library-without-module: other warnings: ${
+        toString (off.config.warnings ++ none.config.warnings)
+      }";
+    evalCheck "eval-library-without-module" (
+      off.config.system.build.toplevel.drvPath + " " + none.config.system.build.toplevel.drvPath
+    );
 
   # cli sandboxes (docs/cli-sandbox.md): options, warnings, wrappers with
   # priority over the original, flatnix-shell, the GUI hook leaves them
@@ -2344,6 +2483,30 @@ in
       !(lib.hasInfix "Chromium-family browsers are not wrapped" w)
       && lib.hasInfix "Electron apps run with Chromium's own sandbox off" w
     ) "eval-spawn-modes: the browser bullet appears for an explicit chromiumSandbox.browsers";
+    # standalone Home Manager (docs/spawn.md 2.4, 6.4): the activation
+    # warning about a host portal suggests "disabled" for both kinds first
+    # (the apps stay wrapped), names "unsandboxed-app" only as the choice
+    # that unwraps browsers, and says that spawn.enable = false makes
+    # automatic browsers "unsandboxed-app"
+    assert lib.assertMsg
+      (
+        let
+          w = (hmActivation hmStub).flatnixSpawnHostPortal.data or "";
+          idx = t: lib.stringLength (lib.head (lib.splitString t w));
+        in
+        lib.all (t: lib.hasInfix t w) [
+          ''security.flatnix.chromiumSandbox.browsers = "disabled";''
+          ''security.flatnix.chromiumSandbox.electron = "disabled";''
+          "keep them wrapped"
+          "leaves them unwrapped"
+          "any package can forge"
+          "With security.flatnix.spawn.enable = false"
+        ]
+        && idx ''browsers = "disabled"'' < idx ''"unsandboxed-app"''
+      )
+      "eval-spawn-modes: the Home Manager host-portal warning does not put \"disabled\" first:\n${
+        (hmActivation hmStub).flatnixSpawnHostPortal.data or ""
+      }";
     assert lib.assertMsg (
       !(lib.hasInfix "will not start" fpWarning)
     ) "eval-spawn-modes: the Spawn warning names effects Spawn off does not have:\n${fpWarning}";
@@ -2495,20 +2658,100 @@ in
     in
     pkgs.runCommand "flatnix-spawn-report-test" { } ''
       cat ${r}/report.txt
-      head -n 1 ${r}/report.txt | grep -qx 'Spawn: off (Flatpak enabled, see warning)'
-      [ "$(grep -c 'CHECK: Spawn access' ${r}/report.txt)" = 1 ]
-      grep 'CHECK: Spawn access sandbox but Spawn is off (Flatpak enabled, see warning)' ${r}/report.txt | grep -q swayimg
+      awk -f ${../lib/tests/report-entries.awk} ${r}/report.txt > entries.txt
+      head -n 1 entries.txt | grep -qx 'Spawn: off (Flatpak enabled, see warning)'
+      [ "$(grep -c 'CHECK: Spawn access' entries.txt)" = 1 ]
+      grep 'CHECK: Spawn access sandbox but Spawn is off (Flatpak enabled, see warning)' entries.txt | grep -q swayimg
       grep -q '"available": false' ${r}/report.json
-      ! grep -q 'CHECK: Spawn with allowUserNamespaces' ${r}/report.txt
+      (! grep -q 'CHECK: Spawn with allowUserNamespaces' entries.txt)
 
       cat ${on}/report.txt
-      head -n 1 ${on}/report.txt | grep -qx 'Spawn: on (flatnix-flatpak-portal.service), default access sandbox (every app without apps.<name>.spawn)'
-      [ "$(grep -c 'CHECK: Spawn access all (apps.<name>.spawn)' ${on}/report.txt)" = 1 ]
-      grep 'CHECK: Spawn access all (apps.<name>.spawn)' ${on}/report.txt | grep -q swayimg
-      [ "$(grep -c 'CHECK: Spawn with allowUserNamespaces' ${on}/report.txt)" = 1 ]
-      grep 'CHECK: Spawn with allowUserNamespaces' ${on}/report.txt | grep -q swayimg
-      ! grep -q 'but Spawn is' ${on}/report.txt
+      awk -f ${../lib/tests/report-entries.awk} ${on}/report.txt > on.txt
+      head -n 1 on.txt | grep -qx 'Spawn: on (flatnix-flatpak-portal.service), default access sandbox (every app without apps.<name>.spawn)'
+      [ "$(grep -c 'CHECK: Spawn access all (apps.<name>.spawn)' on.txt)" = 1 ]
+      grep 'CHECK: Spawn access all (apps.<name>.spawn)' on.txt | grep -q swayimg
+      [ "$(grep -c 'CHECK: Spawn with allowUserNamespaces' on.txt)" = 1 ]
+      grep 'CHECK: Spawn with allowUserNamespaces' on.txt | grep -q swayimg
+      (! grep -q 'but Spawn is' on.txt)
       grep -q '"defaultAccess": "sandbox"' ${on}/report.json
+      touch $out
+    '';
+
+  # A stock system (documentation on, no extra packages) with flatnix
+  # enabled: the report keeps its layout (header, summary, sections) and
+  # the only header line it drops is the database age, which depends on
+  # the nixpkgs date.
+  report-stock-system =
+    let
+      sys = nixpkgs.lib.nixosSystem {
+        modules = [
+          sharedPkgs
+          self.nixosModules.default
+          {
+            boot.loader.grub.enable = false;
+            fileSystems."/" = {
+              device = "none";
+              fsType = "tmpfs";
+            };
+            system.stateVersion = "26.05";
+            security.flatnix.enable = true;
+          }
+        ];
+      };
+      r = sys.config.system.build.flatnixReport;
+    in
+    pkgs.runCommand "flatnix-report-stock-system-test" { } ''
+      cat ${r}/report.txt
+      awk -f ${../lib/tests/report-entries.awk} ${r}/report.txt > entries.txt
+      grep -Eqx 'Summary: sandboxed [0-9]+( \([0-9]+ need a look\))?, not sandboxed [0-9]+( \([0-9]+ need a look\))?, skipped [0-9]+ \(no GUI entry\)' entries.txt
+      # Header: everything before the summary line, minus the database
+      # line and its own age CHECK, has no CHECK or NOTE.
+      sed -n '1,/^Summary: /p' entries.txt \
+        | grep -v '^Flathub database' | grep -v '^ *(CHECK: older than' > header.txt
+      if grep -E 'CHECK|NOTE' header.txt; then
+        echo "a stock system's report header has CHECK or NOTE lines" >&2
+        exit 1
+      fi
+      touch $out
+    '';
+
+  # The report with the `flatpak` shim off (docs/security-tradeoffs.md
+  # 3.1): the DynamicLauncher CHECK of an app that opts in says that its
+  # launchers do not start, report.json records the shim's state; with the
+  # shim on the line is the plain one. One line each: vm-background counts
+  # the lines that name the portal.
+  flatpak-shim-report =
+    let
+      report =
+        shim:
+        (mkSystem {
+          security.flatnix = {
+            enable = true;
+            flatpakShim.enable = shim;
+            apps.swayimg.dynamicLauncher = true;
+          };
+        }).config.system.build.flatnixReport;
+      off = report false;
+      on = report true;
+    in
+    pkgs.runCommand "flatnix-flatpak-shim-report-test" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+      cat ${off}/report.txt
+      awk -f ${../lib/tests/report-entries.awk} ${off}/report.txt > off.txt
+      [ "$(grep -c 'DynamicLauncher' off.txt)" = 1 ]
+      grep 'CHECK: DynamicLauncher portal reachable (apps.<name>.dynamicLauncher)' off.txt \
+        | grep 'the flatpak shim is off: the launchers it installs do not start' | grep -q swayimg
+      cat ${on}/report.txt
+      awk -f ${../lib/tests/report-entries.awk} ${on}/report.txt > on.txt
+      [ "$(grep -c 'DynamicLauncher' on.txt)" = 1 ]
+      grep 'CHECK: DynamicLauncher portal reachable (apps.<name>.dynamicLauncher)' on.txt \
+        | grep -q swayimg
+      (! grep -q 'flatpak shim is off' on.txt)
+      python3 -I - ${off}/report.json ${on}/report.json <<'PY'
+      import json, sys
+      off, on = (json.load(open(p)) for p in sys.argv[1:])
+      assert off["flatpakShim"] == {"active": False}, off["flatpakShim"]
+      assert on["flatpakShim"] == {"active": True}, on["flatpakShim"]
+      PY
       touch $out
     '';
 
@@ -2555,28 +2798,29 @@ in
     in
     pkgs.runCommand "flatnix-report-user-home-grants-test" { nativeBuildInputs = [ pkgs.python3 ]; } ''
       cat ${r}/report.txt
-      [ "$(grep -c 'CHECK: writable home grant' ${r}/report.txt)" = 1 ]
-      grep 'CHECK: writable home grant added by apps.swayimg.extraBinds (/home/alice/x); apps.swayimg.permissions (~/.local/share/example:create /home/alice/.local/bin)' \
-        ${r}/report.txt | grep -q org.flatnix.swayimg
-      [ "$(grep -c 'CHECK: runtime-directory grant' ${r}/report.txt)" = 1 ]
-      grep 'CHECK: runtime-directory grant added by apps.swayimg.permissions (xdg-run/example:ro)' \
-        ${r}/report.txt | grep -q org.flatnix.swayimg
-      [ "$(grep -c 'CHECK: compositor IPC socket: runs programs outside any sandbox' ${r}/report.txt)" = 1 ]
-      grep 'CHECK: compositor IPC socket: runs programs outside any sandbox; added by apps.swayimg.permissions (xdg-run/hypr)' \
-        ${r}/report.txt | grep -q org.flatnix.swayimg
-      [ "$(grep -c 'CHECK: not meaningfully sandboxed' ${r}/report.txt)" = 1 ]
+      awk -f ${../lib/tests/report-entries.awk} ${r}/report.txt > entries.txt
+      [ "$(grep -c 'CHECK: writable home grant' entries.txt)" = 1 ]
+      grep 'CHECK: writable home grant added by security.flatnix.apps.swayimg.extraBinds (/home/alice/x); security.flatnix.apps.swayimg.permissions (~/.local/share/example:create /home/alice/.local/bin)' \
+        entries.txt | grep -q org.flatnix.swayimg
+      [ "$(grep -c 'CHECK: runtime-directory grant' entries.txt)" = 1 ]
+      grep 'CHECK: runtime-directory grant added by security.flatnix.apps.swayimg.permissions (xdg-run/example:ro)' \
+        entries.txt | grep -q org.flatnix.swayimg
+      [ "$(grep -c 'CHECK: compositor IPC socket: runs programs outside any sandbox' entries.txt)" = 1 ]
+      grep 'CHECK: compositor IPC socket: runs programs outside any sandbox; added by security.flatnix.apps.swayimg.permissions (xdg-run/hypr)' \
+        entries.txt | grep -q org.flatnix.swayimg
+      [ "$(grep -c 'CHECK: not meaningfully sandboxed' entries.txt)" = 1 ]
       grep 'CHECK: not meaningfully sandboxed: host-root:ro reaches the raw session bus' \
-        ${r}/report.txt | grep -q org.flatnix.swayimg
+        entries.txt | grep -q org.flatnix.swayimg
       python3 -I - ${r}/report.json <<'PY'
       import json, sys
       rep = json.load(open(sys.argv[1]))
-      opt = "apps.swayimg.permissions"
+      opt = "security.flatnix.apps.swayimg.permissions"
       u = rep["userHomeGrants"]
       assert [x["appId"] for x in u] == ["org.flatnix.swayimg"], u
       assert u[0]["grants"] == [
           {"grant": "~/.local/share/example:create", "option": opt},
           {"grant": "/home/alice/.local/bin", "option": opt},
-          {"grant": "/home/alice/x", "option": "apps.swayimg.extraBinds"},
+          {"grant": "/home/alice/x", "option": "security.flatnix.apps.swayimg.extraBinds"},
       ], u
       d = rep["runtimeDirGrants"]
       assert [x["appId"] for x in d] == ["org.flatnix.swayimg"], d
@@ -2611,10 +2855,11 @@ in
     pkgs.runCommand "flatnix-report-runtime-overrides-test" { } ''
       cat ${r}/report.txt
       [ "$(grep -c '^NOTE: runtimeOverrides is on:' ${r}/report.txt)" = 1 ]
-      grep -A1 '^CHECK: these apps can write $XDG_DATA_HOME/flatnix/overrides' ${r}/report.txt \
+      awk -f ${../lib/tests/report-entries.awk} ${r}/report.txt > entries.txt
+      grep -A1 '^CHECK: these apps can write $XDG_DATA_HOME/flatnix/overrides' entries.txt \
         | grep 'org.flatnix.swayimg' | grep -q 'xdg-data$'
       grep -q '"runtimeOverrides": true' ${r}/report.json
-      ! grep -q 'runtimeOverrides is on' ${off}/report.txt
+      (! grep -q 'runtimeOverrides is on' ${off}/report.txt)
       grep -q '"runtimeOverrides": false' ${off}/report.json
       touch $out
     '';
@@ -2803,13 +3048,13 @@ in
       jq -e '.apps["org.gnome.Calculator"].flathub.context.shared | index("network")' ${m1}
       jq -e '[.apps[] | select(.package | startswith("swayimg"))][0].source == "strict"' ${m1}
       # no store path is left in the manifest
-      ! grep -E '/nix/store/[0-9a-z]{32}-' ${m1}
+      (! grep -E '/nix/store/[0-9a-z]{32}-' ${m1})
       ${tool} ${m1} ${m2} | tee diff.txt
       grep -E '^  org\.flatnix\..*swayimg.*: WIDENED$' diff.txt
       grep -A3 'swayimg' diff.txt | grep -F '+ shared=network'
       grep -E '^  org\.gnome\.Calculator .*: narrowed$' diff.txt
       grep -F '1 widened, 1 narrowed, 0 other changes, 0 new, 0 removed' diff.txt
-      ! ${tool} --exit-code ${m1} ${m2} >/dev/null
+      (! ${tool} --exit-code ${m1} ${m2} >/dev/null)
       ${tool} --exit-code ${m2} ${m2}
       ${tool} --json ${m1} ${m2} | jq -e 'map(.status) | sort == ["narrowed", "widened"]'
       touch $out
@@ -2848,6 +3093,66 @@ in
       hmTrue = hmStub.extendModules { modules = [ { security.flatnix.flatpakShim.enable = true; } ]; };
       hmFalse = hmStub.extendModules { modules = [ { security.flatnix.flatpakShim.enable = false; } ]; };
       hmCheck = (hmActivation hmStub).flatnixFlatpakShim.data or "";
+      # docs/security-tradeoffs.md 3.1, 3.5: apps that opt into
+      # DynamicLauncher while the shim does not serve flatnix apps are
+      # named in a warning (their launchers do not start, or start a
+      # same-ID Flatpak); a disabled entry is not.
+      dlModule = {
+        security.flatnix.apps = {
+          gnome-calculator.dynamicLauncher = true;
+          "org.example.Web".dynamicLauncher = true;
+          swayimg = {
+            enable = false;
+            dynamicLauncher = true;
+          };
+        };
+      };
+      withDl = sys: sys.extendModules { modules = [ dlModule ]; };
+      dlNames = [
+        "apps.gnome-calculator"
+        "apps.\"org.example.Web\""
+      ];
+      namesDl = w: lib.all (n: lib.hasInfix n w) dlNames && !(lib.hasInfix "apps.swayimg" w);
+      dlWarnings =
+        sys:
+        lib.filter (lib.hasInfix "DynamicLauncher launchers of flatnix apps cannot start") sys.config.warnings;
+      mentionsDl = sys: lib.filter (lib.hasInfix "apps.gnome-calculator") sys.config.warnings;
+      fpNullDl = withDl fpNull;
+      fpTrueDl = withDl fpTrue;
+      fpFalseDl = withDl fpFalse;
+      noFpNullDl = withDl enabled;
+      noFpFalseDl = withDl (
+        enabled.extendModules { modules = [ { security.flatnix.flatpakShim.enable = false; } ]; }
+      );
+      hmNullDl = withDl hmStub;
+      hmTrueDl = withDl hmTrue;
+      hmFalseDl = withDl hmFalse;
+      hmNullDlCheck = (hmActivation hmNullDl).flatnixFlatpakShim.data or "";
+      # Home Manager inside NixOS: the NixOS shim serves its apps, if on
+      hmInsideWith =
+        os: hmModules:
+        lib.evalModules {
+          specialArgs = {
+            inherit pkgs;
+            osConfig = os.config;
+          };
+          modules = [
+            self.homeManagerModules.default
+            hmStubOptions
+            {
+              security.flatnix.enable = true;
+              home.packages = [ pkgs.gnome-calculator ];
+            }
+          ]
+          ++ hmModules;
+        };
+      hmInside = os: hmInsideWith os [ dlModule ];
+      # the opt-ins set only in the NixOS configuration, whose apps Home
+      # Manager inherits: named by Home Manager when NixOS has flatnix off
+      # (no NixOS warning then), by NixOS alone when it has it on
+      osOffDl = withDl (mkSystem { });
+      hmInsideOsOffDl = hmInsideWith osOffDl [ ];
+      hmInsideOsShimOffDl = hmInsideWith fpFalseDl [ ];
       # an account whose name is not its attribute name
       renamed =
         (enabled.extendModules {
@@ -2952,6 +3257,118 @@ in
     assert lib.assertMsg (
       hmShim hmFalse == null && !hmFalse.config.security.flatnix.flatpakShim.active
     ) "eval-flatpak-shim: standalone Home Manager with flatpakShim.enable = false";
+    # DynamicLauncher opt-ins next to Flatpak without a choice: the one
+    # shim-off warning names them (no second warning)
+    assert lib.assertMsg
+      (
+        builtins.length (shimWarnings fpNullDl) == 1
+        && namesDl (builtins.head (shimWarnings fpNullDl))
+        && lib.hasInfix "same ID with that app's permissions" (builtins.head (shimWarnings fpNullDl))
+        && dlWarnings fpNullDl == [ ]
+        && builtins.length (mentionsDl fpNullDl) == 1
+      )
+      "eval-flatpak-shim: DynamicLauncher apps not named in the shim-off warning: ${toString fpNullDl.config.warnings}";
+    # ... and without them the warning does not name any
+    assert lib.assertMsg (
+      !(lib.hasInfix "dynamicLauncher = true" (builtins.head (shimWarnings fpNull)))
+    ) "eval-flatpak-shim: the shim-off warning names DynamicLauncher apps without any";
+    # an explicit `false` (with Flatpak or without): one warning of its own
+    assert lib.assertMsg
+      (lib.all
+        (
+          sys:
+          shimWarnings sys == [ ]
+          && builtins.length (dlWarnings sys) == 1
+          && builtins.length (mentionsDl sys) == 1
+          && lib.all (t: lib.hasInfix t (builtins.head (dlWarnings sys))) [
+            "security.flatnix.flatpakShim.enable = false"
+            "security.flatnix.flatpakShim.enable = true;"
+            "same ID with that app's permissions"
+            "or remove dynamicLauncher"
+          ]
+          && namesDl (builtins.head (dlWarnings sys))
+        )
+        [
+          fpFalseDl
+          noFpFalseDl
+        ]
+      )
+      "eval-flatpak-shim: no DynamicLauncher warning with flatpakShim.enable = false: ${toString fpFalseDl.config.warnings} / ${toString noFpFalseDl.config.warnings}";
+    # the shim serves the launchers: no warning names the apps, and the
+    # opt-in still reaches the profiles
+    assert lib.assertMsg
+      (
+        lib.all (sys: mentionsDl sys == [ ] && dlWarnings sys == [ ]) [
+          fpTrueDl
+          noFpNullDl
+        ]
+        && fpTrueDl.config.security.flatnix.flatpakShim.active
+        && noFpNullDl.config.security.flatnix.flatpakShim.active
+      )
+      "eval-flatpak-shim: DynamicLauncher warning while the shim is on: ${toString fpTrueDl.config.warnings}";
+    # standalone Home Manager: `false` warns at evaluation; `null` (yield)
+    # only at activation, when a host flatpak is found; `true` not at all
+    assert lib.assertMsg
+      (
+        builtins.length (dlWarnings hmFalseDl) == 1
+        && namesDl (builtins.head (dlWarnings hmFalseDl))
+        && dlWarnings hmNullDl == [ ]
+        && mentionsDl hmNullDl == [ ]
+        && namesDl hmNullDlCheck
+        && lib.hasInfix "a host flatpak is installed" hmNullDlCheck
+        && !(lib.hasInfix "apps.gnome-calculator" hmCheck)
+        && mentionsDl hmTrueDl == [ ]
+        && !(lib.hasInfix "apps.gnome-calculator" ((hmActivation hmTrueDl).flatnixFlatpakShim.data or ""))
+      )
+      "eval-flatpak-shim: standalone Home Manager DynamicLauncher warnings: ${toString hmFalseDl.config.warnings}";
+    # Home Manager inside NixOS: warns only while the NixOS shim is inactive
+    assert lib.assertMsg
+      (
+        builtins.length (dlWarnings (hmInside fpNull)) == 1
+        && lib.hasInfix "the NixOS configuration does not install it" (
+          builtins.head (dlWarnings (hmInside fpNull))
+        )
+        && namesDl (builtins.head (dlWarnings (hmInside fpNull)))
+        && dlWarnings (hmInside enabled) == [ ]
+        && dlWarnings (hmInside fpTrue) == [ ]
+      )
+      "eval-flatpak-shim: Home Manager inside NixOS DynamicLauncher warnings: ${toString (hmInside fpNull).config.warnings}";
+    # ... including opt-ins it inherits from the NixOS configuration: named
+    # once, by Home Manager when NixOS has flatnix off, by NixOS otherwise
+    assert lib.assertMsg
+      (
+        mentionsDl osOffDl == [ ]
+        && builtins.length (dlWarnings hmInsideOsOffDl) == 1
+        && namesDl (builtins.head (dlWarnings hmInsideOsOffDl))
+        && dlWarnings hmInsideOsShimOffDl == [ ]
+        && mentionsDl hmInsideOsShimOffDl == [ ]
+      )
+      "eval-flatpak-shim: Home Manager inside NixOS does not name the NixOS DynamicLauncher opt-ins: ${toString hmInsideOsOffDl.config.warnings} / ${toString hmInsideOsShimOffDl.config.warnings}";
+    # the report gets the shim's state (report-only: the wrappers do not
+    # change), as `flatpakShim.active` says it
+    assert lib.assertMsg (
+      let
+        sysShim = sys: sys.config.system.build.flatnixReport.flatnix.flatpakShim or null;
+        hmShimR = hm: hm.config.home.flatnixReport.flatnix.flatpakShim or null;
+      in
+      lib.all (sys: sysShim sys == { active = false; }) [
+        fpFalseDl
+        fpNullDl
+        noFpFalseDl
+      ]
+      && lib.all (sys: sysShim sys == { active = true; }) [
+        fpTrueDl
+        noFpNullDl
+      ]
+      && lib.all (hm: hmShimR hm == { active = false; }) [
+        (hmInside fpNull)
+        hmFalseDl
+      ]
+      && lib.all (hm: hmShimR hm == { active = true; }) [
+        (hmInside enabled)
+        hmNullDl
+      ]
+    ) "eval-flatpak-shim: the report does not get flatpakShim.active";
     evalCheck "eval-flatpak-shim" (
       on.drvPath
       + " "
@@ -3054,6 +3471,38 @@ in
       [ "$rc" = 125 ] || { cat err; echo "--filesystem accepted ($rc)"; exit 1; }
       touch $out
     '';
+
+  # The flake template (templates/default) evaluates: its flake has the one
+  # system, and that system's configuration.nix (on this flake's package set,
+  # ./shared-pkgs.nix: the template's flake.nix only adds the platform) gives
+  # the toplevel and the VM without warnings, with the sample app wrapped.
+  template-default =
+    let
+      t = (import (root + "/templates/default/flake.nix")).outputs {
+        inherit nixpkgs;
+        flatnix = self;
+        self = t;
+      };
+      sys = nixpkgs.lib.nixosSystem {
+        modules = [
+          sharedPkgs
+          self.nixosModules.default
+          (root + "/templates/default/configuration.nix")
+        ];
+      };
+    in
+    assert lib.assertMsg (
+      builtins.attrNames t.nixosConfigurations == [ "flatnix-demo" ]
+    ) "template-default: the template's flake has no system flatnix-demo";
+    assert lib.assertMsg (
+      sys.config.warnings == [ ]
+    ) "template-default: warnings: ${toString sys.config.warnings}";
+    assert lib.assertMsg (isWrapped (
+      byName sys "gnome-calculator"
+    )) "template-default: the sample app is not wrapped";
+    evalCheck "template-default" (
+      sys.config.system.build.toplevel.drvPath + " " + sys.config.system.build.vm.drvPath
+    );
 
   # A consumer system builds: the toplevel of the minimal system above,
   # including the wrappers of its GUI packages and /etc/flatnix/host.json.

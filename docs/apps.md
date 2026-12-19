@@ -436,7 +436,7 @@ option for Steam.
 
 ### Report lines for Gecko apps
 
-The report puts these flags, each in parentheses, after the app's line.
+The report puts each of these flags on its own line below the app's line.
 For a Gecko app without the option:
 
 ```text

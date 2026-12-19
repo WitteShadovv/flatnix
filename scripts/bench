@@ -1,0 +1,460 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""What flatnix costs (docs/performance.md): evaluation, builds, closure
+size, launch latency and memory. Nothing here starts an app on the host:
+the launch numbers come from the vm-bench NixOS VM test (tests/vm/bench.nix),
+the rest from `nix eval`, `nix build` and `nix path-info`.
+
+  scripts/bench [--out DIR] [--only eval,build,vm] [--runs N]
+                [--max-jobs N] [--min-free-gib N] [--vm-lock FILE]
+
+  eval   `nix eval` of system.build.toplevel.drvPath of
+         scripts/bench-desktop.nix with security.flatnix.enable false and
+         true: wall time and NIX_SHOW_STATS (CPU time, thunks, function
+         calls, allocations), the median of --runs runs after one warm-up.
+  build  both systems built: the closure sizes, their difference and the
+         added store paths; the derivations of those, and the cold build
+         time of the ones every machine builds itself (preferLocalBuild or
+         allowSubstitutes = false: wrappers, profiles, the report, and the
+         system files that change with them; `nix build --rebuild`
+         rebuilds them); the report's decisions (sandboxed, passed through,
+         excluded); the closures of flatnix-run and zypak.
+  vm     vm-bench under a fresh derivation name (so it runs again): time to
+         exec inside the sandbox (warm, cold) against an unwrapped exec,
+         time to the first window, and the memory of the launcher,
+         xdg-dbus-proxy and bwrap per running app. Needs KVM.
+
+Writes DIR/bench.json and DIR/bench.md (the tables of
+docs/performance.md); the vm step also leaves DIR/vm (the test output).
+Before each eval or build it waits until /proc/meminfo's MemAvailable is
+at least --min-free-gib; --vm-lock FILE ($FLATNIX_VM_LOCK) holds flock(2) on
+FILE while the VM runs, so that VM tests do not run in parallel on a shared
+host (the same lock as `flock FILE nix build ...`).
+"""
+
+import argparse
+import contextlib
+import datetime
+import fcntl
+import json
+import os
+import platform
+import re
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+STEPS = ("eval", "build", "vm")
+
+
+def log(msg: str) -> None:
+    print(f"bench: {msg}", file=sys.stderr, flush=True)
+
+
+def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
+    kw.setdefault("check", True)
+    kw.setdefault("text", True)
+    kw.setdefault("stdout", subprocess.PIPE)
+    return subprocess.run(cmd, **kw)
+
+
+def wait_for_memory(gib: float) -> None:
+    if gib <= 0:
+        return
+    said = False
+    while True:
+        with open("/proc/meminfo") as f:
+            m = re.search(r"^MemAvailable:\s+(\d+) kB", f.read(), re.M)
+        avail = int(m.group(1)) / 1024 / 1024 if m else gib
+        if avail >= gib:
+            return
+        if not said:
+            log(f"waiting for {gib} GiB of available memory ({avail:.1f} GiB now)")
+            said = True
+        time.sleep(15)
+
+
+class Bench:
+    def __init__(self, a: argparse.Namespace) -> None:
+        self.a = a
+        self.system = run(
+            ["nix", "eval", "--impure", "--raw", "--expr", "builtins.currentSystem"]
+        ).stdout
+        # The flake as a store path: every eval reads the same copy (a git
+        # flake reference would hash the working tree again each time).
+        arch = json.loads(run(["nix", "flake", "archive", "--json", f"git+file://{REPO}"]).stdout)
+        self.flake = f"path:{arch['path']}"
+
+    # -- metadata -------------------------------------------------------
+    def host(self) -> dict:
+        cpu = ""
+        with open("/proc/cpuinfo") as f:
+            for line in f:
+                if line.startswith("model name"):
+                    cpu = line.split(":", 1)[1].strip()
+                    break
+        with open("/proc/meminfo") as f:
+            mem = int(re.search(r"^MemTotal:\s+(\d+) kB", f.read(), re.M).group(1))
+        rev = run(["git", "-C", str(REPO), "rev-parse", "HEAD"]).stdout.strip()
+        dirty = run(["git", "-C", str(REPO), "status", "--porcelain", "--untracked-files=no"])
+        lock = json.loads((REPO / "flake.lock").read_text())
+        np = lock["nodes"]["nixpkgs"]["locked"]
+        return {
+            "date": datetime.date.today().isoformat(),
+            "cpu": cpu,
+            "cores": os.cpu_count(),
+            "memory_gib": round(mem / 1024 / 1024, 1),
+            "kernel": platform.release(),
+            "nix": run(["nix", "--version"]).stdout.strip(),
+            "system": self.system,
+            "flatnix": rev + ("-dirty" if dirty.stdout.strip() else ""),
+            "nixpkgs": np.get("rev", ""),
+            "nixpkgs_date": datetime.datetime.fromtimestamp(np.get("lastModified", 0), datetime.UTC)
+            .date()
+            .isoformat(),
+            "max_jobs": self.a.max_jobs,
+        }
+
+    # -- eval -----------------------------------------------------------
+    def expr(self, enable: bool, attr: str) -> str:
+        return (
+            f'let flake = builtins.getFlake "{self.flake}"; in '
+            f'(import "${{flake}}/scripts/bench-desktop.nix" {{ inherit flake; '
+            f'enable = {"true" if enable else "false"}; system = "{self.system}"; }}).{attr}'
+        )
+
+    def eval_once(self, enable: bool) -> dict:
+        with tempfile.NamedTemporaryFile(suffix=".json") as st:
+            env = dict(os.environ, NIX_SHOW_STATS="1", NIX_SHOW_STATS_PATH=st.name)
+            t0 = time.monotonic()
+            out = run(
+                [
+                    "nix",
+                    "eval",
+                    "--impure",
+                    "--raw",
+                    "--option",
+                    "allow-import-from-derivation",
+                    "false",
+                    "--expr",
+                    self.expr(enable, "config.system.build.toplevel.drvPath"),
+                ],
+                env=env,
+            ).stdout
+            wall = time.monotonic() - t0
+            stats = json.load(open(st.name))
+        return {
+            "drv": out.strip(),
+            "wall_s": wall,
+            "cpu_s": stats.get("cpuTime"),
+            "thunks": stats.get("nrThunks"),
+            "calls": stats.get("nrFunctionCalls"),
+            "primop_calls": stats.get("nrPrimOpCalls"),
+            "alloc_mib": (stats.get("gc", {}).get("totalBytes") or 0) / 2**20,
+        }
+
+    def eval(self) -> dict:
+        res = {}
+        for enable in (False, True):
+            key = "on" if enable else "off"
+            wait_for_memory(self.a.min_free_gib)
+            log(f"eval, flatnix {key}: warm-up")
+            self.eval_once(enable)
+            runs = []
+            for i in range(self.a.runs):
+                wait_for_memory(self.a.min_free_gib)
+                runs.append(self.eval_once(enable))
+                log(f"eval, flatnix {key}: run {i + 1}: {runs[-1]['wall_s']:.2f} s")
+            res[key] = {
+                "drv": runs[0]["drv"],
+                "wall_s": statistics.median(r["wall_s"] for r in runs),
+                "wall_s_all": [round(r["wall_s"], 3) for r in runs],
+                **{k: runs[0][k] for k in ("thunks", "calls", "primop_calls")},
+                "cpu_s": statistics.median(r["cpu_s"] for r in runs),
+                "alloc_mib": runs[0]["alloc_mib"],
+            }
+        return res
+
+    # -- build ----------------------------------------------------------
+    def drvs(self) -> dict[str, str]:
+        if hasattr(self, "_drvs"):
+            return self._drvs
+        self._drvs = {}
+        for enable in (False, True):
+            out = run(
+                [
+                    "nix",
+                    "eval",
+                    "--impure",
+                    "--raw",
+                    "--expr",
+                    self.expr(enable, "config.system.build.toplevel.drvPath"),
+                ]
+            ).stdout
+            self._drvs["on" if enable else "off"] = out.strip()
+        return self._drvs
+
+    def nix_build(
+        self, installables: list[str], extra: list[str] | None = None, check: bool = True
+    ):
+        wait_for_memory(self.a.min_free_gib)
+        cmd = ["nix", "build", "--no-link", "--print-out-paths", "--max-jobs", str(self.a.max_jobs)]
+        return run(cmd + (extra or []) + installables, check=check)
+
+    @staticmethod
+    def path_info(paths: list[str], closure: bool) -> dict[str, dict]:
+        out = json.loads(
+            run(["nix", "path-info", "--json", *(["-r"] if closure else []), *paths]).stdout
+        )
+        # Nix 2.19+: an object keyed by path; older: a list with "path"
+        if isinstance(out, list):
+            out = {e["path"]: e for e in out}
+        return out
+
+    def build(self) -> dict:
+        d = self.drvs()
+        log("build: both systems")
+        outs = self.nix_build([f"{d['off']}^*", f"{d['on']}^*"]).stdout.split()
+        top = {"off": outs[0], "on": outs[1]}
+        closures = {k: self.path_info([v], closure=True) for k, v in top.items()}
+        size = {k: sum(e["narSize"] for e in c.values()) for k, c in closures.items()}
+        added = sorted(set(closures["on"]) - set(closures["off"]))
+        added_size = sum(closures["on"][p]["narSize"] for p in added)
+        biggest = sorted(added, key=lambda p: -closures["on"][p]["narSize"])[:8]
+
+        # the derivations of the added store paths, and of them the ones
+        # that every machine builds itself (preferLocalBuild or
+        # allowSubstitutes = false): wrappers, inert outputs, profiles,
+        # the report, and the system's own files that any change rebuilds
+        new = sorted({e["deriver"] for p in added if (e := closures["on"][p]).get("deriver")})
+        shown = json.loads(run(["nix", "derivation", "show", *new]).stdout)
+        shown = shown.get("derivations", shown)
+
+        def local(drv: str) -> bool:
+            e = shown.get(drv) or shown.get(drv.split("/")[-1]) or {}
+            env = e.get("env", {})
+            if "__json" in env:
+                env = json.loads(env["__json"])
+            return env.get("preferLocalBuild") in (True, "1") or env.get("allowSubstitutes") in (
+                False,
+                "",
+            )
+
+        local_drvs = [x for x in new if local(x)]
+        log(f"build: {len(new)} new derivations, {len(local_drvs)} built locally; rebuilding those")
+        wait_for_memory(self.a.min_free_gib)
+        t0 = time.monotonic()
+        chk = self.nix_build(
+            [f"{x}^*" for x in local_drvs], ["--rebuild", "--keep-going"], check=False
+        )
+        cold = time.monotonic() - t0
+        if chk.returncode != 0:
+            log("build: `nix build --rebuild` reported differences or failures (timed anyway)")
+
+        # what the report says about each package of the system
+        rep = self.nix_build(
+            ["--impure", "--expr", self.expr(True, "config.system.build.flatnixReport")]
+        ).stdout.split()[0]
+        decisions: dict[str, int] = {}
+        for p in json.loads((Path(rep) / "report.json").read_text())["packages"]:
+            decisions[p["decision"]] = decisions.get(p["decision"], 0) + 1
+
+        tools = {}
+        for pkg in ("flatnix-run", "zypak"):
+            p = self.nix_build([f"{self.flake}#packages.{self.system}.{pkg}"]).stdout.split()[0]
+            c = self.path_info([p], closure=True)
+            tools[pkg] = {
+                "closure_mib": sum(e["narSize"] for e in c.values()) / 2**20,
+                "paths": len(c),
+            }
+        return {
+            "toplevel": top,
+            "closure_mib": {k: v / 2**20 for k, v in size.items()},
+            "closure_paths": {k: len(v) for k, v in closures.items()},
+            "added_paths": len(added),
+            "added_mib": added_size / 2**20,
+            "added_biggest": [
+                {"path": p, "mib": closures["on"][p]["narSize"] / 2**20} for p in biggest
+            ],
+            "new_derivations": len(new),
+            "local_derivations": len(local_drvs),
+            "decisions": decisions,
+            "cold_build_s": cold,
+            "check_rc": chk.returncode,
+            "tools": tools,
+        }
+
+    # -- vm -------------------------------------------------------------
+    def vm(self, out: Path) -> dict:
+        stamp = time.strftime("%Y%m%d%H%M%S")
+        expr = (
+            f'(builtins.getFlake "{self.flake}").checks.{self.system}.vm-bench.extend {{ '
+            f'modules = [ ({{ lib, ... }}: {{ name = lib.mkForce "flatnix-bench-{stamp}"; }}) ]; }}'
+        )
+        cmd = [
+            "nix", "build", "-L", "--impure", "--max-jobs", str(self.a.max_jobs),
+            "--out-link", str(out / "vm"), "--expr", expr,
+        ]  # fmt: skip
+        # the build first (no VM), then the test under the lock: the lock is
+        # held only while the VM runs, and the memory is checked once it is
+        # held (another VM test may have just stopped)
+        self.nix_build(["--impure", "--expr", f"({expr}).driver"])
+        with contextlib.ExitStack() as stack:
+            if self.a.vm_lock:
+                lock = stack.enter_context(open(self.a.vm_lock, "a"))
+                log(f"vm: waiting for {self.a.vm_lock}")
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            wait_for_memory(self.a.min_free_gib)
+            log("vm: vm-bench (a NixOS VM test; headless)")
+            run(cmd, stdout=None)
+        return json.loads((out / "vm" / "bench.json").read_text())
+
+
+# -- report -------------------------------------------------------------
+def pct(a: float, b: float) -> str:
+    return f"{(b - a) / a * 100:+.1f} %" if a else "n/a"
+
+
+def row(*cells: object) -> str:
+    return "| " + " | ".join(str(c) for c in cells) + " |"
+
+
+def markdown(r: dict) -> str:
+    h = r["host"]
+    lines = [
+        f"Measured {h['date']} on {h['cpu']} ({h['cores']} threads, {h['memory_gib']} GiB), "
+        f"Linux {h['kernel']}, {h['nix']}; flatnix `{h['flatnix'][:12]}`, nixpkgs "
+        f"`{h['nixpkgs'][:12]}` ({h['nixpkgs_date']}); `--max-jobs {h['max_jobs']}`.",
+        "",
+    ]
+    if "eval" in r:
+        off, on = r["eval"]["off"], r["eval"]["on"]
+
+        def erow(label: str, k: str, fmt: str, unit: str = "") -> str:
+            a, b = off[k], on[k]
+            return row(label, f"{a:{fmt}}{unit}", f"{b:{fmt}}{unit}", pct(a, b))
+
+        lines += [
+            row("`nix eval` of the toplevel `drvPath`", "flatnix off", "flatnix on", "change"),
+            "|---|---:|---:|---:|",
+            erow("wall time (median)", "wall_s", ".2f", " s"),
+            erow("CPU time (median)", "cpu_s", ".2f", " s"),
+            erow("thunks", "thunks", ","),
+            erow("function calls", "calls", ","),
+            erow("allocated", "alloc_mib", ",.0f", " MiB"),
+            "",
+        ]
+    if "build" in r:
+        b = r["build"]
+        c, n, t = b["closure_mib"], b["closure_paths"], b["tools"]
+        dec = b["decisions"]
+        decided = " / ".join(str(dec.get(k, 0)) for k in ("wrapped", "passthrough", "not-wrapped"))
+        diff = (
+            f"{c['on'] - c['off']:+,.1f} MiB ({pct(c['off'], c['on'])}; "
+            f"{b['added_paths']} paths added, {b['added_mib']:.1f} MiB)"
+        )
+        lines += [
+            row("Builds and closure", ""),
+            "|---|---:|",
+            row("packages: sandboxed / passed through / excluded", decided),
+            row("derivations of the added store paths", b["new_derivations"]),
+            row("of them built on each machine", b["local_derivations"]),
+            row(f"cold build of those {b['local_derivations']}", f"{b['cold_build_s']:.0f} s"),
+            row("system closure, flatnix off", f"{c['off']:,.0f} MiB ({n['off']} paths)"),
+            row("system closure, flatnix on", f"{c['on']:,.0f} MiB ({n['on']} paths)"),
+            row("difference", diff),
+            row("closure of `flatnix-run`", f"{t['flatnix-run']['closure_mib']:.1f} MiB"),
+            row("closure of `zypak`", f"{t['zypak']['closure_mib']:.1f} MiB"),
+            "",
+        ]
+    if "vm" in r:
+        v = r["vm"]
+        vm = v["vm"]
+        lines += [
+            f"In the vm-bench VM ({vm['cores']} vCPUs, {vm['memory_mib']} MiB, "
+            f"Linux {vm['kernel']}); medians, milliseconds:",
+            "",
+            row(
+                "app (toolkit)",
+                "exec, warm: wrapped / unwrapped",
+                "exec, cold: wrapped / unwrapped",
+                "launcher until bwrap (warm)",
+                "first window: wrapped / unwrapped",
+            ),
+            "|---|---:|---:|---:|---:|",
+        ]
+        for name, a in v["apps"].items():
+            x, w = a["exec_ms"], a["window_ms"]
+
+            def pair(p: dict, q: dict, fmt: str = ".1f") -> str:
+                return f"{p['median']:{fmt}} / {q['median']:{fmt}}"
+
+            lines.append(
+                row(
+                    f"{name} ({a['toolkit']})",
+                    pair(x["warm"], x["unwrapped_warm"]),
+                    pair(x["cold"], x["unwrapped_cold"]),
+                    f"{x['launcher_to_bwrap_warm']['median']:.1f}",
+                    pair(w["wrapped"], w["unwrapped"], ".0f"),
+                )
+            )
+        lines += [
+            "",
+            "| app | launcher RSS / PSS | xdg-dbus-proxy RSS / PSS | bwrap RSS / PSS |",
+            "|---|---:|---:|---:|",
+        ]
+        for name, a in v["apps"].items():
+            m = a["memory_kib"]
+
+            def cell(k: str, m: dict = m) -> str:
+                n = m[k]["processes"]
+                procs = f" ({n} processes)" if n != 1 else ""
+                return f"{m[k]['rss'] / 1024:.1f} / {m[k]['pss'] / 1024:.1f} MiB{procs}"
+
+            lines.append(
+                f"| {name} | {cell('launcher')} | {cell('xdg-dbus-proxy')} | {cell('bwrap')} |"
+            )
+        lines.append("")
+    return "\n".join(lines)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(
+        description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument("--out", type=Path, help="output directory (default: a new temporary one)")
+    ap.add_argument("--only", default=",".join(STEPS), help="steps, comma-separated: eval,build,vm")
+    ap.add_argument("--runs", type=int, default=3, help="eval runs per variant (default 3)")
+    ap.add_argument("--max-jobs", type=int, default=2, help="nix --max-jobs (default 2)")
+    ap.add_argument("--min-free-gib", type=float, default=4, help="memory to wait for (default 4)")
+    ap.add_argument(
+        "--vm-lock",
+        default=os.environ.get("FLATNIX_VM_LOCK") or None,
+        help="run the VM test under `flock FILE` (default: $FLATNIX_VM_LOCK)",
+    )
+    a = ap.parse_args()
+    steps = [s for s in a.only.split(",") if s]
+    bad = [s for s in steps if s not in STEPS]
+    if bad:
+        ap.error(f"unknown steps {bad}; choose from {list(STEPS)}")
+    out = a.out or Path(tempfile.mkdtemp(prefix="flatnix-bench."))
+    out.mkdir(parents=True, exist_ok=True)
+
+    b = Bench(a)
+    r: dict = {"host": b.host()}
+    for step in steps:
+        r[step] = b.vm(out) if step == "vm" else getattr(b, step)()
+        # after each step, so that a failing later step keeps the results
+        (out / "bench.json").write_text(json.dumps(r, indent=2) + "\n")
+    md = markdown(r)
+    (out / "bench.md").write_text(md)
+    print(md)
+    log(f"results in {out}")
+
+
+if __name__ == "__main__":
+    main()

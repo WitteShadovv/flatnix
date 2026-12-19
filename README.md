@@ -24,6 +24,14 @@ real `/.flatpak-info`, an instance directory under
 `org.flatpak`, so file choosers, the document portal and per-app permission
 storage work as they do for Flatpak apps.
 
+![GNOME Text Editor in a flatnix sandbox, with the host portal's file chooser open (from the vm-bench VM test)](docs/media/filechooser.png)
+
+A build reports what it decided for every package
+([excerpt](docs/media/report-excerpt.txt)), and `flatnix-run
+--show-permissions` prints an app's effective permissions
+([example](docs/media/show-permissions.txt)).
+[`docs/performance.md`](docs/performance.md) measures what flatnix costs.
+
 ## Status
 
 flatnix is at version 1 and supports `x86_64-linux` and `aarch64-linux`, on
@@ -105,6 +113,9 @@ built. Other releases are best effort, and flatnix is built locally for
 them.
 
 ## Quick start
+
+A new system from the template (flatnix, portals and a sample app,
+buildable as a VM): `nix flake init -t github:WitteShadovv/flatnix`.
 
 ```nix
 # flake.nix

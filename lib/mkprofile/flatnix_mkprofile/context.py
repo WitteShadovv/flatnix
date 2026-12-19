@@ -1106,6 +1106,9 @@ with open(ESCAPE_BUS_NAMES_FILE, encoding="utf-8") as _f:
 # SHARED_CONNECTIONS, architecture.md 6.7). Its shell names must be in
 # this list (a launcher unit test checks). An app ID that only the package
 # chose must stay clear of them as well (appid.py own_id_ok).
+# docs/architecture.md 5.3 lists these names, and tests/proxy_parity.py
+# keeps its own copy (ESCAPE_REFERENCE): a grant dropped for a name missing
+# from the copy fails that check. Add a name to all three.
 ESCAPE_BUS_NAMES = tuple(e["name"] for e in _ESCAPE_BUS_DATA["names"])
 # Tray names that a dropped wildcard leaves, when it covers them: a
 # wildcard such as org.kde.*=own is how many Flathub apps grant their tray
@@ -1115,8 +1118,8 @@ ESCAPE_BUS_NAMES = tuple(e["name"] for e in _ESCAPE_BUS_DATA["names"])
 # org.kde.StatusNotifierItem-<pid>-<n>, with n counting the process's tray
 # items from 1. The app is PID 2 in its sandbox, as under Flatpak; the
 # proxy matches a wildcard only at a dot, so the names are exact. Each kept
-# name is granted at most at the dropped wildcard's policy (security-
-# tradeoffs.md 4.3).
+# name is granted at most at the dropped wildcard's policy
+# (security-tradeoffs.md 4.3).
 TRAY_BUS_NAMES = {"org.kde.StatusNotifierWatcher": "talk"} | {
     f"org.kde.StatusNotifierItem-2-{n}": "own" for n in range(1, 5)
 }
@@ -1296,6 +1299,24 @@ def persist_location(fs):
         if all(fnmatch.fnmatchcase(parts[i], lp[i]) for i in range(n)):
             return f"{base}/{loc}"
     return None
+
+
+def bus_policy(ctx, name):
+    """The policy the session proxy gives the well-known `name` under the
+    grants of `ctx`: the highest of an exact grant and of every `prefix.*`
+    grant whose prefix is `name` or a parent of it (xdg-dbus-proxy's
+    flatpak_proxy_client_get_max_policy_and_matched); "own" when the
+    profile leaves the session bus unfiltered (--socket=session-bus)."""
+    unfiltered = ctx.sockets.table.get("session-bus")
+    if unfiltered is not None and unfiltered.allowed:
+        return "own"
+    best = "none"
+    for k, pol in ctx.session_bus.items():
+        pre = k[:-2] if k.endswith(".*") else None
+        if k == name or (pre is not None and (name == pre or name.startswith(pre + "."))):
+            if POLICIES.index(pol) > POLICIES.index(best):
+                best = pol
+    return best
 
 
 def _bus_name_covers(granted, name):

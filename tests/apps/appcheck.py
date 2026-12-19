@@ -80,6 +80,31 @@ def bus_path(address: str | None) -> str | None:
     return None
 
 
+def _link(path: str) -> str | None:
+    try:
+        return os.readlink(path)
+    except OSError:
+        return None
+
+
+def gone(status: str, exe: str | None, root: str | None) -> bool:
+    """The process exited while it was read: a zombie with no live thread
+    left, or neither /proc/<pid>/exe nor /proc/<pid>/root readable any more
+    (root reads both of a live process; the kernel drops both when the
+    process exits). Nothing to judge, and never a process outside the
+    sandbox. `root` is the target of the root link, not whether the root
+    has a /.flatpak-info: a live process outside the sandbox has none."""
+    fields = dict(ln.partition(":")[::2] for ln in status.splitlines())
+    if fields.get("State", "").strip().startswith("Z"):
+        # a thread-group leader that called pthread_exit is a zombie while
+        # its other threads run: the process is live
+        try:
+            return int(fields.get("Threads", "1").strip()) <= 1
+        except ValueError:
+            return True
+    return exe is None and root is None
+
+
 def inspect(pid: int, args: argparse.Namespace, wl_ids: set[str]) -> dict[str, Any] | None:
     status = read(f"/proc/{pid}/status")
     if status is None:
@@ -89,7 +114,23 @@ def inspect(pid: int, args: argparse.Namespace, wl_ids: set[str]) -> dict[str, A
         k, _, v = line.partition(":")
         if k in STATUS_KEYS:
             fields[k] = v.strip()
-    root = f"/proc/{pid}/root"
+    base = f"/proc/{pid}"
+    exe, root_link = _link(f"{base}/exe"), _link(f"{base}/root")
+    if exe is None and root_link is None:
+        # a zombie leader's mm and fs are gone; a live thread has them
+        try:
+            tids = sorted(os.listdir(f"/proc/{pid}/task"), key=int)
+        except (OSError, ValueError):
+            tids = []
+        for tid in tids:
+            t = f"/proc/{pid}/task/{tid}"
+            t_exe, t_root = _link(f"{t}/exe"), _link(f"{t}/root")
+            if t_exe is not None or t_root is not None:
+                base, exe, root_link = t, t_exe, t_root
+                break
+    if gone(status, exe, root_link):
+        return None
+    root = f"{base}/root"
     info_text = read(f"{root}/.flatpak-info")
     app_id = None
     if info_text is not None:
@@ -99,10 +140,6 @@ def inspect(pid: int, args: argparse.Namespace, wl_ids: set[str]) -> dict[str, A
             app_id = cp.get("Application", "name", fallback=None)
         except configparser.Error:
             app_id = "(unparsable)"
-    try:
-        exe = os.readlink(f"/proc/{pid}/exe")
-    except OSError:
-        exe = None
     cmdline = (read(f"/proc/{pid}/cmdline", "rb") or b"").split(b"\0")
     env = environ(pid)
     p: dict[str, Any] = {

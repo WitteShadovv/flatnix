@@ -59,7 +59,7 @@ in
       security.flatnix = {
         enable = true;
         # an extra host closure root: host.json must list it (and only roots
-        # from §6.4 or this option)
+        # from architecture.md 6.4 or this option)
         extraHostClosureRoots = [ config.i18n.glibcLocales ];
         # docs/security-tradeoffs.md 1.5: io_uring denied for one app (the
         # other keeps the default) and for a cli sandbox that runs a probe
@@ -309,7 +309,7 @@ in
               check("org.gnome.TextEditor" in rep and "hello" in rep, "report lacks text-editor or hello")
               check("no-gui-entry" in rep, "report lacks hello's passthrough reason")
               txt = sh(f"cat {CFG['report']}/report.txt")
-              lines = [ln for ln in txt.splitlines() if "io_uring denied" in ln]
+              lines = [ln for ln in report_entries(txt) if "io_uring denied" in ln]
               check(any("org.gnome.TextEditor" in ln for ln in lines), f"no io_uring NOTE for the TextEditor:\n{lines}")
               check(not any("org.flatnix.swayimg" in ln for ln in lines), f"io_uring NOTE for swayimg:\n{lines}")
               check(any("iouprobe" in ln for ln in lines) or "NOTE: io_uring denied" in txt.split("cli sandboxes", 1)[-1],

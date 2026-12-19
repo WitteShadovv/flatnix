@@ -16,7 +16,7 @@ repos:
       # never rewritten. Nor are the fuzz seeds and the database tests'
       # fixtures: test inputs, byte for byte.
       - id: trailing-whitespace
-        exclude: &verbatim ^((lib/tests/fixtures/)?db/[^/]+\.json|tests/probe/reference/.*|LICENSE|seccomp/COPYING\..*|launcher/fuzz/seeds/.*|db/tests/fixtures/.*)$
+        exclude: &verbatim ^((lib/tests/fixtures/)?db/[^/]+\.json|tests/probe/reference/.*|LICENSE|LICENSES/.*|seccomp/COPYING\..*|launcher/fuzz/seeds/.*|db/tests/fixtures/.*)$
       - id: end-of-file-fixer
         exclude: *verbatim
       - id: check-yaml

@@ -16,7 +16,8 @@ system := `nix eval --impure --raw --expr builtins.currentSystem`
 
 # Every VM test (checks.<system>.<name>; tests/vm/README.md), from the CI
 # groups in tests/vm/ci-groups.json (`just hygiene` checks that each VM test
-# is in exactly one). nixos-basic is an alias of vm-sandbox and not repeated.
+# is in exactly one, or under `ondemand`). nixos-basic is an alias of
+# vm-sandbox and not repeated; the on-demand tests (vm-bench) are left out.
 vm_tests := `jq -r '[.groups[].tests[]] | join(" ")' tests/vm/ci-groups.json`
 
 [private]
@@ -36,13 +37,20 @@ lint: nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene
 
 # The file checks of .pre-commit-config.yaml that need no hook environment
 # (CI does not run pre-commit): trailing whitespace and final newline (not in
-# verbatim data), JSON and TOML syntax, shebang <-> executable bit; links
-# between the files and the changelog fragments.
+# verbatim data), JSON and TOML syntax, shebang <-> executable bit. And
+# `reuse lint`: every file has a copyright and licence (its header or
+# REUSE.toml), and every licence has its text in LICENSES/. And every
+# citation of the documentation in the code (`architecture.md 6.4`, or a
+# title: `"D-Bus proxy" in docs/architecture.md`) names an existing heading.
+# And the links between the files, and the changelog fragments.
 hygiene:
     #!/usr/bin/env bash
     set -euo pipefail
-    verbatim='^((lib/tests/fixtures/)?db/[^/]+\.json|tests/probe/reference/.*|LICENSE|seccomp/COPYING\..*|flake\.lock|launcher/Cargo\.lock|launcher/fuzz/seeds/.*|db/tests/fixtures/.*)$'
+    verbatim='^((lib/tests/fixtures/)?db/[^/]+\.json|tests/probe/reference/.*|LICENSE|LICENSES/.*|seccomp/COPYING\..*|flake\.lock|launcher/Cargo\.lock|launcher/fuzz/seeds/.*|db/tests/fixtures/.*)$'
     rc=0
+    reuse lint --lines || rc=1
+    python3 -I scripts/check-doc-citations.py --self-test || rc=1
+    {{ files }} '*.nix' '*.rs' '*.py' ':!scripts/check-doc-citations.py' | xargs -r python3 -I scripts/check-doc-citations.py || rc=1
     while IFS= read -r f; do
         [ -f "$f" ] && [ ! -L "$f" ] || continue
         grep -qI . "$f" || continue # binary or empty
@@ -56,13 +64,14 @@ hygiene:
     done < <({{ files }})
     {{ files }} '*.json' | xargs -r python3 -I -c 'import json, sys; [json.load(open(f)) for f in sys.argv[1:]]' || rc=1
     {{ files }} '*.toml' | xargs -r python3 -I -c 'import sys, tomllib; [tomllib.load(open(f, "rb")) for f in sys.argv[1:]]' || rc=1
-    # every VM test (checks.*.vm-*) is in exactly one CI group, and the
-    # groups name nothing else (tests/vm/ci-groups.json, tests/vm/README.md)
+    # every VM test (checks.*.vm-*) is in exactly one CI group or under
+    # `ondemand`, and the two name nothing else (tests/vm/ci-groups.json, tests/vm/README.md)
     groups=tests/vm/ci-groups.json
     vm=$(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | jq -r '.[] | select(startswith("vm-"))' | sort)
-    grouped=$(jq -r '.groups[].tests[]' "$groups" | sort)
+    # the on-demand VM tests (vm-bench) are in no group and run only when asked
+    grouped=$(jq -r '.groups[].tests[], (.ondemand | keys[])' "$groups" | sort)
     if dup=$(uniq -d <<< "$grouped") && [ -n "$dup" ]; then
-        echo "$groups: in more than one group:" $dup; rc=1
+        echo "$groups: in more than one group, or in a group and ondemand:" $dup; rc=1
     fi
     if [ "$vm" != "$(sort -u <<< "$grouped")" ]; then
         echo "$groups: the groups differ from the VM tests (< tests/vm, > groups):"
@@ -131,20 +140,33 @@ nix-lint:
     fi
     exit $rc
 
+# Every Python file: *.py and anything with a python shebang (scripts/bench).
 # scripts/lint-regex-anchors.py: no `^...$` validators (`$` also matches
 # before a trailing newline); the test tooling under tests/ is exempt.
 py-lint:
-    {{ files }} '*.py' | xargs -r ruff format --check
-    {{ files }} '*.py' | xargs -r ruff check
-    {{ files }} '*.py' ':!tests/' | xargs -r python3 -I scripts/lint-regex-anchors.py
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mapfile -t all < <({{ files }} ':!*.json')
+    mapfile -t py < <({ {{ files }} '*.py'
+      for f in "${all[@]}"; do
+        if [ -f "$f" ] && head -n 1 "$f" | grep -qE '^#!.*python'; then echo "$f"; fi
+      done; } | sort -u)
+    [ "${#py[@]}" -gt 0 ] || exit 0
+    ruff format --check "${py[@]}"
+    ruff check "${py[@]}"
+    mapfile -t own < <(printf '%s\n' "${py[@]}" | grep -v '^tests/' || true)
+    [ "${#own[@]}" -eq 0 ] || python3 -I scripts/lint-regex-anchors.py "${own[@]}"
 
-# The fuzz crate (launcher/fuzz) builds with every target, the GLib
+# The fuzz crate (launcher/fuzz) gets clippy with every target, the GLib
 # differentials included (glib and pkg-config come with the dev shell).
+# rustdoc: the private items too, and its warnings (broken links, stray
+# HTML) are errors.
 rs-lint:
     cargo fmt --manifest-path launcher/Cargo.toml --all -- --check
     cargo fmt --manifest-path launcher/fuzz/Cargo.toml --all -- --check
     cargo clippy --manifest-path launcher/Cargo.toml --all-targets --all-features -- -D warnings
-    cargo check --manifest-path launcher/fuzz/Cargo.toml --all-targets --features glib
+    cargo clippy --manifest-path launcher/fuzz/Cargo.toml --all-targets --features glib -- -D warnings
+    RUSTDOCFLAGS='-D warnings' cargo doc --manifest-path launcher/Cargo.toml --no-deps --document-private-items --all-features
 
 # seccomp/src/flatpak-syscalls-private.h is a verbatim copy of Flatpak's.
 c-lint:
@@ -201,7 +223,7 @@ flake-eval-all:
     scripts/flake-eval --all
 
 # Unit tests that need neither a VM nor Flatpak.
-unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps unit-scripts
+unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps unit-bench unit-scripts
 
 # The link checker and the changelog fragment tool (scripts/tests).
 unit-scripts:
@@ -230,6 +252,11 @@ unit-lib:
 # inputs (tests/apps/README.md; no network, no Nix, no VM).
 unit-apps:
     python3 -I -B tests/apps/test_appmatrix.py
+
+# vm-bench's parser of the launcher's debug output (vm-bench itself runs
+# only on demand; tests/vm/README.md).
+unit-bench:
+    python3 -I -B tests/vm/test_benchprobe.py
 
 # flatnix-migrate (a fake home and store in a temporary directory).
 unit-migrate:
@@ -282,6 +309,19 @@ test-group name:
 # Run one VM test or CI group on GitHub Actions, on a pushed branch (default: the current one); prints the run's URL. No KVM needed; needs gh.
 ci-vm target branch="":
     scripts/ci-vm-dispatch {{ quote(target) }} {{ quote(branch) }}
+
+# What flatnix costs (docs/performance.md): evaluation, builds and closure
+# of scripts/bench-desktop.nix, launch latency and memory in the vm-bench
+# VM test (needs KVM). Starts no app on the host. E.g.
+# `just bench --only eval,build --out /tmp/bench`; FLATNIX_VM_LOCK=<file>
+# runs the VM test under flock.
+bench *args:
+    scripts/bench {{ args }}
+
+# The demo assets in docs/media (README): the vm-bench screenshot, a
+# report.txt excerpt and `flatnix-run --show-permissions` output. Needs KVM.
+media:
+    scripts/media
 
 # Refresh db/*.json from Flathub, cross-checked against `flatpak remote-info`
 # (a throwaway flatpak user installation; the real ones are not touched).
