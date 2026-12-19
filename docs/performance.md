@@ -91,7 +91,7 @@ How to read them:
 | derivations | Derivations in the closure of the flatnix system's `drvPath` whose name (without version) the other system does not have. Of them, the ones with `preferLocalBuild`, and the wrapper profiles (`flatnix-profile-*`). |
 | cold build | `nix build --rebuild --keep-going` of those per-machine derivations, which rebuilds each one. |
 | closure | `nix path-info --json -r` of both built systems: the sum of the NAR sizes, the difference and the added store paths. `flatnix-run` and `zypak`: their closures as flake packages. |
-| launch, memory | `vm-bench` ([`tests/vm/bench.nix`](../tests/vm/bench.nix)), run under a fresh derivation name so that it runs again. Three apps from different toolkits: gnome-text-editor (GTK 4), evince (GTK 3) and qalculate-qt (Qt 6). 10 warm and 3 cold exec runs and 3 windows per app, wrapped and unwrapped. The test's checks are loose bounds that catch a large regression. |
+| launch, memory | `vm-bench` ([`tests/vm/bench.nix`](../tests/vm/bench.nix)), run under a fresh derivation name so that it runs again. Three apps from different toolkits: gnome-text-editor (GTK 4), evince (GTK 3) and qalculate-qt (Qt 6). 10 warm and 3 cold exec runs and 3 windows per app, wrapped and unwrapped. The test's checks are loose bounds that catch a large regression. CI runs it only when asked (`just ci-vm vm-bench`): it is slow, and timings on shared runners say little. |
 
 `scripts/bench-desktop.nix` is a sway desktop with PipeWire, the GTK portal
 and 12 graphical apps: Firefox, Thunderbird, LibreOffice, GIMP, Inkscape,
