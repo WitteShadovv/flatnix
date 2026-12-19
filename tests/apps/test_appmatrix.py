@@ -391,7 +391,7 @@ class GateTest(unittest.TestCase):
     def test_own_packages_count_without_the_list(self):
         # flatnix's own packages come from Cachix; without the list they count
         d, facts = recorded("spotify")
-        ok, why, left = gate.judge(d["build"], facts, "spotify", "repack", [])
+        ok, _why, left = gate.judge(d["build"], facts, "spotify", "repack", [])
         self.assertFalse(ok)
         self.assertIn("flatnix-run-0.1.0", left)
 
@@ -403,7 +403,7 @@ class GateTest(unittest.TestCase):
             },
             "/nix/store/b-thunderbird-146.0.drv": {"name": "thunderbird-146.0"},
         }
-        ok, why, left = gate.judge(list(facts), facts, "thunderbird", "repack", [])
+        ok, why, _left = gate.judge(list(facts), facts, "thunderbird", "repack", [])
         self.assertFalse(ok)
         self.assertEqual(why, "would build thunderbird-unwrapped-146.0 (big-parallel)")
 
@@ -900,7 +900,7 @@ class SandboxTest(unittest.TestCase):
             flatpakInfoAppId="org.other.App",
             ns={"user": "u1", "mnt": "m1", "pid": "p1", "net": "n1"},
         )
-        found, fails, warns = sandbox.evaluate(
+        _found, fails, warns = sandbox.evaluate(
             self.report(bad), "org.example.App", ["xdg-documents"], False, None, None
         )
         text = "\n".join(fails)

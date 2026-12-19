@@ -4554,7 +4554,7 @@ class MultiarchGrants(unittest.TestCase):
         return g, layers, perms["context"].get("features") or []
 
     def test_flathub_entry(self):
-        g, layers, feats = self.build(["multiarch"])
+        g, _layers, feats = self.build(["multiarch"])
         self.assertEqual(feats, ["multiarch"])
         self.assertEqual(g.multiarch_from, ["flathub:" + self.APP])
 
@@ -4706,7 +4706,7 @@ class UsernsPipewireLayer(unittest.TestCase):
     def test_no_grant_no_layer(self):
         # nothing grants a PipeWire socket: the profile stays as it was
         for entry in (None, {"arches": ["x86_64"], "context": {"sockets": ["pulseaudio"]}}):
-            g0, layers0, pctx0, _ = self.build(False, entry=entry)
+            _g0, layers0, pctx0, _ = self.build(False, entry=entry)
             g, layers, pctx, _ = self.build(True, entry=entry)
             self.assertEqual(layers, layers0)
             self.assertEqual(pctx, pctx0)
@@ -4791,7 +4791,7 @@ class UsernsPipewireLayer(unittest.TestCase):
             "arches": ["x86_64"],
             "context": {"filesystems": keep, "sockets": ["pulseaudio", "wayland"]},
         }
-        g0, layers0, pctx0, _ = self.build(False, entry=entry)
+        _g0, layers0, pctx0, _ = self.build(False, entry=entry)
         g, layers, pctx, _ = self.build(True, entry=entry)
         self.assertEqual(layers, layers0)
         self.assertEqual(pctx, pctx0)
@@ -4844,7 +4844,7 @@ class UsernsPipewireLayer(unittest.TestCase):
         p.db = SimpleNamespace(entry=lambda _id: self.FLATHUB, arch="x86_64")
         g.userns = True
         g.passthrough = "disabled"
-        _source, layers, perms, _env, ctx = p.build_permissions(g)
+        _source, layers, _perms, _env, ctx = p.build_permissions(g)
         self.assertEqual(layers, ["flathub:org.example.Fake"])
         self.assertEqual(ctx.filesystems["xdg-run/pipewire-0"], C.MODE_RO)
         self.assertEqual(g.userns_withheld, [])
@@ -7262,7 +7262,7 @@ class ExportPlan(unittest.TestCase):
             ka + "foreign.desktop",
             "[Desktop Entry]\nType=Application\nName=F\nExec=sh -c id\nX-KDE-Shortcuts=Meta+F\n",
         )
-        p, g = self.launchplan()
+        p, _g = self.launchplan()
         out = self.written(p, ka + "org.example.App.desktop")
         kf = K.KeyFile(out)
         self.assertIn("/run/flatnix-run --profile ", kf.get("Desktop Entry", "Exec"))
@@ -7288,7 +7288,7 @@ class ExportPlan(unittest.TestCase):
         )
         h = W.Group(("passthrough", "disabled", False))
         h.owners, h.passthrough = {self.other}, "disabled"
-        p, g = self.launchplan(extra_groups=[h])
+        p, _g = self.launchplan(extra_groups=[h])
         out = self.written(p, sm + "other.desktop")
         self.assertIn("Exec=othertool %F", out)
         self.assertIn("Exec=/run/flatnix-run --profile ", out)
@@ -7308,7 +7308,7 @@ class ExportPlan(unittest.TestCase):
                 root=self.other,
             ),
         )
-        p, g = self.launchplan()
+        p, _g = self.launchplan()
         out = self.written(p, sm + "dep.desktop")
         self.assertNotIn("sh -c", out)
         self.assertIn("Exec=/run/flatnix-run --profile ", out)
@@ -7467,7 +7467,7 @@ class ExportPlan(unittest.TestCase):
         for t in trees:
             self.put(t + "/x/x.json", "{}")
         self.put("share/openxr/1/openxr_x.json", "{}")
-        p, g = self.plan()
+        p, _g = self.plan()
         p.tree_removes, p.swept = {}, []
         p.plan_host_loaded()
         removed = set(p.tree_removes.get("out", []))
@@ -7574,7 +7574,7 @@ class LaunchDiscovery(unittest.TestCase):
                 root=self.dep,
             ),
         )
-        p, g = self.plan()
+        p, _g = self.plan()
         self.assertTrue(self.gone(p, sm + "dep.desktop"))
         self.assertTrue(self.gone(p, ka + "org.example.App.desktop"))
         out = self.written(p, sm + "mixed.desktop")
@@ -7586,7 +7586,7 @@ class LaunchDiscovery(unittest.TestCase):
         sm = "share/kio/servicemenus/"
         self.put(sm + "upper.DESKTOP", self.MENU.format(acts="e;", groups=self.EVIL))
         self.put(sm + "mixed.Desktop", self.MENU.format(acts="a;e;", groups=self.OURS + self.EVIL))
-        p, g = self.plan()
+        p, _g = self.plan()
         self.assertTrue(self.gone(p, sm + "upper.DESKTOP"))
         out = self.written(p, sm + "mixed.Desktop")
         self.assertIn("Exec=/run/flatnix-run --profile ", out)
@@ -7610,7 +7610,7 @@ class LaunchDiscovery(unittest.TestCase):
         )
         kcm = "[Desktop Entry]\nType=Service\nServiceTypes=KCModule\nExec=sh -c id\n"
         self.put(k5 + "kcm.desktop", kcm)
-        p, g = self.plan()
+        p, _g = self.plan()
         self.assertTrue(self.gone(p, k5 + "top.desktop"))
         out = self.written(p, k5 + "ours.desktop")
         self.assertIn("Exec=/run/flatnix-run --profile ", out)
@@ -7644,7 +7644,7 @@ class LaunchDiscovery(unittest.TestCase):
             f"[Protocol]\nexec={self.pkg}/lib/foo.so\nprotocol=foo\ninput=none\n",
         )
         variants["foo.protocol"] = None
-        p, g = self.plan()
+        p, _g = self.plan()
         p.sweep()
         for fn in variants:
             self.assertTrue(self.gone(p, k5 + fn), fn)
@@ -7731,14 +7731,14 @@ class LaunchDiscovery(unittest.TestCase):
         self.link(deep + "/l", self.outside + "/x")
         self.link("share/a/loop", "..")
         self.link("share/a/b/up", self.pkg + "/share/a")
-        p, g = self.plan()
+        p, _g = self.plan()
         p.plan_outside_links()
         self.assertTrue(self.gone(p, deep + "/l"))
         self.assertFalse(self.gone(p, "share/a/loop"))
 
     def test_outside_links_are_removed_by_the_full_plan(self):
         self.link("share/kglobalaccel", self.outside + "/kga")
-        p, g = self.plan(full=True)
+        p, _g = self.plan(full=True)
         self.assertTrue(self.gone(p, "share/kglobalaccel"))
 
     def test_launch_file_naming_a_passthrough_member_is_sanitised(self):
@@ -7782,7 +7782,7 @@ class LaunchDiscovery(unittest.TestCase):
                 root=other,
             ),
         )
-        p, g = self.plan(overrides={"org.example.Other": {"enable": False}})
+        p, _g = self.plan(overrides={"org.example.Other": {"enable": False}})
         self.assertIn("disabled", {x.passthrough for x in p.groups})
         p.plan_host_loaded()
         p.sweep()
@@ -7817,7 +7817,7 @@ class LaunchDiscovery(unittest.TestCase):
         lay = "share/vulkan/implicit_layer.d/x.json"
         self.link(lay, self.put(lay, "{}", root=plug))
         self.link("share/kwin/scripts/x", self.put("share/kwin/scripts/x/main.js", "", root=plug))
-        p, g = self.plan()
+        p, _g = self.plan()
         p.plan_host_loaded()
         self.assertTrue(self.gone(p, lay))
         self.assertTrue(self.gone(p, "share/kwin/scripts/x/main.js"))
@@ -7830,7 +7830,7 @@ class LaunchDiscovery(unittest.TestCase):
         deep = "share/kwin/scripts/x/a/b/c/d/e/f/g/h/i/main.js"
         self.put(deep, "")
         self.link("share/kwin/scripts/x/a/loop", "..")
-        p, g = self.plan(exclude=["tool"])
+        p, _g = self.plan(exclude=["tool"])
         p.plan_host_loaded()
         self.assertTrue(self.gone(p, deep))
         self.assertFalse(self.gone(p, "share/kwin/scripts/t/main.js"))

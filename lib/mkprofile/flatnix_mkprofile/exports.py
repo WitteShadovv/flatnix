@@ -280,7 +280,7 @@ MIME_NS = "http://www.freedesktop.org/standards/shared-mime-info"
 MIME_DROPPED = ("magic", "magic-deleteall", "glob-deleteall", "root-XML", "treemagic")
 MIME_GLOB_WEIGHT = "5"
 
-# GKeyFile: g_key_file_is_group_name / g_key_file_is_key_name
+# the GKeyFile name rules of g_key_file_is_group_name and g_key_file_is_key_name
 _CTRL_RE = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 _GROUP_LINE_RE = re.compile(r"^\[([^\[\]]*)\][ \t]*\Z")
 _KEY_RE = re.compile(r"^([^=\[\]]+)(\[[\w.@-]+\])?\Z")

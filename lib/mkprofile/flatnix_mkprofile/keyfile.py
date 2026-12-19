@@ -218,7 +218,7 @@ class KeyFile:
 
 
 # ---------------------------------------------------------------------------
-# Exec= parsing and quoting
+# Exec values: parsing and quoting
 
 
 class ExecParseError(Exception):

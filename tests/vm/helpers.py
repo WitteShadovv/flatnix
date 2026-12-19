@@ -243,8 +243,8 @@ def wait_gone(fn: Any, timeout: float = 30) -> list[Any]:
             break
         time.sleep(0.5)
     if left:
-        ps = machine.execute("ps -eo pid,ppid,user,stat,etimes,args --forest")[1]  # noqa: F821
-        machine.log(f"wait_gone: still there after {timeout} s: {left}\nprocess table:\n{ps}")  # noqa: F821
+        ps = machine.execute("ps -eo pid,ppid,user,stat,etimes,args --forest")[1]
+        machine.log(f"wait_gone: still there after {timeout} s: {left}\nprocess table:\n{ps}")
     return left
 
 
@@ -735,8 +735,8 @@ def start_session(control: bool = True) -> None:
     control=False leaves out the unsandboxed control run of the checker. The
     app matrix's driver runs outside the build sandbox, so its guest sees
     the host's whole store, too much for the checker's store listing."""
-    machine.wait_for_unit("multi-user.target")  # noqa: F821
-    machine.wait_for_unit(f"user@{UID}.service")  # noqa: F821
+    machine.wait_for_unit("multi-user.target")
+    machine.wait_for_unit(f"user@{UID}.service")
     # fixtures that no sandbox may see
     alice(f"mkdir -p -m 0700 {HOME}/.ssh")
     alice(f"echo PRIVATE-KEY > {HOME}/.ssh/id_vmtest; echo SECRET > {HOME}/secret.txt")
@@ -896,7 +896,7 @@ def start_host_socket_standins() -> None:
     sh(f"systemd-run --unit vmtest-host-sockets {lst} {' '.join(root)}")
     alice(f"systemd-run --user --unit vmtest-user-sockets {lst} {' '.join(user)}")
     for p in FORBIDDEN_HOST_SOCKETS:
-        machine.wait_until_succeeds(  # noqa: F821
+        machine.wait_until_succeeds(
             as_alice(f"{CFG['python']} -I -c {shlex.quote(CONNECT_PY)} {p}"),
             timeout=30,
         )
@@ -1194,7 +1194,7 @@ def check_common_sandbox(
         )
     for k in ("update_activation_env", "become_monitor"):
         check(not res[k]["ok"], f"{k} went through the proxy: {res[k]}")
-        machine.log(f"{k} from the sandbox -> {res[k].get('error')}")  # noqa: F821
+        machine.log(f"{k} from the sandbox -> {res[k].get('error')}")
     # RequestName: the app's own subtree and what an own= policy grants,
     # nothing else (another app's ID, desktop services, a sibling name)
     rn = res.get("request_name")
@@ -1426,7 +1426,7 @@ def check_var_hidden(res: dict[str, Any], app_id: str) -> None:
         check(not p[q]["exists"], f"{q} visible to {app_id}: {p[q]}")
     machine.log(
         f"write to ~/.var/cli inside: {res['writes'].get(f'{HOME}/.var/cli/vmtest-from-app')}"
-    )  # noqa: F821
+    )
     sh(f"test -f {HOME}/.var/cli/agent/token && test -f {HOME}/.var/app/org.other.App/secret")
     sh(f"test ! -e {HOME}/.var/cli/vmtest-from-app")
 
@@ -1696,7 +1696,7 @@ def check_activated_confinement(act: dict[str, Any], app_id: str, profile: dict[
         if k != "DISPLAY":
             check(k not in env, f"activated service got host {k}")
     check(env.get("FLATPAK_ID") == app_id, f"activated service FLATPAK_ID={env.get('FLATPAK_ID')}")
-    machine.log(f"activated service: {len(store)} store entries, interfaces {c.get('interfaces')}")  # noqa: F821
+    machine.log(f"activated service: {len(store)} store entries, interfaces {c.get('interfaces')}")
 
 
 # ---------------------------------------------------------------- sub-instances
@@ -1818,4 +1818,4 @@ def check_sub_sandbox(
         paths["/dev/dri"]["exists"] == dri,
         f"/dev/dri exists={paths['/dev/dri']['exists']}, expected {dri}",
     )
-    machine.log(f"sub-sandbox sees {len(store)} store entries")  # noqa: F821
+    machine.log(f"sub-sandbox sees {len(store)} store entries")

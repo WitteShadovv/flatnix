@@ -35,7 +35,7 @@ OBJECTS = {
 }
 
 
-def reply(conn, sender, path, iface, method, params, inv):
+def reply(_conn, _sender, _path, iface, method, _params, inv):
     inv.return_value(GLib.Variant("(s)", (f"reached {iface}.{method}",)))
 
 

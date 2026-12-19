@@ -153,7 +153,7 @@ class ExecEscaping(unittest.TestCase):
             kf = GLib.KeyFile()
             kf.load_from_data(text, len(text.encode()), GLib.KeyFileFlags.NONE)
             for grp, argv in (("Desktop Entry", main), ("Desktop Action new", action)):
-                ok, got = GLib.shell_parse_argv(kf.get_string(grp, "Exec"))
+                _ok, got = GLib.shell_parse_argv(kf.get_string(grp, "Exec"))
                 self.assertEqual(got, argv)
 
     def test_set_join_exec_roundtrip(self):

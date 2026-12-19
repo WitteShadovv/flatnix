@@ -36,7 +36,7 @@ for _ in range(60):
             target = pages[0]
             break
         last = tabs
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         last = str(e)
     time.sleep(1)
 if target is None:

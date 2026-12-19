@@ -378,7 +378,7 @@ def tray_rules(granted, policy):
     ]
 
 
-def compare(app_id, ref, got, dropped):
+def compare(_app_id, ref, got, dropped):
     """Differences between Flatpak's argv `ref` and flatnix's `got` for one
     app, each (kind, bus, detail); kind is a key of ALLOWED or "UNEXPECTED".
     `ref` is Flatpak's argv for the entry without the sockets flatnix
@@ -814,9 +814,9 @@ MUTATIONS = {
         "session": [r for r in b["session"] if r != f"--own={app_id}.*"],
     },
     # an implicit org.kde.* grant (what a tray "fix" in the proxy would be)
-    "implicit-org-kde": lambda app_id, b: {**b, "session": b["session"] + ["--own=org.kde.*"]},
+    "implicit-org-kde": lambda _app_id, b: {**b, "session": b["session"] + ["--own=org.kde.*"]},
     # talk grants become own
-    "talk-as-own": lambda app_id, b: {
+    "talk-as-own": lambda _app_id, b: {
         **b,
         "session": [r.replace("--talk=", "--own=", 1) for r in b["session"]],
     },

@@ -87,7 +87,7 @@ def views() -> list[dict[str, Any]] | None:
 
 def poll(unit: str) -> tuple[list[dict[str, Any]] | None, dict[str, str]]:
     """The views and the unit's state, in one round trip."""
-    st, out = ax(
+    _st, out = ax(
         f"{SWAYMSG} -t get_tree -r; echo {SEP}; systemctl --user show "
         f"-p ActiveState -p SubState -p Result -p ExecMainStatus -p ExecMainCode {unit}",
         timeout=30,
@@ -243,7 +243,7 @@ class Run:
         for v in self.new_views(views()):
             ax(f"{SWAYMSG} '[con_id={v['id']}] kill'", 30)
         for _ in range(10):
-            st, out = ax(f"systemctl --user is-active {self.unit}", 30)
+            _st, out = ax(f"systemctl --user is-active {self.unit}", 30)
             if out.strip() not in ("active", "activating", "deactivating"):
                 break
             time.sleep(0.5)
@@ -276,12 +276,12 @@ def health() -> list[str]:
         bad.append("sway does not answer")
     elif vs:
         bad.append(f"{len(vs)} window(s) left")
-    st, out = gx(
+    _st, out = gx(
         f"for p in $(pgrep -u {UID}); do test -e /proc/$p/root/.flatpak-info && echo $p; done; true"
     )
     if out.split():
         bad.append(f"sandboxed processes left: {' '.join(out.split()[:10])}")
-    st, out = ax("systemctl --user is-system-running", 30)
+    _st, out = ax("systemctl --user is-system-running", 30)
     if out.strip() not in ("running", "degraded"):
         bad.append(f"user manager {out.strip()}")
     return bad
@@ -321,7 +321,7 @@ def reboot(memory_mib: int | None = None) -> None:
 def inspect(run: Run, app: dict[str, Any]) -> tuple[dict[str, Any], list[str], list[dict]]:
     """Step X, from outside the sandbox: every process of the app's unit and
     of its flatnix scopes (the scope finds the app, not the window's PID)."""
-    st, out = ax(
+    _st, out = ax(
         f"systemctl --user show -P ControlGroup {run.unit}; "
         "for u in $(systemctl --user list-units --plain --no-legend 'app-flatnix-*.scope' "
         "| cut -d' ' -f1); do systemctl --user show -P ControlGroup $u; done",
@@ -362,7 +362,7 @@ def diagnostics(res: dict[str, Any], texts: dict[str, str], since: int) -> None:
             count=sum(d["count"] for d in res["dbusDenials"]),
             sample=", ".join(f"{d['dest']} {d['member']}" for d in res["dbusDenials"][:5]),
         )
-    st, out = gx(f"coredumpctl --no-pager --json=short --since=@{since} 2>/dev/null || true")
+    _st, out = gx(f"coredumpctl --no-pager --json=short --since=@{since} 2>/dev/null || true")
     try:
         dumps = json.loads(out) if out.strip().startswith("[") else []
     except ValueError:
@@ -377,7 +377,7 @@ def diagnostics(res: dict[str, Any], texts: dict[str, str], since: int) -> None:
             count=len(dumps),
             sample=", ".join(str(d["exe"]) for d in res["coredumps"][:3]),
         )
-    st, out = gx(
+    _st, out = gx(
         f"journalctl -k --no-pager --since=@{since} | grep -iE 'out of memory|oom-kill' || true"
     )
     if out.strip():
@@ -495,7 +495,7 @@ def run_app(app: dict[str, Any], n: int, out: str, rel: str) -> dict[str, Any]:
     if res["category"] in C.CONTROL_CATEGORIES:
         try:
             res["cause"] = control_run(app, n, rel, out, res)
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             res["cause"] = "unknown"
             res["reasons"].append(f"control run failed: {e}")
     clean(app)
@@ -533,12 +533,12 @@ def run_job(
                 R.warn(r, "unclean-teardown", sample="; ".join(bad))
                 R.finalize(r)
                 reboot(memory or None)
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             machine.log(f"app matrix: {key}: {traceback.format_exc()}")
             r = R.error(copy(app["result"]), f"harness: {e.__class__.__name__}: {e}"[:500])
             try:
                 reboot(memory or None)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 booted = False
         results[key] = r
         C.write_json(os.path.join(out, key, "result.json" if attempt == 1 else "retry.json"), r)
