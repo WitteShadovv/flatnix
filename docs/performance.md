@@ -88,7 +88,7 @@ How to read them:
 | step | how |
 |---|---|
 | evaluation | `nix eval --raw` of `config.system.build.toplevel.drvPath` of [`scripts/bench-desktop.nix`](../scripts/bench-desktop.nix) with `security.flatnix.enable` false and true, with `NIX_SHOW_STATS=1` and import-from-derivation disabled. One warm-up, then the median of `--runs` runs. |
-| derivations | Derivations in the closure of the flatnix system's `drvPath` whose name (without version) the other system does not have. Of them, the ones with `preferLocalBuild`, and the wrapper profiles (`flatnix-profile-*`). |
+| derivations | The derivations (derivers) of the store paths in the flatnix system's closure that the system without flatnix does not have. Of them, the ones every machine builds itself: `preferLocalBuild` set, or `allowSubstitutes` false. |
 | cold build | `nix build --rebuild --keep-going` of those per-machine derivations, which rebuilds each one. |
 | closure | `nix path-info --json -r` of both built systems: the sum of the NAR sizes, the difference and the added store paths. `flatnix-run` and `zypak`: their closures as flake packages. |
 | launch, memory | `vm-bench` ([`tests/vm/bench.nix`](../tests/vm/bench.nix)), run under a fresh derivation name so that it runs again. Three apps from different toolkits: gnome-text-editor (GTK 4), evince (GTK 3) and qalculate-qt (Qt 6). 10 warm and 3 cold exec runs and 3 windows per app, wrapped and unwrapped. The test's checks are loose bounds that catch a large regression. CI runs it only when asked (`just ci-vm vm-bench`): it is slow, and timings on shared runners say little. |
@@ -96,7 +96,9 @@ How to read them:
 `scripts/bench-desktop.nix` is a sway desktop with PipeWire, the GTK portal
 and 12 graphical apps: Firefox, Thunderbird, LibreOffice, GIMP, Inkscape,
 Evince, GNOME Calculator, GNOME Text Editor, Loupe, Celluloid, KeePassXC
-and Element, plus git, htop, ripgrep and vim, which stay unwrapped.
+and Element, plus git, htop, ripgrep and vim, which stay unwrapped. The
+13th sandboxed package in the results is NixOS's own `nixos-help`
+(see [the report excerpt](media/report-excerpt.txt)).
 
 ## Rerunning
 
@@ -120,7 +122,7 @@ own `bench.json`, is linked as `<out>/vm`.
   and LibreOffice (400 to 670 store mounts), about 1 ms for a plain exec,
   and 200 to 700 ms for the first launch after boot
   ([architecture.md 8.5](architecture.md#8-open-risks-and-verification-items)).
-* An earlier audit measured, for 10 apps, 1.6 % more thunks and 2 % more
+* Earlier measurements with 10 apps gave 1.6 % more thunks and 2 % more
   function calls at evaluation, a launcher closure of 53.9 MiB and a zypak
   closure of 85 MiB. The run above agrees: 1.7 % more thunks and 2.1 %
   more function calls with 13 apps sandboxed, 54.3 MiB and 85.1 MiB.

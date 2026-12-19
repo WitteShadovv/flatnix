@@ -12,8 +12,10 @@
 #   show-permissions.txt  `flatnix-run --show-permissions` for one app of
 #                         that system ($MEDIA_APP, default gnome-text-editor),
 #                         run with an empty environment and a throwaway HOME
-#                         (no user override files are read); it starts
-#                         nothing
+#                         (no user override files are read); it refuses to
+#                         run when the host has admin overrides for the app
+#                         (/etc/flatnix/overrides/global or /<appId>), which
+#                         the launcher would merge in; it starts nothing
 #
 # Nothing runs on the host's graphical session. FLATNIX_VM_LOCK=<file> runs
 # the VM test under flock; MEDIA_VM_OUT=<dir> takes the screenshot from a
@@ -121,6 +123,12 @@ home=$(mktemp -d)
 trap 'rm -rf "$home"' EXIT
 mkdir -m 0700 "$home/run"
 app_id=$(jq -r .appId "$profile")
+for f in /etc/flatnix/overrides/global "/etc/flatnix/overrides/$app_id"; do
+    if [ -e "$f" ]; then
+        echo "media: $f exists; --show-permissions would show this host's overrides, not the defaults" >&2
+        exit 1
+    fi
+done
 {
     echo "\$ flatnix-run --show-permissions $app_id"
     env -i HOME="$home" XDG_RUNTIME_DIR="$home/run" PATH=/var/empty \
