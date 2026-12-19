@@ -754,7 +754,7 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
     // refuses the launch
     // protectHostExecuted also below the root, one level (cli.rs below_root)
     let host_executed = &c.project.read_only_if_present;
-    let below = cli::below_root(&project.root, host_executed);
+    let below = cli::below_root(&project.root, host_executed).map_err(Error::usage)?;
     let if_present: Vec<String> = host_executed.iter().cloned().chain(below.entries).collect();
     let ro = cli::project_read_only(&project.root, &c.project.read_only, &if_present, "projectReadOnly")
         .map_err(Error::usage)?;
