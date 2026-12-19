@@ -338,6 +338,8 @@ zypak and FHS mode add.
       "launcherTrusted": null,         // launcher entries left alone: true if the configuration wrote them
       "launcherTargets": [],           // launcher entries left alone: store names of the packages they start
       "evidence": [],                  // launcher entries: what their Exec starts, all their Exec lines, and why
+      "otherBubblewrap": [],           // entries that start another tool's bubblewrap (nixpak and similar): the
+                                       // evidence; still sandboxed (report CHECK, security-tradeoffs.md 7.3)
       "pname": "gnome-text-editor",    // the `apps.<pname>` key that applies to the group
       "spawn": "none",                 // profile options.spawn (spawn.md 5.1); null for passthrough groups
       "spawnPerApp": false,            // whether that access comes from apps.<name>.spawn

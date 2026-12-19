@@ -700,6 +700,36 @@ in
         '';
     }
 
+    # Wrappers made with the library (flatnix.lib.wrapPackage) run sandboxed
+    # without the module; say what the module would add (docs/configuration.md,
+    # "Using the library without the modules"). Not on the `apply` path: reads the final list.
+    (mkIf (!cfg.enable) {
+      warnings =
+        let
+          libWrappers = lib.filter (
+            p: lib.isDerivation p && (p.flatnixWrapped or false) && !(p ? flatnixCli)
+          ) config.environment.systemPackages;
+        in
+        lib.optional (libWrappers != [ ]) (
+          ''
+            security.flatnix: environment.systemPackages holds flatnix wrappers made
+            with the library (${lib.concatMapStringsSep ", " lib.getName libWrappers}), but
+            `security.flatnix.enable` is false. They run sandboxed, without what the
+            module adds:
+          ''
+          + lib.optionalString (!(hmEnabled || cliEnabled)) ''
+            - /etc/flatnix/host.json (the launcher computes the host closures with
+              nix-store at each user's first launch instead)
+          ''
+          + ''
+            - Spawn for flatnix apps, the `flatpak` shim and flatnix-migrate
+            - the permission changes on activation
+            - the sandboxing of the other GUI packages
+            Set `security.flatnix.enable = true` for those.
+          ''
+        );
+    })
+
     (mkIf cfg.enable {
       environment.systemPackages = cfg.extraPackagesToWrap ++ [ glue.permissionsDiffTool ];
 

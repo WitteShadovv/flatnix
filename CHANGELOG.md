@@ -363,6 +363,13 @@ The first release (v1). Everything below is new.
     its runtime starts) stays unsandboxed.
   - The report lists the entries left alone with all their `Exec` lines,
     and marks `CHECK` those the configuration did not write.
+- A package whose desktop entries start bubblewrap themselves (nixpak and
+  similar tools) gets a report `CHECK` and a build warning: bubblewrap
+  cannot run inside flatnix's sandbox, so such an app does not start until
+  you install the plain package or leave it to the other tool with
+  `apps.<name>.enable = false`. The
+  detection never takes a package out of the sandbox on its own
+  ([security-tradeoffs.md §7.3](docs/security-tradeoffs.md#73-apps-already-sandboxed-by-another-bubblewrap-wrapper)).
 
 #### Configuration
 
@@ -910,6 +917,16 @@ The first release (v1). Everything below is new.
   (PipeWire and its pulse server), X11 under Xwayland, the accessibility
   bus, apps installed through Home Manager, and Electron and Chromium
   apps.
+- A flake template, `nix flake init -t github:WitteShadovv/flatnix`: a
+  NixOS system with flatnix, xdg-desktop-portal and one sample app that
+  builds as a VM (`template-default` checks it).
+- Compatibility checks: `programs.firefox` and `programs.thunderbird` (and
+  Home Manager's `programs.firefox`) get their packages wrapped
+  (`eval-programs-modules`, `eval-home-manager-firefox`); Firefox applies
+  `programs.firefox` policies with an `extraBinds` entry of `/etc/firefox`
+  at `/app/etc/firefox` (`vm-compat`); `flatnix.lib.wrapPackage` wrappers run sandboxed without
+  the module (`vm-compat-lib-*`), and a disabled module warns about what
+  it leaves out.
 - The app matrix's harness ([`docs/app-matrix.md`](docs/app-matrix.md)):
   a NixOS VM image with no app installed, a driver script that starts
   wrapped apps one by one and checks the window, liveness, a non-blank

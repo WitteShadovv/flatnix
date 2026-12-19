@@ -49,8 +49,8 @@ confines more. Flatpak is stronger in these places:
   a Flathub match, and applies Flathub's permissions to a different
   (nixpkgs) build. Compensating controls exist ([App identity](#app-identity)).
 - **Coverage.** Every app installed as a Flatpak is sandboxed. flatnix
-  misses imperative Nix installs, `programs.*.package`, raw store paths,
-  built-in excludes and desktop components
+  misses imperative Nix installs, packages that modules reference
+  directly, raw store paths, built-in excludes and desktop components
   ([What stays unsandboxed](#what-stays-unsandboxed)).
 - **Export filtering.** flatnix applies Flatpak's key allowlists, MIME
   rewriting and search-provider rules. It does not filter exported icons,

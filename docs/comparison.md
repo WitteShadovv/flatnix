@@ -226,9 +226,10 @@ read the input of every other X11 app on that server.
 ### NixOS `programs.*` modules
 
 - **flatnix** wraps what a module puts into `environment.systemPackages`.
-  `programs.steam.enable` is tested this way (`vm-steam-fhs`). A package
+  `programs.steam.enable` is tested this way (`vm-steam-fhs`), and
+  `programs.firefox` (`vm-compat`, `eval-programs-modules`). A package
   a module runs by store path (a systemd unit's `ExecStart`) is not
-  wrapped; use `config.security.flatnix.wrapPackage` there ([Packages installed through other options](configuration.md#packages-installed-through-other-options)). Other `programs.*` modules have no test yet.
+  wrapped; use `config.security.flatnix.wrapPackage` there ([Packages installed through other options](configuration.md#packages-installed-through-other-options)). `programs.thunderbird` and Home Manager's `programs.firefox` are checked at evaluation time (`eval-programs-modules`); other `programs.*` modules have no test yet.
 - **nixpak**, **nix-bwrapper** and **jail.nix** document no integration
   with `programs.*` modules: you build the wrapped package and use it
   where you need it.
