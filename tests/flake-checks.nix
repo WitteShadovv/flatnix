@@ -219,11 +219,15 @@ in
   # host without interface files gets, and this fails when a nixpkgs bump
   # brings a portal interface the list misses.
   portal-interfaces = pkgs.runCommand "flatnix-portal-interfaces" { } ''
+    # only the PORTAL_INTERFACES block: other lists in proxy.rs name
+    # portal interfaces too
+    sed -n '/^pub const PORTAL_INTERFACES/,/^];/p' ${root + "/launcher/src/run/proxy.rs"} > list
+    [ -s list ] || { echo "PORTAL_INTERFACES not found in proxy.rs"; exit 1; }
     missing=0
     for f in ${pkgs.xdg-desktop-portal}/share/dbus-1/interfaces/org.freedesktop.portal.*.xml; do
       i=$(basename "$f" .xml)
       [ "$i" = org.freedesktop.portal.DynamicLauncher ] && continue
-      if ! grep -qF "\"$i\"," ${root + "/launcher/src/run/proxy.rs"}; then
+      if ! grep -qF "\"$i\"," list; then
         echo "PORTAL_INTERFACES misses $i (xdg-desktop-portal ${pkgs.xdg-desktop-portal.version})"
         missing=1
       fi
@@ -2542,7 +2546,7 @@ in
       [ "$(grep -c 'CHECK: Spawn access' ${r}/report.txt)" = 1 ]
       grep 'CHECK: Spawn access sandbox but Spawn is off (Flatpak enabled, see warning)' ${r}/report.txt | grep -q swayimg
       grep -q '"available": false' ${r}/report.json
-      ! grep -q 'CHECK: Spawn with allowUserNamespaces' ${r}/report.txt
+      (! grep -q 'CHECK: Spawn with allowUserNamespaces' ${r}/report.txt)
 
       cat ${on}/report.txt
       head -n 1 ${on}/report.txt | grep -qx 'Spawn: on (flatnix-flatpak-portal.service), default access sandbox (every app without apps.<name>.spawn)'
@@ -2550,7 +2554,7 @@ in
       grep 'CHECK: Spawn access all (apps.<name>.spawn)' ${on}/report.txt | grep -q swayimg
       [ "$(grep -c 'CHECK: Spawn with allowUserNamespaces' ${on}/report.txt)" = 1 ]
       grep 'CHECK: Spawn with allowUserNamespaces' ${on}/report.txt | grep -q swayimg
-      ! grep -q 'but Spawn is' ${on}/report.txt
+      (! grep -q 'but Spawn is' ${on}/report.txt)
       grep -q '"defaultAccess": "sandbox"' ${on}/report.json
       touch $out
     '';
@@ -2583,7 +2587,7 @@ in
       [ "$(grep -c 'DynamicLauncher' ${on}/report.txt)" = 1 ]
       grep 'CHECK: DynamicLauncher portal reachable (apps.<name>.dynamicLauncher)' ${on}/report.txt \
         | grep -q swayimg
-      ! grep -q 'flatpak shim is off' ${on}/report.txt
+      (! grep -q 'flatpak shim is off' ${on}/report.txt)
       python3 -I - ${off}/report.json ${on}/report.json <<'PY'
       import json, sys
       off, on = (json.load(open(p)) for p in sys.argv[1:])
@@ -2695,7 +2699,7 @@ in
       grep -A1 '^CHECK: these apps can write $XDG_DATA_HOME/flatnix/overrides' ${r}/report.txt \
         | grep 'org.flatnix.swayimg' | grep -q 'xdg-data$'
       grep -q '"runtimeOverrides": true' ${r}/report.json
-      ! grep -q 'runtimeOverrides is on' ${off}/report.txt
+      (! grep -q 'runtimeOverrides is on' ${off}/report.txt)
       grep -q '"runtimeOverrides": false' ${off}/report.json
       touch $out
     '';
@@ -2884,13 +2888,13 @@ in
       jq -e '.apps["org.gnome.Calculator"].flathub.context.shared | index("network")' ${m1}
       jq -e '[.apps[] | select(.package | startswith("swayimg"))][0].source == "strict"' ${m1}
       # no store path is left in the manifest
-      ! grep -E '/nix/store/[0-9a-z]{32}-' ${m1}
+      (! grep -E '/nix/store/[0-9a-z]{32}-' ${m1})
       ${tool} ${m1} ${m2} | tee diff.txt
       grep -E '^  org\.flatnix\..*swayimg.*: WIDENED$' diff.txt
       grep -A3 'swayimg' diff.txt | grep -F '+ shared=network'
       grep -E '^  org\.gnome\.Calculator .*: narrowed$' diff.txt
       grep -F '1 widened, 1 narrowed, 0 other changes, 0 new, 0 removed' diff.txt
-      ! ${tool} --exit-code ${m1} ${m2} >/dev/null
+      (! ${tool} --exit-code ${m1} ${m2} >/dev/null)
       ${tool} --exit-code ${m2} ${m2}
       ${tool} --json ${m1} ${m2} | jq -e 'map(.status) | sort == ["narrowed", "widened"]'
       touch $out
