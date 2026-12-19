@@ -1837,7 +1837,8 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 - **Default.** Dropped. The wrapper's manifest
   (`nix-support/flatnix-manifest.json`) lists them as
   `escapeGrantsDropped`, and the report marks the app `CHECK`. The tray
-  names kept are listed as `escapeTrayNamesKept`, with their own `CHECK`.
+  names kept are listed as `escapeTrayNamesKept`, with their own `CHECK`,
+  and in the profile as `kept` of the wildcard's `match.dropped` entry.
 - **Who is affected.** Counted on the database when the rules were added:
   82 apps lose a grant to the desktop-shell and compositor bus names and
   the main list of writable locations, and 60 more to the second list
