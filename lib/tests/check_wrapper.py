@@ -13,10 +13,10 @@ import subprocess
 import sys
 
 sys.path.insert(0, sys.argv[1])
-import jsonschema  # noqa: E402
-from flatnix_mkprofile.cli import check_profile  # noqa: E402
-from flatnix_mkprofile.keyfile import KeyFile  # noqa: E402
-from flatnix_mkprofile.wrap import EXEC_KEYS, MANIFEST_REL, store_refs  # noqa: E402
+import jsonschema
+from flatnix_mkprofile.cli import check_profile
+from flatnix_mkprofile.keyfile import KeyFile
+from flatnix_mkprofile.wrap import EXEC_KEYS, MANIFEST_REL, store_refs
 
 with open(sys.argv[2]) as f:
     SCHEMA = json.load(f)

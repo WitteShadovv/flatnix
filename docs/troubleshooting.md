@@ -41,10 +41,18 @@ for flatnix apps, for example `Spawn: off (Flatpak enabled, see warning)`.
 When `spawn.defaultAccess` is not `none`, it also names that level, for
 example `Spawn: on (flatnix-flatpak-portal.service), default access all
 (every app without apps.<name>.spawn)`.
-Then each package gets a line with its decision and reason, and each app in
-it a line with the app ID, the match method and the permission source.
-Flags follow in parentheses. Lines marked `CHECK` need a look; lines marked
-`NOTE` are for information.
+A summary line follows that counts the packages: sandboxed, not sandboxed
+and skipped (no GUI entry), and how many of them need a look. A legend
+explains the decisions, methods and markers. Then come the packages:
+`=== Need a look ===` (packages with `CHECK` or `NOTE` lines, unsandboxed
+desktop components, and errors),
+`=== Sandboxed ===` and `=== Not sandboxed ===`. Each package gets a line
+with its decision and reason, and each app in it a line with the app ID,
+the match method and the permission source, with its flags on their own
+lines below it. Packages without a GUI entry are only counted there;
+`report.json` lists them. Lines marked `CHECK` need a look; lines marked
+`NOTE` are for information. Long lines wrap onto indented continuation
+lines.
 
 ### Matching and permissions
 
@@ -59,9 +67,9 @@ Flags follow in parentheses. Lines marked `CHECK` need a look; lines marked
 | `CHECK: not meaningfully sandboxed: <grant> reaches the raw session bus and the compositor, PipeWire and PulseAudio sockets in your runtime directory, even read-only` | The app keeps a `host` or `host-root` grant, in any mode, from Flathub or from your configuration. It binds the host's `/` with your runtime directory at `/run/host/root` ([security-tradeoffs.md 6.2](security-tradeoffs.md#62-filesystemshost-and-host-root)). | Replace it with the directories the app needs. Remove a grant you added; revoke Flathub's: `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ]`. `host:ro` is no safer. |
 | `NOTE: write access to your home (<grants>): can run code outside the sandbox (as under Flatpak)` | The app keeps a writable `home`, `xdg-config` or `xdg-data` grant (or `~/.config`, `~/.local`, `~/.local/share`) of its Flathub entry. It can change shell start-up files, autostart entries and user units. | Narrow it with `apps.<name>.permissions = [ "--nofilesystem=<grant>" ]` (the grant the line names) and the directories the app needs. |
 | `NOTE: broad Flathub filesystem grant: <grants>` | The app keeps another broad grant of its Flathub entry: a read-only `home`, `xdg-config` or `xdg-data`, or `host-os`. flatnix applies these as Flatpak does. | If the app does not need it, revoke each grant listed, by name (`apps.<name>.permissions = [ "--nofilesystem=home" ]` for `home`), and add back the directories it needs. See [security-tradeoffs.md 4.2](security-tradeoffs.md#42-flathubs-broad-grants-and-warnbroadgrants). |
-| `CHECK: writable home grant added by apps.<name>...` | A writable grant into your home directory that your configuration added. | See [Sharing data with unsandboxed programs](configuration.md#sharing-data-with-unsandboxed-programs). |
-| `CHECK: runtime-directory grant added by apps.<name>...` | A grant into `$XDG_RUNTIME_DIR` that your configuration added, read-only ones included. A `host` or `host-root` grant carries it too, and gets the `not meaningfully sandboxed` line instead. | The same. |
-| `CHECK: compositor IPC socket: runs programs outside any sandbox; added by apps.<name>...` | Your configuration grants Hyprland's, sway's, niri's or i3's IPC socket. Flathub's own grants of them are dropped ([security-tradeoffs.md 4.3](security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub)). | Keep it only for a compositor tool you trust as much as an unsandboxed one. |
+| `CHECK: writable home grant added by security.flatnix.apps.<name>...` | A writable grant into your home directory that your configuration added. | See [Sharing data with unsandboxed programs](configuration.md#sharing-data-with-unsandboxed-programs). |
+| `CHECK: runtime-directory grant added by security.flatnix.apps.<name>...` | A grant into `$XDG_RUNTIME_DIR` that your configuration added, read-only ones included. A `host` or `host-root` grant carries it too, and gets the `not meaningfully sandboxed` line instead. | The same. |
+| `CHECK: compositor IPC socket: runs programs outside any sandbox; added by security.flatnix.apps.<name>...` | Your configuration grants Hyprland's, sway's, niri's or i3's IPC socket. Flathub's own grants of them are dropped ([security-tradeoffs.md 4.3](security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub)). | Keep it only for a compositor tool you trust as much as an unsandboxed one. |
 | `CHECK: one app ID for several packages` (a section at the end) | Several packages resolved to one app ID. They share `~/.var/app/<appId>` and portal permissions. | Give one of them an `apps.<name>.appId`. |
 
 The section "Broad filesystem grants kept from Flathub" at the end lists
