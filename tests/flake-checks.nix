@@ -2496,7 +2496,7 @@ in
     pkgs.runCommand "flatnix-spawn-report-test" { } ''
       cat ${r}/report.txt
       awk -f ${../lib/tests/report-entries.awk} ${r}/report.txt > entries.txt
-      sed -n 2p entries.txt | grep -qx 'Spawn: off (Flatpak enabled, see warning)'
+      head -n 1 entries.txt | grep -qx 'Spawn: off (Flatpak enabled, see warning)'
       [ "$(grep -c 'CHECK: Spawn access' entries.txt)" = 1 ]
       grep 'CHECK: Spawn access sandbox but Spawn is off (Flatpak enabled, see warning)' entries.txt | grep -q swayimg
       grep -q '"available": false' ${r}/report.json
@@ -2539,7 +2539,7 @@ in
     in
     pkgs.runCommand "flatnix-report-stock-system-test" { } ''
       cat ${r}/report.txt
-      grep -qx 'Summary: sandboxed 0, not sandboxed [0-9]*, skipped [0-9]* (no GUI entry)'
+      grep -qx 'Summary: sandboxed 0, not sandboxed [0-9]*, skipped [0-9]* (no GUI entry)' ${r}/report.txt
       grep -qx 'nixos-help  *not-wrapped  *builtin-exclude' ${r}/report.txt
       if grep -q '^=== Need a look ===$' ${r}/report.txt \
         || sed '/^Flathub database/,/^$/d; /^Legend:$/,/^$/d' ${r}/report.txt | grep -E 'CHECK|NOTE'; then
