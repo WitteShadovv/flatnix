@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "source": "https://flathub.org/api/v2/collection/popular",
+  "docs": "https://flathub.org/api/v2/openapi.json",
+  "sortedBy": "installs_last_month (installs in the previous 30 days)",
+  "fetchedAt": "2026-12-17T14:14:00Z",
+  "totalHits": 3410,
+  "count": 2,
+  "apps": [
+    {"rank": 1, "appId": "org.mozilla.firefox", "name": "Firefox", "installsLastMonth": 203335,
+     "isFreeLicense": true, "type": "desktop-application", "runtime": "org.freedesktop.Platform/x86_64/25.08"},
+    {"rank": 2, "appId": "org.winehq.Wine", "name": "Wine", "installsLastMonth": 150000,
+     "isFreeLicense": true, "type": "console-application", "runtime": "org.freedesktop.Platform/x86_64/25.08"}
+  ]
+}

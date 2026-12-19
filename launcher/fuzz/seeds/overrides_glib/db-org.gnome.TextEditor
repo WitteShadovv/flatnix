@@ -1,0 +1,25 @@
+[Application]
+name=org.gnome.TextEditor
+runtime=org.gnome.Platform/x86_64/51
+sdk=org.gnome.Sdk/x86_64/51
+command=gnome-text-editor
+
+[Context]
+devices=dri;
+filesystems=xdg-run/gvfsd;host;xdg-run/gvfs;
+shared=ipc;
+sockets=fallback-x11;wayland;
+
+[Session Bus Policy]
+org.freedesktop.FileManager1=talk
+org.gtk.vfs.*=talk
+
+[Extension org.gnome.TextEditor.Debug]
+autodelete=true
+directory=lib/debug
+no-autodownload=true
+
+[Extension org.gnome.TextEditor.Locale]
+autodelete=true
+directory=share/runtime/locale
+locale-subset=true

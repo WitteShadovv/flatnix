@@ -1,0 +1,76 @@
+# Run one NixOS VM test, or one CI group of them (tests/vm/ci-groups.json),
+# on any branch: for debugging a VM test without KVM of one's own. Start it
+# with `just ci-vm <test-or-group> [branch]` (scripts/ci-vm-dispatch, which
+# prints the run's URL) or from the Actions tab. It runs the test the way a
+# vm-tests job of ci.yml does (scripts/ci-vm-group), on the version of the
+# branch that is pushed.
+#
+# GitHub offers a workflow_dispatch workflow only once its file is on the
+# default branch (main); from then on any branch can be picked, and that
+# branch's version of this file is the one that runs.
+name: VM test
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: a VM test (vm-spawn) or a CI group (session) of tests/vm/ci-groups.json
+        type: string
+        required: true
+      nixpkgs:
+        description: nixpkgs to test with (unstable is the lock file)
+        type: choice
+        options: [unstable, "26.11"]
+        default: unstable
+
+permissions:
+  contents: read
+
+# a second run of the same test on the same branch replaces the first
+concurrency:
+  group: vm-test-${{ github.ref }}-${{ inputs.target }}-${{ inputs.nixpkgs }}
+  cancel-in-progress: true
+
+jobs:
+  vm-test:
+    name: vm-test (${{ inputs.nixpkgs }}, ${{ inputs.target }})
+    runs-on: ubuntu-24.04
+    # the VM tests' own globalTimeout is 30 minutes each
+    timeout-minutes: 120
+    env:
+      NIXPKGS_BRANCH: ${{ inputs.nixpkgs }}
+      TARGET: ${{ inputs.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the test or group name
+        run: |
+          if ! [[ $TARGET =~ ^[a-z0-9-]+$ ]] ||
+            ! jq -e --arg t "$TARGET" '[.groups[].name, .groups[].tests[]] | index($t)' tests/vm/ci-groups.json > /dev/null; then
+            echo "::error::'$TARGET' is neither a VM test nor a CI group in tests/vm/ci-groups.json"
+            exit 1
+          fi
+      - name: Enable KVM
+        # as in ci.yml: fail rather than skip without KVM
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          else
+            echo "::error::no /dev/kvm on $RUNNER_ARCH: the VM tests cannot run"
+            exit 1
+          fi
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+            fallback = true
+      # what CI built for this branch is downloaded from here; only saves time
+      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        if: vars.CACHIX_NAME != ''
+        continue-on-error: true
+        with:
+          name: ${{ vars.CACHIX_NAME }}
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - name: Run the VM test or group
+        run: scripts/ci-vm-group "$TARGET"

@@ -1,0 +1,177 @@
+{
+ "derivations": {
+  "28g4g7mkq2r6m02q21wcday40y8h74nj-lsb_release.drv": {
+   "name": "lsb_release",
+   "outputs": {
+    "out": {
+     "path": "z5qisswk757m6vqknbqxm0wpiy1fkmn5-lsb_release"
+    }
+   },
+   "structuredAttrs": {
+    "allowSubstitutes": false,
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "3r963hscr6n2s8kblhrn923382w250bn-steam-1.0.0.87-init.drv": {
+   "name": "steam-1.0.0.87-init",
+   "outputs": {
+    "out": {
+     "path": "gw6ngmkq9lsms7pcwb6a7pvvy4dy5kd1-steam-1.0.0.87-init"
+    }
+   },
+   "structuredAttrs": {
+    "allowSubstitutes": false,
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "48hil9xzag8b7k5in7difqw7zlcy6w77-steam-unwrapped-1.0.0.87.drv": {
+   "env": {
+    "stdenv": "/nix/store/b3yx80389pp7i2f7qpl0yiqgxhj8saj3-stdenv-linux"
+   },
+   "name": "steam-unwrapped-1.0.0.87",
+   "outputs": {
+    "out": {
+     "path": "xmdiigvgw60s1hcwkhg9qynffg6m1548-steam-unwrapped-1.0.0.87"
+    }
+   }
+  },
+  "54b6hkfhg5wny4m6hfyi6qas8yryjpvj-steam-1.0.0.87-flatnix-fhs-init.drv": {
+   "name": "steam-1.0.0.87-flatnix-fhs-init",
+   "outputs": {
+    "out": {
+     "path": "b819s9n70bsmf9y08xmjk1kgg3mzrxzw-steam-1.0.0.87-flatnix-fhs-init"
+    }
+   },
+   "structuredAttrs": {
+    "allowSubstitutes": false,
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "7dgrmczsq7lvndsvdf85rg3w9yr6kl6j-steam-1.0.0.87-flatnix-fhs-launchers.drv": {
+   "env": {
+    "preferLocalBuild": "1",
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   },
+   "name": "steam-1.0.0.87-flatnix-fhs-launchers",
+   "outputs": {
+    "out": {
+     "path": "hjramfa9zsl9ca8qj0fmp4w44fq3fxs2-steam-1.0.0.87-flatnix-fhs-launchers"
+    }
+   }
+  },
+  "7vsxjhasyaqi0fx9wsn3j0lmcbywnxss-steam-1.0.0.87-bwrap.drv": {
+   "name": "steam-1.0.0.87-bwrap",
+   "outputs": {
+    "out": {
+     "path": "ngay906j27k24vzq70qyqdmfaxmk620n-steam-1.0.0.87-bwrap"
+    }
+   },
+   "structuredAttrs": {
+    "allowSubstitutes": false,
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "g2p6rsv44mc186pmlvcw0m24yy9z3lng-steam-wrapped.drv": {
+   "name": "steam-wrapped",
+   "outputs": {
+    "out": {
+     "path": "kjkrv44wbzsrlygc4jlnd12yrjh6d0dj-steam-wrapped"
+    }
+   },
+   "structuredAttrs": {
+    "allowSubstitutes": false,
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "gp322psy07n6zfgmz1zn16q75q85wyzj-steam_1.0.0.87.tar.gz.drv": {
+   "name": "steam_1.0.0.87.tar.gz",
+   "outputs": {
+    "out": {
+     "hash": "sha256-ZJN10vk3f4AJqvPi/wmXgEHrkRSJfZxaOIbx2C4nuh8=",
+     "method": "flat"
+    }
+   },
+   "structuredAttrs": {
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "jzwvv2xjyr6frr6pzyxbrvafgidnjy7j-flatnix-mkprofile-0.1.0.drv": {
+   "env": {
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   },
+   "name": "flatnix-mkprofile-0.1.0",
+   "outputs": {
+    "out": {
+     "path": "a3ipqinawk7df2crjfcp3b40inc69ajp-flatnix-mkprofile-0.1.0"
+    }
+   }
+  },
+  "q89hylidyppdg329g45wdn2hjw6s06is-steam-1.0.0.87-fhsenv-rootfs.drv": {
+   "name": "steam-1.0.0.87-fhsenv-rootfs",
+   "outputs": {
+    "out": {
+     "path": "h5xrwlqqp2mkl7y5waggddcv5v36s64k-steam-1.0.0.87-fhsenv-rootfs"
+    }
+   },
+   "structuredAttrs": {
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "qz0y9ddxy57h4j1zni2slpxda24mbbh5-steam-1.0.0.87.drv": {
+   "name": "steam-1.0.0.87",
+   "outputs": {
+    "out": {
+     "path": "i17mq6vyi4vkjbkpkkbrd3p4l37mrarv-steam-1.0.0.87"
+    }
+   },
+   "structuredAttrs": {
+    "allowSubstitutes": false,
+    "preferLocalBuild": true
+   }
+  },
+  "wk6w4453ar8a6p2q3r8kjlr9cq7gr99g-steam-1.0.0.87-fhsenv-profile.drv": {
+   "name": "steam-1.0.0.87-fhsenv-profile",
+   "outputs": {
+    "out": {
+     "path": "b5pggavs7g1svsgww2685kvbid0xqwrb-steam-1.0.0.87-fhsenv-profile"
+    }
+   },
+   "structuredAttrs": {
+    "allowSubstitutes": false,
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "yqy2jfrh1s0fs1103c7iv21f02kl72sf-flatnix-run-0.1.0.drv": {
+   "env": {
+    "stdenv": "/nix/store/b3yx80389pp7i2f7qpl0yiqgxhj8saj3-stdenv-linux"
+   },
+   "name": "flatnix-run-0.1.0",
+   "outputs": {
+    "out": {
+     "path": "g7xc3v1fjy73jgcdc1hlw3w5xd0707c3-flatnix-run-0.1.0"
+    }
+   }
+  },
+  "z8d8kbi7v9l31i40c7z48h7czj4zc87c-steam-1.0.0.87.drv": {
+   "name": "steam-1.0.0.87",
+   "outputs": {
+    "out": {
+     "path": "yqfisydwlivhc6v82fyfhgr36g3qibfw-steam-1.0.0.87"
+    }
+   },
+   "structuredAttrs": {
+    "allowSubstitutes": false,
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  }
+ },
+ "version": 4
+}

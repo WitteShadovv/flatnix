@@ -1,0 +1,11 @@
+these 5 derivations will be built:
+  /nix/store/s1539gyai4jy269yh8hl5h57rrsjfhcf-spotify-1.2.95.453.g0eeebbed-99.snap.drv
+  /nix/store/2bnc1nd6929jckjiwas257zfr2qni362-spotify-1.2.95.453.g0eeebbed.drv
+  /nix/store/jzwvv2xjyr6frr6pzyxbrvafgidnjy7j-flatnix-mkprofile-0.1.0.drv
+  /nix/store/yqy2jfrh1s0fs1103c7iv21f02kl72sf-flatnix-run-0.1.0.drv
+  /nix/store/c44liwpgf0xa2z7i214bzfa5qfgadky7-spotify-1.2.95.453.g0eeebbed.drv
+these 4 paths will be fetched (11.9 MiB download, 34.1 MiB unpacked):
+  /nix/store/hznlskk2gr5czrm9y41w0z7g6fb22k3x-ffmpeg-headless-7.1.5-data
+  /nix/store/x8wawqq3zzaclkn6hl2a3q80ig839zkw-ffmpeg-headless-7.1.5-lib
+  /nix/store/jmga3hcxmcp34vc1mci8j1cd4l1pj7b7-libdbusmenu-glib-16.04.0
+  /nix/store/3qklk11n6xdapv0mbxamygf61r1b6d3f-nss-3.134

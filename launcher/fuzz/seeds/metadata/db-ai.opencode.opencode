@@ -1,0 +1,29 @@
+[Application]
+name=ai.opencode.opencode
+runtime=org.freedesktop.Platform/x86_64/26.08
+sdk=org.freedesktop.Sdk/x86_64/26.08
+command=run.sh
+base=app/org.electronjs.Electron2.BaseApp/x86_64/26.08
+
+[Context]
+devices=dri;
+filesystems=home;/media;/mnt;/run/media;
+shared=ipc;network;
+sockets=fallback-x11;pulseaudio;wayland;
+
+[Session Bus Policy]
+org.freedesktop.Flatpak=talk
+
+[Environment]
+ELECTRON_TRASH=gio
+XCURSOR_PATH=/run/host/user-share/icons:/run/host/share/icons
+
+[Extension ai.opencode.opencode.Debug]
+autodelete=true
+directory=lib/debug
+no-autodownload=true
+
+[Extension ai.opencode.opencode.Locale]
+autodelete=true
+directory=share/runtime/locale
+locale-subset=true

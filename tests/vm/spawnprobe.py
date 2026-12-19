@@ -4,9 +4,9 @@
 # prints one JSON object describing the sandbox it runs in, then
 #   exit N   exits with status N
 #   wait     prints READY, waits for SIGTERM (exit 42) for at most 60 s
-#   hold     prints READY and sleeps 60 s (killed by the test)
+#   hold [S] prints READY and sleeps S (default 60) s (killed by the test)
 #
-# Usage: spawnprobe.py <mark> [exit N | wait | hold] [paths to test...]
+# Usage: spawnprobe.py <mark> [exit N | wait | hold [S]] [paths to test...]
 import ctypes
 import errno
 import json
@@ -70,13 +70,29 @@ def keyfile(path: str) -> dict[str, dict[str, str]]:
     return out
 
 
+def wayland_stat(rt: str) -> str | None:
+    """dev:ino of the socket $WAYLAND_DISPLAY names (as `stat -L -c %d:%i`)."""
+    wl = os.environ.get("WAYLAND_DISPLAY", "")
+    if not wl:
+        return None
+    try:
+        st = os.stat(wl if wl.startswith("/") else os.path.join(rt, wl))
+    except OSError as e:
+        return "ERR " + errno.errorcode.get(e.errno or 0, str(e))
+    return f"{st.st_dev}:{st.st_ino}"
+
+
 def main() -> None:
     mark = sys.argv[1] if len(sys.argv) > 1 else "probe"
     mode = sys.argv[2] if len(sys.argv) > 2 else "exit"
     rest = sys.argv[3:]
     code = 0
+    hold_s = 60
     if mode == "exit":
         code = int(rest[0]) if rest else 0
+        rest = rest[1:]
+    elif mode == "hold" and rest and rest[0].isdigit():
+        hold_s = int(rest[0])
         rest = rest[1:]
     home = os.environ.get("HOME", "")
     rt = os.environ.get("XDG_RUNTIME_DIR", "")
@@ -108,6 +124,8 @@ def main() -> None:
         "writable": {},
         "tmp_list": sorted(os.listdir("/tmp")),
         "nix_store_count": len(os.listdir("/nix/store")) if os.path.isdir("/nix/store") else -1,
+        "caps": {c: status_field(c) for c in ("CapInh", "CapPrm", "CapEff", "CapAmb")},
+        "wl_stat": wayland_stat(rt),
     }
     for p in rest:
         try:
@@ -137,7 +155,7 @@ def main() -> None:
         sys.exit(42 if got else 3)
     if mode == "hold":
         print("READY", flush=True)
-        time.sleep(60)
+        time.sleep(hold_s)
     sys.exit(code)
 
 

@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/WitteShadovv/flatnix/tests/apps/apps.schema.json",
+  "title": "flatnix app matrix: the curated app table (tests/apps/apps.json)",
+  "description": "One row per Flathub ID of popular.json: the nixpkgs attribute or a skip with a reason, and hints with a reason. `scripts/app-matrix plan --check` adds the rules a schema cannot express (every ranked app has a row, rows not ranked are `dropped`). docs/app-matrix.md 5.2.",
+  "type": "object",
+  "required": ["schemaVersion", "apps"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "apps": {
+      "type": "object",
+      "propertyNames": {"pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)+$"},
+      "additionalProperties": {"$ref": "#/$defs/row"}
+    }
+  },
+  "$defs": {
+    "row": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "attr": {"type": "string", "pattern": "^[A-Za-z0-9_+.-]+$", "description": "nixpkgs attribute path, e.g. kdePackages.kdenlive"},
+        "mapping": {"enum": ["curated", "alias", "guess"], "description": "curated: written by a person; alias: from lib/data/aliases.json; guess: named after the ID, to be reviewed"},
+        "unfree": {"const": true, "description": "the test may build this unfree package (allowUnfree in the test only)"},
+        "skip": {"enum": ["not-in-nixpkgs", "unfree-not-fetchable", "needs-hardware", "needs-account", "needs-network", "no-window", "not-on-platform"]},
+        "why": {"type": "string", "minLength": 5},
+        "hints": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "windowTimeout": {"type": "integer", "minimum": 1, "maximum": 180},
+            "aliveSeconds": {"type": "integer", "minimum": 1, "maximum": 60},
+            "args": {"type": "array", "items": {"type": "string"}},
+            "desktopId": {"type": "string"},
+            "memoryMiB": {"type": "integer", "minimum": 1024, "maximum": 12288}
+          }
+        },
+        "dropped": {"const": true, "description": "left Flathub's list; kept for one update so the comparison stays readable"}
+      },
+      "oneOf": [
+        {"required": ["skip", "why"], "not": {"required": ["attr"]}},
+        {"required": ["attr", "mapping"], "not": {"required": ["skip"]}}
+      ],
+      "dependentRequired": {"hints": ["why"]},
+      "if": {"properties": {"mapping": {"const": "curated"}}, "required": ["mapping"]},
+      "then": {"required": ["why"]}
+    }
+  }
+}

@@ -1,0 +1,23 @@
+[
+  {
+    "app": "org.gnome.Calculator",
+    "changes": [
+      {
+        "change": "+ sockets=pulseaudio",
+        "direction": "widen"
+      },
+      {
+        "change": "- shared=network",
+        "direction": "narrow"
+      },
+      {
+        "change": "+ dconf.migrate-path=/org/gnome/calculator/",
+        "direction": "other"
+      }
+    ],
+    "newPackage": "gnome-calculator-51.1",
+    "oldPackage": "gnome-calculator-51.1",
+    "renamedFrom": null,
+    "status": "widened-and-narrowed"
+  }
+]

@@ -1,0 +1,12 @@
+# comment
+
+[Group]
+k1=\s\n\t\r\\
+k2=a\;b;c;
+k3[C]=x
+k4[]=y
+k5 = spaced 
+k6=\q
+k7=trailing\
+[Group]
+k1=again

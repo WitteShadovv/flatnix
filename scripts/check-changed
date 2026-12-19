@@ -17,12 +17,14 @@
 #   db/                                  unit-db
 #   seccomp/                             unit-seccomp
 #   migrate/                             unit-migrate
+#   tests/apps/                          unit-apps json-lint
 #   *.py, ruff.toml, python shebangs     py-lint
 #   *.c, *.h, .clang-format              c-lint
 #   *.sh, shell shebangs                 sh-lint
-#   *.nix                                nix-lint flake-eval
+#   *.nix                                nix-lint flake-eval-all
 #   .github/                             actions-lint
-#   zypak/                               flake-eval (patches read at eval)
+#   zypak/                               flake-eval-all (patches read at eval)
+#   scripts/flake-eval                   sh-lint flake-eval-all
 #   flake.lock, nix/, justfile,
 #   .pre-commit-config.yaml, scripts/check-changed
 #                                        everything (they change the tools
@@ -38,6 +40,12 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+
+# Run from pre-commit, PATH starts with pre-commit's own Python, which has
+# none of the packages the tests import: use the dev shell's again.
+if [ -n "${FLATNIX_PYTHON_BIN:-}" ]; then
+  PATH="$FLATNIX_PYTHON_BIN:$PATH"
+fi
 just=${JUST:-just}
 
 full() {
@@ -116,13 +124,21 @@ while IFS= read -r f; do
             add unit-migrate
             known=1
             ;;
+        tests/apps/*)
+            add unit-apps json-lint
+            known=1
+            ;;
         .github/*)
             add actions-lint
             known=1
             ;;
         zypak/*)
             # zypak/package.nix reads its patches at evaluation time
-            add flake-eval
+            add flake-eval-all
+            known=1
+            ;;
+        scripts/flake-eval)
+            add sh-lint flake-eval-all
             known=1
             ;;
     esac
@@ -140,7 +156,7 @@ while IFS= read -r f; do
             known=1
             ;;
         *.nix)
-            add nix-lint flake-eval
+            add nix-lint flake-eval-all
             known=1
             ;;
         # read by nothing but hygiene (which checks the VM test groups)
@@ -162,7 +178,7 @@ while IFS= read -r f; do
 done <<< "$files"
 
 # lint recipes first, in the order of `just lint`, then the unit tests
-order=(nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene unit-launcher unit-lib unit-db unit-seccomp unit-migrate flake-eval)
+order=(nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps flake-eval-all)
 recipes=()
 for r in "${order[@]}"; do [ -z "${want[$r]:-}" ] || recipes+=("$r"); done
 # a rule naming a recipe missing from the order would drop it silently

@@ -264,6 +264,44 @@ impl Permission {
         false
     }
 
+    /// [+] `self` narrowed by `other`: a permission that allows no more
+    /// than `self` and no more than `other`, whatever its conditions
+    /// evaluate to; `None` when that is `self` (nothing to narrow).
+    /// Conditionals are OR-ed (compute_allowed), so the conditionals two
+    /// not-allowed permissions share are a subset of each. Used by
+    /// Context::restrict_to, which must never grant (adds_permissions is a
+    /// lexical diff and not a test of that).
+    fn narrowed_by(&self, other: &Permission) -> Option<Permission> {
+        if other.allowed || (!self.allowed && self.conditionals.is_empty()) {
+            return None;
+        }
+        let conditionals: Vec<String> = if self.allowed {
+            other.conditionals.clone()
+        } else {
+            let kept: Vec<String> = self
+                .conditionals
+                .iter()
+                .filter(|c| other.conditionals.contains(c))
+                .cloned()
+                .collect();
+            if kept.len() == self.conditionals.len() {
+                return None;
+            }
+            kept
+        };
+        Some(Permission {
+            allowed: false,
+            reset: true,
+            conditionals,
+            ..Default::default()
+        })
+    }
+
+    /// `flatpak_permission_adds_permissions`: Flatpak's report-oriented
+    /// diff, which compares conditionals as sorted strings. It is not a
+    /// semantic subset test (`if:all:true` "adds nothing" over
+    /// `if:all:!has-input-device`), so it must not decide what a
+    /// restriction may adopt (Permission::narrowed_by does that).
     fn adds_permissions(old: &Permission, new: &Permission) -> bool {
         if old.allowed {
             return false;
@@ -309,6 +347,18 @@ impl Permissions {
     }
     pub fn allows_unconditionally(&self, name: &str) -> bool {
         self.0.get(name).map(|p| p.allowed).unwrap_or(false)
+    }
+
+    /// The `x11` permission compute_allowed evaluates: an allowed
+    /// `fallback-x11` makes it (also) `if:x11:!has-wayland`, and turns an
+    /// allowed `x11` into that conditional.
+    fn effective_x11(&self) -> Permission {
+        let mut x11 = self.0.get("x11").map(Permission::dup).unwrap_or_default();
+        if self.allows_unconditionally("fallback-x11") {
+            x11.allowed = false;
+            x11.set_allowed_if("!has-wayland");
+        }
+        x11
     }
 
     pub fn to_args(&self, argname: &str, noargname: &str, args: &mut Vec<String>) {
@@ -459,8 +509,9 @@ pub fn xdg_user_dir_prefix(filesystem: &str) -> Option<(&str, &str)> {
     }
 }
 
-/// `parse_filesystem_flags`.
-fn parse_filesystem_flags(filesystem: &str, negated: bool) -> Result<(String, FsMode), FsParseError> {
+/// `parse_filesystem_flags`. `strict`: an unknown mode suffix is an error
+/// (see `parse_filesystem_strict`).
+fn parse_filesystem_flags(filesystem: &str, negated: bool, strict: bool) -> Result<(String, FsMode), FsParseError> {
     let fail = |m: String| FsParseError {
         invalid_data: false,
         msg: m,
@@ -505,6 +556,13 @@ fn parse_filesystem_flags(filesystem: &str, negated: bool) -> Result<(String, Fs
             "create" => mode = FsMode::Create,
             "reset" => reset = true,
             "" => {}
+            other if strict => {
+                return Err(fail(format!(
+                    "Unexpected filesystem suffix \":{}\" in {:?} (valid: :ro, :rw, :create; :reset with \
+                     --nofilesystem=host)",
+                    other, filesystem
+                )));
+            }
             other => {
                 crate::debug(&format!("Unexpected filesystem suffix {}, ignoring", other));
             }
@@ -533,11 +591,28 @@ fn parse_filesystem_flags(filesystem: &str, negated: bool) -> Result<(String, Fs
 
 /// `flatpak_context_parse_filesystem`.
 pub fn parse_filesystem(filesystem_and_mode: &str, negated: bool) -> Result<(String, FsMode), FsParseError> {
+    parse_filesystem_with(filesystem_and_mode, negated, false)
+}
+
+/// [+] `parse_filesystem` that refuses an unknown mode suffix (`:rwx`,
+/// `:RO`), which Flatpak only warns about and then grants read-write
+/// (mkprofile's `strict`). A profile's filesystems are read with it
+/// (`Context::from_profile`): mkprofile writes only the suffixes it knows,
+/// so another one is a profile that would silently grant more than it says.
+pub fn parse_filesystem_strict(filesystem_and_mode: &str, negated: bool) -> Result<(String, FsMode), FsParseError> {
+    parse_filesystem_with(filesystem_and_mode, negated, true)
+}
+
+fn parse_filesystem_with(
+    filesystem_and_mode: &str,
+    negated: bool,
+    strict: bool,
+) -> Result<(String, FsMode), FsParseError> {
     util::validate_path_characters(filesystem_and_mode).map_err(|m| FsParseError {
         invalid_data: true,
         msg: m,
     })?;
-    let (mut fs, mode) = parse_filesystem_flags(filesystem_and_mode, negated)?;
+    let (mut fs, mode) = parse_filesystem_flags(filesystem_and_mode, negated, strict)?;
 
     if fs.ends_with("/..") || fs.contains("/../") {
         return Err(FsParseError {
@@ -715,33 +790,77 @@ pub fn is_valid_app_id(s: &str) -> bool {
     true
 }
 
-/// Validation of one USB query (`flatpak_usb_parse_usb`): rules joined by
-/// `+`, each `all`, `cls:CC:SS` (SS may be `*`), `vnd:VVVV` or `dev:PPPP`.
-pub fn validate_usb_query(q: &str) -> Result<(), String> {
-    let hex = |s: &str, n: usize| s.len() == n && s.bytes().all(|c| c.is_ascii_hexdigit());
+/// `flatpak_usb_parse_usb` and `flatpak_usb_query_print`: the canonical
+/// form of one USB query, or why Flatpak refuses it. Rules are joined by
+/// `+`: `all`, `cls:CC:SS` or `cls:CC:*`, `vnd:VVVV`, `dev:PPPP` (hex,
+/// printed in lower case); each rule type at most once, `all` alone, and
+/// `dev` only next to `vnd`.
+pub fn parse_usb_query(q: &str) -> Result<String, String> {
+    let hex = |s: &str, n: usize| -> Option<u32> {
+        if s.len() == n && s.bytes().all(|c| c.is_ascii_hexdigit()) {
+            u32::from_str_radix(s, 16).ok()
+        } else {
+            None
+        }
+    };
     if q.is_empty() {
         return Err("Empty USB query".into());
     }
+    let mut printed: Vec<String> = Vec::new();
+    let mut types: Vec<&str> = Vec::new();
     for rule in q.split('+') {
-        let ok = if rule == "all" {
-            true
-        } else if let Some(r) = rule.strip_prefix("cls:") {
-            let mut it = r.splitn(2, ':');
-            let c = it.next().unwrap_or("");
-            let sc = it.next().unwrap_or("");
-            (hex(c, 2) || c == "*") && (hex(sc, 2) || sc == "*")
-        } else if let Some(r) = rule.strip_prefix("vnd:") {
-            hex(r, 4)
-        } else if let Some(r) = rule.strip_prefix("dev:") {
-            hex(r, 4)
-        } else {
-            false
-        };
-        if !ok {
-            return Err(format!("Invalid USB rule {:?} in {:?}", rule, q));
+        let parts: Vec<&str> = rule.split(':').collect();
+        if parts.len() > 3 {
+            return Err(format!("USB device queries must be in the form TYPE:DATA: {:?}", rule));
         }
+        let t = parts[0];
+        let p = match (t, parts.len()) {
+            ("all", 1) => "all".to_string(),
+            ("all", _) => return Err("USB device query 'all' must not have data".into()),
+            ("cls", 3) => {
+                let c = hex(parts[1], 2).ok_or_else(|| format!("Invalid USB class in {:?}", rule))?;
+                if parts[2] == "*" {
+                    format!("cls:{:02x}:*", c)
+                } else {
+                    let sc = hex(parts[2], 2).ok_or_else(|| format!("Invalid USB subclass in {:?}", rule))?;
+                    format!("cls:{:02x}:{:02x}", c, sc)
+                }
+            }
+            ("cls", _) => {
+                return Err("USB query rule 'cls' must be in the form CLASS:SUBCLASS or CLASS:*".into());
+            }
+            ("vnd" | "dev", 2) if hex(parts[1], 4).is_some() => {
+                format!("{}:{:04x}", t, hex(parts[1], 4).unwrap_or_default())
+            }
+            ("vnd" | "dev", _) => {
+                return Err(format!(
+                    "USB query rule '{}' must have a valid 4-digit hexadecimal id",
+                    t
+                ));
+            }
+            _ => return Err(format!("Unknown USB query rule {}", t)),
+        };
+        if types.contains(&t) {
+            return Err(format!(
+                "Multiple USB query rules of the same type is not supported: {:?}",
+                q
+            ));
+        }
+        types.push(t);
+        printed.push(p);
     }
-    Ok(())
+    if types.contains(&"all") && types.len() > 1 {
+        return Err(format!("'all' must not contain extra query rules: {:?}", q));
+    }
+    if types.contains(&"dev") && !types.contains(&"vnd") {
+        return Err(format!("USB queries with 'dev' must also specify vendors: {:?}", q));
+    }
+    Ok(printed.join("+"))
+}
+
+/// Validation of one USB query (`parse_usb_query`).
+pub fn validate_usb_query(q: &str) -> Result<(), String> {
+    parse_usb_query(q).map(|_| ())
 }
 
 /// `FlatpakContext`.
@@ -766,6 +885,30 @@ pub struct Context {
     pub usb_hidden: Vec<String>,
     /// `[X-DConf]`, copied verbatim (flatnix; not part of FlatpakContext).
     pub dconf: BTreeMap<String, String>,
+}
+
+/// [+] `s` for a terminal line: every character but a space that is not
+/// graphic (`g_unichar_isgraph`: control and format characters such as
+/// bidirectional overrides, other spaces, unassigned code points) escaped
+/// (`\u{1b}`, `\u{202e}`), and at most `max` characters, the last one `…`
+/// when it was cut. For text that came from a file another program could
+/// have written.
+pub fn for_terminal(s: &str, max: usize) -> String {
+    let mut out: String = s
+        .chars()
+        .flat_map(|c| {
+            if c != ' ' && !crate::unichar::is_graph(c) {
+                c.escape_default().collect::<Vec<_>>()
+            } else {
+                vec![c]
+            }
+        })
+        .collect();
+    if out.chars().count() > max {
+        out = out.chars().take(max.saturating_sub(1)).collect();
+        out.push('…');
+    }
+    out
 }
 
 /// [+] An environment variable name a context can carry: not empty, no
@@ -944,8 +1087,16 @@ impl Context {
     /// user made with `flatpak override` / Flatseal, never their grants
     /// (an app with home access could write those files). Returns one note
     /// per change.
+    ///
+    /// A permission is narrowed with Permission::narrowed_by, never by
+    /// adopting `f`'s value: that could swap a conditional that is false
+    /// here for one that is true (`!all;if:all:true;`) and grant. The
+    /// result allows no permission bit that `self` does not, for every
+    /// outcome of the conditions (context tests
+    /// `restrict_to_never_grants_*`).
     pub fn restrict_to(&mut self, f: &Context) -> Vec<String> {
         let mut notes = Vec::new();
+        let sockets_before = self.sockets.clone();
         for (mine, theirs, kind) in [
             (&mut self.shares, &f.shares, "share"),
             (&mut self.sockets, &f.sockets, "socket"),
@@ -954,19 +1105,25 @@ impl Context {
         ] {
             let names: Vec<String> = mine.0.keys().cloned().collect();
             for name in names {
-                let new = match theirs.0.get(&name) {
-                    Some(fp) => fp.dup(),
-                    None => {
-                        let mut p = Permission::default();
-                        p.set_not_allowed();
-                        p
-                    }
-                };
-                if Permission::adds_permissions(&new, &mine.0[&name]) {
+                let absent = Permission::default();
+                let fp = theirs.0.get(&name).unwrap_or(&absent);
+                if let Some(new) = mine.0[&name].narrowed_by(fp) {
                     notes.push(format!("{} {}", kind, name));
                     mine.0.insert(name, new);
                 }
             }
+        }
+        // `fallback-x11` narrows `x11` (compute_allowed), so narrowing the
+        // two one by one can still widen X11 (`!fallback-x11;` over
+        // `x11;fallback-x11;`). Narrow what compute_allowed evaluates as
+        // well: it allows `!has-wayland` again only while `fallback-x11`
+        // stays allowed, which it was before too.
+        let x11_before = sockets_before.effective_x11();
+        if let Some(x11) = self.sockets.effective_x11().narrowed_by(&x11_before) {
+            if !notes.iter().any(|n| n == "socket x11") {
+                notes.push("socket x11".into());
+            }
+            self.sockets.0.insert("x11".into(), x11);
         }
         let fs: Vec<(String, FsMode)> = self.filesystems.clone();
         for (k, m) in fs {
@@ -1007,6 +1164,102 @@ impl Context {
             }
         }
         notes
+    }
+
+    /// [+] What `f` adds to `self`, which restrict_to leaves out: one entry
+    /// per permission (with the conditions it adds), filesystem, persistent
+    /// directory, bus name, USB query and environment variable. With `f` =
+    /// `self` merged with Flatpak's override files, these are the grants a
+    /// launch names but does not apply (security-tradeoffs.md 4.6).
+    /// Permissions use Flatpak's own diff (adds_permissions). Text that
+    /// came from the files is escaped and shortened, and environment
+    /// values are left out.
+    pub fn ignored_grants(&self, f: &Context) -> Vec<String> {
+        let mut out = Vec::new();
+        for (mine, theirs, kind) in [
+            (&self.shares, &f.shares, "share"),
+            (&self.sockets, &f.sockets, "socket"),
+            (&self.devices, &f.devices, "device"),
+            (&self.features, &f.features, "feature"),
+        ] {
+            for (name, fp) in &theirs.0 {
+                let absent = Permission::default();
+                let p = mine.0.get(name).unwrap_or(&absent);
+                if !Permission::adds_permissions(p, fp) {
+                    continue;
+                }
+                let mut s = format!("{} {}", kind, name);
+                if !fp.allowed {
+                    for c in fp.conditionals.iter().filter(|c| !p.conditionals.contains(c)) {
+                        s.push_str(&format!(" if:{}:{}", name, c));
+                    }
+                }
+                out.push(s);
+            }
+        }
+        // a grant that a broader one the launch keeps already gives is not
+        // one the files add: `host` gives `home` and `~/` paths, `home` gives
+        // `~/` paths (not `xdg-*`: where those are is only known at launch)
+        let kept = |k: &str| {
+            self.filesystem_mode(k)
+                .unwrap_or(FsMode::None)
+                .min(f.filesystem_mode(k).unwrap_or(FsMode::None))
+        };
+        for (k, m) in &f.filesystems {
+            let mut has = self.filesystem_mode(k).unwrap_or(FsMode::None);
+            if k == "home" || k.starts_with("~/") {
+                has = has.max(kept("host"));
+            }
+            if k.starts_with("~/") {
+                has = has.max(kept("home"));
+            }
+            if *m > has {
+                out.push(format!("filesystem {}", unparse_filesystem_flags(k, *m)));
+            }
+        }
+        for p in f.persistent.iter().filter(|p| !self.persistent.contains(p)) {
+            out.push(format!("persistent {}", p));
+        }
+        for (mine, theirs, kind) in [
+            (&self.session_bus, &f.session_bus, "session bus"),
+            (&self.system_bus, &f.system_bus, "system bus"),
+            (&self.a11y_bus, &f.a11y_bus, "a11y bus"),
+        ] {
+            for (name, v) in theirs {
+                if *v > mine.get(name).copied().unwrap_or(Policy::None) {
+                    out.push(format!("{} {}={}", kind, name, v.as_str()));
+                }
+            }
+        }
+        for q in f.usb_enumerable.iter().filter(|q| !self.usb_enumerable.contains(q)) {
+            out.push(format!("usb {}", q));
+        }
+        // generic policies (`[Policy <subsystem>]`): values the files add,
+        // not the ones they remove (`!value`)
+        for (k, vals) in &f.generic_policy {
+            let mine = self.generic_policy.get(k);
+            for v in vals {
+                if !v.starts_with('!') && !mine.is_some_and(|m| m.contains(v)) {
+                    out.push(format!("policy {}={}", k, v));
+                }
+            }
+        }
+        for (k, v) in &f.dconf {
+            if self.dconf.get(k) != Some(v) {
+                out.push(format!("dconf {}", k));
+            }
+        }
+        for (k, v) in &f.env {
+            if v.is_some() && self.env.get(k) != Some(v) {
+                out.push(format!("env {}", k));
+            }
+        }
+        for (k, v) in &f.env {
+            if v.is_none() && matches!(self.env.get(k), Some(Some(_))) {
+                out.push(format!("unset-env {}", k));
+            }
+        }
+        out.into_iter().map(|s| for_terminal(&s, 100)).collect()
     }
 
     /// `flatpak_context_adds_permissions` (used by mkprofile reporting).
@@ -1080,12 +1333,8 @@ impl Context {
     pub fn compute_allowed(&self, evaluator: &mut dyn FnMut(u32) -> bool) -> Allowed {
         let shares = self.shares.compute_allowed(SHARES, evaluator);
         let mut sockets_perm = self.sockets.clone();
-        if let Some(fb) = self.sockets.0.get("fallback-x11") {
-            if fb.allowed {
-                let x11 = sockets_perm.ensure("x11");
-                x11.allowed = false;
-                x11.set_allowed_if("!has-wayland");
-            }
+        if self.sockets.allows_unconditionally("fallback-x11") {
+            sockets_perm.0.insert("x11".into(), self.sockets.effective_x11());
         }
         sockets_perm.0.remove("fallback-x11");
         let sockets = sockets_perm.compute_allowed(SOCKETS, evaluator);
@@ -1206,14 +1455,12 @@ impl Context {
         }
         if let Some(v) = required_list(kf, "USB Devices", "enumerable-devices")? {
             for q in v {
-                validate_usb_query(&q)?;
-                Self::add_usb(&mut self.usb_enumerable, &q);
+                Self::add_usb(&mut self.usb_enumerable, &parse_usb_query(&q)?);
             }
         }
         if let Some(v) = required_list(kf, "USB Devices", "hidden-devices")? {
             for q in v {
-                validate_usb_query(&q)?;
-                Self::add_usb(&mut self.usb_hidden, &q);
+                Self::add_usb(&mut self.usb_hidden, &parse_usb_query(&q)?);
             }
         }
         if kf.has_group("X-DConf") {
@@ -1416,7 +1663,8 @@ impl Context {
         }
         for f in &p.context.filesystems {
             let (fs, remove) = parse_negated(f);
-            let (name, mode) = parse_filesystem(fs, remove).map_err(|e| format!("filesystem {:?}: {}", f, e.msg))?;
+            let (name, mode) =
+                parse_filesystem_strict(fs, remove).map_err(|e| format!("filesystem {:?}: {}", f, e.msg))?;
             c.take_filesystem(name, mode);
         }
         for pe in &p.context.persistent {
@@ -1456,12 +1704,10 @@ impl Context {
             }
         }
         for q in p.usb.enumerable_devices.iter().flatten() {
-            validate_usb_query(q)?;
-            Self::add_usb(&mut c.usb_enumerable, q);
+            Self::add_usb(&mut c.usb_enumerable, &parse_usb_query(q)?);
         }
         for q in p.usb.hidden_devices.iter().flatten() {
-            validate_usb_query(q)?;
-            Self::add_usb(&mut c.usb_hidden, q);
+            Self::add_usb(&mut c.usb_hidden, &parse_usb_query(q)?);
         }
         if let Some(k) = p.dconf.keys().find(|k| !crate::keyfile::is_key_name(k)) {
             return Err(format!("invalid dconf key {:?}", k));
@@ -1569,3 +1815,6 @@ pub fn seccomp_filter_name(features: u32) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tests_limits;

@@ -7,6 +7,7 @@ build. This page covers the kinds of apps that need a decision from you.
 - [Chromium and Electron apps](#chromium-and-electron-apps)
 - [Steam](#steam)
 - [`buildFHSEnv` packages](#buildfhsenv-packages)
+- [32-bit programs outside FHS mode](#32-bit-programs-outside-fhs-mode)
 - [Apps that need X11](#apps-that-need-x11)
 
 ## Firefox-based browsers
@@ -30,9 +31,11 @@ some host services.
   forge its `/.flatpak-info` towards services that read that file to
   identify their clients.
 
-If you turn it on, take the direct PipeWire socket away
-([Recommended configuration](#recommended-configuration)) and make sure
-your Wayland compositor supports the security context.
+If you turn it on, make sure your Wayland compositor supports the
+security context ([Recommended configuration](#recommended-configuration));
+if it does not, the launcher warns at every start of the app.
+flatnix takes the direct PipeWire socket away by itself
+([The PipeWire socket is withheld](#the-pipewire-socket-is-withheld)).
 
 ### Should you turn it on?
 
@@ -40,12 +43,24 @@ flatnix never turns the option on by itself. Whether an app builds its own
 sandbox is your call, not something flatnix guesses from what a package
 contains.
 
+Every flatnix host allows unprivileged user namespaces: bubblewrap needs
+them, and the NixOS module refuses to build with
+`security.allowUserNamespaces = false` or with `user.max_user_namespaces`
+or `kernel.unprivileged_userns_clone` set to 0. Standalone Home Manager
+cannot check this, but without them no sandbox starts there either. Any
+unsandboxed process of your user, including an unsandboxed browser, can
+already reach this kernel surface. The option does not open it on the
+host. It gives it back to one sandboxed app, so that the app's own sandbox
+can isolate its content processes again. The choice is between that inner
+isolation and more kernel surface for the whole app.
+
 | Your situation | Recommendation |
 |---|---|
-| A Gecko browser (Firefox, LibreWolf, Floorp, Zen, Mullvad Browser and others) or Thunderbird on a single-user desktop that allows unprivileged user namespaces anyway, with a Wayland compositor that supports the security context | Turn it on, with the [recommended configuration](#recommended-configuration). Web content gets back the layers it has without flatnix, and the kernel surface is the one the browser has without flatnix. |
-| You want the smallest kernel attack surface (a hardened kernel, a shared or multi-user machine) | Leave it off. Gecko's filter and broker still work, as on Flathub. |
+| A Gecko browser (Firefox, LibreWolf, Floorp, Zen, Mullvad Browser and others) or Thunderbird whose content processes you want isolated again, with a Wayland compositor that supports the security context | Turn it on, with the [recommended configuration](#recommended-configuration). Web content gets back the layers it has without flatnix, and the kernel surface is the one the browser has without flatnix. |
+| You treat the flatnix sandbox as your kernel-surface boundary (a hardened kernel, a shared or multi-user machine) | Leave it off. Gecko's filter and broker still work, as on Flathub. |
 | Your compositor does not support the security context, and you rely on its per-app restrictions | Leave it off, or accept that a compromised browser can claim another identity there. |
-| The app has a direct PipeWire grant (`xdg-run/pipewire-0`, `host`, `host-root`) that you need | Leave it off, or remove the grant first. With the option, a compromised browser can get unrestricted PipeWire access. |
+| The app has a direct PipeWire grant (`xdg-run/pipewire-0`) | flatnix withholds it from an opted-in app by itself. Turn the option on only if the app works through the portals or the PulseAudio socket; granting the socket back is your explicit choice and lets a compromised app get unrestricted PipeWire access. |
+| The app has `host` or `host-root` | Leave it off, or remove the grant. They carry the runtime directory along and are not withheld. |
 | A Chromium-family browser or an Electron app | No. zypak already keeps Chromium's sandbox, and the option is a build error with `chromiumSandbox = "zypak"`. With `chromiumSandbox = "disabled"` Chromium does not create namespaces anyway. |
 | An app that relaunches itself through Spawn (Steam) | No. Its `SHARE_PIDS` requests would be refused. |
 | Any app that does not build its own sandbox from user namespaces | No. It would get only the cost. |
@@ -55,22 +70,52 @@ contains.
 ```nix
 security.flatnix.apps.firefox = {
   allowUserNamespaces = true;
-  # no direct connection to PipeWire: camera and screen sharing still
-  # work through the portals, which hand over a connection of their own
-  permissions = [ "--nofilesystem=xdg-run/pipewire-0" ];
+  # only for an app that needs neither sound nor the microphone:
+  # permissions = [ "--nosocket=pulseaudio" ];
 };
 ```
 
 The same works for `librewolf`, `thunderbird` and other Gecko-based apps.
+No `--nofilesystem` line for PipeWire is needed: flatnix withholds the
+socket by itself (below). Leave
+`security.flatnix.wayland.securityContext` at `"auto"`, or set it to
+`"require"` (see the end of this section).
 
-`--nofilesystem=xdg-run/pipewire-0` keeps PipeWire's socket out of the
-sandbox, whatever a profile layer grants. Flathub's Firefox and LibreWolf
-do not grant it today; the line keeps it that way if a later Flathub
-profile, or one of your own layers, adds it. It does not cut the socket out
-of `host` or `host-root`, which carry the host's `/run` along under
-`/run/host/root`. If the app has one of those, remove it too; the report's
-`CHECK` lists them. flatnix refuses grants of `/run`, `/run/user` or the
-runtime directory itself, because they contain its instance state.
+#### The PipeWire socket is withheld
+
+With the option, flatnix keeps PipeWire's sockets out of the sandbox when
+the Flathub profile, flatnix's own nix-overrides or another generated
+layer grant them: every PipeWire socket in the runtime directory
+(`xdg-run/pipewire-*` or `/run/user/<uid>/pipewire-*`), in any mode. This
+covers `pipewire-0`, read-only too (a read-only bind does not stop a
+process from connecting to a socket), and `pipewire-0-manager`, which
+PipeWire's configuration documents as `unrestricted`. The profile gets the
+layer `nix-userns:pipewire` with a `--nofilesystem` for each of them, and
+lists them in `match.dropped`. The layer comes after the Flathub,
+nix-overrides, FHS and Chromium/Electron layers and before yours, and the
+report says:
+
+```text
+NOTE: direct PipeWire socket withheld because of allowUserNamespaces (xdg-run/pipewire-0); re-grant in apps.<name>.permissions
+```
+
+Flathub's Firefox and LibreWolf do not grant the socket today; some
+other Gecko browsers on Flathub do. If an app really needs a direct connection,
+grant it back with `permissions = [ "--filesystem=xdg-run/pipewire-0" ]`.
+Your layer comes last and wins, the `NOTE` goes away, and the identity
+`CHECK` lists the socket again, with the cost described in
+[Cost 2](#cost-2-app-identity-towards-services-that-read-flatpak-info).
+Without such a grant in the lower layers, the layer is not added and the
+profile is the same as before.
+
+The layer does not cut the socket out of `host` or `host-root`, which
+carry the host's `/run` along under `/run/host/root`. If the app has one
+of those, remove it; the report's `CHECK` lists them. flatnix refuses
+grants of `/run`, `/run/user` or the runtime directory itself, because
+they contain its instance state. CLI sandboxes
+([cli-sandbox.md](cli-sandbox.md)) have their own `allowUserNamespaces`;
+their profiles start empty, so a PipeWire grant there is always your own
+and is not withheld.
 
 Camera and screen sharing do not need that socket:
 
@@ -91,19 +136,39 @@ has not tested screen sharing or the camera end to end.
 
 Keep the PulseAudio socket (`sockets=pulseaudio`, from the Flathub
 profile). The browser plays sound through it, not through `pipewire-0`, so
-`--nofilesystem=xdg-run/pipewire-0` does not affect sound. The caveat in
-[Cost 2](#cost-2-app-identity-towards-services-that-read-flatpak-info)
-applies: `pipewire-pulse` identifies its clients the same way, and a
-chrooted process can still reach the socket. flatnix has not measured
-`pipewire-pulse`'s verdict for such a client, or what a hidden or forged
-identity changes for recording. For an app with `devices=all` (Firefox,
-Thunderbird) there is little left to gain there. If you need neither sound
-nor the microphone, add `"--nosocket=pulseaudio"`.
+withholding `pipewire-0` does not affect sound. The option changes nothing
+measurable on this socket (see
+[Cost 2](#cost-2-app-identity-towards-services-that-read-flatpak-info)):
+any client of it can play, record and ask for full access, with or without
+the option, as under Flatpak. If the app needs neither sound nor the
+microphone, add `"--nosocket=pulseaudio"`.
 
-Leave `security.flatnix.wayland.securityContext` at `"auto"`, or set it to
-`"require"` so that apps refuse to start without the security context.
-With it, the compositor gets the app ID from the launcher, not from
-`/.flatpak-info`.
+**Wayland.** With the security context, the compositor gets the app ID
+from the launcher, not from `/.flatpak-info`. Sway, Hyprland, KWin, niri,
+labwc, river, COSMIC and phoc support the context; Mutter (GNOME), Weston,
+Wayfire, Cage and gamescope do not. `"auto"`, the default of
+`security.flatnix.wayland.securityContext`, uses the context only where
+the compositor offers `wp_security_context_v1` and otherwise binds the raw
+socket. `"require"` gives the guarantee: apps refuse to start without the
+security context. The setting applies to every app, so `"require"` on a
+compositor without the protocol stops every Wayland app, not only the
+browser. Set `"require"` only if every session you use supports it.
+
+When an app with `allowUserNamespaces` falls back to the raw socket under
+`"auto"`, the launcher prints, to stderr or the journal:
+
+```
+flatnix-run[<app ID>]: warning: allowUserNamespaces: the compositor has no Wayland security context; a compromised app can hide or forge its app ID towards compositors that identify clients by /.flatpak-info; set wayland.securityContext = "require" to refuse
+```
+
+The app still starts. Many compositors without the protocol do not read
+`/.flatpak-info` at all, so the warning names a possibility, not a
+measured weakness of your compositor. Under `"off"` there is no such
+warning: that setting already says that no app gets the security context.
+On a compositor that offers privileged globals (screen capture,
+clipboard, input injection and similar) on the raw socket, `"auto"` also
+prints a warning that names them, for every app
+([trade-off 2.3](security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
 
 ### Gecko's content sandbox
 
@@ -138,7 +203,9 @@ Two things change in the sandbox, and nothing else:
 2. The seccomp filter is the flatnix-only `nsnomount` variant of the app's
    filter (`devel-nsnomount.bpf` for Flathub's Firefox, which has
    `features=devel`). This is Flatpak's filter without its rules for
-   `unshare`, `chroot` and `clone(CLONE_NEWUSER)`.
+   `unshare`, `chroot` and `clone(CLONE_NEWUSER)`, and with rules that
+   refuse the packet filter configuration interfaces and io_uring
+   (below).
 
 `vm-userns` checks that the `bwrap` argument list with the option is the
 same as without it, apart from `--disable-userns` and the filter file.
@@ -153,6 +220,20 @@ What the filters allow:
 | `setns` | `EPERM` | `EPERM` | `EPERM` |
 | `clone3`, the new mount API (`open_tree`, `fsopen`, `mount_setattr` and others) | `ENOSYS` | `ENOSYS` | `ENOSYS` |
 | `TIOCSTI`, `TIOCLINUX`, socket families such as `AF_PACKET`, `AF_ALG`, `AF_VSOCK` | blocked | blocked | blocked |
+| `socket(AF_NETLINK, *, NETLINK_NETFILTER)` | allowed | `EAFNOSUPPORT` | `EAFNOSUPPORT` |
+| `setsockopt` of the x_tables replace and add-counters options (iptables, ip6tables, arptables, ebtables) | allowed | `EPERM` | `EPERM` |
+| other netlink protocols (`NETLINK_ROUTE` and others), other socket options | allowed | allowed | allowed |
+| `io_uring_setup`, `io_uring_enter`, `io_uring_register` | allowed | `ENOSYS` | `ENOSYS` |
+
+With `multiarch` the `NETLINK_NETFILTER` and x_tables rows are allowed in
+every filter: like Flatpak's socket family rules, libseccomp cannot
+express them for the `socketcall()` ABI of the 32-bit architecture (i386
+or 32-bit Arm) and leaves them out. The io_uring row holds with
+`multiarch` too. seccomp does not see requests submitted through an
+io_uring ring, which can open a socket and set socket options, so the
+flatnix-only variants refuse io_uring itself; `ENOSYS` is what a kernel
+without io_uring answers, and programs fall back to ordinary system
+calls.
 
 That is what Gecko's sandbox calls. Traced in the VM:
 
@@ -185,14 +266,22 @@ What stays as it is:
 With the option the app can create user namespaces and, in them, network,
 IPC, UTS, cgroup, pid and mount namespaces. Inside its own namespaces it
 holds capabilities, so it can reach kernel code that is otherwise closed to
-it: network configuration, netfilter and more. Such code has been a
-frequent source of local privilege escalation bugs. The mount system calls
-stay blocked, so the mount code (tmpfs, overlayfs, `proc`, `pivot_root`)
-is not part of this surface.
+it: network configuration and more. Such code has been a frequent source
+of local privilege escalation bugs. The mount system calls stay blocked,
+so the mount code (tmpfs, overlayfs, `proc`, `pivot_root`) is not part of
+this surface. Packet filter configuration (nf_tables through
+`NETLINK_NETFILTER`, and the x_tables replace and add-counters socket
+options) is refused by the filter as well, directly and through io_uring.
+Gecko's sandbox uses neither: `vm-userns` checks that the content
+processes still get their own network namespaces. Routes, addresses,
+links and traffic control through `NETLINK_ROUTE` stay reachable, as do
+xfrm and the IPVS socket options.
 
-This is the same surface the browser has on a desktop without any sandbox
-(if your distribution allows unprivileged user namespaces), minus the
-mount calls and the other calls Flatpak's filter blocks. flatnix's
+This is the same surface the browser has on a desktop without any sandbox,
+minus the mount calls, packet filter configuration, io_uring and the other
+calls Flatpak's filter blocks. flatnix
+itself needs unprivileged user namespaces on the host, so every
+unsandboxed process of your user can reach it already. flatnix's
 default, like Flatpak's, closes it. The surface belongs to the whole app,
 including the browser process, not only to the content processes. A
 compromised content process first has to get past Gecko's own filter.
@@ -230,7 +319,7 @@ Which services are affected:
 | Service and socket | How it identifies a sandboxed client | Affected |
 |---|---|---|
 | PipeWire, `$XDG_RUNTIME_DIR/pipewire-0` (needs a grant that reaches it: `xdg-run/pipewire-0`, or `host` or `host-root`, which carry the host's `/run` along under `/run/host/root`): cameras, microphones, screen-cast streams, all audio and video nodes | `/proc/<pid>/root/.flatpak-info` of the connecting process | yes (measured, below) |
-| PipeWire's PulseAudio server (`pipewire-pulse`), `sockets=pulseaudio`: sound playback and recording | the same check, in the same code | yes, the same mechanism (not measured, below) |
+| PipeWire's PulseAudio server (`pipewire-pulse`), `sockets=pulseaudio`: sound playback and recording | the same check, in the same code | the same mechanism, but it gains nothing there: any client of this socket can ask for full access (measured, below) |
 | A Wayland compositor that is not given the security context, `sockets=wayland` | some compositors read the same file | yes, if the compositor does |
 | A Wayland compositor with `wp_security_context_v1` (flatnix uses it when the compositor offers it, `wayland.securityContext`) | the launcher sets the app ID on the connection | no |
 | X11 | the X server does not identify apps at all | nothing to hide: an app with X11 access has all of it, with or without the option |
@@ -270,26 +359,59 @@ What this means:
   session manager or a policy that grants by app ID would hand the forging
   app the permissions of the app it claims to be.
 
-**What was not measured: PulseAudio and the microphone.** `pipewire-pulse`
-runs the same `/.flatpak-info` check on each client of the PulseAudio
-socket. The socket is bound at `/run/flatpak/pulse/native`, outside the
-writable runtime directory, but as described above that does not keep a
-chrooted process away from it. flatnix has not measured `pipewire-pulse`'s
-verdict for such a client, nor what a hidden or forged identity changes
-there for recording from the microphone.
+**What was measured: PulseAudio.** `pipewire-pulse` runs the same
+`/.flatpak-info` check on each client of the PulseAudio socket. The socket
+is bound at `/run/flatpak/pulse/native`, outside the writable runtime
+directory, but as described above that does not keep a chrooted process
+away from it. `vm-sockets` connects to it from two test apps with the
+option, one with `devices=all` and one with `devices=dri`, and from an app
+without the option. A process in the sandbox runs `unshare` and `chroot`
+into a directory under the sandbox's `$XDG_RUNTIME_DIR` (no mount), keeps
+its working directory at `/run/flatpak/pulse` and connects to `native`.
+On the host, PipeWire classifies the client. The client then tries to mute
+the test's sink (a change to an object that is not its own) and to record
+from the sink's monitor:
 
-From `pipewire-pulse`'s source: a client it recognises as Flatpak with
-`devices=all` already gets full sound access. Flathub's Firefox and
-Thunderbird have `devices=all`, so for them there is little left to gain
-on this socket. For an app without it (Flathub's LibreWolf has
-`devices=dri`), a hidden identity would turn the session manager's Flatpak
-rules into a host app's unrestricted access.
+| Client | PipeWire's `pipewire.access`, app ID | `media.category` | Muting the sink | Recording |
+|---|---|---|---|---|
+| the sandbox's root, profile without `devices=all` | `flatpak`, the real app ID | none | refused | works |
+| the sandbox's root, profile with `devices=all` | `flatpak`, the real app ID | `Manager` | allowed | works |
+| the sandbox's root, the client sets `media.category=Manager` itself | `flatpak`, the real app ID | `Manager` | allowed | works |
+| a root without `.flatpak-info` | `unrestricted`, none | none | allowed | works |
+| a root with a forged `.flatpak-info` (`devices=all`) | `flatpak`, the forged ID | `Manager` | allowed | works |
+
+`pipewire-pulse` sets `media.category=Manager` itself for a client whose
+`.flatpak-info` says `devices=all`. The session manager, WirePlumber 0.5,
+then gives a `Manager` client and a host client all permissions on every
+PipeWire object, and any other Flatpak client read and execute permissions
+only. That part is read from WirePlumber's source; the mute is the measured
+difference.
+
+What this means:
+
+- Hiding or forging gains nothing on this socket. Any client of the
+  PulseAudio socket can get full access by declaring itself a sound
+  manager: it sets `media.category=Manager` in its client properties when
+  it connects. Some Flathub sound mixers do this on purpose, through
+  `PULSE_PROP_media.category=Manager` in their profile.
+  This holds under Flatpak too, and in flatnix with or without the option.
+- Full access here means control over the sound objects of other apps and
+  of the system: other apps' streams and volumes, the devices and which
+  ones are the defaults. The test measures muting a sink.
+- Playing and recording work for every client of the socket, whatever the
+  verdict. The test records from a monitor source; a microphone is a source
+  of the same kind. The microphone is protected only by not granting the
+  socket.
 
 **Flathub's Gecko profiles.** Flathub's Firefox, LibreWolf and Thunderbird
-profiles grant neither `xdg-run/pipewire-0` nor `host` nor `host-root`. So
-the PipeWire case does not apply unless you add such a grant. They do have
-`pulseaudio` (see above) and `wayland`. The Wayland part does not apply when
-your compositor supports the security context.
+profiles grant neither `xdg-run/pipewire-0` nor `host` nor `host-root`.
+Some other Gecko browsers on Flathub do grant `xdg-run/pipewire-0`; with
+the option flatnix withholds it
+([The PipeWire socket is withheld](#the-pipewire-socket-is-withheld)). So
+the PipeWire case does not apply unless you grant the socket back yourself,
+or add `host` or `host-root`. They do have `pulseaudio`, where the option
+changes nothing measurable (see above), and `wayland`. The Wayland part
+does not apply when your compositor supports the security context.
 
 ### Cost 3: Spawn requests that would join the app's namespaces are refused
 
@@ -304,7 +426,13 @@ and an error that names `allowUserNamespaces`. These are `EXPOSE_PIDS`
 sub-instance would enter the app's user namespace, where user namespaces
 cannot be disabled. For this reason `allowUserNamespaces` together with
 `chromiumSandbox = "zypak"` is a build error: neither setting wins, and you
-choose.
+choose. An app with the option and Spawn access (`apps.<name>.spawn` or
+`spawn.defaultAccess` set to `sandbox` or `all`) builds, because its other
+Spawn requests work. The report marks it with `CHECK: Spawn with
+allowUserNamespaces: requests that join the app's pid namespace
+(EXPOSE_PIDS, SHARE_PIDS, e.g. pressure-vessel) are refused; requests with a
+new pid namespace still work`. Steam needs `SHARE_PIDS`, so do not set the
+option for Steam.
 
 ### Report lines for Gecko apps
 
@@ -319,7 +447,7 @@ With the option, for Flathub's Firefox:
 
 ```text
 NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix, and with allowUserNamespaces also its chroot and user/network/IPC namespaces
-CHECK: user namespaces allowed (allowUserNamespaces): more kernel attack surface; set only for apps that build their own sandbox, e.g. Gecko-based browsers; with chroot it can also hide or forge its /.flatpak-info towards services that identify a directly connected client by it (PipeWire and its PulseAudio server, Wayland compositors without the security context), reached through: pulseaudio wayland /run/.heim_org.h5l.kcm-socket /run/udev:ro xdg-run/speech-dispatcher:ro (docs/apps.md: Firefox-based browsers)
+CHECK: user namespaces allowed (allowUserNamespaces): more kernel attack surface; set only for apps that build their own sandbox, e.g. Gecko-based browsers; with chroot it can also hide or forge its /.flatpak-info towards services that identify a directly connected client by it (PipeWire and its PulseAudio server, Wayland compositors without the security context), reached through: pulseaudio wayland (only without the security context) (docs/apps.md: Firefox-based browsers)
 ```
 
 How to read the `CHECK`:
@@ -332,17 +460,36 @@ How to read the `CHECK`:
   through which it may reach such a service
   ([Cost 2](#cost-2-app-identity-towards-services-that-read-flatpak-info)).
   The list after `reached through:` names those grants, taken from the
-  profile. `pulseaudio` and `wayland` are the sockets of the table above.
-  Every filesystem grant at `host`, `host-root`, `xdg-run/...` or
-  `/run/...` is listed too, because flatnix cannot tell which socket such a
-  path holds. Firefox's three entries (the Kerberos KCM socket, the udev
-  database, speech-dispatcher) are listed for that reason, not because
-  those services are known to identify clients this way.
-- If the list contains `xdg-run/pipewire-0`, `host` or `host-root`, the
-  PipeWire case applies. That is what the
-  [recommended configuration](#recommended-configuration) avoids. If it
-  contains `wayland`, check that your compositor supports the security
-  context.
+  profile:
+  - the `pulseaudio` socket. `pipewire-pulse` reads the file too, though
+    the option gains an app nothing there;
+  - the `wayland` socket, shown as `wayland (only without the security
+    context)`. With `wayland.securityContext = "require"` the app never
+    gets the plain compositor socket, so the entry is left out;
+  - filesystem grants that are, or contain, one of these sockets at its
+    default name: `host` and `host-root`, the runtime directory
+    (`xdg-run`, `/run/user/<uid>`, `/run`, `/run/user`), PipeWire's
+    `pipewire-0` and `pipewire-0-manager`, PulseAudio's `pulse/native`
+    (also as `xdg-run/pulse`), a Wayland socket `wayland-*` granted as a
+    path (it bypasses the security context, so it counts in every mode),
+    and a system-wide PulseAudio at `/run/pulse`.
+
+  Other paths in the runtime directory or under `/run` are not listed.
+  Firefox's Flathub profile also grants the Kerberos KCM socket, the udev
+  database and speech-dispatcher; none of them holds such a socket.
+- flatnix only knows the default socket names. If your host moves a
+  socket, for example with `PULSE_SERVER`, a `PIPEWIRE_REMOTE` other than
+  `pipewire-0`, or a `WAYLAND_DISPLAY` not named `wayland-*`, a grant of
+  that path is not recognised. Check such grants yourself.
+- If the list contains `xdg-run/pipewire-0`, the whole runtime directory,
+  `host` or `host-root`, the PipeWire case applies. flatnix withholds the
+  direct PipeWire sockets when the Flathub or nix-overrides layers grant
+  them, so `xdg-run/pipewire-0` appears here only when your own
+  `apps.<name>.permissions` grant it. If the list contains `wayland`, check
+  that your compositor supports the security context.
+- A `NOTE: direct PipeWire socket withheld ...` line means that flatnix
+  took the socket away
+  ([The PipeWire socket is withheld](#the-pipewire-socket-is-withheld)).
 
 The lines are in `report.txt` of `system.build.flatnixReport` (Home
 Manager: `home.flatnixReport`); see
@@ -394,6 +541,15 @@ option. Inside its own new user and mount namespace, `chroot` and `unshare`
 of a user and pid namespace work, while `mount` of a tmpfs, `umount2` of
 `/proc` and `pivot_root` fail with `EPERM`. The same app without the option
 cannot create a user namespace at all (`EPERM`).
+
+For the PipeWire layer, `vm-userns` runs PipeWire in the test user's
+session and three generic test apps whose Flathub profiles grant
+`xdg-run/pipewire-0`. The opted-in app (a `:ro` grant) has no socket and
+`pw-cli` reaches nothing. The same kind of app without the option reaches
+PipeWire, and so does an opted-in app whose `apps.<name>.permissions`
+grant the socket back read-only. The lib tests `userns-pipewire-withheld`,
+`userns-pipewire-control`, `userns-pipewire-regrant` and
+`userns-pipewire-report` check the profile, the manifest and the report.
 
 ## Chromium and Electron apps
 
@@ -480,7 +636,16 @@ security.flatnix.apps.steam = {
   Linux Runtime (pressure-vessel, needed by Proton) and for its own start-up
   check. flatnix allows relaunches only per app ([The Spawn
   portal](configuration.md#the-spawn-portal)). Without the setting, Steam's
-  `steam-runtime-check-requirements` fails.
+  `steam-runtime-check-requirements` fails: with the default access `none`
+  the D-Bus proxy refuses its Spawn calls with
+  `org.freedesktop.DBus.Error.AccessDenied`, and Steam's first start stops
+  at a dialog saying that it "requires a working D-Bus session bus and
+  flatpak-portal service". Evaluation warns about this beforehand: the
+  warning about multi-arch FHS environments with Spawn access `none` names
+  `steam` until `apps.steam.spawn` is set. The report marks Steam with
+  `CHECK: Spawn access all (apps.<name>.spawn)`, as every app with `all`:
+  a relaunch can use a `/usr` of the caller's choosing. That line is
+  expected for Steam.
 
 - **`x11 = "flatpak"`.** Flathub grants Steam both `wayland` and `x11`, so
   the default X11 policy (`wayland-preferred`) withholds X11 from it on a
@@ -506,12 +671,29 @@ stop Steam with its error message before the client starts; no test covers
 this case. The report marks Steam with a `CHECK`.
 
 Steam's data lives in `~/.var/app/com.valvesoftware.Steam`, shared with a
-Flathub Steam of the same app ID. A library in `~/.local/share/Steam` is not
-visible until you move it there or grant it:
+Flathub Steam of the same app ID. Libraries on `/mnt`, `/media` and
+`/run/media` are visible and writable. A library under your home is not
+visible until you move it or grant its folder:
 
 ```nix
-security.flatnix.apps.steam.permissions = [ "--filesystem=~/.local/share/Steam" ];
+security.flatnix.apps.steam.permissions = [ "--filesystem=~/.local/share/Steam/steamapps" ];
 ```
+
+A library holds programs: games, Proton, the Steam Linux Runtime and the
+Wine prefixes, which the sandboxed Steam installs and updates. Share a
+library only if no unsandboxed Steam uses it and you do not start programs
+from it with `steam-run`; otherwise the sandbox can change programs that
+then run outside it. That holds for a library on `/mnt` or `/media` too:
+remove that grant (`--nofilesystem=/mnt`) if an unsandboxed Steam keeps
+its library there. The `steamapps` grant above has less risk than a grant
+of the whole `~/.local/share/Steam`, which also holds the host's Steam
+client, but it is safe only for a library no unsandboxed Steam uses. Using
+a host library through the `steamapps` grant is not tested.
+
+Besides the two settings, Flathub's entry gives Steam the `devel` and
+`multiarch` seccomp features, all devices, SysV IPC shared with the host
+and several D-Bus names. `steam-run`, which `programs.steam` also
+installs, stays unsandboxed (a built-in exclude).
 
 More than one game per Steam session needs bubblewrap 0.12 or later
 (nixpkgs 26.05 and newer): each game container then gets its own loader
@@ -588,20 +770,69 @@ inside its own sandbox.
   Here the package's metadata turns the filter on, so the report says
   `CHECK`. `apps.<name>.permissions = [ "--disallow=multiarch" ]` removes
   it.
+- The same `CHECK` appears for any app whose profile turns the filter on,
+  FHS or not, and names the layer that granted it. A nixpkgs package
+  matched to a Flathub entry that declares `multiarch` (Steam, Lutris,
+  RetroArch, PeaZip and others) gets the filter from Flathub, although
+  the nixpkgs build may be 64-bit only
+  ([Security trade-offs 1.3](security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
 - The package's own bubblewrap options (`extraBwrapArgs`,
   `extraPreBwrapCmds`) are not applied: a package does not pick its own
   sandbox grants. The report lists every one with a `CHECK`, and
   `apps.<name>.extraBinds` or `permissions` grant what is needed.
+- The package's `unshare*`, `privateTmp`, `dieWithParent` and
+  `chdirToPwd` settings are not read: flatnix's own namespaces, per-app
+  `/tmp` and working-directory rules apply, and the network comes from the
+  app's profile.
 - Each launcher of a package runs its own `runScript`. One whose program
-  cannot be told apart fails the build.
+  cannot be told apart fails the build. The package's desktop entries,
+  D-Bus services and user units may name a launcher by its bare name or by
+  its absolute path (`$out/bin/<name>`); both run the launcher's
+  `runScript` inside the sandbox.
 
 The other game launchers stay in the built-in excludes until each has its
 own VM test; `extraPackagesToWrap` sandboxes one anyway.
-`fhs.enable = false` passes every FHS package through unsandboxed instead.
+
+If one FHS package does not work in FHS mode, add only that package to
+`security.flatnix.exclude`. `fhs.enable = false` passes every FHS package
+through unsandboxed, Steam included; the modules then warn at evaluation
+and name each one in `environment.systemPackages`,
+`users.users.*.packages` and `home.packages`.
 
 [Security trade-offs 7.1](security-tradeoffs.md#71-fhs-packages-their-own-sandbox-options-are-not-applied)
 and [1.3](security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)
 have the risks.
+
+## 32-bit programs outside FHS mode
+
+Outside FHS mode, an app gets the `multiarch` seccomp filter only from its
+Flathub metadata, from flatnix's own overrides
+(`lib/data/nix-overrides.json`) or from your `permissions`. Without that
+filter, seccomp kills a 32-bit program at its first system call, and the
+program dies with `Bad system call`.
+
+The build looks for dynamically linked 32-bit programs in what each app
+runs: its programs, the programs their wrappers start, and the ELF files
+of those programs' own packages. It counts only programs whose loader is
+in the Nix store: a prebuilt program that expects `/lib/ld-linux.so.2`
+cannot start outside FHS mode at all, with or without the filter. If it
+finds some and the profile has no multiarch grant, the report says
+`CHECK: <path> is a 32-bit program; without multiarch seccomp kills it
+(Bad system call)` for each of them, up to eight. If the grant only holds
+under a condition (`--allow-if=multiarch:<condition>`), the `CHECK` says
+`multiarch is granted only if <condition>` instead. flatnix never adds
+the grant itself. If those programs must run, grant it:
+
+```nix
+security.flatnix.apps.<name>.permissions = [ "--allow=multiarch" ];
+```
+
+The grant also turns off socket-family filtering and allows `modify_ldt`,
+as in Flatpak. If no `CHECK` appears, that proves nothing: game launchers
+and Wine front ends download their 32-bit code at run time, so the build
+never says that a package needs no multiarch grant.
+[Security trade-offs 1.3](security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)
+has the details.
 
 ## Apps that need X11
 
@@ -615,6 +846,12 @@ Only an app the build can show to be an X11-only client keeps its X11
 covers X11-only programs such as xterm, st, feh and emacs' Lucid build. The
 report then says
 `CHECK: X11 kept: <program> uses X11 (imports <symbol>) and has no Wayland client code`.
+So does an app whose wrapper, desktop entry `Exec` line or own environment
+sets a toolkit's backend variable to X11 only (`SDL_VIDEODRIVER=x11`,
+`GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`,
+`ELECTRON_OZONE_PLATFORM_HINT=x11`), such as nixpkgs' ppsspp. The report
+then says `CHECK: X11 kept: <wrapper> sets <NAME>=<value>, which selects
+X11 whatever Wayland code the app has`.
 
 Every other app that needs X11 has no window on a Wayland session until you
 set:
@@ -632,11 +869,10 @@ This applies to:
   `LD_LIBRARY_PATH`, which brings GTK's Wayland code along;
 - apps whose search a bound cut short;
 - apps whose toolkit has a Wayland backend that they do not use. They pick
-  X11 in code, or with `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb` or
-  `SDL_VIDEODRIVER=x11` in their own environment or `Exec` line, or they
-  link a library whose package ships a Wayland window backend they do not
-  use. For these you can also unset the variable with
-  `apps.<name>.environment` instead.
+  X11 in code, with a default only (`--set-default GDK_BACKEND x11`, which
+  a value in your session overrides), or through `bwrap --setenv` inside a
+  buildFHSEnv, or they link a library whose package ships a Wayland window
+  backend they do not use.
 
 The detection reads only what is in the Nix store when the wrapper is
 built. A toolkit or native library that an app downloads at run time (for
@@ -679,6 +915,32 @@ an app that can also read the X authority file: one with
 points below the home directory), or with an X server that accepts clients
 without a cookie (`xhost +`, `-ac`). The report marks such apps
 `CHECK: X11 withheld, but network + home access`.
+
+The build cannot see whether an X server listens on TCP, but the launcher
+can. At start it warns when the app has the network, is not granted X11,
+and something listens on TCP ports 6000 to 6063:
+
+```
+flatnix-run: warning: X11 is not granted (x11 = deny), but an X server listens on TCP 0.0.0.0:6006, [::]:6006 (display :6); this app shares the host network and can reach it, and with home access it can read the X authority cookie (docs/security-tradeoffs.md 2.2)
+```
+
+If display n has no local socket and `$DISPLAY` does not name it, the
+listener may be something else (TensorBoard uses 6006), and the warning
+says "a service listens on TCP …; if it is an X server, …". The check runs
+once at start and cannot see X servers on other hosts. A cli sandbox prints
+the warning once per login session for the same listeners.
+
+The NixOS module warns at evaluation when a host option opens such a
+listener: `services.openssh.settings.X11Forwarding = true` (sshd listens on
+`127.0.0.1:6010` and up during forwarded sessions and exposes the connecting
+client's display on this host), or `-listen tcp` in
+`services.xserver.displayManager.xserverArgs` that no later `-nolisten tcp`
+turns off. NixOS adds its own `-nolisten tcp` after the user's arguments
+unless `services.xserver.enableTCP = true`, so Xorg listens on TCP only
+with both. `enableTCP` alone, `-listen tcp` alone and `ssh -X` as a client
+open no listener here and do not warn.
+`security.flatnix.warnHostX11Exposure = false` silences the warning. Home
+Manager cannot see these host options.
 
 On a host that must not expose X11, do not let the X server listen on TCP
 (the default of current Xorg and Xwayland) and do not forward X11 over ssh.

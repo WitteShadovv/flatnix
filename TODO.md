@@ -89,14 +89,26 @@ are ordered by the highest priority they contain.
 
 ## Updates, identity and Flathub database trust
 
-- [ ] **Verify Flathub DB provenance**: GPG-verify `summary.idx.sig` and
-  checksum-verify the AppStream OSTree objects (`load_subsummary` and
-  `fetch_appstream` in `db/scrape.py`).
+- [ ] **Verify the AppStream objects**: the summary's signature is
+  verified, so every permission is covered; the AppStream `.commit`,
+  `.dirtree` and `.filez` objects behind `desktop-id-index.json` are not.
+  Recompute their sha256 against the OSTree object names, from the
+  `appstream2/<arch>` commit that the signed summary lists
+  (`fetch_appstream` in `db/scrape.py`).
   [`db/README.md`](db/README.md#what-is-verified-and-what-is-not) states
-  what is checked today. (P2, M)
+  what is checked today. (P2, S)
 - [ ] **Use the `verified` and FLOSS flags**: the database records them
   (`verified` and `floss` in `db/scrape.py`). Show them in the report and
   offer an optional policy for unverified entries. (P2, S)
+- [ ] **"Became unsandboxed" in `flatnix-permissions-diff`**: an app that
+  an update moves from sandboxed to unsandboxed (new desktop-component
+  signals, `passthru.flatnixSkip`) drops out of the permissions manifest
+  and is shown as `removed`; `--exit-code` ignores it. Record the
+  unsandboxed packages of a generation in the manifest (the builder's
+  `nix-support/flatnix-manifest.json` of passthrough wrappers, and the
+  packages skipped at evaluation time) and count the move as widening
+  ([security-tradeoffs.md 4.8](docs/security-tradeoffs.md#48-permission-changes-on-update-shown-not-prompted),
+  `launcher/src/permdiff.rs`). (P2, M)
 - [ ] **Per-app update and rollback pattern**: document how to pin or
   overlay one app; optionally add a helper. (P2, M)
 - [ ] **`wrap` helper for imperative use**: optionally add a
@@ -109,10 +121,10 @@ are ordered by the highest priority they contain.
   ([architecture.md §1](docs/architecture.md#1-goal-and-threat-model),
   [§5.2](docs/architecture.md#52-app-id-resolution-per-group)). (P3, L)
 - [ ] **Same-ID `~/.var/app` sharing**: documented in
-  [security-tradeoffs.md 4.5](docs/security-tradeoffs.md#45-sharing-varappid-with-a-real-flatpak-of-the-same-id).
-  Still open: an isolation switch, and a test of a flatnix app next to an
-  installed Flatpak of the same Flathub app ID (`vm-strict` covers only the
-  refusal of an app ID the package claims). (P3, S)
+  [security-tradeoffs.md 4.5](docs/security-tradeoffs.md#45-sharing-varappid-with-a-real-flatpak-of-the-same-id),
+  with a warning at launch and a `vm-strict` test of the coexistence.
+  Still open: an isolation switch (a separate data directory while a
+  Flatpak of the same ID is installed, opt-in). (P3, S)
 - [ ] **Beta-branch permissions**: scrape flathub-beta and test it
   ([`db/README.md`](db/README.md)). (P3, S)
 
@@ -136,11 +148,6 @@ are ordered by the highest priority they contain.
 
 ## Export sanitisation (security)
 
-- [ ] **Key-filter the other launch points**: KDE service menus,
-  file-manager actions and contractor files are rewritten through the
-  launcher but keep all their keys. Flatpak exports none of them
-  ([architecture.md §5.4.1](docs/architecture.md#541-export-sanitisation-flatpaks-export-rules)).
-  (P2, M)
 - [ ] **Name filter for icons, MIME and metainfo**: consider an app ID
   prefix filter for these, while keeping desktop IDs as they are
   ([architecture.md §5.4](docs/architecture.md#54-desktop-files-d-bus-services-systemd-units-autostart)).
@@ -167,8 +174,8 @@ are ordered by the highest priority they contain.
   and the shim, where they do not weaken the declarative policy (`parse`
   in `launcher/src/bin/flatnix-run.rs`). (P2, M)
 - [ ] **Document portal file access**: the FileChooser check asks the
-  installed Flatpak of the same app ID, not flatnix. Provide a flatnix
-  answer
+  installed Flatpak of the same app ID, not flatnix (without one, the
+  `flatpak` shim answers). Provide a flatnix answer in that case too
   ([security-tradeoffs.md 6.4](docs/security-tradeoffs.md#64-the-document-portal-asks-the-installed-flatpak)).
   (P2, M)
 - [ ] **Global permissions option**: `security.flatnix.overrides`,
