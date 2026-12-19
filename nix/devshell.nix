@@ -52,6 +52,9 @@ pkgs.mkShell {
     zizmor
     jq
 
+    # Licensing: REUSE.toml, LICENSES/ (`just hygiene`)
+    reuse
+
     # GNU time: peak memory of an evaluation (scripts/eval-cost)
     time
 

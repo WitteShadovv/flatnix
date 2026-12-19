@@ -552,6 +552,21 @@ let
       useBuiltinExcludes = cfg.useBuiltinExcludes or true;
       appIdOverride = pnameEntry.appId;
       inherit overrides;
+      # How build errors and the report name an entry's settings (wrap.py
+      # option_name): the modules' `apps` option, else the lib function's
+      # `overrides`; the function's own arguments (`direct`) by their name.
+      origin = {
+        apps = cfg.origin.apps or "overrides";
+        direct =
+          if normEntry direct == emptyEntry then
+            null
+          else
+            {
+              key = pname;
+              via = cfg.origin.direct or "flatnix.lib.wrapPackage";
+              alsoOverride = sel ? ${pname};
+            };
+      };
       exclude = map nameOf (cfg.exclude or [ ]);
       launcher = "${flatnix-run}/bin/flatnix-run";
       shell = pkgs.runtimeShell;
@@ -839,6 +854,7 @@ let
         chromiumSandbox = args.chromiumSandboxDefaults or { };
         fhs = args.fhs or { };
         broadGrantsCheck = args.broadGrantsCheck or "off";
+        origin.direct = "flatnix.lib.mkProfile";
       }
       // userLauncherCfg args;
       oti = outputsToInstallOf package;
@@ -891,6 +907,7 @@ let
         overrides = args.overrides or { };
         policy = args.policy or "strict";
         desktopComponents = args.desktopComponents or "unsandboxed";
+        origin.direct = "flatnix.lib.resolveAppId";
       }
       // userLauncherCfg args;
     in

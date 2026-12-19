@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// [+] The session bus's service directories, in the order the bus searches
-// them: what dbus-daemon and dbus-broker-launch read from the session bus
-// configuration (`<servicedir>`, `<standard_session_servicedirs/>`,
-// `<include>`, `<includedir>`). The launcher uses them to tell which
-// program the bus would start for a name below an app's own ID
-// (portal.rs foreign_activatable_in_subtree). A small tag scanner, not an
-// XML parser: the configuration is trusted host data, and only these four
-// elements matter.
+//! [+] The session bus's service directories, in the order the bus searches
+//! them: what dbus-daemon and dbus-broker-launch read from the session bus
+//! configuration (`<servicedir>`, `<standard_session_servicedirs/>`,
+//! `<include>`, `<includedir>`). The launcher uses them to tell which
+//! program the bus would start for a name below an app's own ID
+//! (portal.rs foreign_activatable_in_subtree). A small tag scanner, not an
+//! XML parser: the configuration is trusted host data, and only these four
+//! elements matter.
 
 use std::collections::HashSet;
 

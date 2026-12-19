@@ -733,7 +733,8 @@ in
             Spawn for flatnix apps, which is ${cfg.spawn.status} (zypak starts
             Chromium's child processes through the org.freedesktop.portal.Flatpak
             Spawn portal). With `services.flatpak.enable` Spawn needs
-            `security.flatnix.spawn.interceptFlatpakPortal = true` (docs/spawn.md 2.4).
+            `security.flatnix.spawn.interceptFlatpakPortal = true` (see "Mode A
+            next to a system Flatpak" in docs/spawn.md).
           '';
         }
         {

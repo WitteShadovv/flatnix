@@ -4,8 +4,8 @@
 // LGPL-2.1-or-later; distributed here under GPL-3.0-or-later as permitted
 // by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
 //
-// Port of Flatpak's common/flatpak-run-wayland.c: Wayland socket handling
-// and the wp_security_context_manager_v1 listener, done in-process.
+//! Port of Flatpak's common/flatpak-run-wayland.c: Wayland socket handling
+//! and the wp_security_context_manager_v1 listener, done in-process.
 //   Copyright © 2014-2019 Red Hat, Inc
 //   Copyright © 2024 Collabora Ltd.
 
@@ -324,7 +324,7 @@ fn security_context(bw: &mut Bwrap, real_runtime_dir: &str, display: &str, app_i
 /// security-context socket path would not fit in `sun_path`. `userns`
 /// says whether the sandbox being built has user namespaces of its own
 /// (`Profile::user_namespaces()` for a launch): with it, the `auto` fallback
-/// to the raw socket is reported ([`userns_raw_socket_warning`]).
+/// to the raw socket is reported (`userns_raw_socket_warning`).
 #[allow(clippy::too_many_arguments)]
 pub fn add_wayland_args(
     bw: &mut Bwrap,

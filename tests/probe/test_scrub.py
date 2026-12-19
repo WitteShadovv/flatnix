@@ -18,8 +18,8 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import compare  # noqa: E402
-import scrub  # noqa: E402
+import compare
+import scrub
 
 AMBIENT = ["someapp", "otherbrowser", "secretproject", "mytool", "gamelauncher"]
 HOME = "/home/tester"

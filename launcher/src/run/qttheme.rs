@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// [+] Host theming for Qt (architecture.md 6.13): which platform-theme and
-// style plugins the host selects (`QT_QPA_PLATFORMTHEME`,
-// `QT_STYLE_OVERRIDE`, a style key in the configuration of the platform
-// theme), where the host's Nix profiles have them, and whether a plugin fits
-// the app's Qt. Nothing here knows a plugin by name: a plugin's
-// configuration and theme directories are those named like its keys.
-//
-// Plugins are code. Only plugin files whose realpath is in the store, found
-// in a plugin directory whose realpath is in the store (a Nix profile or a
-// store entry of the host's `QT_PLUGIN_PATH`), are considered; a plugin that
-// lies in a profile's own store path (a merged file, never seen in practice)
-// is not, so a profile is never bound. Qt reads a plugin's keys and Qt
-// version from its metadata (an ELF note `qt-project!` in Qt 6, the
-// `QTMETADATA !` blob in Qt 5); so does this module. A plugin is only used
-// when it was linked against the qtbase build the app runs: theme plugins use Qt's
-// private API, which has no binary compatibility promise, so a mismatch is
-// skipped (debug log) rather than risking a crash.
+//! [+] Host theming for Qt (architecture.md 6.13): which platform-theme and
+//! style plugins the host selects (`QT_QPA_PLATFORMTHEME`,
+//! `QT_STYLE_OVERRIDE`, a style key in the configuration of the platform
+//! theme), where the host's Nix profiles have them, and whether a plugin fits
+//! the app's Qt. Nothing here knows a plugin by name: a plugin's
+//! configuration and theme directories are those named like its keys.
+//!
+//! Plugins are code. Only plugin files whose realpath is in the store, found
+//! in a plugin directory whose realpath is in the store (a Nix profile or a
+//! store entry of the host's `QT_PLUGIN_PATH`), are considered; a plugin that
+//! lies in a profile's own store path (a merged file, never seen in practice)
+//! is not, so a profile is never bound. Qt reads a plugin's keys and Qt
+//! version from its metadata (an ELF note `qt-project!` in Qt 6, the
+//! `QTMETADATA !` blob in Qt 5); so does this module. A plugin is only used
+//! when it was linked against the qtbase build the app runs: theme plugins use Qt's
+//! private API, which has no binary compatibility promise, so a mismatch is
+//! skipped (debug log) rather than risking a crash.
 
 use std::collections::{BTreeMap, BTreeSet};
 

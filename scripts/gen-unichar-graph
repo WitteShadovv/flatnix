@@ -51,6 +51,7 @@ def main():
         else:
             ranges.append([c, c])
 
+    # REUSE-IgnoreStart (the header of the generated file, not this one's)
     head = (
         "SPDX-License-Identifier: GPL-3.0-or-later\n"
         "\n"
@@ -58,6 +59,7 @@ def main():
         "The code points for which g_unichar_isgraph() is false (control, format,\n"
         "unassigned, surrogate, space separator), as inclusive ranges.\n"
     )
+    # REUSE-IgnoreEnd
 
     rs = "".join(f"// {line}".rstrip() + "\n" for line in head.splitlines())
     rs += (

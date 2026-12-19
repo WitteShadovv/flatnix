@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// eol-rebase data migration (docs/updates.md 3.2, architecture.md 6.1): an app
-// that Flathub renamed (`eolRebase` in the DB; the profile's
-// `match.eolRebasedFrom`) finds its data where the old ID kept it.
-// A port of the `previous_ids` handling in Flatpak's common/flatpak-run.c
-// (flatpak_run_setup_base_argv): when `~/.var/app/<new>` does not exist,
-// the most recent previous directory that exists is renamed to it and a
-// symlink `<old> -> <new>` (relative, as Flatpak writes it) is left in its
-// place; every previous directory that exists is then exposed read-write
-// to the app, as Flatpak does, so absolute paths that the app stored under
-// the old name keep working.
-//
-// [+] One deviation: a previous ID that is deployed as a real Flatpak
-// (`foreign`) is skipped, neither moved nor exposed. Flatpak only ever
-// migrates its own app's directories; here the old directory can belong
-// to an installed Flatpak of the old ID, whose data must stay its own
-// (the same rule as the identity check in run/mod.rs, escape review D5).
+//! eol-rebase data migration (docs/updates.md 3.2, architecture.md 6.1): an app
+//! that Flathub renamed (`eolRebase` in the DB; the profile's
+//! `match.eolRebasedFrom`) finds its data where the old ID kept it.
+//! A port of the `previous_ids` handling in Flatpak's common/flatpak-run.c
+//! (flatpak_run_setup_base_argv): when `~/.var/app/<new>` does not exist,
+//! the most recent previous directory that exists is renamed to it and a
+//! symlink `<old> -> <new>` (relative, as Flatpak writes it) is left in its
+//! place; every previous directory that exists is then exposed read-write
+//! to the app, as Flatpak does, so absolute paths that the app stored under
+//! the old name keep working.
+//!
+//! [+] One deviation: a previous ID that is deployed as a real Flatpak
+//! (`foreign`) is skipped, neither moved nor exposed. Flatpak only ever
+//! migrates its own app's directories; here the old directory can belong
+//! to an installed Flatpak of the old ID, whose data must stay its own
+//! (the same rule as the identity check in run/mod.rs, escape review D5).
 
 use crate::util;
 

@@ -39,6 +39,7 @@ stdenv.mkDerivation {
 
   meta = {
     description = "Generate Flatpak-equivalent seccomp BPF filters for bubblewrap";
+    homepage = "https://github.com/WitteShadovv/flatnix";
     license = lib.licenses.gpl3Plus;
     platforms = lib.platforms.linux;
     mainProgram = "flatnix-seccomp-gen";

@@ -10,11 +10,16 @@
 #   cli-report                         builder of the cli report section (docs/cli-sandbox.md 6.1)
 #   fhs-launchers --rootfs R --init I --shell S --out O [--given-init G] -- <output>...
 #                                      FHS mode: one init script per launcher (fhs.py)
+#
+# -h/--help (also after a subcommand) prints the usage to stdout, --version
+# the version; both exit 0. A bad command line exits 125 (as flatnix-run).
 
 import json
 import os
 import sys
+import textwrap
 
+from . import VERSION
 from . import fhs as fhs_mod
 from .context import (
     HOST_ROOT_FILESYSTEMS,
@@ -49,7 +54,24 @@ def _attrs(path=None):
         return json.load(f)
 
 
+# exit status of a bad command line (as flatnix-run and flatnix-shell)
+EXIT_USAGE = 125
+
+
+def _no_args(cmd, argv):
+    """None, or the exit status after a usage error when a subcommand that
+    takes no arguments got some."""
+    if not argv:
+        return None
+    sys.stderr.write(
+        f"flatnix-mkprofile {cmd}: unexpected argument {argv[0]!r}\nusage: {USAGE[cmd]}\n"
+    )
+    return EXIT_USAGE
+
+
 def cmd_wrap(argv):
+    if (bad := _no_args("wrap", argv)) is not None:
+        return bad
     attrs = _attrs()
     spec = attrs["flatnix"]
     outputs = attrs["outputs"]
@@ -93,6 +115,8 @@ def cmd_wrap(argv):
 
 
 def cmd_wrap_cli(argv):
+    if (bad := _no_args("wrap-cli", argv)) is not None:
+        return bad
     from .wrapcli import cmd_wrap_cli as run
 
     r = run(_attrs())
@@ -108,6 +132,8 @@ def cmd_wrap_cli(argv):
 def cmd_cli_report(argv):
     """The cli section of the report: $out/report.txt and report.json, and
     the `txt` output, report.txt alone (system.build.flatnixCliReport)."""
+    if (bad := _no_args("cli-report", argv)) is not None:
+        return bad
     from .wrapcli import cli_report
 
     attrs = _attrs()
@@ -144,7 +170,8 @@ def cmd_classify(argv):
     if argv[:1] == ["--attrs"] and len(argv) == 2:
         path = argv[1]
     elif argv:
-        sys.exit("usage: flatnix-mkprofile classify --attrs <attrs.json>")
+        sys.stderr.write(f"usage: {USAGE['classify']}\n")
+        return EXIT_USAGE
     attrs = _attrs(path)
     print(json.dumps(classify_spec(attrs["flatnix"]), indent=2))
     return 0
@@ -259,6 +286,9 @@ def check_profile(path, schema=None):
 
 def cmd_check_profile(argv):
     schema = None
+    if argv[:1] == ["--schema"] and len(argv) < 2:
+        sys.stderr.write(f"usage: {USAGE['check-profile']}\n")
+        return EXIT_USAGE
     if argv[:1] == ["--schema"]:
         with open(argv[1]) as f:
             schema = json.load(f)
@@ -266,6 +296,9 @@ def cmd_check_profile(argv):
     elif os.environ.get("FLATNIX_PROFILE_SCHEMA"):
         with open(os.environ["FLATNIX_PROFILE_SCHEMA"]) as f:
             schema = json.load(f)
+    if not argv:
+        sys.stderr.write(f"usage: {USAGE['check-profile']}\n")
+        return EXIT_USAGE
     bad = 0
     for p in argv:
         for e in check_profile(p, schema):
@@ -934,7 +967,7 @@ def _row_lines(r, spawn=None, shim=None):
     """The report.txt lines of one package. `spawn`: the module's Spawn
     availability and default access ({available, status, defaultAccess})
     or None; `shim`: the module's `flatpak` shim ({active}) or None."""
-    out = ["{!s:<40} {!s:<12} {}".format(r["package"], r["decision"], r["reason"] or "")]
+    out = ["{!s:<40} {!s:<12} {}".format(r["package"], r["decision"], r["reason"] or "").rstrip()]
     if r.get("selfOptOut"):
         out.append(
             "    (CHECK: opts itself out of sandboxing (passthru.flatnixSkip);"
@@ -1118,7 +1151,7 @@ def _row_lines(r, spawn=None, shim=None):
                 if line:
                     flags.append(line)
         if g.get("innerSandboxDisabled"):
-            # architecture.md 8.3 / spawn.md 6.4: chromiumSandbox = "disabled"
+            # architecture.md 8, item 3 / spawn.md 6.4: chromiumSandbox = "disabled"
             flags.append(
                 "CHECK: Chromium's own sandbox is DISABLED ({}); renderers are"
                 " isolated only by the flatnix sandbox; {}".format(
@@ -1203,17 +1236,16 @@ def _row_lines(r, spawn=None, shim=None):
                 " desktop service".format(",".join(g["removedServices"]))
             )
         out.append(
-            "    {!s:<40} method={!s:<11} source={}{}".format(
-                g["appId"],
-                g["method"],
-                g["source"],
-                "".join(f"  ({x})" for x in flags),
-            )
+            "    {!s:<40} method={!s:<11} source={}".format(g["appId"], g["method"], g["source"])
         )
+        # one line per flag below its group (report_text wraps long ones)
+        out += ["        " + x for x in flags]
     return out
 
 
 def cmd_report(argv):
+    if (bad := _no_args("report", argv)) is not None:
+        return bad
     attrs = _attrs()
     entries = attrs["flatnix"]["report"]
     sections = attrs["flatnix"].get("sections") or []
@@ -1352,118 +1384,268 @@ def cmd_report(argv):
             indent=2,
         )
     with open(os.path.join(out, "report.txt"), "w") as f:
-        hlines = host_lines(host)
-        f.write("".join(x + "\n" for x in hlines))
-        if spawn is not None:
-            f.write(spawn_header(spawn) + "\n")
-        f.write("".join(x + "\n" for x in database_lines(database)))
-        rlines = runtime_override_lines(runtime_overrides, rows)
-        f.write("".join(x + "\n" for x in rlines))
-        if spawn is not None or database or hlines or rlines:
-            f.write("\n")
-        for r in rows:
-            f.write("".join(x + "\n" for x in _row_lines(r, spawn, shim)))
-        # Host theming (security.flatnix.hostTheming, apps.<name>.hostTheming):
-        # one summary instead of a column, since it is on for nearly every app.
-        theming = {True: [], False: []}
-        for r in rows:
-            if not wraps(r):
-                continue
-            for g in r["groups"]:
-                if not g.get("passthrough") and g.get("hostTheming") is not None:
-                    theming[bool(g["hostTheming"])].append(g["appId"])
-        if theming[True] or theming[False]:
-            f.write("\nHost theming (read-only host GTK/Qt themes and configuration):\n")
-            for on, label in ((True, "on"), (False, "off")):
-                if theming[on]:
-                    f.write("    {:<4}{}\n".format(label + ":", " ".join(sorted(set(theming[on])))))
-        if shared:
-            f.write(
-                "\nCHECK: one app ID for several packages (they share ~/.var/app/<id> and"
-                " portal permissions; give one an apps.<name>.appId):\n"
+        f.write(
+            report_text(
+                rows,
+                host=host,
+                spawn=spawn,
+                shim=shim,
+                database=database,
+                runtime_overrides=runtime_overrides,
+                shared=shared,
+                broad=broad,
+                user_home=user_home,
+                runtime_dir=runtime_dir,
+                components=components,
+                launchers=launchers,
+                included=[(lbl, txt) for lbl, _rep, txt in included],
             )
-            for i, pk in shared.items():
-                f.write("    {!s:<40} {}\n".format(i, " ".join(pk)))
-        if broad:
-            f.write(
-                "\nBroad filesystem grants kept from Flathub (filesystems=home/host*;"
-                " informational):\n"
-            )
-            for b in broad:
-                f.write(
-                    "    {!s:<40} {!s:<40} {}\n".format(
-                        b["pname"] or b["package"], b["appId"], " ".join(b["filesystems"])
-                    )
-                )
-        if user_home:
-            f.write(
-                "\nWritable home grants added by this configuration (CHECK: shared with"
-                " unsandboxed programs that use the same paths; docs/configuration.md,"
-                " Sharing data with unsandboxed programs):\n"
-            )
-            for u in user_home:
-                f.write(
-                    "    {!s:<40} {!s:<40} {}\n".format(
-                        u["pname"] or u["package"],
-                        u["appId"],
-                        " ".join(f"{x['grant']} ({x['option']})" for x in u["grants"]),
-                    )
-                )
-        if runtime_dir:
-            f.write(
-                "\nRuntime-directory grants added by this configuration (CHECK: host"
-                " sockets the app can connect to; docs/configuration.md, Sharing data"
-                " with unsandboxed programs):\n"
-            )
-            for u in runtime_dir:
-                f.write(
-                    "    {!s:<40} {!s:<40} {}\n".format(
-                        u["pname"] or u["package"],
-                        u["appId"],
-                        " ".join(f"{x['grant']} ({x['option']})" for x in u["grants"]),
-                    )
-                )
-        if components:
-            f.write(
-                "\nCHECK: Unsandboxed: desktop components (package-declared signals; set"
-                ' desktopComponents = "report-only" to sandbox them):\n'
-            )
-            for c in components:
-                f.write(
-                    "    {!s:<40} {}\n".format(
-                        c["owner"]
-                        if c["owner"] == c["package"]
-                        else "{} ({} {})".format(
-                            c["owner"],
-                            "started by launcher entries {} of".format(",".join(c["desktopFiles"]))
-                            if c.get("desktopFiles")
-                            else "in",
-                            c["package"],
-                        ),
-                        "; ".join(c["evidence"]),
-                    )
-                )
-        if launchers:
-            f.write(
-                "\nUnsandboxed: launcher entries (configuration glue, or the own commands"
-                " of an unsandboxed package):\n"
-            )
-            for x in launchers:
-                f.write(
-                    "    {!s:<40} {}: {}\n".format(
-                        ",".join(x["desktopFiles"]), x["reason"], "; ".join(x["evidence"])
-                    )
-                )
-        for label, _rep, txt in included:
-            f.write(f"\n=== {label} ===\n")
-            f.write(txt if txt.endswith("\n") or not txt else txt + "\n")
+        )
     return 0
+
+
+# report.txt: lines longer than this wrap onto continuation lines indented
+# two columns more than the line itself.
+REPORT_WIDTH = 100
+
+REPORT_LEGEND = (
+    "Legend:",
+    "    wrapped      sandboxed by flatnix; the indented lines are its apps (app ID, how it was",
+    "                 matched, where its permissions come from)",
+    "    passthrough  installed as it is, without a sandbox; the reason says why",
+    "    not-wrapped  left out before classification (excluded, built-in exclude, flatnixSkip,",
+    "                 already wrapped, ...)",
+    "    error        the classification failed with the reason shown; the wrapper build fails",
+    "    method=synthesized  no Flathub entry, alias or override matched: the app ID is made up",
+    "                        from the package name (own-id: the package's own ID, not on Flathub)",
+    "    source=strict       the strict profile: no network, no bus names, no host files",
+    "    CHECK        worth a decision (grant, exclude or override); NOTE: worth knowing",
+)
+
+
+def wrap_line(line, width=REPORT_WIDTH):
+    """A report line as one or more lines of at most `width` columns (a
+    word longer than that stays whole): continuation lines are indented
+    two columns more than the line."""
+    if len(line) <= width:
+        return [line]
+    body = line.lstrip(" ")
+    indent = " " * (len(line) - len(body))
+    return textwrap.wrap(
+        body,
+        width=width,
+        initial_indent=indent,
+        subsequent_indent=indent + "  ",
+        break_long_words=False,
+        break_on_hyphens=False,
+    ) or [line]
+
+
+def _section(title, note=None):
+    """The header of a report.txt section (the same for every section and
+    for the appended reports), and its explanation."""
+    return ["", f"=== {title} ==="] + ([f"({note})"] if note else [])
+
+
+def _needs_look(lines):
+    """Whether a package's report lines (_row_lines) mark anything."""
+    return any("CHECK:" in x or "NOTE:" in x for x in lines[1:])
+
+
+def report_text(
+    rows,
+    host=None,
+    spawn=None,
+    shim=None,
+    database=None,
+    runtime_overrides=False,
+    shared=None,
+    broad=(),
+    user_home=(),
+    runtime_dir=(),
+    components=(),
+    launchers=(),
+    included=(),
+):
+    """report.txt: the host, Spawn, Flathub database and runtimeOverrides
+    lines (host_lines, spawn_header, database_lines,
+    runtime_override_lines) and a blank line when there are any, a summary
+    line, a legend, the packages (those with CHECK or NOTE lines, an
+    unsandboxed desktop component or an error first,
+    then the other sandboxed ones, then the unsandboxed ones with their
+    reasons; packages without a GUI entry only as a count, report.json lists
+    them), the summaries and the appended reports (`included`: [(label,
+    text)]). Identical rows (a package listed twice) are shown once."""
+    seen = set()
+    # packages with an unsandboxed desktop component: their own lines say
+    # UNSANDBOXED, and they count as needing a look
+    component_packages = {c["package"] for c in components}
+    look, sandboxed, other, no_gui = [], [], [], []
+    for r in rows:
+        key = json.dumps(r, sort_keys=True)
+        if key in seen:
+            continue
+        seen.add(key)
+        lines = _row_lines(r, spawn, shim)
+        if r["decision"] == "error" or r["package"] in component_packages or _needs_look(lines):
+            look.append((r, lines))
+        elif r["decision"] == "wrapped":
+            sandboxed.append((r, lines))
+        elif r["decision"] == "passthrough" and r["reason"] == "no-gui-entry":
+            no_gui.append((r, lines))
+        else:
+            other.append((r, lines))
+    shown = look + sandboxed + other + no_gui
+    n_wrapped = sum(r["decision"] == "wrapped" for r, _ in shown)
+    n_errors = sum(r["decision"] == "error" for r, _ in shown)
+    n_skipped = len(no_gui)
+    n_other = len(shown) - n_wrapped - n_errors - n_skipped
+    look_wrapped = sum(r["decision"] == "wrapped" for r, _ in look)
+    look_other = len(look) - look_wrapped - n_errors
+    head = host_lines(host)
+    if spawn is not None:
+        head.append(spawn_header(spawn))
+    head += database_lines(database)
+    head += runtime_override_lines(runtime_overrides, rows)
+    if head:
+        head.append("")
+    head += [
+        "Summary: sandboxed {}{}, not sandboxed {}{}, skipped {} (no GUI entry){}".format(
+            n_wrapped,
+            f" ({look_wrapped} need a look)" if look_wrapped else "",
+            n_other,
+            f" ({look_other} need a look)" if look_other else "",
+            n_skipped,
+            f", errors {n_errors}" if n_errors else "",
+        )
+    ]
+    out = head + [""] + list(REPORT_LEGEND)
+    if look:
+        out += _section(
+            "Need a look",
+            "packages with CHECK or NOTE lines, unsandboxed desktop components, and errors",
+        )
+        for _r, lines in look:
+            out += lines
+    if sandboxed:
+        out += _section("Sandboxed")
+        for _r, lines in sandboxed:
+            out += lines
+    if other or no_gui:
+        out += _section("Not sandboxed")
+        for _r, lines in other:
+            out += lines
+        if no_gui:
+            out.append(
+                f"{n_skipped} packages without a GUI entry (passthrough no-gui-entry):"
+                " not listed here, report.json lists them"
+            )
+    # Host theming (security.flatnix.hostTheming, apps.<name>.hostTheming):
+    # one summary instead of a column, since it is on for nearly every app.
+    theming = {True: [], False: []}
+    for r in rows:
+        if not wraps(r):
+            continue
+        for g in r["groups"]:
+            if not g.get("passthrough") and g.get("hostTheming") is not None:
+                theming[bool(g["hostTheming"])].append(g["appId"])
+    if theming[True] or theming[False]:
+        out += _section("Host theming", "read-only host GTK/Qt themes and configuration")
+        for on, label in ((True, "on"), (False, "off")):
+            if theming[on]:
+                out.append("    {:<4}{}".format(label + ":", " ".join(sorted(set(theming[on])))))
+    if shared:
+        out += _section(
+            "CHECK: one app ID for several packages",
+            "they share ~/.var/app/<id> and portal permissions; give one an apps.<name>.appId",
+        )
+        for i, pk in shared.items():
+            out.append("    {!s:<40} {}".format(i, " ".join(pk)))
+    if broad:
+        out += _section(
+            "Broad filesystem grants kept from Flathub", "filesystems=home/host*; informational"
+        )
+        for b in broad:
+            out.append(
+                "    {!s:<40} {!s:<40} {}".format(
+                    b["pname"] or b["package"], b["appId"], " ".join(b["filesystems"])
+                )
+            )
+    for title, note, grants in (
+        (
+            "Writable home grants added by this configuration",
+            "CHECK: shared with unsandboxed programs that use the same paths;"
+            " docs/configuration.md, Sharing data with unsandboxed programs",
+            user_home,
+        ),
+        (
+            "Runtime-directory grants added by this configuration",
+            "CHECK: host sockets the app can connect to; docs/configuration.md, Sharing"
+            " data with unsandboxed programs",
+            runtime_dir,
+        ),
+    ):
+        if not grants:
+            continue
+        out += _section(title, note)
+        for u in grants:
+            out.append(
+                "    {!s:<40} {!s:<40} {}".format(
+                    u["pname"] or u["package"],
+                    u["appId"],
+                    " ".join(f"{x['grant']} ({x['option']})" for x in u["grants"]),
+                )
+            )
+    if components:
+        out += _section(
+            "CHECK: Unsandboxed: desktop components",
+            'package-declared signals; set desktopComponents = "report-only" to sandbox them',
+        )
+        for c in components:
+            out.append(
+                "    {!s:<40} {}".format(
+                    c["owner"]
+                    if c["owner"] == c["package"]
+                    else "{} ({} {})".format(
+                        c["owner"],
+                        "started by launcher entries {} of".format(",".join(c["desktopFiles"]))
+                        if c.get("desktopFiles")
+                        else "in",
+                        c["package"],
+                    ),
+                    "; ".join(c["evidence"]),
+                )
+            )
+    if launchers:
+        out += _section(
+            "Unsandboxed: launcher entries",
+            "configuration glue, or the own commands of an unsandboxed package",
+        )
+        for x in launchers:
+            out.append(
+                "    {!s:<40} {}: {}".format(
+                    ",".join(x["desktopFiles"]), x["reason"], "; ".join(x["evidence"])
+                )
+            )
+    text = "".join(w + "\n" for x in out for w in wrap_line(x))
+    legend = "".join(x + "\n" for x in REPORT_LEGEND) + "\n"
+    for label, txt in included:
+        # another report as it is (already wrapped), without a second legend
+        text += "".join(x + "\n" for x in _section(label))
+        txt = txt.replace(legend, "", 1)
+        text += txt if txt.endswith("\n") or not txt else txt + "\n"
+    return text
 
 
 def cmd_fhs_launchers(argv):
     import argparse
 
-    ap = argparse.ArgumentParser(prog="flatnix-mkprofile fhs-launchers")
+    class Parser(argparse.ArgumentParser):
+        def error(self, message):
+            self.print_usage(sys.stderr)
+            self.exit(EXIT_USAGE, f"{self.prog}: error: {message}\n")
+
+    ap = Parser(prog="flatnix-mkprofile fhs-launchers")
     for a in ("--rootfs", "--init", "--shell", "--out"):
         ap.add_argument(a, required=True)
     ap.add_argument("--given-init")
@@ -1491,12 +1673,50 @@ COMMANDS = {
     "fhs-launchers": cmd_fhs_launchers,
 }
 
+# One line per subcommand (docs/interfaces.md 3).
+USAGE = {
+    "wrap": "flatnix-mkprofile wrap               builder of a wrapper derivation"
+    " ($NIX_ATTRS_JSON_FILE)",
+    "wrap-cli": "flatnix-mkprofile wrap-cli           builder of a cli sandbox wrapper"
+    " ($NIX_ATTRS_JSON_FILE)",
+    "classify": "flatnix-mkprofile classify --attrs ATTRS.json   classification JSON on stdout",
+    "parse-finish-args": "flatnix-mkprofile parse-finish-args [--] ARG...   one context layer"
+    " as JSON; exit 2 on invalid args",
+    "check-profile": "flatnix-mkprofile check-profile [--schema S] PROFILE.json...   exit 1"
+    " if a profile is invalid",
+    "report": "flatnix-mkprofile report             builder of the report derivation"
+    " ($NIX_ATTRS_JSON_FILE)",
+    "cli-report": "flatnix-mkprofile cli-report         builder of the cli report section"
+    " ($NIX_ATTRS_JSON_FILE)",
+    "fhs-launchers": "flatnix-mkprofile fhs-launchers --rootfs R --init I --shell S --out O"
+    " [--given-init G] OUTPUT...",
+}
+
+
+def usage():
+    return "usage:\n{}\n       flatnix-mkprofile --help | --version\n".format(
+        "\n".join("  " + USAGE[c] for c in COMMANDS)
+    )
+
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] in (["-h"], ["--help"]):
+        sys.stdout.write(usage())
+        return 0
+    if argv[:1] == ["--version"]:
+        print(f"flatnix-mkprofile {VERSION}")
+        return 0
     if not argv or argv[0] not in COMMANDS:
-        sys.stderr.write("usage: flatnix-mkprofile {{{}}} ...\n".format(",".join(COMMANDS)))
-        return 125
+        if argv:
+            sys.stderr.write(f"flatnix-mkprofile: unknown subcommand {argv[0]!r}\n")
+        sys.stderr.write(usage())
+        return EXIT_USAGE
+    # `<subcommand> --help` before anything reads $NIX_ATTRS_JSON_FILE
+    # (parse-finish-args takes any argument after `--`)
+    if argv[1:2] in (["-h"], ["--help"]):
+        print("usage: " + USAGE[argv[0]])
+        return 0
     try:
         return COMMANDS[argv[0]](argv[1:])
     except BuildError as e:

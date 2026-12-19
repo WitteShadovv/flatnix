@@ -548,12 +548,49 @@ class Cli(Env):
         self.assertEqual(self.read(".var/app/org.example.Editor/config/editor/a"), "a")
 
     def test_usage_errors(self):
-        self.assertEqual(self.cli().returncode, 2)
-        self.assertEqual(self.cli("-n", "-y", "editor", "x").returncode, 2)
-        self.assertEqual(self.cli("--to", "config/x", "editor", "a", "b").returncode, 2)
+        # a bad command line exits 125 (as flatnix-run and flatnix-shell)
+        for args in (
+            (),
+            ("-n", "-y", "editor", "x"),
+            ("--to", "config/x", "editor", "a", "b"),
+            ("--no-such-option",),
+        ):
+            r = self.cli(*args)
+            self.assertEqual(r.returncode, M.EXIT_USAGE, args)
+            self.assertIn("usage: flatnix-migrate", r.stderr, args)
+            self.assertEqual(r.stdout, "", args)
         r = self.cli("-n", "nothing", self.h("x"))
         self.assertEqual(r.returncode, 1)
         self.assertIn("flatnix-migrate --list", r.stderr)
+
+    def test_help_and_version(self):
+        r = self.cli("--help")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertIn("usage: flatnix-migrate", r.stdout)
+        self.assertIn("125 bad command line", " ".join(r.stdout.split()))
+        r = self.cli("--version")
+        self.assertEqual(
+            (r.returncode, r.stdout, r.stderr), (0, f"flatnix-migrate {M.VERSION}\n", "")
+        )
+
+    def test_no_index(self):
+        """No index file at all: flatnix is not enabled or not activated."""
+        os.unlink(self.index)
+        want = (
+            f"flatnix-migrate: no app index at {self.index}: is security.flatnix enabled"
+            " and the configuration activated?\n"
+        )
+        r = self.cli("--list")
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (1, "", want))
+        r = self.cli("-n", "editor", self.h(".config/editor"))
+        self.assertEqual((r.returncode, r.stderr), (1, want))
+
+    def test_empty_index(self):
+        """An index without apps is not an error."""
+        self.write_index({})
+        r = self.cli("--list")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(r.stdout, f"no flatnix apps found in {self.index}\n")
 
 
 if __name__ == "__main__":

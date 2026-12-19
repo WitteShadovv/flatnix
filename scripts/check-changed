@@ -29,7 +29,8 @@
 #   .pre-commit-config.yaml, scripts/check-changed
 #                                        everything (they change the tools
 #                                        or the checks themselves)
-#   Markdown, licences, the probe's reference captures, dotfiles:
+#   Markdown, licences (LICENSES/, REUSE.toml), the probe's reference
+#   captures, dotfiles:
 #                                        hygiene only
 #   anything else, and any file in a top-level directory this script
 #   does not know (a new component)      everything
@@ -92,7 +93,7 @@ while IFS= read -r f; do
         # below runs (its *.py would otherwise only get py-lint)
         */*)
             case "${f%%/*}" in
-                .github | db | docs | launcher | lib | migrate | modules | scripts | seccomp | tests | zypak) ;;
+                .github | LICENSES | db | docs | launcher | lib | migrate | modules | scripts | seccomp | tests | zypak) ;;
                 *) full "no rule for the directory of $f" ;;
             esac
             ;;
@@ -160,7 +161,7 @@ while IFS= read -r f; do
             known=1
             ;;
         # read by nothing but hygiene (which checks the VM test groups)
-        *.md | LICENSE | seccomp/COPYING.* | tests/probe/reference/* | .gitignore | .gitmessage | .envrc | .secrets.baseline | tests/vm/ci-groups.json)
+        *.md | LICENSE | LICENSES/* | REUSE.toml | seccomp/COPYING.* | tests/probe/reference/* | .gitignore | .gitmessage | .envrc | .secrets.baseline | tests/vm/ci-groups.json)
             known=1
             ;;
     esac

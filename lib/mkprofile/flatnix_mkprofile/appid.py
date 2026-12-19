@@ -548,7 +548,7 @@ def _resolve(
 
     # step 1
     if override_id:
-        found, eol = (override_id, None) if db.has(override_id) else (None, None)
+        found, _eol = (override_id, None) if db.has(override_id) else (None, None)
         res.update(appId=override_id, method="override", matched=found is not None)
         return res
     # step 2

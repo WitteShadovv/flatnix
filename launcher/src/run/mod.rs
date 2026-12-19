@@ -4,10 +4,10 @@
 // LGPL-2.1-or-later; distributed here under GPL-3.0-or-later as permitted
 // by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
 //
-// flatnix-run: assemble and exec the bwrap sandbox for one profile, in the
-// order of Flatpak's flatpak_run_app() (common/flatpak-run.c,
-// Copyright © 2014-2019 Red Hat, Inc) as adapted by
-// docs/architecture.md 6.3 (sections A-P below).
+//! flatnix-run: assemble and exec the bwrap sandbox for one profile, in the
+//! order of Flatpak's flatpak_run_app() (common/flatpak-run.c,
+//! Copyright © 2014-2019 Red Hat, Inc) as adapted by
+//! docs/architecture.md 6.3 (sections A-P below).
 
 pub mod appdata;
 pub mod busconf;
@@ -2850,7 +2850,7 @@ fn path_to_file_uri(p: &[u8]) -> String {
 }
 
 /// Other Nix profiles whose `share/icons` (and, with host theming,
-/// `share/themes`) are exposed under /run/host/profile-share/<n>
+/// `share/themes`) are exposed under `/run/host/profile-share/<n>`
 /// (architecture.md 6.3 K). Returned as real paths, and only when those are
 /// in the store: `~/.nix-profile` is a user-writable link and must not steer
 /// a host directory into sandboxes.
