@@ -643,7 +643,7 @@ def check_gvariant(fails, inputs, n, glib):
     for sig, data, want in cases:
         try:
             got = gvariant.decode(sig, data)
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             got = f"{type(e).__name__}: {e}"
         if got != want:
             fails.append(f"decode({sig}, {data!r}) = {got!r}, want {want!r}")
@@ -671,7 +671,7 @@ def check_gvariant(fails, inputs, n, glib):
             fails.append(f"decode({sig}, {data!r}) accepted malformed data")
         except gvariant.GVariantError:
             pass
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             fails.append(f"decode({sig}, {data!r}) raised {type(e).__name__}")
 
     if glib is not None:
@@ -694,7 +694,7 @@ def check_gvariant(fails, inputs, n, glib):
                 got = gvariant.decode(sig, b)
             except gvariant.GVariantError:
                 got = gvariant.GVariantError
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 fails.append(f"{name}: decode raised {type(e).__name__}: {e} on {b.hex()}")
                 continue
             if want is None or want is gvariant.GVariantError:

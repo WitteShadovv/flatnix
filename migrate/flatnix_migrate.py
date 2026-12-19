@@ -8,6 +8,12 @@
 #
 #   flatnix-migrate [-n | -y] [-f] [--to DEST] APP PATH...
 #   flatnix-migrate --list
+#   flatnix-migrate --help | --version
+#
+# Exit status: 0 when it copied, the user declined, or it was a dry run
+# that found nothing in the way; 1 when it refused or failed (a dry run
+# with files in the way, no app index, an unknown app); 125 for a bad
+# command line (as flatnix-run and flatnix-shell).
 #
 # APP is an app ID or a package or program name of an installed flatnix app,
 # looked up in the store-backed app index (/etc/flatnix/apps.json, the Home
@@ -44,6 +50,9 @@ APP_ID_RE = re.compile(
     r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+\.[A-Za-z_-][A-Za-z0-9_-]*\Z"
 )
 DEFAULT_CONFIG = {"indexes": ["/etc/flatnix/apps.json"], "storeDir": "/nix/store"}
+VERSION = "0.1.0"
+# exit status of a bad command line (as flatnix-run and flatnix-shell)
+EXIT_USAGE = 125
 
 # (environment variable, default below $HOME, directory below ~/.var/app/<id>,
 # the Flatpak filesystem prefix that binds a host subdirectory over it)
@@ -200,14 +209,34 @@ def resolve_app(name, config, home):
         # exists: copy by app ID only (no profile checks)
         warn(f"{name} is not in the flatnix app index; using ~/.var/app/{name} without its profile")
         return App(name)
+    err = no_index_error(config)
+    if err:
+        raise err
     raise MigrateError(
         f"no installed flatnix app is called {name} (by app ID, package or program name);"
         " `flatnix-migrate --list` lists them"
     )
 
 
+def no_index_error(config):
+    """The error when none of the app indexes exists (flatnix not enabled,
+    or the configuration not activated yet), else None. An index that exists
+    but lists no app is not an error."""
+    indexes = config.get("indexes", [])
+    if any(os.path.exists(os.path.realpath(p)) for p in indexes):
+        return None
+    return MigrateError(
+        "no app index at {}: is security.flatnix enabled and the configuration activated?".format(
+            ", ".join(indexes) or "(none configured)"
+        )
+    )
+
+
 def list_apps(config):
     store = config.get("storeDir", "/nix/store")
+    err = no_index_error(config)
+    if err:
+        raise err
     apps = load_apps(config, current_user())
     if not apps:
         print("no flatnix apps found in " + ", ".join(config.get("indexes", [])))
@@ -614,12 +643,23 @@ def print_plan(app, jobs, plans, home):
             print(f"  skipped: {tilde(p, home)}")
 
 
+class ArgParser(argparse.ArgumentParser):
+    """argparse with exit status EXIT_USAGE (not 2) for a bad command line."""
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        self.exit(EXIT_USAGE, f"{self.prog}: error: {message}\n")
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(
+    ap = ArgParser(
         prog="flatnix-migrate",
         description="Copy existing data of an app into its flatnix directory ~/.var/app/<appId>"
         " (copies, never moves; never replaces existing files without --force).",
+        epilog="Exit status: 0 copied, declined or dry run; 1 refused or failed;"
+        " 125 bad command line.",
     )
+    ap.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
     ap.add_argument("--list", action="store_true", help="list the installed flatnix apps")
     ap.add_argument("-n", "--dry-run", action="store_true", help="print the plan only")
     ap.add_argument("-y", "--yes", action="store_true", help="copy without asking")

@@ -286,6 +286,9 @@ zypak and FHS mode add.
   "decision": "wrapped",              // wrapped | passthrough
   "reason": null,                     // passthrough: no-gui-entry | system-component:<marker> | desktop-component | unmatched (defaultPolicy=unsandboxed) | excluded | already-wrapped
                                       //   | user-launcher | fhs-disabled | launcher:<reason of the target> (launcher-only packages, architecture.md 5.1.2)
+                                      // report rows (§5 flatnixReport) also: not-wrapped (left out at eval time; reason: not-a-derivation
+                                      //   | flatnixSkip | already-wrapped | home-manager-path | excluded | builtin-exclude | disabled)
+                                      //   | error (classification failed; reason: the build error)
   "groups": [ {
       "appId": "org.gnome.TextEditor", "method": "metainfo", "source": "flathub",
       "owner": "/nix/store/...-gnome-text-editor-51.0",
@@ -314,7 +317,10 @@ zypak and FHS mode add.
                                        // filtering (report CHECK, docs/security-tradeoffs.md 1.3); null: off
       "userHomeGrants": [],            // writable home grants the configuration added: [{ grant, option }]
       "runtimeDirGrants": [],          // runtime-directory grants the configuration added, host and host-root
-                                       // included: [{ grant, option }]
+                                       // included: [{ grant, option }]. `option` names where the grant came
+                                       // from: "security.flatnix.apps.<key>.<sub>" (NixOS and Home Manager
+                                       // modules), "overrides.<key>.<sub>" or "flatnix.lib.wrapPackage argument
+                                       // <sub>" (library callers), "apps.<key>.<sub>" without an origin
       "overrideDirGrants": [],         // read-write grants and extraBinds that reach $XDG_DATA_HOME/flatnix/overrides
                                        // (report CHECK with runtimeOverrides on, security-tradeoffs.md 4.7)
       "innerSandboxDisabled": [],      // how the profile turns Chromium's own sandbox off: "ELECTRON_DISABLE_SANDBOX=1", "--no-sandbox" (architecture.md 8.3)
@@ -717,6 +723,22 @@ Manager) are derivations with `report.json` and `report.txt`. They list
 every candidate package with its decision, reason, app ID, match method
 and source.
 
+`report.txt` starts with the host, `Spawn:`, Flathub database and
+`runtimeOverrides` lines below (a blank line follows them when there are
+any), then a summary line (`Summary: sandboxed <n>, not sandboxed <n>,
+skipped <n> (no GUI entry)`, with how many need a look and the errors) and
+a legend. The packages follow in three sections: `=== Need a look ===`
+(packages with `CHECK` or `NOTE` lines, unsandboxed desktop components,
+and errors), `=== Sandboxed ===`
+and `=== Not sandboxed ===`. Packages without a GUI entry (`passthrough
+no-gui-entry`) are one count line there; `report.json` lists every package.
+Identical rows are shown once, so the summary counts can be lower than the
+number of entries in `report.json`'s `packages`. Each app of a package is one line (app ID,
+match method, permission source) with its `CHECK` and `NOTE` lines below
+it. Lines longer than 100 columns wrap onto continuation lines indented two
+columns more. Every later section, appended reports included, has a
+`=== <title> ===` header.
+
 Top-level keys of `report.json`:
 
 | key | content | in `report.txt` |
@@ -727,11 +749,11 @@ Top-level keys of `report.json`:
 | `flatpakShim` | `{ active }`: whether the module's `flatpak` shim serves flatnix apps (`flatpakShim.active`), or null | the DynamicLauncher `CHECK` of a group says when the shim is off |
 | `database` | `{ generated, age }`; `age` is `{ generated, days, maxDays, reference, referenceSource, stale }` from the modules, or null | `Flathub database: generated ...` after the `Spawn:` line, then a `CHECK` line when the database is older than `databaseMaxAgeDays` (updates.md §1) |
 | `runtimeOverrides` | `options.runtimeOverrides` of the configuration (security-tradeoffs.md 4.7) | when true: `NOTE: runtimeOverrides is on: ...` after the `Spawn:` and database lines, then a `CHECK` listing the wrapped apps whose manifest `overrideDirGrants` is not empty |
-| `packages` | one entry per candidate package, with its decision, reason and groups. A package whose build fails has `decision: "error"`, the error as `reason` and no groups, except when `broadGrantsCheck` stops it: then it keeps its groups and `classified` holds the decision without the check (`"wrapped"`), and it stays in the lists below | one block per package |
+| `packages` | one entry per candidate package, with its decision, reason and groups. A package whose build fails has `decision: "error"`, the error as `reason` and no groups, except when `broadGrantsCheck` stops it: then it keeps its groups and `classified` holds the decision without the check (`"wrapped"`), and it stays in the lists below | one block per package, in the sections above |
 | `broadGrants` | `[{ package, pname, appId, filesystems }]`: groups of wrapped packages whose manifest `broadGrants` is not empty | `host` and `host-root` are marked `CHECK: not meaningfully sandboxed` (from the group's `hostGrants`, which also has those from other layers), writable whole-home grants `NOTE: write access to your home`, the others `NOTE`; the list is repeated at the end |
 | `userHomeGrants` | `[{ package, pname, appId, grants }]`: writable home grants the configuration added | a `CHECK` section at the end |
 | `runtimeDirGrants` | `[{ package, pname, appId, grants }]`: runtime-directory grants the configuration added | a `CHECK` section at the end |
-| `sharedAppIds` | `{ <appId>: [ package, ... ] }`: app IDs that sandboxed groups of more than one package use without a Flathub match | `CHECK` |
+| `sharedAppIds` | `{ <appId>: [ package, ... ] }`: app IDs that sandboxed groups of more than one package use without a Flathub match | section `CHECK: one app ID for several packages` |
 | `unsandboxedComponents` | `[{ package, owner, evidence, desktopFiles? }]`: what stays unsandboxed because of a package-level signal; `desktopFiles` for a component started by launcher entries of another package | section `CHECK: Unsandboxed: desktop components` |
 | `unsandboxedLaunchers` | `[{ package, desktopFiles, reason, evidence }]`: launcher entries left unsandboxed (entries that start an already wrapped program are not listed) | section `Unsandboxed: launcher entries` |
 | `sections` | `[{ label, report }]`: appended reports | `=== <label> ===` |

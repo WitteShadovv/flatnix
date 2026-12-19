@@ -333,7 +333,7 @@ def realise(
     nx: Any,
     db_path: str,
     max_jobs: int | None,
-    allow: str,
+    _allow: str,
     run: profilecheck.Run | None = None,
 ) -> dict[str, Any]:
     """B1 and B2 on the host, then P1-P4 (docs/app-matrix.md 6). Returns the
@@ -504,7 +504,7 @@ def cmd_run(a: argparse.Namespace, nx: Any) -> int:
             N.run(N.nix("store", "gc"), 1800)
         try:
             return realise(x, roots, nx, db_path, a.max_jobs, plan.get("allowBuild", "repack"))
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             return {"final": R.error(R.new(x), f"host: {e.__class__.__name__}: {e}"[:500])}
 
     jobs = []
@@ -520,7 +520,7 @@ def cmd_run(a: argparse.Namespace, nx: Any) -> int:
         return 0
     job_path = os.path.join(out, "job.json")
     write_json(job_path, {"apps": jobs, "deadline": deadline, "retry": not a.no_retry})
-    lock = open(a.vm_lock, "a") if a.vm_lock else None  # noqa: SIM115
+    lock = open(a.vm_lock, "a") if a.vm_lock else None
     try:
         if lock:
             log(f"waiting for the VM lock {a.vm_lock}")

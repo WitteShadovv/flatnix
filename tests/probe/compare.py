@@ -606,7 +606,7 @@ def harmonise_scrubbing(ra, rb):
     reduced to the same allowlists and counts on both sides, and placeholder
     numbering does not show up as differences."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import scrub  # noqa: E402
+    import scrub
 
     sc = scrub.default_scrubber(subjects=scrub.subjects_of([ra, rb]))
     sc.prepare([ra, rb])

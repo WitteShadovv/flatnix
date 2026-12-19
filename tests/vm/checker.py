@@ -286,7 +286,7 @@ def system_bus_checks(uniques):
 
         gi.require_version("Gio", "2.0")
         from gi.repository import Gio, GLib
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         return {"error": f"import: {e!r}"}
     flags = (
         Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
@@ -393,7 +393,7 @@ def dbus_checks(res, unique=None, doc_add=False, try_own=(), own=()):
 
         gi.require_version("Gio", "2.0")
         from gi.repository import Gio, GLib
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         res["dbus_error"] = f"import: {e!r}"
         return
 
@@ -606,7 +606,7 @@ def main():
         import locale
 
         res["setlocale"] = {"ok": True, "value": locale.setlocale(locale.LC_ALL, "")}
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         res["setlocale"] = {"ok": False, "error": repr(e)}
     try:
         res["nix_store"] = sorted(os.listdir("/nix/store"))

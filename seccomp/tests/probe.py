@@ -291,7 +291,7 @@ def uring_socket(family, type_, proto):
     try:
         sq_entries, cq_entries = struct.unpack_from("II", params, 0)
         # struct io_sqring_offsets and io_cqring_offsets
-        sq_head, sq_tail, sq_mask, _, _, _, sq_array = struct.unpack_from("7I", params, 40)
+        _sq_head, sq_tail, sq_mask, _, _, _, sq_array = struct.unpack_from("7I", params, 40)
         cq_head, cq_tail, cq_mask, _, _, cqes = struct.unpack_from("6I", params, 80)
         prot = mmap.PROT_READ | mmap.PROT_WRITE
         sq = mmap.mmap(fd, sq_array + 4 * sq_entries, mmap.MAP_SHARED, prot, offset=0)

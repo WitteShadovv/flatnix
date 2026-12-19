@@ -99,7 +99,7 @@ class CheckFailed(Exception):
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
+    def redirect_request(self, *_args, **_kwargs):
         return None
 
 
@@ -270,7 +270,7 @@ class SummaryFetcher:
             self.cache.write("flathub/summary.idx.etag", etag)
             self._pending = None
 
-    def get(self, path, cacheable=True):
+    def get(self, path, cacheable=True):  # noqa: ARG002  (scrape.Fetcher.get)
         if path != "summary.idx":
             return self.net.get(FLATHUB + path)
         old = self.cache.read("flathub/summary.idx")
@@ -912,7 +912,7 @@ class Listings:
         except CheckFailed:
             raise
         # zstd, gzip and JSON errors alike
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             raise CheckFailed(f"{BINARY_CACHE}{h}.ls: {type(e).__name__}: {e}") from None
         if not isinstance(root, dict) or root.get("type") not in (
             "directory",
@@ -1409,7 +1409,7 @@ def check_release_line(nd, key, target, aliases):
     }, []
 
 
-def file_candidates(nd, table, key, target, aliases):
+def file_candidates(nd, _table, key, target, aliases):
     pkeys = [k for k, t in aliases["byPname"].items() if t == target]
     attrs = {a for k in pkeys for a in nd.with_pname(k)}
     source = "packages of the same target"
@@ -1838,7 +1838,7 @@ def main(argv=None):
     try:
         entries, sources, fixes = run(args, net)
     # anything: an uncaught exception's exit status 1 would read as "errors found"
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         print(f"check-aliases: {type(e).__name__}: {e}", file=sys.stderr)
         return EXIT_FAILED
     for f in fixes:

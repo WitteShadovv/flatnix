@@ -309,7 +309,7 @@ in
               check("org.gnome.TextEditor" in rep and "hello" in rep, "report lacks text-editor or hello")
               check("no-gui-entry" in rep, "report lacks hello's passthrough reason")
               txt = sh(f"cat {CFG['report']}/report.txt")
-              lines = [ln for ln in txt.splitlines() if "io_uring denied" in ln]
+              lines = [ln for ln in report_entries(txt) if "io_uring denied" in ln]
               check(any("org.gnome.TextEditor" in ln for ln in lines), f"no io_uring NOTE for the TextEditor:\n{lines}")
               check(not any("org.flatnix.swayimg" in ln for ln in lines), f"io_uring NOTE for swayimg:\n{lines}")
               check(any("iouprobe" in ln for ln in lines) or "NOTE: io_uring denied" in txt.split("cli sandboxes", 1)[-1],

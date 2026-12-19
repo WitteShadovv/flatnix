@@ -193,7 +193,7 @@ UNIT_ALLOWED_KEYS = {
     },
 }  # fmt: skip
 # [Socket] addresses; only network ports and abstract sockets are kept
-# (rewrite_unit)
+# (see rewrite_unit)
 UNIT_LISTEN_KEYS = ("ListenStream", "ListenDatagram", "ListenSequentialPacket")
 # StandardInput/Output/Error values that open no file
 UNIT_STDIO_VALUES = {
@@ -967,7 +967,7 @@ class Plan:
         self.foreign_wrappers = set()
         self.swept = []  # [{output, rel, action, reason}]
         # export sanitisation (architecture.md 5.4.1):
-        # [{output, file, action, appId, detail}]
+        # entries {output, file, action, appId, detail}
         self.exports = []
         self.tree_removes = {}  # output -> [rel] (whole subtrees)
         self.unsandboxed_gui = []
@@ -1006,7 +1006,7 @@ class Plan:
         except OSError:
             return []
 
-    def _marker_starts_owner(self, path, owner, root):
+    def _marker_starts_owner(self, path, owner):
         """True if system-component marker file `path` refers to its owner:
         it names one of the owner's store paths, an Exec*= program is one of
         the package's executables, or (portal files) its DBusName= is a D-Bus
@@ -1207,7 +1207,7 @@ class Plan:
                         if m == "share/polkit-1/actions" and not _polkit_has_exec(fp):
                             continue
                         ow = self.owner_of(fp) or SELF
-                        if self._marker_starts_owner(fp, ow, root):
+                        if self._marker_starts_owner(fp, ow):
                             owners.setdefault(ow, True)
                         else:
                             self.ignored_markers.append(os.path.relpath(fp, root))
@@ -1446,7 +1446,7 @@ class Plan:
                     it.kf = KeyFile.load(it.path)
                     ex = it.kf.get("D-BUS Service", "Exec")
                     if ex:
-                        prog, tgt = self.exec_target(parse_exec(ex))
+                        _prog, tgt = self.exec_target(parse_exec(ex))
                         if tgt:
                             it.exec_owner = (
                                 self.owner_of(tgt) if os.path.exists(tgt) else store_root(tgt)
@@ -2412,6 +2412,22 @@ class Plan:
         owner = sorted(o for o in g.owners if o != SELF)[0]
         return parse_drv_name(store_name(owner))[1]
 
+    def option_name(self, key, sub=None):
+        """How errors and the report name `<sub>` of the per-app entry `key`
+        (spec.origin): the module option (security.flatnix.apps.<key>.<sub>),
+        a flatnix.lib function's own argument (wrapPackage argument <sub>),
+        or its `overrides.<key>.<sub>`; `apps.<key>.<sub>` without an origin."""
+        origin = self.spec.get("origin") or {}
+        name = "{}.{}".format(origin.get("apps") or "apps", key)
+        if sub:
+            name += "." + sub
+        direct = origin.get("direct")
+        if direct and key == direct.get("key"):
+            via = direct.get("via") or "flatnix.lib"
+            arg = f"{via} argument {sub}" if sub else f"{via} arguments"
+            return f"{arg} or {name}" if direct.get("alsoOverride") else arg
+        return name
+
     def spawn_access_per_app(self, g):
         """Whether an apps.<key>.spawn of the group is set (the report marks
         only these while Spawn is off, docs/spawn.md 2.4; an explicit `none`
@@ -2426,7 +2442,7 @@ class Plan:
             v = ent.get("spawn")
             if v is not None:
                 if v not in SPAWN_ACCESS:
-                    raise BuildError(f"apps.{key}.spawn: invalid value {v!r}")
+                    raise BuildError(f"{self.option_name(key, 'spawn')}: invalid value {v!r}")
                 return v
         v = (self.spec["profileDefaults"].get("options") or {}).get("spawn")
         if v is not None and v not in SPAWN_ACCESS:
@@ -2809,8 +2825,8 @@ class Plan:
                         parse_finish_args([a])
                     except ContextError as e:
                         raise BuildError(
-                            "apps.{}.permissions ({}): invalid finish-arg {!r}: {}".format(
-                                key, self.pkg["name"], a, e
+                            "{} ({}): invalid finish-arg {!r}: {}".format(
+                                self.option_name(key, "permissions"), self.pkg["name"], a, e
                             )
                         ) from e
                 args = list(perms)
@@ -2821,25 +2837,29 @@ class Plan:
                     layer = parse_finish_args(args)
                     ctx.merge(layer)
                 except ContextError as e:
-                    raise BuildError(f"apps.{key} ({self.pkg['name']}): {e}") from e
+                    raise BuildError(f"{self.option_name(key)} ({self.pkg['name']}): {e}") from e
                 layers.append("module:apps." + key)
-                multiarch.append((f"apps.{key}.permissions", multiarch_layer(layer)))
+                multiarch.append((self.option_name(key, "permissions"), multiarch_layer(layer)))
                 for fs in writable_home_grants(layer):
-                    user_home.setdefault(fs, f"apps.{key}.permissions")
+                    user_home.setdefault(fs, self.option_name(key, "permissions"))
                 for fs in runtime_dir_grants(layer):
-                    runtime_dir.setdefault(fs, f"apps.{key}.permissions")
+                    runtime_dir.setdefault(fs, self.option_name(key, "permissions"))
             for b in ent.get("extraBinds") or []:
                 extra_binds.append(self.check_bind(key, b))
                 src = extra_binds[-1]["src"]
                 if extra_binds[-1]["mode"] == "rw" and (
                     src.startswith("~/") or home_filesystem(src)
                 ):
-                    user_home_binds.append((src, f"apps.{key}.extraBinds"))
+                    user_home_binds.append((src, self.option_name(key, "extraBinds")))
                 if extra_binds[-1]["src"].startswith("$XDG_RUNTIME_DIR"):
-                    runtime_dir_binds.append((extra_binds[-1]["src"], f"apps.{key}.extraBinds"))
+                    runtime_dir_binds.append(
+                        (extra_binds[-1]["src"], self.option_name(key, "extraBinds"))
+                    )
             for n in ent.get("envPassthrough") or []:
                 if not ENV_NAME_RE.match(n):
-                    raise BuildError(f"apps.{key}.envPassthrough: invalid variable name {n!r}")
+                    raise BuildError(
+                        f"{self.option_name(key, 'envPassthrough')}: invalid variable name {n!r}"
+                    )
                 if n not in passthrough_env:
                     passthrough_env.append(n)
         # X11 policy: last layer, over the user's (the profile, the report
@@ -2911,7 +2931,8 @@ class Plan:
             for a in ent.get("acknowledgedBroadGrants") or []:
                 if a not in BROAD_GRANT_ACKS:
                     raise BuildError(
-                        f"apps.{key}.acknowledgedBroadGrants: {a!r} is not a broad filesystem"
+                        f"{self.option_name(key, 'acknowledgedBroadGrants')}: {a!r} is not a"
+                        " broad filesystem"
                         f" grant (one of {', '.join(BROAD_FILESYSTEMS)}, optionally with :ro)"
                     )
                 acked.add(a)
@@ -2963,7 +2984,7 @@ class Plan:
         for name, ent in entries:
             if ent.get(key) is not None:
                 val = ent[key]
-                where = f"apps.{name}.{key}"
+                where = self.option_name(name, key)
                 break
         else:
             where = key
@@ -3194,7 +3215,9 @@ class Plan:
             v = ent.get("chromiumSandbox")
             if v is not None:
                 if v not in CHROMIUM_SANDBOX_MODES:
-                    raise BuildError(f"apps.{key}.chromiumSandbox: invalid value {v!r}")
+                    raise BuildError(
+                        f"{self.option_name(key, 'chromiumSandbox')}: invalid value {v!r}"
+                    )
                 mode = v
                 break
         if mode is None:
@@ -3277,7 +3300,7 @@ class Plan:
         src = b.get("src")
         dest = b.get("dest") or src
         mode = b.get("mode") or "ro"
-        where = "apps.{}.extraBinds ({})".format(key, self.pkg["name"])
+        where = "{} ({})".format(self.option_name(key, "extraBinds"), self.pkg["name"])
         if (
             not isinstance(src, str)
             or not isinstance(dest, str)
@@ -4799,7 +4822,7 @@ class Plan:
                         ]
                         if jpaths:
                             g = root_group[store_root(jpaths[0])]
-                            new = self._rewrite_native_host(g, o, text, jpaths)
+                            new = self._rewrite_native_host(g, o, text)
                             if new is None:
                                 self._sweep_remove(
                                     g,
@@ -4824,7 +4847,7 @@ class Plan:
         g.dropped.append({"kind": "other", "value": rel, "reason": "removed: " + why})
         self.swept.append({"output": o, "file": rel, "action": "removed", "appId": g.app_id})
 
-    def _rewrite_native_host(self, g, o, text, jpaths):
+    def _rewrite_native_host(self, g, o, text):
         """Browser native-messaging host manifest: point "path" at the
         group's wrapper script (runs in the app's sandbox, stdio is kept)."""
         try:
@@ -4900,7 +4923,7 @@ class Plan:
         for key, ent in self.override_entries(g):
             v = ent.get("dynamicLauncher")
             if v not in (None, True, False):
-                raise BuildError(f"apps.{key}.dynamicLauncher: invalid value {v!r}")
+                raise BuildError(f"{self.option_name(key, 'dynamicLauncher')}: invalid value {v!r}")
             on = on or v
         return bool(on)
 
