@@ -1801,6 +1801,37 @@ class EnvAndPaths(unittest.TestCase):
         for off in (g, g | {"dynamicLauncher": False}, g | {"dynamicLauncher": None}):
             self.assertNotIn("DynamicLauncher", "\n".join(_row_lines(row | {"groups": [off]})))
 
+    def test_report_dynamic_launcher_shim_off(self):
+        # docs/security-tradeoffs.md 3.1: while the module's `flatpak` shim
+        # does not serve flatnix apps, the single DynamicLauncher CHECK line
+        # says that the launchers do not start or start a same-ID Flatpak.
+        # One line: vm-background counts the lines that name the portal.
+        from flatnix_mkprofile.cli import _row_lines, dynamic_launcher_check
+
+        base = (
+            "CHECK: DynamicLauncher portal reachable (apps.<name>.dynamicLauncher):"
+            " the app can add launchers to the menu"
+        )
+        ext = (
+            "; the flatpak shim is off: the launchers it installs do not start,"
+            " or start a Flatpak of the same ID (flatpakShim.enable)"
+        )
+        g = {"appId": "org.x.A", "method": "flathub", "source": "flathub", "dynamicLauncher": True}
+        row = {"package": "a-1", "decision": "wrapped", "reason": None, "groups": [g]}
+        lines = [ln for ln in _row_lines(row, None, {"active": False}) if "DynamicLauncher" in ln]
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn(base + ext, lines[0])
+        self.assertEqual(dynamic_launcher_check(g, {"active": False}), base + ext)
+        # the shim serves flatnix apps, or the report does not know: unchanged
+        for shim in ({"active": True}, None, {}):
+            self.assertEqual(dynamic_launcher_check(g, shim), base, shim)
+            text = "\n".join(_row_lines(row, None, shim))
+            self.assertIn(base, text)
+            self.assertNotIn("flatpak shim is off", text)
+        # no opt-in, or a pass-through group: no line, shim off or not
+        for other in (g | {"dynamicLauncher": False}, g | {"passthrough": "excluded"}):
+            self.assertIsNone(dynamic_launcher_check(other, {"active": False}))
+
     def test_report_spawn_off(self):
         # docs/spawn.md 2.4: groups that ask for Spawn get a CHECK when the
         # module has not wired it; nothing when it is on or not asked for.
