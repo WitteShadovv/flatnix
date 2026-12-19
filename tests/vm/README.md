@@ -37,8 +37,12 @@ behaviour described in `docs/architecture.md`, `docs/interfaces.md` and
 | [`vm-background`](#vm-background) | `background.nix` | the `flatpak` shim, Background and DynamicLauncher portals |
 | [`vm-background-flatpak`](#vm-background-flatpak) | `background.nix` | the same next to a system Flatpak |
 | [`vm-userns`](#vm-userns) | `userns.nix` | `apps.<name>.allowUserNamespaces` with Firefox |
+| [`vm-compat`](#vm-compat) | `compat.nix` | `programs.firefox` and its policies, other bubblewrap wrappers |
+| [`vm-compat-lib-disabled`, `vm-compat-lib-none`](#vm-compat-lib-disabled-vm-compat-lib-none) | `compat-lib.nix` | `flatnix.lib.wrapPackage` without the module |
+| [`vm-bench`](#vm-bench) | `bench.nix` | launch latency and memory against unwrapped programs (`scripts/bench`), the file chooser screenshot |
 | [`vm-home-manager-nixos`](#vm-home-manager-nixos) | `home-manager.nix` | Home Manager as a NixOS module |
 | [`vm-home-manager-standalone`](#vm-home-manager-standalone) | `home-manager.nix` | standalone Home Manager, Spawn and the shim there |
+| [`vm-app-matrix`](#vm-app-matrix) | `../apps/vm.nix` | the app matrix's harness on fixture apps, one per verdict |
 
 [Not covered](#not-covered) lists what no VM test exercises.
 
@@ -58,7 +62,9 @@ in `users.users.alice.packages` gets the strict profile, the synthesized
 `org.flatnix.swayimg` ID and a hidden alias. The `--print-bwrap-args` output
 of both profiles goes through a full bwrap option parser (argument counts
 for every bwrap 0.13 option; unknown options fail) and `check_bwrap_argv`
-(I3-I6): seccomp, `--unshare-user --disable-userns`, `/.flatpak-info` as
+(I3-I6): seccomp (Flatpak's filter through `--seccomp`, or with
+`hardening.ioUring = "deny"` it and the stacked filter through two
+`--add-seccomp-fd`), `--unshare-user --disable-userns`, `/.flatpak-info` as
 `--perms 0600 --file` + `--ro-bind-data`, two `--lock-file`, the instance
 dir only as `--ro-bind`, `--remount-ro /` as the last mount operation (only
 `--setenv` follows), exact `FLATPAK_ID`; no bind (including `--bind-fd`)
@@ -75,7 +81,13 @@ with `/run/host/root/nix` hidden; the strict profile must `--unshare-net`
 and `--tmpfs $HOME`. Also checks `/etc/flatnix/host.json` (roots only from
 §6.4 host paths or `extraHostClosureRoots`, which the test sets and which
 must be listed; closure files equal `nix-store -qR`) and
-`system.build.flatnixReport`.
+`system.build.flatnixReport`. `hardening.ioUring = "deny"`
+([security-tradeoffs.md 1.5](../../docs/security-tradeoffs/01-kernel-surface.md#15-io_uring-hardeningiouring))
+is set for `gnome-text-editor` (its dry run stacks the second filter,
+`swayimg`'s does not) and for a CLI sandbox that runs
+`seccomp/tests/probe.py`: it starts under both filters, io_uring returns
+`ENOSYS` and `socket(AF_ALG)` is still refused; the report has the
+`NOTE` for both and not for `swayimg`.
 
 Escape and integration regressions: a GUI package's user unit with an inline
 `/bin/sh -c` command and a `default.target.wants` link does not run at
@@ -258,8 +270,10 @@ control then starts it by talking to the name); it is accepted after the
 owner leaves, for a service file of its own (its `Exec` runs the launcher
 with its profile), while its own first instance owns the name, and for
 `match.source = flathub` or `match.method = override` copies of the
-profile. When the bus cannot be asked, the check is skipped (fails open;
-pinned).
+profile. With no session bus to connect to, the check is skipped and the
+launch goes on without a session bus (pinned: the app's environment has no
+`DBUS_SESSION_BUS_ADDRESS` and its `/.flatpak-info` no
+`session-bus-proxy`).
 
 A user override granting `xdg-run/.flatnix` is refused with a warning, the
 dry run passes `check_bwrap_argv` (which refuses any source or destination
@@ -312,6 +326,19 @@ context was created and exactly one new `.flatpak/wl` socket appeared.
 
 Control: the same profile with `waylandSecurityContext = "off"` (raw socket)
 sees exactly the host's globals.
+
+`allowUserNamespaces` on a compositor without the security context
+(headless cage next to sway, checked to offer no
+`wp_security_context_manager_v1`): the profile with
+`options.userNamespaces` (its dry run uses the `nsnomount` filter) and
+`waylandSecurityContext = "auto"` starts on the raw socket, sees exactly
+the globals cage offers the host, and prints `flatnix-run[<app ID>]:
+warning: allowUserNamespaces: the compositor has no Wayland security context; a
+compromised app can hide or forge its app ID ...` exactly once, next to
+the privileged-globals warning, also without `FLATNIX_DEBUG`. No such
+warning for the same profile without `userNamespaces`, with `"off"`, or
+under sway (context created, privileged globals hidden); with `"require"`
+the launch fails with "does not support wp_security_context_manager_v1".
 
 A sandboxed window (`weston-flower`) shows up in sway's IPC tree with
 `sandbox_engine = org.flatpak`, `sandbox_app_id` = the app ID and
@@ -380,6 +407,24 @@ The strict profile sees none of `$XDG_RUNTIME_DIR/pulse`,
 `/run/flatpak/pulse`, `pipewire-0`, `pipewire-0-manager`, has no
 `PULSE_SERVER`, and `pactl info` fails, also with `PULSE_SERVER` naming the
 host socket.
+
+PulseAudio and app identity (docs/apps.md "Firefox-based browsers", Cost
+2): two apps with `allowUserNamespaces` and `--socket=pulseaudio`, one with
+`--device=all` and one with `--device=dri`, run `pulseprobe.py` in three
+roots each: the sandbox's own (`genuine`), a chroot under
+`$XDG_RUNTIME_DIR` without `.flatpak-info` (`hidden`) and one with a forged
+file claiming `org.flatnix.Forged` and `devices=all` (`forged`), built with
+`unshare` and `chroot` only. The app without the option runs `genuine` and
+`claim` (the client sets `media.category=Manager` itself). For each, the
+host reads the PipeWire client with `pw-dump` while the probe holds the
+connection: `genuine` is `pipewire.access = "flatpak"` with the real app
+ID, with `media.category = "Manager"` only for `devices=all` and `claim`;
+`hidden` is `unrestricted` with no app ID; `forged` is `flatpak` with the
+forged ID and `Manager`. Muting the null sink (`SET_SINK_MUTE`) works for
+every `Manager` and `unrestricted` client and is refused (`PA_ERR_ACCESS`,
+sink still unmuted) for a genuine client without `devices=all`. A record
+stream from the sink's monitor delivers audio in every case. The app
+without the option cannot create the user namespace (`EPERM`).
 
 X11: a standalone Xwayland on `:5` under sway, started with `-auth` (the
 host's own `xdpyinfo` fails without the cookie and with only foreign
@@ -870,11 +915,21 @@ with cookie authentication under headless sway. Test apps built with
 its profile and `/.flatpak-info` and the `policy:x11=wayland-preferred`
 layer; inside there is no `DISPLAY`, `/tmp/.X11-unix` is empty and
 `xdpyinfo` fails while the Wayland socket exists, and with `WAYLAND_DISPLAY`
-naming no socket it gets X11 (fallback). `xo` (`x11` only) keeps X11
+naming no socket it gets X11 (fallback). Sway listens on `wayland-1`; the
+launcher keeps that X11 grant and warns `WAYLAND_DISPLAY=… names no
+socket, but wayland-1 is live, so the app gets X11 instead of Wayland`,
+with the `systemctl --user import-environment WAYLAND_DISPLAY` advice.
+With `WAYLAND_DISPLAY` removed from the launch environment (`env -u`) `wx`
+also gets X11, and the launcher warns once that a Wayland compositor is
+running (`wayland-1`) but `WAYLAND_DISPLAY` is not set. No warning for the
+normal launch with `WAYLAND_DISPLAY` set, for `x11 = "flatpak"` (debug
+line `live-wayland=unchecked`), for `xo` (X11 declared, not a fallback),
+or with `XDG_SESSION_TYPE=x11` (a nested compositor: the message is in the
+debug log only). `xo` (`x11` only) keeps X11
 (`xdpyinfo` works). `apps.<n>.x11 = "flatpak"` keeps raw `x11` next to
 `wayland`; `apps.<n>.x11 = "deny"` gives no X11 on either session.
 `/.flatpak-info` `sockets=` equals the profile for each. `FLATNIX_DEBUG=1`
-logs `x11: policy=… has-wayland=… allowed=…`.
+logs `x11: policy=… has-wayland=… allowed=… live-wayland=…`.
 
 `condwl` (`--socket-if=wayland:has-wayland` + `x11`) counts as a Wayland
 app: `fallback-x11;if:wayland:has-wayland`, no X11 but the Wayland socket on
@@ -939,6 +994,13 @@ the same cookie file; `denynet` and `denyhome` (`x11 = "deny"`, network,
 `127.0.0.1:6006`; `denyhome` reads the cookie and `xdpyinfo -display
 127.0.0.1:6` works, `denynet` is refused by the X server; only `denyhome`
 has `CHECK: X11 withheld, but network + home access` in the report.
+The launcher warns at start: no warning while nothing listens on ports
+6000-6063 (`:5` has `-nolisten tcp`); with `:6` up, `denynet` and
+`denyhome` get "an X server listens on TCP … :6006 (display :6)" and
+`x11net` (X11 granted) and `x11` (no network) get nothing. A bare python
+listener on `127.0.0.1:6040` gets the softer "a service listens on TCP …;
+if it is an X server" wording, and the strong one with
+`DISPLAY=localhost:40` (as `ssh -X` sets it). Once it stops, no warning.
 
 ### `vm-landlock-unavailable`
 
@@ -969,7 +1031,10 @@ profile plus network, pulseaudio, `devel`, `~/spawnrw`, `~/spawnshared:ro`,
 `spawn = "sandbox"`.
 
 Checks: a host process gets "only works in a flatpak"; an app with the
-default `spawn = none` gets `SpawnExited` 125; a `SANDBOX\|NO_NETWORK`
+default `spawn = none` gets the proxy's own `AccessDenied` for `Spawn` and
+`SpawnSignal` (no pid, no sub-sandbox record) while the portal's `version`
+property stays readable and the proxy lets `CreateUpdateMonitor` through, and the `spawn = sandbox`
+app's `SpawnSignal` reaches flatpak-portal; a `SANDBOX\|NO_NETWORK`
 sub-sandbox has its own instance with `sandbox=true` and no `instance-path`,
 only `lo`, an empty `$HOME`, no `~/.var/app`, granted dirs,
 `/run/flatpak/doc`, bus socket or `WAYLAND_DISPLAY`, seccomp mode 2 with
@@ -1227,6 +1292,81 @@ The control run (the same firefox with the control profile): content
 processes in the main process's namespaces and root, still `Seccomp_filters`
 2. Gecko does not create a pid namespace (logged).
 
+The PipeWire layer (`nix-userns:pipewire`), with PipeWire running in
+alice's session: the test adds three Flathub-style entries to its own copy
+of the database (`security.flatnix.database`), and three generic test
+apps take them through `apps.<name>.appId`. `io.example.PwUsernsOn`
+grants `xdg-run/pipewire-0:ro` and `xdg-run/pipewire-0-manager`, the
+other two `xdg-run/pipewire-0`. With `allowUserNamespaces` the profile has
+the layer, `!xdg-run/pipewire-0` and `!xdg-run/pipewire-0-manager`, and
+`match.dropped` entries for them, the manifest's `userNamespacesWithheld`
+lists both, and inside there is no `$XDG_RUNTIME_DIR/pipewire-0` and
+`pw-cli info 0` reaches nothing. Without the option the socket is there and
+`pw-cli info 0` works. With the option and
+`apps.<name>.permissions = [ "--filesystem=xdg-run/pipewire-0:ro" ]` the
+user's layer follows the generated one, the socket is back, the identity
+grants list it, and `pw-cli info 0` works through the read-only bind.
+`pipewire-0-manager` is never visible.
+
+### `vm-compat`
+
+File: `compat.nix`.
+
+Other modules and sandboxes. `programs.firefox`: its `finalPackage` is the
+wrapper of `org.mozilla.firefox`. Its policies
+(`/etc/firefox/policies/policies.json`, a marker preference) are not in the
+sandbox without an `extraBinds` entry (control profile: no file, and the
+headless browser has no marker preference over Marionette). Firefox reads
+its system configuration from `/app/etc` when it sees `/.flatpak-info`: a
+bind at `/etc/firefox` makes the file readable, but the policies stay
+inactive.
+With this entry the file is readable there and the preference is applied
+and locked:
+`apps.firefox.extraBinds = [ { src = "/etc/firefox"; dest = "/app/etc/firefox"; mode = "ro"; } ]`.
+
+A nixpak-style package (a desktop entry and a `bin/` script that starts
+bwrap) is still wrapped: its `bin/` is a flatnix wrapper, its own script
+runs in flatnix's sandbox, its own bwrap fails to set up its namespaces
+there (the inner program never runs), and the report has the `CHECK`. A
+second copy with `apps.<name>.enable = false` is left alone: its own script
+runs on the host and starts its own sandbox (no `/.flatpak-info`, its tmpfs
+home: alice's `~/.ssh`, which the host has, is not there), and the report
+lists it as not wrapped.
+A `buildFHSEnv` sandbox (nix-bwrapper's shape)
+runs in FHS mode in flatnix's sandbox, and the report lists its dropped
+bubblewrap option.
+
+### `vm-compat-lib-disabled`, `vm-compat-lib-none`
+
+File: `compat-lib.nix`.
+
+`flatnix.lib.wrapPackage` without the module (imported with
+`enable = false`, or not imported). The wrapper of the matched test app
+runs sandboxed (`/.flatpak-info`, seccomp, closure-only store, no home, the
+checks of `vm-sandbox`), and the document portal grants a document to
+exactly its app ID. The host closures come from `nix-store` (there is no
+`/etc/flatnix/host.json`), there is no Spawn portal and no `flatpak` shim,
+and only the disabled module warns about what it leaves out.
+
+### `vm-bench`
+
+File: `bench.nix` (helper: `benchprobe.py`).
+
+Launch overhead for [performance.md](../../docs/performance.md) of three
+wrapped apps (gnome-text-editor, evince, qalculate-qt) against their
+unwrapped programs. Time to exec inside the sandbox, warm and cold (the
+launcher's cache removed and the guest's page cache dropped), with the
+`FLATNIX_DEBUG=1` timestamps of the D-Bus proxy start and of the exec of
+bwrap. Time to the first window (sway's `window` event). VmRSS and PSS of
+the launcher, `xdg-dbus-proxy` and bwrap while the window is up. The test
+writes `bench.json` and a screenshot of the wrapped Text Editor with the
+portal's file chooser open to its output. Its checks are loose bounds: a
+warm launch under 5 s, a launcher under 64 MiB, a running proxy, and a
+file chooser window from the portal.
+
+It is an on-demand test (`ondemand` in `ci-groups.json`): no CI group runs
+it. `just bench`, `just test vm-bench` or `just ci-vm vm-bench` do.
+
 ### `vm-home-manager-nixos`
 
 File: `home-manager.nix` (`mode = "nixos"`).
@@ -1279,7 +1419,7 @@ manager's `PATH`, which finds the shim).
 | File | Purpose |
 |---|---|
 | `default.nix` | `{ pkgs, self, packages ? self.packages.<sys>, flatnixModule ? self.nixosModules.flatnix, preconditionsOnly ? false, home-manager ? null, flatnixHomeModule ? self.homeManagerModules.flatnix }` gives an attribute set of the tests above (`vm-home-manager-*` only with `home-manager`) |
-| `ci-groups.json` | the CI groups of the VM tests, the packages CI builds first, and aliases ([`CONTRIBUTING.md`](../../CONTRIBUTING.md#vm-test-groups)) |
+| `ci-groups.json` | the CI groups of the VM tests, the on-demand VM tests, the packages CI builds first, and aliases ([`CONTRIBUTING.md`](../../CONTRIBUTING.md#vm-test-groups)) |
 | `common.nix` | the test apps; the session module (user `alice` with linger, `vmtest-sway`, `vmtest-session.target`, `vmtest-hostsecret`, `vmtest-listener`, portals); and `CFG` for the test script |
 | `testapp.nix` | builds a fake GUI app with `bin/<pname>-check` (`checker.py`), `bin/<pname>-probe` (the static probe of `tests/probe`, inside the app's closure) and `bin/<pname>-service` (`service.py`), plus a desktop file and optionally a D-Bus service or metainfo |
 | `checker.py` | in-sandbox JSON report: environment, `/.flatpak-info`, full `/nix/store` listing, paths, writes, `unshare`, network, file arguments, D-Bus `ListNames`, `Documents.Lookup`, `Ping`s (`--unique` adds a host unique name), `BecomeMonitor`, `UpdateActivationEnvironment`, `RequestName` (`--try-own`, `--own` keeps one), `--doc-add` (`Documents.Add`), `--system-bus` (the system bus through its address and its well-known path), `--connect` (unix sockets); `--hold-file` keeps the sandbox alive for host-side inspection |
@@ -1290,6 +1430,7 @@ manager's `PATH`, which finds the shim).
 | `listener.py` | a TCP and abstract-socket listener in the host network namespace |
 | `a11ycheck.py` | `vm-sockets`: a JSON report of what an accessibility bus allows (inside: the proxied `$AT_SPI_BUS_ADDRESS`; host control: the real bus), and a host owner of a name on that bus |
 | `sharedconn.py` | `vm-sockets`: a host owner of several of a desktop shell's names on one session-bus connection, answering a method on each of its objects |
+| `pulseprobe.py` | `vm-sockets`: connects to the PulseAudio socket from the sandbox's root, a chroot without `.flatpak-info` or one with a forged file, speaks the minimal native protocol (AUTH, SET_CLIENT_NAME, SET_SINK_MUTE, a record stream) and prints a JSON report, then holds the connection for host-side inspection |
 | `hostcheck.py` | host-side helpers: fcntl lock test, store roots of icon-farm symlink targets, store roots of `realpath`, store roots of every symlink hop |
 | `helpers.py` | the test-script prelude: session start-up plus host control run, wrapper and profile parsing, and the shared assertions |
 | `stub-module.nix` | an option-only stand-in for `modules/nixos.nix`, to evaluate the tests and run their session preconditions without the real module. With it, nothing is sandboxed |
@@ -1323,7 +1464,9 @@ nix build -L "path:$PWD#checks.x86_64-linux.vm-sandbox"
 ```
 
 In the dev shell, `just test <name>` runs one test, `just test-group
-<group>` one CI group, and `just test-all` all of them.
+<group>` one CI group, and `just test-all` all of them. Without KVM,
+`just ci-vm <name-or-group> [branch]` runs them on GitHub Actions on a
+pushed branch (CONTRIBUTING.md, "Running a VM test on GitHub").
 
 A passed test is a store path, so neither CI nor `just test` runs it again
 until its inputs change, and a flaky test can hide behind one cached pass.
@@ -1423,7 +1566,8 @@ nix build -L --impure --expr '
 
 Every test above runs against the module and launcher in this tree, with
 no instrumented copies. CI (`.github/workflows/ci.yml`) runs them in the
-groups of `ci-groups.json` against nixos-unstable and nixos-26.11, and
+groups of `ci-groups.json` against nixos-unstable and nixos-26.11
+(nixos-unstable only in pull requests into `development`), and
 `just hygiene` checks that every `vm-*` check is in exactly one group
 ([CONTRIBUTING.md](../../CONTRIBUTING.md#ci)).
 
@@ -1455,6 +1599,24 @@ What the tests established beyond their assertions:
   sub-sandbox check fails with "requires a working D-Bus session bus and
   flatpak-portal service". The [Steam checklist](#steam-manual-checklist)
   lists what the test cannot cover.
+
+### `vm-app-matrix`
+
+File: `tests/apps/vm.nix`.
+
+The self-test of the app matrix ([`docs/app-matrix.md`](../../docs/app-matrix.md)),
+which tests Flathub's most installed apps one after another in this VM.
+Nine fixture apps, wrapped with `security.flatnix.wrapPackage` and matched
+to a Flathub entry by their metainfo, go through the matrix's own steps
+(`tests/apps/matrix.py`), and each must get the verdict it was built for:
+PASS on Wayland and through Xwayland, WARN for stderr signatures and for a
+D-Bus call the proxy hides, FAIL for a crash (also on its retry in a
+freshly booted VM), an exit before a window, no window, a blank window,
+and an app that needs X11 its profile does not grant (the control run
+without flatnix passes, so the cause is `flatnix`). Every app's sandbox is
+checked from `/proc` on the way: `/.flatpak-info`, seccomp,
+`no_new_privs`, capabilities, namespaces, home canaries, the proxied
+session bus and the security-context Wayland socket.
 
 ## Not covered
 
@@ -1516,3 +1678,13 @@ sandboxed Steam, check these on a real machine with
 8. A game with the launch option `gamescope -- %command%` opens inside
    gamescope's window (docs/spawn.md §5.12 B). This needs Steam's
    `shared=network`, which Flathub grants.
+9. A library under your home that no unsandboxed Steam uses works
+   through a grant of its folder only, for example `apps.steam.permissions =
+   [ "--filesystem=~/.local/share/Steam/steamapps" ]`, without granting
+   the host's whole `~/.local/share/Steam`. The sandboxed Steam installs
+   Proton and the Steam Linux Runtime into that library, so do not test
+   this with a library an unsandboxed Steam still uses
+   (docs/security-tradeoffs.md 7.2).
+10. Steam and a game still work with
+    `apps.steam.permissions = [ "--disallow=devel" ]`. Untested: until this
+    passes, the documentation does not recommend removing `devel`.

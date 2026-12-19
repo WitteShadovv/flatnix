@@ -16,7 +16,8 @@ system := `nix eval --impure --raw --expr builtins.currentSystem`
 
 # Every VM test (checks.<system>.<name>; tests/vm/README.md), from the CI
 # groups in tests/vm/ci-groups.json (`just hygiene` checks that each VM test
-# is in exactly one). nixos-basic is an alias of vm-sandbox and not repeated.
+# is in exactly one, or under `ondemand`). nixos-basic is an alias of
+# vm-sandbox and not repeated; the on-demand tests (vm-bench) are left out.
 vm_tests := `jq -r '[.groups[].tests[]] | join(" ")' tests/vm/ci-groups.json`
 
 [private]
@@ -36,12 +37,20 @@ lint: nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene
 
 # The file checks of .pre-commit-config.yaml that need no hook environment
 # (CI does not run pre-commit): trailing whitespace and final newline (not in
-# verbatim data), JSON and TOML syntax, shebang <-> executable bit.
+# verbatim data), JSON and TOML syntax, shebang <-> executable bit. And
+# `reuse lint`: every file has a copyright and licence (its header or
+# REUSE.toml), and every licence has its text in LICENSES/. And every
+# citation of the documentation in the code (`architecture.md 6.4`, or a
+# title: `"D-Bus proxy" in docs/architecture.md`) names an existing heading.
+# And the links between the files, and the changelog fragments.
 hygiene:
     #!/usr/bin/env bash
     set -euo pipefail
-    verbatim='^((lib/tests/fixtures/)?db/[^/]+\.json|tests/probe/reference/.*|LICENSE|seccomp/COPYING\..*|flake\.lock|launcher/Cargo\.lock|launcher/fuzz/seeds/.*|db/tests/fixtures/.*)$'
+    verbatim='^((lib/tests/fixtures/)?db/[^/]+\.json|tests/probe/reference/.*|LICENSE|LICENSES/.*|seccomp/COPYING\..*|flake\.lock|launcher/Cargo\.lock|launcher/fuzz/seeds/.*|db/tests/fixtures/.*)$'
     rc=0
+    reuse lint --lines || rc=1
+    python3 -I scripts/check-doc-citations.py --self-test || rc=1
+    {{ files }} '*.nix' '*.rs' '*.py' ':!scripts/check-doc-citations.py' | xargs -r python3 -I scripts/check-doc-citations.py || rc=1
     while IFS= read -r f; do
         [ -f "$f" ] && [ ! -L "$f" ] || continue
         grep -qI . "$f" || continue # binary or empty
@@ -55,13 +64,14 @@ hygiene:
     done < <({{ files }})
     {{ files }} '*.json' | xargs -r python3 -I -c 'import json, sys; [json.load(open(f)) for f in sys.argv[1:]]' || rc=1
     {{ files }} '*.toml' | xargs -r python3 -I -c 'import sys, tomllib; [tomllib.load(open(f, "rb")) for f in sys.argv[1:]]' || rc=1
-    # every VM test (checks.*.vm-*) is in exactly one CI group, and the
-    # groups name nothing else (tests/vm/ci-groups.json, tests/vm/README.md)
+    # every VM test (checks.*.vm-*) is in exactly one CI group or under
+    # `ondemand`, and the two name nothing else (tests/vm/ci-groups.json, tests/vm/README.md)
     groups=tests/vm/ci-groups.json
     vm=$(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | jq -r '.[] | select(startswith("vm-"))' | sort)
-    grouped=$(jq -r '.groups[].tests[]' "$groups" | sort)
+    # the on-demand VM tests (vm-bench) are in no group and run only when asked
+    grouped=$(jq -r '.groups[].tests[], (.ondemand | keys[])' "$groups" | sort)
     if dup=$(uniq -d <<< "$grouped") && [ -n "$dup" ]; then
-        echo "$groups: in more than one group:" $dup; rc=1
+        echo "$groups: in more than one group, or in a group and ondemand:" $dup; rc=1
     fi
     if [ "$vm" != "$(sort -u <<< "$grouped")" ]; then
         echo "$groups: the groups differ from the VM tests (< tests/vm, > groups):"
@@ -91,6 +101,14 @@ hygiene:
     for a in $(jq -r 'to_entries[] | select(.value != true) | .key' <<< "$same"); do
         echo "$groups: alias $a is not the same derivation as $(jq -r --arg a "$a" '.[$a]' <<< "$aliases")"; rc=1
     done
+    # test systems take the flake's package set (tests/shared-pkgs.nix): a
+    # nixosSystem with its own nixpkgs.hostPlatform (or system, localSystem,
+    # ...) evaluates every package it uses again (CONTRIBUTING.md,
+    # "Evaluation cost")
+    if own=$({{ files }} 'tests/*.nix' | xargs -r grep -nE 'nixpkgs\.(hostPlatform|buildPlatform|localSystem|crossSystem|system)([^A-Za-z]|$)|(hostPlatform|buildPlatform|localSystem|crossSystem) *=' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#') && [ -n "$own" ]; then
+        echo "a test system with a nixpkgs of its own (use tests/shared-pkgs.nix):"
+        echo "$own"; rc=1
+    fi
     # scripts/ci-docs-only lets a pull request that changes only Markdown
     # skip the builds and VM tests: nothing may read a .md file or anything
     # under docs/ but docs/examples (Nix paths, include_str!, file reads)
@@ -101,6 +119,12 @@ hygiene:
         echo "documentation read by a build or test (scripts/ci-docs-only would skip it):"
         echo "$readers"; rc=1
     fi
+    # relative links and their anchors, repository paths with an anchor and
+    # the section numbers cited from docs/security-tradeoffs.md resolve
+    # (scripts/check-md-links.py); changelog.d/ holds only well-formed
+    # fragments (scripts/changelog.py, CONTRIBUTING.md "Changelog")
+    python3 -I scripts/check-md-links.py || rc=1
+    python3 -I scripts/changelog.py check || rc=1
     exit $rc
 
 nix-lint:
@@ -116,20 +140,33 @@ nix-lint:
     fi
     exit $rc
 
+# Every Python file: *.py and anything with a python shebang (scripts/bench).
 # scripts/lint-regex-anchors.py: no `^...$` validators (`$` also matches
 # before a trailing newline); the test tooling under tests/ is exempt.
 py-lint:
-    {{ files }} '*.py' | xargs -r ruff format --check
-    {{ files }} '*.py' | xargs -r ruff check
-    {{ files }} '*.py' ':!tests/' | xargs -r python3 -I scripts/lint-regex-anchors.py
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mapfile -t all < <({{ files }} ':!*.json')
+    mapfile -t py < <({ {{ files }} '*.py'
+      for f in "${all[@]}"; do
+        if [ -f "$f" ] && head -n 1 "$f" | grep -qE '^#!.*python'; then echo "$f"; fi
+      done; } | sort -u)
+    [ "${#py[@]}" -gt 0 ] || exit 0
+    ruff format --check "${py[@]}"
+    ruff check "${py[@]}"
+    mapfile -t own < <(printf '%s\n' "${py[@]}" | grep -v '^tests/' || true)
+    [ "${#own[@]}" -eq 0 ] || python3 -I scripts/lint-regex-anchors.py "${own[@]}"
 
-# The fuzz crate (launcher/fuzz) builds with every target, the GLib
+# The fuzz crate (launcher/fuzz) gets clippy with every target, the GLib
 # differentials included (glib and pkg-config come with the dev shell).
+# rustdoc: the private items too, and its warnings (broken links, stray
+# HTML) are errors.
 rs-lint:
     cargo fmt --manifest-path launcher/Cargo.toml --all -- --check
     cargo fmt --manifest-path launcher/fuzz/Cargo.toml --all -- --check
     cargo clippy --manifest-path launcher/Cargo.toml --all-targets --all-features -- -D warnings
-    cargo check --manifest-path launcher/fuzz/Cargo.toml --all-targets --features glib
+    cargo clippy --manifest-path launcher/fuzz/Cargo.toml --all-targets --features glib -- -D warnings
+    RUSTDOCFLAGS='-D warnings' cargo doc --manifest-path launcher/Cargo.toml --no-deps --document-private-items --all-features
 
 # seccomp/src/flatpak-syscalls-private.h is a verbatim copy of Flatpak's.
 c-lint:
@@ -151,11 +188,20 @@ actions-lint:
 
 # The example profiles against the launcher's JSON schema.
 json-lint:
-    check-jsonschema --check-metaschema launcher/profile.schema.json
+    check-jsonschema --check-metaschema launcher/profile.schema.json tests/apps/*.schema.json
     check-jsonschema --schemafile launcher/profile.schema.json docs/examples/*.profile.json
+    for s in popular apps plan result; do check-jsonschema --schemafile tests/apps/$s.schema.json tests/apps/testdata/examples/$s.json; done
+    check-jsonschema --schemafile tests/apps/popular.schema.json tests/apps/popular.json
+    check-jsonschema --schemafile tests/apps/apps.schema.json tests/apps/apps.json
+    scripts/app-matrix plan --check
+
+# e.g. `just changelog --dry-run` (prints the result, changes nothing).
+# Before a release: fold the changelog fragments (changelog.d/) into the [Unreleased] section of CHANGELOG.md and delete them.
+changelog *args:
+    python3 -I scripts/changelog.py assemble {{ args }}
 
 # Lint, run the unit tests, then evaluate every output of the flake (no VM tests built).
-check: lint unit flake-eval
+check: lint unit flake-eval-all
 
 # The pre-push hook: scripts/check-changed picks the recipes from the files
 # changed since the merge base with origin/development (FLATNIX_FULL_CHECK=1:
@@ -164,12 +210,24 @@ check: lint unit flake-eval
 check-changed:
     scripts/check-changed
 
-# Every output of the flake evaluates (nothing is built).
+# Every output of the flake but the VM tests evaluates (nothing is built):
+# a quicker look than flake-eval-all.
 flake-eval:
-    nix flake check --no-build
+    scripts/flake-eval
+
+# Every output of the flake evaluates, the VM tests too (nothing is built),
+# in a few smaller processes instead of one `nix flake check --no-build`
+# (CONTRIBUTING.md, "Evaluation cost"). `check`, the pre-push hook and CI
+# run this.
+flake-eval-all:
+    scripts/flake-eval --all
 
 # Unit tests that need neither a VM nor Flatpak.
-unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate
+unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps unit-bench unit-scripts
+
+# The link checker and the changelog fragment tool (scripts/tests).
+unit-scripts:
+    python3 -I -B scripts/tests/test_doc_tools.py
 
 # The launcher's tests (the dry-run launches of
 # launcher/tests/run_refusals_cli.rs need real seccomp filters), and the fuzz
@@ -190,16 +248,28 @@ unit-lib:
     python3 -I -B lib/tests/test_pathchars.py lib/mkprofile --require-glib
     python3 -I -B lib/tests/test_builder_negatives.py lib/mkprofile tests/fixtures/flatpak-vectors.json
 
+# The app matrix's planner, parsers, verdicts and comparison, on recorded
+# inputs (tests/apps/README.md; no network, no Nix, no VM).
+unit-apps:
+    python3 -I -B tests/apps/test_appmatrix.py
+
+# vm-bench's parser of the launcher's debug output (vm-bench itself runs
+# only on demand; tests/vm/README.md).
+unit-bench:
+    python3 -I -B tests/vm/test_benchprobe.py
+
 # flatnix-migrate (a fake home and store in a temporary directory).
 unit-migrate:
     python3 -I -B migrate/tests/test_migrate.py migrate
 
 # The scraper's GKeyFile handling and the GVariant decoder, against GLib
 # (PyGObject), offline: generated metadata and the fixtures in db/tests;
-# and the alias checker (offline, with fixtures).
+# the alias checker (offline, with fixtures); the summary signature check,
+# the change set and update.sh --validate (offline; needs GnuPG).
 unit-db:
     python3 -I -B db/tests/test_units.py --require-glib
     python3 -I -B db/tests/test_check_aliases.py
+    python3 -I -B db/tests/test_provenance.py
 
 # The seccomp generator's CLI and the filters' behaviour under bwrap (needs
 # unprivileged user namespaces; on Ubuntu 24.04:
@@ -235,6 +305,24 @@ test-all:
 test-group name:
     scripts/ci-vm-group {{ name }}
 
+# e.g. `just ci-vm vm-spawn` or `just ci-vm session my-branch`; NIXPKGS_BRANCH=26.11 for the stable release.
+# Run one VM test or CI group on GitHub Actions, on a pushed branch (default: the current one); prints the run's URL. No KVM needed; needs gh.
+ci-vm target branch="":
+    scripts/ci-vm-dispatch {{ quote(target) }} {{ quote(branch) }}
+
+# What flatnix costs (docs/performance.md): evaluation, builds and closure
+# of scripts/bench-desktop.nix, launch latency and memory in the vm-bench
+# VM test (needs KVM). Starts no app on the host. E.g.
+# `just bench --only eval,build --out /tmp/bench`; FLATNIX_VM_LOCK=<file>
+# runs the VM test under flock.
+bench *args:
+    scripts/bench {{ args }}
+
+# The demo assets in docs/media (README): the vm-bench screenshot, a
+# report.txt excerpt and `flatnix-run --show-permissions` output. Needs KVM.
+media:
+    scripts/media
+
 # Refresh db/*.json from Flathub, cross-checked against `flatpak remote-info`
 # (a throwaway flatpak user installation; the real ones are not touched).
 db-update *args="--validate":
@@ -250,3 +338,31 @@ check-aliases *args:
 # just probe-parity flatpak-org.example.App.json flatnix-org.example.App.json
 probe-parity reference candidate:
     python3 -I tests/probe/compare.py --fail-on-more-permissive {{ reference }} {{ candidate }}
+
+# The app matrix (docs/app-matrix.md) for the apps named (Flathub IDs or
+# nixpkgs attributes), each in the VM of vm-app-matrix; then the report in
+# the same folder. Keep it to a few apps: the whole matrix runs in CI.
+# Needs KVM. FLATNIX_VM_LOCK: a lock file shared with other VM runs.
+app-test +apps:
+    out=app-matrix-out/$(date +%Y%m%d-%H%M%S) && \
+    scripts/app-matrix run --apps "{{ apps }}" --out "$out" --vm-lock "${FLATNIX_VM_LOCK:-}" \
+        --min-free-gib 4 --max-jobs 2 && \
+    scripts/app-matrix report --results "$out" --plan "$out/plan.json" --out "$out/report" \
+        --fail-on never --summary /dev/null
+
+# Every app of the matrix, shard after shard (hours on a laptop; CI runs it
+# weekly, .github/workflows/app-matrix.yml).
+app-matrix shards="8":
+    out=app-matrix-out/$(date +%Y%m%d-%H%M%S) && \
+    scripts/app-matrix plan --shards {{ shards }} --out "$out/plan.json" && \
+    for k in $(seq {{ shards }}); do \
+        scripts/app-matrix run --plan "$out/plan.json" --shard "$k" --out "$out/shard-$k" \
+            --vm-lock "${FLATNIX_VM_LOCK:-}" --min-free-gib 4 --max-jobs 2 --budget-min 600; \
+    done && \
+    scripts/app-matrix report --results "$out" --plan "$out/plan.json" --out "$out/report" \
+        --fail-on never --summary /dev/null
+
+# Refresh tests/apps/popular.json from Flathub and propose rows for new apps
+# in tests/apps/apps.json (review them before committing).
+app-matrix-update count="100":
+    scripts/app-matrix update --count {{ count }}

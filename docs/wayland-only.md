@@ -23,6 +23,10 @@ or module defaults. Every rule below uses only these generic signals:
 
 * the app's own declared permissions (`sockets=wayland`, `x11`,
   `fallback-x11`, `shared=network`);
+* what the app's package and environment select at run time: the code it
+  runs (§2.6) and the toolkits' backend variables set to X11 by its
+  wrappers or its own environment (§2.6, a table of toolkit variables,
+  not of apps);
 * launch-time facts: whether `$WAYLAND_DISPLAY` is a socket (Flatpak's
   `has-wayland`), the shape of `$DISPLAY`, the Landlock ABI of the kernel;
 * options the user sets: `security.flatnix.x11`, `security.flatnix.landlock`
@@ -184,7 +188,22 @@ uses neither. The `ELECTRON_DISABLE_SANDBOX`/`--no-sandbox` rule
   override files can only narrow (architecture.md §6.11). If an override
   removes `wayland`, an app with `fallback-x11` has no display on a
   Wayland session. That is Flatpak's behaviour too.
-* `FLATNIX_DEBUG=1` logs `x11: policy=<mode> has-wayland=<b> allowed=<b>`.
+* `has-wayland` is Flatpak's test: `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`
+  (`wayland-0` when unset) is a socket, or `WAYLAND_SOCKET` is set. When
+  X11 was granted only through `fallback-x11`, `DISPLAY` names an X
+  server and `has-wayland` is false, the launcher lists the `wayland-N`
+  sockets directly in `$XDG_RUNTIME_DIR` (not `.flatpak/wl`, at most 32)
+  and keeps those that accept a `connect()`. If one is live, the launch
+  environment lacks the session's `WAYLAND_DISPLAY` (an activation
+  environment that imported only `DISPLAY`, a compositor on `wayland-1`).
+  The app keeps X11, and the launcher warns under `wayland-preferred`,
+  naming the live sockets and how to import the variable. Under `flatpak`,
+  or with `XDG_SESSION_TYPE=x11` (a nested compositor on an X11 session),
+  the message is only logged with `FLATNIX_DEBUG=1`
+  (security-tradeoffs.md §2.1). Other launches do no extra I/O.
+* `FLATNIX_DEBUG=1` logs `x11: policy=<mode> has-wayland=<b> allowed=<b>
+  live-wayland=<sockets>`, where `<sockets>` is a comma-separated list,
+  `none`, or `unchecked` when the case above does not apply.
 
 ### 2.5 Report
 
@@ -215,11 +234,16 @@ The manifest has `x11: {mode, effective, action, …}`. `action` is one of
 * `CHECK: X11 withheld, but landlock = off with the network: the X
   server's abstract socket stays reachable` when the policy withholds X11
   from an app with `shared=network` and its `landlock` is `off`;
+* `CHECK: landlock = off with the network: …` (manifest `x11.network`)
+  for every other app with `shared=network` and `landlock = "off"`,
+  whatever its X11 policy and also without X11: no IPC scopes, so the
+  host's abstract unix sockets stay reachable, as under Flatpak;
 * `CHECK: X11 withheld, but network + home access: …` (manifest
   `x11.tcpWithHome`) when the policy withholds X11 from an app with
   `shared=network` and `filesystems=home` or `host`: an X server that
   listens on TCP stays reachable, and the app can read the X authority
-  cookie (§8.8);
+  cookie (§8.8). The launcher warns at start when it finds a listener on
+  TCP ports 6000 to 6063;
 * `CHECK: X11 + network: abstract-socket scoping off (Landlock scopes
   signals only)` from §3.3.
 
@@ -228,18 +252,21 @@ The manifest has `x11: {mode, effective, action, …}`. `action` is one of
 Some apps declare `wayland` + `x11` on Flathub although their programs
 cannot open a Wayland window: Java AWT/Swing apps, X11-only clients, old
 builds of other toolkits. Under §2.2 they lose their only display on a
-Wayland session (§8.5). flatnix
-keeps X11 only on positive evidence: the build checks, per app, whether
-what the app runs is an X11-only client, and keeps its X11 only then. In
-every unclear case the app loses X11 as without the detection (§2.2).
+Wayland session (§8.5). Others carry Wayland code, but their package's
+wrapper or their own environment selects the toolkit's X11 backend
+(nixpkgs' ppsspp sets `SDL_VIDEODRIVER=x11`). flatnix keeps X11 only on
+positive evidence: the build checks, per app, whether what the app runs is
+an X11-only client or is forced to X11, and keeps its X11 only then. In every
+unclear case the app loses X11 as without the detection (§2.2).
 
 The detection fails closed where it can: a search it cannot finish and a
 program it cannot read remove X11. A toolkit it cannot see removes X11
 when nothing else is found, but not when the app also imports an X11
-connection call somewhere: rule 3 below then keeps X11. That is the one
+connection call somewhere: rule 3 below then keeps X11. That is one
 fail-open case, and the search is broad because of it: it follows what
 wrappers name on search paths (item 4 below), and anything it finds only
-removes X11. See [Security](#security).
+removes X11. The other is an X11 backend forced for a toolkit the program
+does not use. See [Security](#security).
 
 #### When
 
@@ -257,18 +284,26 @@ it declared.
 
 #### Rule
 
-The app keeps its X11 if and only if
+The app keeps its X11 if and only if one of these holds:
 
-1. *no Wayland window code* is found in what it runs (the search below),
-2. that search was *complete*: no bound of it left anything out, and
-3. there is *X11-only evidence*: a program it runs, an ELF file of the
-   package of such a program, or a library directly in the `DT_NEEDED`
-   list of such a program *imports an X11 connection call*.
+* **Forced X11.** Its environment or a wrapper it runs *forces an X11
+  backend* (see "X11 forced by a wrapper or the app's environment"
+  below), whatever Wayland code the app carries.
+* **X11-only client.** All three of:
+  1. *no Wayland window code* is found in what it runs (the search below),
+  2. that search was *complete*: no bound of it left anything out, and
+  3. there is *X11-only evidence*: a program it runs, an ELF file of the
+     package of such a program, or a library directly in the `DT_NEEDED`
+     list of such a program *imports an X11 connection call*.
 
 Then the manifest's action is `kept-x11-client`, and the profile's
 `options.x11` is `flatpak`, so the launcher's own policy pass and its
 consistency check keep X11 too. The report says `CHECK: X11 kept:
-<program> uses X11 (imports <symbol>) and has no Wayland client code`.
+<program> uses X11 (imports <symbol>) and has no Wayland client code`, or
+`CHECK: X11 kept: <wrapper> sets <NAME>=<value>, which selects X11
+whatever Wayland code the app has`. `<wrapper>` is the desktop entry when
+the value comes from its `Exec` line, and `the app's environment` when it
+comes from the profile.
 
 Otherwise the action is `fallback` (X11 becomes `fallback-x11`) and the
 report's `CHECK` says why:
@@ -396,6 +431,58 @@ covers a subset of what that search read. So its own bounds (the 8000
 files per app, the per-package listing) can only lose evidence, which
 removes X11.
 
+#### X11 forced by a wrapper or the app's environment
+
+Toolkits choose their display backend from an environment variable. A
+program that gets one of them set to X11 backends only uses X11 on a
+Wayland session too, although the toolkit it links has a Wayland backend:
+withholding X11 leaves it without a display ("Unable to initialize SDL: x11
+not available"). `ExecScanner.x11_forced` and `wrapper_backend_env` in
+`component.py` look for these variables:
+
+| Variable | Toolkit | List separator | X11 backend |
+|---|---|---|---|
+| `SDL_VIDEODRIVER` | SDL 2 and 3 | `,` | `x11` |
+| `SDL_VIDEO_DRIVER` | SDL 3 | `,` | `x11` |
+| `GDK_BACKEND` | GTK 3 and 4 | `,` | `x11` |
+| `QT_QPA_PLATFORM` | Qt 5 and 6 | `;` | `xcb` |
+| `ELECTRON_OZONE_PLATFORM_HINT` | Electron | – | `x11` |
+
+A value counts when every entry of its list is the X11 backend (case
+does not matter; options after a colon, `xcb:nomitshm`, are ignored).
+`wayland,x11`, `xcb;wayland` or an empty value let the toolkit pick
+Wayland and do not count.
+
+The value that counts is the one the program at the end of the chain of
+item 1 of the search gets (wrapper scripts and binary wrappers and the
+store programs they exec, four hops). It starts as the app's own
+environment, the profile's `environment` (Flathub's `--env`, and
+`apps.<name>.permissions`), which the launcher sets before the first
+program runs. For a desktop entry whose `Exec` line starts the program
+with `env NAME=value` (or `env -u NAME`, `env -i`), that is applied on
+top. Then each wrapper's settings apply in the order of its text, an
+inner wrapper's after an outer one's:
+
+* in a script, an assignment with a literal value sets it: `export
+  NAME='x11'` (makeShellWrapper's `--set`), `NAME=x11`, or `NAME=x11 exec
+  ...`. A default of the variable itself (`${NAME-'x11'}`,
+  makeShellWrapper's `--set-default`; `${NAME:-x11}`) keeps the value it
+  has. Any other expansion and `unset NAME` clear it;
+* in a binary wrapper, the makeCWrapper command it embeds: `--set 'NAME'
+  'value'` sets it, `--set-default` keeps the value it has, `--unset`
+  clears it.
+
+A default alone does not count. The launcher passes the host's
+environment as Flatpak does, so a value set in the session
+(`QT_QPA_PLATFORM=wayland` on many wlroots setups) wins over it, and the
+build cannot know the session. An assignment in a branch of a conditional
+counts as if it were unconditional; one in a comment does not count.
+
+Programs that select the backend in their own code
+(`gdk_set_allowed_backends()`, `SDL_SetHint()`), from a file they read, or
+through `bwrap --setenv` inside a buildFHSEnv are not seen; such apps lose
+X11 as before and need `apps.<name>.x11 = "flatpak"`.
+
 #### Bounds
 
 Any of these bounds makes the Wayland search incomplete, and an
@@ -427,19 +514,27 @@ file the 1 GiB budget cut short.
 #### Security
 
 The detection never adds X11: an app keeps at most the X11 it declared,
-which Flatpak would give it anyway. It removes X11 whenever its search is
-incomplete, finds Wayland window code, or finds no X11-only evidence.
+which Flatpak would give it anyway. Unless the app's environment or a
+wrapper forces an X11 backend, it removes X11 whenever its search is incomplete, finds Wayland
+window code, or finds no X11-only evidence.
 
-The one case where it keeps X11 although the app could do without it
+One case where it keeps X11 although the app could do without it
 (fail-open) is a Wayland backend the search cannot see, next to an X11
 connection call it can see. The backend may be loaded from a computed
 path, extracted at run time, or come from a directory that no wrapper
 names. Item 4 of the search closes the case it was found in: a Qt 5 app
 whose qtwayland plugins are only on `QT_PLUGIN_PATH`.
 
+An X11 backend forced in the environment or a wrapper keeps X11 for a
+toolkit the program may not use: `GDK_BACKEND=x11` in front of a Qt
+program keeps X11 although Qt would pick Wayland. That is a second
+fail-open case. It keeps only the X11 the app declared, and the package's
+or the Flathub manifest's author chose to force X11 for it.
+
 The detection is not a boundary against a package that wants X11. The
 package decides its own content, so a program that imports `XOpenDisplay`
-and carries no xdg-shell code keeps the X11 it declared. To enforce, set
+and carries no xdg-shell code, or a wrapper that sets
+`SDL_VIDEODRIVER=x11`, keeps the X11 it declared. To enforce, set
 `apps.<name>.x11 = "wayland-preferred"` (rewritten without detection) or
 `security.flatnix.x11 = "deny"`. `"flatpak"` keeps X11 for an app the
 detection removed it from.
@@ -657,8 +752,21 @@ because `require` lets a user insist on the guarantee that makes
 * `off` is for an app that needs host abstract sockets (§3.5). It does
   not warn about the missing Landlock (only a setuid `bwrap` still warns).
 
-To check that Landlock is in use, `FLATNIX_DEBUG=1 <app>` prints
-`landlock: ABI N, scoped ...`, and the dry run shows the plan.
+On NixOS the module also reads the configured kernel, unless every
+sandbox (Home Manager users' included) has `off` or the system boots no
+kernel of its own (a container, `boot.kernel.enable = false`). Evaluation warns when
+that kernel is 6.12 or later and the last `lsm=` in `boot.kernelParams`
+(the one the kernel keeps) leaves out `landlock`. A configured kernel
+older than 6.12 gets the report line `CHECK: configured kernel <version>
+is older than 6.12: ...` instead of a warning, and no wrapper changes
+([security-tradeoffs.md 1.2](security-tradeoffs/01-kernel-surface.md#12-landlock-ipc-scoping-is-best-effort)).
+Standalone Home Manager cannot see the kernel; there the launch warning
+of §3.2 is the signal on 6.12 or later, and on an older kernel only
+`FLATNIX_DEBUG=1` shows it.
+
+To check that Landlock is in use, `cat /sys/kernel/security/lsm` lists
+`landlock`, `FLATNIX_DEBUG=1 <app>` prints `landlock: ABI N, scoped ...`,
+and the dry run shows the plan.
 
 The profile carries `options.landlock`.
 
@@ -716,7 +824,8 @@ case.
   server's Unix sockets. An X server that listens on TCP (`-listen tcp`,
   `ssh -X` forwarding on `localhost:60<n>`, a remote display) stays
   reachable for every network app, under `deny` too. It then still asks
-  for its cookie, which an app with `home` or `host` access can read (§8.8).
+  for its cookie, which an app with `home` or `host` access can read. The
+  launcher warns at start when it finds such a listener (§8.8).
 * **Unchanged:** apps granted X11 can still read the input of every X11
   client. Landlock adds no filesystem or network restriction (it handles
   no access rights). The launcher, bwrap and the proxy stay trusted. The
@@ -739,16 +848,29 @@ case.
 * `launcher/src/run/landlock.rs`: the syscalls and the scope decision (a
   pure function, unit-tested). `run/supervise.rs`: the child hook.
   `run/mod.rs`: the launch-time decision and the debug log.
+  `run/fallback_x11.rs`: the report of X11 granted through `fallback-x11`
+  while a compositor socket is live (§2.4).
   `bin/flatnix-run.rs`: the dry-run JSON. `run/sub.rs`: the domain of
   Spawn sub-sandboxes.
+* `launcher/src/run/x11tcp.rs`: the TCP X display warning (§8.8): the
+  `/proc/net/tcp{,6}` parser and the decision, both unit-tested.
 
 ## 6. Tests
 
-**Unit (Rust):** the ABI gating table (ENOSYS, EOPNOTSUPP, ABI 5, ABI 6,
+**Unit (Rust):** the live `wayland-N` scan over a temporary runtime
+directory (a listening socket counts; a stale socket file, a regular file,
+`.lock` files, other names, `.flatpak/wl` and the tested display do not)
+and the table of when the X11 fallback is reported (§2.4); the ABI gating table (ENOSYS, EOPNOTSUPP, ABI 5, ABI 6,
 ABI 7 with debug); the scope decision from `(x11_allowed, display_local,
 network, mode, bwrap_setuid)` to scopes or refusal; the 24-byte attribute
 layout; profile validation of `options.x11` and `options.landlock`,
-including inconsistent contexts.
+including inconsistent contexts; the TCP X display check (§8.8): IPv4 and
+IPv6 rows of `/proc/net/tcp{,6}` (v4-mapped included), `LISTEN` against
+other states, the port bounds 6000 and 6063 against 5999 and 6064,
+malformed tables, `$DISPLAY` over TCP on this host, and the warning
+decision (none with X11 granted, without the network or without a
+listener; "an X server" with a local socket or a matching TCP `DISPLAY`,
+"a service" otherwise), and the once-per-session record of cli sandboxes.
 
 **Unit (Python, `lib-tests`):**
 
@@ -795,7 +917,14 @@ cookie, `DISPLAY` set), with test apps built with `replacePermissions`:
 3. `apps.<name>.x11 = "flatpak"` keeps `x11`;
 4. a `deny` variant: case 2 has no `DISPLAY`, and the report has the
    "will not start" `CHECK`;
-5. a session without `WAYLAND_DISPLAY`: case 1 gets X11 (fallback);
+5. a session without a Wayland display for the launch
+   (`WAYLAND_DISPLAY` names no socket, or is unset while sway's socket is
+   not `wayland-0`): case 1 gets X11 (fallback), and the launcher warns
+   that sway's socket is live. No warning when `WAYLAND_DISPLAY` is set,
+   for `x11 = "flatpak"` (the app declares `x11`, so nothing is scanned) or
+   with `XDG_SESSION_TYPE=x11` (debug log only). That `x11 = "flatpak"`
+   with X11 through `fallback-x11` logs at debug level only is covered by
+   the `run::fallback_x11` unit test `assess_table`;
 6. `--check-profile` and a launch refuse a hand-edited inconsistent
    profile (exit 125);
 7. an app whose package ships a program that imports `XOpenDisplay` keeps
@@ -911,19 +1040,22 @@ an SDL app that selects SDL's x11 driver fails to initialise. Two Flathub
 apps also force an X11-only backend in their own `environment`
 (`GDK_BACKEND=x11`, `ELECTRON_OZONE_PLATFORM_HINT=x11`).
 
-None of this is visible generically: JVM and SDL closures contain
-libwayland too, and a list of toolkit variables or runtimes would be
-per-tool knowledge, which §0 rules out. So:
+The toolkit is not visible from the closure: JVM and SDL closures contain
+libwayland too, and a list of runtimes would be per-tool knowledge, which
+§0 rules out. A backend variable set to X11 is visible, and the toolkits
+that read them are few and stable. So:
 
 * the default stays `wayland-preferred`;
 * every rewritten app gets a report `CHECK`;
 * the X11 client detection (§2.6) keeps X11 only when what the app runs is
   an X11-only client (an X11 connection call imported, no Wayland window
-  code in a complete search: X11-only programs, Java on an X11-only JRE).
-  In every unclear case the app loses X11;
-* apps that have a Wayland backend but force X11, and the X11 apps the
-  detection cannot see through (Python apps, nixpkgs' GTK-linked OpenJDK,
-  the Steam client), are the documented exception. They need
+  code in a complete search: X11-only programs, Java on an X11-only JRE),
+  or when its environment or a wrapper sets a toolkit's backend variable
+  to X11 (nixpkgs' ppsspp, the two Flathub apps above). In every unclear
+  case the app loses X11;
+* apps that have a Wayland backend but force X11 in their own code, and
+  the X11 apps the detection cannot see through (Python apps, nixpkgs'
+  GTK-linked OpenJDK, the Steam client), are the documented exception. They need
   `apps.<name>.x11 = "flatpak"`, or `x11 = "flatpak"` globally
   ([Apps that need X11](apps.md#apps-that-need-x11)).
 
@@ -974,10 +1106,40 @@ X11 range would mean listing every other port. flatnix does not do that.
 Instead the threat model (§4), the option text and
 [security-tradeoffs.md](security-tradeoffs.md) §2.2 describe the gap, the
 manifest has `x11.tcpWithHome`, and the report has a `CHECK` for apps that
-withhold X11 with the network and `home` or `host` access. `vm-landlock`
-asserts the behaviour (TCP reachable; the cookie decides) so that the
-documentation stays true. Current Xorg and Xwayland do not listen on TCP
-by default.
+withhold X11 with the network and `home` or `host` access. Current Xorg and
+Xwayland do not listen on TCP by default.
+
+The build cannot see whether a host exposes the gap, so the launcher
+checks at start (`launcher/src/run/x11tcp.rs`). Still in the host network
+namespace, it reads `/proc/net/tcp` and `/proc/net/tcp6` for sockets in
+state `LISTEN` on ports 6000 to 6063. This covers `-listen tcp` and sshd's
+X11 forwarding on `localhost:6010` and up. If the app is not granted X11
+and shares the network, it warns once, under every `x11` mode, and starts
+the app anyway. A listener counts as an X server when display n also has
+`/tmp/.X11-unix/X<n>` or `$DISPLAY` names display n over TCP on this host.
+For any other listener (TensorBoard on 6006, pprof on 6060) the warning
+says "if it is an X server". An unreadable table is logged with
+`FLATNIX_DEBUG=1` and skipped. A listener that starts after the app, and
+an X server on another host, are not seen. A cli sandbox, which tools
+such as `git` start many times, warns once per login session for the same
+listeners.
+
+`vm-landlock` asserts the behaviour (TCP reachable; the cookie decides) so
+that the documentation stays true, and the warning: an X server for
+`denynet` and `denyhome`, the softer wording for bare listeners on
+`127.0.0.1:6040` and `[::1]:6041` (the latter only in `/proc/net/tcp6`),
+nothing before a listener exists or after it stops, and nothing for apps
+granted X11 or without the network.
+
+The NixOS module warns at evaluation when a host option opens such a
+listener: sshd with `services.openssh.settings.X11Forwarding = true`, or
+`-listen tcp` in `services.xserver.displayManager.xserverArgs` that no
+later `-nolisten tcp` turns off, as Xorg reads them in order
+(`warnHostX11Exposure`, checked by `eval-host-x11-tcp`).
+`services.xserver.enableTCP` only drops `-nolisten tcp` and opens no
+listener on its own, so it does not warn. NixOS puts its `-nolisten tcp`
+after the user's arguments, so `-listen tcp` without `enableTCP` (or
+`lib.mkAfter`) opens none either and does not warn.
 
 ### 8.9 The consistency check parses like Flatpak
 

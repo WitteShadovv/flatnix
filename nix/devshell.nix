@@ -52,9 +52,17 @@ pkgs.mkShell {
     zizmor
     jq
 
-    # Runtime tools for the unit tests (seccomp/tests/run.sh) and manual runs
+    # Licensing: REUSE.toml, LICENSES/ (`just hygiene`)
+    reuse
+
+    # GNU time: peak memory of an evaluation (scripts/eval-cost)
+    time
+
+    # Runtime tools for the unit tests (seccomp/tests/run.sh,
+    # db/tests/test_provenance.py) and manual runs
     bubblewrap
     xdg-dbus-proxy
+    gnupg
   ];
 
   # pre-commit's wrapper puts its own python3 first on PATH again for the

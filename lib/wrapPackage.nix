@@ -66,6 +66,8 @@ let
     hostTheming = true;
     x11 = "wayland-preferred";
     landlock = "auto";
+    # docs/security-tradeoffs.md 1.5: Flatpak's filter alone
+    ioUring = "allow";
     extraEnvPassthrough = [ ];
   };
 
@@ -88,10 +90,15 @@ let
     hostTheming = null;
     x11 = null;
     landlock = null;
+    # null: the global options.ioUring
+    ioUring = null;
     # opt-in only: any entry that sets it (architecture.md 6.7)
     dynamicLauncher = false;
     # docs/apps.md, "Firefox-based browsers": opt-in only, never set by flatnix
     allowUserNamespaces = false;
+    # docs/security-tradeoffs.md 4.2 (in the spec only when not empty,
+    # see specEntry)
+    acknowledgedBroadGrants = [ ];
   };
 
   # docs/spawn.md 6.4: what happens to Chromium's own sandbox. Defaults for
@@ -133,9 +140,21 @@ let
     hostTheming = if b.hostTheming != null then b.hostTheming else a.hostTheming;
     x11 = if b.x11 != null then b.x11 else a.x11;
     landlock = if b.landlock != null then b.landlock else a.landlock;
+    ioUring = if b.ioUring != null then b.ioUring else a.ioUring;
     dynamicLauncher = a.dynamicLauncher || b.dynamicLauncher;
     allowUserNamespaces = a.allowUserNamespaces || b.allowUserNamespaces;
+    acknowledgedBroadGrants = lib.unique (a.acknowledgedBroadGrants ++ b.acknowledgedBroadGrants);
   };
+
+  # An entry as the spec carries it: without an empty
+  # acknowledgedBroadGrants, so that the default leaves every wrapper's
+  # spec as it was.
+  specEntry =
+    e:
+    if e.acknowledgedBroadGrants or [ ] == [ ] then
+      builtins.removeAttrs e [ "acknowledgedBroadGrants" ]
+    else
+      e;
 
   nameOf = p: if builtins.isString p then p else lib.getName p;
 
@@ -171,6 +190,52 @@ let
   # ---------------------------------------------------------------------
   # Eval-time identity rules (architecture.md 5.1). Returns null when the
   # package should be wrapped, else a reason string.
+  #
+  # A package's own attributes never make it a wrapper or Home Manager's
+  # environment (security-tradeoffs.md 5.6): any package can set
+  # `flatnixWrapped`, `unwrapped` or its name. `passthru.flatnixSkip` is
+  # still honoured, and the report and the modules flag it (selfOptOut).
+
+  outPathOf = p: builtins.unsafeDiscardStringContext (toString p);
+
+  # A wrapper this `cfg` itself makes: the result of wrapping its
+  # `unwrapped` is this very derivation, by drvPath and by outPath (what is
+  # installed). `cfg.knownWrappers` (store paths) are wrappers made
+  # elsewhere that the caller vouches for (the modules' cli sandboxes).
+  # Any other element marked flatnixWrapped is wrapped like every package.
+  # The builder cannot tell a wrapper made elsewhere from a package that
+  # only has the shape of one: it passes both through (already-wrapped)
+  # and marks them in the report (foreignWrappers, security-tradeoffs.md
+  # 5.6).
+  genuineWrapper =
+    cfg: p:
+    (p.flatnixWrapped or false)
+    && (
+      builtins.elem (outPathOf p) (cfg.knownWrappers or [ ])
+      || (
+        let
+          u = p.unwrapped or null;
+          w = mkWrapFn cfg u;
+        in
+        lib.isDerivation u
+        # At most one wrapper below: wrapping `u` asks the same of
+        # u.unwrapped, so a package that names itself, or a cycle, as its
+        # `unwrapped` would never finish evaluating.
+        && !((u.flatnixWrapped or false) && (u.unwrapped.flatnixWrapped or false))
+        && p.drvPath == w.drvPath
+        && outPathOf p == outPathOf w
+      )
+    );
+
+  # Home Manager's aggregate environment (its members are wrapped by the
+  # Home Manager module). `cfg.homeManagerPaths`: the store paths of the
+  # environments (the NixOS module passes every user's `home.path`);
+  # without it, the exact name.
+  isHomeManagerPath =
+    cfg: p:
+    (p.name or "") == "home-manager-path"
+    && (if cfg ? homeManagerPaths then builtins.elem (outPathOf p) cfg.homeManagerPaths else true);
+
   evalSkipReason =
     cfg: p:
     let
@@ -181,11 +246,11 @@ let
     in
     if !lib.isDerivation p then
       "not-a-derivation"
-    else if p.flatnixSkip or (p.passthru.flatnixSkip or false) then
+    else if p.flatnixSkip or (p.passthru.flatnixSkip or false) && !forced then
       "flatnixSkip"
-    else if p.flatnixWrapped or false then
+    else if genuineWrapper cfg p then
       "already-wrapped"
-    else if p.name or "" == "home-manager-path" || lib.hasPrefix "home-manager-path" (p.name or "") then
+    else if isHomeManagerPath cfg p then
       "home-manager-path"
     else if builtins.elem n userExcludes then
       "excluded"
@@ -197,6 +262,28 @@ let
       null;
 
   isForced = cfg: p: builtins.elem (lib.getName p) (map nameOf (cfg.extraPackagesToWrap or [ ]));
+
+  # A package that says it is a flatnix wrapper (flatnixWrapped) that
+  # `cfg` did not make, and that the hooks send to the builder (not listed
+  # in `exclude` or `extraPackagesToWrap`). The builder passes it through
+  # unchanged when its files have the shape of a wrapper: its own files
+  # then decide its sandbox (security-tradeoffs.md 5.6).
+  isClaimedWrapper =
+    cfg: p:
+    lib.isDerivation p
+    && (p.flatnixWrapped or false)
+    && evalSkipReason cfg p == null
+    && !(isForced cfg p);
+
+  # A package that stays unsandboxed only because it says so
+  # (passthru.flatnixSkip), and that the configuration does not list in
+  # `exclude`. `cfg.ownPackages` (store paths): flatnix's own packages
+  # that the modules install (the `flatpak` shim, flatnix-migrate, ...).
+  isSelfOptOut =
+    cfg: p:
+    evalSkipReason cfg p == "flatnixSkip"
+    && !(builtins.elem (lib.getName p) (map nameOf (cfg.exclude or [ ])))
+    && !(builtins.elem (outPathOf p) (cfg.ownPackages or [ ]));
 
   # The overrides a wrapper sees (architecture.md 5.9): the pname entry plus
   # every entry whose key looks like an app ID.
@@ -347,7 +434,6 @@ let
           if given != null then given.extraBwrapArgs or [ ] else a.extraBwrapArgs or [ ]
         );
         extraPreBwrapCmds = if given != null then "" else toString (a.extraPreBwrapCmds or "");
-        privateTmp = a.privateTmp or false;
         # multiarch triplet of the /etc/ld.so.conf entries (x86_64-linux-gnu,
         # aarch64-linux-gnu, ...)
         triplet =
@@ -390,7 +476,9 @@ let
       sel = selectOverrides cfg pname;
       pnameEntry = mergeEntry (sel.${pname} or emptyEntry) (normEntry direct);
       overrides = checkBinds package.name (
-        sel // lib.optionalAttrs (pnameEntry != emptyEntry) { ${pname} = pnameEntry; }
+        lib.mapAttrs (_: specEntry) (
+          sel // lib.optionalAttrs (pnameEntry != emptyEntry) { ${pname} = pnameEntry; }
+        )
       );
       outs = outputsOf package;
       built = builtOutputsOf package;
@@ -434,7 +522,7 @@ let
       # entry.
       launcherOverrides = lib.optionalAttrs (isLocalOnly package || userLauncherOf cfg package != null) (
         checkBinds package.name (
-          lib.mapAttrs (_: normEntry) (
+          lib.mapAttrs (_: e: specEntry (normEntry e)) (
             lib.filterAttrs (k: _: k != pname && !lib.hasInfix "." k) (cfg.overrides or { })
           )
         )
@@ -451,12 +539,34 @@ let
         nixOverrides = "${data.nixOverrides}";
       };
       policy = cfg.policy or "strict";
+    }
+    # docs/security-tradeoffs.md 4.2: only when on, so that the default
+    # leaves every wrapper's spec as it was
+    // lib.optionalAttrs ((cfg.broadGrantsCheck or "off") != "off") {
+      inherit (cfg) broadGrantsCheck;
+    }
+    // {
       # architecture.md 5.1.1: "unsandboxed" or "report-only"
       desktopComponents = cfg.desktopComponents or "unsandboxed";
       force = force || (cfg.force or false);
       useBuiltinExcludes = cfg.useBuiltinExcludes or true;
       appIdOverride = pnameEntry.appId;
       inherit overrides;
+      # How build errors and the report name an entry's settings (wrap.py
+      # option_name): the modules' `apps` option, else the lib function's
+      # `overrides`; the function's own arguments (`direct`) by their name.
+      origin = {
+        apps = cfg.origin.apps or "overrides";
+        direct =
+          if normEntry direct == emptyEntry then
+            null
+          else
+            {
+              key = pname;
+              via = cfg.origin.direct or "flatnix.lib.wrapPackage";
+              alsoOverride = sel ? ${pname};
+            };
+      };
       exclude = map nameOf (cfg.exclude or [ ]);
       launcher = "${flatnix-run}/bin/flatnix-run";
       shell = pkgs.runtimeShell;
@@ -674,8 +784,10 @@ let
       hostTheming ? null,
       x11 ? null,
       landlock ? null,
+      ioUring ? null,
       dynamicLauncher ? false,
       allowUserNamespaces ? false,
+      acknowledgedBroadGrants ? [ ],
       policy ? "strict",
       desktopComponents ? "unsandboxed",
       force ? false,
@@ -686,6 +798,7 @@ let
       tools ? { },
       chromiumSandboxDefaults ? { },
       fhs ? { },
+      broadGrantsCheck ? "off",
     }:
     let
       cfg = {
@@ -697,6 +810,7 @@ let
           hostClosures
           tools
           fhs
+          broadGrantsCheck
           ;
         chromiumSandbox = chromiumSandboxDefaults;
       }
@@ -717,8 +831,10 @@ let
           hostTheming
           x11
           landlock
+          ioUring
           dynamicLauncher
           allowUserNamespaces
+          acknowledgedBroadGrants
           ;
         enable = true;
       };
@@ -737,6 +853,8 @@ let
         desktopComponents = args.desktopComponents or "unsandboxed";
         chromiumSandbox = args.chromiumSandboxDefaults or { };
         fhs = args.fhs or { };
+        broadGrantsCheck = args.broadGrantsCheck or "off";
+        origin.direct = "flatnix.lib.mkProfile";
       }
       // userLauncherCfg args;
       oti = outputsToInstallOf package;
@@ -752,8 +870,10 @@ let
         hostTheming = args.hostTheming or null;
         x11 = args.x11 or null;
         landlock = args.landlock or null;
+        ioUring = args.ioUring or null;
         dynamicLauncher = args.dynamicLauncher or false;
         allowUserNamespaces = args.allowUserNamespaces or false;
+        acknowledgedBroadGrants = args.acknowledgedBroadGrants or [ ];
         enable = true;
       };
       spec = mkSpec cfg {
@@ -787,6 +907,7 @@ let
         overrides = args.overrides or { };
         policy = args.policy or "strict";
         desktopComponents = args.desktopComponents or "unsandboxed";
+        origin.direct = "flatnix.lib.resolveAppId";
       }
       // userLauncherCfg args;
     in
@@ -831,6 +952,8 @@ let
           name = p.name or (toString p);
           pname = if lib.isDerivation p then lib.getName p else null;
           evalReason = skip;
+          # report CHECK (security-tradeoffs.md 5.6)
+          selfOptOut = skip == "flatnixSkip" && isSelfOptOut cfg p;
           spec =
             if skip != null then
               null
@@ -860,6 +983,14 @@ let
         # { available; status; defaultAccess; } of the module (docs/spawn.md
         # 2.4, 5.1), or null
         spawn = cfg.spawn or null;
+        # { landlockOldKernel; } of the NixOS module (modules/nixos.nix,
+        # security-tradeoffs.md 1.2), or null
+        host = cfg.host or null;
+        # { active; } of the module's `flatpak` shim
+        # (docs/security-tradeoffs.md 3.1), or null
+        flatpakShim = cfg.flatpakShim or null;
+        # options.runtimeOverrides (security-tradeoffs.md 4.7): a report NOTE
+        inherit (defaultOptions // (cfg.options or { })) runtimeOverrides;
         # docs/updates.md 1: when the DB was generated; with the modules,
         # its age against the nixpkgs date (modules/wrap.nix databaseAge)
         database = {
@@ -885,6 +1016,9 @@ in
     reportWithSections
     builtinExcludes
     evalSkipReason
+    genuineWrapper
+    isClaimedWrapper
+    isSelfOptOut
     mkSpec
     defaultChromiumSandbox
     ;

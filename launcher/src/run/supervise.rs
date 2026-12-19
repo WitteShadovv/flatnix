@@ -1,39 +1,39 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Start bwrap as a child in its own process group and supervise it
-// (architecture.md 6.12).
-//
-// Flatpak 1.18.4+ puts bwrap in a new process group before it execs it, so
-// that `kill(0, sig)` from inside the sandbox cannot reach processes outside
-// it (CVE-2026-97029). Done in a process that then execs bwrap, that move
-// takes the sandbox out of its caller's process group: `timeout`, a shell
-// without job control or a terminal's ^C signal the caller's group and miss
-// the sandbox; the outer bwrap (the caller's only child) dies of a direct
-// signal while the app inside keeps running; and a terminal program is no
-// longer in the terminal's foreground group, so reading stdin stops it
-// (SIGTTIN). flatnix-run therefore stays in the caller's process group as a
-// small supervisor:
-//
-// * the child execs bwrap in a new process group (the CVE mitigation is
-//   kept: the launcher is outside the sandbox's group) and, if the launcher
-//   was in the terminal's foreground group, makes that group the
-//   foreground group;
-// * signals sent to the launcher (SIGTERM, SIGINT, SIGHUP, SIGQUIT,
-//   SIGUSR1/2, SIGALRM, SIGWINCH, SIGTSTP, SIGCONT) are forwarded to the
-//   sandbox's process group; signals the caller ignored stay ignored and are
-//   inherited, as with exec;
-// * bwrap does not forward signals, so a signal that kills the outer bwrap
-//   leaves the app running in its pid namespace. The launcher is a child
-//   subreaper: the sandbox's pid 1 is then reparented to it, and the
-//   launcher returns only when that has exited, with its status (the app's
-//   status, as bwrap would have reported it);
-// * job control: when the sandbox is stopped (^Z, SIGTTIN) the launcher
-//   takes the terminal back and stops itself, so the shell sees a stopped
-//   job; on SIGCONT it hands the terminal back (if it is in the foreground)
-//   and continues the sandbox;
-// * exit status: bwrap's exit code; if bwrap was killed by a signal, the
-//   status of the reparented sandbox pid 1 or, failing that, the same
-//   signal raised on the launcher.
+//! Start bwrap as a child in its own process group and supervise it
+//! (architecture.md 6.12).
+//!
+//! Flatpak 1.18.4+ puts bwrap in a new process group before it execs it, so
+//! that `kill(0, sig)` from inside the sandbox cannot reach processes outside
+//! it (CVE-2026-97029). Done in a process that then execs bwrap, that move
+//! takes the sandbox out of its caller's process group: `timeout`, a shell
+//! without job control or a terminal's ^C signal the caller's group and miss
+//! the sandbox; the outer bwrap (the caller's only child) dies of a direct
+//! signal while the app inside keeps running; and a terminal program is no
+//! longer in the terminal's foreground group, so reading stdin stops it
+//! (SIGTTIN). flatnix-run therefore stays in the caller's process group as a
+//! small supervisor:
+//!
+//! * the child execs bwrap in a new process group (the CVE mitigation is
+//!   kept: the launcher is outside the sandbox's group) and, if the launcher
+//!   was in the terminal's foreground group, makes that group the
+//!   foreground group;
+//! * signals sent to the launcher (SIGTERM, SIGINT, SIGHUP, SIGQUIT,
+//!   SIGUSR1/2, SIGALRM, SIGWINCH, SIGTSTP, SIGCONT) are forwarded to the
+//!   sandbox's process group; signals the caller ignored stay ignored and are
+//!   inherited, as with exec;
+//! * bwrap does not forward signals, so a signal that kills the outer bwrap
+//!   leaves the app running in its pid namespace. The launcher is a child
+//!   subreaper: the sandbox's pid 1 is then reparented to it, and the
+//!   launcher returns only when that has exited, with its status (the app's
+//!   status, as bwrap would have reported it);
+//! * job control: when the sandbox is stopped (^Z, SIGTTIN) the launcher
+//!   takes the terminal back and stops itself, so the shell sees a stopped
+//!   job; on SIGCONT it hands the terminal back (if it is in the foreground)
+//!   and continues the sandbox;
+//! * exit status: bwrap's exit code; if bwrap was killed by a signal, the
+//!   status of the reparented sandbox pid 1 or, failing that, the same
+//!   signal raised on the launcher.
 
 use std::ffi::CString;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -104,11 +104,38 @@ impl Tty {
 
 /// Files to remove before the launcher exits (the instance record).
 static CLEANUP: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// The untrusted Nix daemon proxy, killed before the launcher exits
+/// (`std::process::exit` runs no destructors).
+static NIX_PROXY: std::sync::Mutex<Option<Box<super::nixdaemon::Proxy>>> = std::sync::Mutex::new(None);
 
+/// cli mode: the paths to check when the sandbox has exited
+/// (docs/cli-sandbox.md 5.4).
+static WATCH: std::sync::Mutex<Option<crate::run::cli::SessionWatch>> = std::sync::Mutex::new(None);
+
+/// Runs once the sandbox has exited, on both ways out (an exit code, or
+/// the signal that killed it, die_of).
 fn run_cleanup() {
     if let Ok(mut v) = CLEANUP.lock() {
         for p in v.drain(..) {
             let _ = std::fs::remove_file(&p);
+        }
+    }
+    if let Ok(mut p) = NIX_PROXY.lock() {
+        if let Some(mut p) = p.take() {
+            p.stop();
+        }
+    }
+    if let Some(w) = WATCH.lock().ok().and_then(|mut w| w.take()) {
+        let notices = w.notices();
+        // SAFETY: isatty has no preconditions.
+        if !notices.is_empty() && unsafe { libc::isatty(2) } == 1 {
+            // the tool may have left the terminal concealing text (SGR 8)
+            // or in another colour: reset the attributes first
+            use std::io::Write;
+            let _ = std::io::stderr().lock().write_all(b"\x1b[0m");
+        }
+        for n in notices {
+            crate::error(&n);
         }
     }
 }
@@ -305,6 +332,12 @@ pub fn run(l: Launch) -> Error {
     if let Ok(mut c) = CLEANUP.lock() {
         c.extend(std::mem::take(&mut l.cleanup));
     }
+    if let Ok(mut p) = NIX_PROXY.lock() {
+        *p = l.nix_proxy.take();
+    }
+    if let Ok(mut w) = WATCH.lock() {
+        *w = l.watch.take();
+    }
     // bwrap runs: drop our copies of everything passed to it (the proxy's
     // sync fd must close when the sandbox exits) and the per-app lock.
     drop(l);
@@ -440,7 +473,7 @@ fn kill_group_except_leader(pgid: libc::pid_t, sig: libc::c_int) {
     }
 }
 
-/// The process group (field 5) of a /proc/<pid>/stat line; the command
+/// The process group (field 5) of a `/proc/<pid>/stat` line; the command
 /// name (field 2) may contain spaces and parentheses.
 fn stat_pgrp(stat: &str) -> Option<libc::pid_t> {
     let rest = &stat[stat.rfind(')')? + 1..];
@@ -484,6 +517,25 @@ mod tests {
     fn status_of_bwrap_wins_when_it_exited() {
         assert_eq!(final_status(exited(3), None), 3);
         assert_eq!(final_status(exited(0), Some(exited(9))), 0);
+    }
+
+    #[test]
+    fn cleanup_stops_the_nix_daemon_proxy() {
+        use super::super::nixdaemon::{tests as nd, Proxy};
+        let d = nd::tmpdir("cleanup");
+        let (path, t) = nd::fake_daemon(&d, nd::daemon_reply(38, "2.35.6", 2));
+        let p = Proxy::start(&nd::sleeper(), &path, std::time::Duration::from_secs(10)).unwrap();
+        t.join().unwrap();
+        let pid = p.pid().unwrap();
+        *NIX_PROXY.lock().unwrap() = Some(Box::new(p));
+        run_cleanup();
+        assert!(!nd::alive(pid), "run_cleanup left the proxy running");
+        assert!(
+            !std::path::Path::new(&path).exists(),
+            "run_cleanup left the proxy's socket"
+        );
+        assert!(NIX_PROXY.lock().unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

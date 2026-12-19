@@ -9,13 +9,14 @@
 
 import json
 import os
+import subprocess
 import sys
 
 sys.path.insert(0, sys.argv[1])
-import jsonschema  # noqa: E402
-from flatnix_mkprofile.cli import check_profile  # noqa: E402
-from flatnix_mkprofile.keyfile import KeyFile  # noqa: E402
-from flatnix_mkprofile.wrap import EXEC_KEYS, MANIFEST_REL, store_refs  # noqa: E402
+import jsonschema
+from flatnix_mkprofile.cli import check_profile
+from flatnix_mkprofile.keyfile import KeyFile
+from flatnix_mkprofile.wrap import EXEC_KEYS, MANIFEST_REL, store_refs
 
 with open(sys.argv[2]) as f:
     SCHEMA = json.load(f)
@@ -157,6 +158,15 @@ else:
             err(f"{app_id}: schema: {e.json_path}: {e.message}")
         for e in check_profile(ppath):
             err(f"{app_id}: check-profile: {e}")
+        # the launcher's own reader: what the app's start runs through
+        r = subprocess.run(
+            [launcher, "--check-profile", ppath],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        if r.returncode != 0:
+            err(f"{app_id}: flatnix-run --check-profile: {r.stdout.strip()}")
         if prof["appId"] != app_id:
             err("profile appId mismatch")
         if not prof["storeClosure"].startswith(out + "/"):
@@ -277,7 +287,7 @@ else:
             )
         # manifest group fields of the engine detection (docs/spawn.md 6.5);
         # null in the expectation: absent
-        for k in ("chromiumKind", "gecko", "userNamespaces"):
+        for k in ("chromiumKind", "gecko", "userNamespaces", "userNamespacesWithheld", "ioUring"):
             if k in ex and g.get(k) != ex[k]:
                 err(f"{app_id}: manifest {k} {g.get(k)} != {ex[k]}")
         for want in ex.get("closureIncludes", []):

@@ -4,19 +4,19 @@
 // LGPL-2.1-or-later; distributed here under GPL-3.0-or-later as permitted
 // by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
 //
-// Port of Flatpak's common/flatpak-exports.c (FlatpakExports):
+//! Port of Flatpak's common/flatpak-exports.c (FlatpakExports):
 //   Copyright © 2014-2019 Red Hat, Inc
 //   Authors: Alexander Larsson <alexl@redhat.com>
-//
-// flatnix differences (marked [+]):
-//  * `/nix` is reserved like `/usr` (architecture.md I5: never expose the
-//    whole store; store paths reach the sandbox only through the closure).
-//  * export guard: anything resolving to, under, or above
-//    `$XDG_RUNTIME_DIR/{.flatpak,.flatpak-helper,.dbus-proxy}` is refused
-//    (architecture.md 5.3 / 6.3 H).
-//  * an export may be bound from an fd the caller opened and checked
-//    (`add_path_expose_fd`), so that the path cannot be swapped for a
-//    symbolic link between the check and bwrap's mount.
+//!
+//! flatnix differences (marked [+]):
+//!  * `/nix` is reserved like `/usr` (architecture.md I5: never expose the
+//!    whole store; store paths reach the sandbox only through the closure).
+//!  * export guard: anything resolving to, under, or above
+//!    `$XDG_RUNTIME_DIR/{.flatpak,.flatpak-helper,.dbus-proxy}` is refused
+//!    (architecture.md 5.3 / 6.3 H).
+//!  * an export may be bound from an fd the caller opened and checked
+//!    (`add_path_expose_fd`), so that the path cannot be swapped for a
+//!    symbolic link between the check and bwrap's mount.
 
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;

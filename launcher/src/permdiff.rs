@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Permission-change visibility (docs/updates.md 2): the permissions
-// manifest of a generation and the difference between two of them.
-//
-// The manifest (`/etc/flatnix/permissions.json` in a NixOS system,
-// `flatnix-permissions.json` in a Home Manager generation) is written at
-// build time from the profiles of the generation's wrappers: per app the
-// merged permissions and options the launcher applies, plus (for apps whose
-// base layer is a Flathub entry) the raw Flathub permissions, which the
-// modules' `permissionChanges.baseline` check compares at evaluation time.
-// Store paths in it are replaced by a placeholder: they change on every
-// update and never widen a sandbox (the store is world-readable).
-//
-// The comparison needs neither network nor evaluation: two manifests, two
-// generations, or a generation and a `nixos-rebuild build` result.
+//! Permission-change visibility (docs/updates.md 2): the permissions
+//! manifest of a generation and the difference between two of them.
+//!
+//! The manifest (`/etc/flatnix/permissions.json` in a NixOS system,
+//! `flatnix-permissions.json` in a Home Manager generation) is written at
+//! build time from the profiles of the generation's wrappers: per app the
+//! merged permissions and options the launcher applies, plus (for apps whose
+//! base layer is a Flathub entry) the raw Flathub permissions, which the
+//! modules' `permissionChanges.baseline` check compares at evaluation time.
+//! Store paths in it are replaced by a placeholder: they change on every
+//! update and never widen a sandbox (the store is world-readable).
+//!
+//! The comparison needs neither network nor evaluation: two manifests, two
+//! generations, or a generation and a `nixos-rebuild build` result.
 
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -512,6 +512,12 @@ fn option_rank(key: &str, v: Option<&Value>) -> Option<i32> {
         "documentPortal" => Some(if b.unwrap_or(true) { 1 } else { 0 }),
         // apps.<name>.allowUserNamespaces (absent = false)
         "userNamespaces" => Some(if b.unwrap_or(false) { 1 } else { 0 }),
+        // hardening.ioUring (absent = allow): denied is narrower
+        "ioUring" => match s.unwrap_or("allow") {
+            "deny" => Some(0),
+            "allow" => Some(1),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -532,6 +538,15 @@ fn cli_rank(key: &str, v: Option<&Value>) -> Option<i32> {
             "all" => Some(1),
             _ => None,
         },
+        // the daemon as an untrusted client is narrower than with the
+        // user's own trust (absent: inherit)
+        "nixDaemonTrust" => match v.and_then(Value::as_str).unwrap_or("inherit") {
+            "untrusted" => Some(0),
+            "inherit" => Some(1),
+            _ => None,
+        },
+        // an untrusted proxy is narrower than the socket itself
+        "nixDaemonProxy" => Some(if v.is_some_and(|x| !x.is_null()) { 0 } else { 1 }),
         _ => None,
     }
 }
@@ -880,10 +895,22 @@ mod tests {
             Some(&json!({"documentPortal": false})),
             &mut out,
         );
+        // hardening.ioUring: allow (absent) -> deny narrows, back widens
+        diff_options(Some(&json!({})), Some(&json!({"ioUring": "deny"})), &mut out);
+        diff_options(Some(&json!({"ioUring": "deny"})), Some(&json!({})), &mut out);
         let dirs: Vec<Dir> = out.iter().map(|c| c.dir).collect();
         assert_eq!(
             dirs,
-            vec![Dir::Widen, Dir::Widen, Dir::Narrow, Dir::Other, Dir::Widen, Dir::Narrow]
+            vec![
+                Dir::Widen,
+                Dir::Widen,
+                Dir::Narrow,
+                Dir::Other,
+                Dir::Widen,
+                Dir::Narrow,
+                Dir::Narrow,
+                Dir::Widen
+            ]
         );
     }
 
@@ -918,6 +945,19 @@ mod tests {
         s["shell"] = json!("/bin/bash");
         let c = diff_entry(&old, &json!({"permissions": {}, "options": {}, "cli": s}));
         assert!(c.iter().all(|x| x.dir == Dir::Other) && !c.is_empty(), "{:?}", c);
+        // the daemon's trust: the untrusted proxy is narrower than the
+        // socket with the user's own trust
+        let mut u = w.clone();
+        u["nixDaemonTrust"] = json!("untrusted");
+        u["nixDaemonProxy"] = json!("/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nix/bin/nix"); // pragma: allowlist secret
+        let un = json!({"permissions": {}, "options": {}, "cli": u});
+        let c = diff_entry(&new, &un);
+        assert_eq!(c.len(), 2, "{:?}", c);
+        assert!(c.iter().all(|x| x.dir == Dir::Narrow), "{:?}", c);
+        let mut i = w.clone();
+        i["nixDaemonTrust"] = json!("inherit");
+        let c = diff_entry(&un, &json!({"permissions": {}, "options": {}, "cli": i}));
+        assert!(c.iter().all(|x| x.dir == Dir::Widen) && c.len() == 2, "{:?}", c);
     }
 
     #[test]

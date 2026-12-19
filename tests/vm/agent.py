@@ -14,6 +14,11 @@ ops JSON      run the operations of the JSON list and print one line
                 ["unix", path]            "OK" or "ERR:..." (connect)
                 ["run", argv...]          [rc, stdout+stderr]
                 ["syscalls"]              unshare(NEWUSER), setns, clone3 errno or "OK"
+                ["netfilter"]             in a new user+network namespace:
+                                          NETLINK_NETFILTER and NETLINK_ROUTE
+                                          sockets, IPT_SO_SET_REPLACE,
+                                          io_uring_setup(1, NULL): "OK" or
+                                          errno name ("unshare_<errno>")
                 ["term"]                  curses.setupterm($TERM): "OK" or "ERR:<msg>"
 exit N        exit with status N
 signal SIG    kill itself with SIG
@@ -77,7 +82,7 @@ def op(o: list) -> object:
             try:
                 with urllib.request.urlopen(o[1], timeout=5) as r:
                     return "OK:" + r.read().decode()[:200]
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 return "ERR:" + type(e).__name__ + ":" + str(e)[:200]
         if k == "unix":
             s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -111,13 +116,49 @@ def op(o: list) -> object:
                 r = libc.syscall(nrs[nr], *args)
                 res[name] = "OK" if r == 0 else errno.errorcode.get(ctypes.get_errno(), "?")
             return res
+        if k == "netfilter":
+            r, w = os.pipe()
+            pid = os.fork()
+            if pid == 0:
+                os.close(r)
+                libc = ctypes.CDLL(None, use_errno=True)
+                if libc.unshare(0x10000000 | 0x40000000) != 0:  # NEWUSER | NEWNET
+                    out = {"unshare": errno.errorcode.get(ctypes.get_errno(), "?")}
+                else:
+                    out = {}
+                    for name, args in (
+                        ("nl_netfilter", (socket.AF_NETLINK, socket.SOCK_RAW, 12)),
+                        ("nl_route", (socket.AF_NETLINK, socket.SOCK_RAW, 0)),
+                        ("ipt_replace", (socket.AF_INET, socket.SOCK_DGRAM, 0)),
+                    ):
+                        try:
+                            with socket.socket(*args) as sk:
+                                if name == "ipt_replace":
+                                    # IPT_SO_SET_REPLACE, too short to change anything
+                                    sk.setsockopt(0, 64, b"\0" * 8)
+                            out[name] = "OK"
+                        except OSError as e:
+                            out[name] = errno.errorcode.get(e.errno or 0, str(e.errno))
+                    # io_uring_setup(1, NULL): EFAULT when permitted
+                    libc.syscall.restype = ctypes.c_long
+                    ctypes.set_errno(0)
+                    r = libc.syscall(ctypes.c_long(425), ctypes.c_long(1), ctypes.c_long(0))
+                    uring_err = errno.errorcode.get(ctypes.get_errno(), "?")
+                    out["io_uring"] = "OK" if r >= 0 else uring_err
+                os.write(w, json.dumps(out).encode())
+                os._exit(0)
+            os.close(w)
+            data = os.read(r, 4096)
+            os.close(r)
+            os.waitpid(pid, 0)
+            return json.loads(data or b"{}")
         if k == "term":
             import curses
 
             try:
                 curses.setupterm(os.environ.get("TERM"), sys.stdout.fileno())
                 return "OK"
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 return "ERR:" + str(e)
         return "ERR:unknown-op"
     except OSError as e:

@@ -21,6 +21,21 @@
   # `xdg.desktopEntries.<key>` says, by derivation name ("<key>.desktop").
   userLaunchers ? cfg.userLaunchers,
   desktopEntries ? { },
+  # Host facts for the report only (`{ landlockOldKernel; }`, modules/nixos.nix),
+  # or null. Like `spawn` below, they never change a wrapper.
+  reportHost ? null,
+  # The module's cli sandbox wrappers (modules/cli.nix): left alone by the
+  # hooks, compared by store path (security-tradeoffs.md 5.6).
+  cliWrappers ? [ ],
+  # The store paths of Home Manager's environments (`home.path` of every
+  # user) that the hooks leave alone, or null: the exact name
+  # `home-manager-path` (lib/wrapPackage.nix isHomeManagerPath).
+  homeManagerPaths ? null,
+  # flatnix's own packages that the module installs (the `flatpak` shim,
+  # flatnix-migrate, the `flatnix` command), which opt out of wrapping
+  # through passthru.flatnixSkip: no warning and no report CHECK for them.
+  # Read by the diagnostics and the report only, never on the apply path.
+  ownPackages ? [ ],
 }:
 let
   common = import ./common-options.nix { inherit lib pkgs; };
@@ -59,8 +74,10 @@ let
       hostTheming
       x11
       landlock
+      ioUring
       dynamicLauncher
       allowUserNamespaces
+      acknowledgedBroadGrants
       ;
     extraBinds = map (b: {
       inherit (b)
@@ -96,6 +113,8 @@ let
     );
 
   wrapCfg = {
+    # build errors and the report name per-app settings by this option
+    origin.apps = "security.flatnix.apps";
     inherit chromiumSandbox;
     zypak = cfg.zypakPackage;
     overrides =
@@ -104,7 +123,7 @@ let
       else
         throw "security.flatnix: refused extraBinds:\n  ${lib.concatStringsSep "\n  " bindErrors}";
     policy = cfg.defaultPolicy;
-    inherit (cfg) desktopComponents;
+    inherit (cfg) desktopComponents broadGrantsCheck;
     userLaunchers = {
       paths = map (p: builtins.unsafeDiscardStringContext (toString p)) userLaunchers;
       inherit desktopEntries;
@@ -112,9 +131,10 @@ let
     exclude = lib.unique (map (e: if lib.isString e then e else lib.getName e) exclude);
     inherit (cfg) useBuiltinExcludes;
     inherit extraPackagesToWrap hostClosures;
+    knownWrappers = map outPathOf cliWrappers;
     fhs = { inherit (cfg.fhs) enable; };
     options = {
-      inherit (cfg.hardening) readOnlyRoot;
+      inherit (cfg.hardening) readOnlyRoot ioUring;
       waylandSecurityContext = cfg.wayland.securityContext;
       inherit (cfg)
         systemdScope
@@ -128,15 +148,20 @@ let
       spawn = cfg.spawn.defaultAccess;
     };
     tools = checkedTools;
-  };
+  }
+  // lib.optionalAttrs (homeManagerPaths != null) { inherit homeManagerPaths; };
+
+  outPathOf = p: builtins.unsafeDiscardStringContext (toString p);
 
   # Output-specified elements (`pkgs.libressl.nc`) come back as the same
   # output of the wrapper (lib/wrapPackage.nix), so no re-selection here.
   wrap = flatnixLib.mkWrapFn wrapCfg;
 
-  # Spawn availability and default access for the report only
-  # (`spawn.available`/`status`/`defaultAccess`, docs/spawn.md 2.4, 5.1);
-  # not part of wrapCfg's profile inputs, so it never changes a wrapper.
+  # Spawn availability and default access (`spawn.available`/`status`/
+  # `defaultAccess`, docs/spawn.md 2.4, 5.1) and whether the `flatpak` shim
+  # serves flatnix apps (`flatpakShim.active`, docs/security-tradeoffs.md
+  # 3.1), for the report only; not part of wrapCfg's profile inputs, so they
+  # never change a wrapper.
   reportCfg =
     wrapCfg
     // lib.optionalAttrs (cfg.spawn ? available) {
@@ -144,18 +169,32 @@ let
         inherit (cfg.spawn) available status defaultAccess;
       };
     }
+    // lib.optionalAttrs (reportHost != null) {
+      host = reportHost;
+    }
+    // lib.optionalAttrs (cfg.flatpakShim ? active) {
+      flatpakShim = {
+        inherit (cfg.flatpakShim) active;
+      };
+    }
     // {
       # docs/updates.md 1 (reproducible: no current time)
       databaseAge = databaseAgeWith false;
+      # no self opt-out CHECK for flatnix's own packages
+      ownPackages = map outPathOf (ownPackages ++ [ permissionsDiffTool ]);
     };
 
-  # The original of a wrapper; anything else (including nixpkgs wrappers that
-  # carry their own `passthru.unwrapped`, e.g. mpv-with-scripts) is itself.
-  original = p: if p.flatnixWrapped or false then p.unwrapped else p;
-  # GUI wrappers; cli sandbox wrappers (`flatnixCli`, modules/cli.nix) are
+  # The original of a wrapper that these settings made; anything else
+  # (nixpkgs wrappers that carry their own `passthru.unwrapped`, e.g.
+  # mpv-with-scripts, and packages that only claim to be a flatnix wrapper)
+  # is itself.
+  isOwnWrapper = flatnixLib.genuineWrapper wrapCfg;
+  original = p: if isOwnWrapper p then p.unwrapped else p;
+  # GUI wrappers; the module's cli sandbox wrappers (modules/cli.nix) are
   # neither candidates nor wrapped GUI apps for the diagnostics.
-  isCliWrapper = p: p ? flatnixCli;
-  isGuiWrapper = p: lib.isDerivation p && (p.flatnixWrapped or false) && !(isCliWrapper p);
+  cliPaths = map outPathOf cliWrappers;
+  isCliWrapper = p: p ? flatnixCli && builtins.elem (outPathOf p) cliPaths;
+  isGuiWrapper = p: lib.isDerivation p && !(isCliWrapper p) && isOwnWrapper p;
 
   # ---------------------------------------------------------------------
   # Eval-time diagnostics. Used only by `warnings`, never on the apply path,
@@ -193,18 +232,7 @@ let
   # builder's report has the authoritative list, see cli.py cmd_report).
   # Only app IDs fixed at evaluation time are known here: the `apps.<pname>`
   # appId override, else the curated pname alias.
-  # Mirrors context.py BROAD_FILESYSTEMS.
-  broadFilesystems = [
-    "host"
-    "host-os"
-    "host-root"
-    "home"
-    "xdg-config"
-    "xdg-data"
-    "~/.config"
-    "~/.local"
-    "~/.local/share"
-  ];
+  inherit (common) broadFilesystems;
   # "host:ro" -> "host", "~" -> "home" (context.py parse_filesystem)
   fsKey =
     f:
@@ -269,7 +297,12 @@ let
         )
       );
       gone = revoked ((nixOverrides.${appId} or [ ]) ++ lib.concatMap (e: e.permissions) entries);
-      kept = lib.filter (f: !(builtins.elem (fsKey f) gone)) grants;
+      # apps.<name>.acknowledgedBroadGrants: "home" covers any mode,
+      # "home:ro" the read-only grant (wrap.py check_broad_grants)
+      acked = lib.concatMap (e: e.acknowledgedBroadGrants) entries;
+      ackedGrant =
+        f: builtins.elem (fsKey f) acked || (lib.hasSuffix ":ro" f && builtins.elem "${fsKey f}:ro" acked);
+      kept = lib.filter (f: !(builtins.elem (fsKey f) gone) && !(ackedGrant f)) grants;
     in
     if
       appId == null || !(db ? ${appId}) || lib.any (e: e.replacePermissions) entries || kept == [ ]
@@ -454,19 +487,139 @@ let
     ${manifestPath} of the new generation.
   '';
 
-  # Store-path references in a value (string, list, path, null), as the
-  # derivation paths of its string context. Errors count as no reference.
-  contextDrvs =
+  # The strings of a value through which a module can start a program:
+  # strings, paths and derivations (their outPath), in lists and attribute
+  # sets of them; anything else is skipped.
+  stringsOf =
+    v:
+    if v == null then
+      [ ]
+    else if lib.isStringLike v then
+      [ v ]
+    else if builtins.isList v then
+      lib.concatMap stringsOf v
+    else if builtins.isAttrs v then
+      lib.concatMap stringsOf (lib.attrValues v)
+    else
+      [ ];
+
+  # The store references of a value: the derivation paths of its string
+  # context and its text without context. Errors count as no reference.
+  storeRefs =
     v:
     let
       r = builtins.tryEval (
         let
-          ks = builtins.attrNames (builtins.getContext (toString v));
+          s = lib.concatMapStringsSep "\n" toString (stringsOf v);
+          drvs = builtins.attrNames (builtins.getContext s);
         in
-        builtins.deepSeq ks ks
+        builtins.deepSeq drvs {
+          inherit drvs;
+          text = builtins.unsafeDiscardStringContext s;
+        }
+      );
+    in
+    if r.success then
+      r.value
+    else
+      {
+        drvs = [ ];
+        text = "";
+      };
+
+  # Whether `text` runs a program of one of the store paths `outs`:
+  # "<out>/bin", "/sbin" or "/libexec", followed by the end or by anything
+  # that cannot continue a file name (a path, PATH or word separator, a
+  # quote, a shell expansion). Icons, data and configuration files of a
+  # package are not launches.
+  runsFrom =
+    text: outs:
+    let
+      nameChar = c: builtins.match "[A-Za-z0-9._+-]" c != null;
+      ends = s: s == "" || !(nameChar (builtins.substring 0 1 s));
+      at =
+        p:
+        lib.hasInfix p text
+        && lib.any ends (
+          builtins.tail (lib.filter builtins.isString (builtins.split (lib.escapeRegex p) text))
+        );
+    in
+    lib.any (
+      o:
+      lib.any (d: at "${o}/${d}") [
+        "bin"
+        "sbin"
+        "libexec"
+      ]
+    ) outs;
+  outPathsOf =
+    p:
+    let
+      r = builtins.tryEval (
+        map builtins.unsafeDiscardStringContext (
+          if p ? outputs then map (o: p.${o}.outPath) (lib.filter (o: p ? ${o}) p.outputs) else [ p.outPath ]
+        )
       );
     in
     if r.success then r.value else [ ];
+  drvKey = p: builtins.unsafeDiscardStringContext p.drvPath;
+
+  # The name of a derivation path: /nix/store/<hash>-firefox-133.0.drv -> firefox
+  drvPname =
+    d:
+    let
+      b = baseNameOf d;
+    in
+    (builtins.parseDrvName (
+      lib.removeSuffix ".drv" (builtins.substring 33 (builtins.stringLength b) b)
+    )).name;
+  # Names of graphical apps in the curated data only (the pname aliases and
+  # the `apps` keys), for store references to packages that are not
+  # installed: the last components of Flathub app IDs also name many
+  # command-line tools and services.
+  knownGuiNames = (lib.importJSON ../lib/data/aliases.json).byPname or { };
+  knownGui = n: apps ? ${n} || knownGuiNames ? ${n} || knownGuiNames ? ${stripSuffixes n};
+  excludedName =
+    n:
+    !(builtins.elem n forcedNames)
+    && (builtins.elem n excludeNames || (cfg.useBuiltinExcludes && excludesData ? ${n}));
+  # The nixpkgs package a store reference `d` is, if it is a graphical app
+  # by the curated data that flatnix would sandbox: `pkgs.<name>` with
+  # exactly that derivation. A wrapper (config.security.flatnix.wrapPackage)
+  # or an override is another derivation and never matches.
+  pkgsGuiOf =
+    d:
+    let
+      n = drvPname d;
+      p = builtins.tryEval pkgs.${n};
+      same = builtins.tryEval (drvKey p.value == d);
+    in
+    if
+      knownGui n
+      && !(excludedName n)
+      && pkgs ? ${n}
+      && p.success
+      && lib.isDerivation p.value
+      && !(isSkipped p.value)
+      && same.success
+      && same.value
+    then
+      p.value
+    else
+      null;
+
+  # The command on PATH (passthru.flatnixSkip: never wrapped itself).
+  permissionsDiffTool =
+    pkgs.runCommand "flatnix-permissions-diff"
+      {
+        passthru.flatnixSkip = true;
+        meta.mainProgram = "flatnix-permissions-diff";
+        preferLocalBuild = true;
+      }
+      ''
+        mkdir -p $out/bin
+        ln -s ${cfg.package}/bin/flatnix-permissions-diff $out/bin/
+      '';
 
   # Editors, FHS launchers and admin tools are excluded by default but are
   # sandboxed on Flathub; these members of those categories are CLI-only or
@@ -594,7 +747,7 @@ in
   permissionsManifest =
     packages:
     let
-      wrappers = lib.filter (p: lib.isDerivation p && (p.flatnixWrapped or false)) packages;
+      wrappers = lib.filter (p: lib.isDerivation p && (isCliWrapper p || isOwnWrapper p)) packages;
       outs =
         p:
         let
@@ -618,18 +771,7 @@ in
           --db ${cfg.database}/share/flatnix/flathub-permissions.json --arch ${broadArch} \
           ${lib.optionalString (dbGenerated != null) "--db-generated ${lib.escapeShellArg dbGenerated}"}
       '';
-  # The command on PATH (passthru.flatnixSkip: never wrapped itself).
-  permissionsDiffTool =
-    pkgs.runCommand "flatnix-permissions-diff"
-      {
-        passthru.flatnixSkip = true;
-        meta.mainProgram = "flatnix-permissions-diff";
-        preferLocalBuild = true;
-      }
-      ''
-        mkdir -p $out/bin
-        ln -s ${cfg.package}/bin/flatnix-permissions-diff $out/bin/
-      '';
+  inherit permissionsDiffTool;
 
   # The function used by every `apply` hook. Identity when disabled, and for
   # every element that is not a derivation (strings, paths, mkIf leftovers).
@@ -652,6 +794,25 @@ in
   # `candidates` (originals), as unmatchedAppKeys.
   unmatchedExcludes = excl: unmatchedNames (lib.unique (lib.filter lib.isString excl));
 
+  # Names among `candidates` (originals) that stay unwrapped only because
+  # they say so (passthru.flatnixSkip), not listed in `exclude` and not
+  # flatnix's own (security-tradeoffs.md 5.6).
+  selfOptOuts =
+    candidates:
+    lib.unique (
+      map lib.getName (
+        lib.filter (p: lib.isDerivation p && flatnixLib.isSelfOptOut reportCfg p) candidates
+      )
+    );
+
+  # Names among `candidates` (originals) that say they are a flatnix wrapper
+  # (flatnixWrapped) that these settings did not make, not listed in
+  # `exclude` or `extraPackagesToWrap`: the builder passes them through when
+  # their files have the shape of a wrapper (security-tradeoffs.md 5.6).
+  claimedWrappers =
+    candidates:
+    lib.unique (map lib.getName (lib.filter (flatnixLib.isClaimedWrapper wrapCfg) candidates));
+
   # Names among `candidates` (originals) that stay unwrapped only because of
   # the built-in excludes, in categories Flathub normally sandboxes.
   builtinExcludedApps =
@@ -670,6 +831,89 @@ in
         ) (map lib.getName (lib.filter (p: lib.isDerivation p && !(isSkipped p)) candidates))
       );
 
+  # FHS packages (lib/wrapPackage.nix isFhsPackage) of the hooked list
+  # `packages` that run unsandboxed only because `fhs.enable` is false: their
+  # wrapper's spec says `fhsEnv.disabled`, and the builder passes them through
+  # (reason `fhs-disabled`). Packages in `exclude`, the built-in excludes,
+  # `apps.<name>.enable = false` and flatnixSkip are never wrapped, so they
+  # are not listed. Evaluation only reads attributes (no IFD).
+  fhsDisabledApps =
+    packages:
+    lib.optionals (!(cfg.fhs.enable or true)) (
+      lib.unique (
+        map (p: lib.getName p.unwrapped) (
+          lib.filter (p: isGuiWrapper p && (p.flatnixSpec.fhsEnv.disabled or false)) packages
+        )
+      )
+    );
+  # The warning of both modules; `where` names the package list.
+  fhsDisabledWarning = where: names: ''
+    security.flatnix: `fhs.enable = false`, so these FHS environments
+    (`buildFHSEnv` packages) in ${where} run UNSANDBOXED:
+      ${lib.concatStringsSep ", " names}
+    Keep FHS mode on (the default) and add only a package that does not
+    work in it to `security.flatnix.exclude`; that also acknowledges it and
+    removes it from this warning.
+  '';
+
+  # Wrapped multi-arch FHS packages (`fhsEnv.multiArch`, FHS mode on) of the
+  # hooked list `packages` whose Spawn access is `none` only because nothing
+  # set another: no `apps.<name>.spawn` under their pname or app ID (the
+  # entry's `appId`, else the curated aliases) and `spawn.defaultAccess` is
+  # `none` (docs/spawn.md 5.1). An explicit `apps.<name>.spawn`, `none`
+  # included, acknowledges the app. Nothing while Spawn is unavailable: the
+  # Spawn-off warning covers that (docs/spawn.md 2.4). Evaluation only reads
+  # attributes (no IFD).
+  fhsSpawnNoneApps =
+    packages:
+    let
+      spawnSet =
+        p:
+        let
+          n = lib.getName p;
+          byName = apps.${n} or null;
+          appId =
+            if byName != null && (byName.appId or null) != null then
+              byName.appId
+            else
+              broadAliases.${n} or null;
+          byId = if appId == null then null else apps.${appId} or null;
+        in
+        lib.any (e: e != null && (e.spawn or null) != null) [
+          byName
+          byId
+        ];
+    in
+    lib.optionals ((cfg.spawn.defaultAccess or "none") == "none" && (cfg.spawn.available or true)) (
+      lib.unique (
+        map (p: lib.getName p.unwrapped) (
+          lib.filter (
+            p:
+            isGuiWrapper p
+            && (p.flatnixSpec.fhsEnv.multiArch or false)
+            && !(p.flatnixSpec.fhsEnv.disabled or true)
+            && !(spawnSet p.unwrapped)
+          ) packages
+        )
+      )
+    );
+  # The warning of both modules.
+  fhsSpawnNoneWarning = names: ''
+    security.flatnix: these sandboxed multi-arch FHS environments
+    (`buildFHSEnv` packages with 32-bit libraries) have Spawn access `none`,
+    the default of `spawn.defaultAccess`:
+      ${lib.concatStringsSep ", " names}
+    Game launchers and Wine front-ends packaged this way often start their
+    container runtime (such as the Steam Linux Runtime) through the Spawn
+    portal of `org.freedesktop.portal.Flatpak` once they see a Flatpak
+    sandbox. With access `none` the session-bus proxy refuses those calls,
+    and such an app can stop at its first start with its own error, for
+    example that it needs a working flatpak-portal service. If an app needs
+    Spawn, set `apps.<name>.spawn = "all"` for it (relaunches; "sandbox"
+    allows only sub-sandboxes, docs/spawn.md 5.1). To keep Spawn off for it,
+    set `apps.<name>.spawn = "none"`, which also silences this warning.
+  '';
+
   # Wrapped packages (of the hooked list `packages`) that keep a broad
   # Flathub filesystem grant: [ "pname (appId): host home:ro" ].
   broadGrants =
@@ -678,29 +922,76 @@ in
       lib.filter (x: x != null) (map (p: broadGrantsOf p.unwrapped) (lib.filter isGuiWrapper packages))
     );
 
-  # Raw (unsandboxed) uses of wrapped GUI packages: `sources` is an attrset
-  # label -> value (unit ExecStart, script, autostart entry, ...); `packages`
-  # the hooked package list. Returns [ "label: name" ].
+  # Raw (unsandboxed) uses of GUI packages: programs started by store path
+  # instead of through a sandbox wrapper (docs/security-tradeoffs.md 5.5).
+  # `packages`: the hooked package lists. `sources`: label -> { value;
+  # any ? false; }; with `any`, every reference to a package counts (unit
+  # ExecStart, autostart entries), otherwise only a reference to a program
+  # in its bin, sbin or libexec (runsFrom).
+  #   sandboxed:    [ "label -> name" ] references to the original of a
+  #                 package that is installed sandboxed and looks like a
+  #                 GUI app (likelyGui)
+  #   notInstalled: [ "label -> name" ] references to a nixpkgs package that
+  #                 is a GUI app by the curated data (knownGui), is not
+  #                 excluded and is not installed at all (pkgsGuiOf)
   rawReferences =
     packages: sources:
     let
       originals = lib.listToAttrs (
-        map (
-          p:
-          lib.nameValuePair (builtins.unsafeDiscardStringContext p.unwrapped.drvPath) (
-            lib.getName p.unwrapped
-          )
-        ) (lib.filter (p: isGuiWrapper p && likelyGui (lib.getName p.unwrapped)) packages)
+        map (p: lib.nameValuePair (drvKey p.unwrapped) p.unwrapped) (
+          lib.filter (p: isGuiWrapper p && likelyGui (lib.getName p.unwrapped)) packages
+        )
       );
+      # every installed package (wrapped or not), as its original; a cli
+      # wrapper has none
+      installed = lib.genAttrs (map (p: drvKey (p.unwrapped or p)) (
+        lib.filter lib.isDerivation packages
+      )) (_: true);
+      found =
+        label: src:
+        let
+          r = storeRefs src.value;
+          hit = p: (src.any or false) || runsFrom r.text (outPathsOf p);
+          line = p: "${label} -> ${lib.getName p}";
+          sandboxed = lib.concatMap (
+            d: lib.optional (originals ? ${d} && hit originals.${d}) (line originals.${d})
+          ) r.drvs;
+          notInstalled = lib.concatMap (
+            d:
+            let
+              p = if originals ? ${d} then null else pkgsGuiOf d;
+            in
+            lib.optional (p != null && hit p && !(installed ? ${d})) (line p)
+          ) r.drvs;
+        in
+        {
+          sandboxed = lib.unique sandboxed;
+          notInstalled = lib.unique notInstalled;
+        };
+      all = lib.mapAttrsToList found sources;
     in
-    lib.optionals (originals != { }) (
-      lib.concatLists (
-        lib.mapAttrsToList (
-          label: v:
-          lib.unique (
-            map (d: "${label} -> ${originals.${d}}") (lib.filter (d: originals ? ${d}) (contextDrvs v))
-          )
-        ) sources
-      )
+    {
+      sandboxed = lib.concatMap (x: x.sandboxed) all;
+      notInstalled = lib.concatMap (x: x.notInstalled) all;
+    };
+
+  # The file sources of environment.etc and home.file entries: `text`, and
+  # `source` or, for a derivation, the string `text` (pkgs.writeTextFile)
+  # or `buildCommand` (pkgs.runCommand) it was built from. The file's own
+  # store path is not a launch.
+  fileValues =
+    f:
+    let
+      src = f.source or null;
+    in
+    [ (f.text or null) ]
+    ++ (
+      if lib.isDerivation src then
+        lib.filter builtins.isString [
+          (src.text or null)
+          (src.buildCommand or null)
+        ]
+      else
+        [ src ]
     );
 }

@@ -4,8 +4,8 @@
 // LGPL-2.1-or-later; distributed here under GPL-3.0-or-later as permitted
 // by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
 //
-// Port of Flatpak's common/flatpak-run-wayland.c: Wayland socket handling
-// and the wp_security_context_manager_v1 listener, done in-process.
+//! Port of Flatpak's common/flatpak-run-wayland.c: Wayland socket handling
+//! and the wp_security_context_manager_v1 listener, done in-process.
 //   Copyright © 2014-2019 Red Hat, Inc
 //   Copyright © 2024 Collabora Ltd.
 
@@ -158,6 +158,22 @@ fn raw_socket_warning(app_id: &str, privileged: &[String]) -> Option<String> {
     ))
 }
 
+/// The report for an app with user namespaces (and so `chroot`) that
+/// falls back to the raw socket under `auto` because the compositor has no
+/// `wp_security_context_v1`: a compositor that identifies such a client by
+/// `/proc/<pid>/root/.flatpak-info` can be misled by it
+/// (docs/security-tradeoffs.md 1.1, 2.3). Unlike [`raw_socket_warning`] it
+/// does not depend on the globals offered: what the compositor grants a
+/// client it takes for sandboxed, or for a host app, is its own policy.
+/// `require` already refuses; `off` is an explicit choice and gets none.
+pub(crate) fn userns_raw_socket_warning(userns: bool, mode: &str) -> Option<&'static str> {
+    (userns && mode == "auto").then_some(
+        "allowUserNamespaces: the compositor has no Wayland security context; a compromised app can hide or \
+         forge its app ID towards compositors that identify clients by /.flatpak-info; set \
+         wayland.securityContext = \"require\" to refuse",
+    )
+}
+
 enum SecCtx {
     /// Socket path of the new listener.
     Created(String),
@@ -305,7 +321,11 @@ fn security_context(bw: &mut Bwrap, real_runtime_dir: &str, display: &str, app_i
 /// `flatpak_run_add_wayland_args`. `mode` is the profile's
 /// `options.waylandSecurityContext` (auto | require | off).
 /// Returns Err for `require` failures and, in any mode, when the
-/// security-context socket path would not fit in `sun_path`.
+/// security-context socket path would not fit in `sun_path`. `userns`
+/// says whether the sandbox being built has user namespaces of its own
+/// (`Profile::user_namespaces()` for a launch): with it, the `auto` fallback
+/// to the raw socket is reported (`userns_raw_socket_warning`).
+#[allow(clippy::too_many_arguments)]
 pub fn add_wayland_args(
     bw: &mut Bwrap,
     real_runtime_dir: &str,
@@ -314,6 +334,7 @@ pub fn add_wayland_args(
     allowed: bool,
     inherit_wayland_socket: bool,
     mode: &str,
+    userns: bool,
 ) -> Result<bool, String> {
     // [+] A compositor connection handed to us in WAYLAND_SOCKET reaches the
     // sandbox only where it is passed on below on purpose: on every other
@@ -363,6 +384,9 @@ pub fn add_wayland_args(
                 // the user made explicitly.)
                 if let Some(w) = raw_socket_warning(app_id, &privileged) {
                     crate::warn(&w);
+                }
+                if let Some(w) = userns_raw_socket_warning(userns, mode) {
+                    crate::warn(w);
                 }
             }
         }
@@ -460,13 +484,13 @@ mod tests {
         std::env::set_var("WAYLAND_SOCKET", fds[0].to_string());
         let (with, without) = with_test_display(|| {
             let mut with = Bwrap::new(false);
-            let r = add_wayland_args(&mut with, "/nonexistent", "a.b.c", "1", true, true, "auto");
+            let r = add_wayland_args(&mut with, "/nonexistent", "a.b.c", "1", true, true, "auto", false);
             assert_eq!(r, Ok(false));
             assert!(!cloexec(fds[0]), "the inherited connection must survive exec");
 
             let mut without = Bwrap::new(false);
             without.set_env("WAYLAND_SOCKET", "99");
-            let r = add_wayland_args(&mut without, "/nonexistent", "a.b.c", "1", true, false, "auto");
+            let r = add_wayland_args(&mut without, "/nonexistent", "a.b.c", "1", true, false, "auto", false);
             assert_eq!(r, Ok(false));
             (with, without)
         });
@@ -489,12 +513,12 @@ mod tests {
         let _g = env_lock();
         with_test_display(|| {
             let mut bw = Bwrap::new(true);
-            let e = add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", true, false, "require").unwrap_err();
+            let e = add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", true, false, "require", false).unwrap_err();
             assert!(e.contains("no Wayland socket"), "{}", e);
             for mode in ["auto", "off"] {
                 let mut bw = Bwrap::new(true);
                 assert_eq!(
-                    add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", true, false, mode),
+                    add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", true, false, mode, false),
                     Ok(false),
                     "{}",
                     mode
@@ -502,6 +526,28 @@ mod tests {
                 assert!(bw.runtime_dir_members.is_empty(), "{}", mode);
             }
         });
+    }
+
+    /// Only an app with user namespaces under `auto` is told about the raw
+    /// socket: `require` refuses instead, `off` is the user's explicit
+    /// choice, and an app without user namespaces cannot change what the
+    /// compositor reads from `/.flatpak-info`.
+    #[test]
+    fn userns_raw_socket_warning_only_for_userns_auto() {
+        let w = userns_raw_socket_warning(true, "auto").expect("userns + auto warns");
+        assert!(w.starts_with("allowUserNamespaces: "), "{}", w);
+        assert!(w.contains("hide or forge its app ID"), "{}", w);
+        assert!(w.contains("/.flatpak-info"), "{}", w);
+        assert!(w.contains("wayland.securityContext = \"require\""), "{}", w);
+        for (userns, mode) in [
+            (false, "auto"),
+            (true, "off"),
+            (true, "require"),
+            (false, "off"),
+            (false, "require"),
+        ] {
+            assert_eq!(userns_raw_socket_warning(userns, mode), None, "{} {}", userns, mode);
+        }
     }
 
     /// Without a Wayland grant the fd named by WAYLAND_SOCKET is closed on
@@ -520,7 +566,7 @@ mod tests {
         std::env::set_var("WAYLAND_SOCKET", fds[0].to_string());
         let mut bw = Bwrap::new(true);
         assert_eq!(
-            add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", false, true, "auto"),
+            add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", false, true, "auto", false),
             Ok(false)
         );
         std::env::remove_var("WAYLAND_SOCKET");
@@ -730,11 +776,11 @@ mod tests {
             let mut bw = Bwrap::new(true);
             // no socket at the path: `off` binds nothing and does not fail
             assert_eq!(
-                add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", true, false, "off"),
+                add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", true, false, "off", false),
                 Ok(false)
             );
             let mut bw = Bwrap::new(true);
-            assert!(add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", true, false, "require").is_err());
+            assert!(add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", true, false, "require", false).is_err());
         });
     }
 
@@ -766,7 +812,7 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let rt = d.to_str().unwrap();
         assert_eq!(
-            add_wayland_args(&mut bw, rt, "a.b.c", "1", false, true, "auto"),
+            add_wayland_args(&mut bw, rt, "a.b.c", "1", false, true, "auto", false),
             Ok(false)
         );
         assert!(bw.is_empty(), "{:?}", bw.render_dry());

@@ -4,35 +4,35 @@
 // LGPL-2.1-or-later; distributed here under GPL-3.0-or-later as permitted
 // by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
 //
-// Relaunch mode (Spawn without SANDBOX; docs/spawn.md 5.3): the caller's
-// own profile launched again by flatnix-spawn, exactly as a new
-// `flatnix-run --profile <P>` would (runtime overrides re-applied, own
-// instance, own D-Bus proxy with the same policy, own Wayland security
-// context), plus the request's modifiers:
-//
-//   * NO_NETWORK removes network; CLEAR_ENV, the caller's environment and
-//     cwd as in sandbox mode; fixed variables win, except that the caller's
-//     DISPLAY and WAYLAND_DISPLAY replace the session's for sockets the
-//     relaunch is granted (a nested compositor's display; docs/spawn.md
-//     5.12 B);
-//   * exposes (verified by spawn::expose) at the caller's paths;
-//   * pid namespace: new, a child of the caller's, or the caller's own
-//     (SHARE_PIDS, pressure-vessel);
-//   * `usr-fd` (pressure-vessel's runtime): mounted read-only at /usr with
-//     Flatpak's usr-merge links (flatpak_run_setup_usr_links), its `etc`
-//     entries linked into /etc except the names flatnix synthesizes, and
-//     the caller's own root at /run/parent (Flatpak's "original runtime");
-//     a loader-cache directory the tree's etc/ld.so.cache or ld.so.conf
-//     points to in the runtime dir is a private copy, with bubblewrap 0.12
-//     or later (docs/spawn.md 5.12 A);
-//   * `app-fd` at /app, or an empty /app (EMPTY_APP);
-//   * always --die-with-parent and an own systemd scope; record kind
-//     `relaunch`.
-//
-// A relaunch is never wider than a fresh launch of the caller's profile
-// (I9): every grant comes from that profile; the request can only remove
-// network, add objects the caller already sees (exposes, usr/app trees,
-// checked by spawn::expose) and choose the pid namespace.
+//! Relaunch mode (Spawn without SANDBOX; docs/spawn.md 5.3): the caller's
+//! own profile launched again by flatnix-spawn, exactly as a new
+//! `flatnix-run --profile <P>` would (runtime overrides re-applied, own
+//! instance, own D-Bus proxy with the same policy, own Wayland security
+//! context), plus the request's modifiers:
+//!
+//!   * NO_NETWORK removes network; CLEAR_ENV, the caller's environment and
+//!     cwd as in sandbox mode; fixed variables win, except that the caller's
+//!     DISPLAY and WAYLAND_DISPLAY replace the session's for sockets the
+//!     relaunch is granted (a nested compositor's display; docs/spawn.md
+//!     5.12 B);
+//!   * exposes (verified by spawn::expose) at the caller's paths;
+//!   * pid namespace: new, a child of the caller's, or the caller's own
+//!     (SHARE_PIDS, pressure-vessel);
+//!   * `usr-fd` (pressure-vessel's runtime): mounted read-only at /usr with
+//!     Flatpak's usr-merge links (flatpak_run_setup_usr_links), its `etc`
+//!     entries linked into /etc except the names flatnix synthesizes, and
+//!     the caller's own root at /run/parent (Flatpak's "original runtime");
+//!     a loader-cache directory the tree's etc/ld.so.cache or ld.so.conf
+//!     points to in the runtime dir is a private copy, with bubblewrap 0.12
+//!     or later (docs/spawn.md 5.12 A);
+//!   * `app-fd` at /app, or an empty /app (EMPTY_APP);
+//!   * always --die-with-parent and an own systemd scope; record kind
+//!     `relaunch`.
+//!
+//! A relaunch is never wider than a fresh launch of the caller's profile
+//! (I9): every grant comes from that profile; the request can only remove
+//! network, add objects the caller already sees (exposes, usr/app trees,
+//! checked by spawn::expose) and choose the pid namespace.
 
 use std::collections::BTreeSet;
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -74,7 +74,7 @@ pub enum App {
 pub struct Relaunch<'a> {
     pub caller_id: &'a str,
     pub caller_root_id: &'a str,
-    /// O_PATH dir fd of the caller's /proc/<pid>/root, and that pid.
+    /// O_PATH dir fd of the caller's `/proc/<pid>/root`, and that pid.
     pub caller_proc_root: &'a OwnedFd,
     pub caller_pid: libc::pid_t,
     /// pidfd of `caller_pid` (checked again after the namespace fds).

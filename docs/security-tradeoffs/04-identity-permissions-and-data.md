@@ -1,0 +1,745 @@
+# 4. Identity, permissions and data
+
+Part of [Security trade-offs](../security-tradeoffs.md), which explains
+the fields of each entry.
+
+## 4.1 The Flathub database trust model
+
+- **What.** Permissions come from `db/*.json`, a vendored snapshot of
+  Flathub's built app metadata. It is scraped over HTTPS from
+  `dl.flathub.org`: the OSTree summary (`summary.idx`, the per-arch
+  subsummaries) and the AppStream catalogue. The scraper verifies the
+  summary's OpenPGP signature against Flathub's key, pinned in the
+  repository (`db/flathub.gpg`). A scheduled workflow refreshes the
+  database weekly, cross-checks every added or changed app with Flatpak,
+  and opens a pull request against `development`, which a person reviews
+  and merges. Wrappers read the database at build time.
+- **Why.** Nix builds the wrappers, so the permissions must be in the
+  flake at build time. Flathub publishes them in bulk in its OSTree
+  repository summary, and the scraper reads them from there
+  ([`db/README.md`](../../db/README.md)).
+- **Risk.**
+  - Provenance of the permissions. The scraper verifies `summary.idx`
+    against `summary.idx.sig` with `gpgv` and the pinned key, as OSTree
+    does: it needs a good signature by that primary key or one of its
+    subkeys, and stops on any signature that does not match (after
+    downloading the pair again once). It refuses a summary signed earlier
+    than the one the checked-in database came from, so an old signed
+    summary cannot roll permissions back; for a database whose meta file
+    predates the recorded signature, the bound is its generation time less
+    three days. Each
+    subsummary, which carries the per-app metadata, is checked against
+    the sha256 in `summary.idx`. Every permission is therefore covered by
+    Flathub's signature. A refresh that fails any of this writes nothing.
+  - What the signature does not cover. The AppStream objects are not
+    checksummed. They only feed the desktop-ID index, which maps a
+    package's desktop and metainfo IDs to Flathub app IDs; a wrong mapping
+    gives a package another app's entry. These rest on HTTPS to
+    `dl.flathub.org` and on review: the refresh pull request lists every
+    changed mapping.
+  - Withheld updates. The rollback check cannot tell the newest summary
+    from a later one that is not the newest: OSTree summaries carry no
+    expiry. A server or network attacker can keep serving a validly
+    signed summary from after the last refresh, and so hold back a
+    narrowed permission or an end-of-life notice. The database stays at
+    that state; it does not go back.
+  - Trust in Flathub's key. A signature proves that Flathub published the
+    data, not that the data is right. A compromised Flathub key or build
+    infrastructure would sign whatever it publishes. The pin lives in the
+    repository, so changing it is a reviewed change like any other.
+  - The pinned copy of the key expires on 2027-06-14. From then on the
+    weekly refresh fails and keeps the old database until a person
+    updates the pin with Flathub's extended key; a new primary key or
+    signing subkey fails it at once. The weekly workflow's `pinned-key`
+    job fails from 60 days before the expiry, so the pin can be updated
+    in time ([`db/README.md`](../../db/README.md#the-signing-key)).
+  - The refresh reads every app that was added, or whose entry changed
+    (any field, or the commit), a second time with `flatpak remote-info`
+    (plus 15 fixed
+    and 20 random apps), in a throwaway Flatpak installation that adds
+    Flathub with the pinned key. Flatpak reads each app's commit object,
+    not the summary's copy of its metadata, so this catches parser errors
+    and a summary that differs from the commits; it relies on the same key.
+    An app that Flathub updates between the scrape and the
+    check cannot be compared and is reported, not failed. More than 2000
+    changed app refs fail the refresh (`--validate-max`).
+  - Flathub's permissions were written for the Flathub build, not for the
+    nixpkgs build that flatnix sandboxes with them.
+  - Flatpak binds an app ID to the remote that signed the app. flatnix
+    cannot, so it adopts an ID from metainfo and desktop IDs only when the
+    package's own program names or homepage corroborate it (4.4, 4.11).
+  - Only Flathub's stable branch is covered, not flathub-beta.
+- **Default.** The vendored snapshot of the flatnix revision you use
+  (`security.flatnix.database`).
+- **Who is affected.** Everybody: the snapshot decides the permissions of
+  every matched app.
+- **How to decide.** Review database changes like code, because they
+  change permissions (4.8). Pin flatnix to a revision you have reviewed.
+  The signature check tells you the data came from Flathub; only review
+  tells you an app should get it. Treat a change of `db/flathub.gpg` as a
+  change of trust: check the new key against a source other than
+  `dl.flathub.org`.
+- **Recommended.** Use the database of a flatnix revision you have
+  reviewed. Refresh it yourself only with
+  `nix run .#flathub-db-update -- db --validate`, which verifies the
+  signature and cross-checks every changed app, and review the diff.
+- **Evidence.** [`db/README.md`](../../db/README.md) (what is verified, the
+  signing key and how to update the pin);
+  [`db/scrape.py`](../../db/scrape.py) (`verify_signature`, `fetch_verified`,
+  `check_not_older`, `key_expiry`, `load_subsummary`, `fetch_appstream`);
+  [`db/changes.py`](../../db/changes.py) (the change set the pull request
+  lists and `update.sh --validate` checks); `db/update.sh`;
+  `db/tests/validate.py`; `.github/workflows/db-update.yml`.
+  `db/tests/test_provenance.py` in the `db-units` check: with throwaway
+  keys, a valid signature passes and a changed `summary.idx` (`BADSIG`,
+  also after the second download), a missing signature, another key, an
+  expired key, an older summary (also in `update.sh`'s `--prev-dir`, and
+  against the generation time of a meta file without a signature) and a
+  subsummary the signed index does not list write nothing; Flathub's real
+  key verifies a real `summary.idx`; a key that expires within the
+  warning period fails `--check-key-expiry`; the change set holds every
+  added app and every app with a changed field or commit;
+  `update.sh --validate` checks all of them in batches and refuses more
+  than `--validate-max`; `validate.py` adds Flathub with the pinned key
+  and fails a run with too many `STALE` apps. Checks: `db-units`,
+  `db-consistency`.
+  [Distribution and lifecycle](../flatpak-comparison.md#4-distribution-and-lifecycle)
+  in the Flatpak comparison. Open item in [`TODO.md`](../../TODO.md): "Verify
+  the AppStream objects".
+
+## 4.2 Flathub's broad grants and `warnBroadGrants`
+
+- **What.** flatnix applies Flathub's grants as Flatpak does, including
+  `filesystems=home`, `host`, `host-os` and `host-root`, and grants of the
+  whole `xdg-config` (`~/.config`), `xdg-data` (`~/.local/share`) or
+  `~/.local`. In the database snapshot 1098 apps (about a quarter) have
+  one of these. Two opt-in options help you find and stop them:
+  `warnBroadGrants` (an evaluation warning) and `broadGrantsCheck`
+  (a build-time check), with `apps.<name>.acknowledgedBroadGrants` to
+  accept a grant you reviewed.
+- **Why.** flatnix gives an app about the confinement it would have as
+  the Flathub Flatpak, and these grants are part of it. Most apps use them
+  to open arbitrary files.
+- **Risk.** Every writable grant of this list lets the app change files
+  that unsandboxed programs run. `home`, `host` and `host-root` reach
+  shell start-up files, scripts on `PATH`, `~/.ssh` and git settings. The
+  whole `xdg-config`, `xdg-data` or `~/.local` reaches autostart entries,
+  systemd user units, D-Bus service files, `.desktop` files and
+  `~/.local/bin`. That is equivalent to running code outside the sandbox,
+  as under Flatpak (6.3). The host-escape filter (4.3) does not drop these
+  grants: it drops a grant of one of those directories, not of the base
+  directory that holds it. A read-only grant exposes every file in the
+  tree, keys and tokens included, and a read-only `host` or `host-root`
+  still reaches the sockets in your runtime directory (6.2). The app's
+  sandbox is no stronger than those grants. Without
+  `broadGrantsCheck`, an update that adds such a grant to an app you
+  already use passes without stopping anything (4.8).
+- **Default.** Applied. The report lists each such app under
+  `broadGrants`. It marks `host` and `host-root`, in any mode, with
+  `CHECK: not meaningfully sandboxed` (6.2). It marks a writable `home`,
+  `xdg-config`, `xdg-data`, `~/.config`, `~/.local` or `~/.local/share`
+  with `NOTE: write access to your home ... can run code outside the
+  sandbox (as under Flatpak)`, and the other broad grants (read-only ones,
+  `host-os`) with `NOTE: broad Flathub filesystem grant`.
+  `warnBroadGrants = false`: no evaluation warning.
+  `broadGrantsCheck = "off"`: no build-time check.
+- **Who is affected.** Users of those apps. With `broadGrantsCheck =
+  "error"`, every configuration that installs one of them, until each
+  grant is narrowed or acknowledged.
+- **How to decide.** Read the report's `CHECK` and `NOTE` lines and the
+  `broadGrants` list, and narrow the apps you do not trust. If you want every broad grant to
+  be a decision you made, and you rebuild where you can read a build
+  error, set `broadGrantsCheck = "error"`. It runs in the builder after the
+  app ID is known, so it covers every wrapped app, also those whose ID
+  comes from their metainfo, desktop file or binary name, which
+  `warnBroadGrants` cannot see. An unacknowledged broad grant of the
+  Flathub entry that survives your `apps.<name>.permissions` stops the
+  build. The error names the package, the app ID, the grant, and the two
+  lines that resolve it: the narrowing one and the acknowledging one. A
+  grant you add yourself is not checked, nor is an app that passes
+  through unwrapped. A read-only grant still counts. `"home"` acknowledges
+  `home` in any mode; `"home:ro"` only the read-only grant, so an update
+  that makes it writable stops the build again. Where nobody reads the
+  build output, such as an unattended upgrade, a failed build keeps the
+  old generation running, and you miss the update rather than the grant.
+  The report shows each failing package as `error` with the build's
+  message and keeps its groups, so its `NOTE`, `CHECK` lines and
+  `broadGrants` entry stay listed. An acknowledgement names a Flathub
+  filesystem key: `"xdg-config"` and `"~/.config"` are separate keys, as
+  in Flatpak, and one does not cover or revoke the other.
+- **Recommended.** Narrow an app by revoking each grant that its `CHECK`
+  or `NOTE` line lists, by name, then add back the directories it needs:
+  `apps.<name>.permissions = [ "--nofilesystem=home" "--filesystem=xdg-documents" ];`
+  for `home`, `"--nofilesystem=host"` for `host`. Each grant is revoked on
+  its own: `--nofilesystem=host` leaves a separate `home` grant in place.
+  `--nofilesystem=host:reset` is the blunt option: it revokes every
+  filesystem grant of the Flathub entry, narrow ones included (for
+  example the `xdg-run/gvfs` sockets that GNOME Text Editor uses), so add
+  back everything the app needs and check the report afterwards. Set
+  `warnBroadGrants = true` to see the apps at every evaluation; it only
+  knows app IDs fixed at evaluation time (an `apps.<name>.appId` or a
+  curated alias). If you review your updates, set
+  `broadGrantsCheck = "error"` and narrow or acknowledge each app it
+  names, for example `apps.gimp.acknowledgedBroadGrants = [ "host" ];`.
+- **Evidence.** [Threat model](../flatpak-comparison.md#threat-model);
+  [Reading the report](../troubleshooting.md#reading-the-report). Checks:
+  `eval-broad-grants` (the warning, revocation, acknowledgement, and the
+  options reaching the wrapper spec; the default leaves it unchanged),
+  `lib-tests` `broad-grants-check` (a real build of GNOME Text Editor,
+  whose app ID the builder takes from its metainfo: unacknowledged it
+  fails with both lines, acknowledged by app ID, narrowed or passed
+  through it builds; the report keeps its groups next to the error).
+  Unit tests in `lib/tests/test_mkprofile.py`:
+  `test_broad_filesystem_grants` (`--nofilesystem=host` leaves `home`,
+  `host:reset` drops every grant), `HostGrants` and `BroadGrantsCheck`.
+
+## 4.3 Host-escape grants are not taken from Flathub
+
+- **What.** flatnix drops grants in the database that amount to running
+  code on the host:
+  - talking to `org.freedesktop.Flatpak` (`flatpak-spawn --host`) or
+    `org.freedesktop.systemd1`;
+  - desktop-shell and compositor services;
+  - the unfiltered `session-bus` and `system-bus` sockets;
+  - container and VM engine sockets;
+  - compositor IPC sockets in any mode, read-only included, because
+    `connect()` works on a read-only bind: Hyprland's
+    (`xdg-run/hypr`), sway's (`xdg-run/sway-ipc.*`), niri's
+    (`xdg-run/niri.*`) and i3's (`xdg-run/i3`), also spelled
+    `/run/user/<uid>/...`. Each starts host programs on request;
+  - write access to locations whose contents host programs run or load:
+    autostart, systemd and D-Bus service directories, `~/.local/bin`,
+    shell start-up files, browser native-messaging manifests, Steam's tree,
+    or a directory between one of them and its base directory, such as
+    `xdg-config/systemd`. A grant of a whole base directory (`home`,
+    `xdg-config`, `xdg-data`, `~/.local`) is kept and reported as a broad
+    grant instead (4.2).
+
+  A dropped bus-name wildcard that covers the tray names leaves them in
+  place, at most at the wildcard's policy: `org.kde.*=own` becomes
+  `org.kde.StatusNotifierWatcher=talk` and
+  `org.kde.StatusNotifierItem-2-1` to `-2-4` `=own`; `org.kde.*=talk`
+  becomes the watcher alone. Qt, KStatusNotifierItem, Chromium, Electron
+  and Avalonia name a tray item `org.kde.StatusNotifierItem-<pid>-<n>`,
+  `<n>` counting the process's tray items from 1, and the app runs as PID 2
+  in its sandbox, as under Flatpak. The proxy matches a wildcard only at a
+  dot, so `org.kde.StatusNotifierItem-*` cannot be granted and the names
+  are listed one by one.
+
+  This is a denylist of known mechanisms, so it cannot be complete. Grants
+  of the other names those desktop processes own on the same connection
+  are narrowed at launch instead (4.9).
+- **Why.** Each of these grants lets the app run code on the host, outside
+  any sandbox. A package can claim a Flathub identity by naming its
+  program after the entry's command (4.4), so whatever the database grants
+  that identity would run on the host.
+- **Risk.** Security: grants of other locations that a particular host
+  program loads code from stay applied (4.2, 6.3). Breakage: apps lose
+  features the Flathub build has, for example browser integration of
+  password managers and GNOME extension managers. An app that granted its
+  tray with `org.kde.*` keeps it only when the tray item comes from the
+  app's first process and is among its first four. A tray item that
+  another process registers, such as a helper the app starts, gets a
+  different PID in its name and is refused. The kept names let the app
+  pose as another sandboxed app's tray item of the same PID-based name;
+  under Flatpak, `org.kde.*` allows the same.
+- **Default.** Dropped. The wrapper's manifest
+  (`nix-support/flatnix-manifest.json`) lists them as
+  `escapeGrantsDropped`, and the report marks the app `CHECK`. The tray
+  names kept are listed as `escapeTrayNamesKept`, with their own `CHECK`,
+  and in the profile as `kept` of the wildcard's `match.dropped` entry.
+- **Who is affected.** Counted on the database when the rules were added:
+  82 apps lose a grant to the desktop-shell and compositor bus names and
+  the main list of writable locations, and 60 more to the second list
+  (native-messaging manifests, browser profiles, Steam's tree and others).
+  This comes on top of the older Flatpak, container-socket and autostart,
+  systemd and shell cases. Compositor IPC sockets: 2 apps grant Hyprland's
+  (`xdg-run/hypr`, one read-only), none sway's, niri's or i3's. The loss
+  matters only on Hyprland.
+  [architecture.md §5.3](../architecture.md#53-permission-merge-mkprofile)
+  has both lists, with examples of affected apps. The report of your
+  configuration lists the apps it affects.
+- **How to decide.** Re-grant one only for a package you trust.
+- **Recommended.** The default. For a tray icon that the kept names do not
+  cover, grant only the tray item's name, for example
+  `apps.<name>.permissions = [ "--own-name=org.kde.StatusNotifierItem-2-1" ]`
+  ([troubleshooting.md](../troubleshooting.md#an-app-fails-when-it-asks-for-a-bus-name)).
+  Re-grant a whole namespace such as `--own-name=org.kde.*` only for a
+  package you trust: it covers `org.kde.KWin`.
+- **Evidence.** [architecture.md §5.3](../architecture.md#53-permission-merge-mkprofile);
+  [What a package can claim](../flatpak-comparison.md#what-a-package-can-claim).
+  Unit tests in `lib/tests/test_mkprofile.py` (`test_escape_grants`,
+  `test_escape_grants_parent_directories`,
+  `test_escape_grants_compositor_ipc`, `test_compositor_ipc_regrant`,
+  `test_escape_grants_whole_database`,
+  `test_escape_grants_keep_tray_names`,
+  `test_flathub_escape_grants_cover_desktop_shells`). Check:
+  `proxy-parity` (`tests/proxy_parity.py`: these drops, and the tray names
+  kept from a dropped wildcard, are the only bus differences from Flatpak's
+  proxy rules across the database, apart from 3.1 and 4.9; a dropped
+  wildcard that does not leave its tray names fails the check).
+
+## 4.4 App IDs that only the package chose
+
+- **What.** A package names its own desktop and metainfo IDs. flatnix
+  adopts a Flathub entry only when the package's program names or homepage
+  corroborate it (4.11), and never takes a Flathub app's ID as a package's own ID. It never
+  takes an own ID in the `org.freedesktop`, `org.a11y`, `org.mpris`,
+  `org.gtk` or `org.flatnix` namespaces, or one above a Flathub ID. Nor
+  does it take one whose subtree covers a desktop shell's or compositor's
+  bus name, or that lies below one (`org.gnome.Shell`,
+  `org.gnome.Shell.Foo`, `org.gnome.Mutter`, `org.kde.KWin`,
+  `org.kde.plasmashell`; the list is `lib/data/escape-bus-names.json`,
+  the one 4.3 uses). The package then gets its next own ID, or a
+  synthesised `org.flatnix.<pname>` ID. `flatnix-run` refuses an older or
+  hand-written profile with such an ID. Unmatched apps get the strict
+  profile.
+- **Why.** Flatpak ties an app ID to the remote that signed the app. A Nix
+  package has no such binding, so its own claims need corroboration.
+- **Risk.** The app may own (and so talk to) `<appId>.*` on the session
+  bus. At launch, the ID is refused while another program owns a name
+  below it, or while the bus would start a host service for one. The
+  launcher finds the bus's service files where the bus does: the
+  directories of the session bus configuration
+  (`/usr/share/dbus-1/session.conf` or `/etc/dbus-1/session.conf` and
+  what they include, on NixOS also the `services.dbus.packages`
+  directories) and the standard ones, in the bus's order. A name below
+  the ID that the bus can start but whose service file the launcher cannot
+  find or read is refused too. The standard directories come from the
+  launcher's environment (`XDG_DATA_DIRS`, `XDG_DATA_HOME`), not from the
+  bus's (the systemd user manager's): if the two differ, the launcher can
+  take a file for the one the bus uses when the bus uses another, and the
+  bus's built-in data directory is taken to be `/usr/share`. A service that
+  starts after the app, and that is not in the escape list, is not
+  caught. Two unmatched packages
+  with the same `pname` share one synthesised ID, its data and its portal
+  permissions. Heuristic matches are never adopted.
+- **Default.** As described; no switch. The launch-time checks fail
+  closed: a session bus that takes the connection but does not complete it
+  (authentication, `Hello`) or does not list its names (`ListNames`,
+  `ListActivatableNames`) stops the launch. With no session bus to connect
+  to (no address, no socket, nothing listening) the launch goes on without
+  a session bus, so a bus that comes up later is out of the app's reach.
+- **Who is affected.** Apps without a corroborated Flathub match; the
+  report marks them `CHECK`. A package whose own ID lies at or below a
+  desktop shell's name gets a synthesised ID, and so a new
+  `~/.var/app/<id>`; such packages are desktop components, which 5.1
+  normally leaves unsandboxed. A launch can be refused when the session
+  bus is unresponsive, or when the host starts a name below the ID from a
+  service file the launcher cannot read (or one an unreadable file or
+  service directory earlier in the bus's order may shadow). An app
+  launched while no session bus runs gets none for that run. The message
+  names the bus name or the bus error.
+- **How to decide.** Does an unmatched app hold data or portal permissions
+  you rely on? Then give it a fixed ID.
+- **Recommended.** An explicit `apps.<name>.appId` for unmatched apps you
+  rely on. It also skips the launch-time bus checks, since the ID is then
+  your choice.
+- **Evidence.** [App IDs that only the package chose](../flatpak-comparison.md#app-ids-that-only-the-package-chose);
+  [architecture.md §5.2](../architecture.md#52-app-id-resolution-per-group).
+  Check: `vm-strict` ("a package-chosen app ID: foreign bus names below it
+  are refused", including a name that only a `services.dbus.packages`
+  directory provides). Unit tests: `lib/tests/test_mkprofile.py`
+  (`test_own_id_not_over_or_under_escape_bus_names`),
+  `launcher/src/profile_validate_tests.rs`
+  (`own_ids_stay_clear_of_escape_bus_names`), `launcher/src/run/busconf.rs`
+  (the configuration reader) and `launcher/src/run/portal_tests.rs` (a
+  fake session bus: `launch_checks_fail_closed`,
+  `bus_that_never_completes_the_handshake_refuses`,
+  `launch_checks_without_a_bus`; the service-file order,
+  `service_file_precedence`). `vm-strict` also checks that a launch with
+  no session bus to connect to gets no bus.
+
+## 4.5 Sharing `~/.var/app/<id>` with a real Flatpak of the same ID
+
+- **What.** A flatnix app matched to a Flathub entry uses the Flathub app
+  ID. It shares `~/.var/app/<appId>`, the per-app runtime directories and
+  the portal permission store with an installed Flatpak of that ID. An ID
+  that only the package claims (no corroborated match, no `appId` setting)
+  is refused at launch while a Flatpak with that ID is installed. The
+  `flatpak` shim sends `flatpak run <appId>` of such an ID to the real
+  Flatpak.
+- **Why.** The two have the same identity, so they share its data.
+- **Risk.** Each side can read and change what the other wrote: a
+  compromised flatnix build can affect the Flatpak's data, and the other
+  way round. Permissions granted through portals to one apply to the
+  other. The restrictions of Flatpak's override files for the ID apply to
+  both. The document portal answers from the Flatpak's metadata (6.4).
+  While the `flatpak` shim is off (3.5), the autostart entries and
+  launchers that the portals write for the flatnix app start the Flatpak
+  instead, with the Flatpak's permissions and the command and arguments
+  the flatnix app chose. Those permissions can include grants that flatnix
+  withholds (4.3). The shim binds these lines to the flatnix app; one
+  installation per app, or another ID, removes the route, as it removes
+  the shared data directory.
+- **Default.** Shared for Flathub-matched apps and for an explicit `appId`
+  that a Flatpak also uses. Each launch, `flatnix-run --show-permissions`,
+  `--file-access` and `flatnix info` (and `flatpak info` through the shim)
+  then print one warning on stderr that names the installation and what
+  is shared. The output of `--show-permissions` itself is unchanged.
+- **Who is affected.** Users who install the same app both through Nix and
+  through Flatpak.
+- **How to decide.** Install an app one way only. If you need both, give
+  the flatnix one another ID with `apps.<name>.appId`. It then starts with
+  an empty data directory. With an ID that Flathub does not know it gets
+  the strict profile, so grant what it needs with
+  `apps.<name>.permissions`.
+- **Recommended.** One installation per app.
+- **Evidence.** [Same app ID as an installed Flatpak](../flatpak-comparison.md#same-app-id-as-an-installed-flatpak); the
+  refusal and the warning are in `launcher/src/run/mod.rs`. Check:
+  `vm-strict` ("an app ID of an installed Flatpak is refused"; "a
+  Flathub-matched app next to an installed Flatpak of the same ID": it
+  starts, uses the shared `~/.var/app/<id>` and warns once).
+  `eval-flatpak-shim` checks the build warning that names DynamicLauncher
+  apps while the shim is off. Unit tests:
+  `launcher/tests/run_refusals_cli.rs`, `run_info_cli.rs` and
+  `shim_cli.rs`. Open item in [`TODO.md`](../../TODO.md): an isolation
+  switch.
+
+## 4.6 Flatpak override files: restrictions only, fail closed
+
+- **What.** The launcher reads `flatpak override` and Flatseal files for
+  the app ID, and the global one, at launch. Their restrictions apply,
+  their grants do not. A conditional permission is narrowed by what it can
+  evaluate to, not by how it is spelled: the override can drop conditions
+  of the profile or make an unconditional grant conditional, but a
+  condition the profile does not have is never adopted.
+  `devices=!all;if:all:true;` over `if:all:!has-input-device` leaves `all`
+  off, where Flatpak would grant it, and removing `fallback-x11` does not
+  widen `x11`. The X11 policy (2.1) is applied before the override files
+  as well as after them, so the files narrow what the launch would get
+  without them: removing `wayland` does not turn the `fallback-x11` the
+  policy made of a `runtimeOverrides` `x11` grant (4.7) back into `x11`.
+  A broken file stops the launch (exit 125), as in Flatpak. An unreadable
+  one also stops it, where Flatpak would ignore it.
+- **Why.** An app with home access could write the user's override file
+  and grant itself more.
+- **Risk.** A launch can be refused because of a file you cannot fix
+  without `flatpak override --reset` or root. Grants you made in Flatseal
+  have no effect on flatnix apps. A file with grants, such as a global
+  Flatseal theme grant (`filesystems=xdg-config/gtk-3.0:ro;`), adds one
+  warning line to every launch of the apps it covers.
+- **Default.** As described; no switch. Grants are not dropped silently:
+  when the files ask for more than the launch gets, the launch prints one
+  warning, `Flatpak overrides for <appId> grant <list>; flatnix applies
+  only restrictions from these files, which an app that can write them may
+  have changed: to grant on purpose, use apps.<name>.permissions`. The list
+  names each permission, filesystem, persistent directory, bus name, USB
+  query, generic policy value (`[Policy <subsystem>]`), `[X-DConf]` key and
+  environment variable the files add, with at most ten entries and the
+  number of the others. Environment and `[X-DConf]` values are not shown.
+  Control characters, format characters such as bidirectional overrides,
+  and other characters that are not graphic are escaped (`\u{202e}`), so
+  the list shows what the file says. A filesystem grant that a broader grant
+  of the launch already gives is not named: `home` and `~/` paths under
+  `host`, `~/` paths under `home`, each at the broader grant's mode. An
+  `xdg-*` grant is named even then, because where it points is only known
+  at launch. `flatnix-run --show-permissions` lists them all after the
+  permissions, as keyfile comments under
+  `# Not applied: grants in Flatpak override files`, so that its output
+  stays a keyfile.
+- **Who is affected.** Users with Flatpak override files. Users with
+  Flatseal grants see the warning on each launch until they move the grant
+  into Nix or remove it from the file.
+- **How to decide.** Keep override files readable, and make grants in Nix.
+  A grant that the warning names and that you did not make came from an
+  app that can write the file; do not copy it into Nix.
+- **Recommended.** Check a restriction with
+  `flatnix-run --show-permissions <appId>`, and make grants in
+  `apps.<name>.permissions`. To silence the warning for a grant you want
+  in Flatpak only, make it app-specific in Flatseal rather than global.
+  That helps only when the Flatpak app has a different app ID from the
+  flatnix app: when the same ID is installed both ways, its app-specific
+  file applies to the flatnix app as well, and the warning stays.
+- **Evidence.** [architecture.md §6.11](../architecture.md#611-hardening-beyond-flatpak-all-).
+  Tests in `launcher/tests/run_info_cli.rs`
+  (`malformed_flatpak_override_fails_closed`,
+  `flatpak_override_cannot_grant_through_a_conditional`,
+  `flatpak_override_restriction_cannot_undo_the_x11_policy`,
+  `flatpak_override_grants_are_named_not_applied`: the warning and the
+  list for filesystem, bus-name, permission and environment grants, none
+  for a file with restrictions only, exit 125 for a broken one;
+  `flatpak_override_grants_warning_is_capped`: ten names and the number of
+  the others in the warning, all of them in the list) and
+  `launcher/src/context/tests.rs` (`ignored_grants_names_what_restrict_to_drops`,
+  `ignored_grants_names_usb_a11y_policy_and_dconf`,
+  `ignored_grants_escapes_format_characters`,
+  `ignored_grants_skips_filesystems_a_broader_grant_gives`;
+  `restrict_to_never_grants_*`: no
+  permission bit is gained for any profile, override and outcome of the
+  host conditions; `restrict_to_cannot_undo_the_x11_policy`: the same with
+  runtime overrides and every X11 policy). Check: `vm-strict` ("Flatpak
+  override files: restrictions apply, grants do not").
+
+## 4.7 `runtimeOverrides` (experimental)
+
+- **What.** With `runtimeOverrides = true` the launcher reads
+  `flatpak override`-style files from `/etc/flatnix/overrides` and
+  `$XDG_DATA_HOME/flatnix/overrides` at each launch. These can grant as
+  well as restrict.
+- **Why.** It lets you change an app's permissions without a rebuild, as
+  `flatpak override` does. It is off by default because of the risk below.
+- **Risk.** The user directory is hidden from every sandbox. But an app
+  with read-write `home` or `xdg-data` can replace a parent directory and
+  plant a file there that grants itself more at its next launch. This is
+  no larger than the broad grant itself: with it the app can already write
+  locations the host runs code from (4.2), such as shell start-up files
+  under `home`, or `dbus-1/services`, `systemd/user` and `applications`
+  under `xdg-data`.
+  But grants from these files are made at launch, after the build, so they
+  bypass the host-escape filter (4.3), the report and `warnBroadGrants`: a
+  file can make grants that flatnix never takes from Flathub, such as
+  write access to `xdg-config/autostart`, and nothing at build time shows
+  them.
+- **Default.** Off. When it is on, the report starts with
+  `NOTE: runtimeOverrides is on: ...`: the files can grant at launch,
+  including grants flatnix never takes from Flathub, the report shows the
+  build-time permissions, and `flatnix-run --show-permissions <appId>`
+  shows what a launch gets. Below the NOTE, a `CHECK` lists the wrapped
+  apps whose read-write grants reach `$XDG_DATA_HOME/flatnix/overrides`
+  (`home`, `host`, `host-root`, `~/.local`, `xdg-data`, `~/.local/share`,
+  `xdg-data/flatnix` or its `overrides`, the same directories spelled as
+  absolute paths in `/home/<user>`, `/var/home/<user>` or `/root`, the
+  directories above them (`/home`, `/var/home`, `/var`), or a read-write
+  `extraBinds` of one of them), since they can plant a file there.
+  `report.json` has `runtimeOverrides` at the top level and
+  `overrideDirGrants` per group. The `CHECK` cannot see a home directory
+  outside these places, an `$XDG_DATA_HOME` other than
+  `~/.local/share`, or a symlink that leads into the directory: these are
+  only known on the running system. It covers sandboxed GUI apps. A CLI
+  sandbox (`security.flatnix.cli`) with a read-write `binds` entry of one
+  of these directories, or started with one of them as its project, can
+  plant a file as well: the report's CLI section lists each `bind ... rw`.
+- **Who is affected.** Only users who turn it on.
+- **How to decide.** Turn it on only if no sandboxed app you distrust has
+  read-write `home` or `xdg-data`. With it on, the report's `CHECK` lists
+  those apps.
+- **Recommended.** Leave it off. If you turn it on, narrow every app the
+  `CHECK` lists that you do not trust (`apps.<name>.permissions = [
+  "--nofilesystem=host" "--filesystem=home:ro" ]`, plus
+  `--nofilesystem=host-root` for an app with `host-root`, or a narrower
+  grant), do not give CLI sandboxes read-write binds of these
+  directories, and check an app's effective permissions with
+  `flatnix-run --show-permissions <appId>`.
+- **Evidence.** [roadmap-v2.md §5](../roadmap-v2.md) ("Limit of the mask").
+  Check: `vm-strict` ("runtime overrides: user files apply, bad ones abort",
+  "runtime overrides: a home app cannot see or write the directory");
+  `report-runtime-overrides` (the NOTE and the `CHECK` with it on, neither
+  with it off). Unit tests in `lib/tests/test_mkprofile.py`
+  (`RuntimeOverridePlanters`).
+
+## 4.8 Permission changes on update: shown, not prompted
+
+- **What.** An app's permissions follow the vendored database and
+  nixpkgs, so updating flatnix (a flake bump) can change them. flatnix
+  shows the change instead of asking:
+  - each generation records its sandboxes in a manifest, and activation
+    prints the apps whose sandbox the new generation widens or narrows;
+  - `flatnix-permissions-diff` compares any two generations;
+  - an optional baseline (`permissionChanges.baseline`) warns, or fails
+    the evaluation, when an app's Flathub permissions changed;
+  - the optional `broadGrantsCheck = "error"` (4.2) fails the build of
+    any app that gains a broad filesystem grant you have not
+    acknowledged, however the builder found its app ID;
+  - the report shows the database's generation date, and evaluation warns
+    when it is more than `databaseMaxAgeDays` older than nixpkgs;
+  - when Flathub renames an app (end-of-life rebase), `~/.var/app/<old>`
+    moves to the new ID at the first launch, with a symlink left behind,
+    unless a real Flatpak of the old ID is installed.
+- **Why.** A declarative switch has no point at which to ask "Proceed?"
+  as Flatpak does.
+- **Risk.** The activation notice never stops a switch: an app can gain
+  permissions if nobody reads it. The baseline covers only the Flathub
+  layer of the apps it lists, not your own `apps.*` settings, new apps or
+  flatnix's policy layers. `broadGrantsCheck` covers new apps too, but
+  only broad filesystem grants: a new bus name, device or socket passes
+  it. The manifest in `/etc` is world-readable, as
+  are the profiles and the store. The age check needs a reference date: a
+  non-flake nixpkgs evaluated purely gives none, and then nothing is
+  checked. Two packages of one renamed app with different pinned IDs can
+  end up sharing one data directory. An app that an update leaves
+  unsandboxed (5.1, 5.6) drops out of the manifest: the notice and
+  `flatnix-permissions-diff` show it as `removed`, and `--exit-code` does
+  not count it. The report lists it. For 5.6 the report marks it `CHECK`,
+  and evaluation warns when a package attribute is the cause.
+- **Default.** `permissionChanges.onActivation = true` (a notice on every
+  switch), no baseline, `broadGrantsCheck = "off"`,
+  `databaseMaxAgeDays = 90`, migration on.
+- **Who is affected.** Everybody who updates, and most of all
+  configurations that update unattended (CI, auto-upgrade).
+- **How to decide.** Do you read the activation output? If updates run
+  unattended, set a baseline with `baselineCheck = "error"`, so that a
+  Flathub permission change stops the update until someone reviews it.
+  `broadGrantsCheck = "error"` stops it only for the most dangerous kind
+  of change, a new broad filesystem grant, but for every app, also those
+  you install later. If you pin flatnix on purpose,
+  `databaseMaxAgeDays = null` turns off the age warning.
+- **Recommended.** Keep the defaults and update the flatnix input together
+  with nixpkgs. Before switching, compare with
+  `nixos-rebuild build && flatnix-permissions-diff /run/current-system ./result`.
+  For unattended updates, set `permissionChanges.baseline` with
+  `baselineCheck = "error"`. If you review updates, also set
+  `broadGrantsCheck = "error"` (4.2). To keep a renamed app's old ID and
+  data, pin `apps.<name>.appId` to the old ID on every package that
+  provides it.
+- **Evidence.** [updates.md](../updates.md) (§1 age, §2 permission changes,
+  §3 end-of-life and data migration);
+  [Distribution and lifecycle](../flatpak-comparison.md#4-distribution-and-lifecycle)
+  in the Flatpak comparison. Checks `eval-updates` and
+  `permission-changes`; `launcher/src/permdiff.rs`,
+  `launcher/tests/permissions_diff_cli.rs`, `launcher/src/run/appdata.rs`;
+  `lib/tests/test_mkprofile.py` `UpdateTrust`. For `broadGrantsCheck`, the
+  evidence listed under 4.2.
+
+## 4.9 Grants of names that share a desktop shell's connection are narrowed
+
+- **What.** Some desktop shells and compositors serve several well-known
+  names on one D-Bus connection, including names that 4.3 never takes
+  from Flathub. A session-bus `talk` or `own` grant of one of their other
+  names is lowered to `see` plus call and signal rules for that service's
+  own object paths. This covers gnome-shell with
+  mutter, kwin_wayland, plasmashell and cinnamon with muffin, for example
+  `org.gnome.Mutter.IdleMonitor`, `org.freedesktop.ScreenSaver` and
+  `com.canonical.Unity` on Plasma, `org.freedesktop.Notifications` on
+  Plasma and Cinnamon, `org.cinnamon.ScreenSaver` and
+  `org.kde.kglobalaccel`. It applies whoever wrote the grant. The app's
+  implicit `--own=<appId>.*` cannot be narrowed, so an app ID that covers
+  one of these names, or lies below one of the shells' own names, is
+  refused at launch. This is stricter than Flatpak, which passes the
+  grant to the whole connection.
+- **Why.** xdg-dbus-proxy applies talk rights per connection, not per
+  name, so a grant of one name would cover the rest of the shell's
+  connection. 4.3's filter only removes grants of the shell's own names,
+  and only from Flathub.
+- **Risk.** Security: the table lists known processes (versions read in
+  architecture.md §6.7) and cannot be complete. Another shell, or a
+  plugin that registers a name inside one of these processes, is not
+  covered. Functionality: an app reaches only the service's objects, not
+  other objects of the process. A grant of a wildcard above one of these
+  names (`org.freedesktop.*`, `org.gtk.*`) is lowered as a whole and
+  loses `talk` to every other name it covers, with a warning at launch.
+  `own` of one of these names becomes `see`. An app whose ID covers one
+  of these names (for example `org.kde.klipper`) does not start (exit
+  status 126) until it gets another `apps.<name>.appId`.
+- **Default.** On, for every app and whoever wrote the grant (Flathub,
+  `apps.<name>.permissions`, override files), whichever process owns the
+  name at run time.
+- **Who is affected.** In the vendored database 494 apps have a grant
+  that is narrowed, mostly `org.freedesktop.Notifications` (392) and
+  `org.freedesktop.ScreenSaver` (115), then
+  `org.gnome.Mutter.IdleMonitor` (30), `com.canonical.Unity` (17) and
+  `org.cinnamon.ScreenSaver` (8). None has a wildcard above one of these
+  names, and no Flathub app ID is refused. One app's `org.Cinnamon` grant
+  is removed by 4.3. Notifications, idle inhibition, idle time, global
+  shortcuts and the other services keep working, because their clients
+  call the service's own objects. An app that used another interface of
+  the shell through such a name stops working there (`AccessDenied`).
+- **How to decide.** Keep the default. Grant the whole connection only
+  to an app you trust as much as the shell itself, by granting the
+  shell's own name, for example `apps.<name>.permissions = [
+  "--talk-name=org.kde.plasmashell" ]`; this is a 4.3 host-escape grant.
+  Replace a wildcard such as `org.freedesktop.*` with the names the app
+  needs.
+- **Recommended.** The default; no configuration.
+- **Evidence.** [architecture.md §6.7](../architecture.md#67-d-bus-proxy)
+  (the table, with object paths and sources);
+  `launcher/src/run/proxy.rs` `SHARED_CONNECTIONS` and its unit tests
+  (`shared_connection_grants_reach_only_their_service`,
+  `shared_connection_grants_keep_their_signals`,
+  `shared_connection_explicit_and_unrelated_grants_unchanged`,
+  `shared_connection_wildcards_lowered`, `shared_connection_table`,
+  `app_id_covering_a_shared_connection_is_refused`); `vm-sockets`
+  ("session bus: names on a desktop shell's connection reach only their
+  objects": the launcher's proxy against a host process that owns such
+  names on one connection, by the granted and by the unique name);
+  `proxy-parity` accepts these narrowed grants, and no other change, as a
+  difference from Flatpak's proxy rules. Runs
+  of xdg-dbus-proxy 0.1.9 against the same kind of service also showed
+  that the services' own signals still arrive and those of other objects
+  do not.
+
+## 4.10 Apps that Flathub rebased: the package's ID wins
+
+- **What.** Flathub's `eolRebase` points an end-of-life app ID to another
+  ID, both for renames and for apps that another program supersedes. A
+  package that matches the old ID keeps it, with the old entry's
+  permissions and `~/.var/app/<old>`; the report notes where Flathub
+  points. A package that matches the new ID and itself declares the old
+  one (metainfo `<replaces>` or `<provides>`, a launchable or a desktop
+  file under the old name) is a rename: it gets the new ID, and its data
+  in `~/.var/app/<old>` moves at its first launch. Pin either ID with
+  `apps.<name>.appId`.
+- **Why.** The database does not say whether a rebase is a rename. Taking
+  the target would run a superseded program under its successor's ID,
+  with the successor's permissions and data directory. A renamed app
+  whose package still uses the old ID in its own code would lose its
+  GApplication and MPRIS bus names, which the session-bus proxy allows
+  only below the app ID.
+- **Risk.** The old entry's permissions are frozen at end-of-life. When
+  the program needs a grant that only the new entry has, the app misses
+  it until it is added with `apps.<name>.permissions`; when the new entry
+  dropped a grant, the app keeps it. A rename to a package version that
+  does not declare its old ID moves no data: the app starts with an empty
+  `~/.var/app/<new>`, and the old directory stays where it was.
+- **Default.** As described; no switch.
+- **Who is affected.** Packages whose Flathub match has an `eolRebase`;
+  the report marks them `NOTE: Flathub moved <old> to <new>`. When a
+  package update changes the ID, the permission-changes summary
+  (4.8) lists it.
+- **How to decide.** Is the new ID the same program, and does the package
+  version you run use it? Then pin the new ID. A pinned ID does not move
+  data, so move `~/.var/app/<old>` yourself if you want to keep it.
+- **Recommended.** The default. Review the app's permissions when the
+  report shows the note.
+- **Evidence.** [updates.md §3](../updates.md#3-end-of-life-apps-and-renamed-apps);
+  `lib/mkprofile/flatnix_mkprofile/appid.py` `Database.eol_identity`;
+  `lib/tests/test_mkprofile.py` `EolRebaseIdentity` (real database
+  entries: superseded apps, renamed apps whose package still ships the old
+  ID, a declared rename, and a successor that declares nothing).
+  `launcher/src/run/appdata.rs` holds the migration tests. No VM test
+  launches a rebased app.
+
+## 4.11 A Flathub ID the package ships: what corroborates it
+
+- **What.** A package that ships a Flathub app's desktop or metainfo ID
+  gets that app's identity and Flathub permissions only when a second
+  signal agrees (architecture.md §5.2, *Corroboration*). Either one of its
+  program names is the app's command, a binary the desktop-ID index lists
+  for it, or the last component of the ID, or its `meta.homepage` is the
+  homepage Flathub lists for the app. Program names are compared without
+  case, a leading `.`, wrapper and launcher suffixes, and word separators
+  (`-`, `_`, `.`): `orca-slicer` is `OrcaSlicer`, `epic-games-launcher` is
+  `EpicGamesLauncher`. A homepage alone, without the app's ID in the
+  package, adopts nothing; it stays a candidate in the report.
+- **Why.** The ID is the package's own claim. A program name that
+  differs from the app's only in spelling, or a homepage that is the
+  app's, shows that the package is that app. Without these, apps such as
+  ProtonUp-Qt (`protonup-qt`, which ships `net.davidotek.pupgui2`) and
+  OrcaSlicer got a synthesised ID and the strict profile instead of their
+  Flathub permissions and `~/.var/app/<id>`.
+- **Risk.** Both signals come from the package: its files and its Nix
+  expression. A package can ship another app's desktop file and copy that
+  app's homepage, and then gets its identity and Flathub permissions, as
+  it already could by naming a program after the app's command.
+  Corroboration only stops accidental matches: a plugin, a launcher or a
+  fork that ships another app's desktop file under its own name and its
+  own homepage. The grants that let an app run code on the host are never
+  taken from Flathub (4.3), whatever the match.
+- **Default.** As described; no switch.
+- **Who is affected.** Packages that ship their Flathub ID while their
+  programs are named after the project rather than the ID. They now get
+  the Flathub entry, its permissions and its `~/.var/app/<id>`, where
+  before they got `org.flatnix.<pname>` and the strict profile. Data in
+  `~/.var/app/org.flatnix.<pname>` is not moved; copy it over if you
+  used the app before.
+- **How to decide.** Is the matched ID the app you installed? The report
+  shows the ID and `method` for every group. Pin another ID, or the
+  strict profile's synthesised one, with `apps.<name>.appId`.
+- **Recommended.** The default.
+- **Evidence.** `lib/mkprofile/flatnix_mkprofile/appid.py`
+  `Database.corroborated`; `lib/tests/test_mkprofile.py`
+  `test_corroboration_homepage_and_spelling` (another homepage, a
+  homepage without the ID, near-miss names) and `RealPackageIdentity`
+  (ProtonUp-Qt and OrcaSlicer with the real database). The app matrix
+  (docs/app-matrix.md) checks the app IDs of the 100 most installed
+  Flathub apps.

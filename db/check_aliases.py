@@ -99,7 +99,7 @@ class CheckFailed(Exception):
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
+    def redirect_request(self, *_args, **_kwargs):
         return None
 
 
@@ -270,7 +270,7 @@ class SummaryFetcher:
             self.cache.write("flathub/summary.idx.etag", etag)
             self._pending = None
 
-    def get(self, path, cacheable=True):
+    def get(self, path, cacheable=True):  # noqa: ARG002  (scrape.Fetcher.get)
         if path != "summary.idx":
             return self.net.get(FLATHUB + path)
         old = self.cache.read("flathub/summary.idx")
@@ -912,7 +912,7 @@ class Listings:
         except CheckFailed:
             raise
         # zstd, gzip and JSON errors alike
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             raise CheckFailed(f"{BINARY_CACHE}{h}.ls: {type(e).__name__}: {e}") from None
         if not isinstance(root, dict) or root.get("type") not in (
             "directory",
@@ -1376,7 +1376,40 @@ def check_pname(nd, key, target, aliases):
     return res, attrs
 
 
-def file_candidates(nd, table, key, target, aliases):
+# lib/mkprofile/flatnix_mkprofile/appid.py release_line
+_RELEASE_LINE = re.compile(r"[0-9](?:[0-9A-Za-z.+~_-]*[0-9])?[-_.+~]?([A-Za-z]+)")
+
+
+def release_line(version):
+    m = _RELEASE_LINE.fullmatch(version or "")
+    return m.group(1).lower() if m else None
+
+
+def check_release_line(nd, key, target, aliases):
+    """byPname `<pname>@<line>`: the packages with that pname whose version
+    ends with the release line (thunderbird@esr: thunderbird-esr, pname
+    thunderbird, version 153.9.0esr)."""
+    pname, _, line = key.partition("@")
+    res, attrs = check_pname(nd, pname, target, aliases)
+    if res["status"] != "ok":
+        return res, attrs
+    name = nd.rec(attrs[0])[1] if attrs else ""
+    attrs = [
+        a for a in attrs if release_line(nd.rec(a)[1][len(drv_pname(nd.rec(a)[1])) + 1 :]) == line
+    ]
+    if attrs:
+        return {"status": "ok", "packages": attrs[:MAX_CANDIDATES]}, attrs
+    return {
+        "status": "error",
+        "packages": [],
+        "missing": True,
+        "detail": f"no package with pname {pname} has a version of release line {line}"
+        + (f" ({name})" if name else ""),
+        "suggestion": "remove",
+    }, []
+
+
+def file_candidates(nd, _table, key, target, aliases):
     pkeys = [k for k, t in aliases["byPname"].items() if t == target]
     attrs = {a for k in pkeys for a in nd.with_pname(k)}
     source = "packages of the same target"
@@ -1488,7 +1521,8 @@ def run_checks(aliases, fh, fh_kind, perms, index, specs, listings, files, ident
             for nd in specs:
                 name = f"nixpkgs:{nd.info['spec']}"
                 if table == "byPname":
-                    res, attrs = check_pname(nd, key, target, aliases)
+                    check = check_release_line if "@" in key else check_pname
+                    res, attrs = check(nd, key, target, aliases)
                     if ident_attrs is None and attrs:
                         ident_attrs = (nd, attrs)
                 else:
@@ -1804,7 +1838,7 @@ def main(argv=None):
     try:
         entries, sources, fixes = run(args, net)
     # anything: an uncaught exception's exit status 1 would read as "errors found"
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         print(f"check-aliases: {type(e).__name__}: {e}", file=sys.stderr)
         return EXIT_FAILED
     for f in fixes:

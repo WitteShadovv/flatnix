@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.gnome.Loupe", "name": "Image Viewer", "attr": "loupe", "mapping": "alias",
+  "rank": 31, "installsLastMonth": 41000, "version": "51.0",
+  "status": "warn", "category": null, "reasons": [], "cause": null,
+  "attempts": 1, "flaky": false,
+  "times": {"realiseS": 1.2, "wrapS": 4.1, "launchToWindowMs": 2600, "guestS": 24.0, "totalS": 29.3},
+  "window": {"shell": "xdg_shell", "appId": "org.gnome.Loupe", "class": null, "title": "Image Viewer"},
+  "aliveS": 10,
+  "screenshot": "shot.png", "thumbnail": "thumb.jpg",
+  "pixels": {"size": [1280, 800], "distinctColours": 1830, "dominantShare": 0.62, "dominant": "#242424", "blank": false},
+  "profile": {"appId": "org.gnome.Loupe", "source": "flathub", "method": "metainfo", "checkProfile": "ok",
+              "diffVsFlathub": {"wider": [], "narrower": ["- sockets=x11 (now sockets=fallback-x11)"], "other": []}},
+  "sandbox": {"flatpakInfo": "ok", "seccomp": "2", "seccompFilters": "1", "noNewPrivs": "1", "capEff": "0000000000000000",
+              "namespaces": {"user": "own", "mnt": "own", "pid": "own", "net": "shared"},
+              "home": {"canariesVisible": ["~/canary-top (through host)"]},
+              "dbus": {"address": "unix:path=/run/flatpak/bus", "proxy": true, "realBusHidden": true}},
+  "warnings": [{"kind": "broad-grant", "count": 1, "sample": "~/canary-top (through host)"}],
+  "dbusDenials": [],
+  "coredumps": [],
+  "logs": {"stdout": "stdout.log", "stderr": "stderr.log"},
+  "env": {"flatnix": "33b1cd5", "nixpkgs": "a349d4b3", "flathubDb": "2026-12-15", "shard": 3}
+}

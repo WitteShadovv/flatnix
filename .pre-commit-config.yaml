@@ -16,7 +16,7 @@ repos:
       # never rewritten. Nor are the fuzz seeds and the database tests'
       # fixtures: test inputs, byte for byte.
       - id: trailing-whitespace
-        exclude: &verbatim ^((lib/tests/fixtures/)?db/[^/]+\.json|tests/probe/reference/.*|LICENSE|seccomp/COPYING\..*|launcher/fuzz/seeds/.*|db/tests/fixtures/.*)$
+        exclude: &verbatim ^((lib/tests/fixtures/)?db/[^/]+\.json|tests/probe/reference/.*|LICENSE|LICENSES/.*|seccomp/COPYING\..*|launcher/fuzz/seeds/.*|db/tests/fixtures/.*)$
       - id: end-of-file-fixer
         exclude: *verbatim
       - id: check-yaml
@@ -37,11 +37,12 @@ repos:
       - id: detect-secrets
         # db/*.json holds Flathub's public commit checksums (hex), which
         # detect-secrets takes for keys, and seccomp/tests/golden-*.json the
-        # sha256 of the generated filters. Nix store hashes and checksums
-        # elsewhere (examples, tests) are audited false positives in
+        # sha256 of the generated filters. tests/apps/testdata/ holds recorded
+        # Nix output, store paths in every line. Nix store hashes and
+        # checksums elsewhere (examples, tests) are audited false positives in
         # .secrets.baseline.
         args: ["--baseline", ".secrets.baseline"]
-        exclude: (\.lock$|^(lib/tests/fixtures/)?db/[^/]+\.json$|^seccomp/tests/golden-[^/]+\.json$|^tests/probe/reference/|^launcher/fuzz/seeds/|^db/tests/fixtures/)
+        exclude: (\.lock$|^(lib/tests/fixtures/)?db/[^/]+\.json$|^seccomp/tests/golden-[^/]+\.json$|^tests/probe/reference/|^launcher/fuzz/seeds/|^db/tests/fixtures/|^tests/apps/testdata/)
         additional_dependencies: ["pyyaml", "gibberish-detector"]
 
   # The tools come from the dev shell (`nix develop`, or direnv).

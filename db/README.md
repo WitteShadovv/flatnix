@@ -22,45 +22,133 @@ summary:
 | `https://dl.flathub.org/repo/summaries/<sha256>.gz` | about 1.7 MB per arch | gzipped GVariant `(a(s(taya{sv}))a{sv})`. For each ref, the `a{sv}` holds `xa.data = (tts)` (installed size, download size, metadata key file), plus `eol`, `eolr` (eol-rebase) and `eds` (extra-data count and size) where they apply |
 | `objects/.../<appstream2 commit>.commit`, then `.dirtree`, then `appstream.xml` `.filez` | about 12 MB | the AppStream catalogue, for desktop-file and metainfo IDs |
 
-`flatpak remote-info --show-metadata` returns the same data, because
-Flatpak reads it from the same `xa.data` cache.
+`flatpak remote-info --show-metadata` shows the same key file, read from
+the app's commit object (its `xa.metadata`, the copy that gets installed)
+instead of the summary. Flatpak refuses to install a commit whose
+metadata differs from the summary's.
 
 A full refresh takes about 10 HTTP requests and 18 MB, with no per-app
 requests and no flathub.org API. The scrape takes about 8 seconds on a
 fast link; most of that is the 12 MB AppStream download, so it can take
-minutes on a slow one. `--validate` adds about a minute of
-`flatpak remote-info` calls.
+minutes on a slow one. `--validate` adds `flatpak remote-info` calls for every changed app: about
+three minutes for 600 app refs.
 
 ### What is verified, and what is not
 
+- `summary.idx` is checked against its signature, as OSTree checks a
+  summary. `summary.idx.sig` is a GVariant `a{sv}` whose `ostree.gpgsigs`
+  entry holds detached OpenPGP signatures of `summary.idx`. `scrape.py`
+  checks each one with `gpgv` against `flathub.gpg` alone: Flathub's key,
+  pinned in this repository ([The signing key](#the-signing-key)). At
+  least one signature must be good (`GOODSIG`: the key is neither expired
+  nor revoked) and made by the primary key
+  `6E5C 05D9 79C7 6DAF 93C0 8135 4184 DD4D 907A 7CAE` or one of its
+  subkeys (`VALIDSIG`). A signature that does not match the data
+  (`BADSIG`) fails the refresh even next to a good one; signatures by
+  other keys are ignored. Without a good signature nothing is written.
+  `summary.idx` and its signature are two downloads, so a server or cache
+  that changes them in between gives `BADSIG`; the pair is then
+  downloaded again once, and a second `BADSIG` fails the refresh.
+- A summary signed earlier than the one the checked-in database came from
+  is refused, so a server that replays a summary older than that cannot
+  roll permissions back. The meta file records the signing key and time
+  (`signature`). A previous meta file without `signature` (one written
+  before the scraper recorded it) has only its generation time
+  (`generated`); a summary signed more than three days before that is
+  refused. Without a previous meta file there is nothing to compare with,
+  and an unreadable one fails the refresh.
+- The check cannot tell the newest summary from any later one. OSTree
+  summaries carry no expiry, so a server or network attacker can keep
+  serving a validly signed summary from after the last refresh, and so
+  hold back later changes: a narrowed permission, a new end-of-life
+  notice. The database then stays at that state; it does not go back.
 - Each subsummary is checked against the sha256 that `summary.idx` lists
-  for it, so the per-app metadata is as trustworthy as `summary.idx`.
-- `summary.idx` itself is not checked against Flathub's GPG signature
-  (`summary.idx.sig`). It is trusted because it comes from
-  `https://dl.flathub.org` over TLS.
+  for it. The per-app metadata, and so every permission in the database,
+  is covered by the signature.
 - The AppStream objects (`.commit`, `.dirtree`, `.filez`) are not
   checksummed. OSTree names its objects by their sha256, but `scrape.py`
   does not recompute it, so a changed object goes unnoticed. These objects
   feed only `desktop-id-index.json`, which maps a package's desktop and
   metainfo IDs to Flathub app IDs. They never change an entry's
   permissions, but a wrong mapping would give a package another app's
-  entry: its permissions and its `~/.var/app` directory.
-- `--validate` compares a sample (15 fixed and 20 random apps) with what
-  `flatpak remote-info` reports. Flatpak checks the remote's signature for
-  its own reads, with the key in `flathub.flatpakrepo`, which is itself
-  fetched over TLS. This is a spot check, not a check of every entry.
+  entry: its permissions and its `~/.var/app` directory. The refresh pull
+  request lists every changed mapping for a person to review.
+- `--validate` reads every app that was added, or whose entry changed,
+  since the checked-in database with `flatpak remote-info`, on each arch
+  where it changed, plus a sample (15
+  fixed and 20 random apps), and compares all fields
+  ([Validation](#validation)). The throwaway installation adds Flathub
+  with the pinned key, so Flatpak checks its reads against the same key.
+  Flatpak reads each app's commit object rather than the summary's copy
+  of its metadata, and parses it with its own code: the check finds
+  parser errors and a summary whose copy differs from the commit.
 - Nothing changes the checked-in files without review. The weekly job
   (`.github/workflows/db-update.yml`) opens a pull request into
-  `development` that lists the apps whose permissions changed, and a
-  person merges it.
+  `development` that lists the apps whose permissions changed, the added
+  and removed apps and the changed desktop-ID mappings, and a person
+  merges it.
 
-The remaining risk is a compromised or impersonated `dl.flathub.org` TLS
-endpoint, or a compromised CI runner, together with a reviewer who misses
-the change. Checking the signature of `summary.idx` and the checksums of
-the AppStream objects is planned (TODO.md, "Verify Flathub DB
-provenance"). [`docs/updates.md`](../docs/updates.md) describes what
-flatnix shows when the data changes: the database's age, and the
-permission changes between generations.
+The remaining risks are a compromise of Flathub's signing key or of
+Flathub's build infrastructure, which signs whatever it publishes; a
+changed AppStream object, which rests on TLS to `dl.flathub.org` and on
+review of the mappings; and a compromised CI runner or repository, which
+could change the pin itself, together with a reviewer who misses the
+change. Checking the AppStream objects' checksums is still open (TODO.md,
+"Verify the AppStream objects"). [`docs/updates.md`](../docs/updates.md)
+describes what flatnix shows when the data changes: the database's age,
+and the permission changes between generations.
+
+### The signing key
+
+`flathub.gpg` is the `GPGKey=` value of
+<https://dl.flathub.org/repo/flathub.flatpakrepo>, base64-decoded: a binary
+OpenPGP key, the form `gpgv --keyring` reads. `scrape.py` pins its primary
+fingerprint as well (`FLATHUB_KEY_FINGERPRINT`), so the file and the
+fingerprint have to change together.
+
+```
+pub   rsa4096 2017-06-16 [SC] [expires: 2027-06-14]
+      6E5C 05D9 79C7 6DAF 93C0  8135 4184 DD4D 907A 7CAE
+uid   Flathub Repo Signing Key <flathub@flathub.org>
+sub   rsa4096 2017-06-16 [S] [expires: 2027-06-14]
+      54A6 CDDD 8919 FB20 4200  D8AC 5627 02E9 E3ED 7EE8
+```
+
+The pinned copy expires on 2027-06-14. From then on the weekly refresh
+fails (`EXPKEYSIG`, because `gpgv` checks the expiry against the current
+time) and keeps the old database until the pin is updated with Flathub's
+extended key, whether or not Flathub has extended it by then. A new
+primary key, or a new signing subkey that the pinned file lacks, fails at
+once (`NO_PUBKEY` and `ERRSIG`). Both failures are intended: a new key is
+a decision a person makes. From 60 days before the pinned copy expires,
+the weekly workflow's `pinned-key` job fails
+(`scrape.py --check-key-expiry 60`) so the pin is updated in time. To
+update the pin:
+
+```sh
+curl -sSf https://dl.flathub.org/repo/flathub.flatpakrepo \
+  | sed -n 's/^GPGKey=//p' | base64 -d > db/flathub.gpg
+gpg --show-keys --with-subkey-fingerprints db/flathub.gpg
+```
+
+1. Check the key against a source other than `dl.flathub.org`, for
+   example the key of an existing Flathub remote
+   (`gpg --show-keys /var/lib/flatpak/repo/flathub.trustedkeys.gpg`) or
+   Flathub's announcement of the new key.
+2. Same primary fingerprint (a new expiry date or subkey): commit the new
+   `flathub.gpg`.
+3. New primary key: also set `FLATHUB_KEY_FINGERPRINT` in `scrape.py` and
+   update the fingerprint and key listing in this section, and refresh the
+   real signature fixture:
+
+   ```sh
+   curl -sSf -o db/tests/fixtures/flathub-summary.idx https://dl.flathub.org/repo/summary.idx
+   curl -sSf -o db/tests/fixtures/flathub-summary.idx.sig https://dl.flathub.org/repo/summary.idx.sig
+   ```
+
+4. Run `just unit-db` (`tests/test_provenance.py` checks that
+   `flathub.gpg` holds exactly the pinned primary key and verifies the
+   fixture with it), then say in the pull request how the key was checked.
 
 ### GVariant decoding
 
@@ -106,10 +194,13 @@ It has two limits, both recorded in the meta file (`mode:
 | `flathub-permissions.meta.json` | generation time, source digests, counts and download statistics, kept separate so that the main file is a plain map from app ID to entry |
 | `scrape.py` | the generator |
 | `gvariant.py` | the GVariant decoder |
+| `flathub.gpg` | Flathub's signing key, pinned ([The signing key](#the-signing-key)) |
 | `update.sh` | the refresh script: stages, optionally checks, then swaps in the new files |
-| `tests/validate.py` | cross-checks a sample against `flatpak remote-info` (in a throwaway `FLATPAK_USER_DIR`) |
+| `changes.py` | what changed between two databases: the refresh pull request's list (`summary`) and the app refs `update.sh --validate` checks (`targets`) |
+| `tests/validate.py` | cross-checks apps against `flatpak remote-info` (in a throwaway `FLATPAK_USER_DIR`, with the pinned key) |
 | `tests/check_glib.py` | cross-checks every app ref and runtime against GLib's own GVariant and GKeyFile parsers (PyGObject) |
 | `tests/test_units.py` | offline: the GKeyFile reading against GLib on generated metadata (Unicode whitespace, line separators), the metadata groups, the desktop index, and a GVariant fuzz of the fixtures against GLib (PyGObject; `--require-glib` in the flake check and `just unit-db`) |
+| `tests/test_provenance.py` | offline (needs GnuPG): the summary signature check with throwaway keys (good, changed data, missing, another key, an expired key, an older summary, a subsummary the signed index does not list, a signature of another summary fetched again once) and with Flathub's real key and a real signature, the key expiry check, the change set, `update.sh --validate` with a stand-in scraper and validator, and `validate.py` with flatpak stubbed out (the pinned key, the `STALE` limit) |
 | `tests/make_fixtures.py` | builds `tests/fixtures/` (a `summary.idx` and a subsummary of 20 real refs) with GLib.Variant |
 | `default.nix` | `pkgs.callPackage ./db { }` gives a derivation with `passthru.permissions`, `runtimes`, `desktopIndex`, `lookup`, `appIdForDesktopId` and `update` |
 
@@ -230,7 +321,7 @@ Run this in a writable checkout:
 
 ```sh
 nix run .#flathub-db-update -- db              # scrape and swap in the new files
-nix run .#flathub-db-update -- db --validate   # also cross-check a sample against `flatpak remote-info`
+nix run .#flathub-db-update -- db --validate   # also cross-check every changed app and a sample against `flatpak remote-info`
 ```
 
 Then review the diff, run `nix flake check`, and commit.
@@ -253,18 +344,27 @@ The scripts can also be run directly:
 
 ```sh
 ./db/update.sh                          # scrape, then swap in the 4 JSON files
-./db/update.sh --validate               # ... after checking 15 fixed and 20 random apps with flatpak
+./db/update.sh --validate               # ... after checking every added or changed app, and 15 fixed and 20 random apps, with flatpak
 ./db/update.sh --validate --check-glib  # ... and every app against GLib (recommended for CI)
 ./db/update.sh -- --arch x86_64 --no-subsets --no-appstream   # minimal
 python3 db/scrape.py --help
 python3 -I -B db/tests/test_units.py   # with PyGObject for the GLib checks
+python3 -I -B db/tests/test_provenance.py   # needs GnuPG
+python3 db/changes.py targets db db/.staging.XXXXXX   # what --validate would check
 ```
+
+`update.sh` needs `python3` and `gpgv`, and takes either from nixpkgs
+(`nix shell`) when it is not on `PATH`; the `flathub-db-update` app brings
+both.
 
 ### Failure handling
 
 The refresh is safe to run unattended:
 
-- `scrape.py` exits non-zero and writes nothing if a requested arch has no
+- `scrape.py` exits non-zero and writes nothing if the summary's
+  signature is missing, does not verify (twice), is not by the pinned key
+  or is older than the previous database's
+  ([What is verified](#what-is-verified-and-what-is-not)), a requested arch has no
   subsummary, `--legacy-summary` is combined with a non-x86_64 `--arch`,
   any arch yields fewer than `--min-apps` apps (default 1000), or any
   download, checksum, GVariant or XML step fails.
@@ -272,6 +372,13 @@ The refresh is safe to run unattended:
   at the end. `update.sh` scrapes into `db/.staging.*/`, runs the requested
   checks on the staged files, and only then moves them over the
   checked-in ones. Any failure leaves the old files untouched.
+- `update.sh --validate` fails, and changes nothing, when more app refs
+  were added or changed than `--validate-max` (default 2000; `0` for no
+  limit). A normal week changes several hundred, mostly new commits. More
+  than the limit points at a broken previous database or a long gap since
+  the last refresh: check the previous database, then rerun with a higher
+  `--validate-max`. `--validate-batch` (default 250) is the number of app
+  refs per `validate.py` run.
 - `--no-appstream` keeps the previous `desktop-id-index.json` and records
   that in the meta file (`desktopIndex.refreshed: false`, plus
   `fromGeneration` and `fromSource`).
@@ -282,9 +389,27 @@ The validator runs only `flatpak remote-add --user`,
 `flatpak remote-info --user` and `flatpak remote-ls --user`, with
 `FLATPAK_USER_DIR` pointing at a fresh temporary directory, so it never
 touches the real user or system installation. It adds `flathub` plus the
-`flathub-verified` and `flathub-floss` subset remotes.
+`flathub-verified` and `flathub-floss` subset remotes, from the URL and
+with the pinned key (`--gpg-import=db/flathub.gpg`), not from
+`flathub.flatpakrepo`, whose key would come over the same connection as the
+data. A failed `flatpak remote-info` is retried twice.
 
-It parses Flatpak's output with `GLib.KeyFile` when PyGObject is
+`update.sh --validate` runs it on a fixed and a random sample, then on
+every app ref that `changes.py targets` lists: each app added, or whose
+entry changed, compared with the checked-in database. An app with any
+changed field other than its commits (permissions, but also runtime,
+extensions, end of life, subset membership, or what a changed scraper
+reads) is checked on each of its arches, one whose commit alone changed
+on the arches where it changed. Those runs pass `--allow-stale`: an app that
+Flathub updated again between the scrape and the check shows another
+commit and cannot be compared, so it is reported as `STALE` instead of
+failing the refresh. More than a tenth of a run's apps (at least 4)
+`STALE` fails it.
+
+Flatpak prints metadata escaped for the terminal: a backslash as `\\`,
+and a character that is neither graphic nor a space or newline as `\xHH`,
+`\uHHHH` or `\UHHHHHHHH`. The validator undoes that first, so it compares
+the metadata as stored. It parses it with `GLib.KeyFile` when PyGObject is
 importable, and otherwise with configparser plus its own GKeyFile list
 semantics, independent of `scrape.py`. It compares every entry field
 except `extraDataSize`, which Flatpak does not show per ref;
@@ -309,7 +434,9 @@ and its `~/.var/app` directory. `check_aliases.py` checks every entry:
   scrape, or the checked-in database with `--flathub db`.
 - **nixpkgs**: the key still names something at the `flake.lock`
   revision: a pname, or a desktop file or program that the packages of the
-  same target ship. The sources are that release's `packages.json.br`
+  same target ship. A `byPname` key `<pname>@<release line>`
+  (`thunderbird@esr`) needs a package with that pname whose version ends
+  with the release line (`153.9.0esr`). The sources are that release's `packages.json.br`
   (10.6 MB, SHA-256 checked), `store-paths.xz` (6 MB), the binary cache's
   `.ls` file lists of a few dozen store paths and `aliases.nix`, which
   explains removed and renamed attributes. `--nixpkgs nixos-26.11` adds
@@ -389,7 +516,8 @@ Or read the JSON directly: `lib.importJSON ./db/flathub-permissions.json`.
 - Only the `stable` branch of the main Flathub remote is covered.
   Flathub-beta is a separate repository; `--repo
   https://dl.flathub.org/beta-repo/ --branch beta` should add it, but this
-  is not tested. Non-`stable` app branches (BaseApps such as
+  is not tested. It is signed with its own key: pass it with `--keyring`
+  and `--key-fingerprint`. Non-`stable` app branches (BaseApps such as
   `com.riverbankcomputing.PyQt.BaseApp`) are skipped.
 - i386 and arm are not scraped. Pass `--arch` to add them.
 - The entries are what Flathub ships. At run time Flatpak applies user and

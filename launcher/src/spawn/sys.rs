@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Small syscall helpers for flatnix-spawn: openat2 with RESOLVE_* flags,
-// pidfds, fd inspection and bounded reads (docs/spawn.md 3.1, 5.7).
+//! Small syscall helpers for flatnix-spawn: openat2 with RESOLVE_* flags,
+//! pidfds, fd inspection and bounded reads (docs/spawn.md 3.1, 5.7).
 
 use std::ffi::CString;
 use std::io;

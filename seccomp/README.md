@@ -21,9 +21,9 @@ The generated BPF is byte-identical to what `flatpak run` 1.18.6 gives
 | `src/flatnix-seccomp-gen.c` | the port, as a command-line generator |
 | `src/flatpak-syscalls-private.h` | upstream's fallback `__NR_*` numbers, verbatim |
 | `package.nix` | `flatnix-seccomp-gen` (stdenv and libseccomp) |
-| `filters.nix` | a derivation with all 16 flag combinations as `.bpf` files (and `pfc/*.pfc` dumps), plus the same 16 with the flatnix-only `userns` flag and the same 16 with the flatnix-only `nsnomount` flag |
+| `filters.nix` | a derivation with all 16 flag combinations as `.bpf` files (and `pfc/*.pfc` dumps), plus the same 16 with the flatnix-only `userns` flag and the same 16 with the flatnix-only `nsnomount` flag, plus the stacked `stacked/no-io-uring.bpf` |
 | `default.nix` | standalone entry point: `{ filters, generator }` (the attribute set is `filters`) |
-| `tests/run.sh` | behavioural tests under `bwrap` for all 48 filters |
+| `tests/run.sh` | behavioural tests under `bwrap` for all 48 filters, alone and with `stacked/no-io-uring.bpf` |
 | `tests/probe.py` | syscall probes used by `run.sh` |
 | `tests/compare-with-flatpak.sh` | byte-for-byte comparison with real `flatpak run` (all 16 combinations) |
 | `tests/golden.nix`, `tests/golden-x86_64.json` | `checks.x86_64-linux.seccomp-golden`: the sha256 of the 16 Flatpak filters per libseccomp version, so a byte that changes fails CI |
@@ -34,8 +34,10 @@ The generated BPF is byte-identical to what `flatpak run` 1.18.6 gives
 
 ```text
 flatnix-seccomp-gen [--devel] [--multiarch] [--bluetooth] [--canbus]
+                    [--userns | --nsnomount]
                     [--arch x86_64|i386|aarch64|arm|none] [--personality-linux32]
                     [--no-native-arch] [-o FILE] [--pfc] [-v]
+flatnix-seccomp-gen --no-io-uring [--arch ...] [--no-native-arch] [-o FILE] [--pfc] [-v]
 ```
 
 `--arch` defaults to the arch the generator was compiled for. Flatpak passes
@@ -52,6 +54,12 @@ byte-identical to what the target machine would generate itself.
 
 `--pfc` output is written through a memfd and copied out with checked
 writes, because libseccomp's own PFC writer ignores write errors.
+
+`--no-io-uring` is not in upstream. It writes a different filter, not a
+variant of Flatpak's: see [The stacked io_uring filter](#the-stacked-io_uring-filter).
+It refuses the filter flags (`--devel`, `--multiarch`, `--bluetooth`,
+`--canbus`, `--userns`, `--nsnomount`, `--personality-linux32`) with
+exit code 2.
 
 `--personality-linux32` corresponds to Flatpak's
 `FLATPAK_RUN_FLAG_SET_PERSONALITY` with a 32-bit arch (allowed personality
@@ -77,7 +85,42 @@ other two flags are flatnix additions:
 | `nsnomount` | `unshare`, `chroot`, `clone(CLONE_NEWUSER)` | apps with `apps.<name>.allowUserNamespaces` ([Firefox-based browsers](../docs/apps.md#firefox-based-browsers)) |
 
 Both keep every other rule: `setns`, `clone3`, the new mount API,
-`TIOCSTI`, `TIOCLINUX` and the socket families. With `nsnomount`, a
+`TIOCSTI`, `TIOCLINUX` and the socket families. Both also add rules that
+Flatpak's filters do not have, which refuse the packet filter
+configuration interfaces and io_uring:
+
+| Call | Errno |
+|---|---|
+| `socket(AF_NETLINK, *, NETLINK_NETFILTER)` (nf_tables and the other nfnetlink subsystems) | `EAFNOSUPPORT` |
+| `setsockopt` at `SOL_IP` with `IPT_SO_SET_REPLACE`, `IPT_SO_SET_ADD_COUNTERS`, `ARPT_SO_SET_REPLACE`, `ARPT_SO_SET_ADD_COUNTERS`, `EBT_SO_SET_ENTRIES`, `EBT_SO_SET_COUNTERS` (64, 65, 96, 97, 128, 129) | `EPERM` |
+| `setsockopt` at `SOL_IPV6` with `IP6T_SO_SET_REPLACE`, `IP6T_SO_SET_ADD_COUNTERS` (64, 65) | `EPERM` |
+| `io_uring_setup`, `io_uring_enter`, `io_uring_register` | `ENOSYS` |
+
+Every operation behind these interfaces needs `CAP_NET_ADMIN`. A sandboxed
+process holds it only in a network namespace of its own, which only these
+two variants let it create. Nested bubblewrap (`--unshare-net`) and the
+browsers' sandboxes set up their network namespace through `NETLINK_ROUTE`,
+which stays allowed, as do all other netlink protocols and socket options:
+the IPVS options, the read-only x_tables options, xfrm and traffic control
+are not refused.
+The arguments are compared on their low 32 bits (`SCMP_CMP_MASKED_EQ`, as
+for `TIOCSTI`), because the kernel ignores the upper half of an `int`
+argument. The socket and `setsockopt` rules are added with
+`seccomp_rule_add_exact` and the result is ignored, like the socket family
+rules: with a 32-bit arch in the filter (`multiarch`: i386 on x86_64, arm
+on aarch64) libseccomp cannot express them for `socketcall()`, and the
+multiarch `userns` and `nsnomount` files do not have them (see
+[Limits](#limits-and-upstream-behaviour-kept-as-is)). `-v` reports that.
+
+seccomp does not see the requests submitted through an io_uring ring:
+`IORING_OP_SOCKET` opens a socket and `IORING_OP_URING_CMD` sets socket
+options without a `socket` or `setsockopt` system call. The two variants
+therefore refuse io_uring itself, with `ENOSYS` as for `clone3`, so that
+libraries fall back to ordinary system calls. These are plain system calls
+on every arch, so the multiarch `userns` and `nsnomount` files have them
+too; a failure to add them is an error.
+
+With `nsnomount`, a
 process can create namespaces and `chroot`, but `mount`, `umount`,
 `umount2` and `pivot_root` stay blocked. That is what a browser's own
 sandbox needs: Gecko's content processes call
@@ -85,6 +128,44 @@ sandbox needs: Gecko's content processes call
 `chroot` into an empty directory, and mount nothing. `clone3` returns
 `ENOSYS`, and Gecko falls back to `clone`. The generator refuses `--userns`
 together with `--nsnomount`, and so does `pathFor`.
+
+### The stacked io_uring filter
+
+`stacked/no-io-uring.bpf` is not one of the 48 and not a sandbox filter
+on its own. With `security.flatnix.hardening.ioUring = "deny"`
+([security-tradeoffs.md 1.5](../docs/security-tradeoffs/01-kernel-surface.md#15-io_uring-hardeningiouring)),
+the launcher loads it on top of one of the 48:
+
+| Rule | Action |
+|---|---|
+| default | ALLOW |
+| `io_uring_setup`, `io_uring_enter`, `io_uring_register` | ENOSYS |
+| a syscall of an arch the filter does not list | ALLOW (the filter below decides) |
+
+seccomp cannot inspect the operations a program submits through an
+io_uring ring, so argument rules do not apply to them. `ENOSYS` makes the
+sandbox look like a kernel built without io_uring, which libraries handle
+best (they fall back to other I/O).
+
+The filter covers rings that a sandboxed program sets up itself. A ring
+set up outside the sandbox and passed in as a file descriptor is out of
+scope: only an unsandboxed process, or a sandbox with io_uring allowed,
+can hand one over.
+
+The `userns` and `nsnomount` variants already refuse io_uring with the
+same `ENOSYS` (above), so stacking changes nothing for them; their
+sandboxes still get the stacked filter, as every other sandbox does.
+
+The filter always lists the multiarch compat arch (i386 on x86_64, arm on
+aarch64), so it also covers the 32-bit ABI that a `multiarch` filter
+below it allows. Without `multiarch`, the filter below kills 32-bit
+syscalls anyway.
+
+bwrap refuses `--seccomp` together with `--add-seccomp-fd`. With the
+stacked filter, the launcher therefore passes both filters through
+`--add-seccomp-fd`, Flatpak's first. The kernel runs every loaded filter
+and applies the strictest result, so Flatpak's rules act exactly as with
+`--seccomp`. `filters.noIoUring` is the store path of the file.
 
 From Nix, `filters.pathFor { devel = true; bluetooth = true; }` gives
 `"/nix/store/...-flatnix-seccomp-filters/devel-bluetooth.bpf"`. Unknown
@@ -129,7 +210,11 @@ The wrapper builder writes the filter directory into each profile as
 `seccomp.filtersDir` (`lib/wrapPackage.nix`). At launch, `flatnix-run`
 opens `<filtersDir>/<name>.bpf`, where the name comes from the app's
 effective features (`seccomp_filter_name_userns` in
-`launcher/src/context/mod.rs`), and passes it to `bwrap --seccomp`.
+`launcher/src/context/mod.rs`), and passes it to `bwrap --seccomp`. With
+the profile's `options.ioUring = "deny"` it also opens
+`<filtersDir>/stacked/no-io-uring.bpf` and passes both through
+`--add-seccomp-fd` (`SeccompFilters` in `launcher/src/run/mod.rs`); Spawn
+sub-sandboxes do the same with their caller's profile.
 
 All four Flatpak flags come from the app's context features: metadata
 `[Context] features=`, merged with overrides and `--allow=` or
@@ -169,6 +254,8 @@ The directory also builds on its own:
 | `seccomp_export_bpf` to an anonymous temporary file, then `--seccomp fd` | `-o FILE` or stdout, or a prebuilt store file | n/a |
 | (no equivalent) | `--pfc` for a human-readable dump | n/a |
 | (no equivalent) | `--no-native-arch` (cross generation: drop the generating machine's arch) | n/a |
+| (no equivalent) | `--userns`, `--nsnomount`: `socket(AF_NETLINK, *, NETLINK_NETFILTER)` and the x_tables replace and add-counters `setsockopt` options, via `seccomp_rule_add_exact`, return value ignored | EAFNOSUPPORT, EPERM |
+| (no equivalent) | `--userns`, `--nsnomount`: `io_uring_setup`, `io_uring_enter`, `io_uring_register`, via `seccomp_rule_add`, any failure is an error | ENOSYS |
 
 Each generator flag matches a Flatpak run flag, and each also comes from
 the context feature of the same name (metadata `features=`, overrides, or
@@ -189,7 +276,12 @@ the context feature of the same name (metadata `features=`, overrides, or
   ignores that failure, so every `multiarch*.bpf` allows all socket
   families, and `bluetooth` and `canbus` make no difference there: the
   `multiarch` files with and without those flags are byte-identical. Real
-  Flatpak behaves the same way, as the comparison test confirms.
+  Flatpak behaves the same way, as the comparison test confirms. On
+  aarch64 the 32-bit `arm` arch has the same effect. The flatnix-only
+  `NETLINK_NETFILTER` and x_tables rules of `userns` and `nsnomount` are
+  left out in the same way, so the multiarch `userns` and `nsnomount`
+  files allow netfilter configuration in a network namespace of the app's
+  own; their io_uring rules stay.
 - The output depends on the libseccomp version, as Flatpak's does. Byte
   equality was observed with nixpkgs' libseccomp and Flatpak 1.18.6; other
   version pairs could differ.
@@ -199,7 +291,14 @@ the context feature of the same name (metadata `features=`, overrides, or
 - As upstream, a non-multiarch x86_64 filter kills processes that make
   i386 syscalls (libseccomp's bad-arch action). nixpkgs apps that ship i686
   parts (Steam, Wine and similar) need `multiarch` even if their Flathub
-  metadata does not declare it.
+  metadata does not declare it. The report flags a package that ships
+  dynamically linked 32-bit programs (with a loader in the store) without
+  a multiarch grant
+  (`CHECK: <path> is a 32-bit program`, `docs/security-tradeoffs.md`
+  1.3). It never adds the grant itself, and it does not see 32-bit code
+  downloaded at run time.
+- The multiarch filter also allows `modify_ldt`, which the other filters
+  answer with `EPERM`, as upstream. `tests/run.sh` checks both cases.
 - Outside `setup_seccomp()`, and so not part of the port: Flatpak's
   `personality(PER_LINUX)` call before `bwrap`, and `bwrap`'s own options
   such as `--unshare-user`, `--disable-userns` and `--die-with-parent`.
@@ -211,7 +310,7 @@ the context feature of the same name (metadata `features=`, overrides, or
 ## Testing
 
 ```sh
-seccomp/tests/run.sh                 # builds the filters with nix, tests all 48
+seccomp/tests/run.sh                 # builds the filters with nix, tests all 48 (alone and stacked)
 FLATNIX_COMPARE_APP=<installed Flatpak app ID> seccomp/tests/run.sh   # plus the byte comparison (16/16)
 seccomp/tests/cli-and-nix.sh         # CLI edge cases and pathFor validation
 FLATNIX_CROSS_CHECK=1 seccomp/tests/cli-and-nix.sh  # plus aarch64 and i686 cross == native (uses qemu-user)

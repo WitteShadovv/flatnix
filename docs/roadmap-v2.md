@@ -102,7 +102,7 @@ describes it from the user's side.
    `flatpakShim.enable = true` turns it on. While you have not chosen, a
    warning says what that costs. In front of the system's `flatpak` the
    shim would handle every call, and it refuses some command lines of real
-   Flatpak apps too ([security-tradeoffs.md 3.5](security-tradeoffs.md#35-the-flatpak-shim)).
+   Flatpak apps too ([security-tradeoffs.md 3.5](security-tradeoffs/03-portals-and-process-creation.md#35-the-flatpak-shim)).
    Under standalone Home Manager with the default
    `flatpakShim.enable = null`, a host `flatpak` that the shim finds at run
    time gets every call unchanged.
@@ -226,7 +226,7 @@ of `/.flatpak-info` or on a Flatpak deploy.
 This is a host escape by design, as in Flatpak. flatnix treats it as a
 host-escape grant: it does not take `--talk-name=org.freedesktop.Flatpak`
 from the Flathub database, even for the IDEs Flathub grants it to, and the
-report marks the app `CHECK` ([security-tradeoffs.md 4.3](security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub)).
+report marks the app `CHECK` ([security-tradeoffs.md 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)).
 You can grant it per app with `apps.<name>.permissions`.
 
 The `flatpak-spawn` program is already on the sandbox `PATH`:

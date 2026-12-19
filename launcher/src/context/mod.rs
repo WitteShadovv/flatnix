@@ -4,18 +4,20 @@
 // LGPL-2.1-or-later; distributed here under GPL-3.0-or-later as permitted
 // by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
 //
-// Port of Flatpak's permission model (common/flatpak-context.c at
-// flatpak 7f83d9ed987b3bc00aeff005cca4ff7df09f635a):
+//! Port of Flatpak's permission model (common/flatpak-context.c at
+//! flatpak 7f83d9ed987b3bc00aeff005cca4ff7df09f635a).
+//
+// Flatpak's notices for that file:
 //   Copyright © 2014-2018 Red Hat, Inc
 //   Copyright © 2024 GNOME Foundation, Inc.
 //   Authors: Alexander Larsson <alexl@redhat.com>
 //            Georges Basile Stavracas Neto <georges.stavracas@gmail.com>
 //            Hubert Figuière <hub@figuiere.net>
-//
-// Used by flatnix-run (evaluate + serialize to /.flatpak-info) and by
-// flatnix-profile-tool (parse finish-args, check profiles). The build-time
-// builder (lib/mkprofile, Python) carries its own port of the same code;
-// both mirror Flatpak's own permission test cases.
+//!
+//! Used by flatnix-run (evaluate + serialize to /.flatpak-info) and by
+//! flatnix-profile-tool (parse finish-args, check profiles). The build-time
+//! builder (lib/mkprofile, Python) carries its own port of the same code;
+//! both mirror Flatpak's own permission test cases.
 
 pub mod finish_args;
 
@@ -887,6 +889,30 @@ pub struct Context {
     pub dconf: BTreeMap<String, String>,
 }
 
+/// [+] `s` for a terminal line: every character but a space that is not
+/// graphic (`g_unichar_isgraph`: control and format characters such as
+/// bidirectional overrides, other spaces, unassigned code points) escaped
+/// (`\u{1b}`, `\u{202e}`), and at most `max` characters, the last one `…`
+/// when it was cut. For text that came from a file another program could
+/// have written.
+pub fn for_terminal(s: &str, max: usize) -> String {
+    let mut out: String = s
+        .chars()
+        .flat_map(|c| {
+            if c != ' ' && !crate::unichar::is_graph(c) {
+                c.escape_default().collect::<Vec<_>>()
+            } else {
+                vec![c]
+            }
+        })
+        .collect();
+    if out.chars().count() > max {
+        out = out.chars().take(max.saturating_sub(1)).collect();
+        out.push('…');
+    }
+    out
+}
+
 /// [+] An environment variable name a context can carry: not empty, no
 /// `=`, and a key name of the `[Environment]` group of /.flatpak-info (no
 /// control character, no `[`, `]`, `#` at the start, space at either end:
@@ -1142,6 +1168,102 @@ impl Context {
         notes
     }
 
+    /// [+] What `f` adds to `self`, which restrict_to leaves out: one entry
+    /// per permission (with the conditions it adds), filesystem, persistent
+    /// directory, bus name, USB query and environment variable. With `f` =
+    /// `self` merged with Flatpak's override files, these are the grants a
+    /// launch names but does not apply (security-tradeoffs.md 4.6).
+    /// Permissions use Flatpak's own diff (adds_permissions). Text that
+    /// came from the files is escaped and shortened, and environment
+    /// values are left out.
+    pub fn ignored_grants(&self, f: &Context) -> Vec<String> {
+        let mut out = Vec::new();
+        for (mine, theirs, kind) in [
+            (&self.shares, &f.shares, "share"),
+            (&self.sockets, &f.sockets, "socket"),
+            (&self.devices, &f.devices, "device"),
+            (&self.features, &f.features, "feature"),
+        ] {
+            for (name, fp) in &theirs.0 {
+                let absent = Permission::default();
+                let p = mine.0.get(name).unwrap_or(&absent);
+                if !Permission::adds_permissions(p, fp) {
+                    continue;
+                }
+                let mut s = format!("{} {}", kind, name);
+                if !fp.allowed {
+                    for c in fp.conditionals.iter().filter(|c| !p.conditionals.contains(c)) {
+                        s.push_str(&format!(" if:{}:{}", name, c));
+                    }
+                }
+                out.push(s);
+            }
+        }
+        // a grant that a broader one the launch keeps already gives is not
+        // one the files add: `host` gives `home` and `~/` paths, `home` gives
+        // `~/` paths (not `xdg-*`: where those are is only known at launch)
+        let kept = |k: &str| {
+            self.filesystem_mode(k)
+                .unwrap_or(FsMode::None)
+                .min(f.filesystem_mode(k).unwrap_or(FsMode::None))
+        };
+        for (k, m) in &f.filesystems {
+            let mut has = self.filesystem_mode(k).unwrap_or(FsMode::None);
+            if k == "home" || k.starts_with("~/") {
+                has = has.max(kept("host"));
+            }
+            if k.starts_with("~/") {
+                has = has.max(kept("home"));
+            }
+            if *m > has {
+                out.push(format!("filesystem {}", unparse_filesystem_flags(k, *m)));
+            }
+        }
+        for p in f.persistent.iter().filter(|p| !self.persistent.contains(p)) {
+            out.push(format!("persistent {}", p));
+        }
+        for (mine, theirs, kind) in [
+            (&self.session_bus, &f.session_bus, "session bus"),
+            (&self.system_bus, &f.system_bus, "system bus"),
+            (&self.a11y_bus, &f.a11y_bus, "a11y bus"),
+        ] {
+            for (name, v) in theirs {
+                if *v > mine.get(name).copied().unwrap_or(Policy::None) {
+                    out.push(format!("{} {}={}", kind, name, v.as_str()));
+                }
+            }
+        }
+        for q in f.usb_enumerable.iter().filter(|q| !self.usb_enumerable.contains(q)) {
+            out.push(format!("usb {}", q));
+        }
+        // generic policies (`[Policy <subsystem>]`): values the files add,
+        // not the ones they remove (`!value`)
+        for (k, vals) in &f.generic_policy {
+            let mine = self.generic_policy.get(k);
+            for v in vals {
+                if !v.starts_with('!') && !mine.is_some_and(|m| m.contains(v)) {
+                    out.push(format!("policy {}={}", k, v));
+                }
+            }
+        }
+        for (k, v) in &f.dconf {
+            if self.dconf.get(k) != Some(v) {
+                out.push(format!("dconf {}", k));
+            }
+        }
+        for (k, v) in &f.env {
+            if v.is_some() && self.env.get(k) != Some(v) {
+                out.push(format!("env {}", k));
+            }
+        }
+        for (k, v) in &f.env {
+            if v.is_none() && matches!(self.env.get(k), Some(Some(_))) {
+                out.push(format!("unset-env {}", k));
+            }
+        }
+        out.into_iter().map(|s| for_terminal(&s, 100)).collect()
+    }
+
     /// `flatpak_context_adds_permissions` (used by mkprofile reporting).
     pub fn adds_permissions(old: &Context, new: &Context) -> bool {
         if Permissions::adds_permissions(&old.shares, &new.shares)
@@ -1234,15 +1356,6 @@ impl Context {
 
     pub fn needs_system_bus_proxy(&self) -> bool {
         !self.system_bus.is_empty()
-    }
-
-    /// Owned session-bus names (`flatpak_context_get_session_bus_policy_allowed_own_names`).
-    pub fn session_bus_own_names(&self) -> Vec<String> {
-        self.session_bus
-            .iter()
-            .filter(|(_, p)| **p == Policy::Own)
-            .map(|(k, _)| k.clone())
-            .collect()
     }
 
     /// `flatpak_context_load_metadata` (merge, not replace). Invalid

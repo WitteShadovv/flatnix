@@ -4,8 +4,8 @@
 // LGPL-2.1-or-later; distributed here under GPL-3.0-or-later as permitted
 // by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
 //
-// Unit tests for the flatpak-context port. Several cases mirror
-// flatpak_permissions_test_* in flatpak-context.c.
+//! Unit tests for the flatpak-context port. Several cases mirror
+//! flatpak_permissions_test_* in flatpak-context.c.
 //   Copyright © 2014-2018 Red Hat, Inc
 //   Copyright © 2024 GNOME Foundation, Inc.
 
@@ -392,6 +392,200 @@ fn restrict_to_only_narrows() {
     o3.load_metadata(&kf("[Context]\nshared=network;\n"), &mut d).unwrap();
     f2.merge(&o3);
     assert!(g.restrict_to(&f2).is_empty());
+}
+
+/// The inverse of restrict_to: what the override files would add, which a
+/// launch names but does not apply (security-tradeoffs.md 4.6). Text from
+/// the files is escaped and capped, and environment values are left out.
+#[test]
+fn ignored_grants_names_what_restrict_to_drops() {
+    let kf = |t: &str| crate::keyfile::KeyFile::parse(t);
+    let mut ctx = Context::new();
+    let mut d = Vec::new();
+    ctx.load_metadata(
+        &kf(
+            "[Context]\nshared=ipc;\nsockets=wayland;\ndevices=if:all:has-input-device;\n\
+             filesystems=xdg-download:ro;~/Same;\npersistent=.kept;\n\
+             [Session Bus Policy]\norg.example.A=talk\n\
+             [Environment]\nKEEP=1\n",
+        ),
+        &mut d,
+    )
+    .unwrap();
+    let mut f = ctx.clone();
+    let mut o = Context::new();
+    o.load_metadata(
+        &kf(
+            "[Context]\nshared=!ipc;network;\nsockets=wayland;x11;\ndevices=if:all:true;\n\
+             features=devel;\nfilesystems=xdg-download;~/Same;host:ro;!~/Hidden;\n\
+             persistent=.kept;.new;\nunset-environment=KEEP;\n\
+             [Session Bus Policy]\norg.example.A=see\norg.example.B=own\n\
+             [System Bus Policy]\norg.example.S=talk\n\
+             [Environment]\nTOKEN=s3cret\nKEEP2=1\n",
+        ),
+        &mut d,
+    )
+    .unwrap();
+    f.merge(&o);
+    let got = ctx.ignored_grants(&f);
+    assert_eq!(
+        got,
+        vec![
+            "share network",
+            "socket x11",
+            "device all if:all:true",
+            "feature devel",
+            "filesystem xdg-download",
+            "filesystem host:ro",
+            "persistent .new",
+            "session bus org.example.B=own",
+            "system bus org.example.S=talk",
+            "env KEEP2",
+            "env TOKEN",
+            "unset-env KEEP",
+        ]
+    );
+    assert!(!got.iter().any(|g| g.contains("s3cret")));
+    // restrict_to applies none of them
+    let mut r = ctx.clone();
+    r.restrict_to(&f);
+    assert_eq!(r.filesystem_mode("host"), None);
+    assert!(!r.shares.allows_unconditionally("network"));
+    // nothing to name when the files only narrow
+    let mut n = ctx.clone();
+    let mut o = Context::new();
+    o.load_metadata(&kf("[Context]\nshared=!ipc;\nfilesystems=!xdg-download;\n"), &mut d)
+        .unwrap();
+    n.merge(&o);
+    assert!(ctx.ignored_grants(&n).is_empty());
+    // a name from the file that holds control characters or is very long
+    // is escaped and shortened (it goes to a terminal)
+    let mut f = ctx.clone();
+    f.shares.set_allowed("odd\x1b[2Jname");
+    f.session_bus
+        .insert(format!("org.example.{}", "x".repeat(300)), Policy::Talk);
+    let got = ctx.ignored_grants(&f);
+    assert_eq!(got[0], "share odd\\u{1b}[2Jname");
+    assert!(got[1].chars().count() <= 100, "{}", got[1]);
+    assert!(got[1].ends_with('…'), "{}", got[1]);
+    assert!(got.iter().all(|g| !g.chars().any(char::is_control)));
+}
+
+/// security-tradeoffs.md 4.6: the other kinds of grant an override file can
+/// hold are named too: USB queries, accessibility-bus names, generic
+/// policies (`[Policy <subsystem>]`) and `[X-DConf]` keys.
+#[test]
+fn ignored_grants_names_usb_a11y_policy_and_dconf() {
+    let kf = |t: &str| crate::keyfile::KeyFile::parse(t);
+    let mut ctx = Context::new();
+    let mut d = Vec::new();
+    ctx.load_metadata(
+        &kf("[Context]\nsockets=wayland;\n\
+             [USB Devices]\nenumerable-devices=vnd:0001;\n\
+             [Policy sub]\nkept=a;\n\
+             [X-DConf]\npaths=/org/example/;\n"),
+        &mut d,
+    )
+    .unwrap();
+    let mut f = ctx.clone();
+    let mut o = Context::new();
+    o.load_metadata(
+        &kf("[USB Devices]\nenumerable-devices=vnd:0001;all;\n\
+             [Accessibility Bus Policy]\norg.a11y.atspi.Registry=talk\n\
+             [Policy sub]\nkept=a;!gone;\nnew=b;\n\
+             [X-DConf]\npaths=/org/example/;\nmigrate-path=/org/other/\n"),
+        &mut d,
+    )
+    .unwrap();
+    assert!(d.is_empty(), "{:?}", d);
+    f.merge(&o);
+    assert_eq!(
+        ctx.ignored_grants(&f),
+        vec![
+            "a11y bus org.a11y.atspi.Registry=talk",
+            "usb all",
+            "policy sub.new=b",
+            "dconf migrate-path",
+        ]
+    );
+    // restrict_to applies none of them
+    let mut r = ctx.clone();
+    r.restrict_to(&f);
+    assert_eq!(r.usb_enumerable, ctx.usb_enumerable);
+    assert!(r.a11y_bus.is_empty());
+    assert_eq!(r.generic_policy, ctx.generic_policy);
+    assert_eq!(r.dconf, ctx.dconf);
+}
+
+/// Unicode format characters (bidirectional overrides and the like) in a
+/// name from an override file are escaped as well: they could make the
+/// warning read differently from what the file says.
+#[test]
+fn ignored_grants_escapes_format_characters() {
+    let ctx = Context::new();
+    let mut f = ctx.clone();
+    f.shares.set_allowed("net\u{202e}krow");
+    f.env.insert("A\u{200b}B".into(), Some("1".into()));
+    let got = ctx.ignored_grants(&f);
+    assert_eq!(got, vec!["share net\\u{202e}krow", "env A\\u{200b}B"]);
+    assert_eq!(for_terminal("a b\u{a0}c é", 100), "a b\\u{a0}c é");
+}
+
+/// A filesystem grant that a broader grant of the launch already gives is
+/// not named: `host` gives `home` and every `~/` path, `home` every `~/`
+/// path, each at its own mode, as long as the files keep it. `xdg-*`
+/// locations are named: where they are is only known at launch.
+#[test]
+fn ignored_grants_skips_filesystems_a_broader_grant_gives() {
+    let with = |fs: &[(&str, FsMode)]| {
+        let mut c = Context::new();
+        for (k, m) in fs {
+            c.take_filesystem(k.to_string(), *m);
+        }
+        c
+    };
+    let named = |ctx: &Context| {
+        let mut f = ctx.clone();
+        for (k, m) in [
+            ("~/Documents", FsMode::ReadWrite),
+            ("xdg-config/gtk-3.0", FsMode::ReadOnly),
+            ("/srv/data", FsMode::ReadOnly),
+            ("host-etc", FsMode::ReadOnly),
+        ] {
+            f.take_filesystem(k.to_string(), m);
+        }
+        ctx.ignored_grants(&f)
+    };
+    let rest = [
+        "filesystem xdg-config/gtk-3.0:ro",
+        "filesystem /srv/data:ro",
+        "filesystem host-etc:ro",
+    ];
+    assert_eq!(named(&with(&[("host", FsMode::ReadWrite)])), rest);
+    assert_eq!(named(&with(&[("home", FsMode::ReadWrite)])), rest);
+    // a read-only one gives the read-only grants only
+    let mut want = vec!["filesystem ~/Documents"];
+    want.extend(rest);
+    assert_eq!(named(&with(&[("host", FsMode::ReadOnly)])), want);
+    assert_eq!(named(&with(&[("home", FsMode::ReadOnly)])), want);
+    // nothing broader: all of them
+    assert_eq!(named(&Context::new()).len(), 4);
+    // `host` gives `home` too
+    let home = |has: FsMode, asked: FsMode| {
+        let ctx = with(&[("host", has)]);
+        let mut f = ctx.clone();
+        f.take_filesystem("home".into(), asked);
+        ctx.ignored_grants(&f)
+    };
+    assert!(home(FsMode::ReadWrite, FsMode::ReadWrite).is_empty());
+    assert!(home(FsMode::ReadOnly, FsMode::ReadOnly).is_empty());
+    assert_eq!(home(FsMode::ReadOnly, FsMode::ReadWrite), vec!["filesystem home"]);
+    // a file that also takes the broader grant away: the launch has neither
+    let ctx = with(&[("host", FsMode::ReadWrite)]);
+    let mut f = ctx.clone();
+    f.take_filesystem("host".into(), FsMode::None);
+    f.take_filesystem("~/Documents".into(), FsMode::ReadWrite);
+    assert_eq!(ctx.ignored_grants(&f), vec!["filesystem ~/Documents"]);
 }
 
 /// docs/wayland-only.md 2.4: the launch-time policy (after runtime
@@ -873,4 +1067,14 @@ fn restrict_to_cannot_undo_the_x11_policy() {
         }
     }
     assert!(checked > 30000, "{}", checked);
+}
+
+#[test]
+fn unsupported_option_names_the_section_by_title() {
+    let e = parse_finish_args(&["--frobnicate=1"]).unwrap_err();
+    assert_eq!(e.arg, "--frobnicate=1");
+    assert_eq!(
+        e.msg,
+        "unsupported option --frobnicate (see \"Accepted finish-args (for `permissions`)\" in docs/interfaces.md)"
+    );
 }

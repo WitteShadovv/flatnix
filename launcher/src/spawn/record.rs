@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Instance records (docs/spawn.md 3.2):
-// `$XDG_RUNTIME_DIR/.flatnix/instances/<id>.json`, written by the launcher
-// for every instance before bwrap is exec'ed and removed when it exits. The
-// record is what flatnix-spawn knows about a caller: its effective
-// permissions after overrides and conditions, its profile and its `spawn`
-// access. The whole `.flatnix` tree is hidden from every sandbox.
+//! Instance records (docs/spawn.md 3.2):
+//! `$XDG_RUNTIME_DIR/.flatnix/instances/<id>.json`, written by the launcher
+//! for every instance before bwrap is exec'ed and removed when it exits. The
+//! record is what flatnix-spawn knows about a caller: its effective
+//! permissions after overrides and conditions, its profile and its `spawn`
+//! access. The whole `.flatnix` tree is hidden from every sandbox.
 
 use std::os::fd::{AsRawFd, OwnedFd};
 
@@ -35,6 +35,17 @@ impl Access {
             "all" => Some(Access::All),
             _ => None,
         }
+    }
+
+    /// The profile's `options.spawn`; absent means `none`
+    /// (profile-schema.md). The instance record and the session-bus
+    /// proxy both take it from here.
+    pub fn of_profile(p: &crate::profile::Profile) -> Access {
+        p.options
+            .spawn
+            .as_deref()
+            .and_then(Access::parse)
+            .unwrap_or(Access::None)
     }
 }
 

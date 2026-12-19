@@ -1,0 +1,30 @@
+Spawn: on (flatnix-flatpak-portal.service)
+Flathub database: generated 2026-12-14T23:18:11Z (4199 apps); 5 days newer than 2026-12-09 (the date of the nixpkgs you build with)
+
+firefox-162.0                            wrapped
+    org.mozilla.firefox                      method=alias       source=flathub  (NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix; its chroot and user/network/IPC namespaces are unavailable (as on Flathub) unless apps.<name>.allowUserNamespaces is set (docs/apps.md: Firefox-based browsers))
+thunderbird-162.0                        wrapped
+    org.mozilla.thunderbird_esr              method=alias       source=flathub  (CHECK: host-escape grants not applied: ~/.gnupg; grant them with apps.<name>.permissions if intended)  (NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix; its chroot and user/network/IPC namespaces are unavailable (as on Flathub) unless apps.<name>.allowUserNamespaces is set (docs/apps.md: Firefox-based browsers))  (NOTE: Flathub renamed org.mozilla.Thunderbird to org.mozilla.thunderbird_esr (end-of-life rebase: This application has been replaced with org.mozilla.thunderbird_esr.); data in ~/.var/app/org.mozilla.Thunderbird moves to ~/.var/app/org.mozilla.thunderbird_esr at the first launch)
+libreoffice-26.8.3.1-wrapped             wrapped
+    org.libreoffice.LibreOffice              method=alias       source=flathub  (NOTE: broad Flathub filesystem grant: host; narrow it with apps.<name>.permissions if not needed)  (CHECK: X11 withheld, but network + home access: an X server that listens on TCP (-listen tcp, ssh -X) stays reachable and the app can read the X authority cookie)
+gimp-3.2.8                               wrapped
+    org.gimp.GIMP                            method=metainfo    source=flathub  (CHECK: host-escape grants not applied: org.gnome.Shell.Screenshot=talk org.kde.kwin.Screenshot=talk; grant them with apps.<name>.permissions if intended)  (NOTE: broad Flathub filesystem grant: host; narrow it with apps.<name>.permissions if not needed)  (CHECK: X11 withheld, but network + home access: an X server that listens on TCP (-listen tcp, ssh -X) stays reachable and the app can read the X authority cookie)
+...
+git-2.56.1                               passthrough  no-gui-entry
+htop-3.5.3                               passthrough  no-gui-entry
+...
+vim-9.2.1252                             not-wrapped  builtin-exclude
+flatnix-migrate-0.1.0                    not-wrapped  flatnixSkip
+...
+nixos-help                               wrapped
+    org.flatnix.nixos-help                   method=synthesized source=strict  (CHECK: unknown app sandboxed with the strict profile (no network, no bus names, no host files): grant permissions with apps.nixos-help.permissions or exclude it)
+...
+
+Host theming (read-only host GTK/Qt themes and configuration):
+    on: im.riot.Riot io.github.celluloid_player.Celluloid org.flatnix.nixos-help org.gimp.GIMP org.gnome.Calculator org.gnome.Evince org.gnome.Loupe org.gnome.TextEditor org.inkscape.Inkscape org.keepassxc.KeePassXC org.libreoffice.LibreOffice org.mozilla.firefox org.mozilla.thunderbird_esr
+
+Broad filesystem grants kept from Flathub (filesystems=home/host*; informational):
+    libreoffice                              org.libreoffice.LibreOffice              host
+    gimp                                     org.gimp.GIMP                            host
+    inkscape                                 org.inkscape.Inkscape                    host
+    ...

@@ -17,23 +17,32 @@
 #   db/                                  unit-db
 #   seccomp/                             unit-seccomp
 #   migrate/                             unit-migrate
-#   *.py, ruff.toml                      py-lint
+#   tests/apps/                          unit-apps json-lint
+#   tests/vm/benchprobe.py,
+#   tests/vm/test_benchprobe.py          unit-bench py-lint
+#   scripts/changelog.py,
+#   scripts/check-md-links.py,
+#   scripts/tests/                       unit-scripts py-lint
+#   *.py, ruff.toml, python shebangs     py-lint
 #   *.c, *.h, .clang-format              c-lint
 #   *.sh, shell shebangs                 sh-lint
-#   *.nix                                nix-lint flake-eval
+#   *.nix                                nix-lint flake-eval-all
 #   .github/                             actions-lint
-#   zypak/                               flake-eval (patches read at eval)
+#   zypak/                               flake-eval-all (patches read at eval)
+#   scripts/flake-eval                   sh-lint flake-eval-all
 #   flake.lock, nix/, justfile,
 #   .pre-commit-config.yaml, scripts/check-changed
 #                                        everything (they change the tools
 #                                        or the checks themselves)
-#   Markdown, licences, the probe's reference captures, dotfiles:
+#   Markdown (changelog.d/ too), licences (LICENSES/, REUSE.toml), the
+#   probe's reference captures, docs/media/, dotfiles:
 #                                        hygiene only
 #   anything else, and any file in a top-level directory this script
 #   does not know (a new component)      everything
 #
-# hygiene (file hygiene, the VM test groups) always runs. FLATNIX_FULL_CHECK=1
-# runs everything (`just check`), as does any file this list does not know.
+# hygiene (file hygiene, links, changelog fragments, the VM test groups)
+# always runs. FLATNIX_FULL_CHECK=1 runs everything (`just check`), as does
+# any file this list does not know.
 # FLATNIX_CHECK_DRY_RUN=1 only prints what would run.
 set -euo pipefail
 
@@ -90,7 +99,7 @@ while IFS= read -r f; do
         # below runs (its *.py would otherwise only get py-lint)
         */*)
             case "${f%%/*}" in
-                .github | db | docs | launcher | lib | migrate | modules | scripts | seccomp | tests | zypak) ;;
+                .github | LICENSES | changelog.d | db | docs | launcher | lib | migrate | modules | scripts | seccomp | templates | tests | zypak) ;;
                 *) full "no rule for the directory of $f" ;;
             esac
             ;;
@@ -122,13 +131,29 @@ while IFS= read -r f; do
             add unit-migrate
             known=1
             ;;
+        tests/apps/*)
+            add unit-apps json-lint
+            known=1
+            ;;
+        tests/vm/benchprobe.py | tests/vm/test_benchprobe.py)
+            add unit-bench
+            known=1
+            ;;
         .github/*)
             add actions-lint
             known=1
             ;;
         zypak/*)
             # zypak/package.nix reads its patches at evaluation time
-            add flake-eval
+            add flake-eval-all
+            known=1
+            ;;
+        scripts/flake-eval)
+            add sh-lint flake-eval-all
+            known=1
+            ;;
+        scripts/changelog.py | scripts/check-md-links.py | scripts/tests/*)
+            add unit-scripts
             known=1
             ;;
     esac
@@ -146,17 +171,20 @@ while IFS= read -r f; do
             known=1
             ;;
         *.nix)
-            add nix-lint flake-eval
+            add nix-lint flake-eval-all
             known=1
             ;;
         # read by nothing but hygiene (which checks the VM test groups)
-        *.md | LICENSE | seccomp/COPYING.* | tests/probe/reference/* | .gitignore | .gitmessage | .envrc | .secrets.baseline | tests/vm/ci-groups.json)
+        *.md | LICENSE | LICENSES/* | REUSE.toml | seccomp/COPYING.* | tests/probe/reference/* | docs/media/* | .gitignore | .gitmessage | .envrc | .secrets.baseline | tests/vm/ci-groups.json)
             known=1
             ;;
     esac
     # a script without an extension: by its shebang
     if [ -z "$known" ] && [ -f "$f" ] && [ "$(head -c2 "$f")" = "#!" ]; then
-        if head -n1 "$f" | grep -qE '^#!.*sh'; then
+        if head -n1 "$f" | grep -qE '^#!.*python'; then
+            add py-lint
+            known=1
+        elif head -n1 "$f" | grep -qE '^#!.*sh'; then
             add sh-lint
             known=1
         fi
@@ -165,7 +193,7 @@ while IFS= read -r f; do
 done <<< "$files"
 
 # lint recipes first, in the order of `just lint`, then the unit tests
-order=(nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene unit-launcher unit-lib unit-db unit-seccomp unit-migrate flake-eval)
+order=(nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps unit-bench unit-scripts flake-eval-all)
 recipes=()
 for r in "${order[@]}"; do [ -z "${want[$r]:-}" ] || recipes+=("$r"); done
 # a rule naming a recipe missing from the order would drop it silently

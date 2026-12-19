@@ -153,7 +153,7 @@ class ExecEscaping(unittest.TestCase):
             kf = GLib.KeyFile()
             kf.load_from_data(text, len(text.encode()), GLib.KeyFileFlags.NONE)
             for grp, argv in (("Desktop Entry", main), ("Desktop Action new", action)):
-                ok, got = GLib.shell_parse_argv(kf.get_string(grp, "Exec"))
+                _ok, got = GLib.shell_parse_argv(kf.get_string(grp, "Exec"))
                 self.assertEqual(got, argv)
 
     def test_set_join_exec_roundtrip(self):
@@ -255,6 +255,8 @@ class OverridePrecedence(unittest.TestCase):
                 self.nix_overrides = {}
                 self.fhs_env = None
                 self.mode = "classify"
+                self.arch = "x86_64"
+                self.scanner = D.ExecScanner()
 
         p = P()
         if by_id is not None:

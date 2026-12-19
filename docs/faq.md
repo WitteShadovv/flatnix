@@ -95,7 +95,9 @@ Yes, as far as the package goes: `programs.firefox` adds its final package
 to `environment.systemPackages`, and flatnix wraps it like any other
 package, matched to Flathub's `org.mozilla.firefox`
 (`lib/data/aliases.json`). Firefox from the binary cache is run in
-`vm-userns` (installed directly, not through `programs.firefox`).
+`vm-userns` (installed directly) and in `vm-compat` (through
+`programs.firefox`); `eval-programs-modules` also checks a custom
+`programs.firefox.package` and `programs.thunderbird`.
 Settings that the module builds into the package (`autoConfig`,
 `nativeMessagingHosts.packages`) are part of its store closure, so they
 are in the sandbox too.
@@ -104,18 +106,23 @@ are in the sandbox too.
 the module turns into policies) are written to
 `/etc/firefox/policies/policies.json`. The sandbox has its own small `/etc`
 ([Different from Flatpak](flatpak-comparison.md#different-from-flatpak)), so Firefox does not see that file
-unless you bind it in:
+unless you bind it in. Firefox sees `/.flatpak-info` in the sandbox and
+then reads its system configuration from `/app/etc/firefox`, as Flathub's
+Firefox does, so bind the directory there:
 
 ```nix
 security.flatnix.apps.firefox.extraBinds = [
-  { src = "/etc/firefox"; mode = "ro"; }
+  { src = "/etc/firefox"; dest = "/app/etc/firefox"; mode = "ro"; }
 ];
 ```
 
 A read-only `extraBinds` of an `environment.etc` directory is re-created in
 the sandbox with the store files behind it
 ([`architecture.md`](architecture.md) §6.11). `vm-sandbox` tests this with
-a `policies.json` from `environment.etc`; Firefox reading it is not tested.
+a `policies.json` from `environment.etc`. `vm-compat` checks that Firefox
+applies a preference from `programs.firefox` with this entry and does not
+see the file without it. A bind to `/etc/firefox` itself makes the file
+readable in the sandbox, but Firefox does not read it there.
 
 Firefox's own content sandbox and `allowUserNamespaces` are explained in
 [Firefox-based browsers](apps.md#firefox-based-browsers).
@@ -129,8 +136,8 @@ security.flatnix.apps.gimp.enable = false;   # by package name
 security.flatnix.exclude = [ "gimp" ];      # names or packages
 ```
 
-or `passthru.flatnixSkip = true` on the package. The report then lists the
-app as not wrapped. Turning an app off is also the first step to find out
+or `passthru.flatnixSkip = true` on the package, which also warns until
+`exclude` lists the package. The report then lists the app as not wrapped. Turning an app off is also the first step to find out
 whether the sandbox causes a problem ([Debugging commands](troubleshooting.md#debugging-commands)).
 
 ## How much slower do apps start?
@@ -141,7 +148,8 @@ LibreOffice, against about 1 ms for a plain exec. Most of it is bwrap
 setting up one mount per store path. The first launch after boot takes
 200 to 700 ms ([`architecture.md`](architecture.md) §8, item 5).
 `FLATNIX_DEBUG=1` prints millisecond timestamps if you want to measure
-your own apps.
+your own apps. [`performance.md`](performance.md) has reproducible numbers
+for evaluation, builds, closure size, launch time and memory.
 
 ## Can I keep `services.flatpak` next to it?
 
@@ -191,5 +199,8 @@ Without the module you get the sandbox, but not the rest:
 - no `/etc/flatnix/host.json`, so the first launch computes the GPU and
   font closures with `nix-store -qR`.
 
-When you then enable the module, the module does not wrap the package a
-second time (`lib/README.md`, "already wrapped").
+When you then enable the module, replace the library wrapper with the
+plain package. The module wraps it with its own settings. A wrapper made
+with other settings would only be passed through, with a warning and a
+report `CHECK`
+([security-tradeoffs.md 5.6](security-tradeoffs/05-what-stays-unsandboxed.md#56-package-attributes-that-skip-wrapping)).

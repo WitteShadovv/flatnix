@@ -10,9 +10,18 @@ select = [
   "I",  # import sorting
   "UP", # pyupgrade
   "B",  # flake8-bugbear
+  "ARG", # unused arguments
+  "RUF059", # unused unpacked variables
+  "RUF100", # unused noqa directives
 ]
 
 [lint.per-file-ignores]
 # The NixOS test driver runs these with `machine`, `subtest`, `start_all`
 # and the test's constants already defined.
 "tests/vm/*.py" = ["F821"]
+# inlined after tests/vm/helpers.py into the app matrix's driver script
+"tests/apps/matrix.py" = ["F821"]
+# Test doubles keep the signature of what they replace.
+"lib/tests/*.py" = ["ARG"]
+"db/tests/*.py" = ["ARG"]
+"tests/apps/test_*.py" = ["ARG"]

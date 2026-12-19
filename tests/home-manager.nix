@@ -17,6 +17,9 @@
 #   report-home-manager-nixos     system.build.flatnixReport has a section
 #                                 with the user's own report, which lists the
 #                                 user's cli sandboxes with their grants.
+#   eval-home-manager-firefox     Home Manager's programs.firefox puts its
+#                                 finalPackage into home.packages, where it is
+#                                 wrapped and matched to org.mozilla.firefox.
 #   eval-home-manager-inherit,    tests/eval/home-manager.nix: what the
 #   eval-home-manager-guards      injected module inherits from NixOS, the
 #                                 per-user setuid-bwrap guard and warnings.
@@ -30,7 +33,6 @@
 }:
 let
   inherit (pkgs) lib;
-  inherit (pkgs.stdenv.hostPlatform) system;
 
   evalCheck =
     name: value:
@@ -82,12 +84,14 @@ let
     };
   };
 
+  fakeHmPath = pkgs.runCommand "home-manager-path" { } "mkdir $out";
+
   nixos = nixpkgs.lib.nixosSystem {
     modules = [
+      (import ./shared-pkgs.nix pkgs)
       self.nixosModules.default
       home-manager.nixosModules.home-manager
       {
-        nixpkgs.hostPlatform = system;
         boot.isContainer = true;
         networking.hostName = "flatnix-hm";
         system.stateVersion = "26.05";
@@ -97,6 +101,8 @@ let
           config.common.default = "gtk";
         };
         users.users.alice.isNormalUser = true;
+        # named like Home Manager's environment, but not home.path
+        users.users.alice.packages = [ fakeHmPath ];
         security.flatnix.enable = true;
         # inherited by the Home Manager module
         security.flatnix.desktopComponents = "report-only";
@@ -118,6 +124,27 @@ let
         home.username = "alice";
         home.homeDirectory = "/home/alice";
         security.flatnix.enable = true;
+      }
+    ];
+  };
+
+  # Home Manager's programs.firefox (home.packages gets its finalPackage)
+  firefoxHm = home-manager.lib.homeManagerConfiguration {
+    inherit pkgs;
+    modules = [
+      self.homeManagerModules.default
+      {
+        home = {
+          username = "alice";
+          homeDirectory = "/home/alice";
+          stateVersion = "26.05";
+          enableNixpkgsReleaseCheck = false;
+        };
+        security.flatnix.enable = true;
+        programs.firefox = {
+          enable = true;
+          profiles.default.settings."flatnix.eval.marker" = true;
+        };
       }
     ];
   };
@@ -146,7 +173,13 @@ in
       cfg = nixos.config;
       hm = cfg.home-manager.users.alice;
       userPkgs = cfg.users.users.alice.packages;
-      hmPath = lib.findFirst (p: lib.getName p == "home-manager-path") null userPkgs;
+      named =
+        w:
+        lib.findFirst (
+          p: lib.getName p == "home-manager-path" && (p.flatnixWrapped or false) == w
+        ) null userPkgs;
+      hmPath = named false;
+      forgedHmPath = named true;
     in
     assert checkWrapped "eval-home-manager-nixos" hm.home.packages;
     # the injected module inherits the NixOS settings
@@ -162,6 +195,10 @@ in
     assert lib.assertMsg (
       hmPath.drvPath == hm.home.path.drvPath
     ) "eval-home-manager-nixos: users.users.alice.packages holds a modified home-manager-path";
+    # Home Manager's environment is recognised by store path, not by name
+    assert lib.assertMsg (
+      forgedHmPath != null && forgedHmPath.unwrapped.drvPath == fakeHmPath.drvPath
+    ) "eval-home-manager-nixos: a package named home-manager-path is not wrapped";
     assert lib.assertMsg (
       cfg.warnings == [ ]
     ) "eval-home-manager-nixos: NixOS warnings: ${toString cfg.warnings}";
@@ -295,6 +332,26 @@ in
     ) "eval-home-manager-standalone: home.flatnixReport has no cli section";
     evalCheck "eval-home-manager-standalone" standalone.activationPackage.drvPath;
 
+  eval-home-manager-firefox =
+    let
+      cfg = firefoxHm.config;
+      ff = cfg.programs.firefox.finalPackage;
+      aliases = (lib.importJSON ../lib/data/aliases.json).byPname;
+      w = lib.findFirst (
+        x: (x.flatnixWrapped or false) && x.unwrapped.drvPath == ff.drvPath
+      ) null cfg.home.packages;
+    in
+    assert lib.assertMsg (
+      w != null && !(lib.any (x: x.drvPath == ff.drvPath) cfg.home.packages)
+    ) "eval-home-manager-firefox: programs.firefox.finalPackage is not wrapped in home.packages";
+    assert lib.assertMsg (
+      (aliases.${toString w.flatnixSpec.package.pname} or null) == "org.mozilla.firefox"
+    ) "eval-home-manager-firefox: the wrapper's name does not match org.mozilla.firefox";
+    assert lib.assertMsg (
+      failed cfg == [ ]
+    ) "eval-home-manager-firefox: failed assertions: ${toString (failed cfg)}";
+    evalCheck "eval-home-manager-firefox" w.drvPath;
+
   # The activation package builds, with the generation's permission
   # manifest and its comparison on activation (docs/updates.md 2).
   home-manager-standalone =
@@ -316,12 +373,15 @@ in
     pkgs.runCommand "flatnix-report-home-manager-nixos" { } ''
       cat ${r}/report.txt
       grep -q "^=== Home Manager user alice (home-manager.users.alice.home.flatnixReport) ===$" ${r}/report.txt
-      sed -n '/^=== Home Manager user alice/,$p' ${r}/report.txt > hm.txt
-      grep -q "org.gnome.Calculator .*method=metainfo .*source=flathub  (launcher: Exec starts gnome-calculator.*entry of xdg.desktopEntries.calc-launcher" hm.txt
+      sed -n '/^=== Home Manager user alice/,$p' ${r}/report.txt \
+        | awk -f ${../lib/tests/report-entries.awk} > hm.txt
+      grep -q "org.gnome.Calculator .*method=metainfo .*source=flathub launcher: Exec starts gnome-calculator.*entry of xdg.desktopEntries.calc-launcher" hm.txt
       grep -q "org.flatnix.swayimg .*CHECK: unknown app" hm.txt
       # the user's cli sandboxes and their grants (docs/cli-sandbox.md 6.1)
       grep -q "^=== cli sandboxes (security.flatnix.cli) ===$" hm.txt
-      grep -q "^org.flatnix.cli.hm-tool  flatnix-hm-tool  network, bind ~/.config/hm-tool rw (read-only inside: hooks), home ~/.var/cli/hm-tool$" hm.txt
+      # then the CHECKs of the generic classifiers: a read-write bind into
+      # the home is marked, readOnly or not
+      grep -q "^org.flatnix.cli.hm-tool  flatnix-hm-tool  network, bind ~/.config/hm-tool rw (read-only inside: hooks), home ~/.var/cli/hm-tool, CHECK: writable home path: bind ~/.config/hm-tool rw (" hm.txt
       touch $out
     '';
 }

@@ -4,9 +4,9 @@
 // LGPL-2.1-or-later; distributed here under GPL-3.0-or-later as permitted
 // by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
 //
-// Port of Flatpak's common/flatpak-run-x11.c (DISPLAY parsing, socket bind,
-// filtered Xauthority), without libXau: the Xauthority format is parsed
-// and written directly.
+//! Port of Flatpak's common/flatpak-run-x11.c (DISPLAY parsing, socket bind,
+//! filtered Xauthority), without libXau: the Xauthority format is parsed
+//! and written directly.
 //   Copyright © 2014-2019 Red Hat, Inc
 
 use super::bwrap::Bwrap;

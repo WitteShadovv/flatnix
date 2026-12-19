@@ -135,6 +135,121 @@ LOCALISED_KEYS = frozenset(
         "X-Plasma-Runner-Syntaxes",
     }
 )
+# Other launch points (wrap.py EXTRA_KEYFILE_DIRS): key files whose actions
+# host programs run. Flatpak exports none of them; flatnix keeps the actions
+# that start the app (Exec rewritten through the launcher) and, per format,
+# the display and match keys the host program reads. Everything else is
+# dropped: e.g. X-KDE-ShowIfDBusCall (KF5 file managers call that D-Bus
+# method on the host bus each time they show the menu), X-KDE-SubstituteUID
+# and X-KDE-Username (run the action as another user), file-manager
+# actions' ShowIfTrue (a command run each time the menu is shown) and
+# ExecuteAs, and kglobalaccel's X-KDE-Shortcuts (a default global shortcut;
+# desktop entries lose it too). Restrictions such as X-KDE-AuthorizeAction
+# and TryExec (rewritten or removed by the caller) are kept.
+LAUNCH_MATCH_KEYS_FMA = frozenset(
+    {
+        "OnlyShowIn",
+        "NotShowIn",
+        "TryExec",
+        "MimeTypes",
+        "Basenames",
+        "Matchcase",
+        "Folders",
+        "Schemes",
+        "Capabilities",
+        "SelectionCount",
+    }
+)
+LAUNCH_FORMATS = {
+    # KDE service menus (KIO's KFileItemActions): share/kio/servicemenus,
+    # share/kservices6/ServiceMenus and every *.desktop and *.protocol file
+    # below share/kservices5 (wrap.KIO_KF5_MENU_DIR)
+    "kio": {
+        "main": DESKTOP_GROUP,
+        "main_exec": False,
+        "main_keys": frozenset(
+            {
+                "Type",
+                "Name",
+                "GenericName",
+                "Comment",
+                "Icon",
+                "Version",
+                "Hidden",
+                "NoDisplay",
+                "OnlyShowIn",
+                "NotShowIn",
+                "TryExec",
+                "MimeType",
+                "Actions",
+                "ServiceTypes",
+                "X-KDE-ServiceTypes",
+                "ExcludeServiceTypes",
+                "X-KDE-Submenu",
+                "X-KDE-Show-In-Submenu",
+                "X-KDE-Priority",
+                "X-KDE-Protocol",
+                "X-KDE-Protocols",
+                "X-KDE-RequiredNumberOfUrls",
+                "X-KDE-MinNumberOfUrls",
+                "X-KDE-MaxNumberOfUrls",
+                "X-KDE-Require",
+                "X-KDE-AuthorizeAction",
+                "X-KDE-StartupNotify",
+                "X-KDE-RunOnDiscreteGpu",
+            }
+        ),
+        "action_prefix": ACTION_PREFIX,
+        "action_keys": frozenset({"Name", "Icon", "Exec", "TryExec", "NoDisplay"}),
+        "list_key": "Actions",
+    },
+    # file-manager actions (DES-API: Caja, Nemo, Nautilus-Actions):
+    # share/file-manager/actions; the commands are in the profiles
+    "fma": {
+        "main": DESKTOP_GROUP,
+        "main_exec": False,
+        "main_keys": LAUNCH_MATCH_KEYS_FMA
+        | {
+            "Type",
+            "Name",
+            "Tooltip",
+            "Description",
+            "Icon",
+            "Enabled",
+            "Hidden",
+            "TargetContext",
+            "TargetLocation",
+            "TargetToolbar",
+            "ToolbarLabel",
+            "Profiles",
+            "ItemsList",
+        },
+        "action_prefix": "X-Action-Profile ",
+        "action_keys": LAUNCH_MATCH_KEYS_FMA | {"Name", "Exec"},
+        "list_key": "Profiles",
+    },
+    # elementary's contractor: share/contractor/*.contract, one command
+    "contractor": {
+        "main": "Contractor Entry",
+        "main_exec": True,
+        "main_keys": frozenset({"Name", "Description", "Icon", "MimeType", "Exec", "MaxFileSize"}),
+        "action_prefix": None,
+        "action_keys": frozenset(),
+        "list_key": None,
+    },
+    # kglobalaccel components (share/kglobalaccel/*.desktop): desktop
+    # entries, sanitised as such (sanitise_desktop)
+    "desktop": {
+        "main": DESKTOP_GROUP,
+        "main_exec": True,
+        "main_keys": None,
+        "action_prefix": ACTION_PREFIX,
+        "action_keys": None,
+        "list_key": "Actions",
+    },
+}
+LAUNCH_LOCALISED_KEYS = LOCALISED_KEYS | {"Tooltip", "Description", "ToolbarLabel"}
+
 # Autostart entries (etc/xdg/autostart; Flatpak exports none, flatnix
 # rewrites them through the launcher). Session managers read keys of
 # their own that the allowlist drops; dropping them must never start
@@ -165,7 +280,7 @@ MIME_NS = "http://www.freedesktop.org/standards/shared-mime-info"
 MIME_DROPPED = ("magic", "magic-deleteall", "glob-deleteall", "root-XML", "treemagic")
 MIME_GLOB_WEIGHT = "5"
 
-# GKeyFile: g_key_file_is_group_name / g_key_file_is_key_name
+# the GKeyFile name rules of g_key_file_is_group_name and g_key_file_is_key_name
 _CTRL_RE = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 _GROUP_LINE_RE = re.compile(r"^\[([^\[\]]*)\][ \t]*\Z")
 _KEY_RE = re.compile(r"^([^=\[\]]+)(\[[\w.@-]+\])?\Z")
@@ -252,13 +367,13 @@ def _group(groups, name):
     return None
 
 
-def _filter_keys(keys, allowed, dropped, drop_exec=False):
+def _filter_keys(keys, allowed, dropped, drop_exec=False, localised=LOCALISED_KEYS):
     out = {}
     for k, v in keys.items():
         base, loc = split_key(k)
         if (
             base not in allowed
-            or (loc is not None and base not in LOCALISED_KEYS)
+            or (loc is not None and base not in localised)
             or (drop_exec and EXEC_LIKE_RE.match(base))
         ):
             dropped.add(k)
@@ -323,6 +438,37 @@ def sanitise_desktop(data, autostart=False, keep_exec=True, extra_keys=()):
         notes.append("dropped groups " + ", ".join(f"[{g}]" for g in dropped_groups))
     if hide:
         notes.append("hidden (not autostarted) because of " + ", ".join(sorted(hide)))
+    return emit_keyfile(out), notes
+
+
+def sanitise_launchfile(data, fmt):
+    """A launch file (LAUNCH_FORMATS[fmt]) with only the allowed keys of its
+    main group and action groups; other groups are dropped. The caller
+    rewrites or removes each action. Returns (text, notes)."""
+    spec = LAUNCH_FORMATS[fmt]
+    if spec["main_keys"] is None:
+        return sanitise_desktop(data, extra_keys=("TryExec",))
+    groups = parse_keyfile(data)
+    if _group(groups, spec["main"]) is None:
+        raise ExportError(f"no [{spec['main']}] group")
+    prefix = spec["action_prefix"]
+    dropped = set()
+    dropped_groups = []
+    out = []
+    for name, keys in groups:
+        if name == spec["main"]:
+            allowed = spec["main_keys"]
+        elif prefix and name.startswith(prefix):
+            allowed = spec["action_keys"]
+        else:
+            dropped_groups.append(name)
+            continue
+        out.append((name, _filter_keys(keys, allowed, dropped, localised=LAUNCH_LOCALISED_KEYS)))
+    notes = []
+    if dropped:
+        notes.append("dropped keys " + ", ".join(sorted(dropped)))
+    if dropped_groups:
+        notes.append("dropped groups " + ", ".join(f"[{g}]" for g in dropped_groups))
     return emit_keyfile(out), notes
 
 

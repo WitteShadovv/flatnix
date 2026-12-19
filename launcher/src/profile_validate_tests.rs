@@ -348,7 +348,7 @@ fn refused_filesystem_spellings() {
     // the profile check, with the message
     refused(
         EX1,
-        "refused filesystem \"xdg-run/./.flatpak\" (architecture.md 5.3)",
+        "refused filesystem \"xdg-run/./.flatpak\" (see \"Permission merge (mkprofile)\" in docs/architecture.md)",
         &|v| v["permissions"]["context"]["filesystems"] = json!(["xdg-run/./.flatpak"]),
     );
     for t in [
@@ -433,5 +433,57 @@ fn refusal_is_stable_under_normalisation() {
             t,
             normal
         );
+    }
+}
+
+/// An app ID that only the package chose may not cover, or lie below, a
+/// desktop shell's or compositor's bus name (lib/data/escape-bus-names.json):
+/// the proxy lets the app own and talk to `<appId>.*`, and a shell serves
+/// all its names on one connection. A Flathub match or an explicit `appId`
+/// is not checked.
+#[test]
+fn own_ids_stay_clear_of_escape_bus_names() {
+    let own = |id: &'static str, source: &'static str, method: &'static str| {
+        move |v: &mut Value| {
+            v["appId"] = json!(id);
+            v["match"]["source"] = json!(source);
+            v["match"]["method"] = json!(method);
+        }
+    };
+    for (id, name) in [
+        ("org.gnome.Shell", "org.gnome.Shell"),
+        ("org.gnome.Shell.Foo", "org.gnome.Shell"),
+        ("org.gnome.Shell.Extensions", "org.gnome.Shell"),
+        ("org.gnome.Mutter", "org.gnome.Mutter.RemoteDesktop"),
+        ("org.kde.KWin", "org.kde.KWin"),
+        ("org.kde.kwin.dialoghelper", "org.kde.kwin"),
+        ("org.kde.plasmashell", "org.kde.plasmashell"),
+    ] {
+        for method in ["own-id", "synthesized"] {
+            let e = check(EX1, &own(id, "strict", method)).expect_err(id);
+            assert!(
+                e.contains(&format!("covers or lies below the host-escape bus name {}", name)),
+                "{}: {}",
+                id,
+                e
+            );
+        }
+        // the user's choice, and a Flathub match, are not checked
+        accepted(EX1, &own(id, "strict", "override"));
+        accepted(EX1, &own(id, "flathub", "metainfo"));
+    }
+    // a portal name lies in the reserved org.freedesktop namespace
+    for id in ["org.freedesktop.portal.Desktop", "org.freedesktop.portal"] {
+        let e = check(EX1, &own(id, "strict", "own-id")).expect_err(id);
+        assert!(
+            e.contains("reserved bus-name namespace org.freedesktop.*"),
+            "{}: {}",
+            id,
+            e
+        );
+    }
+    // neighbours that share only part of a component
+    for id in ["org.gnome.Shellfish", "org.kde.KWinTool", "org.gnome.MutterApp"] {
+        accepted(EX1, &own(id, "strict", "own-id"));
     }
 }

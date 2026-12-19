@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// flatnix-profile-tool: `parse-finish-args` through the launcher's port of
-// flatpak-context.c (a cross-check of the Python builder's parser) and a
-// semantic `check-profile` (store closure, command, seccomp variants, tools).
-// Profiles are generated only by the Python `flatnix-mkprofile` in
-// lib/mkprofile (docs/interfaces.md 3); this binary never writes one.
+//! flatnix-profile-tool: `parse-finish-args` through the launcher's port of
+//! flatpak-context.c (a cross-check of the Python builder's parser) and a
+//! semantic `check-profile` (store closure, command, seccomp variants, tools).
+//! Profiles are generated only by the Python `flatnix-mkprofile` in
+//! lib/mkprofile (docs/interfaces.md 3); this binary never writes one.
 
 use flatnix::context::parse_finish_args;
 use flatnix::profile::Profile;
@@ -86,6 +86,13 @@ fn check_profile(files: &[String]) -> i32 {
                 }
             }
             Err(e) => errs.push(format!("permissions: {}", e)),
+        }
+        // [+] options.ioUring = "deny": the stacked filter as well
+        if p.io_uring_denied() {
+            let bpf = format!("{}/stacked/no-io-uring.bpf", p.seccomp.filters_dir);
+            if !flatnix::util::is_regular(&bpf) {
+                errs.push(format!("seccomp filter {} does not exist", bpf));
+            }
         }
         for (what, path) in [
             ("seccomp.filtersDir", &p.seccomp.filters_dir),

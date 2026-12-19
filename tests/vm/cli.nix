@@ -11,8 +11,10 @@
 #     default (the one documented exception to the no-per-tool-knowledge
 #     rule: a repository's configuration and hooks, .envrc, .direnv
 #     read-only when present, also with a linked worktree and a submodule;
-#     commits still work; `[ ]` turns it off; a notice for repositories
-#     below a root that has none; a planted link refuses the launch), network on/off,
+#     commits still work; `[ ]` turns it off; the same for the directories
+#     directly below the root (a directory of checkouts); paths created
+#     while the tool runs are reported at exit, also when it is killed; a
+#     planted link refuses the launch), network on/off,
 #     Landlock IPC scoping (a host abstract socket is EPERM), no host theming, no session
 #     bus, Nix daemon or SSH agent, environment allowlist, seccomp, the
 #     store, C1 refusals, planted symbolic links, flatnix-shell, the
@@ -25,10 +27,15 @@
 #     portal grants a document to org.flatnix.cli.<name>, and the
 #     filtered bus hides and refuses everything else (host names, also by
 #     unique name, systemd, flatpak-session-helper, BecomeMonitor,
-#     UpdateActivationEnvironment, names outside the entry's ID).
+#     UpdateActivationEnvironment, names outside the entry's ID); a
+#     listener on an X11 TCP port: a networked entry warns at its first
+#     start in the login session only, an entry without the network never.
 #   vm-cli-grants (part = "grants"): allowSshAgent, allowNixDaemon (with the
 #     host's Nix configuration: nix.conf through /etc/static, a netrc only
-#     root can read left out), allowUserNamespaces (with a nested
+#     root can read left out; a trusted user's tool is an untrusted client
+#     through the per-instance proxy, which ends with the sandbox; with
+#     nixDaemonTrust = "inherit" it is trusted and the launcher says so),
+#     allowUserNamespaces (with a nested
 #     bubblewrap), homePerProject, inheritPath, projectReadOnly, and the
 #     readOnly paths of a read-write bind.
 {
@@ -125,6 +132,12 @@ in
           "flakes"
         ];
         extra-substituters = [ "http://flatnix-vmtest-cache.invalid" ];
+        # allowNixDaemon: alice is a trusted user; the default entry still
+        # reaches the daemon as an untrusted client (nixDaemonTrust)
+        trusted-users = [
+          "root"
+          "alice"
+        ];
       };
       systemd.services.vmtest-http = {
         wantedBy = [ "multi-user.target" ];
@@ -177,6 +190,12 @@ in
           nixd = {
             package = mkAgent "agent-nix";
             allowNixDaemon = true;
+          };
+          # the daemon with the user's own trust
+          nixd-inherit = {
+            package = mkAgent "agent-nix-inherit";
+            allowNixDaemon = true;
+            nixDaemonTrust = "inherit";
           };
           userns = {
             package = mkAgent "agent-userns";
@@ -474,16 +493,29 @@ in
               soft(status == 125 and "planted" in out and "protectHostExecuted" in out and "the entry" not in out,
                    f"planted link at a default path: {status} {out!r}")
               alice(f"rm {P5}/.direnv {P5}/.envrc")
-              # a directory of checkouts as the project: its repositories
-              # are not protected, and the launcher says so; started inside
-              # one, that one is the project and protected, no notice
+              # a directory of checkouts as the project: the directories
+              # directly below the root are protected as the root would be;
+              # the rest of them stays writable, no notice
               W = f"{HOME}/ws"
-              alice(f"mkdir -p {W}/repo1 {W}/notes && git -C {W}/repo1 init -q")
-              status, out = rc_of(f"cd {W} && agent ops '[[\"id\"]]'")
-              soft(status == 0 and "only protects the project root" in out and "repo1 below it is not protected" in out,
-                   f"directory of checkouts: {status} {out!r}")
+              alice(f"mkdir -p {W}/repo1 {W}/env1 {W}/notes && git -C {W}/repo1 init -q && echo 'use flake' > {W}/env1/.envrc")
+              ws_before = sh(f"md5sum {W}/repo1/.git/config {W}/env1/.envrc")
+              r = ops("agent", W, [
+                  ["write", f"{W}/repo1/.git/config", "[core]\n\tfsmonitor = evil\n"],
+                  ["write", f"{W}/repo1/.git/hooks/pre-commit", "evil"],
+                  ["write", f"{W}/env1/.envrc", "evil"],
+                  ["run", "mv", f"{W}/repo1", f"{W}/repo1-moved"],
+                  ["write", f"{W}/repo1/README", "ok"],
+                  ["write", f"{W}/env1/notes.txt", "ok"],
+                  ["write", f"{W}/notes/n.txt", "ok"],
+              ], err="/tmp/vmcli-ws.err")
+              ws_err = sh("cat /tmp/vmcli-ws.err")
+              soft(r[0] == "ERR:EROFS" and r[1] == "ERR:EROFS" and r[2] == "ERR:EROFS" and r[3][0] != 0,
+                   f"directory of checkouts: a checkout's host-executed paths writable: {r[:4]}")
+              soft(r[4:] == ["OK", "OK", "OK"], f"directory of checkouts: the checkouts are not writable: {r[4:]}")
+              soft(sh(f"md5sum {W}/repo1/.git/config {W}/env1/.envrc") == ws_before, "a checkout's protected files changed on the host")
+              soft("not protected" not in ws_err, f"directory of checkouts: a notice: {ws_err!r}")
               status, out = rc_of(f"cd {W}/repo1 && agent ops '[[\"write\", \"{W}/repo1/.git/config\", \"x\"]]'")
-              soft(status == 0 and "only protects" not in out and "ERR:EROFS" in out, f"inside the checkout: {status} {out!r}")
+              soft(status == 0 and "not protected" not in out and "ERR:EROFS" in out, f"inside the checkout: {status} {out!r}")
               # turned off (protectHostExecuted = [ ]): writable again
               alice(f"cp {P}/.git/config /tmp/vmcli-config.bak")
               r = ops("agent-open", P, [
@@ -496,6 +528,36 @@ in
                    "protectHostExecuted = [ ]: the writes did not reach the host")
               alice(f"cd {P} && rm .git/hooks/post-merge && cp /tmp/vmcli-config.bak .git/config && echo 'use flake' > .envrc")
               soft(sh(f"md5sum {PROTECTED}") == cfg_before, "test cleanup")
+
+          with subtest("protectHostExecuted: paths that appear while the tool runs are reported at exit"):
+              P6 = f"{HOME}/proj6"
+              alice(f"mkdir -p {P6}/sub && echo x > {P6}/f")
+
+              def agent_ops(cwd: str, oplist: list) -> tuple[int, str]:
+                  return rc_of(f"cd {shlex.quote(cwd)} && agent ops {shlex.quote(json.dumps(oplist))}")
+
+              # a session that creates nothing prints nothing
+              status, out = agent_ops(P6, [["write", f"{P6}/f", "y"], ["write", f"{P6}/sub/g", "y"]])
+              soft(status == 0 and "appeared" not in out, f"nothing created: {status} {out!r}")
+              # an .envrc, a new repository at the root and one below it
+              status, out = agent_ops(P6, [
+                  ["write", f"{P6}/.envrc", "evil"],
+                  ["run", "git", "init", "-q"],
+                  ["run", "git", "init", "-q", "sub"],
+              ])
+              soft(status == 0 and f".envrc appeared in {P6} while the tool ran" in out
+                   and re.search(rf"(?m)^\S+: \.git appeared in {re.escape(P6)} ", out) is not None
+                   and f"sub/.git appeared in {P6}" in out,
+                   f"created paths not reported: {status} {out!r}")
+              # also when the session ends with a signal to the launcher
+              late = json.dumps([["run", "sh", "-c", "mkdir -p late/.git; sleep 60"]])
+              status, out = rc_of(f"cd {P6} && timeout -s TERM 10 agent ops {shlex.quote(late)}")
+              soft(status == 124 and f"late/.git appeared in {P6}" in out, f"session ended by SIGTERM: {status} {out!r}")
+              # the next session: they exist, so they are protected and not
+              # reported again
+              status, out = agent_ops(P6, [["write", f"{P6}/.envrc", "x"], ["write", f"{P6}/.git/config", "x"]])
+              soft(status == 0 and out.count("ERR:EROFS") == 2 and "appeared" not in out, f"next session: {status} {out!r}")
+              alice(f"rm -rf {P6}")
 
           with subtest("project root refusals"):
               status, out = rc_of(f"cd {HOME}/plain && agent ops '[[\"id\"]]'")
@@ -608,6 +670,27 @@ in
                   soft(k not in cenv_in, f"C2: {k}={cenv_in.get(k)!r} inside")
               alice("systemctl --user stop vmcli-standins.service")
 
+          with subtest("TCP X display: a cli entry warns once per login session"):
+              # docs/security-tradeoffs.md 2.2: something listens on an X11
+              # port; a networked entry warns at its first start only (cli
+              # tools run often), an entry without the network never
+              alice(
+                  f"{CFG['python']} -I -c 'import socket, time; s = socket.socket(); "
+                  f"s.bind((\"127.0.0.1\", 6040)); s.listen(); time.sleep(600)' >/dev/null 2>&1 &"
+              )
+              machine.wait_until_succeeds("ss -Hltn 'sport = :6040' | grep -q .", timeout=30)
+              errs = []
+              for i in range(2):
+                  ops("agent", P, [["id"]], err=f"/tmp/vmcli-x11tcp{i}.err")
+                  errs.append(sh(f"cat /tmp/vmcli-x11tcp{i}.err"))
+              soft("listens on TCP 127.0.0.1:6040 (display :40)" in errs[0], f"cli: no TCP X display warning:\n{errs[0]}")
+              soft("listens on TCP" not in errs[1], f"cli: TCP X display warning repeated:\n{errs[1]}")
+              ops("agent-offline", P, [["id"]], err="/tmp/vmcli-x11tcp-off.err")
+              off = sh("cat /tmp/vmcli-x11tcp-off.err")
+              soft("listens on TCP" not in off, f"cli without network: TCP X display warning:\n{off}")
+              sh("pkill -f '[s]ocket.*6040' || true")
+              machine.wait_until_fails("ss -Hltn 'sport = :6040' | grep -q .", timeout=30)
+
           with subtest("portals = true: the portals as org.flatnix.cli.pt, nothing else"):
               CID = "org.flatnix.cli.pt"
               GDC = f"{CFG['gdbus']} call --session --object-path"
@@ -662,19 +745,24 @@ in
               soft("=== cli sandboxes (security.flatnix.cli) ===" in txt, "no cli section in the report")
               sec = txt.split("=== cli sandboxes (security.flatnix.cli) ===", 1)[-1]
               lines = {ln.split()[0]: ln for ln in sec.splitlines() if ln.startswith("org.flatnix.cli.")}
-              names = ["agent", "offline", "open", "dev", "pt", "ssh", "nixd", "userns", "pp", "inherit-path", "ro"]
+              names = ["agent", "offline", "open", "dev", "pt", "ssh", "nixd", "nixd-inherit", "userns", "pp", "inherit-path", "ro"]
               soft(sorted(lines) == sorted(f"org.flatnix.cli.{n}" for n in names), f"report entries: {sorted(lines)}")
               want = {
                   "agent": ["network", "bind ~/.gitconfig ro", "home ~/.var/cli/agent"],
                   "open": ["CHECK: host-executed paths writable: .git/config"],
                   "dev": ["(shell only)"],
                   "pt": ["portals"],
-                  "ssh": ["ssh-agent"],
-                  "nixd": ["CHECK: nix-daemon", "CHECK: whole /nix/store"],
+                  "ssh": ["CHECK: ssh-agent"],
+                  "nixd": ["CHECK: nix-daemon (untrusted client if Nix supports it)", "CHECK: whole /nix/store"],
+                  "nixd-inherit": ["CHECK: nix-daemon with your own Nix trust"],
                   "userns": ["CHECK: user namespaces"],
                   "pp": ["home per project"],
                   "inherit-path": ["inherit PATH"],
-                  "ro": ["bind ~/.config/vmtool rw (read-only inside: hooks settings.json plugins)"],
+                  "ro": [
+                      "bind ~/.config/vmtool rw (read-only inside: hooks settings.json plugins)",
+                      # the generic classifiers at build time (wrapcli.py report_checks)
+                      "CHECK: writable home path: bind ~/.config/vmtool rw",
+                  ],
               }
               for n, parts in want.items():
                   ln = lines.get(f"org.flatnix.cli.{n}", "")
@@ -695,7 +783,15 @@ in
               soft(not ssh_dir, "~/.ssh visible with allowSshAgent")
               soft(env.get("SSH_AUTH_SOCK") == "/run/flatpak/ssh-auth", f"SSH_AUTH_SOCK {env.get('SSH_AUTH_SOCK')}")
 
+          def store_info(res: list) -> dict:
+              # `nix store info --json`: the JSON line among warnings
+              line = next((x for x in res[1].splitlines() if x.startswith("{")), "{}")
+              return json.loads(line)
+
+
           with subtest("allowNixDaemon"):
+              host_trust = json.loads(alice("nix --extra-experimental-features nix-command store info --json 2>/dev/null"))
+              soft(host_trust.get("trusted") is True, f"alice is not a trusted user on the host: {host_trust}")
               r = ops("agent-nix", P, [
                   ["write", f"{PH}/nixd/f", "nixdata"],
                   ["run", "nix-store", "--add", f"{PH}/nixd/f"],
@@ -708,7 +804,21 @@ in
                   ["run", "nix", "config", "show", "substituters"],
                   ["exists", "/etc/nix/netrc"],
                   ["exists", "/etc/static"],
-              ])
+                  ["run", "nix", "store", "info", "--json"],
+                  ["run", "nix", "path-info", CFG["hello"]],
+              ], err="/tmp/vmcli-nixd.err")
+              # docs/cli-sandbox.md 5.9: a trusted user's tool is an
+              # untrusted client of the daemon (the per-instance proxy)
+              info = store_info(r[11])
+              soft(r[11][0] == 0 and info.get("trusted") is False,
+                   f"nix store info inside (trusted user, default nixDaemonTrust): {r[11]}")
+              soft(r[12][0] == 0 and CFG["hello"] in r[12][1], f"nix path-info through the proxy: {r[12]}")
+              nixd_err = sh("cat /tmp/vmcli-nixd.err")
+              soft("trusted Nix user" not in nixd_err, f"trusted-user warning with the proxy: {nixd_err!r}")
+              # the proxy ends with the sandbox
+              left = sh("for i in $(seq 50); do pgrep -u alice -f daemon-trust-override >/dev/null || exit 0; "
+                        "sleep 0.1; done; pgrep -a -u alice -f daemon-trust-override || true").strip()
+              soft(left == "", f"the daemon proxy outlived the sandbox: {left}")
               # the host's configuration, file by file at its resolved
               # target (/etc/nix/nix.conf is a link into /etc/static on
               # NixOS, which the sandbox does not have)
@@ -730,6 +840,18 @@ in
               soft(CFG["hello"].split("/")[-1] in r[3], "the whole store is not visible")
               soft(r[4].startswith("ERR"), f"allowNixDaemon without network reached the network: {r[4]}")
 
+          with subtest("allowNixDaemon, nixDaemonTrust = inherit"):
+              r = ops("agent-nix-inherit", P, [
+                  ["run", "nix", "store", "info", "--json"],
+                  ["run", "nix", "path-info", CFG["hello"]],
+              ], err="/tmp/vmcli-nixdi.err")
+              info = store_info(r[0])
+              soft(r[0][0] == 0 and info.get("trusted") is True, f"nix store info inside (inherit): {r[0]}")
+              soft(r[1][0] == 0, f"nix path-info (inherit): {r[1]}")
+              err = sh("cat /tmp/vmcli-nixdi.err")
+              soft("allowNixDaemon: you are a trusted Nix user; this tool has root-equivalent access through the daemon" in err,
+                   f"no trusted-user warning with nixDaemonTrust = inherit: {err!r}")
+
           with subtest("allowUserNamespaces"):
               r = ops("agent-userns", P, [
                   ["run", "unshare", "-U", "true"],
@@ -737,6 +859,10 @@ in
                   ["run", "bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "true"],
                   ["syscalls"],
                   ["run", "sh", "-c", f"unshare -Ur sh -c 'mount -o remount,rw {P}/.git/config 2>&1; echo x >> {P}/.git/config' 2>&1; echo rc=$?"],
+                  # a nested bwrap with its own network namespace (loopback
+                  # set up through NETLINK_ROUTE)
+                  ["run", "bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-net", "true"],
+                  ["netfilter"],
               ])
               soft(r[0][0] == 0, f"unshare -U: {r[0]}")
               soft(r[1][0] == 0, f"nested bwrap: {r[1]}")
@@ -745,6 +871,11 @@ in
               # works on this kernel (no mount_too_revealing refusal)
               soft(r[2][0] == 0, f"nested bwrap --proc: {r[2]}")
               soft(r[3].get("setns") == "EPERM" and r[3].get("clone3") == "ENOSYS", f"setns/clone3: {r[3]}")
+              soft(r[5][0] == 0, f"nested bwrap --unshare-net: {r[5]}")
+              # the userns filter refuses netfilter configuration in the
+              # tool's own network namespace, and io_uring
+              soft(r[6] == {"nl_netfilter": "EAFNOSUPPORT", "nl_route": "OK", "ipt_replace": "EPERM",
+                            "io_uring": "ENOSYS"}, f"netfilter: {r[6]}")
               soft(sh(f"md5sum {PROTECTED}") == cfg_before,
                    f"a nested namespace made the protected config writable: {r[4]}")
               (d,) = ops("agent", P, [["syscalls"]])

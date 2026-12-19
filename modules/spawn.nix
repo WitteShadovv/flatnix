@@ -103,7 +103,7 @@ in
       ${enable}
       To keep Spawn off and silence this warning, set
         security.flatnix.spawn.enable = false;
-      See docs/spawn.md section 2.4.
+      See "Mode A next to a system Flatpak" in docs/spawn.md.
     '';
 
   # What Spawn off costs where it is decided when the configuration is
@@ -149,15 +149,29 @@ in
       flatnix report marks each such app.'';
 
   # The same, decided only at activation: apps in zypak mode were built for
-  # Spawn. `requests`: the settings that resolve to zypak.
+  # Spawn, and stay wrapped. `requests`: the settings that resolve to zypak.
+  # "disabled" comes first: it keeps the apps wrapped. "unsandboxed-app"
+  # unwraps browsers on a signal the package controls (docs/spawn.md 6.4,
+  # security-tradeoffs.md 3.4), and spawn.enable = false (the way to
+  # silence this warning) makes automatic browsers "unsandboxed-app" on the
+  # next build without an evaluation warning.
   offAffectsChromiumActivation =
     requests:
     lib.optional (requests != [ ]) ''
       Chromium-family browsers and Electron apps in zypak mode cannot start
       their sandboxed child processes (renderers) through zypak: they fail.
       Set to "zypak" here: ${lib.concatStringsSep ", " requests}. To run
-      them without Spawn, set security.flatnix.chromiumSandbox.browsers =
-      "unsandboxed-app" and .electron = "disabled".'';
+      them without Spawn and keep them wrapped (Chromium's own sandbox off,
+      the flatnix sandbox still isolates them), set
+        security.flatnix.chromiumSandbox.browsers = "disabled";
+        security.flatnix.chromiumSandbox.electron = "disabled";
+      and the same for any apps.<name>.chromiumSandbox named here.
+      "unsandboxed-app" for browsers instead leaves them unwrapped, with your
+      whole home and session and only Chromium's own sandbox, and trusts
+      names the package's programs contain, which any package can forge.
+      With security.flatnix.spawn.enable = false, browsers left automatic
+      become "unsandboxed-app" on the next build: set browsers = "disabled"
+      with it.'';
 
   # `spawn.defaultAccess = "all"` (docs/spawn.md 5.1, security-tradeoffs.md
   # 3.3): relaunches for every app without its own `apps.<name>.spawn`. The
@@ -198,7 +212,7 @@ in
         Flatpak stays untouched; flatnix apps get no Spawn (no zypak, no
         flatpak-spawn --sandbox). Without the setting a warning says so.
 
-    See docs/spawn.md section 2.4.
+    See "Mode A next to a system Flatpak" in docs/spawn.md.
   '';
 
   # Standalone Home Manager cannot see a host Flatpak at evaluation time.
@@ -248,7 +262,7 @@ in
             echo "      to that flatpak unchanged)" >&2
             echo "    security.flatnix.spawn.enable = false; or remove the setting (no Spawn for" >&2
             echo "      flatnix apps; without the setting a warning says so)" >&2
-            echo "  See docs/spawn.md section 2.4." >&2
+            echo "  See \"Mode A next to a system Flatpak\" in docs/spawn.md." >&2
             exit 1
           fi
         ''
@@ -313,7 +327,7 @@ in
             echo "    security.flatnix.spawn.interceptFlatpakPortal = true; (the system's" >&2
             echo "    flatpak-portal then serves flatnix apps through flatnix-spawn);" >&2
             echo "  - set security.flatnix.spawn.enable = false; (no Spawn for flatnix apps)." >&2
-            echo "See docs/spawn.md section 2.2." >&2
+            echo "See \"Wiring (modules)\" in docs/spawn.md." >&2
             exit 1
           fi
         done

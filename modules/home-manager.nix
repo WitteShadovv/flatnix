@@ -125,6 +125,16 @@ let
         gpgconf = "${config.programs.gpg.package}/bin/gpgconf";
       }
     );
+    cliWrappers = lib.attrValues cliGlue.wrapped;
+    # home.packages never holds a Home Manager environment
+    homeManagerPaths = [ ];
+    # the packages `applyPackages` appends (the `flatpak` shim,
+    # flatnix-migrate, the `flatnix` command): the last ones of the list
+    ownPackages =
+      let
+        ps = config.home.packages;
+      in
+      lib.drop (builtins.length ps - builtins.length (ownFor [ ])) ps;
   };
 
   # Diagnostics (warnings only, see wrap.nix). Only this module's own `apps`
@@ -133,34 +143,63 @@ let
   unmatchedApps = glue.unmatchedAppKeys (builtins.attrNames cfg.apps) candidates;
   unmatchedExcludes = glue.unmatchedExcludes cfg.exclude candidates;
   excludedApps = glue.builtinExcludedApps candidates;
+  selfOptOuts = glue.selfOptOuts candidates;
+  claimedWrappers = glue.claimedWrappers candidates;
+  fhsDisabledApps = glue.fhsDisabledApps config.home.packages;
+  fhsSpawnNoneApps = glue.fhsSpawnNoneApps config.home.packages;
   broadGrantApps = lib.optionals cfg.warnBroadGrants (glue.broadGrants config.home.packages);
 
-  # Programs started by store path: user units and autostart entries.
-  unitSources = lib.concatMapAttrs (n: u: {
-    "systemd.user.services.${n}.Service.ExecStart" = u.Service.ExecStart or null;
-  }) (config.systemd.user.services or { });
-  autostartSources =
-    lib.mapAttrs'
-      (
+  # Programs started by store path (warnings only, see wrap.nix
+  # rawReferences): user units, every home.file entry (xdg.configFile and
+  # xdg.dataFile end up there) and the session variables. Unit ExecStart
+  # and autostart entries count with any reference to a package, the other
+  # sources only with a reference to its programs.
+  rawSources =
+    let
+      exec = value: { inherit value; };
+      unit =
+        n: u:
+        let
+          l = "systemd.user.services.${n}.Service";
+          sv = u.Service or { };
+        in
+        lib.mapAttrs' (
+          k: v:
+          lib.nameValuePair "${l}.${k}" {
+            value = v;
+            any = k == "ExecStart";
+          }
+        ) (lib.filterAttrs (k: _: lib.hasPrefix "Exec" k) sv)
+        // lib.optionalAttrs (sv ? Environment) { "${l}.Environment" = exec sv.Environment; };
+      homeFile =
         n: f:
-        lib.nameValuePair "home.file.\"${n}\"" [
-          (f.text or null)
-          (f.source or null)
-        ]
-      )
-      (
-        lib.filterAttrs (
-          _: f: (f.enable or true) && lib.hasInfix "autostart/" (f.target or "")
-        ) config.home.file
-      );
-  rawRefs = glue.rawReferences config.home.packages (unitSources // autostartSources);
+        lib.nameValuePair "home.file.\"${n}\"" {
+          value = glue.fileValues f;
+          # xdg.autostart.entries: the target is the directory itself
+          any = lib.hasInfix "autostart/" ((f.target or "") + "/");
+        };
+    in
+    lib.concatMapAttrs unit (config.systemd.user.services or { })
+    // lib.mapAttrs' homeFile (lib.filterAttrs (_: f: f.enable or true) (config.home.file or { }))
+    // lib.mapAttrs' (k: v: lib.nameValuePair "home.sessionVariables.${k}" (exec v)) (
+      config.home.sessionVariables or { }
+    );
+  # Inside NixOS the system packages and this user's users.users.<n>.packages
+  # count as installed too.
+  osPackages =
+    (osConfig.environment.systemPackages or [ ])
+    ++ lib.concatMap (u: lib.optionals ((u.name or null) == config.home.username) (u.packages or [ ])) (
+      lib.attrValues (osConfig.users.users or { })
+    );
+  rawRefs = glue.rawReferences (
+    config.home.packages ++ lib.optionals insideNixOS osPackages
+  ) rawSources;
 
   # security.flatnix.cli.* (docs/cli-sandbox.md): this configuration's own
   # entries (NixOS installs its entries system-wide).
   cliGlue = import ./cli.nix {
     inherit
       lib
-      pkgs
       glue
       nixPackage
       ;
@@ -202,6 +241,13 @@ let
   shimAsked = cfg.flatpakShim.enable;
   shimOn = cfg.enable && !insideNixOS && shimAsked != false;
   shimWiring = import ./flatpak-shim.nix { inherit lib pkgs cfg; };
+  # the apps this module wraps that opt into DynamicLauncher: their
+  # launchers need the shim (docs/security-tradeoffs.md 3.1, 3.5). The
+  # NixOS module warns about its own apps when it has flatnix on; with it
+  # off, the apps inherited from it are named here.
+  dlApps = shimWiring.dynamicLauncherApps (
+    if insideNixOS && (osCfg.enable or false) then cfg.apps else apps
+  );
   shimFor =
     wrapped:
     shimWiring.package {
@@ -227,17 +273,20 @@ let
         "/etc/flatnix"
       ];
     };
+  # flatnix's own packages for a list of wrapped packages
+  ownFor =
+    wrapped:
+    lib.optional shimOn (shimFor wrapped)
+    ++ lib.optionals (cfg.enable && !insideNixOS) [
+      (migrateFor wrapped)
+      (commandFor wrapped)
+    ];
   applyPackages =
     ps:
     let
       wrapped = glue.apply ps;
     in
-    wrapped
-    ++ lib.optional shimOn (shimFor wrapped)
-    ++ lib.optionals (cfg.enable && !insideNixOS) [
-      (migrateFor wrapped)
-      (commandFor wrapped)
-    ];
+    wrapped ++ ownFor wrapped;
 in
 {
   _class = "homeManager";
@@ -300,14 +349,51 @@ in
         data = shimWiring.hmActivationCheck {
           yieldWarning =
             if shimAsked == null then
-              shimWiring.offWarning ''
-                a host flatpak is installed
-                  (@FOUND@).''
+              shimWiring.offWarningWith {
+                why = ''
+                  a host flatpak is installed
+                    (@FOUND@).'';
+                inherit dlApps;
+              }
             else
               null;
         };
       };
     })
+    # Inside NixOS the NixOS shim serves this module's apps too, if it is
+    # on. Standalone with `false` it is not installed. (Standalone with
+    # `null` it yields only to a host flatpak found at activation, so the
+    # activation warning above names these apps.)
+    (lib.mkIf
+      (
+        cfg.enable
+        && dlApps != [ ]
+        && (if insideNixOS then !(osCfg.flatpakShim.active or false) else shimAsked == false)
+      )
+      {
+        warnings = [
+          (shimWiring.dynamicLauncherWarning (
+            {
+              inherit dlApps;
+            }
+            // (
+              if insideNixOS then
+                {
+                  why = "the NixOS configuration does not install it";
+                  fix = ''
+                    security.flatnix.flatpakShim.enable = true;
+                    in the NixOS configuration (with security.flatnix.enable = true there)'';
+                }
+              else
+                {
+                  why = "security.flatnix.flatpakShim.enable = false";
+                  fix = "security.flatnix.flatpakShim.enable = true;";
+                }
+            )
+          ))
+        ];
+      }
+    )
     (lib.mkIf cfg.enable (
       lib.mkMerge [
         {
@@ -355,7 +441,8 @@ in
                 security.flatnix: ${lib.concatStringsSep ", " glue.zypakRequests} = "zypak" needs
                 Spawn for flatnix apps, which is off: ${cfg.spawn.status}
                 (zypak starts Chromium's child processes through the
-                org.freedesktop.portal.Flatpak Spawn portal; docs/spawn.md 2.4).
+                org.freedesktop.portal.Flatpak Spawn portal; see "Mode A next
+                to a system Flatpak" in docs/spawn.md).
               '';
             }
           ]
@@ -382,13 +469,20 @@ in
                 the portal; under the strict default profile they cannot open or save
                 files outside ~/.var/app/<appId>.
               ''
-            ++ lib.optional (rawRefs != [ ]) ''
+            ++ lib.optional (rawRefs.sandboxed != [ ]) ''
               security.flatnix: these programs are started by store path, bypassing the
-              sandbox wrapper of the package installed in `home.packages`:
-                ${lib.concatStringsSep "\n  " rawRefs}
-              They run UNSANDBOXED. Point the module at the wrapper, e.g.
-              `services.<x>.package = config.security.flatnix.wrapPackage pkgs.<x>;`,
-              or disable the service.
+              sandbox wrapper of the package that is installed sandboxed:
+                ${lib.concatStringsSep "\n  " rawRefs.sandboxed}
+              They run UNSANDBOXED. Point the option at the wrapper, e.g.
+              `services.<x>.package = config.security.flatnix.wrapPackage pkgs.<x>;` or
+              "''${config.security.flatnix.wrapPackage pkgs.<x>}/bin/<x>", or remove it.
+            ''
+            ++ lib.optional (rawRefs.notInstalled != [ ]) ''
+              security.flatnix: these graphical apps are started by store path and are not
+              installed in this configuration, so nothing sandboxes them:
+                ${lib.concatStringsSep "\n  " rawRefs.notInstalled}
+              They run UNSANDBOXED. Use the wrapper instead, e.g.
+              "''${config.security.flatnix.wrapPackage pkgs.<x>}/bin/<x>".
             ''
             ++ lib.optional (unmatchedApps != [ ]) ''
               security.flatnix: these `apps.<name>` entries match no package in
@@ -429,15 +523,40 @@ in
               need the system bus or devices and do not work sandboxed); add them to
               `security.flatnix.exclude` to acknowledge and silence this warning.
             ''
+            ++ lib.optional (selfOptOuts != [ ]) ''
+              security.flatnix: these packages in `home.packages` opt themselves out
+              of sandboxing (`passthru.flatnixSkip`) and run UNSANDBOXED:
+                ${lib.concatStringsSep ", " selfOptOuts}
+              The package decides this, not your configuration. Add them to
+              `security.flatnix.exclude` to acknowledge and silence this warning, or
+              to `security.flatnix.extraPackagesToWrap` to sandbox them.
+            ''
+            ++ lib.optional (claimedWrappers != [ ]) ''
+              security.flatnix: these packages in `home.packages` say they are flatnix
+              wrappers (`flatnixWrapped`) that this configuration did not make:
+                ${lib.concatStringsSep ", " claimedWrappers}
+              The build passes such a package through unchanged when its files have the
+              shape of a wrapper; its own files, not your configuration, then decide its
+              sandbox, and the report marks it CHECK. Add them to
+              `security.flatnix.exclude` to acknowledge and silence this warning, or to
+              `security.flatnix.extraPackagesToWrap` to wrap them with your settings.
+            ''
+            ++ lib.optional (fhsDisabledApps != [ ]) (glue.fhsDisabledWarning "`home.packages`" fhsDisabledApps)
+            ++ lib.optional (fhsSpawnNoneApps != [ ]) (glue.fhsSpawnNoneWarning fhsSpawnNoneApps)
             ++ lib.optional (broadGrantApps != [ ]) ''
               security.flatnix (informational): these sandboxed apps in `home.packages`
               keep a home/host filesystem grant of their Flathub entry:
                 ${lib.concatStringsSep "\n  " broadGrantApps}
-              They are kept (Flatpak grants the same); narrow one with e.g.
-              `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ];`.
+              They are kept (Flatpak grants the same). Narrow one by revoking each
+              grant listed and adding back what the app needs, e.g. for `home`
+              `apps.<name>.permissions = [ "--nofilesystem=home" "--filesystem=xdg-documents" ];`
+              (revoking `host` leaves a `home` grant in place), or accept it with
+              `apps.<name>.acknowledgedBroadGrants = [ "home" ];`.
               Only app IDs known at evaluation time are listed; the `broadGrants`
-              section of `home.flatnixReport` lists every app. Set
-              `security.flatnix.warnBroadGrants = false` to silence this.
+              section of `home.flatnixReport` lists every app, and
+              `security.flatnix.broadGrantsCheck = "error"` checks every app at
+              build time. Set `security.flatnix.warnBroadGrants = false` to silence
+              this.
             ''
             # Inside NixOS with the NixOS module off, Spawn is unavailable
             # (the NixOS module wires it) and nothing else says what that

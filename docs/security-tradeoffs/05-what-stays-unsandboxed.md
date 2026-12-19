@@ -1,0 +1,350 @@
+# 5. What stays unsandboxed
+
+Part of [Security trade-offs](../security-tradeoffs.md), which explains
+the fields of each entry.
+
+## 5.1 Desktop components, detected by package-controlled signals
+
+- **What.** Bars, shells, launchers, notification daemons, lock screens and
+  display tools stay unsandboxed. flatnix detects them without program
+  names. A package is a desktop component when its programs carry client
+  code of privileged Wayland protocols of at least two kinds (a library of
+  another package counts for one kind at most). It is also one when it
+  ships a user unit bound to `graphical-session.target` (other than the
+  activation unit of one of its own D-Bus names), or a D-Bus service for a
+  session-infrastructure name such as `org.freedesktop.Notifications`. The
+  units and services must start the package's own programs.
+- **Why.** These programs cannot work in a Flatpak-equivalent sandbox.
+- **Risk.** The signals are declared by the package. Two interface names
+  in a binary are easy to forge, so a malicious package can use them to
+  stay unsandboxed. In the other direction, a component with only one
+  protocol kind, or with protocols loaded at run time, is not detected: it
+  is sandboxed and does not work until you exclude it.
+- **Default.** `desktopComponents = "unsandboxed"`. The report lists every
+  detected component with its evidence in the section
+  `CHECK: Unsandboxed: desktop components`.
+- **Who is affected.** Every configuration with desktop components, and
+  anybody who installs packages from sources they do not trust.
+- **How to decide.** Read the report's list after adding packages.
+  `desktopComponents = "report-only"` sandboxes them all anyway;
+  `extraPackagesToWrap` sandboxes one.
+- **Recommended.** The default, with a look at the list. Use
+  `extraPackagesToWrap` for a package that shows up there and should not.
+  If you install packages from sources you do not fully trust (third-party
+  flakes or overlays), set `desktopComponents = "report-only"` and list the
+  components you use in `exclude`. A package then cannot become an
+  unsandboxed desktop component by carrying these signals, and an update
+  that adds signals to a package changes nothing. This covers desktop
+  components only: system components (5.2) still stay unsandboxed, and
+  `exclude` matches package names, so another package with the name of a
+  listed component is left unsandboxed too. Inside NixOS the Home Manager
+  module takes `desktopComponents` and `exclude` from the NixOS module; a
+  standalone Home Manager configuration sets them itself. Permission
+  changes on update are covered in 4.8.
+- **Evidence.** [Desktop components](../flatpak-comparison.md#desktop-components);
+  [architecture.md §5.1.1](../architecture.md#511-desktop-components). Check:
+  `eval-desktop-components`. Unit tests in `lib/tests/test_mkprofile.py`
+  (`test_package_opt_outs_report` for the section's `CHECK`).
+
+## 5.2 System components
+
+- **What.** A package that ships a session file, a portal backend, a system
+  D-Bus service, a polkit action or a system unit that starts its own
+  programs is not sandboxed.
+- **Why.** These packages are compositors, desktop shells, portal backends
+  and privileged tools, which cannot work inside a Flatpak-style sandbox.
+- **Risk.** As in 5.1 the signal is controlled by the package author: a
+  package can ship such a file to stay unsandboxed.
+- **Default.** Unsandboxed. The build log and the report flag such packages
+  when they also have launcher entries.
+- **Who is affected.** Packages that ship one of these files, and anybody
+  who installs packages from sources they do not trust.
+- **How to decide.** Check the report for packages flagged as system
+  components that you expected to be sandboxed.
+- **Recommended.** `extraPackagesToWrap` forces a package into the sandbox.
+- **Evidence.** [architecture.md §1, §5.1](../architecture.md#51-what-gets-wrapped-classification);
+  [`SECURITY.md`](../../SECURITY.md) lists this as out of scope.
+
+## 5.3 Launcher entries and `userLaunchers`
+
+- **What.** flatnix classifies desktop entries that hold nothing but a
+  launcher by the program they start. A package's own attributes never
+  make it trusted. An entry your configuration wrote (Home Manager's
+  `xdg.desktopEntries`, or a package in `userLaunchers`) is trusted like
+  your configuration. It gets the identity of the app it starts, and stays
+  unsandboxed when it starts a script of yours or a program from `PATH`.
+- **Why.** Your configuration is trusted; what a package declares about
+  itself is not.
+- **Risk.** A package listed in `userLaunchers` that starts something
+  unsandboxed runs it unsandboxed.
+- **Default.** `userLaunchers = [ ]`. Other launcher entries run as the app
+  they start, or as an unknown app with the strict profile. The report
+  lists the entries left alone under `Unsandboxed: launcher entries`.
+- **Who is affected.** Users with launcher-only packages or Home Manager
+  `xdg.desktopEntries`.
+- **How to decide.** List a package in `userLaunchers` only if you wrote
+  it.
+- **Recommended.** List only packages you wrote.
+- **Evidence.** [Launcher entries](../flatpak-comparison.md#launcher-entries);
+  [architecture.md §5.1.2](../architecture.md#512-launcher-only-packages).
+  Unit tests in `lib/tests/test_mkprofile.py`.
+
+## 5.4 Built-in excludes and `defaultPolicy`
+
+- **What.** Terminal emulators, desktop shells, file managers, editors and
+  IDEs, FHS game launchers other than Steam (Lutris, Heroic, Bottles,
+  `steam-run` and others) and admin tools stay unsandboxed by default. The
+  list is `lib/data/excludes.json`. Apps without a Flathub match get the
+  strict profile (`defaultPolicy = "strict"`).
+- **Why.** The excluded programs need the host to do their job. A
+  terminal's children are your shells, an IDE needs host toolchains and
+  files, a file manager needs the whole file system and starts other apps,
+  and an admin tool needs host devices, polkit or the system bus (the
+  reasons in `lib/data/excludes.json`). Lutris, Heroic and Bottles stay
+  excluded until each has a profile check and a VM test. `steam-run` runs
+  arbitrary host programs, so it is sandboxed only on request.
+- **Risk.** Excluded programs run with your full rights.
+  `defaultPolicy = "unsandboxed"` leaves every unknown app unsandboxed.
+- **Default.** Excludes applied; `defaultPolicy = "strict"`. flatnix warns
+  about installed editors, launchers and admin tools that the list
+  excludes.
+- **Who is affected.** Everybody who installs one of the excluded programs.
+- **How to decide.** Use a CLI sandbox (8) for terminal tools and coding
+  agents. `extraPackagesToWrap` sandboxes an excluded package, and
+  `useBuiltinExcludes = false` drops the list.
+- **Recommended.** `defaultPolicy = "strict"`, and grant what an unknown app
+  needs with `apps.<name>.permissions`.
+- **Evidence.** [What is not sandboxed](../../README.md#what-is-not-sandboxed)
+  in the README; [Built-in excludes](../configuration.md#built-in-excludes); [`SECURITY.md`](../../SECURITY.md).
+
+## 5.5 Imperative installs and raw store paths bypass flatnix
+
+- **What.** flatnix wraps `environment.systemPackages`,
+  `users.users.<name>.packages` and Home Manager's `home.packages`. On
+  NixOS it also wraps `services.dbus.packages` and `systemd.packages` by
+  default. It does not see:
+  - `nix profile install`, `nix-env -i`, `nix run` and `nix shell`. On
+    NixOS the imperative profiles come first: `~/.nix-profile` and
+    `~/.local/state/nix/profile`, then `/etc/profiles/per-user/<user>`,
+    then `/run/current-system/sw`. This order holds for `XDG_DATA_DIRS` as
+    well as for `PATH`, so an unwrapped copy's desktop entries and session
+    D-Bus services with the same IDs shadow the wrapped ones in menus and
+    in D-Bus activation, and its programs shadow the wrapped programs on
+    `PATH`;
+  - the other store-path uses of a package set through an option. Many
+    modules add their `programs.<x>.package` to
+    `environment.systemPackages`, which is wrapped (`programs.firefox`,
+    `programs.thunderbird`). What escapes is the module's other uses of
+    the store path: a unit `ExecStart`, a generated script or a
+    configuration file that names `${cfg.package}/bin/<x>`. A
+    `services.<x>.package` that is not installed is not wrapped at all;
+  - a program started by its store path in your own configuration: a
+    unit with `ExecStart=${pkgs.foo}/bin/foo`, a compositor key binding
+    `exec ${pkgs.foo}/bin/foo`, a session variable such as `BROWSER`, or
+    an autostart entry that points into the unwrapped package.
+- **Why.** flatnix wraps the packages in the lists it is given at
+  evaluation time. It cannot see what is installed or started outside
+  them, and a store path in a string is the unwrapped package.
+- **Risk.** Those programs run unsandboxed. A copy that comes first on
+  `PATH`, in `XDG_DATA_DIRS` or among the session D-Bus services wins over
+  the wrapped one, and nothing at launch shows the difference.
+- **Default.** Not wrapped. flatnix warns at evaluation time about the
+  store-path launches it can see:
+  - Where it looks. NixOS: every enabled user unit's `ExecStart`, other
+    `Exec*` keys (`ExecStartPre`, `ExecStop` and the rest), `script`,
+    `preStart`, `postStart`, `environment` (with the `PATH` that `path`
+    builds) and `serviceConfig.Environment`, every `environment.etc` file,
+    `environment.sessionVariables`, `environment.variables` and
+    `services.xserver.displayManager.sessionCommands`. A variable is
+    reported once, under its own name, not again under
+    `/etc/set-environment` or `/etc/pam/environment`, which are made from
+    it. Home Manager: every user unit's
+    `Service.Exec*` keys and `Service.Environment`, every `home.file`
+    entry (`xdg.configFile` and `xdg.dataFile` included) and
+    `home.sessionVariables`. For a file whose source is a derivation, the
+    `text` of a `pkgs.writeTextFile` and the `buildCommand` of a
+    `pkgs.runCommand` are read; HM's `sway` and `niri` modules and
+    `xdg.autostart.entries` build their files this way. The build command
+    is read as if it were the file, so a `runCommand` that runs a
+    graphical program only to build the file warns as well.
+  - What counts. In a unit's `ExecStart` and `script` and in an autostart
+    entry (an `environment.etc` entry whose target is under
+    `xdg/autostart/`), any reference to the package. Elsewhere only a
+    reference to a program: `<out>/bin`, `<out>/sbin` or `<out>/libexec`,
+    followed by anything that cannot continue a file name (`/`, a
+    separator, a quote, `$`, a bracket, the end). An icon, a wallpaper or
+    another data file of the package is not a launch.
+  - Which packages. A package that is installed sandboxed and whose name
+    looks like a graphical app (the last part of a Flathub app ID, a
+    curated alias or an `apps` key). And a nixpkgs package that is
+    installed nowhere in the configuration and that the curated data names
+    as a graphical app (`lib/data/aliases.json` or an `apps` key), unless
+    `exclude` or the built-in excludes leave it unsandboxed. The last parts
+    of Flathub IDs also name many command-line tools and services (`pass`,
+    `fuse`, `wine`), so they are not used for packages that are not
+    installed.
+  - The wrapper itself (`config.security.flatnix.wrapPackage`) and an
+    override of the package are other derivations and never warn.
+
+  `flatnix check` covers what evaluation cannot see. It is read-only and
+  lists, for the user who runs it, the programs earlier on `PATH` and the
+  desktop entries and session D-Bus services earlier in `XDG_DATA_HOME`
+  and `XDG_DATA_DIRS` that have the name of a sandboxed copy but do not
+  start through `flatnix-run`. D-Bus services are matched by their
+  `Name=` key, as the bus does. A desktop entry that starts the sandboxed
+  program by name, such as a menu editor's copy in
+  `~/.local/share/applications`, and a hidden entry are not reported.
+  Only a `flatnix-run` in the Nix store counts as the sandbox.
+- **Who is affected.** Users who install or run GUI apps imperatively,
+  name a program by store path in a configuration, or set packages
+  through other options.
+- **How to decide.** Install GUI apps through the declarative package
+  lists. Where another option takes a package or a file names a program
+  by store path, use the wrapper. To keep a program unsandboxed on
+  purpose, list its package in `exclude`: the warning then stays quiet for
+  it.
+- **Recommended.** Use `config.security.flatnix.wrapPackage pkgs.foo`, for
+  example in `programs.<x>.package`, a unit's `ExecStart` or
+  `"${config.security.flatnix.wrapPackage pkgs.foo}/bin/foo"` in a
+  compositor configuration. Run `flatnix check` after an imperative
+  install and on a machine you did not set up yourself.
+- **Evidence.** `eval-warnings` (a compositor configuration in
+  `environment.etc` and `home.file`, a `writeTextFile` source, an
+  autostart directory and an autostart target, `ExecStartPre`,
+  `preStart`, `postStart`, a unit's `path` and `Environment`, the session
+  variables, `environment.variables`, the X session commands, a path
+  followed by `${PATH}`, and an app that is not installed, also in
+  `ExecStart`, each warn; a wallpaper path, the wrapper, a disabled unit,
+  an excluded app and an app installed unwrapped do not; a variable is
+  reported once), `eval-home-manager-guards` (`xdg.configFile` with the
+  real Home Manager, the app installed by Home Manager, by NixOS for
+  everyone or for the user, or not at all; NixOS counts a Home Manager
+  user's `home.packages` as installed), `eval-home-manager-nixos` (a real
+  Home Manager configuration gives no warning) and
+  `launcher/tests/flatnix_check_cli.rs` (`flatnix check` with a throwaway
+  home, `PATH` and `XDG_DATA_DIRS`: a `flatnix-run` outside the store, a
+  script without `#!` and a hidden entry; a D-Bus service under another
+  file name; an `Exec` that names a FIFO).
+  Not covered:
+  - a store path inside another derivation is not followed: a script
+    built with `pkgs.writeShellScript` that a unit runs, a file built
+    with `pkgs.replaceVars` or `pkgs.substituteAll`, a desktop entry built
+    as a package (`pkgs.makeDesktopItem` in a package list, Home Manager's
+    `xdg.desktopEntries`);
+  - a program outside `bin`, `sbin` and `libexec`, such as
+    `<out>/lib/firefox/firefox` or an Electron app's own directory,
+    except in a unit's `ExecStart` and `script` and in autostart entries;
+  - apps that look like GUI apps only at build time;
+  - `flatnix check` sees only the current user's session environment. For
+    D-Bus services it reads `XDG_DATA_HOME` and `XDG_DATA_DIRS` of the
+    shell that runs it; the bus uses its own environment and also reads
+    `$XDG_RUNTIME_DIR/dbus-1/services`.
+  [Packages installed through other options](../configuration.md#packages-installed-through-other-options);
+  [Distribution and lifecycle](../flatpak-comparison.md#4-distribution-and-lifecycle)
+  in the Flatpak comparison.
+
+## 5.6 Package attributes that skip wrapping
+
+- **What.** The hooks leave some packages unwrapped at evaluation time,
+  before the builder looks at them:
+  - a package with `passthru.flatnixSkip = true`. flatnix's own helper
+    packages use it: the `flatpak` shim, `flatnix-migrate`, the `flatnix`
+    command and `flatnix-permissions-diff`;
+  - a flatnix wrapper (`flatnixWrapped`), but only one that the same
+    settings made: wrapping its `unwrapped` package gives the same
+    derivation and the same store path. The module's CLI sandboxes are
+    recognised by store path. Any other package that carries
+    `flatnixWrapped` is wrapped like every package;
+  - Home Manager's environment `home-manager-path` in
+    `users.users.<name>.packages`. The NixOS module recognises it by store
+    path (each user's `home.path`); the library without the module, by
+    its exact name;
+  - the system profile `system-path` in `services.dbus.packages`,
+    recognised by store path (`config.system.path`).
+
+  `extraPackagesToWrap` overrides `passthru.flatnixSkip`.
+
+  The builder then looks at the files of every package it gets. A package
+  that ships flatnix's build-time marker
+  (`nix-support/flatnix-manifest.json`) and whose own launch scripts,
+  desktop entries and D-Bus services start a program named `flatnix-run`
+  with a profile has the shape of a wrapper. The builder passes it through
+  unchanged (`already-wrapped`), and leaves alone the entries of such a
+  package inside another package. It checks only this shape. It cannot
+  tell a wrapper made by another flatnix configuration from a package
+  that ships files of the same shape with a `flatnix-run` of its own, or
+  with desktop entries linked from another package (those are not
+  checked). Evaluation already leaves alone the wrappers that these
+  settings made, so every package the builder passes through this way was
+  made elsewhere or forged. The builder records it (`foreignWrappers`),
+  and `extraPackagesToWrap` wraps it.
+- **Why.** flatnix's helper packages have no desktop entries and need no
+  wrapper. Wrapping a wrapper again would only add a derivation, and a
+  wrapper made elsewhere would start its own launcher inside a second
+  sandbox. Home Manager's environment and the system profile hold
+  packages that their own hooks have already wrapped one by one.
+  `passthru.flatnixSkip` is kept because package authors were offered it
+  as the way to opt out.
+- **Risk.** Both ways out are in the package's hands, so a package from a
+  source you do not trust can use them to run unsandboxed or with
+  permissions of its own choosing: `passthru.flatnixSkip`, or files with
+  the shape of a wrapper, which need no attribute at all. flatnix marks
+  both and refuses neither. `flatnixWrapped` and the environment names no
+  longer let a package skip wrapping by themselves. The library without
+  the modules still leaves alone a package named exactly
+  `home-manager-path`, unless you pass `homeManagerPaths`.
+- **Default.** `passthru.flatnixSkip` is honoured, and the builder passes
+  through packages with the shape of a wrapper. The warnings and `CHECK`s:
+  - Both modules warn about every package that sets
+    `passthru.flatnixSkip` in a list their hooks wrap, unless `exclude`
+    lists it or it is one of flatnix's own. The lists are
+    `environment.systemPackages`, `users.users.<name>.packages`, and
+    `services.dbus.packages` and `systemd.packages` while
+    `wrapServicePackages` and `wrapSystemdPackages` are on, or Home
+    Manager's `home.packages`. The report, which covers system and user
+    packages, marks its row
+    `CHECK: opts itself out of sandboxing (passthru.flatnixSkip); list it in exclude to acknowledge`.
+  - Both modules warn in the same way about every package in those lists
+    that carries `flatnixWrapped` and that these settings did not make.
+  - The report marks a package passed through as a wrapper
+    `CHECK: passed through as a flatnix wrapper that this configuration did not make`,
+    and a package that holds or starts such a wrapper
+    `CHECK: leaves alone flatnix wrappers that this configuration did not make: <names>`.
+    The second is left out for a wrapper whose launch files all start
+    this configuration's launcher. The build log of the package warns as
+    well.
+- **Who is affected.** Users who install packages that set
+  `passthru.flatnixSkip`, or that ship files with the shape of a wrapper.
+  Also anyone who puts a wrapper made with other settings into a hooked
+  list, for example a `wrapPackage` result with direct arguments, or a
+  NixOS wrapper in Home Manager's `home.packages`: it is wrapped again,
+  which adds one small derivation that the build passes through
+  unchanged, with the warning and the `CHECK` above.
+- **How to decide.** For each package that a warning or a `CHECK` names:
+  if you know why it opts out or where the wrapper comes from, and you
+  want it as it is, list it in `exclude`. To sandbox it with your
+  settings, list it (or the package that holds the wrapper) in
+  `extraPackagesToWrap`. A real wrapper made by another flatnix
+  configuration then starts its own launcher inside your sandbox and may
+  not start.
+- **Recommended.** Acknowledge with `exclude` only packages whose source
+  you trust, and use `extraPackagesToWrap` for the others. Build all your
+  wrappers with one flatnix configuration, so that no package needs to be
+  passed through as a wrapper.
+- **Evidence.** [architecture.md §5.1, §5.6](../architecture.md#56-bundles-home-manager-and-opt-outs).
+  Checks: `lib-tests` (the `eval-rules` cases for forged wrappers, a
+  package that is its own `unwrapped`, a cycle, a wrapper's `drvPath`
+  with another store path, `home-manager-path-x`, `homeManagerPaths`,
+  `isClaimedWrapper` and the report's `selfOptOut`; `forged-wrapper` and
+  `foreign-wrapper` build the wrappers), `eval-warnings` (both warnings
+  for system, D-Bus service and unit packages and in Home Manager, their
+  silencing by `exclude`, no warning for flatnix's own packages, an
+  opt-out with forged wrapper attributes named by its own name and kept
+  out of the permissions manifest), `eval-cli` (Home Manager leaves its
+  CLI sandboxes alone), `eval-systemd-packages` (a fake `system-path` is
+  wrapped) and `eval-home-manager-nixos` (a fake `home-manager-path` is
+  wrapped). Unit tests: `test_package_opt_outs_report` and the
+  `ForeignWrappers` class in `lib/tests/test_mkprofile.py` (a marker with
+  a `flatnix-run` of the package's own, a marker with a linked desktop
+  entry, wrappers inside another package, `extraPackagesToWrap`, the
+  report lines).

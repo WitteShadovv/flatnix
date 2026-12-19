@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The `flatpak run` command line that flatpak-portal builds for a Spawn call
-// (portal/flatpak-portal.c), parsed as data (docs/spawn.md 4.2). A closed
-// grammar: every token is one the portal can emit, each valued option is a
-// single `--name=value` token, singletons may appear once, and the first
-// token that does not start with `--` is the ref. Everything after the ref
-// is the payload's argv[1..], kept verbatim and never interpreted.
+//! The `flatpak run` command line that flatpak-portal builds for a Spawn call
+//! (portal/flatpak-portal.c), parsed as data (docs/spawn.md 4.2). A closed
+//! grammar: every token is one the portal can emit, each valued option is a
+//! single `--name=value` token, singletons may appear once, and the first
+//! token that does not start with `--` is the ref. Everything after the ref
+//! is the payload's argv[1..], kept verbatim and never interpreted.
 
 use std::collections::BTreeSet;
 use std::os::fd::RawFd;
@@ -196,7 +196,7 @@ pub fn parse(args: &[Vec<u8>]) -> Result<Request> {
             }
             ("--session-bus", None) | ("--a11y-bus", None) | ("--a11y-own-name", Some(_)) => {
                 return Err(refuse(format!(
-                    "{}: D-Bus access for sub-sandboxes is not supported (docs/spawn.md 5.2)",
+                    "{}: D-Bus access for sub-sandboxes is not supported (see \"Sandbox mode (`SANDBOX`; zypak)\" in docs/spawn.md)",
                     name_s
                 )));
             }

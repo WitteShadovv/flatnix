@@ -27,7 +27,7 @@ or the bug report template, or a pull request that edits this page.
 | `element-desktop` | `im.riot.Riot` | VM-tested | `vm-zypak`, `vm-electron` | Runs with a window, with `--disable-gpu`; native Wayland, no X11. Renderers in zypak sub-sandboxes. |
 | `signal-desktop` | `org.signal.Signal` | VM-tested | `vm-zypak`, `vm-electron` | Runs with a window, with `--disable-gpu`. Its main window uses `webPreferences.sandbox = false`, so that renderer is not in Chromium's sandbox, as on the host; it is still inside flatnix's. |
 | `mqttx` | `com.emqx.MQTTX`, only with `apps.mqttx.appId` | VM-tested | `vm-zypak` | The package's desktop file does not name the Flathub ID, so the test sets `apps.mqttx.appId = "com.emqx.MQTTX"`; without it the app gets the strict profile. It uses Electron older than 38, which starts on X11 unless told otherwise: the test passes `--ozone-platform=wayland`. |
-| `firefox` | `org.mozilla.firefox` | VM-tested | `vm-userns` | Runs headless. Gecko's content sandbox is checked with and without `apps.firefox.allowUserNamespaces` ([Firefox-based browsers](apps.md#firefox-based-browsers)). For `programs.firefox.policies` see [`faq.md`](faq.md#does-it-work-with-programsfirefox). |
+| `firefox` | `org.mozilla.firefox` | VM-tested | `vm-userns`, `vm-compat` | Runs headless. Gecko's content sandbox is checked with and without `apps.firefox.allowUserNamespaces` ([Firefox-based browsers](apps.md#firefox-based-browsers)). For `programs.firefox.policies` see [`faq.md`](faq.md#does-it-work-with-programsfirefox). |
 | `steam` (`programs.steam.enable`) | `com.valvesoftware.Steam` | known issue | `vm-steam-fhs` | Needs `apps.steam.spawn = "all"` and `apps.steam.x11 = "flatpak"`, and Spawn must be available. Only the offline bootstrap is tested: no login, no games, no Proton ([Steam](apps.md#steam)). |
 | `steam-run-free` | none (`org.flatnix.steam-run`) | VM-tested | `vm-fhs-env` | FHS mode, offline. Its name, `steam-run`, is on the built-in exclude list; the test wraps it with `extraPackagesToWrap`. A 32-bit program runs in it. |
 | `gnome-text-editor` | `org.gnome.TextEditor` | VM-tested | `vm-basic` | Wrapper, profile, desktop entry and D-Bus service, and the bwrap command line are checked; the app is not started. |
@@ -56,8 +56,9 @@ These affect groups of apps rather than one package. Each is described in [What 
 
 - **Apps that need X11 but also declare Wayland** lose X11 on a Wayland
   session under the default X11 policy, unless the build shows them to be
-  X11-only clients: Java apps, Python apps with Tk, tigervnc's viewer, the
-  Steam client, and apps that pick X11 themselves. Fix:
+  X11-only clients or forced to X11 by a toolkit backend setting: Java
+  apps, Python apps with Tk, tigervnc's viewer, the Steam client, and apps
+  that pick X11 in their own code. Fix:
   `apps.<name>.x11 = "flatpak"` ([Apps that need X11](apps.md#apps-that-need-x11); [`wayland-only.md`](wayland-only.md) §2.6).
 - **Electron apps older than Electron 38** start on X11 unless told
   otherwise; with the X11 policy they then have no display. flatnix sets

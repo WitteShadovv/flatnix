@@ -76,6 +76,20 @@
         p // { default = p.flatnix-run; }
       );
 
+      # The app matrix (docs/app-matrix.md): its test driver and driver
+      # script. Not a check, so `nix flake check` never evaluates it.
+      legacyPackages = forAllSystems (
+        system: pkgs: {
+          inherit
+            (import ./tests/apps/vm.nix {
+              inherit pkgs self;
+              packages = self.packages.${system};
+            })
+            appMatrix
+            ;
+        }
+      );
+
       # flatnix.lib.wrapPackage { inherit pkgs; package = pkgs.foo; ... }
       #   wraps one package with your `pkgs` (the other arguments are those of
       #   lib/default.nix's wrapPackage, docs/interfaces.md 4).
@@ -174,6 +188,13 @@
           flatnix = mkFlatnix pkgs;
         }
       );
+
+      # `nix flake init -t github:WitteShadovv/flatnix`: a NixOS system with
+      # flatnix, portals and one sample app (checked by `template-default`).
+      templates.default = {
+        path = ./templates/default;
+        description = "A NixOS system with flatnix, xdg-desktop-portal and a sample app";
+      };
 
       # The development shell: linters, formatters, test runners and the git
       # hooks (nix/devshell.nix, CONTRIBUTING.md).

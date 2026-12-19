@@ -368,7 +368,7 @@ in
               check(opts.get("dynamicLauncher") is True, f"{APP} options: {opts}")
               check("dynamicLauncher" not in uopts, f"{UAPP} options: {uopts}")
               rep = sh(f"cat {CFG['report']}/report.txt")
-              lines = [ln for ln in rep.splitlines() if "DynamicLauncher portal reachable" in ln]
+              lines = [ln for ln in report_entries(rep) if "DynamicLauncher portal reachable" in ln]
               check(len(lines) == 1 and APP in lines[0], f"report CHECK lines: {lines}")
               out = alice_run("flatnix-vmtest-bguser probe", "/tmp/bg-probe.err")
               res = json.loads(out.strip().splitlines()[-1])

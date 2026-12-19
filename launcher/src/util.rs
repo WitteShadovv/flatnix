@@ -4,8 +4,8 @@
 // LGPL-2.1-or-later; distributed here under GPL-3.0-or-later as permitted
 // by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
 //
-// Path and fd helpers. Several functions are ports of Flatpak's
-// common/flatpak-utils{,-base}.c and common/flatpak-exports.c:
+//! Path and fd helpers. Several functions are ports of Flatpak's
+//! common/flatpak-utils{,-base}.c and common/flatpak-exports.c:
 //   Copyright © 2014-2019 Red Hat, Inc
 //   Authors: Alexander Larsson <alexl@redhat.com>
 
@@ -531,10 +531,6 @@ pub fn quote(s: &str) -> String {
     } else {
         format!("'{}'", s.replace('\'', "'\\''"))
     }
-}
-
-pub fn fd_raw(fd: &OwnedFd) -> RawFd {
-    fd.as_raw_fd()
 }
 
 /// Random u32 from getrandom(2).

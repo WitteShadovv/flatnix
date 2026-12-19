@@ -31,6 +31,12 @@
 #   * the launcher refuses a hand-edited profile that contradicts its
 #     policy (--check-profile and a launch, exit 125); FLATNIX_DEBUG logs the
 #     policy decision;
+#   * a launch environment without the session's WAYLAND_DISPLAY (a name
+#     with no socket, or unset while sway listens on wayland-1): wx
+#     still gets X11 (fallback), and the launcher warns that sway's socket
+#     is live; no warning with WAYLAND_DISPLAY set, for x11 = "flatpak"
+#     (its declared x11 is no fallback, so nothing is scanned) or with
+#     XDG_SESSION_TYPE=x11 (a nested compositor: debug log only);
 #   * XDG_SESSION_TYPE inside names the only display the sandbox has
 #     (architecture.md 6.6 step 6): x11 for xo on the Wayland session, x11
 #     for wx without Wayland (fallback), wayland for wx under a host session
@@ -310,6 +316,48 @@ in
                   v, err = inside(n, NO_WL)
                   check(x11_ok(v) if ok else no_x11(v), f"{n} (no wayland): {v}\n{err}")
 
+          with subtest("X11 through fallback-x11 while sway runs: kept and reported"):
+              # sway's socket, from the session environment (not hardcoded)
+              SWAY_WL = alice('printf %s "$WAYLAND_DISPLAY"').strip()
+              check(re.fullmatch(r"wayland-[0-9]+", SWAY_WL) is not None, f"sway socket: {SWAY_WL!r}")
+              WARN = "so the app gets X11 instead of Wayland"
+              stale = f"WAYLAND_DISPLAY=wayland-vmtest-none names no socket, but {SWAY_WL} is live"
+              # unset: has-wayland tests wayland-0, and sway's socket is not
+              # wayland-0 (libwayland tries wayland-0 first, but sway, like
+              # Hyprland, starts its own search at wayland-1)
+              check(SWAY_WL != "wayland-0", "sway listens on wayland-0; the unset case would prove nothing")
+              v, err = inside("wx", "env -u WAYLAND_DISPLAY")
+              check(x11_ok(v), f"wx (unset WAYLAND_DISPLAY): X11 missing: {v}\n{err}")
+              check(
+                  f"warning: a Wayland compositor is running ({SWAY_WL}) but WAYLAND_DISPLAY is not set in this launch environment"
+                  in err,
+                  f"wx (unset): no warning:\n{err}",
+              )
+              check(err.count(WARN) == 1, f"wx (unset): {err.count(WARN)} warnings:\n{err}")
+              # a name with no socket behind it
+              v, err = inside("wx", NO_WL)
+              check(x11_ok(v), f"wx (stale WAYLAND_DISPLAY): X11 missing: {v}\n{err}")
+              check(f"warning: {stale}, so the app gets X11 instead of Wayland (x11 = wayland-preferred)" in err, f"wx (stale): no warning:\n{err}")
+              check("systemctl --user import-environment WAYLAND_DISPLAY" in err, f"wx (stale): no advice:\n{err}")
+              # negatives: the normal launch, x11 = flatpak, a nested compositor on X11
+              # (xo: X11 declared, not through fallback-x11)
+              for n, env, x11 in (
+                  ("wx", "", False),
+                  ("flatpak", NO_WL, True),
+                  ("wx", f"{NO_WL} XDG_SESSION_TYPE=x11", True),
+                  ("xo", NO_WL, True),
+              ):
+                  v, err = inside(n, env)
+                  check(x11_ok(v) if x11 else no_x11(v), f"{n} ({env or 'wayland'}): {v}\n{err}")
+                  check(f"warning: {stale}" not in err and WARN not in err, f"{n} ({env or 'wayland'}): unexpected warning:\n{err}")
+              # x11 = flatpak keeps its declared x11: no fallback, nothing scanned
+              _v, err = inside("flatpak", f"FLATNIX_DEBUG=1 {NO_WL}")
+              check("x11: policy=flatpak has-wayland=false allowed=true live-wayland=unchecked" in err, f"flatpak debug:\n{err[-3000:]}")
+              check(WARN not in err, f"flatpak debug:\n{err[-3000:]}")
+              _v, err = inside("condwl", f"FLATNIX_DEBUG=1 {NO_WL} XDG_SESSION_TYPE=x11")
+              check(f"x11 fallback: {stale}" in err and "warning: " + stale not in err, f"condwl (X11 session):\n{err}")
+              check(f"live-wayland={SWAY_WL}" in err, f"condwl debug line:\n{err}")
+
           with subtest("XDG_SESSION_TYPE names the only display in the sandbox"):
               # the host session (as_alice) is wayland; NO_WL: no Wayland socket
               for n, env, want in (
@@ -338,15 +386,18 @@ in
 
           with subtest("debug log of the decision"):
               _v, err = inside("wx", "FLATNIX_DEBUG=1")
-              check("x11: policy=wayland-preferred has-wayland=true allowed=false" in err, f"wx debug:\n{err[-3000:]}")
+              check(
+                  "x11: policy=wayland-preferred has-wayland=true allowed=false live-wayland=unchecked" in err,
+                  f"wx debug:\n{err[-3000:]}",
+              )
               _v, err = inside("wx", f"FLATNIX_DEBUG=1 {NO_WL}")
-              check("x11: policy=wayland-preferred has-wayland=false allowed=true" in err, f"wx debug:\n{err[-3000:]}")
+              check("x11: policy=wayland-preferred has-wayland=false allowed=true live-wayland=wayland-" in err, f"wx debug:\n{err[-3000:]}")
 
           with subtest("report"):
               rep = sh(f"cat {CFG['report']}/report.txt")
               machine.log(rep)  # noqa: F821
               lines = {
-                  n: next((ln for ln in rep.splitlines() if prof[n]["appId"] in ln and "method=" in ln), "")
+                  n: next((ln for ln in report_entries(rep) if prof[n]["appId"] in ln and "method=" in ln), "")
                   for n in prof
               }
               check("CHECK: X11 app: can read input of other X11 apps" in lines["xo"], f"xo: {lines['xo']}")

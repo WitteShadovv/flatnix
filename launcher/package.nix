@@ -17,8 +17,9 @@
 let
   # The unit tests read ../docs/examples/*.profile.json (the normative
   # example profiles) and ../tests/fixtures/flatpak-vectors.json (the
-  # parser vectors shared with the Python builder), so the source is the
-  # repository root restricted to what the crate needs.
+  # parser vectors shared with the Python builder), and the crate embeds
+  # ../lib/data/escape-bus-names.json (shared with lib/mkprofile), so the
+  # source is the repository root restricted to what the crate needs.
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
@@ -28,6 +29,7 @@ let
       ./tests
       ../docs/examples
       ../tests/fixtures/flatpak-vectors.json
+      ../lib/data/escape-bus-names.json
     ];
   };
 in
@@ -54,6 +56,7 @@ rustPlatform.buildRustPackage {
 
   meta = {
     description = "Flatpak-equivalent bubblewrap launcher for Nix-installed applications";
+    homepage = "https://github.com/WitteShadovv/flatnix";
     license = lib.licenses.gpl3Plus;
     platforms = lib.platforms.linux;
     mainProgram = "flatnix-run";

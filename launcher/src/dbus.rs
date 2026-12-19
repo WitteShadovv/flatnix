@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// A minimal, blocking D-Bus client: SASL EXTERNAL authentication, unix fd
-// passing, and the marshalling needed for the handful of method calls the
-// launcher makes (portal Documents, a11y bus address, Flatpak session
-// helper, systemd StartTransientUnit, property reads). No GLib, no async.
+//! A minimal, blocking D-Bus client: SASL EXTERNAL authentication, unix fd
+//! passing, and the marshalling needed for the handful of method calls the
+//! launcher makes (portal Documents, a11y bus address, Flatpak session
+//! helper, systemd StartTransientUnit, property reads). No GLib, no async.
 
 use std::collections::VecDeque;
 use std::io;
@@ -503,6 +503,18 @@ impl DbusError {
 
 pub type DResult<T> = std::result::Result<T, DbusError>;
 
+/// [+] The error name of `Connection::open`/`session` when there is no bus
+/// to connect to: no address, no socket at the address, or nothing
+/// listening on it. Any other failure means a bus may be there.
+pub const NO_BUS: &str = "org.flatnix.Error.NoBus";
+
+fn no_bus(e: impl std::fmt::Display) -> DbusError {
+    DbusError {
+        name: NO_BUS.into(),
+        message: e.to_string(),
+    }
+}
+
 /// Marshal a little-endian method call (header and body) with serial
 /// `serial`; `nfds` is the number of unix fds sent with it.
 #[allow(clippy::too_many_arguments)]
@@ -730,7 +742,11 @@ impl Connection {
         // SAFETY: sa is a valid sockaddr_un and len is within it.
         let r = unsafe { libc::connect(raw, &sa as *const _ as *const libc::sockaddr, len as libc::socklen_t) };
         if r < 0 {
-            return Err(DbusError::io(io::Error::last_os_error()));
+            let e = io::Error::last_os_error();
+            return Err(match e.raw_os_error() {
+                Some(libc::ENOENT) | Some(libc::ECONNREFUSED) => no_bus(e),
+                _ => DbusError::io(e),
+            });
         }
         Connection::handshake(fd, bus, negotiate_fds)
     }
@@ -764,7 +780,7 @@ impl Connection {
         let addr = match std::env::var("DBUS_SESSION_BUS_ADDRESS") {
             Ok(a) if !a.is_empty() => a,
             _ => {
-                let rt = std::env::var("XDG_RUNTIME_DIR").map_err(|_| DbusError::io("no session bus"))?;
+                let rt = std::env::var("XDG_RUNTIME_DIR").map_err(|_| no_bus("no session bus address"))?;
                 format!("unix:path={}/bus", rt)
             }
         };

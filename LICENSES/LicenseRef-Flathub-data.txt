@@ -1,0 +1,25 @@
+Flathub-derived permission data
+
+The files under this identifier (db/*.json and the test fixtures cut from
+them) are derived from Flathub: the build output of the per-app manifests in
+the github.com/flathub/* repositories, written by each app's maintainers, and
+the AppStream metainfo that upstream projects ship. The same identifier
+covers the few files fetched from Flathub's own services: its public signing
+key (db/flathub.gpg), the summary data the database tests decode
+(db/tests/fixtures, except aliascheck.json), and the list of its most
+installed apps (tests/apps/popular.json).
+
+There is no single licence over the whole Flathub repository. The manifests
+are generally under permissive or free licences; AppStream metainfo is usually
+CC0-1.0 or another permissive licence, as the metainfo specification
+recommends. flatnix redistributes only the factual permission and ID metadata,
+with no binaries or artwork, and only to configure sandboxes.
+
+Keep the attribution "Permission data derived from Flathub,
+https://flathub.org" wherever the data is shipped, and refresh the data with
+db/update.sh instead of editing it by hand.
+
+"Flathub" is a trademark of its respective owners. flatnix is not affiliated
+with Flathub.
+
+See also db/README.md.

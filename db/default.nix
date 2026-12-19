@@ -24,6 +24,7 @@
   writeShellApplication,
   python3,
   flatpak,
+  gnupg,
 }:
 let
   permissions = lib.importJSON ./flathub-permissions.json;
@@ -62,6 +63,8 @@ let
       ../lib/mkprofile/flatnix_mkprofile/__init__.py
       ../lib/mkprofile/flatnix_mkprofile/appid.py
       ../lib/mkprofile/flatnix_mkprofile/context.py
+      # context.py reads it (the escape bus names)
+      ../lib/data/escape-bus-names.json
     ];
   };
   checkAliases = writeShellApplication {
@@ -78,6 +81,8 @@ let
       # PyGObject: --check-glib (tests/check_glib.py)
       (python3.withPackages (ps: [ ps.pygobject3 ]))
       flatpak
+      # gpgv: scrape.py verifies the summary's signature (db/flathub.gpg)
+      gnupg
     ];
     text = ''
       dir="''${1:-db}"
@@ -106,6 +111,11 @@ runCommand "flatnix-flathub-db-${builtins.substring 0 10 meta'.generated}"
     };
     meta = {
       description = "Flathub-derived per-app sandbox permissions for flatnix";
+      homepage = "https://github.com/WitteShadovv/flatnix";
+      # No `license`: the data is derived from Flathub's per-app manifests
+      # and upstream AppStream metainfo, and no single licence covers them
+      # ("Licensing" in db/README.md; REUSE.toml names it
+      # LicenseRef-Flathub-data, LICENSES/LicenseRef-Flathub-data.txt).
       platforms = lib.platforms.linux;
     };
   }

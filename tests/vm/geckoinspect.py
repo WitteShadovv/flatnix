@@ -9,10 +9,60 @@
 # visible there. Prints one JSON list.
 #
 #   geckoinspect.py <exe substring>
+#
+# For vm-compat: run a script in the chrome context of a browser started
+# with --marionette (and --remote-allow-system-access), through Marionette
+# on 127.0.0.1:<port>. Prints the script's return value as JSON.
+#
+#   geckoinspect.py marionette <port> <script>
 
 import json
 import os
+import socket
 import sys
+
+
+def marionette(port, script):
+    """Marionette's wire protocol: `<length>:<JSON>` packets; commands are
+    [0, id, name, params], replies [1, id, error, result]."""
+    sock = socket.create_connection(("127.0.0.1", port), 10)
+    sock.settimeout(60)
+    buf = b""
+
+    def packet():
+        nonlocal buf
+        while b":" not in buf:
+            chunk = sock.recv(65536)
+            if not chunk:
+                raise EOFError("marionette closed the connection")
+            buf += chunk
+        n, _, rest = buf.partition(b":")
+        while len(rest) < int(n):
+            chunk = sock.recv(65536)
+            if not chunk:
+                raise EOFError("marionette closed the connection")
+            rest += chunk
+        buf = rest[int(n) :]
+        return json.loads(rest[: int(n)])
+
+    def command(i, name, params):
+        data = json.dumps([0, i, name, params]).encode()
+        sock.sendall(str(len(data)).encode() + b":" + data)
+        reply = packet()
+        if reply[2]:
+            raise RuntimeError(f"{name}: {reply[2]}")
+        return reply[3]
+
+    packet()  # the server's hello
+    command(1, "WebDriver:NewSession", {"capabilities": {}})
+    command(2, "Marionette:SetContext", {"value": "chrome"})
+    res = command(3, "WebDriver:ExecuteScript", {"script": script, "args": []})
+    return res.get("value") if isinstance(res, dict) else res
+
+
+if len(sys.argv) == 4 and sys.argv[1] == "marionette":
+    print(json.dumps(marionette(int(sys.argv[2]), sys.argv[3])))
+    sys.exit(0)
 
 want = sys.argv[1]
 

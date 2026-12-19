@@ -1,0 +1,2140 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Unit tests of the app matrix's pure parts (no network, no Nix, no VM):
+the JSON schemas, stderr signatures, the xdg-dbus-proxy log parser, the
+build gate on recorded dry runs, shard packing, pixels, filesystem grants,
+the profile checks on a fake wrapper, the sandbox verdicts, the result
+verdicts, the comparison with a baseline run, and the host command
+(scripts/app-matrix: the Flathub ranking, the app table, the planner, the
+host-side steps of a run and the report) with Nix and Flathub replaced by
+fakes.
+
+  python3 -I -B tests/apps/test_appmatrix.py      (just unit-apps)
+
+testdata/ holds recorded inputs: `nix build --dry-run` of five apps'
+wrappers with `nix derivation show` of what they would build (reduced to
+the fields the gate reads), a real xdg-dbus-proxy --log capture and a real
+flatnix-permissions-diff --json output (testdata/README.md).
+"""
+
+import contextlib
+import copy
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import minischema  # noqa: E402
+from appmatrix import (  # noqa: E402
+    cli,
+    common,
+    diag,
+    flathub,
+    gate,
+    mapping,
+    prepare,
+    profilecheck,
+    report,
+    sandbox,
+    shards,
+)
+from appmatrix import result as R  # noqa: E402
+
+DATA = os.path.join(HERE, "testdata")
+EXAMPLES = os.path.join(DATA, "examples")
+
+
+def data(name: str) -> str:
+    with open(os.path.join(DATA, name), encoding="utf-8") as f:
+        return f.read()
+
+
+def schema(name: str) -> dict:
+    return common.load_json(os.path.join(HERE, f"{name}.schema.json"))
+
+
+def example(name: str) -> dict:
+    return common.load_json(os.path.join(EXAMPLES, f"{name}.json"))
+
+
+def ppm(w: int, h: int, pixel) -> bytes:
+    rows = bytearray()
+    for y in range(h):
+        for x in range(w):
+            rows += bytes(pixel(x, y))
+    return f"P6\n# test\n{w} {h}\n255\n".encode() + bytes(rows)
+
+
+# ------------------------------------------------------------------ schemas
+
+
+class SchemaTest(unittest.TestCase):
+    def valid(self, doc, name):
+        self.assertEqual(minischema.errors(doc, schema(name)), [], name)
+
+    def invalid(self, doc, name, needle):
+        errs = minischema.errors(doc, schema(name))
+        self.assertTrue(any(needle in e for e in errs), f"{name}: {needle!r} not in {errs}")
+
+    def test_examples(self):
+        for name in ("popular", "apps", "plan", "result"):
+            self.valid(example(name), name)
+
+    def test_apps_rows(self):
+        doc = example("apps")
+        bad = copy.deepcopy(doc)
+        bad["apps"]["org.winehq.Wine"].pop("why")
+        self.invalid(bad, "apps", "oneOf")
+        bad = copy.deepcopy(doc)
+        bad["apps"]["org.gnome.Calculator"].pop("why")
+        self.invalid(bad, "apps", "'why' is required")
+        bad = copy.deepcopy(doc)
+        bad["apps"]["com.valvesoftware.Steam"]["hints"]["windowTimeout"] = 600
+        self.invalid(bad, "apps", "600 > 180")
+        bad = copy.deepcopy(doc)
+        bad["apps"]["org.mozilla.firefox"]["skip"] = "build-budget-exceeded"
+        self.invalid(bad, "apps", "is not one of")
+        bad = copy.deepcopy(doc)
+        bad["apps"]["org.mozilla.firefox"]["colour"] = "red"
+        self.invalid(bad, "apps", "unknown property 'colour'")
+
+    def test_plan_entries(self):
+        doc = example("plan")
+        bad = copy.deepcopy(doc)
+        bad["apps"][1].pop("reason")
+        self.invalid(bad, "plan", "'reason' is required")
+        bad = copy.deepcopy(doc)
+        bad["apps"][0].pop("wrapperDrv")
+        self.invalid(bad, "plan", "'wrapperDrv' is required")
+        bad = copy.deepcopy(doc)
+        bad["allowBuild"] = "some"
+        self.invalid(bad, "plan", "is not one of")
+
+    def test_popular_entries(self):
+        doc = example("popular")
+        bad = copy.deepcopy(doc)
+        bad["apps"][0]["appId"] = "firefox"
+        self.invalid(bad, "popular", "does not match")
+        bad = copy.deepcopy(doc)
+        bad["fetchedAt"] = "yesterday"
+        self.invalid(bad, "popular", "does not match")
+
+    def test_enums_match_the_code(self):
+        res = schema("result")["properties"]
+        cats = set(res["category"]["enum"]) - {None}
+        self.assertEqual(
+            cats, set(common.FAIL_CATEGORIES) | set(common.SKIP_REASONS) | {common.ERROR_CATEGORY}
+        )
+        kinds = set(res["warnings"]["items"]["properties"]["kind"]["enum"])
+        self.assertEqual(kinds, set(common.WARNING_KINDS))
+        self.assertEqual(set(res["status"]["enum"]), set(common.STATUSES))
+        self.assertEqual(
+            schema("apps")["$defs"]["row"]["properties"]["skip"]["enum"],
+            list(common.CURATED_SKIPS),
+        )
+        self.assertEqual(
+            schema("plan")["$defs"]["app"]["properties"]["skip"]["enum"],
+            list(common.SKIP_REASONS),
+        )
+        self.assertEqual(
+            schema("plan")["properties"]["allowBuild"]["enum"], list(common.ALLOW_BUILD)
+        )
+
+    def test_results_the_code_writes_are_valid(self):
+        planned = {"appId": "org.example.App", "attr": "app", "mapping": "guess", "rank": 3}
+        r = R.finalize(R.new(planned))
+        self.valid(r, "result")
+        f = R.new(planned)
+        R.fail(f, "window", "no window within 60 s")
+        R.warn(f, "stderr", signature="gtk-critical", count=2, sample="x")
+        f["cause"] = "environment"
+        f["attempts"] = 1
+        self.valid(R.finalize(f), "result")
+        self.valid(R.skip(R.new(planned), "not-in-binary-cache", "would build x"), "result")
+        self.valid(R.error(R.new(planned), "harness: boom"), "result")
+        ok = R.finalize(R.new(planned))
+        ok["attempts"] = 1
+        self.valid(R.merge_retry(f, ok), "result")
+        merged = report.merge([f, ok], {"flatnix": "x"})
+        for app in merged["apps"]:
+            self.valid(app, "result")
+
+    def test_unknown_result_category(self):
+        r = R.finalize(R.new({"appId": "a.b.C"}))
+        r["category"] = "timeout"
+        self.invalid(r, "result", "is not one of")
+
+
+# --------------------------------------------------------------- signatures
+
+
+class SignatureTest(unittest.TestCase):
+    # one real-looking line per signature; each must match its own line
+    SAMPLES = {
+        "python-traceback": "Traceback (most recent call last):",
+        "gtk-critical": "(app:12): Gtk-CRITICAL **: 12:00:00.000: gtk_widget_show: assertion",
+        "glib-critical": "(app:12): GLib-CRITICAL **: 12:00:00.000: g_variant_new: assertion",
+        "gobject-critical": "(app:12): GLib-GObject-CRITICAL **: 12:00: g_object_ref: assertion",
+        "gio-critical": "(app:12): GLib-GIO-CRITICAL **: 12:00: g_dbus_connection_call",
+        "qt-platform-plugin": 'qt.qpa.plugin: Could not load the Qt platform plugin "wayland"',
+        "qt-failed-to-start": "This application failed to start because no Qt platform plugin",
+        "qt-fatal": "qt.qpa.wayland: Fatal error: no wl_shm",
+        "segfault": "Segmentation fault (core dumped)",
+        "core-dumped": "Aborted (core dumped)",
+        "cxx-terminate": "terminate called after throwing an instance of 'std::runtime_error'",
+        "rust-panic": "thread 'main' panicked at src/main.rs:3:5:",
+        "java-exception": 'Exception in thread "main" java.lang.NullPointerException',
+        "chromium-fatal": "[12:12:1217/120000.000000:FATAL:gpu_data_manager_impl.cc(415)] boom",
+        "chromium-gpu-unusable": "GPU process isn't usable. Goodbye.",
+        "missing-library": "app: error while loading shared libraries: libfoo.so.1",
+        "no-display": "Gtk-WARNING **: cannot open display: :0",
+        "wayland-protocol-error": "wl_display@1: error 1: invalid object 7",
+        "bwrap": "bwrap: Can't find source path /x: No such file or directory",
+        "flatnix-run": "flatnix-run: profile not found",
+        "sdl-init": "Unable to initialize SDL: x11 not available",
+    }
+
+    def sigs(self):
+        return diag.load_signatures(common.load_json(os.path.join(HERE, "signatures.json")))
+
+    def test_every_signature_has_a_sample_and_matches_it(self):
+        sigs = self.sigs()
+        self.assertEqual({s["id"] for s in sigs}, set(self.SAMPLES))
+        for s in sigs:
+            hits = diag.scan_log(f"hello\n{self.SAMPLES[s['id']]}\nbye\n", [s])
+            self.assertEqual(len(hits), 1, s["id"])
+            self.assertEqual(hits[0]["sample"], self.SAMPLES[s["id"]])
+
+    def test_counts_samples_and_context(self):
+        text = (
+            "hello\n(app:12): Gtk-CRITICAL **: 12:00: gtk_widget_show: assertion failed\n"
+            "Traceback (most recent call last):\n  File x\nValueError: y\n"
+            "(app:12): Gtk-CRITICAL **: again\nbwrap: Can't find source path /x\n"
+        )
+        w = {x["signature"]: x for x in diag.scan_log(text, self.sigs())}
+        self.assertEqual(w["gtk-critical"]["count"], 2)
+        self.assertIn("gtk_widget_show", w["gtk-critical"]["sample"])
+        self.assertIn("python-traceback", w)
+        self.assertTrue(w["bwrap"]["context"])
+        self.assertNotIn("context", w["gtk-critical"])
+
+    def test_quiet_logs(self):
+        quiet = (
+            'Gtk-Message: 12:00:00.000: Failed to load module "canberra-gtk-module"\n'
+            "(app:12): Gtk-WARNING **: 12:00: Theme parsing error\n"
+            "a traceback is mentioned here\nno panic at all\n"
+        )
+        self.assertEqual(diag.scan_log(quiet, self.sigs()), [])
+
+    def test_ids_unique_and_generic(self):
+        doc = common.load_json(os.path.join(HERE, "signatures.json"))
+        ids = [s["id"] for s in doc["signatures"]]
+        self.assertEqual(len(ids), len(set(ids)))
+        for s in doc["signatures"]:
+            self.assertEqual(set(s) - {"id", "pattern", "context"}, set(), s["id"])
+
+
+# ------------------------------------------------------------ D-Bus proxy
+
+
+class ProxyLogTest(unittest.TestCase):
+    def test_synthetic(self):
+        d = diag.parse_proxy_log(data("proxy-log-synthetic.txt"))
+        self.assertEqual(
+            d[0],
+            {
+                "dest": "org.flatnix.HostSecret",
+                "member": "org.freedesktop.DBus.Peer.Ping",
+                "verdict": "hidden",
+                "count": 2,
+            },
+        )
+        by_dest = {x["dest"]: x for x in d}
+        self.assertEqual(by_dest["org.freedesktop.Notifications"]["verdict"], "denied")
+        # the denied signal has no destination: counted under "(no dest)"
+        self.assertEqual(
+            by_dest["(no dest)"],
+            {
+                "dest": "(no dest)",
+                "member": "org.example.Signal.Changed",
+                "verdict": "denied",
+                "count": 1,
+            },
+        )
+        self.assertEqual(len(d), 3)
+
+    def test_recorded(self):
+        # a real capture: the `dbus` fixture of the self-test (FLATNIX_LOG_DBUS)
+        d = diag.parse_proxy_log(data("proxy-log-recorded.txt"))
+        dests = {(x["dest"], x["verdict"]) for x in d}
+        self.assertIn(("org.flatnix.HostSecret", "hidden"), dests)
+        # the fake calls the proxy makes itself, *SKIPPED* replies and
+        # *REWRITTEN* GetNameOwner answers are not denials
+        self.assertFalse(any(x["member"].startswith("fake") for x in d))
+        self.assertNotIn("org.freedesktop.DBus", {x["dest"] for x in d})
+
+    def test_match_rule_denial_and_filtered_signals(self):
+        text = (
+            "C5: -> org.freedesktop.DBus call org.freedesktop.DBus.AddMatch at /\n"
+            "*DENIED* (ping)\n"
+            "B7: <- :1.4 signal org.example.Iface.Changed at /x\n"
+            "*FILTERED IN*\n"
+            "C6: -> org.example.Ok call org.example.Ok.Get at /\n"
+            "B8: <- org.example.Ok return from C6\n"
+            "Filtering message due to arg0 org.example.Secret, policy: 0 (required 1)\n"
+            "C7: -> org.example.Secret call org.example.Secret.Get at /\n"
+            "*HIDDEN*\n"
+        )
+        d = diag.parse_proxy_log(text)
+        self.assertEqual(
+            [(x["dest"], x["member"], x["verdict"]) for x in d],
+            [
+                ("org.example.Secret", "org.example.Secret.Get", "hidden"),
+                ("org.freedesktop.DBus", "org.freedesktop.DBus.AddMatch", "denied"),
+            ],
+        )
+
+    def test_empty_member_and_interface(self):
+        d = diag.parse_proxy_log("C2: -> org.a.B call .Ping at /\n*DENIED* (ping)\n")
+        self.assertEqual(d[0]["member"], "Ping")
+
+
+# ------------------------------------------------------------------- gate
+
+# pname of each recorded app (nixpkgs), the gate's input with its facts
+RECORDED = {
+    "spotify": "spotify",
+    "steam": "steam",
+    "discord": "discord",
+    "thunderbird": "thunderbird",
+    "bambu-studio": "bambu-studio",
+}
+OWN = ["flatnix-run", "flatnix-mkprofile"]
+
+
+def recorded(app: str):
+    d = gate.parse_dry_run(data(f"dry-run-{app}.txt"))
+    facts = gate.drv_facts(json.loads(data(f"show-{app}.json")))
+    return d, facts
+
+
+class GateTest(unittest.TestCase):
+    def test_parse(self):
+        d = gate.parse_dry_run(data("dry-run-spotify.txt"))
+        self.assertEqual(len(d["build"]), 5)
+        self.assertEqual(len(d["fetch"]), 4)
+        self.assertEqual(d["downloadBytes"], int(11.9 * (1 << 20)))
+        self.assertEqual(d["unpackedBytes"], int(34.1 * (1 << 20)))
+        d = gate.parse_dry_run(data("dry-run-discord.txt"))
+        self.assertEqual(len(d["build"]), 29)
+        self.assertTrue(all(p.endswith(".drv") for p in d["build"]))
+
+    def test_parse_single_and_nothing(self):
+        text = (
+            "this derivation will be built:\n  /nix/store/aaaa-x-1.drv\n"
+            "this path will be fetched (1.0 KiB download, 2.0 KiB unpacked):\n  /nix/store/bbbb-y\n"
+        )
+        d = gate.parse_dry_run(text)
+        self.assertEqual(d["build"], ["/nix/store/aaaa-x-1.drv"])
+        self.assertEqual(d["fetch"], ["/nix/store/bbbb-y"])
+        self.assertEqual(d["unpackedBytes"], 2048)
+        self.assertEqual(gate.parse_dry_run("")["build"], [])
+
+    def test_every_recorded_derivation_has_facts(self):
+        for app in RECORDED:
+            d, facts = recorded(app)
+            for p in d["build"]:
+                self.assertIn(p, facts, f"{app}: {p}")
+
+    def test_facts(self):
+        _, facts = recorded("spotify")
+        by = {f["name"] + ("/fod" if f["fixedOutput"] else ""): f for f in facts.values()}
+        self.assertTrue(by["spotify-1.2.95.453.g0eeebbed-99.snap/fod"]["fixedOutput"])
+        self.assertTrue(by["flatnix-mkprofile-0.1.0"]["noCompiler"])
+        self.assertFalse(by["flatnix-run-0.1.0"]["noCompiler"])
+        # the wrapper: structured attrs, built locally, never substituted
+        wrapper = [f for f in facts.values() if not f["allowSubstitutes"]]
+        self.assertEqual(len(wrapper), 1)
+        self.assertTrue(wrapper[0]["preferLocalBuild"])
+
+    def test_repack_rule_on_recorded_dry_runs(self):
+        verdicts = {}
+        for app, pname in RECORDED.items():
+            d, facts = recorded(app)
+            verdicts[app] = gate.judge(d["build"], facts, pname, "repack", OWN)
+        # unfree binaries repacked from the vendor's download: allowed
+        self.assertEqual(verdicts["spotify"], (True, None, ["spotify-1.2.95.453.g0eeebbed"]))
+        self.assertEqual(verdicts["steam"], (True, None, ["steam-unwrapped-1.0.0.87"]))
+        self.assertEqual(verdicts["discord"], (True, None, ["discord-unwrapped-1.0.171"]))
+        # everything but the wrappers comes from the binary cache
+        self.assertEqual(verdicts["thunderbird"], (True, None, []))
+        # a library would be compiled: skipped
+        ok, why, left = verdicts["bambu-studio"]
+        self.assertFalse(ok)
+        self.assertEqual(why, "would build wxwidgets-3.1.7")
+        self.assertIn("bambu-studio-02.08.00.50", left)
+
+    def test_none_and_all(self):
+        d, facts = recorded("spotify")
+        ok, why, _ = gate.judge(d["build"], facts, "spotify", "none", OWN)
+        self.assertFalse(ok)
+        self.assertEqual(why, "would build spotify-1.2.95.453.g0eeebbed")
+        d, facts = recorded("thunderbird")
+        self.assertTrue(gate.judge(d["build"], facts, "thunderbird", "none", OWN)[0])
+        d, facts = recorded("bambu-studio")
+        self.assertTrue(gate.judge(d["build"], facts, "bambu-studio", "all", OWN)[0])
+
+    def test_own_packages_count_without_the_list(self):
+        # flatnix's own packages come from Cachix; without the list they count
+        d, facts = recorded("spotify")
+        ok, _why, left = gate.judge(d["build"], facts, "spotify", "repack", [])
+        self.assertFalse(ok)
+        self.assertIn("flatnix-run-0.1.0", left)
+
+    def test_big_parallel(self):
+        facts = {
+            "/nix/store/a-thunderbird-unwrapped-146.0.drv": {
+                "name": "thunderbird-unwrapped-146.0",
+                "requiredSystemFeatures": ["big-parallel"],
+            },
+            "/nix/store/b-thunderbird-146.0.drv": {"name": "thunderbird-146.0"},
+        }
+        ok, why, _left = gate.judge(list(facts), facts, "thunderbird", "repack", [])
+        self.assertFalse(ok)
+        self.assertEqual(why, "would build thunderbird-unwrapped-146.0 (big-parallel)")
+
+    def test_target_never_counts(self):
+        facts = {"/nix/store/a-x-1.drv": {"name": "x-1"}}
+        self.assertTrue(
+            gate.judge(["/nix/store/a-x-1.drv"], facts, "y", "none", [], "/nix/store/a-x-1.drv")[0]
+        )
+
+    def test_drv_name(self):
+        self.assertEqual(gate.drv_name("/nix/store/abc-vlc-3.0.24.drv"), "vlc-3.0.24")
+
+
+# ----------------------------------------------------------------- shards
+
+
+class ShardTest(unittest.TestCase):
+    def test_balanced_and_complete(self):
+        apps = [{"appId": f"a{i}", "estimateS": 10 + i, "runtime": "x"} for i in range(20)]
+        out = shards.pack(apps, 4)
+        self.assertEqual(sorted(sum(out, [])), sorted(a["appId"] for a in apps))
+        loads = [sum(10 + int(a[1:]) for a in s) for s in out]
+        self.assertLess(max(loads) - min(loads), 30)
+
+    def test_deterministic(self):
+        apps = [{"appId": f"a{i}", "estimateS": 45} for i in range(9)]
+        self.assertEqual(shards.pack(apps, 3), shards.pack(list(reversed(apps)), 3))
+
+    def test_disk_cap(self):
+        g = shards.GIB
+        apps = [{"appId": f"a{i}", "estimateS": 45, "unpackedBytes": 8 * g} for i in range(4)]
+        out = shards.pack(apps, 2, cap_bytes=14 * g)
+        self.assertTrue(all(len(s) == 2 for s in out))
+        # one app over the cap still gets a shard
+        out = shards.pack([{"appId": "huge", "unpackedBytes": 20 * g}], 2, cap_bytes=14 * g)
+        self.assertEqual(sum(out, []), ["huge"])
+
+    def test_runtime_grouping(self):
+        apps = [
+            {"appId": "g1", "estimateS": 45, "runtime": "org.gnome.Platform"},
+            {"appId": "k1", "estimateS": 45, "runtime": "org.kde.Platform"},
+            {"appId": "g2", "estimateS": 45, "runtime": "org.gnome.Platform"},
+            {"appId": "k2", "estimateS": 45, "runtime": "org.kde.Platform"},
+        ]
+        out = shards.pack(apps, 2)
+        self.assertIn(sorted(out[0]), (["g1", "g2"], ["k1", "k2"]))
+
+    def test_more_shards_than_apps_and_defaults(self):
+        out = shards.pack([{"appId": "a"}], 3)
+        self.assertEqual(len(out), 3)
+        self.assertEqual(sum(out, []), ["a"])
+        self.assertEqual(shards.pack([], 0), [[]])
+
+
+# ------------------------------------------------------------ diagnostics
+
+
+class ViewOwnerTest(unittest.TestCase):
+    """A window counts only when a process of the launch drew it."""
+
+    U = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/"
+
+    def test_owner(self):
+        self.assertTrue(diag.cgroup_in_launch(self.U + "am-3.service\n", "am-3"))
+        self.assertTrue(
+            diag.cgroup_in_launch(self.U + "app-flatnix-org.example.App-17.scope\n", "am-3")
+        )
+        # a dialog of another program (a keyring prompt), another launch
+        self.assertFalse(diag.cgroup_in_launch(self.U + "dbus.service\n", "am-3"))
+        self.assertFalse(
+            diag.cgroup_in_launch(
+                "0::/user.slice/user-1000.slice/user@1000.service/session.slice/"
+                "gnome-keyring-daemon.service\n",
+                "am-3",
+            )
+        )
+        self.assertFalse(diag.cgroup_in_launch(self.U + "am-33.service\n", "am-3"))
+        self.assertFalse(diag.cgroup_in_launch(self.U + "am-3-control.service\n", "am-3"))
+
+
+class DialogTest(unittest.TestCase):
+    """A window of a generic dialog program (signatures.json) is not the
+    app's own window: an error dialog is no proof that the app runs."""
+
+    def programs(self):
+        return diag.dialog_programs(common.load_json(os.path.join(HERE, "signatures.json")))
+
+    def test_dialog_program(self):
+        p = self.programs()
+        self.assertEqual(diag.dialog_program({"appId": "zenity"}, p), "zenity")
+        self.assertEqual(diag.dialog_program({"appId": None, "class": "Yad"}, p), "yad")
+        self.assertEqual(diag.dialog_program({"appId": "org.kde.kdialog"}, p), "kdialog")
+        self.assertEqual(diag.dialog_program({"class": "Xmessage"}, p), "xmessage")
+        self.assertIsNone(diag.dialog_program({"appId": "org.gnome.Zenity-like"}, p))
+        self.assertIsNone(diag.dialog_program({"appId": "steam", "class": None}, p))
+        self.assertIsNone(diag.dialog_program({}, p))
+
+
+class ExitedProcessTest(unittest.TestCase):
+    """A process that exits while appcheck.py reads it: nothing to judge,
+    never a process outside the sandbox. A live one is always judged."""
+
+    ZOMBIE = "Name:\tfile-tga\nState:\tZ (zombie)\nThreads:\t1\nSeccomp:\t2\n"
+    # a main thread that called pthread_exit while other threads run
+    ZOMBIE_LEADER = "Name:\tgimp\nState:\tZ (zombie)\nThreads:\t3\nSeccomp:\t0\n"
+    RUNNING = "Name:\tgimp\nState:\tS (sleeping)\nThreads:\t1\nSeccomp:\t0\n"
+
+    def test_gone(self):
+        import appcheck
+
+        self.assertTrue(appcheck.gone(self.ZOMBIE, "/nix/store/x/bin/file-tga", "/"))
+        # exited between /proc/<pid>/status and its root and exe
+        self.assertTrue(appcheck.gone(self.RUNNING, None, None))
+        # a live process is judged, whichever of the two can be read
+        self.assertFalse(appcheck.gone(self.RUNNING, "/nix/store/x/bin/gimp", "/"))
+        self.assertFalse(appcheck.gone(self.RUNNING, None, "/"))
+        self.assertFalse(appcheck.gone(self.RUNNING, "/nix/store/x/bin/gimp", None))
+        # a zombie thread-group leader with live threads is not gone
+        self.assertFalse(appcheck.gone(self.ZOMBIE_LEADER, None, None))
+
+    def inspect(self, status, links, tasks=()):
+        """appcheck.inspect(42) with /proc faked: `status` is
+        /proc/42/status, `links` maps the symlinks that can be read
+        (anything else raises ENOENT), no .flatpak-info anywhere."""
+        import argparse
+        import errno
+        from unittest import mock
+
+        import appcheck
+
+        def read(path, mode="r"):
+            return status if path == "/proc/42/status" else None
+
+        def readlink(path):
+            if path in links:
+                return links[path]
+            raise FileNotFoundError(errno.ENOENT, "gone", path)
+
+        def listdir(path):
+            if path == "/proc/42/task":
+                return [str(t) for t in tasks]
+            raise FileNotFoundError(errno.ENOENT, "gone", path)
+
+        args = argparse.Namespace(home="/home/u", canary=[])
+        with (
+            mock.patch.object(appcheck, "read", read),
+            mock.patch.object(appcheck.os, "readlink", readlink),
+            mock.patch.object(appcheck.os, "listdir", listdir),
+        ):
+            return appcheck.inspect(42, args, set())
+
+    def test_inspect_exited_during_read(self):
+        # status read, then the process exits: root and exe are gone
+        self.assertIsNone(self.inspect(self.RUNNING, {}, tasks=[42]))
+
+    def test_inspect_live_unsandboxed_exe_unreadable(self):
+        # its root can be read, its executable not: judged, outside
+        p = self.inspect(self.RUNNING, {"/proc/42/root": "/"}, tasks=[42])
+        self.assertIsNotNone(p)
+        self.assertFalse(p["sandboxed"])
+        self.assertIsNone(p["exe"])
+
+    def test_inspect_zombie_leader_live_thread(self):
+        # the leader's root and exe are gone, a live thread's are not
+        p = self.inspect(
+            self.ZOMBIE_LEADER,
+            {"/proc/42/task/43/root": "/", "/proc/42/task/43/exe": "/nix/store/x/bin/gimp"},
+            tasks=[42, 43, 44],
+        )
+        self.assertIsNotNone(p)
+        self.assertFalse(p["sandboxed"])
+        self.assertEqual(p["exe"], "/nix/store/x/bin/gimp")
+
+
+class PixelTest(unittest.TestCase):
+    def test_pixels(self):
+        blank = diag.pixel_stats(ppm(40, 30, lambda x, y: (0x33, 0x66, 0x99)))
+        self.assertTrue(blank["blank"])
+        self.assertEqual(blank["dominant"], "#336699")
+        busy = diag.pixel_stats(ppm(40, 30, lambda x, y: (x * 6, y * 8, 128)))
+        self.assertFalse(busy["blank"])
+        self.assertGreaterEqual(busy["distinctColours"], 8)
+        # a few other colours on more than 99 % of one: still blank
+        few = diag.pixel_stats(
+            ppm(200, 200, lambda x, y: (x, y, 0) if x < 2 and y < 2 else (1, 1, 1)), step=1
+        )
+        self.assertTrue(few["blank"])
+        # 99.5 % of one colour is blank; so are a handful of colours
+        edge = diag.pixel_stats(
+            ppm(200, 100, lambda x, y: (x, 0, 0) if x < 100 and y == 0 else (1, 1, 1)), step=1
+        )
+        self.assertAlmostEqual(edge["dominantShare"], 0.995)
+        self.assertTrue(edge["blank"])
+        stripes = diag.pixel_stats(ppm(70, 10, lambda x, y: (x // 10 * 30, 0, 0)), step=1)
+        self.assertEqual(stripes["distinctColours"], 7)
+        self.assertTrue(stripes["blank"])
+
+    def test_not_ppm(self):
+        with self.assertRaises(ValueError):
+            diag.read_ppm(b"P3\n1 1\n255\n0 0 0\n")
+
+
+class GrantTest(unittest.TestCase):
+    def test_grants(self):
+        self.assertEqual(diag.grant_covers(".ssh/id_canary", ["host"]), "host")
+        self.assertEqual(diag.grant_covers("canary-top", ["home:ro"]), "home:ro")
+        self.assertEqual(
+            diag.grant_covers("Documents/canary.txt", ["xdg-documents"]), "xdg-documents"
+        )
+        self.assertEqual(diag.grant_covers("Documents/canary.txt", ["~/Documents"]), "~/Documents")
+        self.assertIsNone(
+            diag.grant_covers(".ssh/id_canary", ["xdg-documents", "host-os", "xdg-run/gvfs"])
+        )
+        self.assertIsNone(diag.grant_covers("Documents/canary.txt", ["!home", "~/Doc"]))
+        self.assertIsNone(diag.grant_covers("canary-top", ["host-etc", "xdg-config/app"]))
+
+
+class FlathubDiffTest(unittest.TestCase):
+    def test_recorded_tool_output(self):
+        # flatnix-permissions-diff --json between gnome-calculator's Flathub
+        # entry and its profile wrapped with --socket=pulseaudio and
+        # --unshare=network (testdata/README.md)
+        out = diag.flathub_diff(json.loads(data("permissions-diff.json")))
+        self.assertEqual(
+            out,
+            {
+                "wider": ["+ sockets=pulseaudio"],
+                "narrower": ["- shared=network"],
+                "other": ["+ dconf.migrate-path=/org/gnome/calculator/"],
+            },
+        )
+
+    def test_x11_policy_is_narrower(self):
+        tool = [
+            {
+                "app": "org.example.App",
+                "status": "widened-and-narrowed",
+                "changes": [
+                    {"direction": "widen", "change": "+ sockets=fallback-x11"},
+                    {"direction": "narrow", "change": "- sockets=x11"},
+                    {"direction": "other", "change": "~ environment X: a -> b"},
+                ],
+            }
+        ]
+        out = diag.flathub_diff(tool)
+        self.assertEqual(out["wider"], [])
+        self.assertEqual(out["narrower"], ["- sockets=x11 (now sockets=fallback-x11)"])
+        self.assertEqual(out["other"], ["~ environment X: a -> b"])
+        # fallback-x11 added without x11 taken away is a real widening
+        tool[0]["changes"] = tool[0]["changes"][:1]
+        self.assertEqual(diag.flathub_diff(tool)["wider"], ["+ sockets=fallback-x11"])
+
+    def test_no_change(self):
+        self.assertEqual(diag.flathub_diff([]), {"wider": [], "narrower": [], "other": []})
+
+
+# ---------------------------------------------------------- profile check
+
+
+def fake_wrapper(root: str, app_id: str, source: str = "flathub", fs=None, eol=None) -> str:
+    w = os.path.join(root, "wrapper")
+    for d in ("nix-support", "share/flatnix", "share/applications", "bin"):
+        os.makedirs(os.path.join(w, d))
+    prof = os.path.join(w, "share", "flatnix", f"{app_id}.profile.json")
+    with open(prof, "w") as f:
+        json.dump(
+            {
+                "appId": app_id,
+                "match": {"source": source, "method": "metainfo", "dbGenerated": "2026-12-14"},
+                "permissions": {
+                    "context": {
+                        "sockets": ["wayland"],
+                        "shared": ["network"],
+                        "filesystems": fs or [],
+                    },
+                    "sessionBus": {},
+                },
+                "command": {"default": ["/nix/store/x-app-1/bin/app"]},
+            },
+            f,
+        )
+    with open(os.path.join(w, "nix-support", "flatnix-manifest.json"), "w") as f:
+        json.dump(
+            {
+                "decision": "wrapped",
+                "groups": [
+                    {
+                        "appId": app_id,
+                        "profile": f"share/flatnix/{app_id}.profile.json",
+                        "desktopFiles": [f"{app_id}.desktop"],
+                        "bins": ["app"],
+                        "eol": eol,
+                    }
+                ],
+            },
+            f,
+        )
+    with open(os.path.join(w, "share", "applications", f"{app_id}.desktop"), "w") as f:
+        f.write(
+            "[Desktop Entry]\nType=Application\nName=App\n"
+            f"Exec=/nix/store/r-flatnix-run/bin/flatnix-run --profile {prof} --file-forwarding "
+            "-- /nix/store/x-app-1/bin/app --new-window @@u %U @@\n"
+        )
+    return w
+
+
+class FakeTools:
+    """flatnix-run --check-profile and flatnix-permissions-diff, recorded."""
+
+    def __init__(self, check_rc=0, diff=None, app_id="org.example.App"):
+        self.app_id = app_id
+        self.calls: list[list[str]] = []
+        self.check_rc = check_rc
+        self.diff = diff if diff is not None else []
+
+    def __call__(self, argv):
+        self.calls.append(argv)
+        tool = os.path.basename(argv[0])
+        if tool == "flatnix-run":
+            return self.check_rc, "" if self.check_rc == 0 else "bad seccomp"
+        if tool == "flatnix-permissions-diff" and argv[1] == "--write-manifest":
+            with open(argv[argv.index("--roots") + 1]) as f:
+                roots = f.read().split()
+            app = {
+                "appId": self.app_id,
+                "source": "flathub",
+                "permissions": {"context": {"sockets": ["wayland"]}},
+                "options": {"x11": "wayland-preferred"},
+                "flathub": {"context": {"sockets": ["wayland", "x11"]}},
+            }
+            self.manifest_roots = roots
+            with open(argv[2], "w") as f:
+                json.dump(
+                    {
+                        "kind": "flatnix-permissions",
+                        "schemaVersion": 1,
+                        "apps": {self.app_id: app},
+                    },
+                    f,
+                )
+            return 0, ""
+        if tool == "flatnix-permissions-diff" and argv[1] == "--json":
+            self.old = common.load_json(argv[2])
+            self.new = common.load_json(argv[3])
+            return 0, json.dumps(self.diff)
+        return 127, f"unexpected {argv}"
+
+
+class ProfileCheckTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def job(self, w, app_id="org.example.App", hints=None, tools=None):
+        res = R.new({"appId": app_id})
+        tools = tools or FakeTools()
+        job = prepare.job_app(
+            {"appId": app_id, "hints": hints or {}}, w, "/db.json", res, run=tools
+        )
+        return job, res, tools
+
+    def test_ok(self):
+        w = fake_wrapper(self.tmp.name, "org.example.App")
+        narrow = [
+            {
+                "app": "org.example.App",
+                "changes": [{"direction": "narrow", "change": "- sockets=x11"}],
+            }
+        ]
+        job, res, tools = self.job(w, hints={"args": ["--x"]}, tools=FakeTools(diff=narrow))
+        self.assertIsNotNone(job)
+        self.assertEqual(tools.calls[0][1:3], ["--check-profile", tools.calls[0][2]])
+        self.assertTrue(tools.calls[0][2].endswith("org.example.App.profile.json"))
+        self.assertEqual(job["command"][-3:], ["/nix/store/x-app-1/bin/app", "--new-window", "--x"])
+        self.assertNotIn("--file-forwarding", job["command"])
+        self.assertNotIn("@@u", job["command"])
+        self.assertEqual(job["control"], ["/nix/store/x-app-1/bin/app", "--new-window", "--x"])
+        self.assertEqual(job["appRoot"], "/nix/store/x-app-1")
+        self.assertEqual(job["windowTimeout"], common.WINDOW_TIMEOUT_S)
+        self.assertTrue(job["network"])
+        self.assertEqual(res["profile"]["diffVsFlathub"]["narrower"], ["- sockets=x11"])
+        self.assertEqual(res["warnings"], [])
+        # P4 ran the real tool on the wrapper, against its Flathub entry
+        self.assertEqual(tools.manifest_roots, [w])
+        self.assertIn("--db", tools.calls[1])
+        self.assertEqual(tools.calls[1][tools.calls[1].index("--db") + 1], "/db.json")
+        self.assertEqual(
+            tools.old["apps"]["org.example.App"]["permissions"],
+            {"context": {"sockets": ["wayland", "x11"]}},
+        )
+        self.assertEqual(
+            tools.old["apps"]["org.example.App"]["options"],
+            tools.new["apps"]["org.example.App"]["options"],
+        )
+        self.assertTrue(all(c[0].startswith("/nix/store/r-flatnix-run/bin/") for c in tools.calls))
+
+    def test_wider_than_flathub_warns(self):
+        w = fake_wrapper(self.tmp.name, "org.example.App")
+        wide = [
+            {
+                "app": "org.example.App",
+                "changes": [{"direction": "widen", "change": "+ filesystems=home"}],
+            }
+        ]
+        _, res, _ = self.job(w, tools=FakeTools(diff=wide))
+        self.assertEqual(res["warnings"][0]["kind"], "wider-than-flathub")
+        self.assertEqual(res["warnings"][0]["sample"], "+ filesystems=home")
+
+    def test_mapping_failure(self):
+        w = fake_wrapper(self.tmp.name, "org.example.Other", source="synthesized")
+        job, res, _ = self.job(w)
+        self.assertIsNone(job)
+        self.assertEqual(res["category"], "mapping")
+        self.assertIn("matched org.example.Other via metainfo", res["reasons"][0])
+
+    def test_kept_old_id_of_a_renamed_app_is_tested_under_that_id(self):
+        # the package ships the ID Flathub later renamed (eolRebase) and
+        # flatnix keeps it (docs/updates.md 3): the app runs under the old
+        # ID; the matrix tests it under that ID with a warning, not a
+        # mapping failure
+        old = "com.example.Old"
+        w = fake_wrapper(self.tmp.name, old, eol={"message": None, "rebasedTo": "org.example.App"})
+        job, res, tools = self.job(w, tools=FakeTools(app_id=old))
+        self.assertIsNotNone(job, res["reasons"])
+        self.assertEqual(res["status"], None)
+        self.assertEqual(job["sandboxAppId"], old)
+        self.assertEqual(res["warnings"][0]["kind"], "old-app-id")
+        self.assertIn(old, res["warnings"][0]["sample"])
+        self.assertIn(old, tools.old["apps"])
+        # another ID that Flathub did not rebase to this app stays a failure
+        w2 = fake_wrapper(
+            os.path.join(self.tmp.name, "b"), old, eol={"message": None, "rebasedTo": "x.y.Z"}
+        )
+        job, res, _ = self.job(w2, tools=FakeTools(app_id=old))
+        self.assertIsNone(job)
+        self.assertEqual(res["category"], "mapping")
+
+    def test_profile_failures(self):
+        w = fake_wrapper(self.tmp.name, "org.example.App")
+        job, res, _ = self.job(w, tools=FakeTools(check_rc=1))
+        self.assertIsNone(job)
+        self.assertEqual(res["category"], "profile")
+        self.assertIn("--check-profile", res["reasons"][0])
+        job, res, _ = self.job(self.tmp.name)
+        self.assertIsNone(job)
+        self.assertEqual(res["category"], "profile")
+        self.assertIn("no flatnix manifest", res["reasons"][0])
+
+    def test_hints(self):
+        w = fake_wrapper(self.tmp.name, "org.example.App")
+        job, _, _ = self.job(w, hints={"windowTimeout": 500, "aliveSeconds": 3})
+        self.assertEqual(job["windowTimeout"], common.WINDOW_TIMEOUT_MAX_S)
+        self.assertEqual(job["aliveSeconds"], 3)
+
+    def test_fhs_control_runs_the_package_launcher(self):
+        # FHS mode: the sandbox runs the launcher's init script from the
+        # package's `launchers` derivation, which only works inside the FHS
+        # root. The control run (the app without flatnix) runs what the
+        # package itself runs: that launcher's bubblewrap script (its
+        # `path` in launchers.json).
+        w = fake_wrapper(self.tmp.name, "org.example.App")
+        lroot = os.path.join(self.tmp.name, "launchers")
+        init = os.path.join(lroot, "bin", "app")
+        os.makedirs(os.path.dirname(init))
+        with open(init, "w") as f:
+            f.write("#!/bin/sh\n")
+        bwrap = "/nix/store/y-app-bwrap"
+        with open(os.path.join(lroot, "launchers.json"), "w") as f:
+            json.dump(
+                {
+                    "errors": [],
+                    "launchers": [
+                        {"path": "/nix/store/z-other-bwrap", "init": init + "-1"},
+                        {"path": bwrap, "init": init, "entries": ["bin/app"]},
+                    ],
+                },
+                f,
+            )
+        desk = os.path.join(w, "share", "applications", "org.example.App.desktop")
+        with open(desk) as f:
+            text = f.read().replace("/nix/store/x-app-1/bin/app", init)
+        with open(desk, "w") as f:
+            f.write(text)
+        job, res, _ = self.job(w, hints={"args": ["--x"]})
+        self.assertIsNotNone(job, res["reasons"])
+        self.assertEqual(job["command"][-3:], [init, "--new-window", "--x"])
+        self.assertEqual(job["control"], [bwrap, "--new-window", "--x"])
+        self.assertEqual(job["appRoot"], bwrap)
+        # behind an `env` prefix too
+        with open(desk, "w") as f:
+            f.write(text.replace(f"-- {init}", f"-- env A=1 {init}"))
+        job, res, _ = self.job(w)
+        self.assertEqual(job["control"], ["env", "A=1", bwrap, "--new-window"])
+        # a program that is not one of the launchers stays as it is
+        with open(desk, "w") as f:
+            f.write(text.replace(f"-- {init}", f"-- {lroot}/bin/other"))
+        job, res, _ = self.job(w)
+        self.assertEqual(job["control"], [f"{lroot}/bin/other", "--new-window"])
+
+    def test_exec_argv(self):
+        self.assertEqual(profilecheck.exec_argv("app %U --a=%%b"), ["app", "--a=%b"])
+        self.assertEqual(profilecheck.exec_argv("app @@ %f @@ -n"), ["app", "-n"])
+
+
+# ---------------------------------------------------------------- sandbox
+
+
+class SandboxTest(unittest.TestCase):
+    def proc(self, **kw):
+        p = {
+            "pid": 10,
+            "comm": "app",
+            "exe": "/nix/store/x-app-1/bin/app",
+            "sandboxed": True,
+            "flatpakInfoAppId": "org.example.App",
+            "status": {
+                "Seccomp": "2",
+                "Seccomp_filters": "1",
+                "NoNewPrivs": "1",
+                "CapEff": "0000000000000000",
+            },
+            "ns": {"user": "u2", "mnt": "m2", "pid": "p2", "net": "n1"},
+            "bus": {"address": "unix:path=/run/flatpak/bus", "inside": "1:2"},
+            "wayland": {"display": "wayland-0", "inside": "1:5", "securityContext": True},
+            "x11": False,
+            "canaries": {
+                ".ssh/id_canary": False,
+                "Documents/canary.txt": False,
+                "canary-top": False,
+            },
+        }
+        p.update(kw)
+        return p
+
+    def report(self, *procs):
+        proxy = self.proc(pid=11, comm="xdg-dbus-proxy")
+        return {
+            "procs": [
+                *procs,
+                proxy,
+                {
+                    "pid": 9,
+                    "comm": "flatnix-run",
+                    "sandboxed": False,
+                    "exe": "/nix/store/r/bin/flatnix-run",
+                },
+            ],
+            "ref": {"ns": {"user": "u1", "mnt": "m1", "pid": "p1", "net": "n1"}},
+            "hostBus": "1:1",
+            "hostWayland": "1:4",
+        }
+
+    def test_clean(self):
+        found, fails, warns = sandbox.evaluate(
+            self.report(self.proc()), "org.example.App", [], True, "/nix/store/x-app-1", 10
+        )
+        self.assertEqual(fails, [])
+        self.assertEqual(warns, [])
+        self.assertEqual(found["namespaces"]["net"], "shared")
+        self.assertTrue(found["dbus"]["realBusHidden"])
+
+    def test_violations(self):
+        bad = self.proc(
+            status={"Seccomp": "0", "NoNewPrivs": "0", "CapEff": "000001ffffffffff"},
+            canaries={".ssh/id_canary": True, "Documents/canary.txt": True, "canary-top": False},
+            bus={"address": "unix:path=/run/user/1000/bus", "inside": "1:1"},
+            wayland={"display": "wayland-1", "inside": "1:4", "securityContext": False},
+            flatpakInfoAppId="org.other.App",
+            ns={"user": "u1", "mnt": "m1", "pid": "p1", "net": "n1"},
+        )
+        _found, fails, warns = sandbox.evaluate(
+            self.report(bad), "org.example.App", ["xdg-documents"], False, None, None
+        )
+        text = "\n".join(fails)
+        for want in (
+            "/.flatpak-info",
+            "Seccomp 0",
+            "NoNewPrivs 0",
+            "CapEff 000001ffffffffff",
+            "shares the host's user namespace",
+            "shares the host's mnt namespace",
+            "shares the host's pid namespace",
+            "network namespace",
+            "~/.ssh/id_canary",
+            "host's own bus",
+            "compositor's own Wayland",
+        ):
+            self.assertIn(want, text)
+        self.assertEqual(warns[0]["kind"], "broad-grant")
+
+    def test_each_restriction_on_every_process(self):
+        # X1 and X2 hold for every process of the app, not only the
+        # inspected one; each field of X2 on its own is a FAIL
+        base = self.proc()["status"]
+        for field, value, want in (
+            ("Seccomp", "0", "Seccomp 0"),
+            ("Seccomp_filters", "0", "no seccomp filter"),
+            ("NoNewPrivs", "0", "NoNewPrivs 0"),
+            ("CapEff", "0000000000000400", "CapEff 0000000000000400"),
+        ):
+            child = self.proc(pid=20, comm="child", status={**base, field: value})
+            _, fails, _ = sandbox.evaluate(
+                self.report(self.proc(), child), "org.example.App", [], True, None, 10
+            )
+            self.assertEqual(len(fails), 1, field)
+            self.assertIn(f"child (20): {want}", fails[0])
+        other = self.proc(pid=20, comm="child", flatpakInfoAppId="org.other.App")
+        _, fails, _ = sandbox.evaluate(
+            self.report(self.proc(), other), "org.example.App", [], True, None, 10
+        )
+        self.assertEqual(fails, ["/.flatpak-info names org.other.App, not org.example.App"])
+
+    def test_session_bus_without_proxy(self):
+        report = self.report(self.proc())
+        report["procs"] = [p for p in report["procs"] if p["comm"] != "xdg-dbus-proxy"]
+        _, fails, _ = sandbox.evaluate(report, "org.example.App", [], True, None, 10)
+        self.assertEqual(fails, ["a session bus without an xdg-dbus-proxy"])
+
+    def test_bus_and_wayland_of_another_process_when_unreadable(self):
+        # a process that rewrote its environment (Chromium's process title)
+        # has no readable bus address or WAYLAND_DISPLAY: X5 and X6 use
+        # another process of the app, and say so when none has them
+        blind = self.proc(bus={"address": None, "inside": None}, wayland=None)
+        raw = self.proc(
+            pid=20,
+            comm="helper",
+            wayland={"display": "wayland-1", "inside": "1:4", "securityContext": False},
+        )
+        found, fails, _ = sandbox.evaluate(
+            self.report(blind, raw), "org.example.App", [], True, None, 10
+        )
+        self.assertEqual(fails, ["connected to the compositor's own Wayland socket"])
+        self.assertEqual(found["wayland"]["pid"], 20)
+        found, fails, _ = sandbox.evaluate(
+            self.report(blind), "org.example.App", [], True, None, 10
+        )
+        self.assertEqual(fails, [])
+        self.assertEqual(found["unverified"], ["dbus", "wayland"])
+        found, _, _ = sandbox.evaluate(
+            self.report(self.proc()), "org.example.App", [], True, None, 10
+        )
+        self.assertNotIn("unverified", found)
+
+    def test_window_of_an_unsandboxed_process(self):
+        # the PID of a Wayland view comes from its socket: a window drawn by
+        # a live process outside the sandbox is a FAIL, whatever its exe
+        host = {
+            "pid": 20,
+            "comm": "electron",
+            "sandboxed": False,
+            "exe": "/nix/store/e-electron/bin/electron",
+            "status": {"State": "S (sleeping)"},
+            "ns": {"user": "u1", "mnt": "m1", "pid": "p1", "net": "n1"},
+        }
+        _, fails, _ = sandbox.evaluate(
+            self.report(self.proc(), host), "org.example.App", [], True, "/nix/store/x-app-1", 20
+        )
+        self.assertEqual(
+            fails,
+            [
+                "the window's process runs outside the sandbox: electron (20) "
+                "/nix/store/e-electron/bin/electron"
+            ],
+        )
+        # an exited child (a zombie) is not running anywhere
+        zombie = {**host, "status": {"State": "Z (zombie)"}, "exe": None}
+        _, fails, warns = sandbox.evaluate(
+            self.report(self.proc(), zombie), "org.example.App", [], True, "/nix/store/x-app-1", 10
+        )
+        self.assertEqual((fails, warns), ([], []))
+
+    def test_raw_wayland_socket(self):
+        raw = self.proc(wayland={"display": "wayland-1", "inside": "1:9", "securityContext": False})
+        _, fails, _ = sandbox.evaluate(self.report(raw), "org.example.App", [], True, None, None)
+        self.assertEqual(fails, ["the Wayland socket is not a security-context socket"])
+
+    def test_the_scope_not_the_window_pid(self):
+        # an X11 window reports a PID from inside the sandbox's PID namespace;
+        # the inspected process is then the scope's first sandboxed one
+        found, fails, _ = sandbox.evaluate(
+            self.report(self.proc(pid=42)), "org.example.App", [], True, None, 2
+        )
+        self.assertEqual(fails, [])
+        self.assertEqual(found["inspected"]["pid"], 42)
+
+    def test_outside(self):
+        out = {"pid": 12, "comm": "app", "sandboxed": False, "exe": "/nix/store/x-app-1/bin/app"}
+        _, fails, _ = sandbox.evaluate(
+            self.report(self.proc(), out), "org.example.App", [], True, "/nix/store/x-app-1", None
+        )
+        self.assertTrue(any("outside the sandbox" in f for f in fails))
+        _, fails, _ = sandbox.evaluate(self.report(), "org.example.App", [], True, None, None)
+        self.assertEqual(fails, ["no process of the app runs in a sandbox"])
+
+    def test_flatnix_spawn_is_part_of_the_launcher(self):
+        # Spawn's host side (docs/spawn.md) runs outside the sandbox by design
+        spawn = {
+            "pid": 13,
+            "comm": "flatnix-spawn",
+            "sandboxed": False,
+            "exe": "/nix/store/r-flatnix-run-0.1.0/bin/flatnix-spawn",
+        }
+        _, fails, warns = sandbox.evaluate(
+            self.report(self.proc(), spawn), "org.example.App", [], True, "/nix/store/x-app-1", None
+        )
+        self.assertEqual((fails, warns), ([], []))
+        # a program of the app's own package is never excused by its name
+        fake = {**spawn, "exe": "/nix/store/x-app-1/bin/flatnix-spawn"}
+        _, fails, _ = sandbox.evaluate(
+            self.report(self.proc(), fake), "org.example.App", [], True, "/nix/store/x-app-1", None
+        )
+        self.assertTrue(any("outside the sandbox" in f for f in fails))
+
+
+# ---------------------------------------------------------------- verdicts
+
+
+class ResultTest(unittest.TestCase):
+    def test_verdicts(self):
+        r = R.new({"appId": "a"})
+        self.assertEqual(R.finalize(r)["status"], "pass")
+        R.warn(r, "stderr", signature="x")
+        self.assertEqual(R.finalize(r)["status"], "warn")
+        R.fail(r, "window", "no window")
+        R.fail(r, "security", "later")
+        self.assertEqual(R.finalize(r)["status"], "fail")
+        self.assertEqual(r["category"], "window")
+        with self.assertRaises(AssertionError):
+            R.fail(r, "timeout", "not a category")
+        with self.assertRaises(AssertionError):
+            R.warn(r, "mystery")
+
+    def test_retry(self):
+        a = R.new({"appId": "a"})
+        R.fail(a, "window", "slow")
+        R.finalize(a)
+        a["attempts"] = 1
+        b = R.finalize(R.new({"appId": "a"}))
+        b["attempts"] = 1
+        m = R.merge_retry(a, b)
+        self.assertEqual(m["status"], "warn")
+        self.assertTrue(m["flaky"])
+        self.assertEqual(m["attempts"], 2)
+        self.assertEqual(m["firstAttempt"]["category"], "window")
+        c = R.new({"appId": "a"})
+        R.fail(c, "window", "slow again")
+        m = R.merge_retry(a, R.finalize(c))
+        self.assertEqual(m["status"], "fail")
+        self.assertFalse(m["flaky"])
+
+    def test_retry_is_built_on_the_second_attempt(self):
+        a = R.new({"appId": "a"})
+        R.fail(a, "crashed", "its window closed")
+        R.finalize(a)
+        b = R.new({"appId": "a"})
+        R.warn(b, "stderr", signature="gtk-critical")
+        R.finalize(b)
+        m = R.merge_retry(a, b)
+        self.assertEqual([w["kind"] for w in m["warnings"]], ["stderr", "flaky"])
+        self.assertEqual(m["reasons"], [])
+
+    def test_security_fail_stands(self):
+        # a sandbox violation is never retried away: it is not flaky
+        a = R.new({"appId": "a"})
+        R.fail(a, "security", "the app's own program runs outside the sandbox")
+        R.finalize(a)
+        a["attempts"] = 1
+        self.assertFalse(R.wants_retry(a))
+        # and if a retry ran anyway (an ERROR first, a FAIL security
+        # second, or the other way round), the violation stands
+        m = R.merge_retry(a, R.finalize(R.new({"appId": "a"})))
+        self.assertEqual((m["status"], m["category"], m["flaky"]), ("fail", "security", False))
+        self.assertIn("the app's own program runs outside the sandbox", m["reasons"])
+        base = report.merge([res("a", "pass")], {})
+        cur = report.merge([m], {})
+        d = report.compare(base, cur)
+        self.assertEqual(len(d["securityNew"]), 1)
+        self.assertTrue(report.exit_status(d, cur, "never"))
+
+    def test_retry_past_the_deadline_keeps_the_first_attempt(self):
+        # the shard ran out of time before the retry: the first attempt's
+        # FAIL stands, it does not turn into an ERROR
+        a = R.new({"appId": "a"})
+        R.fail(a, "crashed", "its window closed")
+        R.finalize(a)
+        a["attempts"] = 1
+        late = R.error(R.new({"appId": "a"}), f"{R.BUDGET_ERROR}: not started before the deadline")
+        m = R.merge_retry(a, late)
+        self.assertEqual((m["status"], m["category"], m["attempts"]), ("fail", "crashed", 1))
+        self.assertIn("its window closed", m["reasons"])
+        self.assertTrue(any("no retry" in x for x in m["reasons"]))
+        self.assertEqual(minischema.errors(m, schema("result")), [])
+
+    def test_retry_whose_control_runs_disagree_has_no_cause(self):
+        # the app without flatnix failed in one boot and passed in the other:
+        # the control runs cannot tell what the sandboxed failures are from
+        def failed(cause):
+            r = R.new({"appId": "a"})
+            R.fail(r, "launch", "exited before a window: status 139")
+            r["cause"] = cause
+            r["attempts"] = 1
+            return R.finalize(r)
+
+        m = R.merge_retry(failed("environment"), failed("flatnix"))
+        self.assertEqual((m["status"], m["category"], m["cause"]), ("fail", "launch", "unknown"))
+        self.assertTrue(any("control run" in x for x in m["reasons"]))
+        self.assertEqual(minischema.errors(m, schema("result")), [])
+        m = R.merge_retry(failed("flatnix"), failed("flatnix"))
+        self.assertEqual(m["cause"], "flatnix")
+
+    def test_control_run_cause(self):
+        # the app's command without flatnix passed: the sandbox is the
+        # difference; it failed too: the app or the environment
+        self.assertEqual(R.control_cause(True, None), "flatnix")
+        self.assertEqual(R.control_cause(False, "1"), "environment")
+        self.assertEqual(R.control_cause(False, None), "environment")
+        # the command could not be found or run at all outside flatnix (an
+        # FHS app's inner script needs its FHS root): no verdict
+        self.assertEqual(R.control_cause(False, "127"), "unknown")
+        self.assertEqual(R.control_cause(False, "126"), "unknown")
+
+    def test_which_are_retried(self):
+        def r(status, cat=None, reasons=()):
+            x = R.new({"appId": "a"})
+            x.update(status=status, category=cat, reasons=list(reasons))
+            return x
+
+        self.assertTrue(R.wants_retry(r("fail", "window")))
+        self.assertTrue(R.wants_retry(r("error", "infra", ["harness: x"])))
+        self.assertFalse(R.wants_retry(r("fail", "mapping")))
+        self.assertFalse(R.wants_retry(r("fail", "security")))
+        self.assertFalse(R.wants_retry(r("fail", "profile")))
+        self.assertFalse(R.wants_retry(r("error", "infra", ["shard-time-budget: late"])))
+        self.assertFalse(R.wants_retry(r("pass")))
+
+
+def res(app_id, status, category=None, rank=1, **kw):
+    r = R.new({"appId": app_id, "rank": rank})
+    r.update(status=status, category=category, **kw)
+    return r
+
+
+class ReportTest(unittest.TestCase):
+    def test_compare(self):
+        base = report.merge(
+            [
+                res("a", "pass"),
+                res("b", "fail", "window"),
+                res("c", "warn", warnings=[{"kind": "stderr", "signature": "gtk-critical"}]),
+                res("d", "skip", "not-in-binary-cache"),
+                res("e", "pass", times={"launchToWindowMs": 2000}),
+                res("gone", "pass"),
+                res("s", "fail", "security"),
+            ],
+            {"flatnix": "f1", "nixpkgs": "n1"},
+        )
+        cur = report.merge(
+            [
+                res("a", "fail", "crashed", reasons=["exited"]),
+                res("b", "pass"),
+                res("c", "warn", warnings=[{"kind": "stderr", "signature": "qt-fatal"}]),
+                res("d", "fail", "launch"),
+                res("e", "pass", times={"launchToWindowMs": 9000}),
+                res("new", "pass"),
+                res("s", "fail", "security"),
+                res("t", "fail", "security", reasons=["seccomp"]),
+            ],
+            {"flatnix": "f2", "nixpkgs": "n1"},
+        )
+        d = report.compare(base, cur)
+        self.assertEqual([x["appId"] for x in d["regressions"]], ["a", "d"])
+        # a regression names both runs' revisions
+        self.assertEqual(
+            d["regressions"][0]["revisions"], {"before": ["f1", "n1"], "after": ["f2", "n1"]}
+        )
+        self.assertEqual([x["appId"] for x in d["improvements"]], ["b"])
+        self.assertEqual(d["newWarnings"], [{"appId": "c", "kinds": ["stderr:qt-fatal"]}])
+        self.assertEqual([x["appId"] for x in d["slower"]], ["e"])
+        self.assertEqual([x["appId"] for x in d["added"]], ["new", "t"])
+        self.assertEqual([x["appId"] for x in d["removed"]], ["gone"])
+        self.assertEqual(d["securityNew"], [])  # t is new: no baseline to compare with
+        self.assertEqual(report.exit_status(d, cur, "never"), [])
+        self.assertEqual(len(report.exit_status(d, cur, "regression")), 1)
+
+    def test_new_denied_destination_is_a_new_warning(self):
+        base = report.merge(
+            [
+                res(
+                    "a",
+                    "warn",
+                    dbusDenials=[{"dest": "x.Y", "member": "m", "verdict": "denied", "count": 1}],
+                )
+            ],
+            {},
+        )
+        cur = report.merge(
+            [
+                res(
+                    "a",
+                    "warn",
+                    dbusDenials=[
+                        {"dest": "x.Y", "member": "m", "verdict": "denied", "count": 7},
+                        {"dest": "x.Z", "member": "m", "verdict": "hidden", "count": 1},
+                    ],
+                )
+            ],
+            {},
+        )
+        self.assertEqual(
+            report.compare(base, cur)["newWarnings"], [{"appId": "a", "kinds": ["dbus:x.Z"]}]
+        )
+
+    def test_app_no_longer_sandboxed_is_a_regression(self):
+        # an app the last run tested that flatnix now passes through
+        # unsandboxed (an exclude or a passthrough that was not there)
+        base = report.merge(
+            [res("a", "pass"), res("b", "skip", "not-sandboxed"), res("c", "fail", "launch")], {}
+        )
+        cur = report.merge(
+            [
+                res("a", "skip", "not-sandboxed", reasons=["passed through"]),
+                res("b", "skip", "not-sandboxed"),
+                res("c", "skip", "not-sandboxed"),
+            ],
+            {},
+        )
+        d = report.compare(base, cur)
+        self.assertEqual([x["appId"] for x in d["regressions"]], ["a", "c"])
+
+    def test_flaky_and_errors_are_not_regressions(self):
+        base = report.merge([res("a", "pass"), res("b", "pass")], {})
+        cur = report.merge(
+            [
+                res("a", "warn", flaky=True, warnings=[{"kind": "flaky"}]),
+                res("b", "error", "infra"),
+            ],
+            {},
+        )
+        d = report.compare(base, cur)
+        self.assertEqual(d["regressions"], [])
+        self.assertEqual(d["newWarnings"], [])
+
+    def test_failure_without_flatnix_too_is_not_a_regression(self):
+        # the control run without flatnix failed as well: the app or the
+        # test environment, not flatnix; listed, but it does not fail the run
+        base = report.merge([res("a", "warn"), res("b", "pass")], {})
+        cur = report.merge(
+            [
+                res("a", "fail", "window", cause="environment"),
+                res("b", "fail", "window", cause="flatnix"),
+            ],
+            {},
+        )
+        d = report.compare(base, cur)
+        self.assertEqual([r["appId"] for r in d["regressions"]], ["b"])
+        self.assertEqual([r["appId"] for r in d["environment"]], ["a"])
+
+    def test_security_regression_and_errors(self):
+        base = report.merge([res("a", "pass")], {})
+        cur = report.merge([res("a", "fail", "security", reasons=["seccomp"])], {})
+        d = report.compare(base, cur)
+        self.assertEqual(len(d["securityNew"]), 1)
+        self.assertIn("security", report.exit_status(d, cur, "never")[0])
+        many = report.merge(
+            [res(str(i), "error", "infra") for i in range(3)] + [res("x", "pass")], {}
+        )
+        self.assertIn("ERROR", report.exit_status(report.compare(None, many), many, "never")[0])
+
+    def test_merge_keeps_the_later_attempt_and_ranks(self):
+        doc = report.merge(
+            [
+                res("b", "fail", "window", rank=2),
+                res("a", "pass", rank=5),
+                res("b", "pass", rank=2),
+            ],
+            {},
+        )
+        self.assertEqual(
+            [(r["appId"], r["status"]) for r in doc["apps"]], [("b", "pass"), ("a", "pass")]
+        )
+        self.assertEqual(doc["run"]["counts"]["pass"], 2)
+
+
+# ------------------------------------------------------- Flathub ranking
+
+
+def quiet(fn, *args, **kw):
+    """fn(...) with the command's progress messages swallowed."""
+    with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+        return fn(*args, **kw)
+
+
+def hit(app_id, installs=1000, runtime="org.gnome.Platform/x86_64/49", **kw):
+    return {
+        "app_id": app_id,
+        "name": app_id.rsplit(".", 1)[-1],
+        "installs_last_month": installs,
+        "is_free_license": True,
+        "type": "desktop-application",
+        "runtime": runtime,
+        **kw,
+    }
+
+
+class FlathubTest(unittest.TestCase):
+    def test_pages_and_snapshot(self):
+        calls = []
+
+        def fetch(url):
+            calls.append(url)
+            page = int(url.split("page=")[1].split("&")[0])
+            hits = [hit(f"org.example.App{page}x{i}", 1000 - i) for i in range(100)]
+            return {"hits": hits, "totalHits": 250, "totalPages": 3}
+
+        hits, total = flathub.fetch_popular(150, fetch)
+        self.assertEqual((len(hits), total, len(calls)), (150, 250, 2))
+        self.assertTrue(calls[0].endswith("/collection/popular?page=1&per_page=100"))
+        snap = flathub.snapshot(hits, total, "2026-12-17T00:00:00Z")
+        self.assertEqual([a["rank"] for a in snap["apps"]], list(range(1, 151)))
+        self.assertEqual(snap["apps"][0]["appId"], "org.example.App1x0")
+        self.assertEqual(snap["count"], 150)
+        self.assertEqual(snap["source"], flathub.POPULAR)
+        self.assertEqual(minischema.errors(snap, schema("popular")), [])
+
+    def test_last_page_and_empty_page(self):
+        pages = {1: [hit("a.b.C"), hit("a.b.D")], 2: []}
+        hits, total = flathub.fetch_popular(
+            100, lambda u: {"hits": pages[int(u.split("page=")[1][0])], "totalHits": 2}
+        )
+        self.assertEqual([h["app_id"] for h in hits], ["a.b.C", "a.b.D"])
+        self.assertEqual(total, 2)
+
+    def test_runtime_family(self):
+        self.assertEqual(flathub.runtime_family("org.kde.Platform/x86_64/6.9"), "org.kde.Platform")
+        self.assertEqual(flathub.runtime_family(None), "unknown")
+
+
+# --------------------------------------------------------- the app table
+
+
+class MappingTest(unittest.TestCase):
+    def test_reverse_aliases_plain_name_first(self):
+        rev = mapping.reverse_aliases(
+            {
+                "byPname": {
+                    "firefox-bin": "org.mozilla.firefox",
+                    "firefox": "org.mozilla.firefox",
+                    "firefox-esr": "org.mozilla.firefox",
+                }
+            }
+        )
+        self.assertEqual(rev["org.mozilla.firefox"][0], "firefox")
+
+    def test_guesses(self):
+        self.assertIn("text-editor", mapping.guess_names("org.gnome.TextEditor"))
+        self.assertIn("localsend", mapping.guess_names("org.localsend.localsend_app"))
+        self.assertEqual(mapping.guess_names("org.gnome.Loupe")[0], "loupe")
+
+    def test_propose_order(self):
+        rev = {"org.example.App": ["example-app"]}
+        self.assertEqual(
+            mapping.propose("org.example.App", rev, lambda n: n in ("example-app", "app")),
+            ("example-app", "alias"),
+        )
+        self.assertEqual(
+            mapping.propose("org.example.Thing", rev, lambda n: n == "thing"), ("thing", "guess")
+        )
+        self.assertIsNone(mapping.propose("org.example.None", rev, lambda n: False))
+
+    def test_merge_keeps_curated_and_drops_once(self):
+        pop = {"apps": [{"appId": "a.b.Keep"}, {"appId": "a.b.New"}, {"appId": "a.b.Back"}]}
+        apps = {
+            "schemaVersion": 1,
+            "apps": {
+                "a.b.Keep": {"attr": "keep", "mapping": "curated", "why": "by hand"},
+                "a.b.Gone": {"attr": "gone", "mapping": "alias"},
+                "a.b.Old": {"attr": "old", "mapping": "alias", "dropped": True},
+                "a.b.Back": {"attr": "back", "mapping": "alias", "dropped": True},
+            },
+        }
+        doc, log = mapping.merge_rows(pop, apps, {}, lambda n: n == "new")
+        rows = doc["apps"]
+        self.assertEqual(rows["a.b.Keep"]["mapping"], "curated")
+        self.assertEqual(rows["a.b.New"], {"attr": "new", "mapping": "guess"})
+        self.assertEqual(rows["a.b.Back"], {"attr": "back", "mapping": "alias"})
+        self.assertTrue(rows["a.b.Gone"]["dropped"])
+        self.assertNotIn("a.b.Old", rows)
+        self.assertEqual(list(rows)[:3], ["a.b.Keep", "a.b.New", "a.b.Back"])
+        self.assertTrue(any("removed" in x for x in log))
+        self.assertEqual(minischema.errors(doc, schema("apps")), [])
+
+    def test_unresolved_is_a_skip_to_review(self):
+        doc, _ = mapping.merge_rows({"apps": [{"appId": "a.b.X"}]}, {"apps": {}}, {}, lambda n: 0)
+        self.assertEqual(doc["apps"]["a.b.X"]["skip"], "not-in-nixpkgs")
+        self.assertEqual(minischema.errors(doc, schema("apps")), [])
+
+    def test_lint(self):
+        pop = {"apps": [{"appId": "a.b.C"}, {"appId": "a.b.D"}]}
+        apps = {
+            "apps": {"a.b.C": {"skip": "no-window"}, "x.y.Z": {"attr": "z", "mapping": "alias"}}
+        }
+        errs = mapping.lint_rows(pop, apps)
+        self.assertTrue(any("a skip needs a `why`" in e for e in errs), errs)
+        self.assertTrue(any("x.y.Z: not in popular.json" in e for e in errs), errs)
+        self.assertTrue(any("no row for a.b.D" in e for e in errs), errs)
+
+    def test_checked_in_tables(self):
+        pop = common.load_json(os.path.join(HERE, "popular.json"))
+        apps = common.load_json(os.path.join(HERE, "apps.json"))
+        self.assertEqual(minischema.errors(pop, schema("popular")), [])
+        self.assertEqual(minischema.errors(apps, schema("apps")), [])
+        self.assertEqual(mapping.lint_rows(pop, apps), [])
+        self.assertEqual(pop["count"], len(pop["apps"]))
+        self.assertEqual([a["rank"] for a in pop["apps"]], list(range(1, pop["count"] + 1)))
+        # a row marked `alias` is one lib/data/aliases.json maps to this ID
+        # (by pname, desktop ID or program name)
+        aliases = common.load_json(os.path.join(HERE, "..", "..", "lib", "data", "aliases.json"))
+        aliased = {i for table in aliases.values() for i in table.values()}
+        for app_id, row in apps["apps"].items():
+            if row.get("mapping") == "alias":
+                self.assertIn(app_id, aliased)
+
+
+# ------------------------------------------------------ the host command
+
+
+def recorded_target(app: str) -> str:
+    """The wrapper's own derivation in a recorded dry run (never substituted)."""
+    d, facts = recorded(app)
+    return next(p for p in d["build"] if not facts[p]["allowSubstitutes"])
+
+
+class FakeNix:
+    """The Nix side of scripts/app-matrix: evaluation from a table, dry runs
+    and derivation facts from the recorded ones, builds from a script."""
+
+    def __init__(self, plan=None, builds=None):
+        self.info = {
+            "system": "x86_64-linux",
+            "flatnix": "f00",
+            "nixpkgs": "n00",
+            "flathubDb": "2026-12-14",
+            "ownNames": OWN,
+        }
+        self.plan = plan or {}
+        self.builds = builds or {}
+        self.evaluated: list[list[str]] = []
+        self.built: list[tuple[list[str], str | None]] = []
+        self.dry = {recorded_target(a): a for a in RECORDED}
+
+    def eval_plan(self, flake, ids):
+        self.evaluated.append(list(ids))
+        return self.info, {i: self.plan[i] for i in ids if i in self.plan}
+
+    def eval_info(self, flake):
+        return self.info
+
+    def log(self, drv):
+        return getattr(self, "logs", {}).get(drv, "")
+
+    def dry_run(self, drv):
+        if drv not in self.dry:
+            raise cli.N.NixError(f"error: cannot dry-run {drv}")
+        return data(f"dry-run-{self.dry[drv]}.txt")
+
+    def derivation_show(self, drvs):
+        out = {}
+        for app in RECORDED:
+            out.update(json.loads(data(f"show-{app}.json"))["derivations"])
+        return {"derivations": out}
+
+    def build(self, installables, out_link, timeout, max_jobs=None, fallback=False):
+        self.built.append((list(installables), out_link))
+        for key, value in self.builds.items():
+            if key in installables[0]:
+                return value
+        return 0, [f"/nix/store/fake-{len(self.built)}"], "", 0.5
+
+
+def app_eval(app, free=True, **kw):
+    """An appMatrix.plan entry for one of the recorded apps."""
+    return {
+        "pname": RECORDED.get(app, app),
+        "version": "1",
+        "mainProgram": app,
+        "free": free,
+        "broken": False,
+        "available": True,
+        "outputs": ["out"],
+        "drvPath": f"/nix/store/aaaa-{app}-1.drv",
+        # not `outPath`: builtins.toJSON would turn the whole entry into that string
+        "appOutPath": f"/nix/store/bbbb-{app}-1",
+        "wrapperDrv": recorded_target(app) if app in RECORDED else f"/nix/store/cccc-{app}.drv",
+        **kw,
+    }
+
+
+PLAN_POPULAR = {
+    "schemaVersion": 1,
+    "source": "https://flathub.org/api/v2/collection/popular",
+    "sortedBy": "installs_last_month",
+    "fetchedAt": "2026-12-17T00:00:00Z",
+    "totalHits": 3000,
+    "count": 9,
+    "apps": [
+        {"rank": i + 1, "appId": a, "name": a, "installsLastMonth": 1000 - i, "runtime": rt}
+        for i, (a, rt) in enumerate(
+            [
+                ("com.spotify.Client", "org.freedesktop.Platform/x86_64/25.08"),
+                ("org.mozilla.Thunderbird", "org.freedesktop.Platform/x86_64/25.08"),
+                ("com.bambulab.BambuStudio", "org.gnome.Platform/x86_64/49"),
+                ("org.vinegarhq.Sober", "org.gnome.Platform/x86_64/49"),
+                ("com.example.Unfree", None),
+                ("com.example.Broken", None),
+                ("com.example.Missing", None),
+                ("com.valvesoftware.Steam", None),
+                ("com.visualstudio.code", None),
+            ]
+        )
+    ],
+}
+PLAN_APPS = {
+    "schemaVersion": 1,
+    "apps": {
+        "com.spotify.Client": {"attr": "spotify", "mapping": "alias", "unfree": True},
+        "org.mozilla.Thunderbird": {"attr": "thunderbird", "mapping": "alias"},
+        "com.bambulab.BambuStudio": {"attr": "bambu-studio", "mapping": "alias"},
+        "org.vinegarhq.Sober": {"skip": "not-in-nixpkgs", "why": "no nixpkgs package"},
+        "com.example.Unfree": {"attr": "unfree-app", "mapping": "guess"},
+        "com.example.Broken": {"attr": "broken-app", "mapping": "guess"},
+        "com.example.Missing": {"attr": "missing-app", "mapping": "guess"},
+        "com.valvesoftware.Steam": {
+            "attr": "steam",
+            "mapping": "alias",
+            "unfree": True,
+            "hints": {"windowTimeout": 120},
+            "why": "slow first window",
+        },
+        "com.visualstudio.code": {"attr": "vscode", "mapping": "curated", "why": "by hand"},
+    },
+}
+
+
+def plan_nix():
+    return FakeNix(
+        plan={
+            "com.spotify.Client": app_eval("spotify", free=False),
+            "org.mozilla.Thunderbird": app_eval("thunderbird"),
+            "com.bambulab.BambuStudio": app_eval("bambu-studio"),
+            "com.example.Unfree": app_eval("unfree-app", free=False),
+            "com.example.Broken": app_eval("broken-app", broken=True),
+            "com.example.Missing": {"error": "nixpkgs has no attribute missing-app"},
+            "com.valvesoftware.Steam": app_eval("steam", free=False),
+            # the module's wrap function returns it unchanged (lib/data/excludes.json)
+            "com.visualstudio.code": app_eval(
+                "vscode", wrapped=False, excludedBecause="editor/IDE used as a CLI"
+            ),
+        }
+    )
+
+
+class PlanTest(unittest.TestCase):
+    def plan(self, names=None, shards=2, allow="repack", baseline=None, nx=None):
+        nx = nx or plan_nix()
+        p = quiet(
+            cli.make_plan,
+            popular=PLAN_POPULAR,
+            apps=PLAN_APPS,
+            names=names,
+            n_shards=shards,
+            allow=allow,
+            baseline=baseline,
+            nx=nx,
+            flake=".",
+        )
+        self.assertEqual(minischema.errors(p, schema("plan")), [])
+        return p, nx
+
+    def test_actions_and_skips(self):
+        p, nx = self.plan()
+        by = {a["appId"]: a for a in p["apps"]}
+        self.assertEqual(
+            [a["appId"] for a in p["apps"]], [a["appId"] for a in PLAN_POPULAR["apps"]]
+        )
+        self.assertEqual(by["com.spotify.Client"]["action"], "test")
+        self.assertEqual(by["com.spotify.Client"]["toBuild"], ["spotify-1.2.95.453.g0eeebbed"])
+        self.assertEqual(by["com.spotify.Client"]["outPath"], "/nix/store/bbbb-spotify-1")
+        self.assertEqual(by["org.mozilla.Thunderbird"]["action"], "test")
+        self.assertEqual(by["com.valvesoftware.Steam"]["action"], "test")
+        self.assertEqual(by["com.valvesoftware.Steam"]["hints"], {"windowTimeout": 120})
+        skips = {a["appId"]: a["skip"] for a in p["apps"] if a["action"] == "skip"}
+        self.assertEqual(
+            skips,
+            {
+                "com.bambulab.BambuStudio": "not-in-binary-cache",
+                "org.vinegarhq.Sober": "not-in-nixpkgs",
+                "com.example.Unfree": "unfree-policy",
+                "com.example.Broken": "broken",
+                "com.example.Missing": "attr-error",
+                "com.visualstudio.code": "not-sandboxed",
+            },
+        )
+        self.assertEqual(
+            by["com.visualstudio.code"]["reason"],
+            "flatnix does not sandbox it by default (lib/data/excludes.json): "
+            "editor/IDE used as a CLI",
+        )
+        self.assertEqual(by["com.bambulab.BambuStudio"]["reason"], "would build wxwidgets-3.1.7")
+        self.assertEqual(by["org.vinegarhq.Sober"]["reason"], "no nixpkgs package")
+        # one evaluation for every app with an attribute and no curated skip
+        self.assertEqual(len(nx.evaluated), 1)
+        self.assertNotIn("org.vinegarhq.Sober", nx.evaluated[0])
+        # every tested app in exactly one shard; skipped apps in none
+        tested = sorted(a["appId"] for a in p["apps"] if a["action"] == "test")
+        self.assertEqual(sorted(i for s in p["shards"] for i in s["apps"]), tested)
+        self.assertEqual([s["index"] for s in p["shards"]], [1, 2])
+        self.assertEqual((p["flatnix"], p["nixpkgs"], p["allowBuild"]), ("f00", "n00", "repack"))
+
+    def test_allow_build_none_and_all(self):
+        p, _ = self.plan(allow="none")
+        by = {a["appId"]: a for a in p["apps"]}
+        self.assertEqual(by["com.spotify.Client"]["skip"], "not-in-binary-cache")
+        self.assertEqual(by["org.mozilla.Thunderbird"]["action"], "test")
+        p, _ = self.plan(allow="all")
+        by = {a["appId"]: a for a in p["apps"]}
+        self.assertEqual(by["com.bambulab.BambuStudio"]["action"], "test")
+
+    def test_names_are_ids_or_attributes(self):
+        p, nx = self.plan(names=["spotify", "org.mozilla.Thunderbird"], shards=8)
+        self.assertEqual(
+            [a["appId"] for a in p["apps"]], ["com.spotify.Client", "org.mozilla.Thunderbird"]
+        )
+        self.assertEqual(sorted(nx.evaluated[0]), ["com.spotify.Client", "org.mozilla.Thunderbird"])
+        # empty shards are dropped (two apps of one runtime family: one shard)
+        self.assertEqual([s["apps"] for s in p["shards"]], [sorted(nx.evaluated[0])])
+        with self.assertRaises(SystemExit) as e:
+            self.plan(names=["spotify", "no-such-app"])
+        self.assertIn("no-such-app", str(e.exception))
+
+    def test_baseline_times_and_build_budget_memo(self):
+        base = report.merge(
+            [
+                res("com.spotify.Client", "pass", times={"totalS": 300.0}),
+                res(
+                    "org.mozilla.Thunderbird",
+                    "skip",
+                    "build-budget-exceeded",
+                    budgetDrv="/nix/store/aaaa-thunderbird-1.drv",
+                ),
+            ],
+            {},
+        )
+        p, _ = self.plan(baseline=base)
+        by = {a["appId"]: a for a in p["apps"]}
+        self.assertEqual(by["com.spotify.Client"]["estimateS"], 300.0)
+        self.assertEqual(by["com.valvesoftware.Steam"]["estimateS"], common.DEFAULT_ESTIMATE_S)
+        self.assertEqual(by["org.mozilla.Thunderbird"]["skip"], "build-budget-exceeded")
+        # a new derivation of the same app gets another try
+        nx = plan_nix()
+        nx.plan["org.mozilla.Thunderbird"]["drvPath"] = "/nix/store/dddd-thunderbird-2.drv"
+        p, _ = self.plan(baseline=base, nx=nx)
+        by = {a["appId"]: a for a in p["apps"]}
+        self.assertEqual(by["org.mozilla.Thunderbird"]["action"], "test")
+
+    def test_dry_run_failure_is_attr_error(self):
+        nx = plan_nix()
+        nx.plan["org.mozilla.Thunderbird"]["wrapperDrv"] = "/nix/store/zzzz-unknown.drv"
+        p, _ = self.plan(nx=nx)
+        by = {a["appId"]: a for a in p["apps"]}
+        self.assertEqual(by["org.mozilla.Thunderbird"]["skip"], "attr-error")
+        self.assertIn("dry run failed", by["org.mozilla.Thunderbird"]["reason"])
+
+    def test_cli_plan_writes_the_shard_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pop, apps = os.path.join(tmp, "popular.json"), os.path.join(tmp, "apps.json")
+            common.write_json(pop, PLAN_POPULAR)
+            common.write_json(apps, PLAN_APPS)
+            gho = os.path.join(tmp, "gh-output")
+            out = os.path.join(tmp, "plan.json")
+            argv = ["--popular", pop, "--apps-table", apps, "plan", "--out", out]
+            rc = quiet(cli.main, argv + ["--shards", "3", "--github-output", gho], nx=plan_nix())
+            self.assertEqual(rc, 0)
+            with open(gho) as f:
+                self.assertEqual(f.read(), "shards=[1, 2]\n")  # spotify and thunderbird share one
+            self.assertEqual(minischema.errors(common.load_json(out), schema("plan")), [])
+            # a typo in the shard count cannot start one VM job per app
+            for n in ("0", "17", "80"):
+                with self.assertRaises(SystemExit):
+                    quiet(cli.main, argv + ["--shards", n], nx=plan_nix())
+            # --check: the table's own rules, no evaluation
+            self.assertEqual(quiet(cli.main, argv + ["--check"], nx=None), 0)
+            bad = copy.deepcopy(PLAN_APPS)
+            del bad["apps"]["com.example.Broken"]
+            common.write_json(apps, bad)
+            self.assertEqual(quiet(cli.main, argv + ["--check"], nx=None), 1)
+
+
+class RealiseTest(unittest.TestCase):
+    """The host side of a run for one app: B1 realise, B2 wrap, P1-P4."""
+
+    APP = {
+        "appId": "org.example.App",
+        "rank": 4,
+        "attr": "app",
+        "mapping": "guess",
+        "version": "1",
+        "drvPath": "/nix/store/aaaa-app-1.drv",
+        "wrapperDrv": "/nix/store/cccc-app-1.drv",
+        "outputs": ["out"],
+        "toBuild": ["app-1"],
+        "hints": {},
+    }
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.roots = os.path.join(self.tmp.name, ".roots")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def realise(self, builds):
+        nx = FakeNix(builds=builds)
+        out = quiet(
+            cli.realise, self.APP, self.roots, nx, "/db.json", None, "repack", run=FakeTools()
+        )
+        return out, nx
+
+    def test_ok(self):
+        w = fake_wrapper(self.tmp.name, "org.example.App")
+        job, nx = self.realise({"cccc-app": (0, [w], "", 2.0)})
+        self.assertNotIn("final", job)
+        self.assertEqual(job["wrapper"], w)
+        self.assertEqual(job["command"][-2:], ["/nix/store/x-app-1/bin/app", "--new-window"])
+        self.assertEqual(job["result"]["times"]["wrapS"], 2.0)
+        # every store path the host hands on is held by an out-link
+        self.assertEqual(
+            [b[1] for b in nx.built],
+            [f"{self.roots}/org.example.App/app", f"{self.roots}/org.example.App/wrapper"],
+        )
+        self.assertEqual(nx.built[0][0], ["/nix/store/aaaa-app-1.drv^out"])
+
+    def test_build_budget(self):
+        r, _ = self.realise({"aaaa-app": (124, [], "", 600.0)})
+        self.assertEqual(
+            (r["final"]["status"], r["final"]["category"]), ("skip", "build-budget-exceeded")
+        )
+        self.assertEqual(r["final"]["budgetDrv"], "/nix/store/aaaa-app-1.drv")
+        self.assertEqual(minischema.errors(r["final"], schema("result")), [])
+
+    def test_slow_download_is_infra(self):
+        app = {**self.APP, "toBuild": []}
+        r = quiet(
+            cli.realise,
+            app,
+            self.roots,
+            FakeNix(builds={"aaaa-app": (124, [], "", 600.0)}),
+            "/db.json",
+            None,
+            "repack",
+            run=FakeTools(),
+        )
+        self.assertEqual((r["final"]["status"], r["final"]["category"]), ("error", "infra"))
+
+    def test_substitution_error_is_infra(self):
+        err = "error: unable to download 'https://cache.nixos.org/x.narinfo': Timeout was reached"
+        r, _ = self.realise({"aaaa-app": (1, [], err, 3.0)})
+        self.assertEqual((r["final"]["status"], r["final"]["category"]), ("error", "infra"))
+
+    def test_build_failures(self):
+        r, _ = self.realise({"aaaa-app": (1, [], "error: builder for x failed", 3.0)})
+        self.assertEqual((r["final"]["status"], r["final"]["category"]), ("fail", "build"))
+        r, _ = self.realise({"cccc-app": (1, [], "error: mkprofile failed", 3.0)})
+        self.assertEqual((r["final"]["status"], r["final"]["category"]), ("fail", "build"))
+        self.assertIn("wrapper", r["final"]["reasons"][0])
+
+    def test_passed_through_by_the_wrapper_build(self):
+        # flatnix-mkprofile decided not to sandbox it: the wrapper's output
+        # is a link to the package, without a manifest
+        link = os.path.join(self.tmp.name, "passthrough")
+        os.symlink(self.tmp.name, link)
+        nx = FakeNix(builds={"cccc-app": (0, [link], "", 1.0)})
+        nx.logs = {
+            "/nix/store/cccc-app-1.drv": "flatnix-mkprofile: app-1: passthrough (no-gui-entry)\n"
+        }
+        r = quiet(cli.realise, self.APP, self.roots, nx, "/db.json", None, "repack")
+        self.assertEqual((r["final"]["status"], r["final"]["category"]), ("skip", "not-sandboxed"))
+        self.assertEqual(
+            r["final"]["reasons"],
+            ["the wrapper build passed it through unsandboxed: no-gui-entry"],
+        )
+        self.assertEqual(minischema.errors(r["final"], schema("result")), [])
+
+    def test_profile_failure_is_final(self):
+        w = fake_wrapper(self.tmp.name, "org.example.Other", source="synthesized")
+        r, _ = self.realise({"cccc-app": (0, [w], "", 1.0)})
+        self.assertEqual((r["final"]["status"], r["final"]["category"]), ("fail", "mapping"))
+
+
+class DriverArgvTest(unittest.TestCase):
+    def test_global_timeout_through_a_copy_of_the_config(self):
+        # nixpkgs' driver takes its global timeout only from the JSON
+        # configuration its wrapper passes (there is no --global-timeout)
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = os.path.join(tmp, "driverConfiguration.json")
+            common.write_json(conf, {"global_timeout": 1800, "test_script": "/x", "vms": {}})
+            driver = os.path.join(tmp, "driver")
+            os.makedirs(os.path.join(driver, "bin"))
+            with open(os.path.join(driver, "bin", "nixos-test-driver"), "w") as f:
+                f.write(
+                    '#! /bin/bash -e\nexec -a "$0" "/x/.nixos-test-driver-wrapped"  '
+                    f'--config {conf} --log-level info "$@"\n'
+                )
+            out = os.path.join(tmp, "out")
+            os.makedirs(out)
+            argv = cli.driver_argv(driver, "/s.py", out, 5000)
+            self.assertEqual(argv[0], os.path.join(driver, "bin", "nixos-test-driver"))
+            self.assertNotIn("--global-timeout", argv)
+            self.assertEqual(argv[argv.index("--test-script") + 1], "/s.py")
+            self.assertEqual(argv[argv.index("-o") + 1], out)
+            copy_ = common.load_json(argv[argv.index("--config") + 1])
+            self.assertEqual(copy_["global_timeout"], 5000)
+            self.assertEqual(copy_["test_script"], "/x")
+            # a wrapper without a configuration: the driver's own timeout
+            with open(os.path.join(driver, "bin", "nixos-test-driver"), "w") as f:
+                f.write('#! /bin/bash\nexec /x "$@"\n')
+            self.assertNotIn("--config", cli.driver_argv(driver, "/s.py", out, 5000))
+
+
+class ReportCommandTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = self.tmp.name
+        self.plan = os.path.join(t, "plan.json")
+        p, _ = PlanTest.plan(PlanTest(), shards=2)
+        common.write_json(self.plan, p)
+        # shard 1 finished spotify (with a thumbnail); thunderbird's shard
+        # never uploaded anything
+        d = os.path.join(t, "shards", "app-matrix-shard-1", "com.spotify.Client")
+        os.makedirs(d)
+        with open(os.path.join(d, "thumb.jpg"), "wb") as f:
+            f.write(b"\xff\xd8jpeg")
+        r = res(
+            "com.spotify.Client",
+            "pass",
+            attempts=1,
+            thumbnail="thumb.jpg",
+            screenshot="shot.png",
+            window={"shell": "xwayland"},
+            times={"launchToWindowMs": 1500},
+        )
+        common.write_json(os.path.join(d, "result.json"), r)
+        os.makedirs(os.path.join(t, "shards", "app-matrix-shard-1", ".roots", "x"))
+        self.out = os.path.join(t, "report")
+        self.summary = os.path.join(t, "summary.md")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def report(self, *extra):
+        return quiet(
+            cli.main,
+            [
+                "report",
+                "--results",
+                os.path.join(self.tmp.name, "shards"),
+                "--plan",
+                self.plan,
+                "--out",
+                self.out,
+                "--summary",
+                self.summary,
+                *extra,
+            ],
+        )
+
+    def test_merge_render_and_status(self):
+        # 2 of the 3 tested apps ended in ERROR: an infrastructure problem,
+        # which fails the report whatever --fail-on says
+        self.assertEqual(self.report("--fail-on", "never"), 1)
+        doc = common.load_json(os.path.join(self.out, "results.json"))
+        by = {r["appId"]: r for r in doc["apps"]}
+        self.assertEqual(by["com.spotify.Client"]["status"], "pass")
+        # tested in the plan, no result: ERROR, not a silent gap
+        self.assertEqual(by["org.mozilla.Thunderbird"]["status"], "error")
+        self.assertEqual(by["org.vinegarhq.Sober"]["status"], "skip")
+        self.assertEqual(by["org.vinegarhq.Sober"]["reasons"], ["no nixpkgs package"])
+        self.assertEqual(len(doc["apps"]), len(PLAN_POPULAR["apps"]))
+        for r in doc["apps"]:
+            self.assertEqual(minischema.errors(r, schema("result")), [], r["appId"])
+        self.assertEqual(doc["run"]["flatnix"], "f00")
+        with open(os.path.join(self.out, cli.MATRIX_MD)) as f:
+            md = f.read()
+        self.assertIn("| 1 | spotify", md.replace("com.spotify.Client", "spotify"))
+        self.assertIn("**not-in-nixpkgs** (1)", md)
+        with open(os.path.join(self.out, "matrix.html")) as f:
+            page = f.read()
+        self.assertIn("data:image/jpeg;base64,", page)
+        self.assertIn('href="apps/com.spotify.Client/shot.png"', page)
+        self.assertTrue(
+            os.path.exists(os.path.join(self.out, "apps", "com.spotify.Client", "thumb.jpg"))
+        )
+        self.assertFalse(os.path.exists(os.path.join(self.out, "apps", "x")))
+        with open(self.summary) as f:
+            self.assertIn("# flatnix app matrix", f.read())
+        self.assertEqual(self.report("--fail-on", "never", "--max-error-share", "0.7"), 0)
+
+    def test_a_broken_live_list_does_not_lose_the_results(self):
+        def bad(url):
+            raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+        args = [
+            "report",
+            "--results",
+            os.path.join(self.tmp.name, "shards"),
+            "--plan",
+            self.plan,
+            "--out",
+            self.out,
+            "--fail-on",
+            "never",
+            "--max-error-share",
+            "0.7",
+            "--live",
+        ]
+        self.assertEqual(quiet(cli.main, args, fetch=bad), 0)
+        self.assertTrue(os.path.exists(os.path.join(self.out, "results.json")))
+
+    def test_regression_fails_the_report(self):
+        base = os.path.join(self.tmp.name, "baseline")
+        common.write_json(
+            os.path.join(base, "results.json"),
+            report.merge([res("com.spotify.Client", "pass")], {}),
+        )
+        d = os.path.join(self.tmp.name, "shards", "app-matrix-shard-1", "com.spotify.Client")
+        common.write_json(
+            os.path.join(d, "result.json"),
+            res("com.spotify.Client", "fail", "crashed", reasons=["its window closed"]),
+        )
+        self.assertEqual(self.report("--baseline", base, "--max-error-share", "1"), 1)
+        self.assertEqual(
+            self.report("--baseline", base, "--fail-on", "never", "--max-error-share", "1"), 0
+        )
+        diff = common.load_json(os.path.join(self.out, "diff.json"))
+        self.assertEqual([r["appId"] for r in diff["regressions"]], ["com.spotify.Client"])
+
+
+class RenderTest(unittest.TestCase):
+    def test_render(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "apps", "a"))
+            with open(os.path.join(tmp, "apps", "a", "thumb.jpg"), "wb") as f:
+                f.write(b"\xff\xd8jpeg")
+            doc = report.merge(
+                [
+                    res(
+                        "a",
+                        "pass",
+                        attr="aa",
+                        mapping="guess",
+                        thumbnail="thumb.jpg",
+                        screenshot="shot.png",
+                        window={"shell": "xwayland"},
+                        times={"launchToWindowMs": 1500},
+                    ),
+                    res("b", "fail", "launch", rank=2, reasons=["exited | status 1"]),
+                    res("c", "skip", "no-window", rank=3, reasons=["a daemon"]),
+                ],
+                {"popular": {"count": 3, "source": "s", "fetchedAt": "t"}},
+            )
+            diff = report.compare(None, doc)
+            md = report.render_md(doc, diff)
+            self.assertIn("| 1 | 0 | 1 | 0 | 1 |", md)
+            self.assertIn("aa (guess)", md)
+            self.assertIn("exited \\| status 1", md)
+            self.assertIn("**no-window** (1)", md)
+            self.assertIn("| 1.5 | X11 |", md)
+            page = report.render_html(doc, diff, tmp, {"a": "apps/a"})
+            self.assertIn("data:image/jpeg;base64,", page)
+            self.assertIn('href="apps/a/shot.png"', page)
+            self.assertNotIn("<script", page)
+            short = report.render_md(doc, diff, limit=400)
+            self.assertLessEqual(len(short.encode()), 400)
+
+
+class UpdateTest(unittest.TestCase):
+    def test_update_writes_both_tables(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pop, apps = os.path.join(tmp, "popular.json"), os.path.join(tmp, "apps.json")
+            common.write_json(
+                apps,
+                {
+                    "schemaVersion": 1,
+                    "apps": {
+                        "org.gnome.Calculator": {
+                            "attr": "gnome-calculator",
+                            "mapping": "curated",
+                            "why": "named differently",
+                        },
+                        "org.old.App": {"attr": "old", "mapping": "alias"},
+                    },
+                },
+            )
+            hits = [hit("org.gnome.Calculator"), hit("org.gnome.Loupe"), hit("com.example.Gone")]
+
+            class Nx(FakeNix):
+                def attrs_exist(self, names, flake):
+                    self.asked = sorted(names)
+                    return {n: n in ("loupe",) for n in names}
+
+            nx = Nx()
+            rc = quiet(
+                cli.main,
+                ["--popular", pop, "--apps-table", apps, "update", "--count", "3"],
+                nx=nx,
+                fetch=lambda url: {"hits": hits, "totalHits": 3000, "totalPages": 30},
+            )
+            self.assertEqual(rc, 0)
+            p = common.load_json(pop)
+            self.assertEqual([a["appId"] for a in p["apps"]], [h["app_id"] for h in hits])
+            self.assertEqual(minischema.errors(p, schema("popular")), [])
+            rows = common.load_json(apps)["apps"]
+            self.assertEqual(rows["org.gnome.Calculator"]["mapping"], "curated")
+            self.assertEqual(rows["org.gnome.Loupe"], {"attr": "loupe", "mapping": "guess"})
+            self.assertEqual(rows["com.example.Gone"]["skip"], "not-in-nixpkgs")
+            self.assertTrue(rows["org.old.App"]["dropped"])
+            # only the new IDs' candidates are looked up in nixpkgs
+            self.assertIn("loupe", nx.asked)
+            self.assertNotIn("gnome-calculator", nx.asked)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -29,6 +29,18 @@ launchers for games or shortcuts) report that the portal refused, and need
 the option. The report marks an app that opts in with a `CHECK`. Leave the
 option off, and set it only for an app whose launchers you want.
 
+The launchers start the app only through the `flatpak` shim (below). While
+the shim is off, the build warns and names every app with the option, and
+the app's `CHECK` line says that the shim is off. Its launchers then reach
+the real `flatpak`: they do not start, or they start an installed Flatpak
+of the same ID with that Flatpak's permissions
+([security-tradeoffs.md §3.1](security-tradeoffs/03-portals-and-process-creation.md#31-dynamiclauncher-is-opt-in)).
+Turn the shim on, or remove the option, to clear the warning. With
+standalone Home Manager and the default `flatpakShim.enable = null`, the
+activation warning about a host `flatpak` names these apps; the build does
+not warn and the `CHECK` line stays unchanged there, because the host
+`flatpak` is found only at run time.
+
 Without the option, a session-bus `talk` or `own` grant that covers the
 portal's connection (`org.freedesktop.portal.Desktop`,
 `org.freedesktop.background.Monitor`, or a wildcard such as
@@ -173,8 +185,8 @@ says so. The autostart entries and app-installed launchers of flatnix apps
 then reach the real Flatpak and fail, or start a real Flatpak app of the
 same ID. The real Flatpak also runs these lines without the shim's checks.
 
-[Security trade-offs 3.5](security-tradeoffs.md#35-the-flatpak-shim) and
-[3.1](security-tradeoffs.md#31-dynamiclauncher-is-opt-in) have the risks.
+[Security trade-offs 3.5](security-tradeoffs/03-portals-and-process-creation.md#35-the-flatpak-shim) and
+[3.1](security-tradeoffs/03-portals-and-process-creation.md#31-dynamiclauncher-is-opt-in) have the risks.
 
 ## Theming
 
@@ -195,7 +207,7 @@ in those directories is followed only into the store or into your theme
 directories, never to another host path. An app that can write any of them
 (a `home` or `xdg-config` grant) can already change what your unsandboxed
 GTK and Qt apps load. `hostTheming = false` gives Flatpak's behaviour.
-[Security trade-offs 6.1](security-tradeoffs.md#61-host-theming) has the
+[Security trade-offs 6.1](security-tradeoffs/06-host-exposure.md#61-host-theming) has the
 trade-off.
 
 ### What the sandbox sees

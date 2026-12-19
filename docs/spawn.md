@@ -30,7 +30,7 @@ the offline tests cannot reach, and §11 lists the open items.
 | D3 | A Rust D-Bus service `flatnix-portal`? | Rejected (§2.3). Its role is split between flatpak-portal (D-Bus, caller lookup, fd validation, signals) and `flatnix-spawn` (policy and sandbox construction). |
 | D4 | Caller identity | flatpak-portal's lookup (from the proxy's pid to `/.flatpak-info`, the I2 model) plus flatnix's own checks: instance record, `.ref` lock, bwrapinfo child pid, pidfd and that process's `/.flatpak-info` (§3). |
 | D5 | Sub-sandbox construction | In-process library entry `flatnix::spawn` of the launcher crate, the same code as `flatnix-run`. No new user-facing `flatnix-run` flag and no re-serialisation of caller data into a command line (§5). |
-| D6 | Who may call Spawn | Per profile: `spawn = "none" \| "sandbox" \| "all"`, default `none`. zypak apps get at least `sandbox`. Anything else comes only from `apps.<name>.spawn` (or `spawn.defaultAccess`), never from the app ID. Steam needs `all` (relaunches), which you set (§5.1). |
+| D6 | Who may call Spawn | Per profile: `spawn = "none" \| "sandbox" \| "all"`, default `none`; for `none` the D-Bus proxy already refuses `Spawn` and `SpawnSignal`. zypak apps get at least `sandbox`. Anything else comes only from `apps.<name>.spawn` (or `spawn.defaultAccess`), never from the app ID. Steam needs `all` (relaunches), which you set (§5.1). |
 | D7 | Chromium and Electron | zypak, packaged by flatnix (BSD-3-Clause). Option `security.flatnix.chromiumSandbox.{browsers,electron}` = `"zypak" \| "disabled" \| "unsandboxed-app"` (§6). |
 | D8 | Chromium defaults | `zypak` for both kinds where Spawn is available. Without Spawn: browsers `unsandboxed-app` (not wrapped), Electron `disabled` (wrapped, `ELECTRON_DISABLE_SANDBOX=1`). Firefox stays wrapped (§6.4). |
 | D9 | buildFHSEnv apps (Steam) | FHS mode: flatnix builds the FHS root itself inside its one bwrap, from the package's `passthru.fhsenv`. The package's own bwrap script never runs (§7). |
@@ -316,13 +316,16 @@ of `spawn.enable` above the option default, `mkDefault` included. Then:
 * flatnix's own service (`flatnix-flatpak-portal` and its D-Bus service
   file) is not installed, and Flatpak is not touched.
 * The read-only `security.flatnix.spawn.available` is `false` and
-  `spawn.status` is `off (Flatpak enabled, see warning)`. Everything that
+  `spawn.status` is `off (Flatpak enabled, see warning)`. Standalone Home
+  Manager is the exception: it decides at activation, so both still say
+  on (see below). Everything that
   depends on Spawn reads `available`, not `spawn.enable`: the zypak
   defaults are chosen from it (§6.4). Steam's wrapping does not depend on
   it (§7.8).
-* The report (`system.build.flatnixReport`, `home.flatnixReport`) starts
-  with `Spawn: <status>`. It marks every app whose `apps.<name>.spawn` asks
-  for Spawn (`sandbox` or `all`, for example Steam's `all`) with
+* The report (`system.build.flatnixReport`, `home.flatnixReport`) has
+  a `Spawn: <status>` line above its summary line. It marks every app whose
+  `apps.<name>.spawn` asks for Spawn (`sandbox` or `all`, for example
+  Steam's `all`) with
   `CHECK: Spawn access <access> but Spawn is off (...); its Spawn calls fail`.
   Access that comes only from `spawn.defaultAccess`, which applies to every
   app without its own setting, is covered by the `Spawn:` line.
@@ -370,7 +373,7 @@ flatnix apps and passes the Spawn calls of real Flatpak apps on to
 flatpak unchanged.
 To keep Spawn off and silence this warning, set
   security.flatnix.spawn.enable = false;
-See docs/spawn.md section 2.4.
+See "Mode A next to a system Flatpak" in docs/spawn.md.
 ```
 
 Standalone Home Manager prints the same text at activation, with these
@@ -382,7 +385,14 @@ differences:
   the Spawn calls of flatnix apps reach the host's flatpak-portal, which
   does not know flatnix's runtime, and fail. `spawn.available` and
   `home.flatnixReport` still say "on".
-* The zypak bullet covers the apps built in zypak mode (§6.4).
+* The zypak bullet covers the apps built in zypak mode (§6.4). They stay
+  wrapped, and their sandboxed child processes fail to start. Nothing is
+  unwrapped automatically. The bullet names the settings that resolve to
+  zypak and suggests `chromiumSandbox.browsers = "disabled"` and
+  `.electron = "disabled"` first, which keep the apps wrapped. It names
+  `unsandboxed-app` only as the alternative that unwraps browsers and
+  trusts names the package's programs contain, and it says what
+  `spawn.enable = false` does to browsers left automatic (below).
 
 In standalone Home Manager, if flatnix's portal is still running from
 before the host Flatpak appeared, the step after `linkGeneration` also
@@ -393,7 +403,12 @@ the name and refuse the Spawn calls of real Flatpak apps.
 The two settings in the warning:
 
 * `spawn.enable = false` silences it: nothing is wired and no warning is
-  given.
+  given. `spawn.available` is then `false` on NixOS and in standalone Home
+  Manager alike, so on the next build browsers left automatic become
+  `unsandboxed-app` (not wrapped) and Electron apps `disabled` (§6.4),
+  without a warning; only the report marks them. Set
+  `chromiumSandbox.browsers = "disabled"` with it to keep every detected
+  browser wrapped.
 * `interceptFlatpakPortal = true` selects mode B (§2.2).
 
 An explicit `spawn.enable = true` next to a system Flatpak without
@@ -572,8 +587,8 @@ Profile option `options.spawn` (module: `apps.<name>.spawn`, global default
 
 | value | allows |
 |---|---|
-| `none` | nothing; every request exits 125 |
-| `sandbox` | `SANDBOX` requests only |
+| `none` | nothing: the D-Bus proxy answers `Spawn` and `SpawnSignal` with `AccessDenied`; nothing reaches flatpak-portal or `flatnix-spawn` |
+| `sandbox` | `SANDBOX` requests only; a relaunch exits 125 |
 | `all` | `SANDBOX` requests and relaunches (no `SANDBOX`), including `usr-fd`, `app-fd` and `EMPTY_APP` |
 
 The wrapper builder takes the value from `apps.<name>.spawn` (app ID key,
@@ -584,6 +599,29 @@ keeps the caller's own value, because it runs the caller's profile. An
 instance of kind `sub-sandbox` always gets `none`; it has no bus to call
 the portal anyway. A profile without `options.spawn` (older builds,
 `wrapPackage` without the module) means `none`.
+
+The access is enforced twice. The launcher builds the session-bus proxy
+rules from the same `options.spawn` that it writes to the instance record
+(`Access::of_profile`), so the two cannot disagree. With `none`
+(`launcher/src/run/proxy.rs` `portal_call_rules`, architecture.md §6.7):
+
+* the proxy allows only `CreateUpdateMonitor`, the update monitor objects
+  and the standard interfaces (`Properties`, `Introspectable`, `Peer`) on
+  `org.freedesktop.portal.Flatpak`. `Spawn` and `SpawnSignal` get
+  `org.freedesktop.DBus.Error.AccessDenied` from xdg-dbus-proxy, so
+  flatpak-portal's Spawn handler, the request parser (§4.2) and the caller
+  identification (§3) never see the request. The `version` and `supports`
+  properties stay readable, so a client that checks them first (zypak
+  §1.2, pressure-vessel §1.3) behaves as it does when a Spawn call fails;
+* a session-bus `talk` or `own` grant that covers the name (exactly or as
+  `NAME.*`, such as `org.freedesktop.portal.*`) is lowered to `see` with a
+  warning at launch, and an app ID whose implicit `--own=<appId>.*` covers
+  it is refused (exit 126). Either would let every call through.
+
+`flatnix-spawn` still checks the access from the instance record (§3.2)
+for every request. That check is the only one for an app with
+`--socket=session-bus`, which has no proxy, and it refuses relaunches for
+`sandbox`. With `sandbox` or `all` the proxy rules are Flatpak's.
 
 Flatpak (flatpak-portal 1.18.6, `handle_spawn`) lets every app call Spawn:
 `org.freedesktop.portal.*` is always reachable through the proxy. The
@@ -619,21 +657,40 @@ flatnix's policy:
   builder does neither.
 * **Apps known to need `all`** (documented, not built in): Steam. The Steam
   Linux Runtime, pressure-vessel and the start-up check of
-  `steam-runtime-check-requirements` relaunch Steam. A refused relaunch
-  exits 125, and `flatnix-spawn`'s error on the caller's stderr names
-  `apps.<name>.spawn = "all"`.
+  `steam-runtime-check-requirements` relaunch Steam. With `sandbox`, a
+  refused relaunch exits 125, and `flatnix-spawn`'s error on the caller's
+  stderr names `apps.<name>.spawn = "all"`. With `none` the request never
+  reaches `flatnix-spawn`, so there is no such hint at run time. The app
+  reports the refusal in its own words: a client that shows the D-Bus
+  error names `org.freedesktop.DBus.Error.AccessDenied` for
+  `org.freedesktop.portal.Flatpak.Spawn`, and Steam's start-up check stops
+  its first start with a dialog that it "requires a working D-Bus session
+  bus and flatpak-portal service". Either means it needs
+  `apps.<name>.spawn`.
+* **Multi-arch FHS environments get a warning, not a grant.** The NixOS
+  and Home Manager modules warn about every sandboxed `buildFHSEnv`
+  package with 32-bit libraries (`fhsEnv.multiArch`, FHS mode on, §7.2)
+  whose access is `none` only because neither `apps.<name>.spawn` (pname
+  or app ID key) nor `spawn.defaultAccess` sets another, while Spawn is
+  available. That is the shape of game launchers (Steam, and Lutris and
+  Heroic, which are built-in excludes), whose container runtimes use Spawn
+  inside a Flatpak sandbox. The signal is too weak for a grant (see the
+  `multiarch` point above), so it only names the apps before their first
+  start. Any `apps.<name>.spawn` value, `"none"` included, acknowledges an
+  app and silences the warning (`glue.fhsSpawnNoneApps` in
+  `modules/wrap.nix`; check `eval-warnings`).
 * **Every widening is visible** (security-tradeoffs.md §3.3). With Spawn
   on, the report (`system.build.flatnixReport`, `home.flatnixReport`)
   shows:
 
   | where | when | text |
   |---|---|---|
-  | first line | `spawn.defaultAccess` is not `none` | `Spawn: <status>, default access <level> (every app without apps.<name>.spawn)` |
+  | the `Spawn:` line | `spawn.defaultAccess` is not `none` | `Spawn: <status>, default access <level> (every app without apps.<name>.spawn)` |
   | the app's line | `apps.<name>.spawn = "all"` | `CHECK: Spawn access all (apps.<name>.spawn): the app can relaunch itself with a /usr and /app of its choosing; a sub-process that confined itself can start an unconfined copy` |
   | the app's line | access `sandbox` or `all` (from either option) and `allowUserNamespaces` | `CHECK: Spawn with allowUserNamespaces: requests that join the app's pid namespace (EXPOSE_PIDS, SHARE_PIDS, e.g. pressure-vessel) are refused; requests with a new pid namespace still work` |
 
   Access `all` that comes only from `spawn.defaultAccess` is not marked on
-  each app: the first line and an evaluation warning name it once. The
+  each app: the `Spawn:` line and an evaluation warning name it once. The
   NixOS and Home Manager modules warn when `spawn.defaultAccess = "all"`;
   the warning says that every app without its own `apps.<name>.spawn` may
   relaunch itself with a `/usr` and `/app` of its choosing and recommends
@@ -1332,10 +1389,16 @@ sandbox off, without an error. The Spawn-off warning has a bullet for each
 kind left automatic. The report's `CHECK` lines say that zypak needs Spawn
 and what Spawn is (`spawn.status`).
 
-Standalone Home Manager cannot see a host Flatpak at evaluation time. Apps
-there are built in zypak mode. If activation then finds a host portal, its
-warning says that they cannot start their sandboxed child processes and how
-to switch them to `unsandboxed-app` or `disabled`.
+Standalone Home Manager cannot see a host Flatpak at evaluation time.
+`spawn.available` stays `true` there, so apps are built in zypak mode. If
+activation then finds a host portal, they stay wrapped and cannot start
+their sandboxed child processes; nothing is unwrapped automatically. The
+activation warning suggests `browsers = "disabled"` and
+`electron = "disabled"`, which keep them wrapped, and names
+`unsandboxed-app` only as the alternative that unwraps browsers on a
+signal the package controls. `spawn.enable = false` makes
+`spawn.available` false, so browsers left automatic then become
+`unsandboxed-app` (§2.4).
 
 Library users (`flatnix.lib.wrapPackage`) get `unsandboxed-app` and
 `disabled` unless they pass `chromiumSandbox` or `chromiumSandboxDefaults`
@@ -1516,8 +1579,13 @@ The profile adds an `fhs` section for Steam. `spawn = "all"`
 Data and coexistence: a Flathub Steam installed next to it shares
 `~/.var/app/com.valvesoftware.Steam`, because it has the same app ID
 (architecture.md §7). A host Steam library in `~/.local/share/Steam` is not
-visible. Move it, or grant it with
-`apps.steam.permissions = [ "--filesystem=~/.local/share/Steam" ]`.
+visible. Move it, or grant its library folder with
+`apps.steam.permissions = [ "--filesystem=~/.local/share/Steam/steamapps" ]`.
+Only do that for a library that no unsandboxed Steam uses: the sandboxed
+Steam installs games, Proton and the Steam Linux Runtime into it, and an
+unsandboxed Steam would run them. A grant of all of `~/.local/share/Steam`
+would also hand the sandbox the host's Steam client (security-tradeoffs.md
+7.2).
 [Steam](apps.md#steam) in the app guide documents both.
 
 ### 7.6 Steam's helpers
@@ -1571,10 +1639,14 @@ is still wrapped and starts in its sandbox, but its Spawn calls fail:
 
 `steam.sh` stops on that check's requirements-not-met status, so Steam is
 expected to show that message and exit before the client starts. No VM
-test covers this: `vm-steam-fhs` runs with Spawn on. The report marks Steam
-(`CHECK: Spawn access all but Spawn is off`; with Spawn on, the `all`
-`CHECK` of §5.1), and the first bullet of
-§2.4's warning covers it. The fix is
+test covers this: `vm-steam-fhs` runs with Spawn on. The same happens with
+Spawn on and no `apps.steam.spawn`, because the default access `none`
+refuses the check's Spawn call at the proxy (§5.1); the app matrix showed
+that dialog on Steam's first start, and the evaluation warning about
+multi-arch FHS environments with access `none` (§5.1) names Steam then.
+The report marks Steam (`CHECK: Spawn access all but Spawn is off`; with
+Spawn on, the `all` `CHECK` of §5.1), and the first bullet of §2.4's
+warning covers it. The fix is
 `security.flatnix.spawn.interceptFlatpakPortal = true`.
 
 ## 8. Interfaces (summary; details in interfaces.md §6)
@@ -1615,7 +1687,7 @@ test covers this: `vm-steam-fhs` runs with Spawn on. The report marks Steam
 | I9 | A sandbox-mode sub-instance is a subset of its caller's recorded permissions in every dimension (§5.4); a relaunch never exceeds a fresh launch of the caller's profile. |
 | I10 | No host-side flatnix component runs a program the caller names. Host code runs only fixed store paths: the launcher's bwrap, the proxy, and (pass-through, non-flatnix callers only) the configured real `flatpak`. The caller's argv runs only inside a sub-instance. |
 | I11 | Caller data never reaches a host process's environment, an option position of any command line, or a host path lookup that is not confined by `RESOLVE_IN_ROOT`/`RESOLVE_BENEATH` and `O_NOFOLLOW`. |
-| I12 | Spawn fails closed: a failed check means no sub-instance and exit 125 (request) or 126 (setup). There is no fallback to broader permissions, to the real flatpak for a flatnix caller, or to unsandboxed execution. |
+| I12 | Spawn fails closed: a failed check means no sub-instance and exit 125 (request) or 126 (setup); for `spawn = none` the D-Bus proxy refuses the call before that (§5.1). There is no fallback to broader permissions, to the real flatpak for a flatnix caller, or to unsandboxed execution. |
 | I13 | Callers that are not flatnix instances are passed to the real flatpak with argv, envp and fds unchanged, or refused when none is configured. |
 | I14 | A sub-instance never gets a D-Bus connection, a Wayland or X11 socket, a device or a filesystem that its caller does not have, and never the caller's identity files: the launcher writes its own `/.flatpak-info` (with `sandbox=true` in sandbox mode) like any other (I1-I3 hold for it). |
 
@@ -1623,6 +1695,7 @@ test covers this: `vm-steam-fhs` runs with Spawn on. The report marks Steam
 
 | attack | prevented by |
 |---|---|
+| reach flatpak-portal's Spawn handler or `flatnix-spawn` from an app without Spawn access | the D-Bus proxy refuses `Spawn` and `SpawnSignal` for `spawn = none` (§5.1); a grant or app ID that would cover the portal's name is lowered or refused; `flatnix-spawn` checks the access again from the record |
 | impersonate another app's instance | the instance comes from the portal's proxy lookup (I2/I3); flatnix re-checks lock, info, record, pidfd and `/proc/<pid>/root/.flatpak-info` (§3.1) |
 | make a real Flatpak call look like flatnix (or the reverse) | both markers required; info must carry `flatnix-version`; a record must exist; mismatches are refused, not passed through (§3.1, §4.1) |
 | get more than the caller has via flags | §5.2 intersection with the record; the seccomp variant only narrows; tests compare probes |
@@ -1700,8 +1773,14 @@ service file) check it in standalone Home Manager (§12).
 
 <!-- Test code cites these item numbers ("10.2 item 11"): do not renumber. -->
 
-1. `spawn = none`: every Spawn yields `SpawnExited` with 125, and no new
-   instance directory appears.
+1. `spawn = none`: `Spawn` and `SpawnSignal` fail with the proxy's own
+   `AccessDenied` (no pid, so flatpak-portal never started
+   `flatnix-spawn`), and no sub-sandbox record appears. The portal's
+   `version` property is readable, and the proxy lets
+   `CreateUpdateMonitor` through to flatpak-portal. The same
+   `SpawnSignal` from the `spawn = sandbox` app reaches flatpak-portal. A
+   relaunch from the `sandbox` app exits 125 with an error naming
+   `spawn = "all"`.
 2. Sandbox mode: the sub-instance passes the common sandbox checks. It has
    `[Instance] sandbox=true` and its own instance, no network, an empty
    `$HOME`, no `~/.var/app`, no granted filesystem, no bus and no sockets
@@ -2233,7 +2312,8 @@ Steam (§7.5, §7.8):
   Flathub entry through the usual layers (`flathub:com.valvesoftware.Steam`,
   `nix-fhs:multiarch`). `options.spawn = "all"` comes from your
   `apps.steam.spawn` (§5.1). The builder has no per-app value, so without
-  it Steam gets the default `none` and its Spawn requests exit 125. Steam
+  it Steam gets the default `none` and the D-Bus proxy refuses its Spawn
+  requests with `AccessDenied`. Steam
   needs no `nix-overrides.json` entry.
 * Steam's two `extraBwrapArgs` are dropped and reported (`CHECK`); flatnix
   keeps no list of known options (§7.4).

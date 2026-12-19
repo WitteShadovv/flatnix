@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// flatnix: inspect the installed flatnix apps (inspect.rs). The modules
-// install it with its configuration (modules/app-index.nix `command`):
-//
-//   flatnix --flatnix-config=<store json> -- <arguments>
-//
-// Without a configuration it reads the system's: /etc/flatnix/apps.json and
-// /etc/flatnix/report.txt. It only reads; it never starts an app.
+//! flatnix: inspect the installed flatnix apps (inspect.rs). The modules
+//! install it with its configuration (modules/app-index.nix `command`):
+//!
+//! ```text
+//! flatnix --flatnix-config=<store json> -- <arguments>
+//! ```
+//!
+//! Without a configuration it reads the system's: /etc/flatnix/apps.json and
+//! /etc/flatnix/report.txt. It only reads; it never starts an app (`check`
+//! reads the user's PATH and XDG directories as well).
 
 use std::ffi::OsString;
 use std::io::IsTerminal;
@@ -21,6 +24,7 @@ const USAGE: &str = "usage:
   flatnix info [--show-permissions] [--file-access PATH] [-r|--show-ref] [-l|--show-location]
                [--show-runtime] <appId>
   flatnix report [--json]
+  flatnix check
   flatnix --version | --help
 ";
 
@@ -33,9 +37,14 @@ const HELP_EXTRA: &str = "
            or read-write (as `flatpak info --file-access`)
   report   the flatnix report of the installed configuration (which
            packages are sandboxed, how and why); --json: report.json
+  check    unsandboxed copies of sandboxed apps and cli tools that come
+           first: programs earlier on PATH, desktop entries and session
+           D-Bus services earlier in XDG_DATA_HOME and XDG_DATA_DIRS (an
+           imperative install in ~/.nix-profile, a per-user package). It
+           only reads files; it starts nothing.
 
-exit status: 0 on success, 1 when an app or report is not found, 125 on a
-bad command line or profile.
+exit status: 0 on success, 1 when an app or report is not found or `check`
+finds an unsandboxed copy, 125 on a bad command line or profile.
 ";
 
 fn die(code: i32, msg: &str) -> ! {
@@ -183,6 +192,18 @@ fn main() {
                 out.push_str(&text);
             }
             emit(&out);
+        }
+        "check" => {
+            if !rest.is_empty() {
+                usage_error("flatnix check: takes no arguments");
+            }
+            let search = inspect::SearchPath::from_env(&|k| std::env::var(k).ok());
+            let user = shim::user_name();
+            let found = inspect::check(&search, &cfg.indexes, &cfg.store_dir, user.as_deref(), &mut warn);
+            emit(&inspect::format_check(&found));
+            if !found.is_empty() {
+                std::process::exit(1);
+            }
         }
         s => usage_error(&format!("flatnix: unknown command {}", s)),
     }
