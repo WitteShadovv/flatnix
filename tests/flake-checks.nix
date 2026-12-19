@@ -1200,8 +1200,8 @@ in
     ) "eval-programs-modules: programs.firefox.finalPackage is the plain package";
     assert lib.assertMsg (matches "org.mozilla.firefox" ff)
       "eval-programs-modules: programs.firefox.finalPackage is not a flatnix wrapper matched to org.mozilla.firefox";
-    assert lib.assertMsg (matches "org.mozilla.Thunderbird" tb)
-      "eval-programs-modules: programs.thunderbird.package is not a flatnix wrapper matched to org.mozilla.Thunderbird";
+    assert lib.assertMsg (matches "org.mozilla.thunderbird" tb)
+      "eval-programs-modules: programs.thunderbird.package is not a flatnix wrapper matched to org.mozilla.thunderbird";
     # the policies stay a host /etc file (vm-compat: not in the sandbox
     # without an extraBinds entry)
     assert lib.assertMsg (

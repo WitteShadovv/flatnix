@@ -353,9 +353,11 @@ The first release (v1). Everything below is new.
   - The report lists the entries left alone with all their `Exec` lines,
     and marks `CHECK` those the configuration did not write.
 - A package whose desktop entries start bubblewrap themselves (nixpak and
-  similar tools) is passed through instead of nested, because bubblewrap
-  cannot run inside flatnix's sandbox. The other tool's sandbox applies, and
-  the report marks the package `CHECK`
+  similar tools) gets a report `CHECK` and a build warning: bubblewrap
+  cannot run inside flatnix's sandbox, so such an app does not start until
+  you install the plain package, leave it to the other tool with
+  `apps.<name>.enable = false`, or set `allowUserNamespaces`. The
+  detection never takes a package out of the sandbox on its own
   ([security-tradeoffs.md §7.3](docs/security-tradeoffs.md#73-apps-already-sandboxed-by-another-bubblewrap-wrapper)).
 
 #### Configuration

@@ -8103,6 +8103,81 @@ class OtherBubblewrap(unittest.TestCase):
         )
         self.assertIsNone(W.bwrap_launcher(big))
 
+    def _policy(self, entries, other):
+        from types import SimpleNamespace
+
+        class P(W.Plan):
+            def __init__(self):
+                self.policy = "strict"
+
+            def override_entries(self, g):
+                return entries
+
+            def other_bubblewrap(self, g):
+                return other
+
+            def inner_sandbox_policy(self, g):
+                return None
+
+            def is_gecko(self, g):
+                return False
+
+            def user_namespaces(self, g):
+                return False
+
+        g = SimpleNamespace(
+            app_id="io.example.Other",
+            passthrough=None,
+            res={"matched": True, "method": "flathub"},
+            inner=None,
+            evidence=[],
+        )
+        P().check_group_policy(g)
+        return g
+
+    def test_detection_never_unsandboxes(self):
+        # The signal comes from the package's own files: on its own it must
+        # not take the app out of flatnix's sandbox. The group stays
+        # wrapped, with the evidence for the report's CHECK.
+        why = ["io.example.Other.desktop: app/bin/app is a script that runs bwrap"]
+        g = self._policy([], why)
+        self.assertIsNone(g.passthrough)
+        self.assertEqual(g.other_bwrap, why)
+        # only the configuration passes it through (apps.<name>.enable = false)
+        g = self._policy([("other", {"enable": False})], why)
+        self.assertEqual(g.passthrough, "disabled")
+
+    def test_report_check(self):
+        from flatnix_mkprofile.cli import GROUP_KEYS, _row_lines
+
+        self.assertIn("otherBubblewrap", GROUP_KEYS)
+        g = {
+            "appId": "io.example.Other",
+            "method": "flathub",
+            "source": "flathub",
+            "pname": "other",
+            "otherBubblewrap": [
+                "io.example.Other.desktop: app/bin/app is a script that runs bwrap"
+            ],
+        }
+        row = {
+            "package": "other-1",
+            "pname": "other",
+            "decision": "wrapped",
+            "reason": None,
+            "groups": [g],
+        }
+        text = "\n".join(_row_lines(row))
+        self.assertIn(
+            "CHECK: starts another tool's bubblewrap sandbox (io.example.Other.desktop:"
+            " app/bin/app is a script that runs bwrap); sandboxed by flatnix, where that"
+            " bubblewrap cannot start:",
+            text,
+        )
+        self.assertIn("apps.other.enable = false", text)
+        self.assertIn("apps.other.allowUserNamespaces = true", text)
+        self.assertNotIn("the other tool's policy applies", text)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

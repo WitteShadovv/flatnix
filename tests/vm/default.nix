@@ -128,7 +128,8 @@ in
   vm-userns = mk ./userns.nix { };
   # Other modules and sandboxes: programs.firefox (wrapped, its policies
   # with and without extraBinds), packages that start their own bubblewrap
-  # (passed through) and a buildFHSEnv sandbox (FHS mode).
+  # (wrapped, or left alone with enable = false) and a buildFHSEnv sandbox
+  # (FHS mode).
   vm-compat = mk ./compat.nix { };
   # flatnix.lib.wrapPackage without the module: imported but disabled, and
   # not imported.

@@ -891,6 +891,9 @@ class Group:
         self.userns_withheld = []
         self.engine = False  # engine.Engine or None once detected
         self.evidence = []  # why a launcher entry got its decision
+        # launcher entries that start another tool's bubblewrap
+        # (bwrap_launcher; security-tradeoffs.md 7.3): report CHECK only
+        self.other_bwrap = []
         self.launcher = False  # entries of a launcher-only package (5.1.2)
         # entries of a launcher-only package that follow no app: their own
         # identity, never a Flathub one (appid.resolve adopt=False)
@@ -2583,16 +2586,19 @@ class Plan:
             if ent.get("enable") is False:
                 g.passthrough = "disabled"
                 return
-        other = self.other_bubblewrap(g)
-        if other:
-            # security-tradeoffs.md 7.3: the other tool's sandbox applies
-            g.passthrough = "other-bubblewrap"
-            g.evidence = other
+        # security-tradeoffs.md 7.3: the signal comes from the package's own
+        # files, so it never takes the app out of flatnix's sandbox; only
+        # the configuration does (apps.<name>.enable = false, above). The
+        # report names it, and the build says why the app may not start.
+        g.other_bwrap = self.other_bubblewrap(g)
+        if g.other_bwrap:
             log(
-                "warning: {}: already sandboxed by another bubblewrap wrapper ({});"
-                " flatnix leaves it as it is".format(g.app_id, "; ".join(other))
+                "warning: {}: starts another tool's bubblewrap sandbox ({}); sandboxed by"
+                " flatnix, where that bubblewrap cannot start without"
+                " allowUserNamespaces (security-tradeoffs.md 7.3)".format(
+                    g.app_id, "; ".join(g.other_bwrap)
+                )
             )
-            return
         if not g.res["matched"] and g.res["method"] != "override" and self.policy == "unsandboxed":
             g.passthrough = "unmatched"
             return
@@ -5007,6 +5013,7 @@ class Plan:
                 "launcherTrusted": g.launcher_trusted,
                 "launcherTargets": list(g.launcher_targets),
                 "evidence": list(g.evidence),
+                "otherBubblewrap": [] if g.passthrough else list(g.other_bwrap),
                 # the `apps.<pname>` key that applies to the group
                 "pname": self.group_pname(g) if g.owners else None,
                 # profile options.spawn (docs/spawn.md 5.1); null: none

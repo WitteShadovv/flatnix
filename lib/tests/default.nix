@@ -1988,10 +1988,12 @@ let
       fileContains."bin/fake-fhs-other" = "-- ${fakeFhs}/bin/fake-fhs-other \"$@\"";
     };
 
-    # Another tool's bubblewrap sandbox (security-tradeoffs.md 7.3): passed
-    # through with a report CHECK, also with `force` (a wrapper would only
-    # start a nested bwrap that fails); the app without the other wrapper,
-    # and a buildFHSEnv sandbox (FHS mode), are wrapped.
+    # Another tool's bubblewrap sandbox (security-tradeoffs.md 7.3): the
+    # detection comes from the package's own files, so it never unsandboxes
+    # on its own: every package is wrapped (also with `force`), the two
+    # nixpak shapes with the evidence and a report CHECK; only
+    # apps.<name>.enable = false passes one through. The app without the
+    # other wrapper has no CHECK, and a buildFHSEnv sandbox runs in FHS mode.
     other-bubblewrap =
       let
         r = fl.report { } [
@@ -2000,6 +2002,7 @@ let
           fakeOtherApp
           fakeBwrapper
         ];
+        off = fl.report { overrides.fake-nixpak.enable = false; } [ fakeNixpak ];
         forced = fl.resolveAppId {
           package = fakeNixpak;
           force = true;
@@ -2008,17 +2011,25 @@ let
       pkgs.runCommand "flatnix-lib-other-bubblewrap" { nativeBuildInputs = [ pkgs.jq ]; } ''
         set -x
         cat ${r}/report.txt
-        jq -e '[.packages[] | .decision] == ["passthrough", "passthrough", "wrapped", "wrapped"]' ${r}/report.json
-        jq -e '[.packages[0,1] | .reason] == ["other-bubblewrap", "other-bubblewrap"]' ${r}/report.json
-        jq -e '.packages[0].groups[0].evidence[0] | test("^io.example.OtherApp.desktop: fake-other-app/bin/fake-other-app is a script that runs bubblewrap-[^/]*/bin/bwrap$")' ${r}/report.json
-        jq -e '.packages[1].groups[0].evidence[0] | test("^io.example.OtherApp.desktop: fake-nixpak-launcher-script/bin/fake-other-app is a script that names fake-nixpak-config.json, which names bubblewrap-[^/]*/bin/bwrap$")' ${r}/report.json
-        grep -q "io.example.OtherApp .*(CHECK: already sandboxed by another bubblewrap wrapper (io.example.OtherApp.desktop: .*); NOT sandboxed by flatnix, the other tool's policy applies; apps.fake-nixpak.enable = false or remove it)" ${r}/report.txt
+        jq -e '[.packages[] | .decision] == ["wrapped", "wrapped", "wrapped", "wrapped"]' ${r}/report.json
+        jq -e '.packages[0].groups[0].otherBubblewrap[0] | test("^io.example.OtherApp.desktop: fake-other-app/bin/fake-other-app is a script that runs bubblewrap-[^/]*/bin/bwrap$")' ${r}/report.json
+        jq -e '.packages[1].groups[0].otherBubblewrap[0] | test("^io.example.OtherApp.desktop: fake-nixpak-launcher-script/bin/fake-other-app is a script that names fake-nixpak-config.json, which names bubblewrap-[^/]*/bin/bwrap$")' ${r}/report.json
+        jq -e '[.packages[2,3].groups[0].otherBubblewrap] == [[], []]' ${r}/report.json
+        grep -q "io.example.OtherApp .*(CHECK: starts another tool's bubblewrap sandbox (io.example.OtherApp.desktop: .*); sandboxed by flatnix, where that bubblewrap cannot start: apps.fake-nixpak.allowUserNamespaces = true runs it inside flatnix's sandbox, apps.fake-nixpak.enable = false leaves only the other tool's sandbox (NOT sandboxed by flatnix), or install the plain package" ${r}/report.txt
         jq -e '.packages[3].groups[0].fhs.check == true' ${r}/report.json
-        jq -e '.decision == "passthrough" and .reason == "other-bubblewrap"' ${forced}
+        cat ${off}/report.txt
+        jq -e '.packages[0].decision == "not-wrapped" and .packages[0].reason == "disabled"' ${off}/report.json
+        ! grep -q "starts another tool's bubblewrap" ${off}/report.txt
+        jq -e '.decision == "wrapped" and (.groups[0].otherBubblewrap | length) == 1' ${forced}
         touch $out
       '';
-    other-bubblewrap-passthrough = check "other-bubblewrap-passthrough" (w fakeNixpak) fakeNixpak {
-      decision = "passthrough";
+    other-bubblewrap-wrapped = check "other-bubblewrap-wrapped" (w fakeNixpak) fakeNixpak {
+      decision = "wrapped";
+      groups."io.example.OtherApp" = {
+        method = "own-id";
+        source = "strict";
+        desktopFiles = [ "io.example.OtherApp.desktop" ];
+      };
     };
 
     # A launcher's real options are not "known" either; every extraBwrapArgs

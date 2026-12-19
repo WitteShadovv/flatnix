@@ -18,9 +18,12 @@
 #     it work with `programs.firefox`?").
 #   * another tool's bubblewrap sandbox (security-tradeoffs.md 7.3): a
 #     nixpak-style package (symlinkJoin of a desktop entry and a bin/ script
-#     that starts bwrap) is passed through: its bin/ is the package's own
-#     script, it runs in its own bwrap (no /.flatpak-info, its tmpfs home),
-#     and system.build.flatnixReport marks it CHECK. A nix-bwrapper-style
+#     that starts bwrap) is still wrapped, the detection never unsandboxes
+#     it: its bin/ is a flatnix wrapper, its own bwrap cannot start inside
+#     (the inner program never runs), and system.build.flatnixReport marks
+#     it CHECK. A second copy with `apps.<name>.enable = false` is left
+#     alone: its own script runs its own bwrap (no /.flatpak-info, its
+#     tmpfs home). A nix-bwrapper-style
 #     buildFHSEnv (its own bubblewrap options make the sandbox) runs in FHS
 #     mode in flatnix's sandbox instead, and the report lists the options it
 #     does not apply.
@@ -41,21 +44,23 @@ let
   '';
   # nixpak's shape: the app's desktop entry and a bin/ script that starts
   # bwrap with the tool's own policy (here: an empty home)
-  otherSandbox = pkgs.symlinkJoin {
-    name = "flatnix-vmtest-nested-1.0";
-    paths = [
-      (pkgs.writeShellScriptBin "flatnix-vmtest-nested" ''
-        exec ${pkgs.bubblewrap}/bin/bwrap --ro-bind /nix/store /nix/store --proc /proc \
-          --dev /dev --tmpfs /home --setenv HOME "$HOME" --unshare-all --die-with-parent \
-          -- ${inner}/bin/flatnix-vmtest-inner "$@"
-      '')
-      (pkgs.makeDesktopItem {
-        name = "flatnix-vmtest-nested";
-        desktopName = "nested";
-        exec = "flatnix-vmtest-nested";
-      })
-    ];
-  };
+  otherSandbox =
+    name:
+    pkgs.symlinkJoin {
+      name = "${name}-1.0";
+      paths = [
+        (pkgs.writeShellScriptBin name ''
+          exec ${pkgs.bubblewrap}/bin/bwrap --ro-bind /nix/store /nix/store --proc /proc \
+            --dev /dev --tmpfs /home --setenv HOME "$HOME" --unshare-all --die-with-parent \
+            -- ${inner}/bin/flatnix-vmtest-inner "$@"
+        '')
+        (pkgs.makeDesktopItem {
+          inherit name;
+          desktopName = name;
+          exec = name;
+        })
+      ];
+    };
   # nix-bwrapper's shape: a buildFHSEnv whose own bubblewrap options make
   # the sandbox
   bwrapper = pkgs.buildFHSEnv {
@@ -103,8 +108,11 @@ in
         # "browser."
         preferences."browser.flatnix-vmtest.marker" = marker;
       };
+      # the configuration leaves this copy to its own sandbox
+      security.flatnix.apps.flatnix-vmtest-nested-off.enable = false;
       environment.systemPackages = [
-        otherSandbox
+        (otherSandbox "flatnix-vmtest-nested")
+        (otherSandbox "flatnix-vmtest-nested-off")
         bwrapper
       ];
       # for the test script
@@ -215,22 +223,34 @@ in
                   f"the policy's preference is not applied: {res}",
               )
 
-          with subtest("another tool's bubblewrap: passed through, its own sandbox applies"):
+          with subtest("another tool's bubblewrap: still wrapped, its bwrap cannot start"):
               nested = "/run/current-system/sw/bin/flatnix-vmtest-nested"
-              text = sh(f"cat $(readlink -f {nested})")
-              check("flatnix-run" not in text and "/bin/bwrap " in text, f"{nested} is not the package's own script:\n{text}")
-              out = alice_run(nested, "/tmp/vmtest-nested.err")
-              check("flatpak-info=no" in out and "ssh=no" in out, f"{nested} did not run in its own sandbox: {out}")
-              d = sh("cat /run/current-system/sw/share/applications/flatnix-vmtest-nested.desktop")
-              check("flatnix-run" not in d and "X-Flatpak" not in d, f"the desktop entry was rewritten:\n{d}")
-              line = next((ln for ln in report.splitlines() if ln.startswith("flatnix-vmtest-nested")), "")
-              check("passthrough" in line and "other-bubblewrap" in line, f"report row: {line!r}")
+              _nrun, _nprof, norig = wrapper_script(nested)
+              check(norig.endswith("/bin/flatnix-vmtest-nested"), f"the wrapper runs {norig}")
+              st, out = machine.execute(as_alice(f"{nested} 2>/tmp/vmtest-nested.err"))
+              err = sh("cat /tmp/vmtest-nested.err")
+              machine.log(f"{nested}: exit {st}: {out} / {err}")
+              # the package's own bwrap ran and failed to set up its namespaces
               check(
-                  "CHECK: already sandboxed by another bubblewrap wrapper (flatnix-vmtest-nested.desktop: "
-                  in report
-                  and "apps.flatnix-vmtest-nested.enable = false or remove it" in report,
+                  st != 0 and "flatpak-info=" not in out and "bwrap" in err,
+                  f"the nested bwrap started in flatnix's sandbox: {st} {out} {err}",
+              )
+              line = next((ln for ln in report.splitlines() if ln.startswith("flatnix-vmtest-nested-1.0 ")), "")
+              check("wrapped" in line and "not-wrapped" not in line, f"report row: {line!r}")
+              check(
+                  "CHECK: starts another tool's bubblewrap sandbox (flatnix-vmtest-nested.desktop: " in report
+                  and "apps.flatnix-vmtest-nested.enable = false leaves only the other tool's sandbox" in report,
                   f"no CHECK for the nested sandbox in the report:\n{report}",
               )
+
+          with subtest("another tool's bubblewrap: apps.<name>.enable = false leaves it alone"):
+              off = "/run/current-system/sw/bin/flatnix-vmtest-nested-off"
+              text = sh(f"cat $(readlink -f {off})")
+              check("flatnix-run" not in text and "/bin/bwrap " in text, f"{off} is not the package's own script:\n{text}")
+              out = alice_run(off, "/tmp/vmtest-nested-off.err")
+              check("flatpak-info=no" in out and "ssh=no" in out, f"{off} did not run in its own sandbox: {out}")
+              line = next((ln for ln in report.splitlines() if ln.startswith("flatnix-vmtest-nested-off-1.0 ")), "")
+              check("not-wrapped" in line and "disabled" in line, f"report row: {line!r}")
 
           with subtest("a buildFHSEnv sandbox: FHS mode in flatnix's sandbox"):
               bw = "/run/current-system/sw/bin/flatnix-vmtest-bwrapper"

@@ -1323,9 +1323,12 @@ and locked:
 `apps.firefox.extraBinds = [ { src = "/etc/firefox"; dest = "/app/etc/firefox"; mode = "ro"; } ]`.
 
 A nixpak-style package (a desktop entry and a `bin/` script that starts
-bwrap) is passed through: its own script runs its own sandbox (no
-`/.flatpak-info`, its tmpfs home), the desktop entry is not rewritten, and
-the report has the `CHECK`. A `buildFHSEnv` sandbox (nix-bwrapper's shape)
+bwrap) is still wrapped: its `bin/` is a flatnix wrapper, its own bwrap
+fails to set up its namespaces inside (the inner program never runs), and
+the report has the `CHECK`. A second copy with `apps.<name>.enable = false`
+is left alone: its own script runs its own sandbox (no `/.flatpak-info`,
+its tmpfs home), and the report lists it as not wrapped.
+A `buildFHSEnv` sandbox (nix-bwrapper's shape)
 runs in FHS mode in flatnix's sandbox, and the report lists its dropped
 bubblewrap option.
 

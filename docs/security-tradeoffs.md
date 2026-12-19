@@ -116,7 +116,7 @@ Options are under `security.flatnix`.
 | packages with the shape of a flatnix wrapper that this configuration did not make | passed through, with a `CHECK` | `exclude` (acknowledge), `extraPackagesToWrap` (wrap) | [5.6](#56-package-attributes-that-skip-wrapping) |
 | host theming | on | `hostTheming`, `apps.<name>.hostTheming` | [6.1](#61-host-theming) |
 | FHS mode | on | `exclude` per package (`fhs.enable = false` unsandboxes every FHS package) | [7.1](#71-fhs-packages-their-own-sandbox-options-are-not-applied) |
-| apps that start their own bubblewrap (nixpak and similar) | passed through, report `CHECK` | `apps.<name>.enable = false`, or install the plain package | [7.3](#73-apps-already-sandboxed-by-another-bubblewrap-wrapper) |
+| apps that start their own bubblewrap (nixpak and similar) | wrapped, report `CHECK` (the app fails to start) | install the plain package, `apps.<name>.enable = false` (other sandbox only), `apps.<name>.allowUserNamespaces` | [7.3](#73-apps-already-sandboxed-by-another-bubblewrap-wrapper) |
 | CLI sandbox: protected project paths | `.git/config`, `.git/config.worktree`, `.git/hooks`, `.envrc`, `.direnv` | `cli.<name>.protectHostExecuted`, `projectReadOnly` | [8.1](#81-the-project-is-writable-protecthostexecuted) |
 | CLI sandbox: Nix daemon | off; untrusted client when on | `cli.<name>.allowNixDaemon`, `cli.<name>.nixDaemonTrust` | [8.2](#82-allownixdaemon) |
 
@@ -3044,39 +3044,49 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 ### 7.3 Apps already sandboxed by another bubblewrap wrapper
 
 - **What.** A package whose desktop entries start bubblewrap themselves
-  (made with nixpak or a similar tool) is passed through: flatnix does not
-  sandbox it, and the other tool's sandbox applies. The builder detects
-  this from the program each entry starts: bwrap itself, or a script that
-  names a store path's `bin/bwrap`, directly or in a small text file it
-  names (nixpak's launcher reads bwrap's path from such a JSON file).
-  Compiled programs are not read, so an app that embeds bwrap's path for
-  its own helper sandboxes (glycin's image loaders) stays sandboxed. FHS
-  packages (`buildFHSEnv`, also nix-bwrapper's) are not concerned: FHS mode
-  runs their root in flatnix's sandbox and does not apply their own
-  bubblewrap options (7.1). The report marks the package `CHECK`
-  (`already sandboxed by another bubblewrap wrapper`).
-- **Why.** Wrapping such a package gives no app: bubblewrap cannot create
-  its namespaces inside flatnix's sandbox (`--disable-userns` and the
-  seccomp filter), so the app would fail at start.
-- **Risk.** The app is only as confined as the other tool's policy makes
-  it, which flatnix does not check: its file, D-Bus, device and network
-  access can be wider than Flathub's. The signal comes from the package
-  itself, so a package can opt out of flatnix by starting its own bwrap
-  with a loose policy; the report's `CHECK` names it.
-- **Default.** Passed through, also with `extraPackagesToWrap`, with the
-  report `CHECK`.
+  (made with nixpak or a similar tool) is still wrapped: flatnix sandboxes
+  it like any other app, and the report marks it `CHECK`
+  (`starts another tool's bubblewrap sandbox`), with a build warning. The
+  builder detects this from the program each entry starts: bwrap itself,
+  or a script that names a store path's `bin/bwrap`, directly or in a
+  small text file it names (nixpak's launcher reads bwrap's path from such
+  a JSON file). Compiled programs are not read, so an app that embeds
+  bwrap's path for its own helper sandboxes (glycin's image loaders) gets
+  no `CHECK`. FHS packages (`buildFHSEnv`, also nix-bwrapper's) are not
+  concerned: FHS mode runs their root in flatnix's sandbox and does not
+  apply their own bubblewrap options (7.1).
+- **Why.** The signal comes from the package's own files. If it took the
+  app out of flatnix's sandbox, any package could opt out by starting a
+  bwrap with a loose policy (or with `--bind / /`). Only your configuration
+  leaves a package unsandboxed.
+- **Risk.** Without further configuration such an app does not start:
+  bubblewrap cannot create its namespaces inside flatnix's sandbox
+  (`--disable-userns` and the seccomp filter). This fails closed. If you
+  leave the package alone with `apps.<name>.enable = false`, the app is
+  only as confined as the other tool's policy makes it, which flatnix does
+  not check: its file, D-Bus, device and network access can be wider than
+  Flathub's.
+- **Default.** Wrapped, with the report `CHECK` and a build warning. The
+  same with `extraPackagesToWrap` and for library wrappers with `force`.
 - **Who is affected.** Users who install apps through another bubblewrap
   wrapper.
-- **How to decide.** Keep the other tool if you trust its policy for that
-  app; install the plain package instead if you want flatnix's sandbox and
-  Flathub's permissions.
-- **Recommended.** One sandbox per app. To keep the other tool, set
-  `apps.<name>.enable = false`: the package is then left alone on purpose
-  and the `CHECK` goes away. Otherwise remove the wrapper and install the
+- **How to decide.** For each such app, pick one sandbox:
+  - install the plain package instead: flatnix's sandbox and Flathub's
+    permissions, one sandbox;
+  - `apps.<name>.enable = false`: the other tool's sandbox only, if you
+    trust its policy for that app (the report then lists the package as
+    not wrapped, and the `CHECK` goes away);
+  - `apps.<name>.allowUserNamespaces = true`: the other tool's bubblewrap
+    runs inside flatnix's sandbox, with the extra kernel attack surface
+    of 1.1.
+- **Recommended.** One sandbox per app: remove the wrapper and install the
   plain package ([From nixpak or nix-bwrapper](migrating.md#from-nixpak-or-nix-bwrapper)).
 - **Evidence.** `lib/mkprofile/flatnix_mkprofile/wrap.py`
-  (`bwrap_launcher`); unit tests `OtherBubblewrap`; lib check
-  `other-bubblewrap`. Check: `vm-compat` (both kinds run in the VM).
+  (`bwrap_launcher`, `check_group_policy`); unit tests `OtherBubblewrap`
+  (`test_detection_never_unsandboxes`); lib checks `other-bubblewrap` and
+  `other-bubblewrap-wrapped`. Check: `vm-compat` (the detected package
+  stays wrapped and its own bubblewrap does not start; with
+  `enable = false` it runs in its own sandbox only).
 
 ## 8. CLI sandboxes
 

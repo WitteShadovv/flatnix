@@ -285,7 +285,7 @@ zypak and FHS mode add.
   "package": "gnome-text-editor-51.0",
   "decision": "wrapped",              // wrapped | passthrough
   "reason": null,                     // passthrough: no-gui-entry | system-component:<marker> | desktop-component | unmatched (defaultPolicy=unsandboxed) | excluded | already-wrapped
-                                      //   | user-launcher | fhs-disabled | other-bubblewrap (security-tradeoffs.md 7.3) | launcher:<reason of the target> (launcher-only packages, architecture.md 5.1.2)
+                                      //   | user-launcher | fhs-disabled | launcher:<reason of the target> (launcher-only packages, architecture.md 5.1.2)
   "groups": [ {
       "appId": "org.gnome.TextEditor", "method": "metainfo", "source": "flathub",
       "owner": "/nix/store/...-gnome-text-editor-51.0",
@@ -325,6 +325,8 @@ zypak and FHS mode add.
       "launcherTrusted": null,         // launcher entries left alone: true if the configuration wrote them
       "launcherTargets": [],           // launcher entries left alone: store names of the packages they start
       "evidence": [],                  // launcher entries: what their Exec starts, all their Exec lines, and why
+      "otherBubblewrap": [],           // entries that start another tool's bubblewrap (nixpak and similar): the
+                                       // evidence; still sandboxed (report CHECK, security-tradeoffs.md 7.3)
       "pname": "gnome-text-editor",    // the `apps.<pname>` key that applies to the group
       "spawn": "none",                 // profile options.spawn (spawn.md 5.1); null for passthrough groups
       "spawnPerApp": false,            // whether that access comes from apps.<name>.spawn

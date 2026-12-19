@@ -476,6 +476,7 @@ GROUP_KEYS = (
     "launcherTrusted",
     "launcherTargets",
     "evidence",
+    "otherBubblewrap",
     "pname",
     "spawn",
     "spawnPerApp",
@@ -1031,17 +1032,17 @@ def _row_lines(r, spawn=None, shim=None):
             )
             continue
         flags = []
-        if g.get("passthrough") == "other-bubblewrap":
-            # security-tradeoffs.md 7.3: passed through, the other tool's
-            # sandbox policy applies; the package's own name: its
-            # apps.<name>.enable = false leaves the whole package alone
+        if g.get("otherBubblewrap"):
+            # security-tradeoffs.md 7.3: detected from the package's files,
+            # never passed through on that alone; the package's own name:
+            # its apps.<name>.enable = false leaves the whole package alone
             key = r.get("pname") or g.get("pname") or "<name>"
             flags.append(
-                "CHECK: already sandboxed by another bubblewrap wrapper ({}); NOT"
-                " sandboxed by flatnix, the other tool's policy applies;"
-                " apps.{}.enable = false or remove it".format(
-                    "; ".join(g.get("evidence") or []), key
-                )
+                "CHECK: starts another tool's bubblewrap sandbox ({}); sandboxed by flatnix,"
+                " where that bubblewrap cannot start: apps.{k}.allowUserNamespaces = true"
+                " runs it inside flatnix's sandbox, apps.{k}.enable = false leaves only the"
+                " other tool's sandbox (NOT sandboxed by flatnix), or install the plain"
+                " package".format("; ".join(g["otherBubblewrap"]), k=key)
             )
         if (g.get("launcher") or g.get("launcherDefault")) and g.get("evidence"):
             flags.append("launcher: " + "; ".join(g["evidence"]))
