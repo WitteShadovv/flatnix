@@ -8336,6 +8336,31 @@ class ReportText(unittest.TestCase):
         self.assertTrue(tail.startswith("Summary: sandboxed 1, not sandboxed 0, skipped 1"), tail)
         self.assertIn("=== Sandboxed ===", tail)
 
+    def test_desktop_component_needs_a_look(self):
+        from flatnix_mkprofile.cli import report_text
+
+        evidence = ["share/dbus-1/services/org.example.Shell.service"]
+        row = {
+            "package": "shell-1.0",
+            "pname": "shell",
+            "decision": "passthrough",
+            "reason": "desktop-component",
+            "groups": [],
+            "unsandboxedGui": [],
+            "desktopComponents": [{"owner": "shell-1.0", "evidence": evidence}],
+        }
+        comp = [{"package": "shell-1.0", "owner": "shell-1.0", "evidence": evidence}]
+        text = report_text([row], components=comp)
+        self.assertTrue(
+            text.startswith(
+                "Summary: sandboxed 0, not sandboxed 1 (1 need a look), skipped 0 (no GUI entry)\n"
+            ),
+            text,
+        )
+        look = text.split("=== Need a look ===", 1)[1].split("\n=== ", 1)[0]
+        self.assertIn("shell-1.0", look)
+        self.assertNotIn("=== Not sandboxed ===", text)
+
     def test_empty(self):
         from flatnix_mkprofile.cli import report_text
 

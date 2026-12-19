@@ -1443,12 +1443,16 @@ def report_text(
     """report.txt: the host, Spawn, Flathub database and runtimeOverrides
     lines (host_lines, spawn_header, database_lines,
     runtime_override_lines) and a blank line when there are any, a summary
-    line, a legend, the packages (those with CHECK or NOTE lines and errors first,
+    line, a legend, the packages (those with CHECK or NOTE lines, an
+    unsandboxed desktop component or an error first,
     then the other sandboxed ones, then the unsandboxed ones with their
     reasons; packages without a GUI entry only as a count, report.json lists
     them), the summaries and the appended reports (`included`: [(label,
     text)]). Identical rows (a package listed twice) are shown once."""
     seen = set()
+    # packages with an unsandboxed desktop component: their own lines say
+    # UNSANDBOXED, and they count as needing a look
+    component_packages = {c["package"] for c in components}
     look, sandboxed, other, no_gui = [], [], [], []
     for r in rows:
         key = json.dumps(r, sort_keys=True)
@@ -1456,7 +1460,7 @@ def report_text(
             continue
         seen.add(key)
         lines = _row_lines(r, spawn, shim)
-        if r["decision"] == "error" or _needs_look(lines):
+        if r["decision"] == "error" or r["package"] in component_packages or _needs_look(lines):
             look.append((r, lines))
         elif r["decision"] == "wrapped":
             sandboxed.append((r, lines))
@@ -1490,7 +1494,10 @@ def report_text(
     ]
     out = head + [""] + list(REPORT_LEGEND)
     if look:
-        out += _section("Need a look", "packages with CHECK or NOTE lines, and errors")
+        out += _section(
+            "Need a look",
+            "packages with CHECK or NOTE lines, unsandboxed desktop components, and errors",
+        )
         for _r, lines in look:
             out += lines
     if sandboxed:
