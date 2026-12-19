@@ -316,7 +316,9 @@ of `spawn.enable` above the option default, `mkDefault` included. Then:
 * flatnix's own service (`flatnix-flatpak-portal` and its D-Bus service
   file) is not installed, and Flatpak is not touched.
 * The read-only `security.flatnix.spawn.available` is `false` and
-  `spawn.status` is `off (Flatpak enabled, see warning)`. Everything that
+  `spawn.status` is `off (Flatpak enabled, see warning)`. Standalone Home
+  Manager is the exception: it decides at activation, so both still say
+  on (see below). Everything that
   depends on Spawn reads `available`, not `spawn.enable`: the zypak
   defaults are chosen from it (§6.4). Steam's wrapping does not depend on
   it (§7.8).
@@ -383,7 +385,14 @@ differences:
   the Spawn calls of flatnix apps reach the host's flatpak-portal, which
   does not know flatnix's runtime, and fail. `spawn.available` and
   `home.flatnixReport` still say "on".
-* The zypak bullet covers the apps built in zypak mode (§6.4).
+* The zypak bullet covers the apps built in zypak mode (§6.4). They stay
+  wrapped, and their sandboxed child processes fail to start. Nothing is
+  unwrapped automatically. The bullet names the settings that resolve to
+  zypak and suggests `chromiumSandbox.browsers = "disabled"` and
+  `.electron = "disabled"` first, which keep the apps wrapped. It names
+  `unsandboxed-app` only as the alternative that unwraps browsers and
+  trusts names the package's programs contain, and it says what
+  `spawn.enable = false` does to browsers left automatic (below).
 
 In standalone Home Manager, if flatnix's portal is still running from
 before the host Flatpak appeared, the step after `linkGeneration` also
@@ -394,7 +403,12 @@ the name and refuse the Spawn calls of real Flatpak apps.
 The two settings in the warning:
 
 * `spawn.enable = false` silences it: nothing is wired and no warning is
-  given.
+  given. `spawn.available` is then `false` on NixOS and in standalone Home
+  Manager alike, so on the next build browsers left automatic become
+  `unsandboxed-app` (not wrapped) and Electron apps `disabled` (§6.4),
+  without a warning; only the report marks them. Set
+  `chromiumSandbox.browsers = "disabled"` with it to keep every detected
+  browser wrapped.
 * `interceptFlatpakPortal = true` selects mode B (§2.2).
 
 An explicit `spawn.enable = true` next to a system Flatpak without
@@ -1375,10 +1389,16 @@ sandbox off, without an error. The Spawn-off warning has a bullet for each
 kind left automatic. The report's `CHECK` lines say that zypak needs Spawn
 and what Spawn is (`spawn.status`).
 
-Standalone Home Manager cannot see a host Flatpak at evaluation time. Apps
-there are built in zypak mode. If activation then finds a host portal, its
-warning says that they cannot start their sandboxed child processes and how
-to switch them to `unsandboxed-app` or `disabled`.
+Standalone Home Manager cannot see a host Flatpak at evaluation time.
+`spawn.available` stays `true` there, so apps are built in zypak mode. If
+activation then finds a host portal, they stay wrapped and cannot start
+their sandboxed child processes; nothing is unwrapped automatically. The
+activation warning suggests `browsers = "disabled"` and
+`electron = "disabled"`, which keep them wrapped, and names
+`unsandboxed-app` only as the alternative that unwraps browsers on a
+signal the package controls. `spawn.enable = false` makes
+`spawn.available` false, so browsers left automatic then become
+`unsandboxed-app` (§2.4).
 
 Library users (`flatnix.lib.wrapPackage`) get `unsandboxed-app` and
 `disabled` unless they pass `chromiumSandbox` or `chromiumSandboxDefaults`

@@ -685,6 +685,26 @@ def spawn_header(spawn):
     return line
 
 
+def dynamic_launcher_check(g, shim):
+    """The CHECK of a group with apps.<name>.dynamicLauncher (architecture.md
+    6.7), or None. `shim`: the module's `flatpak` shim ({active}) or None.
+    While the shim does not serve flatnix apps, the launchers the app installs
+    reach the real flatpak (docs/security-tradeoffs.md 3.1, 3.5). One line:
+    the VM tests count the lines that name the portal."""
+    if not g.get("dynamicLauncher") or g.get("passthrough"):
+        return None
+    msg = (
+        "CHECK: DynamicLauncher portal reachable (apps.<name>.dynamicLauncher):"
+        " the app can add launchers to the menu"
+    )
+    if shim and shim.get("active") is False:
+        msg += (
+            "; the flatpak shim is off: the launchers it installs do not start,"
+            " or start a Flatpak of the same ID (flatpakShim.enable)"
+        )
+    return msg
+
+
 def eol_flags(g):
     """The report notes of a group whose Flathub entry is end-of-life or
     was rebased to another ID (eol-rebase; docs/updates.md 3)."""
@@ -940,10 +960,10 @@ def zypak_hint(spawn):
     return 'chromiumSandbox = "zypak" keeps it'
 
 
-def _row_lines(r, spawn=None):
+def _row_lines(r, spawn=None, shim=None):
     """The report.txt lines of one package. `spawn`: the module's Spawn
     availability and default access ({available, status, defaultAccess})
-    or None."""
+    or None; `shim`: the module's `flatpak` shim ({active}) or None."""
     out = ["{!s:<40} {!s:<12} {}".format(r["package"], r["decision"], r["reason"] or "").rstrip()]
     if r.get("selfOptOut"):
         out.append(
@@ -1157,12 +1177,9 @@ def _row_lines(r, spawn=None):
                 )
             )
         flags += eol_flags(g)
-        if g.get("dynamicLauncher") and not g.get("passthrough"):
-            # architecture.md 6.7: opt-in per app
-            flags.append(
-                "CHECK: DynamicLauncher portal reachable (apps.<name>.dynamicLauncher):"
-                " the app can add launchers to the menu"
-            )
+        dl = dynamic_launcher_check(g, shim)
+        if dl:
+            flags.append(dl)
         off = spawn_off_check(g, spawn)
         if off:
             flags.append(off)
@@ -1209,6 +1226,9 @@ def cmd_report(argv):
     spawn = attrs["flatnix"].get("spawn")
     # host facts of the NixOS module (host_lines), or None
     host = attrs["flatnix"].get("host")
+    # the module's `flatpak` shim ({active}; docs/security-tradeoffs.md
+    # 3.1), or None
+    shim = attrs["flatnix"].get("flatpakShim")
     # the Flathub DB's generation and age (docs/updates.md 1), or None
     database = attrs["flatnix"].get("database")
     # options.runtimeOverrides of the configuration (security-tradeoffs.md 4.7)
@@ -1321,6 +1341,7 @@ def cmd_report(argv):
                 "schemaVersion": 1,
                 "spawn": spawn,
                 "host": host,
+                "flatpakShim": shim,
                 "database": database_json(database),
                 "runtimeOverrides": runtime_overrides,
                 "packages": rows,
@@ -1341,6 +1362,7 @@ def cmd_report(argv):
                 rows,
                 host=host,
                 spawn=spawn,
+                shim=shim,
                 database=database,
                 runtime_overrides=runtime_overrides,
                 shared=shared,
@@ -1407,6 +1429,7 @@ def report_text(
     rows,
     host=None,
     spawn=None,
+    shim=None,
     database=None,
     runtime_overrides=False,
     shared=None,
@@ -1432,7 +1455,7 @@ def report_text(
         if key in seen:
             continue
         seen.add(key)
-        lines = _row_lines(r, spawn)
+        lines = _row_lines(r, spawn, shim)
         if r["decision"] == "error" or _needs_look(lines):
             look.append((r, lines))
         elif r["decision"] == "wrapped":
