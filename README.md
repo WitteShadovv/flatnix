@@ -106,6 +106,9 @@ them.
 
 ## Quick start
 
+A new system from the template (flatnix, portals and a sample app,
+buildable as a VM): `nix flake init -t github:WitteShadovv/flatnix`.
+
 ```nix
 # flake.nix
 {

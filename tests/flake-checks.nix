@@ -1144,6 +1144,122 @@ in
     ) "eval-nixos-disabled: enable = false changes the system";
     evalCheck "eval-nixos-disabled" disabled.config.system.build.toplevel.drvPath;
 
+  # NixOS modules that put their package into environment.systemPackages
+  # are wrapped like any other package: programs.firefox (its finalPackage,
+  # with a custom package and native messaging hosts) and
+  # programs.thunderbird. Each list element is a flatnix wrapper of exactly
+  # the module's package, whose name the curated aliases match to the
+  # Flathub ID; the unwrapped package is not in the list. (vm-compat runs
+  # the firefox and checks the app ID; Home Manager's programs.firefox is
+  # in tests/home-manager.nix.)
+  eval-programs-modules =
+    let
+      aliases = (lib.importJSON (root + "/lib/data/aliases.json")).byPname;
+      nmh = pkgs.writeTextDir "lib/mozilla/native-messaging-hosts/org.flatnix.eval.json" (
+        builtins.toJSON {
+          name = "org.flatnix.eval";
+          path = "/bin/true";
+          type = "stdio";
+          allowed_extensions = [ "eval@flatnix.invalid" ];
+        }
+      );
+      sys = mkSystem (
+        { pkgs, ... }:
+        {
+          security.flatnix.enable = true;
+          programs.firefox = {
+            enable = true;
+            package = pkgs.firefox-esr;
+            nativeMessagingHosts.packages = [ nmh ];
+            policies.DisableTelemetry = true;
+          };
+          programs.thunderbird.enable = true;
+        }
+      );
+      cfg = sys.config;
+      sp = cfg.environment.systemPackages;
+      # the wrapper of `p` in the list, or null
+      wrapperOf =
+        p: lib.findFirst (x: (x.flatnixWrapped or false) && x.unwrapped.drvPath == p.drvPath) null sp;
+      unwrappedIn = p: lib.any (x: x.drvPath == p.drvPath) sp;
+      matches =
+        id: p:
+        let
+          w = wrapperOf p;
+        in
+        w != null && !(unwrappedIn p) && (aliases.${toString w.flatnixSpec.package.pname} or null) == id;
+      ff = cfg.programs.firefox.finalPackage;
+      tb = cfg.programs.thunderbird.package;
+    in
+    assert lib.assertMsg (
+      cfg.warnings == [ ]
+    ) "eval-programs-modules: unexpected warnings: ${toString cfg.warnings}";
+    # the module's own package, not the plain one
+    assert lib.assertMsg (
+      ff.drvPath != pkgs.firefox-esr.drvPath
+    ) "eval-programs-modules: programs.firefox.finalPackage is the plain package";
+    assert lib.assertMsg (matches "org.mozilla.firefox" ff)
+      "eval-programs-modules: programs.firefox.finalPackage is not a flatnix wrapper matched to org.mozilla.firefox";
+    assert lib.assertMsg (matches "org.mozilla.thunderbird" tb)
+      "eval-programs-modules: programs.thunderbird.package is not a flatnix wrapper matched to org.mozilla.thunderbird";
+    # the policies stay a host /etc file (vm-compat: not in the sandbox
+    # without an extraBinds entry)
+    assert lib.assertMsg (
+      cfg.environment.etc ? "firefox/policies/policies.json"
+    ) "eval-programs-modules: no /etc/firefox/policies/policies.json";
+    evalCheck "eval-programs-modules" (
+      (wrapperOf ff).drvPath + " " + (wrapperOf tb).drvPath + " " + cfg.system.build.toplevel.drvPath
+    );
+
+  # The library without the module (docs/configuration.md, "Using the
+  # library without the modules"): a flatnix.lib.wrapPackage wrapper in
+  # environment.systemPackages, with the module imported but disabled and
+  # without the module. The list holds that very wrapper; the disabled
+  # module adds nothing to the system and warns about what it would add,
+  # the system without it has no warning.
+  # vm-compat-lib-* run the wrapper.
+  eval-library-without-module =
+    let
+      wrapped = self.lib.wrapPackage {
+        inherit pkgs;
+        package = pkgs.swayimg;
+      };
+      app = {
+        environment.systemPackages = [ wrapped ];
+      };
+      off = mkSystem {
+        imports = [ app ];
+        security.flatnix.enable = false;
+      };
+      none = baseline.extendModules { modules = [ app ]; };
+      held = sys: lib.filter (x: x.drvPath == wrapped.drvPath) sys.config.environment.systemPackages;
+      offWarn = lib.filter (lib.hasInfix "flatnix wrappers made") off.config.warnings;
+    in
+    assert lib.assertMsg (
+      wrapped.flatnixWrapped && held off == [ wrapped ] && held none == [ wrapped ]
+    ) "eval-library-without-module: the wrapper is not in environment.systemPackages as it is";
+    assert lib.assertMsg (
+      !(off.config.environment.etc ? "flatnix/host.json")
+    ) "eval-library-without-module: the disabled module adds /etc/flatnix/host.json";
+    assert lib.assertMsg
+      (
+        builtins.length offWarn == 1
+        && lib.all (t: lib.hasInfix t (builtins.head offWarn)) [
+          "(swayimg)"
+          "/etc/flatnix/host.json"
+          "Spawn for flatnix apps"
+          "security.flatnix.enable = true"
+        ]
+      )
+      "eval-library-without-module: the disabled module does not say what it would add: ${toString off.config.warnings}";
+    assert lib.assertMsg (lib.length off.config.warnings == 1 && none.config.warnings == [ ])
+      "eval-library-without-module: other warnings: ${
+        toString (off.config.warnings ++ none.config.warnings)
+      }";
+    evalCheck "eval-library-without-module" (
+      off.config.system.build.toplevel.drvPath + " " + none.config.system.build.toplevel.drvPath
+    );
+
   # cli sandboxes (docs/cli-sandbox.md): options, warnings, wrappers with
   # priority over the original, flatnix-shell, the GUI hook leaves them
   # alone, and the Home Manager module offers the same.
@@ -3332,6 +3448,38 @@ in
       [ "$rc" = 125 ] || { cat err; echo "--filesystem accepted ($rc)"; exit 1; }
       touch $out
     '';
+
+  # The flake template (templates/default) evaluates: its flake has the one
+  # system, and that system's configuration.nix (on this flake's package set,
+  # ./shared-pkgs.nix: the template's flake.nix only adds the platform) gives
+  # the toplevel and the VM without warnings, with the sample app wrapped.
+  template-default =
+    let
+      t = (import (root + "/templates/default/flake.nix")).outputs {
+        inherit nixpkgs;
+        flatnix = self;
+        self = t;
+      };
+      sys = nixpkgs.lib.nixosSystem {
+        modules = [
+          sharedPkgs
+          self.nixosModules.default
+          (root + "/templates/default/configuration.nix")
+        ];
+      };
+    in
+    assert lib.assertMsg (
+      builtins.attrNames t.nixosConfigurations == [ "flatnix-demo" ]
+    ) "template-default: the template's flake has no system flatnix-demo";
+    assert lib.assertMsg (
+      sys.config.warnings == [ ]
+    ) "template-default: warnings: ${toString sys.config.warnings}";
+    assert lib.assertMsg (isWrapped (
+      byName sys "gnome-calculator"
+    )) "template-default: the sample app is not wrapped";
+    evalCheck "template-default" (
+      sys.config.system.build.toplevel.drvPath + " " + sys.config.system.build.vm.drvPath
+    );
 
   # A consumer system builds: the toplevel of the minimal system above,
   # including the wrappers of its GUI packages and /etc/flatnix/host.json.

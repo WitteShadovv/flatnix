@@ -2099,6 +2099,9 @@ class EnvAndPaths(unittest.TestCase):
             def is_gecko(self, g):
                 return self._gecko
 
+            def other_bubblewrap(self, g):
+                return []
+
         def group():
             return SimpleNamespace(
                 app_id="org.x.A",
@@ -8028,6 +8031,173 @@ class ForeignWrappers(unittest.TestCase):
             " make: evil-app-1.0; their own files decide their sandbox;"
             " extraPackagesToWrap wraps them)",
         )
+
+
+class OtherBubblewrap(unittest.TestCase):
+    """bwrap_launcher (security-tradeoffs.md 7.3): a program that starts
+    another tool's bubblewrap sandbox, from its own text only."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = os.path.realpath(self._tmp.name)
+        self._old_store = W.STORE
+        W.STORE = self.store
+        self.bwrap = self.put("1111-bubblewrap-0.11/bin/bwrap", "\x7fELF\0bwrap", 0o755)
+
+    def tearDown(self):
+        W.STORE = self._old_store
+        self._tmp.cleanup()
+
+    def put(self, rel, text, mode=0o644):
+        p = os.path.join(self.store, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(text)
+        os.chmod(p, mode)
+        return p
+
+    def test_script_runs_bwrap(self):
+        s = self.put(
+            "2222-wrapped/bin/app", f"#!/bin/sh\nexec {self.bwrap} --ro-bind / / app\n", 0o755
+        )
+        self.assertEqual(
+            W.bwrap_launcher(s), "wrapped/bin/app is a script that runs bubblewrap-0.11/bin/bwrap"
+        )
+
+    def test_bwrap_itself(self):
+        self.assertEqual(W.bwrap_launcher(self.bwrap), "runs bubblewrap-0.11/bin/bwrap")
+
+    def test_launcher_with_config(self):
+        # nixpak's shape: #!<launcher> <config.json> <app>
+        launcher = self.put("3333-launcher/bin/launcher", "\x7fELF\0", 0o755)
+        cfg = self.put("4444-config.json", json.dumps({"bwrap": {"exe": self.bwrap}}))
+        s = self.put("5555-app/bin/app", f"#!{launcher}\n{cfg}\n/run/app\n", 0o755)
+        self.assertEqual(
+            W.bwrap_launcher(s),
+            "app/bin/app is a script that names config.json, which names bubblewrap-0.11/bin/bwrap",
+        )
+
+    def test_not_a_launcher(self):
+        # a compiled program that embeds bwrap's path (glycin's helper
+        # sandboxes): never read
+        elf = self.put("6666-viewer/bin/viewer", f"\x7fELF\0{self.bwrap}\0", 0o755)
+        self.assertIsNone(W.bwrap_launcher(elf))
+        # a script without bwrap, one naming a bwrap that does not exist,
+        # and bwrap's package without bin/bwrap
+        plain = self.put("7777-plain/bin/plain", f"#!/bin/sh\nexec {elf}\n", 0o755)
+        self.assertIsNone(W.bwrap_launcher(plain))
+        gone = self.put(
+            "8888-gone/bin/gone", f"#!/bin/sh\nexec {self.store}/9999-x/bin/bwrap\n", 0o755
+        )
+        self.assertIsNone(W.bwrap_launcher(gone))
+        named = self.put(
+            "aaaa-named/bin/named", f"#!/bin/sh\n# {self.store}/1111-bubblewrap-0.11\n", 0o755
+        )
+        self.assertIsNone(W.bwrap_launcher(named))
+        # bin/bwrapper is not bin/bwrap
+        self.put("bbbb-b/bin/bwrapper", "x", 0o755)
+        other = self.put(
+            "cccc-o/bin/o", f"#!/bin/sh\nexec {self.store}/bbbb-b/bin/bwrapper\n", 0o755
+        )
+        self.assertIsNone(W.bwrap_launcher(other))
+        # a script too large to be a launcher
+        big = self.put(
+            "dddd-big/bin/big", "#!/bin/sh\n" + "#" * W.BWRAP_SCRIPT_MAX + self.bwrap, 0o755
+        )
+        self.assertIsNone(W.bwrap_launcher(big))
+
+    def _policy(self, entries, other, policy="strict", matched=True):
+        from types import SimpleNamespace
+
+        class P(W.Plan):
+            def __init__(self):
+                self.policy = policy
+
+            def override_entries(self, g):
+                return entries
+
+            def other_bubblewrap(self, g):
+                return other
+
+            def inner_sandbox_policy(self, g):
+                return None
+
+            def is_gecko(self, g):
+                return False
+
+            def user_namespaces(self, g):
+                return False
+
+        g = SimpleNamespace(
+            app_id="io.example.Other",
+            passthrough=None,
+            res={"matched": matched, "method": "flathub" if matched else "strict"},
+            inner=None,
+            evidence=[],
+        )
+        P().check_group_policy(g)
+        return g
+
+    def test_warning_only_when_wrapped(self):
+        # The build warning says the app is sandboxed by flatnix: not for a
+        # group a later rule passes through (defaultPolicy = "unsandboxed")
+        why = ["io.example.Other.desktop: app/bin/app is a script that runs bwrap"]
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            g = self._policy([], why, policy="unsandboxed", matched=False)
+        self.assertEqual(g.passthrough, "unmatched")
+        self.assertNotIn("another tool's bubblewrap", err.getvalue())
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            g = self._policy([], why)
+        self.assertIsNone(g.passthrough)
+        self.assertIn("another tool's bubblewrap", err.getvalue())
+        self.assertNotIn("allowUserNamespaces", err.getvalue())
+
+    def test_detection_never_unsandboxes(self):
+        # The signal comes from the package's own files: on its own it must
+        # not take the app out of flatnix's sandbox. The group stays
+        # wrapped, with the evidence for the report's CHECK.
+        why = ["io.example.Other.desktop: app/bin/app is a script that runs bwrap"]
+        g = self._policy([], why)
+        self.assertIsNone(g.passthrough)
+        self.assertEqual(g.other_bwrap, why)
+        # only the configuration passes it through (apps.<name>.enable = false)
+        g = self._policy([("other", {"enable": False})], why)
+        self.assertEqual(g.passthrough, "disabled")
+
+    def test_report_check(self):
+        from flatnix_mkprofile.cli import GROUP_KEYS, _row_lines
+
+        self.assertIn("otherBubblewrap", GROUP_KEYS)
+        g = {
+            "appId": "io.example.Other",
+            "method": "flathub",
+            "source": "flathub",
+            "pname": "other",
+            "otherBubblewrap": [
+                "io.example.Other.desktop: app/bin/app is a script that runs bwrap"
+            ],
+        }
+        row = {
+            "package": "other-1",
+            "pname": "other",
+            "decision": "wrapped",
+            "reason": None,
+            "groups": [g],
+        }
+        text = "\n".join(_row_lines(row))
+        self.assertIn(
+            "CHECK: starts another tool's bubblewrap sandbox (io.example.Other.desktop:"
+            " app/bin/app is a script that runs bwrap); sandboxed by flatnix, where that"
+            " bubblewrap cannot start:",
+            text,
+        )
+        self.assertIn("apps.other.enable = false", text)
+        # allowUserNamespaces keeps the mount calls bubblewrap needs blocked
+        # (the nsnomount seccomp variant): not a way to run it
+        self.assertNotIn("allowUserNamespaces", text)
+        self.assertNotIn("the other tool's policy applies", text)
 
 
 def report_entries(text):
