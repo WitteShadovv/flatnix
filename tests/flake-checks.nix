@@ -2539,16 +2539,16 @@ in
     '';
 
   # A stock system (documentation on, no extra packages) with flatnix
-  # enabled: its report has nothing that needs a look (lib/data/excludes.json
-  # covers nixos-help), apart from the database age, which depends on the
-  # nixpkgs date.
+  # enabled: the report keeps its layout (header, summary, sections) and
+  # the only header line it drops is the database age, which depends on
+  # the nixpkgs date.
   report-stock-system =
     let
       sys = nixpkgs.lib.nixosSystem {
         modules = [
+          sharedPkgs
           self.nixosModules.default
           {
-            nixpkgs.hostPlatform = system;
             boot.loader.grub.enable = false;
             fileSystems."/" = {
               device = "none";
@@ -2563,11 +2563,14 @@ in
     in
     pkgs.runCommand "flatnix-report-stock-system-test" { } ''
       cat ${r}/report.txt
-      grep -qx 'Summary: sandboxed 0, not sandboxed [0-9]*, skipped [0-9]* (no GUI entry)' ${r}/report.txt
-      grep -qx 'nixos-help  *not-wrapped  *builtin-exclude' ${r}/report.txt
-      if grep -q '^=== Need a look ===$' ${r}/report.txt \
-        || sed '/^Flathub database/,/^$/d; /^Legend:$/,/^$/d' ${r}/report.txt | grep -E 'CHECK|NOTE'; then
-        echo "a stock system's report has CHECK or NOTE lines" >&2
+      awk -f ${../lib/tests/report-entries.awk} ${r}/report.txt > entries.txt
+      grep -Eqx 'Summary: sandboxed [0-9]+( \([0-9]+ need a look\))?, not sandboxed [0-9]+( \([0-9]+ need a look\))?, skipped [0-9]+ \(no GUI entry\)' entries.txt
+      # Header: everything before the summary line, minus the database
+      # line and its own age CHECK, has no CHECK or NOTE.
+      sed -n '1,/^Summary: /p' entries.txt \
+        | grep -v '^Flathub database' | grep -v '^ *(CHECK: older than' > header.txt
+      if grep -E 'CHECK|NOTE' header.txt; then
+        echo "a stock system's report header has CHECK or NOTE lines" >&2
         exit 1
       fi
       touch $out

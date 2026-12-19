@@ -163,7 +163,6 @@
     "nix": "Nix / Flatpak tooling: manages the host itself",
     "nix-software-center": "Nix / Flatpak tooling: manages the host itself",
     "nixos-conf-editor": "Nix / Flatpak tooling: manages the host itself",
-    "nixos-help": "documentation launcher: starts the user's web browser on the local NixOS manual (documentation.nixos.enable), which a sandbox around the launcher would confine",
     "nixos-rebuild": "Nix / Flatpak tooling: manages the host itself",
     "nixos-rebuild-ng": "Nix / Flatpak tooling: manages the host itself",
     "nvidia-settings": "system administration tool: needs host devices, polkit or the system bus",
