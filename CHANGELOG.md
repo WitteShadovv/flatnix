@@ -930,9 +930,10 @@ The first release (v1). Everything below is new.
   gives the copyright and licence of files without a header (the Flathub
   data: `LicenseRef-Flathub-data`; the zypak patches: BSD-3-Clause), and
   `just hygiene` runs `reuse lint`.
-- Warnings, error messages and option descriptions name the documentation
-  section they point to by its title, not its number. `just hygiene`
-  checks that every citation of the documentation in the code resolves.
+- Several warnings, error messages and option descriptions name the
+  documentation section they point to by its title instead of its number.
+  `just hygiene` checks that every citation of the documentation in the
+  code resolves, by number or by title.
 
 ### Security
 
