@@ -2360,8 +2360,9 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 
 - **What.** Terminal emulators, desktop shells, file managers, editors and
   IDEs, FHS game launchers other than Steam (Lutris, Heroic, Bottles,
-  `steam-run` and others) and admin tools stay unsandboxed by default. The
-  list is `lib/data/excludes.json`. Apps without a Flathub match get the
+  `steam-run` and others), admin tools and the NixOS manual launcher
+  (`nixos-help`) stay unsandboxed by default. The list is
+  `lib/data/excludes.json`. Apps without a Flathub match get the
   strict profile (`defaultPolicy = "strict"`).
 - **Why.** The excluded programs need the host to do their job. A
   terminal's children are your shells, an IDE needs host toolchains and
@@ -2370,6 +2371,9 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   reasons in `lib/data/excludes.json`). Lutris, Heroic and Bottles stay
   excluded until each has a profile check and a VM test. `steam-run` runs
   arbitrary host programs, so it is sandboxed only on request.
+  `nixos-help` is a short script that starts your web browser on the
+  local NixOS manual. Under the strict profile it cannot start the browser,
+  and a stock NixOS system with documentation installs it.
 - **Risk.** Excluded programs run with your full rights.
   `defaultPolicy = "unsandboxed"` leaves every unknown app unsandboxed.
 - **Default.** Excludes applied; `defaultPolicy = "strict"`. flatnix warns

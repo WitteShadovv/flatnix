@@ -430,8 +430,9 @@ entries are named by their desktop file ID, D-Bus services by their
 ### Built-in excludes
 
 Terminal emulators, desktop shells, file managers, editors and IDEs, FHS
-game launchers (Lutris, Heroic, Bottles, steam-run and others; not Steam)
-and admin tools are left unsandboxed by default (`lib/data/excludes.json`).
+game launchers (Lutris, Heroic, Bottles, steam-run and others; not Steam),
+admin tools and the NixOS manual launcher (`nixos-help`) are left
+unsandboxed by default (`lib/data/excludes.json`).
 flatnix warns about installed editors, game launchers and admin tools that
 this list excludes. List such a package in `exclude` to acknowledge the
 warning, or in `extraPackagesToWrap` to sandbox it anyway.
