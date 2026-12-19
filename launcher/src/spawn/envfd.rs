@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// `--env-fd`: the caller's environment variables, which flatpak-portal puts
-// into a sealed memfd instead of the host process environment (the
-// CVE-2021-21261 fix). Parsed strictly as data; the variables only ever
-// reach the payload's environment inside the sub-instance
-// (docs/spawn.md 5.6).
+//! `--env-fd`: the caller's environment variables, which flatpak-portal puts
+//! into a sealed memfd instead of the host process environment (the
+//! CVE-2021-21261 fix). Parsed strictly as data; the variables only ever
+//! reach the payload's environment inside the sub-instance
+//! (docs/spawn.md 5.6).
 
 use std::os::fd::RawFd;
 

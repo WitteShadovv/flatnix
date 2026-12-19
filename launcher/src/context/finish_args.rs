@@ -4,9 +4,9 @@
 // LGPL-2.1-or-later; distributed here under GPL-3.0-or-later as permitted
 // by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
 //
-// Port of the option callbacks of Flatpak's common/flatpak-context.c
-// (option_*_cb), restricted to the `flatpak override` subset accepted by
-// flatnix (docs/interfaces.md 5.3).
+//! Port of the option callbacks of Flatpak's common/flatpak-context.c
+//! (option_*_cb), restricted to the `flatpak override` subset accepted by
+//! flatnix (docs/interfaces.md 5.3).
 //   Copyright © 2014-2018 Red Hat, Inc
 
 use super::*;
@@ -220,7 +220,10 @@ impl Context {
             }
             "usb-list" => self.add_usb_list(value)?,
             other => {
-                return Err(format!("unsupported option --{} (see docs/interfaces.md 5.3)", other));
+                return Err(format!(
+                    "unsupported option --{} (see \"Accepted finish-args (for `permissions`)\" in docs/interfaces.md)",
+                    other
+                ));
             }
         }
         Ok(())

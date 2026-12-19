@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The flatnix profile (launcher/profile.schema.json, docs/profile-schema.md)
-// and the host closure index (host.json).
+//! The flatnix profile (launcher/profile.schema.json, docs/profile-schema.md)
+//! and the host closure index (host.json).
 
 use std::collections::BTreeMap;
 
@@ -822,7 +822,10 @@ impl Profile {
         }
         for f in &self.permissions.context.filesystems {
             if filesystem_is_refused(f) {
-                return Err(format!("refused filesystem {:?} (architecture.md 5.3)", f));
+                return Err(format!(
+                    "refused filesystem {:?} (see \"Permission merge (mkprofile)\" in docs/architecture.md)",
+                    f
+                ));
             }
         }
         for b in &self.permissions.extra_binds {

@@ -1,21 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Runtime permission overrides (docs/roadmap-v2.md section 5). PROTOTYPE.
-//
-// Flatpak reads, at every `flatpak run`, up to four override keyfiles and
-// merges them over the app's metadata, in this order (flatpak-dir.c
-// flatpak_deploy_get_overrides()):
-//
-//   system global  <system>/overrides/global
-//   system app     <system>/overrides/<appid>
-//   user global    ~/.local/share/flatpak/overrides/global
-//   user app       ~/.local/share/flatpak/overrides/<appid>
-//
-// each a keyfile with the same [Context] / [Session Bus Policy] /
-// [System Bus Policy] / [Environment] / [USB Devices] groups as the app's
-// `metadata` (flatpak_context_load_metadata). flatnix reads the same layout
-// from /etc/flatnix/overrides (admin) and $XDG_DATA_HOME/flatnix/overrides
-// (user) and merges it over the profile's already-merged permissions.
+//! Runtime permission overrides (docs/roadmap-v2.md section 5). PROTOTYPE.
+//!
+//! Flatpak reads, at every `flatpak run`, up to four override keyfiles and
+//! merges them over the app's metadata, in this order (flatpak-dir.c
+//! flatpak_deploy_get_overrides()):
+//!
+//! ```text
+//! system global  <system>/overrides/global
+//! system app     <system>/overrides/<appid>
+//! user global    ~/.local/share/flatpak/overrides/global
+//! user app       ~/.local/share/flatpak/overrides/<appid>
+//! ```
+//!
+//! each a keyfile with the same `[Context]` / `[Session Bus Policy]` /
+//! `[System Bus Policy]` / `[Environment]` / `[USB Devices]` groups as the app's
+//! `metadata` (flatpak_context_load_metadata). flatnix reads the same layout
+//! from /etc/flatnix/overrides (admin) and $XDG_DATA_HOME/flatnix/overrides
+//! (user) and merges it over the profile's already-merged permissions.
 
 use crate::context::Context;
 use crate::keyfile::{is_glib_key_name, is_glib_space, KeyFile};

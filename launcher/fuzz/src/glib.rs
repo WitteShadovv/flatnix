@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Reference ports of GLib 2.90's gkeyfile.c value escaping, unescaping and
-// name checks, the differential oracle of the keyfile targets. Kept as
-// close to the C as Rust allows; libglib itself is the oracle of the
-// targets of feature `glib` (src/glib_ffi.rs, README.md).
+//! Reference ports of GLib 2.90's gkeyfile.c value escaping, unescaping and
+//! name checks, the differential oracle of the keyfile targets. Kept as
+//! close to the C as Rust allows; libglib itself is the oracle of the
+//! targets of feature `glib` (src/glib_ffi.rs, README.md).
 
 /// `g_ascii_isspace` (not `\v`).
 pub fn is_space(c: char) -> bool {

@@ -1,29 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Expose fds (`--bind-fd`, `--ro-bind-fd`; docs/spawn.md 5.7). An expose
-// makes an object the caller can already reach visible in the sub-instance
-// at the same path. The fd comes from the caller (or from flatpak-portal's
-// lookup of a caller-supplied path), so every property is checked here:
-//
-//   1. O_PATH, and a directory or regular file (no symlink, socket, FIFO,
-//      device);
-//   2. its path D (readlink of the fd) is absolute and normalised;
-//   3. D resolves in the caller's root (RESOLVE_IN_ROOT, no links) to the
-//      same (st_dev, st_ino);
-//   4. read-write only where the most specific entry of the caller's record
-//      covering D is read-write (or below the caller's own
-//      ~/.var/app/<appId>), and not on a read-only mount;
-//   5. D is not a reserved destination;
-//   6. for a directory: the caller's view below D is the host's. bwrap
-//      mounts `--bind-fd` by the path of the fd and recursively, so the
-//      sub-instance gets the host's tree below D, not the caller's. D is
-//      refused when the caller's record has a hidden path below it (or,
-//      for read-write, a path that is not read-write), and when any mount
-//      of the caller's mount namespace lies below it (a tmpfs hiding a
-//      path, a read-only sub-grant, any bind).
-//
-// Accepted fds are mounted object-based (bwrap --bind-fd/--ro-bind-fd of the
-// verified fd) at D.
+//! Expose fds (`--bind-fd`, `--ro-bind-fd`; docs/spawn.md 5.7). An expose
+//! makes an object the caller can already reach visible in the sub-instance
+//! at the same path. The fd comes from the caller (or from flatpak-portal's
+//! lookup of a caller-supplied path), so every property is checked here:
+//!
+//!   1. O_PATH, and a directory or regular file (no symlink, socket, FIFO,
+//!      device);
+//!   2. its path D (readlink of the fd) is absolute and normalised;
+//!   3. D resolves in the caller's root (RESOLVE_IN_ROOT, no links) to the
+//!      same (st_dev, st_ino);
+//!   4. read-write only where the most specific entry of the caller's record
+//!      covering D is read-write (or below the caller's own
+//!      `~/.var/app/<appId>`), and not on a read-only mount;
+//!   5. D is not a reserved destination;
+//!   6. for a directory: the caller's view below D is the host's. bwrap
+//!      mounts `--bind-fd` by the path of the fd and recursively, so the
+//!      sub-instance gets the host's tree below D, not the caller's. D is
+//!      refused when the caller's record has a hidden path below it (or,
+//!      for read-write, a path that is not read-write), and when any mount
+//!      of the caller's mount namespace lies below it (a tmpfs hiding a
+//!      path, a read-only sub-grant, any bind).
+//!
+//! Accepted fds are mounted object-based (bwrap --bind-fd/--ro-bind-fd of the
+//! verified fd) at D.
 
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 

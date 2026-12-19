@@ -395,9 +395,11 @@ that users would notice, add a line to the `[Unreleased]` section of
 - Keep the section numbers of the design documents (`docs/architecture.md`,
   `docs/spawn.md`, `docs/cli-sandbox.md`, `docs/wayland-only.md`,
   `docs/interfaces.md`, `docs/profile-schema.md`,
-  `docs/security-tradeoffs.md`). Code comments, option descriptions and
-  error messages cite them by number. When you change a heading's text,
-  update every link to its anchor.
+  `docs/security-tradeoffs.md`). Code comments cite them by number
+  (`architecture.md 6.4`); option descriptions and error messages name
+  them by title (`"D-Bus proxy" in docs/architecture.md`). `just hygiene`
+  checks that both resolve (`scripts/check-doc-citations.py`). When you
+  change a heading's text, update every link to its anchor.
 - Copy report lines and error messages exactly as the code prints them,
   and update the docs in the same commit when the code changes them.
 - Every security trade-off has one entry in
@@ -430,12 +432,15 @@ docs/                   design documents, the profile schema, security trade-off
 
 ## Code and licence
 
-- Rust: `cargo fmt`, clippy with `-D warnings`. Python: standard library
+- Rust: `cargo fmt`, clippy with `-D warnings`, `cargo doc` without
+  warnings (module docs as `//!`). Python: standard library
   only in `lib/mkprofile` and `db/`, `ruff`. Nix: `nixfmt`, `deadnix`,
   `statix`. C: `clang-format`.
 - flatnix is GPL-3.0-or-later. By contributing you agree that your
   contribution is licensed under GPL-3.0-or-later. Start every new source
-  file with `SPDX-License-Identifier: GPL-3.0-or-later`.
+  file with `SPDX-License-Identifier: GPL-3.0-or-later`; a file that
+  cannot carry a header gets an entry in `REUSE.toml` (`reuse lint`, in
+  `just hygiene`, checks both).
 - Code ported from Flatpak (LGPL-2.1-or-later) keeps Flatpak's copyright
   notice and names the upstream file. Its header also says that it is
   derived from Flatpak and distributed under GPL-3.0-or-later, as section 3

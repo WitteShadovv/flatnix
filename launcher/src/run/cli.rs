@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// cli mode (docs/cli-sandbox.md): the project root, the private home, the
-// read-only project paths, the terminal database and the user's binds.
-// Everything here is generic: the launcher knows the layout of no tool and
-// of no project format. The only project paths it treats specially are the
-// ones the user lists (`projectRootMarkers`, `projectReadOnly`).
-//
-// Every path handed to bwrap from here is a checked realpath, or (the
-// read-only project paths) is opened component by component without
-// following symbolic links: a symlink the tool planted in the project or its
-// home must never steer a bind to somewhere else on the host.
+//! cli mode (docs/cli-sandbox.md): the project root, the private home, the
+//! read-only project paths, the terminal database and the user's binds.
+//! Everything here is generic: the launcher knows the layout of no tool and
+//! of no project format. The only project paths it treats specially are the
+//! ones the user lists (`projectRootMarkers`, `projectReadOnly`).
+//!
+//! Every path handed to bwrap from here is a checked realpath, or (the
+//! read-only project paths) is opened component by component without
+//! following symbolic links: a symlink the tool planted in the project or its
+//! home must never steer a bind to somewhere else on the host.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::{AsRawFd, OwnedFd};

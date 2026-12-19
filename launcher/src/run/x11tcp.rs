@@ -1,24 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// [+] TCP X displays (docs/security-tradeoffs.md 2.2). Not in Flatpak.
-//
-// An X server that listens on TCP (Xorg or Xwayland `-listen tcp`, or sshd
-// X11 forwarding on 127.0.0.1:6010 and up) is reachable from every sandbox
-// that shares the host network, whatever the x11 policy: Landlock scopes
-// abstract sockets, not TCP, and nothing else in the sandbox can filter a
-// connect() by port. The build cannot see the host, so the launcher looks
-// once at start: it reads the host's TCP tables (/proc/net/tcp and tcp6, in
-// the host network namespace, before the sandbox exists) for a listener on
-// an X11 port, 6000 + n for display n (n = 0..63), and warns when the app
-// shares the network but is not granted X11. It never refuses: the listener
-// may be another user's forwarded session whose cookie the app cannot read.
-//
-// The port alone is weak evidence (TensorBoard listens on 6006, Go pprof
-// often on 6060), so a listener counts as an X server only when display n
-// also has a local socket /tmp/.X11-unix/X<n>, or $DISPLAY names display n
-// on this host over TCP (`ssh -X` sets localhost:10). Other listeners get a
-// softer "if it is an X server" warning. cli profiles warn once per login
-// session for the same listeners.
+//! [+] TCP X displays (docs/security-tradeoffs.md 2.2). Not in Flatpak.
+//!
+//! An X server that listens on TCP (Xorg or Xwayland `-listen tcp`, or sshd
+//! X11 forwarding on 127.0.0.1:6010 and up) is reachable from every sandbox
+//! that shares the host network, whatever the x11 policy: Landlock scopes
+//! abstract sockets, not TCP, and nothing else in the sandbox can filter a
+//! connect() by port. The build cannot see the host, so the launcher looks
+//! once at start: it reads the host's TCP tables (/proc/net/tcp and tcp6, in
+//! the host network namespace, before the sandbox exists) for a listener on
+//! an X11 port, 6000 + n for display n (n = 0..63), and warns when the app
+//! shares the network but is not granted X11. It never refuses: the listener
+//! may be another user's forwarded session whose cookie the app cannot read.
+//!
+//! The port alone is weak evidence (TensorBoard listens on 6006, Go pprof
+//! often on 6060), so a listener counts as an X server only when display n
+//! also has a local socket `/tmp/.X11-unix/X<n>`, or $DISPLAY names display n
+//! on this host over TCP (`ssh -X` sets localhost:10). Other listeners get a
+//! softer "if it is an X server" warning. cli profiles warn once per login
+//! session for the same listeners.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::ops::RangeInclusive;
@@ -128,7 +128,7 @@ pub struct Exposure {
 }
 
 /// Whether to warn: X11 not granted, the host network shared, and a
-/// listener on an X11 port. `has_socket(n)`: /tmp/.X11-unix/X<n> exists;
+/// listener on an X11 port. `has_socket(n)`: `/tmp/.X11-unix/X<n>` exists;
 /// `tcp_display`: [`local_tcp_display`].
 pub fn assess(
     x11_allowed: bool,

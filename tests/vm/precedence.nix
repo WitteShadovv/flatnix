@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# vm-dbus-precedence-<impl>: verification item architecture.md 8.1.
+# vm-dbus-precedence-<impl>: verification item 1 of architecture.md 8.
 # With wrapServicePackages = false the session bus sees the same service
 # name twice: the wrapped copy through XDG_DATA_DIRS
 # (<standard_session_servicedirs/>, /run/current-system/sw/share) and the raw

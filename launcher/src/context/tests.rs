@@ -4,8 +4,8 @@
 // LGPL-2.1-or-later; distributed here under GPL-3.0-or-later as permitted
 // by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
 //
-// Unit tests for the flatpak-context port. Several cases mirror
-// flatpak_permissions_test_* in flatpak-context.c.
+//! Unit tests for the flatpak-context port. Several cases mirror
+//! flatpak_permissions_test_* in flatpak-context.c.
 //   Copyright © 2014-2018 Red Hat, Inc
 //   Copyright © 2024 GNOME Foundation, Inc.
 
@@ -1067,4 +1067,14 @@ fn restrict_to_cannot_undo_the_x11_policy() {
         }
     }
     assert!(checked > 30000, "{}", checked);
+}
+
+#[test]
+fn unsupported_option_names_the_section_by_title() {
+    let e = parse_finish_args(&["--frobnicate=1"]).unwrap_err();
+    assert_eq!(e.arg, "--frobnicate=1");
+    assert_eq!(
+        e.msg,
+        "unsupported option --frobnicate (see \"Accepted finish-args (for `permissions`)\" in docs/interfaces.md)"
+    );
 }

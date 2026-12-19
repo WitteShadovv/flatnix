@@ -205,7 +205,8 @@ in
       fixed-output derivations) on the tool's behalf, so data can leave through it.
       Fixed-output builds also run in the host's network namespace: the tool can
       reach services on the host's loopback and abstract sockets and read their
-      answers in the build log (docs/cli-sandbox.md 5.9).
+      answers in the build log (see "Nix daemon (`allowNixDaemon`)" in
+      docs/cli-sandbox.md).
     ''
     ++ lib.optional (daemonEntries != [ ] && nixSandbox != null && nixSandbox != true) ''
       security.flatnix.cli: ${lib.concatStringsSep ", " daemonEntries} can use the Nix

@@ -290,7 +290,7 @@ SWEEP_SKIP = {
 SWEEP_MAX = 256 * 1024
 SWEEP_EXEC_RE = re.compile(r"(?m)^[ \t]*(?:Try)?Exec[A-Za-z]*[ \t]*=.*$")
 SWEEP_JSON_PATH_RE = re.compile(r'"path"\s*:\s*"(/nix/store/[^"]+)"')
-# Electron apps (architecture.md 8.3): the sandbox has no user namespaces
+# Electron apps (architecture.md 8, item 3): the sandbox has no user namespaces
 # (--disable-userns + seccomp) and no setuid helper (NoNewPrivs), so
 # Chromium's own sandbox cannot start ("No usable sandbox!") and the app
 # dies unless zypak stands in for the helper (docs/spawn.md 6) or the

@@ -4361,9 +4361,9 @@ class RuntimeDirGrants(unittest.TestCase):
         self.assertEqual([x["grant"] for x in g.user_home_grants], ["host"])
 
     def test_compositor_ipc_regrant(self):
-        # Flathub's grant of Hyprland's IPC socket is dropped (security-
-        # tradeoffs.md 4.3); the user's own grant is applied and gets a
-        # CHECK of its own
+        # Flathub's grant of Hyprland's IPC socket is dropped
+        # (security-tradeoffs.md 4.3); the user's own grant is applied and
+        # gets a CHECK of its own
         from types import SimpleNamespace
 
         from flatnix_mkprofile.cli import _row_lines, compositor_ipc_check, runtime_dir_check
