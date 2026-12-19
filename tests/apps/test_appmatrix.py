@@ -502,6 +502,82 @@ class DialogTest(unittest.TestCase):
         self.assertIsNone(diag.dialog_program({}, p))
 
 
+class ExitedProcessTest(unittest.TestCase):
+    """A process that exits while appcheck.py reads it: nothing to judge,
+    never a process outside the sandbox. A live one is always judged."""
+
+    ZOMBIE = "Name:\tfile-tga\nState:\tZ (zombie)\nThreads:\t1\nSeccomp:\t2\n"
+    # a main thread that called pthread_exit while other threads run
+    ZOMBIE_LEADER = "Name:\tgimp\nState:\tZ (zombie)\nThreads:\t3\nSeccomp:\t0\n"
+    RUNNING = "Name:\tgimp\nState:\tS (sleeping)\nThreads:\t1\nSeccomp:\t0\n"
+
+    def test_gone(self):
+        import appcheck
+
+        self.assertTrue(appcheck.gone(self.ZOMBIE, "/nix/store/x/bin/file-tga", "/"))
+        # exited between /proc/<pid>/status and its root and exe
+        self.assertTrue(appcheck.gone(self.RUNNING, None, None))
+        # a live process is judged, whichever of the two can be read
+        self.assertFalse(appcheck.gone(self.RUNNING, "/nix/store/x/bin/gimp", "/"))
+        self.assertFalse(appcheck.gone(self.RUNNING, None, "/"))
+        self.assertFalse(appcheck.gone(self.RUNNING, "/nix/store/x/bin/gimp", None))
+        # a zombie thread-group leader with live threads is not gone
+        self.assertFalse(appcheck.gone(self.ZOMBIE_LEADER, None, None))
+
+    def inspect(self, status, links, tasks=()):
+        """appcheck.inspect(42) with /proc faked: `status` is
+        /proc/42/status, `links` maps the symlinks that can be read
+        (anything else raises ENOENT), no .flatpak-info anywhere."""
+        import argparse
+        import errno
+        from unittest import mock
+
+        import appcheck
+
+        def read(path, mode="r"):
+            return status if path == "/proc/42/status" else None
+
+        def readlink(path):
+            if path in links:
+                return links[path]
+            raise FileNotFoundError(errno.ENOENT, "gone", path)
+
+        def listdir(path):
+            if path == "/proc/42/task":
+                return [str(t) for t in tasks]
+            raise FileNotFoundError(errno.ENOENT, "gone", path)
+
+        args = argparse.Namespace(home="/home/u", canary=[])
+        with (
+            mock.patch.object(appcheck, "read", read),
+            mock.patch.object(appcheck.os, "readlink", readlink),
+            mock.patch.object(appcheck.os, "listdir", listdir),
+        ):
+            return appcheck.inspect(42, args, set())
+
+    def test_inspect_exited_during_read(self):
+        # status read, then the process exits: root and exe are gone
+        self.assertIsNone(self.inspect(self.RUNNING, {}, tasks=[42]))
+
+    def test_inspect_live_unsandboxed_exe_unreadable(self):
+        # its root can be read, its executable not: judged, outside
+        p = self.inspect(self.RUNNING, {"/proc/42/root": "/"}, tasks=[42])
+        self.assertIsNotNone(p)
+        self.assertFalse(p["sandboxed"])
+        self.assertIsNone(p["exe"])
+
+    def test_inspect_zombie_leader_live_thread(self):
+        # the leader's root and exe are gone, a live thread's are not
+        p = self.inspect(
+            self.ZOMBIE_LEADER,
+            {"/proc/42/task/43/root": "/", "/proc/42/task/43/exe": "/nix/store/x/bin/gimp"},
+            tasks=[42, 43, 44],
+        )
+        self.assertIsNotNone(p)
+        self.assertFalse(p["sandboxed"])
+        self.assertEqual(p["exe"], "/nix/store/x/bin/gimp")
+
+
 class PixelTest(unittest.TestCase):
     def test_pixels(self):
         blank = diag.pixel_stats(ppm(40, 30, lambda x, y: (0x33, 0x66, 0x99)))
