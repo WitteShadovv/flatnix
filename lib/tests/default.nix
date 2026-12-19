@@ -2022,12 +2022,12 @@ let
         jq -e '.packages[0].groups[0].otherBubblewrap[0] | test("^io.example.OtherApp.desktop: fake-other-app/bin/fake-other-app is a script that runs bubblewrap-[^/]*/bin/bwrap$")' ${r}/report.json
         jq -e '.packages[1].groups[0].otherBubblewrap[0] | test("^io.example.OtherApp.desktop: fake-nixpak-launcher-script/bin/fake-other-app is a script that names fake-nixpak-config.json, which names bubblewrap-[^/]*/bin/bwrap$")' ${r}/report.json
         jq -e '[.packages[2,3].groups[0].otherBubblewrap] == [[], []]' ${r}/report.json
-        grep -q "io.example.OtherApp .*(CHECK: starts another tool's bubblewrap sandbox (io.example.OtherApp.desktop: .*); sandboxed by flatnix, where that bubblewrap cannot start: install the plain package, or apps.fake-nixpak.enable = false leaves only the other tool's sandbox (NOT sandboxed by flatnix)" ${r}/report.txt
+        grep -q "io.example.OtherApp .* CHECK: starts another tool's bubblewrap sandbox (io.example.OtherApp.desktop: .*); sandboxed by flatnix, where that bubblewrap cannot start: install the plain package, or apps.fake-nixpak.enable = false leaves only the other tool's sandbox (NOT sandboxed by flatnix)" ${entries r}
         ! grep -q allowUserNamespaces ${r}/report.txt
         jq -e '.packages[3].groups[0].fhs.check == true' ${r}/report.json
         cat ${off}/report.txt
         jq -e '.packages[0].decision == "not-wrapped" and .packages[0].reason == "disabled"' ${off}/report.json
-        ! grep -q "starts another tool's bubblewrap" ${off}/report.txt
+        ! grep -q "starts another tool's bubblewrap" ${entries off}
         jq -e '.decision == "wrapped" and (.groups[0].otherBubblewrap | length) == 1' ${forced}
         touch $out
       '';

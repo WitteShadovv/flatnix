@@ -151,7 +151,8 @@ in
       )
       # nsIEnterprisePolicies: INACTIVE (no policies found), ACTIVE
       POLICIES_INACTIVE, POLICIES_ACTIVE = 0, 1
-      report = sh(f"cat {CFG['report']}/report.txt")
+      # each logical line on one line (wrapped CHECK lines joined)
+      report = "\n".join(report_entries(sh(f"cat {CFG['report']}/report.txt")))
 
 
       def browser_prefs(bin_path: str, unit: str) -> dict:
