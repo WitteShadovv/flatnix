@@ -317,7 +317,10 @@ zypak and FHS mode add.
                                        // filtering (report CHECK, docs/security-tradeoffs.md 1.3); null: off
       "userHomeGrants": [],            // writable home grants the configuration added: [{ grant, option }]
       "runtimeDirGrants": [],          // runtime-directory grants the configuration added, host and host-root
-                                       // included: [{ grant, option }]
+                                       // included: [{ grant, option }]. `option` names where the grant came
+                                       // from: "security.flatnix.apps.<key>.<sub>" (NixOS and Home Manager
+                                       // modules), "overrides.<key>.<sub>" or "flatnix.lib.wrapPackage argument
+                                       // <sub>" (library callers), "apps.<key>.<sub>" without an origin
       "overrideDirGrants": [],         // read-write grants and extraBinds that reach $XDG_DATA_HOME/flatnix/overrides
                                        // (report CHECK with runtimeOverrides on, security-tradeoffs.md 4.7)
       "innerSandboxDisabled": [],      // how the profile turns Chromium's own sandbox off: "ELECTRON_DISABLE_SANDBOX=1", "--no-sandbox" (architecture.md 8.3)
@@ -723,10 +726,12 @@ and source.
 any), then a summary line (`Summary: sandboxed <n>, not sandboxed <n>,
 skipped <n> (no GUI entry)`, with how many need a look and the errors) and
 a legend. The packages follow in three sections: `=== Need a look ===`
-(packages with `CHECK` or `NOTE` lines, and errors), `=== Sandboxed ===`
+(packages with `CHECK` or `NOTE` lines, unsandboxed desktop components,
+and errors), `=== Sandboxed ===`
 and `=== Not sandboxed ===`. Packages without a GUI entry (`passthrough
 no-gui-entry`) are one count line there; `report.json` lists every package.
-Identical rows are shown once. Each app of a package is one line (app ID,
+Identical rows are shown once, so the summary counts can be lower than the
+number of entries in `report.json`'s `packages`. Each app of a package is one line (app ID,
 match method, permission source) with its `CHECK` and `NOTE` lines below
 it. Lines longer than 100 columns wrap onto continuation lines indented two
 columns more. Every later section, appended reports included, has a

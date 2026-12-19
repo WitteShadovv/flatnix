@@ -424,6 +424,12 @@ The first release (v1). Everything below is new.
   happened to each package, its app ID, how it was matched and where its
   permissions came from. Unknown apps on the strict profile are marked
   `CHECK`. The NixOS report includes each Home Manager user's report.
+  `report.txt` starts with a summary line and a legend, then lists the
+  packages in `Need a look`, `Sandboxed` and `Not sandboxed` sections,
+  with one line per `CHECK` or `NOTE` and lines wrapped at 100 columns.
+  Grant labels name the option they came from
+  (`security.flatnix.apps.<name>...` or the `flatnix.lib.wrapPackage`
+  argument).
 - The report marks every writable home grant (`home`, `host`, `~/...`,
   `xdg-*` except `xdg-run`) that `apps.<name>.permissions` or `extraBinds`
   add with `CHECK: writable home grant added by ...`, and lists them in
@@ -843,6 +849,9 @@ The first release (v1). Everything below is new.
 
 #### Tooling
 
+- `flatnix-mkprofile` and `flatnix-migrate` take `--help` and `--version`
+  and exit with status 125 on a usage error. `flatnix-shell` prints its
+  usage on `--help` to standard output and has bash and zsh completions.
 - `flatnix-migrate`, installed with the modules, copies chosen host data of
   an app (`~/.config/<x>`, `~/.local/share/<x>` and others) into its
   `~/.var/app/<appId>` directory, mapped by XDG base directory. It finds
