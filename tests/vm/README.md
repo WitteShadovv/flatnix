@@ -1306,6 +1306,7 @@ lists both, and inside there is no `$XDG_RUNTIME_DIR/pipewire-0` and
 user's layer follows the generated one, the socket is back, the identity
 grants list it, and `pw-cli info 0` works through the read-only bind.
 `pipewire-0-manager` is never visible.
+
 ### `vm-compat`
 
 File: `compat.nix`.
@@ -1323,11 +1324,13 @@ and locked:
 `apps.firefox.extraBinds = [ { src = "/etc/firefox"; dest = "/app/etc/firefox"; mode = "ro"; } ]`.
 
 A nixpak-style package (a desktop entry and a `bin/` script that starts
-bwrap) is still wrapped: its `bin/` is a flatnix wrapper, its own bwrap
-fails to set up its namespaces inside (the inner program never runs), and
-the report has the `CHECK`. A second copy with `apps.<name>.enable = false`
-is left alone: its own script runs its own sandbox (no `/.flatpak-info`,
-its tmpfs home), and the report lists it as not wrapped.
+bwrap) is still wrapped: its `bin/` is a flatnix wrapper, its own script
+runs in flatnix's sandbox, its own bwrap fails to set up its namespaces
+there (the inner program never runs), and the report has the `CHECK`. A
+second copy with `apps.<name>.enable = false` is left alone: its own script
+runs on the host and starts its own sandbox (no `/.flatpak-info`, its tmpfs
+home: alice's `~/.ssh`, which the host has, is not there), and the report
+lists it as not wrapped.
 A `buildFHSEnv` sandbox (nix-bwrapper's shape)
 runs in FHS mode in flatnix's sandbox, and the report lists its dropped
 bubblewrap option.

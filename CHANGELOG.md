@@ -355,8 +355,8 @@ The first release (v1). Everything below is new.
 - A package whose desktop entries start bubblewrap themselves (nixpak and
   similar tools) gets a report `CHECK` and a build warning: bubblewrap
   cannot run inside flatnix's sandbox, so such an app does not start until
-  you install the plain package, leave it to the other tool with
-  `apps.<name>.enable = false`, or set `allowUserNamespaces`. The
+  you install the plain package or leave it to the other tool with
+  `apps.<name>.enable = false`. The
   detection never takes a package out of the sandbox on its own
   ([security-tradeoffs.md §7.3](docs/security-tradeoffs.md#73-apps-already-sandboxed-by-another-bubblewrap-wrapper)).
 

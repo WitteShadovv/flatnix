@@ -1,7 +1,6 @@
 # The system of the flatnix template (flake.nix).
 { pkgs, ... }:
 {
-  nixpkgs.hostPlatform = "x86_64-linux";
   system.stateVersion = "26.05";
   networking.hostName = "flatnix-demo";
 

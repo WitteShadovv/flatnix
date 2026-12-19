@@ -8103,12 +8103,12 @@ class OtherBubblewrap(unittest.TestCase):
         )
         self.assertIsNone(W.bwrap_launcher(big))
 
-    def _policy(self, entries, other):
+    def _policy(self, entries, other, policy="strict", matched=True):
         from types import SimpleNamespace
 
         class P(W.Plan):
             def __init__(self):
-                self.policy = "strict"
+                self.policy = policy
 
             def override_entries(self, g):
                 return entries
@@ -8128,12 +8128,28 @@ class OtherBubblewrap(unittest.TestCase):
         g = SimpleNamespace(
             app_id="io.example.Other",
             passthrough=None,
-            res={"matched": True, "method": "flathub"},
+            res={"matched": matched, "method": "flathub" if matched else "strict"},
             inner=None,
             evidence=[],
         )
         P().check_group_policy(g)
         return g
+
+    def test_warning_only_when_wrapped(self):
+        # The build warning says the app is sandboxed by flatnix: not for a
+        # group a later rule passes through (defaultPolicy = "unsandboxed")
+        why = ["io.example.Other.desktop: app/bin/app is a script that runs bwrap"]
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            g = self._policy([], why, policy="unsandboxed", matched=False)
+        self.assertEqual(g.passthrough, "unmatched")
+        self.assertNotIn("another tool's bubblewrap", err.getvalue())
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            g = self._policy([], why)
+        self.assertIsNone(g.passthrough)
+        self.assertIn("another tool's bubblewrap", err.getvalue())
+        self.assertNotIn("allowUserNamespaces", err.getvalue())
 
     def test_detection_never_unsandboxes(self):
         # The signal comes from the package's own files: on its own it must
@@ -8175,7 +8191,9 @@ class OtherBubblewrap(unittest.TestCase):
             text,
         )
         self.assertIn("apps.other.enable = false", text)
-        self.assertIn("apps.other.allowUserNamespaces = true", text)
+        # allowUserNamespaces keeps the mount calls bubblewrap needs blocked
+        # (the nsnomount seccomp variant): not a way to run it
+        self.assertNotIn("allowUserNamespaces", text)
         self.assertNotIn("the other tool's policy applies", text)
 
 

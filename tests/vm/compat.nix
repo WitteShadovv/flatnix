@@ -50,6 +50,8 @@ let
       name = "${name}-1.0";
       paths = [
         (pkgs.writeShellScriptBin name ''
+          # where the package's own script runs, before its bwrap
+          if [ -e /.flatpak-info ]; then echo launcher-in-flatnix=yes; else echo launcher-in-flatnix=no; fi
           exec ${pkgs.bubblewrap}/bin/bwrap --ro-bind /nix/store /nix/store --proc /proc \
             --dev /dev --tmpfs /home --setenv HOME "$HOME" --unshare-all --die-with-parent \
             -- ${inner}/bin/flatnix-vmtest-inner "$@"
@@ -227,12 +229,20 @@ in
               nested = "/run/current-system/sw/bin/flatnix-vmtest-nested"
               _nrun, _nprof, norig = wrapper_script(nested)
               check(norig.endswith("/bin/flatnix-vmtest-nested"), f"the wrapper runs {norig}")
+              # a host directory no sandbox below may see (each has its own home)
+              alice(f"mkdir -p {HOME}/.ssh")
+              alice(f"test -d {HOME}/.ssh")
               st, out = machine.execute(as_alice(f"{nested} 2>/tmp/vmtest-nested.err"))
               err = sh("cat /tmp/vmtest-nested.err")
               machine.log(f"{nested}: exit {st}: {out} / {err}")
-              # the package's own bwrap ran and failed to set up its namespaces
+              # the package's own script ran in flatnix's sandbox, and its bwrap
+              # failed to set up its namespaces (not flatnix's own bwrap)
               check(
-                  st != 0 and "flatpak-info=" not in out and "bwrap" in err,
+                  st != 0
+                  and "launcher-in-flatnix=yes" in out
+                  and "flatpak-info=" not in out
+                  and "bwrap:" in err
+                  and "namespace" in err,
                   f"the nested bwrap started in flatnix's sandbox: {st} {out} {err}",
               )
               line = next((ln for ln in report.splitlines() if ln.startswith("flatnix-vmtest-nested-1.0 ")), "")
@@ -248,7 +258,10 @@ in
               text = sh(f"cat $(readlink -f {off})")
               check("flatnix-run" not in text and "/bin/bwrap " in text, f"{off} is not the package's own script:\n{text}")
               out = alice_run(off, "/tmp/vmtest-nested-off.err")
-              check("flatpak-info=no" in out and "ssh=no" in out, f"{off} did not run in its own sandbox: {out}")
+              check(
+                  "launcher-in-flatnix=no" in out and "flatpak-info=no" in out and "ssh=no" in out,
+                  f"{off} did not run in its own sandbox only: {out}",
+              )
               line = next((ln for ln in report.splitlines() if ln.startswith("flatnix-vmtest-nested-off-1.0 ")), "")
               check("not-wrapped" in line and "disabled" in line, f"report row: {line!r}")
 

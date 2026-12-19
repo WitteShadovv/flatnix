@@ -28,6 +28,8 @@
     {
       nixosConfigurations.flatnix-demo = nixpkgs.lib.nixosSystem {
         modules = [
+          # The machine's platform: "aarch64-linux" on 64-bit ARM.
+          { nixpkgs.hostPlatform = "x86_64-linux"; }
           flatnix.nixosModules.default
           ./configuration.nix
         ];

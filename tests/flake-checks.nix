@@ -3405,8 +3405,10 @@ in
       touch $out
     '';
 
-  # The flake template (templates/default) evaluates: its flake's outputs
-  # with this flatnix and nixpkgs, the system's toplevel for this platform.
+  # The flake template (templates/default) evaluates: its flake has the one
+  # system, and that system's configuration.nix (on this flake's package set,
+  # ./shared-pkgs.nix: the template's flake.nix only adds the platform) gives
+  # the toplevel and the VM without warnings, with the sample app wrapped.
   template-default =
     let
       t = (import (root + "/templates/default/flake.nix")).outputs {
@@ -3414,10 +3416,17 @@ in
         flatnix = self;
         self = t;
       };
-      sys = t.nixosConfigurations.flatnix-demo.extendModules {
-        modules = [ { nixpkgs.hostPlatform = lib.mkForce system; } ];
+      sys = nixpkgs.lib.nixosSystem {
+        modules = [
+          sharedPkgs
+          self.nixosModules.default
+          (root + "/templates/default/configuration.nix")
+        ];
       };
     in
+    assert lib.assertMsg (
+      builtins.attrNames t.nixosConfigurations == [ "flatnix-demo" ]
+    ) "template-default: the template's flake has no system flatnix-demo";
     assert lib.assertMsg (
       sys.config.warnings == [ ]
     ) "template-default: warnings: ${toString sys.config.warnings}";

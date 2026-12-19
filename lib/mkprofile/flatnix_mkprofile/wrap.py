@@ -2589,16 +2589,9 @@ class Plan:
         # security-tradeoffs.md 7.3: the signal comes from the package's own
         # files, so it never takes the app out of flatnix's sandbox; only
         # the configuration does (apps.<name>.enable = false, above). The
-        # report names it, and the build says why the app may not start.
+        # report names it, and the build says why the app may not start
+        # (below, once no later rule passes the group through).
         g.other_bwrap = self.other_bubblewrap(g)
-        if g.other_bwrap:
-            log(
-                "warning: {}: starts another tool's bubblewrap sandbox ({}); sandboxed by"
-                " flatnix, where that bubblewrap cannot start without"
-                " allowUserNamespaces (security-tradeoffs.md 7.3)".format(
-                    g.app_id, "; ".join(g.other_bwrap)
-                )
-            )
         if not g.res["matched"] and g.res["method"] != "override" and self.policy == "unsandboxed":
             g.passthrough = "unmatched"
             return
@@ -2606,6 +2599,14 @@ class Plan:
         if g.inner and g.inner[3] == "unsandboxed-app":
             g.passthrough = "chromium-own-sandbox"
             return
+        if g.other_bwrap:
+            log(
+                "warning: {}: starts another tool's bubblewrap sandbox ({}); sandboxed by"
+                " flatnix, where that bubblewrap cannot start: install the plain package,"
+                " or set apps.<name>.enable = false (security-tradeoffs.md 7.3)".format(
+                    g.app_id, "; ".join(g.other_bwrap)
+                )
+            )
         g.gecko = self.is_gecko(g)
         g.userns = self.user_namespaces(g)
         if g.userns and g.inner and g.inner[3] == "zypak":

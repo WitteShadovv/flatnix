@@ -116,7 +116,7 @@ Options are under `security.flatnix`.
 | packages with the shape of a flatnix wrapper that this configuration did not make | passed through, with a `CHECK` | `exclude` (acknowledge), `extraPackagesToWrap` (wrap) | [5.6](#56-package-attributes-that-skip-wrapping) |
 | host theming | on | `hostTheming`, `apps.<name>.hostTheming` | [6.1](#61-host-theming) |
 | FHS mode | on | `exclude` per package (`fhs.enable = false` unsandboxes every FHS package) | [7.1](#71-fhs-packages-their-own-sandbox-options-are-not-applied) |
-| apps that start their own bubblewrap (nixpak and similar) | wrapped, report `CHECK` (the app fails to start) | install the plain package, `apps.<name>.enable = false` (other sandbox only), `apps.<name>.allowUserNamespaces` | [7.3](#73-apps-already-sandboxed-by-another-bubblewrap-wrapper) |
+| apps that start their own bubblewrap (nixpak and similar) | wrapped, report `CHECK` (the app fails to start) | install the plain package, or `apps.<name>.enable = false` (other sandbox only) | [7.3](#73-apps-already-sandboxed-by-another-bubblewrap-wrapper) |
 | CLI sandbox: protected project paths | `.git/config`, `.git/config.worktree`, `.git/hooks`, `.envrc`, `.direnv` | `cli.<name>.protectHostExecuted`, `projectReadOnly` | [8.1](#81-the-project-is-writable-protecthostexecuted) |
 | CLI sandbox: Nix daemon | off; untrusted client when on | `cli.<name>.allowNixDaemon`, `cli.<name>.nixDaemonTrust` | [8.2](#82-allownixdaemon) |
 
@@ -3075,10 +3075,15 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
     permissions, one sandbox;
   - `apps.<name>.enable = false`: the other tool's sandbox only, if you
     trust its policy for that app (the report then lists the package as
-    not wrapped, and the `CHECK` goes away);
-  - `apps.<name>.allowUserNamespaces = true`: the other tool's bubblewrap
-    runs inside flatnix's sandbox, with the extra kernel attack surface
-    of 1.1.
+    not wrapped, and the `CHECK` goes away).
+
+  `apps.<name>.allowUserNamespaces` is not a third choice: it allows user
+  namespaces and `chroot`, but the mount calls bubblewrap needs
+  (`mount`, `pivot_root`) stay blocked (1.1), so the other tool's
+  bubblewrap still cannot start, and the app would take the extra kernel
+  attack surface for nothing. There is no acknowledgement for this
+  `CHECK`: a package that keeps it does not start, so each of the two
+  choices above ends it.
 - **Recommended.** One sandbox per app: remove the wrapper and install the
   plain package ([From nixpak or nix-bwrapper](migrating.md#from-nixpak-or-nix-bwrapper)).
 - **Evidence.** `lib/mkprofile/flatnix_mkprofile/wrap.py`

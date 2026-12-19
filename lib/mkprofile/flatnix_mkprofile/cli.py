@@ -1039,10 +1039,9 @@ def _row_lines(r, spawn=None, shim=None):
             key = r.get("pname") or g.get("pname") or "<name>"
             flags.append(
                 "CHECK: starts another tool's bubblewrap sandbox ({}); sandboxed by flatnix,"
-                " where that bubblewrap cannot start: apps.{k}.allowUserNamespaces = true"
-                " runs it inside flatnix's sandbox, apps.{k}.enable = false leaves only the"
-                " other tool's sandbox (NOT sandboxed by flatnix), or install the plain"
-                " package".format("; ".join(g["otherBubblewrap"]), k=key)
+                " where that bubblewrap cannot start: install the plain package, or"
+                " apps.{k}.enable = false leaves only the other tool's sandbox (NOT"
+                " sandboxed by flatnix)".format("; ".join(g["otherBubblewrap"]), k=key)
             )
         if (g.get("launcher") or g.get("launcherDefault")) and g.get("evidence"):
             flags.append("launcher: " + "; ".join(g["evidence"]))
