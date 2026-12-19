@@ -7,7 +7,7 @@ import json
 import re
 import xml.etree.ElementTree as ET
 
-from .context import is_valid_app_id
+from .context import ESCAPE_BUS_NAMES, _bus_name_covers, is_valid_app_id
 
 APP_COMPONENT_TYPES = ("desktop-application", "desktop")
 
@@ -43,6 +43,20 @@ def reserved_namespace(app_id):
     return None
 
 
+def escape_bus_name(app_id):
+    """The ESCAPE_BUS_NAMES entry (a desktop shell's or compositor's
+    service, lib/data/escape-bus-names.json) that the subtree
+    `<app_id>.*` covers or that `app_id` lies below, or None. The proxy
+    lets the app own, and so talk to, `<appId>.*`, and a shell serves all
+    its names on one connection: either way the app would reach it. The
+    launcher refuses such a profile when it is loaded
+    (launcher/src/profile.rs escape_bus_name)."""
+    for n in ESCAPE_BUS_NAMES:
+        if _bus_name_covers(app_id + ".*", n):
+            return n
+    return None
+
+
 def sanitize_pname(pname):
     """architecture.md 5.2 step 6b. Never org.flatnix.cli, whose subtree
     holds the cli sandboxes' IDs."""
@@ -71,6 +85,41 @@ def _norm_prog(name):
     return n
 
 
+def _compact(name):
+    """A program name without word separators: orca-slicer and OrcaSlicer,
+    epic-games-launcher and EpicGamesLauncher are the same name."""
+    return re.sub(r"[-_.]", "", name)
+
+
+def _prog_forms(name):
+    n = _norm_prog(name)
+    base = (name or "").rsplit("/", 1)[-1].lower().lstrip(".")
+    return {n, _compact(n), _compact(base)} - {""}
+
+
+_RELEASE_LINE = re.compile(r"[0-9](?:[0-9A-Za-z.+~_-]*[0-9])?[-_.+~]?([A-Za-z]+)")
+
+
+def release_line(version):
+    """The release line a version string ends with (153.9.0esr -> esr,
+    1.0-beta -> beta), lower case, or None."""
+    m = _RELEASE_LINE.fullmatch(version or "")
+    return m.group(1).lower() if m else None
+
+
+def alias_keys(pname, version, desktop_ids, programs):
+    """The curated alias lookups of a group, in order (architecture.md 5.2
+    step 4): `<pname>@<release line>` (thunderbird-esr has the pname of
+    thunderbird and version 153.9.0esr; '@' is in no derivation name), the
+    pname, the desktop IDs, the programs."""
+    tag = release_line(version)
+    keys = [("byPname", f"{pname}@{tag}")] if pname and tag else []
+    keys += [("byPname", pname)]
+    keys += [("byDesktopId", d) for d in desktop_ids]
+    keys += [("byBinary", n) for n in programs]
+    return list(dict.fromkeys(keys))
+
+
 def normalize_homepage(url):
     if not url or not isinstance(url, str):
         return None
@@ -96,6 +145,7 @@ class Database:
         self._command = None
         self._home = None
         self._ids_sorted = None
+        self._rebased_from = None
 
     # -- primitive lookups -------------------------------------------------
 
@@ -119,18 +169,48 @@ class Database:
             acc += parts[i + 1]
         return best
 
-    def _follow_eol(self, app_id):
-        e = self.perms.get(app_id) or {}
-        reb = e.get("eolRebase")
-        if reb:
-            parts = reb.split("/")
-            new = parts[1] if len(parts) >= 2 and parts[0] == "app" else reb
-            if new in self.perms and new != app_id:
-                return new, app_id
-        return app_id, None
+    def rebase_target(self, app_id):
+        """The ID that Flathub's `eolRebase` of `app_id` points to, if that
+        is another app in the DB."""
+        reb = (self.perms.get(app_id) or {}).get("eolRebase")
+        if not reb:
+            return None
+        parts = reb.split("/")
+        new = parts[1] if len(parts) >= 2 and parts[0] == "app" else reb
+        return new if new in self.perms and new != app_id else None
+
+    def eol_identity(self, found, declared):
+        """docs/updates.md 3: (appId, eolRebasedFrom, eolRebaseNotFollowed)
+        for the Flathub match `found` of a package that declares the IDs
+        `declared` (metainfo ID, launchables, provides, replaces, desktop
+        file IDs; in order).
+
+        Flathub's `eolRebase` marks both renames and end-of-life apps that
+        another program supersedes, and the DB cannot tell them apart. So
+        the match is never moved to the eolRebase target: a package that
+        matched the old ID is that program and may use the old ID in its
+        own code (GApplication ID, bus names). It keeps the old ID; the
+        target is reported. A rename is recognised from the other side:
+        the match is the eolRebase target of an ID the package itself
+        declares, and the data under that ID moves (launcher
+        run/appdata.rs)."""
+        new = self.rebase_target(found)
+        if new:
+            return found, None, new
+        if self._rebased_from is None:
+            self._rebased_from = {}
+            for k in self.perms:
+                t = self.rebase_target(k)
+                if t:
+                    self._rebased_from.setdefault(t, set()).add(k)
+        olds = self._rebased_from.get(found) or ()
+        for d in declared:
+            if d in olds:
+                return found, d, None
+        return found, None, None
 
     def lookup(self, candidate, kind, prefix=False):
-        """Return (appId, eolRebasedFrom) or (None, None).
+        """Return the Flathub app ID that `candidate` names, or None.
         kind: 'metainfo' (component/provides ids) or 'desktop' (desktop ids).
         Exact matches only, unless prefix=True (the longest-dotted-prefix
         rule; its results are only ever reported as candidates, never
@@ -162,9 +242,7 @@ class Database:
                 found = by_mi[stem]
         if found is None and prefix:
             found = self._prefix(stem)
-        if found is None:
-            return None, None
-        return self._follow_eol(found)
+        return found
 
     def covers_flathub_id(self, app_id):
         """True if a Flathub app ID lies below `app_id` (io.github.user
@@ -189,24 +267,33 @@ class Database:
                 return True
         return False
 
-    def corroborated(self, app_id, names):
+    def corroborated(self, app_id, names, homepage=None):
         """A Flathub match by desktop/metainfo ID is only adopted when the
-        package's own program names agree with the Flathub app (its command,
-        the binaries the index lists for it, or the last ID component). The
-        IDs alone are chosen by the package: without this, any package that
+        package agrees with the Flathub app in a second signal: one of its
+        program names is the app's command, a binary the index lists for
+        it, or the last ID component (word separators aside: orca-slicer
+        is OrcaSlicer), or its meta.homepage is the app's homepage. The IDs
+        alone are chosen by the package: without this, any package that
         ships e.g. com.visualstudio.code.desktop would get that app's
         identity and grants."""
-        want = {_norm_prog(n) for n in names if n}
-        want.discard("")
+        home = normalize_homepage(homepage)
+        if home and home == normalize_homepage(
+            ((self.index.get("apps") or {}).get(app_id) or {}).get("homepage")
+        ):
+            return True
+        want = set()
+        for n in names:
+            if n:
+                want |= _prog_forms(n)
         if not want:
             return False
         e = self.perms.get(app_id) or {}
-        have = {_norm_prog(app_id.rsplit(".", 1)[-1]), _norm_prog(app_id)}
+        have = _prog_forms(app_id.rsplit(".", 1)[-1]) | {_norm_prog(app_id)}
         if e.get("command"):
-            have.add(_norm_prog(e["command"]))
+            have |= _prog_forms(e["command"])
         for b, apps in (self.index.get("byBinary") or {}).items():
             if app_id in (apps or []):
-                have.add(_norm_prog(b))
+                have |= _prog_forms(b)
         return bool(want & have)
 
     # -- heuristic indices ---------------------------------------------------
@@ -294,10 +381,59 @@ def parse_metainfo(path):
             for p in prov.findall("id"):
                 if p.text and p.text.strip():
                     cands.append(("provides", p.text.strip()))
+        # AppStream <replaces>: IDs the app had before. Never an identity of
+        # its own; only a rename's old ID (Database.eol_identity).
+        rep = comp.find("replaces")
+        if rep is not None:
+            for p in rep.findall("id"):
+                if p.text and p.text.strip():
+                    cands.append(("replaces", strip_desktop(p.text.strip())))
     return cands, launchables
 
 
-def resolve(
+def own_id_variants(db, app_id, own_ids):
+    """The IDs among `own_ids` (the package's metainfo, launchable,
+    provides and desktop IDs) that differ from `app_id` only in case.
+
+    Flathub's build sometimes rewrites an upstream ID to another case
+    (meld's org.gnome.Meld is org.gnome.meld on Flathub). The program still
+    asks the bus for the upstream ID (its GApplication ID), and D-Bus names
+    are case-sensitive, so the implicit --own=<appId>.* does not cover it.
+    The variant is the same identity in another spelling; it is refused
+    when it is (or was) a Flathub app's ID, lies above one, names a
+    reserved namespace or a desktop shell's bus name (escape_bus_name), or
+    is no valid app ID. Other IDs the package
+    declares are never granted: they may name another program."""
+    out = []
+    low = app_id.lower()
+    for c in own_ids:
+        c = strip_desktop(c)
+        if c == app_id or c.lower() != low or c in out:
+            continue
+        if not is_valid_app_id(c) or db.known_flathub_id(c) or db.covers_flathub_id(c):
+            continue
+        if reserved_namespace(c) or escape_bus_name(c):
+            continue
+        out.append(c)
+    return out
+
+
+def resolve(db, *, metainfo_cands, desktop_ids, **kw):
+    """`_resolve` plus `ownIdVariants`: the package's own IDs that differ
+    from the resolved app ID only in case (own_id_variants), for a Flathub
+    match or an explicit appId; [] for an ID the package chose itself or a
+    synthesized one."""
+    res = _resolve(db, metainfo_cands=metainfo_cands, desktop_ids=desktop_ids, **kw)
+    own = [c for k, c in metainfo_cands if k != "replaces"] + list(desktop_ids)
+    res["ownIdVariants"] = (
+        own_id_variants(db, res["appId"], own)
+        if res["method"] not in ("own-id", "synthesized")
+        else []
+    )
+    return res
+
+
+def _resolve(
     db,
     *,
     override_id,
@@ -323,14 +459,33 @@ def resolve(
     files): the entries of a launcher-only package that do not repeat an
     app's own commands (wrap.py launcher_groups). Their names would only
     corroborate another package's program."""
-    res = {"eolRebasedFrom": None, "heuristicCandidates": []}
+    res = {"eolRebasedFrom": None, "eolRebaseNotFollowed": None, "heuristicCandidates": []}
     uncorroborated = set()
+    # the package's own IDs, in order, for Database.eol_identity
+    declared = [strip_desktop(c) for _k, c in metainfo_cands] + [
+        strip_desktop(d) for d in desktop_ids
+    ]
+    # `replaces` names an earlier ID, never the package's identity
+    metainfo_ids = [(k, c) for k, c in metainfo_cands if k != "replaces"]
+
+    def adopt_hit(found, method):
+        app_id, old, kept = db.eol_identity(found, declared)
+        if not ok(app_id, old):
+            return False
+        res.update(
+            appId=app_id,
+            method=method,
+            matched=True,
+            eolRebasedFrom=old,
+            eolRebaseNotFollowed=kept,
+        )
+        return True
 
     def ok(found, original=None):
         if program_names is None:
             return True
-        if db.corroborated(found, program_names) or (
-            original and db.corroborated(original, program_names)
+        if db.corroborated(found, program_names, homepage) or (
+            original and db.corroborated(original, program_names, homepage)
         ):
             return True
         uncorroborated.add(found)
@@ -342,31 +497,30 @@ def resolve(
         res.update(appId=override_id, method="override", matched=found is not None)
         return res
     # step 2
-    for kind, cand in metainfo_cands if adopt else ():
-        found, eol = db.lookup(
+    for kind, cand in metainfo_ids if adopt else ():
+        found = db.lookup(
             cand, "desktop" if kind == "provides" and cand.endswith(".desktop") else "metainfo"
         )
-        if found and ok(found, eol):
-            res.update(
-                appId=found,
-                method="launchable" if kind == "launchable" else "metainfo",
-                matched=True,
-                eolRebasedFrom=eol,
-            )
+        if found and adopt_hit(found, "launchable" if kind == "launchable" else "metainfo"):
             return res
     # step 3
     for d in desktop_ids if adopt else ():
-        found, eol = db.lookup(d, "desktop")
-        if found and ok(found, eol):
-            res.update(appId=found, method="desktop-id", matched=True, eolRebasedFrom=eol)
+        found = db.lookup(d, "desktop")
+        if found and adopt_hit(found, "desktop-id"):
             return res
     # step 4: curated aliases
     al = db.aliases or {}
     for table, key in alias_keys if adopt else ():
         target = (al.get(table) or {}).get(key)
         if target and db.has(target):
-            found, eol = db._follow_eol(target)
-            res.update(appId=found, method="alias", matched=True, eolRebasedFrom=eol)
+            found, old, kept = db.eol_identity(target, declared)
+            res.update(
+                appId=found,
+                method="alias",
+                matched=True,
+                eolRebasedFrom=old,
+                eolRebaseNotFollowed=kept,
+            )
             return res
     # step 5: heuristic and prefix matches are *candidates only*. Adopting
     # them would give an unrelated package another app's identity
@@ -376,12 +530,12 @@ def resolve(
     # alias (lib/data/aliases.json) or an explicit appId override can be added.
     if allow_heuristic:
         cands = set(db.heuristic(heuristic_names, homepage)) | uncorroborated
-        for _kind, cand in metainfo_cands:
-            found, _eol = db.lookup(cand, "metainfo", prefix=True)
+        for _kind, cand in metainfo_ids:
+            found = db.lookup(cand, "metainfo", prefix=True)
             if found:
                 cands.add(found)
         for d in desktop_ids:
-            found, _eol = db.lookup(d, "desktop", prefix=True)
+            found = db.lookup(d, "desktop", prefix=True)
             if found:
                 cands.add(found)
         res["heuristicCandidates"] = sorted(cands)[:20]
@@ -393,17 +547,19 @@ def resolve(
     # permission store and ID-keyed overrides, so a package must not take over
     # another app's identity (the launcher also refuses IDs of installed
     # Flatpaks, which the build cannot see). Nor may it name a reserved
-    # bus-name namespace or lie above a Flathub ID: the app may own
-    # <id>.* on the session bus.
+    # bus-name namespace, lie above a Flathub ID, or cover or lie below a
+    # desktop shell's bus name (escape_bus_name): the app may own <id>.*
+    # on the session bus. The launch-time check (launcher run/mod.rs) only
+    # sees a shell that runs at that moment.
     def own_id_ok(c):
         if not is_valid_app_id(c) or db.known_flathub_id(c):
             return False
-        if reserved_namespace(c) or db.covers_flathub_id(c):
+        if reserved_namespace(c) or escape_bus_name(c) or db.covers_flathub_id(c):
             res.setdefault("refusedOwnIds", []).append(c)
             return False
         return True
 
-    for _kind, cand in metainfo_cands:
+    for _kind, cand in metainfo_ids:
         c = strip_desktop(cand)
         if own_id_ok(c):
             res.update(appId=c, method="own-id", matched=False)

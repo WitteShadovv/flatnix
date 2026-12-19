@@ -18,6 +18,8 @@
 #   desktopId    basename of the desktop file (without .desktop)
 #   serviceName  if set, install share/dbus-1/services/<serviceName>.service
 #   metainfoId   if set, install share/metainfo/<metainfoId>.metainfo.xml
+#   extraInstall shell code appended to installPhase (more bin/ entries,
+#                so their programs are in the group's closure)
 {
   lib,
   stdenvNoCC,
@@ -33,6 +35,7 @@
   desktopId,
   serviceName ? null,
   metainfoId ? null,
+  extraInstall ? "",
 }:
 
 let
@@ -102,6 +105,7 @@ stdenvNoCC.mkDerivation {
     </component>
     EOF
   ''
+  + extraInstall
   + ''
     runHook postInstall
   '';

@@ -6,7 +6,7 @@
 # report. The payload's stdout/stderr come back through a pipe passed in
 # the Spawn fd map.
 #
-# Usage: spawnclient.py '<json spec>'
+# Usage: spawnclient.py '<json spec>' | @<file with the json spec>
 #   spec: {
 #     "argv": [...], "cwd": "/", "env": {...}, "flags": int,
 #     "sandbox_flags": int, "unset_env": [...],
@@ -17,8 +17,18 @@
 #     "gap": seconds,              # pause between them
 #     "signal": {"sig": n, "pg": bool, "when": "ready"|"started"},
 #     "kill_after": seconds,       # SpawnSignal(SIGKILL) to whatever still runs
-#     "timeout": seconds
+#     "kill_when_ready": n,        # the same, once n calls printed READY and
+#                                  # every other call has exited (or 3 s
+#                                  # before the timeout, whichever is first)
+#     "timeout": seconds,
+#     "caller_env": {...},         # set in this process (the caller) first
+#     "split_stderr": bool,        # payload stderr to its own pipe ("stderr")
+#     "version": bool,             # Properties.Get(version) first
+#     "update_monitor": bool,      # CreateUpdateMonitor first
+#     "raw_signal": [pid, sig]     # SpawnSignal for any pid first
 #   }
+# Without "argv" no Spawn call is made. The answers of the single calls
+# are in the report's "extra": {"ok": unpacked reply, "error": message}.
 import json
 import os
 import signal
@@ -32,13 +42,21 @@ PATH = "/org/freedesktop/portal/Flatpak"
 
 
 def main() -> None:
-    spec = json.loads(sys.argv[1])
+    arg = sys.argv[1]
+    if arg.startswith("@"):
+        with open(arg[1:]) as f:
+            arg = f.read()
+    spec = json.loads(arg)
+    # the caller's own environment (e.g. a forged FLATNIX_INSTANCE_ID): the
+    # portal must identify the caller by its connection, not by this
+    os.environ.update(spec.get("caller_env", {}))
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
     loop = GLib.MainLoop()
     started: dict[int, int] = {}
     started_cmd: dict[int, str] = {}
     exited: dict[int, int] = {}
     out: dict[int, bytes] = {}
+    err: dict[int, bytes] = {}
     calls: list[dict] = []
     deadline = time.time() + spec.get("timeout", 60)
 
@@ -59,7 +77,39 @@ def main() -> None:
     def bytestring(s: str) -> bytes:
         return s.encode() + b"\0"
 
-    for n in range(spec.get("count", 1)):
+    def single(iface: str, method: str, params: GLib.Variant, rtype: str | None) -> dict:
+        try:
+            r = bus.call_sync(
+                NAME,
+                PATH,
+                iface,
+                method,
+                params,
+                GLib.VariantType(rtype) if rtype else None,
+                Gio.DBusCallFlags.NONE,
+                10000,
+                None,
+            )
+            return {"ok": r.unpack() if r is not None else None, "error": None}
+        except GLib.Error as ex:
+            return {"ok": None, "error": ex.message}
+
+    extra: dict[str, dict] = {}
+    if spec.get("version"):
+        extra["version"] = single(
+            "org.freedesktop.DBus.Properties", "Get", GLib.Variant("(ss)", (NAME, "version")), "(v)"
+        )
+    if spec.get("update_monitor"):
+        extra["update_monitor"] = single(
+            NAME, "CreateUpdateMonitor", GLib.Variant("(a{sv})", ({},)), "(o)"
+        )
+    if spec.get("raw_signal"):
+        pid, sig = spec["raw_signal"]
+        extra["raw_signal"] = single(
+            NAME, "SpawnSignal", GLib.Variant("(uub)", (pid, sig, False)), None
+        )
+
+    for n in range(spec.get("count", 1) if "argv" in spec else 0):
         if n and spec.get("gap"):
             # let the previous sub-instance register (instance record)
             t_end = time.time() + spec["gap"]
@@ -70,8 +120,14 @@ def main() -> None:
         r, w = os.pipe()
         # flatpak-portal accepts each handle once: stdout and stderr get one each
         h_out = fdlist.append(w)
-        h_err = fdlist.append(w)
         opened = [w]
+        er = None
+        if spec.get("split_stderr"):
+            er, ew = os.pipe()
+            h_err = fdlist.append(ew)
+            opened.append(ew)
+        else:
+            h_err = fdlist.append(w)
         options: dict[str, GLib.Variant] = {}
         if spec.get("sandbox_flags"):
             options["sandbox-flags"] = GLib.Variant("u", spec["sandbox_flags"])
@@ -151,24 +207,30 @@ def main() -> None:
         if call["pid"] is not None:
             pid = call["pid"]
             out[pid] = b""
-            os.set_blocking(r, False)
+            err[pid] = b""
+            for rfd, sink in ((r, out), (er, err)):
+                if rfd is None:
+                    continue
+                os.set_blocking(rfd, False)
 
-            def reader(fd, _cond, pid=pid):
-                try:
-                    data = os.read(fd, 65536)
-                except BlockingIOError:
+                def reader(fd, _cond, pid=pid, sink=sink):
+                    try:
+                        data = os.read(fd, 65536)
+                    except BlockingIOError:
+                        return True
+                    if not data:
+                        os.close(fd)
+                        return False
+                    sink[pid] += data
                     return True
-                if not data:
-                    os.close(fd)
-                    return False
-                out[pid] += data
-                return True
 
-            GLib.io_add_watch(
-                r, GLib.PRIORITY_DEFAULT, GLib.IOCondition.IN | GLib.IOCondition.HUP, reader
-            )
+                GLib.io_add_watch(
+                    rfd, GLib.PRIORITY_DEFAULT, GLib.IOCondition.IN | GLib.IOCondition.HUP, reader
+                )
         else:
             os.close(r)
+            if er is not None:
+                os.close(er)
         calls.append(call)
 
     signalled: set[int] = set()
@@ -200,7 +262,13 @@ def main() -> None:
                     )
                     signalled.add(p)
         ka = spec.get("kill_after")
-        if ka is not None and not killed and time.time() - t_start > ka:
+        kwr = spec.get("kill_when_ready")
+        due = ka is not None and time.time() - t_start > ka
+        if kwr is not None:
+            ready = [p for p in pids if b"READY" in out.get(p, b"")]
+            others_done = all(p in exited for p in pids if p not in ready)
+            due = due or (len(ready) >= kwr and others_done) or time.time() > deadline - 3
+        if due and not killed:
             killed = True
             for p in pids:
                 if p not in exited:
@@ -233,6 +301,7 @@ def main() -> None:
             entry["relpid"] = started.get(p)
             text = out.get(p, b"").decode(errors="replace")
             entry["output"] = text
+            entry["stderr"] = err.get(p, b"").decode(errors="replace")
             entry["probe"] = None
             for line in text.splitlines():
                 if line.startswith("{"):
@@ -243,7 +312,7 @@ def main() -> None:
                     break
             entry["relpid_cmdline"] = started_cmd.get(p)
         report.append(entry)
-    print(json.dumps({"calls": report, "client_pid": os.getpid()}))
+    print(json.dumps({"calls": report, "extra": extra, "client_pid": os.getpid()}))
 
 
 main()

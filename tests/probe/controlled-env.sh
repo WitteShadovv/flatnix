@@ -125,11 +125,23 @@ pids+=($!)
 sock=flatnix-test-$$
 "${envi[@]}" "$WESTON" --backend=headless --socket="$sock" --idle-time=0 >"$work/weston.log" 2>&1 &
 pids+=($!)
+# every socket above: a missing stand-in would make a socket check pass
+# because nothing listens, not because the sandbox hides it
+want=("$work/run/bus" "$work/run/$sock" "$work/run/probe-canary.sock" "$work/run/pulse/native"
+  "$work/run/pipewire-0" "$work/run/gnupg/S.gpg-agent")
+missing() {
+  local s
+  for s in "${want[@]}"; do [[ -S "$s" ]] || echo "$s"; done
+}
 for _ in $(seq 100); do
-  [[ -S "$work/run/bus" && -S "$work/run/$sock" && -S "$work/run/probe-canary.sock" ]] && break
+  [[ -z "$(missing)" ]] && break
   sleep 0.1
 done
-[[ -S "$work/run/bus" && -S "$work/run/$sock" ]] || { echo "controlled-env: bus/compositor did not start" >&2; cat "$work/weston.log" >&2; exit 1; }
+if [[ -n "$(missing)" ]]; then
+  echo "controlled-env: WAIT-TIMEOUT: not listening after 10 s: $(missing | tr "\n" " ")" >&2
+  cat "$work/weston.log" >&2
+  exit 1
+fi
 
 # PROBE_HOST_HOME: the probe also checks the real home (stat/access/opendir
 # only; scrub.py keeps no names from it), so a sandbox that exposes it is seen.

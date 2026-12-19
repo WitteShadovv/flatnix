@@ -1,0 +1,28 @@
+[Application]
+name=com.belmoussaoui.ashpd.demo
+runtime=org.gnome.Platform/x86_64/50
+sdk=org.gnome.Sdk/x86_64/50
+command=ashpd-demo
+
+[Context]
+devices=dri;
+shared=ipc;
+sockets=x11;wayland;fallback-x11;
+
+[Environment]
+G_MESSAGES_DEBUG=none
+RUST_BACKTRACE=1
+RUST_LOG=ashpd_demo=debug,ashpd=debug
+
+[USB Devices]
+enumerable-devices=all;
+
+[Extension com.belmoussaoui.ashpd.demo.Debug]
+autodelete=true
+directory=lib/debug
+no-autodownload=true
+
+[Extension com.belmoussaoui.ashpd.demo.Locale]
+autodelete=true
+directory=share/runtime/locale
+locale-subset=true

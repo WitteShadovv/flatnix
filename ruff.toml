@@ -16,3 +16,5 @@ select = [
 # The NixOS test driver runs these with `machine`, `subtest`, `start_all`
 # and the test's constants already defined.
 "tests/vm/*.py" = ["F821"]
+# inlined after tests/vm/helpers.py into the app matrix's driver script
+"tests/apps/matrix.py" = ["F821"]

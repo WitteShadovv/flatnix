@@ -21,6 +21,13 @@
 # Nix helper: `filters.passthru.pathFor { devel = true; bluetooth = true; }`
 # returns the store path string of the matching .bpf.
 #
+# Not one of the 48: stacked/no-io-uring.bpf (`passthru.noIoUring`), a
+# flatnix-only filter that the launcher stacks on top of one of them
+# (bwrap --add-seccomp-fd) for hardening.ioUring = "deny":
+# io_uring_setup, io_uring_enter and io_uring_register return ENOSYS,
+# nothing else changes. It lives in its own directory because it is not a
+# whole sandbox filter on its own.
+#
 # Call with `pkgs.callPackage ./filters.nix { }`. Optional arguments:
 #   flatnix-seccomp-gen        host-platform generator, only exposed as
 #                              passthru.generator (default: ./package.nix)
@@ -107,6 +114,11 @@ let
     ''
   ) subsets;
 
+  stackedCommands = ''
+    flatnix-seccomp-gen ${archArgs} --no-io-uring -o $out/stacked/no-io-uring.bpf
+    flatnix-seccomp-gen ${archArgs} --no-io-uring --pfc -o $out/stacked/pfc/no-io-uring.pfc
+  '';
+
   drv =
     runCommand "flatnix-seccomp-filters"
       {
@@ -114,6 +126,8 @@ let
         passthru = {
           inherit flagOrder flatnixFlags flatpakArch;
           names = map (s: nameOf (canonical s)) subsets;
+          # the stacked filter of hardening.ioUring = "deny" (not one of `names`)
+          noIoUring = "${drv}/stacked/no-io-uring.bpf";
           generator = flatnix-seccomp-gen;
           # pathFor { devel ? false, multiarch ? false, bluetooth ? false, canbus ? false,
           #           userns ? false, nsnomount ? false }  (userns and nsnomount not both)
@@ -138,11 +152,12 @@ let
         };
       }
       ''
-        mkdir -p $out/pfc
+        mkdir -p $out/pfc $out/stacked/pfc
         ${commands}
+        ${stackedCommands}
         n=$(ls $out/*.bpf | wc -l)
         if [ "$n" != 48 ]; then echo "expected 48 filters, got $n" >&2; exit 1; fi
-        for f in $out/*.bpf; do
+        for f in $out/*.bpf $out/stacked/*.bpf; do
           s=$(stat -c %s "$f")
           # BPF programs are arrays of 8-byte sock_filter structs
           if [ "$s" -eq 0 ] || [ $((s % 8)) -ne 0 ]; then echo "bad filter $f ($s bytes)" >&2; exit 1; fi

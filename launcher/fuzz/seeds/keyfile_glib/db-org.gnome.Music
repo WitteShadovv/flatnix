@@ -1,0 +1,33 @@
+[Application]
+name=org.gnome.Music
+runtime=org.gnome.Platform/x86_64/51
+sdk=org.gnome.Sdk/x86_64/51
+command=gnome-music
+
+[Context]
+devices=dri;
+filesystems=xdg-music;
+shared=ipc;network;
+sockets=fallback-x11;pulseaudio;wayland;
+
+[Session Bus Policy]
+org.freedesktop.Tracker3.Writeback=talk
+
+[System Bus Policy]
+org.freedesktop.login1=talk
+
+[Policy Tracker3]
+dbus:org.freedesktop.Tracker3.Miner.Files=tracker:Audio;
+
+[Extension org.gnome.Music.Debug]
+autodelete=true
+directory=lib/debug
+no-autodownload=true
+
+[Extension org.gnome.Music.Locale]
+autodelete=true
+directory=share/runtime/locale
+locale-subset=true
+
+[X-DConf]
+migrate-path=/org/gnome/Music/

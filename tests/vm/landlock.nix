@@ -33,14 +33,30 @@
 #     apps off its abstract socket, not off 127.0.0.1:6006: denyhome (deny,
 #     network, --filesystem=home) can read the cookie and gets X11 over
 #     TCP, denynet (no home) is refused by the X server for lack of the
-#     cookie; the report has a CHECK for denyhome only.
-# With withLandlock = false (vm-landlock-unavailable) the VM boots with
-# lsm= without landlock: apps start without it (debug log "Landlock
-# unavailable", dry run null, the host abstract socket is reachable as in
-# Flatpak, and with a local DISPLAY the launcher warns that the withheld
-# X server stays reachable), apps.<n>.landlock = "require" refuses to start
-# (exit 126) and so does denynet (x11 = "deny" with the network fails
-# closed).
+#     cookie; the report has a CHECK for denyhome only. The launcher warns
+#     at start: "an X server listens on TCP" for denynet and denyhome
+#     (/tmp/.X11-unix/X6 exists), nothing for x11net (X11 granted) or x11
+#     (no network); bare python listeners on 127.0.0.1:6040 and [::1]:6041
+#     (only in /proc/net/tcp6) get the softer "if it is an X server"
+#     wording, 6040 the strong one when DISPLAY names it over TCP (as ssh -X
+#     does); no warning while nothing listens on 6000-6063 (Xwayland :5
+#     runs with -nolisten tcp).
+# With withLandlock = false (vm-landlock-unavailable) the VM boots a 6.12+
+# kernel with lsm= without landlock: apps start without it (dry run null,
+# the host abstract socket is reachable as in Flatpak), and the launcher
+# warns once per launch that Landlock is not enabled at boot, naming lsm=
+# (not for landlock = "off"; with Landlock, vm-landlock checks no app
+# warns); with a local DISPLAY it also warns that the withheld X server
+# stays reachable. apps.<n>.landlock = "require" refuses to start (exit
+# 126) and so does denynet (x11 = "deny" with the network fails closed),
+# both naming lsm= as the cause.
+# cli entries (docs/cli-sandbox.md 5.12) carry no X11 policy: a networked
+# entry without Landlock (vm-landlock-unavailable) warns at each launch
+# while DISPLAY names a local display and reaches the X server's abstract
+# socket; not without DISPLAY, not without the network, not with
+# cli.<n>.landlock = "off" (marked in the report instead). With Landlock
+# (vm-landlock) it gets EPERM there and no warning. cli.<n>.landlock reaches
+# the profile; "require" refuses to start without Landlock.
 {
   pkgs,
   flatnixModule,
@@ -96,6 +112,19 @@ let
     "denyhome"
   ];
   apps = lib.genAttrs names (n: mkLlApp "flatnix-vmtest-ll-${n}");
+  # A cli tool that runs its arguments, or llcheck.
+  mkCliTool =
+    n:
+    pkgs.writeShellScriptBin "flatnix-vmtest-llcli-${n}" ''
+      if [ "$1" = llcheck ]; then shift; exec ${pkgs.python3}/bin/python3 -I ${./llcheck.py} "$@"; fi
+      exec "$@"
+    '';
+  cliTools = lib.genAttrs [
+    "net"
+    "off"
+    "req"
+    "local"
+  ] mkCliTool;
   netPerms = [
     "--share=ipc"
     "--share=network"
@@ -168,6 +197,23 @@ in
             permissions = [ "--share=network" ];
             landlock = "require";
           };
+        };
+        cli = {
+          llnet = {
+            package = cliTools.net;
+            network = true;
+          };
+          lloff = {
+            package = cliTools.off;
+            network = true;
+            landlock = "off";
+          };
+          llreq = {
+            package = cliTools.req;
+            network = true;
+            landlock = "require";
+          };
+          lllocal.package = cliTools.local;
         };
       };
       environment.systemPackages = lib.attrValues apps ++ [
@@ -260,6 +306,9 @@ in
                   check(prof["options"]["landlock"] == want, f"{n}: options.landlock {prof['options']}")
 
           WITHHELD = "withholds X11, but the sandbox shares the host network and Landlock is not used"
+          # the launcher's TCP X display warning (docs/security-tradeoffs.md 2.2)
+          TCPWARN = "listens on TCP"
+          TCPWEAK = "if it is an X server"
 
           with subtest("report: X11 withheld with the network and landlock = off"):
               rep = sh(f"cat {CFG['report']}/report.txt")
@@ -275,6 +324,31 @@ in
               check(TCPCHECK in line["denyhome"], f"denyhome: {line['denyhome']}")
               for n in ("denynet", "denyoff", "net", "off"):
                   check(TCPCHECK not in line[n], f"{n}: {line[n]}")
+
+          NOTE = "IPC scoping (abstract sockets, signals) is off"
+
+          with subtest("Linux 6.12+: a missing Landlock is a warning that names the cause"):
+              rel = sh("uname -r").strip()
+              m = re.match(r"(\d+)\.(\d+)", rel)
+              check(m is not None and (int(m[1]), int(m[2])) >= (6, 12), f"precondition: test kernel {rel} < 6.12")
+              # without FLATNIX_DEBUG; no DISPLAY, so the X11 warning stays out
+              for n in ("net", "x11", "x11net", "off"):
+                  st, out, err = inside(n, "true", "unset DISPLAY;")
+                  machine.log(f"{n}: rc {st}, stderr:\n{err[-1500:]}")  # noqa: F821
+                  check(st == 0, f"{n} did not start:\n{err[-2000:]}")
+                  if WITH_LANDLOCK or n == "off":
+                      # negative control: Landlock present, or landlock = "off"
+                      check("not using Landlock" not in err and NOTE not in err, f"{n}: spurious warning:\n{err}")
+                  else:
+                      check(
+                          re.search(r"^flatnix-run\[[^]]+\]: warning: not using Landlock", err, re.M) is not None and "lsm=" in err and NOTE in err,
+                          f"{n}: no warning naming lsm=:\n{err}",
+                      )
+                      check(err.count("not using Landlock") == 1, f"{n}: repeated warning:\n{err}")
+              if WITH_LANDLOCK:
+                  # how to verify it (docs/security-tradeoffs.md 1.2)
+                  st, out, err = inside("net", "true", "FLATNIX_DEBUG=1")
+                  check(st == 0 and "landlock: ABI " in err and "scoped abstract-unix-socket,signal" in err, f"net: no debug line:\n{err[-3000:]}")
 
           if WITH_LANDLOCK:
               with subtest("dry runs: the scope decision"):
@@ -326,6 +400,10 @@ in
                   check(st == 0 and WITHHELD not in err, f"off without DISPLAY: warning:\n{err}")
                   st, out, err = inside("net", "true", X11ENV)
                   check(st == 0 and WITHHELD not in err, f"net: spurious warning:\n{err}")
+                  # nothing listens on TCP 6000-6063 yet (:5 has -nolisten tcp)
+                  for n in ("denynet", "denyoff", "net"):
+                      st, out, err = inside(n, "true", X11ENV)
+                      check(TCPWARN not in err, f"{n}: TCP warning without a listener:\n{err}")
 
               with subtest("x11 = deny: a TCP X display stays reachable (documented gap)"):
                   # like Xorg/Xwayland -listen tcp or ssh -X forwarding on
@@ -345,7 +423,59 @@ in
                   # without it the X server refuses the client
                   st, out, err = inside("denynet", f"env XAUTHORITY={XA} xdpyinfo -display 127.0.0.1:6", X11ENV)
                   check(st != 0, f"denynet: xdpyinfo over TCP worked:\n{out[-1000:]}")
+                  # the launcher sees the listener: an X server, since X6 exists
+                  for n in ("denynet", "denyhome"):
+                      st, out, err = inside(n, "true", X11ENV)
+                      machine.log(f"{n}: stderr\n{err}")  # noqa: F821
+                      check(
+                          st == 0
+                          and err.count(TCPWARN) == 1
+                          and "x11 = deny" in err
+                          and "an X server listens on TCP" in err
+                          and ":6006" in err
+                          and "(display :6)" in err
+                          and TCPWEAK not in err,
+                          f"{n}: no TCP X display warning:\n{err}",
+                      )
+                  # X11 granted, or no network: nothing to warn about
+                  for n in ("x11net", "x11"):
+                      st, out, err = inside(n, "true", X11ENV)
+                      check(st == 0 and TCPWARN not in err, f"{n}: spurious TCP warning:\n{err}")
                   sh("pkill -f '[X]wayland :6' || true")
+                  machine.wait_until_fails("ss -Hltn 'sport = :6006' | grep -q .", timeout=30)  # noqa: F821
+
+              with subtest("a bare listener on an X11 port: the softer warning"):
+                  # no X40 or X41 socket: only the port matches (TensorBoard
+                  # on 6006, pprof on 6060); [::1]:6041 is only in /proc/net/tcp6
+                  alice(
+                      f"{PY} -I -c 'import socket, time; s = socket.socket(); "
+                      f"s.bind((\"127.0.0.1\", 6040)); s.listen(); "
+                      f"s6 = socket.socket(socket.AF_INET6); s6.bind((\"::1\", 6041)); s6.listen(); "
+                      f"time.sleep(600)' >/dev/null 2>&1 &"
+                  )
+                  machine.wait_until_succeeds("ss -Hltn 'sport = :6040' | grep -q .", timeout=30)  # noqa: F821
+                  machine.wait_until_succeeds("ss -Hltn 'sport = :6041' | grep -q .", timeout=30)  # noqa: F821
+                  st, out, err = inside("denynet", "true", X11ENV)
+                  check(
+                      st == 0
+                      and "a service listens on TCP 127.0.0.1:6040 (display :40) and [::1]:6041 (display :41)" in err
+                      and TCPWEAK in err,
+                      f"denynet: no soft TCP warning for both listeners:\n{err}",
+                  )
+                  # DISPLAY names it over TCP (as ssh -X sets localhost:10): an X server
+                  st, out, err = inside("denynet", "true", "DISPLAY=localhost:40")
+                  check(
+                      st == 0
+                      and "an X server listens on TCP 127.0.0.1:6040 (display :40), and a service that may be one on TCP [::1]:6041 (display :41)" in err
+                      and TCPWEAK not in err,
+                      f"denynet: DISPLAY=localhost:40 not graded as an X server:\n{err}",
+                  )
+                  sh("pkill -f '[s]ocket.*6040' || true")
+                  machine.wait_until_fails("ss -Hltn 'sport = :6040' | grep -q .", timeout=30)  # noqa: F821
+                  machine.wait_until_fails("ss -Hltn 'sport = :6041' | grep -q .", timeout=30)  # noqa: F821
+                  # the listener is gone: no warning
+                  st, out, err = inside("denynet", "true", X11ENV)
+                  check(st == 0 and TCPWARN not in err, f"denynet: TCP warning after the listener stopped:\n{err}")
 
               with subtest("abstract sockets inside one sandbox work"):
                   r = inside_json("net", "pair")
@@ -425,14 +555,65 @@ in
 
               with subtest("landlock = require refuses to start"):
                   st, out, err = inside("req", "true")
-                  check(st == 126 and "landlock = require" in err, f"req: {st}\n{err[-2000:]}")
+                  check(st == 126 and "landlock = require" in err and "lsm=" in err, f"req: {st}\n{err[-2000:]}")
 
               with subtest("x11 = deny with the network fails closed; others warn"):
                   st, out, err = inside("denynet", "true", X11ENV)
-                  check(st == 126 and "x11 = deny" in err and 'landlock = "off"' in err, f"denynet: {st}\n{err[-2000:]}")
+                  check(
+                      st == 126 and "x11 = deny" in err and 'landlock = "off"' in err and "lsm=" in err,
+                      f"denynet: {st}\n{err[-2000:]}",
+                  )
                   st, out, err = inside("denyoff", "true", X11ENV)
                   check(st == 0 and WITHHELD in err, f"denyoff: {st}\n{err[-2000:]}")
                   st, out, err = inside("net", "true", X11ENV)
                   check(st == 0 and WITHHELD in err and "Landlock unavailable" in err, f"net: {st}\n{err[-2000:]}")
+
+          CLIWARN = "host abstract sockets, including the X server's, are reachable"
+
+          def cli_run(n: str, cmd: str, env: str = "") -> tuple[int, str, str]:
+              """(status, stdout, launcher stderr) of `cmd` in cli entry ll<n>."""
+              err = f"/tmp/llcli-{n}.err"
+              status, out = machine.execute(as_alice(  # noqa: F821
+                  f"mkdir -p $HOME/llproj && cd $HOME/llproj && {env} {SW}/flatnix-vmtest-llcli-{n} {cmd} 2>{err}"
+              ))
+              return status, out, machine.execute(f"cat {err}")[1]  # noqa: F821
+
+          def cli_connect(n: str, name: str, env: str) -> str:
+              st, out, err = cli_run(n, f"llcheck connect {shlex.quote(name)}", env)
+              check(st == 0 and bool(out.strip()), f"cli {n}: llcheck exited {st}:\n{out}\n{err[-2000:]}")
+              return json.loads(out.strip().splitlines()[-1])["result"]
+
+          with subtest("cli entries: cli.<n>.landlock and the report"):
+              for n, want in (("net", "auto"), ("off", "off"), ("req", "require"), ("local", "auto")):
+                  prof = read_json(wrapper_script(f"{SW}/flatnix-vmtest-llcli-{n}")[1])
+                  check(prof["options"]["landlock"] == want, f"cli {n}: options.landlock {prof['options']}")
+                  check(prof.get("cli") is not None, f"cli {n}: not a cli profile")
+              rep = sh(f"cat {CFG['report']}/report.txt")
+              line = {n: next((ln for ln in rep.splitlines() if ln.startswith(f"org.flatnix.cli.ll{n} ")), "") for n in ("net", "off", "local")}
+              machine.log(f"cli report lines: {line}")  # noqa: F821
+              check("CHECK: landlock = off with the network" in line["off"], f"cli off: {line['off']}")
+              for n in ("net", "local"):
+                  check(line[n] != "" and "landlock = off" not in line[n], f"cli {n}: {line[n]}")
+
+          with subtest("cli entries: a networked entry and the host's abstract sockets"):
+              if WITH_LANDLOCK:
+                  st, out, err = cli_run("net", "true", X11ENV)
+                  check(st == 0 and CLIWARN not in err, f"cli net: {st}, spurious warning:\n{err[-2000:]}")
+                  check(cli_connect("net", "/tmp/.X11-unix/X5", X11ENV) == "EPERM", "cli net: X server's abstract socket reachable")
+                  check(cli_connect("off", "/tmp/.X11-unix/X5", X11ENV) == "OK", "cli off (control): unreachable")
+              else:
+                  st, out, err = cli_run("net", "true", X11ENV)
+                  check(
+                      st == 0 and CLIWARN in err and "Landlock unavailable" in err,
+                      f"cli net: no warning: {st}\n{err[-2000:]}",
+                  )
+                  check(err.count(CLIWARN) == 1, f"cli net: repeated warning:\n{err}")
+                  check(cli_connect("net", "/tmp/.X11-unix/X5", X11ENV) == "OK", "cli net: X server's abstract socket unreachable")
+                  # no local display, no network, or landlock = "off": no warning
+                  for n, env in (("net", "unset DISPLAY;"), ("local", X11ENV), ("off", X11ENV)):
+                      st, out, err = cli_run(n, "true", env)
+                      check(st == 0 and CLIWARN not in err, f"cli {n} ({env}): {st}\n{err[-2000:]}")
+                  st, out, err = cli_run("req", "true", X11ENV)
+                  check(st == 126 and "landlock = require" in err and "lsm=" in err, f"cli req: {st}\n{err[-2000:]}")
     '';
 }

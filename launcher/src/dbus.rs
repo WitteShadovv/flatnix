@@ -503,6 +503,18 @@ impl DbusError {
 
 pub type DResult<T> = std::result::Result<T, DbusError>;
 
+/// [+] The error name of `Connection::open`/`session` when there is no bus
+/// to connect to: no address, no socket at the address, or nothing
+/// listening on it. Any other failure means a bus may be there.
+pub const NO_BUS: &str = "org.flatnix.Error.NoBus";
+
+fn no_bus(e: impl std::fmt::Display) -> DbusError {
+    DbusError {
+        name: NO_BUS.into(),
+        message: e.to_string(),
+    }
+}
+
 /// Marshal a little-endian method call (header and body) with serial
 /// `serial`; `nfds` is the number of unix fds sent with it.
 #[allow(clippy::too_many_arguments)]
@@ -730,8 +742,17 @@ impl Connection {
         // SAFETY: sa is a valid sockaddr_un and len is within it.
         let r = unsafe { libc::connect(raw, &sa as *const _ as *const libc::sockaddr, len as libc::socklen_t) };
         if r < 0 {
-            return Err(DbusError::io(io::Error::last_os_error()));
+            let e = io::Error::last_os_error();
+            return Err(match e.raw_os_error() {
+                Some(libc::ENOENT) | Some(libc::ECONNREFUSED) => no_bus(e),
+                _ => DbusError::io(e),
+            });
         }
+        Connection::handshake(fd, bus, negotiate_fds)
+    }
+
+    /// Authenticate on the connected socket `fd`, and send Hello if `bus`.
+    fn handshake(fd: OwnedFd, bus: bool, negotiate_fds: bool) -> DResult<Connection> {
         let mut c = Connection {
             fd,
             serial: 0,
@@ -759,7 +780,7 @@ impl Connection {
         let addr = match std::env::var("DBUS_SESSION_BUS_ADDRESS") {
             Ok(a) if !a.is_empty() => a,
             _ => {
-                let rt = std::env::var("XDG_RUNTIME_DIR").map_err(|_| DbusError::io("no session bus"))?;
+                let rt = std::env::var("XDG_RUNTIME_DIR").map_err(|_| no_bus("no session bus address"))?;
                 format!("unix:path={}/bus", rt)
             }
         };
@@ -953,8 +974,14 @@ impl Connection {
         }
     }
 
-    /// Wait for the reply to `serial`; other messages are queued.
+    /// Wait for the reply to `serial`; other messages are queued. A reply
+    /// queued while waiting for another serial is taken from the queue.
     pub fn wait_reply(&mut self, serial: u32, timeout: Duration) -> DResult<Message> {
+        let is_reply =
+            |m: &Message| (m.msg_type == METHOD_RETURN || m.msg_type == ERROR) && m.reply_serial == Some(serial);
+        if let Some(i) = self.pending.iter().position(is_reply) {
+            return Self::reply_result(self.pending.remove(i).expect("index from position"));
+        }
         let deadline = Instant::now() + timeout;
         loop {
             let m = loop {
@@ -963,18 +990,23 @@ impl Connection {
                 }
                 self.fill(deadline)?;
             };
-            if (m.msg_type == METHOD_RETURN || m.msg_type == ERROR) && m.reply_serial == Some(serial) {
-                if m.msg_type == ERROR {
-                    let msg = m.body.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    return Err(DbusError {
-                        name: m.error_name.unwrap_or_default(),
-                        message: msg,
-                    });
-                }
-                return Ok(m);
+            if is_reply(&m) {
+                return Self::reply_result(m);
             }
             self.pending.push_back(m);
         }
+    }
+
+    /// A METHOD_RETURN as is, an ERROR as its name and first string.
+    fn reply_result(m: Message) -> DResult<Message> {
+        if m.msg_type == ERROR {
+            let msg = m.body.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+            return Err(DbusError {
+                name: m.error_name.unwrap_or_default(),
+                message: msg,
+            });
+        }
+        Ok(m)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1010,6 +1042,10 @@ impl Connection {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "dbus_wire_tests.rs"]
+mod wire_tests;
 
 #[cfg(test)]
 mod tests {

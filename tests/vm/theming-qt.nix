@@ -295,17 +295,28 @@ in
               as_alice(f"{CFG['swaymsg']} -t get_tree -r | grep -q '\"name\": \"{title}\"'"), timeout=120
           )
           machine.wait_until_succeeds(f"grep -q '^{{' /tmp/{label}.log", timeout=60)  # noqa: F821
-          machine.sleep(3)  # noqa: F821
-          v = find_view(title)
-          check(v is not None, f"no view {title}")
-          assert v is not None
-          r, w = v["rect"], v["window_rect"]
-          x0, y0, width, height = r["x"] + w["x"], r["y"] + w["y"], w["width"], w["height"]
-          shot = f"/tmp/{label}.ppm"
-          alice(f"{CFG['grim']} -t ppm {shot}")
-          res = json.loads(
-              sh(f"{CFG['python']} -I {CFG['pixels']} {shot} {x0 + width // 12} {y0 + (height * 3) // 4} {width // 3} 24")
-          )
+          # grab every 0.5 s until two grabs in a row agree on the band's
+          # colour and place (the window has settled), at most 30 s
+          import time
+
+          deadline = time.monotonic() + 30
+          prev = None
+          while True:
+              v = find_view(title)
+              check(v is not None, f"no view {title}")
+              assert v is not None
+              r, w = v["rect"], v["window_rect"]
+              x0, y0, width, height = r["x"] + w["x"], r["y"] + w["y"], w["width"], w["height"]
+              shot = f"/tmp/{label}.ppm"
+              alice(f"{CFG['grim']} -t ppm {shot}")
+              res = json.loads(
+                  sh(f"{CFG['python']} -I {CFG['pixels']} {shot} {x0 + width // 12} {y0 + (height * 3) // 4} {width // 3} 24")
+              )
+              key = (res["hex"], x0, y0, width, height)
+              if key == prev or time.monotonic() >= deadline:
+                  break
+              prev = key
+              time.sleep(0.5)
           res["app"] = json.loads(next(ln for ln in sh(f"cat /tmp/{label}.log").splitlines() if ln.startswith("{")))
           res["err"] = sh(f"cat /tmp/{label}.err")
           machine.copy_from_machine(shot, "")  # noqa: F821

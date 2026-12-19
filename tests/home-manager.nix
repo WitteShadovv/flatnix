@@ -20,6 +20,9 @@
 #   eval-home-manager-firefox     Home Manager's programs.firefox puts its
 #                                 finalPackage into home.packages, where it is
 #                                 wrapped and matched to org.mozilla.firefox.
+#   eval-home-manager-inherit,    tests/eval/home-manager.nix: what the
+#   eval-home-manager-guards      injected module inherits from NixOS, the
+#                                 per-user setuid-bwrap guard and warnings.
 #
 # The VM tests that run the wrapped apps are tests/vm/home-manager.nix.
 {
@@ -30,7 +33,6 @@
 }:
 let
   inherit (pkgs) lib;
-  inherit (pkgs.stdenv.hostPlatform) system;
 
   evalCheck =
     name: value:
@@ -82,12 +84,14 @@ let
     };
   };
 
+  fakeHmPath = pkgs.runCommand "home-manager-path" { } "mkdir $out";
+
   nixos = nixpkgs.lib.nixosSystem {
     modules = [
+      (import ./shared-pkgs.nix pkgs)
       self.nixosModules.default
       home-manager.nixosModules.home-manager
       {
-        nixpkgs.hostPlatform = system;
         boot.isContainer = true;
         networking.hostName = "flatnix-hm";
         system.stateVersion = "26.05";
@@ -97,6 +101,8 @@ let
           config.common.default = "gtk";
         };
         users.users.alice.isNormalUser = true;
+        # named like Home Manager's environment, but not home.path
+        users.users.alice.packages = [ fakeHmPath ];
         security.flatnix.enable = true;
         # inherited by the Home Manager module
         security.flatnix.desktopComponents = "report-only";
@@ -167,7 +173,13 @@ in
       cfg = nixos.config;
       hm = cfg.home-manager.users.alice;
       userPkgs = cfg.users.users.alice.packages;
-      hmPath = lib.findFirst (p: lib.getName p == "home-manager-path") null userPkgs;
+      named =
+        w:
+        lib.findFirst (
+          p: lib.getName p == "home-manager-path" && (p.flatnixWrapped or false) == w
+        ) null userPkgs;
+      hmPath = named false;
+      forgedHmPath = named true;
     in
     assert checkWrapped "eval-home-manager-nixos" hm.home.packages;
     # the injected module inherits the NixOS settings
@@ -183,6 +195,10 @@ in
     assert lib.assertMsg (
       hmPath.drvPath == hm.home.path.drvPath
     ) "eval-home-manager-nixos: users.users.alice.packages holds a modified home-manager-path";
+    # Home Manager's environment is recognised by store path, not by name
+    assert lib.assertMsg (
+      forgedHmPath != null && forgedHmPath.unwrapped.drvPath == fakeHmPath.drvPath
+    ) "eval-home-manager-nixos: a package named home-manager-path is not wrapped";
     assert lib.assertMsg (
       cfg.warnings == [ ]
     ) "eval-home-manager-nixos: NixOS warnings: ${toString cfg.warnings}";
@@ -257,6 +273,26 @@ in
       && lib.hasInfix "security.flatnix.enable is off in NixOS" s.status
       && lib.any (lib.hasInfix "Chromium-family browsers are not wrapped") w
     ) "eval-home-manager-nixos: flatnix enabled only in HM reports Spawn as disabled by HM and warns";
+    # spawn.defaultAccess = "all" (security-tradeoffs.md 3.3): one warning
+    # from the NixOS module; Home Manager inherits the value and does not
+    # repeat it (HM's NixOS module forwards each user's warnings into the
+    # NixOS ones), but warns for a value of its own
+    assert lib.assertMsg (
+      let
+        w = lib.filter (lib.hasInfix "spawn.defaultAccess = \"all\"");
+        inherited = nixos.extendModules {
+          modules = [ { security.flatnix.spawn.defaultAccess = "all"; } ];
+        };
+        own = nixos.extendModules {
+          modules = [ { home-manager.users.alice.security.flatnix.spawn.defaultAccess = "all"; } ];
+        };
+      in
+      lib.length (w inherited.config.warnings) == 1
+      && w inherited.config.home-manager.users.alice.warnings == [ ]
+      && inherited.config.home-manager.users.alice.security.flatnix.spawn.defaultAccess == "all"
+      && lib.length (w own.config.home-manager.users.alice.warnings) == 1
+      && map (lib.hasPrefix "alice profile: ") (w own.config.warnings) == [ true ]
+    ) "eval-home-manager-nixos: the spawn.defaultAccess = \"all\" warning is missing or repeated";
     # The `flatpak` shim (docs/architecture.md 6.15): the NixOS module
     # installs it and indexes home.packages under the user's name; the HM
     # module adds none of its own and reports the NixOS state.
@@ -342,7 +378,18 @@ in
       grep -q "org.flatnix.swayimg .*CHECK: unknown app" hm.txt
       # the user's cli sandboxes and their grants (docs/cli-sandbox.md 6.1)
       grep -q "^=== cli sandboxes (security.flatnix.cli) ===$" hm.txt
-      grep -q "^org.flatnix.cli.hm-tool  flatnix-hm-tool  network, bind ~/.config/hm-tool rw (read-only inside: hooks), home ~/.var/cli/hm-tool$" hm.txt
+      # then the CHECKs of the generic classifiers: a read-write bind into
+      # the home is marked, readOnly or not
+      grep -q "^org.flatnix.cli.hm-tool  flatnix-hm-tool  network, bind ~/.config/hm-tool rw (read-only inside: hooks), home ~/.var/cli/hm-tool, CHECK: writable home path: bind ~/.config/hm-tool rw (" hm.txt
       touch $out
     '';
+}
+// import ./eval/home-manager.nix {
+  inherit
+    pkgs
+    self
+    nixpkgs
+    home-manager
+    evalCheck
+    ;
 }

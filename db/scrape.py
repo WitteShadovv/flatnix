@@ -12,9 +12,19 @@ which Flathub publishes in bulk inside its OSTree repository summary:
         "xa.data" = (tts) (installed size, download size, METADATA KEYFILE)
         plus "eol" / "eolr" / "eds" (end-of-life, eol-rebase, extra-data)
 
-This is the same data `flatpak remote-info --show-metadata` prints (flatpak
-reads it from the very same xa.data cache), fetched with ~3 HTTP requests
-per architecture instead of one request per app.
+This is the key file `flatpak remote-info --show-metadata` prints (flatpak
+reads it from the app's commit object, xa.metadata, and refuses to install
+a commit whose metadata differs from the summary's), fetched with ~3 HTTP
+requests per architecture instead of one request per app.
+
+summary.idx is the root of that chain: every subsummary is checked against
+the sha256 it lists. It is verified first, as OSTree does, against its
+signature file (summary.idx.sig, an a{sv} whose "ostree.gpgsigs" holds the
+OpenPGP signatures) with gpgv and Flathub's key pinned in flathub.gpg
+(FLATHUB_KEY_FINGERPRINT). Without a valid signature by that key, or with a
+signature older than the previous database's, nothing is written. The
+legacy summary is verified the same way (summary.sig). --check-key-expiry
+only checks that the pinned key does not expire within DAYS days.
 
 Desktop-file / metainfo IDs come from the appstream2/<arch> OSTree branch
 (one commit object, one dirtree object, one ~12 MB compressed appstream.xml).
@@ -25,11 +35,13 @@ pure-python deserializer in gvariant.py (no ostree CLI / PyGObject needed).
 Usage:
   scrape.py [--out-dir DIR] [--prev-dir DIR] [--arch x86_64 --arch aarch64]
             [--cache-dir DIR] [--no-appstream] [--no-subsets] [--legacy-summary]
-            [--min-apps N] [--indent N]
+            [--min-apps N] [--indent N] [--keyring FILE --key-fingerprint FPR]
+  scrape.py --check-key-expiry DAYS [--keyring FILE]
 
-Exit status is non-zero (and nothing is written) if a requested arch is not
-available, fewer than --min-apps apps are found, or any download/decoding
-step fails.  All output files are staged as *.tmp and renamed together.
+Exit status is non-zero (and nothing is written) if the summary's signature
+does not verify, a requested arch is not available, fewer than --min-apps
+apps are found, or any download/decoding step fails.  All output files are
+staged as *.tmp and renamed together.
 """
 
 import argparse
@@ -38,8 +50,11 @@ import gzip
 import hashlib
 import json
 import os
+import shutil
 import struct
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -58,6 +73,16 @@ DIRTREE_T = "(a(say)a(sayay))"
 FILEHDR_T = "(tuuuusa(ayay))"
 
 SCHEMA_VERSION = 2
+
+# Flathub's repository signing key, from GPGKey= in
+# https://dl.flathub.org/repo/flathub.flatpakrepo (base64-decoded: a binary
+# OpenPGP keyring, as gpgv reads it). A signature counts only if gpgv finds
+# it valid and made by this primary key or one of its subkeys. When Flathub
+# changes its key, both change together (db/README.md, "The signing key").
+FLATHUB_KEYRING = os.path.join(os.path.dirname(os.path.abspath(__file__)), "flathub.gpg")
+FLATHUB_KEY_FINGERPRINT = "6E5C05D979C76DAF93C081354184DD4D907A7CAE"  # pragma: allowlist secret
+SIG_T = "a{sv}"
+_TIME_FMT = "%Y-%m-%dT%H:%M:%SZ"
 
 # --------------------------------------------------------------------------
 # HTTP with optional on-disk cache
@@ -107,78 +132,168 @@ def be64(n):
 
 
 # --------------------------------------------------------------------------
-# GKeyFile parsing (subset sufficient for flatpak metadata)
+# GKeyFile parsing, as GLib's gkeyfile.c (g_key_file_load_from_data without
+# flags, in the C locale; g_key_file_get_string and _get_string_list)
+#
+# The metadata is data from Flathub: what is read here must be what Flatpak
+# reads, line for line, or a crafted file could hide a grant from one reader
+# and show it to the other. A file (or a value) that GLib refuses is refused
+# (KeyfileError); scrape() leaves such an app out of the database, as Flatpak
+# cannot use its metadata either.
 
 
-def _unescape(s, list_item=False):
-    out = []
-    i = 0
-    while i < len(s):
-        c = s[i]
-        if c == "\\" and i + 1 < len(s):
-            n = s[i + 1]
-            if list_item and n == ";":
-                out.append(";")
-            else:
-                out.append({"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}.get(n, "\\" + n))
-            i += 2
-        else:
-            out.append(c)
-            i += 1
-    return "".join(out)
+class KeyfileError(ValueError):
+    """Metadata that GLib's GKeyFile refuses to load, or a value it cannot read."""
 
 
-def keyfile_list(raw):
-    """Split a GKeyFile string list exactly like g_key_file_get_string_list().
+_ASCII_SPACE = " \t\n\f\r"  # g_ascii_isspace: no \v, unlike isspace(3)
+_ESCAPES = {"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}
+_LOCALE_PUNCT = "-_.@"
 
-    ';' separates items, '\\;' is a literal ';', the usual \\s \\n \\t \\r \\\\
-    escapes are resolved.  Like GLib, items are NOT whitespace-stripped and
-    empty items are kept ("a;;b" -> ["a", "", "b"], ";" -> [""]); only the
-    empty remainder after a trailing ';' is dropped ("a;" -> ["a"])."""
+
+def _parse_value(raw, as_list):
+    """g_key_file_parse_value_as_string: the escapes \\s \\n \\t \\r \\\\ (and
+    \\; in a list) are resolved; any other escape, or a backslash at the end,
+    fails the read. A list is split at unescaped ';' (items not stripped,
+    empty items kept, an empty remainder after the last ';' dropped)."""
     items, cur, i = [], [], 0
     while i < len(raw):
         c = raw[i]
-        if c == "\\" and i + 1 < len(raw):
-            if raw[i + 1] == ";":
-                cur.append("\\;")  # protect from splitting, resolved below
+        if c == "\\":
+            if i + 1 == len(raw):
+                raise KeyfileError("escape character at end of line")
+            n = raw[i + 1]
+            if n in _ESCAPES:
+                cur.append(_ESCAPES[n])
+            elif as_list and n == ";":
+                cur.append(";")
             else:
-                cur.append(raw[i : i + 2])
+                raise KeyfileError(f"invalid escape sequence \\{n}")
             i += 2
             continue
-        if c == ";":
+        if as_list and c == ";":
             items.append("".join(cur))
             cur = []
         else:
             cur.append(c)
         i += 1
+    if not as_list:
+        return "".join(cur)
     if cur:
         items.append("".join(cur))
-    return [_unescape(it, list_item=True) for it in items]
+    return items
+
+
+def _unescape(s):
+    """g_key_file_get_string on the raw value `s`."""
+    return _parse_value(s, False)
+
+
+def keyfile_list(raw):
+    """g_key_file_get_string_list on the raw value: ';' separates items,
+    '\\;' is a literal ';', the usual \\s \\n \\t \\r \\\\ escapes are
+    resolved.  Like GLib, items are NOT whitespace-stripped and empty items
+    are kept ("a;;b" -> ["a", "", "b"], ";" -> [""]); only the empty
+    remainder after a trailing ';' is dropped ("a;" -> ["a"])."""
+    return _parse_value(raw, True)
+
+
+def _is_group_name(name):
+    """g_key_file_is_group_name: not empty, no '[', ']' or ASCII control."""
+    return name != "" and not any(c in "[]" or ord(c) < 0x20 or c == "\x7f" for c in name)
+
+
+def _key_locale(key):
+    """g_key_file_is_key_name, and the key's locale (key_get_locale): None
+    for a plain key. Raises KeyfileError if GLib refuses the name. A locale
+    with characters outside ASCII is refused too: GLib takes the letters and
+    digits of its Unicode version there, which Python's tables do not match
+    (failing closed; Flatpak's metadata keys are ASCII)."""
+    end = len(key)
+    for j, c in enumerate(key):
+        if c in "[]":
+            end = j
+            break
+    base = key[:end]
+    if base == "" or base[0] == " " or base[-1] == " ":
+        raise KeyfileError(f"invalid key name {key!r}")
+    if end == len(key):
+        return None
+    if key[end] != "[" or not key.endswith("]"):
+        raise KeyfileError(f"invalid key name {key!r}")
+    locale = key[end + 1 : -1]
+    for c in locale:
+        if not c.isascii():
+            raise KeyfileError(f"key name {key!r}: locale outside ASCII")
+        if not (c.isalnum() or c in _LOCALE_PUNCT):
+            raise KeyfileError(f"invalid key name {key!r}")
+    return locale if locale else None
 
 
 def parse_keyfile(text):
-    """Return ordered {group: {key: raw_value}} (values not unescaped).
+    """Return ordered {group: {key: raw_value}} (values not unescaped), as
+    g_key_file_load_from_data reads `text` (no flags, the C locale).
 
-    Mirrors GKeyFile: leading whitespace of a line and of a value is skipped,
-    trailing whitespace of a key is dropped, trailing whitespace of a value is
-    kept; later duplicate keys win."""
+    Lines end at '\\n' only (one '\\r' before it is dropped; other line and
+    paragraph separators are text). Leading ASCII whitespace of a line and of
+    a value is skipped, trailing ASCII whitespace of a key is dropped,
+    trailing whitespace of a value is kept, and nothing else is whitespace
+    (U+00A0 is part of a key or value). A group line is '[NAME]' and then
+    only spaces or tabs. Translations (key[locale]) other than [C] are
+    dropped; a key that appears twice keeps its first place and its last
+    value. Raises KeyfileError for anything GLib refuses: a line that is no
+    comment, group or key, an invalid group or key name, a key before the
+    first group, an Encoding other than UTF-8, a NUL."""
+    if "\0" in text:
+        raise KeyfileError("NUL in key file")
     groups = {}
     cur = None
-    for line in text.splitlines():
-        s = line.lstrip()
+    start_group = None
+    lines = text.split("\n")
+    for n, line in enumerate(lines, 1):
+        if n < len(lines) and line.endswith("\r"):
+            line = line[:-1]
+        s = line.lstrip(_ASCII_SPACE)
         if not s or s.startswith("#"):
             continue
-        if s.startswith("[") and s.rstrip().endswith("]"):
-            cur = groups.setdefault(s.rstrip()[1:-1], {})
-            continue
-        if cur is None or "=" not in s:
-            continue
+        if s.startswith("["):
+            close = s.find("]")
+            if close != -1 and s[close + 1 :].strip(" \t") == "":
+                name = s[1:close]
+                if not _is_group_name(name):
+                    raise KeyfileError(f"line {n:d}: invalid group name {name!r}")
+                cur = groups.setdefault(name, {})
+                if start_group is None:
+                    start_group = name
+                continue
+        if "=" not in s or s[0] == "=":
+            raise KeyfileError(f"line {n:d} is not a key-value pair, group, or comment")
+        if cur is None:
+            raise KeyfileError("key file does not start with a group")
         k, v = s.split("=", 1)
-        cur[k.rstrip()] = v.lstrip(" \t\v\f\r")
+        k = k.rstrip(_ASCII_SPACE)
+        locale = _key_locale(k)
+        v = v.lstrip(_ASCII_SPACE)
+        if (
+            k == "Encoding"
+            and cur is groups[start_group]
+            and not (v.isascii() and v.lower() == "utf-8")
+        ):
+            raise KeyfileError(f"unsupported encoding {v!r}")
+        if locale is not None and locale != "C":
+            continue
+        cur[k] = v
     return groups
 
 
-APPLICATION_KEYS = ("name", "runtime", "sdk", "command", "base", "tags", "required-flatpak")
+APPLICATION_KEYS = {
+    "name": "name",
+    "runtime": "runtime",
+    "sdk": "sdk",
+    "command": "command",
+    "base": "base",
+}
+APPLICATION_LIST_KEYS = {"tags": "tags", "required-flatpak": "requiredFlatpak"}
 CONTEXT_LIST_KEYS = (
     "shared",
     "sockets",
@@ -191,30 +306,24 @@ CONTEXT_LIST_KEYS = (
 
 
 def metadata_to_entry(text):
-    """Convert a flatpak app metadata keyfile into a flatnix DB entry."""
+    """Convert a flatpak app metadata keyfile into a flatnix DB entry, with
+    the GLib calls Flatpak makes (string lists for the list keys, strings for
+    the rest). Raises KeyfileError for metadata that GLib refuses to load or
+    any value it cannot read (db/tests/check_glib.py, keyfile_entry: the
+    same calls through GLib itself)."""
     kf = parse_keyfile(text)
-    app = kf.get("Application", {})
-    e = {
-        "name": app.get("name"),
-        "runtime": app.get("runtime"),
-        "sdk": app.get("sdk"),
-        "command": _unescape(app["command"]) if "command" in app else None,
-        "context": {},
-        "sessionBus": {},
-        "systemBus": {},
-        "environment": {},
-    }
-    if "base" in app:
-        e["base"] = _unescape(app["base"])
-    if "tags" in app:
-        e["tags"] = keyfile_list(app["tags"])
-    if "required-flatpak" in app:
-        e["requiredFlatpak"] = keyfile_list(app["required-flatpak"])
-    app_other = {k: _unescape(v) for k, v in app.items() if k not in APPLICATION_KEYS}
+    e = {"context": {}, "sessionBus": {}, "systemBus": {}, "environment": {}}
+    app_other = {}
+    for k, v in kf.get("Application", {}).items():
+        if k in APPLICATION_KEYS:
+            e[APPLICATION_KEYS[k]] = _unescape(v)
+        elif k in APPLICATION_LIST_KEYS:
+            e[APPLICATION_LIST_KEYS[k]] = keyfile_list(v)
+        else:
+            app_other[k] = _unescape(v)
     if app_other:
         e["applicationOther"] = app_other
-    ctx = kf.get("Context", {})
-    for k, v in ctx.items():
+    for k, v in kf.get("Context", {}).items():
         e["context"][k] = keyfile_list(v) if k in CONTEXT_LIST_KEYS else _unescape(v)
     e["sessionBus"] = {k: _unescape(v) for k, v in kf.get("Session Bus Policy", {}).items()}
     e["systemBus"] = {k: _unescape(v) for k, v in kf.get("System Bus Policy", {}).items()}
@@ -248,16 +357,230 @@ def metadata_to_entry(text):
         e["policy"] = policy
     if other:
         e["otherGroups"] = other
-    return {k: v for k, v in e.items() if v is not None}
+    return e
 
 
 # --------------------------------------------------------------------------
 # Summary handling
 
 
-def load_summary_index(f):
-    idx, meta = gvariant.decode(SUMMARY_IDX_T, f.get("summary.idx", cacheable=False))
+class ScrapeError(RuntimeError):
+    pass
+
+
+class SignatureError(ScrapeError):
+    """The summary's signature is missing, does not verify, or is not by the
+    pinned key."""
+
+
+class BadSignatureError(SignatureError):
+    """A signature does not match the data (BADSIG)."""
+
+
+def gpg_time(ts):
+    """A time in GnuPG's status output: seconds since the epoch, or ISO 8601
+    in its basic form (20261218T150327, UTC) when it contains a "T"."""
+    if "T" in ts:
+        t = datetime.datetime.strptime(ts, "%Y%m%dT%H%M%S").replace(tzinfo=datetime.UTC)
+        return int(t.timestamp())
+    return int(ts)
+
+
+# gpgv status keywords that make a signature unusable
+_SIG_FAILURES = ("BADSIG", "ERRSIG", "EXPSIG", "EXPKEYSIG", "REVKEYSIG", "NO_PUBKEY")
+
+
+def verify_signature(data, sig_file, keyring, fingerprint, gpgv="gpgv"):
+    """Verify `data` against an OSTree signature file (a{sv}, "ostree.gpgsigs"
+    = aay of detached OpenPGP signatures), as OSTree does for a summary.
+
+    Every signature is checked with gpgv against `keyring` alone. A
+    signature that does not match the data (BADSIG) fails the whole check;
+    others by unknown keys are ignored. At least one must be good (GOODSIG:
+    a key neither expired nor revoked) and made by the primary key
+    `fingerprint` or a subkey of it (VALIDSIG). Returns {"primaryKey",
+    "signingKey", "signed"} of the newest such signature; raises
+    SignatureError otherwise."""
+    fingerprint = fingerprint.replace(" ", "").upper()
+    try:
+        meta = gvariant.decode(SIG_T, sig_file)
+    except gvariant.GVariantError as e:
+        raise SignatureError(f"the signature file is no OSTree signature file: {e}") from e
+    sigs = meta.get("ostree.gpgsigs")
+    if sigs is None or sigs[0] != "aay" or not sigs[1]:
+        raise SignatureError("the signature file holds no ostree.gpgsigs signature")
+    if not os.path.isfile(keyring):
+        raise SignatureError(f"no keyring at {keyring}")
+    exe = shutil.which(gpgv)
+    if exe is None:
+        raise SignatureError(f"{gpgv} not found: install GnuPG (db/README.md)")
+    good, problems = [], []
+    with tempfile.TemporaryDirectory(prefix="flatnix-gpgv-") as tmp:
+        # its own home: no user configuration, trust database or other keys
+        home = os.path.join(tmp, "home")
+        os.mkdir(home, 0o700)
+        data_path = os.path.join(tmp, "data")
+        with open(data_path, "wb") as fh:
+            fh.write(data)
+        for i, sig in enumerate(sigs[1]):
+            sig_path = os.path.join(tmp, f"sig{i:d}")
+            with open(sig_path, "wb") as fh:
+                fh.write(sig)
+            p = subprocess.run(
+                [
+                    exe,
+                    "--homedir",
+                    home,
+                    "--status-fd",
+                    "1",
+                    "--keyring",
+                    os.path.abspath(keyring),
+                    sig_path,
+                    data_path,
+                ],
+                capture_output=True,
+                check=False,
+            )
+            status = [
+                line.split()[1:]
+                for line in p.stdout.decode("utf-8", "replace").splitlines()
+                if line.startswith("[GNUPG:] ") and len(line.split()) > 1
+            ]
+            words = {st[0] for st in status}
+            failed = sorted(words & set(_SIG_FAILURES))
+            if "BADSIG" in words:
+                raise BadSignatureError(f"signature {i:d}: BADSIG: it does not match the data")
+            valid = [st[1:] for st in status if st[0] == "VALIDSIG" and len(st) >= 11]
+            if p.returncode != 0 or failed or "GOODSIG" not in words or not valid:
+                why = " ".join(failed) or "not valid"
+                problems.append(f"signature {i:d}: {why} (gpgv exit {p.returncode:d})")
+                continue
+            signing, ts, primary = valid[0][0], valid[0][2], valid[0][9]
+            if primary.upper() != fingerprint:
+                problems.append(f"signature {i:d}: by {primary}, not the pinned key {fingerprint}")
+                continue
+            good.append((gpg_time(ts), signing.upper(), primary.upper()))
+    if not good:
+        raise SignatureError("no valid signature by the pinned key: " + "; ".join(problems))
+    ts, signing, primary = max(good)
+    signed = datetime.datetime.fromtimestamp(ts, datetime.UTC).strftime(_TIME_FMT)
+    return {"primaryKey": primary, "signingKey": signing, "signed": signed}
+
+
+def fetch_verified(f, path, log, keyring=None, fingerprint=None):
+    """Download `path` and `path`.sig and verify it with Flathub's pinned
+    key, or the one given (verify_signature). Returns (data, signature info
+    for the meta).
+
+    The two are separate requests: a server or cache that changes them in
+    between serves a signature of another summary (BADSIG). The pair is
+    then downloaded again, once; a second BADSIG fails."""
+    for attempt in range(2):
+        data = f.get(path, cacheable=False)
+        try:
+            sig = f.get(path + ".sig", cacheable=False)
+        except RuntimeError as e:
+            raise SignatureError(f"no signature for {path}: {e}") from e
+        try:
+            info = verify_signature(
+                data, sig, keyring or FLATHUB_KEYRING, fingerprint or FLATHUB_KEY_FINGERPRINT
+            )
+            break
+        except BadSignatureError as e:
+            if attempt:
+                raise
+            log(f"{path}: {e}; downloading {path} and its signature again")
+    log(f"{path}: signed {info['signed']} by {info['signingKey']} (key {info['primaryKey']})")
+    return data, {"file": path + ".sig", **info}
+
+
+def parse_summary_index(data):
+    idx, meta = gvariant.decode(SUMMARY_IDX_T, data)
     return {name: digest.hex() for name, (digest, _hist, _md) in idx.items()}, meta
+
+
+def load_summary_index(f):
+    """summary.idx without its signature (db/check_aliases.py, which only
+    reads app IDs and end-of-life data from it, not permissions)."""
+    return parse_summary_index(f.get("summary.idx", cacheable=False))
+
+
+# A previous database without a recorded signature (written before scrape.py
+# recorded it) has only its generation time; the summary it came from was
+# signed some time before that.
+GENERATED_SLACK = datetime.timedelta(days=3)
+
+
+def check_not_older(signature, prev_dir):
+    """Refuse a summary signed before the one the previous database came
+    from: an old, validly signed summary would roll permissions back.
+    Without the previous signature's time, refuse one signed more than
+    GENERATED_SLACK before the previous database was generated. Without
+    a previous database there is nothing to compare with."""
+    try:
+        with open(os.path.join(prev_dir, "flathub-permissions.meta.json")) as fh:
+            prev_meta = json.load(fh)
+    except FileNotFoundError:
+        return
+    if not isinstance(prev_meta, dict):
+        raise SignatureError(f"{prev_dir}/flathub-permissions.meta.json is not an object")
+    prev = (prev_meta.get("signature") or {}).get("signed")
+    what = "the previous database's signature"
+    if not prev and prev_meta.get("generated"):
+        generated = datetime.datetime.strptime(prev_meta["generated"], _TIME_FMT)
+        prev = (generated - GENERATED_SLACK).strftime(_TIME_FMT)
+        what = (
+            f"the previous database's generation ({prev_meta['generated']}) less {GENERATED_SLACK}"
+        )
+    if prev and signature["signed"] < prev:
+        raise SignatureError(
+            f"the summary was signed {signature['signed']}, older than {what} "
+            f"({prev}): refusing to roll back"
+        )
+
+
+def key_expiry(keyring, gpg="gpg"):
+    """The earliest expiry (seconds since the epoch) of the primary keys and
+    subkeys in `keyring`, or None if none expires."""
+    exe = shutil.which(gpg)
+    if exe is None:
+        raise ScrapeError(f"{gpg} not found: install GnuPG (db/README.md)")
+    with tempfile.TemporaryDirectory(prefix="flatnix-gpg-") as home, open(keyring, "rb") as fh:
+        p = subprocess.run(
+            [exe, "--homedir", home, "--batch", "--with-colons", "--show-keys"],
+            stdin=fh,
+            capture_output=True,
+            check=False,
+        )
+        subprocess.run(
+            ["gpgconf", "--homedir", home, "--kill", "all"], capture_output=True, check=False
+        )
+    if p.returncode != 0:
+        raise ScrapeError(f"gpg cannot read {keyring}: {p.stderr.decode(errors='replace')}")
+    found = [
+        gpg_time(f[6])
+        for f in (line.split(":") for line in p.stdout.decode().splitlines())
+        if f[0] in ("pub", "sub") and len(f) > 6 and f[6]
+    ]
+    return min(found) if found else None
+
+
+def check_key_expiry(keyring, days, log):
+    """0 if no key in `keyring` expires within `days` days, else 1."""
+    expires = key_expiry(keyring)
+    if expires is None:
+        log(f"{keyring}: no expiry")
+        return 0
+    when = datetime.datetime.fromtimestamp(expires, datetime.UTC).strftime(_TIME_FMT)
+    left = (expires - time.time()) / 86400
+    if left < days:
+        log(
+            f"{keyring}: a key expires {when}, in {left:.0f} days: update the pin "
+            '(db/README.md, "The signing key")'
+        )
+        return 1
+    log(f"{keyring}: expires {when}, in {left:.0f} days")
+    return 0
 
 
 def load_subsummary(f, digest):
@@ -458,10 +781,6 @@ def normalize_for_compare(entry, arch):
     return e
 
 
-class ScrapeError(RuntimeError):
-    pass
-
-
 def scrape(args, log):
     """Download + convert.  Returns {filename: object} plus the meta dict;
     raises ScrapeError on anything that would yield an incomplete DB."""
@@ -487,12 +806,16 @@ def scrape(args, log):
                 "--legacy-summary only provides x86_64 (got --arch {})".format(",".join(arches))
             )
         log("fetching legacy summary ...")
-        refs, smeta = gvariant.decode(SUMMARY_T, f.get("summary", cacheable=False))
+        data, signature = fetch_verified(f, "summary", log, args.keyring, args.key_fingerprint)
+        check_not_older(signature, args.prev_dir or args.out_dir)
+        refs, smeta = gvariant.decode(SUMMARY_T, data)
         ref_sets = {"x86_64": (refs, smeta)}
         sources["summary"] = args.repo + "summary"
         missing_fields += ["verified", "floss"]  # subset summaries exist only via summary.idx
     else:
-        sub_digests, _idx_meta = load_summary_index(f)
+        data, signature = fetch_verified(f, "summary.idx", log, args.keyring, args.key_fingerprint)
+        check_not_older(signature, args.prev_dir or args.out_dir)
+        sub_digests, _idx_meta = parse_summary_index(data)
         sources["summary.idx"] = args.repo + "summary.idx"
         missing = [a for a in arches if a not in sub_digests]
         if missing:
@@ -542,7 +865,12 @@ def scrape(args, log):
             if text is None:
                 log("warning: no metadata for", name)
                 continue
-            e = metadata_to_entry(text)
+            try:
+                e = metadata_to_entry(text)
+            except KeyfileError as err:
+                # Flatpak cannot load it either (GLib refuses it): no entry
+                log(f"warning: left out {name}: its metadata does not load in GLib ({err})")
+                continue
             e["commit"] = csum
             if "eol" in md:
                 e["eol"] = md["eol"][1]
@@ -592,7 +920,11 @@ def scrape(args, log):
     used = {e.get("runtime") for e in out.values()}
     for ref in sorted(r for r in used if r):
         if ref in runtime_refs:
-            r = metadata_to_entry(runtime_refs[ref])
+            try:
+                r = metadata_to_entry(runtime_refs[ref])
+            except KeyfileError as err:
+                log(f"warning: left out runtime {ref}: its metadata does not load in GLib ({err})")
+                continue
             runtimes[ref] = {
                 k: r[k] for k in ("context", "sessionBus", "systemBus", "environment") if r.get(k)
             }
@@ -623,6 +955,7 @@ def scrape(args, log):
         "arches": arches,
         "missingFields": missing_fields,
         "sources": sources,
+        "signature": signature,
         "counts": {
             "apps": len(out),
             **{"apps_" + a: len(v) for a, v in per_arch.items()},
@@ -660,6 +993,26 @@ def main():
     ap.add_argument("--cache-dir", default=None, help="cache downloaded objects here")
     ap.add_argument("--repo", default=REPO)
     ap.add_argument(
+        "--keyring",
+        default=None,
+        help="binary OpenPGP keyring the summary's signature is checked against "
+        "(default: flathub.gpg next to this script, Flathub's pinned key)",
+    )
+    ap.add_argument(
+        "--key-fingerprint",
+        default=None,
+        help="primary key fingerprint a valid signature must be made by "
+        f"(default: {FLATHUB_KEY_FINGERPRINT})",
+    )
+    ap.add_argument(
+        "--check-key-expiry",
+        type=int,
+        default=None,
+        metavar="DAYS",
+        help="only check that no key of the keyring (--keyring) expires within DAYS days; "
+        "exit 1 if one does",
+    )
+    ap.add_argument(
         "--no-appstream",
         action="store_true",
         help="do not refresh desktop-id-index.json (the previous one is kept, marked stale)",
@@ -681,6 +1034,13 @@ def main():
     args = ap.parse_args()
     log = lambda *a: print(*a, file=sys.stderr)  # noqa: E731
     prev_dir = args.prev_dir or args.out_dir
+
+    if args.check_key_expiry is not None:
+        try:
+            return check_key_expiry(args.keyring or FLATHUB_KEYRING, args.check_key_expiry, log)
+        except (ScrapeError, OSError, ValueError) as e:
+            log(f"error: {type(e).__name__}: {e}")
+            return 1
 
     try:
         files, meta = scrape(args, log)
