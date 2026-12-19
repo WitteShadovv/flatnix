@@ -32,8 +32,9 @@ MAGIC = b"i3-ipc"
 SUBSCRIBE = 2
 EVENT_WINDOW = 0x80000003
 
-# flatnix-run: debug: [  12.345ms] <message>  (launcher/src/lib.rs debug())
-DEBUG_LINE = re.compile(r"^flatnix-run: debug: \[\s*([0-9.]+)ms\] (.*)$")
+# flatnix-run[<app id>]: debug: [  12.345ms] <message>  (launcher/src/lib.rs
+# debug_line(); the app ID is in the tag once the profile is loaded)
+DEBUG_LINE = re.compile(r"^flatnix-run(?:\[[^\]]*\])?: debug: \[\s*([0-9.]+)ms\] (.*)$")
 
 
 def launcher_marks(stderr: str) -> dict[str, float]:

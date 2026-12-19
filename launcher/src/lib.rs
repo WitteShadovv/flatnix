@@ -103,8 +103,14 @@ pub fn debug(msg: &str) {
     if debug_enabled() {
         // Milliseconds since start-up, for launch profiling (`FLATNIX_DEBUG`).
         let ms = DEBUG_T0.get().map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-        stderr_line(&format!("{}: debug: [{:8.3}ms] {}", tag(), ms, msg));
+        stderr_line(&debug_line(&tag(), ms, msg));
     }
+}
+
+/// `<tag>: debug: [<ms>ms] <msg>`. vm-bench parses this format
+/// (tests/vm/benchprobe.py, tests/vm/test_benchprobe.py).
+fn debug_line(tag: &str, ms: f64, msg: &str) -> String {
+    format!("{}: debug: [{:8.3}ms] {}", tag, ms, msg)
 }
 
 pub fn warn(msg: &str) {
@@ -165,6 +171,19 @@ pub mod out {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn debug_line_format() {
+        // The lines tests/vm/test_benchprobe.py feeds vm-bench's parser.
+        assert_eq!(
+            debug_line("flatnix-run[org.gnome.TextEditor]", 14.0, "exec bwrap --args 3 -- app"),
+            "flatnix-run[org.gnome.TextEditor]: debug: [  14.000ms] exec bwrap --args 3 -- app"
+        );
+        assert_eq!(
+            debug_line("flatnix-run", 0.12, "start"),
+            "flatnix-run: debug: [   0.120ms] start"
+        );
+    }
 
     #[test]
     fn debug_values() {

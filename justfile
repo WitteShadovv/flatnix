@@ -56,8 +56,8 @@ hygiene:
     done < <({{ files }})
     {{ files }} '*.json' | xargs -r python3 -I -c 'import json, sys; [json.load(open(f)) for f in sys.argv[1:]]' || rc=1
     {{ files }} '*.toml' | xargs -r python3 -I -c 'import sys, tomllib; [tomllib.load(open(f, "rb")) for f in sys.argv[1:]]' || rc=1
-    # every VM test (checks.*.vm-*) is in exactly one CI group, and the
-    # groups name nothing else (tests/vm/ci-groups.json, tests/vm/README.md)
+    # every VM test (checks.*.vm-*) is in exactly one CI group or under
+    # `ondemand`, and the two name nothing else (tests/vm/ci-groups.json, tests/vm/README.md)
     groups=tests/vm/ci-groups.json
     vm=$(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | jq -r '.[] | select(startswith("vm-"))' | sort)
     # the on-demand VM tests (vm-bench) are in no group and run only when asked
@@ -201,7 +201,7 @@ flake-eval-all:
     scripts/flake-eval --all
 
 # Unit tests that need neither a VM nor Flatpak.
-unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps
+unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps unit-bench
 
 # The launcher's tests (the dry-run launches of
 # launcher/tests/run_refusals_cli.rs need real seccomp filters), and the fuzz
@@ -226,6 +226,11 @@ unit-lib:
 # inputs (tests/apps/README.md; no network, no Nix, no VM).
 unit-apps:
     python3 -I -B tests/apps/test_appmatrix.py
+
+# vm-bench's parser of the launcher's debug output (vm-bench itself runs
+# only on demand; tests/vm/README.md).
+unit-bench:
+    python3 -I -B tests/vm/test_benchprobe.py
 
 # flatnix-migrate (a fake home and store in a temporary directory).
 unit-migrate:

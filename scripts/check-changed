@@ -18,6 +18,8 @@
 #   seccomp/                             unit-seccomp
 #   migrate/                             unit-migrate
 #   tests/apps/                          unit-apps json-lint
+#   tests/vm/benchprobe.py,
+#   tests/vm/test_benchprobe.py          unit-bench py-lint
 #   *.py, ruff.toml, python shebangs     py-lint
 #   *.c, *.h, .clang-format              c-lint
 #   *.sh, shell shebangs                 sh-lint
@@ -128,6 +130,10 @@ while IFS= read -r f; do
             add unit-apps json-lint
             known=1
             ;;
+        tests/vm/benchprobe.py | tests/vm/test_benchprobe.py)
+            add unit-bench
+            known=1
+            ;;
         .github/*)
             add actions-lint
             known=1
@@ -178,7 +184,7 @@ while IFS= read -r f; do
 done <<< "$files"
 
 # lint recipes first, in the order of `just lint`, then the unit tests
-order=(nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps flake-eval-all)
+order=(nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps unit-bench flake-eval-all)
 recipes=()
 for r in "${order[@]}"; do [ -z "${want[$r]:-}" ] || recipes+=("$r"); done
 # a rule naming a recipe missing from the order would drop it silently
