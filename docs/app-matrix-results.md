@@ -43,8 +43,8 @@ fixed) and
 
 | app | verdict | caused by | evidence |
 |---|---|---|---|
-| Steam | FAIL window | flatnix (the default Spawn access) | Steam's bootstrap sees `/.flatpak-info`, takes the Flatpak path and checks `flatpak-spawn -vv true`. The proxy refuses `org.freedesktop.portal.Flatpak.Spawn` (in `dbusDenials`), because `spawn.defaultAccess` is `none`, so Steam shows only the error box "The unofficial Steam Flatpak app requires a working D-Bus session bus and flatpak-portal service" ([`spawn.md`](spawn.md) D10: Steam needs `apps.steam.spawn = "all"`). The control run could not start the package's inner script outside its FHS root (`exec: steam: not found`, status 127), so the recorded cause `environment` is wrong; the harness now records `unknown` for such a control run. |
-| ONLYOFFICE | FAIL launch | flatnix | `bwrap: execvp .../onlyoffice-desktopeditors-10.0.0/bin/onlyoffice-desktopeditors: No such file or directory` on both attempts; the same command without flatnix opens its window. The package is a `buildFHSEnv` launcher, and the program the sandbox starts is not inside it. |
+| Steam | FAIL window | flatnix (the default Spawn access) | Steam's bootstrap sees `/.flatpak-info`, takes the Flatpak path and checks `flatpak-spawn -vv true`. The proxy refuses `org.freedesktop.portal.Flatpak.Spawn` (in `dbusDenials`), because `spawn.defaultAccess` is `none`, so Steam shows only the error box "The unofficial Steam Flatpak app requires a working D-Bus session bus and flatpak-portal service". This is the documented default: Steam needs `apps.steam.spawn = "all"` and `apps.steam.x11 = "flatpak"` ([`spawn.md`](spawn.md) D10; the `vm-steam-fhs` test runs it so), and the matrix tests defaults. The control run could not start the package's inner script outside its FHS root (`exec: steam: not found`, status 127), so the recorded cause `environment` is wrong; the harness now records `unknown` for such a control run. |
+| ONLYOFFICE | FAIL launch | flatnix | `bwrap: execvp .../onlyoffice-desktopeditors-10.0.0/bin/onlyoffice-desktopeditors: No such file or directory` on both attempts; the same command without flatnix opens its window. The package is a `buildFHSEnv` launcher and flatnix wraps it in FHS mode: the wrapper's `bin/onlyoffice-desktopeditors` runs flatnix's FHS launcher, but the package's desktop entries name the package's own launcher by its store path (nixpkgs writes that path into them), and flatnix rewrote them to run that bubblewrap script inside the sandbox, where it is not available. The profile's default command named it too. |
 | PPSSPP | FAIL launch | flatnix (the default X11 policy) | `Unable to initialize SDL: x11 not available` on both attempts; without flatnix it starts. Its Flathub entry lists `x11` and `wayland`, the `wayland-preferred` policy turns `x11` into `fallback-x11`, and this SDL build asks for X11. |
 | Zoom | FAIL profile | flatnix | flatnix-run rejects the profile flatnix-mkprofile wrote: `unknown field kept` in `match.dropped`. flatnix-mkprofile records there which tray names it kept from a bus-name wildcard it dropped; the launcher's profile reader does not know the field, so the app cannot start at all. |
 | ProtonUp-Qt, Epic Games Launcher, OrcaSlicer | FAIL mapping | flatnix's alias table | the wrapper got a strict profile with a synthesized ID (`org.flatnix.protonup-qt` and so on): nothing in the package names its Flathub ID, and `lib/data/aliases.json` has no entry for it. A user gets the strict profile instead of Flathub's permissions. |
@@ -77,6 +77,13 @@ portal, was reported as a process outside the sandbox; a kept old app ID
 was FAIL mapping; a message box counted as the app's window; and the
 session bus and Wayland checks passed silently when the process's
 environment was unreadable.
+
+A process that exits while the sandbox checks read it is skipped now. In
+the run of the matrix's pull request
+([50316473830](https://github.com/WitteShadovv/flatnix/actions/runs/50316473830))
+GIMP was WARN `outside-sandbox` for a plug-in process (`file-tga`) that
+exited while it was read: its status could still be read, its root and
+executable no longer, so it looked like a process outside the sandbox.
 
 ## The matrix
 
