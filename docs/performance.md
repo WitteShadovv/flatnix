@@ -9,7 +9,7 @@ launch and memory numbers come from the `vm-bench` NixOS VM test.
 
 ## Results
 
-Measured 2026-12-17 on Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz (12 threads, 15.4 GiB), Linux 7.3.7, nix (Nix) 2.35.6; flatnix `dc452764913c`, nixpkgs `a349d4b3ce42` (2026-12-09); `--max-jobs 2`.
+Measured 2026-12-17 on x86_64-linux (12 threads, 16 GiB RAM), nix (Nix) 2.35.6; flatnix `dc452764913c`, nixpkgs `a349d4b3ce42` (2026-12-09); `--max-jobs 2`.
 
 | `nix eval` of the toplevel `drvPath` | flatnix off | flatnix on | change |
 |---|---:|---:|---:|
