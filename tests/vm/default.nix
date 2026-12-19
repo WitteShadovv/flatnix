@@ -135,6 +135,10 @@ in
   # not imported.
   vm-compat-lib-disabled = mk ./compat-lib.nix { withModule = true; };
   vm-compat-lib-none = mk ./compat-lib.nix { withModule = false; };
+  # Launch overhead of three wrapped apps against their unwrapped programs
+  # (time to exec, time to window, launcher and proxy memory) and the
+  # portal file chooser screenshot (docs/performance.md, scripts/bench).
+  vm-bench = mk ./bench.nix { };
 }
 // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 {
   # FHS mode (architecture.md 5.10): buildFHSEnv roots inside the flatnix sandbox,

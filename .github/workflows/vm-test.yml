@@ -46,7 +46,7 @@ jobs:
       - name: Check the test or group name
         run: |
           if ! [[ $TARGET =~ ^[a-z0-9-]+$ ]] ||
-            ! jq -e --arg t "$TARGET" '[.groups[].name, .groups[].tests[]] | index($t)' tests/vm/ci-groups.json > /dev/null; then
+            ! jq -e --arg t "$TARGET" '[.groups[].name, .groups[].tests[], (.ondemand | keys[])] | index($t)' tests/vm/ci-groups.json > /dev/null; then
             echo "::error::'$TARGET' is neither a VM test nor a CI group in tests/vm/ci-groups.json"
             exit 1
           fi

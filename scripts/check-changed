@@ -18,7 +18,9 @@
 #   seccomp/                             unit-seccomp
 #   migrate/                             unit-migrate
 #   tests/apps/                          unit-apps json-lint
-#   *.py, ruff.toml                      py-lint
+#   tests/vm/benchprobe.py,
+#   tests/vm/test_benchprobe.py          unit-bench py-lint
+#   *.py, ruff.toml, python shebangs     py-lint
 #   *.c, *.h, .clang-format              c-lint
 #   *.sh, shell shebangs                 sh-lint
 #   *.nix                                nix-lint flake-eval-all
@@ -30,7 +32,7 @@
 #                                        everything (they change the tools
 #                                        or the checks themselves)
 #   Markdown, licences (LICENSES/, REUSE.toml), the probe's reference
-#   captures, dotfiles:
+#   captures, docs/media/, dotfiles:
 #                                        hygiene only
 #   anything else, and any file in a top-level directory this script
 #   does not know (a new component)      everything
@@ -129,6 +131,10 @@ while IFS= read -r f; do
             add unit-apps json-lint
             known=1
             ;;
+        tests/vm/benchprobe.py | tests/vm/test_benchprobe.py)
+            add unit-bench
+            known=1
+            ;;
         .github/*)
             add actions-lint
             known=1
@@ -161,13 +167,16 @@ while IFS= read -r f; do
             known=1
             ;;
         # read by nothing but hygiene (which checks the VM test groups)
-        *.md | LICENSE | LICENSES/* | REUSE.toml | seccomp/COPYING.* | tests/probe/reference/* | .gitignore | .gitmessage | .envrc | .secrets.baseline | tests/vm/ci-groups.json)
+        *.md | LICENSE | LICENSES/* | REUSE.toml | seccomp/COPYING.* | tests/probe/reference/* | docs/media/* | .gitignore | .gitmessage | .envrc | .secrets.baseline | tests/vm/ci-groups.json)
             known=1
             ;;
     esac
     # a script without an extension: by its shebang
     if [ -z "$known" ] && [ -f "$f" ] && [ "$(head -c2 "$f")" = "#!" ]; then
-        if head -n1 "$f" | grep -qE '^#!.*sh'; then
+        if head -n1 "$f" | grep -qE '^#!.*python'; then
+            add py-lint
+            known=1
+        elif head -n1 "$f" | grep -qE '^#!.*sh'; then
             add sh-lint
             known=1
         fi
@@ -176,7 +185,7 @@ while IFS= read -r f; do
 done <<< "$files"
 
 # lint recipes first, in the order of `just lint`, then the unit tests
-order=(nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps flake-eval-all)
+order=(nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps unit-bench flake-eval-all)
 recipes=()
 for r in "${order[@]}"; do [ -z "${want[$r]:-}" ] || recipes+=("$r"); done
 # a rule naming a recipe missing from the order would drop it silently

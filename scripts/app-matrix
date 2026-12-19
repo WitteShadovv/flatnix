@@ -16,6 +16,6 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "tests", "apps"))
 
-from appmatrix.cli import main  # noqa: E402
+from appmatrix.cli import main
 
 sys.exit(main())

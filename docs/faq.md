@@ -148,7 +148,8 @@ LibreOffice, against about 1 ms for a plain exec. Most of it is bwrap
 setting up one mount per store path. The first launch after boot takes
 200 to 700 ms ([`architecture.md`](architecture.md) §8, item 5).
 `FLATNIX_DEBUG=1` prints millisecond timestamps if you want to measure
-your own apps.
+your own apps. [`performance.md`](performance.md) has reproducible numbers
+for evaluation, builds, closure size, launch time and memory.
 
 ## Can I keep `services.flatpak` next to it?
 

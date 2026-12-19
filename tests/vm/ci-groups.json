@@ -13,6 +13,9 @@
   "elsewhere": {
     "seccomp-sanitizers": ".github/workflows/fuzz.yml (weekly)"
   },
+  "ondemand": {
+    "vm-bench": "scripts/bench (just bench), or just ci-vm vm-bench"
+  },
   "groups": [
     {
       "name": "zypak",

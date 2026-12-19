@@ -46,6 +46,14 @@ precedence = "closest"
 SPDX-FileCopyrightText = "flatnix contributors"
 SPDX-License-Identifier = "GPL-3.0-or-later"
 
+# The demo assets the docs show (scripts/media): a screenshot of the
+# vm-bench session and output of flatnix's own tools.
+[[annotations]]
+path = "docs/media/**"
+precedence = "closest"
+SPDX-FileCopyrightText = "flatnix contributors"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
 # CONTRIBUTING.md quotes an SPDX header in its text: not its own licence tag.
 [[annotations]]
 path = "CONTRIBUTING.md"

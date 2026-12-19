@@ -46,6 +46,8 @@ Start with the [README](../README.md) for installation and a quick start.
   apps.
 - [`wayland-only.md`](wayland-only.md): the X11 policy and Landlock IPC
   scoping.
+- [`performance.md`](performance.md): what flatnix costs in evaluation,
+  builds, closure size, launch time and memory, and how to measure it.
 - [`roadmap-v2.md`](roadmap-v2.md): the `flatpak` shim, portals that write
   `flatpak run`, and runtime overrides.
 - [`app-matrix.md`](app-matrix.md): the app matrix, which tests whether
