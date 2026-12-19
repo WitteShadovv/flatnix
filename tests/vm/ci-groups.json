@@ -30,7 +30,7 @@
     {
       "name": "chromium-gecko",
       "parallel": 1,
-      "tests": ["vm-zypak-off", "vm-userns"]
+      "tests": ["vm-zypak-off", "vm-userns", "vm-compat"]
     },
     {
       "name": "spawn-cli",
@@ -61,7 +61,9 @@
         "vm-sandbox-dbus-daemon",
         "vm-strict",
         "vm-basic",
-        "vm-process"
+        "vm-process",
+        "vm-compat-lib-disabled",
+        "vm-compat-lib-none"
       ]
     },
     {

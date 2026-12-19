@@ -126,6 +126,15 @@ in
   # apps.<name>.allowUserNamespaces: Gecko's own namespaces and chroot in
   # flatnix's sandbox (firefox --headless), with a control run without it.
   vm-userns = mk ./userns.nix { };
+  # Other modules and sandboxes: programs.firefox (wrapped, its policies
+  # with and without extraBinds), packages that start their own bubblewrap
+  # (wrapped, or left alone with enable = false) and a buildFHSEnv sandbox
+  # (FHS mode).
+  vm-compat = mk ./compat.nix { };
+  # flatnix.lib.wrapPackage without the module: imported but disabled, and
+  # not imported.
+  vm-compat-lib-disabled = mk ./compat-lib.nix { withModule = true; };
+  vm-compat-lib-none = mk ./compat-lib.nix { withModule = false; };
   # Launch overhead of three wrapped apps against their unwrapped programs
   # (time to exec, time to window, launcher and proxy memory) and the
   # portal file chooser screenshot (docs/performance.md, scripts/bench).

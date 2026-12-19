@@ -397,6 +397,7 @@ The flake checks (`nix flake check`; how to run them is in
 | module evaluation | `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-home-manager-nixos`, `eval-home-manager-standalone`, `eval-graphics-32bit`, `eval-host-userns`, `eval-landlock-kernel`, `eval-allow-userns`, `eval-broad-grants`, `eval-host-x11-tcp`, `eval-chromium-sandbox`, `eval-cli`, `eval-desktop-components`, `eval-finish-arg-type`, `eval-flatpak-shim`, `eval-spawn-modes`, `eval-spawn-portal-version`, `eval-fhs-disabled` |
 | Spawn | `spawn-units` (the Spawn tests in the launcher's `cargo test`), `spawn-report`, `spawn-host-portal-check`, `spawn-portal-conflict` |
 | Home Manager | `home-manager-standalone` and `report-home-manager-nixos` (the real Home Manager, from the checks-only flake input `home-manager`) |
+| other modules, library, template | `eval-programs-modules`, `eval-home-manager-firefox`, `eval-library-without-module`, `template-default` |
 | consumer system | `consumer` (a minimal NixOS system using the module builds) |
 
 The VM tests enable the module, start wrapped apps (under a headless
@@ -412,7 +413,8 @@ PulseAudio, X11 under Xwayland, the a11y bus), `vm-theming` and
 `vm-theming-qt` (host theming, §6.13, with screenshots),
 `vm-dbus-precedence-broker`, `vm-dbus-precedence-dbus-daemon`,
 `vm-electron`, `vm-electron-inner-sandbox`, `vm-zypak`, `vm-zypak-off`,
-`vm-userns`, `vm-spawn`, `vm-spawn-intercept`, `vm-fhs-env`,
+`vm-userns`, `vm-compat`, `vm-compat-lib-disabled`,
+`vm-compat-lib-none`, `vm-spawn`, `vm-spawn-intercept`, `vm-fhs-env`,
 `vm-fhs-libs`, `vm-steam-fhs`, `vm-background`, `vm-background-flatpak`,
 `vm-cli`, `vm-cli-grants`, `vm-home-manager-nixos` and
 `vm-home-manager-standalone`.

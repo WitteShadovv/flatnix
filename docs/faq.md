@@ -95,7 +95,9 @@ Yes, as far as the package goes: `programs.firefox` adds its final package
 to `environment.systemPackages`, and flatnix wraps it like any other
 package, matched to Flathub's `org.mozilla.firefox`
 (`lib/data/aliases.json`). Firefox from the binary cache is run in
-`vm-userns` (installed directly, not through `programs.firefox`).
+`vm-userns` (installed directly) and in `vm-compat` (through
+`programs.firefox`); `eval-programs-modules` also checks a custom
+`programs.firefox.package` and `programs.thunderbird`.
 Settings that the module builds into the package (`autoConfig`,
 `nativeMessagingHosts.packages`) are part of its store closure, so they
 are in the sandbox too.
@@ -104,18 +106,23 @@ are in the sandbox too.
 the module turns into policies) are written to
 `/etc/firefox/policies/policies.json`. The sandbox has its own small `/etc`
 ([Different from Flatpak](flatpak-comparison.md#different-from-flatpak)), so Firefox does not see that file
-unless you bind it in:
+unless you bind it in. Firefox sees `/.flatpak-info` in the sandbox and
+then reads its system configuration from `/app/etc/firefox`, as Flathub's
+Firefox does, so bind the directory there:
 
 ```nix
 security.flatnix.apps.firefox.extraBinds = [
-  { src = "/etc/firefox"; mode = "ro"; }
+  { src = "/etc/firefox"; dest = "/app/etc/firefox"; mode = "ro"; }
 ];
 ```
 
 A read-only `extraBinds` of an `environment.etc` directory is re-created in
 the sandbox with the store files behind it
 ([`architecture.md`](architecture.md) §6.11). `vm-sandbox` tests this with
-a `policies.json` from `environment.etc`; Firefox reading it is not tested.
+a `policies.json` from `environment.etc`. `vm-compat` checks that Firefox
+applies a preference from `programs.firefox` with this entry and does not
+see the file without it. A bind to `/etc/firefox` itself makes the file
+readable in the sandbox, but Firefox does not read it there.
 
 Firefox's own content sandbox and `allowUserNamespaces` are explained in
 [Firefox-based browsers](apps.md#firefox-based-browsers).

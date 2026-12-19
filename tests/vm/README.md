@@ -37,6 +37,8 @@ behaviour described in `docs/architecture.md`, `docs/interfaces.md` and
 | [`vm-background`](#vm-background) | `background.nix` | the `flatpak` shim, Background and DynamicLauncher portals |
 | [`vm-background-flatpak`](#vm-background-flatpak) | `background.nix` | the same next to a system Flatpak |
 | [`vm-userns`](#vm-userns) | `userns.nix` | `apps.<name>.allowUserNamespaces` with Firefox |
+| [`vm-compat`](#vm-compat) | `compat.nix` | `programs.firefox` and its policies, other bubblewrap wrappers |
+| [`vm-compat-lib-disabled`, `vm-compat-lib-none`](#vm-compat-lib-disabled-vm-compat-lib-none) | `compat-lib.nix` | `flatnix.lib.wrapPackage` without the module |
 | [`vm-bench`](#vm-bench) | `bench.nix` | launch latency and memory against unwrapped programs (`scripts/bench`), the file chooser screenshot |
 | [`vm-home-manager-nixos`](#vm-home-manager-nixos) | `home-manager.nix` | Home Manager as a NixOS module |
 | [`vm-home-manager-standalone`](#vm-home-manager-standalone) | `home-manager.nix` | standalone Home Manager, Spawn and the shim there |
@@ -1305,6 +1307,46 @@ lists both, and inside there is no `$XDG_RUNTIME_DIR/pipewire-0` and
 user's layer follows the generated one, the socket is back, the identity
 grants list it, and `pw-cli info 0` works through the read-only bind.
 `pipewire-0-manager` is never visible.
+
+### `vm-compat`
+
+File: `compat.nix`.
+
+Other modules and sandboxes. `programs.firefox`: its `finalPackage` is the
+wrapper of `org.mozilla.firefox`. Its policies
+(`/etc/firefox/policies/policies.json`, a marker preference) are not in the
+sandbox without an `extraBinds` entry (control profile: no file, and the
+headless browser has no marker preference over Marionette). Firefox reads
+its system configuration from `/app/etc` when it sees `/.flatpak-info`: a
+bind at `/etc/firefox` makes the file readable, but the policies stay
+inactive.
+With this entry the file is readable there and the preference is applied
+and locked:
+`apps.firefox.extraBinds = [ { src = "/etc/firefox"; dest = "/app/etc/firefox"; mode = "ro"; } ]`.
+
+A nixpak-style package (a desktop entry and a `bin/` script that starts
+bwrap) is still wrapped: its `bin/` is a flatnix wrapper, its own script
+runs in flatnix's sandbox, its own bwrap fails to set up its namespaces
+there (the inner program never runs), and the report has the `CHECK`. A
+second copy with `apps.<name>.enable = false` is left alone: its own script
+runs on the host and starts its own sandbox (no `/.flatpak-info`, its tmpfs
+home: alice's `~/.ssh`, which the host has, is not there), and the report
+lists it as not wrapped.
+A `buildFHSEnv` sandbox (nix-bwrapper's shape)
+runs in FHS mode in flatnix's sandbox, and the report lists its dropped
+bubblewrap option.
+
+### `vm-compat-lib-disabled`, `vm-compat-lib-none`
+
+File: `compat-lib.nix`.
+
+`flatnix.lib.wrapPackage` without the module (imported with
+`enable = false`, or not imported). The wrapper of the matched test app
+runs sandboxed (`/.flatpak-info`, seccomp, closure-only store, no home, the
+checks of `vm-sandbox`), and the document portal grants a document to
+exactly its app ID. The host closures come from `nix-store` (there is no
+`/etc/flatnix/host.json`), there is no Spawn portal and no `flatpak` shim,
+and only the disabled module warns about what it leaves out.
 
 ### `vm-bench`
 
