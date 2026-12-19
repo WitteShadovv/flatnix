@@ -107,7 +107,7 @@ cases.
   package that the builder passes through as `already-wrapped` was made
   elsewhere or forged: the manifest and the report name it
   (`foreignWrappers`, a `CHECK`), and `extraPackagesToWrap` wraps it
-  ([security-tradeoffs.md 5.6](../docs/security-tradeoffs.md#56-package-attributes-that-skip-wrapping)).
+  ([security-tradeoffs.md 5.6](../docs/security-tradeoffs/05-what-stays-unsandboxed.md#56-package-attributes-that-skip-wrapping)).
 - Without `cfg.homeManagerPaths`, `mkWrapFn` leaves alone any package
   named exactly `home-manager-path`. If you install packages you do not
   trust through `mkWrapFn` without the modules, pass the store paths of

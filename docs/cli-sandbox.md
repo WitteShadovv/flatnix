@@ -63,7 +63,7 @@ After a rebuild, the programs in the package's `bin/` are wrappers on
   ^C, ^Z, window size and exit status. With
   `security.flatnix.hardening.ioUring = "deny"` (or the entry's own
   `ioUring = "deny"`), io_uring returns `ENOSYS` as well
-  ([security-tradeoffs.md 1.5](security-tradeoffs.md#15-io_uring-hardeningiouring)).
+  ([security-tradeoffs.md 1.5](security-tradeoffs/01-kernel-surface.md#15-io_uring-hardeningiouring)).
 
 flatnix knows nothing about any tool or project format. Everything above
 comes from the options you set.
@@ -354,7 +354,7 @@ both end up in one profile at the same priority. A copy in the wrapper's
 own profile does not warn. `flatnix check` lists the copies that come
 first on the `PATH` of the user who runs it, including `~/.nix-profile`
 and `~/.local/bin`
-([security-tradeoffs.md 8.4](security-tradeoffs.md#84-an-unsandboxed-copy-earlier-on-path)).
+([security-tradeoffs.md 8.4](security-tradeoffs/08-cli-sandboxes.md#84-an-unsandboxed-copy-earlier-on-path)).
 
 ### Checking the result
 
@@ -558,7 +558,7 @@ The tool needs these to work, so the sandbox does not protect them:
   loopback. An X server that listens on TCP (`ssh -X` forwarding on
   `localhost:6010`) stays reachable; the launcher warns about it once per
   login session
-  ([security-tradeoffs.md 2.2](security-tradeoffs.md#22-x11-over-tcp)).
+  ([security-tradeoffs.md 2.2](security-tradeoffs/02-display.md#22-x11-over-tcp)).
 * **The terminal.** The tool writes to your terminal, so it can send escape
   sequences (title, hyperlinks, OSC 52 clipboard writes on terminals that
   allow it). The seccomp filter blocks injecting input into the terminal
@@ -1257,7 +1257,7 @@ What the proxy does not change: with `nix.settings.sandbox = "relaxed"`
 the daemon honours `__noChroot` for untrusted clients too, and
 fixed-output builds still reach the host's loopback (below). The
 trade-off is in
-[security-tradeoffs.md 8.2](security-tradeoffs.md#82-allownixdaemon).
+[security-tradeoffs.md 8.2](security-tradeoffs/08-cli-sandboxes.md#82-allownixdaemon).
 
 #### The host's Nix configuration
 
@@ -1518,7 +1518,7 @@ module, declared in `modules/common-options.nix`. It is independent of
 | `nixDaemonTrust` | enum `"untrusted"` `"inherit"` | `"untrusted"` | §5.9: through an untrusted proxy, or with your own trust |
 | `allowSshAgent` | bool | `false` | `--socket=ssh-auth` |
 | `allowUserNamespaces` | bool | `false` | §5.10 |
-| `ioUring` | nullOr (enum `"allow"` `"deny"`) | `null` | io_uring in the sandbox; `null` uses `security.flatnix.hardening.ioUring` ([security-tradeoffs.md 1.5](security-tradeoffs.md#15-io_uring-hardeningiouring)); the library takes it as `options.ioUring` |
+| `ioUring` | nullOr (enum `"allow"` `"deny"`) | `null` | io_uring in the sandbox; `null` uses `security.flatnix.hardening.ioUring` ([security-tradeoffs.md 1.5](security-tradeoffs/01-kernel-surface.md#15-io_uring-hardeningiouring)); the library takes it as `options.ioUring` |
 | `permissions` | listOf (Flatpak finish-arg string) | `[ ]` | applied last (interfaces.md §5.3) |
 | `landlock` | nullOr enum `"auto"` `"require"` `"off"` | `null` | §5.12; `null` = `security.flatnix.landlock` |
 

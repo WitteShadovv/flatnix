@@ -13,6 +13,10 @@ title instead: `"Mode A next to a system Flatpak" in docs/spawn.md` (the
 quotes may be escaped). The title must be a heading of that document, its
 number left out.
 
+A document split into one file per section keeps its name: the headings of
+`docs/security-tradeoffs.md` are its own and those of the Markdown files in
+`docs/security-tradeoffs/`, so `security-tradeoffs.md 3.1` still resolves.
+
 A renumbered, renamed or removed section then fails `just hygiene` instead
 of leaving a stale pointer.
 
@@ -64,6 +68,20 @@ def sections(markdown):
     """
     found = HEADING.findall(FENCE.sub("", markdown))
     return {n for n, _ in found if n}, {t for _, t in found if t}
+
+
+def document_sections(target):
+    """The heading numbers and titles of a document file, with those of the
+    Markdown files in the directory of the same name next to it (its
+    sections, when it is split into one file per section)."""
+    nums, titles = sections(target.read_text(encoding="utf-8"))
+    parts = target.with_suffix("")
+    if parts.is_dir():
+        for part in sorted(parts.glob("*.md")):
+            n, t = sections(part.read_text(encoding="utf-8"))
+            nums |= n
+            titles |= t
+    return nums, titles
 
 
 def numbers(first, more):
@@ -156,7 +174,7 @@ def check(paths, root):
                 errors.append(f"{p}:{line}: {doc}: no such document")
                 continue
             if target not in index:
-                index[target] = sections(target.read_text(encoding="utf-8"))
+                index[target] = document_sections(target)
             nums, titles = index[target]
             rel = target.relative_to(root.resolve())
             if isinstance(n, tuple):

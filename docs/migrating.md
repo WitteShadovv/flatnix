@@ -48,7 +48,7 @@ seccomp filter blocks `unshare` and `clone(CLONE_NEWUSER)`
 still wraps a package whose desktop entries start bubblewrap themselves
 (nixpak's shape), so such an app does not start; the report marks it
 `CHECK` and names the choices below
-([security-tradeoffs.md §7.3](security-tradeoffs.md#73-apps-already-sandboxed-by-another-bubblewrap-wrapper)).
+([security-tradeoffs.md §7.3](security-tradeoffs/07-fhs-mode-and-steam.md#73-apps-already-sandboxed-by-another-bubblewrap-wrapper)).
 A `buildFHSEnv` package (nix-bwrapper's shape) runs in FHS mode instead:
 flatnix runs its root in its own sandbox and does not apply the package's
 bubblewrap options (§7.1).

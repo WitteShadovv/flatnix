@@ -45,7 +45,7 @@ the multiarch filter only from its Flathub entry, flatnix's own overrides
 kills 32-bit programs (`Bad system call`). The report
 names the 32-bit programs it finds in a package without the grant, but not
 32-bit code that a launcher downloads at run time
-([security-tradeoffs.md 1.3](docs/security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
+([security-tradeoffs.md 1.3](docs/security-tradeoffs/01-kernel-surface.md#13-seccomp-the-multiarch-filter-and-i386)).
 flatnix has one author and has had no outside security review.
 
 ### Known gaps
@@ -58,7 +58,7 @@ flatnix has one author and has had no outside security review.
   seen at evaluation time. Their desktop entries, D-Bus services and
   programs come first and shadow the sandboxed ones; `flatnix check` lists
   them for your user
-  ([security-tradeoffs 5.5](docs/security-tradeoffs.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)).
+  ([security-tradeoffs 5.5](docs/security-tradeoffs/05-what-stays-unsandboxed.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)).
 - Some paths are not exercised in tests and may differ from Flatpak: pcsc,
   cups, `per-app-dev-shm`, a real Xorg server, PulseAudio itself (the
   tests use pipewire-pulse), real GPUs, systemd scope naming and aarch64
@@ -101,7 +101,7 @@ The design and every difference from Flatpak are in
   restrict them with AppArmor (`kernel.apparmor_restrict_unprivileged_userns`),
   so standalone Home Manager there needs that sysctl set to 0 or an
   AppArmor profile for the store `bwrap`.
-  [Unprivileged user namespaces](docs/security-tradeoffs.md#14-host-requirement-unprivileged-user-namespaces)
+  [Unprivileged user namespaces](docs/security-tradeoffs/01-kernel-surface.md#14-host-requirement-unprivileged-user-namespaces)
   compares the two.
 - xdg-desktop-portal with a backend for your desktop. Without a portal, apps
   on the strict profile cannot open files.
@@ -314,7 +314,7 @@ To leave a package unsandboxed, use any of these:
 - `passthru.flatnixSkip = true` on the package. The package decides this,
   so flatnix warns about every installed package that sets it until you
   list it in `exclude`
-  ([security-tradeoffs.md 5.6](docs/security-tradeoffs.md#56-package-attributes-that-skip-wrapping)).
+  ([security-tradeoffs.md 5.6](docs/security-tradeoffs/05-what-stays-unsandboxed.md#56-package-attributes-that-skip-wrapping)).
 - `security.flatnix.exclude`, which takes package names or packages.
 - `apps.<name>.enable = false`, for one app.
 
@@ -353,7 +353,7 @@ It does not protect against:
   towards a compositor without the Wayland security context, which may
   read `/.flatpak-info` instead; under the default
   `wayland.securityContext = "auto"` the launcher warns at each start of
-  such an app, and `"require"` refuses to start it ([security-tradeoffs 1.1](docs/security-tradeoffs.md#11-appsnameallowusernamespaces)).
+  such an app, and `"require"` refuses to start it ([security-tradeoffs 1.1](docs/security-tradeoffs/01-kernel-surface.md#11-appsnameallowusernamespaces)).
 
 flatnix gives an app roughly the confinement it would have as a Flathub
 Flatpak. The guarantee is no stronger than the permissions: an app that
@@ -366,7 +366,7 @@ or `~/.local`, equals running code outside the sandbox. Set `security.flatnix.wa
 `security.flatnix.broadGrantsCheck = "error"` to make each one a build
 error until you narrow or acknowledge it, and narrow one as in the
 [per-app override example](docs/configuration.md#per-app-overrides)
-([security-tradeoffs 4.2](docs/security-tradeoffs.md#42-flathubs-broad-grants-and-warnbroadgrants)).
+([security-tradeoffs 4.2](docs/security-tradeoffs/04-identity-permissions-and-data.md#42-flathubs-broad-grants-and-warnbroadgrants)).
 
 An app without a Flathub match gets the strict profile:
 `--share=ipc --socket=wayland --socket=fallback-x11 --device=dri`. That is a
@@ -386,7 +386,7 @@ Two defaults are stricter than Flatpak:
   started from an environment without it, on a compositor that does not
   listen on `wayland-0`, gets X11, and the launcher warns and names the
   live socket
-  ([security-tradeoffs 2.1](docs/security-tradeoffs.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence)).
+  ([security-tradeoffs 2.1](docs/security-tradeoffs/02-display.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence)).
 - **Landlock IPC scoping** (`landlock = "auto"`, Linux 6.12 and later). The
   sandbox cannot connect to abstract Unix sockets created outside it or
   signal processes outside it.
@@ -414,7 +414,7 @@ configuration.
   The modules warn and name each one in the system's, the users' and Home
   Manager's package lists. To take a single FHS package out of
   the sandbox, add it to `exclude` instead
-  ([security-tradeoffs.md 7.1](docs/security-tradeoffs.md#71-fhs-packages-their-own-sandbox-options-are-not-applied)).
+  ([security-tradeoffs.md 7.1](docs/security-tradeoffs/07-fhs-mode-and-steam.md#71-fhs-packages-their-own-sandbox-options-are-not-applied)).
 - Desktop and system components: bars, shells, notification daemons,
   portal backends and other packages that are part of the session. The
   report lists each one with its evidence.
@@ -431,7 +431,7 @@ configuration.
   to `services.flatpak.enable`, unless you set
   `chromiumSandbox.browsers = "disabled"`.
 
-[What stays unsandboxed](docs/security-tradeoffs.md#5-what-stays-unsandboxed)
+[What stays unsandboxed](docs/security-tradeoffs/05-what-stays-unsandboxed.md#5-what-stays-unsandboxed)
 has the details and how to close each gap.
 
 ## Documentation
@@ -451,7 +451,7 @@ Using flatnix:
   the host runs by itself are read-only when present, and the launcher
   reports at exit the ones that appeared during the session. Review them
   before you run git on the host
-  ([trade-offs](docs/security-tradeoffs.md#81-the-project-is-writable-protecthostexecuted)).
+  ([trade-offs](docs/security-tradeoffs/08-cli-sandboxes.md#81-the-project-is-writable-protecthostexecuted)).
 - [Troubleshooting](docs/troubleshooting.md): the report, debugging
   commands, exit codes, effective permissions.
 - [Updates](docs/updates.md): the database's age, permission changes

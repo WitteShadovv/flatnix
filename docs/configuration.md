@@ -31,8 +31,8 @@ full reference with every option's description.
 | Option | Default | Meaning |
 |---|---|---|
 | `hardening.readOnlyRoot` | `true` | `--remount-ro /`, with `$HOME` as a tmpfs. |
-| `hardening.ioUring` | `"allow"` | io_uring: `allow` (as Flatpak) or `deny` (a second seccomp filter makes `io_uring_setup`, `io_uring_enter` and `io_uring_register` return `ENOSYS`). See [trade-off 1.5](security-tradeoffs.md#15-io_uring-hardeningiouring). |
-| `wayland.securityContext` | `"auto"` | Wayland security-context-v1: `auto` (the context when the compositor offers it, else the raw socket), `require` (apps with Wayland access refuse to start without it, also in X11 sessions) or `off`. One setting for every app; only `require` guarantees the context for apps with `allowUserNamespaces`, which warn on the raw socket under `auto`. See [trade-off 2.3](security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket). |
+| `hardening.ioUring` | `"allow"` | io_uring: `allow` (as Flatpak) or `deny` (a second seccomp filter makes `io_uring_setup`, `io_uring_enter` and `io_uring_register` return `ENOSYS`). See [trade-off 1.5](security-tradeoffs/01-kernel-surface.md#15-io_uring-hardeningiouring). |
+| `wayland.securityContext` | `"auto"` | Wayland security-context-v1: `auto` (the context when the compositor offers it, else the raw socket), `require` (apps with Wayland access refuse to start without it, also in X11 sessions) or `off`. One setting for every app; only `require` guarantees the context for apps with `allowUserNamespaces`, which warn on the raw socket under `auto`. See [trade-off 2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket). |
 | `x11` | `"wayland-preferred"` | The X11 policy: `flatpak`, `wayland-preferred` or `deny` (below). |
 | `landlock` | `"auto"` | Landlock scoping of abstract Unix sockets and signals: `auto`, `require` or `off`. |
 | `systemdScope` | `true` | One transient systemd scope per app instance. |
@@ -113,7 +113,7 @@ See [Theming](desktop-integration.md#theming).
 |---|---|---|
 | `wrapServicePackages` | `true` | Also wrap `services.dbus.packages`. |
 | `wrapSystemdPackages` | `true` | Also wrap `systemd.packages`. |
-| `warnHostX11Exposure` | `true` | Warn when sshd forwards X11 (`services.openssh.settings.X11Forwarding`) or `services.xserver.displayManager.xserverArgs` leave TCP on (`-listen tcp`): sandboxed apps with the network can reach X11 over TCP ([Security trade-offs 2.2](security-tradeoffs.md#22-x11-over-tcp)). |
+| `warnHostX11Exposure` | `true` | Warn when sshd forwards X11 (`services.openssh.settings.X11Forwarding`) or `services.xserver.displayManager.xserverArgs` leave TCP on (`-listen tcp`): sandboxed apps with the network can reach X11 over TCP ([Security trade-offs 2.2](security-tradeoffs/02-display.md#22-x11-over-tcp)). |
 | `homeManager.enable` | `true` | Add the Home Manager module to `home-manager.sharedModules`. |
 | `extraHostClosureRoots` | `[ ]` | Extra roots for `/etc/flatnix/host.json`. |
 
@@ -306,7 +306,7 @@ these lines:
 
 - `CHECK: not meaningfully sandboxed: <grants> reach ...` for `host` and
   `host-root`, read-only ones too
-  ([security-tradeoffs.md 6.2](security-tradeoffs.md#62-filesystemshost-and-host-root));
+  ([security-tradeoffs.md 6.2](security-tradeoffs/06-host-exposure.md#62-filesystemshost-and-host-root));
 - `NOTE: write access to your home (<grants>) ...` for a writable `home`,
   `xdg-config`, `xdg-data`, `~/.config`, `~/.local` or `~/.local/share`;
 - `NOTE: broad Flathub filesystem grant: <grants>` for the others.
@@ -359,7 +359,7 @@ see the next. `system.build.flatnixReport` (Home Manager:
 `home.flatnixReport`) shows each failing package as `error` with the same
 message and keeps the package's apps with their `NOTE` and `CHECK` lines,
 so one report build lists every failing package. See
-[security-tradeoffs.md 4.2](security-tradeoffs.md#42-flathubs-broad-grants-and-warnbroadgrants).
+[security-tradeoffs.md 4.2](security-tradeoffs/04-identity-permissions-and-data.md#42-flathubs-broad-grants-and-warnbroadgrants).
 
 ## Packages installed through other options
 
@@ -406,7 +406,7 @@ icon or a wallpaper does not warn. It names packages that are installed
 sandboxed, and graphical apps from the curated alias table that are
 installed nowhere. To keep a program unsandboxed on purpose, list it in
 `exclude`.
-[security-tradeoffs.md 5.5](security-tradeoffs.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)
+[security-tradeoffs.md 5.5](security-tradeoffs/05-what-stays-unsandboxed.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)
 has the full list.
 
 ### Imperative installs
@@ -446,9 +446,9 @@ warning, or in `extraPackagesToWrap` to sandbox it. The same holds for a
 package that says it is a flatnix wrapper (`flatnixWrapped`) that your
 configuration did not make, and the report marks every package that the
 build passes through as such a wrapper
-([security-tradeoffs.md 5.6](security-tradeoffs.md#56-package-attributes-that-skip-wrapping)).
+([security-tradeoffs.md 5.6](security-tradeoffs/05-what-stays-unsandboxed.md#56-package-attributes-that-skip-wrapping)).
 
-[Security trade-offs §5](security-tradeoffs.md#5-what-stays-unsandboxed)
+[Security trade-offs §5](security-tradeoffs/05-what-stays-unsandboxed.md#5-what-stays-unsandboxed)
 covers everything that stays unsandboxed.
 
 ## The Spawn portal
@@ -489,7 +489,7 @@ Spawn with `allowUserNamespaces` with another, because its requests that
 join the app's pid namespace are refused. `spawn.defaultAccess = "all"`
 gives an evaluation warning, and the report's `Spawn:` line names any
 default access other than `none`
-([security-tradeoffs.md §3.3](security-tradeoffs.md#33-spawn-access-none-by-default-all-for-relaunches-steam)).
+([security-tradeoffs.md §3.3](security-tradeoffs/03-portals-and-process-creation.md#33-spawn-access-none-by-default-all-for-relaunches-steam)).
 
 ### Next to a real Flatpak
 
@@ -525,7 +525,7 @@ without `services.flatpak.enable` (for example `flatpak` in
 `environment.systemPackages` or in a user's packages) fails the NixOS build
 with the choices.
 
-[Security trade-offs 3.2 and 3.3](security-tradeoffs.md#32-spawn-on-by-default-and-what-happens-next-to-flatpak)
+[Security trade-offs 3.2 and 3.3](security-tradeoffs/03-portals-and-process-creation.md#32-spawn-on-by-default-and-what-happens-next-to-flatpak)
 describe the risks, and [`spawn.md`](spawn.md) §2.2 the wiring.
 
 ### After changing the Spawn configuration
@@ -662,12 +662,12 @@ flatnix leaves out of the Flathub permissions the grants of well-known
 locations that the host runs code from by itself: autostart, systemd user
 units, shell start-up files, a compositor's configuration and its IPC
 socket (Hyprland's, sway's, niri's, i3's), and the others in
-[trade-off 4.3](security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub).
+[trade-off 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub).
 Flathub's other grants are applied, including narrow ones that a
 particular host program may load code or commands from, such as a
 directory a tool reads plugins from. The report marks the broad ones:
 `host` and `host-root` with `CHECK: not meaningfully sandboxed`, even
-read-only ([trade-off 6.2](security-tradeoffs.md#62-filesystemshost-and-host-root));
+read-only ([trade-off 6.2](security-tradeoffs/06-host-exposure.md#62-filesystemshost-and-host-root));
 a writable `home`, `xdg-config` or `xdg-data` with
 `NOTE: write access to your home`; the others with `NOTE`. Check the
 Flathub permissions of an app before you trust it, and narrow them with

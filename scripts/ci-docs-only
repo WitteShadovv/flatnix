@@ -6,12 +6,13 @@
 # may skip the builds and VM tests (.github/workflows/ci.yml, job `changes`).
 # Anything else, an empty list included, exits 1: CI then runs everything.
 #
-# Documentation: Markdown files (*.md) at the top level or under docs/,
-# except under docs/examples/ (the example profiles, read by the
-# profile-schema check and the launcher's unit tests). Markdown anywhere
-# else (a README next to code, tests or CI, or in a directory added later)
-# and any other file under docs/ (an image, a schema) is not documentation
-# here: the rule names what it accepts, so it errs towards testing.
+# Documentation: Markdown files (*.md) at the top level, under docs/ or
+# under changelog.d/ (the changelog fragments), except under docs/examples/
+# (the example profiles, read by the profile-schema check and the
+# launcher's unit tests). Markdown anywhere else (a README next to code,
+# tests or CI, or in a directory added later) and any other file under
+# docs/ or changelog.d/ (an image, a schema) is not documentation here: the
+# rule names what it accepts, so it errs towards testing.
 # That nothing reads a Markdown file is checked by `just hygiene`: no Nix
 # path, include_str!/include_bytes!, Rust or Python file read may name a
 # docs/ path other than docs/examples, or a .md file.
@@ -26,7 +27,7 @@ while IFS= read -r f; do
             echo "not documentation: $f"
             exit 1
             ;;
-        docs/*.md) ;;
+        docs/*.md | changelog.d/*.md) ;;
         */*)
             echo "not documentation: $f"
             exit 1

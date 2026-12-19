@@ -505,7 +505,7 @@ classifies the package, using `flatnix-mkprofile classify` rules:
    The package itself is checked the same way before rule 1: it passes
    through (`already-wrapped`) and is always recorded, because evaluation
    already left alone the wrappers that these settings made
-   ([security-tradeoffs.md 5.6](security-tradeoffs.md#56-package-attributes-that-skip-wrapping)).
+   ([security-tradeoffs.md 5.6](security-tradeoffs/05-what-stays-unsandboxed.md#56-package-attributes-that-skip-wrapping)).
    The remaining owners form *groups*. A single normal package
    is one group (owner = the package). A buildEnv or symlinkJoin of several
    apps gives several groups, and each group gets its own app ID, profile and
@@ -739,7 +739,7 @@ corroboration (below).
 | 3 | desktop file basenames of the group (primary first), through `byDesktopId` and the prefix match | |
 | 4 | alias table `lib/data/aliases.json`: `{ "byPname": {...}, "byDesktopId": {...}, "byBinary": {...} }` (curated; e.g. `firefox → org.mozilla.firefox`, `element-desktop → im.riot.Riot`, `chromium-browser.desktop → org.chromium.Chromium`). Lookup order: `<pname>@<release line>`, the pname, the desktop IDs, the programs (`appid.alias_keys`) | the release line is the letters a version ends with (`153.9.0esr` → `esr`): `thunderbird@esr → org.mozilla.thunderbird_esr` tells thunderbird-esr from thunderbird, which share the pname. No derivation name contains `@` |
 | 5 | heuristic: lowercase desktop basename or bin name == lowercase last ID component; == database `command`; ∈ `desktopIndex.byBinary`; normalised `meta.homepage` == `apps.*.homepage` | never adopted (see *Heuristic matches* below). Candidates are recorded in `match.heuristicCandidates`, and the report marks the group `CHECK` |
-| 6a | unmatched, own ID: the first valid reverse-DNS ID from step 2 or 3 (≥3 elements, valid per `xdp_is_valid_app_id`) that is not a Flathub app's ID (not a database key, not in the desktop-ID index), not in a reserved bus-name namespace, not above a Flathub ID and clear of the desktop shells' bus names (see "Own IDs and the session bus" below) | strict profile. Rationale: this keeps `DBusActivatable=true` and GApplication single-instance working (the app owns `<its id>`, which `--own=<appId>.*` and the implicit own of `<appId>` allow), and the portal finds `<id>.desktop` without an alias. At launch, `flatnix-run` refuses such an ID (exit 126) while a real Flatpak with that ID is installed in a Flatpak installation (user, system, `installations.d`): it would share that app's `~/.var/app/<id>`, `$XDG_RUNTIME_DIR/app/<id>` and permission-store entries. A Flathub match (steps 2 to 4) or an explicit `appId` with the ID of an installed Flatpak shares them by design; the launch, `flatnix-run --show-permissions` and `flatnix info` then print one warning that says so ([trade-off 4.5](security-tradeoffs.md#45-sharing-varappid-with-a-real-flatpak-of-the-same-id)) |
+| 6a | unmatched, own ID: the first valid reverse-DNS ID from step 2 or 3 (≥3 elements, valid per `xdp_is_valid_app_id`) that is not a Flathub app's ID (not a database key, not in the desktop-ID index), not in a reserved bus-name namespace, not above a Flathub ID and clear of the desktop shells' bus names (see "Own IDs and the session bus" below) | strict profile. Rationale: this keeps `DBusActivatable=true` and GApplication single-instance working (the app owns `<its id>`, which `--own=<appId>.*` and the implicit own of `<appId>` allow), and the portal finds `<id>.desktop` without an alias. At launch, `flatnix-run` refuses such an ID (exit 126) while a real Flatpak with that ID is installed in a Flatpak installation (user, system, `installations.d`): it would share that app's `~/.var/app/<id>`, `$XDG_RUNTIME_DIR/app/<id>` and permission-store entries. A Flathub match (steps 2 to 4) or an explicit `appId` with the ID of an installed Flatpak shares them by design; the launch, `flatnix-run --show-permissions` and `flatnix info` then print one warning that says so ([trade-off 4.5](security-tradeoffs/04-identity-permissions-and-data.md#45-sharing-varappid-with-a-real-flatpak-of-the-same-id)) |
 | 6b | unmatched, synthesised: `org.flatnix.<sanitized pname>` | strict profile. Sanitise: replace every char outside `[A-Za-z0-9_-]` with `_`; prefix `_` if it starts with a digit or is `cli` (`org.flatnix.cli.*` holds the cli sandboxes); empty → `app`; truncate to 255 |
 
 **Own IDs and the session bus (security).** The session-bus proxy lets
@@ -883,7 +883,7 @@ index lists for the app, or the app ID's last component, or when the
 package's normalised `meta.homepage` is the app's homepage in the
 desktop-ID index (the package that ships `net.davidotek.pupgui2` is
 `protonup-qt`, and both name the same homepage;
-[trade-off 4.11](security-tradeoffs.md#411-a-flathub-id-the-package-ships-what-corroborates-it)).
+[trade-off 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)).
 Otherwise the hit
 is only a candidate (`match.heuristicCandidates`, `CHECK` in the report), and
 since the ID belongs to Flathub, step 6a does not take it either (6b:
@@ -1563,7 +1563,7 @@ never sandboxing.
   shim, `flatnix-migrate`, the `flatnix` command and
   `flatnix-permissions-diff`, compared by store path, `ownPackages`). The
   report marks the row `CHECK` (`selfOptOut`)
-  ([security-tradeoffs.md 5.6](security-tradeoffs.md#56-package-attributes-that-skip-wrapping)).
+  ([security-tradeoffs.md 5.6](security-tradeoffs/05-what-stays-unsandboxed.md#56-package-attributes-that-skip-wrapping)).
 * `flatnixWrapped`, the name `home-manager-path` and, in
   `services.dbus.packages`, the name `system-path` decide nothing on their
   own: the hooks compare a wrapper with what they would build, and the
@@ -2247,10 +2247,10 @@ Flatpak's. For every app and architecture of the Flathub database it
 computes Flatpak's proxy argv from Flatpak's source and compares it with
 the argv the launcher prints for the app's Flathub base layer. The only
 differences it accepts are the escape grants and sockets that flatnix does
-not take from Flathub ([security-tradeoffs.md 4.3](security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub))
-the DynamicLauncher rules below ([3.1](security-tradeoffs.md#31-dynamiclauncher-is-opt-in))
+not take from Flathub ([security-tradeoffs.md 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub))
+the DynamicLauncher rules below ([3.1](security-tradeoffs/03-portals-and-process-creation.md#31-dynamiclauncher-is-opt-in))
 and the narrowed grants of names on a desktop shell's connection
-([4.9](security-tradeoffs.md#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed)).
+([4.9](security-tradeoffs/04-identity-permissions-and-data.md#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed)).
 The check keeps its own copy of the host-escape services listed in
 [5.3](#53-permission-merge-mkprofile): a grant that mkprofile drops as an
 escape but that reaches none of them fails, so an escape filter that grows
@@ -2466,7 +2466,7 @@ global is missing: ro-bind the raw compositor socket (Flatpak's behaviour).
 Unlike Flatpak, `auto` then warns once per launch when the compositor's
 registry, already read for the bind attempt, offers privileged globals
 (`PRIVILEGED_GLOBALS`, protocol names only), and names them
-([security-tradeoffs.md 2.3](security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
+([security-tradeoffs.md 2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
 `options.waylandSecurityContext = "require"` turns the fallback into an
 error. Verified with sway (offers the protocol and reports
 `sandbox_engine`, `sandbox_app_id` and `sandbox_instance_id` for each window)

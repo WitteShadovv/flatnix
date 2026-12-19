@@ -213,7 +213,7 @@ broad filesystem grant of its Flathub entry (`home`, `host` and the like)
 that no `apps.<name>.acknowledgedBroadGrants` lists, so an update that adds
 one stops before the new generation is built. It does not look at any other
 kind of permission. See
-[security-tradeoffs.md 4.2](security-tradeoffs.md#42-flathubs-broad-grants-and-warnbroadgrants).
+[security-tradeoffs.md 4.2](security-tradeoffs/04-identity-permissions-and-data.md#42-flathubs-broad-grants-and-warnbroadgrants).
 
 **Evidence.** `tests/flake-checks.nix` `eval-updates` covers a changed
 entry, a removed one, an unchanged one, a strict app that is not checked,

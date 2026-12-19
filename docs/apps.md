@@ -168,7 +168,7 @@ warning: that setting already says that no app gets the security context.
 On a compositor that offers privileged globals (screen capture,
 clipboard, input injection and similar) on the raw socket, `"auto"` also
 prints a warning that names them, for every app
-([trade-off 2.3](security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
+([trade-off 2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
 
 ### Gecko's content sandbox
 
@@ -612,7 +612,7 @@ Not affected:
   `apps.<name>.allowUserNamespaces`
   ([Firefox-based browsers](#firefox-based-browsers)).
 
-[Security trade-offs 3.4](security-tradeoffs.md#34-chromium-and-electron-chromiumsandbox)
+[Security trade-offs 3.4](security-tradeoffs/03-portals-and-process-creation.md#34-chromium-and-electron-chromiumsandbox)
 has the risks of each mode.
 
 ## Steam
@@ -705,7 +705,7 @@ on the sandboxed Steam, go through the
 [manual checklist](../tests/vm/README.md#steam-manual-checklist). `exclude = [ "steam" ]`
 restores the unsandboxed Steam.
 
-[Security trade-offs 7.2](security-tradeoffs.md#72-steam) has the risks.
+[Security trade-offs 7.2](security-tradeoffs/07-fhs-mode-and-steam.md#72-steam) has the risks.
 
 ### Gamescope
 
@@ -775,7 +775,7 @@ inside its own sandbox.
   matched to a Flathub entry that declares `multiarch` (Steam, Lutris,
   RetroArch, PeaZip and others) gets the filter from Flathub, although
   the nixpkgs build may be 64-bit only
-  ([Security trade-offs 1.3](security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)).
+  ([Security trade-offs 1.3](security-tradeoffs/01-kernel-surface.md#13-seccomp-the-multiarch-filter-and-i386)).
 - The package's own bubblewrap options (`extraBwrapArgs`,
   `extraPreBwrapCmds`) are not applied: a package does not pick its own
   sandbox grants. The report lists every one with a `CHECK`, and
@@ -799,8 +799,8 @@ through unsandboxed, Steam included; the modules then warn at evaluation
 and name each one in `environment.systemPackages`,
 `users.users.*.packages` and `home.packages`.
 
-[Security trade-offs 7.1](security-tradeoffs.md#71-fhs-packages-their-own-sandbox-options-are-not-applied)
-and [1.3](security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)
+[Security trade-offs 7.1](security-tradeoffs/07-fhs-mode-and-steam.md#71-fhs-packages-their-own-sandbox-options-are-not-applied)
+and [1.3](security-tradeoffs/01-kernel-surface.md#13-seccomp-the-multiarch-filter-and-i386)
 have the risks.
 
 ## 32-bit programs outside FHS mode
@@ -831,7 +831,7 @@ The grant also turns off socket-family filtering and allows `modify_ldt`,
 as in Flatpak. If no `CHECK` appears, that proves nothing: game launchers
 and Wine front ends download their 32-bit code at run time, so the build
 never says that a package needs no multiarch grant.
-[Security trade-offs 1.3](security-tradeoffs.md#13-seccomp-the-multiarch-filter-and-i386)
+[Security trade-offs 1.3](security-tradeoffs/01-kernel-surface.md#13-seccomp-the-multiarch-filter-and-i386)
 has the details.
 
 ## Apps that need X11
@@ -897,7 +897,7 @@ X11 it declared, as under Flatpak. `apps.<name>.x11 = "wayland-preferred"`
 takes it away. `security.flatnix.x11 = "flatpak"` restores Flatpak's
 behaviour for all apps.
 
-[Security trade-offs 2.1](security-tradeoffs.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence)
+[Security trade-offs 2.1](security-tradeoffs/02-display.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence)
 has the numbers and the trade-off.
 
 ### X11 over TCP
@@ -945,5 +945,5 @@ Manager cannot see these host options.
 On a host that must not expose X11, do not let the X server listen on TCP
 (the default of current Xorg and Xwayland) and do not forward X11 over ssh.
 Otherwise narrow the app's home access or its network.
-[Security trade-offs 2.2](security-tradeoffs.md#22-x11-over-tcp) has the
+[Security trade-offs 2.2](security-tradeoffs/02-display.md#22-x11-over-tcp) has the
 full entry.
