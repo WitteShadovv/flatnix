@@ -61,7 +61,7 @@ import xml.etree.ElementTree as ET
 import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import gvariant  # noqa: E402
+import gvariant
 
 REPO = "https://dl.flathub.org/repo/"
 USER_AGENT = "flatnix-db-scraper/1 (+python-urllib)"
@@ -124,11 +124,6 @@ class Fetcher:
                 last = e
                 time.sleep(1.5 * (attempt + 1))
         raise RuntimeError(f"failed to fetch {url}: {last}")
-
-
-def be64(n):
-    """OSTree/flatpak store some guint64 in big-endian inside LE GVariants."""
-    return int.from_bytes(n.to_bytes(8, "little"), "big")
 
 
 # --------------------------------------------------------------------------

@@ -52,6 +52,13 @@ let
   };
   schema = ../../launcher/profile.schema.json;
   examples = ../../docs/examples;
+  # report.txt with each logical line on one line (a wrapped line, a group
+  # with its CHECK/NOTE lines), for grep
+  entries =
+    r:
+    pkgs.runCommand "flatnix-report-entries.txt" { } ''
+      awk -f ${./report-entries.awk} ${r}/report.txt > $out
+    '';
   # The swayimg store path the docs example was generated with (another
   # nixpkgs revision): the package directory of its command.
   # The docs examples were generated with the flake's own nixpkgs revision.
@@ -178,7 +185,7 @@ let
   ];
   suidHelper = [ "SBX_CHROME_API_PRV" ];
   electronHost = suidHost ++ [ "ELECTRON_DISABLE_SANDBOX" ];
-  # Electron apps (architecture.md 8.3): an Electron host in the app's own
+  # Electron apps (architecture.md 8, item 3): an Electron host in the app's own
   # output that its script starts by a relative path (vendor builds), with
   # the setuid helper next to it; a host of at least engine.HOST_MIN bytes
   # (real ones are > 100 MiB), so the trailing bytes pad it.
@@ -1957,7 +1964,7 @@ let
       in
       pkgs.runCommand "flatnix-lib-shared-app-id-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
         jq -e '.sharedAppIds == {"org.flatnix.dupe": ["dupe-1.0", "dupe-2.0"]}' ${r}/report.json
-        grep -q "CHECK: one app ID for several packages" ${r}/report.txt
+        grep -q "CHECK: one app ID for several packages" ${entries r}
         touch $out
       '';
 
@@ -1997,10 +2004,10 @@ let
         w = fl.wrapPackage { package = app; };
       in
       pkgs.runCommand "flatnix-lib-dependency-services-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
-        grep -F 'CHECK: links fake-dataserver-1.0, whose session D-Bus services its profile hides: io.example.data.Sources5;' ${r}/report.txt
-        grep -F 'apps.fake-linker.permissions = [ "--talk-name=io.example.data.Sources5" ]' ${r}/report.txt
-        ! grep -e io.example.Indirect -e org.freedesktop.portal.Fake ${r}/report.txt
-        ! grep -F 'D-Bus services its profile hides' ${granted}/report.txt
+        grep -F 'CHECK: links fake-dataserver-1.0, whose session D-Bus services its profile hides: io.example.data.Sources5;' ${entries r}
+        grep -F 'apps.fake-linker.permissions = [ "--talk-name=io.example.data.Sources5" ]' ${entries r}
+        ! grep -e io.example.Indirect -e org.freedesktop.portal.Fake ${entries r}
+        ! grep -F 'D-Bus services its profile hides' ${entries granted}
         jq -e '.sessionBus | has("io.example.data.Sources5") | not' ${w}/share/flatnix/io.example.Linker.profile.json
         touch $out
       '';
@@ -2023,22 +2030,22 @@ let
         jq -e '[.packages[] | .decision] == ["wrapped","wrapped","error"]' ${r}/report.json
         jq -e '.packages[2].reason | contains("cannot tell which program these launchers")' ${r}/report.json
         jq -e '.packages[1].groups[0].fhs.check == true and .packages[1].groups[0].fhs.multiarchFilter == false' ${r}/report.json
-        grep "io.example.FakeFhsPlain" ${r}/report.txt | grep -q "CHECK: FHS mode; the package's own bubblewrap options are not applied: extraBwrapArgs --bind /etc/zoneinfo"
-        if grep "io.example.FakeFhsPlain" ${r}/report.txt | grep -qF "${multi}"; then
+        grep "io.example.FakeFhsPlain" ${entries r} | grep -q "CHECK: FHS mode; the package's own bubblewrap options are not applied: extraBwrapArgs --bind /etc/zoneinfo"
+        if grep "io.example.FakeFhsPlain" ${entries r} | grep -qF "${multi}"; then
           echo "multiarch CHECK on a single-arch root" >&2; exit 1
         fi
         ${lib.optionalString fhsMulti ''
           jq -e '.packages[0].groups[0].fhs.multiarchFilter == true' ${r}/report.json
           jq -e '.packages[0].groups[0].multiarch.from == ["nix-fhs:multiarch"]' ${r}/report.json
-          grep "io.example.FakeFhs " ${r}/report.txt | grep -qF "${multi} (granted by: nix-fhs:multiarch;"
+          grep "io.example.FakeFhs " ${entries r} | grep -qF "${multi} (granted by: nix-fhs:multiarch;"
           # one multiarch CHECK per group
-          [ "$(grep "io.example.FakeFhs " ${r}/report.txt | grep -oF "multiarch seccomp filter is on" | wc -l)" = 1 ]
-          grep -qF "socket families NOT filtered" ${r}/report.txt
+          [ "$(grep "io.example.FakeFhs " ${entries r} | grep -oF "multiarch seccomp filter is on" | wc -l)" = 1 ]
+          grep -qF "socket families NOT filtered" ${entries r}
         ''}
         jq -e '.packages[1].groups[0].multiarch == null' ${r}/report.json
         jq -e '.packages[0].groups[0].fhs.multiarchFilter == false' ${rOff}/report.json
         jq -e '.packages[0].groups[0].multiarch == null' ${rOff}/report.json
-        if grep -qF "${multi}" ${rOff}/report.txt; then
+        if grep -qF "${multi}" ${entries rOff}; then
           echo "multiarch CHECK although the user removed the filter" >&2; exit 1
         fi
         touch $out
@@ -2073,17 +2080,17 @@ let
         g='.packages[0].groups[0]'
         jq -e "$g.appId == \"org.libretro.RetroArch\" and $g.source == \"flathub\"" ${r}/report.json
         jq -e "$g.multiarch.from == [\"flathub:org.libretro.RetroArch\"]" ${r}/report.json
-        grep "org.libretro.RetroArch" ${r}/report.txt | grep -qF "${multi}"
-        grep -qF "socket families NOT filtered" ${r}/report.txt
-        if grep -qF "FHS multi-arch root" ${r}/report.txt; then
+        grep "org.libretro.RetroArch" ${entries r} | grep -qF "${multi}"
+        grep -qF "socket families NOT filtered" ${entries r}
+        if grep -qF "FHS multi-arch root" ${entries r}; then
           echo "FHS wording for a package that is not FHS" >&2; exit 1
         fi
         # only the RetroArch group, once
-        [ "$(grep -oF "multiarch seccomp filter is on" ${r}/report.txt | wc -l)" = 1 ]
+        [ "$(grep -oF "multiarch seccomp filter is on" ${entries r} | wc -l)" = 1 ]
         jq -e '.packages[1].groups[0].appId == "com.visualstudio.code" and .packages[1].groups[0].multiarch == null' ${r}/report.json
         jq -e '.packages[2].groups[0].source == "strict" and .packages[2].groups[0].multiarch == null' ${r}/report.json
         jq -e "$g.multiarch == null" ${rOff}/report.json
-        if grep -qF "multiarch seccomp filter" ${rOff}/report.txt; then
+        if grep -qF "multiarch seccomp filter" ${entries rOff}; then
           echo "multiarch CHECK although the user removed the filter" >&2; exit 1
         fi
         touch $out
@@ -2118,16 +2125,16 @@ let
         cat ${r}/report.txt ${rAllow}/report.txt ${rCond}/report.txt ${rFlathub}/report.txt
         jq -e '[.packages[] | .decision] == ["wrapped","wrapped","wrapped","wrapped"]' ${r}/report.json
         jq -e '.packages[0].groups[0].compatPrograms == {"programs": ["lib/fake-dyn32/helper32"], "cut": false}' ${r}/report.json
-        grep "io.example.Dyn32" ${r}/report.txt | grep -qF '${check32}'
+        grep "io.example.Dyn32" ${entries r} | grep -qF '${check32}'
         jq -e '.packages[1].groups[0].compatPrograms == {"programs": [], "cut": false}' ${r}/report.json
         jq -e '.packages[2].groups[0].compatPrograms.programs == [] and .packages[2].groups[0].fhs != null' ${r}/report.json
         jq -e '.packages[3].groups[0].compatPrograms == {"programs": [], "cut": false}' ${r}/report.json
-        if grep -v "io.example.Dyn32" ${r}/report.txt | grep -qF "is a 32-bit program"; then
+        if grep -v "io.example.Dyn32" ${entries r} | grep -qF "is a 32-bit program"; then
           echo "32-bit CHECK without a dynamically linked 32-bit program" >&2; exit 1
         fi
         jq -e '.packages[0].groups[0].compatPrograms == null' ${rAllow}/report.json
         jq -e '.packages[0].groups[0].compatPrograms == {"programs": ["lib/fake-dyn32/helper32"], "cut": false, "onlyIf": ["has-wayland"]}' ${rCond}/report.json
-        grep -qF 'CHECK: lib/fake-dyn32/helper32 is a 32-bit program; multiarch is granted only if has-wayland, and where it is not, seccomp kills it' ${rCond}/report.txt
+        grep -qF 'CHECK: lib/fake-dyn32/helper32 is a 32-bit program; multiarch is granted only if has-wayland, and where it is not, seccomp kills it' ${entries rCond}
         # the wrapper (wrap mode) records the same, and its profile gets no
         # multiarch from it
         m=${w fakeDyn32}/nix-support/flatnix-manifest.json
@@ -2136,8 +2143,8 @@ let
         jq -e --arg id ${flathubMultiarch} '.[$id].context.features | index("multiarch") != null' ${database}/share/flatnix/flathub-permissions.json
         jq -e --arg id ${flathubMultiarch} '.packages[0].groups[0].appId == $id and .packages[0].groups[0].compatPrograms == null' ${rFlathub}/report.json
         # the multiarch CHECK of #1.3 still names the grant
-        grep -qF "multiarch seccomp filter is on (granted by: flathub:${flathubMultiarch}" ${rFlathub}/report.txt
-        if grep -qiE "is a 32-bit program|no 32-bit program in the package|likely safe" ${rAllow}/report.txt ${rFlathub}/report.txt; then
+        grep -qF "multiarch seccomp filter is on (granted by: flathub:${flathubMultiarch}" ${entries rFlathub}
+        if grep -qiE "is a 32-bit program|no 32-bit program in the package|likely safe" ${entries rAllow} ${entries rFlathub}; then
           echo "32-bit CHECK or hint with multiarch granted" >&2; exit 1
         fi
         touch $out
@@ -3140,12 +3147,12 @@ let
       in
       pkgs.runCommand "flatnix-lib-x11-detect-report" { } ''
         cat ${r}/report.txt
-        grep "io.example.X11Client" ${r}/report.txt | grep -qF 'CHECK: X11 kept: bin/fake-x11client uses X11 (imports XOpenDisplay) and has no Wayland client code'
-        grep "io.example.X11Forced" ${r}/report.txt | grep -qF 'CHECK: X11 kept: bin/fake-x11forced sets SDL_VIDEODRIVER=x11, which selects X11 whatever Wayland code the app has'
-        grep "io.example.X11Linked" ${r}/report.txt | grep -qF 'CHECK: X11 removed (wayland-preferred): no Wayland window code found, but no X11-only evidence either; if the app shows no window, set apps.<name>.x11 = "flatpak"'
-        grep "org.flatnix.fake-xdgwin" ${r}/report.txt | grep -qF 'CHECK: x11 -> fallback-x11 (wayland-preferred): the app declared X11 next to Wayland and gets no X11 while Wayland is available (Wayland client support: fake-xdgwin-1.0/lib/libfake-xdgwin.so)'
-        if grep "org.flatnix.fake-xdgwin" ${r}/report.txt | grep -qF "X11 kept"; then exit 1; fi
-        if grep "io.example.X11Linked" ${r}/report.txt | grep -qF "X11 kept"; then exit 1; fi
+        grep "io.example.X11Client" ${entries r} | grep -qF 'CHECK: X11 kept: bin/fake-x11client uses X11 (imports XOpenDisplay) and has no Wayland client code'
+        grep "io.example.X11Forced" ${entries r} | grep -qF 'CHECK: X11 kept: bin/fake-x11forced sets SDL_VIDEODRIVER=x11, which selects X11 whatever Wayland code the app has'
+        grep "io.example.X11Linked" ${entries r} | grep -qF 'CHECK: X11 removed (wayland-preferred): no Wayland window code found, but no X11-only evidence either; if the app shows no window, set apps.<name>.x11 = "flatpak"'
+        grep "org.flatnix.fake-xdgwin" ${entries r} | grep -qF 'CHECK: x11 -> fallback-x11 (wayland-preferred): the app declared X11 next to Wayland and gets no X11 while Wayland is available (Wayland client support: fake-xdgwin-1.0/lib/libfake-xdgwin.so)'
+        if grep "org.flatnix.fake-xdgwin" ${entries r} | grep -qF "X11 kept"; then exit 1; fi
+        if grep "io.example.X11Linked" ${entries r} | grep -qF "X11 kept"; then exit 1; fi
         touch $out
       '';
     # the global option (library `options`): deny
@@ -3340,13 +3347,13 @@ let
         cat ${rWithheld}/report.txt
         jq -e '.packages[0].groups[0].userNamespacesWithheld == ["xdg-run/pipewire-0"]' ${rWithheld}/report.json
         jq -e '.packages[0].groups[0].userNamespacesIdentity == ["pulseaudio", "wayland"]' ${rWithheld}/report.json
-        grep -qF "NOTE: direct PipeWire socket withheld because of allowUserNamespaces (xdg-run/pipewire-0); re-grant in apps.<name>.permissions" ${rWithheld}/report.txt
-        grep -qF "reached through: pulseaudio wayland (only without the security context) (docs/apps.md" ${rWithheld}/report.txt
+        grep -qF "NOTE: direct PipeWire socket withheld because of allowUserNamespaces (xdg-run/pipewire-0); re-grant in apps.<name>.permissions" ${entries rWithheld}
+        grep -qF "reached through: pulseaudio wayland (only without the security context) (docs/apps.md" ${entries rWithheld}
         cat ${rRegrant}/report.txt
         jq -e '.packages[0].groups[0].userNamespacesWithheld == null' ${rRegrant}/report.json
         jq -e '.packages[0].groups[0].userNamespacesIdentity == ["pulseaudio", "wayland", "xdg-run/pipewire-0"]' ${rRegrant}/report.json
-        grep -qF "reached through: pulseaudio wayland (only without the security context) xdg-run/pipewire-0 (docs/apps.md" ${rRegrant}/report.txt
-        if grep -qF "withheld because of allowUserNamespaces" ${rRegrant}/report.txt; then exit 1; fi
+        grep -qF "reached through: pulseaudio wayland (only without the security context) xdg-run/pipewire-0 (docs/apps.md" ${entries rRegrant}
+        if grep -qF "withheld because of allowUserNamespaces" ${entries rRegrant}; then exit 1; fi
         set +x
         touch $out
       '';
@@ -4060,7 +4067,7 @@ let
         jq -e '.packages[0].decision == "error" and (.packages[0].reason | contains("acknowledgedBroadGrants = [ \"host\" ]"))' ${r}/report.json
         jq -e '.packages[0].classified == "wrapped" and .packages[0].groups[0].broadGrants == ["host"]' ${r}/report.json
         jq -e '.broadGrants == [{"package": "${te.name}", "pname": "gnome-text-editor", "appId": "org.gnome.TextEditor", "filesystems": ["host"]}]' ${r}/report.json
-        grep -q "org.gnome.TextEditor .*CHECK: not meaningfully sandboxed: host reaches" ${r}/report.txt
+        grep -q "org.gnome.TextEditor .*CHECK: not meaningfully sandboxed: host reaches" ${entries r}
         touch $out
       '';
 
@@ -4145,7 +4152,8 @@ let
               echo "case ${n}: build unexpectedly succeeded"; exit 1
             fi
             cat err-${n}
-            grep -q "apps.swayimg.permissions (swayimg-5.7): invalid finish-arg" err-${n}
+            # named after where it came from (wrap.py option_name)
+            grep -q "^flatnix-mkprofile: error: flatnix.lib.wrapPackage argument permissions (swayimg-5.7): invalid finish-arg" err-${n}
           '') cases
         )
         + "touch $out\n"
@@ -4364,6 +4372,36 @@ let
           test ! -e ${shellOnly}/bin
           jq -e '.decision == "wrapped-cli"' ${all}/nix-support/flatnix-manifest.json
           grep -q "profile=${prof one}" ${sh}/bin/flatnix-shell
+          # --help/--version on stdout (exit 0), usage errors exit 125
+          ${sh}/bin/flatnix-shell --help > help.txt
+          grep -q "^usage: flatnix-shell " help.txt
+          grep -qx "sandboxes: all one" help.txt
+          [ "$(${sh}/bin/flatnix-shell --version)" = "flatnix-shell ${flatnix-run.version or "unknown"}" ]
+          usage_error() {
+            rc=0
+            ${sh}/bin/flatnix-shell "$@" > out.txt 2> err.txt || rc=$?
+            cat err.txt
+            [ "$rc" = 125 ] && [ ! -s out.txt ] && grep -q "^usage: flatnix-shell " err.txt
+          }
+          usage_error --bogus && grep -qx "flatnix-shell: unknown option '--bogus'" err.txt
+          usage_error a b && grep -qx "flatnix-shell: more than one DIR: 'a' and 'b'" err.txt
+          usage_error -s && grep -qx "flatnix-shell: -s needs a sandbox name" err.txt
+          usage_error -s nosuch && grep -qx "flatnix-shell: no cli sandbox named 'nosuch'" err.txt
+          usage_error -- true && grep -q "several sandboxes exist" err.txt
+          # the completions offer the entry names
+          ${pkgs.bashInteractive}/bin/bash -euc '
+            source "$1"
+            COMP_WORDS=(flatnix-shell -s "")
+            COMP_CWORD=2
+            _flatnix_shell
+            [ "''${COMPREPLY[*]}" = "all one" ]
+            COMP_WORDS=(flatnix-shell --v)
+            COMP_CWORD=1
+            _flatnix_shell
+            [ "''${COMPREPLY[*]}" = "--version" ]
+          ' _ ${sh}/share/bash-completion/completions/flatnix-shell.bash
+          ${pkgs.zsh}/bin/zsh -n ${sh}/share/zsh/site-functions/_flatnix-shell
+          grep -q "sandbox:(all one)" ${sh}/share/zsh/site-functions/_flatnix-shell
           touch $out
         '';
 
@@ -4710,12 +4748,13 @@ let
         jq -e '.packages[0].groups[0].evidence | index("entry of xdg.desktopEntries.notes")' ${ok}/report.json
         for f in ${forged} ${forgedEnv}; do
           jq -e '.packages[0].decision == "wrapped" and .packages[0].groups[0].method == "synthesized" and .packages[0].groups[0].launcherDefault and .unsandboxedLaunchers == []' $f/report.json
-          grep -q "notes.desktop named like xdg.desktopEntries.notes, but its commands are not the configured ones: not the configuration's entry" $f/report.txt
-          grep -q "CHECK: unknown app .*; if your configuration wrote this launcher, list its package in security.flatnix.userLaunchers" $f/report.txt
+          awk -f ${./report-entries.awk} $f/report.txt > entries.txt
+          grep -q "notes.desktop named like xdg.desktopEntries.notes, but its commands are not the configured ones: not the configuration's entry" entries.txt
+          grep -q "CHECK: unknown app .*; if your configuration wrote this launcher, list its package in security.flatnix.userLaunchers" entries.txt
         done
         # a component started by a third-party launcher: CHECK, and listed
-        grep -q "^    CHECK: launcher entries bar-launcher.desktop stay UNSANDBOXED (launcher:desktop-component)" ${bars}/report.txt
-        grep -q "^    fake-bar-1.0 (started by launcher entries bar-launcher.desktop of bar-launcher.desktop)" ${bars}/report.txt
+        grep -q "^    CHECK: launcher entries bar-launcher.desktop stay UNSANDBOXED (launcher:desktop-component)" ${entries bars}
+        grep -q "^    fake-bar-1.0 (started by launcher entries bar-launcher.desktop of bar-launcher.desktop)" ${entries bars}
         jq -e '[.unsandboxedComponents[].owner] == ["fake-bar-1.0"]' ${bars}/report.json
         set +x
         touch $out
@@ -4754,25 +4793,25 @@ let
       in
       pkgs.runCommand "flatnix-lib-report-components" { nativeBuildInputs = [ pkgs.jq ]; } ''
         cat ${r}/report.txt
-        grep -q "^fake-panel-1.0  *passthrough  *desktop-component$" ${r}/report.txt
-        grep -q "(UNSANDBOXED desktop component with desktop entries fake-panel.desktop: Wayland layer-shell+window-management" ${r}/report.txt
+        grep -q "^fake-panel-1.0  *passthrough  *desktop-component$" ${entries r}
+        grep -q "(UNSANDBOXED desktop component with desktop entries fake-panel.desktop: Wayland layer-shell+window-management" ${entries r}
         # one line per component
-        [ "$(grep -c "desktop entries fake-panel.desktop" ${r}/report.txt)" = 1 ]
-        grep -q "^CHECK: Unsandboxed: desktop components" ${r}/report.txt
-        grep -q "^    fake-notifier-1.0  *D-Bus session service org.freedesktop.Notifications$" ${r}/report.txt
-        grep -q "org.flatnix.fake-xdgwin .*(CHECK: unknown app sandboxed with the strict profile (no network, no bus names, no host files): grant permissions with apps.fake-xdgwin.permissions or exclude it)" ${r}/report.txt
+        [ "$(grep -c "desktop entries fake-panel.desktop" ${entries r})" = 1 ]
+        grep -q "^=== CHECK: Unsandboxed: desktop components ===$" ${entries r}
+        grep -q "^    fake-notifier-1.0  *D-Bus session service org.freedesktop.Notifications$" ${entries r}
+        grep -q "org.flatnix.fake-xdgwin .*CHECK: unknown app sandboxed with the strict profile (no network, no bus names, no host files): grant permissions with apps.fake-xdgwin.permissions or exclude it$" ${entries r}
         # an apps.* entry acknowledges it
-        ! grep "org.flatnix.fake-catalog .*CHECK: unknown app" ${r}/report.txt
-        grep -q "org.gnome.Calculator .*method=metainfo .*source=flathub  (launcher: Exec starts gnome-calculator" ${r}/report.txt
-        grep -q "^    launcher entries glue-launcher.desktop stay UNSANDBOXED (user-launcher): .*Exec: flatnix-test-glue %U; entry of security.flatnix.userLaunchers" ${r}/report.txt
-        grep -q "^    CHECK: launcher entries glue-app-launcher.desktop stay UNSANDBOXED (user-launcher): .*by store path (UNSANDBOXED)" ${r}/report.txt
+        ! grep "org.flatnix.fake-catalog .*CHECK: unknown app" ${entries r}
+        grep -q "org.gnome.Calculator .*method=metainfo .*source=flathub launcher: Exec starts gnome-calculator" ${entries r}
+        grep -q "^    launcher entries glue-launcher.desktop stay UNSANDBOXED (user-launcher): .*Exec: flatnix-test-glue %U; entry of security.flatnix.userLaunchers" ${entries r}
+        grep -q "^    CHECK: launcher entries glue-app-launcher.desktop stay UNSANDBOXED (user-launcher): .*by store path (UNSANDBOXED)" ${entries r}
         # left alone on package-level facts (not the configuration's): CHECK
-        grep -q "^    CHECK: launcher entries term-launcher.desktop stay UNSANDBOXED (launcher:excluded): .*the same commands as foot-" ${r}/report.txt
-        grep -q "^Unsandboxed: launcher entries" ${r}/report.txt
+        grep -q "^    CHECK: launcher entries term-launcher.desktop stay UNSANDBOXED (launcher:excluded): .*the same commands as foot-" ${entries r}
+        grep -q "^=== Unsandboxed: launcher entries ===$" ${entries r}
         # a launcher entry with commands of its own: the launcher's own unknown app
-        grep -q "org.flatnix.notes-launcher .*CHECK: unknown app sandboxed with the strict profile .*apps.notes-launcher.permissions" ${r}/report.txt
-        grep -q "^=== Home Manager user test ===$" ${r}/report.txt
-        grep -q "org.flatnix.swayimg .*CHECK: unknown app" ${r}/report.txt
+        grep -q "org.flatnix.notes-launcher .*CHECK: unknown app sandboxed with the strict profile .*apps.notes-launcher.permissions" ${entries r}
+        grep -q "^=== Home Manager user test ===$" ${entries r}
+        grep -q "org.flatnix.swayimg .*CHECK: unknown app" ${entries r}
         jq -e '[.unsandboxedComponents[].owner] == ["fake-panel-1.0","fake-notifier-1.0"]' ${r}/report.json
         jq -e '[.unsandboxedLaunchers[].reason] == ["user-launcher","user-launcher","launcher:excluded"]' ${r}/report.json
         jq -e '.sections[0].label == "Home Manager user test" and .sections[0].report.packages[0].groups[0].appId == "org.flatnix.swayimg"' ${r}/report.json
@@ -4829,50 +4868,50 @@ let
       in
       pkgs.runCommand "flatnix-lib-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
         cat ${r}/report.txt
-        grep -q "CHECK: possible Flathub match com.visualstudio.code" ${r}/report.txt
-        grep -q "CHECK: Chromium's own sandbox is DISABLED (ELECTRON_DISABLE_SANDBOX=1)" ${r}/report.txt
+        grep -q "CHECK: possible Flathub match com.visualstudio.code" ${entries r}
+        grep -q "CHECK: Chromium's own sandbox is DISABLED (ELECTRON_DISABLE_SANDBOX=1)" ${entries r}
         # a file named chrome-sandbox is no engine (docs/spawn.md 6.5)
         jq -e '.packages[5].chromiumSandbox == ["lib/hostcode/chrome-sandbox"] and .packages[5].groups[0].innerSandbox == null and .packages[5].groups[0].chromiumKind == null' ${r}/report.json
         jq -e '.packages[9].groups[0].innerSandbox == "disabled" and .packages[9].groups[0].chromiumKind == "electron" and (.packages[9].groups[0].engine | test("^Chromium setuid-sandbox host with ELECTRON_DISABLE_SANDBOX in bin/elapp -> .*fake-runtime-99.0.0/libexec/rt/rt [(]another package[)]; setuid helper .*fake-runtime-99.0.0/libexec/rt/chrome-sandbox"))' ${r}/report.json
         jq -e '.packages[10].groups[0].gecko == true and .packages[10].groups[0].chromiumKind == null' ${r}/report.json
-        grep -q "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix" ${r}/report.txt
+        grep -q "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix" ${entries r}
         # no user namespaces without the opt-in, and no CHECK for them
-        grep -q "namespaces are unavailable (as on Flathub) unless apps.<name>.allowUserNamespaces is set" ${r}/report.txt
-        ! grep -q "CHECK: user namespaces allowed" ${r}/report.txt
+        grep -q "namespaces are unavailable (as on Flathub) unless apps.<name>.allowUserNamespaces is set" ${entries r}
+        ! grep -q "CHECK: user namespaces allowed" ${entries r}
         jq -e '[.packages[].groups[] | select(.userNamespaces != null)] == []' ${r}/report.json
         cat ${rUserns}/report.txt
         jq -e '.packages[0].groups[0].gecko == true and .packages[0].groups[0].userNamespaces == true' ${rUserns}/report.json
-        grep -q "io.example.Gecko .*CHECK: user namespaces allowed (allowUserNamespaces): more kernel attack surface; set only for apps that build their own sandbox, e.g. Gecko-based browsers" ${rUserns}/report.txt
-        grep -q "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix, and with allowUserNamespaces also its chroot" ${rUserns}/report.txt
+        grep -q "io.example.Gecko .*CHECK: user namespaces allowed (allowUserNamespaces): more kernel attack surface; set only for apps that build their own sandbox, e.g. Gecko-based browsers" ${entries rUserns}
+        grep -q "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix, and with allowUserNamespaces also its chroot" ${entries rUserns}
         jq -e '.packages[0].groups[0].userNamespacesIdentity == ["wayland"]' ${rUserns}/report.json
-        grep -q "io.example.Gecko .*CHECK: user namespaces allowed .*hide or forge its /.flatpak-info .*Wayland compositors without the security context), reached through: wayland (only without the security context) (docs/apps.md: Firefox-based browsers)" ${rUserns}/report.txt
+        grep -q "io.example.Gecko .*CHECK: user namespaces allowed .*hide or forge its /.flatpak-info .*Wayland compositors without the security context), reached through: wayland (only without the security context) (docs/apps.md: Firefox-based browsers)" ${entries rUserns}
         cat ${rUsernsIdent}/report.txt
         jq -e '.packages[0].groups[0].userNamespacesIdentity == ["pulseaudio", "xdg-run/pipewire-0"]' ${rUsernsIdent}/report.json
-        grep -q "reached through: pulseaudio xdg-run/pipewire-0 (docs/apps.md" ${rUsernsIdent}/report.txt
+        grep -q "reached through: pulseaudio xdg-run/pipewire-0 (docs/apps.md" ${entries rUsernsIdent}
         cat ${rUsernsNoise}/report.txt
         jq -e '.packages[0].groups[0].userNamespacesIdentity == ["wayland"]' ${rUsernsNoise}/report.json
-        grep -q "reached through: wayland (only without the security context) (docs/apps.md" ${rUsernsNoise}/report.txt
-        (! grep -o "reached through: [^(]*" ${rUsernsNoise}/report.txt | grep -q "udev\|speech-dispatcher")
+        grep -q "reached through: wayland (only without the security context) (docs/apps.md" ${entries rUsernsNoise}
+        (! grep -o "reached through: [^(]*" ${entries rUsernsNoise} | grep -q "udev\|speech-dispatcher")
         cat ${rUsernsRequire}/report.txt
         jq -e '.packages[0].groups[0].userNamespaces == true and (.packages[0].groups[0].userNamespacesIdentity // []) == []' ${rUsernsRequire}/report.json
-        grep -q "io.example.Gecko .*CHECK: user namespaces allowed (allowUserNamespaces)" ${rUsernsRequire}/report.txt
-        (! grep -q "with chroot" ${rUsernsRequire}/report.txt)
+        grep -q "io.example.Gecko .*CHECK: user namespaces allowed (allowUserNamespaces)" ${entries rUsernsRequire}
+        (! grep -q "with chroot" ${entries rUsernsRequire})
         jq -e '[.packages[].groups[] | select(.userNamespacesIdentity != null)] == []' ${r}/report.json
         # Chromium-family browsers are not wrapped by default (docs/spawn.md 6.4)
         jq -e '.packages[8].decision == "passthrough" and .packages[8].reason == "chromium-own-sandbox"' ${r}/report.json
-        grep -q "CHECK: Chromium-family app NOT sandboxed by flatnix (chromium-own-sandbox)" ${r}/report.txt
-        grep -q "CHECK: host-escape grants not applied: org.freedesktop.Flatpak=talk" ${r}/report.txt
-        grep -q "CHECK: system component; desktop entries io.example.WmSettings.desktop" ${r}/report.txt
+        grep -q "CHECK: Chromium-family app NOT sandboxed by flatnix (chromium-own-sandbox)" ${entries r}
+        grep -q "CHECK: host-escape grants not applied: org.freedesktop.Flatpak=talk" ${entries r}
+        grep -q "CHECK: system component; desktop entries io.example.WmSettings.desktop" ${entries r}
         jq -e '[.packages[] | .decision] == ["wrapped","passthrough","not-wrapped","not-wrapped","wrapped","wrapped","wrapped","passthrough","passthrough","wrapped","wrapped"]' ${r}/report.json
         jq -e '.packages[2].reason == "builtin-exclude" and .packages[3].reason == "excluded"' ${r}/report.json
         jq -e '.packages[4].groups[0].appId == "org.flatnix.swayimg"' ${r}/report.json
-        grep -q "org.flatnix.swayimg .*(CHECK: unknown app sandboxed with the strict profile" ${r}/report.txt
+        grep -q "org.flatnix.swayimg .* CHECK: unknown app sandboxed with the strict profile" ${entries r}
         # Flathub org.gnome.TextEditor has filesystems=host: a CHECK, not
         # the plain broad-grant NOTE (security-tradeoffs.md 6.2); still in
         # the broad-grant listing
-        grep -q "org.gnome.TextEditor .*CHECK: not meaningfully sandboxed: host reaches the raw session bus and the compositor, PipeWire and PulseAudio sockets in your runtime directory, even read-only" ${r}/report.txt
-        (! grep -q "NOTE: broad Flathub filesystem grant: host" ${r}/report.txt)
-        grep -q "^Broad filesystem grants kept from Flathub" ${r}/report.txt
+        grep -q "org.gnome.TextEditor .*CHECK: not meaningfully sandboxed: host reaches the raw session bus and the compositor, PipeWire and PulseAudio sockets in your runtime directory, even read-only" ${entries r}
+        (! grep -q "NOTE: broad Flathub filesystem grant: host" ${entries r})
+        grep -q "^=== Broad filesystem grants kept from Flathub ===$" ${entries r}
         jq -e '.packages[0].groups[0].broadGrants == ["host"]' ${r}/report.json
         jq -e '.packages[0].groups[0].hostGrants == ["host"]' ${r}/report.json
         jq -e '.packages[4].groups[0].hostGrants == []' ${r}/report.json

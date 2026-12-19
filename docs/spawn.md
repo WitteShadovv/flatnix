@@ -323,8 +323,9 @@ of `spawn.enable` above the option default, `mkDefault` included. Then:
   defaults are chosen from it (§6.4). Steam's wrapping does not depend on
   it (§7.8).
 * The report (`system.build.flatnixReport`, `home.flatnixReport`) has
-  a `Spawn: <status>` line before the apps. It marks every app whose `apps.<name>.spawn` asks
-  for Spawn (`sandbox` or `all`, for example Steam's `all`) with
+  a `Spawn: <status>` line above its summary line. It marks every app whose
+  `apps.<name>.spawn` asks for Spawn (`sandbox` or `all`, for example
+  Steam's `all`) with
   `CHECK: Spawn access <access> but Spawn is off (...); its Spawn calls fail`.
   Access that comes only from `spawn.defaultAccess`, which applies to every
   app without its own setting, is covered by the `Spawn:` line.
@@ -372,7 +373,7 @@ flatnix apps and passes the Spawn calls of real Flatpak apps on to
 flatpak unchanged.
 To keep Spawn off and silence this warning, set
   security.flatnix.spawn.enable = false;
-See docs/spawn.md section 2.4.
+See "Mode A next to a system Flatpak" in docs/spawn.md.
 ```
 
 Standalone Home Manager prints the same text at activation, with these

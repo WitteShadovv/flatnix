@@ -253,9 +253,16 @@ An explicit `apps.<name>.appId` is used as it is, in every case.
 ### 3.1 Notices in the report
 
 ```
-org.example.New  method=desktop-id source=flathub  (NOTE: Flathub renamed org.example.Old to org.example.New (end-of-life rebase: <message>); data in ~/.var/app/org.example.Old moves to ~/.var/app/org.example.New at the first launch)
-org.example.Old  method=metainfo   source=flathub  (NOTE: Flathub moved org.example.Old to org.example.New (end-of-life rebase); this package still uses org.example.Old, so it keeps org.example.Old, that entry's permissions and ~/.var/app/org.example.Old; NOTE: end-of-life on Flathub: <message>; its Flathub permissions are no longer updated)
-org.example.Gone method=metainfo   source=flathub  (NOTE: end-of-life on Flathub: <message>; its Flathub permissions are no longer updated)
+    org.example.New                          method=desktop-id  source=flathub
+        NOTE: Flathub renamed org.example.Old to org.example.New (end-of-life rebase: <message>);
+          data in ~/.var/app/org.example.Old moves to ~/.var/app/org.example.New at the first launch
+    org.example.Old                          method=metainfo    source=flathub
+        NOTE: Flathub moved org.example.Old to org.example.New (end-of-life rebase); this package
+          still uses org.example.Old, so it keeps org.example.Old, that entry's permissions and
+          ~/.var/app/org.example.Old
+        NOTE: end-of-life on Flathub: <message>; its Flathub permissions are no longer updated
+    org.example.Gone                         method=metainfo    source=flathub
+        NOTE: end-of-life on Flathub: <message>; its Flathub permissions are no longer updated
 ```
 
 `report.json` has the same data in each group's `eol`

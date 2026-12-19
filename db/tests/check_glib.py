@@ -36,7 +36,7 @@ import urllib.request
 os.environ.pop("LANGUAGE", None)
 os.environ["LC_ALL"] = "C"
 
-from gi.repository import GLib  # noqa: E402  (PyGObject)
+from gi.repository import GLib
 
 REPO = "https://dl.flathub.org/repo/"
 LIST_CONTEXT = {

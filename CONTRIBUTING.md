@@ -130,7 +130,7 @@ Before pushing a change that cuts across components, run
 | `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-broad-grants`, `eval-host-x11-tcp`, `eval-graphics-32bit`, `eval-host-userns`, `eval-landlock-kernel`, `eval-fhs-disabled` | module evaluation; with `enable = false` the system is unchanged; the `warnBroadGrants` warning; `fhs.enable = false` names the FHS packages it leaves unsandboxed; the warning for sshd `X11Forwarding` and Xorg `-listen tcp` that stays on, and none for `enableTCP` alone or an ssh client; a host without unprivileged user namespaces is refused; with `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` (x86_64 only); a 6.12 or later kernel whose last `lsm=` lacks `landlock` warns, (also for CLI sandboxes only, and for a quoted list), an older one sets the report's kernel line instead; none of it for `landlock = "off"` everywhere or without a kernel of its own |
 | `eval-home-manager-nixos`, `eval-home-manager-standalone`, `home-manager-standalone` | the real Home Manager: as a NixOS module (`useUserPackages`) each package is wrapped on its own and `home-manager-path` passes the NixOS hook untouched; a standalone configuration evaluates without warnings and its `activationPackage` builds |
 | `eval-spawn-modes`, `eval-spawn-portal-version`, `eval-flatpak-shim`, `eval-cli`, `eval-chromium-sandbox`, `eval-allow-userns`, `eval-desktop-components`, `eval-finish-arg-type` | evaluation of the Spawn modes and the required flatpak-portal version, the `flatpak` shim, CLI sandboxes, the Chromium sandbox defaults, `allowUserNamespaces`, `desktopComponents`, and the type check of `apps.<name>.permissions` |
-| `spawn-host-portal-check`, `spawn-portal-conflict`, `spawn-report`, `report-user-home-grants`, `report-home-manager-nixos`, `flatpak-shim-index` | built checks of the report, the Spawn portal set-up and the shim's app index |
+| `spawn-host-portal-check`, `spawn-portal-conflict`, `spawn-report`, `report-user-home-grants`, `report-home-manager-nixos`, `report-runtime-overrides`, `report-stock-system`, `flatpak-shim-report`, `flatpak-shim-index` | built checks of the report, the Spawn portal set-up and the shim's app index |
 | `consumer` | a minimal NixOS system that uses the module builds |
 | `vm-*` (alias `nixos-basic` for `vm-sandbox`) | VM tests: real launches under a headless compositor, the probe inside the sandbox, the invariants of `docs/architecture.md` §1 ([`tests/vm/README.md`](tests/vm/README.md)) |
 | `options-doc`, `probe` | the rendered option documentation; the static probe |
@@ -401,9 +401,11 @@ that users would notice, add a line to the `[Unreleased]` section of
 - Keep the section numbers of the design documents (`docs/architecture.md`,
   `docs/spawn.md`, `docs/cli-sandbox.md`, `docs/wayland-only.md`,
   `docs/interfaces.md`, `docs/profile-schema.md`,
-  `docs/security-tradeoffs.md`). Code comments, option descriptions and
-  error messages cite them by number. When you change a heading's text,
-  update every link to its anchor.
+  `docs/security-tradeoffs.md`). Code comments cite them by number
+  (`architecture.md 6.4`); option descriptions and error messages name
+  them by title (`"D-Bus proxy" in docs/architecture.md`). `just hygiene`
+  checks that both resolve (`scripts/check-doc-citations.py`). When you
+  change a heading's text, update every link to its anchor.
 - Copy report lines and error messages exactly as the code prints them,
   and update the docs in the same commit when the code changes them.
 - Every security trade-off has one entry in
@@ -436,12 +438,15 @@ docs/                   design documents, the profile schema, security trade-off
 
 ## Code and licence
 
-- Rust: `cargo fmt`, clippy with `-D warnings`. Python: standard library
+- Rust: `cargo fmt`, clippy with `-D warnings`, `cargo doc` without
+  warnings (module docs as `//!`). Python: standard library
   only in `lib/mkprofile` and `db/`, `ruff`. Nix: `nixfmt`, `deadnix`,
   `statix`. C: `clang-format`.
 - flatnix is GPL-3.0-or-later. By contributing you agree that your
   contribution is licensed under GPL-3.0-or-later. Start every new source
-  file with `SPDX-License-Identifier: GPL-3.0-or-later`.
+  file with `SPDX-License-Identifier: GPL-3.0-or-later`; a file that
+  cannot carry a header gets an entry in `REUSE.toml` (`reuse lint`, in
+  `just hygiene`, checks both).
 - Code ported from Flatpak (LGPL-2.1-or-later) keeps Flatpak's copyright
   notice and names the upstream file. Its header also says that it is
   derived from Flatpak and distributed under GPL-3.0-or-later, as section 3

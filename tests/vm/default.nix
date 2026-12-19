@@ -87,13 +87,13 @@ in
   # test is the one that matches its description: the same derivation,
   # evaluated once.
   nixos-basic = vm-sandbox;
-  # Verification items (architecture.md 8.1); see README.md.
+  # Verification items (architecture.md 8, item 1); see README.md.
   vm-dbus-precedence-broker = mk ./precedence.nix { dbusImplementation = "broker"; };
   vm-dbus-precedence-dbus-daemon = mk ./precedence.nix { dbusImplementation = "dbus"; };
   # Session-bus names an app asks for from its sandbox, answered as Flatpak
   # does (a tray item outside the app's grants, the grants that fix it).
   vm-dbus-names = mk ./dbusnames.nix { };
-  # Electron apps (architecture.md 8.3) and the negative control without the
+  # Electron apps (architecture.md 8, item 3) and the negative control without the
   # nix-electron rule; both need element-desktop and signal-desktop.
   vm-electron = mk ./electron.nix { };
   vm-electron-inner-sandbox = mk ./electron.nix { innerSandbox = true; };

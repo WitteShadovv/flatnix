@@ -37,12 +37,19 @@ lint: nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene
 
 # The file checks of .pre-commit-config.yaml that need no hook environment
 # (CI does not run pre-commit): trailing whitespace and final newline (not in
-# verbatim data), JSON and TOML syntax, shebang <-> executable bit.
+# verbatim data), JSON and TOML syntax, shebang <-> executable bit. And
+# `reuse lint`: every file has a copyright and licence (its header or
+# REUSE.toml), and every licence has its text in LICENSES/. And every
+# citation of the documentation in the code (`architecture.md 6.4`, or a
+# title: `"D-Bus proxy" in docs/architecture.md`) names an existing heading.
 hygiene:
     #!/usr/bin/env bash
     set -euo pipefail
-    verbatim='^((lib/tests/fixtures/)?db/[^/]+\.json|tests/probe/reference/.*|LICENSE|seccomp/COPYING\..*|flake\.lock|launcher/Cargo\.lock|launcher/fuzz/seeds/.*|db/tests/fixtures/.*)$'
+    verbatim='^((lib/tests/fixtures/)?db/[^/]+\.json|tests/probe/reference/.*|LICENSE|LICENSES/.*|seccomp/COPYING\..*|flake\.lock|launcher/Cargo\.lock|launcher/fuzz/seeds/.*|db/tests/fixtures/.*)$'
     rc=0
+    reuse lint --lines || rc=1
+    python3 -I scripts/check-doc-citations.py --self-test || rc=1
+    {{ files }} '*.nix' '*.rs' '*.py' ':!scripts/check-doc-citations.py' | xargs -r python3 -I scripts/check-doc-citations.py || rc=1
     while IFS= read -r f; do
         [ -f "$f" ] && [ ! -L "$f" ] || continue
         grep -qI . "$f" || continue # binary or empty
@@ -143,13 +150,16 @@ py-lint:
     mapfile -t own < <(printf '%s\n' "${py[@]}" | grep -v '^tests/' || true)
     [ "${#own[@]}" -eq 0 ] || python3 -I scripts/lint-regex-anchors.py "${own[@]}"
 
-# The fuzz crate (launcher/fuzz) builds with every target, the GLib
+# The fuzz crate (launcher/fuzz) gets clippy with every target, the GLib
 # differentials included (glib and pkg-config come with the dev shell).
+# rustdoc: the private items too, and its warnings (broken links, stray
+# HTML) are errors.
 rs-lint:
     cargo fmt --manifest-path launcher/Cargo.toml --all -- --check
     cargo fmt --manifest-path launcher/fuzz/Cargo.toml --all -- --check
     cargo clippy --manifest-path launcher/Cargo.toml --all-targets --all-features -- -D warnings
-    cargo check --manifest-path launcher/fuzz/Cargo.toml --all-targets --features glib
+    cargo clippy --manifest-path launcher/fuzz/Cargo.toml --all-targets --features glib -- -D warnings
+    RUSTDOCFLAGS='-D warnings' cargo doc --manifest-path launcher/Cargo.toml --no-deps --document-private-items --all-features
 
 # seccomp/src/flatpak-syscalls-private.h is a verbatim copy of Flatpak's.
 c-lint:

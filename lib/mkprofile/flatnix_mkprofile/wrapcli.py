@@ -193,8 +193,8 @@ def merged_context(spec, kind=None):
     if spec.get("allowSshAgent"):
         layer("allowSshAgent", ["--socket=ssh-auth"])
     if kind and not spec.get("allowUserNamespaces"):
-        # the existing generic runtime detection (architecture.md 8.3); with
-        # user namespaces the runtime's own sandbox can start
+        # the existing generic runtime detection (architecture.md 8, item 3);
+        # with user namespaces the runtime's own sandbox can start
         if kind == "electron":
             layer("electron", ELECTRON_NO_SANDBOX_ARGS)
         else:

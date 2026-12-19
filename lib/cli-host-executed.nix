@@ -23,7 +23,7 @@
 #
 # Not on the list: Mercurial. `hg init` creates no `.hg/hgrc`, and hg also
 # reads `.hg/hgrc-not-shared` and follows `.hg/sharedpath`, all files the
-# tool can add; a read-only hgrc would protect almost nothing (§11).
+# tool can add; a read-only hgrc would protect almost nothing (§9.3).
 [
   # git: the repository configuration (core.fsmonitor, core.pager,
   # core.sshCommand, core.hooksPath, aliases, filter and diff drivers) is

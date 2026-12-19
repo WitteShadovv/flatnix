@@ -1,35 +1,35 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The `flatpak` shim (docs/roadmap-v2.md section 0, docs/architecture.md
-// 6.15): a program named `flatpak` in front of the real one.
-//
-// xdg-desktop-portal's Background and DynamicLauncher portals write Exec
-// lines of the form `flatpak run [--command=CMD] <appId> [args...]`
-// (`rewrite_commandline`, xdg-desktop-portal src/xdp-app-info-flatpak.c),
-// and whatever runs them later (the session, systemd-xdg-autostart-
-// generator, the portal's own Launch) resolves the bare word `flatpak`
-// through PATH. For an app id of an installed flatnix app the shim execs
-// flatnix-run with that app's profile; every other invocation goes to the
-// real flatpak with its argv unchanged.
-//
-// Trust: the app id is the only thing that selects a profile, and it is
-// looked up in store-backed indexes named by the shim's own configuration
-// (a store file baked into the wrapper). A profile whose realpath is not in
-// the store is refused; no index or profile is ever read from a writable
-// directory. Everything after the app id is the sandboxed command's argv,
-// after flatnix-run's `--`; `--command` must name a program in the app's
-// closure (flatnix-run's command acceptance rule).
-//
-// Defence in depth, the shim takes from a portal-written line only what
-// the entry it belongs to says: `--file-forwarding` is refused for flatnix
-// apps (no portal writes it); when the process was started from a desktop
-// entry (`launch_origins`) whose `X-Flatpak` or `X-XDP-Autostart` names an
-// app, the requested app id must be that one; without such a signal, a
-// line of the portals' form (`run --command=…`) runs only if it is the
-// line of an entry the portals wrote for the requested app
-// (`check_portal_line`), however the launcher split it into words.
-// Desktop entries are read exactly as GLib reads them
-// (`KeyFile::parse_strict`, `gshell::parse_argv`).
+//! The `flatpak` shim (docs/roadmap-v2.md section 0, docs/architecture.md
+//! 6.15): a program named `flatpak` in front of the real one.
+//!
+//! xdg-desktop-portal's Background and DynamicLauncher portals write Exec
+//! lines of the form `flatpak run [--command=CMD] <appId> [args...]`
+//! (`rewrite_commandline`, xdg-desktop-portal src/xdp-app-info-flatpak.c),
+//! and whatever runs them later (the session, systemd-xdg-autostart-
+//! generator, the portal's own Launch) resolves the bare word `flatpak`
+//! through PATH. For an app id of an installed flatnix app the shim execs
+//! flatnix-run with that app's profile; every other invocation goes to the
+//! real flatpak with its argv unchanged.
+//!
+//! Trust: the app id is the only thing that selects a profile, and it is
+//! looked up in store-backed indexes named by the shim's own configuration
+//! (a store file baked into the wrapper). A profile whose realpath is not in
+//! the store is refused; no index or profile is ever read from a writable
+//! directory. Everything after the app id is the sandboxed command's argv,
+//! after flatnix-run's `--`; `--command` must name a program in the app's
+//! closure (flatnix-run's command acceptance rule).
+//!
+//! Defence in depth, the shim takes from a portal-written line only what
+//! the entry it belongs to says: `--file-forwarding` is refused for flatnix
+//! apps (no portal writes it); when the process was started from a desktop
+//! entry (`launch_origins`) whose `X-Flatpak` or `X-XDP-Autostart` names an
+//! app, the requested app id must be that one; without such a signal, a
+//! line of the portals' form (`run --command=…`) runs only if it is the
+//! line of an entry the portals wrote for the requested app
+//! (`check_portal_line`), however the launcher split it into words.
+//! Desktop entries are read exactly as GLib reads them
+//! (`KeyFile::parse_strict`, `gshell::parse_argv`).
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -179,7 +179,7 @@ fn is_global_flag(a: &OsStr) -> bool {
     b == b"--verbose" || b == b"--ostree-verbose" || (b.len() >= 2 && b[0] == b'-' && b[1..].iter().all(|c| *c == b'v'))
 }
 
-/// Split an argv (without argv[0]) into what it asks for. Like flatpak
+/// Split an argv (without `argv[0]`) into what it asks for. Like flatpak
 /// (`flatpak_builtin_run`), the first argument after `run` that does not
 /// start with `-` is the app ref; everything after it belongs to the app,
 /// whatever it looks like.
@@ -317,7 +317,7 @@ pub fn parse_run_options(req: &RunRequest, profile: &Profile) -> Result<RunOptio
     Ok(o)
 }
 
-/// flatnix-run's argv (without argv[0]). The profile is the only sandbox
+/// flatnix-run's argv (without `argv[0]`). The profile is the only sandbox
 /// input; the app's arguments come after `--` and the command, so they are
 /// never options of flatnix-run. Without `--command`, the app's arguments go
 /// to `command.default` (Flatpak: to the app's `command`); with neither,
@@ -733,7 +733,7 @@ pub fn check_launch(origins: &[String], inv: &Invocation) -> Result<bool, String
 // ---------------------------------------------------------------------------
 // lines without a launching entry: the portals' own entries decide
 
-/// Whether `argv` (without argv[0]) has the form of a line a portal wrote
+/// Whether `argv` (without `argv[0]`) has the form of a line a portal wrote
 /// with an app's command in it: `run --command=…`. `rewrite_commandline`
 /// writes `flatpak run --command=<argv0> <appId> <args…>` for every app
 /// command line with words, starting with `--command=`; every launcher's
@@ -849,7 +849,7 @@ fn words_match(want: &[String], got: &[OsString]) -> bool {
     ok[0][0]
 }
 
-/// Whether `argv` (without argv[0]) is what a launcher makes of the
+/// Whether `argv` (without `argv[0]`) is what a launcher makes of the
 /// desktop entry `Exec` value `exec` (keyfile-unescaped). The entry's words
 /// (`g_shell_parse_argv`, the inverse of the portal's quoting) must be
 /// `flatpak run`, options and the app id `app_id`, without field codes so

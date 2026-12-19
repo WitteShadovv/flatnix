@@ -186,7 +186,9 @@ let
     );
 
   # flatnix-shell [-s NAME] [DIR] [-- CMD...] for a set of wrapCli results
-  # (docs/cli-sandbox.md 5.11): a generated script, no host state.
+  # (docs/cli-sandbox.md 5.11): a generated script, no host state. --help
+  # goes to stdout (exit 0), usage errors to stderr (exit 125, as
+  # flatnix-run); bash and zsh complete the sandbox names of this build.
   mkCliShell =
     {
       entries,
@@ -194,6 +196,9 @@ let
     }:
     let
       names = builtins.attrNames entries;
+      namesWords = lib.escapeShellArg (lib.concatStringsSep " " names);
+      # the names the completions offer (the modules allow no others)
+      plainNames = builtins.filter (n: builtins.match "[A-Za-z0-9_-]+" n != null) names;
       dflt =
         if default != null then
           default
@@ -207,44 +212,99 @@ let
           shell=${lib.escapeShellArg entries.${n}.flatnixCli.shellPath}
           ;;
       '') names;
-    in
-    pkgs.writeShellScriptBin "flatnix-shell" ''
-      # flatnix-shell: run a shell (or CMD) in a flatnix cli sandbox.
-      usage() {
-        echo "usage: flatnix-shell [-s|--sandbox NAME] [DIR] [-- CMD [ARG...]]" >&2
-        echo "sandboxes: ${lib.concatStringsSep " " names}" >&2
-      }
-      name=${lib.escapeShellArg dflt}
-      dir=
-      while [ $# -gt 0 ]; do
-        case "$1" in
-          -s|--sandbox)
-            [ $# -ge 2 ] || { usage; exit 125; }
-            name=$2; shift 2 ;;
-          --sandbox=*) name=''${1#--sandbox=}; shift ;;
-          -h|--help) usage; exit 0 ;;
-          --) shift; break ;;
-          -*) usage; exit 125 ;;
-          *)
-            if [ -n "$dir" ]; then usage; exit 125; fi
-            dir=$1; shift ;;
+      script = pkgs.writeShellScriptBin "flatnix-shell" ''
+        # flatnix-shell: run a shell (or CMD) in a flatnix cli sandbox.
+        usage() {
+          echo "usage: flatnix-shell [-s|--sandbox NAME] [DIR] [-- CMD [ARG...]]"
+          echo "       flatnix-shell --help | --version"
+          echo "sandboxes: "${namesWords}
+        }
+        # a usage error: the message and the usage on stderr, exit 125
+        bad() {
+          echo "flatnix-shell: $1" >&2
+          usage >&2
+          exit 125
+        }
+        name=${lib.escapeShellArg dflt}
+        dir=
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            -s|--sandbox)
+              [ $# -ge 2 ] || bad "$1 needs a sandbox name"
+              name=$2; shift 2 ;;
+            --sandbox=*) name=''${1#--sandbox=}; shift ;;
+            -h|--help) usage; exit 0 ;;
+            --version) echo ${lib.escapeShellArg "flatnix-shell ${flatnix-run.version or "unknown"}"}; exit 0 ;;
+            --) shift; break ;;
+            -*) bad "unknown option '$1'" ;;
+            *)
+              if [ -n "$dir" ]; then bad "more than one DIR: '$dir' and '$1'"; fi
+              dir=$1; shift ;;
+          esac
+        done
+        case "$name" in
+        ${cases}
+          "") bad "several sandboxes exist; choose one with -s NAME" ;;
+          *) bad "no cli sandbox named '$name'" ;;
         esac
-      done
-      case "$name" in
-      ${cases}
-        "")
-          echo "flatnix-shell: several sandboxes exist; choose one with -s NAME" >&2
-          usage; exit 125 ;;
-        *)
-          echo "flatnix-shell: no cli sandbox named '$name'" >&2
-          usage; exit 125 ;;
-      esac
-      if [ $# -eq 0 ]; then set -- "$shell"; fi
-      if [ -n "$dir" ]; then
-        exec ${flatnix-run}/bin/flatnix-run --profile "$profile" --project "$dir" -- "$@"
-      fi
-      exec ${flatnix-run}/bin/flatnix-run --profile "$profile" -- "$@"
-    '';
+        if [ $# -eq 0 ]; then set -- "$shell"; fi
+        if [ -n "$dir" ]; then
+          exec ${flatnix-run}/bin/flatnix-run --profile "$profile" --project "$dir" -- "$@"
+        fi
+        exec ${flatnix-run}/bin/flatnix-run --profile "$profile" -- "$@"
+      '';
+      # static completions: the options, the sandbox names after -s, a
+      # directory, and after `--` a command
+      bashCompletion = pkgs.writeText "flatnix-shell.bash" ''
+        _flatnix_shell() {
+          local cur=''${COMP_WORDS[COMP_CWORD]} prev=''${COMP_WORDS[COMP_CWORD-1]} i
+          for ((i = 1; i < COMP_CWORD; i++)); do
+            if [[ ''${COMP_WORDS[i]} == -- ]]; then
+              if ((i == COMP_CWORD - 1)); then
+                mapfile -t COMPREPLY < <(compgen -c -- "$cur")
+              else
+                compopt -o default
+                COMPREPLY=()
+              fi
+              return
+            fi
+          done
+          case $prev in
+            -s | --sandbox)
+              mapfile -t COMPREPLY < <(compgen -W ${lib.escapeShellArg (toString plainNames)} -- "$cur")
+              return
+              ;;
+          esac
+          if [[ $cur == -* ]]; then
+            mapfile -t COMPREPLY < <(compgen -W '-s --sandbox -h --help --version --' -- "$cur")
+          else
+            compopt -o dirnames
+            mapfile -t COMPREPLY < <(compgen -d -- "$cur")
+          fi
+        }
+        complete -F _flatnix_shell flatnix-shell
+      '';
+      zshCompletion = pkgs.writeText "_flatnix-shell" ''
+        #compdef flatnix-shell
+        _arguments -s -S \
+          '(-s --sandbox)'{-s+,--sandbox=}'[the cli sandbox]:sandbox:(${lib.concatStringsSep " " plainNames})' \
+          '(- *)'{-h,--help}'[show the usage]' \
+          '(- *)--version[show the version]' \
+          '1::project directory:_directories' \
+          '*::command:_normal'
+      '';
+    in
+    pkgs.runCommand "flatnix-shell"
+      {
+        nativeBuildInputs = [ pkgs.installShellFiles ];
+        meta.mainProgram = "flatnix-shell";
+      }
+      ''
+        mkdir -p $out/bin
+        ln -s ${script}/bin/flatnix-shell $out/bin/flatnix-shell
+        installShellCompletion --cmd flatnix-shell \
+          --bash ${bashCompletion} --zsh ${zshCompletion}
+      '';
   # The cli section of the report (docs/cli-sandbox.md 6.1), built by
   # `flatnix-mkprofile cli-report`: `entries` = [ { name; appId; package;
   # grants; spec; } ], `grants` the lines known at evaluation time, `spec`

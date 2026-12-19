@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Permission-change visibility (docs/updates.md 2): the permissions
-// manifest of a generation and the difference between two of them.
-//
-// The manifest (`/etc/flatnix/permissions.json` in a NixOS system,
-// `flatnix-permissions.json` in a Home Manager generation) is written at
-// build time from the profiles of the generation's wrappers: per app the
-// merged permissions and options the launcher applies, plus (for apps whose
-// base layer is a Flathub entry) the raw Flathub permissions, which the
-// modules' `permissionChanges.baseline` check compares at evaluation time.
-// Store paths in it are replaced by a placeholder: they change on every
-// update and never widen a sandbox (the store is world-readable).
-//
-// The comparison needs neither network nor evaluation: two manifests, two
-// generations, or a generation and a `nixos-rebuild build` result.
+//! Permission-change visibility (docs/updates.md 2): the permissions
+//! manifest of a generation and the difference between two of them.
+//!
+//! The manifest (`/etc/flatnix/permissions.json` in a NixOS system,
+//! `flatnix-permissions.json` in a Home Manager generation) is written at
+//! build time from the profiles of the generation's wrappers: per app the
+//! merged permissions and options the launcher applies, plus (for apps whose
+//! base layer is a Flathub entry) the raw Flathub permissions, which the
+//! modules' `permissionChanges.baseline` check compares at evaluation time.
+//! Store paths in it are replaced by a placeholder: they change on every
+//! update and never widen a sandbox (the store is world-readable).
+//!
+//! The comparison needs neither network nor evaluation: two manifests, two
+//! generations, or a generation and a `nixos-rebuild build` result.
 
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};

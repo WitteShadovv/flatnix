@@ -1115,8 +1115,8 @@ ESCAPE_BUS_NAMES = tuple(e["name"] for e in _ESCAPE_BUS_DATA["names"])
 # org.kde.StatusNotifierItem-<pid>-<n>, with n counting the process's tray
 # items from 1. The app is PID 2 in its sandbox, as under Flatpak; the
 # proxy matches a wildcard only at a dot, so the names are exact. Each kept
-# name is granted at most at the dropped wildcard's policy (security-
-# tradeoffs.md 4.3).
+# name is granted at most at the dropped wildcard's policy
+# (security-tradeoffs.md 4.3).
 TRAY_BUS_NAMES = {"org.kde.StatusNotifierWatcher": "talk"} | {
     f"org.kde.StatusNotifierItem-2-{n}": "own" for n in range(1, 5)
 }
