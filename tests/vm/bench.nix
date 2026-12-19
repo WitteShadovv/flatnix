@@ -101,7 +101,7 @@ in
           return {"median": round(statistics.median(xs), 1), "min": xs[0], "max": xs[-1], "n": len(xs)}
 
 
-      def marks(runs, key, what):
+      def launcher_mark(runs, key, what):
           """The launcher's debug timestamp `key` of every run (benchprobe's
           launcher_marks); fails if a run lacks it, as when the launcher's
           debug format changed (tests/vm/test_benchprobe.py)."""
@@ -233,9 +233,9 @@ in
                       "cold": summary([ms(x["exec_us"]) for x in cold]),
                       "unwrapped_warm": summary([ms(x) for x in plain]),
                       "unwrapped_cold": summary([ms(x) for x in plain_cold]),
-                      "launcher_to_proxy_warm": summary(marks(warm, "proxy", name)),
-                      "launcher_to_bwrap_warm": summary(marks(warm, "exec", name)),
-                      "launcher_to_bwrap_cold": summary(marks(cold, "exec", name)),
+                      "launcher_to_proxy_warm": summary(launcher_mark(warm, "proxy", name)),
+                      "launcher_to_bwrap_warm": summary(launcher_mark(warm, "exec", name)),
+                      "launcher_to_bwrap_cold": summary(launcher_mark(cold, "exec", name)),
                   }
                   machine.log(f"{name}: {json.dumps(r['exec_ms'])}")
                   check(r["exec_ms"]["warm"]["median"] < 5000, f"{name}: warm launch {r['exec_ms']['warm']}")
