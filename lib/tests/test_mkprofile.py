@@ -1130,11 +1130,12 @@ class ChromiumTrayName(unittest.TestCase):
         # no such host, or no watcher: no tray at all, as the profile says
         self.assertIsNone(W.tray_name_not_granted(False, ctx))
         self.assertIsNone(W.tray_name_not_granted(True, self.ctx()))
-        # granted exactly (the troubleshooting.md fix), by a wildcard, or
+        # granted exactly (the troubleshooting.md fix), by a wildcard over
+        # it (not one over the portal names, which the launcher lowers), or
         # through an unfiltered bus
         for extra in (
             "--own-name=" + self.NAME,
-            "--own-name=org.freedesktop.*",
+            "--own-name=org.freedesktop.StatusNotifierItem-2-1.*",
             "--socket=session-bus",
         ):
             ctx = self.ctx("--talk-name=org.kde.StatusNotifierWatcher", extra)

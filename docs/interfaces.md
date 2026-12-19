@@ -303,8 +303,9 @@ zypak and FHS mode add.
                                        // (report CHECK, architecture.md 5.2)
       "declaredIdsNotOwned": [],       // the package's other IDs that the profile does not let it own
                                        // (report CHECK with the --own-name grant, architecture.md 5.2)
-      "trayNameNotGranted": null,      // the tray name a Chromium 150-152 host asks for and the profile
-                                       // refuses (report CHECK, troubleshooting.md); absent without an engine
+      // "trayNameNotGranted": "<name>", the tray name a Chromium 150-152 host asks for and the profile
+                                       // refuses (report CHECK, troubleshooting.md); present only when
+                                       // the CHECK applies, absent otherwise
       "dependencyServices": [],        // session D-Bus services of directly linked packages that the profile
                                        // hides: [{ name, package }] (report CHECK, troubleshooting.md); needs
                                        // the reference graph, so the classification without one lists none

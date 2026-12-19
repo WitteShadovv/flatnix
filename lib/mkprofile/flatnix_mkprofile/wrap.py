@@ -59,7 +59,11 @@ def tray_name_not_granted(tray_name, ctx):
     tray icon then falls back to XEmbed, which Wayland desktops do not show,
     under Flatpak too (troubleshooting.md, "Electron tray icons"). Else
     None; without the watcher there is no tray icon anyway, as the profile
-    says."""
+    says. Not modelled: the launcher lowers a talk or own grant that covers
+    a portal name the app's options withhold (launcher/src/run/proxy.rs
+    portal_grant_policy) to see, so a wildcard such as
+    `--own-name=org.freedesktop.*` without dynamicLauncher counts here as
+    owning the tray name although the launch refuses it."""
     if not tray_name:
         return None
     if bus_policy(ctx, "org.kde.StatusNotifierWatcher") not in ("talk", "own"):
