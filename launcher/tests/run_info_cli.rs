@@ -6,13 +6,57 @@
 // Everything runs against a throwaway HOME, XDG_RUNTIME_DIR and Flatpak
 // directories.
 
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_flatnix-run");
 const EXAMPLE: &str = include_str!("../../docs/examples/org.gnome.TextEditor.profile.json");
 const APP: &str = "org.gnome.TextEditor";
+
+/// Tests run in parallel threads. A child forked by another thread while a
+/// pipe's read end is still open would hold it until it execs, so the
+/// launcher could write to a pipe that is not closed yet. Making a closed
+/// pipe takes this lock exclusively; starting a launcher takes it shared.
+static FORK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+fn forking<T>(f: impl FnOnce() -> T) -> T {
+    let _g = FORK.read().unwrap_or_else(|e| e.into_inner());
+    f()
+}
+
+/// The write end of a pipe whose read end is already closed: writing to it
+/// fails with EPIPE (the launcher ignores SIGPIPE, as Rust programs do).
+fn closed_pipe() -> OwnedFd {
+    let _g = FORK.write().unwrap_or_else(|e| e.into_inner());
+    let mut fds = [0; 2];
+    // SAFETY: pipe2 fills fds.
+    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+    // SAFETY: both fds are fresh and owned here.
+    unsafe {
+        libc::close(fds[0]);
+        OwnedFd::from_raw_fd(fds[1])
+    }
+}
+
+/// `/dev/full` for writing, where it exists (every write fails with ENOSPC).
+fn dev_full() -> Option<std::fs::File> {
+    std::fs::OpenOptions::new().write(true).open("/dev/full").ok()
+}
+
+/// The launcher exited normally (no signal, no core dump) and did not panic.
+fn assert_no_abort(what: &str, o: &Output) {
+    assert_eq!(
+        o.status.signal(),
+        None,
+        "{}: killed by a signal; stderr:\n{}",
+        what,
+        stderr(o)
+    );
+    assert!(!stderr(o).contains("panicked"), "{}: {}", what, stderr(o));
+}
 
 struct Env {
     root: PathBuf,
@@ -66,8 +110,14 @@ impl Env {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(BIN)
-            .args(args)
+        let mut c = self.cmd(args);
+        forking(|| c.output().unwrap())
+    }
+
+    /// The launcher with `args` in this environment, not yet started.
+    fn cmd(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(BIN);
+        c.args(args)
             .env_clear()
             .env("PATH", "/run/current-system/sw/bin:/usr/bin:/bin")
             .env("HOME", self.home())
@@ -77,9 +127,8 @@ impl Env {
             .env("XDG_CACHE_HOME", self.p("home/.cache"))
             .env("XDG_DATA_DIRS", self.p("share"))
             .env("FLATPAK_USER_DIR", self.p("fp-user"))
-            .env("FLATPAK_SYSTEM_DIR", self.p("fp-sys"))
-            .output()
-            .unwrap()
+            .env("FLATPAK_SYSTEM_DIR", self.p("fp-sys"));
+        c
     }
 
     fn show(&self) -> Output {
@@ -130,10 +179,210 @@ fn flatpak_overrides_restrict_and_never_grant() {
     let out = stdout(&o);
     assert_eq!(
         out,
-        "[Context]\nsockets=wayland;\ndevices=dri;\nfilesystems=xdg-run/gvfsd;xdg-run/gvfs;\n\n\
-         [Session Bus Policy]\norg.freedesktop.FileManager1=talk\n"
+        format!(
+            "[Context]\nsockets=wayland;\ndevices=dri;\nfilesystems=xdg-run/gvfsd;xdg-run/gvfs;\n\n\
+             [Session Bus Policy]\norg.freedesktop.FileManager1=talk\n{}\
+             #   share network\n#   filesystem xdg-download\n#   session bus org.example.New=talk\n",
+            IGNORED_HEADING
+        )
     );
     assert!(stderr(&o).contains("Flatpak overrides for org.gnome.TextEditor restrict"));
+}
+
+/// The heading `--show-permissions` writes after the keyfile when the
+/// Flatpak override files ask for grants (security-tradeoffs.md 4.6).
+const IGNORED_HEADING: &str =
+    "\n# Not applied: grants in Flatpak override files (flatnix applies only their restrictions)\n";
+
+/// Grants in Flatpak override files are not applied, and they are not
+/// dropped silently either: one warning on stderr names them, and
+/// `--show-permissions` lists them under a heading of keyfile comments
+/// after the permissions, so that its stdout stays a keyfile. A file with
+/// restrictions only gets neither.
+#[test]
+fn flatpak_override_grants_are_named_not_applied() {
+    let e = Env::new("fpgrants");
+    let plain = stdout(&e.show());
+    for (body, want) in [
+        (
+            "[Context]\nfilesystems=xdg-download;/srv/data:ro;\n",
+            vec!["filesystem xdg-download", "filesystem /srv/data:ro"],
+        ),
+        (
+            "[Session Bus Policy]\norg.example.New=talk\norg.gtk.vfs.*=own\n",
+            vec!["session bus org.example.New=talk", "session bus org.gtk.vfs.*=own"],
+        ),
+        (
+            "[Context]\nshared=network;\nsockets=!wayland;pulseaudio;\n\n\
+             [Environment]\nTOKEN=s3cret\n",
+            vec!["share network", "socket pulseaudio", "env TOKEN"],
+        ),
+    ] {
+        e.put(&format!("fp-user/overrides/{}", APP), body);
+        let o = e.show();
+        assert!(o.status.success(), "{}", stderr(&o));
+        let (out, err) = (stdout(&o), stderr(&o));
+        let warn: Vec<&str> = err.lines().filter(|l| l.contains(" grant ")).collect();
+        assert_eq!(warn.len(), 1, "{}: {}", body, err);
+        assert!(
+            warn[0].contains(&format!("Flatpak overrides for {} grant ", APP)),
+            "{}",
+            warn[0]
+        );
+        assert!(warn[0].contains("use apps.<name>.permissions"), "{}", warn[0]);
+        let (perms, ignored) = out
+            .split_once(IGNORED_HEADING)
+            .unwrap_or_else(|| panic!("{}: no heading in\n{}", body, out));
+        for w in &want {
+            assert!(warn[0].contains(w), "{}: {}", w, warn[0]);
+            assert!(ignored.lines().any(|l| l == format!("#   {}", w)), "{}: {}", w, ignored);
+            assert!(!perms.contains(w.rsplit(' ').next().unwrap()), "{}: {}", w, perms);
+        }
+        // every line after the permissions is a comment: still a keyfile
+        assert!(ignored.lines().all(|l| l.starts_with("# ")), "{}", ignored);
+        // the value of an environment variable is never printed
+        assert!(!out.contains("s3cret") && !err.contains("s3cret"), "{}{}", out, err);
+    }
+    // restrictions only (and grants the profile already has): neither
+    e.put(
+        &format!("fp-user/overrides/{}", APP),
+        "[Context]\nshared=!ipc;\nsockets=wayland;\nfilesystems=!host;\n\n\
+         [Session Bus Policy]\norg.freedesktop.FileManager1=talk\norg.gtk.vfs.*=see\n",
+    );
+    let o = e.show();
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(!stdout(&o).contains("# Not applied"), "{}", stdout(&o));
+    assert!(!stderr(&o).contains(" grant "), "{}", stderr(&o));
+    assert!(stderr(&o).contains("restrict"), "{}", stderr(&o));
+    // no override files: the plain keyfile
+    std::fs::remove_file(e.p(&format!("fp-user/overrides/{}", APP))).unwrap();
+    let o = e.show();
+    assert_eq!(stdout(&o), plain);
+    assert!(!stderr(&o).contains(" grant "), "{}", stderr(&o));
+    // a broken file that also grants still aborts, and lists nothing
+    e.put(
+        &format!("fp-user/overrides/{}", APP),
+        "[Context]\nshared=network;\nthis is not a key\n",
+    );
+    let o = e.show();
+    assert_eq!(o.status.code(), Some(125), "{}", stderr(&o));
+    assert!(stdout(&o).is_empty(), "{}", stdout(&o));
+    assert!(!stderr(&o).contains(" grant "), "{}", stderr(&o));
+}
+
+/// The warning names at most ten grants and the number of the others;
+/// `--show-permissions` lists them all. A grant that a broader one of the
+/// launch already gives (`~/` paths under `host`) is not named.
+#[test]
+fn flatpak_override_grants_warning_is_capped() {
+    let e = Env::new("fpgrants-cap");
+    let dirs: Vec<String> = (0..12).map(|i| format!("/srv/d{:02}", i)).collect();
+    e.put(
+        &format!("fp-user/overrides/{}", APP),
+        &format!("[Context]\nfilesystems=~/Notes;{};\n", dirs.join(";")),
+    );
+    let o = e.show();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let (out, err) = (stdout(&o), stderr(&o));
+    let warn: Vec<&str> = err.lines().filter(|l| l.contains(" grant ")).collect();
+    assert_eq!(warn.len(), 1, "{}", err);
+    assert!(warn[0].contains("filesystem /srv/d09 and 2 more;"), "{}", warn[0]);
+    assert!(!warn[0].contains("/srv/d10"), "{}", warn[0]);
+    let ignored = out
+        .split_once(IGNORED_HEADING)
+        .map(|x| x.1)
+        .unwrap_or_else(|| panic!("{}", out));
+    for d in &dirs {
+        assert!(
+            ignored.lines().any(|l| l == format!("#   filesystem {}", d)),
+            "{}: {}",
+            d,
+            ignored
+        );
+    }
+    assert!(!out.contains("~/Notes") && !err.contains("~/Notes"), "{}{}", out, err);
+}
+
+/// A grant the runtime overrides (`runtimeOverrides`) already made is not
+/// one the Flatpak override files ask for.
+#[test]
+fn flatpak_override_grants_are_compared_after_runtime_overrides() {
+    let e = Env::new("fpgrants-rt");
+    e.profile(|v| v["options"]["runtimeOverrides"] = serde_json::json!(true));
+    e.put(
+        &format!("data/flatnix/overrides/{}", APP),
+        "[Context]\nshared=network;\n",
+    );
+    e.put("fp-user/overrides/global", "[Context]\nshared=network;\n");
+    let o = e.show();
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(!stdout(&o).contains("# Not applied"), "{}", stdout(&o));
+    assert!(!stderr(&o).contains(" grant "), "{}", stderr(&o));
+}
+
+/// An override that swaps a conditional grant that is false here for one
+/// that is true is not a restriction: `all` stays off (security-tradeoffs.md
+/// 4.6; context tests restrict_to_never_grants_*), and so does X11 after
+/// `!fallback-x11`.
+#[test]
+fn flatpak_override_cannot_grant_through_a_conditional() {
+    let e = Env::new("fpcond");
+    e.profile(|v| {
+        v["permissions"]["context"]["devices"] = serde_json::json!(["dri", "all", "if:all:!has-input-device"]);
+        v["permissions"]["context"]["sockets"] = serde_json::json!(["wayland", "fallback-x11"]);
+    });
+    let o = e.show();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let plain = stdout(&o);
+    assert!(plain.contains("if:all:!has-input-device"), "{}", plain);
+    for (body, devices, sockets) in [
+        (
+            "[Context]\ndevices=!all;if:all:true;\n",
+            "devices=dri;\n",
+            "sockets=fallback-x11;wayland;\n",
+        ),
+        (
+            "[Context]\ndevices=!all;if:all:has-input-device;\nsockets=!fallback-x11;x11;\n",
+            "devices=dri;\n",
+            "sockets=wayland;\n",
+        ),
+    ] {
+        e.put(&format!("fp-user/overrides/{}", APP), body);
+        let o = e.show();
+        assert!(o.status.success(), "{}", stderr(&o));
+        let all = stdout(&o);
+        // the permissions; the grants named after them are not applied
+        let out = all.split(IGNORED_HEADING).next().unwrap();
+        assert!(
+            !out.contains("if:all:true") && !out.contains("if:all:has-input-device"),
+            "{}",
+            out
+        );
+        assert!(out.contains(devices), "{}: {}", body, out);
+        assert!(out.contains(sockets), "{}: {}", body, out);
+        assert!(stderr(&o).contains("device all"), "{}", stderr(&o));
+    }
+}
+
+/// The X11 policy is applied before the Flatpak overrides too, so that a
+/// restriction narrows the context the policy made, not the X11 grant a
+/// runtime override asked for: `!wayland` must not turn the `x11` that
+/// `wayland-preferred` made a fallback back into an unconditional `x11`
+/// (security-tradeoffs.md 4.6).
+#[test]
+fn flatpak_override_restriction_cannot_undo_the_x11_policy() {
+    let e = Env::new("fpx11policy");
+    e.profile(|v| v["options"]["runtimeOverrides"] = serde_json::json!(true));
+    e.put(&format!("data/flatnix/overrides/{}", APP), "[Context]\nsockets=x11;\n");
+    let o = e.show();
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("sockets=fallback-x11;wayland;\n"), "{}", stdout(&o));
+    e.put(&format!("fp-user/overrides/{}", APP), "[Context]\nsockets=!wayland;\n");
+    let o = e.show();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert!(out.contains("sockets=fallback-x11;\n"), "{}", out);
+    assert!(stderr(&o).contains("socket wayland"), "{}", stderr(&o));
 }
 
 #[test]
@@ -309,4 +558,192 @@ fn app_id_lookup_and_usage_errors() {
         assert_eq!(o.status.code(), Some(125), "{:?}: {}", args, stdout(&o));
     }
     assert!(Path::new(BIN).exists());
+}
+
+#[test]
+fn not_found_names_no_directories_unless_debugging() {
+    let e = Env::new("notfound");
+    let share = e.p("share");
+    let share = share.to_str().unwrap();
+    let o = e.run(&["--show-permissions", "org.example.Missing"]);
+    assert_eq!(o.status.code(), Some(125));
+    assert_eq!(
+        stderr(&o),
+        "flatnix-run: no flatnix app org.example.Missing is installed; list the installed apps with \
+         flatnix-migrate --list, or pass --profile <profile.json>\n"
+    );
+    // any value but empty, 0, false, no or off turns debug output on; it lists
+    // the search path
+    for (v, on) in [
+        ("1", true),
+        ("true", true),
+        ("yes", true),
+        ("0", false),
+        ("", false),
+        ("false", false),
+        ("off", false),
+    ] {
+        let mut c = e.cmd(&["--show-permissions", "org.example.Missing"]);
+        c.env("FLATNIX_DEBUG", v);
+        let o = forking(|| c.output().unwrap());
+        assert_eq!(o.status.code(), Some(125), "{:?}", v);
+        let err = stderr(&o);
+        assert_eq!(
+            err.contains("flatnix-run: debug:"),
+            on,
+            "FLATNIX_DEBUG={:?}: {}",
+            v,
+            err
+        );
+        assert_eq!(
+            err.contains(&format!("no flatnix/org.example.Missing.profile.json in {}:", share)),
+            on,
+            "FLATNIX_DEBUG={:?}: {}",
+            v,
+            err
+        );
+    }
+}
+
+#[test]
+fn help_version_and_usage() {
+    let e = Env::new("help");
+    let o = e.run(&["--help"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let help = stdout(&o);
+    for opt in [
+        "--profile <profile.json>",
+        "--file-forwarding ",
+        "--project <dir> ",
+        "--print-bwrap-args[=lines|json] ",
+        "--with-proxy ",
+        "--show-permissions ",
+        "--file-access <path> ",
+        "--check-profile <profile.json> ",
+        "docs/interfaces.md",
+        "FLATNIX_DEBUG=1",
+        "any value but empty, 0, false, no or off",
+    ] {
+        assert!(help.contains(opt), "--help lacks {:?}:\n{}", opt, help);
+    }
+    assert_eq!(stdout(&e.run(&["-h"])), help);
+    let o = e.run(&["--version"]);
+    assert!(o.status.success());
+    assert_eq!(stdout(&o), format!("flatnix-run {}\n", env!("CARGO_PKG_VERSION")));
+    // --check-profile without a file is a usage error, not a silent 125
+    let o = e.run(&["--check-profile"]);
+    assert_eq!(o.status.code(), Some(125));
+    assert!(
+        stderr(&o).starts_with("flatnix-run: --check-profile needs at least one profile.json\nusage:"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(stdout(&o).is_empty());
+}
+
+#[test]
+fn messages_after_the_profile_name_the_app() {
+    let e = Env::new("tag");
+    e.put(
+        &format!("fp-user/overrides/{}", APP),
+        "[Context]\nshared=!network;ipc:x;\n",
+    );
+    let o = e.show();
+    assert_eq!(o.status.code(), Some(125));
+    assert!(
+        stderr(&o).starts_with(&format!("flatnix-run[{}]: ", APP)),
+        "{}",
+        stderr(&o)
+    );
+    // before a profile is loaded there is no app to name
+    let o = e.run(&["--bogus"]);
+    assert!(
+        stderr(&o).starts_with("flatnix-run: unknown option --bogus"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+#[test]
+fn closed_or_full_stdout_never_aborts() {
+    let e = Env::new("stdout");
+    let prof = e.p("profile.json");
+    let prof = prof.to_str().unwrap();
+    // (arguments, whether stdout is written here: the dry run needs a real
+    // profile, so here it fails before printing and only must not abort)
+    let cases: [(&[&str], bool); 5] = [
+        (&["--help"], true),
+        (&["--version"], true),
+        (&["--show-permissions", "--profile", prof], true),
+        (&["--check-profile", prof], true),
+        (&["--print-bwrap-args=lines", "--profile", prof], false),
+    ];
+    for (args, prints) in cases {
+        let mut c = e.cmd(args);
+        c.stdout(Stdio::from(closed_pipe())).stderr(Stdio::piped());
+        let o = forking(|| c.output().unwrap());
+        assert_no_abort(&format!("{:?} | (closed)", args), &o);
+        if prints {
+            // 128 + SIGPIPE, quietly
+            assert_eq!(o.status.code(), Some(141), "{:?}: {}", args, stderr(&o));
+            assert_eq!(stderr(&o), "", "{:?}", args);
+        }
+        let Some(full) = dev_full() else {
+            continue;
+        };
+        let mut c = e.cmd(args);
+        c.stdout(Stdio::from(full)).stderr(Stdio::piped());
+        let o = forking(|| c.output().unwrap());
+        assert_no_abort(&format!("{:?} > /dev/full", args), &o);
+        if prints {
+            assert_eq!(o.status.code(), Some(1), "{:?}: {}", args, stderr(&o));
+            assert!(stderr(&o).contains(": stdout: "), "{:?}: {}", args, stderr(&o));
+        }
+    }
+    // nor a full stderr
+    if let Some(full) = dev_full() {
+        let mut c = e.cmd(&["--bogus"]);
+        c.stderr(Stdio::from(full));
+        let o = forking(|| c.output().unwrap());
+        assert_eq!(o.status.signal(), None);
+        assert_eq!(o.status.code(), Some(125));
+    }
+}
+
+/// A Flathub-matched app (or one with an explicit appId) whose ID is also
+/// an installed Flatpak's shares that Flatpak's data and permissions
+/// (security-tradeoffs.md 4.5): `--show-permissions` and `--file-access`
+/// say so on stderr, and the keyfile on stdout stays the same.
+#[test]
+fn same_id_as_an_installed_flatpak_is_reported() {
+    let e = Env::new("sameid");
+    let plain = e.show();
+    assert!(plain.status.success(), "{}", stderr(&plain));
+    assert!(!stderr(&plain).contains("Flatpak installed in"), "{}", stderr(&plain));
+    std::fs::create_dir_all(e.p("fp-user/app/org.gnome.TextEditor/current")).unwrap();
+    for method in ["metainfo", "override"] {
+        e.profile(|v| v["match"]["method"] = serde_json::json!(method));
+        let o = e.show();
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert_eq!(o.stdout, plain.stdout, "{}", method);
+        let err = stderr(&o);
+        let fp = e.p("fp-user");
+        assert!(
+            err.contains(&format!(
+                "app ID org.gnome.TextEditor is also the ID of the Flatpak installed in {}",
+                fp.display()
+            )),
+            "{}: {}",
+            method,
+            err
+        );
+        assert!(err.contains("~/.var/app/org.gnome.TextEditor"), "{}", err);
+        assert!(err.contains("$XDG_RUNTIME_DIR/app/org.gnome.TextEditor"), "{}", err);
+        assert!(err.contains("security.flatnix.apps.<name>.appId"), "{}", err);
+        assert_eq!(err.matches("Flatpak installed in").count(), 1, "{}", err);
+        let prof = e.p("profile.json");
+        let o = e.run(&["--profile", prof.to_str().unwrap(), "--file-access", "/usr/share"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert!(stderr(&o).contains("Flatpak installed in"), "{}", stderr(&o));
+    }
 }

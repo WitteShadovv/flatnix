@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Run one NixOS VM test, or one CI group of them, on GitHub Actions
+# (.github/workflows/vm-test.yml) on a pushed branch, and print the run's
+# URL: for debugging a VM test without KVM of one's own (`just ci-vm`).
+#
+#   scripts/ci-vm-dispatch TEST-OR-GROUP [BRANCH]
+#
+# BRANCH defaults to the current one; the run tests what is pushed there,
+# not the working tree. NIXPKGS_BRANCH=26.11 picks the stable release
+# instead of nixos-unstable. Needs gh, logged in with the right to run
+# workflows. GitHub runs a workflow_dispatch workflow only once its file is
+# on the default branch (main); the version of the file on BRANCH is the
+# one that runs.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+groups=tests/vm/ci-groups.json
+target=${1:?usage: $0 TEST-OR-GROUP [BRANCH]}
+branch=${2:-$(git branch --show-current)}
+nixpkgs=${NIXPKGS_BRANCH:-unstable}
+gh=${GH:-gh}
+
+[ -n "$branch" ] || { echo "$0: no branch given, and HEAD is detached" >&2; exit 2; }
+if ! jq -e --arg t "$target" '[.groups[].name, .groups[].tests[]] | index($t)' "$groups" > /dev/null; then
+    echo "$0: '$target' is neither a VM test nor a CI group in $groups" >&2
+    exit 2
+fi
+case "$nixpkgs" in
+    unstable | 26.11) ;;
+    *)
+        echo "$0: NIXPKGS_BRANCH must be unstable or 26.11 (the choices of vm-test.yml)" >&2
+        exit 2
+        ;;
+esac
+command -v "$gh" > /dev/null || { echo "$0: gh (GitHub CLI) is not on PATH" >&2; exit 2; }
+
+since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+out=$("$gh" workflow run vm-test.yml --ref "$branch" -f target="$target" -f nixpkgs="$nixpkgs" 2>&1) || {
+    echo "$out" >&2
+    echo "$0: could not start the workflow (it runs only once vm-test.yml is on main: CONTRIBUTING.md, \"Running a VM test on GitHub\")" >&2
+    exit 1
+}
+url=$(grep -oE 'https://[^ ]+/actions/runs/[0-9]+' <<< "$out" | head -n1 || true)
+# older gh does not print the run: find it, the newest dispatch since then
+for _ in $(seq 15); do
+    [ -z "$url" ] || break
+    sleep 2
+    url=$("$gh" run list --workflow vm-test.yml --branch "$branch" --event workflow_dispatch \
+        --created ">=$since" --limit 1 --json url --jq '.[0].url // empty' 2>/dev/null || true)
+done
+echo "VM test $target, nixpkgs $nixpkgs, branch $branch:"
+echo "${url:-the run did not show up yet: gh run list --workflow vm-test.yml --branch $branch}"

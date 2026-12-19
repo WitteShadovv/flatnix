@@ -16,7 +16,15 @@
 #   * an app that ignores SIGINT (^C in a TUI) keeps the launcher and the
 #     terminal until it exits;
 #   * job control: a stop of the sandbox's process group stops the launcher,
-#     SIGCONT to the launcher resumes the sandbox.
+#     SIGCONT to the launcher resumes the sandbox;
+#   * process groups: an app that runs kill(-1, SIGTERM), kill(0, SIGTERM)
+#     and killpg(own group, SIGKILL) kills only the sandbox (the pid
+#     namespace and the Landlock signal scope each keep all three in; the
+#     sandbox's own process group, checked under job control, also keeps
+#     kill(0) and killpg in): the launcher (its
+#     cleanup removes the instance record) and the `sh -c` that started it
+#     survive and get the app's death status (137), and a host process in
+#     the launcher's own process group lives on.
 {
   pkgs,
   flatnixModule,
@@ -134,12 +142,23 @@ in
 
           with subtest("timeout terminates the app"):
               mark = "vmproc-timeout"
-              # output to a file: a leftover app would keep a pipe open
-              rc = alice(f"timeout 5 {BIN} wait {mark} >/tmp/{mark}.out 2>&1; echo rc=$?")
-              out = sh(f"cat /tmp/{mark}.out") + rc
+              # timeout(1) with a limit the test never reaches, started as
+              # start_bg starts the launcher; once the app is ready, SIGALRM to
+              # timeout is its own expiry (coreutils: it sends SIGTERM to its
+              # child and exits 124), whatever the sandbox's start-up time.
+              # Output to a file: a leftover app would keep a pipe open.
+              out_ = f"/tmp/{mark}"
+              alice(f"rm -f {out_}.out {out_}.rc {out_}.sh; setsid -f sh -c "
+                    f"'echo $$ >{out_}.sh; timeout 600 {BIN} wait {mark} >{out_}.out 2>&1 </dev/null; echo $? >{out_}.rc' "
+                    "</dev/null >/dev/null 2>&1")
+              machine.wait_until_succeeds(f"grep -q READY {out_}.out", timeout=60)
+              tpid = launcher_of(f"{out_}.sh")
+              soft(sh(f"ps -o comm= -p {tpid}").strip() == "timeout", f"timeout: pid {tpid} is not timeout(1)")
+              sh(f"kill -ALRM {tpid}")
+              rc, out = finish(mark)
               soft("READY" in out, f"timeout: app did not start: {out!r}")
               soft("GOT SIGTERM" in out, f"timeout: SIGTERM did not reach the app: {out!r}")
-              soft("rc=124" in out, f"timeout: {out!r}")
+              soft(rc == 124, f"timeout: exit {rc}, want 124: {out!r}")
               soft(gone(mark), "timeout: the app outlives `timeout`")
 
           with subtest("a terminal app keeps its controlling terminal"):
@@ -204,6 +223,35 @@ in
               rc, out = finish(mark)
               soft("GOT SIGTERM" in out and rc == 115, f"stop: {rc} {out!r}")
               soft(gone(mark), "stop: leftover processes")
+
+          with subtest("kill(-1), kill(0) and killpg in the sandbox reach only the sandbox"):
+              mark = "vmproc-killgrp"
+              out = f"/tmp/{mark}"
+              # a sibling in the launcher's process group: `sh -c` has no job
+              # control, so the launcher, the shell and the sleeper share it
+              alice(f"rm -f {out}.out {out}.rc {out}.sh {out}.sib; setsid -f sh -c "
+                    f"'echo $$ >{out}.sh; sleep 3017 </dev/null >/dev/null 2>&1 & echo $! >{out}.sib; "
+                    f"{BIN} killgrp {mark} >{out}.out 2>&1 </dev/null; echo $? >{out}.rc' </dev/null >/dev/null 2>&1")
+              try:
+                  machine.wait_until_succeeds(f"test -s {out}.rc", timeout=60)
+                  rc = int(sh(f"cat {out}.rc"))
+              except Exception:
+                  rc = -1
+              txt = sh(f"cat {out}.out || true")
+              machine.log(f"killgrp: rc={rc} {txt!r}")
+              # the shell ran on after the launcher returned, with the app's
+              # status: the app died of SIGKILL (128 + 9)
+              soft(rc == 137, f"killgrp: the starting shell did not get the app's status: rc={rc} {txt!r}")
+              sib = sh(f"cat {out}.sib").strip()
+              soft(machine.execute(f"kill -0 {sib}")[0] == 0, "killgrp: a host process in the launcher's group was killed")
+              m = re.search(r"IID (\d+)", txt)
+              soft(m is not None, f"killgrp: no instance id: {txt!r}")
+              if m is not None:
+                  # the launcher's own cleanup ran: it was not killed with the app
+                  soft(machine.execute(f"test -e {RUNTIME}/.flatnix/instances/{m.group(1)}.json")[0] != 0,
+                       "killgrp: the instance record is left (the launcher died with the app)")
+              machine.execute(f"kill {sib}")
+              soft(gone(mark), "killgrp: leftover processes")
 
           check(failures == [], "process handling:\n  " + "\n  ".join(failures))
     '';

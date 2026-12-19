@@ -247,4 +247,206 @@ mod tests {
         let fd = pidfd_open(unsafe { libc::getpid() }).unwrap();
         assert!(pidfd_alive(&fd));
     }
+
+    fn tmp(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("flatnix-sys-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn errno(r: io::Result<OwnedFd>) -> i32 {
+        r.err().and_then(|e| e.raw_os_error()).unwrap_or(0)
+    }
+
+    fn dirfd(p: &std::path::Path) -> OwnedFd {
+        crate::util::open_fd(
+            p.to_str().unwrap(),
+            libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            0,
+        )
+        .unwrap()
+    }
+
+    /// RESOLVE_BENEATH_NOLINKS: no symlink (ELOOP), no escape (EXDEV),
+    /// plain names below the directory resolve.
+    #[test]
+    fn beneath_nolinks() {
+        assert_ne!(RESOLVE_BENEATH_NOLINKS & libc::RESOLVE_BENEATH, 0);
+        assert_ne!(RESOLVE_BENEATH_NOLINKS & libc::RESOLVE_NO_SYMLINKS, 0);
+        assert_ne!(RESOLVE_BENEATH_NOLINKS & libc::RESOLVE_NO_MAGICLINKS, 0);
+        let d = tmp("beneath");
+        std::fs::create_dir_all(d.join("dir/sub")).unwrap();
+        std::fs::write(d.join("x"), b"x").unwrap();
+        std::os::unix::fs::symlink("/etc", d.join("dir/l")).unwrap();
+        std::os::unix::fs::symlink("sub", d.join("dir/rel")).unwrap();
+        let fd = dirfd(&d.join("dir"));
+        let at = |p: &str| openat2(fd.as_raw_fd(), p, libc::O_PATH, RESOLVE_BENEATH_NOLINKS);
+        assert_eq!(errno(at("l/passwd")), libc::ELOOP);
+        assert_eq!(errno(at("rel")), libc::ELOOP);
+        assert_eq!(errno(at("../x")), libc::EXDEV);
+        assert_eq!(errno(at("/etc")), libc::EXDEV);
+        assert_eq!(errno(at("/proc/self/root")), libc::EXDEV);
+        assert!(at("sub").is_ok());
+        assert!(at("sub/../sub").is_ok());
+        // magic links are not followed even below the directory
+        let proc = dirfd(std::path::Path::new("/proc/self"));
+        assert_eq!(
+            errno(openat2(proc.as_raw_fd(), "root", libc::O_PATH, RESOLVE_BENEATH_NOLINKS)),
+            libc::ELOOP
+        );
+        assert_eq!(
+            errno(openat2(proc.as_raw_fd(), "root", libc::O_PATH, RESOLVE_CONFINED)),
+            libc::ELOOP
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Every fd openat2 returns is close-on-exec, whatever the caller's
+    /// flags.
+    #[test]
+    fn openat2_fds_are_cloexec() {
+        let d = tmp("cloexec");
+        std::fs::write(d.join("f"), b"x").unwrap();
+        let fd = dirfd(&d);
+        for (p, fl) in [
+            ("f", libc::O_RDONLY),
+            ("f", libc::O_PATH),
+            (".", libc::O_RDONLY | libc::O_DIRECTORY),
+            ("f", libc::O_RDONLY | libc::O_CLOEXEC),
+        ] {
+            let o = openat2(fd.as_raw_fd(), p, fl, RESOLVE_BENEATH_NOLINKS).unwrap();
+            // SAFETY: plain fcntl query.
+            let fdfl = unsafe { libc::fcntl(o.as_raw_fd(), libc::F_GETFD) };
+            assert_eq!(fdfl & libc::FD_CLOEXEC, libc::FD_CLOEXEC, "{} {:#x}", p, fl);
+            assert!(!fd_is_inherited(o.as_raw_fd()));
+        }
+        // a path with a NUL is EINVAL, not a truncated lookup
+        assert_eq!(
+            errno(openat2(fd.as_raw_fd(), "f\0x", libc::O_RDONLY, RESOLVE_BENEATH_NOLINKS)),
+            libc::EINVAL
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A child that exited and was reaped is no longer alive through its
+    /// pidfd.
+    #[test]
+    fn pidfd_of_a_reaped_child_is_dead() {
+        // SAFETY: the child only calls _exit.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            // SAFETY: async-signal-safe exit in the forked child.
+            unsafe { libc::_exit(0) };
+        }
+        let fd = pidfd_open(pid).unwrap();
+        let mut status = 0;
+        // SAFETY: our child.
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert!(!pidfd_alive(&fd));
+        // and a reaped pid cannot be opened again
+        assert_eq!(errno(pidfd_open(pid)), libc::ESRCH);
+    }
+
+    /// The first read-only mount of this process's mount namespace (from
+    /// mountinfo's per-mount options), if any.
+    fn some_readonly_mount() -> Option<String> {
+        let mi = std::fs::read("/proc/self/mountinfo").ok()?;
+        let mounts = crate::spawn::expose::parse_mountinfo(&mi).ok()?;
+        let lines: Vec<&[u8]> = mi.split(|b| *b == b'\n').filter(|l| !l.is_empty()).collect();
+        lines.iter().zip(mounts).find_map(|(l, m)| {
+            let opts = l.split(|b| *b == b' ').nth(5)?;
+            let ro = opts.split(|b| *b == b',').any(|o| o == b"ro");
+            (ro && std::fs::metadata(&m).is_ok()).then_some(m)
+        })
+    }
+
+    #[test]
+    fn readonly_mounts() {
+        let d = tmp("rw");
+        let fd = dirfd(&d);
+        assert!(!fd_on_readonly_mount(fd.as_raw_fd()).unwrap());
+        let cands: Vec<String> = ["/nix/store", "/proc/sys"]
+            .iter()
+            .map(|s| s.to_string())
+            .chain(some_readonly_mount())
+            .collect();
+        let mut seen = false;
+        for p in cands {
+            let Ok(fd) = crate::util::open_fd(&p, libc::O_PATH | libc::O_CLOEXEC, 0) else {
+                continue;
+            };
+            // SAFETY: zeroed statvfs is a valid out-parameter.
+            let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+            // SAFETY: valid path.
+            let c = crate::util::cstr(&p).unwrap();
+            assert_eq!(unsafe { libc::statvfs(c.as_ptr(), &mut st) }, 0);
+            let ro = st.f_flag & libc::ST_RDONLY != 0;
+            assert_eq!(fd_on_readonly_mount(fd.as_raw_fd()).unwrap(), ro, "{}", p);
+            seen |= ro;
+        }
+        if !seen {
+            eprintln!("no read-only mount here; the read-only half is skipped");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn inherited_fds_and_flags() {
+        let mut p = [0; 2];
+        // SAFETY: valid array; plain pipe without O_CLOEXEC.
+        assert_eq!(unsafe { libc::pipe(p.as_mut_ptr()) }, 0);
+        assert!(fd_is_open(p[0]) && fd_is_inherited(p[0]));
+        assert!(inherited_fds().contains(&p[0]));
+        let c = dup_cloexec(p[0]).unwrap();
+        assert!(fd_is_open(c.as_raw_fd()) && !fd_is_inherited(c.as_raw_fd()));
+        assert!(c.as_raw_fd() >= 3);
+        assert!(!inherited_fds().contains(&c.as_raw_fd()));
+        assert_eq!(fd_status_flags(p[1]).unwrap() & libc::O_ACCMODE, libc::O_WRONLY);
+        close(p[0]);
+        close(p[1]);
+        // (a closed number may be reused by another test thread at once)
+        assert!(!fd_is_open(-1) && !fd_is_inherited(-1));
+        assert!(fd_status_flags(-1).is_err());
+    }
+
+    /// is_locked sees a lock held through another open file description
+    /// (an OFD lock here; flatpak's `.ref` lock is another process's), and
+    /// nothing when the file is unlocked or the lock is released.
+    #[test]
+    fn locks() {
+        let d = tmp("lock");
+        std::fs::write(d.join(".ref"), b"").unwrap();
+        let probe = std::fs::File::open(d.join(".ref")).unwrap();
+        assert!(!is_locked(probe.as_raw_fd()));
+        let holder = std::fs::File::open(d.join(".ref")).unwrap();
+        // SAFETY: zeroed flock is valid; fields set below.
+        let mut l: libc::flock = unsafe { std::mem::zeroed() };
+        l.l_type = libc::F_RDLCK as i16;
+        l.l_whence = libc::SEEK_SET as i16;
+        // SAFETY: valid fd and pointer.
+        assert_eq!(unsafe { libc::fcntl(holder.as_raw_fd(), libc::F_OFD_SETLK, &l) }, 0);
+        assert!(is_locked(probe.as_raw_fd()));
+        // explicitly: a forked child of another test may share `holder`
+        l.l_type = libc::F_UNLCK as i16;
+        // SAFETY: valid fd and pointer.
+        assert_eq!(unsafe { libc::fcntl(holder.as_raw_fd(), libc::F_OFD_SETLK, &l) }, 0);
+        drop(holder);
+        assert!(!is_locked(probe.as_raw_fd()));
+        // not a file: no lock can be tested
+        assert!(!is_locked(-1));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn bounded_reads() {
+        let fd = crate::util::sealed_memfd("t", &[7u8; 10000]).unwrap();
+        assert_eq!(pread_bounded(fd.as_raw_fd(), 10000).unwrap().len(), 10000);
+        assert!(pread_bounded(fd.as_raw_fd(), 9999).is_err());
+        assert_eq!(read_bounded(fd.as_raw_fd(), 10000).unwrap().len(), 10000);
+        // read_bounded moved the offset to the end; pread did not care
+        assert_eq!(read_bounded(fd.as_raw_fd(), 0).unwrap().len(), 0);
+        assert_eq!(pread_bounded(fd.as_raw_fd(), 10000).unwrap().len(), 10000);
+    }
 }

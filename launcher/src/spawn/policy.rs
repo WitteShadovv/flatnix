@@ -215,6 +215,9 @@ mod tests {
             s ^= s << 17;
             s
         };
+        // every dimension is granted for some inputs: the property is not
+        // vacuously true of an always-empty result
+        let mut nonempty = [false; 4];
         for _ in 0..5000 {
             let caller = Grants {
                 shares: (rnd() as u32) & 0b11,
@@ -234,10 +237,15 @@ mod tests {
                 "--unshare=network"
             });
             let g = sandbox_grants(&req(&extra), &caller);
+            nonempty[0] |= g.shares != 0;
+            nonempty[1] |= g.sockets != 0;
+            nonempty[2] |= g.devices != 0;
+            nonempty[3] |= g.features != 0;
             assert!(narrower(&g, &caller), "{:?} not within {:?}", g, caller);
             let cf = seccomp_filter_name(caller.features);
             assert!(seccomp_subset(&sub_seccomp(&g), &cf), "{} vs {}", sub_seccomp(&g), cf);
         }
+        assert_eq!(nonempty, [true; 4]);
     }
 
     #[test]
@@ -257,5 +265,159 @@ mod tests {
         assert!(seccomp_subset("multiarch", "devel-multiarch"));
         assert!(!seccomp_subset("multiarch", "devel"));
         assert!(!seccomp_subset("multiarch", "base"));
+    }
+
+    fn g(shares: u32, sockets: u32, devices: u32, features: u32) -> Grants {
+        Grants {
+            shares,
+            sockets,
+            devices,
+            features,
+        }
+    }
+
+    /// The I9 oracle itself: one extra bit in any single dimension is not a
+    /// subset (so a property test built on it cannot pass vacuously).
+    #[test]
+    fn subset_of_fails_per_dimension() {
+        let caller = g(SHARED_NETWORK, SOCKET_WAYLAND, DEVICE_DRI, FEATURE_MULTIARCH);
+        assert!(caller.subset_of(&caller));
+        assert!(Grants::default().subset_of(&caller));
+        for extra in [
+            g(SHARED_IPC, 0, 0, 0),
+            g(0, SOCKET_X11, 0, 0),
+            g(0, 0, DEVICE_KVM, 0),
+            g(0, 0, 0, FEATURE_DEVEL),
+        ] {
+            let sub = g(
+                caller.shares | extra.shares,
+                caller.sockets | extra.sockets,
+                caller.devices | extra.devices,
+                caller.features | extra.features,
+            );
+            assert!(!sub.subset_of(&caller), "{:?}", extra);
+            assert!(!narrower(&sub, &caller), "{:?}", extra);
+            // the extra bit alone is not a subset either
+            assert!(!extra.subset_of(&caller), "{:?}", extra);
+        }
+    }
+
+    /// A named device is within a caller's `all`, never within another
+    /// named device; `shm` is not part of `all` and follows the caller's.
+    #[test]
+    fn narrower_devices() {
+        let dev = |d: u32| g(0, 0, d, 0);
+        assert!(!narrower(&dev(DEVICE_KVM), &dev(DEVICE_DRI)));
+        assert!(narrower(&dev(DEVICE_KVM), &dev(DEVICE_ALL)));
+        assert!(narrower(
+            &dev(DEVICE_DRI | DEVICE_INPUT | DEVICE_USB | DEVICE_KVM | DEVICE_ALL),
+            &dev(DEVICE_ALL)
+        ));
+        assert!(!narrower(&dev(DEVICE_SHM), &dev(DEVICE_ALL)));
+        assert!(narrower(&dev(DEVICE_SHM), &dev(DEVICE_ALL | DEVICE_SHM)));
+        assert!(!narrower(&dev(DEVICE_ALL), &dev(DEVICE_DRI)));
+        // `all` widens devices only, not the other dimensions
+        assert!(!narrower(&g(SHARED_NETWORK, 0, 0, 0), &dev(DEVICE_ALL)));
+        assert!(!narrower(&g(0, SOCKET_X11, 0, 0), &dev(DEVICE_ALL)));
+        assert!(!narrower(&g(0, 0, 0, FEATURE_MULTIARCH), &dev(DEVICE_ALL)));
+    }
+
+    /// What is permitted is actually granted (each grant needs the request
+    /// and the caller).
+    #[test]
+    fn permitted_grants_are_given() {
+        let table: &[(&[&str], Grants, Grants)] = &[
+            (
+                &["--share=network"],
+                g(SHARED_NETWORK, 0, 0, 0),
+                g(SHARED_NETWORK, 0, 0, 0),
+            ),
+            (&["--unshare=network"], g(SHARED_NETWORK, 0, 0, 0), g(0, 0, 0, 0)),
+            (
+                &["--unshare=network", "--socket=wayland"],
+                g(0, SOCKET_WAYLAND, 0, 0),
+                g(0, SOCKET_WAYLAND, 0, 0),
+            ),
+            (
+                &["--unshare=network", "--socket=fallback-x11"],
+                g(0, SOCKET_X11, 0, 0),
+                g(0, SOCKET_X11, 0, 0),
+            ),
+            (
+                &["--unshare=network", "--socket=x11"],
+                g(0, SOCKET_X11, 0, 0),
+                g(0, SOCKET_X11, 0, 0),
+            ),
+            (
+                &["--unshare=network", "--socket=pulseaudio"],
+                g(0, SOCKET_PULSEAUDIO, 0, 0),
+                g(0, SOCKET_PULSEAUDIO, 0, 0),
+            ),
+            (
+                &["--unshare=network", "--socket=x11", "--share=ipc"],
+                g(SHARED_IPC, SOCKET_X11, 0, 0),
+                g(SHARED_IPC, SOCKET_X11, 0, 0),
+            ),
+            (
+                &["--unshare=network", "--device=kvm"],
+                g(0, 0, DEVICE_ALL, 0),
+                g(0, 0, DEVICE_KVM, 0),
+            ),
+            (
+                &["--unshare=network", "--device=dri", "--device=input", "--device=usb"],
+                g(0, 0, DEVICE_DRI | DEVICE_INPUT | DEVICE_USB, 0),
+                g(0, 0, DEVICE_DRI | DEVICE_INPUT | DEVICE_USB, 0),
+            ),
+            (
+                &["--unshare=network", "--device=all", "--device=shm"],
+                g(0, 0, DEVICE_ALL | DEVICE_SHM, 0),
+                g(0, 0, DEVICE_ALL | DEVICE_SHM, 0),
+            ),
+            (
+                &["--unshare=network", "--device=shm"],
+                g(0, 0, DEVICE_ALL, 0),
+                g(0, 0, 0, 0),
+            ),
+            (
+                &["--unshare=network", "--device=kvm"],
+                g(0, 0, DEVICE_DRI, 0),
+                g(0, 0, 0, 0),
+            ),
+            (
+                &["--unshare=network"],
+                g(0, 0, 0, FEATURE_MULTIARCH | FEATURE_DEVEL),
+                g(0, 0, 0, FEATURE_MULTIARCH),
+            ),
+            (
+                &[
+                    "--share=network",
+                    "--socket=wayland",
+                    "--socket=x11",
+                    "--socket=pulseaudio",
+                    "--device=dri",
+                ],
+                g(
+                    SHARED_NETWORK,
+                    SOCKET_WAYLAND | SOCKET_X11 | SOCKET_PULSEAUDIO,
+                    DEVICE_DRI,
+                    0,
+                ),
+                g(
+                    SHARED_NETWORK,
+                    SOCKET_WAYLAND | SOCKET_X11 | SOCKET_PULSEAUDIO,
+                    DEVICE_DRI,
+                    0,
+                ),
+            ),
+        ];
+        for (extra, caller, want) in table {
+            assert_eq!(
+                sandbox_grants(&req(extra), caller),
+                *want,
+                "{:?} from {:?}",
+                extra,
+                caller
+            );
+        }
     }
 }

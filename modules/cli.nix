@@ -5,15 +5,19 @@
 # from the entry's options; nothing here knows any tool.
 {
   lib,
-  pkgs,
   cli, # security.flatnix.cli
   defaultShell ? null, # security.flatnix.cliShell.default
   glue, # ./wrap.nix
   nixPackage,
-  # NixOS: nix.settings.trusted-users; null (Home Manager) = unknown
+  # NixOS: the trusted users of nix.settings and nix.extraOptions; null
+  # (Home Manager) = unknown
   trustedUsers ? null,
-  # NixOS: nix.settings.sandbox; null (Home Manager) = unknown
+  # NixOS: the sandbox setting of nix.settings and nix.extraOptions; null
+  # (Home Manager) = unknown
   nixSandbox ? null,
+  # NixOS: what of the Nix configuration was not inspected (the include
+  # lines of nix.extraOptions)
+  nixConfigUninspected ? [ ],
 }:
 let
   entries = lib.filterAttrs (_: e: e.enable) cli;
@@ -41,6 +45,7 @@ let
         inheritPath
         nixStore
         allowNixDaemon
+        nixDaemonTrust
         allowSshAgent
         allowUserNamespaces
         permissions
@@ -57,10 +62,16 @@ let
       }) e.binds;
       inherit (glue.wrapCfg) hostClosures tools;
       options = {
-        inherit (glue.wrapCfg.options) systemdScope landlock;
+        inherit (glue.wrapCfg.options) systemdScope;
+        landlock = landlockOf e;
+        # the entry's value over the global hardening.ioUring
+        ioUring = if e.ioUring != null then e.ioUring else glue.wrapCfg.options.ioUring;
       };
     }
   ) (lib.filterAttrs (n: _: validName n) entries);
+
+  # cli.<name>.landlock, else security.flatnix.landlock
+  landlockOf = e: if e.landlock == null then glue.wrapCfg.options.landlock else e.landlock;
 
   shell = glue.flatnixLib.mkCliShell {
     entries = wrapped;
@@ -74,6 +85,10 @@ let
     e: lib.subtractLists (e.protectHostExecuted ++ e.projectReadOnly) hostExecutedDefault;
 
   daemonEntries = lib.attrNames (lib.filterAttrs (_: e: e.allowNixDaemon) entries);
+  # with the user's own trust (the others go through the untrusted proxy)
+  inheritEntries = lib.attrNames (
+    lib.filterAttrs (_: e: e.allowNixDaemon && e.nixDaemonTrust == "inherit") entries
+  );
   offlineDaemon = lib.attrNames (lib.filterAttrs (_: e: e.allowNixDaemon && !e.network) entries);
   nonRootTrusted = if trustedUsers == null then [ ] else lib.filter (u: u != "root") trustedUsers;
 
@@ -81,9 +96,18 @@ let
     n: e:
     lib.optional e.network "network"
     ++ lib.optional e.portals "portals"
-    ++ lib.optional e.allowSshAgent "ssh-agent"
-    ++ lib.optional e.allowNixDaemon "CHECK: nix-daemon"
+    ++ lib.optional e.allowNixDaemon (
+      if e.nixDaemonTrust == "inherit" then
+        "CHECK: nix-daemon with your own Nix trust"
+      else
+        # the build keeps the direct socket when the entry's Nix cannot
+        # run the untrusted proxy (docs/cli-sandbox.md 5.9)
+        "CHECK: nix-daemon (untrusted client if Nix supports it)"
+    )
     ++ lib.optional e.allowUserNamespaces "CHECK: user namespaces"
+    ++ lib.optional (
+      (if e.ioUring != null then e.ioUring else glue.wrapCfg.options.ioUring) == "deny"
+    ) "NOTE: io_uring denied"
     ++ lib.optional (e.nixStore == "all" || e.allowNixDaemon) "CHECK: whole /nix/store"
     ++ lib.optional (
       unprotectedOf e != [ ]
@@ -105,25 +129,35 @@ let
 
   packageOf = e: if e.package == null then "(shell only)" else e.package.name or "?";
 
-  reportTxt = pkgs.writeText "flatnix-cli-report.txt" (
-    lib.concatMapStrings (
+  # The grants known here, then the CHECKs that the builder (lib/mkprofile
+  # wrapcli.py report_checks) gives for the grants the profile gets (the
+  # options and permissions merged: ssh-agent, the network with landlock =
+  # "off") and, through the generic classifiers of the GUI report
+  # (context.py), for the entry's permissions and binds.
+  reportDrv = glue.flatnixLib.cliReport (
+    map (
       n:
       let
         e = entries.${n};
       in
-      "org.flatnix.cli.${n}  ${packageOf e}  ${lib.concatStringsSep ", " (grantsOf n e)}\n"
-    ) (builtins.attrNames entries)
-  );
-  reportJson = pkgs.writeText "flatnix-cli-report.json" (
-    builtins.toJSON {
-      schemaVersion = 1;
-      cli = lib.mapAttrsToList (n: e: {
+      {
         name = n;
         appId = "org.flatnix.cli.${n}";
         package = packageOf e;
         grants = grantsOf n e;
-      }) entries;
-    }
+        spec = {
+          name = n;
+          inherit (e)
+            permissions
+            network
+            allowSshAgent
+            allowUserNamespaces
+            ;
+          options.landlock = landlockOf e;
+          cli.binds = map (b: { inherit (b) src mode; }) e.binds;
+        };
+      }
+    ) (builtins.attrNames entries)
   );
 in
 {
@@ -132,21 +166,12 @@ in
   inherit wrapped shell;
 
   # The entries and their grants, one line each (CHECK lines need a look).
-  report = reportTxt;
+  report = reportDrv.txt;
   # The same as a section of the main report (report.txt, report.json;
   # docs/cli-sandbox.md 6.1): [ ] without entries.
   reportSections = lib.optional (entries != { }) {
     label = "cli sandboxes (security.flatnix.cli)";
-    report = pkgs.linkFarm "flatnix-cli-report" [
-      {
-        name = "report.txt";
-        path = reportTxt;
-      }
-      {
-        name = "report.json";
-        path = reportJson;
-      }
-    ];
+    report = reportDrv;
   };
 
   assertions =
@@ -190,11 +215,21 @@ in
       __noChroot), i.e. run code as a build user that reads world-readable host
       files and reaches host sockets. Set nix.settings.sandbox = true.
     ''
-    ++ lib.optional (daemonEntries != [ ] && (trustedUsers == null || nonRootTrusted != [ ])) ''
-      security.flatnix.cli: with allowNixDaemon, a user listed in
-      nix.settings.trusted-users${
-        lib.optionalString (nonRootTrusted != [ ]) " (here: ${lib.concatStringsSep ", " nonRootTrusted})"
-      } gives the tool root-equivalent access (a trusted client can turn off the build
-      sandbox and add substituters). Run such tools as a user that is not trusted.
+    ++ lib.optional (inheritEntries != [ ] && nonRootTrusted != [ ]) ''
+      security.flatnix.cli: ${lib.concatStringsSep ", " inheritEntries} use the Nix daemon
+      with nixDaemonTrust = "inherit": a user in trusted-users
+      (here: ${lib.concatStringsSep ", " nonRootTrusted}) gives the tool root-equivalent
+      access (a trusted client can turn off the build sandbox and add substituters).
+      Keep the default nixDaemonTrust = "untrusted", or run such tools as a user that
+      is not trusted.
+    ''
+    ++ lib.optional (daemonEntries != [ ] && nixConfigUninspected != [ ]) ''
+      security.flatnix.cli: ${lib.concatStringsSep ", " daemonEntries} can use the Nix
+      daemon, and nix.extraOptions includes other files (${lib.concatStringsSep ", " nixConfigUninspected}),
+      which are not inspected for trusted-users and sandbox. A sandbox setting there
+      applies to every entry: check it yourself. trusted-users matters only where the
+      tool reaches the host's socket directly (nixDaemonTrust = "inherit", or a Nix
+      that cannot run the untrusted proxy); there the launcher asks the daemon at
+      each launch whether the tool is a trusted client and warns if it is.
     '';
 }

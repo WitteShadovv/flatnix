@@ -224,6 +224,38 @@ class T(unittest.TestCase):
             any(m.startswith("/dev/<gpu-") and m.endswith(" exists") for m in more), more
         )
 
+    def test_allow_rules_are_narrow(self):
+        """--allow (parity-allow.json): a rule explains only the item it
+        names and, for a listing, only the members it lists."""
+        here = os.path.dirname(os.path.abspath(__file__))
+        rules = compare.load_allow(os.path.join(here, "parity-allow.json"))
+        d = {
+            "more": [
+                ("filesystem", "/etc entries", "+ [zoneinfo]"),
+                ("filesystem", "/var/run entries", "+ [flatnix]"),
+                ("filesystem", "/run entries", "+ [flatnix, opengl-driver, user]"),
+                ("filesystem", "/etc entries", "+ [a, b, c, d, e, f, g, h, i, j, k, l, ... (+1)]"),
+                ("filesystem", "/nix/store entries_count", "38 -> 578"),
+                ("filesystem", "/nix/store writable", "false -> true"),
+                ("sockets", "system_bus", "false -> true"),
+            ],
+            "less": [],
+            "neutral": [],
+        }
+        d = compare.apply_allow(d, rules)
+        self.assertEqual(
+            [(c, i) for c, i, _ in d["explained"]],
+            [
+                ("filesystem", "/etc entries"),
+                ("filesystem", "/var/run entries"),
+                ("filesystem", "/nix/store entries_count"),
+            ],
+        )
+        self.assertEqual(
+            [i for _, i, _ in d["more"]],
+            ["/run entries", "/etc entries", "/nix/store writable", "system_bus"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

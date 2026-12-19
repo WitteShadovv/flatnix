@@ -308,4 +308,42 @@ mod tests {
             .collect();
         assert_eq!(keep2.len(), 2);
     }
+
+    /// The cookie filter keeps only the entries for the display being
+    /// passed: a cookie of another family, address or display number never
+    /// reaches the sandbox.
+    #[test]
+    fn xauth_filter_family_and_address() {
+        let cookie = |family: u16, address: &[u8], number: &[u8]| Xauth {
+            family,
+            address: address.to_vec(),
+            number: number.to_vec(),
+            name: b"MIT-MAGIC-COOKIE-1".to_vec(),
+            data: vec![7; 16],
+        };
+        const FAMILY_INTERNET: u16 = 0;
+        let local = |x: &Xauth, xlh: Option<&str>| should_propagate(x, FAMILY_LOCAL, None, "myhost", "0", xlh);
+        // a FamilyInternet cookie for a local display
+        assert!(!local(&cookie(FAMILY_INTERNET, b"myhost", b"0"), None));
+        assert!(!local(&cookie(FAMILY_INTERNET6, b"myhost", b"0"), None));
+        // a local cookie of another host, unless XAUTHLOCALHOSTNAME names it
+        assert!(!local(&cookie(FAMILY_LOCAL, b"otherhost", b"0"), None));
+        assert!(!local(&cookie(FAMILY_LOCAL, b"otherhost", b"0"), Some("thirdhost")));
+        assert!(local(&cookie(FAMILY_LOCAL, b"otherhost", b"0"), Some("otherhost")));
+        assert!(local(&cookie(FAMILY_LOCAL, b"myhost", b"0"), None));
+        // FamilyWild matches any address; the number still has to match
+        assert!(local(&cookie(FAMILY_WILD, b"anything", b"0"), None));
+        assert!(local(&cookie(FAMILY_WILD, b"", b""), None));
+        assert!(!local(&cookie(FAMILY_WILD, b"anything", b"1"), None));
+        // remote displays: the address must be the display's host
+        let remote = |x: &Xauth, host: &str| should_propagate(x, FAMILY_INTERNET6, Some(host), "myhost", "0", None);
+        assert!(remote(&cookie(FAMILY_INTERNET6, b"::1", b"0"), "::1"));
+        assert!(!remote(&cookie(FAMILY_INTERNET6, b"::2", b"0"), "::1"));
+        assert!(!remote(&cookie(FAMILY_LOCAL, b"myhost", b"0"), "::1"));
+        // a wildcard display (host:0) takes the cookie of any family whose
+        // address is the host
+        let wild = |x: &Xauth| should_propagate(x, FAMILY_WILD, Some("h"), "myhost", "0", None);
+        assert!(wild(&cookie(FAMILY_INTERNET, b"h", b"0")));
+        assert!(!wild(&cookie(FAMILY_INTERNET, b"other", b"0")));
+    }
 }

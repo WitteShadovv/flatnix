@@ -112,7 +112,8 @@ fn test_env(c: &mut Command, cfg: &str) {
         .env("XDG_DATA_HOME", d.join("home/.local/share"))
         .env("XDG_CONFIG_DIRS", d.join("etc-xdg"))
         .env("FLATPAK_USER_DIR", d.join("home/.local/share/flatpak"))
-        .env("FLATPAK_SYSTEM_DIR", d.join("var-lib-flatpak"));
+        .env("FLATPAK_SYSTEM_DIR", d.join("var-lib-flatpak"))
+        .env("XDG_RUNTIME_DIR", d);
 }
 
 fn shim(cfg: &str, args: &[&str]) -> std::process::Output {
@@ -729,4 +730,236 @@ fn an_installed_flatpak_of_the_same_id_is_run_by_the_real_flatpak() {
     let o = shim(&cfg, &["run", "org.example.App"]);
     assert!(o.status.success(), "{:?}", o);
     assert!(lines(&d.0.join("flatnix-run.argv")).is_some());
+}
+
+/// `flatpak info` of a flatnix app is answered by the shim, with the
+/// permissions a launch would apply (run/info.rs), whether or not there is
+/// a real flatpak; every other `info` reaches the real flatpak. Nothing is
+/// started either way.
+#[test]
+fn info_of_a_flatnix_app_is_answered_here() {
+    if !have_sh() {
+        return;
+    }
+    let d = tmp("info");
+    let real = stub(&d.0, "flatpak");
+    let (cfg, prof) = setup(&d.0, Some(&real), "dispatch");
+    let home = d.0.join("home");
+    for args in [
+        &["info", "--show-permissions", "org.example.App"][..],
+        &["info", "-M", "org.example.App"],
+        &["--verbose", "info", "--user", "-M", "org.example.App", "stable"],
+    ] {
+        let o = shim(&cfg, args);
+        assert!(o.status.success(), "{:?}: {:?}", args, o);
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(out.starts_with("[Context]\n"), "{:?}: {}", args, out);
+        assert!(out.contains("\nsockets=fallback-x11;wayland;\n"), "{:?}: {}", args, out);
+    }
+    let app_dir = format!("{}/.var/app/org.example.App", home.display());
+    let o = shim(
+        &cfg,
+        &["info", &format!("--file-access={}", app_dir), "org.example.App"],
+    );
+    assert!(o.status.success(), "{:?}", o);
+    assert_eq!(o.stdout, b"read-write\n");
+    // the same answers as flatnix-run's
+    for (path, show) in [("/etc/shadow", false), ("/usr/share", true), (app_dir.as_str(), true)] {
+        let mut args = vec!["info", "--file-access", path];
+        let mut run_args = vec!["--file-access", path, "--profile", &prof];
+        if show {
+            args.push("-M");
+            run_args.push("--show-permissions");
+        }
+        args.push("org.example.App");
+        let o = shim(&cfg, &args);
+        let mut c = Command::new(env!("CARGO_BIN_EXE_flatnix-run"));
+        test_env(&mut c, &cfg);
+        let want = output(c.args(&run_args).env("PATH", ""));
+        assert!(o.status.success() && want.status.success(), "{:?} {:?}", o, want);
+        assert_eq!(o.stdout, want.stdout, "{}", path);
+    }
+    let o = shim(&cfg, &["info", "-r", "org.example.App"]);
+    assert_eq!(o.stdout, b"app/org.example.App/x86_64/stable\n", "{:?}", o);
+    let o = shim(&cfg, &["info", "org.example.App"]);
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("          ID: org.example.App\n"), "{}", out);
+    assert!(out.contains(&format!("     Profile: {}\n", prof)), "{}", out);
+    // options without a flatnix meaning are refused, not passed on
+    let o = shim(&cfg, &["info", "--show-metadata", "org.example.App"]);
+    assert_eq!(o.status.code(), Some(1), "{:?}", o);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("not supported for flatnix apps"));
+    let o = shim(&cfg, &["info", "--arch=aarch64", "-M", "org.example.App"]);
+    assert_eq!(o.status.code(), Some(125), "{:?}", o);
+    assert!(lines(&d.0.join("flatpak.argv")).is_none(), "the real flatpak ran");
+    assert!(lines(&d.0.join("flatnix-run.argv")).is_none(), "flatnix-run ran");
+    // other apps, and `info` without an app id, are the real flatpak's
+    for args in [
+        &["info", "--show-permissions", "org.other.App"][..],
+        &["info", "--show-permissions"],
+        &["info", "../org.example.App"],
+    ] {
+        let _ = std::fs::remove_file(d.0.join("flatpak.argv"));
+        let o = shim(&cfg, args);
+        assert!(o.status.success(), "{:?}: {:?}", args, o);
+        let want: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        assert_eq!(lines(&d.0.join("flatpak.argv")).unwrap(), want, "{:?}", args);
+    }
+    // an installed Flatpak of the same id: the real flatpak answers
+    std::fs::create_dir_all(d.0.join("var-lib-flatpak/app/org.example.App")).unwrap();
+    let _ = std::fs::remove_file(d.0.join("flatpak.argv"));
+    let o = shim(&cfg, &["info", "-M", "org.example.App"]);
+    assert!(o.status.success(), "{:?}", o);
+    assert_eq!(
+        lines(&d.0.join("flatpak.argv")).unwrap(),
+        ["info", "-M", "org.example.App"]
+    );
+    // without a real flatpak: answered here too
+    let d = tmp("info-noreal");
+    let (cfg, _) = setup(&d.0, None, "dispatch");
+    let o = shim(&cfg, &["info", "--show-permissions", "org.example.App"]);
+    assert!(o.status.success(), "{:?}", o);
+    assert!(String::from_utf8_lossy(&o.stdout).starts_with("[Context]\n"));
+    let o = shim(&cfg, &["info", "org.other.App"]);
+    assert_eq!(o.status.code(), Some(127), "{:?}", o);
+}
+
+/// Without a real flatpak, `flatpak list` lists the flatnix apps of the
+/// index; with one, it is the real flatpak's.
+#[test]
+fn list_without_a_real_flatpak() {
+    if !have_sh() {
+        return;
+    }
+    let d = tmp("list");
+    let (cfg, prof) = setup(&d.0, None, "dispatch");
+    let o = shim(&cfg, &["list", "--app", "--columns=application"]);
+    assert!(o.status.success(), "{:?}", o);
+    assert_eq!(o.stdout, b"org.example.App\n");
+    let o = shim(&cfg, &["list", "--columns=application,ref,profile"]);
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        format!("org.example.App\tapp/org.example.App/x86_64/stable\t{}\n", prof)
+    );
+    let o = shim(&cfg, &["list"]);
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "gnome-text-editor\torg.example.App\t51.0\tstable\tflatnix\n"
+    );
+    // runtimes: flatnix installs none
+    let o = shim(&cfg, &["list", "--runtime"]);
+    assert!(o.status.success() && o.stdout.is_empty(), "{:?}", o);
+    let o = shim(&cfg, &["list", "--columns=size"]);
+    assert_eq!(o.status.code(), Some(1), "{:?}", o);
+    // with a real flatpak, it lists its own installations
+    let d = tmp("list-real");
+    let real = stub(&d.0, "flatpak");
+    let (cfg, _) = setup(&d.0, Some(&real), "dispatch");
+    let o = shim(&cfg, &["list", "--app"]);
+    assert!(o.status.success(), "{:?}", o);
+    assert!(o.stdout.is_empty());
+    assert_eq!(lines(&d.0.join("flatpak.argv")).unwrap(), ["list", "--app"]);
+}
+
+/// Output the shim writes itself to a closed pipe ends it without a panic:
+/// by SIGPIPE (the caller's default disposition, as flatpak would end).
+#[test]
+fn answers_to_a_closed_pipe() {
+    use std::os::fd::FromRawFd;
+    use std::os::unix::process::ExitStatusExt;
+    if !have_sh() {
+        return;
+    }
+    let d = tmp("epipe");
+    let (cfg, _) = setup(&d.0, None, "dispatch");
+    // a live instance (the test process stands in for its sandbox), so
+    // that `ps` has a row to write
+    let inst = d.0.join(".flatpak/4242");
+    std::fs::create_dir_all(&inst).unwrap();
+    std::fs::write(
+        inst.join("info"),
+        "[Application]\nname=org.example.App\n\n[Instance]\ninstance-id=4242\nflatnix-version=1\n",
+    )
+    .unwrap();
+    std::fs::write(
+        inst.join("bwrapinfo.json"),
+        format!("{{\"child-pid\": {}}}", std::process::id()),
+    )
+    .unwrap();
+    let o = shim(&cfg, &["ps", "--columns=instance,application"]);
+    assert_eq!(o.stdout, b"4242\torg.example.App\n", "{:?}", o);
+    for args in [
+        &["ps", "--columns=instance,application"][..],
+        &["list", "--app", "--columns=application"],
+        &["info", "-M", "org.example.App"],
+    ] {
+        let mut fds = [0; 2];
+        // SAFETY: pipe(2) fills two fds, owned below.
+        assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+        // SAFETY: fresh fds from pipe2.
+        let (r, w) = unsafe { (std::fs::File::from_raw_fd(fds[0]), std::fs::File::from_raw_fd(fds[1])) };
+        drop(r);
+        let mut c = Command::new(BIN);
+        test_env(&mut c, &cfg);
+        c.arg(format!("--flatnix-config={}", cfg))
+            .arg("--")
+            .args(args)
+            .env("PATH", "")
+            .stdout(w);
+        let o = output(&mut c);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(!err.contains("panicked"), "{:?}: {}", args, err);
+        assert!(
+            o.status.signal() == Some(libc::SIGPIPE) || o.status.success(),
+            "{:?}: {:?}",
+            args,
+            o
+        );
+    }
+}
+
+/// `info` of a flatnix app whose Flathub ID is also an installed Flatpak's
+/// (no real flatpak to pass it to): the answer says on stderr that the two
+/// share the ID's data and permissions; stdout is unchanged. `flatnix info`
+/// prints the same (inspect::info).
+#[test]
+fn info_reports_an_installed_flatpak_of_the_same_id() {
+    if !have_sh() {
+        return;
+    }
+    let d = tmp("info-sameid");
+    let (cfg, _prof) = setup(&d.0, None, "dispatch");
+    let before: Vec<_> = [&["info", "org.example.App"][..], &["info", "-M", "org.example.App"]]
+        .iter()
+        .map(|a| shim(&cfg, a))
+        .collect();
+    for o in &before {
+        assert!(o.status.success(), "{:?}", o);
+        assert!(
+            !String::from_utf8_lossy(&o.stderr).contains("Flatpak installed in"),
+            "{:?}",
+            o
+        );
+    }
+    let inst = d.0.join("home/.local/share/flatpak");
+    std::fs::create_dir_all(inst.join("app/org.example.App/current")).unwrap();
+    for (args, b) in [&["info", "org.example.App"][..], &["info", "-M", "org.example.App"]]
+        .iter()
+        .zip(&before)
+    {
+        let o = shim(&cfg, args);
+        assert!(o.status.success(), "{:?}: {:?}", args, o);
+        assert_eq!(o.stdout, b.stdout, "{:?}", args);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            err.contains(&format!(
+                "app ID org.example.App is also the ID of the Flatpak installed in {}",
+                inst.display()
+            )),
+            "{:?}: {}",
+            args,
+            err
+        );
+        assert_eq!(err.matches("Flatpak installed in").count(), 1, "{}", err);
+    }
 }

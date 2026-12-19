@@ -1,0 +1,4 @@
+[Policy org.gnome.Software]
+hidden=!true;
+[USB Devices]
+enumerable-devices=!all;vnd:046d;

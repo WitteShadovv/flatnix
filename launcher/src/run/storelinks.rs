@@ -642,4 +642,15 @@ mod tests {
             ])
         );
     }
+
+    /// Only absolute paths are resolved.
+    #[test]
+    fn resolve_refuses_relative_paths() {
+        let t = tmpdir("relative");
+        let tr = trust(&t.0);
+        for p in ["rel/x", "rel", "", ".", "./x", "../x"] {
+            assert_eq!(resolve(p, &tr), None, "{:?}", p);
+        }
+        assert_eq!(resolve(&t.0, &tr).as_deref(), Some(t.0.as_str()));
+    }
 }

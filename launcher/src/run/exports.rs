@@ -381,6 +381,17 @@ impl Exports {
         }
     }
 
+    /// Whether no filesystem permission can expose canonical path `path`:
+    /// it is in (or above) a reserved directory or the export guard, as
+    /// `expose` refuses.
+    pub fn path_is_reserved(&self, path: &str) -> bool {
+        DONT_EXPORT_IN
+            .iter()
+            .any(|d| util::has_path_prefix(path, d) || util::has_path_prefix(d, path))
+            || ABS_USRMERGED_DIRS.iter().any(|d| util::has_path_prefix(path, d))
+            || self.guarded(path).is_some()
+    }
+
     fn guarded(&self, path: &str) -> Option<&str> {
         self.guard
             .iter()
@@ -752,6 +763,109 @@ mod tests {
         assert!(s.contains(&format!("--tmpfs /run/host/root{}/.flatpak", d)), "{}", s);
         assert!(s.contains(&format!("--tmpfs /run/host/root{}/.dbus-proxy", d)), "{}", s);
         assert!(!s.contains(".flatpak-helper"), "{}", s);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// What the launch hides depends on what the exports make visible: the
+    /// runtime override directory (and ~/.var/cli, ~/.var/app) are masked
+    /// exactly when a grant reaches them (run/mod.rs export_context).
+    #[test]
+    fn visibility_follows_the_grants() {
+        let d = tmpdir("visible");
+        let home = format!("{}/home", d);
+        let ov = format!("{}/.local/share/flatnix/overrides", home);
+        std::fs::create_dir_all(&ov).unwrap();
+        std::fs::create_dir_all(format!("{}/Downloads", home)).unwrap();
+        let mut e = Exports::new(vec![]);
+        e.add_path_expose(FsMode::ReadWrite, &home).unwrap();
+        assert!(e.path_is_visible(&ov));
+        e.add_path_tmpfs(&ov).unwrap();
+        assert!(!e.path_is_visible(&ov));
+        assert!(!e.path_is_visible(&format!("{}/x", ov)));
+        let mut e = Exports::new(vec![]);
+        e.add_path_expose(FsMode::ReadWrite, &format!("{}/Downloads", home))
+            .unwrap();
+        assert!(e.path_is_visible(&format!("{}/Downloads", home)));
+        assert!(!e.path_is_visible(&ov));
+        assert!(!e.path_is_visible(&home));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A missing path below a grant is visible only where the app could
+    /// create it (Flatpak's flatpak_exports_path_get_mode).
+    #[test]
+    fn missing_paths_only_below_writable_grants() {
+        let d = tmpdir("missing");
+        let home = format!("{}/home", d);
+        std::fs::create_dir_all(&home).unwrap();
+        let missing = format!("{}/missing", home);
+        let mut ro = Exports::new(vec![]);
+        ro.add_path_expose(FsMode::ReadOnly, &home).unwrap();
+        assert_eq!(ro.path_get_mode(&home), FsMode::ReadOnly);
+        assert_eq!(ro.path_get_mode(&missing), FsMode::None);
+        assert_eq!(ro.path_get_mode(&format!("{}/a/b", missing)), FsMode::None);
+        let mut rw = Exports::new(vec![]);
+        rw.add_path_expose(FsMode::ReadWrite, &home).unwrap();
+        assert_eq!(rw.path_get_mode(&missing), FsMode::ReadWrite);
+        // only the last component may be missing
+        assert_eq!(rw.path_get_mode(&format!("{}/a/b", missing)), FsMode::None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn tmp_dirs_never_exported_as_symlinks() {
+        assert!(never_export_as_symlink("/tmp"));
+        assert!(never_export_as_symlink("/var/tmp"));
+        assert!(!never_export_as_symlink("/tmp/x"));
+        assert!(!never_export_as_symlink("/var"));
+        assert!(!never_export_as_symlink("/home/u/tmp"));
+    }
+
+    /// The mode lookup follows at most 40 links (ELOOP), like Flatpak's.
+    #[test]
+    fn symlink_chains_end_after_40_links() {
+        let d = tmpdir("chain");
+        let c = format!("{}/c", d);
+        std::fs::create_dir_all(format!("{}/real", c)).unwrap();
+        // l0 -> l1 -> ... -> l40 -> real
+        for i in 0..=40 {
+            let next = if i == 40 {
+                format!("{}/real", c)
+            } else {
+                format!("{}/l{}", c, i + 1)
+            };
+            std::os::unix::fs::symlink(next, format!("{}/l{}", c, i)).unwrap();
+        }
+        let mut e = Exports::new(vec![]);
+        e.add_path_expose(FsMode::ReadWrite, &c).unwrap();
+        assert_eq!(e.path_get_mode(&format!("{}/real", c)), FsMode::ReadWrite);
+        // 40 links: still resolved
+        assert_eq!(e.path_get_mode(&format!("{}/l1", c)), FsMode::ReadWrite);
+        // 41 links: not
+        assert_eq!(e.path_get_mode(&format!("{}/l0", c)), FsMode::None);
+        assert!(!e.path_is_visible(&format!("{}/l0", c)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The runtime-directory guard: flatnix's own .flatnix (the proxies'
+    /// sockets, instance data) is masked below a host-root grant, and no
+    /// grant reaches it, as Flatpak's .flatpak.
+    #[test]
+    fn guard_covers_the_flatnix_runtime_dir() {
+        let d = tmpdir("flatnixguard");
+        std::fs::create_dir_all(format!("{}/.flatnix/proxy", d)).unwrap();
+        let guard = vec![format!("{}/.flatnix", d)];
+        let mut e = Exports::new(guard.clone());
+        e.host_root = FsMode::ReadOnly as i32;
+        let mut bw = Bwrap::new(true);
+        e.append_bwrap_args(&mut bw, None);
+        let s = bw.render_dry().join(" ");
+        assert!(s.contains(&format!("--tmpfs /run/host/root{}/.flatnix", d)), "{}", s);
+        let mut e = Exports::new(guard);
+        assert!(e
+            .add_path_expose(FsMode::ReadOnly, &format!("{}/.flatnix/proxy", d))
+            .is_err());
+        assert!(e.add_path_expose(FsMode::ReadOnly, &d).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -20,13 +20,25 @@ a sanitizer (`-s none`): they are safe Rust, and the stable compiler ships
 no sanitizer runtimes.
 
 `run.sh` runs one target at a time, in one process, with at most 1 GiB of
-memory (`-rss_limit_mb=1024`). The corpus grows in `corpus/<target>`.
-Crashes go to `artifacts/<target>/` and are printed base64-encoded. Both
-directories are untracked.
+memory (`-rss_limit_mb=1024`), starting from the committed seeds in
+`seeds/<target>` (and `docs/examples` for `profile`). The corpus grows in
+`corpus/<target>`. Crashes go to `artifacts/<target>/` and are printed
+base64-encoded. Both directories are untracked.
+
+Every pull request runs each target's properties over its seeds on stable
+Rust, without libFuzzer: `tests/replay.rs`, in `just unit-launcher`
+(`cargo test --manifest-path launcher/fuzz/Cargo.toml --features glib`).
+It also compares the launcher's path character check with libglib's
+`g_unichar_isgraph()` for every code point. `just rs-lint` builds every
+target. A seed is a target's raw input: text for the parsers of text,
+bytes for the others (`shim_argv` and `gshell_glib` take NUL-separated
+words), and `arbitrary`'s encoding for the typed targets. A crash's input
+belongs in `seeds/<target>` once it is fixed.
 
 The weekly workflow `.github/workflows/fuzz.yml` runs every target for 3
-minutes, and `seccomp-sanitizers`. A crash fails the workflow, and the log
-has the input.
+minutes, one job per target, and `seccomp-sanitizers`. Each target's corpus
+is cached from run to run. A crash fails the target's job; the log has the
+input, and the artifact `fuzz-crashes-<target>` has the file.
 
 ## Targets
 
@@ -41,15 +53,16 @@ has the input.
 | `finish_args` | `parse_finish_args` (mostly well-formed options) | the same round trips |
 | `filesystem` | `parse_filesystem` | the result is normalised (no `..`, `//`, `/`); `unparse_filesystem_flags` parses back to it |
 | `profile` | `Profile::from_json` (seeded with `docs/examples`) | a valid profile serialises back to itself; its permissions survive the round trips |
-| `shim_argv` | `shim::classify` and `parse_run_options` (`flatpak run ...` argv) | a valid app ID; the app's arguments are the argv's tail and reach `flatnix-run` only after `--` |
+| `shim_argv` | `shim::classify`, `parse_run_options`, `flatnix_run_argv` (a `flatpak` argv, any bytes) | a `run` names a valid app ID right before the app's arguments, which are the argv's tail; flatnix-run's argv is `--profile P --`, the command, then the app's arguments untouched |
+| `gshell_glib` | `gshell::parse_argv` and `shim::exec_matches`, against libglib | `g_shell_parse_argv`'s words or failure; words quoted with `g_shell_quote` parse back; a portal-style `Exec` line matches its own argv for its app only, and not with a field code filled in |
 | `dbus_message` | `dbus::parse_message` (bytes from the bus) | no panic, bounded recursion; the body matches its signature |
 | `dbus_roundtrip` | `dbus::marshal_call`, then `parse_message` | typed values of every D-Bus type (nested, variants) read back |
 | `dbus_address` | `dbus::parse_address` | no panic; a fully %-escaped `unix:path=` gives its bytes back |
 | `spawn_request` | Spawn's `request::parse`, `envfd::parse_block`, `expose::parse_mountinfo` | no panic; the payload argv is kept verbatim |
 
-`keyfile_glib`, `keyfile_write_glib` and `overrides_glib` need the feature
-`glib` (libglib-2.0 through pkg-config), which `run.sh` turns on. The
-other targets build anywhere.
+`keyfile_glib`, `keyfile_write_glib`, `overrides_glib` and `gshell_glib`
+need the feature `glib` (libglib-2.0 through pkg-config), which `run.sh`
+and `just unit-launcher` turn on. The other targets build anywhere.
 
 ## Bugs the targets found
 
@@ -92,6 +105,21 @@ fixes it, marked with the target that covers it.
   `flatpak run` fail. Locale tags are now ASCII only.
 - It dropped a `\r` at the end of a last line without a newline, which
   GLib keeps (`[A] \r` is no group header there).
+
+`util.rs` (`tests/replay.rs`, every code point against libglib):
+
+- The path character check refused only control characters. Flatpak
+  refuses every character for which `g_unichar_isgraph()` is false but the
+  space: also format characters (soft hyphen, zero-width and bidirectional
+  controls), other space separators (no-break, ideographic) and unassigned
+  code points. The check now uses a table generated from GLib
+  (`scripts/gen-unichar-graph`), as does the Python builder's.
+
+`gshell.rs` (`gshell_glib`):
+
+- A `#` that starts a comment as the line's last character failed the line
+  with a quoting error; GLib fails it as empty. Both refuse it; the error
+  now matches.
 
 `dbus.rs` (all found while writing the targets):
 

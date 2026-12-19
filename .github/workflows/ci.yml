@@ -56,6 +56,7 @@ jobs:
     outputs:
       docs_only: ${{ steps.plan.outputs.docs_only }}
       vm_groups: ${{ steps.plan.outputs.vm_groups }}
+      vm_nixpkgs: ${{ steps.plan.outputs.vm_nixpkgs }}
       pin_branch: ${{ steps.pin.outputs.branch }}
       pin_nixpkgs: ${{ steps.pin.outputs.nixpkgs }}
       pin_home_manager: ${{ steps.pin.outputs.home_manager }}
@@ -86,11 +87,25 @@ jobs:
             fi
           fi
           vm_groups=$(jq -c '[.groups[].name]' tests/vm/ci-groups.json)
+          # The nixpkgs branches the VM tests run on. A pull request into
+          # development runs them on unstable only; GitHub runs at most 20
+          # jobs at a time per account, and the second branch doubles the
+          # VM jobs. Everything else (pull requests into main, so every
+          # release; stacked pull requests, which may be retargeted later
+          # without a new run; pushes to main; the daily run; workflow_call and
+          # workflow_dispatch) runs them on both. The builds and checks run
+          # on both branches in every run.
+          vm_nixpkgs='["unstable","26.11"]'
+          if [ "$EVENT" = pull_request ] && [ -z "$REF" ] && [ "$BASE" = development ]; then
+            vm_nixpkgs='["unstable"]'
+          fi
           echo "docs_only=$docs_only"
           echo "vm_groups=$vm_groups"
+          echo "vm_nixpkgs=$vm_nixpkgs"
           {
             echo "docs_only=$docs_only"
             echo "vm_groups=$vm_groups"
+            echo "vm_nixpkgs=$vm_nixpkgs"
           } >> "$GITHUB_OUTPUT"
       # The commits of nixos-26.11 and Home Manager's release-26.11, resolved
       # once, so that every job of this run builds the same ones
@@ -143,8 +158,11 @@ jobs:
           # AppArmor profile, such as anything from the Nix store.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           nix develop --command just unit
+      # what `nix flake check --no-build` evaluates, in several smaller
+      # processes (scripts/flake-eval; one process needs about 12 GiB, close
+      # to the runner's 16 GB)
       - name: Every output of the flake evaluates
-        run: nix flake check --no-build
+        run: nix develop --command just flake-eval-all
 
   # What the VM tests use from this flake (tests/vm/ci-groups.json
   # "prebuild": the launcher, the seccomp filters, the database, the wrapper
@@ -178,9 +196,16 @@ jobs:
           extra_nix_config: |
             system-features = nixos-test benchmark big-parallel kvm
             fallback = true
+      # The binary cache only saves time: it never decides a job's result.
+      # continue-on-error covers the action's post step too (the runner
+      # gives the post step the step's own continue-on-error), which is
+      # where the upload runs; a failed or timed-out push is a warning on
+      # an otherwise green job, and a substituter that fails falls back to
+      # a local build (fallback above).
       - &cachix
         uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
         if: vars.CACHIX_NAME != ''
+        continue-on-error: true
         with:
           name: ${{ vars.CACHIX_NAME }}
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
@@ -235,8 +260,10 @@ jobs:
           scripts/ci-build all
 
   # The VM tests in groups (tests/vm/ci-groups.json, balanced by measured
-  # run time), each group a job per nixpkgs branch. A failed test is named in
-  # the job's annotations and step summary; the rest of its group still runs.
+  # run time), each group a job per nixpkgs branch (unstable only for a
+  # pull request into development: see vm_nixpkgs in changes). A failed test
+  # is named in the job's annotations and step summary; the rest of its
+  # group still runs.
   vm-tests:
     name: vm-tests (${{ matrix.nixpkgs }}, ${{ matrix.group }})
     needs: [changes, build-x86_64]
@@ -244,7 +271,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        nixpkgs: [unstable, "26.11"]
+        nixpkgs: ${{ fromJSON(needs.changes.outputs.vm_nixpkgs) }}
         group: ${{ fromJSON(needs.changes.outputs.vm_groups) }}
     runs-on: ubuntu-24.04
     # the VM tests' own globalTimeout is 30 minutes each

@@ -1,0 +1,448 @@
+{
+  "schemaVersion": 1,
+  "apps": {
+    "org.mozilla.firefox": {
+      "attr": "firefox",
+      "mapping": "alias"
+    },
+    "org.vinegarhq.Sober": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package (proprietary, distributed only on Flathub)"
+    },
+    "com.google.Chrome": {
+      "attr": "google-chrome",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "com.brave.Browser": {
+      "attr": "brave",
+      "mapping": "alias"
+    },
+    "com.discordapp.Discord": {
+      "attr": "discord",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "com.usebottles.bottles": {
+      "attr": "bottles",
+      "mapping": "alias"
+    },
+    "io.github.kolunmi.Bazaar": {
+      "attr": "bazaar",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' bazaar is the app of gitlab.gnome.org/World/bazaar"
+    },
+    "com.spotify.Client": {
+      "attr": "spotify",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "org.videolan.VLC": {
+      "attr": "vlc",
+      "mapping": "alias"
+    },
+    "com.heroicgameslauncher.hgl": {
+      "attr": "heroic",
+      "mapping": "alias"
+    },
+    "com.valvesoftware.Steam": {
+      "attr": "steam",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "com.obsproject.Studio": {
+      "attr": "obs-studio",
+      "mapping": "alias"
+    },
+    "org.telegram.desktop": {
+      "attr": "telegram-desktop",
+      "mapping": "alias"
+    },
+    "com.github.tchx84.Flatseal": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package (a Flatpak permission editor)"
+    },
+    "org.onlyoffice.desktopeditors": {
+      "attr": "onlyoffice-desktopeditors",
+      "mapping": "alias"
+    },
+    "it.mijorus.gearlever": {
+      "attr": "gearlever",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' gearlever is the app of mijorus.it/projects/gearlever"
+    },
+    "org.localsend.localsend_app": {
+      "attr": "localsend",
+      "mapping": "alias"
+    },
+    "com.mattjakeman.ExtensionManager": {
+      "attr": "gnome-extension-manager",
+      "mapping": "curated",
+      "why": "nixpkgs name differs from the ID"
+    },
+    "org.kicad.KiCad": {
+      "attr": "kicad",
+      "mapping": "alias"
+    },
+    "io.github.phase1geo.minder": {
+      "attr": "minder",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' minder is the app of github.com/phase1geo/Minder"
+    },
+    "org.prismlauncher.PrismLauncher": {
+      "attr": "prismlauncher",
+      "mapping": "alias"
+    },
+    "org.libreoffice.LibreOffice": {
+      "attr": "libreoffice",
+      "mapping": "alias"
+    },
+    "org.ppsspp.PPSSPP": {
+      "attr": "ppsspp",
+      "mapping": "alias"
+    },
+    "com.visualstudio.code": {
+      "attr": "vscode",
+      "mapping": "curated",
+      "why": "the guess `code` is an unrelated package; vscode is the Microsoft build",
+      "unfree": true
+    },
+    "md.obsidian.Obsidian": {
+      "attr": "obsidian",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "org.qbittorrent.qBittorrent": {
+      "attr": "qbittorrent",
+      "mapping": "alias"
+    },
+    "net.davidotek.pupgui2": {
+      "attr": "protonup-qt",
+      "mapping": "curated",
+      "why": "nixpkgs name differs from the ID"
+    },
+    "org.gimp.GIMP": {
+      "attr": "gimp",
+      "mapping": "alias"
+    },
+    "org.libretro.RetroArch": {
+      "attr": "retroarch",
+      "mapping": "alias"
+    },
+    "net.lutris.Lutris": {
+      "attr": "lutris",
+      "mapping": "alias"
+    },
+    "io.gitlab.librewolf-community": {
+      "attr": "librewolf",
+      "mapping": "alias"
+    },
+    "io.missioncenter.MissionCenter": {
+      "attr": "mission-center",
+      "mapping": "alias"
+    },
+    "org.DolphinEmu.dolphin-emu": {
+      "attr": "dolphin-emu",
+      "mapping": "alias"
+    },
+    "com.vysp3r.ProtonPlus": {
+      "attr": "protonplus",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' protonplus is the app of github.com/Vysp3r/ProtonPlus"
+    },
+    "com.protonvpn.www": {
+      "attr": "proton-vpn",
+      "mapping": "alias"
+    },
+    "org.chromium.Chromium": {
+      "attr": "chromium",
+      "mapping": "alias"
+    },
+    "app.zen_browser.zen": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package (packaged in third-party flakes only)"
+    },
+    "com.bitwarden.desktop": {
+      "attr": "bitwarden-desktop",
+      "mapping": "alias"
+    },
+    "com.github.Matoking.protontricks": {
+      "attr": "protontricks",
+      "mapping": "alias"
+    },
+    "com.stremio.Stremio": {
+      "attr": "stremio-linux-shell",
+      "mapping": "alias"
+    },
+    "org.kde.kdenlive": {
+      "attr": "kdePackages.kdenlive",
+      "mapping": "curated",
+      "why": "in the KDE package set"
+    },
+    "io.freetubeapp.FreeTube": {
+      "attr": "freetube",
+      "mapping": "alias"
+    },
+    "com.bambulab.BambuStudio": {
+      "attr": "bambu-studio",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "net.kuribo64.melonDS": {
+      "attr": "melonds",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' melonds is the app of melonds.kuribo64.net"
+    },
+    "com.ktechpit.whatsie": {
+      "attr": "whatsie",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' whatsie is the app of github.com/keshavbhatt/whatsie"
+    },
+    "org.fedoraproject.MediaWriter": {
+      "attr": "mediawriter",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' mediawriter is the app of github.com/FedoraQt/MediaWriter"
+    },
+    "com.rustdesk.RustDesk": {
+      "attr": "rustdesk",
+      "mapping": "alias"
+    },
+    "dev.vencord.Vesktop": {
+      "attr": "vesktop",
+      "mapping": "alias"
+    },
+    "app.xemu.xemu": {
+      "attr": "xemu",
+      "mapping": "alias"
+    },
+    "com.epicgames.launcher": {
+      "attr": "epic-games-launcher",
+      "mapping": "alias",
+      "unfree": true,
+      "why": "nixpkgs runs the Windows launcher with GE-Proton, as the Flathub app does with Wine"
+    },
+    "org.kde.krita": {
+      "attr": "krita",
+      "mapping": "alias"
+    },
+    "org.mozilla.thunderbird": {
+      "attr": "thunderbird",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' thunderbird is the app of www.thunderbird.net"
+    },
+    "org.torproject.torbrowser-launcher": {
+      "attr": "tor-browser",
+      "mapping": "alias"
+    },
+    "io.github.peazip.PeaZip": {
+      "attr": "peazip",
+      "mapping": "alias"
+    },
+    "org.freecad.FreeCAD": {
+      "attr": "freecad",
+      "mapping": "alias"
+    },
+    "org.fcitx.Fcitx5": {
+      "skip": "no-window",
+      "why": "an input method daemon (nixpkgs fcitx5): it opens no window of its own"
+    },
+    "com.moonlight_stream.Moonlight": {
+      "attr": "moonlight-qt",
+      "mapping": "curated",
+      "why": "nixpkgs' moonlight is an unrelated Discord client modification; moonlight-qt is the game streaming client of moonlight-stream.org"
+    },
+    "com.microsoft.Edge": {
+      "attr": "microsoft-edge",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "io.github.streetpea.Chiaki4deck": {
+      "attr": "chiaki-ng",
+      "mapping": "alias"
+    },
+    "com.github.wwmm.easyeffects": {
+      "attr": "easyeffects",
+      "mapping": "alias"
+    },
+    "com.orcaslicer.OrcaSlicer": {
+      "attr": "orca-slicer",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' orca-slicer is the app of github.com/OrcaSlicer/OrcaSlicer"
+    },
+    "org.keepassxc.KeePassXC": {
+      "attr": "keepassxc",
+      "mapping": "alias"
+    },
+    "org.blender.Blender": {
+      "attr": "blender",
+      "mapping": "alias"
+    },
+    "org.scummvm.ScummVM": {
+      "attr": "scummvm",
+      "mapping": "alias"
+    },
+    "com.rtosta.zapzap": {
+      "attr": "zapzap",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' zapzap is the app of rtosta.com/zapzap"
+    },
+    "io.github.shiiion.primehack": {
+      "attr": "dolphin-emu-primehack",
+      "mapping": "alias"
+    },
+    "org.gnome.baobab": {
+      "attr": "baobab",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' baobab is the app of apps.gnome.org/Baobab"
+    },
+    "org.gnome.Loupe": {
+      "attr": "loupe",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' loupe is the app of gitlab.gnome.org/GNOME/loupe"
+    },
+    "com.github.unrud.VideoDownloader": {
+      "attr": "video-downloader",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' video-downloader is the app of github.com/Unrud/video-downloader"
+    },
+    "com.supermodel3.Supermodel": {
+      "skip": "no-window",
+      "why": "a command-line arcade emulator (nixpkgs supermodel): it opens a window only for a ROM set given as an argument"
+    },
+    "org.signal.Signal": {
+      "attr": "signal-desktop",
+      "mapping": "alias"
+    },
+    "org.winehq.Wine": {
+      "skip": "no-window",
+      "why": "a compatibility layer (nixpkgs wine): `wine` alone opens no window; a console application on Flathub"
+    },
+    "org.vinegarhq.Vinegar": {
+      "attr": "vinegar",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' vinegar is the app of github.com/vinegarhq/vinegar"
+    },
+    "fr.handbrake.ghb": {
+      "attr": "handbrake",
+      "mapping": "alias"
+    },
+    "net.nokyan.Resources": {
+      "attr": "resources",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' resources is the app of gitlab.gnome.org/GNOME/Incubator/resources"
+    },
+    "us.zoom.Zoom": {
+      "attr": "zoom-us",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "org.gnome.Snapshot": {
+      "attr": "snapshot",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' snapshot is the app of gitlab.gnome.org/GNOME/snapshot"
+    },
+    "org.gnome.Calculator": {
+      "attr": "gnome-calculator",
+      "mapping": "curated",
+      "why": "nixpkgs name differs from the ID"
+    },
+    "org.mozilla.thunderbird_esr": {
+      "attr": "thunderbird-esr",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' thunderbird-esr is the app of www.thunderbird.net"
+    },
+    "org.jellyfin.JellyfinDesktop": {
+      "attr": "jellyfin-desktop",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' jellyfin-desktop is the app of github.com/jellyfin/jellyfin-desktop"
+    },
+    "io.gitlab.adhami3310.Impression": {
+      "attr": "impression",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' impression is the app of gitlab.com/adhami3310/Impression"
+    },
+    "com.fightcade.Fightcade": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "com.github.PintaProject.Pinta": {
+      "attr": "pinta",
+      "mapping": "alias"
+    },
+    "io.mrarm.mcpelauncher": {
+      "attr": "mcpelauncher-ui-qt",
+      "mapping": "alias"
+    },
+    "org.gnome.Papers": {
+      "attr": "papers",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' papers is the app of gitlab.gnome.org/GNOME/papers"
+    },
+    "org.gnome.Showtime": {
+      "attr": "showtime",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' showtime is the app of apps.gnome.org/Showtime"
+    },
+    "net.pcsx2.PCSX2": {
+      "attr": "pcsx2",
+      "mapping": "alias"
+    },
+    "org.audacityteam.Audacity": {
+      "attr": "audacity",
+      "mapping": "alias"
+    },
+    "dev.lizardbyte.app.Sunshine": {
+      "skip": "no-window",
+      "why": "a game streaming server (nixpkgs sunshine) configured through a web interface: it opens no window"
+    },
+    "io.github.flattool.Warehouse": {
+      "attr": "warehouse",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' warehouse is the app of github.com/flattool/warehouse"
+    },
+    "org.inkscape.Inkscape": {
+      "attr": "inkscape",
+      "mapping": "alias"
+    },
+    "com.vscodium.codium": {
+      "attr": "vscodium",
+      "mapping": "curated",
+      "why": "nixpkgs name differs from the ID"
+    },
+    "de.haeckerfelix.Shortwave": {
+      "attr": "shortwave",
+      "mapping": "alias"
+    },
+    "ru.linux_gaming.PortProton": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "io.github.jeffshee.Hidamari": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "com.mojang.Minecraft": {
+      "skip": "not-in-nixpkgs",
+      "why": "the nixpkgs launcher was removed (minecraft throws); Prism Launcher is tested instead under its own ID"
+    },
+    "app.rufin.rufin": {
+      "attr": "rufin",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' rufin is the app of github.com/rufin-app/rufin"
+    },
+    "io.github.ilya_zlobintsev.LACT": {
+      "attr": "lact",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' lact is the app of github.com/ilya-zlobintsev/LACT"
+    },
+    "com.github.jeromerobert.pdfarranger": {
+      "attr": "pdfarranger",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' pdfarranger is the app of github.com/pdfarranger/pdfarranger"
+    },
+    "io.github.ungoogled_software.ungoogled_chromium": {
+      "attr": "ungoogled-chromium",
+      "mapping": "alias"
+    }
+  }
+}

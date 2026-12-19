@@ -432,6 +432,18 @@ mod tests {
         assert_eq!(p.get_string_list("G", "d").unwrap(), vec!["a;b"]);
     }
 
+    /// Every escape GLib reads, in a string and in a list.
+    #[test]
+    fn unescape_each_escape() {
+        let p = KeyFile::parse("[G]\ns=a\\tb\\rc\\nd\\se\\\\f\nl=a\\tb;c\\rd;\n");
+        assert_eq!(p.get_string("G", "s").as_deref(), Some("a\tb\rc\nd e\\f"));
+        assert_eq!(p.get_string_list("G", "l").unwrap(), vec!["a\tb", "c\rd"]);
+        assert_eq!(
+            unescape_value("a\\tb\\rc", false).map(|v| v.0).as_deref(),
+            Some("a\tb\rc")
+        );
+    }
+
     /// [keyfile_roundtrip] Escaping is GLib's byte for byte: tabs are
     /// escaped only while leading, and an escaped `;` starts over.
     #[test]

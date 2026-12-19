@@ -172,15 +172,32 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
-    fn tmp(name: &str) -> String {
+    /// A temporary directory, removed when dropped.
+    struct Tmp(String);
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl std::ops::Deref for Tmp {
+        type Target = String;
+        fn deref(&self) -> &String {
+            &self.0
+        }
+    }
+
+    fn tmp(name: &str) -> Tmp {
         let d = std::env::temp_dir().join(format!("flatnix-ovr-{}-{}", name, std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
-        d.to_str().unwrap().to_string()
+        Tmp(d.to_str().unwrap().to_string())
     }
 
     fn put(dir: &str, name: &str, body: &str, mode: u32) {
         let p = format!("{}/{}", dir, name);
+        let _ = fs::remove_file(&p); // it may be read-only
         fs::write(&p, body).unwrap();
         fs::set_permissions(&p, fs::Permissions::from_mode(mode)).unwrap();
     }
@@ -220,11 +237,11 @@ mod tests {
     fn refuses_symlink_and_group_writable() {
         let d = tmp("bad");
         put(&d, "target", "[Context]\nsockets=x11;\n", 0o644);
-        std::os::unix::fs::symlink(format!("{}/target", d), format!("{}/org.example.A", d)).unwrap();
+        std::os::unix::fs::symlink(format!("{}/target", *d), format!("{}/org.example.A", *d)).unwrap();
         let mut c = Context::new();
-        assert!(apply(&mut c, "org.example.A", std::slice::from_ref(&d), uid()).is_err());
+        assert!(apply(&mut c, "org.example.A", std::slice::from_ref(&*d), uid()).is_err());
         put(&d, "org.example.B", "[Context]\nsockets=x11;\n", 0o664);
-        assert!(apply(&mut c, "org.example.B", std::slice::from_ref(&d), uid()).is_err());
+        assert!(apply(&mut c, "org.example.B", std::slice::from_ref(&*d), uid()).is_err());
     }
 
     #[test]
@@ -283,10 +300,81 @@ mod tests {
         let d = tmp("malformed");
         put(&d, "global", "[Context]\nshared=!network;\nnot a key\n", 0o644);
         let mut c = Context::new();
-        let e = apply(&mut c, "org.example.App", std::slice::from_ref(&d), uid()).unwrap_err();
+        let e = apply(&mut c, "org.example.App", std::slice::from_ref(&*d), uid()).unwrap_err();
         assert!(e.contains("global: line 3"), "{}", e);
         put(&d, "global", "[Session Bus Policy]\nnot a name=talk\n", 0o644);
-        assert!(apply(&mut c, "org.example.App", std::slice::from_ref(&d), uid()).is_err());
+        assert!(apply(&mut c, "org.example.App", std::slice::from_ref(&*d), uid()).is_err());
+    }
+
+    /// What `read_file` refuses, with its message; the limits exactly.
+    #[test]
+    fn read_file_trust_checks() {
+        let d = tmp("trust");
+        let p = format!("{}/org.example.App", *d);
+        put(&d, "org.example.App", "[Context]\n", 0o644);
+        assert_eq!(read_file(&p, uid()).unwrap().as_deref(), Some("[Context]\n"));
+        // another user's file (root's would be fine)
+        let other = uid().wrapping_add(1);
+        if uid() != 0 {
+            assert_eq!(
+                read_file(&p, other).unwrap_err(),
+                format!("{}: owned by uid {}", p, uid())
+            );
+        }
+        // writable by others
+        for mode in [0o602, 0o620, 0o666] {
+            put(&d, "org.example.App", "[Context]\n", mode);
+            assert_eq!(
+                read_file(&p, uid()).unwrap_err(),
+                format!("{}: writable by group or others", p),
+                "{:o}",
+                mode
+            );
+        }
+        for mode in [0o600, 0o400, 0o644, 0o755] {
+            put(&d, "org.example.App", "[Context]\n", mode);
+            assert!(read_file(&p, uid()).is_ok(), "{:o}", mode);
+        }
+        // the size limit
+        let max = MAX_OVERRIDE_SIZE as usize;
+        put(&d, "org.example.App", &"#".repeat(max), 0o644);
+        assert_eq!(read_file(&p, uid()).unwrap().map(|s| s.len()), Some(max));
+        put(&d, "org.example.App", &"#".repeat(max + 1), 0o644);
+        assert_eq!(
+            read_file(&p, uid()).unwrap_err(),
+            format!("{}: larger than {} bytes", p, MAX_OVERRIDE_SIZE)
+        );
+        // not a regular file: a directory, a FIFO
+        fs::remove_file(&p).unwrap();
+        fs::create_dir(&p).unwrap();
+        assert_eq!(read_file(&p, uid()).unwrap_err(), format!("{}: not a regular file", p));
+        let mut c = Context::new();
+        assert_eq!(
+            apply(&mut c, "org.example.App", std::slice::from_ref(&*d), uid()).unwrap_err(),
+            format!("{}: not a regular file", p)
+        );
+        fs::remove_dir(&p).unwrap();
+        let cp = util::cstr(&p).unwrap();
+        // SAFETY: a valid C string.
+        assert_eq!(unsafe { libc::mkfifo(cp.as_ptr(), 0o600) }, 0);
+        assert_eq!(read_file(&p, uid()).unwrap_err(), format!("{}: not a regular file", p));
+        // missing: nothing to read
+        fs::remove_file(&p).unwrap();
+        assert_eq!(read_file(&p, uid()), Ok(None));
+    }
+
+    #[test]
+    fn non_graphical_path_fails_the_override() {
+        // Flatpak fails `flatpak run` on such an override file; so does flatnix
+        for c in ['\u{202e}', '\u{200b}', '\u{a0}', '\u{3000}', '\u{feff}'] {
+            for key in ["filesystems", "persistent"] {
+                let d = tmp("nongraph");
+                put(&d, "global", &format!("[Context]\n{}=a{}b;\n", key, c), 0o644);
+                let mut ctx = Context::new();
+                let e = apply(&mut ctx, "org.example.App", std::slice::from_ref(&d), uid()).unwrap_err();
+                assert!(e.contains("Non-graphical character"), "{:?} {}: {}", c, key, e);
+            }
+        }
     }
 
     #[test]

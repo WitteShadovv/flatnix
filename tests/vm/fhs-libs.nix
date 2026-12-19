@@ -403,7 +403,9 @@ in
                    "&& echo regen=ldconfig >&2 || { cp /etc/runtime-ld.so.cache new-ld.so.cache && echo regen=cp >&2; }; } "
                    "&& mv -f new-ld.so.cache ld.so.cache && cd / && ")
           probe = "/run/parent/usr/bin/flatnix-vmtest-dlprobe"
-          wait_for = lambda f, n: f"for i in $(seq {n}); do [ -e $XDG_RUNTIME_DIR/{f} ] && break; sleep 0.1; done; "  # noqa: E731
+          # a wait that runs out says so (checked below), instead of going on
+          wait_for = lambda f, n: (f"for i in $(seq {n}); do [ -e $XDG_RUNTIME_DIR/{f} ] && break; sleep 0.1; done; "  # noqa: E731
+                                   f"[ -e $XDG_RUNTIME_DIR/{f} ] || echo WAIT-TIMEOUT:{f} >&2; ")
           # the client (runtime a): probes, then waits for both games
           a_script = ("export PATH=/run/parent/usr/bin; " + regen + f"{probe} {LIB}; "
                       ": > $XDG_RUNTIME_DIR/vmtest-ldso-a-ready; " + wait_for("vmtest-ldso-b-done", 1200)
@@ -441,6 +443,8 @@ in
               + shlex.quote(f"source {init}; source /etc/profile; PATH=''${{PATH#/run/wrappers/bin:}}; {caller}")
               + " 2>&1"))
           machine.log(f"===== two runtimes (exit {status}) =====\n{out}")
+          # (the relaunches' own waits are in their reports' output, in out too)
+          check("WAIT-TIMEOUT" not in out, f"a step did not start in time:\n{out}")
           check("shared-ldso-not-a-link" not in out,
                 f"a relaunch regenerated its cache in the caller's shared directory:\n{out}")
           reps = [json.loads(ln)["calls"][0] for ln in out.splitlines() if ln.startswith('{"')]

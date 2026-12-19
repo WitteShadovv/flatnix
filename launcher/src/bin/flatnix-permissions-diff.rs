@@ -10,6 +10,7 @@ const USAGE: &str = "usage:
   flatnix-permissions-diff [--json] [--exit-code] OLD [NEW]
   flatnix-permissions-diff --activation OLD NEW
   flatnix-permissions-diff --write-manifest OUT --roots FILE [--db FILE --arch ARCH] [--db-generated DATE]
+  flatnix-permissions-diff --version | --help
 
 OLD and NEW are permission manifests, NixOS systems (etc/flatnix/permissions.json,
 e.g. /run/current-system, /nix/var/nix/profiles/system-42-link, ./result) or
@@ -23,7 +24,7 @@ Home Manager generations (flatnix-permissions.json). NEW defaults to
 ";
 
 fn die(msg: &str) -> ! {
-    eprintln!("flatnix-permissions-diff: {}", msg);
+    flatnix::error(msg);
     std::process::exit(2);
 }
 
@@ -75,9 +76,14 @@ fn write_manifest(args: &[String]) -> i32 {
 }
 
 fn main() {
+    flatnix::set_program("flatnix-permissions-diff");
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        print!("{}", USAGE);
+        flatnix::out::print(USAGE);
+        return;
+    }
+    if args.first().map(String::as_str) == Some("--version") {
+        flatnix::out::println(&format!("flatnix-permissions-diff {}", flatnix::VERSION));
         return;
     }
     if args.first().map(String::as_str) == Some("--write-manifest") {
@@ -104,7 +110,11 @@ fn main() {
         // no previous system yet (first boot, first activation)
         Err(_) if activation && !std::path::Path::new(p).exists() => None,
         Err(e) if activation => {
-            eprintln!("flatnix: cannot compare sandbox permissions: {}", e);
+            // best effort: a failed write must not fail the activation
+            let _ = std::io::Write::write_all(
+                &mut std::io::stderr(),
+                format!("flatnix: cannot compare sandbox permissions: {}\n", e).as_bytes(),
+            );
             std::process::exit(0);
         }
         Err(e) => die(&e),
@@ -124,18 +134,19 @@ fn main() {
         ));
     };
     let diffs = permdiff::diff(&old, &new);
+    let mut out = String::new();
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&permdiff::to_json(&diffs)).unwrap_or_default()
-        );
+        out = serde_json::to_string_pretty(&permdiff::to_json(&diffs)).unwrap_or_default() + "\n";
     } else if diffs.is_empty() {
         if !activation {
-            println!("flatnix: no sandbox permission changes ({} -> {})", old_file, new_file);
+            out = format!(
+                "flatnix: no sandbox permission changes ({} -> {})\n",
+                old_file, new_file
+            );
         }
     } else {
-        println!(
-            "flatnix: sandbox permission changes ({} -> {}):",
+        out = format!(
+            "flatnix: sandbox permission changes ({} -> {}):\n",
             if activation {
                 old_path.as_str()
             } else {
@@ -147,10 +158,17 @@ fn main() {
                 new_file.as_str()
             }
         );
-        print!("{}", permdiff::format(&diffs));
+        out.push_str(&permdiff::format(&diffs));
         if activation {
-            println!("  (flatnix-permissions-diff --help; security.flatnix.permissionChanges)");
+            out.push_str("  (flatnix-permissions-diff --help; security.flatnix.permissionChanges)\n");
         }
+    }
+    if let Err(e) = flatnix::out::write_stdout(&out) {
+        // activation output is informational: never fail the switch over it
+        if activation {
+            std::process::exit(0);
+        }
+        flatnix::out::exit_on_error(&e);
     }
     if exit_code
         && diffs

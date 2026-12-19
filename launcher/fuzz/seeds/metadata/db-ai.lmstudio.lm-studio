@@ -1,0 +1,26 @@
+[Application]
+name=ai.lmstudio.lm-studio
+runtime=org.freedesktop.Platform/x86_64/25.08
+sdk=org.freedesktop.Sdk/x86_64/25.08
+command=lmstudio
+base=app/org.electronjs.Electron2.BaseApp/x86_64/25.08
+
+[Context]
+devices=dri;
+persistent=.lmstudio;
+shared=ipc;network;
+sockets=fallback-x11;pulseaudio;wayland;
+
+[Session Bus Policy]
+org.kde.StatusNotifierWatcher=talk
+
+[Extension ai.lmstudio.lm_studio.Debug]
+autodelete=true
+directory=lib/debug
+no-autodownload=true
+
+[Extra Data]
+checksum=0e8bfb78ed6c0d190ffeb857411d09af8066f287d91cff0437c86b741a946efb
+name=lmstudio.AppImage
+size=1108364928
+uri=https://installers.lmstudio.ai/linux/x64/0.4.31-1/LM-Studio-0.4.31-1-x64.AppImage

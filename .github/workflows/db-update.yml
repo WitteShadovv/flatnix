@@ -1,11 +1,13 @@
 # Weekly: regenerate the Flathub permission database (db/*.json) with
 # db/update.sh, cross-checked against `flatpak remote-info` in a throwaway
-# flatpak user installation (--validate), test the result with all of CI
-# (ci.yml, every build and VM test), and open a pull request from the branch
-# db-update with which apps were added or removed and whose permissions
-# changed, and whether CI passed. Nothing reaches main without a person merging
-# it: a passing test suite says the sandboxes still work, not that an app's new
-# permissions are ones it should get.
+# flatpak user installation (--validate) and, for every app and runtime,
+# against GLib's own GVariant and GKeyFile readers (--check-glib), test the
+# result with all of CI (ci.yml, every build and VM test), and open a pull
+# request from the branch db-update with which apps were added or removed
+# and whose permissions changed, what db/check_aliases.py found wrong in
+# lib/data/aliases.json, and whether CI passed. Nothing reaches main without
+# a person merging it: a passing test suite says the sandboxes still work,
+# not that an app's new permissions are ones it should get.
 #
 # Needs the repository setting "Allow GitHub Actions to create and approve
 # pull requests". A pull request opened with the workflow's token starts no
@@ -21,7 +23,7 @@ on:
   workflow_dispatch:
     inputs:
       validate:
-        description: cross-check a sample of apps with flatpak remote-info
+        description: cross-check every changed app and a sample with flatpak remote-info
         type: boolean
         default: true
 
@@ -33,12 +35,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Fails from 60 days before the pinned copy of Flathub's key expires, so
+  # the pin is updated before the refresh starts failing (db/README.md,
+  # "The signing key"). It reads only the checked-in key.
+  pinned-key:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: development
+          persist-credentials: false
+      - name: Check the pinned key's expiry
+        run: python3 -I -B db/scrape.py --check-key-expiry 60
+
   propose:
     runs-on: ubuntu-24.04
     permissions:
       contents: write # push the branch db-update
     outputs:
       sha: ${{ steps.update.outputs.sha }}
+      aliases: ${{ steps.aliases.outputs.report }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,9 +71,12 @@ jobs:
           VALIDATE: ${{ github.event_name == 'schedule' || inputs.validate }}
         run: |
           set -euo pipefail
-          args=()
+          # --check-glib: every app and runtime read again with GLib itself
+          # (db/tests/check_glib.py); a difference keeps the old database
+          args=(--check-glib)
           [ "$VALIDATE" = true ] && args+=(--validate)
-          # flatpak (for --validate) and python3 come with the update app
+          # flatpak (for --validate) and python3 with PyGObject (for
+          # --check-glib) come with the update app
           nix run .#flathub-db-update -- db "${args[@]}"
           # The metadata file always changes (generation time, download sizes):
           # only a change of the database itself is worth a pull request.
@@ -70,6 +89,25 @@ jobs:
           git commit -q -am "chore(db): refresh the Flathub permission database" \
             -m "Proposed by the weekly database update."
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      # No token in this step either: it parses data downloaded from Flathub
+      # (the database just written) and nixpkgs (the locked revision's and
+      # nixos-26.11's package lists and file lists). Report only: the pull
+      # request shows what to fix in lib/data/aliases.json.
+      - name: Check the alias table against the new database and nixpkgs
+        id: aliases
+        if: steps.update.outputs.sha != ''
+        run: |
+          set -euo pipefail
+          rc=0
+          nix run .#check-aliases -- --flathub db --nixpkgs locked --nixpkgs nixos-26.11 \
+            --format markdown > "$RUNNER_TEMP/aliases.md" || rc=$?
+          if [ "$rc" -ge 3 ]; then
+            printf '### Alias check\n\nThe check could not run (exit %s): see the workflow run.\n' \
+              "$rc" > "$RUNNER_TEMP/aliases.md"
+          fi
+          # the report is at most 20000 characters (--format markdown)
+          delim="EOF_$(openssl rand -hex 16)"
+          { echo "report<<$delim"; cat "$RUNNER_TEMP/aliases.md"; echo "$delim"; } >> "$GITHUB_OUTPUT"
       - name: Push the branch db-update
         if: steps.update.outputs.sha != ''
         env:
@@ -107,46 +145,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.propose.outputs.sha }}
           RESULT: ${{ needs.test.result }}
+          ALIASES: ${{ needs.propose.outputs.aliases }}
         run: |
           set -euo pipefail
-          git show "$SHA^:db/flathub-permissions.json" > "$RUNNER_TEMP/old.json"
-          # Apps added, removed, and those whose sandbox permissions changed
-          # (finish-args: context, buses, environment, usb, policy), which is
-          # what a reviewer has to look at.
-          git show "$SHA^:db/desktop-id-index.json" > "$RUNNER_TEMP/old-index.json"
-          python3 -I - "$RUNNER_TEMP/old.json" db/flathub-permissions.json \
-            "$RUNNER_TEMP/old-index.json" db/desktop-id-index.json > "$RUNNER_TEMP/changes" <<'PY'
-          import json, sys
-          old, new, oldi, newi = (json.load(open(f)) for f in sys.argv[1:5])
-          # archOverrides: per-arch permissions (an aarch64-only widening);
-          # dconf: [X-DConf] defaults the sandbox gets
-          keys = ("context", "sessionBus", "systemBus", "environment", "usb", "policy",
-                  "archOverrides", "dconf")
-          def perms(e):
-              return {k: e.get(k) for k in keys}
-          added = sorted(set(new) - set(old))
-          removed = sorted(set(old) - set(new))
-          changed = sorted(a for a in set(old) & set(new) if perms(old[a]) != perms(new[a]))
-          def section(title, apps, limit=300):
-              print(f"### {title}: {len(apps)}\n")
-              for a in apps[:limit]:
-                  print(f"- `{a}`")
-              if len(apps) > limit:
-                  print(f"- ... and {len(apps) - limit} more")
-              print()
-          section("Permissions changed", changed)
-          section("Added", added)
-          section("Removed", removed)
-          # A desktop/metainfo ID or binary that now maps to another app gives
-          # the Nix package that ships it another app's permissions.
-          remapped = []
-          for table in ("byDesktopId", "byMetainfoId", "byBinary"):
-              o, n = oldi.get(table) or {}, newi.get(table) or {}
-              for k in sorted(set(o) | set(n)):
-                  if o.get(k) != n.get(k):
-                      remapped.append(f"{table} {k}: {o.get(k)} -> {n.get(k)}")
-          section("Desktop/metainfo ID and binary mappings changed", remapped)
-          PY
+          # Apps added, removed, and those whose sandbox permissions changed,
+          # which is what a reviewer has to look at (db/changes.py; update.sh
+          # --validate checked each added or changed app with flatpak).
+          mkdir "$RUNNER_TEMP/old"
+          for f in flathub-permissions.json desktop-id-index.json; do
+            git show "$SHA^:db/$f" > "$RUNNER_TEMP/old/$f"
+          done
+          python3 -I db/changes.py summary "$RUNNER_TEMP/old" db > "$RUNNER_TEMP/changes"
           if [ "$RESULT" = success ]; then
             verdict="All of CI passed on this commit."
           else
@@ -160,8 +169,12 @@ jobs:
             echo "Review the changed permissions before merging: an app whose"
             echo "permissions widened gets the wider sandbox on the next switch."
             echo
-            # A pull request's text is at most 65536 characters.
-            head -c 60000 "$RUNNER_TEMP/changes"
+            if [ -n "$ALIASES" ]; then
+              printf '%s\n\n' "$ALIASES"
+            fi
+            # A pull request's text is at most 65536 characters: the alias
+            # report takes up to 20000 of them.
+            head -c 40000 "$RUNNER_TEMP/changes"
           } > "$RUNNER_TEMP/body"
           cat "$RUNNER_TEMP/body" >> "$GITHUB_STEP_SUMMARY"
           title="chore(db): refresh the Flathub permission database"

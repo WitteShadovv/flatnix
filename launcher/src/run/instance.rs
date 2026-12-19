@@ -122,9 +122,18 @@ fn gc_per_app_dirs(base: &str, instance_id: &str) -> std::result::Result<(), Str
     Ok(())
 }
 
+const DEV_SHM: &str = "/dev/shm";
+
 /// `flatpak_instance_claim_per_app_temp_directory` for /dev/shm.
 fn claim_temp_dir(app_id: &str, path: &str) -> bool {
-    let Some(rest) = path.strip_prefix("/dev/shm/") else {
+    // SAFETY: trivial syscall.
+    claim_temp_dir_in(DEV_SHM, app_id, path, unsafe { libc::geteuid() })
+}
+
+/// `claim_temp_dir` with the /dev/shm directory and the owner it requires
+/// as parameters (tests).
+fn claim_temp_dir_in(shm: &str, app_id: &str, path: &str, uid: libc::uid_t) -> bool {
+    let Some(rest) = path.strip_prefix(shm).and_then(|r| r.strip_prefix('/')) else {
         return false;
     };
     if rest.contains('/') {
@@ -149,7 +158,7 @@ fn claim_temp_dir(app_id: &str, path: &str) -> bool {
     // SAFETY: zeroed stat is valid.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: valid fd.
-    if unsafe { libc::fstat(dfd.as_raw_fd(), &mut st) } < 0 || st.st_uid != unsafe { libc::geteuid() } {
+    if unsafe { libc::fstat(dfd.as_raw_fd(), &mut st) } < 0 || st.st_uid != uid {
         return false;
     }
     util::openat_fd(
@@ -283,20 +292,26 @@ pub fn ensure_per_app_subdir(per_app: &PerApp, name: &str) -> Result<String> {
 
 /// `flatpak_instance_ensure_per_app_dev_shm`.
 pub fn ensure_per_app_dev_shm(per_app: &PerApp, app_id: &str) -> Result<String> {
+    ensure_per_app_dev_shm_in(per_app, app_id, DEV_SHM)
+}
+
+fn ensure_per_app_dev_shm_in(per_app: &PerApp, app_id: &str, shm: &str) -> Result<String> {
     let link = format!("{}/dev-shm", per_app.dir);
     if let Some(target) = util::readlink(&link) {
-        if claim_temp_dir(app_id, &target) {
+        // SAFETY: trivial syscall.
+        if claim_temp_dir_in(shm, app_id, &target, unsafe { libc::geteuid() }) {
             return Ok(target);
         }
     }
-    let template = format!("/dev/shm/flatpak-{}-XXXXXX", app_id);
+    let template = format!("{}/flatpak-{}-XXXXXX", shm, app_id);
     let mut buf = template.into_bytes();
     buf.push(0);
     // SAFETY: buf is a NUL-terminated mutable template.
     let r = unsafe { libc::mkdtemp(buf.as_mut_ptr() as *mut libc::c_char) };
     if r.is_null() {
         return Err(Error::setup(format!(
-            "Unable to create temporary directory in /dev/shm: {}",
+            "Unable to create temporary directory in {}: {}",
+            shm,
             std::io::Error::last_os_error()
         )));
     }
@@ -453,5 +468,175 @@ mod tests {
         assert!(util::exists(&format!("{}/44", base)));
         assert!(util::exists(&live));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn set_old_mtime(path: &str) {
+        let c = util::cstr(path).unwrap();
+        let t = libc::timespec {
+            tv_sec: 1000,
+            tv_nsec: 0,
+        };
+        // SAFETY: valid path and times.
+        assert_eq!(
+            unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), [t, t].as_ptr(), 0) },
+            0
+        );
+    }
+
+    /// A per-app /dev/shm directory is ours only when it is a real directory
+    /// directly in /dev/shm, named for exactly this app, owned by us and
+    /// marked with a regular `.flatpak-tmpdir`: GC deletes what it claims,
+    /// and a launch reuses it.
+    #[test]
+    fn claim_temp_dir_only_marked_own_dirs() {
+        let d = tmpbase("claim");
+        let d = util::realpath(&d).unwrap();
+        let shm = format!("{}/shm", d);
+        let app = "org.example.A";
+        let mk = |name: &str, marker: bool| {
+            let p = format!("{}/{}", shm, name);
+            std::fs::create_dir_all(&p).unwrap();
+            if marker {
+                std::fs::write(format!("{}/.flatpak-tmpdir", p), "").unwrap();
+            }
+            p
+        };
+        // SAFETY: trivial syscall.
+        let uid = unsafe { libc::geteuid() };
+        let claim = |p: &str| claim_temp_dir_in(&shm, app, p, uid);
+        let good = mk("flatpak-org.example.A-abc123", true);
+        assert!(claim(&good));
+        assert!(!claim_temp_dir_in(&shm, app, &good, uid + 1), "owned by another user");
+        assert!(!claim(&mk("flatpak-org.example.A-nomark", false)));
+        // the marker must be a file, not a link to one
+        let ml = mk("flatpak-org.example.A-mlink", false);
+        std::os::unix::fs::symlink(format!("{}/.flatpak-tmpdir", good), format!("{}/.flatpak-tmpdir", ml)).unwrap();
+        assert!(!claim(&ml));
+        // the directory must not be a link
+        let link = format!("{}/flatpak-org.example.A-link", shm);
+        std::os::unix::fs::symlink(&good, &link).unwrap();
+        assert!(!claim(&link));
+        // another app's, whose ID starts with ours
+        assert!(!claim(&mk("flatpak-org.example.A.b-1", true)));
+        assert!(!claim(&mk("flatpak-org.example.AB-1", true)));
+        assert!(!claim(&mk("flatpak-org.example.A", true)));
+        // not directly in /dev/shm
+        assert!(!claim(&mk("x/flatpak-org.example.A-1", true)));
+        let elsewhere = format!("{}/elsewhere/flatpak-org.example.A-1", d);
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(format!("{}/.flatpak-tmpdir", elsewhere), "").unwrap();
+        assert!(!claim(&elsewhere));
+        assert!(!claim(&format!("{}x/flatpak-org.example.A-1", shm)));
+        // nor below one of ours, nor back out of it
+        let nested = mk("flatpak-org.example.A-abc123/flatpak-org.example.A-2", true);
+        assert!(!claim(&nested));
+        assert!(!claim(&format!("{}/../../elsewhere/flatpak-org.example.A-1", good)));
+        assert!(!claim(&format!("{}/../shm/flatpak-org.example.A-abc123", shm)));
+        // the real one only claims below /dev/shm
+        assert!(!claim_temp_dir(app, &good));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// An instance's `info` names the per-app directory GC cleans up; a
+    /// forged name never makes it leave the instances directory.
+    #[test]
+    fn gc_refuses_forged_app_ids() {
+        let d = tmpbase("gcforged");
+        let base = format!("{}/base", d);
+        // a victim next to the instances directory, set up so that GC
+        // would empty it if it got there
+        let victim = format!("{}/victim", d);
+        std::fs::create_dir_all(format!("{}/tmp/precious", victim)).unwrap();
+        std::fs::write(format!("{}/.ref", victim), "").unwrap();
+        set_old_mtime(&format!("{}/.ref", victim));
+        for (i, info) in [
+            "[Application]\nname=../victim\n",
+            "[Application]\nname=.hidden\n",
+            "[Application]\nname=..\n",
+            "[Application]\nname=\n",
+            "[Application]\nruntime=x\n",
+            "[Runtime]\nruntime=../victim\n",
+            "[Runtime]\nruntime=runtime/../../victim\n",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let id = format!("{}", 100 + i);
+            std::fs::create_dir_all(format!("{}/{}", base, id)).unwrap();
+            std::fs::write(format!("{}/{}/info", base, id), info).unwrap();
+            assert!(gc_per_app_dirs(&base, &id).is_err(), "{:?}", info);
+            // and through the instance GC itself
+            std::fs::write(format!("{}/{}/.ref", base, id), "").unwrap();
+            set_old_mtime(&format!("{}/{}/.ref", base, id));
+        }
+        gc(&base);
+        assert!(util::is_dir(&format!("{}/tmp/precious", victim)));
+        assert!(
+            !util::exists(&format!("{}/100", base)),
+            "the instance itself is collected"
+        );
+        // control: the app's own per-app directory is cleaned
+        std::fs::create_dir_all(format!("{}/org.example.App/tmp/x", base)).unwrap();
+        std::fs::write(format!("{}/org.example.App/.ref", base), "").unwrap();
+        set_old_mtime(&format!("{}/org.example.App/.ref", base));
+        std::fs::create_dir_all(format!("{}/200", base)).unwrap();
+        std::fs::write(format!("{}/200/info", base), "[Application]\nname=org.example.App\n").unwrap();
+        assert_eq!(gc_per_app_dirs(&base, "200"), Ok(()));
+        assert!(!util::exists(&format!("{}/org.example.App/tmp", base)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The per-app dev-shm link is reused only when it points to a directory
+    /// this app may claim; anything else gets a fresh directory, and the old
+    /// target is left alone.
+    #[test]
+    fn dev_shm_link_to_foreign_dir_is_replaced() {
+        let d = tmpbase("devshm");
+        let d = util::realpath(&d).unwrap();
+        let shm = format!("{}/shm", d);
+        std::fs::create_dir_all(&shm).unwrap();
+        let app = "org.example.A";
+        let per_app = ensure_per_app_dir(&format!("{}/base", d), app).unwrap();
+        let link = format!("{}/dev-shm", per_app.dir);
+        let first = ensure_per_app_dev_shm_in(&per_app, app, &shm).unwrap();
+        assert!(first.starts_with(&format!("{}/flatpak-{}-", shm, app)), "{}", first);
+        assert!(util::is_regular(&format!("{}/.flatpak-tmpdir", first)));
+        assert_eq!(util::readlink(&link).as_deref(), Some(first.as_str()));
+        // reused while it is ours
+        assert_eq!(ensure_per_app_dev_shm_in(&per_app, app, &shm).unwrap(), first);
+        let foreign = format!("{}/flatpak-org.example.B-xyz", shm);
+        std::fs::create_dir_all(&foreign).unwrap();
+        std::fs::write(format!("{}/.flatpak-tmpdir", foreign), "").unwrap();
+        let unmarked = format!("{}/flatpak-{}-unmarked", shm, app);
+        std::fs::create_dir_all(&unmarked).unwrap();
+        let outside = format!("{}/outside", d);
+        std::fs::create_dir_all(&outside).unwrap();
+        for target in [&foreign, &unmarked, &outside] {
+            std::fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            let got = ensure_per_app_dev_shm_in(&per_app, app, &shm).unwrap();
+            assert_ne!(&got, target);
+            assert!(got.starts_with(&format!("{}/flatpak-{}-", shm, app)), "{}", got);
+            assert_eq!(util::readlink(&link).as_deref(), Some(got.as_str()));
+            assert!(util::is_dir(target), "the old target is left alone");
+        }
+        assert!(util::exists(&format!("{}/.flatpak-tmpdir", foreign)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// expect_symlink never replaces what is already there.
+    #[test]
+    fn expect_symlink_keeps_existing_entries() {
+        let d = tmpbase("expect");
+        let l = format!("{}/l", d);
+        expect_symlink(&l, "../a");
+        assert_eq!(util::readlink(&l).as_deref(), Some("../a"));
+        expect_symlink(&l, "../b");
+        assert_eq!(util::readlink(&l).as_deref(), Some("../a"));
+        let f = format!("{}/f", d);
+        std::fs::write(&f, "x").unwrap();
+        expect_symlink(&f, "../b");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "x");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

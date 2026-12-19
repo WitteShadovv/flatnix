@@ -308,6 +308,150 @@ pub fn add_socket_args_late(bw: &mut Bwrap, shares: u32, runtime_dir: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
+
+    /// Each socket permission adds its own binds and variables and nothing
+    /// else; without it, none of them (a sandbox without `ssh-auth` never
+    /// sees the agent socket, and so on). The network-only binds need the
+    /// network share. The only test here that sets these variables.
+    #[test]
+    fn each_socket_bit_adds_only_its_own_binds() {
+        let d = std::env::temp_dir().join(format!("flatnix-sockets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("rt")).unwrap();
+        let d = d.canonicalize().unwrap().to_str().unwrap().to_string();
+        for f in ["ssh", "pcsc", "cups", "pulse", "gpgconf", "rt/gssproxy"] {
+            std::fs::write(format!("{}/{}", d, f), "").unwrap();
+        }
+        std::env::set_var("SSH_AUTH_SOCK", format!("{}/ssh", d));
+        std::env::set_var("PCSCLITE_CSOCK_NAME", format!("{}/pcsc", d));
+        std::env::set_var("CUPS_SERVER", format!("{}/cups", d));
+        std::env::set_var("PULSE_SERVER", format!("unix:{}/pulse", d));
+        std::env::set_var("DISPLAY", ":4242");
+        std::env::set_var("XAUTHORITY", format!("{}/xauth", d));
+        let home = format!("{}/home", d);
+        let config_home = format!("{}/home/.config", d);
+        let rt = format!("{}/rt", d);
+        let h = HostDirs {
+            home: &home,
+            config_home: &config_home,
+            runtime_dir: &rt,
+            uid: 1000,
+        };
+        let gpgconf = format!("{}/gpgconf", d);
+        let run = |sockets: u32, shares: u32| -> (Vec<String>, BTreeMap<String, String>) {
+            let mut bw = Bwrap::new(true);
+            add_socket_args_environment(&mut bw, shares, sockets, &h, Some(&gpgconf));
+            (bw.render_dry(), bw.env.clone())
+        };
+        let x11_tmpfs = || vec!["--tmpfs".to_string(), "/tmp/.X11-unix".into()];
+        let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let env = |v: &[(&str, &str)]| {
+            v.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        for shares in [0, SHARED_NETWORK] {
+            assert_eq!(run(0, shares), (x11_tmpfs(), BTreeMap::new()), "shares {}", shares);
+        }
+        let snd = if util::is_dir("/dev/snd") {
+            strs(&["--dev-bind", "/dev/snd", "/dev/snd"])
+        } else {
+            vec![]
+        };
+        let ssh = format!("{}/ssh", d);
+        let pcsc = format!("{}/pcsc", d);
+        let cups = format!("{}/cups", d);
+        let pulse = format!("{}/pulse", d);
+        for (bit, args, vars) in [
+            (
+                SOCKET_SSH_AUTH,
+                strs(&["--ro-bind", &ssh, "/run/flatpak/ssh-auth"]),
+                env(&[("SSH_AUTH_SOCK", "/run/flatpak/ssh-auth")]),
+            ),
+            (
+                SOCKET_PCSC,
+                strs(&["--ro-bind", &pcsc, "/run/pcscd/pcscd.comm"]),
+                env(&[("PCSCLITE_CSOCK_NAME", "/run/pcscd/pcscd.comm")]),
+            ),
+            (
+                SOCKET_CUPS,
+                strs(&["--ro-bind", &cups, "/var/run/cups/cups.sock"]),
+                BTreeMap::new(),
+            ),
+            (
+                SOCKET_GPG_AGENT,
+                strs(&[
+                    "--ro-bind-try",
+                    "{gpg-agent-socket}",
+                    "/run/user/1000/gnupg/S.gpg-agent",
+                ]),
+                BTreeMap::new(),
+            ),
+            (
+                SOCKET_PULSEAUDIO,
+                [
+                    strs(&[
+                        "--ro-bind-data",
+                        "{fd:pulse-config}",
+                        "/run/flatpak/pulse/config",
+                        "--ro-bind",
+                        &pulse,
+                        "/run/flatpak/pulse/native",
+                    ]),
+                    snd.clone(),
+                ]
+                .concat(),
+                env(&[
+                    ("PULSE_CLIENTCONFIG", "/run/flatpak/pulse/config"),
+                    ("PULSE_SERVER", "unix:/run/flatpak/pulse/native"),
+                ]),
+            ),
+            (
+                SOCKET_X11,
+                strs(&["--ro-bind-data", "{fd:xauthority}", "/run/flatpak/Xauthority"]),
+                env(&[("XAUTHORITY", "/run/flatpak/Xauthority")]),
+            ),
+        ] {
+            assert_eq!(
+                run(bit, 0),
+                ([x11_tmpfs(), args].concat(), vars),
+                "socket bit {:#x}",
+                bit
+            );
+        }
+        // an agent socket that does not exist is not bound, and the
+        // variable is dropped
+        std::env::set_var("SSH_AUTH_SOCK", format!("{}/missing", d));
+        assert_eq!(run(SOCKET_SSH_AUTH, 0), (x11_tmpfs(), BTreeMap::new()));
+        // the late binds: gssproxy (and resolved) only with the network
+        let late = |shares: u32| {
+            let mut bw = Bwrap::new(true);
+            add_socket_args_late(&mut bw, shares, &rt);
+            bw.render_dry()
+        };
+        let gss = format!("{}/gssproxy", rt);
+        assert!(!late(0)
+            .iter()
+            .any(|a| a.contains("gssproxy") || a.contains("io.systemd.Resolve")));
+        let net = late(SHARED_NETWORK).join(" ");
+        assert!(
+            net.contains(&format!("--ro-bind {} /run/flatpak/gssproxy/", gss)),
+            "{}",
+            net
+        );
+        for k in [
+            "SSH_AUTH_SOCK",
+            "PCSCLITE_CSOCK_NAME",
+            "CUPS_SERVER",
+            "PULSE_SERVER",
+            "DISPLAY",
+            "XAUTHORITY",
+        ] {
+            std::env::remove_var(k);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn pulse_servers() {

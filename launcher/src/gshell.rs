@@ -81,6 +81,9 @@ fn tokenize(line: &str) -> Result<Vec<String>, String> {
     match quote {
         0 => {}
         b'\\' => return Err("text ended just after a \\ character".into()),
+        // GLib: a `#` that starts a comment as the text's last character
+        // fails it as empty, whatever words came before (found by gshell_glib)
+        b'#' => return Err("text was empty (or contained only whitespace)".into()),
         q => return Err(format!("text ended before the matching quote for {}", q as char)),
     }
     if out.is_empty() {
@@ -172,6 +175,9 @@ mod tests {
         assert_eq!(p("a\nb"), ["a", "b"]);
         // backslash outside quotes: any character; backslash-newline goes
         assert_eq!(p("a\\ b c\\\nd \\'x"), ["a b", "cd", "'x"]);
+        // a backslash-newline between words makes no word
+        assert_eq!(p("a \\\n b"), ["a", "b"]);
+        assert_eq!(p("a\\\n\\\nb"), ["ab"]);
         // inside "…": only " \ ` $ and newline are escaped
         assert_eq!(p("\"a\\\"b\\\\c\\$d\\`e\\nf\\\ng\""), ["a\"b\\c$d`e\\nf\ng"]);
         // quotes join with what is around them
@@ -179,14 +185,24 @@ mod tests {
         // `#` starts a comment at the start of a word (not after a tab)
         assert_eq!(p("a #b c\nd"), ["a", "d"]);
         assert_eq!(p("#a\nb"), ["b"]);
+        assert_eq!(p("a #\n"), ["a"]);
         assert_eq!(p("a#b"), ["a#b"]);
         assert_eq!(p("a\t#b"), ["a", "#b"]);
         // field codes are text here
         assert_eq!(p("x '%u' %F --a=%c"), ["x", "%u", "%F", "--a=%c"]);
         // non-ASCII stays as it is, U+00A0 is not a blank
         assert_eq!(p("a\u{a0}b ü"), ["a\u{a0}b", "ü"]);
-        for bad in ["", "  ", "#x", "'a", "\"a", "a\\", "a 'b\"", "\"a\\\""] {
+        for bad in ["", "  ", "#x", "'a", "\"a", "a\\", "a 'b\"", "\"a\\\"", "\\\n"] {
             assert!(parse_argv(bad).is_err(), "{:?}", bad);
+        }
+        // a `#` as the last character: no words, as in GLib (but "a #b" is "a")
+        for empty in ["#", "a #", "a\n#", "a 'b' #"] {
+            assert_eq!(
+                parse_argv(empty),
+                Err("text was empty (or contained only whitespace)".into()),
+                "{:?}",
+                empty
+            );
         }
     }
 }

@@ -1,0 +1,370 @@
+{
+ "derivations": {
+  "09wnzqqkzl67m636x8rk4q4s1c7bymjc-discord-1.0.171-flatnix-fhs-init.drv": {
+   "name": "discord-1.0.171-flatnix-fhs-init",
+   "outputs": {
+    "out": {
+     "path": "i0743yhqrlx1pgsx4fq9kfb9kkx90zlf-discord-1.0.171-flatnix-fhs-init"
+    }
+   },
+   "structuredAttrs": {
+    "allowSubstitutes": false,
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "1yzx106akv039a9azs30ka25wrg895zf-full.distro.drv": {
+   "name": "full.distro",
+   "outputs": {
+    "out": {
+     "hash": "sha256-Ey9Mx4gO2oodnXCeRyu7TKdhk5EET9TaVTQbW8MztlQ=",
+     "method": "flat"
+    }
+   },
+   "structuredAttrs": {
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "2jqhgwp2xlvd5yn7jgaq8xna71pwk2an-full.distro.drv": {
+   "name": "full.distro",
+   "outputs": {
+    "out": {
+     "hash": "sha256-d7C/TVMo5rq1N8v29nUlvKBhUoQbXR/u/64an+tC+Lk=",
+     "method": "flat"
+    }
+   },
+   "structuredAttrs": {
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "3h0fmbznhpxzbf0p800cl8k40g8mdjyj-full.distro.drv": {
+   "name": "full.distro",
+   "outputs": {
+    "out": {
+     "hash": "sha256-apMHy6lC0zbvUgsPAttGmX1G27JXFZq4NELA6msFRZM=",
+     "method": "flat"
+    }
+   },
+   "structuredAttrs": {
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "4xkh9x11kb7g11k20p7h7ddyhlbsi4ka-discord-1.0.171-init.drv": {
+   "name": "discord-1.0.171-init",
+   "outputs": {
+    "out": {
+     "path": "63ximyi2jy5anlpgh0hhysvragii1kny-discord-1.0.171-init"
+    }
+   },
+   "structuredAttrs": {
+    "allowSubstitutes": false,
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "59h8w28v0av1hcfrdvzacr7crxrf8gqn-full.distro.drv": {
+   "name": "full.distro",
+   "outputs": {
+    "out": {
+     "hash": "sha256-5EJF78CuJAt8hFKIbxnEyztwmisCiRwFTgBVtH8JS/g=",
+     "method": "flat"
+    }
+   },
+   "structuredAttrs": {
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "6f887rrfq53glskzmd39iah6g6yij1gy-discord-1.0.171.drv": {
+   "name": "discord-1.0.171",
+   "outputs": {
+    "out": {
+     "path": "9vnqbw58j6wgrs2k644svmgscg2fj4y2-discord-1.0.171"
+    }
+   },
+   "structuredAttrs": {
+    "allowSubstitutes": false,
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "6mqm71n14mxkqcn39qaddfy9r6i55xsp-discord-unwrapped-1.0.171.drv": {
+   "env": {
+    "stdenv": "/nix/store/b3yx80389pp7i2f7qpl0yiqgxhj8saj3-stdenv-linux"
+   },
+   "name": "discord-unwrapped-1.0.171",
+   "outputs": {
+    "out": {
+     "path": "2j81phj1pm46rlx6ii4i6fc81psd2d2w-discord-unwrapped-1.0.171"
+    }
+   }
+  },
+  "8017i7pj3s300lz16ndxjpwsr8jdyrwa-disable-breaking-updates.py.drv": {
+   "env": {
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   },
+   "name": "disable-breaking-updates.py",
+   "outputs": {
+    "out": {
+     "path": "jc8d9nd7y4fzik3rg9cmy5ajdiw7k7q1-disable-breaking-updates.py"
+    }
+   }
+  },
+  "9gfpry7yfhm2klqhl9l97arpmw596m8a-full.distro.drv": {
+   "name": "full.distro",
+   "outputs": {
+    "out": {
+     "hash": "sha256-z0vyAmieGMl7JrXogNAE4FH5llNATtkvxI3LvyvsBpw=",
+     "method": "flat"
+    }
+   },
+   "structuredAttrs": {
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "9kp1waid0c34gw2sh10hg3a7xrccqyjn-discord-1.0.171-fhsenv-rootfs.drv": {
+   "name": "discord-1.0.171-fhsenv-rootfs",
+   "outputs": {
+    "out": {
+     "path": "vbfq2x4cx3whwrwi3nhhfgka818sz5zn-discord-1.0.171-fhsenv-rootfs"
+    }
+   },
+   "structuredAttrs": {
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "acp29zr1ivj4fy3k6dldvjjgv9j6czzf-full.distro.drv": {
+   "name": "full.distro",
+   "outputs": {
+    "out": {
+     "hash": "sha256-76ITKcGy7Ld0PG5aJ7g6HIpsX9zioTy4EC8rJBER3f8=",
+     "method": "flat"
+    }
+   },
+   "structuredAttrs": {
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "cxfgdc29ca27jwpbfpls0cw8wblhxzmx-full.distro.drv": {
+   "name": "full.distro",
+   "outputs": {
+    "out": {
+     "hash": "sha256-6gfX1t2HtvySdN5UIKcYaHsRJtjLAx6TWUdR7Aki0VM=",
+     "method": "flat"
+    }
+   },
+   "structuredAttrs": {
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "jrbzn27d7vh0jcywpbn9f4m30qaw6hyv-discord-stage-modules.drv": {
+   "name": "discord-stage-modules",
+   "outputs": {
+    "out": {
+     "path": "sld5108bicqw8yzi83pbdhw2ph7c0ndi-discord-stage-modules"
+    }
+   },
+   "structuredAttrs": {
+    "allowSubstitutes": false,
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "jzwvv2xjyr6frr6pzyxbrvafgidnjy7j-flatnix-mkprofile-0.1.0.drv": {
+   "env": {
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   },
+   "name": "flatnix-mkprofile-0.1.0",
+   "outputs": {
+    "out": {
+     "path": "a3ipqinawk7df2crjfcp3b40inc69ajp-flatnix-mkprofile-0.1.0"
+    }
+   }
+  },
+  "kid8syaddm50g1r1j0g9via02lkz2cmm-discord-1.0.171.drv": {
+   "name": "discord-1.0.171",
+   "outputs": {
+    "out": {
+     "path": "55x2yh7325wfyhf0rf1pf61yq69kvixa-discord-1.0.171"
+    }
+   },
+   "structuredAttrs": {
+    "allowSubstitutes": false,
+    "preferLocalBuild": true
+   }
+  },
+  "kwx8dzd06mkx61pnf5l3qdlqz51qrh9w-full.distro.drv": {
+   "name": "full.distro",
+   "outputs": {
+    "out": {
+     "hash": "sha256-DboTmnFOUO00uI9iSzrPBe32247FMcg/rqui/c8O9kI=",
+     "method": "flat"
+    }
+   },
+   "structuredAttrs": {
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "l858g9dkl1w966mabb5ssa7sji765r8q-full.distro.drv": {
+   "name": "full.distro",
+   "outputs": {
+    "out": {
+     "hash": "sha256-Sc7TKBhrNTjY8tdLy0vMMzf9Xj6Fv9Z26dMVzmvNS/U=",
+     "method": "flat"
+    }
+   },
+   "structuredAttrs": {
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "msbfkqbipy3z1p5k86pl48fix4mfs4w7-full.distro.drv": {
+   "name": "full.distro",
+   "outputs": {
+    "out": {
+     "hash": "sha256-f2mV1JebJsuOMU8KXEljW/Ro0ni2dW5ZqiXa6T+TKzM=",
+     "method": "flat"
+    }
+   },
+   "structuredAttrs": {
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "n24izchzagaqrln4kingkapd1ka0xj90-full.distro.drv": {
+   "name": "full.distro",
+   "outputs": {
+    "out": {
+     "hash": "sha256-VVOpqnVexW1yBhgmLVkpyUuZPnnwu3D8fnwE90FqbDM=",
+     "method": "flat"
+    }
+   },
+   "structuredAttrs": {
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "par8lf2rk4czb0splgj02dbhavppa8gm-discord.desktop.drv": {
+   "name": "discord.desktop",
+   "outputs": {
+    "out": {
+     "path": "i3qfyg7s2idx7lv2m058l8bdgf37cdl3-discord.desktop"
+    }
+   },
+   "structuredAttrs": {
+    "allowSubstitutes": false,
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "pgm7r6gqyxnd31izdjd396wsx877jnw9-discord-1.0.171-bwrap.drv": {
+   "name": "discord-1.0.171-bwrap",
+   "outputs": {
+    "out": {
+     "path": "6csqlbh5p68s5xhd86s67a550zn2kqvi-discord-1.0.171-bwrap"
+    }
+   },
+   "structuredAttrs": {
+    "allowSubstitutes": false,
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "sznqzngpyvylmbb3s00a7wkaa7znzpvj-full.distro.drv": {
+   "name": "full.distro",
+   "outputs": {
+    "out": {
+     "hash": "sha256-A+nySAXnItBSUZ+Y1z28D7am3dWdfyja97T+A0bQoEQ=",
+     "method": "flat"
+    }
+   },
+   "structuredAttrs": {
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "vzgskswd4hnxqj3cxbgld1ghrk9kf6j6-full.distro.drv": {
+   "name": "full.distro",
+   "outputs": {
+    "out": {
+     "hash": "sha256-2a34aUMPQFrjQnghSfmLUmP1DYvyGDHH3nlA58WvTFg=",
+     "method": "flat"
+    }
+   },
+   "structuredAttrs": {
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "wkakazfbdrhfpia7l1gqpc9w8j1gbm18-discord-1.0.171-fhsenv-profile.drv": {
+   "name": "discord-1.0.171-fhsenv-profile",
+   "outputs": {
+    "out": {
+     "path": "v3zqim78h0bqrxnaf32h1949xlfmrjbv-discord-1.0.171-fhsenv-profile"
+    }
+   },
+   "structuredAttrs": {
+    "allowSubstitutes": false,
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "wy8s1rl5llkcahcxjrc6dkvmssj113bx-full.distro.drv": {
+   "name": "full.distro",
+   "outputs": {
+    "out": {
+     "hash": "sha256-rEBf6aYWLBu5v5u62op+ecmI7QHvwNRN1w62z26TZRA=",
+     "method": "flat"
+    }
+   },
+   "structuredAttrs": {
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "xdffzs5mkav5b1ya1waxbrff3fcyabh8-discord-1.0.171-flatnix-fhs-launchers.drv": {
+   "env": {
+    "preferLocalBuild": "1",
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   },
+   "name": "discord-1.0.171-flatnix-fhs-launchers",
+   "outputs": {
+    "out": {
+     "path": "kir32ckkdwb2l8gcj4a1nf41xsd1m0y1-discord-1.0.171-flatnix-fhs-launchers"
+    }
+   }
+  },
+  "xvnvbr8sz26s2rw08rqspc4hgm4s9yhi-full.distro.drv": {
+   "name": "full.distro",
+   "outputs": {
+    "out": {
+     "hash": "sha256-iMasJBM6qeGdLuTO72jGofk5ElZjUiFUmnh1Ygu9GDo=",
+     "method": "flat"
+    }
+   },
+   "structuredAttrs": {
+    "preferLocalBuild": true,
+    "stdenv": "/nix/store/lkk06pg5rs7amvq95ff02wxb1hy35ilq-stdenv-linux-no-cc"
+   }
+  },
+  "yqy2jfrh1s0fs1103c7iv21f02kl72sf-flatnix-run-0.1.0.drv": {
+   "env": {
+    "stdenv": "/nix/store/b3yx80389pp7i2f7qpl0yiqgxhj8saj3-stdenv-linux"
+   },
+   "name": "flatnix-run-0.1.0",
+   "outputs": {
+    "out": {
+     "path": "g7xc3v1fjy73jgcdc1hlw3w5xd0707c3-flatnix-run-0.1.0"
+    }
+   }
+  }
+ },
+ "version": 4
+}

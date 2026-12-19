@@ -3,8 +3,11 @@
 #
 # Run one group of NixOS VM tests (tests/vm/ci-groups.json): one CI job of
 # .github/workflows/ci.yml, or locally `just test-group <name>` (needs KVM).
+# A VM test's name instead of a group's runs that test alone (as
+# .github/workflows/vm-test.yml does for `just ci-vm`).
 #
 #   scripts/ci-vm-group GROUP
+#   scripts/ci-vm-group TEST
 #
 # Up to the group's "parallel" tests run at once, each a `nix build` of its
 # own (scripts/ci-build; NIXPKGS_BRANCH selects nixpkgs). Each test's log is
@@ -19,8 +22,12 @@ group=${1:?usage: $0 GROUP}
 
 mapfile -t tests < <(jq -r --arg g "$group" '.groups[] | select(.name == $g) | .tests[]' "$groups")
 parallel=$(jq -r --arg g "$group" '[.groups[] | select(.name == $g) | .parallel // 1][0] // 1' "$groups")
+if [ ${#tests[@]} -eq 0 ] && jq -e --arg t "$group" '[.groups[].tests[]] | index($t)' "$groups" > /dev/null; then
+    tests=("$group")
+    parallel=1
+fi
 if [ ${#tests[@]} -eq 0 ]; then
-    echo "no VM test group '$group' in $groups" >&2
+    echo "no VM test group or VM test '$group' in $groups" >&2
     exit 2
 fi
 branch=${NIXPKGS_BRANCH:-unstable}

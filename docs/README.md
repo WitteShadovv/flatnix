@@ -48,6 +48,11 @@ Start with the [README](../README.md) for installation and a quick start.
   scoping.
 - [`roadmap-v2.md`](roadmap-v2.md): the `flatpak` shim, portals that write
   `flatpak run`, and runtime overrides.
+- [`app-matrix.md`](app-matrix.md): the app matrix, which tests whether
+  Flathub's most installed apps start and run under flatnix: its checks,
+  verdicts, data formats, CI and what a PASS means.
+- [`app-matrix-results.md`](app-matrix-results.md): the latest full run
+  of the app matrix, with the cause of each failure.
 - [`examples/`](examples/): example profiles, which the `profile-schema`
   check validates against the schema, and an example `host.json`.
 
@@ -61,5 +66,7 @@ Elsewhere in the repository:
   do not cover.
 - [`tests/probe/README.md`](../tests/probe/README.md): the differential
   probe.
+- [`tests/apps/README.md`](../tests/apps/README.md): the app matrix's
+  files, self-test and unit tests.
 - [`TODO.md`](../TODO.md): open work.
 - [`CONTRIBUTING.md`](../CONTRIBUTING.md): development and checks.

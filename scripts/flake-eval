@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Evaluate the flake's outputs for this system without building anything,
+# as `nix flake check --no-build` does, but in several smaller `nix eval`
+# processes instead of one (CONTRIBUTING.md, "Evaluation cost").
+#
+#   scripts/flake-eval --all    everything, the VM tests too (`just
+#                               flake-eval-all`: the pre-push hook, `just
+#                               check`, CI)
+#   scripts/flake-eval          everything but the VM tests (`just
+#                               flake-eval`), a quicker look
+#
+# One `nix flake check` keeps everything it has evaluated in memory until
+# it ends: about 12 GiB for this flake. Here each process evaluates a share
+# of the checks and exits. FLATNIX_EVAL_CHUNKS (default 4 without the VM
+# tests, 8 with them) is the number of shares, FLATNIX_EVAL_JOBS (default 2)
+# how many run at once: memory grows with JOBS/CHUNKS, the work repeated in
+# every process with CHUNKS. The output names any part that failed; the
+# exit status is 1 if one did.
+#
+# Every process evaluates one output of the flake `.#` with a function
+# applied to it (`nix eval --apply`): a pure evaluation, as in `nix flake
+# check` and `nix build`, so that what fails there (builtins.getEnv,
+# builtins.currentSystem, a path outside the flake) fails here too. `.#` is
+# a git checkout's tracked files with their changes, nothing ignored or
+# untracked.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+groups=tests/vm/ci-groups.json
+
+all=""
+case "${1:-}" in
+    "") ;;
+    --all) all=1 ;;
+    *)
+        echo "usage: $0 [--all]" >&2
+        exit 2
+        ;;
+esac
+chunks=${FLATNIX_EVAL_CHUNKS:-$([ -n "$all" ] && echo 8 || echo 4)}
+jobs=${FLATNIX_EVAL_JOBS:-2}
+[[ $chunks =~ ^[1-9][0-9]*$ && $jobs =~ ^[1-9][0-9]*$ ]] ||
+    { echo "$0: FLATNIX_EVAL_CHUNKS and FLATNIX_EVAL_JOBS must be positive integers" >&2; exit 2; }
+
+system=$(nix eval --impure --raw --expr builtins.currentSystem)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+apply() { # ATTR FUNCTION: one pure evaluation of .#ATTR
+    nix eval --json ".#$1" --apply "$2"
+}
+drvs='builtins.mapAttrs (_: d: d.drvPath)'
+# a NixOS or Home Manager module: a path, a function or an attribute set
+# (`${n}` is Nix's, not the shell's, here and in outputs)
+# shellcheck disable=SC2016
+modules='builtins.mapAttrs (n: m:
+    builtins.isPath m || builtins.isFunction m || builtins.isAttrs m || throw "${n}: not a module")'
+
+# The outputs other than checks, each as `nix flake check` checks it.
+# shellcheck disable=SC2016
+outputs() {
+    apply "packages.$system" "$drvs" &&
+        apply "devShells.$system" "$drvs" &&
+        apply "formatter.$system" 'd: d.drvPath' &&
+        apply "apps.$system" 'builtins.mapAttrs (n: a:
+            if a.type or null == "app" then a.program else throw "apps.${n}: type is not \"app\"")' &&
+        apply nixosModules "$modules" &&
+        apply homeManagerModules "$modules" &&
+        apply overlays 'builtins.mapAttrs (n: o:
+            builtins.isFunction o && builtins.isFunction (o { }) || throw "overlays.${n}: not final: prev: { ... }")' &&
+        # the library for this system builds its packages from the same pkgs
+        apply "lib.$system" builtins.attrNames
+}
+
+checks() { # CHECKS-JSON: the drvPath of each of these checks
+    apply "checks.$system" "cs: map (n: cs.\${n}.drvPath) (builtins.fromJSON ''$1'')"
+}
+
+# VM tests are the checks named vm-*, and the aliases of one
+# (tests/vm/ci-groups.json), as scripts/ci-build counts them.
+names=$(apply "checks.$system" builtins.attrNames)
+vm=$(jq -c --slurpfile g "$groups" '[.[] | . as $n | select(startswith("vm-") or ($g[0].aliases | has($n)))]' <<< "$names")
+if [ -n "$all" ]; then
+    selected=$names
+else
+    selected=$(jq -c --argjson vm "$vm" '. - $vm' <<< "$names")
+    echo "flake-eval: leaving out the $(jq length <<< "$vm") VM tests (scripts/flake-eval --all evaluates them)"
+fi
+total=$(jq length <<< "$selected")
+# round robin, so that each share gets some of the costly checks
+for ((i = 0; i < chunks; i++)); do
+    jq -c --argjson i "$i" --argjson n "$chunks" '[to_entries[] | select(.key % $n == $i) | .value]' <<< "$selected" > "$tmp/checks-$i"
+done
+
+errors() { # FILE: the end of a failed evaluation's messages
+    grep -v '^warning: Git tree .* is dirty$' "$1" | tail -n 40
+}
+
+run() { # LABEL COMMAND [CHECKS-JSON]
+    local label=$1 start=$SECONDS
+    if "$2" ${3:+"$3"} > "$tmp/$label.out" 2> "$tmp/$label.err"; then
+        echo "flake-eval: $label: ok ($((SECONDS - start)) s)"
+        return
+    fi
+    touch "$tmp/failed"
+    echo "flake-eval: $label: FAILED"
+    if [ "$2" != checks ]; then
+        errors "$tmp/$label.err"
+        return
+    fi
+    # name the checks that fail: each of the share again, alone
+    local c named=""
+    for c in $(jq -r '.[]' <<< "$3"); do
+        if ! checks "[\"$c\"]" > /dev/null 2> "$tmp/$label.one.err"; then
+            echo "flake-eval: checks.$system.$c: FAILED"
+            errors "$tmp/$label.one.err"
+            named=1
+        fi
+    done
+    # each alone evaluates (the share ran out of memory, say): the share's own error
+    [ -n "$named" ] || errors "$tmp/$label.err"
+}
+
+echo "flake-eval: $system: the outputs other than checks, and $total checks in $chunks shares, $jobs at a time"
+pids=()
+start() {
+    while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n || true; done
+    run "$@" &
+    pids+=($!)
+}
+start outputs outputs
+for ((i = 0; i < chunks; i++)); do
+    c=$(< "$tmp/checks-$i")
+    [ "$c" != "[]" ] || continue
+    start "checks-$((i + 1))-of-$chunks" checks "$c"
+done
+for pid in "${pids[@]}"; do wait "$pid" || true; done
+
+if [ -e "$tmp/failed" ]; then
+    echo "flake-eval: evaluation failed"
+    exit 1
+fi
+echo "flake-eval: every output evaluates"

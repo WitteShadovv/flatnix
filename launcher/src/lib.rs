@@ -6,6 +6,7 @@
 pub mod context;
 pub mod dbus;
 pub mod gshell;
+pub mod inspect;
 pub mod keyfile;
 pub mod overrides;
 pub mod permdiff;
@@ -13,8 +14,10 @@ pub mod profile;
 pub mod run;
 pub mod shim;
 pub mod spawn;
+pub mod unichar;
 pub mod util;
 
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -22,10 +25,14 @@ use std::time::Instant;
 static DEBUG: AtomicBool = AtomicBool::new(false);
 /// Reference point of the debug timestamps (set by `set_debug(true)`).
 static DEBUG_T0: OnceLock<Instant> = OnceLock::new();
+/// The program name that prefixes every message (`set_program`).
+static PROGRAM: OnceLock<String> = OnceLock::new();
+/// The app the messages are about, once its profile is loaded (`set_app_id`).
+static APP_ID: OnceLock<String> = OnceLock::new();
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Enable debug logging (`FLATNIX_DEBUG=1`).
+/// Enable debug logging (`FLATNIX_DEBUG`).
 pub fn set_debug(on: bool) {
     if on {
         DEBUG_T0.get_or_init(Instant::now);
@@ -37,15 +44,137 @@ pub fn debug_enabled() -> bool {
     DEBUG.load(Ordering::Relaxed)
 }
 
-/// Log a decision to stderr when `FLATNIX_DEBUG=1`.
+/// Whether a `FLATNIX_DEBUG` value asks for debug output: any value but
+/// empty, `0`, `false`, `no` or `off` (in any case).
+pub fn debug_value_enabled(v: Option<&std::ffi::OsStr>) -> bool {
+    v.is_some_and(|v| {
+        !v.is_empty()
+            && !["0", "false", "no", "off"]
+                .iter()
+                .any(|off| v.to_str().is_some_and(|v| v.eq_ignore_ascii_case(off)))
+    })
+}
+
+/// `set_debug` from `FLATNIX_DEBUG` in this process's environment.
+pub fn set_debug_from_env() {
+    if debug_value_enabled(std::env::var_os("FLATNIX_DEBUG").as_deref()) {
+        set_debug(true);
+    }
+}
+
+/// The name messages are prefixed with. Each binary sets its own before it
+/// logs anything; the first call wins.
+pub fn set_program(name: &str) {
+    let _ = PROGRAM.set(name.to_string());
+}
+
+/// The app ID messages carry from now on (`flatnix-run[<id>]: ...`). Set
+/// once the profile is loaded (its app ID is validated by then); the first
+/// call wins.
+pub fn set_app_id(id: &str) {
+    let _ = APP_ID.set(id.to_string());
+}
+
+/// `<program>` or `<program>[<app id>]`: the prefix of every message. A
+/// binary that did not call `set_program` is named after its executable.
+pub fn tag() -> String {
+    let prog = PROGRAM.get_or_init(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_string))
+            .unwrap_or_else(|| "flatnix".to_string())
+    });
+    match APP_ID.get() {
+        Some(id) => format!("{}[{}]", prog, id),
+        None => prog.clone(),
+    }
+}
+
+/// Write one line to stderr. A failed write (closed or full stderr) is
+/// ignored: there is nowhere left to report it, and `eprintln!` would
+/// panic instead.
+fn stderr_line(line: &str) {
+    let mut e = std::io::stderr().lock();
+    let _ = e.write_all(line.as_bytes()).and_then(|()| e.write_all(b"\n"));
+}
+
+/// Log a decision to stderr when `FLATNIX_DEBUG` is set.
 pub fn debug(msg: &str) {
     if debug_enabled() {
-        // Milliseconds since start-up, for launch profiling (`FLATNIX_DEBUG=1`).
+        // Milliseconds since start-up, for launch profiling (`FLATNIX_DEBUG`).
         let ms = DEBUG_T0.get().map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-        eprintln!("flatnix-run: debug: [{:8.3}ms] {}", ms, msg);
+        stderr_line(&format!("{}: debug: [{:8.3}ms] {}", tag(), ms, msg));
     }
 }
 
 pub fn warn(msg: &str) {
-    eprintln!("flatnix-run: warning: {}", msg);
+    stderr_line(&format!("{}: warning: {}", tag(), msg));
+}
+
+/// An error or notice for the user: `<tag>: <msg>` on stderr.
+pub fn error(msg: &str) {
+    stderr_line(&format!("{}: {}", tag(), msg));
+}
+
+/// Writing to stdout without panicking. `print!` panics when stdout is a
+/// closed pipe (`flatnix-run --help | head -1`) or a full disk, and the
+/// release profile's `panic = "abort"` turns that into SIGABRT and a core
+/// dump.
+pub mod out {
+    use std::io::{self, Write};
+
+    /// The exit status after stdout turned out to be a closed pipe: 141
+    /// (128 + SIGPIPE), what a shell reports for a program the signal
+    /// killed, so `set -o pipefail` sees the same as with coreutils.
+    pub const EXIT_BROKEN_PIPE: i32 = 141;
+
+    /// Write all of `s` to stdout and flush it.
+    pub fn write_stdout(s: &str) -> io::Result<()> {
+        let mut o = io::stdout().lock();
+        o.write_all(s.as_bytes())?;
+        o.flush()
+    }
+
+    /// What a failed stdout write ends in: quietly `EXIT_BROKEN_PIPE` for a
+    /// closed pipe, else `<tag>: stdout: <error>` and exit 1.
+    pub fn exit_on_error(e: &io::Error) -> ! {
+        if e.kind() == io::ErrorKind::BrokenPipe {
+            std::process::exit(EXIT_BROKEN_PIPE);
+        }
+        crate::error(&format!("stdout: {}", e));
+        std::process::exit(1);
+    }
+
+    /// `write_stdout`, exiting (`exit_on_error`) when it fails.
+    pub fn print(s: &str) {
+        if let Err(e) = write_stdout(s) {
+            exit_on_error(&e);
+        }
+    }
+
+    /// `print` with a newline appended.
+    pub fn println(s: &str) {
+        let mut line = String::with_capacity(s.len() + 1);
+        line.push_str(s);
+        line.push('\n');
+        print(&line);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn debug_values() {
+        for v in ["1", "true", "yes", "2", "on"] {
+            assert!(debug_value_enabled(Some(OsStr::new(v))), "{}", v);
+        }
+        for v in ["0", "false", "FALSE", "no", "Off"] {
+            assert!(!debug_value_enabled(Some(OsStr::new(v))), "{}", v);
+        }
+        assert!(!debug_value_enabled(Some(OsStr::new(""))));
+        assert!(!debug_value_enabled(None));
+    }
 }

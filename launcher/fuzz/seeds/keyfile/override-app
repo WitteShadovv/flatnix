@@ -1,0 +1,9 @@
+[Context]
+shared=!network;
+filesystems=~/Projects;xdg-config/app:create;
+persistent=.app;
+[Session Bus Policy]
+org.freedesktop.Notifications=none
+org.example.*=talk
+[Environment]
+GTK_THEME=Adwaita:dark

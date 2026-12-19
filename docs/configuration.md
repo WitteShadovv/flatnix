@@ -15,10 +15,11 @@ full reference with every option's description.
 | `apps.<name>` | `{ }` | Per-app overrides, see [Per-app overrides](#per-app-overrides). |
 | `exclude` | `[ ]` | Never wrap these (package names or packages). |
 | `useBuiltinExcludes` | `true` | Apply the curated list `lib/data/excludes.json`. |
-| `extraPackagesToWrap` | `[ ]` | Wrap and install these, ignoring the heuristics and the built-in excludes (but not `exclude`). |
+| `extraPackagesToWrap` | `[ ]` | Wrap and install these, ignoring the heuristics, the built-in excludes, `passthru.flatnixSkip` and the shape of a wrapper made elsewhere (but not `exclude`). |
 | `desktopComponents` | `"unsandboxed"` | Detected desktop components: `unsandboxed`, or `report-only` to sandbox them anyway. |
 | `userLaunchers` | `[ ]` | Launcher packages your configuration wrote, trusted like the configuration. Home Manager's `xdg.desktopEntries` are recognised without this. |
 | `warnBroadGrants` | `false` | One informational warning that lists the apps that keep a broad Flathub filesystem grant, such as `home`, `host` or the whole `xdg-config`. |
+| `broadGrantsCheck` | `"off"` | `"error"` fails the build of every app that keeps a broad Flathub filesystem grant you have not acknowledged. See [Narrowing broad grants](#narrowing-broad-grants). |
 | `databaseMaxAgeDays` | `90` | Warn when the Flathub database is this many days older than the nixpkgs you build with. Needs impure evaluation (the current time). `null` turns it off. See [Updates](updates.md). |
 | `permissionChanges.onActivation` | `true` | Print the sandboxes a new generation widens, narrows, adds or removes when it is activated. |
 | `permissionChanges.baseline` | `null` | A reviewed copy of `/etc/flatnix/permissions.json`. Evaluation warns when an app's Flathub permissions differ from it. |
@@ -30,7 +31,8 @@ full reference with every option's description.
 | Option | Default | Meaning |
 |---|---|---|
 | `hardening.readOnlyRoot` | `true` | `--remount-ro /`, with `$HOME` as a tmpfs. |
-| `wayland.securityContext` | `"auto"` | Wayland security-context-v1: `auto`, `require` or `off`. |
+| `hardening.ioUring` | `"allow"` | io_uring: `allow` (as Flatpak) or `deny` (a second seccomp filter makes `io_uring_setup`, `io_uring_enter` and `io_uring_register` return `ENOSYS`). See [trade-off 1.5](security-tradeoffs.md#15-io_uring-hardeningiouring). |
+| `wayland.securityContext` | `"auto"` | Wayland security-context-v1: `auto` (the context when the compositor offers it, else the raw socket), `require` (apps with Wayland access refuse to start without it, also in X11 sessions) or `off`. One setting for every app; only `require` guarantees the context for apps with `allowUserNamespaces`, which warn on the raw socket under `auto`. See [trade-off 2.3](security-tradeoffs.md#23-wayland-security-context-falls-back-to-the-raw-socket). |
 | `x11` | `"wayland-preferred"` | The X11 policy: `flatpak`, `wayland-preferred` or `deny` (below). |
 | `landlock` | `"auto"` | Landlock scoping of abstract Unix sockets and signals: `auto`, `require` or `off`. |
 | `systemdScope` | `true` | One transient systemd scope per app instance. |
@@ -43,9 +45,12 @@ The values of `x11`:
 
 - `flatpak`: X11 as the app's permissions declare it.
 - `wayland-preferred`: no X11 for apps that declare Wayland while Wayland
-  is available, unless the build shows them to be X11-only clients. This
+  is available, unless the build shows them to be X11-only clients or
+  forced to X11 by a toolkit backend setting. This
   breaks other apps that need X11; see
-  [Apps that need X11](apps.md#apps-that-need-x11).
+  [Apps that need X11](apps.md#apps-that-need-x11). For apps that share
+  the network it holds only where Landlock works (Linux 6.12 or later);
+  without Landlock the launcher warns and starts the app anyway.
 - `deny`: no X11 for any app. Apps that share the network need Landlock.
 
 ### Portals and Spawn
@@ -108,6 +113,7 @@ See [Theming](desktop-integration.md#theming).
 |---|---|---|
 | `wrapServicePackages` | `true` | Also wrap `services.dbus.packages`. |
 | `wrapSystemdPackages` | `true` | Also wrap `systemd.packages`. |
+| `warnHostX11Exposure` | `true` | Warn when sshd forwards X11 (`services.openssh.settings.X11Forwarding`) or `services.xserver.displayManager.xserverArgs` leave TCP on (`-listen tcp`): sandboxed apps with the network can reach X11 over TCP ([Security trade-offs 2.2](security-tradeoffs.md#22-x11-over-tcp)). |
 | `homeManager.enable` | `true` | Add the Home Manager module to `home-manager.sharedModules`. |
 | `extraHostClosureRoots` | `[ ]` | Extra roots for `/etc/flatnix/host.json`. |
 
@@ -207,8 +213,10 @@ The per-app options:
 | `hostTheming` | `null` | Override `hostTheming` for this app. |
 | `x11` | `null` | The X11 policy for this app. `null` uses the global value. |
 | `landlock` | `null` | Landlock IPC scoping for this app. `null` uses the global value. |
+| `ioUring` | `null` | io_uring for this app and its Spawn sub-sandboxes: `allow` or `deny`. `null` uses `hardening.ioUring`. |
 | `dynamicLauncher` | `false` | Let the app reach the DynamicLauncher portal ([The DynamicLauncher portal is opt-in](desktop-integration.md#the-dynamiclauncher-portal-is-opt-in)). |
 | `allowUserNamespaces` | `false` | Let the app create user namespaces and `chroot` ([Firefox-based browsers](apps.md#firefox-based-browsers)). |
+| `acknowledgedBroadGrants` | `[ ]` | Broad Flathub filesystem grants you accept under `broadGrantsCheck = "error"`, such as `[ "home" ]` ([Narrowing broad grants](#narrowing-broad-grants)). |
 
 In Home Manager inside NixOS, these entries are merged over the NixOS
 `security.flatnix.apps`; a Home Manager entry replaces a NixOS entry of the
@@ -245,6 +253,8 @@ built:
 - any other option;
 - an unknown filesystem mode suffix such as `:rwx` or `:RO` (only `:ro`,
   `:rw` and `:create` are valid);
+- an unknown condition in `--share-if`, `--socket-if`, `--device-if` or
+  `--allow-if` (Flatpak accepts it, and the grant then never applies);
 - a path that would expose flatnix's or Flatpak's bookkeeping;
 - names that `/.flatpak-info` cannot hold as written, which Flatpak accepts
   and then leaves out of that file: an `--env` or `--unset-env` name that
@@ -256,7 +266,10 @@ built:
 
 Restrictions you made with `flatpak override` or Flatseal for the same app
 ID, or globally, also apply to the flatnix app at launch. Grants in those
-files do not.
+files do not: each launch names them in one warning, and
+`flatnix-run --show-permissions <appId>` lists them after the permissions.
+Make the grants you want in `apps.<name>.permissions`; a grant you did not
+make may come from an app that can write the file.
 
 If such a file is broken (GLib cannot parse it, or it holds an invalid
 value), the launch stops with exit status 125 and names the file and line,
@@ -272,15 +285,92 @@ describes the trade-off.
 `extraBinds` refuses destinations and sources that would break the
 sandbox, such as `/`, `/proc`, `/run/flatpak`, the bus, Wayland, `at-spi`
 and `doc` sockets in the runtime directory, `/run/systemd`, `/nix/var` and
-`~/.var`.
+`~/.var`. It refuses the sources `/`, `/run` and `/run/user` at any
+destination: they hold the runtime directory's `.flatpak` and `.dbus-proxy`
+directories, which a bind does not mask. Use `--filesystem=host`, which
+masks them, or bind the directories the app needs.
+
+### Narrowing broad grants
+
+About a quarter of Flathub's apps have a broad filesystem grant: `home`,
+`host`, `host-os`, `host-root`, or the whole `xdg-config`, `xdg-data` or
+`~/.local`. flatnix applies them as Flatpak does. Each of them, when
+writable, equals running code outside the sandbox: `home`, `host` and
+`host-root` let the app change your shell start-up files and the scripts
+on your `PATH`, and the whole `xdg-config`, `xdg-data` or `~/.local` lets
+it add autostart entries, systemd user units, `.desktop` files and
+programs in `~/.local/bin`
+([Sharing data with unsandboxed programs](#sharing-data-with-unsandboxed-programs)).
+The report lists them under `broadGrants` and marks each app with one of
+these lines:
+
+- `CHECK: not meaningfully sandboxed: <grants> reach ...` for `host` and
+  `host-root`, read-only ones too
+  ([security-tradeoffs.md 6.2](security-tradeoffs.md#62-filesystemshost-and-host-root));
+- `NOTE: write access to your home (<grants>) ...` for a writable `home`,
+  `xdg-config`, `xdg-data`, `~/.config`, `~/.local` or `~/.local/share`;
+- `NOTE: broad Flathub filesystem grant: <grants>` for the others.
+
+To narrow an app, revoke each grant that its line lists, by name, then add
+back the directories the app needs:
+
+```nix
+# the line says: home
+security.flatnix.apps.someapp.permissions = [
+  "--nofilesystem=home"
+  "--filesystem=xdg-documents"
+];
+```
+
+Each grant is revoked on its own: `--nofilesystem=host` removes a `host`
+grant and leaves a separate `home` grant in place. Use the name the line
+gives: `xdg-config` and `~/.config` name the same directory but are
+separate grants, as in Flatpak, so `--nofilesystem=~/.config` leaves an
+`xdg-config` grant in place. `--nofilesystem=host:reset`
+revokes every filesystem grant of the Flathub entry, the narrow ones
+too, so add back everything the app needs and check the report afterwards.
+
+To make every broad grant a decision of yours, set
+`security.flatnix.broadGrantsCheck = "error"`. The builder then fails for
+each app that keeps a broad grant of its Flathub entry which no
+`apps.<name>.acknowledgedBroadGrants` lists. It runs after the builder has
+found the app ID, so it also covers apps whose ID comes from their
+metainfo or desktop file. The error names the package, the app ID and the
+grant, and gives both ways out:
+
+```nix
+# narrow it
+security.flatnix.apps.someapp.permissions = [ "--nofilesystem=home" ];
+# or accept it
+security.flatnix.apps.someapp.acknowledgedBroadGrants = [ "home" ];
+```
+
+`"home"` accepts the grant in any mode. `"home:ro"` accepts only the
+read-only grant, so an update that makes it writable fails the build
+again. An acknowledgement names the grant as the report's line does:
+`"~/.config"` does not accept an `xdg-config` grant. A grant you add with
+`permissions` is not checked, and an app that is not wrapped never fails.
+Without the option, an update of the database that adds a broad grant to
+an app you use passes without notice; with it, the build stops.
+
+The error lists every unacknowledged grant of one app. A package with
+several apps stops at the first of them, so fix that one and rebuild to
+see the next. `system.build.flatnixReport` (Home Manager:
+`home.flatnixReport`) shows each failing package as `error` with the same
+message and keeps the package's apps with their `NOTE` and `CHECK` lines,
+so one report build lists every failing package. See
+[security-tradeoffs.md 4.2](security-tradeoffs.md#42-flathubs-broad-grants-and-warnbroadgrants).
 
 ## Packages installed through other options
 
 flatnix wraps the declarative package lists: `environment.systemPackages`,
 `users.users.<name>.packages`, Home Manager's `home.packages`, and on NixOS
 `services.dbus.packages` and `systemd.packages`. Packages set through other
-options, such as `programs.<x>.package` or `services.<x>.package`, are not
-seen by the hook and run unsandboxed. Wrap them yourself. In Home Manager
+options, such as `services.<x>.package`, are not seen by the hook and run
+unsandboxed. Many `programs.<x>` modules add their package to
+`environment.systemPackages`, which is wrapped; their other uses of the
+package's store path (a unit, a generated script or configuration file)
+are not. Wrap them yourself. In Home Manager
 (`services.flameshot` is a Home Manager option):
 
 ```nix
@@ -297,17 +387,45 @@ systemd.user.services.myapp.serviceConfig.ExecStart =
 ### Raw store paths
 
 Starting a program by its store path bypasses the wrapper. This includes a
-systemd service with `ExecStart=${pkgs.foo}/bin/foo` and an autostart entry
-that points into the unwrapped package. flatnix warns about the cases it
-can see at evaluation time. Use `config.security.flatnix.wrapPackage pkgs.foo`
-in such places.
+systemd service with `ExecStart=${pkgs.foo}/bin/foo`, an autostart entry
+that points into the unwrapped package, a compositor key binding
+`exec ${pkgs.foo}/bin/foo` and a session variable such as `BROWSER`. Use
+`config.security.flatnix.wrapPackage pkgs.foo` in such places:
+
+```nix
+xdg.configFile."sway/config".text = ''
+  bindsym $mod+b exec ${config.security.flatnix.wrapPackage pkgs.firefox}/bin/firefox
+'';
+```
+
+flatnix warns about the cases it can see at evaluation time: enabled user
+units, every `environment.etc` and `home.file` entry (`xdg.configFile`
+included), the session variables and the X session commands. Outside unit `ExecStart`s and autostart entries
+only a path into the package's `bin`, `sbin` or `libexec` counts, so an
+icon or a wallpaper does not warn. It names packages that are installed
+sandboxed, and graphical apps from the curated alias table that are
+installed nowhere. To keep a program unsandboxed on purpose, list it in
+`exclude`.
+[security-tradeoffs.md 5.5](security-tradeoffs.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)
+has the full list.
 
 ### Imperative installs
 
 Apps installed or started with `nix profile install`, `nix-env -i`,
 `nix run` or `nix shell` run unsandboxed. A copy in a profile that comes
-first on `PATH` wins over the wrapped one. Install GUI apps through the
-package lists, or wrap them with `config.security.flatnix.wrapPackage`.
+first wins over the wrapped one: on `PATH`, and through its desktop
+entries and D-Bus services in `XDG_DATA_DIRS`. Install GUI apps through
+the package lists, or wrap them with `config.security.flatnix.wrapPackage`.
+`flatnix check` lists the copies that come first for your user:
+
+```console
+$ flatnix check
+program firefox: /home/alice/.nix-profile/bin/firefox comes first on PATH and does not start through flatnix-run (sandboxed: /run/current-system/sw/bin/firefox)
+```
+
+It only reads files and exits with 1 when it finds such a copy. Desktop
+entries are named by their desktop file ID, D-Bus services by their
+`Name=` key.
 
 ### Built-in excludes
 
@@ -317,6 +435,18 @@ and admin tools are left unsandboxed by default (`lib/data/excludes.json`).
 flatnix warns about installed editors, game launchers and admin tools that
 this list excludes. List such a package in `exclude` to acknowledge the
 warning, or in `extraPackagesToWrap` to sandbox it anyway.
+
+### Packages that opt themselves out
+
+A package with `passthru.flatnixSkip = true` is not wrapped. The package
+decides this, not your configuration, so flatnix warns about every
+installed package that sets it (flatnix's own helper packages excepted)
+and the report marks it `CHECK`. List it in `exclude` to acknowledge the
+warning, or in `extraPackagesToWrap` to sandbox it. The same holds for a
+package that says it is a flatnix wrapper (`flatnixWrapped`) that your
+configuration did not make, and the report marks every package that the
+build passes through as such a wrapper
+([security-tradeoffs.md 5.6](security-tradeoffs.md#56-package-attributes-that-skip-wrapping)).
 
 [Security trade-offs §5](security-tradeoffs.md#5-what-stays-unsandboxed)
 covers everything that stays unsandboxed.
@@ -342,8 +472,24 @@ Spawn has two kinds of request:
 The default access is `none`, set by `spawn.defaultAccess`. Flatpak allows
 both kinds to every app. flatnix does not, because Flatpak has no
 permission for Spawn, so nothing in an app's metadata says whether it needs
-it. A refused request exits 125, and the error of a refused relaunch names
+it. An app with `none` cannot call Spawn at all: the D-Bus proxy answers
+with `org.freedesktop.DBus.Error.AccessDenied`, and that error in an app's
+output means it needs `apps.<name>.spawn`. Some apps report it in their own
+words instead; Steam stops at its first start with a dialog that it needs a
+working flatpak-portal service. Evaluation warns about every sandboxed
+multi-arch FHS environment (game launchers such as Steam) whose access is
+`none` only because nothing set another; any `apps.<name>.spawn` value,
+`"none"` included, silences that warning. An app with `sandbox` that asks
+for a relaunch gets exit status 125, with an error that names
 `spawn = "all"`.
+
+Grant Spawn per app. The report marks every app with
+`apps.<name>.spawn = "all"` with a `CHECK`, and every app that combines
+Spawn with `allowUserNamespaces` with another, because its requests that
+join the app's pid namespace are refused. `spawn.defaultAccess = "all"`
+gives an evaluation warning, and the report's `Spawn:` line names any
+default access other than `none`
+([security-tradeoffs.md §3.3](security-tradeoffs.md#33-spawn-access-none-by-default-all-for-relaunches-steam)).
 
 ### Next to a real Flatpak
 
@@ -514,14 +660,18 @@ is a way out of the sandbox, under Flatpak as under flatnix.
 
 flatnix leaves out of the Flathub permissions the grants of well-known
 locations that the host runs code from by itself: autostart, systemd user
-units and shell start-up files (see
-[Host-escape grants](flatpak-comparison.md#what-a-package-can-claim)).
+units, shell start-up files, a compositor's configuration and its IPC
+socket (Hyprland's, sway's, niri's, i3's), and the others in
+[trade-off 4.3](security-tradeoffs.md#43-host-escape-grants-are-not-taken-from-flathub).
 Flathub's other grants are applied, including narrow ones that a
-particular host program may load code or commands from, such as a desktop
-shell's extension directory or a compositor's configuration or IPC socket.
-The report lists only the broad ones (`home`, `host` and others) as `NOTE`.
-Check the Flathub permissions of an app before you trust it, and narrow
-them with `apps.<name>.permissions` (`--nofilesystem=...`).
+particular host program may load code or commands from, such as a
+directory a tool reads plugins from. The report marks the broad ones:
+`host` and `host-root` with `CHECK: not meaningfully sandboxed`, even
+read-only ([trade-off 6.2](security-tradeoffs.md#62-filesystemshost-and-host-root));
+a writable `home`, `xdg-config` or `xdg-data` with
+`NOTE: write access to your home`; the others with `NOTE`. Check the
+Flathub permissions of an app before you trust it, and narrow them with
+`apps.<name>.permissions` (`--nofilesystem=...`).
 
 flatnix also applies every grant you add yourself. Which unsandboxed
 program uses which path is not known when the configuration is built, so
@@ -530,16 +680,21 @@ the report marks the grants you add.
 ### Writable grants into your home directory
 
 The report marks every writable grant into your home directory (`home`,
-`host`, `host-root`, `~/...`, `xdg-*` except `xdg-run`) that
+`host`, `host-root`, `~/...`, `xdg-*` except `xdg-run`, and absolute
+paths under `/home`, `/root` or `/var/home`, or `/var` itself) that
 `apps.<name>.permissions` or `apps.<name>.extraBinds` add, with
 `CHECK: writable home grant added by apps.<name>...`. It lists them under
 "Writable home grants added by this configuration" (`userHomeGrants` in
 `report.json`).
 
 Not marked: read-only grants, grants revoked by a later entry, and grants
-outside the home directory. An absolute path into the home directory
-(`--filesystem=/home/...`, an `extraBinds` source `/home/...`) is not
-recognised as one, so spell home paths with `~/`.
+outside the home directory. An absolute path counts when its first
+component is `home` or `root` (`--filesystem=/home/alice/.local/bin`, an
+`rw` `extraBinds` source `/home/alice/x`), whichever user's home it is in,
+and when it is `/var`, `/var/home` or a path under `/var/home` (systems
+where `/home` links to `/var/home`); `/homework` does not. An absolute path
+into a home directory elsewhere (`users.users.<name>.home` outside these)
+is not recognised as one, so spell home paths with `~/`.
 
 ### Grants into the runtime directory
 
@@ -547,14 +702,22 @@ The report also marks every grant into the runtime directory
 (`xdg-run/<x>`, `/run/user/<uid>/<x>`, an `extraBinds` source in
 `$XDG_RUNTIME_DIR`) that `apps.<name>.permissions` or
 `apps.<name>.extraBinds` add, read-only ones included, with
-`CHECK: runtime-directory grant added by apps.<name>...`. It lists them
-under "Runtime-directory grants added by this configuration"
-(`runtimeDirGrants` in `report.json`).
+`CHECK: runtime-directory grant added by apps.<name>...`. `host` and
+`host-root` count too, in any mode: they bind the host's `/`, your runtime
+directory included, at `/run/host/root`. Their row shows
+`CHECK: not meaningfully sandboxed` for them in place of this line and the
+writable home line. The report lists them under
+"Runtime-directory grants added by this configuration" (`runtimeDirGrants`
+in `report.json`).
 
 Read-only grants are marked here because the sockets there belong to host
 services, and a read-only bind does not keep the app from connecting to
-them. A service that starts programs on request, such as a compositor's IPC
-socket, is a way out of the sandbox.
+them. A service that starts programs on request is a way out of the
+sandbox. A compositor's IPC socket is one: Hyprland's (`xdg-run/hypr`),
+sway's (`xdg-run/sway-ipc.*`), niri's (`xdg-run/niri.*`) and i3's
+(`xdg-run/i3`) get
+`CHECK: compositor IPC socket: runs programs outside any sandbox` instead
+of the generic line.
 
 ### What to do with a marked grant
 

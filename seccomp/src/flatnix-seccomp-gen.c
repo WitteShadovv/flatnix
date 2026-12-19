@@ -46,13 +46,32 @@
  *                     clone(CLONE_NEWUSER), so that a nested bubblewrap can
  *                     start (flatnix cli sandboxes with allowUserNamespaces).
  *                     setns, clone3, the new mount API, TIOCSTI/TIOCLINUX
- *                     and the socket families stay blocked.
+ *                     and the socket families stay blocked. Adds rules
+ *                     that refuse netfilter configuration:
+ *                     socket(AF_NETLINK, *, NETLINK_NETFILTER) with
+ *                     EAFNOSUPPORT, and setsockopt() of the x_tables
+ *                     replace and add-counters options (SOL_IP, SOL_IPV6)
+ *                     with EPERM. Not with a 32-bit arch in the filter
+ *                     (multiarch: i386 or arm), like the socket family
+ *                     rules. Refuses io_uring_setup, io_uring_enter and
+ *                     io_uring_register with ENOSYS (multiarch included),
+ *                     because seccomp does not see the requests submitted
+ *                     through an io_uring ring.
  *   --nsnomount       leaves out only the rules for unshare, chroot and
  *                     clone(CLONE_NEWUSER): the app can create namespaces
  *                     and chroot, as a browser's own sandbox does, but
  *                     mount, umount, umount2 and pivot_root stay blocked
- *                     with everything --userns keeps (GUI apps with
+ *                     with everything --userns keeps, and the same
+ *                     netfilter and io_uring rules (GUI apps with
  *                     apps.<name>.allowUserNamespaces). Excludes --userns.
+ *   --no-io-uring     writes a different, flatnix-only filter instead of
+ *                     Flatpak's: default ALLOW, and io_uring_setup,
+ *                     io_uring_enter and io_uring_register return ENOSYS.
+ *                     The launcher stacks it on top of one of the filters
+ *                     above (bwrap --add-seccomp-fd) for
+ *                     hardening.ioUring = "deny". It always covers the
+ *                     multiarch compat arch, and other arches are left to
+ *                     the filter below it (bad-arch action ALLOW).
  */
 
 #define _GNU_SOURCE
@@ -71,6 +90,8 @@
 #include <sys/personality.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <netinet/in.h>
+#include <linux/netlink.h>
 
 #include "flatpak-syscalls-private.h"
 
@@ -95,8 +116,12 @@ enum
   FLATNIX_FLAG_USERNS = 1 << 16,
   /* flatnix-only: like FLATNIX_FLAG_USERNS, but the mount syscalls stay
    * blocked (GUI apps with apps.<name>.allowUserNamespaces: namespaces
-   * and chroot for the app's own sandbox, no mounts). */
+   * and chroot for the app's own sandbox, no mounts). Both flatnix-only
+   * flags also refuse netfilter configuration (end of setup_seccomp()). */
   FLATNIX_FLAG_NSNOMOUNT = 1 << 17,
+  /* flatnix-only: the stacked io_uring filter, not a Flatpak filter at all
+   * (none of the rules above, see the header comment). */
+  FLATNIX_FLAG_NO_IO_URING = 1 << 18,
 };
 
 /* Default --arch: Flatpak passes the app's arch, which for normal apps is
@@ -228,6 +253,50 @@ export_pfc_checked (scmp_filter_ctx seccomp, int out_fd)
   return 1;
 }
 
+static int
+export_filter (scmp_filter_ctx seccomp, int out_fd, int pfc)
+{
+  int r;
+
+  if (pfc)
+    return export_pfc_checked (seccomp, out_fd);
+
+  r = seccomp_export_bpf (seccomp, out_fd);
+  if (r != 0)
+    return fail ("Failed to export bpf: %s", seccomp_strerror (r));
+
+  return 1;
+}
+
+/* flatnix --no-io-uring: the rules of the stacked filter. io_uring runs
+ * operations (opening files, creating sockets, ...) that seccomp cannot
+ * see, so argument rules of the filter below it do not apply to them.
+ * ENOSYS looks like a kernel built without io_uring, which libraries
+ * handle best. */
+static int
+add_no_io_uring_rules (scmp_filter_ctx seccomp)
+{
+  static const int io_uring_syscalls[] = {
+    SCMP_SYS (io_uring_setup),
+    SCMP_SYS (io_uring_enter),
+    SCMP_SYS (io_uring_register),
+  };
+  size_t i;
+  int r;
+
+  for (i = 0; i < N_ELEMENTS (io_uring_syscalls); i++)
+    {
+      r = seccomp_rule_add (seccomp, SCMP_ACT_ERRNO (ENOSYS), io_uring_syscalls[i], 0);
+      /* Unlike Flatpak's blocklist, an unknown syscall (EFAULT, see
+       * setup_seccomp()) is an error here: these three rules are the whole
+       * filter, and without them it would allow everything while the
+       * launcher reports io_uring as denied. */
+      if (r < 0)
+        return fail ("Failed to block syscall %d: %s", io_uring_syscalls[i], seccomp_strerror (r));
+    }
+  return 1;
+}
+
 /* Port of setup_seccomp(). Returns 1 on success, 0 on failure. */
 static int
 setup_seccomp (int out_fd, int pfc, const char *arch, unsigned long allowed_personality,
@@ -237,6 +306,7 @@ setup_seccomp (int out_fd, int pfc, const char *arch, unsigned long allowed_pers
   int devel = (run_flags & RUN_FLAG_DEVEL) != 0;
   int userns = (run_flags & FLATNIX_FLAG_USERNS) != 0;
   int nsnomount = (run_flags & FLATNIX_FLAG_NSNOMOUNT) != 0;
+  int no_io_uring = (run_flags & FLATNIX_FLAG_NO_IO_URING) != 0;
 
   __attribute__ ((cleanup (cleanup_seccomp))) scmp_filter_ctx seccomp = NULL;
 
@@ -347,6 +417,17 @@ setup_seccomp (int out_fd, int pfc, const char *arch, unsigned long allowed_pers
   if (!seccomp)
     return fail ("Initialize seccomp failed");
 
+  /* flatnix --no-io-uring: an arch this filter does not list is decided by
+   * the filter it is stacked on, which kills every arch it does not list
+   * (x32 included). ALLOW here only keeps the decision with that filter;
+   * it is not what protects against other arches. */
+  if (no_io_uring)
+    {
+      r = seccomp_attr_set (seccomp, SCMP_FLTATR_ACT_BADARCH, SCMP_ACT_ALLOW);
+      if (r != 0)
+        return fail ("Failed to set the bad-arch action: %s", seccomp_strerror (r));
+    }
+
   if (arch != NULL)
     {
       uint32_t arch_id = 0;
@@ -386,7 +467,9 @@ setup_seccomp (int out_fd, int pfc, const char *arch, unsigned long allowed_pers
           if (r < 0 && r != -EEXIST)
             return fail ("Failed to add architecture to seccomp filter: %s", seccomp_strerror (r));
 
-          if (multiarch && extra_arches != NULL)
+          /* flatnix --no-io-uring: always the compat arch as well, which
+           * a multiarch filter below it allows. */
+          if ((multiarch || no_io_uring) && extra_arches != NULL)
             {
               for (i = 0; extra_arches[i] != 0; i++)
                 {
@@ -409,6 +492,13 @@ setup_seccomp (int out_fd, int pfc, const char *arch, unsigned long allowed_pers
                              seccomp_strerror (r));
             }
         }
+    }
+
+  if (no_io_uring)
+    {
+      if (!add_no_io_uring_rules (seccomp))
+        return 0;
+      return export_filter (seccomp, out_fd, pfc);
     }
 
   for (i = 0; i < N_ELEMENTS (syscall_blocklist); i++)
@@ -527,14 +617,78 @@ setup_seccomp (int out_fd, int pfc, const char *arch, unsigned long allowed_pers
   seccomp_rule_add_exact (seccomp, SCMP_ACT_ERRNO (EAFNOSUPPORT), SCMP_SYS (socket), 1,
                           SCMP_A0 (SCMP_CMP_GE, last_allowed_family + 1));
 
-  if (pfc)
-    return export_pfc_checked (seccomp, out_fd);
+  /* flatnix --userns/--nsnomount (not upstream): in a network namespace of
+   * its own the process holds CAP_NET_ADMIN, which reaches the kernel's
+   * packet filter configuration. Refuse its interfaces: netlink protocol
+   * NETLINK_NETFILTER (nf_tables and the other nfnetlink subsystems) and
+   * the x_tables replace and add-counters socket options of iptables,
+   * ip6tables, arptables and ebtables. Each needs CAP_NET_ADMIN, so a
+   * process without a network namespace of its own loses nothing; nested
+   * bubblewrap and browser sandboxes configure their namespace through
+   * NETLINK_ROUTE only.
+   *
+   * The arguments are ints: compare the low 32 bits only, as for TIOCSTI,
+   * or a raw system call with high bits set would pass. Added like the
+   * socket family rules above, with seccomp_rule_add_exact and the result
+   * ignored: with a 32-bit arch in the filter (multiarch: i386 or arm)
+   * libseccomp cannot express them for socketcall() and leaves them out for
+   * every arch.
+   *
+   * seccomp does not see the requests submitted through an io_uring ring:
+   * IORING_OP_SOCKET opens the same netlink socket and IORING_OP_URING_CMD
+   * sets the same socket options. Refuse io_uring itself with ENOSYS, as
+   * clone3() above, so that callers fall back to plain system calls. These
+   * are plain system calls on every arch, so the rules hold with multiarch
+   * too, and a failure to add them is an error. */
+  if (userns || nsnomount)
+    {
+      static const int io_uring_syscalls[] = {
+        SCMP_SYS (io_uring_setup),
+        SCMP_SYS (io_uring_enter),
+        SCMP_SYS (io_uring_register),
+      };
+      static const struct
+      {
+        int level;
+        int optname;
+      } xt_set_opts[] = {
+        { SOL_IP, 64 },   /* IPT_SO_SET_REPLACE */
+        { SOL_IP, 65 },   /* IPT_SO_SET_ADD_COUNTERS */
+        { SOL_IP, 96 },   /* ARPT_SO_SET_REPLACE */
+        { SOL_IP, 97 },   /* ARPT_SO_SET_ADD_COUNTERS */
+        { SOL_IP, 128 },  /* EBT_SO_SET_ENTRIES */
+        { SOL_IP, 129 },  /* EBT_SO_SET_COUNTERS */
+        { SOL_IPV6, 64 }, /* IP6T_SO_SET_REPLACE */
+        { SOL_IPV6, 65 }, /* IP6T_SO_SET_ADD_COUNTERS */
+      };
 
-  r = seccomp_export_bpf (seccomp, out_fd);
-  if (r != 0)
-    return fail ("Failed to export bpf: %s", seccomp_strerror (r));
+      for (i = 0; i < N_ELEMENTS (io_uring_syscalls); i++)
+        {
+          r = seccomp_rule_add (seccomp, SCMP_ACT_ERRNO (ENOSYS), io_uring_syscalls[i], 0);
+          if (r < 0)
+            return fail ("Failed to block syscall %d: %s", io_uring_syscalls[i],
+                         seccomp_strerror (r));
+        }
 
-  return 1;
+      r = seccomp_rule_add_exact (seccomp, SCMP_ACT_ERRNO (EAFNOSUPPORT), SCMP_SYS (socket), 2,
+                                  SCMP_A0 (SCMP_CMP_MASKED_EQ, 0xFFFFFFFFu, AF_NETLINK),
+                                  SCMP_A2 (SCMP_CMP_MASKED_EQ, 0xFFFFFFFFu, NETLINK_NETFILTER));
+      if (r < 0 && verbose)
+        fprintf (stderr, "socket(AF_NETLINK, NETLINK_NETFILTER) not filtered: %s\n",
+                 seccomp_strerror (r));
+      for (i = 0; i < N_ELEMENTS (xt_set_opts); i++)
+        {
+          r = seccomp_rule_add_exact (
+              seccomp, SCMP_ACT_ERRNO (EPERM), SCMP_SYS (setsockopt), 2,
+              SCMP_A1 (SCMP_CMP_MASKED_EQ, 0xFFFFFFFFu, xt_set_opts[i].level),
+              SCMP_A2 (SCMP_CMP_MASKED_EQ, 0xFFFFFFFFu, xt_set_opts[i].optname));
+          if (r < 0 && verbose)
+            fprintf (stderr, "setsockopt(%d, %d) not filtered: %s\n", xt_set_opts[i].level,
+                     xt_set_opts[i].optname, seccomp_strerror (r));
+        }
+    }
+
+  return export_filter (seccomp, out_fd, pfc);
 }
 
 static void
@@ -551,6 +705,10 @@ usage (FILE *f)
          "                         chroot and clone(CLONE_NEWUSER) (nested sandboxes)\n"
          "  --nsnomount            flatnix only: allow unshare, chroot, clone(CLONE_NEWUSER);\n"
          "                         mount, umount(2), pivot_root stay blocked (not with --userns)\n"
+         "  --no-io-uring          flatnix only: instead of Flatpak's filter, the filter that is\n"
+         "                         stacked on it: io_uring_setup, io_uring_enter and\n"
+         "                         io_uring_register return ENOSYS, nothing else (only with\n"
+         "                         --arch, --no-native-arch, -o, --pfc, -v)\n"
          "  --arch ARCH            App arch: x86_64, i386, aarch64, arm, or 'none' (default: "
          "compiled-for arch)\n"
          "  --personality-linux32  Allowed personality is PER_LINUX32 instead of PER_LINUX\n"
@@ -577,7 +735,8 @@ main (int argc, char **argv)
     OPT_PFC,
     OPT_NO_NATIVE,
     OPT_USERNS,
-    OPT_NSNOMOUNT
+    OPT_NSNOMOUNT,
+    OPT_NO_IO_URING
   };
   static const struct option longopts[] = {
     { "devel", no_argument, NULL, OPT_DEVEL },
@@ -586,6 +745,7 @@ main (int argc, char **argv)
     { "canbus", no_argument, NULL, OPT_CANBUS },
     { "userns", no_argument, NULL, OPT_USERNS },
     { "nsnomount", no_argument, NULL, OPT_NSNOMOUNT },
+    { "no-io-uring", no_argument, NULL, OPT_NO_IO_URING },
     { "arch", required_argument, NULL, OPT_ARCH },
     { "personality-linux32", no_argument, NULL, OPT_LINUX32 },
     { "no-native-arch", no_argument, NULL, OPT_NO_NATIVE },
@@ -625,6 +785,9 @@ main (int argc, char **argv)
           break;
         case OPT_NSNOMOUNT:
           flags |= FLATNIX_FLAG_NSNOMOUNT;
+          break;
+        case OPT_NO_IO_URING:
+          flags |= FLATNIX_FLAG_NO_IO_URING;
           break;
         case OPT_ARCH:
           if (strcmp (optarg, "none") == 0)
@@ -672,6 +835,15 @@ main (int argc, char **argv)
   if ((flags & FLATNIX_FLAG_USERNS) && (flags & FLATNIX_FLAG_NSNOMOUNT))
     {
       fputs ("flatnix-seccomp-gen: --userns and --nsnomount exclude each other\n", stderr);
+      return 2;
+    }
+  if ((flags & FLATNIX_FLAG_NO_IO_URING)
+      && ((flags & ~(unsigned int)FLATNIX_FLAG_NO_IO_URING) != 0 || pers != PER_LINUX))
+    {
+      fputs ("flatnix-seccomp-gen: --no-io-uring writes the stacked filter; it takes no filter "
+             "flags (--devel, --multiarch, --bluetooth, --canbus, --userns, --nsnomount, "
+             "--personality-linux32)\n",
+             stderr);
       return 2;
     }
   if (no_native_arch && arch == NULL)

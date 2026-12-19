@@ -84,6 +84,76 @@ let
     realFlatpak = if flatpakEnabled then "${config.services.flatpak.package}/bin/flatpak" else null;
     indexes = [ "/etc/flatnix/apps.json" ];
   };
+  # apps that opt into DynamicLauncher: their launchers need the shim
+  # (docs/security-tradeoffs.md 3.1, 3.5)
+  dlApps = shimWiring.dynamicLauncherApps cfg.apps;
+  # flatnix-migrate and the `flatnix` command (below)
+  migratePackage = appIndex.migrate [ "/etc/flatnix/apps.json" ];
+  commandPackage = appIndex.command {
+    launcher = cfg.package;
+    indexes = [ "/etc/flatnix/apps.json" ];
+    reportDirs = [ "/etc/flatnix" ];
+  };
+
+  # ---------------------------------------------------------------------
+  # Landlock and the configured kernel (docs/security-tradeoffs.md 1.2).
+  # IPC scoping needs Landlock ABI 6 (Linux 6.12). Report and warnings
+  # only: `auto` stays `auto` (the running kernel differs from the
+  # configured one until the reboot, and older generations boot too).
+
+  # Whether some sandbox uses Landlock: the global value (GUI apps), an
+  # `apps.*` entry that is not "off", or an enabled `cli.*` entry whose own
+  # `landlock`, else the global value, is not "off"; here or in a Home
+  # Manager user that loads the flatnix HM module (its `apps` on top of
+  # the NixOS ones, as modules/home-manager.nix merges them). An `apps`
+  # entry counts without a matching installed package: app-ID keys are
+  # only resolved at build time (a stray warning at worst).
+  appsUseLandlock =
+    apps: lib.any (a: (a.landlock or null) != null && a.landlock != "off") (lib.attrValues apps);
+  cliUsesLandlock =
+    global: cli:
+    lib.any (
+      e: (e.enable or true) && (if (e.landlock or null) == null then global else e.landlock) != "off"
+    ) (lib.attrValues cli);
+  hmLandlockUsed =
+    u:
+    let
+      c = u.security.flatnix;
+    in
+    (c.enable && c.landlock != "off")
+    || cliUsesLandlock c.landlock (c.cli or { })
+    || (c.enable && appsUseLandlock (cfg.apps // c.apps));
+  landlockUsed =
+    (cfg.enable && cfg.landlock != "off")
+    || cliUsesLandlock cfg.landlock cfg.cli
+    || (cfg.enable && appsUseLandlock cfg.apps)
+    || lib.any hmLandlockUsed (
+      lib.attrValues (lib.filterAttrs (_: u: u ? security && u.security ? flatnix) hmUsers)
+    );
+  kernelVersion = config.boot.kernelPackages.kernel.version or null;
+  # A container runs the host's kernel, which this configuration does not
+  # set; neither does one with `boot.kernel.enable = false` (a container
+  # that brings no kernel of its own).
+  landlockKernelChecked =
+    landlockUsed
+    && !config.boot.isContainer
+    && (config.boot.kernel.enable or true)
+    && kernelVersion != null;
+  landlockOldKernel = landlockKernelChecked && lib.versionOlder kernelVersion "6.12";
+  # The kernel keeps the LAST lsm= on its command line, and NixOS renders
+  # `security.lsm` as one more lsm= in `boot.kernelParams`. With no lsm=
+  # at all, the kernel's built-in CONFIG_LSM list decides, which evaluation
+  # cannot see: no warning then.
+  lsmParams = lib.filter (lib.hasPrefix "lsm=") config.boot.kernelParams;
+  lastLsm = if lsmParams == [ ] then null else lib.last lsmParams;
+  landlockNotInLsm =
+    landlockKernelChecked
+    && !landlockOldKernel
+    && lastLsm != null
+    # the kernel takes `lsm="a,b"` as `a,b`
+    && !(lib.elem "landlock" (
+      lib.splitString "," (lib.replaceStrings [ "\"" ] [ "" ] (lib.removePrefix "lsm=" lastLsm))
+    ));
 
   glue = import ./wrap.nix {
     inherit lib pkgs cfg;
@@ -91,24 +161,87 @@ let
       index = [ "/etc/flatnix/host.json" ];
       fallback = cfg.hostClosureFallback;
     };
+    # report only (modules/wrap.nix reportCfg): no wrapper depends on it
+    reportHost = if landlockOldKernel then { landlockOldKernel = kernelVersion; } else null;
+    cliWrappers = lib.attrValues cliGlue.wrapped;
+    # useUserPackages puts each user's `home.path` in users.users.<n>.packages
+    homeManagerPaths = lib.mapAttrsToList (
+      _: u: builtins.unsafeDiscardStringContext (toString u.home.path)
+    ) hmUsers;
+    ownPackages = lib.optional shimOn shimPackage ++ [
+      migratePackage
+      commandPackage
+    ];
   };
+
+  # The Nix daemon's trusted users and sandbox setting, for the warnings of
+  # cli sandboxes with allowNixDaemon (docs/cli-sandbox.md 5.9): nix.conf is
+  # nix.settings, then nix.extraOptions, whose lines win. A `trusted-users`
+  # line there replaces the list, `extra-trusted-users` adds to it, the last
+  # `sandbox` line decides (`build-use-sandbox` and `build-use-chroot` are
+  # Nix's other names for it). Files that extraOptions includes are not read.
+  nixSettings = config.nix.settings;
+  nixExtraLines = lib.splitString "\n" (config.nix.extraOptions or "");
+  nixLine =
+    l:
+    builtins.match "[[:space:]]*([A-Za-z-]+)[[:space:]]*=[[:space:]]*([^#]*[^#[:space:]])?[[:space:]]*(#.*)?" l;
+  nixWords = v: lib.filter (w: w != "" && !lib.isList w) (builtins.split "[[:space:]]+" v);
+  nixExtra = lib.filter (m: m != null) (map nixLine nixExtraLines);
+  trustedUsers = lib.foldl' (
+    acc: m:
+    let
+      key = builtins.elemAt m 0;
+      words = nixWords (toString (builtins.elemAt m 1));
+    in
+    if key == "trusted-users" then
+      words
+    else if key == "extra-trusted-users" then
+      acc ++ words
+    else
+      acc
+  ) ((nixSettings.trusted-users or [ ]) ++ (nixSettings.extra-trusted-users or [ ])) nixExtra;
+  nixSandbox = lib.foldl' (
+    acc: m:
+    let
+      v = toString (builtins.elemAt m 1);
+    in
+    if
+      !builtins.elem (builtins.elemAt m 0) [
+        "sandbox"
+        "build-use-sandbox"
+        "build-use-chroot"
+      ]
+    then
+      acc
+    else if v == "true" then
+      true
+    else if v == "false" then
+      false
+    else
+      v
+  ) (nixSettings.sandbox or true) nixExtra;
+  nixConfigUninspected = lib.filter (
+    l: builtins.match "[[:space:]]*!?include[[:space:]].*" l != null
+  ) nixExtraLines;
 
   # security.flatnix.cli.* (docs/cli-sandbox.md)
   cliGlue = import ./cli.nix {
-    inherit lib pkgs glue;
+    inherit lib glue;
     inherit (cfg) cli;
     defaultShell = cfg.cliShell.default;
     nixPackage = config.nix.package;
-    trustedUsers = config.nix.settings.trusted-users or [ ];
-    nixSandbox = config.nix.settings.sandbox or true;
+    inherit trustedUsers nixSandbox nixConfigUninspected;
   };
   cliEnabled = cliGlue.wrapped != { };
 
   # services.dbus.packages contains `config.system.path` (dbus.nix), whose
   # members are already wrapped by the systemPackages hook. Wrapping the
   # aggregate again would re-group every unwrapped member (e.g. excluded
-  # apps) at build time, so the system profile is left alone here.
-  isSystemPath = p: lib.isDerivation p && (p.name or "") == "system-path";
+  # apps) at build time, so the system profile is left alone here. It is
+  # recognised by store path: any package can take its name.
+  isSystemPath =
+    p:
+    lib.isDerivation p && (p.name or "") == "system-path" && toString p == toString config.system.path;
   applyIf =
     enabled: ps:
     if enabled then map (p: if isSystemPath p then p else builtins.head (glue.apply [ p ])) ps else ps;
@@ -229,6 +362,62 @@ let
     report = u.home.flatnixReport;
   }) (lib.filterAttrs (_: u: u ? home && u.home ? flatnixReport) hmUsers);
 
+  # cli entries shadowed on PATH (docs/security-tradeoffs.md 8.4). A cli
+  # wrapper has priority only inside its own profile. A copy of the same
+  # tool in a profile that comes before it on PATH (the per-user profile,
+  # ~/.nix-profile) or that buildEnv merges with it at the same priority
+  # (home-manager-path next to users.users.<n>.packages) runs without the
+  # cli sandbox. Matched by package identity: lib.getName or
+  # meta.mainProgram, and the entry's `programs`.
+  cliIdsOf = p: [
+    (lib.getName p)
+    (p.meta.mainProgram or (lib.getName p))
+  ];
+  cliTargets =
+    entries:
+    lib.mapAttrsToList (n: e: {
+      name = n;
+      ids = lib.unique (cliIdsOf e.package ++ lib.optionals (e.programs != null) e.programs);
+    }) (lib.filterAttrs (_: e: (e.enable or true) && (e.package or null) != null) entries);
+  cliMatches = t: p: lib.any (i: builtins.elem i t.ids) (cliIdsOf p);
+  # The copies in `ps` of the tool of target `t` (a GUI-wrapped copy of a
+  # command-line tool keeps its programs unwrapped), unless `ps` holds a cli
+  # wrapper for it: that one wins inside the profile.
+  cliCopiesIn =
+    t: ps:
+    let
+      drvs = lib.filter lib.isDerivation ps;
+      covered = lib.any (p: p ? flatnixCli && cliMatches t p) drvs;
+    in
+    lib.optionals (!covered) (
+      lib.unique (map lib.getName (lib.filter (p: !(p ? flatnixCli) && cliMatches t p) drvs))
+    );
+  nixosCliTargets = cliTargets cfg.cli;
+  useUserPackages = config.home-manager.useUserPackages or false;
+  cliShadows = lib.concatLists (
+    lib.mapAttrsToList (
+      n: u:
+      let
+        hmCli = cliTargets (hmUsers.${n}.security.flatnix.cli or { });
+        line =
+          where: t: copies:
+          lib.optional (
+            copies != [ ]
+          ) "cli.${t.name}: ${lib.concatStringsSep ", " copies} in ${where} (user ${u.name})";
+        check =
+          where: targets: ps:
+          lib.concatMap (t: line where t (cliCopiesIn t ps)) targets;
+      in
+      check "users.users.${n}.packages" nixosCliTargets u.packages
+      ++ check "home-manager.users.${n}.home.packages" nixosCliTargets (hmUsers.${n}.home.packages or [ ])
+      # The user's Home Manager cli wrappers are in home-manager-path, which
+      # joins users.users.<n>.packages in one profile at the same priority.
+      ++ lib.optionals useUserPackages (
+        check "users.users.${n}.packages, next to Home Manager's cli wrapper" hmCli u.packages
+      )
+    ) config.users.users
+  );
+
   # ---------------------------------------------------------------------
   # diagnostics (warnings only; see wrap.nix)
 
@@ -237,11 +426,30 @@ let
     ++ lib.concatMap (u: u.packages) (lib.attrValues config.users.users);
   permissionsManifest = glue.permissionsManifest hookedPackages;
   candidates = glue.unwrapped hookedPackages;
-  # NixOS `apps` entries also apply to every Home Manager user.
-  hmCandidates = glue.unwrapped (lib.concatMap (u: u.home.packages or [ ]) (lib.attrValues hmUsers));
+  # NixOS `apps` entries also apply to every Home Manager user. Names only
+  # (a wrapper has the name of its package): the Home Manager module's
+  # wrappers are not this module's to unwrap.
+  hmCandidates = lib.filter (p: lib.isDerivation p && !(p ? flatnixCli)) (
+    lib.concatMap (u: u.home.packages or [ ]) (lib.attrValues hmUsers)
+  );
 
   unmatchedApps = glue.unmatchedAppKeys (builtins.attrNames cfg.apps) (candidates ++ hmCandidates);
+  # NixOS `exclude` entries also apply to every Home Manager user.
+  unmatchedExcludes = glue.unmatchedExcludes cfg.exclude (candidates ++ hmCandidates);
   excludedApps = glue.builtinExcludedApps candidates;
+  # The packages of every list the hooks wrap, for the warnings about
+  # packages that decide their own sandbox (security-tradeoffs.md 5.6):
+  # the D-Bus service and unit packages too, when their hooks are on.
+  serviceCandidates = glue.unwrapped (
+    lib.optionals cfg.wrapServicePackages (
+      lib.filter (p: !(isSystemPath p)) config.services.dbus.packages
+    )
+    ++ lib.optionals cfg.wrapSystemdPackages config.systemd.packages
+  );
+  selfOptOuts = glue.selfOptOuts (candidates ++ serviceCandidates);
+  claimedWrappers = glue.claimedWrappers (candidates ++ serviceCandidates);
+  fhsDisabledApps = glue.fhsDisabledApps hookedPackages;
+  fhsSpawnNoneApps = glue.fhsSpawnNoneApps hookedPackages;
   broadGrantApps = lib.optionals cfg.warnBroadGrants (glue.broadGrants hookedPackages);
   # Wrapped multi-arch FHS packages (architecture.md 5.10): their 32-bit programs
   # need the 32-bit GPU driver tree (/run/opengl-driver-32).
@@ -256,26 +464,129 @@ let
     )
   );
 
-  # Places where NixOS modules start programs by store path: user units and
-  # XDG autostart entries in /etc/xdg/autostart.
-  unitSources =
-    kind: units:
-    lib.concatMapAttrs (n: u: {
-      "${kind}.${n}.ExecStart" = u.serviceConfig.ExecStart or null;
-      "${kind}.${n}.script" = u.script or null;
-    }) units;
-  autostartSources = lib.mapAttrs' (
-    n: e:
-    lib.nameValuePair "environment.etc.\"${n}\"" [
-      (e.text or null)
-      (e.source or null)
-    ]
-  ) (lib.filterAttrs (n: e: lib.hasPrefix "xdg/autostart/" n && e.enable) etc);
-  rawRefs = glue.rawReferences hookedPackages (
-    unitSources "systemd.user.services" config.systemd.user.services // autostartSources
-  );
+  # Host options that make X11 reachable over TCP (docs/security-tradeoffs.md
+  # 2.2): sandboxed apps with the network reach it under every `x11` mode.
+  # Xorg applies -listen and -nolisten in order, the last one per transport
+  # wins, and "tcp" stands for inet and inet6. Without "-listen", Xorg 1.17
+  # and later do not listen on TCP, so `services.xserver.enableTCP` (it only
+  # drops "-nolisten tcp") opens no listener. xserver.nix puts that
+  # "-nolisten tcp" after the user's arguments, so "-listen tcp" needs
+  # enableTCP or lib.mkAfter. Not `programs.ssh.forwardX11`: an ssh client
+  # opens no listener on this host.
+  xserverListensTcp =
+    let
+      words = lib.filter (w: lib.isString w && w != "") (
+        builtins.split "[[:space:]]+" (toString config.services.xserver.displayManager.xserverArgs)
+      );
+      step =
+        st: i:
+        let
+          flag = builtins.elemAt words i;
+          t = builtins.elemAt words (i + 1);
+          ts =
+            if t == "tcp" then
+              [
+                "inet"
+                "inet6"
+              ]
+            else
+              lib.optional (lib.elem t [
+                "inet"
+                "inet6"
+              ]) t;
+        in
+        if
+          lib.elem flag [
+            "-listen"
+            "-nolisten"
+          ]
+        then
+          st // lib.genAttrs ts (_: flag == "-listen")
+        else
+          st;
+      last = lib.foldl' step {
+        inet = false;
+        inet6 = false;
+      } (lib.range 0 (builtins.length words - 2));
+    in
+    last.inet || last.inet6;
+  hostX11Tcp =
+    lib.optional (
+      config.services.openssh.enable && config.services.openssh.settings.X11Forwarding == true
+    ) "services.openssh.settings.X11Forwarding = true"
+    ++ lib.optional (
+      config.services.xserver.enable && xserverListensTcp
+    ) "\"-listen tcp\" in services.xserver.displayManager.xserverArgs";
+  sshForwardsX11 = lib.any (lib.hasPrefix "services.openssh") hostX11Tcp;
+
+  # Places where NixOS modules start programs by store path (warnings only,
+  # docs/security-tradeoffs.md 5.5): enabled user units (ExecStart, script
+  # and XDG autostart entries count with any reference to a package; the
+  # other sources only with a reference to its programs), every
+  # environment.etc file, the session variables and the X session commands.
+  # /etc/set-environment and /etc/pam/environment are made from the
+  # variables, which are scanned under their own names.
+  rawSources =
+    let
+      exec = value: { inherit value; };
+      any = value: {
+        inherit value;
+        any = true;
+      };
+      unit =
+        n: u:
+        let
+          l = "systemd.user.services.${n}";
+          sc = u.serviceConfig or { };
+        in
+        {
+          "${l}.ExecStart" = any (sc.ExecStart or null);
+          "${l}.script" = any (u.script or null);
+          "${l}.preStart" = exec (u.preStart or null);
+          "${l}.postStart" = exec (u.postStart or null);
+        }
+        # ExecStartPre, ExecStartPost, ExecStop, ExecReload, ExecCondition,
+        # ..., and Environment
+        // lib.mapAttrs' (k: v: lib.nameValuePair "${l}.${k}" (exec v)) (
+          lib.filterAttrs (k: _: (lib.hasPrefix "Exec" k && k != "ExecStart") || k == "Environment") sc
+        )
+        # `path` reaches the unit as environment.PATH
+        // lib.mapAttrs' (k: v: lib.nameValuePair "${l}.environment.${k}" (exec v)) (u.environment or { });
+      etcFile =
+        n: e:
+        lib.nameValuePair "environment.etc.\"${n}\"" {
+          value = glue.fileValues e;
+          any = lib.hasPrefix "xdg/autostart/" (e.target or n);
+        };
+      session = config.environment.sessionVariables or { };
+    in
+    lib.concatMapAttrs unit (lib.filterAttrs (_: u: u.enable or true) config.systemd.user.services)
+    // lib.mapAttrs' etcFile (
+      lib.filterAttrs (_: e: e.enable) (
+        removeAttrs etc [
+          "set-environment"
+          "pam/environment"
+        ]
+      )
+    )
+    // lib.mapAttrs' (k: v: lib.nameValuePair "environment.sessionVariables.${k}" (exec v)) session
+    # environment.variables holds the session variables as well
+    // lib.mapAttrs' (k: v: lib.nameValuePair "environment.variables.${k}" (exec v)) (
+      removeAttrs (config.environment.variables or { }) (builtins.attrNames session)
+    )
+    // {
+      "services.xserver.displayManager.sessionCommands" = exec (
+        config.services.xserver.displayManager.sessionCommands or null
+      );
+    };
+  rawRefs = glue.rawReferences (
+    hookedPackages ++ lib.concatMap (u: u.home.packages or [ ]) (lib.attrValues hmUsers)
+  ) rawSources;
+
 in
 {
+  _class = "nixos";
+
   options = {
     security.flatnix = common.options // {
       wrapPackage = common.wrapPackageOption glue.wrap;
@@ -322,24 +633,71 @@ in
     (mkIf (cfg.enable || hmEnabled || cliEnabled) {
       environment.etc."flatnix/host.json".source = hostJson;
       # The profiles of installed wrappers (share/flatnix/<appId>.profile.json)
-      # in the system and per-user profiles, so that
-      # `flatnix-run --show-permissions <appId>` finds them through
-      # $XDG_DATA_DIRS (docs/architecture.md 6.16). Home Manager's own
-      # profile links all of share already.
+      # in the system and per-user profiles, so that `flatnix info <appId>`
+      # finds those the app indexes do not list through $XDG_DATA_DIRS, as
+      # `flatnix-run --show-permissions <appId>` does (docs/architecture.md
+      # 6.16). Home Manager's own profile links all of share already.
       environment.pathsToLink = [ "/share/flatnix" ];
     })
 
-    # flatnix-migrate (docs/configuration.md, "Moving existing app data") and
-    # the app index it reads, for the system's and every user's apps.
+    # flatnix-migrate (docs/configuration.md, "Moving existing app data"), the
+    # `flatnix` command (`flatnix list`, `flatnix info`, `flatnix report`)
+    # and the app index both read, for the system's and every user's apps,
+    # and the report of this configuration (system.build.flatnixReport,
+    # text only) that `flatnix report` prints.
     (mkIf (cfg.enable || hmEnabled) {
-      environment.etc."flatnix/apps.json".source = appIndexFile;
-      environment.systemPackages = [ (appIndex.migrate [ "/etc/flatnix/apps.json" ]) ];
+      environment.etc = {
+        "flatnix/apps.json".source = appIndexFile;
+        "flatnix/report.txt".source = "${config.system.build.flatnixReport}/report.txt";
+        "flatnix/report.json".source = "${config.system.build.flatnixReport}/report.json";
+      };
+      environment.systemPackages = [
+        migratePackage
+        commandPackage
+      ];
+    })
+
+    # docs/security-tradeoffs.md 2.2: X11 over TCP opened by host options.
+    # Also for Home Manager users' apps and cli sandboxes on this host.
+    (mkIf ((cfg.enable || hmEnabled || cliEnabled) && cfg.warnHostX11Exposure && hostX11Tcp != [ ]) {
+      warnings = [
+        ''
+          security.flatnix: X11 is reachable over TCP on this host:
+            ${lib.concatStringsSep "\n  " hostX11Tcp}
+          Sandboxed apps that share the network can connect to it, also under
+          `x11 = "deny"`: the X11 policy and Landlock withhold only the local
+          X11 sockets. The X server still checks its cookie, so an app gets
+          full X11 access (it can read the screen and the keyboard and inject
+          input) when it can also read ~/.Xauthority or $XAUTHORITY (home or
+          host access). The report marks these apps
+          `CHECK: X11 withheld, but network + home access`.
+          The launcher warns at start when it finds a listener on TCP ports
+          6000-6063.${lib.optionalString sshForwardsX11 ''
+
+            With X11Forwarding, sshd listens on 127.0.0.1:6010 and up (on all
+            addresses with X11UseLocalhost = no) while a forwarded session is
+            open. The display behind it is the ssh client's, and its cookie
+            is in ~/.Xauthority on this host.''}
+          See docs/security-tradeoffs.md 2.2. Set
+          `security.flatnix.warnHostX11Exposure = false` to silence this warning.
+        ''
+      ];
     })
 
     # cli sandboxes: independent of `enable` (which governs GUI wrapping).
     {
       environment.systemPackages = cliGlue.packages;
-      inherit (cliGlue) assertions warnings;
+      inherit (cliGlue) assertions;
+      warnings =
+        cliGlue.warnings
+        ++ lib.optional (cliShadows != [ ]) ''
+          security.flatnix.cli: an unsandboxed copy of these tools is installed in a
+          profile that comes first on PATH (or is merged with the cli wrapper's
+          profile without priority), so that copy runs instead of the cli sandbox:
+            ${lib.concatStringsSep "\n  " cliShadows}
+          Remove the copy and install the tool only through its cli entry
+          (docs/security-tradeoffs.md 8.4).
+        '';
     }
 
     (mkIf cfg.enable {
@@ -438,13 +796,20 @@ in
           `flatnix.homeManagerModules.default` into those configurations or set
           `homeManager.enable = true`.
         ''
-        ++ lib.optional (rawRefs != [ ]) ''
+        ++ lib.optional (rawRefs.sandboxed != [ ]) ''
           security.flatnix: these programs are started by store path, bypassing the
           sandbox wrapper of the package that is installed sandboxed:
-            ${lib.concatStringsSep "\n  " rawRefs}
-          They run UNSANDBOXED. Point the module at the wrapper, e.g.
-          `services.<x>.package = config.security.flatnix.wrapPackage pkgs.<x>;`,
-          or disable the service.
+            ${lib.concatStringsSep "\n  " rawRefs.sandboxed}
+          They run UNSANDBOXED. Point the option at the wrapper, e.g.
+          `services.<x>.package = config.security.flatnix.wrapPackage pkgs.<x>;` or
+          "''${config.security.flatnix.wrapPackage pkgs.<x>}/bin/<x>", or remove it.
+        ''
+        ++ lib.optional (rawRefs.notInstalled != [ ]) ''
+          security.flatnix: these graphical apps are started by store path and are not
+          installed in this configuration, so nothing sandboxes them:
+            ${lib.concatStringsSep "\n  " rawRefs.notInstalled}
+          They run UNSANDBOXED. Use the wrapper instead, e.g.
+          "''${config.security.flatnix.wrapPackage pkgs.<x>}/bin/<x>".
         ''
         ++ lib.optional (unmatchedApps != [ ]) ''
           security.flatnix: these `apps.<name>` entries match no installed package
@@ -461,6 +826,22 @@ in
           ID (e.g. "io.mpv.Mpv"). Entries for packages wrapped only through
           `security.flatnix.wrapPackage` also show up here.
         ''
+        ++ lib.optional (unmatchedExcludes != [ ]) ''
+          security.flatnix: these `exclude` entries match no installed package
+          (they are compared with `lib.getName` of each package) and have no
+          effect:
+            ${lib.concatMapStringsSep "\n  " (
+              u:
+              "\"${u.key}\""
+              +
+                lib.optionalString (u.hints != [ ])
+                  " (did you mean ${lib.concatMapStringsSep ", " (h: "\"${h}\"") u.hints}?)"
+              + lib.optionalString (
+                u.hints == [ ] && lib.hasInfix "." u.key
+              ) " (an app ID? `exclude` takes package names)"
+            ) unmatchedExcludes}
+          Use the package name shown in `system.build.flatnixReport`.
+        ''
         ++ lib.optional (excludedApps != [ ]) ''
           security.flatnix: these installed packages are left UNSANDBOXED by the
           built-in exclude list (editors/IDEs, FHS game launchers, system
@@ -471,15 +852,43 @@ in
           need the system bus or devices and do not work sandboxed); add them to
           `security.flatnix.exclude` to acknowledge and silence this warning.
         ''
+        ++ lib.optional (selfOptOuts != [ ]) ''
+          security.flatnix: these installed packages (system, user, D-Bus service
+          or unit packages) opt themselves out of sandboxing
+          (`passthru.flatnixSkip`) and run UNSANDBOXED:
+            ${lib.concatStringsSep ", " selfOptOuts}
+          The package decides this, not your configuration. Add them to
+          `security.flatnix.exclude` to acknowledge and silence this warning, or
+          to `security.flatnix.extraPackagesToWrap` to sandbox them.
+        ''
+        ++ lib.optional (claimedWrappers != [ ]) ''
+          security.flatnix: these installed packages (system, user, D-Bus service
+          or unit packages) say they are flatnix wrappers (`flatnixWrapped`) that
+          this configuration did not make:
+            ${lib.concatStringsSep ", " claimedWrappers}
+          The build passes such a package through unchanged when its files have the
+          shape of a wrapper; its own files, not your configuration, then decide its
+          sandbox, and the report marks it CHECK. Add them to
+          `security.flatnix.exclude` to acknowledge and silence this warning, or to
+          `security.flatnix.extraPackagesToWrap` to wrap them with your settings.
+        ''
+        ++ lib.optional (fhsDisabledApps != [ ]) (
+          glue.fhsDisabledWarning "`environment.systemPackages` and `users.users.*.packages`" fhsDisabledApps
+        )
         ++ lib.optional (broadGrantApps != [ ]) ''
           security.flatnix (informational): these sandboxed apps keep a
           home/host filesystem grant of their Flathub entry:
             ${lib.concatStringsSep "\n  " broadGrantApps}
-          They are kept (Flatpak grants the same); narrow one with e.g.
-          `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ];`.
+          They are kept (Flatpak grants the same). Narrow one by revoking each
+          grant listed and adding back what the app needs, e.g. for `home`
+          `apps.<name>.permissions = [ "--nofilesystem=home" "--filesystem=xdg-documents" ];`
+          (revoking `host` leaves a `home` grant in place), or accept it with
+          `apps.<name>.acknowledgedBroadGrants = [ "home" ];`.
           Only app IDs known at evaluation time are listed; the `broadGrants`
-          section of `system.build.flatnixReport` lists every app. Set
-          `security.flatnix.warnBroadGrants = false` to silence this.
+          section of `system.build.flatnixReport` lists every app, and
+          `security.flatnix.broadGrantsCheck = "error"` checks every app at
+          build time. Set `security.flatnix.warnBroadGrants = false` to silence
+          this.
         ''
         ++ lib.optional (fhs32Apps != [ ] && !(config.hardware.graphics.enable32Bit or false)) ''
           security.flatnix: these sandboxed FHS environments have 32-bit
@@ -487,11 +896,13 @@ in
           32-bit programs get no GPU driver (/run/opengl-driver-32):
             ${lib.concatStringsSep ", " fhs32Apps}
         ''
+        ++ lib.optional (fhsSpawnNoneApps != [ ]) (glue.fhsSpawnNoneWarning fhsSpawnNoneApps)
         ++ lib.optional (cfg.defaultPolicy == "unsandboxed") ''
           security.flatnix: `defaultPolicy = "unsandboxed"`: graphical apps without
           a Flathub entry or an `apps.*` override run without any sandbox. See
           `system.build.flatnixReport` for which ones.
-        '';
+        ''
+        ++ spawnWiring.defaultAccessWarnings "system.build.flatnixReport";
     })
 
     # Spawn (docs/spawn.md 2.2). Default (mode A): flatnix runs its own
@@ -519,6 +930,27 @@ in
             "on (${spawnWiring.unitName}.service)";
       };
     }
+    # docs/security-tradeoffs.md 1.2: only a provable misconfiguration
+    # warns. A configured kernel older than 6.12 gets a report CHECK
+    # instead (reportHost above): a warning there could only be silenced
+    # with landlock = "off", which would outlive a later kernel upgrade.
+    (mkIf landlockNotInLsm {
+      warnings = [
+        ''
+          security.flatnix: the configured kernel ${kernelVersion} has Landlock IPC
+          scoping (Linux 6.12+), but the last `lsm=` in `boot.kernelParams`
+          (${lastLsm}) leaves out `landlock`, and the kernel uses only the last
+          one. It boots without Landlock: sandboxes with landlock = "auto" lose
+          the abstract-socket and signal scopes, so apps with the network reach
+          the host's abstract unix sockets (X server, other sandboxes, legacy
+          D-Bus or IBus); sandboxes with landlock = "require", and apps with
+          x11 = "deny" and the network, refuse to start. Add "landlock" to
+          `security.lsm`, or to your own lsm= when it comes last
+          (docs/security-tradeoffs.md 1.2).
+        ''
+      ];
+    })
+
     (mkIf (cfg.enable && spawnYields) {
       warnings = [
         (spawnWiring.offWarning {
@@ -614,7 +1046,23 @@ in
       };
     })
     (mkIf (cfg.enable && flatpakEnabled && shimAsked == null) {
-      warnings = [ (shimWiring.offWarning "services.flatpak.enable is on.") ];
+      warnings = [
+        (shimWiring.offWarningWith {
+          why = "services.flatpak.enable is on.";
+          inherit dlApps;
+        })
+      ];
+    })
+    # an explicit `false` silences the warning above, but not for apps whose
+    # launchers need the shim (with or without Flatpak)
+    (mkIf (cfg.enable && shimAsked == false && dlApps != [ ]) {
+      warnings = [
+        (shimWiring.dynamicLauncherWarning {
+          inherit dlApps;
+          why = "security.flatnix.flatpakShim.enable = false";
+          fix = "security.flatnix.flatpakShim.enable = true;";
+        })
+      ];
     })
 
     # Home Manager's NixOS module present: inject the HM module. It reads its

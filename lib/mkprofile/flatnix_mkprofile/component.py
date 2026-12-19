@@ -103,7 +103,7 @@ SESSION_BUS_PREFIXES = ("org.freedesktop.impl.portal.",)  # portal backends
 # systemd user targets of the graphical session. A unit that is part of
 # (or wanted by) one of them is started with the session.
 GRAPHICAL_TARGET_RE = re.compile(
-    r"^(?:graphical-session(?:-pre)?\.target|wayland-session[A-Za-z0-9_.@-]*\.target)$"
+    r"^(?:graphical-session(?:-pre)?\.target|wayland-session[A-Za-z0-9_.@-]*\.target)\Z"
 )
 UNIT_BIND_KEYS = ("PartOf", "BindsTo", "Requisite", "Requires")
 UNIT_INSTALL_KEYS = ("WantedBy", "RequiredBy", "UpheldBy")
@@ -177,6 +177,52 @@ X11_CONNECT_SYMBOLS = (
     "XtVaAppInitialize",
     "XtInitialize",
 )
+# X11 forced by a wrapper (docs/wayland-only.md 2.6): the environment
+# variables by which toolkits select their display backend, the separator
+# of their lists and the names of their X11 backends. A wrapper that sets
+# one of them, unconditionally, to X11 backends only makes the program use
+# X11 whatever Wayland code it carries. A platform name may carry options
+# after a colon (QT_QPA_PLATFORM=xcb:nomitshm); names are compared without
+# case, as SDL does.
+X11_BACKEND_VARS = {
+    "SDL_VIDEODRIVER": (",", frozenset(("x11",))),  # SDL 2 and 3
+    "SDL_VIDEO_DRIVER": (",", frozenset(("x11",))),  # SDL 3
+    "GDK_BACKEND": (",", frozenset(("x11",))),  # GTK 3 and 4
+    "QT_QPA_PLATFORM": (";", frozenset(("xcb",))),  # Qt 5 and 6
+    "ELECTRON_OZONE_PLATFORM_HINT": (",", frozenset(("x11",))),  # Electron
+}
+_BACKEND_NAMES = "|".join(X11_BACKEND_VARS).encode()
+# What a wrapper's default (`${NAME:-x11}`, --set-default) leaves: the
+# value the variable already has, if any; else the session's environment
+# decides, which the build cannot know.
+DEFAULT = object()
+# In a script, `NAME=...` (with or without `export`, or as a command's
+# prefix): a literal value (bare, single- or double-quoted without
+# expansions) sets it; a default of the variable itself
+# (`${NAME-'x11'}`, makeShellWrapper's --set-default; `${NAME:-x11}`)
+# is DEFAULT; any other value with `$` or a backquote is not known.
+# `unset NAME` (also `unset -v A NAME`) unsets it.
+SCRIPT_ASSIGN_RE = re.compile(
+    rb"(?m)(?:^|(?<=[\s;&|(]))(?:"
+    rb"(?P<n>" + _BACKEND_NAMES + rb")="
+    rb"(?:'(?P<q>[^'\n]*)'|\"(?P<dq>[^\"$`\\\n]*)\"|(?P<b>[^\s;&|()'\"$`\\]*))(?=[\s;&|)]|$)"
+    rb"|(?P<dn>" + _BACKEND_NAMES + rb")=[\"']?\$\{(?P=dn):?[-=]"
+    rb"|(?P<rn>" + _BACKEND_NAMES + rb")=(?=\S))"
+)
+# A shell comment: `#` at the start of a word, to the end of the line.
+# A `#` after a space inside a quoted string looks like one too, and the
+# rest of that line is then not read (generated wrappers quote no such
+# text).
+SCRIPT_COMMENT_RE = re.compile(rb"(?m)(?:^|(?<=[ \t;&|(]))#[^\n]*")
+SCRIPT_UNSET_RE = re.compile(
+    rb"(?m)(?:^|(?<=[;&|(]))[ \t]*unset[ \t]+(?:-v[ \t]+)?((?:[A-Za-z_][A-Za-z0-9_]*[ \t]*)+)"
+)
+# In a binary wrapper: the makeCWrapper command it embeds. --set sets,
+# --set-default is DEFAULT, --unset unsets.
+CWRAPPER_SET_RE = re.compile(
+    rb"--(set|set-default)[ \t]+'(" + _BACKEND_NAMES + rb")'[ \t]+'([^']*)'"
+    rb"|--unset[ \t]+'(" + _BACKEND_NAMES + rb")'"
+)
 MAX_DYNSYM = 1 << 20  # dynamic symbols read per file
 SHT_DYNSYM = 11
 STB_GLOBAL = 1
@@ -192,6 +238,14 @@ SCRIPT_CMD_RE = re.compile(
 )
 
 PT_LOAD, PT_DYNAMIC, PT_INTERP = 1, 2, 3
+ET_EXEC, ET_DYN = 2, 3
+# 32-bit programs a 64-bit profile runs only with the multiarch seccomp
+# filter (seccomp/README.md "Known gaps", docs/security-tradeoffs.md 1.3):
+# the 32-bit machine the filter's extra arch adds, by the profile's
+# flatpakInfo.arch (x86_64: SCMP_ARCH_X86, aarch64: SCMP_ARCH_ARM).
+EM_386, EM_ARM = 3, 40
+COMPAT_MACHINE = {"x86_64": EM_386, "aarch64": EM_ARM}
+MAX_COMPAT = 8  # 32-bit programs named in the manifest
 DT_NULL, DT_NEEDED, DT_STRTAB, DT_RPATH, DT_RUNPATH = 0, 1, 5, 15, 29
 
 
@@ -429,6 +483,32 @@ def elf_interp(path):
     return None
 
 
+def compat_program(path, machine, store="/nix/store/"):
+    """True when the file at `path` is a dynamically linked 32-bit program
+    for `machine` (COMPAT_MACHINE): ELFCLASS32, that e_machine, e_type
+    ET_EXEC or ET_DYN, and a PT_INTERP under `store` (it runs under a
+    32-bit dynamic loader of the store). Statically linked images (boot
+    ROMs, boot loader and kernel images that a package only carries) and
+    relocatable objects (boot loader modules) are no programs the app runs;
+    x32 and other 32-bit machines are not what the multiarch filter adds.
+    A loader outside the store (/lib/ld-linux.so.2 of a program built for
+    another distribution, /system/bin/linker) is not in a sandbox outside
+    FHS mode, which has no /lib: execve() fails before the program makes a
+    system call, with or without the multiarch filter."""
+    try:
+        with open(path, "rb") as fh:
+            hdr = fh.read(20)
+    except OSError:
+        return False
+    if len(hdr) < 20 or hdr[:4] != b"\x7fELF" or hdr[4] != 1 or hdr[5] not in (1, 2):
+        return False
+    e_type, e_machine = struct.unpack_from("<HH" if hdr[5] == 1 else ">HH", hdr, 16)
+    if e_machine != machine or e_type not in (ET_EXEC, ET_DYN):
+        return False
+    interp = elf_interp(path)
+    return interp is not None and interp.startswith(store)
+
+
 def merge_ranges(spans, size):
     """(offset, size) spans clamped to [0, size), sorted and merged: every
     byte is searched at most once however many sections overlap."""
@@ -510,6 +590,7 @@ class ExecScanner:
         self._window = {}
         self._plugin_cache = {}  # (store root, own) -> (files, cut)
         self._imports = {}  # realpath -> X11_CONNECT_SYMBOLS it imports
+        self._compat = {}  # (realpath, machine) -> compat_program result
         self.files = 0
         self._budget = 0
         # the programs the last scan reached through exec targets only
@@ -894,6 +975,148 @@ class ExecScanner:
                 return list(chain) + [real], syms[0]
         return None
 
+    def x11_forced(self, entries, env=None, source=None):
+        """(chain, setter, name, value) for the X11 policy, or None: a
+        backend variable of X11_BACKEND_VARS names X11 backends only
+        (x11_only_value) when one of `entries` (the app's programs) reaches
+        the program at the end of its wrapper chain. `env` is the app's
+        own environment (the profile's: name -> value, None for unset),
+        which the launcher sets before the first program starts; each
+        wrapper's settings then apply in order, an inner wrapper's after an
+        outer one's (wrapper_backend_env). `chain` is [real, ...] from the
+        entry to that program, `setter` the wrapper that set the value, or
+        `source` for a value of `env` (None: the app's environment; a
+        desktop entry for an `env` in its Exec line). The chain is that of x11_client:
+        wrapper scripts and binary wrappers and the store programs they
+        exec (exec targets only, at most MAX_CHAIN hops). Positive evidence
+        only: a chain the bound cuts gives nothing."""
+        seen = set()
+        start = {
+            k: (v, source)
+            for k, v in (env or {}).items()
+            if k in X11_BACKEND_VARS and v is not None
+        }
+        queue = [(p, 0, (), start) for p in entries]
+        while queue:
+            path, depth, via, env = queue.pop(0)
+            real = os.path.realpath(path)
+            if real in seen or not real.startswith(self.store):
+                continue
+            seen.add(real)
+            if len(seen) > MAX_WINDOW_FILES:
+                return None
+            chain = via + (real,)
+            data, script = self._wrapper_data(real)
+            refs = ()
+            if data is not None:
+                env = dict(env)
+                for name, value in wrapper_backend_env(data, script):
+                    if value is DEFAULT:
+                        continue  # the value it has stays; unset: not known
+                    env[name] = None if value is None else (value, real)
+                refs = self._run_targets(data, real, script)[0]
+            if refs:
+                if depth < MAX_CHAIN:
+                    queue += [(r, depth + 1, chain, env) for r in refs]
+                continue
+            for name in X11_BACKEND_VARS:
+                hit = env.get(name)
+                if hit is not None and x11_only_value(name, hit[0]):
+                    return list(chain), hit[1], name, hit[0]
+        return None
+
+    def _wrapper_data(self, real):
+        """(contents, is a script) of a wrapper script or a binary wrapper
+        (a small ELF file), (None, False) for anything else."""
+        none = (None, False)
+        try:
+            st = os.stat(real)
+            if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
+                return none
+            with open(real, "rb") as f:
+                head = f.read(4)
+                if head[:2] == b"#!" and st.st_size <= SCRIPT_MAX:
+                    script = True
+                elif head == b"\x7fELF" and st.st_size <= SMALL_ELF:
+                    script = False
+                else:
+                    return none
+                f.seek(0)
+                return f.read(), script
+        except OSError:
+            return none
+
+    # -- 32-bit programs (docs/security-tradeoffs.md 1.3) -----------------
+
+    def compat_programs(self, entries, machine, limit=MAX_COMPAT):
+        """(found, cut) for the report: `found` lists, in search order, at
+        most `limit` dynamically linked 32-bit programs (compat_program)
+        among what the app runs: `entries` (its programs), the store
+        programs their wrapper scripts and binary wrappers exec (exec
+        targets only, at most MAX_CHAIN hops, as x11_client), and every ELF
+        file and shared object of the packages of those programs (the app's
+        own packages, _package_files). The packages of the libraries it
+        links are not searched. `cut` is True when there may be more: more
+        than `limit` found, or a bound left a file out (MAX_WINDOW_FILES, a
+        chain over MAX_CHAIN hops, a wrapper with FOLLOW_MAX store paths,
+        the package walk's bounds). Positive evidence
+        only: launchers download most 32-bit code at run time, so finding
+        none says nothing."""
+        seen, roots, found = set(), [], []
+        cut = False
+
+        def add(real):
+            nonlocal cut
+            key = (real, machine)
+            hit = self._compat.get(key)
+            if hit is None:
+                hit = self._compat[key] = compat_program(real, machine, self.store)
+            if hit:
+                if len(found) >= limit:
+                    cut = True
+                else:
+                    found.append(real)
+
+        queue = [(p, 0) for p in entries]
+        while queue:
+            path, depth = queue.pop(0)
+            real = os.path.realpath(path)
+            if real in seen or not real.startswith(self.store):
+                continue
+            seen.add(real)
+            if len(seen) > MAX_WINDOW_FILES:
+                return found, True
+            add(real)
+            root = self._store_root(real)
+            if root not in roots:
+                roots.append(root)
+            refs, many = self._wrapper_targets(real)
+            cut = cut or many
+            if refs and depth >= MAX_CHAIN:
+                cut = True
+            elif refs:
+                queue += [(r, depth + 1) for r in refs]
+        for root in roots:
+            files, short = self._package_files(root, True)
+            cut = cut or short
+            for p in files:
+                if p in seen:
+                    continue
+                seen.add(p)
+                if len(seen) > MAX_WINDOW_FILES:
+                    return found, True
+                add(p)
+        return found, cut
+
+    def _wrapper_targets(self, real):
+        """(the store programs a wrapper script or a binary wrapper (a small
+        ELF file) execs, FOLLOW_MAX cut that list); ((), False) for anything
+        else."""
+        data, script = self._wrapper_data(real)
+        if data is None:
+            return (), False
+        return self._run_targets(data, real, script)
+
     def _x11_file(self, real, follow=True):
         """(X11_CONNECT_SYMBOLS the file imports, the libraries of its
         DT_NEEDED list resolved, the exec targets of a wrapper): only an
@@ -1017,6 +1240,56 @@ class ExecScanner:
         return out
 
 
+def wrapper_backend_env(data, script):
+    """[(name, value)] in order: what a wrapper sets the backend variables
+    of X11_BACKEND_VARS to (docs/wayland-only.md 2.6). `value` is the
+    literal value set, DEFAULT for a default (the value the variable
+    already has stays), or None: unset, or set to a value the build cannot
+    know (an expansion). A script's assignments and unsets
+    (SCRIPT_ASSIGN_RE, SCRIPT_UNSET_RE) count in the order of the text,
+    also in a branch of a conditional, but not in a comment; a binary wrapper's come from the
+    makeCWrapper command it embeds (CWRAPPER_SET_RE)."""
+    out = []
+    if script:
+        # comments say nothing (SCRIPT_COMMENT_RE); same length keeps offsets
+        data = SCRIPT_COMMENT_RE.sub(lambda m: b" " * len(m.group()), data)
+        for m in SCRIPT_ASSIGN_RE.finditer(data):
+            if m.group("n"):
+                value = next((v for v in m.group("q", "dq", "b") if v is not None), b"")
+                out.append((m.start(), m.group("n").decode(), value.decode("utf-8", "replace")))
+            elif m.group("dn"):
+                out.append((m.start(), m.group("dn").decode(), DEFAULT))
+            else:
+                out.append((m.start(), m.group("rn").decode(), None))
+        for m in SCRIPT_UNSET_RE.finditer(data):
+            for n in m.group(1).split():
+                if n.decode("ascii", "replace") in X11_BACKEND_VARS:
+                    out.append((m.start(), n.decode(), None))
+        return [(n, v) for _o, n, v in sorted(out, key=lambda e: e[0])]
+    start = data.find(b"makeCWrapper '")
+    if start < 0:
+        return out
+    end = data.find(b"\0", start)
+    for m in CWRAPPER_SET_RE.finditer(data[start : end if end >= 0 else len(data)]):
+        if m.group(4):
+            out.append((m.group(4).decode(), None))
+        elif m.group(1) == b"set":
+            out.append((m.group(2).decode(), m.group(3).decode("utf-8", "replace")))
+        else:
+            out.append((m.group(2).decode(), DEFAULT))
+    return out
+
+
+def x11_only_value(name, value):
+    """True if `value` of the backend variable `name` (X11_BACKEND_VARS)
+    names X11 backends only: every entry of its list, without the options
+    after a colon and without case, is an X11 backend name, and the list
+    is not empty."""
+    sep, x11 = X11_BACKEND_VARS[name]
+    items = [i.split(":", 1)[0].strip().lower() for i in value.split(sep)]
+    return bool(items) and all(i in x11 for i in items)
+
+
 def wayland_signal(hits, own_roots):
     """(families, [(Hit, the families it added)]) of a scan, by the A1 rule
     (architecture.md 5.1.1): protocol names in a file reached as a program
@@ -1062,17 +1335,32 @@ def chain_text(chain, own_roots):
     return " -> ".join(parts)
 
 
-def unit_session_binding(text):
-    """'Key=target' of the first graphical-session binding of a unit, or None."""
+def unit_entries(text):
+    """(section, key, value) of each assignment of a unit file, read with
+    systemd's own line rules (wrap.unit_lines: a backslash at the end of a
+    line continues it, comment lines are dropped, also inside a
+    continuation). A key split over lines is the key systemd sees."""
+    from .wrap import unit_lines  # wrap imports this module
+
     section = None
-    for raw in text.split("\n"):
-        line = raw.strip()
+    for raw in unit_lines(text):
+        line = raw.strip(UNIT_WS)
         if line.startswith("["):
             section = line
             continue
         if "=" not in line or line.startswith(("#", ";")):
             continue
-        k, v = (x.strip() for x in line.split("=", 1))
+        k, v = (x.strip(UNIT_WS) for x in line.split("=", 1))
+        yield section, k, v
+
+
+# systemd's WHITESPACE
+UNIT_WS = " \t\n\r"
+
+
+def unit_session_binding(text):
+    """'Key=target' of the first graphical-session binding of a unit, or None."""
+    for section, k, v in unit_entries(text):
         keys = UNIT_BIND_KEYS if section == "[Unit]" else UNIT_INSTALL_KEYS
         if section in ("[Unit]", "[Install]") and k in keys:
             for t in v.split():
@@ -1092,15 +1380,9 @@ def unit_socket_activated(fn, text, sockets):
     sock = fn[: -len(".service")] + ".socket"
     if sock in sockets:
         return True
-    section = None
-    for raw in text.split("\n"):
-        line = raw.strip()
-        if line.startswith("["):
-            section = line
+    for section, k, v in unit_entries(text):
+        if section != "[Unit]":
             continue
-        if section != "[Unit]" or "=" not in line or line.startswith(("#", ";")):
-            continue
-        k, v = (x.strip() for x in line.split("=", 1))
         if k in ("Requires", "BindsTo", "Requisite") and any(
             t in ("%N.socket", sock) for t in v.split()
         ):
@@ -1111,14 +1393,7 @@ def unit_socket_activated(fn, text, sockets):
 def unit_bus_name(text):
     """BusName= of a unit's [Service] section (a D-Bus activated service
     unit), or None."""
-    section = None
-    for raw in text.split("\n"):
-        line = raw.strip()
-        if line.startswith("["):
-            section = line
-            continue
-        if section == "[Service]" and "=" in line and not line.startswith(("#", ";")):
-            k, v = (x.strip() for x in line.split("=", 1))
-            if k == "BusName" and v:
-                return v
+    for section, k, v in unit_entries(text):
+        if section == "[Service]" and k == "BusName" and v:
+            return v
     return None
