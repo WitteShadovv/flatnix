@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
 # A NixOS system with flatnix: every GUI app in environment.systemPackages
 # runs in a Flatpak-equivalent sandbox with Flathub's permissions.
 #
