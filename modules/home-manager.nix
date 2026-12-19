@@ -241,6 +241,13 @@ let
   shimAsked = cfg.flatpakShim.enable;
   shimOn = cfg.enable && !insideNixOS && shimAsked != false;
   shimWiring = import ./flatpak-shim.nix { inherit lib pkgs cfg; };
+  # the apps this module wraps that opt into DynamicLauncher: their
+  # launchers need the shim (docs/security-tradeoffs.md 3.1, 3.5). The
+  # NixOS module warns about its own apps when it has flatnix on; with it
+  # off, the apps inherited from it are named here.
+  dlApps = shimWiring.dynamicLauncherApps (
+    if insideNixOS && (osCfg.enable or false) then cfg.apps else apps
+  );
   shimFor =
     wrapped:
     shimWiring.package {
@@ -342,14 +349,51 @@ in
         data = shimWiring.hmActivationCheck {
           yieldWarning =
             if shimAsked == null then
-              shimWiring.offWarning ''
-                a host flatpak is installed
-                  (@FOUND@).''
+              shimWiring.offWarningWith {
+                why = ''
+                  a host flatpak is installed
+                    (@FOUND@).'';
+                inherit dlApps;
+              }
             else
               null;
         };
       };
     })
+    # Inside NixOS the NixOS shim serves this module's apps too, if it is
+    # on. Standalone with `false` it is not installed. (Standalone with
+    # `null` it yields only to a host flatpak found at activation, so the
+    # activation warning above names these apps.)
+    (lib.mkIf
+      (
+        cfg.enable
+        && dlApps != [ ]
+        && (if insideNixOS then !(osCfg.flatpakShim.active or false) else shimAsked == false)
+      )
+      {
+        warnings = [
+          (shimWiring.dynamicLauncherWarning (
+            {
+              inherit dlApps;
+            }
+            // (
+              if insideNixOS then
+                {
+                  why = "the NixOS configuration does not install it";
+                  fix = ''
+                    security.flatnix.flatpakShim.enable = true;
+                    in the NixOS configuration (with security.flatnix.enable = true there)'';
+                }
+              else
+                {
+                  why = "security.flatnix.flatpakShim.enable = false";
+                  fix = "security.flatnix.flatpakShim.enable = true;";
+                }
+            )
+          ))
+        ];
+      }
+    )
     (lib.mkIf cfg.enable (
       lib.mkMerge [
         {

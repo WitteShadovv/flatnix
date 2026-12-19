@@ -2363,6 +2363,30 @@ in
       !(lib.hasInfix "Chromium-family browsers are not wrapped" w)
       && lib.hasInfix "Electron apps run with Chromium's own sandbox off" w
     ) "eval-spawn-modes: the browser bullet appears for an explicit chromiumSandbox.browsers";
+    # standalone Home Manager (docs/spawn.md 2.4, 6.4): the activation
+    # warning about a host portal suggests "disabled" for both kinds first
+    # (the apps stay wrapped), names "unsandboxed-app" only as the choice
+    # that unwraps browsers, and says that spawn.enable = false makes
+    # automatic browsers "unsandboxed-app"
+    assert lib.assertMsg
+      (
+        let
+          w = (hmActivation hmStub).flatnixSpawnHostPortal.data or "";
+          idx = t: lib.stringLength (lib.head (lib.splitString t w));
+        in
+        lib.all (t: lib.hasInfix t w) [
+          ''security.flatnix.chromiumSandbox.browsers = "disabled";''
+          ''security.flatnix.chromiumSandbox.electron = "disabled";''
+          "keep them wrapped"
+          "leaves them unwrapped"
+          "any package can forge"
+          "With security.flatnix.spawn.enable = false"
+        ]
+        && idx ''browsers = "disabled"'' < idx ''"unsandboxed-app"''
+      )
+      "eval-spawn-modes: the Home Manager host-portal warning does not put \"disabled\" first:\n${
+        (hmActivation hmStub).flatnixSpawnHostPortal.data or ""
+      }";
     assert lib.assertMsg (
       !(lib.hasInfix "will not start" fpWarning)
     ) "eval-spawn-modes: the Spawn warning names effects Spawn off does not have:\n${fpWarning}";
@@ -2528,6 +2552,44 @@ in
       grep 'CHECK: Spawn with allowUserNamespaces' ${on}/report.txt | grep -q swayimg
       ! grep -q 'but Spawn is' ${on}/report.txt
       grep -q '"defaultAccess": "sandbox"' ${on}/report.json
+      touch $out
+    '';
+
+  # The report with the `flatpak` shim off (docs/security-tradeoffs.md
+  # 3.1): the DynamicLauncher CHECK of an app that opts in says that its
+  # launchers do not start, report.json records the shim's state; with the
+  # shim on the line is the plain one. One line each: vm-background counts
+  # the lines that name the portal.
+  flatpak-shim-report =
+    let
+      report =
+        shim:
+        (mkSystem {
+          security.flatnix = {
+            enable = true;
+            flatpakShim.enable = shim;
+            apps.swayimg.dynamicLauncher = true;
+          };
+        }).config.system.build.flatnixReport;
+      off = report false;
+      on = report true;
+    in
+    pkgs.runCommand "flatnix-flatpak-shim-report-test" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+      cat ${off}/report.txt
+      [ "$(grep -c 'DynamicLauncher' ${off}/report.txt)" = 1 ]
+      grep 'CHECK: DynamicLauncher portal reachable (apps.<name>.dynamicLauncher)' ${off}/report.txt \
+        | grep 'the flatpak shim is off: the launchers it installs do not start' | grep -q swayimg
+      cat ${on}/report.txt
+      [ "$(grep -c 'DynamicLauncher' ${on}/report.txt)" = 1 ]
+      grep 'CHECK: DynamicLauncher portal reachable (apps.<name>.dynamicLauncher)' ${on}/report.txt \
+        | grep -q swayimg
+      ! grep -q 'flatpak shim is off' ${on}/report.txt
+      python3 -I - ${off}/report.json ${on}/report.json <<'PY'
+      import json, sys
+      off, on = (json.load(open(p)) for p in sys.argv[1:])
+      assert off["flatpakShim"] == {"active": False}, off["flatpakShim"]
+      assert on["flatpakShim"] == {"active": True}, on["flatpakShim"]
+      PY
       touch $out
     '';
 
@@ -2867,6 +2929,66 @@ in
       hmTrue = hmStub.extendModules { modules = [ { security.flatnix.flatpakShim.enable = true; } ]; };
       hmFalse = hmStub.extendModules { modules = [ { security.flatnix.flatpakShim.enable = false; } ]; };
       hmCheck = (hmActivation hmStub).flatnixFlatpakShim.data or "";
+      # docs/security-tradeoffs.md 3.1, 3.5: apps that opt into
+      # DynamicLauncher while the shim does not serve flatnix apps are
+      # named in a warning (their launchers do not start, or start a
+      # same-ID Flatpak); a disabled entry is not.
+      dlModule = {
+        security.flatnix.apps = {
+          gnome-calculator.dynamicLauncher = true;
+          "org.example.Web".dynamicLauncher = true;
+          swayimg = {
+            enable = false;
+            dynamicLauncher = true;
+          };
+        };
+      };
+      withDl = sys: sys.extendModules { modules = [ dlModule ]; };
+      dlNames = [
+        "apps.gnome-calculator"
+        "apps.\"org.example.Web\""
+      ];
+      namesDl = w: lib.all (n: lib.hasInfix n w) dlNames && !(lib.hasInfix "apps.swayimg" w);
+      dlWarnings =
+        sys:
+        lib.filter (lib.hasInfix "DynamicLauncher launchers of flatnix apps cannot start") sys.config.warnings;
+      mentionsDl = sys: lib.filter (lib.hasInfix "apps.gnome-calculator") sys.config.warnings;
+      fpNullDl = withDl fpNull;
+      fpTrueDl = withDl fpTrue;
+      fpFalseDl = withDl fpFalse;
+      noFpNullDl = withDl enabled;
+      noFpFalseDl = withDl (
+        enabled.extendModules { modules = [ { security.flatnix.flatpakShim.enable = false; } ]; }
+      );
+      hmNullDl = withDl hmStub;
+      hmTrueDl = withDl hmTrue;
+      hmFalseDl = withDl hmFalse;
+      hmNullDlCheck = (hmActivation hmNullDl).flatnixFlatpakShim.data or "";
+      # Home Manager inside NixOS: the NixOS shim serves its apps, if on
+      hmInsideWith =
+        os: hmModules:
+        lib.evalModules {
+          specialArgs = {
+            inherit pkgs;
+            osConfig = os.config;
+          };
+          modules = [
+            self.homeManagerModules.default
+            hmStubOptions
+            {
+              security.flatnix.enable = true;
+              home.packages = [ pkgs.gnome-calculator ];
+            }
+          ]
+          ++ hmModules;
+        };
+      hmInside = os: hmInsideWith os [ dlModule ];
+      # the opt-ins set only in the NixOS configuration, whose apps Home
+      # Manager inherits: named by Home Manager when NixOS has flatnix off
+      # (no NixOS warning then), by NixOS alone when it has it on
+      osOffDl = withDl (mkSystem { });
+      hmInsideOsOffDl = hmInsideWith osOffDl [ ];
+      hmInsideOsShimOffDl = hmInsideWith fpFalseDl [ ];
       # an account whose name is not its attribute name
       renamed =
         (enabled.extendModules {
@@ -2971,6 +3093,118 @@ in
     assert lib.assertMsg (
       hmShim hmFalse == null && !hmFalse.config.security.flatnix.flatpakShim.active
     ) "eval-flatpak-shim: standalone Home Manager with flatpakShim.enable = false";
+    # DynamicLauncher opt-ins next to Flatpak without a choice: the one
+    # shim-off warning names them (no second warning)
+    assert lib.assertMsg
+      (
+        builtins.length (shimWarnings fpNullDl) == 1
+        && namesDl (builtins.head (shimWarnings fpNullDl))
+        && lib.hasInfix "same ID with that app's permissions" (builtins.head (shimWarnings fpNullDl))
+        && dlWarnings fpNullDl == [ ]
+        && builtins.length (mentionsDl fpNullDl) == 1
+      )
+      "eval-flatpak-shim: DynamicLauncher apps not named in the shim-off warning: ${toString fpNullDl.config.warnings}";
+    # ... and without them the warning does not name any
+    assert lib.assertMsg (
+      !(lib.hasInfix "dynamicLauncher = true" (builtins.head (shimWarnings fpNull)))
+    ) "eval-flatpak-shim: the shim-off warning names DynamicLauncher apps without any";
+    # an explicit `false` (with Flatpak or without): one warning of its own
+    assert lib.assertMsg
+      (lib.all
+        (
+          sys:
+          shimWarnings sys == [ ]
+          && builtins.length (dlWarnings sys) == 1
+          && builtins.length (mentionsDl sys) == 1
+          && lib.all (t: lib.hasInfix t (builtins.head (dlWarnings sys))) [
+            "security.flatnix.flatpakShim.enable = false"
+            "security.flatnix.flatpakShim.enable = true;"
+            "same ID with that app's permissions"
+            "or remove dynamicLauncher"
+          ]
+          && namesDl (builtins.head (dlWarnings sys))
+        )
+        [
+          fpFalseDl
+          noFpFalseDl
+        ]
+      )
+      "eval-flatpak-shim: no DynamicLauncher warning with flatpakShim.enable = false: ${toString fpFalseDl.config.warnings} / ${toString noFpFalseDl.config.warnings}";
+    # the shim serves the launchers: no warning names the apps, and the
+    # opt-in still reaches the profiles
+    assert lib.assertMsg
+      (
+        lib.all (sys: mentionsDl sys == [ ] && dlWarnings sys == [ ]) [
+          fpTrueDl
+          noFpNullDl
+        ]
+        && fpTrueDl.config.security.flatnix.flatpakShim.active
+        && noFpNullDl.config.security.flatnix.flatpakShim.active
+      )
+      "eval-flatpak-shim: DynamicLauncher warning while the shim is on: ${toString fpTrueDl.config.warnings}";
+    # standalone Home Manager: `false` warns at evaluation; `null` (yield)
+    # only at activation, when a host flatpak is found; `true` not at all
+    assert lib.assertMsg
+      (
+        builtins.length (dlWarnings hmFalseDl) == 1
+        && namesDl (builtins.head (dlWarnings hmFalseDl))
+        && dlWarnings hmNullDl == [ ]
+        && mentionsDl hmNullDl == [ ]
+        && namesDl hmNullDlCheck
+        && lib.hasInfix "a host flatpak is installed" hmNullDlCheck
+        && !(lib.hasInfix "apps.gnome-calculator" hmCheck)
+        && mentionsDl hmTrueDl == [ ]
+        && !(lib.hasInfix "apps.gnome-calculator" ((hmActivation hmTrueDl).flatnixFlatpakShim.data or ""))
+      )
+      "eval-flatpak-shim: standalone Home Manager DynamicLauncher warnings: ${toString hmFalseDl.config.warnings}";
+    # Home Manager inside NixOS: warns only while the NixOS shim is inactive
+    assert lib.assertMsg
+      (
+        builtins.length (dlWarnings (hmInside fpNull)) == 1
+        && lib.hasInfix "the NixOS configuration does not install it" (
+          builtins.head (dlWarnings (hmInside fpNull))
+        )
+        && namesDl (builtins.head (dlWarnings (hmInside fpNull)))
+        && dlWarnings (hmInside enabled) == [ ]
+        && dlWarnings (hmInside fpTrue) == [ ]
+      )
+      "eval-flatpak-shim: Home Manager inside NixOS DynamicLauncher warnings: ${toString (hmInside fpNull).config.warnings}";
+    # ... including opt-ins it inherits from the NixOS configuration: named
+    # once, by Home Manager when NixOS has flatnix off, by NixOS otherwise
+    assert lib.assertMsg
+      (
+        mentionsDl osOffDl == [ ]
+        && builtins.length (dlWarnings hmInsideOsOffDl) == 1
+        && namesDl (builtins.head (dlWarnings hmInsideOsOffDl))
+        && dlWarnings hmInsideOsShimOffDl == [ ]
+        && mentionsDl hmInsideOsShimOffDl == [ ]
+      )
+      "eval-flatpak-shim: Home Manager inside NixOS does not name the NixOS DynamicLauncher opt-ins: ${toString hmInsideOsOffDl.config.warnings} / ${toString hmInsideOsShimOffDl.config.warnings}";
+    # the report gets the shim's state (report-only: the wrappers do not
+    # change), as `flatpakShim.active` says it
+    assert lib.assertMsg (
+      let
+        sysShim = sys: sys.config.system.build.flatnixReport.flatnix.flatpakShim or null;
+        hmShimR = hm: hm.config.home.flatnixReport.flatnix.flatpakShim or null;
+      in
+      lib.all (sys: sysShim sys == { active = false; }) [
+        fpFalseDl
+        fpNullDl
+        noFpFalseDl
+      ]
+      && lib.all (sys: sysShim sys == { active = true; }) [
+        fpTrueDl
+        noFpNullDl
+      ]
+      && lib.all (hm: hmShimR hm == { active = false; }) [
+        (hmInside fpNull)
+        hmFalseDl
+      ]
+      && lib.all (hm: hmShimR hm == { active = true; }) [
+        (hmInside enabled)
+        hmNullDl
+      ]
+    ) "eval-flatpak-shim: the report does not get flatpakShim.active";
     evalCheck "eval-flatpak-shim" (
       on.drvPath
       + " "

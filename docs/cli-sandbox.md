@@ -184,7 +184,12 @@ flatnix-run: .git appeared in /home/me/proj while the tool ran: it is a path of 
 It does the same for new `<dir>/.git`, `<dir>/.envrc` and `<dir>/.direnv`
 directly below the root (the first component of each entry). A tool that
 ran `git init`, or wrote an `.envrc` or a `.git/commondir`, is reported
-this way. Inspect what appeared before you run git or `cd` into the
+this way. A directory the tool turned into a bare repository (`HEAD`,
+`objects`, `refs` and `config`, no `.git`) is not: the launcher looks
+for the names on the list only. If the tool made the project root
+unreadable, so that the directories below it cannot be listed, the
+launcher says so instead, and the next launch refuses to start until the
+permissions are restored. Inspect what appeared before you run git or `cd` into the
 directory on the host, or run git there inside `flatnix-shell`. This is
 detection, not protection: a host program can run the file before the
 session ends (a git-aware prompt in another terminal), the line can also
@@ -588,8 +593,10 @@ read it):
   status` in the user's checkout runs `git status` in it, with its
   configuration.
 * **A repository in a subdirectory.** It runs when a git-aware prompt shows
-  that directory. A new one directly below the root is reported when the
-  sandbox exits; a deeper one is not.
+  that directory. A new one with a `.git` directly below the root is
+  reported when the sandbox exits; a deeper one is not, and neither is a
+  directory below the root that the tool turned into a bare repository
+  (`HEAD`, `objects`, `refs`, `config`, no `.git`).
 * **A planted `rebase-merge/git-rebase-todo` with `exec` lines.** It runs
   on `git rebase --continue`.
 * **Submodules.** In a superproject the submodules' git directories
@@ -899,9 +906,19 @@ directory, which the tool cannot write either). The root's own `.git`,
 paths of the list, not directories below the root, and are not looked
 into. The launcher knows no names: it is the same list with a prefix.
 
+A root that cannot be listed (`readdir` fails, or an entry in it cannot
+be checked with any error but "does not exist") refuses the launch (exit
+125) with the root's mode, whoever owns the root. The tool owns the root
+and can `chmod 0300` it, and a root that can be searched but not read
+still lets host git into `repo/.git`: without the refusal, a later
+session would leave every repository below the root writable and say
+nothing. A project root the user cannot list is not a setup that
+otherwise works with tools, so the refusal costs nothing in practice.
+
 At most 32 directories are covered. The launcher holds an open file
 descriptor for every bind until it starts bubblewrap, and each directory
-adds four to six. With more than 32, none of them is covered, and the
+adds up to eight with the default list (the directory, `.git`, and one per
+entry that exists). With more than 32, none of them is covered, and the
 launcher prints a notice naming them (the first three, then a count),
 whatever the root has. A directory whose name is not valid UTF-8 is never
 covered and is named in the same notice. A tool can create directories
@@ -912,7 +929,7 @@ notice. Starting the tool inside a repository makes it the project.
 The cost: one `readdir` of the root and one `lstat` per entry there and
 per first component of the list (three by default), at launch and again
 for the check at exit (below), so a root with very many entries, such as
-a large flat data directory, pays it twice; and four to six more binds
+a large flat data directory, pays it twice; and up to eight more binds
 per covered directory. The covered directories and their `.git` become
 mount points, so the tool cannot rename or delete those checkouts
 (`EBUSY`), `git config` in them fails, as at the root, and a file cannot
@@ -935,7 +952,11 @@ then a count). A `.git` file (`gitdir: ...`) or a dangling link is
 reported like a `.git` directory. A path that cannot be checked (`lstat`
 fails with anything but "does not exist", because a directory on the way
 was made unsearchable) is reported with the error: a tool could hide a
-path it created that way. A path at or below a masked `projectReadOnly`
+path it created that way. The same holds for the root: if it cannot be
+listed at exit, the first line says so, with the error. A directory on
+the way to a recorded path that is no longer a directory (a `.git`
+directory without any of the entries, so not a mount point, replaced by a
+`gitdir:` file) is reported as replaced. A path at or below a masked `projectReadOnly`
 path is not reported: the mask's mount point is created by bubblewrap,
 and the tool cannot write below it. Names in these lines, and in the
 notice at launch, are shown with control and bidirectional formatting
@@ -1757,11 +1778,13 @@ rewritten `TERMINFO_DIRS`.
   (missing paths get no mount and are listed, links refused), the
   directories directly below the root (`a/.git/{config,hooks}` and
   `b/.envrc` read-only with `a` and `b` writable, a `.git` file, a link
-  refused, an unsearchable directory refused, a non-UTF-8 name in the
-  notice, the cap of 32), the notice for every directory left unprotected
-  whatever the root has, names escaped, the check at exit (a new
-  `commondir`, `.envrc`, `.git` file, dangling link and repository below
-  the root reported, a path that can no longer be checked reported, the
+  refused, an unsearchable directory refused, a root that cannot be listed
+  refused, a non-UTF-8 name in the notice, the cap of 32), the notice for
+  every directory left unprotected whatever the root has, names escaped in
+  notices and refusals, the check at exit (a new `commondir`, `.envrc`,
+  `.git` file, dangling link and repository below the root reported, a
+  path that can no longer be checked reported, a root that cannot be
+  listed named first, a `.git` directory replaced by a file reported, the
   root's own `.git` not looked into; changed existing paths and a link
   directly below the root not), the environment build,
   terminfo farm walking, `--project` refused for GUI profiles, that
