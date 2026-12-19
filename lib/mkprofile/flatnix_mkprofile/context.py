@@ -1298,6 +1298,24 @@ def persist_location(fs):
     return None
 
 
+def bus_policy(ctx, name):
+    """The policy the session proxy gives the well-known `name` under the
+    grants of `ctx`: the highest of an exact grant and of every `prefix.*`
+    grant whose prefix is `name` or a parent of it (xdg-dbus-proxy's
+    flatpak_proxy_client_get_max_policy_and_matched); "own" when the
+    profile leaves the session bus unfiltered (--socket=session-bus)."""
+    unfiltered = ctx.sockets.table.get("session-bus")
+    if unfiltered is not None and unfiltered.allowed:
+        return "own"
+    best = "none"
+    for k, pol in ctx.session_bus.items():
+        pre = k[:-2] if k.endswith(".*") else None
+        if k == name or (pre is not None and (name == pre or name.startswith(pre + "."))):
+            if POLICIES.index(pol) > POLICIES.index(best):
+                best = pol
+    return best
+
+
 def _bus_name_covers(granted, name):
     """True if the policy key `granted` (a name or a `prefix.*` wildcard)
     applies to `name`, to one of its sub-names, or lies below `name`."""

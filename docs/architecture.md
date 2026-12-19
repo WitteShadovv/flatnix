@@ -817,9 +817,12 @@ nothing listening on it), the launch goes on without a session bus: the
 sandbox gets no bus proxy, so a bus that comes up at that address later
 stays out of the app's reach.
 
-A refused own ID falls back to 6b (`org.flatnix.<pname>`, logged as a
-warning in the build log). To keep the package's own ID anyway, set
-`apps.<name>.appId`.
+A refused own ID falls back to the next own ID or to 6b
+(`org.flatnix.<pname>`). The manifest lists it once, with the reason, as
+`refusedOwnIds` (`{id, reason}`), and the report marks the group `CHECK`:
+a GApplication or KDBusService program still registers that ID at start
+and exits when the proxy refuses it. To keep the package's own ID anyway,
+set `apps.<name>.appId`.
 
 **Own IDs that differ only in case.** Flathub's build sometimes changes the
 case of an upstream ID (meld is `org.gnome.Meld` upstream and in nixpkgs,
@@ -837,7 +840,13 @@ ID. IDs that differ in more than case are
 never granted: a package can declare any ID, and only the case-only rule
 ties the name to the app ID the database or the user chose. The report
 lists the variant as a `NOTE`. An app whose upstream ID Flathub renamed
-in another way needs `apps.<name>.permissions = [ "--own-name=<ID>" ]`.
+in another way needs `apps.<name>.permissions = [ "--own-name=<ID>" ]`:
+the manifest lists the package's metainfo IDs and primary desktop ID that
+differ from the app ID in more than case, that `<appId>.*` does not cover
+and that the final profile does not let it own, as `declaredIdsNotOwned`,
+and the report marks each with a `CHECK` that names that grant. IDs that
+are no valid app ID, another Flathub app's ID, in a reserved namespace or
+a desktop shell's name are left out: they are never granted.
 
 **Residual risk.** Two cases remain:
 

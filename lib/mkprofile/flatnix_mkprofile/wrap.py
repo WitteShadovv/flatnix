@@ -28,6 +28,7 @@ from .context import (
     ContextError,
     apply_x11_policy,
     broad_filesystem_grants,
+    bus_policy,
     canonical_host_path,
     entry_for_arch,
     flathub_base_context,
@@ -45,6 +46,35 @@ from .context import (
     x11_grants,
 )
 from .keyfile import ExecParseError, KeyFile, escape, join_exec, parse_exec
+
+# The tray name a Chromium 150-152 host asks for first (engine.SNI_WELL_KNOWN;
+# the app is PID 2 in its sandbox, and its first tray icon is 1).
+CHROMIUM_TRAY_NAME = "org.freedesktop.StatusNotifierItem-2-1"
+
+
+def tray_name_not_granted(tray_name, ctx):
+    """CHROMIUM_TRAY_NAME when a Chromium host that asks for it
+    (`tray_name`, engine.Engine.tray_name) runs under the final context
+    `ctx`, which lets it talk to the tray watcher but not own that name: its
+    tray icon then falls back to XEmbed, which Wayland desktops do not show,
+    under Flatpak too (troubleshooting.md, "Electron tray icons"). Else
+    None; without the watcher there is no tray icon anyway, as the profile
+    says."""
+    if not tray_name:
+        return None
+    if bus_policy(ctx, "org.kde.StatusNotifierWatcher") not in ("talk", "own"):
+        return None
+    if bus_policy(ctx, CHROMIUM_TRAY_NAME) == "own":
+        return None
+    return CHROMIUM_TRAY_NAME
+
+
+def declared_ids_not_owned(ids, ctx):
+    """The IDs of `ids` (appid.other_declared_ids) that the final context
+    `ctx` does not let the app own: the report's CHECK, gone once the user
+    grants the name."""
+    return [c for c in ids if bus_policy(ctx, c) != "own"]
+
 
 # Profile options.spawn values (docs/spawn.md 5.1). The value comes only
 # from apps.<name>.spawn or the global default, never from the app ID: Flatpak
@@ -2467,9 +2497,10 @@ class Plan:
             )
             for c in g.res.get("refusedOwnIds", []):
                 log(
-                    f"warning: {self.pkg['name']}: not using its own ID {c} as app ID: it is in a"
-                    " reserved bus-name namespace or above a Flathub app's ID (using"
-                    f" {g.res['appId']}; set apps.<name>.appId to choose one)"
+                    f"warning: {self.pkg['name']}: not using its own ID {c} as app ID"
+                    f" ({appid_mod.own_id_refusal(self.db, c)}; using {g.res['appId']}):"
+                    f" an app that registers {c} on D-Bus cannot start; set"
+                    " apps.<name>.appId to choose one"
                 )
         g.app_id = g.res["appId"]
 
@@ -4082,6 +4113,15 @@ class Plan:
                 p = os.path.join(dirpath, fn)
                 yield os.path.relpath(p, base), p, dirpath == d
 
+    def declared_ids_not_owned(self, g):
+        """The package's other declared IDs (appid.other_declared_ids) that
+        the group's final permissions do not let it own: [] for passthrough
+        groups and without permissions."""
+        ctx = getattr(g, "ctx", None)
+        if g.passthrough or ctx is None:
+            return []
+        return declared_ids_not_owned((g.res or {}).get("otherDeclaredIds", []), ctx)
+
     def dependency_services(self, g):
         """Session D-Bus services of the packages that the group's own
         store paths reference directly (the libraries it links), whose
@@ -4872,6 +4912,16 @@ class Plan:
                 # the package's own ID in another case, granted own
                 # (appid.own_id_variants)
                 "ownIdVariants": [] if g.passthrough else (g.res or {}).get("ownIdVariants", []),
+                # own IDs refused at step 6a, with the reason (report CHECK)
+                "refusedOwnIds": []
+                if g.passthrough
+                else [
+                    {"id": c, "reason": appid_mod.own_id_refusal(self.db, c)}
+                    for c in (g.res or {}).get("refusedOwnIds", [])
+                ],
+                # the package's other IDs that the profile does not let it
+                # own (appid.other_declared_ids; report CHECK)
+                "declaredIdsNotOwned": self.declared_ids_not_owned(g),
                 # session services of directly linked packages the profile
                 # hides (report CHECK; dependency_services)
                 "dependencyServices": self.dependency_services(g),
@@ -4935,6 +4985,16 @@ class Plan:
                 d["chromiumKind"] = g.inner[0]
             if g.engine:
                 d["engine"] = self.engine_evidence(g)
+                # a Chromium host that asks for a tray name the final
+                # profile refuses (report CHECK)
+                ctx = getattr(g, "ctx", None)
+                tray = (
+                    tray_name_not_granted(g.engine.tray_name, ctx)
+                    if ctx is not None and not g.passthrough
+                    else None
+                )
+                if tray:
+                    d["trayNameNotGranted"] = tray
             if g.gecko and not g.passthrough:
                 d["gecko"] = True
             if g.userns and not g.passthrough:

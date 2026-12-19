@@ -444,6 +444,9 @@ GROUP_KEYS = (
     "desktopFiles",
     "heuristicCandidates",
     "ownIdVariants",
+    "refusedOwnIds",
+    "declaredIdsNotOwned",
+    "trayNameNotGranted",
     "dependencyServices",
     "passthrough",
     "escapeGrantsDropped",
@@ -1039,6 +1042,30 @@ def _row_lines(r, spawn=None):
                     " ".join(g["ownIdVariants"])
                 )
             )
+        if not g.get("passthrough"):
+            for ref in g.get("refusedOwnIds") or []:
+                flags.append(
+                    "CHECK: own ID {c} refused ({why}); the app runs as {a}, and an app that"
+                    " registers {c} on D-Bus (GApplication, KDBusService) cannot start; set"
+                    " apps.<name>.appId to an ID the app uses that is not refused, or exclude"
+                    " it".format(c=ref["id"], why=ref["reason"], a=g["appId"])
+                )
+            for c in g.get("declaredIdsNotOwned") or []:
+                flags.append(
+                    "CHECK: the package declares the app ID {c} but runs as {a}: an app that"
+                    " registers {c} on D-Bus (GApplication, KDBusService) cannot start; grant"
+                    " --own-name={c} with apps.<name>.permissions if it does".format(
+                        c=c, a=g["appId"]
+                    )
+                )
+            if g.get("trayNameNotGranted"):
+                flags.append(
+                    "CHECK: its Chromium asks for the tray name"
+                    " org.freedesktop.StatusNotifierItem-<pid>-<n>, which the profile does not"
+                    " grant, so its tray icon falls back to XEmbed, which Wayland desktops do"
+                    " not show (the same under Flatpak); grant --own-name={} with"
+                    " apps.<name>.permissions for it".format(g["trayNameNotGranted"])
+                )
         flags += dependency_service_checks(g)
         if g.get("escapeGrantsDropped"):
             flags.append(

@@ -1110,6 +1110,233 @@ class OwnIdVariants(unittest.TestCase):
         )
 
 
+class ChromiumTrayName(unittest.TestCase):
+    """A Chromium 150-152 host (Electron 43 and 44) takes the well-known
+    name org.freedesktop.StatusNotifierItem-<pid>-<n> for each tray icon.
+    A profile that lets it talk to the tray watcher but not own that name
+    gets a report CHECK with the exact grant (troubleshooting.md, "Electron
+    tray icons"); Flatpak refuses the name the same way, so nothing is
+    granted."""
+
+    NAME = "org.freedesktop.StatusNotifierItem-2-1"
+    SNW = {"org.kde.StatusNotifierWatcher": "talk"}
+
+    def ctx(self, *args):
+        return C.parse_finish_args(list(args))
+
+    def test_check_only_where_the_name_is_refused(self):
+        ctx = self.ctx("--talk-name=org.kde.StatusNotifierWatcher")
+        self.assertEqual(W.tray_name_not_granted(True, ctx), self.NAME)
+        # no such host, or no watcher: no tray at all, as the profile says
+        self.assertIsNone(W.tray_name_not_granted(False, ctx))
+        self.assertIsNone(W.tray_name_not_granted(True, self.ctx()))
+        # granted exactly (the troubleshooting.md fix), by a wildcard, or
+        # through an unfiltered bus
+        for extra in (
+            "--own-name=" + self.NAME,
+            "--own-name=org.freedesktop.*",
+            "--socket=session-bus",
+        ):
+            ctx = self.ctx("--talk-name=org.kde.StatusNotifierWatcher", extra)
+            self.assertIsNone(W.tray_name_not_granted(True, ctx), extra)
+        # a wildcard over the watcher counts as the watcher
+        self.assertEqual(
+            W.tray_name_not_granted(True, self.ctx("--talk-name=org.kde.*")), self.NAME
+        )
+
+    def test_report(self):
+        from flatnix_mkprofile.cli import GROUP_KEYS, _row_lines
+
+        self.assertIn("trayNameNotGranted", GROUP_KEYS)
+        g = {
+            "appId": "im.riot.Riot",
+            "method": "alias",
+            "source": "flathub",
+            "trayNameNotGranted": self.NAME,
+        }
+        r = {"package": "element-desktop-1", "decision": "wrapped", "reason": None, "groups": [g]}
+        self.assertIn(
+            "CHECK: its Chromium asks for the tray name"
+            " org.freedesktop.StatusNotifierItem-<pid>-<n>, which the profile does not"
+            " grant, so its tray icon falls back to XEmbed, which Wayland desktops do"
+            " not show (the same under Flatpak); grant"
+            " --own-name=org.freedesktop.StatusNotifierItem-2-1 with"
+            " apps.<name>.permissions for it",
+            "\n".join(_row_lines(r)),
+        )
+        g["passthrough"] = "launcher"
+        self.assertNotIn("tray name", "\n".join(_row_lines(r)))
+
+
+class RefusedOwnIdReport(unittest.TestCase):
+    """An own ID that is refused (a reserved namespace, a desktop shell's
+    name, above a Flathub ID) leaves the app with another ID. A GApplication
+    or KDBusService program still registers the refused ID at start and
+    exits when the proxy refuses it, so the manifest lists the ID with its
+    reason and the report marks the group CHECK. Before, the refusal only
+    reached the build log, once per candidate that named it."""
+
+    def setUp(self):
+        self.db = A.Database(
+            os.path.join(FIXDB, "flathub-permissions.json"),
+            os.path.join(FIXDB, "desktop-id-index.json"),
+            os.path.join(FIXDB, "flathub-permissions.meta.json"),
+            None,
+        )
+
+    def resolve(self, mi, desktop):
+        return A.resolve(
+            self.db,
+            override_id=None,
+            metainfo_cands=[("metainfo", m) for m in mi],
+            desktop_ids=desktop,
+            alias_keys=[],
+            heuristic_names=[],
+            homepage=None,
+            pname="demo",
+            program_names=["demo"],
+        )
+
+    def test_recorded_once(self):
+        res = self.resolve(["org.gtk.ExampleDemo"], ["org.gtk.ExampleDemo.desktop"])
+        self.assertEqual(res["appId"], "org.flatnix.demo")
+        self.assertEqual(res["refusedOwnIds"], ["org.gtk.ExampleDemo"])
+
+    def test_reasons(self):
+        self.assertEqual(
+            A.own_id_refusal(self.db, "org.gtk.ExampleDemo"), "reserved bus-name namespace org.gtk"
+        )
+        self.assertEqual(
+            A.own_id_refusal(self.db, "org.gnome.Shell.Foo"),
+            "covers or lies below the desktop shell's bus name org.gnome.Shell",
+        )
+        self.assertEqual(
+            A.own_id_refusal(self.db, "org.example"), "above the Flathub app ID org.example.Good"
+        )
+        self.assertIsNone(A.own_id_refusal(self.db, "io.example.Fine"))
+
+    def test_report(self):
+        from flatnix_mkprofile.cli import GROUP_KEYS, _row_lines
+
+        self.assertIn("refusedOwnIds", GROUP_KEYS)
+        g = {
+            "appId": "org.flatnix.demo",
+            "method": "synthesized",
+            "source": "strict",
+            "refusedOwnIds": [
+                {"id": "org.gtk.ExampleDemo", "reason": "reserved bus-name namespace org.gtk"}
+            ],
+        }
+        r = {"package": "demo-1", "decision": "wrapped", "reason": None, "groups": [g]}
+        self.assertIn(
+            "CHECK: own ID org.gtk.ExampleDemo refused (reserved bus-name namespace org.gtk);"
+            " the app runs as org.flatnix.demo, and an app that registers"
+            " org.gtk.ExampleDemo on D-Bus (GApplication, KDBusService) cannot start;"
+            " set apps.<name>.appId to an ID the app uses that is not refused, or exclude it",
+            "\n".join(_row_lines(r)),
+        )
+
+
+class OtherDeclaredIds(unittest.TestCase):
+    """A package matched to a Flathub app (or given an appId) whose own ID
+    differs from that app ID in more than case: the implicit
+    --own=<appId>.* does not cover it, and a GApplication or KDBusService
+    program that registers it exits at start. flatnix grants nothing (a
+    package can declare any ID, architecture.md 5.2); the report says
+    CHECK with the exact grant, for IDs a user could grant."""
+
+    def setUp(self):
+        self.db = A.Database(
+            os.path.join(FIXDB, "flathub-permissions.json"),
+            os.path.join(FIXDB, "desktop-id-index.json"),
+            os.path.join(FIXDB, "flathub-permissions.meta.json"),
+            None,
+        )
+        self.db.aliases = {"byPname": {"pkg": "org.example.Good"}}
+
+    def r(self, **kw):
+        args = dict(
+            override_id=None,
+            metainfo_cands=[],
+            desktop_ids=[],
+            alias_keys=[("byPname", "pkg")],
+            heuristic_names=[],
+            homepage=None,
+            pname="pkg",
+        )
+        args.update(kw)
+        return A.resolve(self.db, **args)
+
+    def test_listed(self):
+        res = self.r(metainfo_cands=[("metainfo", "io.upstream.Pkg")])
+        self.assertEqual((res["appId"], res["method"]), ("org.example.Good", "alias"))
+        self.assertEqual(res["otherDeclaredIds"], ["io.upstream.Pkg"])
+        # the primary desktop ID too, once
+        res = self.r(
+            metainfo_cands=[("metainfo", "io.upstream.Pkg")],
+            desktop_ids=["io.upstream.Pkg.desktop", "io.upstream.PkgSettings.desktop"],
+        )
+        self.assertEqual(res["otherDeclaredIds"], ["io.upstream.Pkg"])
+
+    def test_not_listed(self):
+        for kw in (
+            # the app ID, a name below it, a case variant (ownIdVariants)
+            {"metainfo_cands": [("metainfo", "org.example.Good")]},
+            {"desktop_ids": ["org.example.Good.Settings.desktop"]},
+            {"metainfo_cands": [("metainfo", "org.example.GOOD")]},
+            # provides and replaces name other or earlier IDs
+            {"metainfo_cands": [("provides", "io.upstream.Pkg")]},
+            {"metainfo_cands": [("replaces", "io.upstream.Pkg")]},
+            # never grantable: invalid, reserved, a desktop shell's name
+            {"desktop_ids": ["pkg.desktop"]},
+            {"metainfo_cands": [("metainfo", "org.gtk.Pkg")]},
+            {"metainfo_cands": [("metainfo", "org.gnome.Shell.Pkg")]},
+        ):
+            self.assertEqual(self.r(**kw)["otherDeclaredIds"], [], kw)
+        # another Flathub app's ID
+        self.db.perms["io.other.App"] = {}
+        res = self.r(metainfo_cands=[("metainfo", "io.other.App")])
+        self.assertEqual(res["otherDeclaredIds"], [])
+        # an ID the package chose itself, or a synthesized one: resolution
+        # already took it, or refusedOwnIds says why not
+        res = self.r(alias_keys=[], metainfo_cands=[("metainfo", "io.upstream.Pkg")])
+        self.assertEqual((res["method"], res["otherDeclaredIds"]), ("own-id", []))
+
+    def test_not_owned(self):
+        ctx = C.parse_finish_args([])
+        self.assertEqual(W.declared_ids_not_owned(["io.upstream.Pkg"], ctx), ["io.upstream.Pkg"])
+        # the documented grant, a wildcard over it, an unfiltered bus
+        for grant in (
+            "--own-name=io.upstream.Pkg",
+            "--own-name=io.upstream.*",
+            "--socket=session-bus",
+        ):
+            ctx = C.parse_finish_args([grant])
+            self.assertEqual(W.declared_ids_not_owned(["io.upstream.Pkg"], ctx), [], grant)
+        # talk is not enough to register a name
+        ctx = C.parse_finish_args(["--talk-name=io.upstream.Pkg"])
+        self.assertEqual(W.declared_ids_not_owned(["io.upstream.Pkg"], ctx), ["io.upstream.Pkg"])
+
+    def test_report(self):
+        from flatnix_mkprofile.cli import GROUP_KEYS, _row_lines
+
+        self.assertIn("declaredIdsNotOwned", GROUP_KEYS)
+        g = {
+            "appId": "org.example.Good",
+            "method": "alias",
+            "source": "flathub",
+            "declaredIdsNotOwned": ["io.upstream.Pkg"],
+        }
+        r = {"package": "pkg-1", "decision": "wrapped", "reason": None, "groups": [g]}
+        self.assertIn(
+            "CHECK: the package declares the app ID io.upstream.Pkg but runs as"
+            " org.example.Good: an app that registers io.upstream.Pkg on D-Bus"
+            " (GApplication, KDBusService) cannot start; grant"
+            " --own-name=io.upstream.Pkg with apps.<name>.permissions if it does",
+            "\n".join(_row_lines(r)),
+        )
+
+
 class DependencyServices(unittest.TestCase):
     """A package that links a library whose package ships a session D-Bus
     service (nixpkgs evolution and evolution-data-server) talks to the
@@ -6176,7 +6403,9 @@ class EngineSignals(unittest.TestCase):
         names = b"\0CHROME_DEVEL_SANDBOX\0SBX_CHROME_API_PRV\0ELECTRON_DISABLE_SANDBOX\0"
         img = _elf64(rodata=names)
         found = D.ExecScanner._find(img, D.parse_elf(img)[2])
-        self.assertEqual(found & set(G.NEEDLES), set(G.NEEDLES) - {G.GECKO_BOOTSTRAP})
+        self.assertEqual(
+            found & set(G.NEEDLES), set(G.NEEDLES) - {G.GECKO_BOOTSTRAP, G.SNI_WELL_KNOWN}
+        )
         # engine names are not Wayland protocols
         self.assertEqual(D.ExecScanner._search(img, D.parse_elf(img)[2]), frozenset())
         img = _elf64(other=names)
@@ -6198,6 +6427,24 @@ class EngineSignals(unittest.TestCase):
         )
         self.assertEqual(e.kind, "chromium")
         self.assertIsNone(self.detect([]))
+
+    def test_tray_item_name(self):
+        """Chromium 150-152 (Electron 43 and 44) asks for the well-known
+        tray name org.freedesktop.StatusNotifierItem-<pid>-<n>; older and
+        newer ones register the tray item by their unique name. The string
+        in the host is the signal (engine.SNI_WELL_KNOWN)."""
+        names = (
+            b"\0CHROME_DEVEL_SANDBOX\0SBX_CHROME_API_PRV\0ELECTRON_DISABLE_SANDBOX"
+            b"\0org.freedesktop.StatusNotifierItem-%d-%d\0"
+        )
+        img = _elf64(rodata=names)
+        found = D.ExecScanner._find(img, D.parse_elf(img)[2])
+        self.assertIn(G.SNI_WELL_KNOWN, found)
+        e = self.detect([self.hit("/nix/store/e/e", self.HOST | {G.SNI_WELL_KNOWN})])
+        self.assertTrue(e.tray_name)
+        self.assertFalse(self.detect([self.hit("/nix/store/e/e", self.HOST)]).tray_name)
+        # the string alone is no engine, and Gecko never has it
+        self.assertIsNone(self.detect([self.hit("/nix/store/e/e", {G.SNI_WELL_KNOWN})]))
 
     def test_libraries_and_helpers_alone_do_not_count(self):
         # Qt WebEngine / CEF: the host code in a library the program links

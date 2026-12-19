@@ -2005,6 +2005,92 @@ let
         touch $out
       '';
 
+    # Bus names an app registers that its profile refuses, in the report
+    # (troubleshooting.md): an Electron 43/44 runtime that asks for the
+    # well-known tray name, an own ID that is refused, and an ID the
+    # package declares next to the app ID it runs as. Each CHECK goes away
+    # with the grant it names.
+    report-bus-names =
+      let
+        # an Electron 43/44 runtime: it carries the tray-name prefix of
+        # Chromium 150-152 (engine.SNI_WELL_KNOWN)
+        trayRuntime = pkgs.runCommandCC "fake-tray-runtime-43.0.0" { } ''
+          mkdir -p $out/bin $out/libexec/rt
+          $CC -o $out/libexec/rt/rt ${
+            engineMain (electronHost ++ [ "org.freedesktop.StatusNotifierItem-%d-%d" ])
+          }
+          printf '#!/bin/sh\nexec %s/libexec/rt/rt "$@"\n' $out > $out/bin/rt
+          chmod +x $out/bin/rt
+        '';
+        trayApp = pkgs.runCommand "fake-tray-electron-1.0" { } (
+          desktop {
+            id = "io.example.TrayEl";
+            exec = "fake-tray-electron";
+          }
+          + ''
+            mkdir -p $out/bin
+            printf '#!/bin/sh\nexec ${trayRuntime}/bin/rt "$@"\n' > $out/bin/fake-tray-electron
+            chmod +x $out/bin/fake-tray-electron
+          ''
+        );
+        # an own ID in a reserved namespace (org.gtk): refused
+        reservedApp = pkgs.runCommand "fake-reserved-id-1.0" { } (
+          script "fake-reserved-id"
+          + desktop {
+            id = "org.gtk.ExampleDemo";
+            exec = "fake-reserved-id";
+          }
+        );
+        # a package that declares one ID and runs as another (appId)
+        declaredApp = pkgs.runCommand "fake-declared-1.0" { } (
+          script "fake-declared"
+          + desktop {
+            id = "io.example.Upstream";
+            exec = "fake-declared";
+          }
+        );
+        cfg = extra: {
+          overrides = {
+            fake-tray-electron.permissions = [
+              "--talk-name=org.kde.StatusNotifierWatcher"
+            ]
+            ++ extra.tray or [ ];
+            fake-declared = {
+              appId = "io.example.Chosen";
+              permissions = extra.declared or [ ];
+            };
+          };
+        };
+        apps = [
+          trayApp
+          reservedApp
+          declaredApp
+        ];
+        r = fl.report (cfg { }) apps;
+        granted = fl.report (cfg {
+          tray = [ "--own-name=org.freedesktop.StatusNotifierItem-2-1" ];
+          declared = [ "--own-name=io.example.Upstream" ];
+        }) apps;
+      in
+      pkgs.runCommand "flatnix-lib-report-bus-names" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        cat ${r}/report.txt
+        set -x
+        g() { jq -e ".packages[] | select(.package == \"$1\") | .groups[0] | $2" "$3"; }
+        g fake-tray-electron-1.0 '.trayNameNotGranted == "org.freedesktop.StatusNotifierItem-2-1"' ${r}/report.json
+        grep -qF "CHECK: its Chromium asks for the tray name org.freedesktop.StatusNotifierItem-<pid>-<n>" ${r}/report.txt
+        g fake-tray-electron-1.0 '.trayNameNotGranted == null' ${granted}/report.json
+        g fake-reserved-id-1.0 '.appId == "org.flatnix.fake-reserved-id" and .refusedOwnIds == [{"id": "org.gtk.ExampleDemo", "reason": "reserved bus-name namespace org.gtk"}]' ${r}/report.json
+        grep -qF "CHECK: own ID org.gtk.ExampleDemo refused (reserved bus-name namespace org.gtk)" ${r}/report.txt
+        ! grep -qF "declares the app ID org.gtk.ExampleDemo" ${r}/report.txt
+        g fake-declared-1.0 '.appId == "io.example.Chosen" and .declaredIdsNotOwned == ["io.example.Upstream"]' ${r}/report.json
+        grep -qF "CHECK: the package declares the app ID io.example.Upstream but runs as io.example.Chosen" ${r}/report.txt
+        g fake-declared-1.0 '.declaredIdsNotOwned == []' ${granted}/report.json
+        ! grep -qF "CHECK: its Chromium asks" ${granted}/report.txt
+        ! grep -qF "CHECK: the package declares" ${granted}/report.txt
+        set +x
+        touch $out
+      '';
+
     # FHS report: the dropped-options CHECK, the multiarch CHECK only while
     # the root's grant is in effect (a user --disallow=multiarch removes
     # it), and a refusal for a launcher whose program cannot be told apart.
