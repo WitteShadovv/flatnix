@@ -1068,3 +1068,13 @@ fn restrict_to_cannot_undo_the_x11_policy() {
     }
     assert!(checked > 30000, "{}", checked);
 }
+
+#[test]
+fn unsupported_option_names_the_section_by_title() {
+    let e = parse_finish_args(&["--frobnicate=1"]).unwrap_err();
+    assert_eq!(e.arg, "--frobnicate=1");
+    assert_eq!(
+        e.msg,
+        "unsupported option --frobnicate (see \"Accepted finish-args (for `permissions`)\" in docs/interfaces.md)"
+    );
+}

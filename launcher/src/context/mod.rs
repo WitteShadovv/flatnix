@@ -5,7 +5,9 @@
 // by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
 //
 //! Port of Flatpak's permission model (common/flatpak-context.c at
-//! flatpak 7f83d9ed987b3bc00aeff005cca4ff7df09f635a):
+//! flatpak 7f83d9ed987b3bc00aeff005cca4ff7df09f635a).
+//
+// Flatpak's notices for that file:
 //   Copyright © 2014-2018 Red Hat, Inc
 //   Copyright © 2024 GNOME Foundation, Inc.
 //   Authors: Alexander Larsson <alexl@redhat.com>

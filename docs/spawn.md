@@ -372,7 +372,7 @@ flatnix apps and passes the Spawn calls of real Flatpak apps on to
 flatpak unchanged.
 To keep Spawn off and silence this warning, set
   security.flatnix.spawn.enable = false;
-See docs/spawn.md section 2.4.
+See "Mode A next to a system Flatpak" in docs/spawn.md.
 ```
 
 Standalone Home Manager prints the same text at activation, with these

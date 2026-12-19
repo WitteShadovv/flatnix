@@ -2071,7 +2071,7 @@ in
 
     zypakPackage =
       pkgOpt "zypakPackage" ../zypak/package.nix "zypak/package.nix"
-        "zypak (with flatnix's entry into it) for apps in zypak mode (docs/spawn.md).";
+        "zypak (with flatnix's entry into it) for apps in zypak mode (see \"Package\" in docs/spawn.md).";
 
     hostTheming = mkOption (
       {
