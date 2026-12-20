@@ -148,13 +148,49 @@ fn host_escape_names_get_no_line() {
 fn portal_names_the_settings_withhold_get_no_line() {
     let none = PortalAccess::default();
     assert_eq!(
-        no_line(&own("org.freedesktop.portal.Desktop"), none),
+        no_line(&talk("org.freedesktop.portal.Desktop"), none),
         Some(NoLine::Portal)
     );
     assert_eq!(
         no_line(&talk("org.freedesktop.portal.Flatpak"), none),
         Some(NoLine::Portal)
     );
+    let (_, body) = message(
+        "com.example.App",
+        &talk("org.freedesktop.portal.Flatpak"),
+        Some(NoLine::Portal),
+    );
+    assert!(body.contains("dynamicLauncher and spawn"), "{}", body);
+}
+
+#[test]
+fn owning_a_portal_name_gets_no_line_whatever_the_settings() {
+    // owning a portal's name lets the app stand in for the portal: no
+    // setting grants that, so neither the line nor a pointer to the portal
+    // settings is offered, also with both settings on
+    let all = PortalAccess {
+        dynamic_launcher: true,
+        spawn: true,
+    };
+    for access in [PortalAccess::default(), all] {
+        for n in [
+            "org.freedesktop.portal.Desktop",
+            "org.freedesktop.background.Monitor",
+            "org.freedesktop.portal.Flatpak",
+        ] {
+            assert_eq!(no_line(&own(n), access), Some(NoLine::PortalOwn), "{} {:?}", n, access);
+        }
+    }
+    // talking to them with the settings on is the settings' business: the
+    // proxy does not hide these names then, so no block arises; a name
+    // beside them is unaffected
+    assert_eq!(no_line(&talk("org.freedesktop.portal.Desktop"), all), None);
+    assert_eq!(no_line(&own("org.freedesktop.portal.DesktopX"), all), None);
+    let b = own("org.freedesktop.portal.Desktop");
+    let (_, body) = message("com.example.App", &b, Some(NoLine::PortalOwn));
+    assert!(!body.contains("--own-name"), "{}", body);
+    assert!(!body.contains("dynamicLauncher"), "{}", body);
+    assert!(body.contains("stand in for"), "{}", body);
 }
 
 #[test]
@@ -252,6 +288,35 @@ fn watch_reads_lines_across_chunks_and_notifies_once() {
     assert!(lw.sink().sent[0].1.contains("--own-name=org.example.Item"));
     drop(w);
     assert!(!lw.on_readable(), "EOF ends the watch");
+}
+
+#[test]
+fn a_wake_reads_a_bounded_amount() {
+    // a chatty proxy must not keep the supervisor in one read loop: a wake
+    // reads at most a few chunks and returns to poll, which wakes it again
+    let (r, w) = log_pipe().unwrap();
+    let mut lw = LogWatch::new(r, "com.example.App", PortalAccess::default(), Recorder::default());
+    let line = b"C1: -> org.example.A call a.B.C at /\n";
+    let mut data = Vec::new();
+    while data.len() < 3 * READ_CHUNK {
+        data.extend_from_slice(line);
+    }
+    util::write_all(w.as_raw_fd(), &data).unwrap();
+    assert!(lw.read_some(1));
+    let mut pfd = libc::pollfd {
+        fd: lw.raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd.
+    assert_eq!(
+        unsafe { libc::poll(&mut pfd, 1, 0) },
+        1,
+        "the rest waits for the next wake"
+    );
+    assert!(lw.on_readable());
+    // SAFETY: as above.
+    assert_eq!(unsafe { libc::poll(&mut pfd, 1, 0) }, 0, "a full wake drains the pipe");
 }
 
 #[test]

@@ -54,6 +54,14 @@ const MAX_LINE: usize = 4096;
 const SEND_TIMEOUT: Duration = Duration::from_secs(1);
 /// After this many failed sends the launcher stops trying.
 const MAX_SEND_FAILURES: u32 = 2;
+/// One read from the proxy's log.
+const READ_CHUNK: usize = 16384;
+/// The most reads one wake of the supervisor does: four times a default
+/// pipe's capacity (64 KiB), so a wake normally drains the pipe, but a
+/// proxy that writes as fast as the launcher reads cannot keep the
+/// supervisor from its signals and children. poll wakes it again for the
+/// rest.
+const READS_PER_WAKE: usize = 16;
 
 /// What the app lacked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -214,6 +222,9 @@ pub enum NoLine {
     /// A portal name that the portal settings withhold
     /// (`dynamicLauncher`, `spawn`).
     Portal,
+    /// Owning a portal's name: the app would stand in for the portal. No
+    /// setting grants that.
+    PortalOwn,
     /// The name is longer than `MAX_SHOWN_NAME`.
     TooLong,
 }
@@ -230,6 +241,12 @@ pub fn is_escape_name(name: &str) -> bool {
 pub fn no_line(b: &Block, access: super::proxy::PortalAccess) -> Option<NoLine> {
     if is_escape_name(&b.name) {
         return Some(NoLine::HostEscape);
+    }
+    // every portal name, whatever the settings allow the app to call there
+    if b.kind == Kind::Own
+        && super::proxy::covered_portal_names(&b.name, super::proxy::PortalAccess::default()).is_some()
+    {
+        return Some(NoLine::PortalOwn);
     }
     if super::proxy::covered_portal_names(&b.name, access).is_some() {
         return Some(NoLine::Portal);
@@ -297,6 +314,11 @@ pub fn message(app_id: &str, b: &Block, why: Option<NoLine>) -> (String, String)
         Some(NoLine::Portal) => format!(
             "{}\n\nThis portal name is governed by the dynamicLauncher and spawn settings, not by \
              a bus grant. See docs/configuration.md.",
+            head
+        ),
+        Some(NoLine::PortalOwn) => format!(
+            "{}\n\nThis is the name of a desktop portal: owning it would let the app stand in for the \
+             portal, so no grant is suggested.",
             head
         ),
         Some(NoLine::TooLong) => format!("{}\n\nThe name is too long to show in full.", head),
@@ -422,10 +444,20 @@ impl<S: Sink> LogWatch<S> {
     }
 
     /// Read what the proxy wrote (the fd is non-blocking) and act on each
-    /// complete line. False once the proxy closed its end.
+    /// complete line, at most `READS_PER_WAKE` reads. False once the proxy
+    /// closed its end.
     pub fn on_readable(&mut self) -> bool {
-        let mut chunk = [0u8; 16384];
+        self.read_some(READS_PER_WAKE)
+    }
+
+    /// `on_readable` with at most `max_reads` reads (EINTR aside).
+    pub fn read_some(&mut self, max_reads: usize) -> bool {
+        let mut chunk = [0u8; READ_CHUNK];
+        let mut reads = 0;
         loop {
+            if reads >= max_reads {
+                return true;
+            }
             // SAFETY: valid buffer, our fd.
             let n = unsafe {
                 libc::read(
@@ -444,6 +476,7 @@ impl<S: Sink> LogWatch<S> {
                     _ => false,
                 };
             }
+            reads += 1;
             self.feed(&chunk[..n as usize]);
         }
     }
