@@ -11,7 +11,11 @@ set -euo pipefail
 cd "$(dirname "$0")"
 dconf compile site.gvdb site.d
 profile=$(mktemp)
-trap 'rm -f "$profile"' EXIT
+# the user database resolves below XDG_CONFIG_HOME: an empty directory,
+# so nothing of the machine's own dconf settings reaches the fixture
+XDG_CONFIG_HOME=$(mktemp -d)
+export XDG_CONFIG_HOME
+trap 'rm -f "$profile"; rm -rf "$XDG_CONFIG_HOME"' EXIT
 # a writable (absent) user database first, as in a real profile: dconf
 # reports locks only then
 printf "user-db:flatnix-regen-absent\nfile-db:%s/site.gvdb\n" "$PWD" > "$profile"

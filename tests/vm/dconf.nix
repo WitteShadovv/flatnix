@@ -3,15 +3,18 @@
 # vm-dconf: security.flatnix.dconf.enable (security-tradeoffs.md 4.13).
 # The test app takes the app ID
 # org.gnome.Calculator, whose Flathub entry has [X-DConf]
-# migrate-path=/org/gnome/calculator/, and ships a GSettings schema at that
-# path. The host has a system dconf database with a default and a lock
-# there, and alice a value of her own:
+# migrate-path=/org/gnome/calculator/, and ships two GSettings schemas: one
+# at that path and one at the app ID's own path /org/gnome/Calculator/
+# (dconf paths are case-sensitive). The host has a system dconf database
+# with defaults at both paths and a lock at the app's own path, and alice
+# a value of her own under the migrate-path:
 #   * with the option off (a copy of the profile without options.dconf),
 #     the sandbox has no /etc/glib-2.0/settings, sees the schema's
 #     defaults, and no keyfile is written;
 #   * with it on, GLib's keyfile backend in the sandbox sees the system
-#     default, the lock (the key is not writable and keeps its value) and,
-#     on the first start, alice's value, copied into
+#     default and the lock of the app's own path (the key is not writable
+#     and keeps its value) but, as in Flatpak, not the system default under
+#     the migrate-path, and, on the first start, alice's value, copied into
 #     ~/.var/app/<appId>/config/glib-2.0/settings/keyfile; what the app
 #     writes goes to that file, not to dconf;
 #   * a later start does not copy again: a value alice sets on the host
@@ -37,6 +40,9 @@ let
     <schemalist>
       <schema id="org.flatnix.VmTestDconf" path="/org/gnome/calculator/">
         <key name="migrated" type="s"><default>'schema'</default></key>
+        <key name="migdefault" type="s"><default>'schema'</default></key>
+      </schema>
+      <schema id="org.flatnix.VmTestDconf.Own" path="/org/gnome/Calculator/">
         <key name="sysdefault" type="s"><default>'schema'</default></key>
         <key name="locked" type="i"><default>1</default></key>
       </schema>
@@ -82,11 +88,16 @@ in
         enable = true;
         profiles.user.databases = [
           {
-            settings."org/gnome/calculator" = {
-              sysdefault = "system";
-              locked = lib.gvariant.mkInt32 7;
+            settings = {
+              # the migrate-path: Flatpak gives no defaults here
+              "org/gnome/calculator".migdefault = "system";
+              # the app ID's own path: defaults and locks
+              "org/gnome/Calculator" = {
+                sysdefault = "system";
+                locked = lib.gvariant.mkInt32 7;
+              };
             };
-            locks = [ "/org/gnome/calculator/locked" ];
+            locks = [ "/org/gnome/Calculator/locked" ];
           }
         ];
       };
@@ -130,9 +141,10 @@ in
           with subtest("host dconf: the system default, the lock, alice's value"):
               alice(f"{CFG['dconf']} write {KEY} \"'from-host'\"")
               check(alice(f"{CFG['dconf']} read {KEY}").strip() == "'from-host'", "dconf write failed")
-              check(alice(f"{CFG['dconf']} read /org/gnome/calculator/sysdefault").strip() == "'system'", "no system default")
-              locks = alice(f"{CFG['dconf']} list-locks /org/gnome/calculator/")
-              check("/org/gnome/calculator/locked" in locks, f"locks: {locks}")
+              check(alice(f"{CFG['dconf']} read /org/gnome/Calculator/sysdefault").strip() == "'system'", "no system default")
+              check(alice(f"{CFG['dconf']} read /org/gnome/calculator/migdefault").strip() == "'system'", "no system default")
+              locks = alice(f"{CFG['dconf']} list-locks /org/gnome/Calculator/")
+              check("/org/gnome/Calculator/locked" in locks, f"locks: {locks}")
 
           with subtest("option off: no settings files, the schema's defaults, no keyfile"):
               off = "/tmp/dconf-off.profile.json"
@@ -144,7 +156,10 @@ in
               res = settings(f"{run} --profile {off} -- {orig}", "off")
               check(res["flatpak_info"] and res["backend"] == "GKeyfileSettingsBackend", f"backend: {res}")
               check(res["etc"] is None, f"/etc/glib-2.0/settings with the option off: {res['etc']}")
-              check(res["migrated"] == "schema" and res["sysdefault"] == "schema" and res["locked"] == 1, f"values: {res}")
+              check(
+                  res["migrated"] == "schema" and res["migdefault"] == "schema" and res["sysdefault"] == "schema" and res["locked"] == 1,
+                  f"values: {res}",
+              )
               check(res["locked_writable"], "a lock with the option off")
               machine.fail(f"test -e {KEYFILE}")  # noqa: F821
 
@@ -155,6 +170,9 @@ in
               check(res["sysdefault"] == "system", f"system default not seen: {res}")
               check(res["locked"] == 7 and not res["locked_writable"], f"lock not applied: {res}")
               check(res["migrated"] == "from-host", f"alice's value not migrated: {res}")
+              # as in Flatpak: defaults and locks only for the app ID's own
+              # path and the entry's `paths`, not for the migrate-path
+              check(res["migdefault"] == "schema", f"a default under the migrate-path: {res}")
               check(res["set_migrated"] and not res["set_locked"] and res["locked_after"] == 7, f"writes: {res}")
               kf = sh(f"cat {KEYFILE}")
               check("[org/gnome/calculator]" in kf and "migrated='changed-in-app'" in kf, f"keyfile:\n{kf}")

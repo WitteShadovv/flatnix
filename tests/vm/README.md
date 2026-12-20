@@ -557,16 +557,21 @@ File: `dconf.nix`.
 
 `dconf.enable` (security-tradeoffs 4.13). The test app takes the app ID
 `org.gnome.Calculator`, whose Flathub entry has
-`[X-DConf] migrate-path=/org/gnome/calculator/`, and ships a GSettings
-schema at that path; a script reads it with PyGObject in the sandbox. The
-host has a system dconf database with a default (`sysdefault`) and a lock
-(`locked`) there; alice sets `migrated` with `dconf write`.
+`[X-DConf] migrate-path=/org/gnome/calculator/`, and ships two GSettings
+schemas: one at that path and one at the app ID's own path
+`/org/gnome/Calculator/` (dconf paths are case-sensitive); a script reads
+them with PyGObject in the sandbox. The host has a system dconf database
+with a default (`sysdefault`) and a lock (`locked`) at the app ID's path
+and a default (`migdefault`) at the `migrate-path`; alice sets `migrated`
+with `dconf write`.
 
 With a copy of the profile without `options.dconf`, the sandbox (GLib's
 keyfile backend) has no `/etc/glib-2.0/settings`, sees the schema's
 defaults, and no keyfile is written. With the option, the first start sees
-the system default, the lock (not writable; a write is refused) and
-alice's value; the app's own write lands in
+the system default and the lock of the app ID's path (not writable; a
+write is refused), not the default at the `migrate-path` (as in Flatpak,
+which gives defaults and locks only for the app ID's path and `paths`),
+and alice's value; the app's own write lands in
 `~/.var/app/<appId>/config/glib-2.0/settings/keyfile`, not in dconf. A
 value alice sets afterwards does not reach the app at the next start (the
 copy is made once).
