@@ -392,6 +392,9 @@ def parse_limit(field, v, where):
     return v
 
 
+# apps.<name>.network (docs/configuration.md, "Network control"): the first
+# is the default (the host's network namespace, no `options.network`)
+NETWORK_MODES = ("host", "no-loopback", "no-lan")
 # hardening.ioUring (docs/security-tradeoffs.md 1.5): the first is the default
 IO_URING_MODES = ("allow", "deny")
 # Launcher-only packages (architecture.md 5.1.2): nothing but desktop
@@ -2705,6 +2708,14 @@ class Plan:
             list(reversed(self.override_entries(g))), "ioUring", IO_URING_MODES, IO_URING_MODES[0]
         )
 
+    def network(self, g):
+        """`apps.<name>.network`: the last entry that sets it (app ID, then
+        package name entry), else "host". Opt-in only: there is no global
+        option."""
+        return self.app_option(
+            list(reversed(self.override_entries(g))), "network", NETWORK_MODES, NETWORK_MODES[0]
+        )
+
     def ephemeral(self, g):
         """`apps.<name>.ephemeral`: true when an entry that applies to the
         group (app ID or package name key) sets it. Opt-in only."""
@@ -3747,6 +3758,17 @@ class Plan:
                 opts["limits"] = limits
             else:
                 opts.pop("limits", None)
+            # [+] opt-in only, absent for the host's namespace (docs/configuration.md,
+            # "Network control"); pasta then joins the profile's tools
+            tools = defaults["tools"]
+            network = self.network(g)
+            if network != "host":
+                if not spec.get("pasta"):
+                    raise BuildError(f"{g.app_id}: apps.<name>.network needs pasta in the spec")
+                opts["network"] = network
+                tools = dict(tools, pasta=spec["pasta"])
+            else:
+                opts.pop("network", None)
             opts["extraEnvPassthrough"] = list(
                 dict.fromkeys(list(opts.get("extraEnvPassthrough") or []) + env_pass)
             )
@@ -3781,7 +3803,7 @@ class Plan:
                 "storeClosure": closure_path,
                 "hostClosures": defaults["hostClosures"],
                 "seccomp": defaults["seccomp"],
-                "tools": defaults["tools"],
+                "tools": tools,
                 "fhs": dict(spec["fhs"], **(self.fhs_profile(g) if fhs_group else {})),
                 "flatpakInfo": defaults["flatpakInfo"],
                 "options": opts,

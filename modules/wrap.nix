@@ -80,6 +80,7 @@ let
       acknowledgedBroadGrants
       ephemeral
       limits
+      network
       ;
     extraBinds = map (b: {
       inherit (b)

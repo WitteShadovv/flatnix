@@ -2065,6 +2065,38 @@ class EnvAndPaths(unittest.TestCase):
             with self.assertRaises(BuildError, msg=repr(bad)):
                 P([("a", {"limits": bad})]).limits(g)
 
+    def test_network_option(self):
+        # docs/configuration.md, "Network control": opt-in only, no global
+        # option; the last entry that sets it wins (app ID, then package
+        # name); bad values are refused
+        from types import SimpleNamespace
+
+        from flatnix_mkprofile.wrap import NETWORK_MODES, BuildError, Plan
+
+        class P(Plan):
+            def __init__(self, entries):
+                self.entries = entries
+                self.spec = {"profileDefaults": {"options": {}}}
+
+            def override_entries(self, g):
+                return self.entries
+
+        g = SimpleNamespace(app_id="org.x.A")
+        self.assertEqual(NETWORK_MODES[0], "host")
+        self.assertEqual(P([]).network(g), "host")
+        self.assertEqual(P([("a", {"network": None})]).network(g), "host")
+        for m in NETWORK_MODES:
+            self.assertEqual(P([("org.x.A", {"network": m})]).network(g), m)
+        self.assertEqual(
+            P([("org.x.A", {"network": "no-lan"}), ("a", {"network": "host"})]).network(g), "host"
+        )
+        self.assertEqual(
+            P([("org.x.A", {"network": "no-lan"}), ("a", {"network": None})]).network(g), "no-lan"
+        )
+        for bad in ("private", "none", "", True):
+            with self.assertRaises(BuildError, msg=repr(bad)):
+                P([("a", {"network": bad})]).network(g)
+
     def test_report_io_uring(self):
         from flatnix_mkprofile.cli import GROUP_KEYS, _row_lines
 

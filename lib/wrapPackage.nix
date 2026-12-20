@@ -103,6 +103,9 @@ let
     # only, in the spec only when set (see specEntry)
     ephemeral = false;
     limits = { };
+    # docs/configuration.md, "Network control": null (the host's network
+    # namespace) or a mode; in the spec only when set (see specEntry)
+    network = null;
   };
 
   # docs/spawn.md 6.4: what happens to Chromium's own sandbox. Defaults for
@@ -152,17 +155,19 @@ let
     acknowledgedBroadGrants = lib.unique (a.acknowledgedBroadGrants ++ b.acknowledgedBroadGrants);
     ephemeral = a.ephemeral || b.ephemeral;
     limits = a.limits // b.limits;
+    network = if b.network != null then b.network else a.network;
   };
 
   # An entry as the spec carries it: without an empty
-  # acknowledgedBroadGrants, ephemeral = false or empty limits, so that the
-  # defaults leave every wrapper's spec as it was.
+  # acknowledgedBroadGrants, ephemeral = false, empty limits or network =
+  # null, so that the defaults leave every wrapper's spec as it was.
   specEntry =
     e:
     builtins.removeAttrs e (
       lib.optional (e.acknowledgedBroadGrants or [ ] == [ ]) "acknowledgedBroadGrants"
       ++ lib.optional (!(e.ephemeral or false)) "ephemeral"
       ++ lib.optional (e.limits or { } == { }) "limits"
+      ++ lib.optional ((e.network or null) == null) "network"
     );
 
   nameOf = p: if builtins.isString p then p else lib.getName p;
@@ -497,6 +502,15 @@ let
         builtins.elem "zypak" (builtins.attrValues chromiumSandbox)
         || lib.any (e: (e.chromiumSandbox or null) == "zypak") (builtins.attrValues overrides);
       zypakPkg = cfg.zypak or zypak;
+      # pasta (passt) is an input only when an entry sets `network`
+      # (docs/configuration.md, "Network control")
+      # (also an entry a launcher-only package takes, see launcherOverrides)
+      usesNetwork = lib.any (e: (e.network or null) != null) (
+        builtins.attrValues overrides
+        ++ lib.optionals (isLocalOnly package || userLauncherOf cfg package != null) (
+          builtins.attrValues (cfg.overrides or { })
+        )
+      );
     in
     {
       specVersion = 1;
@@ -548,6 +562,11 @@ let
         nixOverrides = "${data.nixOverrides}";
       };
       policy = cfg.policy or "strict";
+    }
+    # docs/configuration.md, "Network control": only when an entry sets
+    # `network`, so that the default leaves every wrapper's spec as it was
+    // lib.optionalAttrs usesNetwork {
+      pasta = "${pkgs.passt}/bin/pasta";
     }
     # docs/security-tradeoffs.md 4.2: only when on, so that the default
     # leaves every wrapper's spec as it was
@@ -799,6 +818,7 @@ let
       acknowledgedBroadGrants ? [ ],
       ephemeral ? false,
       limits ? { },
+      network ? null,
       policy ? "strict",
       desktopComponents ? "unsandboxed",
       force ? false,
@@ -848,6 +868,7 @@ let
           acknowledgedBroadGrants
           ephemeral
           limits
+          network
           ;
         enable = true;
       };
@@ -889,6 +910,7 @@ let
         acknowledgedBroadGrants = args.acknowledgedBroadGrants or [ ];
         ephemeral = args.ephemeral or false;
         limits = args.limits or { };
+        network = args.network or null;
         enable = true;
       };
       spec = mkSpec cfg {
