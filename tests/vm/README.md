@@ -1380,7 +1380,7 @@ File: `imperative-run.nix` (package: `imperative-app.nix`).
 `flatnix run` with `imperativeRun.enable` and `x11 = "deny"`. A local
 flake (the system's nixpkgs as its input) holds a package that ships a
 Flathub app's desktop ID and program name. The test user runs it through
-`flatnix run`, which evaluates `/etc/flatnix/wrap.nix` and builds the
+`flatnix run`, which evaluates the store path of `/etc/flatnix/wrap.nix` and builds the
 wrapper in the VM without network (the wrapper's inputs are in the store).
 `--print-wrapper` prints the program without running it; the manifest has
 one sandboxed group with the ID `org.flatnix.run.flatnix-vmtest-imperative`
@@ -1389,7 +1389,13 @@ one sandboxed group with the ID `org.flatnix.run.flatnix-vmtest-imperative`
 sees `/.flatpak-info` with that ID, the host's live instance directory has
 the same info, and the home directory's files are hidden.
 `--app-id org.gnome.Calculator` gives that ID and the Flathub entry
-(`override`, source `flathub`).
+(`override`, source `flathub`). Every run happens with nixpkgs overlays
+and a `config.nix` planted in the test user's `~/.config/nixpkgs`, and
+with `NIXPKGS_CONFIG` and a `nixpkgs-overlays` entry in `NIX_PATH`, each
+replacing `bubblewrap` and `xdg-dbus-proxy`: the profile still names the
+configuration's tools. The evaluation is pure: a package that throws when
+it sees an environment variable builds, and one that reads
+`~/secret.txt` fails with Nix's pure-evaluation error.
 
 ### `vm-bench`
 

@@ -17,7 +17,12 @@
 #     instance directory on the host holds the same info, the home
 #     directory's files are hidden, the arguments after `--` arrive;
 #   * `--app-id org.gnome.Calculator` gives that ID and the Flathub entry's
-#     permissions (the user's explicit choice).
+#     permissions (the user's explicit choice);
+#   * the evaluation is pure, as `nix run`'s: nixpkgs overlays and a
+#     config.nix planted in the home directory (or named by NIXPKGS_CONFIG
+#     and NIX_PATH) do not reach the builder, whose bwrap stays the
+#     configuration's, and the flake's code can read neither the
+#     environment nor a file in the home directory.
 {
   pkgs,
   flatnixModule,
@@ -50,8 +55,14 @@ let
       outputs =
         { nixpkgs, ... }:
         {
-          packages.${pkgs.stdenv.hostPlatform.system}.default =
-            nixpkgs.legacyPackages.${pkgs.stdenv.hostPlatform.system}.callPackage ./app.nix { };
+          packages.${pkgs.stdenv.hostPlatform.system} = rec {
+            default = nixpkgs.legacyPackages.${pkgs.stdenv.hostPlatform.system}.callPackage ./app.nix { };
+            # flake code that reads the environment or the home directory
+            # (an impure evaluation would let it)
+            envProbe =
+              if builtins.getEnv "VMTEST_LEAK" != "" then throw "VMTEST-ENV-READ" else default;
+            homeProbe = builtins.seq (builtins.readFile "''${builtins.getEnv "HOME"}/secret.txt") default;
+          };
         };
     }
     EOF
@@ -101,6 +112,8 @@ in
         inherit preconditionsOnly;
         flake = "${flake}";
         inherit runId;
+        bwrap = "${pkgs.bubblewrap}/bin/bwrap";
+        xdgDbusProxy = "${pkgs.xdg-dbus-proxy}/bin/xdg-dbus-proxy";
       }
       // common.nodeCfg nodes
     )
@@ -125,6 +138,23 @@ in
               check(real.startswith("/nix/store/"), f"/etc/flatnix/wrap.nix -> {real}")
               alice(f"cp -rL --no-preserve=mode {CFG['flake']} {HOME}/flake")
 
+          with subtest("nixpkgs overlays and config in the home directory are planted"):
+              # what an app with access to ~/.config could write: each
+              # replaces the sandbox's bwrap (an impure evaluation of
+              # nixpkgs would apply it to the builder)
+              swap = "bubblewrap = prev.coreutils; xdg-dbus-proxy = prev.coreutils;"
+              alice(
+                  f"mkdir -p {HOME}/.config/nixpkgs/overlays {HOME}/vmtest-overlays"
+                  f" && echo 'final: prev: {{ {swap} }}' > {HOME}/.config/nixpkgs/overlays/vmtest.nix"
+                  f" && echo 'final: prev: {{ {swap} }}' > {HOME}/vmtest-overlays/vmtest.nix"
+                  f" && echo '{{ packageOverrides = prev: {{ {swap} }}; }}' > {HOME}/.config/nixpkgs/config.nix"
+                  f" && cp {HOME}/.config/nixpkgs/config.nix {HOME}/vmtest-config.nix"
+              )
+              RUN = (
+                  f"NIXPKGS_CONFIG={HOME}/vmtest-config.nix NIX_PATH=nixpkgs-overlays={HOME}/vmtest-overlays"
+                  f" VMTEST_LEAK=1 {RUN}"
+              )
+
           with subtest("--print-wrapper: built, strict profile, run ID, global settings"):
               out = alice_run(f"{RUN} --print-wrapper {HOME}/flake", "/tmp/vmtest-run-print.err")
               prog = out.strip().splitlines()[-1]
@@ -137,6 +167,10 @@ in
               prof = read_json(f"{out_dir}/share/flatnix/{APP}.profile.json")
               check(prof["match"]["source"] == "strict", f"match {prof['match']}")
               check(prof["options"].get("x11") == "deny", f"options {prof['options']}")
+              # the configuration's tools, not the planted overlays'
+              tools = prof["tools"]
+              check(tools["bwrap"] == CFG["bwrap"], f"bwrap {tools['bwrap']}")
+              check(tools["xdgDbusProxy"] == CFG["xdgDbusProxy"], f"xdg-dbus-proxy {tools['xdgDbusProxy']}")
               ctx = prof["permissions"]["context"]
               check(ctx.get("filesystems", []) == [] and "network" not in ctx.get("shared", []), f"context {ctx}")
               # nothing was run
@@ -171,5 +205,13 @@ in
               ).strip().splitlines()[-1]
               prof = read_json(prog.rsplit("/bin/", 1)[0] + "/share/flatnix/org.gnome.Calculator.profile.json")
               check(prof["match"]["method"] == "override" and prof["match"]["source"] == "flathub", f"match {prof['match']}")
+
+          with subtest("the flake's code reads neither the environment nor the home directory"):
+              # VMTEST_LEAK is set in RUN: envProbe throws if it can see it
+              out = alice_run(f"{RUN} --print-wrapper {HOME}/flake#envProbe", "/tmp/vmtest-run-env.err")
+              check(out.strip().splitlines()[-1].endswith("/bin/gnome-calculator"), f"envProbe {out!r}")
+              status, _ = machine.execute(as_alice(f"{RUN} --print-wrapper {HOME}/flake#homeProbe 2>/tmp/vmtest-run-home.err"))
+              err = sh("cat /tmp/vmtest-run-home.err")
+              check(status != 0 and "pure evaluation" in err, f"homeProbe: status {status}, {err[-2000:]}")
     '';
 }
