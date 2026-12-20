@@ -8,10 +8,10 @@
 Flatpak-equivalent sandboxing for the GUI apps you install with Nix.
 
 Apps from nixpkgs run with your full user rights: any of them can read
-`~/.ssh`, talk to every D-Bus service and use the network. Flathub already
-knows what each app needs. flatnix gives your nixpkgs apps those Flathub
-permissions and nothing more, in the same bubblewrap sandbox `flatpak run`
-builds.
+`~/.ssh`, talk to any service on your session bus and use the network.
+Flathub already knows what each app needs. flatnix gives your nixpkgs apps
+those Flathub permissions, without the grants that escape the sandbox, in
+the same bubblewrap sandbox `flatpak run` builds.
 
 ```nix
 security.flatnix.enable = true;
@@ -19,7 +19,8 @@ security.flatnix.enable = true;
 
 With that line, every graphical app in `environment.systemPackages`,
 `users.users.<name>.packages` and Home Manager's `home.packages` starts
-sandboxed:
+sandboxed, except the [built-in excludes](#what-is-not-sandboxed) such as
+terminals and editors:
 
 - **Flathub's permissions.** Each app gets what its Flathub build declares.
   An app Flathub does not know gets the strict profile: a window and the
@@ -31,11 +32,15 @@ sandboxed:
 - **Every decision is reported.** The build writes a report of what it did
   with each package, and marks what needs a look.
 
+flatnix is at version 1, has one author and has had no outside security
+review ([Status](#status)).
+
 ## What it looks like
 
 The build's report says, for each package, whether it is sandboxed, which
 Flathub app it matched and where its permissions come from. `CHECK` lines
-need a look:
+need a look; on a fresh desktop most of them are Flathub's broad grants or
+host-escape grants flatnix withheld:
 
 ```text
 Summary: sandboxed 13 (11 need a look), not sandboxed 24, skipped 79 (no GUI entry)
@@ -59,7 +64,8 @@ systemd-262.2                            passthrough  system-component:share/pol
 
 `flatnix-run --show-permissions` prints what an app actually gets, in
 Flatpak's format. GNOME Calculator gets a window, the GPU and the network, but
-no host files and no bus names:
+no host files and no bus names (the `[X-DConf]` entry is recorded but not
+yet applied, see [Known gaps](#known-gaps)):
 
 ```console
 $ flatnix-run --show-permissions org.gnome.Calculator
@@ -75,8 +81,9 @@ migrate-path=/org/gnome/calculator/
 The [full excerpt](docs/media/report-excerpt.txt) has more rows, and
 [Reading the report](docs/troubleshooting.md#reading-the-report) explains
 every line. [`docs/performance.md`](docs/performance.md) measures what
-flatnix costs: about 2 % more evaluation work, 14 MiB of closure, and 50
-to 75 ms more per warm launch in a small VM.
+flatnix costs: about 2 % more thunks and function calls at evaluation,
+14 MiB more system closure for 13 sandboxed apps, and 50 to 75 ms more per
+warm launch (about 300 ms more for a cold one) in a small VM.
 
 ## Quick start
 
@@ -125,8 +132,8 @@ To add it to an existing flake:
 }
 ```
 
-Rebuild, then start any GUI app as usual. To skip compiling the launcher,
-add the [binary cache](#binary-cache) first.
+Rebuild, then start any GUI app as usual. The [binary cache](#binary-cache)
+can save compiling the launcher.
 
 ### After the first rebuild
 
@@ -222,8 +229,7 @@ nix build .#nixosConfigurations.myhost.config.system.build.flatnixReport
 cat result/report.txt
 ```
 
-The report starts with a summary and lists the packages that need a look
-first: `CHECK` lines need a look, `NOTE` lines are for information.
+The packages that need a look come first.
 [Reading the report](docs/troubleshooting.md#reading-the-report) explains
 every line and what to do about it.
 
@@ -325,8 +331,9 @@ grants `--filesystem=home` or `--socket=x11` can read your home directory
 or log your X11 keystrokes, as it can under Flatpak. Some apps keep such a
 grant: `gnome-text-editor`, for example, has `filesystems=host` and can
 write `~/.ssh`. A writable grant like that, or one of the whole `~/.config`
-or `~/.local`, equals running code outside the sandbox, and `host`, even
-read-only, reaches the raw session bus. The report marks these `CHECK`.
+or `~/.local`, equals running code outside the sandbox; the report adds a
+`NOTE` to each. `host`, even read-only, reaches the raw session bus, and
+the report marks it `CHECK`.
 `security.flatnix.warnBroadGrants = true` lists them, and
 `security.flatnix.broadGrantsCheck = "error"` makes each one a build error
 until you narrow it, as in the

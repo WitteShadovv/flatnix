@@ -14,9 +14,9 @@
 #                         (/etc/flatnix/overrides/global or /<appId>), which
 #                         the launcher would merge in; it starts nothing
 #
-# Nothing runs on the host's graphical session. MAX_JOBS (default 2) is nix's --max-jobs;
-# FLATNIX_MIN_FREE_GIB (default 4) is the memory to wait for before each
-# build.
+# Nothing runs on the host's graphical session. MAX_JOBS (default 2) is
+# nix's --max-jobs; FLATNIX_MIN_FREE_GIB (default 4) is the memory to wait
+# for before each build.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
