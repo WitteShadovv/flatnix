@@ -299,7 +299,7 @@ in
                   if cg is not None:
                       d = f"/sys/fs/cgroup{cg.group(1)}"
                       for f, want in (("memory.max", "1073741824"), ("pids.max", "512"), ("cpu.max", "150000 100000")):
-                          st, got = machine.execute(f"cat {d}/{f}")
+                          st, got = machine.execute(f"cat {shlex.quote(d + '/' + f)}")
                           soft(st == 0 and got.strip() == want, f"limits: {f} is {got.strip()!r}, want {want!r}")
               sh(f"kill -TERM {pid}")
               finish(mark)
