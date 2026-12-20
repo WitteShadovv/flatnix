@@ -53,6 +53,7 @@ Rules that hold for every profile:
 | `dbRef`, `dbCommit`, `dbGenerated` | identify the Flathub database record |
 | `eolRebasedFrom` | optional: the ID that Flathub renamed the app from (`eolRebase`), set only when the package itself declares that ID (`docs/updates.md` §3). The one `match` field the launcher acts on: it moves `~/.var/app/<eolRebasedFrom>` to `~/.var/app/<appId>` (`docs/updates.md` §3) |
 | `heuristicCandidates` | optional: app IDs that were found but not adopted (see below) |
+| `sourceProvenance` | optional: the package's `meta.sourceProvenance` as short names of `lib.sourceTypes` (`fromSource`, `binaryNativeCode`, `binaryBytecode`, `binaryFirmware`), present only when the package sets it; a value that is not one of these names is recorded as `""`. Informational: the report and the permissions manifest show it; it is the package maintainers' metadata and not verified ([security-tradeoffs 4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-source-provenance-is-the-package-maintainers-claim)) |
 | `package` | the original `name`, `pname`, `version`, `outputs` and `owner` (the group owner's store path, which differs from `outputs.out` for aggregates) |
 | `desktopFiles` | the desktop files that share the profile, primary first |
 | `alias` | the name of the generated `<appId>.desktop`, or null |

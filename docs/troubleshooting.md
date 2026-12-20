@@ -373,25 +373,27 @@ Legend:
     method=synthesized  no Flathub entry, alias or override matched: the app ID is made up
                         from the package name (own-id: the package's own ID, not on Flathub)
     source=strict       the strict profile: no network, no bus names, no host files
+    provenance=binary   meta.sourceProvenance: the package repackages binaries (source:
+                        built from source; unknown: not set); not verified
     CHECK        worth a decision (grant, exclude or override); NOTE: worth knowing
 
 === Need a look ===
 (packages with CHECK or NOTE lines, unsandboxed desktop components, and errors)
 gimp-3.0.4                               wrapped
-    org.gimp.GIMP                            method=alias       source=flathub
+    org.gimp.GIMP                            method=alias       source=flathub provenance=unknown
         CHECK: not meaningfully sandboxed: host reaches the raw session bus and the compositor,
           PipeWire and PulseAudio sockets in your runtime directory, even read-only; replace it with
           the directories the app needs: remove it from apps.<name>.permissions if you added it
           there, else add --nofilesystem=host there, and --filesystem=<dir>; see
           docs/security-tradeoffs.md 6.2
 swayimg-4.5                              wrapped
-    org.flatnix.swayimg                      method=synthesized source=strict
+    org.flatnix.swayimg                      method=synthesized source=strict provenance=unknown
         CHECK: unknown app sandboxed with the strict profile (no network, no bus names, no host
           files): grant permissions with apps.swayimg.permissions or exclude it
 
 === Sandboxed ===
 gnome-calculator-49.1                    wrapped
-    org.gnome.Calculator                     method=desktop-id  source=flathub
+    org.gnome.Calculator                     method=desktop-id  source=flathub provenance=unknown
 
 === Not sandboxed ===
 foot-1.24.0                              not-wrapped  builtin-exclude

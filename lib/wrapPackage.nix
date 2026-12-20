@@ -361,6 +361,24 @@ let
   # the result are the original package's (see mkResult).
   builtOutputsOf = p: lib.unique ([ (builtins.head (outputsOf p)) ] ++ outputsToInstallOf p);
 
+  # The short names of meta.sourceProvenance (lib.sourceTypes: fromSource,
+  # binaryNativeCode, binaryBytecode, binaryFirmware), or null when the
+  # package does not set it. Metadata of the package's maintainers, not
+  # verified (docs/security-tradeoffs.md 4.13). The package controls this
+  # text and nixpkgs only checks its type with config.checkMeta, so only
+  # the names of lib.sourceTypes are kept: anything else becomes an empty
+  # string, which the report counts as unknown, and never reaches the
+  # report or the permissions diff as text.
+  sourceProvenanceOf =
+    p:
+    let
+      v = p.meta.sourceProvenance or null;
+      known = builtins.attrNames lib.sourceTypes;
+      raw = t: if builtins.isAttrs t then t.shortName or null else t;
+      name = t: if builtins.elem (raw t) known then raw t else "";
+    in
+    if v == null then null else map name (lib.toList v);
+
   homepageOf =
     p:
     let
@@ -528,6 +546,12 @@ let
         # Icon, Path); the name and the local-only attributes alone are the
         # package's own and vouch for nothing.
         userLauncher = userLauncherOf cfg package;
+      }
+      # meta.sourceProvenance (docs/security-tradeoffs.md 4.13), only when
+      # the package sets it, so that the spec of every other package stays
+      # as it was
+      // lib.optionalAttrs (sourceProvenanceOf package != null) {
+        sourceProvenance = sourceProvenanceOf package;
       };
       # `apps.<pname>` entries of other packages: a launcher-only package
       # takes the identity of the app its entries start, and that app's

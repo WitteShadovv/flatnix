@@ -101,6 +101,11 @@
         "dbGenerated": { "type": "string" },
         "eolRebasedFrom": { "type": "string" },
         "heuristicCandidates": { "type": "array", "items": { "type": "string" } },
+        "sourceProvenance": {
+          "description": "The package's meta.sourceProvenance (short names of lib.sourceTypes: fromSource, binaryNativeCode, binaryBytecode, binaryFirmware), when it sets it. Metadata of the package's maintainers, not verified (docs/security-tradeoffs.md 4.13); informational.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
         "package": {
           "type": "object",
           "additionalProperties": false,

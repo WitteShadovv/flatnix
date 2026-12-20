@@ -934,6 +934,25 @@ engine.
 
 ### 6.9 Provenance in the report
 
+- **Status.** Built. The report line of every app shows
+  `provenance=source`, `binary` or `unknown`; a binary app that keeps a
+  broad Flathub grant or a `host`/`host-root` grant from any layer gets
+  `NOTE: binary app (<types>) with broad grants: ...`. `report.json` has
+  `provenance` and `sourceProvenance` per group; the profile
+  (`match.sourceProvenance`) and the permissions manifest record the
+  values only when the package sets them, so other profiles and
+  permissions-manifest entries are unchanged. Only the four
+  `lib.sourceTypes` names are kept: any other value, which the package
+  controls, counts as `unknown` and is never shown as text.
+  `flatnix-permissions-diff` shows a recorded change as an other change,
+  never a widening; it ignores the field when the baseline lacks it and
+  shows `-> (unset)` when a package drops it. There is no build check,
+  and `unknown` is shown as it is
+  ([security-tradeoffs 4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-source-provenance-is-the-package-maintainers-claim)).
+  Not done: Flathub's `verified` and FLOSS flags in the same column; the
+  provenance of apps from another member package of an aggregate (they
+  show `unknown`); CLI sandboxes (`wrapCli`) do not record it yet; an
+  opt-in build check for binary apps with broad grants, if wanted later.
 - **Problem.** The report does not say whether an app was built from
   source or repackages a binary. A binary app with a broad grant runs code
   nobody in nixpkgs built, with wide access.

@@ -285,6 +285,11 @@ pub struct Match {
     pub eol_rebased_from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heuristic_candidates: Option<Vec<String>>,
+    /// The package's `meta.sourceProvenance` (short names of
+    /// `lib.sourceTypes`), when it sets it. Informational: the report and
+    /// the permissions manifest show it (security-tradeoffs.md 4.13).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_provenance: Option<Vec<String>>,
     pub package: MatchPackage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desktop_files: Option<Vec<String>>,
