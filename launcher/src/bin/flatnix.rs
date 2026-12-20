@@ -10,11 +10,14 @@
 //! Without a configuration it reads the system's: /etc/flatnix/apps.json and
 //! /etc/flatnix/report.txt. It only reads; it never starts an app (`check`
 //! reads the user's PATH and XDG directories as well; `doctor` the host's
-//! settings, doctor.rs).
+//! settings, doctor.rs; `cves` runs vulnix over the apps' package
+//! closures, cves.rs).
 
 use std::ffi::OsString;
 use std::io::IsTerminal;
+use std::os::unix::fs::DirBuilderExt;
 
+use flatnix::cves;
 use flatnix::doctor;
 use flatnix::inspect::{self, CommandConfig};
 use flatnix::run;
@@ -28,6 +31,7 @@ const USAGE: &str = "usage:
   flatnix report [--json]
   flatnix check
   flatnix doctor
+  flatnix cves [--json] [--mirror URL] [appId...]
   flatnix --version | --help
 ";
 
@@ -51,10 +55,17 @@ const HELP_EXTRA: &str = "
            server on TCP, the Flathub database's age, Spawn next to a
            system Flatpak, and `check`. One PASS, WARN, FAIL or SKIP line
            per item, with the fix. It changes nothing and starts no app.
+  cves     known vulnerabilities (CVEs) in each app's package closure,
+           next to the app's broad grants; vulnix matches them locally
+           against the NVD feed, which it downloads (--mirror: from
+           URL). Needs security.flatnix.cves.enable = true. Matching by
+           name and version gives false positives and misses bundled
+           code (docs/cves.md).
 
 exit status: 0 on success, 1 when an app or report is not found, `check`
 finds an unsandboxed copy or `doctor` a failed item, 125 on a bad command
-line or profile.
+line or profile; `cves`: 2 when an app has a known CVE, 1 when a scan
+failed.
 ";
 
 fn die(code: i32, msg: &str) -> ! {
@@ -224,6 +235,133 @@ fn main() {
             if doctor::failed(&items) {
                 std::process::exit(1);
             }
+        }
+        "cves" => {
+            let req = match cves::parse_args(rest) {
+                Ok(r) => r,
+                Err(e) => usage_error(&e),
+            };
+            let Some(vulnix) = cfg.vulnix.as_deref() else {
+                die(
+                    EXIT_USAGE,
+                    "flatnix cves is not enabled: set security.flatnix.cves.enable = true \
+                     (it installs vulnix; docs/cves.md)",
+                );
+            };
+            // every installed app: the ones scanned, and the ones whose
+            // reach decides where vulnix's cache may be
+            let user = shim::user_name();
+            let mut installed: Vec<(String, String, flatnix::profile::Profile)> = Vec::new();
+            for (id, p) in shim::indexed_apps(&cfg.indexes, &cfg.store_dir, user.as_deref(), &mut warn) {
+                let Some(p) = p else {
+                    warn(format!(
+                        "{} is provided by more than one installed package; not scanned",
+                        id
+                    ));
+                    continue;
+                };
+                match shim::check_profile(&cfg.store_dir, &id, &p) {
+                    Lookup::Found(path, prof) => installed.push((id, path, *prof)),
+                    Lookup::Refused(e) => warn(format!("{}; not scanned", e)),
+                    Lookup::NotFlatnix => {}
+                }
+            }
+            let apps: Vec<cves::App> = if req.app_ids.is_empty() {
+                installed.iter().map(|(id, _, p)| cves::App::of(id, p)).collect()
+            } else {
+                let mut apps = Vec::new();
+                for id in &req.app_ids {
+                    match find(&cfg, id) {
+                        Ok((path, prof)) => {
+                            apps.push(cves::App::of(id, &prof));
+                            if !installed.iter().any(|(i, p, _)| i == id && *p == path) {
+                                installed.push((id.clone(), path, prof));
+                            }
+                        }
+                        Err(e) => die(e.code, &e.msg),
+                    }
+                }
+                apps
+            };
+            if apps.is_empty() {
+                die(
+                    1,
+                    "no flatnix apps are installed for you; `flatnix list` shows the installed ones",
+                );
+            }
+            let profiles: Vec<(String, String)> = installed.into_iter().map(|(i, p, _)| (i, p)).collect();
+            let access = |path: &str, target: &str| run::info::file_access_of(path, target).map_err(|e| e.msg);
+            // what an app can write is told for paths that exist (a launch
+            // binds existing paths only), so each candidate is created first
+            let make = |t: &str| std::fs::DirBuilder::new().recursive(true).mode(0o700).create(t);
+            let writers_of = |t: &str| match make(t) {
+                Ok(()) => cves::cache_writers(&profiles, t, &access),
+                Err(e) => die(1, &format!("cannot create the cache directory {}: {}", t, e)),
+            };
+            let env = |k: &str| std::env::var(k).ok();
+            let persistent = cves::default_cache_dir(&env);
+            let fresh = env("XDG_RUNTIME_DIR").filter(|r| r.starts_with('/')).map(|r| {
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.subsec_nanos());
+                format!(
+                    "{}/flatnix-cves-{}-{}",
+                    r.trim_end_matches('/'),
+                    std::process::id(),
+                    nanos
+                )
+            });
+            let (cache_dir, temporary) = match cves::plan_cache(persistent.as_deref(), fresh.as_deref(), &writers_of) {
+                cves::CachePlan::Persistent(d) => (d, false),
+                cves::CachePlan::Fresh { dir, writers } => {
+                    if !writers.is_empty() {
+                        warn(format!(
+                            "{} can write {}: vulnix's cache runs code when it is loaded, so this run \
+                             uses a new cache in {} and downloads the feed again (docs/cves.md)",
+                            writers.join(", "),
+                            persistent.as_deref().unwrap_or("the cache directory"),
+                            dir
+                        ));
+                    }
+                    (dir, true)
+                }
+                cves::CachePlan::Refused(writers) => {
+                    if let Some(f) = &fresh {
+                        let _ = std::fs::remove_dir(f);
+                    }
+                    die(
+                        1,
+                        &format!(
+                            "every place for vulnix's cache is writable by an app ({}): vulnix's cache \
+                         runs code when it is loaded; nothing was scanned (docs/cves.md)",
+                            writers.join(", ")
+                        ),
+                    )
+                }
+            };
+            let total = apps.len();
+            let tty = std::io::stderr().is_terminal();
+            let mut n = 0;
+            let mut scanner = cves::Vulnix {
+                program: vulnix,
+                mirror: req.mirror.as_deref(),
+                cache_dir: &cache_dir,
+            };
+            let rows = cves::scan_all(apps, &mut scanner, &mut |a| {
+                n += 1;
+                if tty {
+                    eprintln!("flatnix cves: scanning {} ({}/{})", a.app_id, n, total);
+                }
+            });
+            if temporary {
+                let _ = std::fs::remove_dir_all(&cache_dir);
+            }
+            emit(&if req.json {
+                cves::format_json(&rows)
+            } else {
+                cves::format_text(&rows)
+            });
+            std::process::exit(cves::exit_code(&rows));
         }
         s => usage_error(&format!("flatnix: unknown command {}", s)),
     }

@@ -41,6 +41,11 @@ pub struct CommandConfig {
     /// store), in order; every one that exists is shown.
     #[serde(default)]
     pub report_dirs: Vec<String>,
+    /// vulnix for `flatnix cves` (cves.rs), an absolute path; `None` (the
+    /// default): the command is not enabled
+    /// (`security.flatnix.cves.enable`).
+    #[serde(default)]
+    pub vulnix: Option<String>,
 }
 
 fn default_store() -> String {
@@ -54,6 +59,7 @@ impl Default for CommandConfig {
             indexes: vec!["/etc/flatnix/apps.json".into()],
             store_dir: default_store(),
             report_dirs: vec!["/etc/flatnix".into()],
+            vulnix: None,
         }
     }
 }
@@ -71,6 +77,9 @@ impl CommandConfig {
         }
         if c.indexes.iter().chain(&c.report_dirs).any(|i| !i.starts_with('/')) {
             return Err(format!("{}: indexes and reportDirs must be absolute", path));
+        }
+        if c.vulnix.as_deref().is_some_and(|v| !v.starts_with('/')) {
+            return Err(format!("{}: vulnix must be absolute", path));
         }
         Ok(c)
     }

@@ -4,6 +4,7 @@
 //! See docs/architecture.md for the binding design.
 
 pub mod context;
+pub mod cves;
 pub mod dbus;
 pub mod doctor;
 pub mod gshell;
