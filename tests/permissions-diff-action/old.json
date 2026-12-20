@@ -1,0 +1,33 @@
+{
+ "kind": "flatnix-permissions",
+ "schemaVersion": 1,
+ "apps": {
+  "org.a.A": {
+   "appId": "x",
+   "package": "a-1",
+   "source": "flathub",
+   "permissions": {
+    "context": {
+     "shared": [
+      "ipc"
+     ]
+    }
+   },
+   "options": {}
+  },
+  "org.b.B": {
+   "appId": "x",
+   "package": "b-1",
+   "source": "flathub",
+   "permissions": {
+    "context": {
+     "sockets": [
+      "x11",
+      "wayland"
+     ]
+    }
+   },
+   "options": {}
+  }
+ }
+}

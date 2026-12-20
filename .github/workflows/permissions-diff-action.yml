@@ -1,0 +1,84 @@
+# The permissions-diff action (.github/actions/permissions-diff,
+# docs/updates.md 2.4) end to end on GitHub's runner: a throwaway
+# configuration repository (tests/permissions-diff-action) whose second
+# commit widens one app and narrows another, the action with its default
+# tool (flatnix-run built from this checkout), its outputs and report.
+# The action's logic has unit tests (scripts/tests/test_permissions_diff_action.py,
+# in ci.yml's `just unit`); this checks the composite action's wiring.
+name: permissions-diff action
+on:
+  pull_request:
+    paths:
+      - .github/actions/permissions-diff/**
+      - .github/actions/permissions-diff-comment/**
+      - .github/workflows/permissions-diff-action.yml
+      - tests/permissions-diff-action/**
+      - launcher/src/permdiff.rs
+      - launcher/src/bin/flatnix-permissions-diff.rs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: permissions-diff-action-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  action:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        if: vars.CACHIX_NAME != ''
+        continue-on-error: true
+        with:
+          # read only: no token, so nothing of this workflow is pushed
+          name: ${{ vars.CACHIX_NAME }}
+          skipPush: true
+      - name: A configuration repository with two commits
+        id: fixture
+        run: |
+          repo=$RUNNER_TEMP/config
+          mkdir -p "$repo"
+          cp tests/permissions-diff-action/flake.nix "$repo/"
+          cp tests/permissions-diff-action/old.json "$repo/sys.json"
+          git -C "$repo" init -q -b main
+          git -C "$repo" -c user.name=t -c user.email=t@localhost add -A
+          git -C "$repo" -c user.name=t -c user.email=t@localhost commit -q -m base
+          echo "base=$(git -C "$repo" rev-parse HEAD)" >>"$GITHUB_OUTPUT"
+          cp tests/permissions-diff-action/new.json "$repo/sys.json"
+          git -C "$repo" -c user.name=t -c user.email=t@localhost commit -q -am head
+          echo "path=$repo" >>"$GITHUB_OUTPUT"
+      - uses: ./.github/actions/permissions-diff # zizmor: ignore[self-repository] actionlint lacks $/
+        id: diff
+        with:
+          path: ${{ steps.fixture.outputs.path }}
+          base-ref: ${{ steps.fixture.outputs.base }}
+          configurations: sys
+      - name: The report says what changed
+        env:
+          WIDENED: ${{ steps.diff.outputs.widened }}
+          REPORT: ${{ steps.diff.outputs.report }}
+        run: |
+          set -x
+          test "$WIDENED" = true
+          jq -e '.configurations[0].name == "sys"' "$REPORT"
+          jq -e '.configurations[0].diff | map({(.app): .status}) | add == {"org.a.A": "widened", "org.b.B": "narrowed"}' "$REPORT"
+          grep -F 'org.a.A (a-1 -> a-2): WIDENED' "$GITHUB_STEP_SUMMARY"
+      - uses: ./.github/actions/permissions-diff # zizmor: ignore[self-repository] actionlint lacks $/
+        id: fail
+        continue-on-error: true
+        with:
+          path: ${{ steps.fixture.outputs.path }}
+          base-ref: ${{ steps.fixture.outputs.base }}
+          configurations: sys
+          fail-on-widen: "true"
+      - name: fail-on-widen fails the step
+        env:
+          OUTCOME: ${{ steps.fail.outcome }}
+        run: test "$OUTCOME" = failure

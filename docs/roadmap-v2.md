@@ -1032,6 +1032,25 @@ engine.
   test configurations and checks its summary and exit status; unit tests
   for the policy mode.
 - **Size.** M.
+- **Status.** Partly built. Built: the action
+  `.github/actions/permissions-diff` (job summary, `fail-on-widen`, a
+  `baseline` file read at the base commit for team baselines,
+  `upload-report`), the comment action
+  `.github/actions/permissions-diff-comment` for a separate `workflow_run`
+  job that validates the untrusted report and checks its pull request and
+  commit before it posts, the documentation
+  ([updates.md 2.4](updates.md#24-in-pull-requests-to-your-configuration-github-action-optional)),
+  the trade-off
+  ([4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-permission-diffs-in-pull-requests-a-report-not-a-gate)),
+  unit tests of the action's scripts with a stub `nix` and `gh`, and a
+  workflow that runs the action on a two-commit fixture repository. The
+  action lives in this repository, so a user pins one commit for flatnix
+  and the action. Not built: the `flatnix-permissions-diff --policy` mode
+  and its policy file (grants never allowed, or allowed only with an
+  acknowledgement); a workflow that builds two real NixOS test
+  configurations through the action (the fixture's "configuration" is a
+  manifest file, and the `permission-changes` check covers building real
+  manifests); a release tag for the action.
 
 ### 6.13 aarch64 VM tests
 

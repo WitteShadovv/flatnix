@@ -12,8 +12,8 @@ This document describes what flatnix does instead:
 
 1. how old the database is, shown in the report and as a warning;
 2. which sandboxes a new generation widens or narrows, shown on activation,
-   by `flatnix-permissions-diff`, and optionally checked at evaluation time
-   against a baseline;
+   by `flatnix-permissions-diff`, optionally checked at evaluation time
+   against a baseline, and optionally in a repository's pull requests;
 3. what happens to apps that Flathub marks end-of-life or renames (EOL
    notices, and moving the data in `~/.var/app`).
 4. how to go back when an update breaks something: the whole generation,
@@ -234,6 +234,148 @@ manifests: one app widened, one narrowed, `--exit-code` and `--json`.
 `launcher/src/permdiff.rs` and `launcher/tests/permissions_diff_cli.rs`
 hold the unit tests (classification, store-path normalisation,
 `archOverrides`, renamed apps, activation mode).
+
+### 2.4 In pull requests to your configuration (GitHub Action, optional)
+
+If you keep your NixOS or Home Manager configuration in a GitHub
+repository, the action `WitteShadovv/flatnix/.github/actions/permissions-diff`
+shows which sandboxes a pull request changes, before anything is
+switched. For each configuration you name, it builds the permissions
+manifest (2.1) at the pull request's base and at its head, runs
+`flatnix-permissions-diff --json` on the two, and writes the result to the
+job summary. Nothing changes for repositories that do not add it.
+
+```yaml
+# .github/workflows/flatnix-permissions.yml in your configuration's repository
+name: flatnix permissions
+on: pull_request          # never pull_request_target
+permissions:
+  contents: read          # no write access, no secrets
+jobs:
+  diff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v31
+      - uses: WitteShadovv/flatnix/.github/actions/permissions-diff@<commit>
+        with:
+          configurations: |
+            nixosConfigurations.laptop.config.system.build.flatnixPermissions
+            homeConfigurations.me.activationPackage
+          # the flatnix that the configuration already builds
+          tool: nixosConfigurations.laptop.config.security.flatnix.package
+          # fail-on-widen: "true"   # fail when an app is new or widened
+```
+
+Pin the action to a commit, as for any action. The inputs:
+
+| Input | Default | Meaning |
+|---|---|---|
+| `configurations` | (required) | flake attributes, one per line: a manifest (`system.build.flatnixPermissions`, the cheapest), a NixOS system (`config.system.build.toplevel`) or a Home Manager generation (`activationPackage`) |
+| `flake` | `.` | the flake's directory in the repository |
+| `path` | `.` | where the repository is checked out |
+| `base-ref` | the pull request's base | the commit to compare with (on `push`, the commit before) |
+| `baseline` | none | compare with this manifest file instead of building the base (below) |
+| `fail-on-widen` | `false` | fail the job when an app is new or widened, as `--exit-code` |
+| `tool` | flatnix-run, built from the action's own source | a flake attribute whose output has `bin/flatnix-permissions-diff` |
+| `upload-report` | `false` | upload the report as an artifact, for the comment (below) |
+
+The outputs are `widened` (`"true"` or `"false"`) and `report`, the path of
+the JSON report. A configuration that does not build at the base or at the
+head, for example one the pull request adds, is reported as not compared
+and fails the job. Base and head are built from the committed files of
+each commit (`git archive`), so untracked files and submodules do not
+count.
+
+Building a manifest builds the configuration's wrappers and their
+profiles. Without a binary cache that holds them, that takes about as long
+as building the configuration's apps; the manifest attribute builds less
+than the whole system.
+
+**A pull request runs its own code.** The job evaluates and builds the
+pull request's Nix code, and on `pull_request` the pull request can also
+change the workflow file itself. The report therefore helps a reviewer
+see what an honest change or a dependency update (a flake bump) does to
+the sandboxes. It proves nothing about a pull request whose author wants
+to hide a change: read the diff of `apps.*` settings as well. Run the job
+on `pull_request` with `contents: read` and no secrets, never on
+`pull_request_target`, which would run the pull request's code with a
+write token and the repository's secrets.
+[security-tradeoffs.md 4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-permission-diffs-in-pull-requests-a-report-not-a-gate)
+has the trade-off.
+
+**A comment on the pull request (optional).** A `pull_request` job from a
+fork has a read-only token and cannot comment. To get a comment, set
+`upload-report: "true"` and add a second workflow that runs after the
+first one with a token that can comment. It never checks out the pull
+request:
+
+```yaml
+# .github/workflows/flatnix-permissions-comment.yml
+name: flatnix permissions comment
+on:
+  workflow_run:
+    workflows: [flatnix permissions]   # the name of the workflow above
+    types: [completed]
+permissions:
+  actions: read          # download the report
+  pull-requests: write   # comment
+jobs:
+  comment:
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: WitteShadovv/flatnix/.github/actions/permissions-diff-comment@<commit>
+```
+
+The report it downloads was written by the pull request's code, so the
+comment action treats it as data. It checks the report's structure and
+size, and the pull request number in it must name an open pull request of
+the repository whose head is the commit the first run tested. Every app
+ID, package name, change and configuration name is posted inside a code
+block, where Markdown, HTML and `@` mentions do nothing. It keeps one
+comment per pull request and updates it. A report too long for a comment
+is cut, and the artifact keeps all of it for seven days.
+
+**A team baseline.** A team can keep the manifests it has reviewed in a
+shared repository and compare every change with them instead of with the
+base build:
+
+1. Commit a reviewed manifest, for example `flatnix/laptop.json`, a copy
+   of `/etc/flatnix/permissions.json` or of the `flatnixPermissions`
+   build. Protect it with a `CODEOWNERS` entry for the reviewers.
+2. Run the action with `baseline: flatnix/laptop.json` and
+   `fail-on-widen: "true"`. The baseline is read at the base commit, so a
+   pull request that edits it is still compared with the reviewed
+   version: widening a sandbox and updating the baseline in the same pull
+   request fails until the baseline change is merged on its own, after
+   review.
+3. Configurations can import the same file as
+   `permissionChanges.baseline` (2.3), so that a flake update that changes
+   a Flathub entry also warns, or fails, at evaluation time on every
+   machine.
+
+With `baseline`, every listed configuration is compared with the same
+file, so list one configuration per baseline, or several that are meant to
+have the same sandboxes.
+
+**Evidence.** `scripts/tests/test_permissions_diff_action.py` runs the
+action's script on a throwaway repository with two commits and a stub
+`nix` (widened, unchanged, a configuration that does not build, the
+baseline read at the base commit, paths outside the repository refused),
+with the real `flatnix-permissions-diff` when it is built. It checks the
+report's validation, that untrusted strings stay inside code blocks, the
+length limit, and the comment script against a stub `gh`: posted, updated,
+and refused for a closed pull request, another commit, a report without a
+number or a malformed one. The workflow
+`.github/workflows/permissions-diff-action.yml` runs the action itself on
+GitHub's runner against a two-commit fixture repository
+(`tests/permissions-diff-action`) whose "configuration" is a manifest file:
+it checks the outputs, the report, the job summary and `fail-on-widen`. A
+real NixOS configuration is not built there; the manifest it would build
+is covered by the `permission-changes` check (above).
 
 ## 3. End-of-life apps and renamed apps
 

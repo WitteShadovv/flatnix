@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Which flatnix sandboxes a pull request to a NixOS or Home Manager
+# configuration widens (docs/updates.md 2.4). Needs Nix and a checkout of
+# the repository. Run it on `pull_request` with a read-only token, never on
+# `pull_request_target`: it builds the pull request's Nix code.
+name: flatnix permissions diff
+description: >-
+  Build the flatnix permissions manifest of each configuration at the base
+  and the head of a pull request, compare them with
+  flatnix-permissions-diff and write the result to the job summary.
+inputs:
+  configurations:
+    description: >-
+      Flake attributes, one per line, whose output is a permissions manifest,
+      a NixOS system or a Home Manager generation, for example
+      nixosConfigurations.laptop.config.system.build.flatnixPermissions or
+      homeConfigurations.me.activationPackage.
+    required: true
+  flake:
+    description: The flake's directory, relative to the repository.
+    default: "."
+  path:
+    description: Where the repository is checked out.
+    default: "."
+  base-ref:
+    description: >-
+      The commit to compare with. Default: the pull request's base, or the
+      commit before a push.
+    default: ""
+  baseline:
+    description: >-
+      Compare with this manifest file in the repository (read at the base
+      commit) instead of building the base. For a team baseline.
+    default: ""
+  fail-on-widen:
+    description: Fail when an app was added or its sandbox widened.
+    default: "false"
+  tool:
+    description: >-
+      A flake attribute whose output has bin/flatnix-permissions-diff, such as
+      nixosConfigurations.laptop.config.security.flatnix.package (already
+      built with the manifest). Default: build flatnix-run from this action's
+      own source.
+    default: ""
+  upload-report:
+    description: >-
+      Upload the report as the artifact flatnix-permissions-diff, for the
+      comment workflow (docs/updates.md 2.4).
+    default: "false"
+outputs:
+  widened:
+    description: '"true" when an app was added or its sandbox widened.'
+    value: ${{ steps.diff.outputs.widened }}
+  report:
+    description: The report (JSON).
+    value: ${{ steps.diff.outputs.report }}
+runs:
+  using: composite
+  steps:
+    - id: diff
+      shell: bash
+      env:
+        CONFIGURATIONS: ${{ inputs.configurations }}
+        FLAKE: ${{ inputs.flake }}
+        REPO: ${{ inputs.path }}
+        BASE: ${{ inputs.base-ref || github.event.pull_request.base.sha || github.event.before }}
+        BASELINE: ${{ inputs.baseline }}
+        # the report names the pull request's head commit, which the comment
+        # workflow checks; what is built is the checkout (by default the
+        # merge of the pull request into its base)
+        REPORT_SHA: ${{ github.event.pull_request.head.sha }}
+        TOOL: ${{ inputs.tool }}
+        FAIL_ON_WIDEN: ${{ inputs.fail-on-widen }}
+        PULL_REQUEST: ${{ github.event.pull_request.number }}
+        OUT: ${{ runner.temp }}/flatnix-permissions-diff
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        # the report is written even when the step fails (an app widened),
+        # so that the upload below still has it
+        ACTION_ROOT="$ACTION_PATH/../../.." exec "$ACTION_PATH/run.sh"
+    - if: ${{ always() && inputs.upload-report == 'true' && steps.diff.outputs.report != '' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: flatnix-permissions-diff
+        path: ${{ steps.diff.outputs.report }}
+        retention-days: 7
+        if-no-files-found: error
