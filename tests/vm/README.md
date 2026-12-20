@@ -1627,6 +1627,8 @@ No VM test exercises:
   displays (`vm-landlock` covers a local TCP X display);
 - PulseAudio itself (sound is tested with PipeWire's pulse server);
 - pcsc, cups and `per-app-dev-shm`;
+- the USB portal (what `--usb`, `--nousb` and `--device=usb` let it
+  enumerate);
 - eavesdropping match rules (dbus-broker has none; the proxy filters every
   inbound message, and `BecomeMonitor` is tested);
 - real GPU hardware and a hardware Mesa driver (`vm-gpu` renders with

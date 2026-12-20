@@ -504,8 +504,9 @@ subcommand, and Flatpak-directory compatibility.
 ## 6. Further ideas (batch 2)
 
 This section collects design notes for features that are not implemented.
-None of them changes a default: each is opt-in, or only adds information
-to the report or a separate command. The established defaults stay as
+None changes a default as proposed: each is opt-in, or only adds
+information to the report or a separate command. Options that would
+change a default later are listed as decisions. The established defaults stay as
 they are: Spawn on with `spawn.defaultAccess = "none"`,
 `interceptFlatpakPortal` opt-in, DynamicLauncher blocked,
 `x11 = "wayland-preferred"` and `allowUserNamespaces` opt-in.
@@ -617,6 +618,17 @@ engine.
     exists and is not granted, or when they fall inside a broad grant,
     which gives the narrowing suggestion ("`home` used only under
     `~/Documents`").
+  - Two details shape the file recorder. bwrap loads filters with
+    `--seccomp` and `--add-seccomp-fd`, which do not set
+    `SECCOMP_FILTER_FLAG_NEW_LISTENER`, so the launcher cannot receive a
+    listener through bwrap. A small helper inside the sandbox has to
+    install the filter just before it executes the app and pass the
+    listener over a socket to the supervisor outside, or bwrap needs a
+    new option for it. And a recorded path is relative to the calling
+    process's directory file descriptor or working directory, in the
+    sandbox's mount namespace; the supervisor resolves it through
+    `/proc/<pid>` and maps it back to a host path through the sandbox's
+    binds before it applies the filter above.
   - Network: whether the app opened any internet socket, and to which
     addresses, from the same supervisor (`connect`, `sendto`), or from
     the DNS log of a private network namespace (6.4). An app that never
@@ -629,10 +641,16 @@ engine.
   must bound its sizes and the log's total size, and the parser gets a
   fuzz target. The suggestion covers only what the run exercised, so a
   feature the user did not try is missing from it; the output says so.
-  Host-escape grants (4.3) are never suggested, only named. Audit mode
-  slows every path lookup. The entry belongs in section 9.
+  The app chooses which paths and bus names it touches, so it can try
+  `~/.ssh`, `~/.gnupg` or `org.freedesktop.secrets` on purpose to have
+  the snippet grant them, which is a way to talk the user into widening
+  its sandbox. As in 6.3, host-escape grants (4.3) and grants that the
+  report marks `CHECK` are therefore never written into the snippet; the
+  output names them and links the trade-off instead. Audit mode slows
+  every path lookup. The entry belongs in section 9.
 - **Decisions.** Whether the supervisor lives in the launcher or in a
-  separate helper; whether a narrowing suggestion may also be written as
+  separate helper, and whether the listener comes from an in-sandbox
+  helper or a bwrap change; whether a narrowing suggestion may also be written as
   a runtime override file when `runtimeOverrides` is on, or only printed.
 - **Tests.** Unit tests for the proxy-log parser, the path filter and the
   snippet writer; a VM test with a test app that calls a denied bus name,
@@ -688,7 +706,13 @@ engine.
 - **Design.** `apps.<name>.network` with `"host"` (today's
   `shared=network`), `"private"` and `"none"`. `"private"` gives the app
   its own network namespace connected through a user-mode stack, `pasta`
-  (or `slirp4netns`), without access to the host's loopback. Abstract
+  (or `slirp4netns`), without access to the host's loopback. Neither stack
+  does that by default: `pasta` maps its gateway address to the host's
+  loopback and forwards ports automatically, and `slirp4netns` also
+  reaches the host's loopback unless told not to. The launcher therefore
+  always starts `pasta` with `--map-host-loopback none` (or `--no-map-gw`)
+  and `-T none -U none`, or `slirp4netns` with `--disable-host-loopback`,
+  and a test checks these arguments as an invariant. Abstract
   Unix sockets belong to the network namespace, so a private namespace
   also closes the X server's abstract socket on kernels without
   Landlock's scope. On top of `"private"`:
@@ -746,17 +770,31 @@ engine.
   `nix run`, `nix shell` and `nix-shell -p` wrappers for interactive shells
   that route a package with GUI signals (a desktop entry, the same signals
   the builder uses) through `flatnix run` and leave everything else alone.
+  An arbitrary flake can ship a desktop entry, metainfo ID, program name
+  or homepage that matches a Flathub app, and so claim that app's grants
+  (4.4, 4.11). `flatnix run` therefore gives the installable the strict
+  profile with a synthesised ID by default; it uses a Flathub entry only
+  when the user names it with `--app-id`.
 - **Default.** The command is installed with `security.flatnix.enable`;
-  the shell integration is off.
+  the shell integration is off; runs get the strict profile unless
+  `--app-id` names a Flathub entry.
 - **Security trade-offs.** Evaluating a flake runs its Nix code, as
   `nix run` does, and flatnix does not sandbox evaluation. The shell
   integration is a convenience, not a boundary: `command nix run`,
   scripts and non-interactive shells bypass it, and the documentation has
   to say so. A run that changes nothing on the system also leaves no trace
   in the permissions manifest, so `flatnix-permissions-diff` does not see
-  it. The entry belongs in section 5, next to 5.5.
+  it. Flathub matching uses what the package itself ships, so a flake
+  from an arbitrary source could claim a Flathub app's ID and inherit its
+  broad grants: `home`, for example, lets it write shell start-up files
+  or autostart entries, which gives code execution on the host, and the
+  host-escape filter of 4.3 covers only bus names. This is why matching
+  is off for `flatnix run` unless `--app-id` is given. The entry belongs
+  in section 5, next to 5.5.
 - **Decisions.** Whether `flatnix run` replaces the `wrap` helper listed
-  in `TODO.md`; whether the shell integration is worth its bypass caveat.
+  in `TODO.md`; whether the shell integration is worth its bypass caveat;
+  whether Flathub matching for `flatnix run` stays limited to an explicit
+  `--app-id`.
 - **Tests.** A VM test that runs a local flake's test app through
   `flatnix run` and finds it sandboxed (`/.flatpak-info`, the instance
   directory) with the configuration's settings; a test that the shell
@@ -779,8 +817,11 @@ engine.
   app's keyfile in `~/.var/app/<appId>`. Flatpak accepts only a
   `migrate-path` that corresponds to the app ID; the port keeps that
   check. The launcher needs a reader for dconf's GVDB files.
-- **Default.** Off at first (`dconf.migrate = false`), so the new parser
-  and the copy can be tested before they run for everyone. Flatpak does
+- **Default.** Off at first: one opt-in (`dconf.enable = false`) gates
+  both the defaults and locks keyfiles bound at `/etc/glib-2.0/settings/`
+  and the `migrate-path` copy, so no app gets new files until it is set,
+  and the new parser and the copy can be tested before they run for
+  everyone. Flatpak does
   this by default, so parity is the argument for turning it on later.
 - **Security trade-offs.** The launcher reads the user's whole dconf
   database, which holds settings of every program, and copies the subtree
@@ -876,6 +917,9 @@ engine.
   database already records, fit in the same column.
 - **Default.** On as report information, since it only adds lines. An
   optional build check, like `broadGrantsCheck`, stays opt-in.
+  `flatnix-permissions-diff` does not count a change of the provenance
+  field as a widening, and an old baseline without the field compares
+  cleanly, so the first update after it ships does not flag every app.
 - **Security trade-offs.** `sourceProvenance` is metadata set by package
   maintainers. It is not verified, and a missing value does not mean
   "from source"; the report must not present it as a guarantee. The entry
@@ -884,7 +928,8 @@ engine.
   `unknown`, which is common.
 - **Tests.** Unit tests for the mapping of the provenance values; a
   `lib-tests` check with a test package marked `binaryNativeCode` and a
-  broad grant that gets the `NOTE`.
+  broad grant that gets the `NOTE`; a `flatnix-permissions-diff` test
+  with a baseline that lacks the field.
 - **Size.** S.
 
 ### 6.10 Per-app seccomp from observed syscalls
@@ -893,21 +938,29 @@ engine.
   features). A program that uses a few dozen syscalls can make every
   other syscall the kernel allows, which is the kernel's attack surface.
 - **Design.** A recording run, part of the audit mode of 6.2, logs the
-  syscalls the app made (a stacked filter that returns
-  `SECCOMP_RET_LOG`, or the user-notification supervisor). The result is a
+  syscalls the app made through the same user-notification supervisor.
+  A filter that returns `SECCOMP_RET_LOG` is not used: its records go to
+  the kernel audit log or `dmesg`, which an ordinary user often cannot
+  read, the reason 6.2 does not use Landlock's audit log. The result is a
   list per architecture that you commit next to the configuration and set
   as `apps.<name>.seccomp.allow = ./app-syscalls.json`. The builder
   generates a stacked allowlist filter from it, which runs together with
   the Flatpak filter, as the stacked io_uring filter does today
   ([seccomp/README.md](../seccomp/README.md)). Stacked filters can only
   narrow. Syscalls outside the list fail with `ENOSYS`, so that libraries
-  fall back as they do on an older kernel, and are logged.
+  fall back as they do on an older kernel, and are logged. The syscalls an
+  app uses to sandbox itself (`seccomp`, `prctl`, `landlock_*`,
+  `unshare`) are always allowed, whatever the recording says.
 - **Default.** Off.
 - **Security trade-offs.** A recording misses code paths the run did not
   take, and a library update can switch to a newer syscall (`clone3`,
   `statx`, `faccessat2`), so allowlisted apps break after updates in ways
   that are hard to trace. `ENOSYS` makes most of these fallbacks work
-  but can turn a failure into a quiet behaviour change. The list is
+  but can turn a failure into a quiet behaviour change. Worse, an app
+  with its own in-process sandbox (a seccomp-bpf or Landlock sandbox, as
+  browser engines have) that got `ENOSYS` for those calls could quietly
+  run without it; the list of always-allowed calls above prevents that,
+  and it has to stay complete as kernels add such calls. The list is
   architecture-specific. The entry belongs in section 1.
 - **Decisions.** `ENOSYS` or `EPERM` for unlisted syscalls; whether
   argument filtering is in scope, or only syscall numbers.
@@ -966,8 +1019,11 @@ engine.
 - **Security trade-offs.** Building a configuration from a pull request
   runs that pull request's Nix code in CI. The action must run on the
   `pull_request` event with a read-only token and no secrets, never on
-  `pull_request_target`; posting a comment on a fork's pull request then
-  needs a separate step. Building the manifest builds the wrappers and
+  `pull_request_target`. The design posts only a job summary. A comment on
+  a fork's pull request would need a separate `workflow_run` job with a
+  write token that reads an artifact the untrusted run produced; that job
+  must treat the artifact as untrusted data, never check out or run the
+  pull request's content, and escape what it posts. Building the manifest builds the wrappers and
   their profiles, which takes as long as building the configuration
   without a binary cache. The entry belongs in section 4, next to 4.8.
 - **Decisions.** Whether the action lives in this repository; the policy
@@ -1030,15 +1086,15 @@ engine.
 ### 6.15 Fuzzing the remaining parsers
 
 - **Problem.** The fuzz targets in `launcher/fuzz` cover the key file,
-  override, metadata, finish-args, profile, shim, shell-quoting and D-Bus
-  parsers ([`launcher/fuzz/README.md`](../launcher/fuzz/README.md)). Other
+  override, metadata, finish-args, profile, shim, shell-quoting, D-Bus and
+  Spawn request parsers (including the Spawn environment block and mount
+  info) ([`launcher/fuzz/README.md`](../launcher/fuzz/README.md)). Other
   parsers read data from files, the environment or the sandbox without a
   target.
 - **Design.** New targets, each with properties as the existing ones:
   - the launcher: Xauthority files and `DISPLAY` (`run/x11.rs`), X11 TCP
     addresses, `PULSE_SERVER`, Qt plugin metadata (`run/qttheme.rs`),
-    the Spawn environment block and mount info (`spawn/envfd.rs`,
-    `spawn/expose.rs`), the permissions manifest (`permdiff.rs`), the
+    the permissions manifest (`permdiff.rs`), the
     proxy log parser of 6.2 and the GVDB reader of 6.6;
   - the Python side, with a Python fuzzer such as Atheris or property
     tests: mkprofile's readers of package files (ELF and metainfo), which
