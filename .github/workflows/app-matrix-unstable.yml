@@ -1,0 +1,38 @@
+# The app matrix (docs/app-matrix.md 7.6) every day against the head of
+# nixos-unstable instead of the locked nixpkgs: a change in nixpkgs that
+# breaks an app under flatnix shows within a day, not at the next lock
+# update. It calls app-matrix.yml (the weekly run on the locked nixpkgs
+# stays as it is) with the expected verdicts of tests/apps/expected.json:
+# an app that does worse than expected turns the run red, an app that
+# does better is listed. The comparison is in the job summary and in
+# expected-diff.json of the app-matrix-results artifact.
+#
+# Read-only like app-matrix.yml: no secrets, Cachix only read. At most 4
+# shards run at once, so the daily run leaves runners to ci.yml; a newer
+# run replaces one still in progress.
+name: App matrix (nixos-unstable)
+on:
+  schedule:
+    # daily 00:43 UTC, before the weekly matrix (Sunday 02:17) and ci.yml (04:23)
+    - cron: "43 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-matrix-unstable-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  matrix:
+    permissions:
+      contents: read
+      actions: read # the baseline: the results of the previous daily run
+    uses: ./.github/workflows/app-matrix.yml # zizmor: ignore[self-repository] actionlint lacks $/
+    with:
+      shards: "8"
+      max-parallel: 4
+      nixpkgs: nixos-unstable
+      expected: true
+      history: app-matrix-unstable.yml

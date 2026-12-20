@@ -1,7 +1,9 @@
 # The app matrix
 
 The app matrix tests whether the 100 most installed Flathub apps start and
-run under flatnix. It runs weekly on GitHub Actions and on demand locally.
+run under flatnix. It runs weekly on GitHub Actions against the locked
+nixpkgs, daily against the head of nixos-unstable (7.6), and on demand
+locally.
 This document is its design and reference: what it checks, the data it
 reads and writes, how it runs in CI and locally, and what a PASS means.
 [`tests/apps/README.md`](../tests/apps/README.md) lists the files and how
@@ -150,9 +152,11 @@ Subcommands:
   short, `--keep` opens the driver's interactive shell instead (run
   `test_script()` there; the VM stays up afterwards).
 - `report --results DIR... [--plan plan.json] [--baseline results.json]
-  [--out DIR] [--fail-on regression|never] [--live]` merges and renders
-  the results (section 8). An app the plan tested but no shard reported
-  is ERROR; an app the plan skipped is SKIP with the plan's reason.
+  [--expected tests/apps/expected.json [--strict-warn]] [--out DIR]
+  [--fail-on regression|never] [--live]` merges and renders the results
+  (section 8). An app the plan tested but no shard reported is ERROR; an
+  app the plan skipped is SKIP with the plan's reason. `--expected`
+  compares the run with the expected verdicts (8.3).
 
 Every store path the host side runs or hands to the guest (driver,
 wrappers, app closures) is held by an `--out-link` under the run directory
@@ -242,7 +246,8 @@ tests/apps/
   README.md            the files, how to run the self-test and the unit tests
   popular.json         generated Flathub snapshot (source, date, ranks, installs)
   apps.json            curated: attribute, mapping, skip and why, hints and why
-  *.schema.json        JSON Schemas of popular.json, apps.json, plan.json, result.json
+  expected.json        curated: the expected verdict per app, and why for each FAIL and SKIP
+  *.schema.json        JSON Schemas of popular.json, apps.json, expected.json, plan.json, result.json
   signatures.json      generic stderr patterns (toolkit level, never one app's)
   vm.nix               the image, checks.*.vm-app-matrix, legacyPackages.*.appMatrix
   matrix.py            driver script: per-app steps, retries, self-test
@@ -252,7 +257,8 @@ tests/apps/
   testdata/            recorded inputs of the unit tests, schema examples
   test_appmatrix.py    unit tests
 scripts/app-matrix     update | plan | run | report
-.github/workflows/app-matrix.yml
+.github/workflows/app-matrix.yml           weekly, locked nixpkgs; also called by:
+.github/workflows/app-matrix-unstable.yml  daily, nixos-unstable, expected verdicts
 justfile               unit-apps, app-test, app-matrix, app-matrix-update
 ```
 
@@ -399,6 +405,54 @@ with the reason.
   `results.json` is `{schemaVersion, run: {the plan's header, the
   popular.json source and fetchedAt, start and end, counts per status},
   apps: [result, ...]}`.
+
+### 5.5 `expected.json` (curated)
+
+The verdict each app is expected to get, taken from a recorded full run
+(`source`: the run and its date;
+[`app-matrix-results.md`](app-matrix-results.md) explains each failure of
+the current one). The weekly baseline (7.4) is whatever the last good run
+saw; this file is the reviewed record, and it does not move when a run
+goes red.
+
+```json
+{
+  "schemaVersion": 1,
+  "source": {"run": "https://github.com/…/actions/runs/…", "date": "2026-12-18"},
+  "apps": {
+    "org.gnome.Calculator": {"verdict": "pass"},
+    "org.mozilla.firefox": {"verdict": "warn", "warnings": ["dbus-denials"]},
+    "org.ppsspp.PPSSPP": {"verdict": "fail", "detail": "launch", "category": "known-issue",
+                          "link": "docs/security-tradeoffs/02-display.md",
+                          "why": "the default X11 policy (wayland-preferred) …"},
+    "org.gnome.Snapshot": {"verdict": "fail", "detail": "blank", "category": "environment",
+                           "why": "the test VM has no camera …"},
+    "org.fcitx.Fcitx5": {"verdict": "skip", "detail": "no-window", "category": "not-flatnix",
+                         "why": "an input method daemon …"}
+  }
+}
+```
+
+- `verdict`: `pass`, `warn`, `fail` or `skip` (never `error`: that is
+  the infrastructure, not the app).
+- `detail` with `fail`: the failing step (result.json `category`); with
+  `skip`: the skip reason.
+- `category`, required with `fail` and `skip`, with a short `why`:
+  - `not-flatnix`: the app or its nixpkgs package, without flatnix too (a
+    broken package, no nixpkgs package, no window of its own);
+  - `environment`: the test VM or CI lacks what the app needs (a camera,
+    a Steam installation, a binary cache entry);
+  - `known-issue`: flatnix's behaviour, a bug or a documented default;
+    `link` (required) points to the issue or the document that records it.
+- `warnings` with `warn`: the warning kinds and signatures the recorded
+  run saw, in the words of the report's warnings column.
+
+`scripts/app-matrix plan --check` (and `just json-lint`) checks that every
+app of `popular.json` has an entry, that each known issue has a link,
+and that each `detail` is a known failing step or skip reason.
+A pull request that changes a verdict, a fix that turns a FAIL into a
+PASS or a new known issue, updates the entry in the same change; after
+`scripts/app-matrix update`, the new apps need entries.
 
 ## 6. Per-app checks
 
@@ -588,6 +642,9 @@ on:
       shards:      {default: "8"}
       allow-build: {type: choice, options: [repack, none, all], default: repack}
       fail-on:     {type: choice, options: [regression, never], default: regression}
+      nixpkgs:     {type: choice, options: [lock, nixos-unstable], default: lock}
+      expected:    {type: boolean, default: false}
+  workflow_call:                 # app-matrix-unstable.yml (7.6): shards, max-parallel, nixpkgs, expected, history
   pull_request:
     types: [labeled]             # adding the app-matrix label runs it once; add it again to rerun
 permissions: {contents: read, actions: read}
@@ -711,8 +768,54 @@ Measured in the first runs (section 12):
 | run: 8 shards, plan (1 min) and report (0.5 min) | about 60 runner-minutes, 10 min wall clock | |
 
 Weekly that is about 250 runner-minutes a month, free on standard runners
-for a public repository. Disk: up to 14 GiB per shard of 85 GiB free.
+for a public repository. The daily run (7.6) adds about 30 runs a month;
+each shard also builds flatnix's own packages for the new nixpkgs, which
+Cachix does not have, so expect a few thousand runner-minutes a month in
+all. Disk: up to 14 GiB per shard of 85 GiB free.
 Artifacts: about 25 MB per run.
+
+### 7.6 The daily run on nixos-unstable
+
+`.github/workflows/app-matrix-unstable.yml` calls `app-matrix.yml`
+(`workflow_call`) every day at 00:43 UTC. It differs from the weekly run in
+three inputs:
+
+- `nixpkgs: nixos-unstable`: the plan job resolves the branch's head with
+  `git ls-remote` and runs `nix flake lock --override-input nixpkgs
+  github:NixOS/nixpkgs/<rev>` in its checkout; each shard locks the
+  revision `plan.json` recorded, not the branch's head at its own start,
+  so all jobs test the derivations the plan chose. The locked nixpkgs of
+  the repository is not changed. The header of the report names the
+  revision. nixos-unstable advances only after Hydra built it, so the apps
+  come from cache.nixos.org as with the lock; flatnix's own packages do
+  not (Cachix has them for the lock only) and are built in each shard
+  within its budget.
+- `expected: true`: the report compares the run with `expected.json`
+  (8.3). A worse verdict fails the run; a better one is listed and noted.
+- `history: app-matrix-unstable.yml`: the baseline (7.4) is the last
+  successful daily run, so the weekly run's baseline stays the locked
+  nixpkgs and the two never compare with each other. A manual run with
+  `nixpkgs: nixos-unstable` takes the daily run as its baseline too.
+
+The weekly run keeps the locked nixpkgs and does not compare with
+`expected.json`, so its red and green mean what they meant before. A
+manual run can use both (Run workflow: `nixpkgs`, `expected`).
+
+Concurrency: the daily workflow has a group of its own with
+`cancel-in-progress` (a newer daily run replaces one still running), and
+the called workflow's group includes the nixpkgs branch and the calling
+workflow's history input, so the daily run, the weekly run and a manual
+run on nixos-unstable never cancel each other. At most 4 of the 8 shards run at
+once (`max-parallel`), which leaves the account's concurrent jobs to
+`ci.yml`; the weekly run keeps 8.
+
+What a red daily run means: an app is worse than its expected verdict.
+With flatnix unchanged since the last green daily run, the cause is in
+nixpkgs (the report names both runs' revisions). Look at the app's
+result, then fix flatnix, record a `known-issue` with a link, or record
+`not-flatnix` when the package itself broke; the entry changes in a pull
+request. `expected-diff.json` in the `app-matrix-results` artifact and
+the job summary hold the comparison.
 
 ## 8. Report
 
@@ -753,6 +856,40 @@ Per app ID:
 
 Each regression names both runs' flatnix and nixpkgs revisions, so a
 regression with flatnix unchanged points at nixpkgs.
+
+### 8.3 Comparison with the expected verdicts
+
+With `--expected`, per app of the run against its entry in
+`expected.json` (5.5), written to `expected-diff.json` and as a section
+after the header of `matrix.md` and the job summary:
+
+- worse: PASS or WARN expected, FAIL now; tested before and SKIP
+  `not-sandboxed` now (flatnix stopped sandboxing it); or a `security`
+  FAIL that the entry does not expect, whatever the entry's verdict
+  (PASS, WARN, a FAIL of another step, or a SKIP). A worse verdict fails
+  the report (unless `--fail-on never`) and gets an `::error` annotation,
+  except a FAIL other than `security` whose control run without flatnix
+  failed too (`cause` `environment`): that one is listed as worse
+  "without flatnix too" and does not fail the run, as in 8.2. A sandbox
+  violation always fails it;
+- better: FAIL expected, PASS or WARN now, or an app skipped before that
+  works now. Listed and noted (`::notice`), so the entry can be updated;
+- changed: the same verdict with another failing step or skip reason
+  (information);
+- not compared: ERROR (the infrastructure), and the planner's skips that
+  say nothing about the app under flatnix (`not-in-binary-cache`,
+  `build-budget-exceeded`, `attr-error`, `broken`, `unfree-policy`),
+  which another nixpkgs can cause;
+- new warning kinds of a WARN, and apps not in the file or not in the run
+  (a run of a few apps), for information.
+
+WARN is a working app with notes, so PASS to WARN is not worse by
+default: the new kinds are listed. `--strict-warn` counts it as worse
+(and WARN to PASS as better). A WARN whose only warning is `flaky` passed
+on its retry and counts as PASS either way.
+
+The comparison is in `matrix.md`, the job summary and
+`expected-diff.json`; `matrix.html` does not show it.
 
 ## 9. Local use
 

@@ -10,6 +10,13 @@ comparison behind this list, and
 flatnix accepts today, with defaults and recommendations.
 [`docs/roadmap-v2.md`](docs/roadmap-v2.md) has design notes for several
 items.
+[Section 6](docs/roadmap-v2.md#6-further-ideas-batch-2) of it has
+design notes for further, opt-in features that are not listed below
+yet: narrowing broad grants, an audit mode, notifications for blocked
+actions, per-app network control, `flatnix run`, dconf binds, Steam and
+other FHS apps, provenance and CVE reports, per-app seccomp, a
+permissions viewer, permission diffs in CI, aarch64 VM tests, and test,
+fuzzing and audit work.
 
 Each item has a priority and an effort:
 

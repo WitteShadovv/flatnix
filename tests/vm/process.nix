@@ -211,6 +211,7 @@ in
               soft(tpgid == pgid, f"ignint: terminal foreground group {tpgid}, sandbox group {pgid}")
               # what the terminal does on ^C: SIGINT to its foreground group
               sh(f"kill -INT -- -{pgid}")
+              # sleep-ok: a process that ignores SIGINT gives no event; one that did not would be gone within 2 s
               sh("sleep 2")
               soft(machine.execute(f"kill -0 {app}")[0] == 0, "ignint: the app died of an ignored SIGINT")
               soft(machine.execute(f"kill -0 {launcher}")[0] == 0, "ignint: the launcher returned while the app runs")

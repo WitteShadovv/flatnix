@@ -475,6 +475,7 @@ in
 
 
           def no_marker(tag: str, app: str) -> None:
+              # sleep-ok: an absence has no event to wait for; a run would write the marker within 2 s
               sh("sleep 2")
               p = marker_path(tag, app)
               st, out = machine.execute(f"test -e {p} && cat {p}")
@@ -633,6 +634,7 @@ in
                       check(st == 0, f"{name}: the in-closure command did not run in the sandbox: {out}")
                   else:
                       check(st != 0, f"{name} exited {st}: {out}")
+              # sleep-ok: an absence has no event to wait for; a planted command would run within 2 s
               sh("sleep 2")
               left = sh("ls /tmp | grep vmtest-planted || true").split()
               check(left == [], f"planted entries ran on the host: {left}")
