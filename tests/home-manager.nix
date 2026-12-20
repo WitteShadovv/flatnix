@@ -416,7 +416,7 @@ in
       grep -q "^=== Home Manager user alice (home-manager.users.alice.home.flatnixReport) ===$" ${r}/report.txt
       sed -n '/^=== Home Manager user alice/,$p' ${r}/report.txt \
         | awk -f ${../lib/tests/report-entries.awk} > hm.txt
-      grep -q "org.gnome.Calculator .*method=metainfo .*source=flathub launcher: Exec starts gnome-calculator.*entry of xdg.desktopEntries.calc-launcher" hm.txt
+      grep -q "org.gnome.Calculator .*method=metainfo .*source=flathub provenance=unknown launcher: Exec starts gnome-calculator.*entry of xdg.desktopEntries.calc-launcher" hm.txt
       grep -q "org.flatnix.swayimg .*CHECK: unknown app" hm.txt
       # the user's cli sandboxes and their grants (docs/cli-sandbox.md 6.1)
       grep -q "^=== cli sandboxes (security.flatnix.cli) ===$" hm.txt
