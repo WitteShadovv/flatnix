@@ -26,6 +26,7 @@ launcher/                         Cargo package, crate "flatnix"
   src/bin/flatnix-spawn.rs        flatpak-portal's FLATPAK program (§6.1)
   src/bin/flatpak-shim.rs
   src/inspect.rs  src/bin/flatnix.rs  `flatnix list/info/report/check`, and the shim's `flatpak list/info`
+  src/imperative.rs               `flatnix run`: the installable, the nix calls, the check that the program is sandboxed
   src/doctor.rs                   `flatnix doctor`: the host checks, each against a faked host in doctor_tests.rs
   src/bin/flatnix-profile-tool.rs debugging: parse-finish-args and check-profile through the Rust code
   tests/spawn_cli.rs              flatnix-spawn pass-through and refusals, run as a program
@@ -33,10 +34,12 @@ launcher/                         Cargo package, crate "flatnix"
   tests/run_info_cli.rs           --show-permissions and --file-access, run as a program
   tests/flatnix_check_cli.rs      `flatnix check` with a fake store, PATH and XDG_DATA_DIRS
   tests/doctor_cli.rs             `flatnix doctor`'s arguments, output and exit status, without a session
+  tests/flatnix_run_cli.rs        `flatnix run` with a fake nix and a fake store
   fuzz/                           cargo-fuzz targets for the parsers (launcher/fuzz/README.md)
 lib/default.nix                   the Nix library (section 4)
 lib/wrapPackage.nix               the wrapper derivation and the eval-time rules
 lib/wrapCli.nix                   CLI sandbox wrappers (cli-sandbox.md)
+lib/imperative-run.nix            what `flatnix run` evaluates (the modules apply it to their settings)
 lib/cli-host-executed.nix         default of the CLI sandbox option protectHostExecuted
 lib/mkprofile/                    flatnix-mkprofile, the build-time wrapper builder (Python, stdlib only)
 lib/data/aliases.json             curated nixpkgs -> Flathub app ID table
@@ -483,6 +486,12 @@ zypak and FHS mode add.
     pkg: <pkg or wrapper>;
 
   wrapPackages = cfg: map (mkWrapFn cfg);
+  # `flatnix run` (security-tradeoffs.md 5.7): `package` wrapped with the global
+  # `settings` only ({ chromiumSandbox; options; tools; hostClosures; fhs;
+  # broadGrantsCheck; }, other keys ignored), no `apps` entries or excludes,
+  # every program sandboxed (force), the strict policy and spec
+  # `imperativeRun = true`: app ID org.flatnix.run.<pname> unless `appId`.
+  wrapImperative = { package, appId ? null, settings ? { } }: <derivation>;
   # Profiles only ($out/<appId>.profile.json, <appId>.closure, manifest.json at the top of $out).
   mkProfile = args: <derivation>;
   resolveAppId = { package, appId ? null, overrides ? { }, policy ? "strict", desktopComponents ? "unsandboxed", userLauncher ? false, force ? false }: <classification JSON derivation>;
@@ -664,6 +673,7 @@ Spawn and Chromium sandboxing are in §6.5.
 | `homeManager.enable` | bool | `true` | NixOS only: add the Home Manager module to `home-manager.sharedModules` when Home Manager's NixOS module is present |
 | `flatpakShim.enable` | nullOr bool | `null` | the `flatpak` shim (architecture.md §6.15); `null`: on, except next to `services.flatpak.enable` on NixOS, where it is off, and next to a host `flatpak` under standalone Home Manager, where it passes every call to that `flatpak`; in both cases a warning says what that costs. Home Manager inside NixOS follows the NixOS setting |
 | `flatpakShim.active` | bool, read-only | computed | whether the shim serves flatnix apps |
+| `imperativeRun.enable` | bool | `false` | `flatnix run <installable>` ([configuration.md](configuration.md#running-a-package-imperatively)): with `enable`, NixOS installs `/etc/flatnix/wrap.nix` (standalone Home Manager `$XDG_DATA_HOME/flatnix/wrap.nix`) and names it as `imperativeRun` in the `flatnix` command's configuration. Home Manager inside NixOS follows the NixOS setting |
 | `wrapPackage` | function, read-only | the configured wrap function | for packages installed through other options, such as `services.foo.package = config.security.flatnix.wrapPackage pkgs.foo;` |
 | `documentPortal` | bool | `true` | profile option: document portal mount and file forwarding |
 | `a11yBus` | bool | `true` | profile option: proxy the accessibility bus (`false` = Flatpak's `no-a11y-bus`) |

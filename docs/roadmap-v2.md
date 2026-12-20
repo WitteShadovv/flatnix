@@ -756,6 +756,29 @@ engine.
 
 ### 6.5 Sandboxing imperative runs (`flatnix run`)
 
+- **Status.** Built, behind `security.flatnix.imperativeRun.enable`
+  (default `false`):
+  `flatnix run [--app-id ID] [--print-wrapper] <installable> [-- args]`
+  ([configuration.md](configuration.md#running-a-package-imperatively),
+  [trade-off 5.7](security-tradeoffs/05-what-stays-unsandboxed.md#57-flatnix-run-sandboxes-the-program-not-the-evaluation)).
+  The modules install `/etc/flatnix/wrap.nix` (standalone Home Manager:
+  `$XDG_DATA_HOME/flatnix/wrap.nix`), which applies
+  `lib/imperative-run.nix` to the configuration's store paths and global
+  settings; the command evaluates it with `nix eval --impure` (values as
+  `--argstr`), builds the wrapper of `lib.wrapImperative` and runs the
+  program only if the wrapper sandboxes it. Runs get the strict profile
+  and the app ID `org.flatnix.run.<pname>` (no Flathub match, alias or own
+  ID from the package, no `apps` entries, every program wrapped);
+  `--app-id` is an override with the Flathub entry's permissions. Tests:
+  `vm-flatnix-run`, `eval-imperative-run`, `ImperativeRun` in
+  `lib/tests/test_mkprofile.py`, `launcher/tests/flatnix_run_cli.rs`.
+  Decisions taken: Flathub matching only with an explicit `--app-id`; no
+  shell integration (the configuration guide shows an optional alias and
+  its bypass); the `wrap` helper of `TODO.md` stays a separate item.
+  What remains: `nix shell` and `nix-shell -p`, flake `apps` outputs,
+  raw store paths and Nix files as installables, `apps.<name>` entries
+  for a run named with `--app-id`, a GC root for the wrapper, and the
+  `programs.flatnix.shellShim` below if the alias proves too weak.
 - **Problem.** `nix run`, `nix shell` and `nix profile install` bypass
   flatnix ([5.5](security-tradeoffs/05-what-stays-unsandboxed.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)).
   Trying an app means running it unsandboxed.
@@ -776,8 +799,9 @@ engine.
   profile with a synthesised ID by default; it uses a Flathub entry only
   when the user names it with `--app-id`.
 - **Default.** The command is installed with `security.flatnix.enable`;
-  the shell integration is off; runs get the strict profile unless
-  `--app-id` names a Flathub entry.
+  `flatnix run` is off until `imperativeRun.enable` is set; the shell
+  integration is off; runs get the strict
+  profile unless `--app-id` names a Flathub entry.
 - **Security trade-offs.** Evaluating a flake runs its Nix code, as
   `nix run` does, and flatnix does not sandbox evaluation. The shell
   integration is a convenience, not a boundary: `command nix run`,

@@ -207,7 +207,8 @@ the fields of each entry.
   example in `programs.<x>.package`, a unit's `ExecStart` or
   `"${config.security.flatnix.wrapPackage pkgs.foo}/bin/foo"` in a
   compositor configuration. Run `flatnix check` after an imperative
-  install and on a machine you did not set up yourself.
+  install and on a machine you did not set up yourself. To try an app
+  without installing it, use `flatnix run` instead of `nix run` (5.7).
 - **Evidence.** `eval-warnings` (a compositor configuration in
   `environment.etc` and `home.file`, a `writeTextFile` source, an
   autostart directory and an autostart target, `ExecStartPre`,
@@ -348,3 +349,88 @@ the fields of each entry.
   a `flatnix-run` of the package's own, a marker with a linked desktop
   entry, wrappers inside another package, `extraPackagesToWrap`, the
   report lines).
+
+## 5.7 `flatnix run` sandboxes the program, not the evaluation
+
+- **What.** With `imperativeRun.enable`, `flatnix run <installable>`
+  builds a flake's package with this configuration's builder and global
+  settings and runs its program sandboxed, where `nix run` would run it
+  unsandboxed (5.5). It evaluates a file the configuration installs
+  (`/etc/flatnix/wrap.nix`, or `$XDG_DATA_HOME/flatnix/wrap.nix` with
+  standalone Home Manager) with `nix eval --impure`, passing the flake
+  reference, attribute path and app ID as `--argstr` values. The wrapper
+  differs from an installed app's in what the package may decide:
+  - the app ID is `org.flatnix.run.<pname>`. Flathub matching, curated
+    aliases and the package's own reverse-DNS ID (4.4, 4.11) are not used,
+    and no `apps.<name>` entry applies. A synthesized ID of an installed
+    package is never `org.flatnix.run` or below it, and of the IDs a
+    package can bring, the launcher accepts `org.flatnix.run.<name>` only
+    as a synthesized one;
+  - every program is sandboxed: the built-in excludes, the
+    desktop-component and system-component detection (5.1, 5.2, 5.4) and
+    the pass-through of packages with the shape of a wrapper (5.6) do not
+    apply;
+  - `--app-id <id>` is the user's choice of app ID, as
+    `apps.<name>.appId`: with a Flathub entry for it, the run gets that
+    entry's permissions (4.2, 4.3 apply) and the app's data directory.
+
+  The command runs the program only if the wrapper's manifest says a
+  sandboxed group holds it and `bin/<program>` resolves into the wrapper
+  itself; otherwise it refuses. It evaluates the installed file only if
+  that resolves into the Nix store.
+- **Why.** Trying an app should not mean running it unsandboxed. The
+  identity rules are stricter than for installed apps because the
+  package comes from any flake: a desktop entry, metainfo ID, program name
+  or homepage that matches a Flathub app would otherwise give it that
+  app's grants, such as `home`, which allows writing shell start-up files
+  or autostart entries and so running code on the host. The host-escape
+  filter of 4.3 covers only bus names. Installed apps keep the matching
+  because your configuration chose the package.
+- **Risk.** What `flatnix run` does not cover:
+  - evaluation. Evaluating the flake runs its Nix code with your user's
+    rights, as `nix run` does: an `--impure` evaluation can read files
+    and environment variables through Nix builtins, and
+    import-from-derivation can build and run builders (inside the Nix
+    build sandbox);
+  - `--app-id` with a Flathub ID gives the package that app's broad
+    grants and data, whatever the package really is;
+  - runs that share a pname share `~/.var/app/org.flatnix.run.<pname>`,
+    also when they come from different flakes;
+  - a run leaves no trace in the permissions manifest, so
+    `flatnix-permissions-diff` and the report do not see it;
+  - the optional shell alias in the configuration guide is a convenience:
+    `command nix run`, scripts, non-interactive shells and programs that
+    start `nix` bypass it;
+  - the file the command evaluates refers to the nixpkgs source, which
+    the system keeps for it.
+- **Default.** Off. The command exists with `security.flatnix.enable`,
+  but `flatnix run` refuses until `imperativeRun.enable` is set. flatnix
+  installs no shell integration.
+- **Who is affected.** Users who try apps with `nix run`, or who enable
+  `imperativeRun`.
+- **How to decide.** Enable it if you try GUI apps from flakes and want
+  them sandboxed. It does not replace reading a flake you do not trust:
+  the evaluation is as powerful as `nix run`'s. Use `--app-id` only for a
+  package you trust to be the app with that ID.
+- **Recommended.** `imperativeRun.enable = true` if you use `nix run` for
+  GUI apps; `flatnix run` without `--app-id`; install apps you keep
+  through the package lists; run `flatnix check` after imperative
+  installs.
+- **Evidence.** [Running a package imperatively](../configuration.md#running-a-package-imperatively);
+  `lib/imperative-run.nix`, `lib/wrapPackage.nix` (`wrapImperative`),
+  `launcher/src/imperative.rs`. Checks: `vm-flatnix-run` (a local
+  flake's package that claims a Flathub app's desktop ID and program name
+  gets the strict profile, the run ID and the configuration's `x11`
+  setting, runs with `/.flatpak-info`, a live instance directory and no
+  home directory, and `--app-id` gives the Flathub entry),
+  `eval-imperative-run` (off by default, the file and the command's
+  configuration when on, `wrapImperative` ignores `apps` entries,
+  excludes and a policy), `eval-home-manager-standalone` (the same for
+  standalone Home Manager), `ImperativeRun` in
+  `lib/tests/test_mkprofile.py` (no Flathub or own ID from the package,
+  `--app-id` as an override), `launcher/tests/flatnix_run_cli.rs` (with a
+  fake `nix`: values as `--argstr`, a file outside the store not
+  evaluated, a passed-through or missing program not run) and
+  `unverified_app_ids_stay_out_of_reserved_namespaces` in
+  `launcher/src/profile.rs`. Not covered: a test of the optional shell
+  alias, and builds with import-from-derivation.

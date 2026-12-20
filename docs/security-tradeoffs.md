@@ -71,6 +71,7 @@ Each numbered section is a page of its own.
   - [5.4 Built-in excludes and `defaultPolicy`](security-tradeoffs/05-what-stays-unsandboxed.md#54-built-in-excludes-and-defaultpolicy)
   - [5.5 Imperative installs and raw store paths bypass flatnix](security-tradeoffs/05-what-stays-unsandboxed.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)
   - [5.6 Package attributes that skip wrapping](security-tradeoffs/05-what-stays-unsandboxed.md#56-package-attributes-that-skip-wrapping)
+  - [5.7 `flatnix run` sandboxes the program, not the evaluation](security-tradeoffs/05-what-stays-unsandboxed.md#57-flatnix-run-sandboxes-the-program-not-the-evaluation)
 - [6. Host exposure](security-tradeoffs/06-host-exposure.md#6-host-exposure)
   - [6.1 Host theming](security-tradeoffs/06-host-exposure.md#61-host-theming)
   - [6.2 `filesystems=host` and `host-root`](security-tradeoffs/06-host-exposure.md#62-filesystemshost-and-host-root)
@@ -119,6 +120,7 @@ Options are under `security.flatnix`.
 | built-in excludes | applied | `useBuiltinExcludes`, `extraPackagesToWrap` | [5.4](security-tradeoffs/05-what-stays-unsandboxed.md#54-built-in-excludes-and-defaultpolicy) |
 | packages that opt out (`passthru.flatnixSkip`) | honoured, with a warning | `exclude` (acknowledge), `extraPackagesToWrap` (sandbox) | [5.6](security-tradeoffs/05-what-stays-unsandboxed.md#56-package-attributes-that-skip-wrapping) |
 | packages with the shape of a flatnix wrapper that this configuration did not make | passed through, with a `CHECK` | `exclude` (acknowledge), `extraPackagesToWrap` (wrap) | [5.6](security-tradeoffs/05-what-stays-unsandboxed.md#56-package-attributes-that-skip-wrapping) |
+| `flatnix run` for flake packages | off; strict profile and `org.flatnix.run.<pname>` when on | `imperativeRun.enable`, `flatnix run --app-id` | [5.7](security-tradeoffs/05-what-stays-unsandboxed.md#57-flatnix-run-sandboxes-the-program-not-the-evaluation) |
 | host theming | on | `hostTheming`, `apps.<name>.hostTheming` | [6.1](security-tradeoffs/06-host-exposure.md#61-host-theming) |
 | FHS mode | on | `exclude` per package (`fhs.enable = false` unsandboxes every FHS package) | [7.1](security-tradeoffs/07-fhs-mode-and-steam.md#71-fhs-packages-their-own-sandbox-options-are-not-applied) |
 | apps that start their own bubblewrap (nixpak and similar) | wrapped, report `CHECK` (the app fails to start) | install the plain package, or `apps.<name>.enable = false` (other sandbox only) | [7.3](security-tradeoffs/07-fhs-mode-and-steam.md#73-apps-already-sandboxed-by-another-bubblewrap-wrapper) |

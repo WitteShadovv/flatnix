@@ -122,6 +122,12 @@ are ordered by the highest priority they contain.
   `nix run flatnix#wrap -- <installable>` helper. Imperative installs are
   not wrapped today
   ([security-tradeoffs.md 5.5](docs/security-tradeoffs/05-what-stays-unsandboxed.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)).
+  `flatnix run` (`imperativeRun.enable`,
+  [roadmap-v2.md 6.5](docs/roadmap-v2.md#65-sandboxing-imperative-runs-flatnix-run))
+  covers trying a package with an installed configuration's settings. This
+  helper is the other half: it would work without a flatnix configuration
+  (the library's defaults, from the flatnix flake) and could also print a
+  wrapper for `nix profile install`; it can reuse `lib.wrapImperative`.
   (P3, S)
 - [ ] **App identity binding**: a stronger binding than heuristics plus a
   corroborated Flathub match
