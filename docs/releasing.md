@@ -52,8 +52,9 @@ that pinned inputs keep resolving.
    [`modules/deprecated-options.json`](../modules/deprecated-options.json),
    replace `"since": "unreleased"` with the version. Entries whose `since`
    is at least one release old may now move on (section 5): a `renamed`
-   or `deprecated` entry may become `removed`, and a `removed` entry may be
-   dropped.
+   or `deprecated` entry may move to `removed`, and a `removed` entry may be
+   dropped. Move the entry, do not copy it: an option listed twice fails
+   evaluation.
 3. **Open the pull request** of steps 1 and 2 into `development`, and
    merge it once CI is green.
 4. **Open the release pull request** from `development` into `main`. Its
@@ -76,6 +77,13 @@ that pinned inputs keep resolving.
    git push origin "v<version>^{commit}:refs/heads/release-<line>.x"
    ```
 
+   Then protect the branch with the same rule as `development` and
+   `main`: pull requests only, and `ci-result` required (section 4).
+   CI's scheduled run and its runs on push cover `main` only, so a
+   release branch is tested when a pull request into it opens; run the
+   workflow on the branch by hand (`workflow_dispatch`) before a patch
+   release to catch nixpkgs drift.
+
 ## 3. Fixes for a released version
 
 A release branch takes:
@@ -83,8 +91,12 @@ A release branch takes:
 - bug fixes and security fixes;
 - Flathub database refreshes (`db/`), which only change permissions as
   Flathub changes them, and are reported on activation
-  ([updates.md 2.2](updates.md#22-on-activation-and-on-demand));
-- lock-file updates within the same nixpkgs release.
+  ([updates.md 2.2](updates.md#22-on-activation-and-on-demand)).
+
+Lock-file updates are not on this list yet. The flake's `nixpkgs` input
+follows nixos-unstable, so any lock update on a release branch moves it
+to newer packages; which nixpkgs a release branch should follow is not
+decided.
 
 It does not take new options, changed defaults, renamed or removed
 options, or new features: those wait for the next release from `main`.
@@ -106,6 +118,12 @@ pull request says why.
 To release the fixes, fold the release branch's fragments with
 `just changelog` on that branch, rename the section as in section 2, and
 tag the release branch's merge commit as `v<version>`.
+
+The fix's changelog fragment also stays in `development`, where the next
+release from `main` would fold it a second time. After a patch release,
+open a pull request into `development` that adds the patch release's
+`CHANGELOG.md` section and deletes the fragments that section folded, so
+that `CHANGELOG.md` on `development` lists every release once.
 
 ## 4. What CI must pass
 
@@ -142,10 +160,10 @@ in Home Manager. A release is when entries move on (section 2, step 2).
 
 ## 6. Reproducibility
 
-A user who builds a flatnix wrapper gets the same bytes as CI and as any
-other builder of the same inputs, so a substituted wrapper can be checked
-by building it again. [`scripts/check-reproducible`](../scripts/check-reproducible)
-(`just reproducible`) checks this for one wrapper:
+flatnix aims for builds that give the same bytes on every builder of the
+same inputs, so that a substituted wrapper can be checked by building it
+again. [`scripts/check-reproducible`](../scripts/check-reproducible)
+(`just reproducible`) tests this for one wrapper, on one machine:
 
 - it builds (or substitutes) `checks.<system>.reproducible-wrapper`, the
   gnome-calculator wrapper of `flatnix.lib.wrapPackage` with the defaults;
@@ -156,7 +174,10 @@ by building it again. [`scripts/check-reproducible`](../scripts/check-reproducib
   filters and the Flathub database.
 
 CI runs `scripts/check-reproducible --inputs` once per run, against
-nixos-unstable. It takes a few minutes, most of it the launcher compiled a
+nixos-unstable only. The check does not cover other kinds of wrapper
+(Electron apps, FHS mode, CLI sandboxes), the stable nixpkgs branch, or
+the rest of the wrapper's closure, and it builds twice on the same
+runner, so differences between machines go unseen. It takes a few minutes, most of it the launcher compiled a
 second time. When it fails, Nix keeps the second build as
 `<output>.check`; `diffoscope <output> <output>.check` shows what differs.
 The seccomp filters are also compared with recorded hashes

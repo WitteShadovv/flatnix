@@ -351,9 +351,10 @@ home-manager generations               # Home Manager: list them, then run
 /nix/store/<...>-home-manager-generation/activate   # the one to go back to
 ```
 
-On NixOS you can also pick an older generation in the boot menu. The
-activation of the older generation prints the permission changes back
-(2.2), so you see what the rollback narrows or widens.
+`switch --rollback` and a Home Manager `activate` print the permission
+changes back (2.2), so you see what the rollback narrows or widens. On
+NixOS you can also pick an older generation in the boot menu; booting it
+does not compare it with the newer one, so nothing is printed.
 
 **The flatnix input only.** To keep the rest of an update and go back to
 the flatnix you had, return `flake.lock` to its previous state (for
@@ -370,7 +371,9 @@ release branch instead of `main` ([`releasing.md`](releasing.md)).
 **One app.** `security.flatnix.apps.<name>.enable = false` lets that one
 package through unwrapped while everything else stays sandboxed. The app
 then runs with your full user rights, as an `exclude` would
-([configuration.md](configuration.md)); turn the entry off again once the
+([configuration.md](configuration.md); what that leaves open is in
+[security trade-offs: what stays
+unsandboxed](security-tradeoffs/05-what-stays-unsandboxed.md)); turn the entry off again once the
 problem is fixed. Before you do, the report and a launch with
 `FLATNIX_DEBUG=1`
 ([troubleshooting.md](troubleshooting.md#when-an-app-misbehaves)) often

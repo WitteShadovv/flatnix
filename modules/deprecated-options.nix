@@ -53,25 +53,32 @@ let
     kind: e:
     let
       missing = lib.filter (k: !(e ? ${k})) fields.${kind};
+      badModules = lib.subtractLists variants (e.modules or [ ]);
     in
-    if missing == [ ] then
-      e
+    if missing != [ ] then
+      throw "modules/deprecated-options.json: a ${kind} entry lacks ${lib.concatStringsSep ", " missing}: ${builtins.toJSON e}"
+    else if badModules != [ ] then
+      throw "modules/deprecated-options.json: a ${kind} entry names unknown modules ${toString badModules} (${toString variants}): ${builtins.toJSON e}"
     else
-      throw "modules/deprecated-options.json: a ${kind} entry lacks ${lib.concatStringsSep ", " missing}: ${builtins.toJSON e}";
+      e;
+
+  variants = [
+    "nixos"
+    "home-manager"
+  ];
 
   unknownKinds = lib.subtractLists (lib.attrNames fields) (lib.attrNames entries);
 
-  forVariant =
-    kind:
-    lib.filter (
-      e:
-      builtins.elem variant (
-        e.modules or [
-          "nixos"
-          "home-manager"
-        ]
-      )
-    ) (map (valid kind) (entries.${kind} or [ ]));
+  # the old option of each entry: an option is renamed, deprecated or
+  # removed, never two of them (an entry moves between lists, section 2 of
+  # docs/releasing.md)
+  checked = kind: map (valid kind) (entries.${kind} or [ ]);
+  oldNames =
+    map (e: showOption e.from) (checked "renamed")
+    ++ map (e: showOption e.option) (checked "deprecated" ++ checked "removed");
+  duplicates = lib.unique (lib.filter (n: lib.count (m: m == n) oldNames > 1) oldNames);
+
+  forVariant = kind: lib.filter (e: builtins.elem variant (e.modules or variants)) (checked kind);
 
   deprecatedModule =
     e:
@@ -89,6 +96,8 @@ let
 in
 if unknownKinds != [ ] then
   throw "modules/deprecated-options.json: unknown kinds ${toString unknownKinds} (renamed, deprecated, removed)"
+else if duplicates != [ ] then
+  throw "modules/deprecated-options.json: listed more than once: ${lib.concatStringsSep ", " duplicates} (move an entry to its new list, do not copy it)"
 else
   map (e: lib.mkRenamedOptionModule e.from e.to) (forVariant "renamed")
   ++ map deprecatedModule (forVariant "deprecated")

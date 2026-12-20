@@ -1260,8 +1260,10 @@ in
               (
                 !(lib.any (w: lib.hasInfix (quoted e.from) w && lib.hasInfix (quoted e.to) w) c.warnings)
                 || lib.getAttrFromPath e.to c != e.testValue
+                # else the value reaching the new option proves nothing
+                || lib.getAttrFromPath e.to bases.${variant}.config == e.testValue
               )
-              "${variant}: renamed ${lib.showOption e.from}: no warning, or its value does not reach ${lib.showOption e.to}"
+              "${variant}: renamed ${lib.showOption e.from}: no warning, its value does not reach ${lib.showOption e.to}, or testValue equals the value ${lib.showOption e.to} has without it"
           ) (mine "renamed");
           deprecated = map (
             e:
@@ -1283,8 +1285,75 @@ in
         "nixos"
         "home-manager"
       ];
+      # malformed lists the module must refuse with its own message rather
+      # than ignore or leave to a raw "declared multiple times" error
+      oldOpt = [
+        "security"
+        "flatnix"
+        "deprecationTestOld"
+      ];
+      malformed = {
+        "a typo in modules" = {
+          deprecated = [
+            {
+              option = oldOpt;
+              since = "unreleased";
+              message = "m";
+              testValue = 1;
+              modules = [ "homemanager" ];
+            }
+          ];
+        };
+        "an option in two lists" = {
+          renamed = [
+            {
+              from = oldOpt;
+              to = [
+                "security"
+                "flatnix"
+                "warnBroadGrants"
+              ];
+              since = "unreleased";
+              testValue = true;
+            }
+          ];
+          removed = [
+            {
+              option = oldOpt;
+              since = "unreleased";
+              message = "m";
+              testValue = 1;
+            }
+          ];
+        };
+        "a missing field" = {
+          removed = [
+            {
+              option = oldOpt;
+              since = "unreleased";
+              testValue = 1;
+            }
+          ];
+        };
+      };
+      accepted = lib.attrNames (
+        lib.filterAttrs (
+          _: entries:
+          (builtins.tryEval (
+            builtins.deepSeq (map (m: builtins.isFunction m || builtins.isAttrs m) (
+              import ../modules/deprecated-options.nix {
+                inherit lib entries;
+                variant = "nixos";
+              }
+            )) true
+          )).success
+        ) malformed
+      );
     in
     assert lib.assertMsg (failed == [ ]) "eval-deprecated-options: ${lib.concatStringsSep "; " failed}";
+    assert lib.assertMsg (
+      accepted == [ ]
+    ) "eval-deprecated-options: the module accepts ${lib.concatStringsSep ", " accepted}";
     evalCheck "eval-deprecated-options" (builtins.toJSON listed);
 
   # enable = false must not change the system at all.

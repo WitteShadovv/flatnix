@@ -457,8 +457,13 @@ both modules read through
   `eval-deprecated-options` sets the old option to it in NixOS and in Home
   Manager, and fails unless a renamed option warns and passes the value
   on, a deprecated one warns, and a removed one fails with its message.
+  For a renamed option it must differ from the new option's default, or
+  the check could not tell that the value was passed on; the check fails
+  when it does not.
 - `"modules": ["nixos"]` or `["home-manager"]` limits an entry to one
-  module (default: both).
+  module (default: both). Any other name fails evaluation.
+- An option appears in one list only. When an entry moves on (a renamed
+  option becomes removed), move it; a copy fails evaluation.
 - Entries are top-level options. An option inside a submodule such as
   `apps.<name>` cannot warn by itself; rename it in the submodule's code
   and add a warning there, with a test.

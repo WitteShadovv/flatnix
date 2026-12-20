@@ -239,8 +239,8 @@ jobs:
           scripts/ci-build rest
       - name: Build one wrapper and its flatnix inputs again, and compare
         # docs/releasing.md, "Reproducibility". A few minutes (the launcher
-        # is compiled again); once per run, as the builders do not depend on
-        # the nixpkgs branch.
+        # is compiled again). Only on the unstable leg, to save time: the
+        # stable leg builds with another toolchain and is not compared.
         if: matrix.nixpkgs == 'unstable'
         run: scripts/check-reproducible --inputs
 
