@@ -78,6 +78,8 @@ let
       dynamicLauncher
       allowUserNamespaces
       acknowledgedBroadGrants
+      ephemeral
+      limits
       ;
     extraBinds = map (b: {
       inherit (b)

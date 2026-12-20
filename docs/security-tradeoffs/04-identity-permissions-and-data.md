@@ -743,3 +743,54 @@ the fields of each entry.
   (ProtonUp-Qt and OrcaSlicer with the real database). The app matrix
   (docs/app-matrix.md) checks the app IDs of the 100 most installed
   Flathub apps.
+
+## 4.12 Ephemeral runs keep portal documents and grants
+
+- **What.** `flatnix-run --ephemeral <appId>` and
+  `apps.<name>.ephemeral = true` give an instance a fresh, empty
+  `~/.var/app/<appId>`, kept in memory in the instance's private
+  directory under `$XDG_RUNTIME_DIR` and deleted when the instance exits.
+  Only that directory is replaced. Documents the app opens through the
+  document portal or the file chooser, the paths of its filesystem grants,
+  portal permissions stored for its app ID, secrets in a keyring and
+  anything sent over the network are real and stay.
+- **Why.** The data directory is where an app keeps its history, caches,
+  sessions and configuration, so replacing it gives a clean,
+  leave-nothing-behind run without changing the app's permissions. The
+  document portal and filesystem grants are how the user hands the app
+  real files; replacing them as well would make the app useless for
+  editing anything.
+- **Risk.** A user may take an ephemeral run for a throw-away sandbox. It
+  is not one: the app has the same permissions as in a normal run, can
+  change the same files outside its data directory, and can leave
+  traces in shared places (`$XDG_RUNTIME_DIR/app/<appId>` until logout,
+  the portal permission store, the keyring). The data lives in memory:
+  an app that writes a lot can fill the runtime directory, whose size is
+  limited (by default about a tenth of the RAM), and other programs of
+  the session then fail to create files there. A launch while an instance
+  of the same app runs in the other mode is refused, because the two
+  would share D-Bus names and runtime files and a launch could open in
+  the other instance; two launches at the same moment are not serialised.
+  The check covers launches through `flatnix-run` only: a D-Bus
+  activation or `Activate`/`Open` call on a name that a running
+  ephemeral instance owns opens in that instance, and nothing it writes
+  is kept.
+- **Default.** Off. `--ephemeral` affects one launch;
+  `apps.<name>.ephemeral` every launch of that app.
+- **Who is affected.** Only users who turn it on.
+- **How to decide.** Use it to try an app, to open something once
+  without history or caches, or to start an app with its default
+  configuration. Do not rely on it to contain an app you do not trust
+  with your files: narrow its permissions instead
+  ([Narrowing broad grants](../configuration.md#narrowing-broad-grants)).
+  Set `limits.memoryMax` for an app that caches much, which also bounds
+  the memory its ephemeral data uses.
+- **Recommended.** Off; `--ephemeral` for single runs.
+- **Evidence.** [Ephemeral runs](../configuration.md#ephemeral-runs);
+  `launcher/src/run/ephemeral.rs`, the mode check in
+  `launcher/src/run/instance.rs` (`mode_conflict`, unit test
+  `running_instances_and_mode_conflicts`), the dry-run test
+  `ephemeral_data_directory` in `launcher/tests/run_refusals_cli.rs`, and
+  `vm-process` ("an ephemeral run leaves nothing behind": nothing under
+  `~/.var/app/<appId>` or in the instance directory after exit, the mode
+  refusals). The document portal is not exercised in an ephemeral run.

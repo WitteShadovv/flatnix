@@ -175,6 +175,8 @@ let
     dynamicLauncher = false;
     allowUserNamespaces = false;
     acknowledgedBroadGrants = [ ];
+    ephemeral = false;
+    limits = { };
   };
   badAppDefaults = lib.filterAttrs (n: v: appOpts.${n}.default != v) appDefaults;
   bindOpts = appOpts.extraBinds.type.nestedTypes.elemType.getSubOptions [ ];
@@ -288,6 +290,26 @@ let
     expectedBase
     // lib.listToAttrs (map (f: lib.nameValuePair (builtins.elemAt f 2) (builtins.elemAt f 1)) flips);
   json = builtins.toJSON;
+
+  # apps.<name>.ephemeral and apps.<name>.limits (docs/configuration.md):
+  # absent from the spec by default (no wrapper is rebuilt), and only the
+  # fields that are set reach the app's spec entry
+  specFull = sys: (sys.config.security.flatnix.wrapPackage pkgs.swayimg).flatnixSpec;
+  defaultEntry = (specFull enabled).overrides.swayimg or { };
+  limitedSys = sysWith [
+    {
+      apps.swayimg = {
+        ephemeral = true;
+        limits = {
+          memoryMax = "2G";
+          tasksMax = 256;
+        };
+      };
+    }
+  ];
+  limitedEntry = (specFull limitedSys).overrides.swayimg;
+  # an entry that sets something else does not carry them either
+  otherEntry = (specFull (sysWith [ { apps.swayimg.x11 = "deny"; } ])).overrides.swayimg;
 in
 {
   eval-option-plumbing =
@@ -325,5 +347,20 @@ in
     assert lib.assertMsg (
       (specOf enabled).hostClosures.fallback == "nix-store"
     ) "eval-option-plumbing: default hostClosures.fallback";
+    assert lib.assertMsg (
+      !(defaultEntry ? ephemeral || defaultEntry ? limits)
+      && !(otherEntry ? ephemeral || otherEntry ? limits)
+    ) "eval-option-plumbing: ephemeral or limits in a default spec entry: ${json otherEntry}";
+    assert lib.assertMsg (
+      limitedEntry.ephemeral or null == true
+      &&
+        limitedEntry.limits or null == {
+          memoryMax = "2G";
+          tasksMax = 256;
+        }
+    ) "eval-option-plumbing: ephemeral or limits do not reach the spec: ${json limitedEntry}";
+    assert lib.assertMsg (
+      (specFull enabled).profileDefaults.options == (specFull limitedSys).profileDefaults.options
+    ) "eval-option-plumbing: per-app ephemeral or limits changed the global options";
     evalCheck "eval-option-plumbing" (json all.options);
 }
