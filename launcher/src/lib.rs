@@ -5,6 +5,7 @@
 
 pub mod context;
 pub mod dbus;
+pub mod doctor;
 pub mod gshell;
 pub mod inspect;
 pub mod keyfile;
