@@ -78,6 +78,7 @@ let
       dynamicLauncher
       allowUserNamespaces
       acknowledgedBroadGrants
+      strictness
       ephemeral
       limits
       ;
@@ -125,7 +126,7 @@ let
       else
         throw "security.flatnix: refused extraBinds:\n  ${lib.concatStringsSep "\n  " bindErrors}";
     policy = cfg.defaultPolicy;
-    inherit (cfg) desktopComponents broadGrantsCheck;
+    inherit (cfg) desktopComponents broadGrantsCheck strictness;
     userLaunchers = {
       paths = map (p: builtins.unsafeDiscardStringContext (toString p)) userLaunchers;
       inherit desktopEntries;

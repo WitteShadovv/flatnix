@@ -99,6 +99,9 @@ let
     # docs/security-tradeoffs.md 4.2 (in the spec only when not empty,
     # see specEntry)
     acknowledgedBroadGrants = [ ];
+    # docs/security-tradeoffs.md 4.13: null is the global strictness (in
+    # the spec only when set, see specEntry)
+    strictness = null;
     # docs/configuration.md, "Ephemeral runs" and "Resource limits": opt-in
     # only, in the spec only when set (see specEntry)
     ephemeral = false;
@@ -150,17 +153,19 @@ let
     dynamicLauncher = a.dynamicLauncher || b.dynamicLauncher;
     allowUserNamespaces = a.allowUserNamespaces || b.allowUserNamespaces;
     acknowledgedBroadGrants = lib.unique (a.acknowledgedBroadGrants ++ b.acknowledgedBroadGrants);
+    strictness = if b.strictness != null then b.strictness else a.strictness;
     ephemeral = a.ephemeral || b.ephemeral;
     limits = a.limits // b.limits;
   };
 
   # An entry as the spec carries it: without an empty
-  # acknowledgedBroadGrants, ephemeral = false or empty limits, so that the
-  # defaults leave every wrapper's spec as it was.
+  # acknowledgedBroadGrants, a null strictness, ephemeral = false or empty
+  # limits, so that the defaults leave every wrapper's spec as it was.
   specEntry =
     e:
     builtins.removeAttrs e (
       lib.optional (e.acknowledgedBroadGrants or [ ] == [ ]) "acknowledgedBroadGrants"
+      ++ lib.optional (e.strictness or null == null) "strictness"
       ++ lib.optional (!(e.ephemeral or false)) "ephemeral"
       ++ lib.optional (e.limits or { } == { }) "limits"
     );
@@ -554,6 +559,10 @@ let
     // lib.optionalAttrs ((cfg.broadGrantsCheck or "off") != "off") {
       inherit (cfg) broadGrantsCheck;
     }
+    # docs/security-tradeoffs.md 4.13: likewise only when not the default
+    // lib.optionalAttrs ((cfg.strictness or "flathub") != "flathub") {
+      inherit (cfg) strictness;
+    }
     // {
       # architecture.md 5.1.1: "unsandboxed" or "report-only"
       desktopComponents = cfg.desktopComponents or "unsandboxed";
@@ -797,6 +806,7 @@ let
       dynamicLauncher ? false,
       allowUserNamespaces ? false,
       acknowledgedBroadGrants ? [ ],
+      strictness ? null,
       ephemeral ? false,
       limits ? { },
       policy ? "strict",
@@ -846,6 +856,7 @@ let
           dynamicLauncher
           allowUserNamespaces
           acknowledgedBroadGrants
+          strictness
           ephemeral
           limits
           ;
@@ -887,6 +898,7 @@ let
         dynamicLauncher = args.dynamicLauncher or false;
         allowUserNamespaces = args.allowUserNamespaces or false;
         acknowledgedBroadGrants = args.acknowledgedBroadGrants or [ ];
+        strictness = args.strictness or null;
         ephemeral = args.ephemeral or false;
         limits = args.limits or { };
         enable = true;

@@ -1059,6 +1059,24 @@ let
             docs/security-tradeoffs.md.
           '';
         };
+        strictness = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "flathub"
+              "narrowed"
+            ]
+          );
+          default = null;
+          example = "narrowed";
+          description = ''
+            This app's `security.flatnix.strictness`; `null` (the default)
+            uses the global option. `"narrowed"` replaces the app's broad
+            Flathub filesystem grants by narrow ones (see the global
+            option); `"flathub"` keeps them for this app when the global
+            option narrows. The package-name entry wins over the app-ID one.
+            See docs/security-tradeoffs.md 4.13.
+          '';
+        };
         allowUserNamespaces = mkOption {
           type = types.bool;
           default = false;
@@ -1502,6 +1520,41 @@ in
         '';
       }
       // dflt [ "broadGrantsCheck" ] "off" null
+    );
+
+    strictness = mkOption (
+      {
+        type = types.enum [
+          "flathub"
+          "narrowed"
+        ];
+        description = ''
+          `"flathub"` (the default) applies the broad filesystem grants of
+          an app's Flathub entry as Flatpak does. `"narrowed"` (opt-in)
+          replaces each of them by the narrow grants that the curated table
+          `lib/data/narrowing.json` gives for that grant, when the app can
+          use the FileChooser portal: `home`, `host` and `host-root` become
+          `xdg-documents` and `xdg-download` in the grant's own mode, and
+          the app opens every other file through the file chooser and the
+          document portal. The rules are keyed by grant, never by app; the
+          other broad grants (`host-os`, the whole `xdg-config`,
+          `xdg-data`, `~/.local`) have no rule yet and are kept. The signal
+          is generic: a program of the app, or a library or plugin it
+          loads, carries the portal's client code (GTK, Qt's portal
+          platform theme, Chromium, Electron). A grant your
+          `apps.<name>.permissions` add, or that an
+          `apps.<name>.acknowledgedBroadGrants` lists, is never narrowed,
+          and `broadGrantsCheck` treats a narrowed grant as resolved.
+          Narrowing only removes access; the cost is breakage for apps
+          that open files by path on their own (photo and music libraries,
+          folders opened by path, recent-file lists). The report marks each
+          narrowed grant with `NOTE: narrowed`, and each broad grant it kept
+          with `NOTE: not narrowed` and the reason. Per app:
+          `apps.<name>.strictness`.
+          See docs/security-tradeoffs.md 4.13.
+        '';
+      }
+      // dflt [ "strictness" ] "flathub" null
     );
 
     databaseMaxAgeDays = mkOption (
