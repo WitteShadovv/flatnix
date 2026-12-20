@@ -316,8 +316,10 @@ in
                   check(got.get(name) == "PASS", f"flatnix doctor: {name} is {got.get(name)}:\n{out}")
               # the kernel, the sound stack and the database's date are the
               # VM's own: these may warn, never fail
-              for name in ["Landlock", "PipeWire socket", "PulseAudio socket", "Flathub database"]:
+              for name in ["Landlock", "PipeWire socket", "PulseAudio socket"]:
                   check(got.get(name) in ("PASS", "WARN"), f"flatnix doctor: {name} is {got.get(name)}:\n{out}")
+              # SKIP: a test database without a generation date
+              check(got.get("Flathub database") in ("PASS", "WARN", "SKIP"), f"flatnix doctor: database:\n{out}")
               check(len(got) == 11, f"flatnix doctor: {sorted(got)}")
               check(st == 0, f"flatnix doctor exited {st}:\n{out}")
               if CFG["withFlatpak"]:

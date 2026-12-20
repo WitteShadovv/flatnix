@@ -146,7 +146,7 @@ pub fn compositor_globals(path: &str) -> Result<Vec<String>, String> {
 /// The interface name of the security-context manager global.
 pub const SECURITY_CONTEXT_GLOBAL: &str = "wp_security_context_manager_v1";
 
-/// The globals of `offered` that are in [`PRIVILEGED_GLOBALS`], sorted and
+/// The globals of `offered` that are in `PRIVILEGED_GLOBALS`, sorted and
 /// without duplicates (a compositor may offer one global per output).
 pub fn privileged_globals<'a>(offered: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut v: Vec<String> = offered

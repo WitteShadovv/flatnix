@@ -219,7 +219,7 @@ fn main() {
             if !rest.is_empty() {
                 usage_error("flatnix doctor: takes no arguments");
             }
-            let items = doctor::run(&doctor::System { cfg: &cfg });
+            let items = doctor::run(&doctor::System::new(&cfg));
             emit(&doctor::format(&items));
             if doctor::failed(&items) {
                 std::process::exit(1);

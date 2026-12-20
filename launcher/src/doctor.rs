@@ -98,8 +98,9 @@ pub trait Host {
     fn shadows(&self) -> Vec<String>;
 }
 
-/// The database age above which `flatnix doctor` warns, in days: the
-/// default of `security.flatnix.databaseMaxAgeDays` (docs/updates.md 1).
+/// The database age above which `flatnix doctor` warns, in days, when no
+/// installed report carries the configured
+/// `security.flatnix.databaseMaxAgeDays`: its default (docs/updates.md 1).
 pub const DB_MAX_AGE_DAYS: u64 = 90;
 
 /// Every check, in output order.
@@ -400,14 +401,18 @@ fn backends(h: &dyn Host) -> BTreeMap<String, Vec<String>> {
 }
 
 /// The `default=` of the first `<desktop>-portals.conf` or `portals.conf`
-/// xdg-desktop-portal would read, as `(path, backends)`.
+/// xdg-desktop-portal would read, as `(path, backends)`: the user's
+/// configuration directory first, then XDG_CONFIG_DIRS, /etc and the data
+/// directories, and in each the desktop files before `portals.conf`.
 fn portal_config(h: &dyn Host, desktops: &[String]) -> Option<(String, Vec<String>)> {
     let mut dirs: Vec<String> = config_dirs(h);
     dirs.extend(data_dirs(h));
     let mut names: Vec<String> = desktops.iter().map(|d| format!("{}-portals.conf", d)).collect();
     names.push("portals.conf".into());
-    for n in &names {
-        for d in &dirs {
+    // xdg-desktop-portal's load_config_directory: each directory in turn,
+    // and in it the desktop files before portals.conf
+    for d in &dirs {
+        for n in &names {
             let p = format!("{}/xdg-desktop-portal/{}", d.trim_end_matches('/'), n);
             let Some(t) = h.read(&p) else { continue };
             let mut in_pref = false;
@@ -767,7 +772,20 @@ pub fn date_days(ts: &str) -> Option<i64> {
     Some(days_from_civil(y, m, dd))
 }
 
+/// The configured `security.flatnix.databaseMaxAgeDays` as the reports carry
+/// it (`database.age.maxDays`): Some(None) when the check is turned off,
+/// None when no report says.
+fn configured_max_age(reports: &[(String, String)]) -> Option<Option<u64>> {
+    reports.iter().find_map(|(_, t)| {
+        let v = serde_json::from_str::<Value>(t).ok()?;
+        let age = v.get("database")?.get("age")?.as_object()?;
+        let max = age.get("maxDays")?;
+        Some(max.as_u64())
+    })
+}
+
 pub fn database(h: &dyn Host) -> Item {
+    let reports = h.reports();
     // the manifests' dbGenerated, else the reports' database.generated
     let mut found: Vec<(String, Option<String>)> = vec![];
     for (p, t) in h.manifests() {
@@ -776,10 +794,10 @@ pub fn database(h: &dyn Host) -> Item {
         }
     }
     if found.is_empty() {
-        for (p, t) in h.reports() {
-            if let Ok(v) = serde_json::from_str::<Value>(&t) {
+        for (p, t) in &reports {
+            if let Ok(v) = serde_json::from_str::<Value>(t) {
                 if let Some(db) = v.get("database").filter(|d| !d.is_null()) {
-                    found.push((p, db.get("generated").and_then(Value::as_str).map(String::from)));
+                    found.push((p.clone(), db.get("generated").and_then(Value::as_str).map(String::from)));
                 }
             }
         }
@@ -793,32 +811,53 @@ pub fn database(h: &dyn Host) -> Item {
         );
     }
     let today = (h.now() / 86400) as i64;
-    // the oldest database among the installed generations counts
+    // the oldest dated database among the installed generations counts; a
+    // database without a generation date (a custom one without
+    // meta.generated) has no age to check
     let mut oldest: Option<(i64, String, String)> = None;
+    let mut undated = None;
     for (p, g) in &found {
         let Some(days) = g.as_deref().and_then(date_days) else {
-            return item(
-                Status::Warn,
-                DATABASE,
-                format!("{} does not say when its database was generated", p),
-                Some("rebuild with a current flatnix".into()),
-            );
+            undated.get_or_insert(p.clone());
+            continue;
         };
         if oldest.as_ref().map_or(true, |(d, _, _)| days < *d) {
             oldest = Some((days, p.clone(), g.clone().unwrap_or_default()));
         }
     }
-    let (days, path, gen) = oldest.expect("found is not empty");
+    let Some((days, path, gen)) = oldest else {
+        return item(
+            Status::Skip,
+            DATABASE,
+            format!(
+                "the database of {} has no generation date (a custom database without meta.generated)",
+                undated.unwrap_or_default()
+            ),
+            None,
+        );
+    };
     let age = (today - days).max(0) as u64;
     let date = gen.get(..10).unwrap_or(&gen).to_string();
-    if age > DB_MAX_AGE_DAYS {
+    let max = configured_max_age(&reports).unwrap_or(Some(DB_MAX_AGE_DAYS));
+    let Some(max) = max else {
+        return item(
+            Status::Pass,
+            DATABASE,
+            format!(
+                "generated {} ({} days ago, {}); no age limit (databaseMaxAgeDays = null)",
+                date, age, path
+            ),
+            None,
+        );
+    };
+    if age > max {
         return item(
             Status::Warn,
             DATABASE,
             format!(
-                "generated {} ({} days ago, {}): new apps and permission changes on Flathub since then \
-                 are missing",
-                date, age, path
+                "generated {} ({} days ago, more than {}, {}): new apps and permission changes on \
+                 Flathub since then are missing",
+                date, age, max, path
             ),
             Some("update flatnix (for a flake input: nix flake update flatnix) and rebuild (docs/updates.md 1)".into()),
         );
@@ -892,7 +931,7 @@ pub fn shadows(h: &dyn Host) -> Item {
         return item(
             Status::Pass,
             SHADOWS,
-            "no unsandboxed copy of a flatnix app comes first on PATH, in XDG_DATA_DIRS or among the \
+            "no unsandboxed copy of a flatnix app or cli tool comes first on PATH, in XDG_DATA_DIRS or among the \
              session D-Bus services",
             None,
         );
@@ -998,10 +1037,20 @@ pub fn session_bus_name(name: &str) -> Result<NameState, String> {
 /// The host flatnix doctor runs on, with the `flatnix` command's
 /// configuration (its app indexes and report directories).
 pub struct System<'a> {
-    pub cfg: &'a crate::inspect::CommandConfig,
+    cfg: &'a crate::inspect::CommandConfig,
+    // read once: two probes use them, and a report that is not a store
+    // file is warned about once
+    reports: std::cell::OnceCell<Vec<(String, String)>>,
 }
 
-impl System<'_> {
+impl<'a> System<'a> {
+    pub fn new(cfg: &'a crate::inspect::CommandConfig) -> Self {
+        System {
+            cfg,
+            reports: std::cell::OnceCell::new(),
+        }
+    }
+
     /// `path` if it exists and resolves to a regular file in the store
     /// (as `flatnix report` reads reports).
     fn store_file(&self, path: &str) -> Option<(String, String)> {
@@ -1058,9 +1107,13 @@ impl Host for System<'_> {
         session_bus_name(name)
     }
     fn reports(&self) -> Vec<(String, String)> {
-        crate::inspect::reports(&self.cfg.report_dirs, &self.cfg.store_dir, true, &mut |m| {
-            crate::warn(&m)
-        })
+        self.reports
+            .get_or_init(|| {
+                crate::inspect::reports(&self.cfg.report_dirs, &self.cfg.store_dir, true, &mut |m| {
+                    crate::warn(&m)
+                })
+            })
+            .clone()
     }
     fn manifests(&self) -> Vec<(String, String)> {
         // NixOS: /etc/flatnix/permissions.json next to the report; Home
@@ -1071,23 +1124,21 @@ impl Host for System<'_> {
             .iter()
             .map(|d| format!("{}/permissions.json", d.trim_end_matches('/')))
             .collect();
+        // the legacy per-user profile only when there is no XDG one: a
+        // stale one left behind after the move would count as the oldest
+        let mut hm = vec![];
         if let Some(home) = std::env::var("HOME").ok().filter(|h| h.starts_with('/')) {
             let state = std::env::var("XDG_STATE_HOME")
                 .ok()
                 .filter(|s| s.starts_with('/'))
                 .unwrap_or_else(|| format!("{}/.local/state", home));
-            paths.push(format!(
-                "{}/nix/profiles/home-manager/{}",
-                state,
-                crate::permdiff::HOME_MANIFEST
-            ));
+            hm.push(format!("{}/nix/profiles/home-manager", state));
         }
         if let Some(u) = crate::shim::user_name() {
-            paths.push(format!(
-                "/nix/var/nix/profiles/per-user/{}/home-manager/{}",
-                u,
-                crate::permdiff::HOME_MANIFEST
-            ));
+            hm.push(format!("/nix/var/nix/profiles/per-user/{}/home-manager", u));
+        }
+        if let Some(p) = hm.iter().find(|p| crate::util::lstat(p).is_some()) {
+            paths.push(format!("{}/{}", p, crate::permdiff::HOME_MANIFEST));
         }
         let mut seen = std::collections::BTreeSet::new();
         paths

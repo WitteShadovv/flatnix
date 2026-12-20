@@ -290,6 +290,40 @@ fn backend_config_without_default_passes() {
     assert_eq!(portal_backend(&f).status, Status::Pass);
 }
 
+#[test]
+fn backend_config_directory_order_first() {
+    // xdg-desktop-portal takes each directory in turn (user config first)
+    // and tries <desktop>-portals.conf, then portals.conf, in it: the
+    // user's portals.conf wins over sway-portals.conf in /etc/xdg
+    let f = portal_host()
+        .file(&format!("{}/gtk.portal", PORTALS), "[portal]\n")
+        .file(
+            "/home/u/.config/xdg-desktop-portal/portals.conf",
+            "[preferred]\ndefault=kde\n",
+        )
+        .file(
+            "/etc/xdg/xdg-desktop-portal/sway-portals.conf",
+            "[preferred]\ndefault=gtk\n",
+        );
+    let i = portal_backend(&f);
+    assert_eq!(i.status, Status::Warn, "{:?}", i);
+    assert!(
+        i.detail.contains("/home/u/.config/xdg-desktop-portal/portals.conf"),
+        "{:?}",
+        i
+    );
+
+    // within one directory the desktop file comes first
+    let f = portal_host()
+        .file(&format!("{}/gtk.portal", PORTALS), "[portal]\n")
+        .file("/etc/xdg/xdg-desktop-portal/portals.conf", "[preferred]\ndefault=kde\n")
+        .file(
+            "/etc/xdg/xdg-desktop-portal/sway-portals.conf",
+            "[preferred]\ndefault=gtk\n",
+        );
+    assert_eq!(portal_backend(&f).status, Status::Pass);
+}
+
 // --- Wayland
 
 fn wl_host() -> Fake {
@@ -454,9 +488,61 @@ fn database_age() {
     assert_eq!(i.status, Status::Warn);
     assert!(i.detail.contains("200 days ago"));
     assert!(has_fix(&i, "nix flake update"));
+}
 
+#[test]
+fn database_without_generation_date_skips() {
+    // a custom database without meta.generated: rebuilding does not
+    // change that, so there is nothing to fix
+    let mut f = Fake::default();
+    f.now = 20801 * DAY;
     f.manifests = vec![("/etc/flatnix/permissions.json".into(), manifest(None))];
+    let i = database(&f);
+    assert_eq!(i.status, Status::Skip, "{:?}", i);
+    assert!(i.detail.contains("no generation date"), "{:?}", i);
+    assert!(i.fix.is_none());
+
+    // a dated one next to it is still checked
+    f.manifests.push((
+        "/hm/flatnix-permissions.json".into(),
+        manifest(Some("2026-01-01T00:00:00Z")),
+    ));
     assert_eq!(database(&f).status, Status::Warn);
+}
+
+fn age_report(max: serde_json::Value) -> Vec<(String, String)> {
+    vec![(
+        "/etc/flatnix/report.json".into(),
+        serde_json::json!({"database": {"generated": "2026-01-01T00:00:00Z",
+            "age": {"days": 1, "maxDays": max, "stale": false}}})
+        .to_string(),
+    )]
+}
+
+#[test]
+fn database_limit_from_configuration() {
+    // security.flatnix.databaseMaxAgeDays, as the report carries it
+    let mut f = Fake::default();
+    f.manifests = vec![(
+        "/etc/flatnix/permissions.json".into(),
+        manifest(Some("2026-12-14T00:00:00Z")),
+    )];
+    f.now = 20801 * DAY + 200 * DAY;
+    f.reports = age_report(serde_json::json!(365));
+    let i = database(&f);
+    assert_eq!(i.status, Status::Pass, "{:?}", i);
+
+    f.now = 20801 * DAY + 60 * DAY;
+    f.reports = age_report(serde_json::json!(30));
+    let i = database(&f);
+    assert_eq!(i.status, Status::Warn, "{:?}", i);
+    assert!(i.detail.contains("more than 30"), "{:?}", i);
+
+    f.now = 20801 * DAY + 2000 * DAY;
+    f.reports = age_report(serde_json::Value::Null);
+    let i = database(&f);
+    assert_eq!(i.status, Status::Pass, "{:?}", i);
+    assert!(i.detail.contains("databaseMaxAgeDays = null"), "{:?}", i);
 }
 
 #[test]

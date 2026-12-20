@@ -96,7 +96,8 @@ fn one_line_per_item_and_fails_without_a_session_bus() {
     );
     assert!(out.contains("FAIL  portal backend: "), "{}", out);
     assert!(out.contains("SKIP  Wayland security context: "), "{}", out);
-    assert!(out.contains("SKIP  Flathub database: "), "{}", out);
+    // the Flathub database line is not pinned: it reads the user's Home
+    // Manager profile, which a developer machine may have
     assert!(out.contains("PASS  unsandboxed copies: "), "{}", out);
     assert!(out.contains("\n      fix: "), "{}", out);
     assert_eq!(o.status.code(), Some(1));
