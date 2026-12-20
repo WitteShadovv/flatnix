@@ -376,6 +376,7 @@ in
 
               # instance directories go at the next launch's garbage
               # collection (unlocked and older than 3 s, as in Flatpak)
+              # sleep-ok: the directories must age past the 3 s threshold; there is no event to wait for
               sh("sleep 4")
               alice(f"{BIN} exit 0")
               dirs = [d for d in listing(f"{RUNTIME}/.flatpak") if d.isdigit()]
