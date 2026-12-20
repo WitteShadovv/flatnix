@@ -627,9 +627,14 @@ Chromium's process singleton: a second launch while the first runs exits
 with `requestSingleInstanceLock()` false and the first gets
 `second-instance` (the per-app `/tmp` is shared, as in Flatpak); after
 `SIGKILL` of the whole unit `SingletonLock` (`<hostname>-2`: the app is pid
-2 in its namespace in every run) stays behind, and the next launch takes the
-lock and maps its window. Skipped in `vm-electron-inner-sandbox`. Needs 4
-GiB guest RAM.
+2 in its namespace in every run) stays behind, and the next launch (started
+once sway has dropped the killed instance's window) gets the lock, replaces
+the link with its own (newer than a file written after the kill) and shows
+its window (Electron's `ready-to-show`). Whether that window also appears in
+sway's tree is logged, not asserted: the subtest before shows the Xwayland
+window, and sway mapping a new X11 window right after an X client was
+killed is up to Xwayland and the compositor, not the sandbox. Skipped in
+`vm-electron-inner-sandbox`. Needs 4 GiB guest RAM.
 
 ### `vm-electron-inner-sandbox`
 
@@ -1443,6 +1448,45 @@ The probe sits in each test app's closure and runs as a normal `bin/`
 entry with the app's profile. It receives its `PROBE_*` variables through
 `security.flatnix.apps.<pname>.envPassthrough`, so the VM tests exercise
 the launcher build that the module uses by default.
+
+## Waits, not sleeps
+
+A test waits for a condition, never for a fixed time. A sleep that stands
+in for a wait (`machine.sleep(2)` and hope the window is there) passes on a
+fast machine and fails on a slow or busy CI runner, and a longer sleep only
+makes the failure rarer and every run slower. Wait on what the next step
+needs instead:
+
+- a shell condition: `machine.wait_until_succeeds(cmd, timeout=...)` or
+  `machine.wait_until_fails(...)` (a file, a socket, a process, a journal
+  line, a unit state);
+- a condition read in the test script (a parsed `swaymsg -t get_tree`, a
+  process list): `wait_for(fn, timeout, interval)` in `helpers.py` returns
+  the first truthy value of `fn()`, or the last value on a timeout, so the
+  caller can report what it saw; `wait_gone(fn, timeout)` waits for an
+  empty list;
+- an order between two events (a window gone before the next one starts,
+  a lock written after a marker file): wait for the first event, then
+  compare with `find -newer` or the like, not with clock times.
+
+Some sleeps are meant, and say so with a `# sleep-ok: <reason>` comment on
+their line or in the comment lines right above it:
+
+- the interval of a poll loop that checks a condition each round;
+- a duration the test is about ("still running after 20 s");
+- an absence, which has no event to wait for (a signal that must not kill,
+  a marker that must not appear): the sleep is the grace period in which
+  the event would have happened;
+- a measurement of a settled state (`vm-bench`).
+
+`just hygiene` runs `scripts/check-vm-sleeps.py` over the test scripts
+(`tests/vm/*.nix`, `helpers.py`, `tests/apps/vm.nix`). It flags every
+`sleep(` call (`machine.sleep`, `time.sleep`) and every shell command that is
+only a sleep (`sh("sleep 2")`) without a `sleep-ok:` reason. A `sleep` inside
+a longer shell command (a poll loop in the guest, a process that holds a
+socket open) is not flagged. The programs that run inside the guest
+(`proc.py`, `agent.py` and the other probes) are not checked: their sleeps
+keep a process alive for the host to inspect.
 
 ## Running
 

@@ -231,6 +231,23 @@ def check(cond: bool, msg: str) -> None:
         raise AssertionError(msg)
 
 
+def wait_for(fn: Any, timeout: float = 30, interval: float = 0.5) -> Any:
+    """Poll `fn()` every `interval` s until it returns something truthy or
+    `timeout` seconds pass; return the last value (falsy on a timeout), so
+    that the caller reports what it saw. For conditions read in the test
+    script itself (a parsed `swaymsg -t get_tree`, a process list); a shell
+    condition is `machine.wait_until_succeeds`. tests/vm/README.md, "Waits,
+    not sleeps"."""
+    import time
+
+    deadline = time.monotonic() + timeout
+    while True:
+        got = fn()
+        if got or time.monotonic() >= deadline:
+            return got
+        time.sleep(interval)  # sleep-ok: the poll interval of wait_for
+
+
 def wait_gone(fn: Any, timeout: float = 30) -> list[Any]:
     """Poll `fn()` (what is left: processes, records) every 0.5 s until it
     returns an empty list or `timeout` seconds pass; return the last list, so
@@ -243,7 +260,7 @@ def wait_gone(fn: Any, timeout: float = 30) -> list[Any]:
         left = fn()
         if not left or time.monotonic() >= deadline:
             break
-        time.sleep(0.5)
+        time.sleep(0.5)  # sleep-ok: the poll interval of wait_gone
     if left:
         ps = machine.execute("ps -eo pid,ppid,user,stat,etimes,args --forest")[1]
         machine.log(f"wait_gone: still there after {timeout} s: {left}\nprocess table:\n{ps}")
@@ -1550,8 +1567,12 @@ def hold_and_inspect(bin_path: str, app_id: str) -> dict[str, Any]:
     # flatpak ps sees the instance like a Flatpak one
     ps = alice(f"{CFG['flatpak']} ps --columns=instance,application")
     check(iid in ps and app_id in ps, f"flatpak ps does not list {iid} {app_id}:\n{ps}")
-    # a later launch (which GCs stale instances) keeps the live one
-    sh("sleep 3")
+    # a later launch (which GCs stale instances) keeps the live one: the GC
+    # passes over a .ref younger than 3 s whether it is locked or not, so
+    # wait until the lock is all that protects this instance
+    machine.wait_until_succeeds(
+        f"test $(( $(date +%s) - $(stat -c %Y {base}/{iid}/.ref) )) -gt 3", timeout=30
+    )
     alice_run(checker_cmd(bin_path, "--quick"), "/tmp/vmtest-quick.err")
     sh(f"test -f {base}/{iid}/info")
     check(

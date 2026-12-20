@@ -330,7 +330,7 @@ in
           main = None
           stable = 0
           for _ in range(120):
-              machine.sleep(1)
+              machine.sleep(1)  # sleep-ok: the poll interval (three stable polls in a row, below)
               ps = procs()
               mains = [x for x in ps if x["kind"] == "main" and x["app"] == APP_ID]
               main = min(mains, key=lambda x: x["pid"]) if mains else None

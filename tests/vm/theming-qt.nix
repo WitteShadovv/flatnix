@@ -316,7 +316,7 @@ in
               if key == prev or time.monotonic() >= deadline:
                   break
               prev = key
-              time.sleep(0.5)
+              time.sleep(0.5)  # sleep-ok: the poll interval between two screenshots
           res["app"] = json.loads(next(ln for ln in sh(f"cat /tmp/{label}.log").splitlines() if ln.startswith("{")))
           res["err"] = sh(f"cat /tmp/{label}.err")
           machine.copy_from_machine(shot, "")  # noqa: F821
