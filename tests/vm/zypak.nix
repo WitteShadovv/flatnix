@@ -255,7 +255,7 @@ in
                   since = machine.succeed("date +%s").strip()
                   alice(f"systemd-run --user --unit={unit} --property=Type=exec {bin_path} {a['args']}")
                   # Electron with software GL is slow; 20 s as in vm-electron
-                  machine.sleep(20)
+                  machine.sleep(20)  # sleep-ok: the app must still run after 20 s (a duration, not a wait)
                   active = machine.execute(as_alice(f"systemctl --user is-active {unit}"))[1].strip()
                   jlog = machine.execute(
                       f"journalctl --no-pager -o cat _SYSTEMD_USER_UNIT={unit}.service | grep -v -e EGL -e ANGLE -e egl -e gl_display -e GLDisplay | tail -n 60"
@@ -278,14 +278,15 @@ in
                   if active != "active":
                       machine.log("portal journal:\n" + portal_journal())
                   check(active == "active", f"{name} is not running after 20 s ({active}):\n{jlog}")
-                  mine: list = []
-                  tree: dict = {}
-                  for _ in range(90):
-                      tree = json.loads(alice(f"{SWAYMSG} -t get_tree"))
-                      mine = [v for v in views(tree, []) if v.get("sandbox_app_id") == app_id]
-                      if mine:
-                          break
-                      machine.sleep(1)
+                  mine: list = wait_for(
+                      lambda: [
+                          v
+                          for v in views(json.loads(alice(f"{SWAYMSG} -t get_tree")), [])
+                          if v.get("sandbox_app_id") == app_id
+                      ],
+                      timeout=90,
+                      interval=1,
+                  )
                   check(bool(mine), f"no window of {app_id} in sway's tree")
                   v = mine[0]
                   check(v.get("sandbox_engine") == "org.flatpak", f"sandbox_engine {v.get('sandbox_engine')}")
@@ -311,7 +312,7 @@ in
                       ps = [p for p in procs(a["exe"]) if p["app"] == app_id]
                       if split(ps)[1]:
                           break
-                      machine.sleep(1)
+                      machine.sleep(1)  # sleep-ok: the poll interval (the loop waits for a renderer)
                   zygotes, renderers = split(ps)
                   machine.log(
                       f"{name}: processes\n{table(ps)}\n"
@@ -392,7 +393,7 @@ in
                   # shutdown handling are set up after the first window).
                   ran = int(machine.succeed("date +%s").strip()) - int(since)
                   if ran < SETTLE:
-                      machine.sleep(SETTLE - ran)
+                      machine.sleep(SETTLE - ran)  # sleep-ok: a minimum run time before the stop (see above)
                   stopped = machine.succeed("date +%s").strip()
                   alice(f"systemctl --user stop {unit}")
                   left = wait_gone(lambda: [p for p in procs(a["exe"]) if p["app"] == app_id])

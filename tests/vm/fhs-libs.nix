@@ -404,16 +404,16 @@ in
                    "&& mv -f new-ld.so.cache ld.so.cache && cd / && ")
           probe = "/run/parent/usr/bin/flatnix-vmtest-dlprobe"
           # a wait that runs out says so (checked below), instead of going on
-          wait_for = lambda f, n: (f"for i in $(seq {n}); do [ -e $XDG_RUNTIME_DIR/{f} ] && break; sleep 0.1; done; "  # noqa: E731
-                                   f"[ -e $XDG_RUNTIME_DIR/{f} ] || echo WAIT-TIMEOUT:{f} >&2; ")
+          wait_file = lambda f, n: (f"for i in $(seq {n}); do [ -e $XDG_RUNTIME_DIR/{f} ] && break; sleep 0.1; done; "  # noqa: E731
+                                    f"[ -e $XDG_RUNTIME_DIR/{f} ] || echo WAIT-TIMEOUT:{f} >&2; ")
           # the client (runtime a): probes, then waits for both games
           a_script = ("export PATH=/run/parent/usr/bin; " + regen + f"{probe} {LIB}; "
-                      ": > $XDG_RUNTIME_DIR/vmtest-ldso-a-ready; " + wait_for("vmtest-ldso-b-done", 1200)
+                      ": > $XDG_RUNTIME_DIR/vmtest-ldso-a-ready; " + wait_file("vmtest-ldso-b-done", 1200)
                       + f"ls -l {L} >&2; exec {probe} {LIB}")
           # game 1 (runtime b): probes, keeps running while game 2 (another
           # runtime: a) starts and regenerates, then probes again
           g1_script = ("export PATH=/run/parent/usr/bin; " + regen + f"{probe} {LIBB}; "
-                       ": > $XDG_RUNTIME_DIR/vmtest-ldso-g1-ready; " + wait_for("vmtest-ldso-g2-done", 900)
+                       ": > $XDG_RUNTIME_DIR/vmtest-ldso-g1-ready; " + wait_file("vmtest-ldso-g2-done", 900)
                        + f"ls -l {L} >&2; exec {probe} {LIBB}")
           g2_script = "export PATH=/run/parent/usr/bin; " + regen + f"exec {probe} {LIB}"
           spec = lambda tree, script, timeout: {  # noqa: E731
@@ -430,9 +430,9 @@ in
           caller = (
               "rm -f $XDG_RUNTIME_DIR/vmtest-ldso-*; " + prep
               + f"{client} {shlex.quote(json.dumps(spec(trees['a'], a_script, 300)))} >/tmp/vmtest-ldso-a.json & "
-              + wait_for("vmtest-ldso-a-ready", 600) + prep
+              + wait_file("vmtest-ldso-a-ready", 600) + prep
               + f"{client} {shlex.quote(json.dumps(spec(trees['b'], g1_script, 180)))} >/tmp/vmtest-ldso-g1.json & G1=$!; "
-              + wait_for("vmtest-ldso-g1-ready", 600) + prep
+              + wait_file("vmtest-ldso-g1-ready", 600) + prep
               + f"{client} {shlex.quote(json.dumps(spec(trees['a'], g2_script, 60)))} >/tmp/vmtest-ldso-g2.json; "
               + shared_links + ": > $XDG_RUNTIME_DIR/vmtest-ldso-g2-done; wait $G1; "
               "ls -l " + L + " >&2; : > $XDG_RUNTIME_DIR/vmtest-ldso-b-done; wait; " + shared_links
