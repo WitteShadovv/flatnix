@@ -3793,6 +3793,14 @@ in
     evalCheck
     ;
 }
+// import ./eval/imperative-run.nix {
+  inherit
+    pkgs
+    mkSystem
+    enabled
+    evalCheck
+    ;
+}
 // import ./eval/spawn-portal.nix {
   inherit
     pkgs

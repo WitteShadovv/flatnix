@@ -53,19 +53,25 @@ in
   # `flatpak` shim) and the reports in `reportDirs` (directories with
   # report.txt and report.json). All are fixed paths, never store paths
   # of the configuration's packages: the command is one of those packages.
+  # `imperativeRun`: the fixed path of the file `flatnix run` evaluates
+  # (modules/wrap.nix imperativeRunFile), or null: `flatnix run` is off.
   command =
     {
       launcher,
       indexes,
       reportDirs,
+      imperativeRun ? null,
     }:
     pkgs.runCommand "flatnix-command-${launcher.version}"
       {
         nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
-        config = builtins.toJSON {
-          schemaVersion = 1;
-          inherit indexes reportDirs storeDir;
-        };
+        config = builtins.toJSON (
+          {
+            schemaVersion = 1;
+            inherit indexes reportDirs storeDir;
+          }
+          // lib.optionalAttrs (imperativeRun != null) { inherit imperativeRun; }
+        );
         passAsFile = [ "config" ];
         preferLocalBuild = true;
         passthru = {

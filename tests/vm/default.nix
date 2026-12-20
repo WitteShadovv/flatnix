@@ -133,6 +133,9 @@ in
   vm-compat = mk ./compat.nix { };
   # flatnix.lib.wrapPackage without the module: imported but disabled, and
   # not imported.
+  # `flatnix run` (security.flatnix.imperativeRun): a local flake's
+  # package built and run sandboxed with the configuration's settings.
+  vm-flatnix-run = mk ./imperative-run.nix { };
   vm-compat-lib-disabled = mk ./compat-lib.nix { withModule = true; };
   vm-compat-lib-none = mk ./compat-lib.nix { withModule = false; };
   # Launch overhead of three wrapped apps against their unwrapped programs

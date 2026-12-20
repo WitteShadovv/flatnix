@@ -93,7 +93,10 @@ let
     launcher = cfg.package;
     indexes = [ "/etc/flatnix/apps.json" ];
     reportDirs = [ "/etc/flatnix" ];
+    imperativeRun = if imperativeRunOn then "/etc/flatnix/wrap.nix" else null;
   };
+  # `flatnix run` (security.flatnix.imperativeRun.enable)
+  imperativeRunOn = cfg.enable && cfg.imperativeRun.enable;
 
   # ---------------------------------------------------------------------
   # Landlock and the configured kernel (docs/security-tradeoffs.md 1.2).
@@ -654,6 +657,7 @@ in
     # text only) that `flatnix report` prints.
     (mkIf (cfg.enable || hmEnabled) {
       environment.etc = {
+        "flatnix/wrap.nix" = lib.mkIf imperativeRunOn { source = glue.imperativeRunFile; };
         "flatnix/apps.json".source = appIndexFile;
         "flatnix/report.txt".source = "${config.system.build.flatnixReport}/report.txt";
         "flatnix/report.json".source = "${config.system.build.flatnixReport}/report.json";
