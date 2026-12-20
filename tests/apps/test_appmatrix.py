@@ -24,6 +24,7 @@ import os
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -1593,6 +1594,57 @@ class ExpectedTest(unittest.TestCase):
         d = self.run_(res("a.b.Pass", "skip", "not-sandboxed"))
         self.assertEqual(self.ids(d, "worse"), ["a.b.Pass"])
         self.assertEqual(len(expected.failures(d)), 1)
+
+    def test_security_fail_is_always_worse(self):
+        # a sandbox violation is never the environment's fault, even when
+        # the control run without flatnix failed too (as report.compare)
+        d = self.run_(res("a.b.Pass", "fail", "security", cause="environment"))
+        self.assertEqual(self.ids(d, "worse"), ["a.b.Pass"])
+        self.assertEqual([x["appId"] for x in expected.failures(d)], ["a.b.Pass"])
+        # an expected FAIL of another step that now violates the sandbox
+        d = self.run_(res("a.b.Fail", "fail", "security", cause="flatnix"))
+        self.assertEqual(self.ids(d, "worse"), ["a.b.Fail"])
+        self.assertEqual(d["changed"], [])
+        self.assertEqual(len(expected.failures(d)), 1)
+        # an expected SKIP that is now tested and violates the sandbox
+        want = copy.deepcopy(self.WANT)
+        want["apps"]["a.b.Skip"]["detail"] = "not-sandboxed"
+        d = expected.compare(want, report.merge([res("a.b.Skip", "fail", "security")], {}))
+        self.assertEqual(self.ids(d, "worse"), ["a.b.Skip"])
+        self.assertEqual(d["changed"], [])
+        self.assertEqual(len(expected.failures(d)), 1)
+        # an expected security FAIL that still is one is quiet
+        want["apps"]["a.b.Fail"]["detail"] = "security"
+        d = expected.compare(want, report.merge([res("a.b.Fail", "fail", "security")], {}))
+        self.assertEqual((d["worse"], d["changed"]), ([], []))
+
+    def test_annotation_is_escaped(self):
+        # a reason with a newline must not start a workflow command of its own
+        buf = io.StringIO()
+        with unittest.mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            with contextlib.redirect_stdout(buf):
+                cli.gh_error("app matrix: worse, now", "a.b: 50% done\n::add-mask::x\r")
+        self.assertEqual(
+            buf.getvalue(),
+            "::error title=app matrix%3A worse%2C now::a.b: 50%25 done%0A::add-mask::x%0D\n",
+        )
+
+    def test_unfree_policy_is_not_compared(self):
+        d = self.run_(res("a.b.Pass", "skip", "unfree-policy"))
+        self.assertEqual(self.ids(d, "notCompared"), ["a.b.Pass"])
+        self.assertEqual(d["changed"], [])
+
+    def test_lint_detail(self):
+        bad = copy.deepcopy(self.WANT)
+        bad["apps"]["a.b.Skip"]["detail"] = "not-in-nixpkg"
+        bad["apps"]["a.b.Fail"]["detail"] = "lunch"
+        pop = {"apps": [{"appId": a} for a in bad["apps"]]}
+        errs = expected.lint(bad, pop)
+        self.assertTrue(
+            any("a.b.Skip: unknown skip reason `not-in-nixpkg`" in e for e in errs), errs
+        )
+        self.assertTrue(any("a.b.Fail: unknown fail category `lunch`" in e for e in errs), errs)
+        self.assertEqual(expected.lint(self.WANT, pop), [])
 
     def test_better(self):
         d = self.run_(res("a.b.Fail", "warn"), res("a.b.Skip", "pass"))

@@ -8,13 +8,19 @@ that does worse than it is a regression, whichever nixpkgs it ran on."""
 
 from typing import Any
 
-from .common import load_json
+from .common import FAIL_CATEGORIES, SKIP_REASONS, load_json
 
 CATEGORIES = ("not-flatnix", "environment", "known-issue")
 VERDICTS = ("pass", "warn", "fail", "skip")
 # a SKIP the run decided that says nothing about the app under flatnix
 # (the build gate, a failed evaluation): the app was not compared
-UNCOMPARED_SKIPS = ("not-in-binary-cache", "build-budget-exceeded", "attr-error", "broken")
+UNCOMPARED_SKIPS = (
+    "not-in-binary-cache",
+    "build-budget-exceeded",
+    "attr-error",
+    "broken",
+    "unfree-policy",
+)
 KEYS = ("worse", "better", "changed", "newWarnings", "notCompared", "added", "missing")
 
 
@@ -34,6 +40,11 @@ def lint(expected: dict[str, Any], popular: dict[str, Any]) -> list[str]:
             errors.append(f"{where}: a WARN lists its `warnings`")
         if e.get("verdict") != "warn" and e.get("warnings"):
             errors.append(f"{where}: `warnings` belong to a WARN")
+        detail = e.get("detail")
+        if detail and e.get("verdict") == "fail" and detail not in FAIL_CATEGORIES:
+            errors.append(f"{where}: unknown fail category `{detail}`")
+        if detail and e.get("verdict") == "skip" and detail not in SKIP_REASONS:
+            errors.append(f"{where}: unknown skip reason `{detail}`")
     ranked = {a["appId"] for a in popular.get("apps") or []}
     for app_id in sorted(ranked - apps.keys()):
         errors.append(f"expected.json: no entry for {app_id}")
@@ -88,7 +99,13 @@ def compare(
             "reason": "; ".join(r.get("reasons") or [])[:300],
         }
         ev = e["verdict"]
-        if st == "error":
+        # a new sandbox violation: always worse, whatever was expected and
+        # whatever the control run without flatnix did (as report.compare)
+        sec_now = st == "fail" and r.get("category") == "security"
+        sec_before = ev == "fail" and e.get("detail") == "security"
+        if sec_now and not sec_before:
+            out["worse"].append({**row, "environment": False})
+        elif st == "error":
             out["notCompared"].append({**row, "why": "ERROR (infrastructure)"})
         elif st == "skip":
             if ev == "skip":

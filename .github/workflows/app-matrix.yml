@@ -81,9 +81,11 @@ permissions:
 # A newer run on the same ref replaces one in progress. Any other label added
 # to a pull request also starts this workflow (its jobs are skipped): such a
 # run gets a group of its own, so that it does not cancel a matrix run.
-# A run on another nixpkgs (the daily one) has a group of its own as well.
+# A run on another nixpkgs has a group of its own as well, and a run called
+# by another workflow (the daily one) one per calling workflow, so that a
+# manual run on nixos-unstable and the daily run do not cancel each other.
 concurrency:
-  group: app-matrix-${{ github.ref }}${{ github.event_name == 'pull_request' && github.event.label.name != 'app-matrix' && format('-{0}', github.run_id) || '' }}${{ inputs.nixpkgs != '' && inputs.nixpkgs != 'lock' && format('-{0}', inputs.nixpkgs) || '' }}
+  group: app-matrix-${{ github.ref }}${{ github.event_name == 'pull_request' && github.event.label.name != 'app-matrix' && format('-{0}', github.run_id) || '' }}${{ inputs.nixpkgs != '' && inputs.nixpkgs != 'lock' && format('-{0}', inputs.nixpkgs) || '' }}${{ inputs.history != '' && format('-{0}', inputs.history) || '' }}
   cancel-in-progress: true
 
 env:
@@ -93,7 +95,9 @@ env:
   FAIL_ON: ${{ inputs.fail-on || 'regression' }}
   NIXPKGS: ${{ inputs.nixpkgs || 'lock' }}
   EXPECTED: ${{ inputs.expected && 'tests/apps/expected.json' || '' }}
-  HISTORY: ${{ inputs.history || 'app-matrix.yml' }}
+  # the baseline: the last scheduled run on the same nixpkgs (a manual run
+  # on nixos-unstable compares with the daily run, not the weekly one)
+  HISTORY: ${{ inputs.history || (inputs.nixpkgs != '' && inputs.nixpkgs != 'lock') && 'app-matrix-unstable.yml' || 'app-matrix.yml' }}
   # the weekly run tests development, where changes land (a scheduled
   # workflow runs from the default branch, main)
   REF: ${{ github.event_name == 'schedule' && 'development' || '' }}

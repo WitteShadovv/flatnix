@@ -448,7 +448,8 @@ goes red.
   run saw, in the words of the report's warnings column.
 
 `scripts/app-matrix plan --check` (and `just json-lint`) checks that every
-app of `popular.json` has an entry and that each known issue has a link.
+app of `popular.json` has an entry, that each known issue has a link,
+and that each `detail` is a known failing step or skip reason.
 A pull request that changes a verdict, a fix that turns a FAIL into a
 PASS or a new known issue, updates the entry in the same change; after
 `scripts/app-matrix update`, the new apps need entries.
@@ -793,7 +794,8 @@ three inputs:
   (8.3). A worse verdict fails the run; a better one is listed and noted.
 - `history: app-matrix-unstable.yml`: the baseline (7.4) is the last
   successful daily run, so the weekly run's baseline stays the locked
-  nixpkgs and the two never compare with each other.
+  nixpkgs and the two never compare with each other. A manual run with
+  `nixpkgs: nixos-unstable` takes the daily run as its baseline too.
 
 The weekly run keeps the locked nixpkgs and does not compare with
 `expected.json`, so its red and green mean what they meant before. A
@@ -801,8 +803,9 @@ manual run can use both (Run workflow: `nixpkgs`, `expected`).
 
 Concurrency: the daily workflow has a group of its own with
 `cancel-in-progress` (a newer daily run replaces one still running), and
-the called workflow's group includes the nixpkgs branch, so the daily and
-the weekly run never cancel each other. At most 4 of the 8 shards run at
+the called workflow's group includes the nixpkgs branch and the calling
+workflow's history input, so the daily run, the weekly run and a manual
+run on nixos-unstable never cancel each other. At most 4 of the 8 shards run at
 once (`max-parallel`), which leaves the account's concurrent jobs to
 `ci.yml`; the weekly run keeps 8.
 
@@ -860,20 +863,23 @@ With `--expected`, per app of the run against its entry in
 `expected.json` (5.5), written to `expected-diff.json` and as a section
 after the header of `matrix.md` and the job summary:
 
-- worse: PASS or WARN expected, FAIL now; or tested before and SKIP
-  `not-sandboxed` now (flatnix stopped sandboxing it). A worse verdict
-  fails the report (unless `--fail-on never`) and gets an `::error`
-  annotation, except a FAIL whose control run without flatnix failed too
-  (`cause` `environment`): that one is listed as worse "without flatnix
-  too" and does not fail the run, as in 8.2;
+- worse: PASS or WARN expected, FAIL now; tested before and SKIP
+  `not-sandboxed` now (flatnix stopped sandboxing it); or a `security`
+  FAIL that the entry does not expect, whatever the entry's verdict
+  (PASS, WARN, a FAIL of another step, or a SKIP). A worse verdict fails
+  the report (unless `--fail-on never`) and gets an `::error` annotation,
+  except a FAIL other than `security` whose control run without flatnix
+  failed too (`cause` `environment`): that one is listed as worse
+  "without flatnix too" and does not fail the run, as in 8.2. A sandbox
+  violation always fails it;
 - better: FAIL expected, PASS or WARN now, or an app skipped before that
   works now. Listed and noted (`::notice`), so the entry can be updated;
 - changed: the same verdict with another failing step or skip reason
   (information);
 - not compared: ERROR (the infrastructure), and the planner's skips that
   say nothing about the app under flatnix (`not-in-binary-cache`,
-  `build-budget-exceeded`, `attr-error`, `broken`), which another nixpkgs
-  can cause;
+  `build-budget-exceeded`, `attr-error`, `broken`, `unfree-policy`),
+  which another nixpkgs can cause;
 - new warning kinds of a WARN, and apps not in the file or not in the run
   (a run of a few apps), for information.
 
@@ -881,6 +887,9 @@ WARN is a working app with notes, so PASS to WARN is not worse by
 default: the new kinds are listed. `--strict-warn` counts it as worse
 (and WARN to PASS as better). A WARN whose only warning is `flaky` passed
 on its retry and counts as PASS either way.
+
+The comparison is in `matrix.md`, the job summary and
+`expected-diff.json`; `matrix.html` does not show it.
 
 ## 9. Local use
 

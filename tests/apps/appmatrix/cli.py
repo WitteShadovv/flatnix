@@ -71,14 +71,25 @@ def log(msg: str) -> None:
     print(f"app-matrix: {msg}", file=sys.stderr, flush=True)
 
 
+def gh_escape(text: str) -> str:
+    """A workflow command's message: a reason from a result (a stderr
+    sample) must not end the annotation or start a command of its own."""
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def gh_property(text: str) -> str:
+    """A workflow command's property (the title): also no `:` or `,`."""
+    return gh_escape(text).replace(":", "%3A").replace(",", "%2C")
+
+
 def gh_error(title: str, msg: str) -> None:
     if os.environ.get("GITHUB_ACTIONS"):
-        print(f"::error title={title}::{msg}", flush=True)
+        print(f"::error title={gh_property(title)}::{gh_escape(msg)}", flush=True)
 
 
 def gh_notice(title: str, msg: str) -> None:
     if os.environ.get("GITHUB_ACTIONS"):
-        print(f"::notice title={title}::{msg}", flush=True)
+        print(f"::notice title={gh_property(title)}::{gh_escape(msg)}", flush=True)
 
 
 def names_of(text: str | None) -> list[str]:
