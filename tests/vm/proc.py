@@ -14,6 +14,9 @@ killgrp MARK  print its instance id, then kill(-1, SIGTERM) and
               killpg(own group, SIGKILL): every process it may signal and
               everything in its process group dies, and that must be the
               sandbox only
+write MARK    print its instance id and the entries of $XDG_DATA_HOME, then
+              create a file MARK in $XDG_DATA_HOME, $XDG_CONFIG_HOME and
+              $XDG_CACHE_HOME (the ephemeral-run checks)
 """
 
 import json
@@ -54,13 +57,25 @@ def _tty() -> None:
     print(f"READ:{line}", flush=True)
 
 
-def _killgrp() -> None:
-    iid = ""
+def _instance_id() -> str:
     with open("/.flatpak-info") as f:
         for line in f:
             if line.startswith("instance-id="):
-                iid = line.split("=", 1)[1].strip()
-    print(f"IID {iid}", flush=True)
+                return line.split("=", 1)[1].strip()
+    return ""
+
+
+def _write(mark: str) -> None:
+    print(f"IID {_instance_id()}", flush=True)
+    print("SEEN " + json.dumps(sorted(os.listdir(os.environ["XDG_DATA_HOME"]))), flush=True)
+    for k in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
+        with open(os.path.join(os.environ[k], mark), "w") as f:
+            f.write("x\n")
+    print("WROTE", flush=True)
+
+
+def _killgrp() -> None:
+    print(f"IID {_instance_id()}", flush=True)
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     try:
         # ESRCH: nothing else is in the sandbox's pid namespace
@@ -89,6 +104,8 @@ def main() -> None:
         _tty()
     elif cmd == "killgrp":
         _killgrp()
+    elif cmd == "write":
+        _write(sys.argv[2])
     else:
         sys.exit(f"unknown command {cmd!r}")
 

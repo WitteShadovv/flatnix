@@ -12,7 +12,7 @@ behaviour described in `docs/architecture.md`, `docs/interfaces.md` and
 | [`vm-sandbox`](#vm-sandbox-alias-nixos-basic) (alias `nixos-basic`) | `sandbox.nix` | a real session: the common sandbox checks, live instances, the document portal, D-Bus activation, `flatnix-migrate` (dbus-broker) |
 | [`vm-sandbox-dbus-daemon`](#vm-sandbox-dbus-daemon) | `sandbox.nix` | the same with dbus-daemon |
 | [`vm-strict`](#vm-strict) | `strict.nix` | the strict profile, override files, `runtimeOverrides` |
-| [`vm-process`](#vm-process) | `process.nix` | exit status, signals and the terminal |
+| [`vm-process`](#vm-process) | `process.nix` | exit status, signals and the terminal, resource limits, ephemeral runs |
 | [`vm-wayland`](#vm-wayland) | `wayland.nix` | `wp_security_context_v1`, ALSA configuration |
 | [`vm-gpu`](#vm-gpu) | `gpu.nix` | GPU devices and the host's driver closure |
 | [`vm-sockets`](#vm-sockets) | `sockets.nix` | sound, X11 under Xwayland, the accessibility bus, names on a desktop shell's session-bus connection |
@@ -309,6 +309,17 @@ pid namespace and by the Landlock signal scope; `kill(0)` and `killpg` also
 by the sandbox's own process group. Removing one layer leaves the check
 passing; with both the pid namespace and the signal scope removed,
 `kill(-1)` kills the `sh -c` and the `sleep` and the check fails.
+
+The app has `apps.<name>.limits` set (generous enough for the other
+checks): its instance's scope carries `MemoryMax`, `CPUQuotaPerSecUSec`,
+`IOWeight` and `TasksMax`, its cgroup the matching `memory.max`, `cpu.max`
+and `pids.max`, and the launcher runs in it. `flatnix-run --ephemeral
+<appId> write <mark>` starts with an empty `$XDG_DATA_HOME` (a file of an
+earlier normal run is not there), and after it exits nothing it wrote is in
+`~/.var/app/<appId>` or anywhere in the runtime directory, and its
+`<instance>-private/app-data` is gone. An ephemeral launch next to a
+running normal instance, and a normal launch next to an ephemeral one,
+exit with 125; a second ephemeral instance starts.
 
 ### `vm-wayland`
 
@@ -1426,7 +1437,7 @@ manager's `PATH`, which finds the shim).
 | `unixlisten.py` | stand-in unix socket listeners (pcscd, cups, ssh agent, display and sound servers) |
 | `service.py` | activatable session service: owns a name and writes `$XDG_DATA_HOME/activated.json` (`/.flatpak-info`, environment, and its confinement: seccomp, NoNewPrivs, `unshare`, `/nix/store`, home and host paths) |
 | `agent.py` | the `vm-cli` stand-in agent: runs a JSON list of operations (read, write, listdir, env, id, http, unix connect, run a program, syscalls, terminfo) and prints the results; exit codes, signals, the `wait` and `tty` modes of `proc.py`, plus `TIOCSTI` and the window size |
-| `proc.py` | the `vm-process` test app: exits with a code, raises a signal, waits for signals (handlers print `GOT <SIG>` and exit 100+N), reports and reads the terminal |
+| `proc.py` | the `vm-process` test app: exits with a code, raises a signal, waits for signals (handlers print `GOT <SIG>` and exit 100+N), reports and reads the terminal, writes marker files into its XDG directories |
 | `listener.py` | a TCP and abstract-socket listener in the host network namespace |
 | `a11ycheck.py` | `vm-sockets`: a JSON report of what an accessibility bus allows (inside: the proxied `$AT_SPI_BUS_ADDRESS`; host control: the real bus), and a host owner of a name on that bus |
 | `sharedconn.py` | `vm-sockets`: a host owner of several of a desktop shell's names on one session-bus connection, answering a method on each of its objects |
