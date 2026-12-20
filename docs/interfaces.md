@@ -66,7 +66,8 @@ tests/probe/                      sandbox probe and the differential harness
 ## 2. `flatnix-run` CLI
 
 ```text
-flatnix-run --profile <profile.json> [--file-forwarding] [--project <dir>] [--] [<cmd> [<arg>...]]
+flatnix-run --profile <profile.json> [--file-forwarding] [--project <dir>] [--ephemeral] [--] [<cmd> [<arg>...]]
+flatnix-run --ephemeral [--] <appId> [<arg>...]
 flatnix-run --profile <profile.json> --print-bwrap-args[=lines|json] [--with-proxy] [--] [<cmd> [<arg>...]]
 flatnix-run --show-permissions [--file-access <path>] (--profile <profile.json> | <appId>)
 flatnix-run --file-access <path> (--profile <profile.json> | <appId>)
@@ -74,8 +75,8 @@ flatnix-run --check-profile <profile.json>...
 flatnix-run --version | --help
 ```
 
-`--profile` is required, except with `--show-permissions` and
-`--file-access`. Without a `<cmd>`, the launcher runs
+`--profile` is required, except with `--show-permissions`,
+`--file-access` and `--ephemeral`. Without a `<cmd>`, the launcher runs
 `profile.command.default`. A `<cmd>` without `/` is looked up in
 `command.path`. The command must pass the acceptance rule in
 [profile-schema.md §2](profile-schema.md#2-command).
@@ -91,6 +92,16 @@ object, [cli-sandbox.md §6.3](cli-sandbox.md#63-launcher-command-line));
 for any other profile the launcher exits with 125. It overrides the profile's project rule for this launch
 (relative to the working directory). The C1 refusals still apply.
 `flatnix-shell DIR` passes it.
+
+`--ephemeral` gives this launch a fresh, empty `~/.var/app/<appId>`
+that is deleted when the instance exits, as the profile option
+`options.ephemeral` does for every launch
+([configuration.md, "Ephemeral runs"](configuration.md#ephemeral-runs)).
+Without `--profile`, the first argument is an app ID, looked up as for
+`--show-permissions`, and the remaining arguments follow the profile's
+`command.default`. CLI profiles refuse it (125). An ephemeral launch while
+a normal instance of the same app runs, or a normal launch while an
+ephemeral one runs, exits with 125.
 
 `--show-permissions` prints the effective permissions in the format of
 `flatpak info --show-permissions`, a key file on stdout. The launcher
@@ -201,6 +212,8 @@ Under `realpath($XDG_RUNTIME_DIR)/.flatpak/`:
 
 - `<id>/{.ref,info,bwrapinfo.json,pid}`
 - `<id>-private/run-environ`
+- `<id>-private/app-data/` in an ephemeral run, in place of
+  `~/.var/app/<appId>` (removed at exit, or by the instance GC)
 - `<appId>/{.ref,tmp/,xdg-run/,dev-shm/}`
 - `wl/wayland-XXXXXX`
 
@@ -213,6 +226,7 @@ Elsewhere:
   ones by the instance GC) and its lock file `.flatnix/instances/.lock`, which flatnix-spawn
   uses to count live sub-instances
 - `~/.var/app/<appId>/{data,cache,cache/fontconfig,cache/tmp,config,.local/state}`
+  (not in an ephemeral run)
 - the host-closure cache `$XDG_RUNTIME_DIR/.flatnix/cache/v2/{closures,farms}/*`
   (architecture.md §6.4; directories 0700, files 0600)
 
@@ -433,6 +447,8 @@ zypak and FHS mode add.
     , dynamicLauncher ? false     # let this app reach the DynamicLauncher portal (architecture.md 6.7)
     , allowUserNamespaces ? false # profile options.userNamespaces (docs/apps.md, "Firefox-based browsers"); opt-in only
     , acknowledgedBroadGrants ? [ ]  # broad Flathub grants accepted under broadGrantsCheck (5.2)
+    , ephemeral ? false           # profile options.ephemeral (configuration.md, "Ephemeral runs"); opt-in only
+    , limits ? { }                # { memoryMax; cpuQuota; ioWeight; tasksMax; } -> options.limits (5.2)
     , policy ? "strict"           # "strict" | "unsandboxed": for unmatched apps
     , desktopComponents ? "unsandboxed"  # or "report-only" (architecture.md 5.1.1)
     , force ? false               # ignore no-gui/system-component/builtin-exclude passthrough
@@ -542,7 +558,7 @@ reads:
     broadGrantsCheck = "error";          # only when not "off" (security-tradeoffs.md 4.2)
     overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough;
                                          spawn; chromiumSandbox; hostTheming; x11; landlock; ioUring; dynamicLauncher; allowUserNamespaces;
-                                         acknowledgedBroadGrants; /* only when not empty */ }; };
+                                         acknowledgedBroadGrants; ephemeral; limits; /* these three only when set */ }; };
     # local-only packages and user launchers: the other packages' `apps.<pname>` entries,
     # for the targets of launcher entries (architecture.md 5.1.2); { } otherwise
     launcherOverrides = { "<pname>" = { ... }; };
@@ -683,6 +699,8 @@ A wrapped multi-arch FHS package installed without
 | `dynamicLauncher` | bool | `false` | profile `options.dynamicLauncher`: the app may call the DynamicLauncher portal (architecture.md §6.7); on when any entry of the app (pname or app ID key) sets it; the report marks it `CHECK` |
 | `allowUserNamespaces` | bool | `false` | profile `options.userNamespaces`: no `--disable-userns`, the `nsnomount` seccomp variant (namespaces and `chroot`, no mount syscalls; see [Firefox-based browsers](apps.md#firefox-based-browsers)); flatnix never sets it; a build error with `chromiumSandbox = "zypak"`; the report marks it `CHECK` |
 | `acknowledgedBroadGrants` | listOf (enum of the broad filesystems, each also with `:ro`) | `[ ]` | broad Flathub filesystem grants accepted under `broadGrantsCheck = "error"`: `"home"` covers `home` in any mode, `"home:ro"` only the read-only grant; the entries of every key that matches the app add up; also left out of `warnBroadGrants` |
+| `ephemeral` | bool | `false` | profile `options.ephemeral`: every instance gets a fresh `~/.var/app/<appId>` in its private instance directory, deleted at exit ([configuration.md, "Ephemeral runs"](configuration.md#ephemeral-runs)); on when any entry of the app sets it |
+| `limits` | submodule `{ memoryMax ? null (positive int or str `"<n>[KMGT]"`); cpuQuota ? null (positive int, percent of one CPU); ioWeight ? null (1-10000); tasksMax ? null (positive int); }` | `{ }` | profile `options.limits` (memoryMax in bytes): properties of the app's systemd scope; the fields of the app ID entry, then the pname entry, a later one wins; a build error with `systemdScope = false` ([configuration.md, "Resource limits"](configuration.md#resource-limits)) |
 | `spawn`, `chromiumSandbox` | | | §6.5 |
 
 ### 5.3 Accepted finish-args (for `permissions`)

@@ -217,6 +217,8 @@ The per-app options:
 | `dynamicLauncher` | `false` | Let the app reach the DynamicLauncher portal ([The DynamicLauncher portal is opt-in](desktop-integration.md#the-dynamiclauncher-portal-is-opt-in)). |
 | `allowUserNamespaces` | `false` | Let the app create user namespaces and `chroot` ([Firefox-based browsers](apps.md#firefox-based-browsers)). |
 | `acknowledgedBroadGrants` | `[ ]` | Broad Flathub filesystem grants you accept under `broadGrantsCheck = "error"`, such as `[ "home" ]` ([Narrowing broad grants](#narrowing-broad-grants)). |
+| `ephemeral` | `false` | Every instance starts with a fresh, empty `~/.var/app/<appId>` that is deleted at exit ([Ephemeral runs](#ephemeral-runs)). |
+| `limits` | `{ }` | Memory, CPU, I/O and task limits of the app's systemd scope ([Resource limits](#resource-limits)). |
 
 In Home Manager inside NixOS, these entries are merged over the NixOS
 `security.flatnix.apps`; a Home Manager entry replaces a NixOS entry of the
@@ -360,6 +362,112 @@ see the next. `system.build.flatnixReport` (Home Manager:
 message and keeps the package's apps with their `NOTE` and `CHECK` lines,
 so one report build lists every failing package. See
 [security-tradeoffs.md 4.2](security-tradeoffs/04-identity-permissions-and-data.md#42-flathubs-broad-grants-and-warnbroadgrants).
+
+### Ephemeral runs
+
+An ephemeral run starts the app with a fresh, empty data directory and
+throws it away when the app exits. It suits trying an app out, opening
+something once without leaving history or caches behind, or starting from
+a clean configuration without touching your real one.
+
+```sh
+flatnix-run --ephemeral org.gnome.TextEditor            # one run
+flatnix-run --ephemeral org.gnome.TextEditor notes.txt  # with arguments
+```
+
+```nix
+# every launch of the app, also from its desktop entry
+security.flatnix.apps.gnome-text-editor.ephemeral = true;
+```
+
+What happens:
+
+- The app sees `~/.var/app/<appId>` (its `data`, `config` and `cache`
+  directories, `$XDG_DATA_HOME` and the others, and its `--persist` paths)
+  as usual, but the directory behind it is new for each instance. It lives
+  in the instance's private directory under `$XDG_RUNTIME_DIR/.flatpak/`.
+  The real `~/.var/app/<appId>` is neither shown nor created, and the data
+  of an app that Flathub renamed is not migrated.
+- The runtime directory must be a tmpfs (it is on any system with
+  systemd-logind), so what the app writes stays in memory. The launcher
+  refuses to start an ephemeral run when it is not.
+- When the instance exits, the launcher deletes the directory. If the
+  launcher is killed before it can, the next flatnix or Flatpak launch
+  removes it with the rest of the dead instance's directory, and logging
+  out clears the runtime directory in any case.
+- An ephemeral launch is refused while a normal instance of the same app
+  runs, and a normal launch while an ephemeral one runs. Instances of one
+  app share `$XDG_RUNTIME_DIR/app/<appId>`, the app's `/tmp` and its D-Bus
+  names, and most desktop apps hand a second launch over to the instance
+  that already runs: the "ephemeral" window would then be the persistent
+  instance, or the other way round. Several ephemeral instances may run at
+  once; each has its own directory. Two launches started at the same
+  moment are not checked against each other.
+- A Spawn relaunch of the app (rare; Steam uses it) is a new instance.
+  With `apps.<name>.ephemeral` it gets its own empty directory; after
+  `flatnix-run --ephemeral` it is refused, since it would use the real
+  data.
+
+What stays: an ephemeral run is not a sandbox of its own. Files the app
+opens through the file chooser or the document portal are your real
+files, and so are the paths of its filesystem grants (`home`,
+`xdg-download` and the others): changes to them are kept. So are
+permissions that portals store for the app ID (screenshots, background
+running, notifications), secrets it saves through the Secret portal or a
+keyring, and anything it sends over the network. See
+[security-tradeoffs.md 4.12](security-tradeoffs/04-identity-permissions-and-data.md#412-ephemeral-runs-keep-portal-documents-and-grants).
+
+The data counts against the runtime directory's size limit (by default
+about a tenth of the RAM) and against the app's memory: a large cache can
+fill the runtime directory for the whole session. `limits.memoryMax`
+([Resource limits](#resource-limits)) bounds it too, since memory in a
+tmpfs is charged to the app that wrote it.
+
+### Resource limits
+
+`limits` caps what one app may use, through the transient systemd scope
+that flatnix already starts each instance in
+(`app-flatnix-<appId>-<instance>.scope`):
+
+```nix
+security.flatnix.apps.chromium.limits = {
+  memoryMax = "4G";  # MemoryMax=: bytes, or a number with K, M, G or T
+  cpuQuota = 200;    # CPUQuota=: percent of one CPU (200 = two CPUs)
+  ioWeight = 50;     # IOWeight=: 1 to 10000, systemd's default is 100
+  tasksMax = 1024;   # TasksMax=: processes and threads
+};
+```
+
+There are no limits by default; each field you leave out keeps systemd's
+default. When the app reaches `memoryMax`, the kernel reclaims its memory
+and then kills processes of the scope. At `tasksMax`, creating another
+process or thread fails. `cpuQuota` throttles the scope to that share of
+CPU time. `ioWeight` is relative to other cgroups and takes effect only
+where the kernel's I/O controller and the disk's scheduler support
+weights.
+
+The scope holds the app, the launcher and its D-Bus proxy. Each Spawn
+sub-sandbox (a browser's renderer processes under zypak, for example) gets
+a scope of its own with the same limits, so the limits apply to each scope
+separately, not to their sum. Services that the app starts through D-Bus
+or a portal run outside the scope.
+
+Limits need `systemdScope = true` (the default) and a systemd user
+session. An app with limits gets its scope also when it is started from a
+systemd service (D-Bus activation), where flatnix otherwise skips it, and
+it does not start when the scope cannot be created, rather than run
+without its limits. Limits are resource control, not a security boundary:
+an app that can talk to the systemd user manager could change them. flatnix
+does not take such a grant (`org.freedesktop.systemd1` on the session bus)
+from Flathub, and the sandbox does not see systemd's private socket.
+
+To check a running instance:
+
+```sh
+systemctl --user list-units 'app-flatnix-*'
+systemctl --user show 'app-flatnix-<appId>-<instance>.scope' \
+  -p MemoryMax -p CPUQuotaPerSecUSec -p IOWeight -p TasksMax
+```
 
 ## Packages installed through other options
 
