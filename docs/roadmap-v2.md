@@ -503,7 +503,8 @@ subcommand, and Flatpak-directory compatibility.
 
 ## 6. Further ideas (batch 2)
 
-This section collects design notes for features that are not implemented.
+This section collects design notes for features that are not implemented,
+and (6.17) the follow-ups of the first batch.
 None changes a default as proposed: each is opt-in, or only adds
 information to the report or a separate command. Options that would
 change a default later are listed as decisions. The established defaults stay as
@@ -1138,6 +1139,42 @@ engine.
   report is published in full.
 - **Tests.** Not applicable.
 - **Size.** L, most of it outside the project.
+
+### 6.17 Follow-ups of the first batch
+
+Small gaps left by ephemeral runs and resource limits, `flatnix doctor`,
+the `vm-electron` restart subtest and the app matrix's expected verdicts.
+
+- **Built.**
+  - Host theming in an ephemeral run mounts the host's toolkit
+    configuration over the run's own `config` directory and no longer
+    resolves the real `~/.var/app/<appId>/config` on the host
+    (`run_refusals_cli` `ephemeral_host_theming_ignores_the_real_data_directory`).
+  - The build report has a `NOTE` line for `apps.<name>.ephemeral` and
+    `apps.<name>.limits`, and `flatnix-run --show-permissions` ends with
+    `# Ephemeral:` and `# Resource limits:` comments (the output stays a
+    keyfile).
+  - `flatnix doctor` reads the report's `spawn.yielded` (the read-only
+    option `security.flatnix.spawn.yielded`, set by the NixOS module)
+    instead of matching the text of the `Spawn:` line.
+  - `vm-electron` fails when the window of the app restarted after
+    SIGKILL never appears. The CI logs of the subtest since the wait for
+    the killed window was added (more than 100 runs) show no miss.
+  - The scheduled weekly app-matrix run compares with
+    `tests/apps/expected.json` too. The entries of the Epic Games
+    Launcher and Thunderbird ESR are WARN now, as the weekly run of
+    2026-12-20 showed.
+- **Default.** Unchanged. Nothing new is on: the report and
+  `--show-permissions` lines appear only for apps that set the options.
+- **Security trade-offs.** None. The theming change removes a case where
+  an ephemeral run looked at the real data directory.
+- **What remains.** ONLYOFFICE still fails in the weekly run at a later
+  step: its Qt connects only through xcb, and `wayland-preferred` gives it
+  no X11. Zoom exits before a window after two segfaults. Both are
+  recorded with notes in `expected.json` and
+  [app-matrix-results.md](app-matrix-results.md#the-failures). PPSSPP and
+  OrcaSlicer also do better than recorded, and ProtonUp-Qt fails at a
+  different step; their entries are left to the changes that fixed them.
 
 ## Open questions
 
