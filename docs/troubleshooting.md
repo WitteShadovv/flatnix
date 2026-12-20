@@ -311,7 +311,7 @@ Then come:
    - `=== Not sandboxed ===`: the other packages, each with the reason it
      stays unsandboxed (`excluded`, `builtin-exclude`, `disabled`,
      `flatnixSkip`, `already-wrapped` and others). Packages without a GUI
-     entry are only counted on the last line; `report.json` lists them.
+     entry are only counted, in the group's last line; `report.json` lists them.
 4. The summary sections, each only when it has entries:
    `Host theming`, `CHECK: one app ID for several packages`,
    `Broad filesystem grants kept from Flathub`,

@@ -25,14 +25,18 @@ flatnix serves these lines with its `flatpak` shim, described below.
 
 Only apps with `security.flatnix.apps.<name>.dynamicLauncher = true` can
 call the DynamicLauncher portal. For every other app the D-Bus proxy
-answers `AccessDenied`. Every other portal stays reachable, and so does the
+answers `AccessDenied`. flatnix blocks DynamicLauncher by default as
+defence in depth: with it, an app can add menu entries that run
+`flatpak run` of itself.
+
+Every other portal stays reachable, and so does the DynamicLauncher
 portal's `version` property. That includes interfaces of a host portal
 newer than flatnix: at each launch the launcher allows the
 `org.freedesktop.portal.<X>` interfaces that the host's portal installs
-(`share/dbus-1/interfaces`), except DynamicLauncher and the Flatpak
-portal's own interface, which carries Spawn. flatnix blocks it by default as defence in
-depth: with it, an app can add menu entries that run `flatpak run` of
-itself.
+(`share/dbus-1/interfaces`). Two are never allowed that way:
+DynamicLauncher, and the Flatpak portal's own interface, which carries
+Spawn and follows the app's Spawn access
+([The Spawn portal](configuration.md#the-spawn-portal)).
 
 Apps that add their own menu entries (browsers' "install as app",
 launchers for games or shortcuts) report that the portal refused, and need

@@ -32,9 +32,9 @@ name the report gives:
 
 ```nix
 security.flatnix.apps.someapp.permissions = [
-  "--nofilesystem=home"            # then add back what it needs:
-  "--filesystem=xdg-documents"
-  "--unshare=network"
+  "--nofilesystem=home"            # revoke Flathub's home grant,
+  "--filesystem=xdg-documents"     # add back the folder the app needs,
+  "--unshare=network"              # and take away the network
 ];
 ```
 
@@ -43,7 +43,8 @@ names to revoke.
 
 **Give an unknown app its Flathub permissions.** An app that flatnix does
 not match to Flathub gets the strict profile (no network, no bus names, no
-host files). If it is on Flathub, name its ID:
+host files) under the default `defaultPolicy = "strict"`. If it is on
+Flathub, name its ID:
 
 ```nix
 security.flatnix.apps.myapp.appId = "org.example.MyApp";

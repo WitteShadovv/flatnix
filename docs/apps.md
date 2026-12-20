@@ -954,7 +954,7 @@ full entry.
 A package that nixpak or a similar tool already wraps starts its own
 bubblewrap from its desktop entries. flatnix still sandboxes it, and that
 inner bubblewrap cannot start inside flatnix's sandbox, so the app fails at
-start. The build warns, and the report marks the app with
+start. The wrapper's build prints a warning, and the report marks the app with
 `CHECK: starts another tool's bubblewrap sandbox`. flatnix never leaves
 such a package unsandboxed on its own, because any package could start a
 loose bubblewrap to opt out.
