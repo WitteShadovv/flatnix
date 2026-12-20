@@ -580,7 +580,8 @@ in
               # window, and whether sway maps a new X11 window right after
               # an X client died of SIGKILL is a matter of Xwayland and the
               # compositor, outside the sandbox (sometimes it did not,
-              # although the app had painted the window)
+              # although the app had painted the window); a miss is logged
+              # with a WARNING prefix, so a lasting one shows up in the logs
               mine = xe_window(timeout=30)
               log = xe_log(again_unit)
               machine.log(
@@ -589,7 +590,7 @@ in
               if not mine:
                   tree = json.loads(alice(f"{SWAYMSG} -t get_tree"))
                   allv = [{k: v.get(k) for k in ("pid", "app_id", "shell", "name")} for v in views(tree, [])]
-                  machine.log(f"after restart: no window titled {XE_TITLE}; sway views {allv}")
+                  machine.log(f"WARNING (not a failure): after restart, no window titled {XE_TITLE}; sway views {allv}")
               check(lock, f"the restart after SIGKILL did not get the single-instance lock:\n{log[-4000:]}")
               check(shown, f"the restart after SIGKILL did not show its window:\n{log[-4000:]}")
               check(renewed and again.startswith(hostname + "-"), f"lock after restart: {again!r}, renewed {renewed}")
