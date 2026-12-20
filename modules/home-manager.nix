@@ -272,7 +272,9 @@ let
         reportDir
         "/etc/flatnix"
       ];
-      imperativeRun = if imperativeRunOn then "${reportDir}/wrap.nix" else null;
+      # the file's own store path, not the link in the (user-writable)
+      # data directory
+      imperativeRun = if imperativeRunOn then "${glue.imperativeRunFile}" else null;
     };
   # `flatnix run` (security.flatnix.imperativeRun.enable), standalone only:
   # inside NixOS the system's command and settings serve it

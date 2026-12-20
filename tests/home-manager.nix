@@ -357,7 +357,8 @@ in
       ]
     ) "eval-home-manager-standalone: home.flatnixReport has no cli section";
     # `flatnix run`: off by default; on, the file in the data directory and
-    # its path in the command's configuration
+    # its store path (not the user-writable link) in the command's
+    # configuration
     assert lib.assertMsg (
       !(cfg.xdg.dataFile ? "flatnix/wrap.nix") && !((commandConfigOf cfg) ? imperativeRun)
     ) "eval-home-manager-standalone: flatnix run is set up by default";
@@ -365,8 +366,9 @@ in
       standaloneRun.config.xdg.dataFile ? "flatnix/wrap.nix"
       &&
         (commandConfigOf standaloneRun.config).imperativeRun or null
-        == "/home/alice/.local/share/flatnix/wrap.nix"
-    ) "eval-home-manager-standalone: imperativeRun does not install the file or name it";
+        == builtins.unsafeDiscardStringContext "${standaloneRun.config.xdg.dataFile."flatnix/wrap.nix".source
+        }"
+    ) "eval-home-manager-standalone: imperativeRun does not install the file or name its store path";
     evalCheck "eval-home-manager-standalone" (
       standalone.activationPackage.drvPath + standaloneRun.activationPackage.drvPath
     );

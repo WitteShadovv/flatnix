@@ -6,17 +6,23 @@
 //!
 //! The modules install, with `security.flatnix.imperativeRun.enable`, a Nix
 //! file that holds the configuration's builder and global settings
-//! (lib/imperative-run.nix); the command's configuration names its fixed
+//! (lib/imperative-run.nix); the command's configuration names its store
 //! path (`imperativeRun`). The command
 //!
 //! 1. resolves that path and uses it only if it lies in the store (a file
 //!    planted in the home directory is never evaluated);
-//! 2. evaluates it with `nix eval --impure --json --file <file> flatnixRun`,
-//!    the flake reference, attribute path and app ID passed as `--argstr`
+//! 2. locks the flake reference with `nix flake prefetch --json`, which
+//!    fetches the source and evaluates no Nix code;
+//! 3. evaluates the file in pure mode, as `nix run` evaluates a flake:
+//!    `nix eval --json --file <file> flatnixRun`, the flake reference, the
+//!    locked reference, attribute path and app ID passed as `--argstr`
 //!    values (never spliced into Nix code), which gives the wrapper's
-//!    derivation and the program `nix run` would start;
-//! 3. builds the derivation with `nix build --no-link --print-out-paths`;
-//! 4. runs the program only if the wrapper sandboxes it: the manifest says
+//!    derivation and the program `nix run` would start. Without
+//!    `--impure` the flake's Nix code cannot read files outside the store
+//!    or the environment, and the user's nixpkgs overlays and config.nix
+//!    are not read;
+//! 4. builds the derivation with `nix build --no-link --print-out-paths`;
+//! 5. runs the program only if the wrapper sandboxes it: the manifest says
 //!    the package was wrapped and a sandboxed group holds the program, and
 //!    `bin/<program>` resolves into the wrapper itself (not into the
 //!    original package). Otherwise it refuses: it never runs a program
@@ -122,8 +128,9 @@ pub struct Target {
 }
 
 /// Split `installable` at its first `#`. A flake reference that is a local
-/// path (it starts with `/`, `.` or `~`) becomes absolute: `getFlake`
-/// takes no relative path. Raw store paths, `^outputs` and other installable
+/// path (it starts with `/`, `.` or `~`) becomes absolute, so that the
+/// notice names it; URL-style references (`path:./x`, `git+file:.`) are
+/// resolved by `nix flake prefetch`. Raw store paths, `^outputs` and other installable
 /// forms of `nix run` are refused.
 pub fn split_installable(installable: &str, cwd: &Path, home: Option<&Path>) -> Result<Target, Error> {
     let (r, attr) = match installable.split_once('#') {
@@ -232,13 +239,41 @@ pub fn wrap_file(
 /// relying on the user's nix.conf.
 const NIX_FEATURES: [&str; 2] = ["--extra-experimental-features", "nix-command flakes"];
 
-/// The `nix eval` command line (after the program name).
-pub fn eval_argv(file: &str, t: &Target, app_id: Option<&str>) -> Vec<String> {
+/// The `nix flake prefetch` command line that locks `flake_ref`.
+pub fn prefetch_argv(flake_ref: &str) -> Vec<String> {
+    let mut v: Vec<String> = NIX_FEATURES.iter().map(|s| s.to_string()).collect();
+    v.extend(["flake", "prefetch", "--json", flake_ref].iter().map(|s| s.to_string()));
+    v
+}
+
+/// Check what `nix flake prefetch --json` printed (an object with the
+/// source's `hash`, its `storePath` and the `locked` reference) and return
+/// it as compact JSON for lib/imperative-run.nix.
+pub fn parse_prefetched(json: &str, store_dir: &str) -> Result<String, Error> {
+    let bad = |why: &str| Error {
+        code: 1,
+        msg: format!("flatnix run: unexpected output of nix flake prefetch: {}", why),
+    };
+    let v: Value = serde_json::from_str(json.trim()).map_err(|e| bad(&e.to_string()))?;
+    if !v["hash"].as_str().is_some_and(|h| !h.is_empty()) {
+        return Err(bad("no hash"));
+    }
+    if !v["locked"].is_object() || !v["locked"]["type"].is_string() {
+        return Err(bad("no locked reference"));
+    }
+    if !v["storePath"].as_str().is_some_and(|p| in_store_dir(store_dir, p)) {
+        return Err(bad("no store path"));
+    }
+    Ok(v.to_string())
+}
+
+/// The `nix eval` command line (after the program name). Pure evaluation:
+/// no `--impure`.
+pub fn eval_argv(file: &str, t: &Target, locked: &str, app_id: Option<&str>) -> Vec<String> {
     let mut v: Vec<String> = NIX_FEATURES.iter().map(|s| s.to_string()).collect();
     v.extend(
         [
             "eval",
-            "--impure",
             "--json",
             "--file",
             file,
@@ -246,6 +281,9 @@ pub fn eval_argv(file: &str, t: &Target, app_id: Option<&str>) -> Vec<String> {
             "--argstr",
             "flakeRef",
             &t.flake_ref,
+            "--argstr",
+            "locked",
+            locked,
             "--argstr",
             "attrPath",
             &t.attr_path,
@@ -524,14 +562,37 @@ mod tests {
             flake_ref: "path:/tmp/a\"; builtins.abort \"x".into(),
             attr_path: "${x}".into(),
         };
-        let v = eval_argv("/nix/store/w-wrap.nix", &t, Some("org.example.App"));
+        let v = eval_argv("/nix/store/w-wrap.nix", &t, "{\"x\":1}", Some("org.example.App"));
         let i = v.iter().position(|s| s == "flakeRef").unwrap();
         assert_eq!(v[i - 1], "--argstr");
         assert_eq!(v[i + 1], t.flake_ref);
-        assert!(v.contains(&"--impure".to_string()));
+        let i = v.iter().position(|s| s == "locked").unwrap();
+        assert_eq!((v[i - 1].as_str(), v[i + 1].as_str()), ("--argstr", "{\"x\":1}"));
+        // pure evaluation, as `nix run`: the flake's code cannot read the
+        // home directory or the environment
+        assert!(!v.iter().any(|s| s == "--impure"));
+        assert_eq!(
+            prefetch_argv(&t.flake_ref)[2..],
+            ["flake", "prefetch", "--json", t.flake_ref.as_str()]
+        );
         assert_eq!(v[v.len() - 1], "org.example.App");
         assert!(!v.iter().any(|s| s == "--expr"));
         assert_eq!(build_argv("/nix/store/a.drv").last().unwrap(), "/nix/store/a.drv^*");
+    }
+
+    #[test]
+    fn prefetch_output() {
+        let ok = r#"{"hash":"sha256-x","locked":{"type":"path","path":"/p"},"storePath":"/nix/store/abc-source"}"#;
+        let v: Value = serde_json::from_str(&parse_prefetched(ok, "/nix/store").unwrap()).unwrap();
+        assert_eq!(v["locked"]["path"], "/p");
+        for bad in [
+            "not json",
+            r#"{"locked":{"type":"path"},"storePath":"/nix/store/abc-source"}"#,
+            r#"{"hash":"sha256-x","storePath":"/nix/store/abc-source"}"#,
+            r#"{"hash":"sha256-x","locked":{"type":"path"},"storePath":"/tmp/abc"}"#,
+        ] {
+            assert!(parse_prefetched(bad, "/nix/store").is_err(), "{}", bad);
+        }
     }
 
     #[test]

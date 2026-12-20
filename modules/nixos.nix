@@ -93,7 +93,8 @@ let
     launcher = cfg.package;
     indexes = [ "/etc/flatnix/apps.json" ];
     reportDirs = [ "/etc/flatnix" ];
-    imperativeRun = if imperativeRunOn then "/etc/flatnix/wrap.nix" else null;
+    # the file's own store path, not the /etc link: no indirection
+    imperativeRun = if imperativeRunOn then "${glue.imperativeRunFile}" else null;
   };
   # `flatnix run` (security.flatnix.imperativeRun.enable)
   imperativeRunOn = cfg.enable && cfg.imperativeRun.enable;

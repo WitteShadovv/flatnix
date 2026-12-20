@@ -3,7 +3,7 @@
 // `flatnix run` (docs/security-tradeoffs/05-what-stays-unsandboxed.md 5.7)
 // against a fake `nix` and a fake store in a test directory: the values go
 // to nix as --argstr arguments, only the configured file in the store is
-// evaluated, and only a program the wrapper sandboxes is run. Nothing of
+// evaluated (in pure mode, after the reference is locked), and only a program the wrapper sandboxes is run. Nothing of
 // the machine running the tests is read and no real nix is started; the
 // "programs" are shell scripts in the test directory.
 
@@ -51,6 +51,7 @@ impl Env {
             &format!(
                 "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done >> {log}\nprintf -- '---\\n' >> {log}\n\
                  case \"$3\" in\n\
+                 flake) printf '%s\\n' '{{\"hash\":\"sha256-h\",\"locked\":{{\"type\":\"path\",\"path\":\"/f\"}},\"storePath\":\"{store}/ffff-source\"}}' ;;\n\
                  eval) printf '%s\\n' '{{\"drvPath\":\"{store}/dddd-x-1.drv\",\"program\":\"x\",\"attribute\":\"packages.x86_64-linux.default\"}}' ;;\n\
                  build) printf '%s\\n' {out} ;;\n\
                  *) exit 9 ;;\nesac\n",
@@ -139,16 +140,22 @@ fn runs_the_sandboxed_program_with_its_arguments() {
     assert!(stderr(&o).contains("sandboxed as org.flatnix.run.x"), "{}", stderr(&o));
     let log = e.nix_log();
     let calls: Vec<&str> = log.split("---\n").filter(|c| !c.is_empty()).collect();
-    assert_eq!(calls.len(), 2, "{}", log);
-    let eval: Vec<&str> = calls[0].lines().collect();
+    assert_eq!(calls.len(), 3, "{}", log);
+    let flake = e.path("flake");
+    let prefetch: Vec<&str> = calls[0].lines().collect();
+    assert_eq!(prefetch[2..], ["flake", "prefetch", "--json", flake.to_str().unwrap()]);
+    let eval: Vec<&str> = calls[1].lines().collect();
+    let locked = format!(
+        r#"{{"hash":"sha256-h","locked":{{"path":"/f","type":"path"}},"storePath":"{}/ffff-source"}}"#,
+        e.store.display()
+    );
     // the store file, not the link; values only as --argstr
     let file = e.store.join("aaaa-flatnix-wrap.nix");
-    let flake = e.path("flake");
+    // pure evaluation (no --impure), as `nix run`
     let expect = [
         "--extra-experimental-features",
         "nix-command flakes",
         "eval",
-        "--impure",
         "--json",
         "--file",
         file.to_str().unwrap(),
@@ -157,6 +164,9 @@ fn runs_the_sandboxed_program_with_its_arguments() {
         "flakeRef",
         flake.to_str().unwrap(),
         "--argstr",
+        "locked",
+        locked.as_str(),
+        "--argstr",
         "attrPath",
         "x",
         "--argstr",
@@ -164,7 +174,7 @@ fn runs_the_sandboxed_program_with_its_arguments() {
         "org.example.App",
     ];
     assert_eq!(eval, expect);
-    let build: Vec<&str> = calls[1].lines().collect();
+    let build: Vec<&str> = calls[2].lines().collect();
     let drv = format!("{}/dddd-x-1.drv^*", e.store.display());
     assert_eq!(build[2..], ["build", "--no-link", "--print-out-paths", drv.as_str()]);
 }

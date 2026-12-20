@@ -53,8 +53,10 @@ in
   # `flatpak` shim) and the reports in `reportDirs` (directories with
   # report.txt and report.json). All are fixed paths, never store paths
   # of the configuration's packages: the command is one of those packages.
-  # `imperativeRun`: the fixed path of the file `flatnix run` evaluates
+  # `imperativeRun`: the store path of the file `flatnix run` evaluates
   # (modules/wrap.nix imperativeRunFile), or null: `flatnix run` is off.
+  # It depends on the global settings only, never on the packages, so the
+  # command may refer to it.
   command =
     {
       launcher,

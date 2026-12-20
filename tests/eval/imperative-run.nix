@@ -3,8 +3,8 @@
 # eval-imperative-run: `flatnix run` (security.flatnix.imperativeRun,
 # docs/security-tradeoffs/05-what-stays-unsandboxed.md 5.7). Off by default:
 # no /etc/flatnix/wrap.nix, no `imperativeRun` in the command's
-# configuration and nothing new in a wrapper's spec. On: the file and the
-# configuration entry exist, and lib.wrapImperative applies only the global
+# configuration and nothing new in a wrapper's spec. On: the file exists and
+# the configuration names its store path, and lib.wrapImperative applies only the global
 # settings (never `apps` entries, excludes or a policy of the settings),
 # forces wrapping and marks the spec, so the builder takes no identity from
 # the package (lib/tests/test_mkprofile.py ImperativeRun). Imported by
@@ -34,7 +34,7 @@ let
     lib.findFirst (
       p: lib.hasPrefix "flatnix-command-" (p.name or "")
     ) (throw "eval-imperative-run: no flatnix command") sys.config.environment.systemPackages;
-  configOf = sys: builtins.fromJSON (commandOf sys).config;
+  configOf = sys: builtins.fromJSON (builtins.unsafeDiscardStringContext (commandOf sys).config);
 
   flatnixLib = import ../../lib { inherit pkgs; };
   specOf = args: (flatnixLib.wrapImperative ({ package = pkgs.swayimg; } // args)).flatnixSpec;
@@ -64,9 +64,9 @@ in
     assert lib.assertMsg (
       !((etc offMain) ? "flatnix/wrap.nix")
     ) "eval-imperative-run: /etc/flatnix/wrap.nix without security.flatnix.enable";
-    assert lib.assertMsg (
-      (configOf on).imperativeRun or null == "/etc/flatnix/wrap.nix"
-    ) "eval-imperative-run: the command does not name /etc/flatnix/wrap.nix: ${json (configOf on)}";
+    assert lib.assertMsg
+      ((configOf on).imperativeRun or null == builtins.unsafeDiscardStringContext "${wrapFile}")
+      "eval-imperative-run: the command does not name the store path of wrap.nix: ${json (configOf on)}";
     assert lib.assertMsg (
       !(regular ? imperativeRun) && !regular.force
     ) "eval-imperative-run: an installed wrapper's spec changed";

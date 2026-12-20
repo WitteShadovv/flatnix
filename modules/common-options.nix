@@ -1891,7 +1891,7 @@ in
               "`$XDG_DATA_HOME/flatnix/wrap.nix`, standalone only: inside NixOS the system's setting serves `flatnix run`"
           }) that refers to the nixpkgs source this configuration is built
           with, so the closure grows by that source. Evaluating the flake
-          runs its Nix code, as `nix run` does
+          runs its Nix code in pure mode, as `nix run` does
           (docs/security-tradeoffs/05-what-stays-unsandboxed.md 5.7).
         '';
       }

@@ -5,24 +5,80 @@
 #
 # The modules write a file (modules/wrap.nix imperativeRunFile) that applies
 # this function to the configuration's settings (store paths and the global
-# options, as JSON). `flatnix run` evaluates that file with
+# options, as JSON). `flatnix run` first locks the flake reference with
+# `nix flake prefetch --json` and then evaluates that file in pure mode:
 #
-#   nix eval --impure --json --file <file> flatnixRun --argstr flakeRef <ref> \
-#     --argstr attrPath <path> --argstr appId <id>
+#   nix eval --json --file <file> flatnixRun --argstr flakeRef <ref> \
+#     --argstr locked <prefetch JSON> --argstr attrPath <path> \
+#     --argstr appId <id>
 #
-# (every value an --argstr, never spliced into Nix code) and builds the
-# derivation it returns. Evaluating the flake runs its Nix code, as
-# `nix run` does; flatnix does not sandbox evaluation.
+# (every value an --argstr, never spliced into Nix code; no --impure) and
+# builds the derivation it returns. Evaluating the flake runs its Nix code
+# as `nix run` does, in the same pure mode: it cannot read files outside
+# the store or the environment, and nothing from the user's home
+# directory (nixpkgs overlays or config.nix) reaches the builder.
 settings:
 {
   flakeRef,
+  locked,
   attrPath ? "",
   appId ? "",
 }:
 let
-  sp = builtins.storePath;
+  # A store path of the settings as a string with its context: the settings
+  # file is read without context (fromJSON refuses it), and pure evaluation
+  # allows neither builtins.storePath nor plain absolute paths. Every path
+  # is in the closure of the generated file, so it is in the store.
+  sp =
+    p:
+    builtins.appendContext p {
+      ${p} = {
+        path = true;
+      };
+    };
+  # A tool path (`/nix/store/<hash>-<name>/bin/x`) with the context of its
+  # store path, so that the wrapper refers to it; paths outside the store
+  # (tools.nixStore defaults to /run/current-system/...) stay as they are.
+  storeRoot =
+    s:
+    let
+      m = builtins.match "(${builtins.storeDir}/[^/]+).*" s;
+    in
+    if m == null then null else builtins.head m;
+  withContext =
+    s:
+    let
+      r = storeRoot s;
+    in
+    if r == null then
+      s
+    else
+      builtins.appendContext s {
+        ${r} = {
+          path = true;
+        };
+      };
   inherit (settings) system;
-  pkgs = import (sp settings.nixpkgs) { localSystem = { inherit system; }; };
+  # Only to build the wrapper (runCommand, the builder's helpers): no user
+  # configuration or overlays, which pure mode would not read anyway.
+  basePkgs = import (sp settings.nixpkgs) {
+    localSystem = { inherit system; };
+    config = { };
+    overlays = [ ];
+  };
+  # The tools the sandbox is made of are the configuration's own (the same
+  # store paths as its installed wrappers use), not rebuilt here.
+  host = builtins.mapAttrs (_: sp) (builtins.removeAttrs settings.hostTools [ "runtimeShell" ]);
+  pkgs = basePkgs // {
+    inherit (host)
+      bash
+      coreutils
+      bubblewrap
+      ;
+    flatpak-xdg-utils = host.xdgUtils;
+    xdg-dbus-proxy = host.xdgDbusProxy;
+    runtimeShell = withContext settings.hostTools.runtimeShell;
+  };
   inherit (pkgs) lib;
   flatnix = import ./default.nix {
     inherit pkgs;
@@ -33,7 +89,20 @@ let
     zypak = sp settings.packages.zypak;
   };
 
-  flake = builtins.getFlake flakeRef;
+  # The reference `nix flake prefetch` locked: the same source, by its
+  # hash, so pure evaluation accepts it (a dirty Git tree included).
+  prefetched = builtins.fromJSON locked;
+  lockedRef = builtins.flakeRefToString (
+    builtins.removeAttrs prefetched.locked [
+      "__final"
+      "dirtyRev"
+      "dirtyShortRev"
+    ]
+    // {
+      narHash = prefetched.hash;
+    }
+  );
+  flake = builtins.getFlake lockedRef;
   # The attribute paths `nix run` tries for a package (no `apps` outputs:
   # an app is a program path, not a package flatnix can wrap). Attribute
   # names are split at dots; quoted names with dots are not supported.
@@ -85,7 +154,9 @@ let
   wrapped = flatnix.wrapImperative {
     inherit package;
     appId = if appId == "" then null else appId;
-    settings = settings.wrap;
+    settings = settings.wrap // {
+      tools = builtins.mapAttrs (_: withContext) (settings.wrap.tools or { });
+    };
   };
 in
 {

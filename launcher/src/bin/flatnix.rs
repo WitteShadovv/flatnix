@@ -62,7 +62,7 @@ const HELP_EXTRA: &str = "
            the app ID (a Flathub entry's permissions with it). It refuses
            to run a program the wrapper does not sandbox. Off unless
            security.flatnix.imperativeRun.enable is set. Evaluating the
-           flake runs its Nix code, as `nix run` does.
+           flake runs its Nix code in pure mode, as `nix run` does.
            --print-wrapper: print the sandboxed program's path, do not run it
 
 exit status: 0 on success, 1 when an app or report is not found, `check`
@@ -147,7 +147,12 @@ fn nix(argv: &[String]) -> Result<String, Error> {
             code: 1,
             msg: format!(
                 "flatnix run: nix {} failed ({})",
-                argv.get(2).map_or("", |s| s.as_str()),
+                argv.iter()
+                    .skip(2)
+                    .take_while(|a| !a.starts_with('-'))
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" "),
                 out.status
             ),
         });
@@ -187,7 +192,9 @@ fn run_imperative(cfg: &CommandConfig, rest: &[OsString]) -> ! {
             if target.attr_path.is_empty() { "" } else { "#" },
             target.attr_path
         );
-        let out = nix(&imperative::eval_argv(&file, &target, req.app_id.as_deref()))?;
+        let prefetched = nix(&imperative::prefetch_argv(&target.flake_ref))?;
+        let locked = imperative::parse_prefetched(&prefetched, &cfg.store_dir)?;
+        let out = nix(&imperative::eval_argv(&file, &target, &locked, req.app_id.as_deref()))?;
         let ev = imperative::parse_evaluated(&out, &cfg.store_dir)?;
         let built = nix(&imperative::build_argv(&ev.drv_path))?;
         let outs = imperative::parse_out_paths(&built, &cfg.store_dir)?;
