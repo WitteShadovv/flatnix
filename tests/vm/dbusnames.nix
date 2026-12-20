@@ -271,7 +271,7 @@ in
               status, _ = machine.execute(f"timeout 30 sh -c {shlex.quote(wait)}")
               check(status == 0, "no refused RequestName in the proxy log")
               # the launcher would have sent it by now; give it a few seconds
-              machine.sleep(5)
+              machine.sleep(5)  # sleep-ok: an absence check, nothing to wait on
               check(len(notifications()) == 3, f"notifications with FLATNIX_LOG_DBUS: {notifications()[3:]}")
     '';
 }
