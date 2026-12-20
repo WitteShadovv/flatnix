@@ -358,21 +358,18 @@ let
   # The short names of meta.sourceProvenance (lib.sourceTypes: fromSource,
   # binaryNativeCode, binaryBytecode, binaryFirmware), or null when the
   # package does not set it. Metadata of the package's maintainers, not
-  # verified (docs/security-tradeoffs.md 4.13); a value that is not a
-  # source type is kept as an empty string, which the report counts as
-  # unknown.
+  # verified (docs/security-tradeoffs.md 4.13). The package controls this
+  # text and nixpkgs only checks its type with config.checkMeta, so only
+  # the names of lib.sourceTypes are kept: anything else becomes an empty
+  # string, which the report counts as unknown, and never reaches the
+  # report or the permissions diff as text.
   sourceProvenanceOf =
     p:
     let
       v = p.meta.sourceProvenance or null;
-      name =
-        t:
-        if builtins.isAttrs t then
-          (if builtins.isString (t.shortName or null) then t.shortName else "")
-        else if builtins.isString t then
-          t
-        else
-          "";
+      known = builtins.attrNames lib.sourceTypes;
+      raw = t: if builtins.isAttrs t then t.shortName or null else t;
+      name = t: if builtins.elem (raw t) known then raw t else "";
     in
     if v == null then null else map name (lib.toList v);
 

@@ -340,7 +340,8 @@ zypak and FHS mode add.
                                        // of another member package); report NOTE for a binary app with a
                                        // broad or host grant (security-tradeoffs.md 4.13)
       "sourceProvenance": null,        // the package's meta.sourceProvenance short names, e.g.
-                                       // ["binaryNativeCode"]; null: not set
+                                       // ["binaryNativeCode"]; a value that is not a lib.sourceTypes
+                                       // name is recorded as ""; null: not set
       "multiarch": null,               // multiarch seccomp filter on: {"from": [layers that granted it]}, e.g.
                                        // ["flathub:com.valvesoftware.Steam", "nix-fhs:multiarch"]; no socket-family
                                        // filtering (report CHECK, docs/security-tradeoffs.md 1.3); null: off

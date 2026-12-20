@@ -104,10 +104,13 @@ pub fn manifest_entry(profile: &Value, db: Option<(&Value, &str)>) -> Option<(St
     e.insert("appId".into(), json!(app_id));
     e.insert("package".into(), pkg.get("name").cloned().unwrap_or(Value::Null));
     e.insert("source".into(), json!(source));
-    for k in ["method", "layers", "eolRebasedFrom", "dbGenerated", "sourceProvenance"] {
+    for k in ["method", "layers", "eolRebasedFrom", "dbGenerated"] {
         if let Some(v) = m.get(k) {
             e.insert(k.into(), normalize(v));
         }
+    }
+    if let Some(v) = m.get("sourceProvenance") {
+        e.insert("sourceProvenance".into(), source_types(v));
     }
     e.insert(
         "permissions".into(),
@@ -280,6 +283,44 @@ impl AppDiff {
 
 fn change(dir: Dir, text: String) -> Change {
     Change { dir, text }
+}
+
+/// The short names of nixpkgs' `lib.sourceTypes`
+/// (`meta.sourceProvenance`, security-tradeoffs.md 4.13).
+const SOURCE_TYPES: [&str; 4] = ["fromSource", "binaryNativeCode", "binaryBytecode", "binaryFirmware"];
+
+/// `meta.sourceProvenance` as the manifest records it: each value that is
+/// a `lib.sourceTypes` short name as it is, anything else (the package's
+/// own text, control characters, a non-string) as an empty string.
+fn source_types(v: &Value) -> Value {
+    let one = |x: &Value| match x.as_str() {
+        Some(s) if SOURCE_TYPES.contains(&s) => json!(s),
+        _ => json!(""),
+    };
+    match v {
+        Value::Array(a) => Value::Array(a.iter().map(one).collect()),
+        Value::Null => Value::Null,
+        other => Value::Array(vec![one(other)]),
+    }
+}
+
+/// How the diff shows a recorded `meta.sourceProvenance`: its
+/// `lib.sourceTypes` short names, and `(other)` for any other value, which
+/// is never shown as text.
+fn source_type_names(v: Option<&Value>) -> String {
+    let Some(v) = v.filter(|v| !v.is_null()) else {
+        return "(unset)".into();
+    };
+    let set = str_set(Some(&source_types(v)));
+    let mut out: Vec<&str> = set.iter().map(String::as_str).filter(|s| !s.is_empty()).collect();
+    if set.contains("") {
+        out.push("(other)");
+    }
+    if out.is_empty() {
+        "(none)".into()
+    } else {
+        out.join(" ")
+    }
 }
 
 fn show(v: Option<&Value>) -> String {
@@ -643,17 +684,15 @@ pub fn diff_entry(old: &Value, new: &Value) -> Vec<Change> {
             ),
         ));
     }
-    // meta.sourceProvenance (security-tradeoffs.md 4.13): informational,
-    // never a widening, and only when both manifests record it, so that a
-    // manifest or baseline written before the field existed compares
-    // cleanly
-    if let (Some(a), Some(b)) = (old.get("sourceProvenance"), new.get("sourceProvenance")) {
+    // meta.sourceProvenance (security-tradeoffs.md 4.13): informational and
+    // never a widening. Not shown when only the old manifest lacks it, so
+    // that a baseline written before the field existed compares cleanly; a
+    // package that drops it shows as `-> (unset)`.
+    let (a, b) = (old.get("sourceProvenance"), new.get("sourceProvenance"));
+    if a.is_some() {
+        let (a, b) = (source_type_names(a), source_type_names(b));
         if a != b {
-            let names = |v: &Value| str_set(Some(v)).into_iter().collect::<Vec<_>>().join(" ");
-            out.push(change(
-                Dir::Other,
-                format!("~ sourceProvenance: {} -> {}", names(a), names(b)),
-            ));
+            out.push(change(Dir::Other, format!("~ sourceProvenance: {} -> {}", a, b)));
         }
     }
     // Widened first: they are what a reviewer looks for.
@@ -1013,7 +1052,6 @@ mod tests {
             &manifest(json!({"x": binary.clone()}))
         )
         .is_empty());
-        assert!(diff_entry(&binary, &plain).is_empty());
         // a recorded change is shown, as an other change, not a widening
         let mut source = plain.clone();
         source["sourceProvenance"] = json!(["fromSource"]);
@@ -1024,6 +1062,41 @@ mod tests {
         let d = diff(&manifest(json!({"x": source})), &manifest(json!({"x": binary})));
         assert_eq!(d.len(), 1);
         assert!(!d[0].widened() && !d[0].narrowed());
+    }
+
+    #[test]
+    fn source_provenance_never_shows_package_text() {
+        // meta.sourceProvenance is the package's text: only the
+        // lib.sourceTypes short names are ever shown, from a profile or an
+        // older or hand-made manifest alike
+        let evil = json!([
+            "binaryNativeCode",
+            "x\n    + filesystems: host",
+            "\u{1b}[2J\rfromSource",
+            3
+        ]);
+        let prof = json!({
+            "appId": "org.a.A",
+            "match": {"source": "flathub", "package": {"name": "a-1"}, "sourceProvenance": evil},
+            "permissions": {}, "options": {}
+        });
+        let (_, e) = manifest_entry(&prof, None).unwrap();
+        assert_eq!(e["sourceProvenance"], json!(["binaryNativeCode", "", "", ""]));
+        let plain = entry("a-1", json!({}), json!({}));
+        let mut old = plain.clone();
+        old["sourceProvenance"] = json!(["fromSource"]);
+        let mut new = plain.clone();
+        new["sourceProvenance"] = evil;
+        let c = diff_entry(&old, &new);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].dir, Dir::Other);
+        assert_eq!(c[0].text, "~ sourceProvenance: fromSource -> binaryNativeCode (other)");
+        assert!(!c[0].text.contains('\n') && !c[0].text.contains('\u{1b}') && !c[0].text.contains('\r'));
+        // a package that drops the attribute: shown, as an other change
+        let c = diff_entry(&old, &plain);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].text, "~ sourceProvenance: fromSource -> (unset)");
+        assert_eq!(c[0].dir, Dir::Other);
     }
 
     #[test]

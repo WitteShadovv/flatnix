@@ -4813,6 +4813,40 @@ class SourceProvenance(unittest.TestCase):
 
         self.assertTrue(any("provenance=binary" in x for x in REPORT_LEGEND))
 
+    # Package metadata the package controls: nixpkgs only checks the type of
+    # meta.sourceProvenance with config.checkMeta, so any string can reach
+    # the spec, or an older manifest. Only the lib.sourceTypes short names
+    # are kept; text that is not one never reaches the report (a forged
+    # app line or CHECK, terminal control characters).
+    EVIL = ["binaryNativeCode", "x\n    CHECK: fake", "\x1b[2J\rfromSource", 3]
+
+    def test_spec_values_filtered(self):
+        p, g = DisplayPolicyLayer.plan(self)
+        p.pkg["sourceProvenance"] = list(self.EVIL)
+        self.assertEqual(p.group_source_provenance(g), ["binaryNativeCode", "", "", ""])
+        p.pkg["sourceProvenance"] = ["fromSource", "fromSource\n"]
+        self.assertEqual(p.group_source_provenance(g), ["fromSource", ""])
+        from flatnix_mkprofile.wrap import source_provenance
+
+        self.assertEqual(source_provenance(p.group_source_provenance(g)), "unknown")
+
+    def test_report_never_prints_package_text(self):
+        # an older or hand-made manifest with unfiltered values
+        out = self.lines(
+            broadGrants=["home"],
+            provenance="binary\n    CHECK: grant --filesystem=host",
+            sourceProvenance=self.EVIL,
+        )
+        self.assertNotIn("CHECK: fake", out)
+        self.assertNotIn("CHECK: grant", out)
+        self.assertNotIn("\x1b", out)
+        self.assertNotIn("\r", out)
+        self.assertIn("provenance=unknown", out)
+        out = self.lines(broadGrants=["home"], provenance="binary", sourceProvenance=self.EVIL)
+        self.assertIn(self.NOTE, out)
+        self.assertNotIn("CHECK: fake", out)
+        self.assertNotIn("\x1b", out)
+
 
 class HostGrants(unittest.TestCase):
     """build_permissions: grants of host or host-root that survive every

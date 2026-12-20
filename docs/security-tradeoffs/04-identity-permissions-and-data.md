@@ -819,7 +819,12 @@ the fields of each entry.
   the attribute at all; they show `unknown`, which does not mean "from
   source" and does not mean "binary". A package that lists several types,
   one of them binary, shows `binary`. A value that is not a source type
-  makes the result `unknown`. Only the wrapped package's own `meta` is
+  makes the result `unknown`. The package controls the attribute, and
+  nixpkgs only checks its type when `config.checkMeta` is set, so the
+  builder keeps only the four `lib.sourceTypes` names and records any
+  other value as an empty string: the package's own text never reaches
+  the report, the profile or `flatnix-permissions-diff`, where it could
+  pose as a report line or a `CHECK`. Only the wrapped package's own `meta` is
   read: an app of another package inside an aggregate (a `buildEnv`, a
   `symlinkJoin`) shows `unknown`, because the builder does not see that
   package's `meta`. The attribute changes nothing in the sandbox; it is
@@ -827,9 +832,10 @@ the fields of each entry.
 - **Default.** On as report information, since it only adds a column and
   a `NOTE`. There is no build check for binary apps. `unknown` is shown as
   it is, not hidden. `flatnix-permissions-diff` never counts a change of
-  the field as a widening, and it compares a manifest or a baseline
-  without the field (written by an older flatnix) as before, so the first
-  update after this does not flag every app.
+  the field as a widening, and it compares a baseline without the field
+  (written by an older flatnix) as before, so the first update after this
+  does not flag every app; a package that drops the attribute shows as
+  `-> (unset)`.
 - **Who is affected.** Everyone who reads the report: one more column on
   each app line, and a `NOTE` for binary apps with broad grants.
 - **How to decide.** For an app with the `NOTE`, ask whether it needs the
@@ -850,4 +856,7 @@ the fields of each entry.
   values, a `fromSource` package and one without the attribute do not get
   it); `launcher/src/permdiff.rs`
   `source_provenance_is_never_a_widening` (an old manifest without the
-  field compares cleanly).
+  field compares cleanly) and `source_provenance_never_shows_package_text`;
+  the `lib-tests` check `source-provenance` and `SourceProvenance` in
+  `test_mkprofile.py` also feed in values with a newline, an escape
+  character and a bogus `shortName`.

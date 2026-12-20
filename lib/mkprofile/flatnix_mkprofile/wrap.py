@@ -525,6 +525,19 @@ def broad_grant_ack(grant):
 # lib.sourceTypes that are not built from source (meta.sourceProvenance;
 # docs/security-tradeoffs.md 4.13)
 BINARY_SOURCE_TYPES = ("binaryNativeCode", "binaryBytecode", "binaryFirmware")
+# every lib.sourceTypes short name; any other value is the package's own
+# text and is never shown
+SOURCE_TYPES = ("fromSource",) + BINARY_SOURCE_TYPES
+
+
+def source_types(values):
+    """meta.sourceProvenance values as the builder records them: each value
+    that is a lib.sourceTypes short name as it is, anything else (package
+    text, control characters, a non-string) as an empty string, which
+    counts as unknown. None stays None."""
+    if not isinstance(values, list):
+        return None
+    return [v if isinstance(v, str) and v in SOURCE_TYPES else "" for v in values]
 
 
 def source_provenance(values):
@@ -5088,8 +5101,7 @@ class Plan:
         package, whose meta the builder does not see."""
         if SELF not in g.owners:
             return None
-        src = self.pkg.get("sourceProvenance")
-        return list(src) if isinstance(src, list) else None
+        return source_types(self.pkg.get("sourceProvenance"))
 
     def eol_notice(self, g):
         """The group's end-of-life data in the Flathub DB (docs/updates.md 3):
@@ -5115,6 +5127,7 @@ class Plan:
     def manifest(self):
         groups = []
         for g in self.groups:
+            src_prov = self.group_source_provenance(g)
             d = {
                 "appId": g.app_id,
                 "method": g.res["method"] if g.res else None,
@@ -5160,10 +5173,8 @@ class Plan:
                 ),
                 # meta.sourceProvenance and how the report shows it
                 # (security-tradeoffs.md 4.13): source, binary or unknown
-                "sourceProvenance": self.group_source_provenance(g) if g.owners else None,
-                "provenance": source_provenance(self.group_source_provenance(g))
-                if g.owners
-                else "unknown",
+                "sourceProvenance": src_prov,
+                "provenance": source_provenance(src_prov),
                 "broadGrants": list(g.broad_grants),
                 # host/host-root grants from any layer (report CHECK: not
                 # meaningfully sandboxed)

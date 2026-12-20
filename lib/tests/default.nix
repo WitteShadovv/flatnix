@@ -4302,6 +4302,32 @@ let
       assert bin.drvPath == te.drvPath;
       assert wBin.flatnixSpec.package.sourceProvenance == [ "binaryNativeCode" ];
       assert !(wTe.flatnixSpec.package ? sourceProvenance);
+      # one source type, not in a list
+      assert
+        (fl.mkWrapFn { } (mark lib.sourceTypes.fromSource)).flatnixSpec.package.sourceProvenance == [
+          "fromSource"
+        ];
+      # meta is the package's: without config.checkMeta any value reaches
+      # the wrapper, and only the lib.sourceTypes short names are kept, so
+      # package text never reaches the report or the permissions diff
+      assert
+        (fl.mkWrapFn { } (mark [
+          lib.sourceTypes.binaryNativeCode
+          "x\n    CHECK: fake"
+          (builtins.fromJSON ''"\u001b[2J"'')
+          { shortName = "fromSource\r"; }
+          { }
+          3
+          "fromSource"
+        ])).flatnixSpec.package.sourceProvenance == [
+          "binaryNativeCode"
+          ""
+          ""
+          ""
+          ""
+          ""
+          "fromSource"
+        ];
       pkgs.runCommand "flatnix-lib-source-provenance" { nativeBuildInputs = [ pkgs.jq ]; } ''
         jq -e '.match.sourceProvenance == ["binaryNativeCode"]' ${wBin}/${profile}
         jq -e '.match | has("sourceProvenance") | not' ${wTe}/${profile}
@@ -5051,7 +5077,7 @@ let
         grep -q "org.flatnix.fake-xdgwin .*CHECK: unknown app sandboxed with the strict profile (no network, no bus names, no host files): grant permissions with apps.fake-xdgwin.permissions or exclude it$" ${entries r}
         # an apps.* entry acknowledges it
         (! grep "org.flatnix.fake-catalog .*CHECK: unknown app" ${entries r})
-        grep -q "org.gnome.Calculator .*method=metainfo .*source=flathub .*launcher: Exec starts gnome-calculator" ${entries r}
+        grep -q "org.gnome.Calculator .*method=metainfo .*source=flathub provenance=unknown launcher: Exec starts gnome-calculator" ${entries r}
         grep -q "^    launcher entries glue-launcher.desktop stay UNSANDBOXED (user-launcher): .*Exec: flatnix-test-glue %U; entry of security.flatnix.userLaunchers" ${entries r}
         grep -q "^    CHECK: launcher entries glue-app-launcher.desktop stay UNSANDBOXED (user-launcher): .*by store path (UNSANDBOXED)" ${entries r}
         # left alone on package-level facts (not the configuration's): CHECK

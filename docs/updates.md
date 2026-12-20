@@ -151,9 +151,10 @@ The rules:
   `systemdScope`), other CLI sandbox settings (the shell, the project
   mode) or the base layer changed. A change of `meta.sourceProvenance`
   (`~ sourceProvenance: fromSource -> binaryNativeCode`) is also only a
-  change, never a widening, and it is shown only when both manifests record
-  the field: a manifest or baseline written by an older flatnix, which has
-  no such field, compares as before.
+  change, never a widening. A baseline written by an older flatnix, which
+  has no such field, compares as before; a package that drops the
+  attribute shows `~ sourceProvenance: fromSource -> (unset)`. Only the
+  `lib.sourceTypes` names are shown; any other value shows as `(other)`.
 
 Apps that were added or removed are listed as such. An app that Flathub
 renamed (section 3) is compared with its entry under the old ID. A version

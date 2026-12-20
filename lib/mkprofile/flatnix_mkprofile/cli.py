@@ -30,6 +30,7 @@ from .context import (
     x11_policy_conflict,
 )
 from .wrap import (
+    BINARY_SOURCE_TYPES,
     FHS_GLIBC_ETC_MAX,
     FHS_MULTIARCH_LAYER,
     STORE_PATH_RE,
@@ -38,6 +39,7 @@ from .wrap import (
     BuildError,
     Plan,
     nix_attr_name,
+    source_types,
     store_root,
     write_outputs,
     write_profile_only,
@@ -920,7 +922,9 @@ def binary_broad_note(g, host_grants):
     grants = list(dict.fromkeys(list(g.get("broadGrants") or []) + list(host_grants or [])))
     if not grants:
         return None
-    kinds = [x for x in g.get("sourceProvenance") or [] if x != "fromSource"]
+    # only the binary short names: an older manifest may hold package text
+    src = g.get("sourceProvenance")
+    kinds = list(dict.fromkeys(x for x in source_types(src) or [] if x in BINARY_SOURCE_TYPES))
     return (
         "NOTE: binary app ({}) with broad grants: {}; code nixpkgs did not build from"
         " source runs with this access (meta.sourceProvenance, set by the package's"
@@ -934,7 +938,12 @@ def group_line(g):
     its package (source, binary or unknown; security-tradeoffs.md 4.13)."""
     line = "    {!s:<40} method={!s:<11} source={}".format(g["appId"], g["method"], g["source"])
     if g.get("provenance"):
-        line += " provenance={}".format(g["provenance"])
+        # one of three words; anything else (an older or hand-made
+        # manifest) is shown as unknown, never as text
+        prov = g["provenance"]
+        line += " provenance={}".format(
+            prov if prov in ("source", "binary", "unknown") else "unknown"
+        )
     return line
 
 
