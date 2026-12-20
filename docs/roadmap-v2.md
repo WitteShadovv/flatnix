@@ -533,6 +533,35 @@ engine.
 
 ### 6.1 Narrowing Flathub's broad grants (`strictness = "narrowed"`)
 
+- **Status.** Built, opt-in, with grant rules only
+  ([security-tradeoffs.md 4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-narrowed-broad-grants-strictness--narrowed),
+  [Narrowing by rule](configuration.md#narrowing-by-rule-strictness--narrowed)).
+  `security.flatnix.strictness` and `apps.<name>.strictness` take
+  `"flathub"` (the default) and `"narrowed"`. `lib/data/narrowing.json`
+  narrows `home`, `host` and `host-root` to `xdg-documents` and
+  `xdg-download` in the grant's own mode, plus the FileChooser portal, and
+  names `host-os` and the `xdg-config`, `xdg-data` and `~/.local` family
+  as kept, each with its reason. The signal is the FileChooser portal's
+  interface name in the app's programs or the libraries and plugins they
+  load (`ExecScanner.file_chooser_portal`, the search the X11 policy uses).
+  The table holds no per-app exceptions. User and acknowledged grants are
+  never narrowed, a replacement never lowers a grant the entry already
+  has, `broadGrantsCheck` treats a narrowed grant as resolved, and the
+  report says `NOTE: narrowed: <grant> -> <replacement>, FileChooser
+  portal` or `NOTE: not narrowed: <grant> (<reason>)`. Tests: the
+  `Narrowing` and `FileChooserPortalDetection` unit tests, `lib-tests`
+  `narrowing` (GNOME Text Editor, GTK 4 as the evidence), `eval-narrowing`
+  (the default leaves every spec unchanged). The app matrix runs with the
+  rules through `scripts/app-matrix --strictness narrowed`
+  (`appMatrixNarrowed`); CI does not run that mode.
+- **What remains.** A full matrix run under `"narrowed"` compared with the
+  default run, whose result decides whether the rules stay as they are
+  and whether rules for `host-os` and the `xdg-config` family are worth
+  having; a VM test in which a narrowed app opens a file through the
+  FileChooser portal (it depends on the portal end-to-end tests in
+  `TODO.md`); whether `"narrowed"` becomes a default later. The design
+  notes below are the original proposal; where they differ, the status
+  above is what was built.
 - **Problem.** About a quarter of the apps in the Flathub database have a
   broad filesystem grant: `home`, `host`, `host-os`, `host-root`, or the
   whole `xdg-config`, `xdg-data` or `~/.local`
