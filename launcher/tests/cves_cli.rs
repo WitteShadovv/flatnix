@@ -222,60 +222,123 @@ fn scans_each_package_once_and_groups_per_app() {
     assert!(out.contains("org.example.VulnHelper  vuln-1.0\n    grants: no broad grants\n    1 known CVE"));
     assert!(out.contains("org.example.Clean  clean-1.0\n    grants: filesystem=xdg-config\n    no known CVEs\n"));
     assert!(out.contains("3 apps scanned: 2 with known CVEs (1 of them with broad grants), 0 failed"));
-    // the home app can write ~/.cache (xdg-config cannot): a new cache in
-    // the runtime directory,
-    // removed afterwards, and a note that says why
-    assert_eq!(caches.len(), 1, "{:?}", caches);
-    let prefix = format!("{}/flatnix-cves-", rt.display());
-    assert!(caches[0].starts_with(&prefix), "{:?}", caches);
-    assert!(!Path::new(&caches[0]).exists());
-    assert!(
-        err.contains(&format!(
-            "warning: org.example.Vuln can write {}/home/.cache/flatnix/vulnix",
-            d.display()
-        )),
-        "{}",
-        err
-    );
+    assert_eq!(caches, vec![rt.join(".flatnix/vulnix").display().to_string()]);
 }
 
+/// The cache is `<real runtime dir>/.flatnix/vulnix`, which no sandbox can
+/// reach whatever the apps are granted (the export guard), and never a
+/// directory below the home directory: there an app with access, now or
+/// earlier, could plant a pickle that vulnix loads outside any sandbox.
 #[test]
-fn the_persistent_cache_when_no_app_can_write_it() {
-    let t = tmp("persistent");
-    let d = &t.0;
-    let v = fake_vulnix(d);
-    let cfg = setup(d, Some(&v), false);
-    let (code, out, err) = run(d, Some(&d.join("rt")), &cfg, &["--mirror", "http://127.0.0.1:9/"]);
-    assert_eq!(code, 2, "stdout: {}\nstderr: {}", out, err);
-    let (got, caches) = calls(d);
-    assert_eq!(got, want_calls());
-    let cache = d.join("home/.cache/flatnix/vulnix");
-    assert_eq!(caches, vec![cache.display().to_string()]);
-    let mode = std::fs::metadata(&cache).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o700);
-    assert!(!err.contains("can write"), "{}", err);
-}
-
-#[test]
-fn refuses_when_apps_can_write_every_cache() {
-    let t = tmp("refused");
+fn the_cache_is_out_of_every_sandboxs_reach() {
+    let t = tmp("cache");
     let d = &t.0;
     let v = fake_vulnix(d);
     let cfg = setup(d, Some(&v), true);
-    // without a runtime directory there is no place for a new cache, and
-    // what an app sees cannot be told: each counts as one that can write
+    // ~/.cache is a link to a directory an app could be granted, and a
+    // cache planted there (or left from an earlier grant) exists
+    std::fs::create_dir_all(d.join("home")).unwrap();
+    let planted = d.join("data/cache/flatnix/vulnix");
+    std::fs::create_dir_all(&planted).unwrap();
+    std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o700)).unwrap();
+    write(&planted.join("Data.fs"), "planted", 0o600);
+    std::os::unix::fs::symlink(d.join("data/cache"), d.join("home/.cache")).unwrap();
+    // the runtime directory is named through a link: the real path is used
+    let real_rt = d.join("real-rt");
+    std::fs::create_dir_all(&real_rt).unwrap();
+    std::os::unix::fs::symlink(&real_rt, d.join("rt")).unwrap();
+    let (code, out, err) = run(d, Some(&d.join("rt")), &cfg, &[]);
+    assert_eq!(code, 2, "stdout: {}\nstderr: {}", out, err);
+    let (_, caches) = calls(d);
+    let cache = real_rt.join(".flatnix/vulnix");
+    assert_eq!(caches, vec![cache.display().to_string()]);
+    for dir in [real_rt.join(".flatnix"), cache.clone()] {
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "{}", dir.display());
+    }
+    // kept for the next run of the session
+    assert!(cache.is_dir());
+    assert_eq!(std::fs::read_to_string(planted.join("Data.fs")).unwrap(), "planted");
+    assert!(!err.contains("warning"), "{}", err);
+}
+
+/// Which apps are installed, under which IDs and in which indexes, does
+/// not change where the cache is: an ID provided by two packages, and an
+/// ID in two indexes with a broad profile in the second one.
+#[test]
+fn the_cache_does_not_depend_on_the_installed_apps() {
+    let t = tmp("indexes");
+    let d = &t.0;
+    let v = fake_vulnix(d);
+    let cfg = setup(d, Some(&v), false);
+    let store = d.join("store");
+    let broad = profile(&store, 3, "org.example.Clean", "clean", &["home"]);
+    let idx2 = store.join("00000000000000000000000000000008-index/apps.json");
+    write(
+        &idx2,
+        &serde_json::json!({
+            "schemaVersion": 1,
+            "apps": { "org.example.Clean": broad, "org.example.Dup": null }
+        })
+        .to_string(),
+        0o444,
+    );
+    let mut c: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+    c["indexes"].as_array_mut().unwrap().push(serde_json::json!(idx2));
+    std::fs::write(&cfg, c.to_string()).unwrap();
+    let rt = d.join("rt");
+    let (code, out, err) = run(d, Some(&rt), &cfg, &[]);
+    assert_eq!(code, 2, "stdout: {}\nstderr: {}", out, err);
+    let (_, caches) = calls(d);
+    assert_eq!(caches, vec![rt.join(".flatnix/vulnix").display().to_string()]);
+    assert!(!d.join("home/.cache/flatnix").exists());
+}
+
+/// A cache directory that is a link, or that others can write, is not
+/// used: nothing is scanned.
+#[test]
+fn refuses_a_cache_it_cannot_trust() {
+    for (name, how) in [("link", 0), ("mode", 1), ("parent", 2)] {
+        let t = tmp(&format!("untrusted-{}", name));
+        let d = &t.0;
+        let v = fake_vulnix(d);
+        let cfg = setup(d, Some(&v), false);
+        let rt = d.join("rt");
+        std::fs::create_dir_all(rt.join(".flatnix")).unwrap();
+        std::fs::set_permissions(rt.join(".flatnix"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        match how {
+            0 => {
+                std::fs::create_dir_all(d.join("elsewhere")).unwrap();
+                std::os::unix::fs::symlink(d.join("elsewhere"), rt.join(".flatnix/vulnix")).unwrap();
+            }
+            1 => {
+                std::fs::create_dir_all(rt.join(".flatnix/vulnix")).unwrap();
+                std::fs::set_permissions(rt.join(".flatnix/vulnix"), std::fs::Permissions::from_mode(0o777)).unwrap();
+            }
+            _ => {
+                std::fs::set_permissions(rt.join(".flatnix"), std::fs::Permissions::from_mode(0o777)).unwrap();
+            }
+        }
+        let (code, out, err) = run(d, Some(&rt), &cfg, &[]);
+        assert_eq!(code, 1, "{}: stdout: {}\nstderr: {}", name, out, err);
+        assert!(err.contains("vulnix's cache"), "{}: {}", name, err);
+        assert!(!d.join("calls").exists(), "{}", name);
+        assert!(out.is_empty(), "{}", name);
+    }
+}
+
+#[test]
+fn refuses_without_a_runtime_dir() {
+    let t = tmp("nort");
+    let d = &t.0;
+    let v = fake_vulnix(d);
+    let cfg = setup(d, Some(&v), true);
     let (code, out, err) = run(d, None, &cfg, &[]);
     assert_eq!(code, 1, "stdout: {}\nstderr: {}", out, err);
-    assert!(
-        err.contains(
-            "every place for vulnix's cache is writable by an app \
-             (org.example.Clean, org.example.Vuln, org.example.VulnHelper)"
-        ),
-        "{}",
-        err
-    );
+    assert!(err.contains("XDG_RUNTIME_DIR"), "{}", err);
     assert!(!d.join("calls").exists());
     assert!(out.is_empty());
+    assert!(!d.join("home/.cache/flatnix").exists());
 }
 
 #[test]

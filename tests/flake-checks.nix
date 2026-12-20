@@ -2318,8 +2318,8 @@ in
   # configuration has no vulnix, the report no CVE line); with
   # cves.enable the configuration names vulnix and the report says the
   # command exists. Then the real vulnix runs through the real `flatnix`
-  # command on two fixture apps, offline, with a new cache per run since
-  # one app can write ~/.cache: the fixture NVD feed
+  # command on two fixture apps, offline, with its cache in the runtime
+  # directory's .flatnix: the fixture NVD feed
   # (tests/fixtures/cves-nvd-feed.json) is served on the loopback and the
   # fixture derivations are registered in a store database of the build's
   # own. The vulnerable app's closure has libcvefixture-1.2.3: one CVE
@@ -2485,11 +2485,13 @@ in
         cat cves.txt cves.err clean.json clean.err
         [ "$code" = 2 ]
         [ "$clean" = 0 ]
-        # the fixture app with `home` can write ~/.cache: each run used a new
-        # cache in the runtime directory and removed it
-        grep -F "org.flatnix.CveFixture can write $HOME/.cache/flatnix/vulnix" cves.err
-        grep -F "uses a new cache in $XDG_RUNTIME_DIR/flatnix-cves-" clean.err
-        [ -z "$(ls -A $XDG_RUNTIME_DIR)" ]
+        # vulnix's cache is in the runtime directory's .flatnix (out of every
+        # sandbox's reach; the fixture app with `home` could write ~/.cache),
+        # 0700, kept for the next run; nothing is put below the home
+        [ "$(stat -c %a $XDG_RUNTIME_DIR/.flatnix/vulnix)" = 700 ]
+        [ -n "$(ls -A $XDG_RUNTIME_DIR/.flatnix/vulnix)" ]
+        [ ! -e $HOME/.cache ]
+        ! grep -F warning cves.err clean.err
         python3 -I - cves.txt clean.json <<'PY'
         import json, sys
         text = open(sys.argv[1]).read()

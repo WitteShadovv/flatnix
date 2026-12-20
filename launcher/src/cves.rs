@@ -96,6 +96,24 @@ fn check_mirror(v: &str) -> Result<String, String> {
     }
 }
 
+/// Whether `mirror` is plain http to a host other than the loopback: a
+/// feed altered on the way cannot run code (vulnix parses it as JSON), but
+/// it can hide findings, so the command warns.
+pub fn insecure_mirror(mirror: &str) -> bool {
+    let Some(rest) = mirror.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = if host.starts_with('[') {
+        host.split(']').next().unwrap_or("").trim_start_matches('[')
+    } else {
+        host.split(':').next().unwrap_or("")
+    };
+    let loopback = host.parse::<std::net::IpAddr>().is_ok_and(|a| a.is_loopback());
+    !(loopback || host.eq_ignore_ascii_case("localhost"))
+}
+
 /// One installed app as `flatnix cves` scans it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct App {
@@ -253,76 +271,29 @@ pub fn vulnix_args(mirror: Option<&str>, cache_dir: &str, outputs: &[String]) ->
 //
 // vulnix keeps the parsed feed in a ZODB database, which stores Python
 // pickles: loading a planted one runs its code. A sandboxed app that can
-// write the cache directory could so run code outside its sandbox the next
-// time the user runs `flatnix cves`. The command therefore uses a cache no
-// installed app can write: its own directory when no app reaches it, else a
-// new directory for this run only (the feed is downloaded again), else it
-// refuses (docs/cves.md).
+// write the cache directory, now or at any earlier time, could so run code
+// outside its sandbox the next time the user runs `flatnix cves`. The cache
+// is therefore `$XDG_RUNTIME_DIR/.flatnix/vulnix`, which no sandbox can
+// reach whatever it is granted (refused `xdg-run/.flatnix` token, export
+// guard, masked under a host-root grant), as the host-closure cache
+// (run/host.rs). It is opened by its real path, each component the user's
+// own, mode 0700 and no symbolic link; anything else is refused. The cost:
+// the runtime directory is usually a tmpfs, so the cache takes memory and
+// is gone at the end of the login session (docs/cves.md).
 
-/// The persistent cache: `$XDG_CACHE_HOME/flatnix/vulnix` (or
-/// `~/.cache/flatnix/vulnix`), or `None` without an absolute home.
-pub fn default_cache_dir(get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-    let abs = |v: Option<String>| v.filter(|p| p.starts_with('/'));
-    abs(get("XDG_CACHE_HOME"))
-        .or_else(|| abs(get("HOME")).map(|h| format!("{}/.cache", h.trim_end_matches('/'))))
-        .map(|c| format!("{}/flatnix/vulnix", c.trim_end_matches('/')))
-}
+/// Components of the cache below the real runtime directory.
+pub const CACHE_DIR: [&str; 2] = [".flatnix", "vulnix"];
 
-/// The app IDs of `profiles` (app ID, profile path) that can write
-/// `target` by `access` (`flatnix info --file-access`); an app whose access
-/// cannot be told counts as one that can.
-pub fn cache_writers(
-    profiles: &[(String, String)],
-    target: &str,
-    access: &dyn Fn(&str, &str) -> Result<&'static str, String>,
-) -> Vec<String> {
-    let mut w: Vec<String> = profiles
-        .iter()
-        .filter(|(_, path)| !matches!(access(path, target), Ok("hidden") | Ok("read-only")))
-        .map(|(id, _)| id.clone())
-        .collect();
-    w.sort();
-    w.dedup();
-    w
-}
-
-/// Which cache a run uses.
-#[derive(Debug, PartialEq, Eq)]
-pub enum CachePlan {
-    /// The persistent cache: no app can write it.
-    Persistent(String),
-    /// A new directory for this run, removed afterwards: `writers` can
-    /// write the persistent one.
-    Fresh { dir: String, writers: Vec<String> },
-    /// Every candidate is writable by an app (`writers`, of the last one).
-    Refused(Vec<String>),
-}
-
-/// Pick the cache: `persistent` when no app can write it, else `fresh`
-/// (a path that does not exist yet) when no app can write that.
-pub fn plan_cache(
-    persistent: Option<&str>,
-    fresh: Option<&str>,
-    writers_of: &dyn Fn(&str) -> Vec<String>,
-) -> CachePlan {
-    let mut writers = Vec::new();
-    if let Some(p) = persistent {
-        writers = writers_of(p);
-        if writers.is_empty() {
-            return CachePlan::Persistent(p.to_string());
-        }
-    }
-    if let Some(f) = fresh {
-        let w = writers_of(f);
-        if w.is_empty() {
-            return CachePlan::Fresh {
-                dir: f.to_string(),
-                writers,
-            };
-        }
-        writers = w;
-    }
-    CachePlan::Refused(writers)
+/// Create (0700) and check vulnix's cache below `runtime_dir`
+/// (`$XDG_RUNTIME_DIR`), and return its real path.
+pub fn open_cache(runtime_dir: Option<&str>) -> Result<String, String> {
+    let rt = runtime_dir
+        .filter(|r| r.starts_with('/'))
+        .ok_or("XDG_RUNTIME_DIR is not set: vulnix's cache is kept there, out of every sandbox's reach")?;
+    let real = crate::util::realpath(rt).ok_or_else(|| format!("XDG_RUNTIME_DIR {} does not exist", rt))?;
+    crate::spawn::record::open_private_dir(&real, &CACHE_DIR, true)
+        .map_err(|e| format!("cannot use vulnix's cache: {}", e.msg))?;
+    Ok(format!("{}/{}", real.trim_end_matches('/'), CACHE_DIR.join("/")))
 }
 
 /// `NIX_CONFIG` for vulnix: `--closure` runs `nix path-info` and `nix
@@ -825,76 +796,22 @@ mod tests {
     }
 
     #[test]
-    fn cache_location() {
-        let env = |m: &'static [(&'static str, &'static str)]| {
-            move |k: &str| m.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
-        };
-        assert_eq!(
-            default_cache_dir(&env(&[("HOME", "/home/u/")])).as_deref(),
-            Some("/home/u/.cache/flatnix/vulnix")
-        );
-        assert_eq!(
-            default_cache_dir(&env(&[("HOME", "/home/u"), ("XDG_CACHE_HOME", "/c")])).as_deref(),
-            Some("/c/flatnix/vulnix")
-        );
-        // relative values are ignored, as the XDG specification says
-        assert_eq!(
-            default_cache_dir(&env(&[("HOME", "/home/u"), ("XDG_CACHE_HOME", "c")])).as_deref(),
-            Some("/home/u/.cache/flatnix/vulnix")
-        );
-        assert_eq!(default_cache_dir(&env(&[("HOME", "rel")])), None);
-    }
-
-    #[test]
-    fn cache_out_of_every_apps_reach() {
-        let profiles = vec![
-            ("org.a.Home".to_string(), "/p/home".to_string()),
-            ("org.a.Strict".to_string(), "/p/strict".to_string()),
-            ("org.a.Ro".to_string(), "/p/ro".to_string()),
-            ("org.a.Broken".to_string(), "/p/broken".to_string()),
-        ];
-        // the home app writes everything below /home; the broken profile
-        // cannot be read (counts as a writer); the read-only one does not
-        let access = |p: &str, t: &str| -> Result<&'static str, String> {
-            match p {
-                "/p/home" if t.starts_with("/home/") => Ok("read-write"),
-                "/p/ro" => Ok("read-only"),
-                "/p/broken" if t.starts_with("/home/") => Err("bad".into()),
-                _ => Ok("hidden"),
-            }
-        };
-        assert_eq!(
-            cache_writers(&profiles, "/home/u/.cache/flatnix/vulnix", &access),
-            vec!["org.a.Broken", "org.a.Home"]
-        );
-        assert!(cache_writers(&profiles, "/run/user/1/x", &access).is_empty());
-        let w = |t: &str| cache_writers(&profiles, t, &access);
-        assert_eq!(
-            plan_cache(Some("/home/u/.cache/flatnix/vulnix"), Some("/run/user/1/x"), &w),
-            CachePlan::Fresh {
-                dir: "/run/user/1/x".into(),
-                writers: vec!["org.a.Broken".into(), "org.a.Home".into()]
-            }
-        );
-        assert_eq!(
-            plan_cache(Some("/srv/cache"), Some("/run/user/1/x"), &w),
-            CachePlan::Persistent("/srv/cache".into())
-        );
-        assert_eq!(
-            plan_cache(Some("/home/u/c"), Some("/home/u/tmp"), &w),
-            CachePlan::Refused(vec!["org.a.Broken".into(), "org.a.Home".into()])
-        );
-        assert_eq!(
-            plan_cache(Some("/home/u/c"), None, &w),
-            CachePlan::Refused(vec!["org.a.Broken".into(), "org.a.Home".into()])
-        );
-        assert_eq!(
-            plan_cache(None, Some("/run/user/1/x"), &w),
-            CachePlan::Fresh {
-                dir: "/run/user/1/x".into(),
-                writers: vec![]
-            }
-        );
+    fn insecure_mirrors() {
+        for m in [
+            "http://mirror.example/nvd/",
+            "http://127.evil.example/",
+            "http://u@mirror.example:80/",
+        ] {
+            assert!(insecure_mirror(m), "{}", m);
+        }
+        for m in [
+            "https://mirror.example/nvd/",
+            "http://127.0.0.1:9/",
+            "http://localhost/",
+            "http://[::1]:8080/x",
+        ] {
+            assert!(!insecure_mirror(m), "{}", m);
+        }
     }
 
     #[test]

@@ -94,19 +94,6 @@ pub fn info(path: &str, show: bool, file_access_target: Option<&str>) -> Result<
     Ok(out)
 }
 
-/// `--file-access` of the profile at `path` for absolute host path
-/// `target` (`hidden`, `read-only` or `read-write`), without the output
-/// around it: for `flatnix cves`, which keeps vulnix's cache out of every
-/// app's reach (cves.rs `cache_writers`).
-pub fn file_access_of(path: &str, target: &str) -> Result<&'static str> {
-    // as `effective`, without making `profile` the app messages are tagged with
-    let profile = Profile::load(path).map_err(Error::usage)?;
-    let mut ctx = Context::from_profile(&profile.permissions).map_err(Error::usage)?;
-    let h = host_info()?;
-    apply_overrides(&mut ctx, &profile, &h)?;
-    file_access(&profile, &ctx, &h, target)
-}
-
 /// [+] The warning a launch prints when `profile`'s ID is also an installed
 /// Flatpak's (run/mod.rs same_id_flatpak_notice), on stderr.
 fn warn_same_id_flatpak(profile: &Profile, h: &Host) {

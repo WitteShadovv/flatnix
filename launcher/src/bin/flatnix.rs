@@ -15,7 +15,6 @@
 
 use std::ffi::OsString;
 use std::io::IsTerminal;
-use std::os::unix::fs::DirBuilderExt;
 
 use flatnix::cves;
 use flatnix::doctor;
@@ -248,36 +247,29 @@ fn main() {
                      (it installs vulnix; docs/cves.md)",
                 );
             };
-            // every installed app: the ones scanned, and the ones whose
-            // reach decides where vulnix's cache may be
-            let user = shim::user_name();
-            let mut installed: Vec<(String, String, flatnix::profile::Profile)> = Vec::new();
-            for (id, p) in shim::indexed_apps(&cfg.indexes, &cfg.store_dir, user.as_deref(), &mut warn) {
-                let Some(p) = p else {
-                    warn(format!(
-                        "{} is provided by more than one installed package; not scanned",
-                        id
-                    ));
-                    continue;
-                };
-                match shim::check_profile(&cfg.store_dir, &id, &p) {
-                    Lookup::Found(path, prof) => installed.push((id, path, *prof)),
-                    Lookup::Refused(e) => warn(format!("{}; not scanned", e)),
-                    Lookup::NotFlatnix => {}
-                }
-            }
             let apps: Vec<cves::App> = if req.app_ids.is_empty() {
-                installed.iter().map(|(id, _, p)| cves::App::of(id, p)).collect()
+                let user = shim::user_name();
+                let mut apps = Vec::new();
+                for (id, p) in shim::indexed_apps(&cfg.indexes, &cfg.store_dir, user.as_deref(), &mut warn) {
+                    let Some(p) = p else {
+                        warn(format!(
+                            "{} is provided by more than one installed package; not scanned",
+                            id
+                        ));
+                        continue;
+                    };
+                    match shim::check_profile(&cfg.store_dir, &id, &p) {
+                        Lookup::Found(_, prof) => apps.push(cves::App::of(&id, &prof)),
+                        Lookup::Refused(e) => warn(format!("{}; not scanned", e)),
+                        Lookup::NotFlatnix => {}
+                    }
+                }
+                apps
             } else {
                 let mut apps = Vec::new();
                 for id in &req.app_ids {
                     match find(&cfg, id) {
-                        Ok((path, prof)) => {
-                            apps.push(cves::App::of(id, &prof));
-                            if !installed.iter().any(|(i, p, _)| i == id && *p == path) {
-                                installed.push((id.clone(), path, prof));
-                            }
-                        }
+                        Ok((_, prof)) => apps.push(cves::App::of(id, &prof)),
                         Err(e) => die(e.code, &e.msg),
                     }
                 }
@@ -289,55 +281,15 @@ fn main() {
                     "no flatnix apps are installed for you; `flatnix list` shows the installed ones",
                 );
             }
-            let profiles: Vec<(String, String)> = installed.into_iter().map(|(i, p, _)| (i, p)).collect();
-            let access = |path: &str, target: &str| run::info::file_access_of(path, target).map_err(|e| e.msg);
-            // what an app can write is told for paths that exist (a launch
-            // binds existing paths only), so each candidate is created first
-            let make = |t: &str| std::fs::DirBuilder::new().recursive(true).mode(0o700).create(t);
-            let writers_of = |t: &str| match make(t) {
-                Ok(()) => cves::cache_writers(&profiles, t, &access),
-                Err(e) => die(1, &format!("cannot create the cache directory {}: {}", t, e)),
-            };
-            let env = |k: &str| std::env::var(k).ok();
-            let persistent = cves::default_cache_dir(&env);
-            let fresh = env("XDG_RUNTIME_DIR").filter(|r| r.starts_with('/')).map(|r| {
-                let nanos = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.subsec_nanos());
-                format!(
-                    "{}/flatnix-cves-{}-{}",
-                    r.trim_end_matches('/'),
-                    std::process::id(),
-                    nanos
-                )
-            });
-            let (cache_dir, temporary) = match cves::plan_cache(persistent.as_deref(), fresh.as_deref(), &writers_of) {
-                cves::CachePlan::Persistent(d) => (d, false),
-                cves::CachePlan::Fresh { dir, writers } => {
-                    if !writers.is_empty() {
-                        warn(format!(
-                            "{} can write {}: vulnix's cache runs code when it is loaded, so this run \
-                             uses a new cache in {} and downloads the feed again (docs/cves.md)",
-                            writers.join(", "),
-                            persistent.as_deref().unwrap_or("the cache directory"),
-                            dir
-                        ));
-                    }
-                    (dir, true)
-                }
-                cves::CachePlan::Refused(writers) => {
-                    if let Some(f) = &fresh {
-                        let _ = std::fs::remove_dir(f);
-                    }
-                    die(
-                        1,
-                        &format!(
-                            "every place for vulnix's cache is writable by an app ({}): vulnix's cache \
-                         runs code when it is loaded; nothing was scanned (docs/cves.md)",
-                            writers.join(", ")
-                        ),
-                    )
-                }
+            if let Some(m) = req.mirror.as_deref().filter(|m| cves::insecure_mirror(m)) {
+                warn(format!(
+                    "the mirror {} is plain http: a feed altered on the way can hide findings (docs/cves.md)",
+                    m
+                ));
+            }
+            let cache_dir = match cves::open_cache(std::env::var("XDG_RUNTIME_DIR").ok().as_deref()) {
+                Ok(c) => c,
+                Err(e) => die(1, &format!("{}; nothing was scanned (docs/cves.md)", e)),
             };
             let total = apps.len();
             let tty = std::io::stderr().is_terminal();
@@ -353,9 +305,6 @@ fn main() {
                     eprintln!("flatnix cves: scanning {} ({}/{})", a.app_id, n, total);
                 }
             });
-            if temporary {
-                let _ = std::fs::remove_dir_all(&cache_dir);
-            }
             emit(&if req.json {
                 cves::format_json(&rows)
             } else {
