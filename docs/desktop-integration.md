@@ -1,5 +1,11 @@
 # Desktop integration
 
+How sandboxed apps fit into your desktop: apps that run in the background
+or start at login, launchers that apps add to your menu, the `flatpak`
+command that portals write, and the host's themes. Read it if an app's
+autostart entry or web-app launcher does not work, if you keep Flatpak
+installed next to flatnix, or if apps do not follow your theme.
+
 - [Background apps, autostart and launchers](#background-apps-autostart-and-launchers)
 - [Theming](#theming)
 
@@ -20,7 +26,11 @@ flatnix serves these lines with its `flatpak` shim, described below.
 Only apps with `security.flatnix.apps.<name>.dynamicLauncher = true` can
 call the DynamicLauncher portal. For every other app the D-Bus proxy
 answers `AccessDenied`. Every other portal stays reachable, and so does the
-portal's `version` property. flatnix blocks it by default as defence in
+portal's `version` property. That includes interfaces of a host portal
+newer than flatnix: at each launch the launcher allows the
+`org.freedesktop.portal.<X>` interfaces that the host's portal installs
+(`share/dbus-1/interfaces`), except DynamicLauncher and the Flatpak
+portal's own interface, which carries Spawn. flatnix blocks it by default as defence in
 depth: with it, an app can add menu entries that run `flatpak run` of
 itself.
 

@@ -1,8 +1,65 @@
 # Configuring flatnix
 
+This page is for changing what flatnix does: what one app may reach,
+which packages are sandboxed, and the global defaults. It starts with
+common tasks, then lists every option.
+
 All options live under `security.flatnix`, with the same names in the NixOS
 module and the Home Manager module. `nix build .#options-doc` renders the
 full reference with every option's description.
+
+## Common tasks
+
+In `apps.<name>`, `<name>` is the package name (`lib.getName`), such as
+`firefox` or `gimp` ([Per-app overrides](#per-app-overrides)). After a
+change, rebuild and check the app's lines in the report
+([Reading the report](troubleshooting.md#reading-the-report)).
+
+**Give an app access to a folder.** Grant it in Flatpak's syntax; `:ro`
+makes it read-only:
+
+```nix
+security.flatnix.apps.gimp.permissions = [ "--filesystem=~/Pictures/scans:ro" ];
+```
+
+A writable grant into your home directory lets the app change files that
+unsandboxed programs use, so the report marks it; read
+[Sharing data with unsandboxed programs](#sharing-data-with-unsandboxed-programs)
+before you add one.
+
+**Take away something Flathub grants.** Use the negated option with the
+name the report gives:
+
+```nix
+security.flatnix.apps.someapp.permissions = [
+  "--nofilesystem=home"            # then add back what it needs:
+  "--filesystem=xdg-documents"
+  "--unshare=network"
+];
+```
+
+[Narrowing broad grants](#narrowing-broad-grants) explains which grant
+names to revoke.
+
+**Give an unknown app its Flathub permissions.** An app that flatnix does
+not match to Flathub gets the strict profile (no network, no bus names, no
+host files). If it is on Flathub, name its ID:
+
+```nix
+security.flatnix.apps.myapp.appId = "org.example.MyApp";
+```
+
+**Leave one app unsandboxed.** `apps.<name>.enable = false`, or list it in
+`exclude`.
+
+**Give an app X11 back** on a Wayland session:
+`apps.<name>.x11 = "flatpak"` ([Apps that need X11](apps.md#apps-that-need-x11)).
+
+**Let an app start sub-sandboxes or relaunch itself:**
+`apps.<name>.spawn = "sandbox"` or `"all"` ([The Spawn portal](#the-spawn-portal)).
+
+**Copy an app's old settings into its sandbox:** `flatnix-migrate`
+([Moving existing app data](#moving-existing-app-data)).
 
 ## Options
 

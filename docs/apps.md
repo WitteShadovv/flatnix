@@ -9,6 +9,7 @@ build. This page covers the kinds of apps that need a decision from you.
 - [`buildFHSEnv` packages](#buildfhsenv-packages)
 - [32-bit programs outside FHS mode](#32-bit-programs-outside-fhs-mode)
 - [Apps that need X11](#apps-that-need-x11)
+- [Apps already sandboxed by another tool](#apps-already-sandboxed-by-another-tool)
 
 ## Firefox-based browsers
 
@@ -947,3 +948,20 @@ On a host that must not expose X11, do not let the X server listen on TCP
 Otherwise narrow the app's home access or its network.
 [Security trade-offs 2.2](security-tradeoffs/02-display.md#22-x11-over-tcp) has the
 full entry.
+
+## Apps already sandboxed by another tool
+
+A package that nixpak or a similar tool already wraps starts its own
+bubblewrap from its desktop entries. flatnix still sandboxes it, and that
+inner bubblewrap cannot start inside flatnix's sandbox, so the app fails at
+start. The build warns, and the report marks the app with
+`CHECK: starts another tool's bubblewrap sandbox`. flatnix never leaves
+such a package unsandboxed on its own, because any package could start a
+loose bubblewrap to opt out.
+
+Choose one sandbox per app: install the plain package and let flatnix wrap
+it, or set `apps.<name>.enable = false` to keep only the other tool's
+sandbox. [Do not stack the two sandboxes](migrating.md#do-not-stack-the-two-sandboxes)
+has the details, and
+[Security trade-offs 7.3](security-tradeoffs/07-fhs-mode-and-steam.md#73-apps-already-sandboxed-by-another-bubblewrap-wrapper)
+the risks.
