@@ -136,6 +136,13 @@ PATH_RE = re.compile(
 # libraries also do for buffers, EGL or the clipboard (libva-wayland,
 # libEGL backends, KDE's KGuiAddons) without ever opening a window.
 WAYLAND_WINDOW_MARKER = b"xdg_wm_base"
+# FileChooser portal client support (docs/security-tradeoffs.md 4.13,
+# strictness = "narrowed"): the D-Bus interface name is in the .rodata of
+# every toolkit or engine that can open files through the portal (GTK 3
+# and 4, Qt's xdgdesktopportal platform theme plugin, Chromium and
+# Electron). It shows that the app can ask the portal for a file, not that
+# every one of its dialogs does.
+FILE_CHOOSER_PORTAL_MARKER = b"org.freedesktop.portal.FileChooser"
 # a library name for dlopen() in .rodata (sdl2-compat loads "libSDL3.so.0")
 SO_NAME_RE = re.compile(r"\.so(?:\.[0-9]+)*$")
 DLOPEN_NAME_RE = re.compile(
@@ -586,7 +593,7 @@ class ExecScanner:
         )
         self._hits = {}  # realpath -> frozenset(SEARCHED names found)
         self._elf = {}  # realpath -> parse_elf result
-        # realpath -> (window marker found, dlopen names, a bound cut it)
+        # (marker, realpath) -> (marker found, dlopen names, a bound cut it)
         self._window = {}
         self._plugin_cache = {}  # (store root, own) -> (files, cut)
         self._imports = {}  # realpath -> X11_CONNECT_SYMBOLS it imports
@@ -741,10 +748,22 @@ class ExecScanner:
     # -- Wayland client support (docs/wayland-only.md 2.6) -----------------
 
     def wayland_window(self, entries):
-        """(chain, complete) for the X11 policy: `chain` is [real, ...] from
-        one of `entries` (the app's programs) to the first file that can
-        open a Wayland window (WAYLAND_WINDOW_MARKER in its .rodata), None
-        if no file can; `complete` is False when any bound cut the search
+        """(chain, complete) for the X11 policy: marker_chain with
+        WAYLAND_WINDOW_MARKER, the first file that can open a Wayland
+        window."""
+        return self.marker_chain(entries, WAYLAND_WINDOW_MARKER)
+
+    def file_chooser_portal(self, entries):
+        """(chain, complete) for strictness = "narrowed": marker_chain with
+        FILE_CHOOSER_PORTAL_MARKER, the first file that can call the
+        FileChooser portal."""
+        return self.marker_chain(entries, FILE_CHOOSER_PORTAL_MARKER)
+
+    def marker_chain(self, entries, marker):
+        """(chain, complete): `chain` is [real, ...] from
+        one of `entries` (the app's programs) to the first file that has
+        `marker` in its .rodata, None
+        if no file has; `complete` is False when any bound cut the search
         short (files, bytes, chain hops, exec targets, DT_NEEDED, RUNPATH,
         dlopen() names, directory depth and entries, files per package).
         Searched, in this order: the programs and the store programs their
@@ -761,10 +780,12 @@ class ExecScanner:
         toolkit loads from its own package), and the shared objects a
         wrapper reached names: a library, or a directory under lib/
         (LD_LIBRARY_PATH, QT_PLUGIN_PATH: a Qt 5 app's Wayland platform
-        plugin is only in an environment value). Finding the marker only
-        removes X11, so this search may be broader than what the app runs;
-        a toolkit it cannot see is the fail-open case (docs/wayland-only.md
-        2.6)."""
+        plugin is only in an environment value). This search may be broader
+        than what the app runs. For the X11 policy, finding the marker only
+        removes X11, and a toolkit it cannot see is the fail-open case
+        (docs/wayland-only.md 2.6); for strictness = "narrowed", finding it
+        only removes broad filesystem grants (docs/security-tradeoffs.md
+        4.13)."""
         seen, roots, queued = set(), [], set()
         budget = MAX_SCAN_BYTES
         cut = False
@@ -779,7 +800,9 @@ class ExecScanner:
                 if len(seen) > MAX_WINDOW_FILES or budget <= 0:
                     return None, False
                 chain = via + (real,)
-                elf, has, libs, refs, named, cost, short = self._window_file(real, follow, budget)
+                elf, has, libs, refs, named, cost, short = self._window_file(
+                    real, follow, budget, marker
+                )
                 budget -= cost
                 cut = cut or short
                 if has:
@@ -825,7 +848,7 @@ class ExecScanner:
         refs = ExecScanner._exec_refs(data, real, script)
         return [p for p, run in refs if run], len(refs) >= FOLLOW_MAX
 
-    def _window_file(self, real, follow, budget):
+    def _window_file(self, real, follow, budget, marker=WAYLAND_WINDOW_MARKER):
         """(is ELF, has the window marker, libraries to follow (DT_NEEDED and
         dlopen() names resolved), exec targets, library directories and
         libraries a wrapper names (_named_libs), bytes searched, a bound cut
@@ -858,7 +881,7 @@ class ExecScanner:
                     self._elf[real] = info
                 needed, runpath, ranges = info
                 cost = 0
-                cached = self._window.get(real)
+                cached = self._window.get((marker, real))
                 if cached is None:
                     ranges = merge_ranges([(0, len(mm))] if ranges is None else ranges, len(mm))
                     total = sum(n for _o, n in ranges)
@@ -870,11 +893,11 @@ class ExecScanner:
                             break
                         spans.append((off, off + size))
                         cost += size
-                    has = any(mm.find(WAYLAND_WINDOW_MARKER, a, b) >= 0 for a, b in spans)
+                    has = any(mm.find(marker, a, b) >= 0 for a, b in spans)
                     names, more = dlopen_names(mm, spans) if not has else ((), False)
                     cached = (has, names, not has and (more or total > limit))
                     if has or total <= budget:
-                        self._window[real] = cached
+                        self._window[(marker, real)] = cached
                 has, names, short = cached
                 if not has and (len(needed) > MAX_NEEDED or len(runpath) > MAX_RUNPATH):
                     short = True

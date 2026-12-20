@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "description": "Grant rules for strictness = \"narrowed\" (docs/security-tradeoffs.md 4.13). Keyed by the broad Flathub filesystem grant, never by app. `rules`: the grant is revoked and replaced by the filesystems in `replace`, in the grant's own mode (read-only stays read-only), when the app shows the signal in `requires`. `kept`: grants with no rule yet, and why. Together they name every broad filesystem grant (lib/mkprofile context.py BROAD_FILESYSTEMS); lib/tests/test_mkprofile.py checks that, and that every replacement is a narrow directory in the home directory. A grant the user adds, or acknowledges with apps.<name>.acknowledgedBroadGrants, is never narrowed.",
+  "signals": {
+    "file-chooser-portal": "a program of the app, or a library or plugin it loads, carries the client code of org.freedesktop.portal.FileChooser (GTK 3 and 4, Qt's xdgdesktopportal platform theme, Chromium, Electron): files the user picks reach the app through the document portal"
+  },
+  "rules": {
+    "home": {
+      "replace": ["xdg-documents", "xdg-download"],
+      "requires": "file-chooser-portal",
+      "why": "most apps with the home directory use it to open and save files the user picks; the FileChooser portal hands over any other file"
+    },
+    "host": {
+      "replace": ["xdg-documents", "xdg-download"],
+      "requires": "file-chooser-portal",
+      "why": "as home: the host file system is mostly used to open files the user picks"
+    },
+    "host-root": {
+      "replace": ["xdg-documents", "xdg-download"],
+      "requires": "file-chooser-portal",
+      "why": "as host"
+    }
+  },
+  "kept": {
+    "host-os": "the host's /usr, /etc and libraries: programs and data the app runs or reads, not files the user picks, so the FileChooser portal does not replace it",
+    "xdg-config": "the whole configuration directory: apps read other programs' settings there (themes, fonts, desktop settings), which the FileChooser portal does not replace; a rule needs app matrix results",
+    "~/.config": "as xdg-config",
+    "xdg-data": "the whole data directory: apps read shared data there (fonts, icons, other programs' data), which the FileChooser portal does not replace; a rule needs app matrix results",
+    "~/.local/share": "as xdg-data",
+    "~/.local": "as xdg-data, with ~/.local/bin and ~/.local/state"
+  }
+}

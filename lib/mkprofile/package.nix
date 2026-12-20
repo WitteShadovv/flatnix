@@ -17,6 +17,8 @@ let
     fileset = lib.fileset.unions [
       ./flatnix_mkprofile
       ../data/escape-bus-names.json
+      # strictness = "narrowed" (narrowing.py)
+      ../data/narrowing.json
     ];
   };
 in
@@ -39,7 +41,8 @@ runCommand "flatnix-mkprofile-0.1.0"
     cp -r ${src}/mkprofile/flatnix_mkprofile $out/lib/flatnix-mkprofile/
     chmod u+w $out/lib/flatnix-mkprofile/flatnix_mkprofile
     mkdir $out/lib/flatnix-mkprofile/flatnix_mkprofile/data
-    cp ${src}/data/escape-bus-names.json $out/lib/flatnix-mkprofile/flatnix_mkprofile/data/
+    cp ${src}/data/escape-bus-names.json ${src}/data/narrowing.json \
+      $out/lib/flatnix-mkprofile/flatnix_mkprofile/data/
     cat > $out/bin/flatnix-mkprofile <<EOF
     #!${python3}/bin/python3 -IB
     import sys
@@ -50,4 +53,6 @@ runCommand "flatnix-mkprofile-0.1.0"
     chmod 555 $out/bin/flatnix-mkprofile
     # byte-compile check (syntax errors fail the build)
     ${python3}/bin/python3 -IB -c 'import sys; sys.path.insert(0, "'$out'/lib/flatnix-mkprofile"); import flatnix_mkprofile.cli'
+    # the narrowing table parses and names only known grants (narrowing.validate)
+    ${python3}/bin/python3 -IB -c 'import sys; sys.path.insert(0, "'$out'/lib/flatnix-mkprofile"); from flatnix_mkprofile import narrowing; narrowing.load()'
   ''

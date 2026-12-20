@@ -17,6 +17,7 @@ from . import appid as appid_mod
 from . import component as comp_mod
 from . import engine as engine_mod
 from . import exports as exports_mod
+from . import narrowing as narrowing_mod
 from .context import (
     BROAD_FILESYSTEMS,
     ENV_NAME_RE,
@@ -924,6 +925,9 @@ class Group:
         self.primary = None
         self.dropped = []
         self.broad_grants = []
+        # strictness = "narrowed": {"narrowed": [...], "kept": [...]}, or
+        # None when off (docs/security-tradeoffs.md 4.13)
+        self.narrowing = None
         # host/host-root grants that survive every layer (report CHECK)
         self.host_grants = []
         # layers that turned the multiarch seccomp filter on (report CHECK)
@@ -2859,6 +2863,11 @@ class Plan:
             ctx.merge(layer)
             layers.append(FHS_MULTIARCH_LAYER)
             multiarch.append((FHS_MULTIARCH_LAYER, multiarch_layer(layer)))
+        # strictness = "narrowed" (docs/security-tradeoffs.md 4.13): after
+        # the generated layers that widen, before the user's apps.<name>
+        # layers, so that a grant the user adds is never narrowed
+        if source == "flathub":
+            self.apply_narrowing(g, ctx, entries, layers, flathub_broad)
         g.extra_args = []
         g.wrapper = []
         kind, why, helper, mode = g.inner or (None, None, None, None)
@@ -2956,6 +2965,9 @@ class Plan:
             if r:
                 del ctx.filesystems[fs]
                 dropped.append({"kind": "filesystem", "value": fs, "reason": "refused: " + r})
+        # a narrowed grant that an apps.<name>.permissions grants again is
+        # the user's (docs/security-tradeoffs.md 4.13)
+        self.settle_narrowing(g, ctx)
         # broad grants that come from the Flathub entry and survive the
         # overrides (an override that grants one itself is the user's choice)
         g.broad_grants = broad_filesystem_grants(ctx, flathub_broad)
@@ -2996,6 +3008,110 @@ class Plan:
             ctx, [b["src"] for b in extra_binds if b["mode"] == "rw"]
         )
         return source, layers, ctx.profile_permissions(dconf, extra_binds), passthrough_env, ctx
+
+    def strictness(self, entries):
+        """apps.<name>.strictness (the package-name entry winning over the
+        app-ID one), else the global `strictness` of the spec, else
+        "flathub"."""
+        val = self.spec.get("strictness") or narrowing_mod.DEFAULT_STRICTNESS
+        where = "strictness"
+        for name, ent in reversed(entries):
+            if ent.get("strictness") is not None:
+                val = ent["strictness"]
+                where = self.option_name(name, "strictness")
+                break
+        if val not in narrowing_mod.STRICTNESS_MODES:
+            raise BuildError(
+                f"{where}: {val!r} is not one of {', '.join(narrowing_mod.STRICTNESS_MODES)}"
+            )
+        return val
+
+    def file_chooser_portal(self, g):
+        """(evidence, complete) for strictness = "narrowed": the chain from a
+        program of the group to the first file that carries the
+        FileChooser portal's client code (ExecScanner.file_chooser_portal),
+        None if none does; `complete` is False when a bound cut the search
+        short."""
+        chain, complete = self.scanner.file_chooser_portal(self.group_programs(g))
+        if chain is None:
+            return None, complete
+        return " -> ".join(comp_mod.short(p) for p in chain), complete
+
+    def apply_narrowing(self, g, ctx, entries, layers, flathub_broad):
+        """strictness = "narrowed" (docs/security-tradeoffs.md 4.13): replace
+        each broad grant of the Flathub entry (`flathub_broad`) by the
+        replacement the curated table (lib/data/narrowing.json) gives for
+        that grant, when the app shows the rule's signal. A grant that an
+        apps.<name>.acknowledgedBroadGrants lists is kept. Only removes
+        access: the replacements lie inside the revoked grant, and one
+        that the context already grants at least as widely is not added
+        (it would lower it). g.narrowing: None when off, else what was
+        narrowed and what was kept, and why (the report's NOTEs)."""
+        g.narrowing = None
+        if self.strictness(entries) != "narrowed":
+            return
+        rules, kept_why = narrowing_mod.load()
+        acked = set()
+        for _key, ent in entries:
+            acked.update(ent.get("acknowledgedBroadGrants") or [])
+        narrowed, kept, todo = [], [], []
+        signal = False  # not searched yet
+        for key in BROAD_FILESYSTEMS:
+            mode = ctx.filesystems.get(key, MODE_NONE)
+            if key not in flathub_broad or mode == MODE_NONE:
+                continue
+            grant = unparse_filesystem_flags(key, mode)
+            if key in acked or (grant.endswith(":ro") and grant in acked):
+                kept.append({"grant": grant, "reason": "acknowledged"})
+                continue
+            if key not in rules:
+                kept.append({"grant": grant, "reason": "no-rule", "detail": kept_why.get(key, "")})
+                continue
+            replace, _sig = rules[key]
+            if signal is False:
+                signal = self.file_chooser_portal(g)
+            evidence, complete = signal
+            if evidence is None:
+                why = "no-portal-signal" if complete else "no-portal-signal-incomplete"
+                kept.append({"grant": grant, "reason": why})
+                continue
+            todo.append((key, mode, replace, evidence))
+        added = {}
+        for key, mode, replace, evidence in todo:
+            reps = []
+            for x in replace:
+                have = max(ctx.filesystems.get(x, MODE_NONE), added.get(x, MODE_NONE))
+                if mode > have:
+                    added[x] = mode
+                reps.append(unparse_filesystem_flags(x, mode))
+            narrowed.append(
+                {
+                    "grant": unparse_filesystem_flags(key, mode),
+                    "replacement": reps,
+                    "evidence": evidence,
+                }
+            )
+        if todo:
+            args = [f"--nofilesystem={k}" for k, _m, _r, _e in todo]
+            args += ["--filesystem=" + unparse_filesystem_flags(x, m) for x, m in added.items()]
+            ctx.merge(parse_finish_args(args))
+            layers.append(narrowing_mod.LAYER)
+        g.narrowing = {"narrowed": narrowed, "kept": kept}
+
+    def settle_narrowing(self, g, ctx):
+        """After the apps.<name> layers: a narrowed grant that one of them
+        grants again is no longer narrowed (the user's grant); it moves to
+        `kept`."""
+        n = getattr(g, "narrowing", None)
+        if not n:
+            return
+        still = []
+        for x in n["narrowed"]:
+            if ctx.filesystems.get(broad_grant_key(x["grant"]), MODE_NONE) == MODE_NONE:
+                still.append(x)
+            else:
+                n["kept"].append({"grant": x["grant"], "reason": "granted-again"})
+        n["narrowed"] = still
 
     def check_broad_grants(self, g, entries):
         """broadGrantsCheck = "error" (docs/security-tradeoffs.md 4.2): stop
@@ -5165,6 +5281,10 @@ class Plan:
                     g.owners and not g.passthrough and self.spawn_access_per_app(g)
                 ),
             }
+            if g.narrowing is not None and not g.passthrough:
+                # strictness = "narrowed" (docs/security-tradeoffs.md 4.13);
+                # absent when off, so that the default manifest is unchanged
+                d["narrowing"] = g.narrowing
             if g.inner and not g.passthrough:
                 d["innerSandbox"] = "zypak" if g.inner[3] == "zypak" else "disabled"
             if g.inner:

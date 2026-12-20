@@ -4272,6 +4272,53 @@ let
         touch $out
       '';
 
+    # strictness = "narrowed" (docs/security-tradeoffs.md 4.13), end to
+    # end: Flathub's org.gnome.TextEditor has filesystems=host, and GTK 4
+    # carries the FileChooser portal's client code. Narrowed, its host
+    # grant becomes xdg-documents and xdg-download, broadGrantsCheck
+    # passes, and the report says NOTE: narrowed with the evidence. A
+    # grant the configuration adds stays; the default leaves the profile
+    # as it was.
+    narrowing =
+      let
+        te = pkgs.gnome-text-editor;
+        cfg = {
+          strictness = "narrowed";
+          broadGrantsCheck = "error";
+        };
+        narrowed = fl.mkWrapFn cfg te;
+        userHost = fl.mkWrapFn {
+          strictness = "narrowed";
+          overrides.gnome-text-editor.permissions = [ "--filesystem=host:ro" ];
+        } te;
+        perApp = fl.mkWrapFn { overrides."org.gnome.TextEditor".strictness = "narrowed"; } te;
+        plain = fl.mkWrapFn { } te;
+        r = fl.report cfg [ te ];
+        profileOf = w: "${w}/share/flatnix/org.gnome.TextEditor.profile.json";
+      in
+      pkgs.runCommand "flatnix-lib-narrowing" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        m=${narrowed}/nix-support/flatnix-manifest.json
+        jq . "$m" | head -c 20000
+        jq -e '.groups[0].appId == "org.gnome.TextEditor" and .groups[0].broadGrants == []' "$m"
+        jq -e '.groups[0].narrowing.narrowed | length == 1' "$m"
+        jq -e '.groups[0].narrowing.narrowed[0] | .grant == "host" and .replacement == ["xdg-documents", "xdg-download"] and (.evidence | length > 0)' "$m"
+        jq -e '.groups[0].layers[0:2] == ["flathub:org.gnome.TextEditor", "nix-narrowed"]' "$m"
+        p=${profileOf narrowed}
+        jq -e '.permissions.context.filesystems as $f | ($f | index("!host")) != null and ($f | index("xdg-documents")) != null and ($f | index("xdg-download")) != null and ($f | index("host")) == null' "$p"
+        # the per-app option does the same
+        jq -e '.groups[0].narrowing.narrowed[0].grant == "host"' ${perApp}/nix-support/flatnix-manifest.json
+        # a grant the configuration adds is never narrowed
+        jq -e '.permissions.context.filesystems | index("host:ro") != null' ${profileOf userHost}
+        jq -e '.groups[0].narrowing.kept == [{"grant": "host", "reason": "granted-again"}]' ${userHost}/nix-support/flatnix-manifest.json
+        # the default: no narrowing, the Flathub grant as before
+        jq -e '(.groups[0] | has("narrowing") | not) and .groups[0].broadGrants == ["host"]' ${plain}/nix-support/flatnix-manifest.json
+        jq -e '.permissions.context.filesystems | index("host") != null' ${profileOf plain}
+        # the report
+        jq -e '.packages[0].decision == "wrapped" and .packages[0].groups[0].narrowing.narrowed[0].grant == "host"' ${r}/report.json
+        grep -q "org.gnome.TextEditor .*NOTE: narrowed: host -> xdg-documents xdg-download, FileChooser portal" ${entries r}
+        touch $out
+      '';
+
     module-overrides-by-appid =
       check "module-overrides-by-appid"
         (
