@@ -763,10 +763,15 @@ engine.
   [trade-off 5.7](security-tradeoffs/05-what-stays-unsandboxed.md#57-flatnix-run-sandboxes-the-program-not-the-evaluation)).
   The modules install `/etc/flatnix/wrap.nix` (standalone Home Manager:
   `$XDG_DATA_HOME/flatnix/wrap.nix`), which applies
-  `lib/imperative-run.nix` to the configuration's store paths and global
-  settings; the command evaluates it with `nix eval --impure` (values as
-  `--argstr`), builds the wrapper of `lib.wrapImperative` and runs the
-  program only if the wrapper sandboxes it. Runs get the strict profile
+  `lib/imperative-run.nix` to the configuration's store paths (including
+  the sandbox's tools) and global settings, and name its store path in the
+  command's configuration. The command locks the flake reference with
+  `nix flake prefetch`, evaluates the file in pure mode as `nix run` does
+  (values as `--argstr`; no `--impure`, so the flake's code reads no home
+  files or environment variables and nixpkgs overlays in the home
+  directory do not reach the builder), builds the wrapper of
+  `lib.wrapImperative` and runs the program only if the wrapper sandboxes
+  it. Runs get the strict profile
   and the app ID `org.flatnix.run.<pname>` (no Flathub match, alias or own
   ID from the package, no `apps` entries, every program wrapped);
   `--app-id` is an override with the Flathub entry's permissions. Tests:
@@ -788,7 +793,7 @@ engine.
   file (for example `/etc/flatnix/wrap.nix`) that holds the system's
   `wrapPackage` with its settings, so the command does not need to know
   the configuration; it calls
-  `nix build --impure --expr` with that function and the installable. An
+  `nix build` with that function and the installable. An
   optional shell integration (`programs.flatnix.shellShim`) defines
   `nix run`, `nix shell` and `nix-shell -p` wrappers for interactive shells
   that route a package with GUI signals (a desktop entry, the same signals

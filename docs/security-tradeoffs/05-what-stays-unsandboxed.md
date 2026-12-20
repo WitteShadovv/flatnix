@@ -357,8 +357,13 @@ the fields of each entry.
   settings and runs its program sandboxed, where `nix run` would run it
   unsandboxed (5.5). It evaluates a file the configuration installs
   (`/etc/flatnix/wrap.nix`, or `$XDG_DATA_HOME/flatnix/wrap.nix` with
-  standalone Home Manager) with `nix eval --impure`, passing the flake
-  reference, attribute path and app ID as `--argstr` values. The wrapper
+  standalone Home Manager; the command's configuration names the file's
+  store path). It locks the flake reference with `nix flake prefetch` and
+  evaluates the file in pure mode, as `nix run` evaluates a flake, passing
+  the flake reference, the locked reference, attribute path and app ID as
+  `--argstr` values. The builder uses the configuration's own store paths
+  of `bwrap`, `xdg-dbus-proxy`, the shell and core utilities, and imports
+  nixpkgs without user configuration or overlays. The wrapper
   differs from an installed app's in what the package may decide:
   - the app ID is `org.flatnix.run.<pname>`. Flathub matching, curated
     aliases and the package's own reverse-DNS ID (4.4, 4.11) are not used,
@@ -376,7 +381,7 @@ the fields of each entry.
 
   The command runs the program only if the wrapper's manifest says a
   sandboxed group holds it and `bin/<program>` resolves into the wrapper
-  itself; otherwise it refuses. It evaluates the installed file only if
+  itself; otherwise it refuses. It evaluates the configured file only if
   that resolves into the Nix store.
 - **Why.** Trying an app should not mean running it unsandboxed. The
   identity rules are stricter than for installed apps because the
@@ -387,11 +392,18 @@ the fields of each entry.
   filter of 4.3 covers only bus names. Installed apps keep the matching
   because your configuration chose the package.
 - **Risk.** What `flatnix run` does not cover:
-  - evaluation. Evaluating the flake runs its Nix code with your user's
-    rights, as `nix run` does: an `--impure` evaluation can read files
-    and environment variables through Nix builtins, and
+  - evaluation. Evaluating the flake runs its Nix code in the evaluator
+    with your user's rights, as `nix run` does. Pure mode keeps it from
+    reading files outside the Nix store and environment variables, and
+    keeps nixpkgs overlays and `config.nix` in the home directory out of
+    the builder; the code can still fetch from the network, and
     import-from-derivation can build and run builders (inside the Nix
-    build sandbox);
+    build sandbox). An evaluation with `--impure` would let the flake read
+    the user's files and send them out through a fixed-output
+    derivation, so `flatnix run` never passes it;
+  - with `broadGrantsCheck = "error"`, `--app-id` with a Flathub ID whose
+    entry has a broad filesystem grant fails to build: no
+    `apps.<name>.acknowledgedBroadGrants` applies to a run (4.2);
   - `--app-id` with a Flathub ID gives the package that app's broad
     grants and data, whatever the package really is;
   - runs that share a pname share `~/.var/app/org.flatnix.run.<pname>`,
@@ -410,7 +422,7 @@ the fields of each entry.
   `imperativeRun`.
 - **How to decide.** Enable it if you try GUI apps from flakes and want
   them sandboxed. It does not replace reading a flake you do not trust:
-  the evaluation is as powerful as `nix run`'s. Use `--app-id` only for a
+  the evaluation has the same reach as `nix run`'s pure evaluation. Use `--app-id` only for a
   package you trust to be the app with that ID.
 - **Recommended.** `imperativeRun.enable = true` if you use `nix run` for
   GUI apps; `flatnix run` without `--app-id`; install apps you keep
@@ -422,7 +434,11 @@ the fields of each entry.
   flake's package that claims a Flathub app's desktop ID and program name
   gets the strict profile, the run ID and the configuration's `x11`
   setting, runs with `/.flatpak-info`, a live instance directory and no
-  home directory, and `--app-id` gives the Flathub entry),
+  home directory, and `--app-id` gives the Flathub entry; nixpkgs
+  overlays and `config.nix` planted in the home directory, `NIXPKGS_CONFIG`
+  and a `nixpkgs-overlays` entry in `NIX_PATH` leave the configuration's
+  `bwrap` and `xdg-dbus-proxy` in place; the flake's code reads neither an
+  environment variable nor a file in the home directory),
   `eval-imperative-run` (off by default, the file and the command's
   configuration when on, `wrapImperative` ignores `apps` entries,
   excludes and a policy), `eval-home-manager-standalone` (the same for

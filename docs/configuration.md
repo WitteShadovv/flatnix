@@ -646,7 +646,7 @@ What the run gets:
 
 Only flake installables work: a flake reference with an optional
 attribute path (`nixpkgs#hello`, `.#app`, `github:owner/repo#pkg`,
-`/path/to/flake`). The attribute path is looked up under
+`/path/to/flake`, `path:./dir`). The attribute path is looked up under
 `packages.<system>` and `legacyPackages.<system>`; without one,
 `packages.<system>.default` or `defaultPackage.<system>`. Flake `apps`
 outputs, raw store paths, Nix files and `^output` selections are refused.
@@ -655,21 +655,34 @@ path instead of running it. The wrapper is not kept as a garbage-collection
 root, as with `nix run`.
 
 The configuration installs a small Nix file (`/etc/flatnix/wrap.nix`, or
-`$XDG_DATA_HOME/flatnix/wrap.nix` with standalone Home Manager) that the
-command evaluates with `nix eval --impure`. It refers to the nixpkgs
-source your configuration is built with, so the system closure grows by
-that source (a few hundred MB on disk; Nix may keep it anyway, for
-example for the flake registry). The command uses the file only if it
-resolves into the Nix store. With Home Manager inside NixOS the NixOS
-setting decides.
+`$XDG_DATA_HOME/flatnix/wrap.nix` with standalone Home Manager) and names
+its store path in the `flatnix` command's configuration; the command
+evaluates only that store path, never the link. The file refers to the
+nixpkgs source your configuration is built with, so the system closure
+grows by that source (a few hundred MB on disk; Nix may keep it anyway,
+for example for the flake registry). The sandbox's tools (`bwrap`,
+`xdg-dbus-proxy`, the shell and core utilities inside the sandbox) are the
+same store paths your installed wrappers use. With Home Manager inside
+NixOS the NixOS setting decides.
 
-**Evaluation is not sandboxed.** Evaluating a flake runs its Nix code, as
-`nix run` does: an `--impure` evaluation can read your files and
-environment through Nix builtins, and import-from-derivation can build.
+**Evaluation is pure, but not sandboxed.** `flatnix run` first locks the
+flake reference with `nix flake prefetch`, then evaluates in Nix's pure
+mode, as `nix run` does: the flake's Nix code cannot read files outside
+the Nix store or your environment variables, and nixpkgs overlays or a
+`config.nix` in your home directory (or named by `NIXPKGS_CONFIG` or
+`NIX_PATH`) are not read. The flake's code still runs with your user's
+rights inside the evaluator: it can fetch from the network and, through
+import-from-derivation, build and run builders in Nix's build sandbox.
 Run only flakes whose Nix code you would also give to `nix run`; what
 `flatnix run` adds is that the program itself runs sandboxed.
 [security-tradeoffs.md 5.7](security-tradeoffs/05-what-stays-unsandboxed.md#57-flatnix-run-sandboxes-the-program-not-the-evaluation)
 has the details.
+
+**`broadGrantsCheck = "error"`.** No `apps.<name>.acknowledgedBroadGrants`
+applies to a run, so with the check on, `flatnix run --app-id <id>` fails
+to build when the Flathub entry for `<id>` has a broad filesystem grant.
+Install such an app through your configuration and acknowledge the grant
+there.
 
 #### An optional shell alias
 
