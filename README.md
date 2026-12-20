@@ -64,8 +64,8 @@ systemd-262.2                            passthrough  system-component:share/pol
 
 `flatnix-run --show-permissions` prints what an app actually gets, in
 Flatpak's format. GNOME Calculator gets a window, the GPU and the network, but
-no host files and no bus names (the `[X-DConf]` entry is recorded but not
-yet applied, see [Known gaps](#known-gaps)):
+no host files and no bus names (the `[X-DConf]` entry is applied only with
+`dconf.enable`, see [Known gaps](#known-gaps)):
 
 ```console
 $ flatnix-run --show-permissions org.gnome.Calculator
@@ -452,10 +452,10 @@ Flathub apps in a VM ([latest results](docs/app-matrix-results.md)).
 
 ### Known gaps
 
-- dconf defaults and locks (`[X-DConf]`) are written to `/.flatpak-info`,
-  but the dconf binds are not implemented: apps that rely on
-  `migrate-path` do not migrate their settings
-  ([Not implemented](docs/flatpak-comparison.md#not-implemented)).
+- dconf defaults, locks and `migrate-path` (`[X-DConf]`) are applied only
+  with `dconf.enable = true` (off by default): without it, apps that rely
+  on `migrate-path` do not take over their settings
+  ([trade-off 4.13](docs/security-tradeoffs/04-identity-permissions-and-data.md#413-dconf-defaults-locks-and-migrate-path)).
 - Imperative installs (`nix profile install`, `nix-env -i`) cannot be
   seen at evaluation time. Their desktop entries, D-Bus services and
   programs come first and shadow the sandboxed ones; `flatnix check` lists

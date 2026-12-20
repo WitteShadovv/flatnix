@@ -305,6 +305,7 @@ Options marked [+] are flatnix additions with no Flatpak equivalent.
 | `runtimeOverrides` | `false` (may be absent) | experimental: merge permission override files at launch; see [Runtime overrides](#runtime-overrides) |
 | `spawn` | `"none"` (may be absent) | which Spawn requests this app's instances may make; see [Spawn](#spawn) |
 | `ephemeral` | `false` (absent when false) | [+] a fresh `~/.var/app/<appId>` per instance, in `<instance>-private/app-data` (a tmpfs), deleted at exit; see [configuration.md, "Ephemeral runs"](configuration.md#ephemeral-runs) |
+| `dconf` | `false` (absent when false) | [+] the host's dconf defaults and locks for the app's own path and its `[X-DConf] paths` at `/etc/glib-2.0/settings/{defaults,locks}`, and on the first start the user's values under a `migrate-path` that is the app's own to `~/.var/app/<appId>/config/glib-2.0/settings/keyfile` (`flatpak_run_add_dconf_args`); see [trade-off 4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-dconf-defaults-locks-and-migrate-path) |
 | `limits` | absent (no limits) | [+] `{ memoryMax?, cpuQuota?, ioWeight?, tasksMax? }`, integers (bytes; percent of one CPU; 1-10000; tasks), at least one: `MemoryMax`, `CPUQuotaPerSecUSec` (`cpuQuota` × 10000), `IOWeight` and `TasksMax` of the scope. Needs `systemdScope`; the scope is then created inside `.service` cgroups too, also for Spawn sub-sandboxes, and a launch whose scope cannot be created exits with 126; see [configuration.md, "Resource limits"](configuration.md#resource-limits) |
 
 ### Host theming

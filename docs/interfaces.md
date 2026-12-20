@@ -459,7 +459,7 @@ zypak and FHS mode add.
     , options ? { }               # { readOnlyRoot ? true; waylandSecurityContext ? "auto"; systemdScope ? true;
                                   #   documentPortal ? true; a11yBus ? true; runtimeOverrides ? false; hostTheming ? true;
                                   #   x11 ? "wayland-preferred"; landlock ? "auto"; ioUring ? "allow"; extraEnvPassthrough ? [ ];
-                                  #   dynamicLauncher ? false; spawn ? null; }
+                                  #   dynamicLauncher ? false; spawn ? null; dconf ? false; }
     , hostClosures ? { index = [ "/etc/flatnix/host.json" ]; fallback = "nix-store"; }
     , tools ? { }                 # { nixStore ? "/run/current-system/sw/bin/nix-store"; gpgconf ? "/run/current-system/sw/bin/gpgconf"; bwrap ? ...; xdgDbusProxy ? ...; }
     , chromiumSandboxDefaults ? { }  # { browsers ? "unsandboxed-app"; electron ? "disabled"; } (6.5)
@@ -668,6 +668,7 @@ Spawn and Chromium sandboxing are in §6.5.
 | `documentPortal` | bool | `true` | profile option: document portal mount and file forwarding |
 | `a11yBus` | bool | `true` | profile option: proxy the accessibility bus (`false` = Flatpak's `no-a11y-bus`) |
 | `runtimeOverrides` | bool | `false` | profile option, experimental: merge `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch ([roadmap-v2.md section 5](roadmap-v2.md#5-per-user-permission-overrides-flatpak-override-flatseal)) |
+| `dconf.enable` | bool | `false` | profile `options.dconf` (absent when false): the host's dconf defaults and locks at `/etc/glib-2.0/settings` and the one-time `migrate-path` copy ([security-tradeoffs.md 4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-dconf-defaults-locks-and-migrate-path)) |
 | `hostTheming` | bool | `true` | profile option: show the host's GTK themes, `~/.themes`, `~/.icons` and toolkit configuration read-only (architecture.md 6.13) |
 | `hardening.readOnlyRoot` | bool | `true` | profile `options.readOnlyRoot` |
 | `hardening.ioUring` | enum `"allow"` `"deny"` | `"allow"` | profile `options.ioUring` (absent for `allow`): `deny` stacks `stacked/no-io-uring.bpf` on Flatpak's filter ([security-tradeoffs.md 1.5](security-tradeoffs/01-kernel-surface.md#15-io_uring-hardeningiouring)); the report says `NOTE` |

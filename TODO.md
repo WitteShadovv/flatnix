@@ -207,9 +207,11 @@ are ordered by the highest priority they contain.
 - [ ] **Run-time devel and debug mode**: an opt-in variant with gdb,
   strace, debug outputs and the devel filter. Map the shim's `--devel` to
   it and document the workflow (architecture.md §6.5). (P2, M)
-- [ ] **dconf `[X-DConf]` binds**
-  ([architecture.md §7](docs/architecture.md#7-parity-table-what-is-exact-and-what-is-different);
-  [Not implemented](docs/flatpak-comparison.md#not-implemented)). (P2, M)
+- [ ] **dconf `[X-DConf]` binds on by default**: built behind
+  `dconf.enable` (off); decide whether to turn it on for everyone once
+  tested, as under Flatpak
+  ([trade-off 4.13](docs/security-tradeoffs/04-identity-permissions-and-data.md#413-dconf-defaults-locks-and-migrate-path);
+  [roadmap-v2.md §6.6](docs/roadmap-v2.md#66-dconf-binds-and-migrate-path)). (P2, S)
 - [ ] **Theme extensions**: Flatpak's `org.gtk.Gtk3theme.*` and Kvantum
   extensions have no equivalent, and Qt plugins from a nixpkgs other than
   the app's are skipped

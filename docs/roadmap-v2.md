@@ -835,6 +835,21 @@ engine.
   dconf value under a test app's `migrate-path` that the sandboxed app
   reads once, and a lock that it cannot change.
 - **Size.** M.
+- **Status.** Built, behind `dconf.enable` (off). The launcher reads the
+  dconf profile and its databases with its own GVDB and GVariant readers
+  (`launcher/src/dconf.rs`, `gvdb.rs`, `gvariant.rs`), binds the defaults
+  and locks of the app's path and its `paths` at
+  `/etc/glib-2.0/settings/`, and on the first start writes the user's
+  values under a checked `migrate-path` to the app's keyfile. One
+  deviation from Flatpak: the user's value of a single key in `paths` is
+  copied only below that checked `migrate-path`. The reader takes values
+  in normal form only. The tests listed above exist: unit tests against a
+  database `dconf compile` wrote, the fuzz targets `gvdb` and
+  `gvariant_glib` (the latter against GLib), and `vm-dconf`. What
+  remains: the decision to turn it on by default, and Spawn
+  sub-sandboxes (`flatpak-spawn --sandbox`), which do not get the files
+  yet. The entry is
+  [trade-off 4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-dconf-defaults-locks-and-migrate-path).
 
 ### 6.7 Steam and other FHS apps out of the box
 
@@ -1094,8 +1109,9 @@ engine.
 - **Design.** New targets, each with properties as the existing ones:
   - the launcher: Xauthority files and `DISPLAY` (`run/x11.rs`), X11 TCP
     addresses, `PULSE_SERVER`, Qt plugin metadata (`run/qttheme.rs`),
-    the permissions manifest (`permdiff.rs`), the
-    proxy log parser of 6.2 and the GVDB reader of 6.6;
+    the permissions manifest (`permdiff.rs`) and the
+    proxy log parser of 6.2 (the GVDB and GVariant readers of 6.6 have
+    the targets `gvdb` and `gvariant_glib`);
   - the Python side, with a Python fuzzer such as Atheris or property
     tests: mkprofile's readers of package files (ELF and metainfo), which
     read what a package ships, and `db/gvariant.py`, which reads data

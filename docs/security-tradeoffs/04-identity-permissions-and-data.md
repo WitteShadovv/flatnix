@@ -794,3 +794,85 @@ the fields of each entry.
   `vm-process` ("an ephemeral run leaves nothing behind": nothing under
   `~/.var/app/<appId>` or in the instance directory after exit, the mode
   refusals). The document portal is not exercised in an ephemeral run.
+
+## 4.13 dconf defaults, locks and `migrate-path`
+
+- **What.** With `dconf.enable = true` the launcher does what Flatpak's
+  `flatpak_run_add_dconf_args` does at every launch of a GUI app. It
+  reads the dconf profile and databases of the user it runs for (the
+  user's own database in `~/.config/dconf/user` and the system databases
+  the profile names). From them it writes two files that bubblewrap binds
+  read-only into the sandbox: the default values and the locks under the
+  app's own settings path (its app ID with `.` as `/`) and under the
+  `paths` of its `[X-DConf]` entry, at `/etc/glib-2.0/settings/defaults`
+  and `/etc/glib-2.0/settings/locks`. If the entry has a `migrate-path`
+  that is the app's own path (Flatpak's check: equal but for case, `-`
+  and `_`, and a version number at the end), and the app has no
+  `config/glib-2.0/settings/keyfile` in `~/.var/app/<appId>` yet, the
+  launcher copies the user's own values under that path into that file
+  once. GLib's keyfile settings backend, which GSettings uses in a
+  sandbox without access to dconf, reads all three files. There is one
+  switch for all apps; a CLI sandbox never gets the files.
+- **Why.** Parity with Flatpak. Defaults and locks an administrator sets
+  in a system dconf database then reach sandboxed apps too, and an app
+  whose Flathub entry has a `migrate-path` (about a hundred do, many of
+  them GNOME apps) keeps the settings it had before it was sandboxed.
+  Without it these apps start with the defaults of their schemas.
+- **Risk.**
+  - The launcher runs unsandboxed and parses files that other programs
+    write: the user's database, which any program of the user can
+    replace, including a sandboxed app with read-write access to
+    `~/.config` (`home`, `xdg-config`). The reader is new code (GVDB and
+    GVariant, a port of GLib's and dconf's). It checks every offset
+    against the file, skips files over 32 MiB and values that are not
+    in GVariant's normal form (the only form dconf writes), stops after
+    about 100,000 keys or 8 MiB of output, and is fuzzed, also against
+    GLib itself. A hostile database can make the launcher skip the
+    files with a warning, or give an app wrong defaults; the launch goes
+    on without them.
+  - The app gets the system's defaults and locks of the paths its entry
+    names, which can be any path: an administrator's settings for other
+    programs are visible to it. They are defaults, not the user's
+    values. The user's values only come from under the checked
+    `migrate-path`. Flatpak also copies the user's value of each single
+    key `paths` names, wherever it is; flatnix only does so for keys
+    below the checked `migrate-path`, so an entry cannot name another
+    program's key and receive the user's value of it.
+  - The values the app gets are its own settings, which it could read
+    from dconf when it was not sandboxed. They can still hold private
+    data (recent files, account names). In an ephemeral run
+    (4.12) the data directory is new each time, so the copy is made at
+    every start.
+  - Locks are advice to GLib inside the sandbox, as in Flatpak: an app
+    can ignore them, for example by writing its keyfile directly. They
+    keep well-behaved apps in line with the administrator's settings;
+    they do not contain a hostile app.
+  - The keyfile is written below the app's data directory without
+    following a symbolic link in any component, under a temporary name
+    and moved into place without replacing what is there. An app that
+    plants a file or link at that name only stops its own migration.
+- **Default.** Off. Flatpak does this for every app, so parity is the
+  argument for turning it on by default once it has been tested more
+  widely.
+- **Who is affected.** Only users who turn it on, and of their apps only
+  those that use GSettings without dconf access (the keyfile backend).
+  An app with dconf access (`--talk-name=ca.desrt.dconf` and the dconf
+  runtime directory) keeps using dconf itself and ignores the files.
+- **How to decide.** Turn it on if an administrator manages settings
+  through system dconf databases, or if you move GNOME apps from
+  unsandboxed to sandboxed and want them to keep their settings. Leave it
+  off if neither applies, or if you do not want the launcher to read the
+  dconf databases at every launch.
+- **Recommended.** Off unless one of the reasons above applies.
+- **Evidence.** `launcher/src/dconf.rs` (profile, sources, the engine's
+  read, list and lock rules, `flatpak_dconf_path_is_similar`),
+  `launcher/src/gvdb.rs`, `launcher/src/gvariant.rs` and their unit
+  tests; `launcher/tests/dconf_fixture.rs` (a database `dconf compile`
+  wrote, every value printed as dconf reads it; fixtures in
+  `launcher/tests/fixtures/dconf`); the keyfile writer's test
+  `dconf_keyfile_is_written_once_and_never_through_a_link` and the
+  dry-run test `dconf_defaults_and_locks_only_when_enabled`; the fuzz
+  targets `gvdb` and `gvariant_glib` ([`launcher/fuzz/README.md`](../../launcher/fuzz/README.md));
+  `vm-dconf` (with the option off, no files and the schema's defaults;
+  with it on, the system default and lock in the sandbox, the user's
+  value copied once and not again, the app's writes kept out of dconf).

@@ -535,9 +535,10 @@ has the entry.
 
 ## Not implemented
 
-- dconf defaults and locks (`[X-DConf]`) are written to `/.flatpak-info`,
-  but the dconf binds are not implemented. For example, GNOME
-  Calculator's `migrate-path` is not honoured.
+- dconf defaults, locks and `migrate-path` (`[X-DConf]`) are applied only
+  with `dconf.enable = true`, which is off by default. Without it, GNOME
+  Calculator's `migrate-path`, for example, is not honoured
+  ([trade-off 4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-dconf-defaults-locks-and-migrate-path)).
 - Theme extensions: Flatpak's `org.gtk.Gtk3theme.*` and Kvantum extensions
   have no equivalent. Host theming mounts the host's themes and Qt theme
   plugins instead ([Theming](desktop-integration.md#theming)).
@@ -641,7 +642,7 @@ Abbreviations in the Evidence column:
 | filesystem tokens | host, host-root, home, xdg-*, host-os, host-etc, `:create`, `host:reset` | HAVE, stricter | Also refuses `/nix`, the store, the daemon socket and the runtime-directory guard. | `run/exports.rs:430-475`; arch §6.11 |
 | `/.flatpak-info` | `--file`, read-only | HAVE | `--ro-bind-data`. Some keys (app-path, runtime-path, commits, extra-args, sandbox, devel) are omitted. | `run/mod.rs:868-870`; arch §6.2 |
 | network monitor, p11-kit | session helper | HAVE / PARTIAL | Fallback binds for the monitor files. p11-kit only with a running session helper. | `run/mod.rs:755-772` |
-| dconf `[X-DConf]` | dconf binds | MISSING | Written to `.flatpak-info` only. | arch §7; [Not implemented](#not-implemented) |
+| dconf `[X-DConf]` | dconf binds | HAVE, opt-in | `dconf.enable` (off by default). A `paths` key's user value is copied only below the checked `migrate-path`; values not in normal form are skipped. | `dconf.rs`; `vm-dconf`; [trade-off 4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-dconf-defaults-locks-and-migrate-path) |
 | parental controls (malcontent) | checked at `flatpak run` | MISSING | | `FP:common/flatpak-run.c:3051,3340` |
 
 ### 2. Permissions and policy

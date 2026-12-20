@@ -1142,8 +1142,9 @@ reason.
 * **`[X-DConf]` and `[Policy *]`** are copied verbatim into the profile
   (`dconf`, `policies`) and from there into `/.flatpak-info`. Portals read
   `[Policy entitlement]` and `[Policy Usb*]`, and GLib reads X-DConf
-  migration hints. The dconf defaults/locks binds
-  (`flatpak_run_add_dconf_args`) are not implemented (§7).
+  migration hints. The dconf defaults/locks binds and the `migrate-path`
+  copy (`flatpak_run_add_dconf_args`) follow `options.dconf`
+  (`dconf.enable`, off by default; step F below).
 * **`[USB Devices]`** is copied (`usb`) and written to `.flatpak-info` for
   the USB portal.
 
@@ -1890,7 +1891,10 @@ D  --ro-bind <base>/<id> /run/flatpak/.flatpak/<id> --lock-file /run/flatpak/.fl
    --perms 0600 --file <fd1> /.flatpak-info --ro-bind-data <fd2> /.flatpak-info             [=]
    --setenv container flatpak --ro-bind-data <fd> /run/host/container-manager ("flatpak\n") --info-fd <fd>   [=]
 E  --bind <base>/<appId>/xdg-run /run/user/<uid>                                           [=]
-F  dconf defaults/locks                                                                    [−] not implemented
+F  options.dconf only (dconf.enable, off): --ro-bind-data <fd> /etc/glib-2.0/settings/defaults,  [≈]
+   --ro-bind-data <fd> /etc/glib-2.0/settings/locks (each if not empty); the user's values under
+   the checked migrate-path to ~/.var/app/<id>/config/glib-2.0/settings/keyfile if absent
+   (no symlink followed; a paths key's user value only below that migrate-path) [+]
 G  --bind <doc mount>/by-app/<appId> /run/flatpak/doc   (if Documents.GetMountPoint works) [=]
 H  flatpak_run_add_environment_args port, same internal order:                             [=]
      ipc/net unshare; devices; exports incl. /tmp → --bind <base>/<appId>/tmp /tmp;
@@ -3237,7 +3241,7 @@ wrapper's `exec` line names it) for such an app.
 | host environment | stricter | allowlist instead of a leak |
 | `XDG_SESSION_TYPE` | different | names the only display in the sandbox (`x11` or `wayland`) when there is exactly one; Flatpak passes the host's value, on which Chromium up to 156 picks a display it cannot reach (§6.6 step 6) |
 | writable root | stricter | `--remount-ro /`, `$HOME` as a tmpfs |
-| dconf defaults/locks (`[X-DConf]` effects) | not implemented | the group is still written to .flatpak-info |
+| dconf defaults/locks (`[X-DConf]` effects) | exact with `options.dconf` (`dconf.enable`, off by default); without it not applied | stricter: a `paths` key's user value only below the checked `migrate-path`; values not in GVariant normal form are skipped (security-tradeoffs 4.13) |
 | p11-kit forwarding | exact if flatpak-session-helper is available, else omitted | |
 | `org.freedesktop.portal.Flatpak` Spawn with `SANDBOX` (sub-sandboxes, `flatpak-spawn --sandbox`) | supported for apps with `options.spawn` `sandbox`/`all` (default `none`; zypak apps get at least `sandbox`) when Spawn is available (`spawn.available`: `spawn.enable`, on by default on NixOS and Home Manager, and not given way to a system Flatpak, `docs/spawn.md` §2.4) | §9.1, `docs/spawn.md`; relaunches (Spawn without `SANDBOX`, including pressure-vessel's `usr-fd`) need `options.spawn = all` (`apps.<name>.spawn`, never derived from the app) |
 | Background portal autostart, background monitor, dynamic-launcher portal | exact through the `flatpak` shim (§6.15); the dynamic-launcher portal only for apps that opt in (`options.dynamicLauncher`, §6.7) | next to a system Flatpak only with `flatpakShim.enable = true` (else a warning: the `flatpak run` lines reach the real Flatpak). No `TryExec` in DynamicLauncher entries (flatnix has no `exports/bin`). Stricter: a line runs only for the app whose entry it is; without a launcher signal, only if it is that entry's line |
