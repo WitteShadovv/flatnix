@@ -278,7 +278,7 @@ def make_plan(
         }
         for i, s in enumerate(packed)
     ]
-    return {
+    doc = {
         "schemaVersion": SCHEMA_VERSION,
         "created": now(),
         "system": info.get("system") or N.SYSTEM,
@@ -292,6 +292,11 @@ def make_plan(
         "apps": [{k: v for k, v in a.items() if v is not None} for a in planned],
         "shards": plan_shards,
     }
+    # --strictness narrowed (appMatrixNarrowed): only then, so that a
+    # default plan is as before
+    if info.get("strictness"):
+        doc["strictness"] = info["strictness"]
+    return doc
 
 
 def cmd_plan(a: argparse.Namespace, nx: Any) -> int:
@@ -472,6 +477,13 @@ def cmd_run(a: argparse.Namespace, nx: Any) -> int:
             flake=a.flake,
         )
     write_json(os.path.join(out, "plan.json"), plan)
+    # a plan made with --strictness narrowed: its wrappers, also when the
+    # shard is evaluated again here
+    strictness = (plan.get("strictness") or "flathub") if a.plan else a.strictness
+    if a.strictness not in ("flathub", strictness):
+        log(f"--strictness {a.strictness}: the plan was made with {strictness}")
+        return 2
+    nx.matrix = N.MATRICES[strictness]
     shard = next((s for s in plan["shards"] if s["index"] == a.shard), {"apps": []})
     by_id = {x["appId"]: x for x in plan["apps"]}
     apps = [dict(by_id[i]) for i in shard["apps"]]
@@ -499,6 +511,8 @@ def cmd_run(a: argparse.Namespace, nx: Any) -> int:
         "runner": os.environ.get("ImageOS") or "local",
         "shard": a.shard,
     }
+    if strictness != "flathub":
+        env["strictness"] = strictness
     st, paths, err, _ = nx.build(
         [N.matrix_attr(a.flake, k) for k in ("driver", "script", "flathubDb")],
         os.path.join(roots, "driver"),
@@ -633,6 +647,11 @@ def cmd_report(a: argparse.Namespace, fetch: Callable[[str], Any] | None) -> int
         "flathubDb": plan.get("flathubDb") or env.get("flathubDb"),
         "allowBuild": plan.get("allowBuild") or env.get("allowBuild"),
         "shards": len(plan.get("shards") or []) or None,
+        **(
+            {"strictness": plan.get("strictness") or env.get("strictness")}
+            if plan.get("strictness") or env.get("strictness")
+            else {}
+        ),
         "popular": popular or {},
         "started": plan.get("created"),
         "finished": now(),
@@ -711,6 +730,13 @@ def parser() -> argparse.ArgumentParser:
         prog="app-matrix", description=__doc__, formatter_class=argparse.RawTextHelpFormatter
     )
     ap.add_argument("--flake", default=str(REPO), help="the flatnix flake (default: this checkout)")
+    ap.add_argument(
+        "--strictness",
+        choices=tuple(N.MATRICES),
+        default="flathub",
+        help="wrap the apps with this security.flatnix.strictness (default: flathub);"
+        " a plan keeps it for its runs",
+    )
     ap.add_argument("--popular", default=str(APPS_DIR / "popular.json"), help=argparse.SUPPRESS)
     ap.add_argument("--apps-table", default=str(APPS_DIR / "apps.json"), help=argparse.SUPPRESS)
     ap.add_argument(
@@ -775,6 +801,7 @@ def main(
 ) -> int:
     a = parser().parse_args(argv)
     nx = nx or N.Nix()
+    nx.matrix = N.MATRICES[a.strictness]
     if a.cmd == "update":
         return cmd_update(a, nx, fetch)
     if a.cmd == "plan":

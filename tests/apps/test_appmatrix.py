@@ -1938,6 +1938,36 @@ class PlanTest(unittest.TestCase):
         self.assertEqual([s["index"] for s in p["shards"]], [1, 2])
         self.assertEqual((p["flatnix"], p["nixpkgs"], p["allowBuild"]), ("f00", "n00", "repack"))
 
+    def test_strictness(self):
+        """--strictness narrowed (docs/app-matrix.md 9): plans and wrappers
+        from appMatrixNarrowed, recorded in the plan; the default plan has
+        no strictness key and uses appMatrix."""
+        p, _ = self.plan()
+        self.assertNotIn("strictness", p)
+        nx = plan_nix()
+        nx.info = {**nx.info, "strictness": "narrowed"}
+        p, _ = self.plan(nx=nx)
+        self.assertEqual(p["strictness"], "narrowed")
+        self.assertEqual(
+            cli.N.matrix_attr(".", "info"), ".#legacyPackages.x86_64-linux.appMatrix.info"
+        )
+        self.assertEqual(
+            cli.N.matrix_attr(".", "info", cli.N.MATRICES["narrowed"]),
+            ".#legacyPackages.x86_64-linux.appMatrixNarrowed.info",
+        )
+        self.assertEqual(cli.N.Nix().matrix, "appMatrix")
+        # the command line sets the attribute the evaluation uses
+        a = cli.parser().parse_args(["--strictness", "narrowed", "plan", "--check"])
+        self.assertEqual(cli.N.MATRICES[a.strictness], "appMatrixNarrowed")
+        self.assertEqual(cli.parser().parse_args(["plan"]).strictness, "flathub")
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            cli.parser().parse_args(["--strictness", "strict", "plan"])
+        # the report's header names it; the default header does not
+        counts = {k: 0 for k in ("pass", "warn", "fail", "error", "skip")}
+        head = "\n".join(report._header({"run": {"counts": counts, "strictness": "narrowed"}}))
+        self.assertIn("Strictness `narrowed`", head)
+        self.assertNotIn("Strictness", "\n".join(report._header({"run": {"counts": counts}})))
+
     def test_allow_build_none_and_all(self):
         p, _ = self.plan(allow="none")
         by = {a["appId"]: a for a in p["apps"]}
