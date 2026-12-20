@@ -83,6 +83,9 @@ in
   # Host theming for Qt: qt5ct/qt6ct and Kvantum plugins from the host
   # profiles, version check, portal dark mode (PyQt 5/6 pixels).
   vm-theming-qt = mk ./theming-qt.nix { };
+  # dconf defaults, locks and the one-time migrate-path copy
+  # (security.flatnix.dconf.enable, opt-in); see README.md.
+  vm-dconf = mk ./dconf.nix { };
   # architecture.md 4.6 names the VM check `nixos-basic`; the full session
   # test is the one that matches its description: the same derivation,
   # evaluated once.

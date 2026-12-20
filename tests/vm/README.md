@@ -18,6 +18,7 @@ behaviour described in `docs/architecture.md`, `docs/interfaces.md` and
 | [`vm-sockets`](#vm-sockets) | `sockets.nix` | sound, X11 under Xwayland, the accessibility bus, names on a desktop shell's session-bus connection |
 | [`vm-theming`](#vm-theming) | `theming.nix` | host theming for GTK |
 | [`vm-theming-qt`](#vm-theming-qt) | `theming-qt.nix` | host theming for Qt |
+| [`vm-dconf`](#vm-dconf) | `dconf.nix` | dconf defaults, locks and the `migrate-path` copy (`dconf.enable`) |
 | [`vm-dbus-precedence-*`](#vm-dbus-precedence-broker-vm-dbus-precedence-dbus-daemon) | `precedence.nix` | D-Bus activation with `wrapServicePackages = false` |
 | [`vm-dbus-names`](#vm-dbus-names) | `dbusnames.nix` | bus names an app asks for, answered as under Flatpak; tray item names and their grants |
 | [`vm-electron`](#vm-electron) | `electron.nix` | Electron and Chromium apps with `chromiumSandbox = "disabled"`, the X11 policy, `XDG_SESSION_TYPE` |
@@ -549,6 +550,26 @@ file itself is `--ro-bind-fd`). An app whose own `[Environment]` sets
 `QT_QPA_PLATFORMTHEME=flatnixsecret` (host: neither) gets no plugin and no
 `~/.config/flatnixsecret`; with the host's `QT_STYLE_OVERRIDE=kvantum` it
 keeps Kvantum, still without that directory.
+
+### `vm-dconf`
+
+File: `dconf.nix`.
+
+`dconf.enable` (security-tradeoffs 4.13). The test app takes the app ID
+`org.gnome.Calculator`, whose Flathub entry has
+`[X-DConf] migrate-path=/org/gnome/calculator/`, and ships a GSettings
+schema at that path; a script reads it with PyGObject in the sandbox. The
+host has a system dconf database with a default (`sysdefault`) and a lock
+(`locked`) there; alice sets `migrated` with `dconf write`.
+
+With a copy of the profile without `options.dconf`, the sandbox (GLib's
+keyfile backend) has no `/etc/glib-2.0/settings`, sees the schema's
+defaults, and no keyfile is written. With the option, the first start sees
+the system default, the lock (not writable; a write is refused) and
+alice's value; the app's own write lands in
+`~/.var/app/<appId>/config/glib-2.0/settings/keyfile`, not in dconf. A
+value alice sets afterwards does not reach the app at the next start (the
+copy is made once).
 
 ### `vm-dbus-precedence-broker`, `vm-dbus-precedence-dbus-daemon`
 
