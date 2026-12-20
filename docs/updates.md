@@ -1,5 +1,9 @@
 # Updates and the Flathub database
 
+Read this page to know what can change in your sandboxes when you update,
+and how to review it. It matters most if you update unattended or pin the
+flatnix input.
+
 flatnix takes each app's default permissions from a vendored snapshot of
 Flathub's metadata (`db/`). When you update nixpkgs, flatnix or the
 snapshot, an app's sandbox can change without you asking for it. Flatpak
@@ -18,12 +22,18 @@ Which checks are applied to the downloaded data itself is described in
 
 ## 1. Database age
 
-**What.** The report (`system.build.flatnixReport`, Home Manager:
-`home.flatnixReport`) starts with a line like this:
+**What.** The report (`flatnix report`, or the build attribute
+`system.build.flatnixReport`, Home Manager: `home.flatnixReport`) has a
+line like this at the top, below the `Spawn:` line:
 
 ```
-Flathub database: generated 2026-12-14T07:41:51Z (4198 apps); 5 days newer than 2026-12-09 (the date of the nixpkgs you build with)
+Flathub database: generated 2026-12-14T23:18:11Z (4199 apps); 5 days older than 2026-12-19 (the date
+  of the nixpkgs you build with)
 ```
+
+When the database is older than the limit below, an indented
+`(CHECK: older than security.flatnix.databaseMaxAgeDays = 90: ...)` line
+follows it.
 
 Evaluation warns when the database was generated more than
 `security.flatnix.databaseMaxAgeDays` days (default 90) before the

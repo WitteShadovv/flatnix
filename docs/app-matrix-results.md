@@ -1,5 +1,8 @@
 # App matrix: results
 
+Whether Flathub's most popular apps start and run under flatnix, and why
+the ones that fail do. Read it to see if an app you use was tested.
+
 The latest full run of the app matrix ([`app-matrix.md`](app-matrix.md))
 over Flathub's 100 most installed apps, on 2026-12-18, on GitHub Actions:
 <https://github.com/WitteShadovv/flatnix/actions/runs/50369698157>
@@ -8,6 +11,13 @@ over Flathub's 100 most installed apps, on 2026-12-18, on GitHub Actions:
 database of 2026-12-14). The weekly workflow keeps newer results in its
 `app-matrix-results` artifact; this file is the record of where the
 matrix started.
+
+Some failures of this run are fixed since. The tables below still show
+them as the run recorded them, and each row in
+[The failures](#the-failures) says what changed: Zoom
+([#133](https://github.com/WitteShadovv/flatnix/pull/133)), PPSSPP ([#136](https://github.com/WitteShadovv/flatnix/pull/136)), ONLYOFFICE
+([#132](https://github.com/WitteShadovv/flatnix/pull/132)), and the app-ID mapping of ProtonUp-Qt, the Epic Games
+Launcher, OrcaSlicer and Thunderbird ESR ([#135](https://github.com/WitteShadovv/flatnix/pull/135)).
 
 Earlier full runs, for comparison:
 [50285436696](https://github.com/WitteShadovv/flatnix/actions/runs/50285436696)
@@ -45,10 +55,10 @@ fixed) and
 |---|---|---|---|
 | Steam | FAIL window | flatnix (the default Spawn access) | Steam's bootstrap sees `/.flatpak-info`, takes the Flatpak path and checks `flatpak-spawn -vv true`. The proxy refuses `org.freedesktop.portal.Flatpak.Spawn` (in `dbusDenials`), because `spawn.defaultAccess` is `none`, so Steam shows only the error box "The unofficial Steam Flatpak app requires a working D-Bus session bus and flatpak-portal service". This is the documented default: Steam needs `apps.steam.spawn = "all"` and `apps.steam.x11 = "flatpak"` ([`spawn.md`](spawn.md) D10 for the Spawn access, [`compatibility.md`](compatibility.md) for both; the `vm-steam-fhs` test runs it so), and the matrix tests defaults. The control run could not start the package's inner script outside its FHS root (`exec: steam: not found`, status 127), so the recorded cause `environment` is wrong; the harness now records `unknown` for such a control run. |
 | ONLYOFFICE | FAIL launch | flatnix | `bwrap: execvp .../onlyoffice-desktopeditors-10.0.0/bin/onlyoffice-desktopeditors: No such file or directory` on both attempts; the same command without flatnix opens its window. The package is a `buildFHSEnv` launcher and flatnix wraps it in FHS mode: the wrapper's `bin/onlyoffice-desktopeditors` runs flatnix's FHS launcher, but the package's desktop entries name the package's own launcher by its store path (nixpkgs writes that path into them), and flatnix rewrote them to run that bubblewrap script inside the sandbox, where it is not available. The profile's default command named it too. Fixed since this run: desktop entries and the default command that name one of the package's bubblewrap scripts by path now run the launcher's script in the sandbox (lib-test `fhs-absolute-exec`, `vm-fhs-env`). |
-| PPSSPP | FAIL launch | flatnix (the default X11 policy) | `Unable to initialize SDL: x11 not available` on both attempts; without flatnix it starts. Its Flathub entry lists `x11` and `wayland`, the `wayland-preferred` policy turns `x11` into `fallback-x11`, and this SDL build asks for X11. |
-| Zoom | FAIL profile | flatnix | flatnix-run rejects the profile flatnix-mkprofile wrote: `unknown field kept` in `match.dropped`. flatnix-mkprofile records there which tray names it kept from a bus-name wildcard it dropped; the launcher's profile reader does not know the field, so the app cannot start at all. |
-| ProtonUp-Qt, Epic Games Launcher, OrcaSlicer | FAIL mapping | flatnix's alias table | the wrapper got a strict profile with a synthesized ID (`org.flatnix.protonup-qt` and so on): nothing in the package names its Flathub ID, and `lib/data/aliases.json` has no entry for it. A user gets the strict profile instead of Flathub's permissions. |
-| Thunderbird ESR | FAIL mapping | flatnix's alias table | `thunderbird-esr` has the pname of `thunderbird`, so it gets `org.mozilla.thunderbird`. Both have the same Flathub permissions; only the app ID differs. |
+| PPSSPP | FAIL launch | flatnix (the default X11 policy) | `Unable to initialize SDL: x11 not available` on both attempts; without flatnix it starts. Its Flathub entry lists `x11` and `wayland`, the `wayland-preferred` policy turns `x11` into `fallback-x11`, and this SDL build asks for X11. Fixed since this run: nixpkgs' wrapper sets `SDL_VIDEODRIVER=x11`, and the X11 detection now keeps the declared X11 when a toolkit's backend variable selects X11 only, so PPSSPP keeps `x11` (report: `CHECK: X11 kept: ... sets SDL_VIDEODRIVER=x11 ...`; lib-test `x11-detect-forced`; a targeted matrix run opens its window). |
+| Zoom | FAIL profile | flatnix | flatnix-run rejects the profile flatnix-mkprofile wrote: `unknown field kept` in `match.dropped`. flatnix-mkprofile records there which tray names it kept from a bus-name wildcard it dropped; the launcher's profile reader does not know the field, so the app cannot start at all. Fixed since this run: the launcher and the profile schema read `kept`, so the 16 apps in the database with such a wildcard start again (lib-test `escape-tray-names`). |
+| ProtonUp-Qt, Epic Games Launcher, OrcaSlicer | FAIL mapping | flatnix's alias table | the wrapper got a strict profile with a synthesized ID (`org.flatnix.protonup-qt` and so on): nothing in the package names its Flathub ID, and `lib/data/aliases.json` has no entry for it. A user gets the strict profile instead of Flathub's permissions. Fixed since this run: ProtonUp-Qt and OrcaSlicer do ship their Flathub ID; a shipped ID is now also corroborated by the package's `meta.homepage` and by program names compared without `-`, `_` and `.` ([trade-off 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)). The Epic Games Launcher has an alias now. |
+| Thunderbird ESR | FAIL mapping | flatnix's alias table | `thunderbird-esr` has the pname of `thunderbird`, so it gets `org.mozilla.thunderbird`. Both have the same Flathub permissions; only the app ID differs. Fixed since this run: the alias lookup tries `<pname>@<release line>` first (`thunderbird@esr` for version `153.9.0esr`), so it gets `org.mozilla.thunderbird_esr`. |
 | Protontricks | FAIL window | environment | its only window is a yad message box, "Steam installation directory could not be found"; the control run without flatnix shows the same. The test VM has no Steam installation. |
 | Proton VPN | FAIL window | environment | no window within 60 s on both attempts, with and without flatnix: the test VM's keyring has no login collection, so it asks to create one (the keyring's password prompt opens), and it finds no NetworkManager. |
 | Snapshot (Camera) | FAIL blank | environment | the window shows only a spinner on a dark background while it looks for a camera (99.8 % one colour); the control run without flatnix is just as blank. The test VM has no camera. |
