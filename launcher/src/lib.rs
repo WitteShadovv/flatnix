@@ -202,6 +202,41 @@ pub fn error(msg: &str) {
     stderr_line(&line);
 }
 
+/// A warning that also goes to the systemd journal (priority `warning`,
+/// `SYSLOG_IDENTIFIER` the program name), for events while an app runs
+/// whose stderr nobody may be reading (an app started from a menu). The
+/// journal is optional: without its socket only stderr gets the line.
+pub fn warn_journal(msg: &str) {
+    warn(msg);
+    let prog = PROGRAM.get().map_or("flatnix", String::as_str);
+    let payload = journal_payload(
+        prog,
+        APP_ID.get().map(String::as_str),
+        &format!("{}: warning: {}", tag(), msg),
+    );
+    if let Ok(s) = std::os::unix::net::UnixDatagram::unbound() {
+        let _ = s.send_to(&payload, "/run/systemd/journal/socket");
+    }
+}
+
+/// One entry in the journal's native protocol (systemd.journal-fields(7),
+/// "Native Protocol"): the message as a binary field, so that any byte in
+/// it is safe.
+fn journal_payload(prog: &str, app_id: Option<&str>, msg: &str) -> Vec<u8> {
+    let mut p = Vec::new();
+    p.extend_from_slice(b"PRIORITY=4\n");
+    for (k, v) in [("SYSLOG_IDENTIFIER", Some(prog)), ("FLATNIX_APP_ID", app_id)] {
+        if let Some(v) = v.filter(|v| !v.contains('\n')) {
+            p.extend_from_slice(format!("{}={}\n", k, v).as_bytes());
+        }
+    }
+    p.extend_from_slice(b"MESSAGE\n");
+    p.extend_from_slice(&(msg.len() as u64).to_le_bytes());
+    p.extend_from_slice(msg.as_bytes());
+    p.push(b'\n');
+    p
+}
+
 /// Writing to stdout without panicking. `print!` panics when stdout is a
 /// closed pipe (`flatnix-run --help | head -1`) or a full disk, and the
 /// release profile's `panic = "abort"` turns that into SIGABRT and a core
@@ -263,6 +298,17 @@ mod tests {
             debug_line("flatnix-run", 0.12, "start"),
             "flatnix-run: debug: [   0.120ms] start"
         );
+    }
+
+    #[test]
+    fn journal_payload_format() {
+        let mut want = b"PRIORITY=4\nSYSLOG_IDENTIFIER=flatnix-run\nFLATNIX_APP_ID=org.example.App\nMESSAGE\n".to_vec();
+        want.extend_from_slice(&5u64.to_le_bytes());
+        want.extend_from_slice(b"a\nb=c\n");
+        assert_eq!(journal_payload("flatnix-run", Some("org.example.App"), "a\nb=c"), want);
+        // no app ID yet, and a field value with a newline is left out
+        let p = journal_payload("x\ny", None, "m");
+        assert!(p.starts_with(b"PRIORITY=4\nMESSAGE\n"), "{:?}", p);
     }
 
     #[test]

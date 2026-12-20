@@ -2242,6 +2242,22 @@ D-Bus connection (SIGTRAP, a core dump; seen with Electron 33 in
 `vm-zypak`). SIGKILL, such as systemd's stop timeout, still ends it. `FLATNIX_LOG_DBUS=session,system,a11y` adds
 `--log` to the matching buses.
 
+[+] **When the proxy dies while the app runs.** The proxy can still die
+under a running app: a crash, the out-of-memory killer, or a SIGKILL.
+The app keeps running without bus access, as under Flatpak. Its bus
+sockets (`/run/flatpak/bus`, `$XDG_RUNTIME_DIR/bus`, the system and a11y
+bus sockets) are binds of the proxy's sockets, so after the proxy is gone
+an open connection reads end-of-file and a new connection is refused.
+Nothing in the sandbox leads to the host's buses, so the app can never
+reconnect around the proxy. Apps react in their own way: most GLib apps
+exit when their bus connection closes, and others carry on without D-Bus
+features. Flatpak says nothing in this case. flatnix-run watches the
+proxy (§6.12, item 8) and reports it once, on stderr and in the journal,
+and removes the stale sockets that a killed proxy leaves in
+`$XDG_RUNTIME_DIR/.dbus-proxy`. The proxy is not restarted: a new proxy
+would need the sandbox's binds changed, and a restart loop would hide a
+proxy that keeps crashing. Restart the app to get its buses back.
+
 The flake check `proxy-parity` (`tests/proxy_parity.py`) holds the rules to
 Flatpak's. For every app and architecture of the Flathub database it
 computes Flatpak's proxy argv from Flatpak's source and compares it with
@@ -2755,13 +2771,37 @@ flatnix-run therefore keeps the caller's process group and supervises `bwrap`
    an `execve` failure is still exit 126) the launcher closes every fd it
    passed to `bwrap` and the per-app lock, so the D-Bus proxy (whose sync fd
    the sandbox holds) exits with the sandbox, not with the launcher.
+8. **D-Bus proxy.** [+] The launcher keeps a pidfd of the proxy's `bwrap`
+   (taken when the proxy starts, §6.7) and polls it together with a
+   signalfd of the signals it waits for. When the proxy's `bwrap` exits
+   and the sandbox is still running a second later, the launcher checks
+   the proxy's sockets. The second covers a sandbox that is exiting
+   anyway, which closes the proxy's sync pipe a moment before it can be
+   reaped. The check is a non-blocking connect, so a proxy that is
+   stopped or hung cannot stall the supervisor. If no socket accepts a
+   connection, the launcher writes a warning to stderr and to the journal
+   (`SYSLOG_IDENTIFIER` the supervising program: `flatnix-run`, or
+   `flatnix-spawn` for a relaunch through Spawn, §9.1; field
+   `FLATNIX_APP_ID`) and removes those sockets. A socket that still
+   accepts (or has a full backlog) means only the proxy's `bwrap` was
+   killed and the proxy still serves: then nothing is reported, and the
+   watch ends there, because no pidfd of the surviving proxy is held. If
+   that proxy dies later, nothing reports it and its sockets stay until
+   the user removes them. In both cases the sandbox keeps
+   running (§6.7), and the exit status is still the app's. Without
+   `pidfd_open` (Linux before 5.3) nothing is watched, as in Flatpak.
 
 The systemd scope (§6.10) is created before the fork and contains the
 launcher, the proxy and the sandbox; the proxy ignores the termination
 signals of a scope stop and exits with the sandbox (§6.7). Under `timeout`, SIGTERM reaches the
 app and `timeout` returns 124; run `timeout --foreground` (or a shell with
 job control) for TUI apps, as for any program. Covered by `vm-process`
-(tests/vm/process.nix).
+(tests/vm/process.nix), which also kills the proxy of a running app
+(item 8: the app and the launcher keep running, no bus answers in the
+sandbox, the warning reaches stderr and the journal, the stale sockets
+are gone) and starts 20 instances at once and 20 in a row (no proxy,
+proxy socket, instance record or instance directory is left behind, and
+no normal exit is reported as a dead proxy).
 
 ### 6.13 Host theming (`options.hostTheming`) [+]
 

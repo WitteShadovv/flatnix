@@ -556,6 +556,53 @@ pub fn random_u32() -> u32 {
     u32::from_ne_bytes(buf)
 }
 
+/// Whether `path` is a unix socket that accepts a connection now: a
+/// server (a compositor, the D-Bus proxy) listens on it. The connect is
+/// non-blocking, so a listener that accepts nothing cannot hang the
+/// caller. A socket file whose listener is gone (ECONNREFUSED), a missing
+/// path or a file of another type is not live. Nothing is sent; the
+/// connection is closed at once.
+pub fn accepts_connect(path: &str) -> bool {
+    if path.len() > UNIX_PATH_MAX || !is_socket(path) {
+        return false;
+    }
+    // SAFETY: socket(2).
+    let raw = unsafe {
+        libc::socket(
+            libc::AF_UNIX,
+            libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+            0,
+        )
+    };
+    if raw < 0 {
+        return false;
+    }
+    // SAFETY: a fresh fd we own; closed when dropped.
+    let _fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    // SAFETY: an all-zero sockaddr_un is valid.
+    let mut sa: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    sa.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (i, c) in path.bytes().enumerate() {
+        sa.sun_path[i] = c as libc::c_char;
+    }
+    // SAFETY: valid sockaddr of the given size.
+    let r = unsafe {
+        libc::connect(
+            raw,
+            &sa as *const _ as *const libc::sockaddr,
+            std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+        )
+    };
+    if r == 0 {
+        return true;
+    }
+    // A full backlog: someone listens.
+    matches!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::EAGAIN) | Some(libc::EINPROGRESS)
+    )
+}
+
 /// Longest filesystem path usable as an `AF_UNIX` address: `sun_path`
 /// (108 bytes on Linux) minus the terminating NUL.
 pub const UNIX_PATH_MAX: usize = {

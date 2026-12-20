@@ -33,7 +33,11 @@
 //!   and continues the sandbox;
 //! * exit status: bwrap's exit code; if bwrap was killed by a signal, the
 //!   status of the reparented sandbox pid 1 or, failing that, the same
-//!   signal raised on the launcher.
+//!   signal raised on the launcher;
+//! * the D-Bus proxy: if it dies while the sandbox runs, the app keeps
+//!   running without bus access (its bus sockets lead nowhere; it never
+//!   gets the real bus), and the launcher says so on stderr and in the
+//!   journal and removes the sockets the proxy left behind.
 
 use std::ffi::CString;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -44,6 +48,12 @@ use crate::util::{self, Error};
 
 /// Error-pipe step of a failed execve (Landlock steps: landlock::Step).
 const STEP_EXEC: i32 = 0;
+
+/// How long the sandbox may take to exit after its D-Bus proxy did before
+/// the proxy counts as having died under it. A sandbox that exits closes
+/// the proxy's sync pipe as it goes (its files close before it becomes a
+/// zombie), so the proxy may exit a moment before `bwrap` can be reaped.
+const PROXY_EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Signals forwarded to the sandbox's process group.
 const FORWARD: &[libc::c_int] = &[
@@ -350,6 +360,7 @@ pub fn run(l: Launch) -> Error {
     // file, then close the fd (finalize_instance_dir).
     let mut l = l;
     let spare_outer = l.spare_outer;
+    let bus_proxy = l.bus_proxy.take();
     if let Some((fd, id)) = l.notify.take() {
         if let Err(e) = util::write_all(fd.as_raw_fd(), id.as_bytes()) {
             crate::warn(&format!("Failed to write to instance id fd: {}", e));
@@ -372,7 +383,7 @@ pub fn run(l: Launch) -> Error {
     drop(cargv);
 
     let started = std::time::Instant::now();
-    let (end, forwarded) = supervise(pid, &tty, &forward, &set, spare_outer);
+    let (end, forwarded) = supervise(pid, &tty, &forward, &set, spare_outer, bus_proxy);
     // [+] a failed start: the likely cause and the launcher's log
     // (advice.rs)
     if let Some(f) = &advice {
@@ -395,9 +406,19 @@ fn supervise(
     forward: &[libc::c_int],
     set: &libc::sigset_t,
     spare_outer: bool,
+    bus_proxy: Option<Box<super::proxy::Watch>>,
 ) -> (End, bool) {
     // SAFETY: getpgrp has no preconditions.
     let own_pgrp = unsafe { libc::getpgrp() };
+    // With a D-Bus proxy to watch, the signals come from a signalfd, polled
+    // together with the proxy's pidfd; without one, from sigwaitinfo.
+    // SAFETY: valid set; a fresh fd we own.
+    let sfd = bus_proxy.as_ref().and_then(|_| {
+        let fd = unsafe { libc::signalfd(-1, set, libc::SFD_CLOEXEC) };
+        (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
+    });
+    let mut bus_proxy = bus_proxy.filter(|_| sfd.is_some());
+    let mut proxy_exited: Option<std::time::Instant> = None;
     let mut outer: Option<libc::c_int> = None;
     let mut inner: Option<libc::c_int> = None;
     let mut forwarded = false;
@@ -466,12 +487,33 @@ fn supervise(
             }
         }
 
-        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        // SAFETY: valid set and info.
-        let sig = unsafe { libc::sigwaitinfo(set, &mut info) };
-        if sig < 0 {
-            continue;
-        }
+        let sig = match (&bus_proxy, &sfd) {
+            (Some(w), Some(sfd)) => match wait_signal_or_proxy(sfd, w, proxy_exited) {
+                Wake::Signal(s) => s,
+                Wake::ProxyExited => {
+                    // reap the sandbox first if that is what ended the proxy
+                    proxy_exited = Some(std::time::Instant::now());
+                    continue;
+                }
+                Wake::GraceOver => {
+                    // the sandbox outlived its proxy by PROXY_EXIT_GRACE
+                    if let Some(w) = bus_proxy.take() {
+                        proxy_died(&w);
+                    }
+                    continue;
+                }
+                Wake::Again => continue,
+            },
+            _ => {
+                let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                // SAFETY: valid set and info.
+                let sig = unsafe { libc::sigwaitinfo(set, &mut info) };
+                if sig < 0 {
+                    continue;
+                }
+                sig
+            }
+        };
         match sig {
             libc::SIGCHLD | libc::SIGTTIN | libc::SIGTTOU => {}
             libc::SIGCONT => resume(),
@@ -494,6 +536,93 @@ fn supervise(
             _ => {}
         }
     }
+}
+
+enum Wake {
+    Signal(libc::c_int),
+    /// The proxy's `bwrap` has exited.
+    ProxyExited,
+    /// PROXY_EXIT_GRACE has passed since then and the sandbox still runs.
+    GraceOver,
+    Again,
+}
+
+/// The next signal from `sfd`, or the proxy's exit (once: after that, only
+/// the grace period is waited for).
+fn wait_signal_or_proxy(sfd: &OwnedFd, w: &super::proxy::Watch, exited: Option<std::time::Instant>) -> Wake {
+    let timeout = match exited {
+        None => -1,
+        Some(t) => PROXY_EXIT_GRACE.saturating_sub(t.elapsed()).as_millis() as libc::c_int,
+    };
+    let mut fds = [
+        libc::pollfd {
+            fd: sfd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            // a negative fd is skipped by poll
+            fd: if exited.is_none() { w.pidfd.as_raw_fd() } else { -1 },
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    // SAFETY: valid array of two pollfds.
+    let r = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) };
+    if r < 0 {
+        return Wake::Again;
+    }
+    if r == 0 {
+        return Wake::GraceOver;
+    }
+    if fds[0].revents & libc::POLLIN != 0 {
+        // SAFETY: zeroed signalfd_siginfo is valid; read into it.
+        let mut si: libc::signalfd_siginfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::signalfd_siginfo>();
+        // SAFETY: valid buffer of `size` bytes, our fd.
+        let n = unsafe { libc::read(sfd.as_raw_fd(), &mut si as *mut _ as *mut libc::c_void, size) };
+        return if n == size as isize {
+            Wake::Signal(si.ssi_signo as libc::c_int)
+        } else {
+            Wake::Again
+        };
+    }
+    if fds[1].revents != 0 {
+        return Wake::ProxyExited;
+    }
+    Wake::Again
+}
+
+/// The proxy is gone and the sandbox runs on: say so (stderr and the
+/// journal) and remove its stale sockets. The app keeps running; its bus
+/// sockets lead to no listener, and nothing gives it another bus.
+fn proxy_died(w: &super::proxy::Watch) {
+    if !w.proxy_gone() {
+        // only its bwrap was killed; the proxy itself still serves
+        crate::debug("the D-Bus proxy's bwrap exited, but the proxy still listens");
+        return;
+    }
+    crate::warn_journal(&proxy_died_message(&w.sockets));
+    w.remove_stale_sockets();
+}
+
+/// The buses a proxy served, from its socket names
+/// (`<bus>-bus-proxy-XXXXXX`, proxy::ProxyArgs).
+fn proxy_died_message(sockets: &[String]) -> String {
+    let buses: Vec<&str> = sockets
+        .iter()
+        .filter_map(|s| s.rsplit('/').next()?.split_once("-bus-proxy-").map(|(b, _)| b))
+        .collect();
+    format!(
+        "the D-Bus proxy exited while the app is running; the app has lost its bus connections ({}) \
+         and cannot reconnect. It keeps running without bus access (it never falls back to the \
+         host's bus). Restart the app to get its buses back.",
+        if buses.is_empty() {
+            "none".to_string()
+        } else {
+            buses.join(", ")
+        }
+    )
 }
 
 /// `kill(p, sig)` for every process in process group `pgid` except the
@@ -583,6 +712,118 @@ mod tests {
             "run_cleanup left the proxy's socket"
         );
         assert!(NIX_PROXY.lock().unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn proxy_death_message_names_the_buses() {
+        let m = proxy_died_message(&[
+            "/run/user/1000/.dbus-proxy/session-bus-proxy-AbC123".into(),
+            "/run/user/1000/.dbus-proxy/a11y-bus-proxy-x-bus-proxy-Z".into(),
+        ]);
+        assert!(m.contains("(session, a11y)"), "{}", m);
+        assert!(m.contains("never falls back"), "{}", m);
+    }
+
+    #[test]
+    fn proxy_watch_tells_a_dead_proxy_from_a_live_one() {
+        use super::super::proxy::Watch;
+        let d = std::env::temp_dir().join(format!("flatnix-proxywatch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let live = d.join("session-bus-proxy-live").to_string_lossy().into_owned();
+        let dead = d.join("system-bus-proxy-dead").to_string_lossy().into_owned();
+        let listener = std::os::unix::net::UnixListener::bind(&live).unwrap();
+        // a socket whose listener is gone, as a killed proxy leaves it
+        drop(std::os::unix::net::UnixListener::bind(&dead).unwrap());
+        let pidfd = || {
+            // SAFETY: plain syscall; a fresh fd we own.
+            let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, libc::getpid(), 0) };
+            assert!(fd >= 0);
+            unsafe { OwnedFd::from_raw_fd(fd as RawFd) }
+        };
+        let both = Watch {
+            pidfd: pidfd(),
+            sockets: vec![live.clone(), dead.clone()],
+        };
+        assert!(!both.proxy_gone(), "a proxy with a listening socket is alive");
+        both.remove_stale_sockets();
+        assert!(std::path::Path::new(&live).exists(), "removed a listening socket");
+        assert!(!std::path::Path::new(&dead).exists(), "left a stale socket");
+        drop(listener);
+        let gone = Watch {
+            pidfd: pidfd(),
+            sockets: vec![live.clone()],
+        };
+        assert!(gone.proxy_gone());
+        gone.remove_stale_sockets();
+        assert!(!std::path::Path::new(&live).exists());
+        // no sockets: nothing to tell from
+        assert!(!Watch {
+            pidfd: pidfd(),
+            sockets: vec![]
+        }
+        .proxy_gone());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// [+] A proxy that still listens but accepts nothing (stopped or hung,
+    /// its listen backlog full) counts as alive, and telling so does not
+    /// block the supervisor: a blocking connect(2) would wait forever.
+    #[test]
+    fn proxy_watch_does_not_block_on_a_full_backlog() {
+        use super::super::proxy::Watch;
+        let d = std::env::temp_dir().join(format!("flatnix-proxybacklog-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("session-bus-proxy-hung").to_string_lossy().into_owned();
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        // SAFETY: listen(2) on our socket; backlog 0 fills at once.
+        assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+        // fill the backlog with connections nobody accepts
+        let mut held = Vec::new();
+        for _ in 0..64 {
+            // SAFETY: socket(2)/connect(2) on a fresh fd we own.
+            let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_NONBLOCK, 0) };
+            assert!(fd >= 0);
+            let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+            let mut sa: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+            sa.sun_family = libc::AF_UNIX as libc::sa_family_t;
+            for (i, c) in path.bytes().enumerate() {
+                sa.sun_path[i] = c as libc::c_char;
+            }
+            let r = unsafe {
+                libc::connect(
+                    fd.as_raw_fd(),
+                    &sa as *const _ as *const libc::sockaddr,
+                    std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+                )
+            };
+            if r != 0 {
+                break;
+            }
+            held.push(fd);
+        }
+        let p = path.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // SAFETY: plain syscall; a fresh fd we own.
+            let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, libc::getpid(), 0) };
+            assert!(fd >= 0);
+            let w = Watch {
+                pidfd: unsafe { OwnedFd::from_raw_fd(fd as RawFd) },
+                sockets: vec![p],
+            };
+            let _ = tx.send((w.proxy_gone(), {
+                w.remove_stale_sockets();
+                true
+            }));
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(got, Ok((false, true)), "blocked on, or misjudged, a full backlog");
+        assert!(std::path::Path::new(&path).exists(), "removed a listening socket");
+        drop(held);
+        drop(listener);
         let _ = std::fs::remove_dir_all(&d);
     }
 

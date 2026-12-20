@@ -9,8 +9,6 @@
 //! therefore gets X11 on a Wayland session. The launcher keeps that grant
 //! (withholding it would leave the app with no display) but says so.
 
-use std::os::fd::{FromRawFd, OwnedFd};
-
 use crate::util;
 
 /// libwayland's `wl_display_add_socket_auto` tries wayland-0 to wayland-31;
@@ -24,51 +22,6 @@ fn auto_socket_number(name: &str) -> Option<u32> {
         return None;
     }
     n.parse().ok()
-}
-
-/// Whether `path` is a unix socket that accepts a connection now: a
-/// compositor listens on it. A socket file whose listener is gone
-/// (ECONNREFUSED), a missing path or a file of another type is not live.
-/// Nothing is sent; the connection is closed at once.
-fn accepts_connect(path: &str) -> bool {
-    if path.len() > util::UNIX_PATH_MAX || !util::is_socket(path) {
-        return false;
-    }
-    // SAFETY: socket(2).
-    let raw = unsafe {
-        libc::socket(
-            libc::AF_UNIX,
-            libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
-            0,
-        )
-    };
-    if raw < 0 {
-        return false;
-    }
-    // SAFETY: a fresh fd we own; closed when dropped.
-    let _fd = unsafe { OwnedFd::from_raw_fd(raw) };
-    // SAFETY: an all-zero sockaddr_un is valid.
-    let mut sa: libc::sockaddr_un = unsafe { std::mem::zeroed() };
-    sa.sun_family = libc::AF_UNIX as libc::sa_family_t;
-    for (i, c) in path.bytes().enumerate() {
-        sa.sun_path[i] = c as libc::c_char;
-    }
-    // SAFETY: valid sockaddr of the given size.
-    let r = unsafe {
-        libc::connect(
-            raw,
-            &sa as *const _ as *const libc::sockaddr,
-            std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
-        )
-    };
-    if r == 0 {
-        return true;
-    }
-    // A full backlog: someone listens.
-    matches!(
-        std::io::Error::last_os_error().raw_os_error(),
-        Some(libc::EAGAIN) | Some(libc::EINPROGRESS)
-    )
 }
 
 /// The `wayland-N` sockets directly in `dir` (the real runtime directory,
@@ -89,7 +42,7 @@ pub fn live_wayland_sockets(dir: &str, skip: &str) -> Vec<String> {
     cands
         .into_iter()
         .take(MAX_PROBES)
-        .filter(|(_, n)| accepts_connect(&util::build_filename(dir, n)))
+        .filter(|(_, n)| util::accepts_connect(&util::build_filename(dir, n)))
         .map(|(_, n)| n)
         .collect()
 }
