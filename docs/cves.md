@@ -126,6 +126,13 @@ The command therefore uses a cache that no installed app can write:
    apps that can write the cache.
 3. Otherwise it refuses and scans nothing.
 
+The check covers the installed apps, with their Flathub grants, your
+`apps.<name>` settings and runtime overrides. It does not cover
+[command-line sandboxes](cli-sandbox.md): what one can write depends on the
+directory it starts in, so do not start one with your home directory or
+`~/.cache` as its project. Programs outside any sandbox can write the cache
+anyway, as they can write everything else you own.
+
 An app with a writable `home` grant can write `~/.cache`, so with such an
 app installed every run downloads the feed again. Such an app can already
 change your shell start-up files
