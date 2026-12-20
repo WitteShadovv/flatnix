@@ -622,6 +622,7 @@ flatnix info org.gnome.TextEditor --file-access ~/Documents  # hidden, read-only
 flatnix report                                       # the report of the installed configuration
 flatnix check                                        # unsandboxed copies that come first for you
 flatnix doctor                                       # the host: user namespaces, portals, Landlock, ...
+flatnix cves                                         # known CVEs per app (opt-in, cves.md)
 ```
 
 The launcher, `flatnix-run`, is the program named on the `exec` line. It is

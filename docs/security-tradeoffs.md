@@ -114,6 +114,7 @@ Options are under `security.flatnix`.
 | a Flathub ID the package ships | adopted when a program name or `meta.homepage` agrees | `apps.<name>.appId` | [4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it) |
 | ephemeral data directory | off | `flatnix-run --ephemeral`, `apps.<name>.ephemeral` | [4.12](security-tradeoffs/04-identity-permissions-and-data.md#412-ephemeral-runs-keep-portal-documents-and-grants) |
 | resource limits of an app's scope | none | `apps.<name>.limits` | [9](security-tradeoffs/09-smaller-trade-offs.md#9-smaller-trade-offs) |
+| `flatnix cves` (vulnix runs unsandboxed; its cache is kept out of every app's reach) | off | `cves.enable` | [9](security-tradeoffs/09-smaller-trade-offs.md#9-smaller-trade-offs) |
 | desktop components | unsandboxed | `desktopComponents`, `extraPackagesToWrap` | [5.1](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals) |
 | unknown apps | strict profile | `defaultPolicy` | [5.4](security-tradeoffs/05-what-stays-unsandboxed.md#54-built-in-excludes-and-defaultpolicy) |
 | built-in excludes | applied | `useBuiltinExcludes`, `extraPackagesToWrap` | [5.4](security-tradeoffs/05-what-stays-unsandboxed.md#54-built-in-excludes-and-defaultpolicy) |

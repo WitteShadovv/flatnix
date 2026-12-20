@@ -61,6 +61,9 @@ and a quick start are in the [README](../README.md).
   [smaller trade-offs](security-tradeoffs/09-smaller-trade-offs.md).
 - [`comparison.md`](comparison.md): flatnix next to nixpak, nix-bwrapper,
   jail.nix, firejail and Flatpak.
+- [`cves.md`](cves.md): `flatnix cves`, an opt-in command that lists
+  known vulnerabilities in each app's package closure next to its broad
+  grants, and what such a list can and cannot tell.
 
 ## Design and internals
 

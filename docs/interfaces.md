@@ -27,12 +27,14 @@ launcher/                         Cargo package, crate "flatnix"
   src/bin/flatpak-shim.rs
   src/inspect.rs  src/bin/flatnix.rs  `flatnix list/info/report/check`, and the shim's `flatpak list/info`
   src/doctor.rs                   `flatnix doctor`: the host checks, each against a faked host in doctor_tests.rs
+  src/cves.rs                     `flatnix cves`: vulnix per app closure, grouping and output (docs/cves.md)
   src/bin/flatnix-profile-tool.rs debugging: parse-finish-args and check-profile through the Rust code
   tests/spawn_cli.rs              flatnix-spawn pass-through and refusals, run as a program
   tests/shim_cli.rs               the shim's dispatch, pass-through and refusals, run as a program
   tests/run_info_cli.rs           --show-permissions and --file-access, run as a program
   tests/flatnix_check_cli.rs      `flatnix check` with a fake store, PATH and XDG_DATA_DIRS
   tests/doctor_cli.rs             `flatnix doctor`'s arguments, output and exit status, without a session
+  tests/cves_cli.rs               `flatnix cves` with a fake store and a fake vulnix
   fuzz/                           cargo-fuzz targets for the parsers (launcher/fuzz/README.md)
 lib/default.nix                   the Nix library (section 4)
 lib/wrapPackage.nix               the wrapper derivation and the eval-time rules
@@ -667,6 +669,7 @@ Spawn and Chromium sandboxing are in §6.5.
 | `wrapPackage` | function, read-only | the configured wrap function | for packages installed through other options, such as `services.foo.package = config.security.flatnix.wrapPackage pkgs.foo;` |
 | `documentPortal` | bool | `true` | profile option: document portal mount and file forwarding |
 | `a11yBus` | bool | `true` | profile option: proxy the accessibility bus (`false` = Flatpak's `no-a11y-bus`) |
+| `cves` | `{ command }` when `security.flatnix.cves.enable` is set, or null. Only says that `flatnix cves` is installed; its findings are never part of the report (docs/cves.md) | a line starting `CVEs:` after the database lines |
 | `runtimeOverrides` | bool | `false` | profile option, experimental: merge `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch ([roadmap-v2.md section 5](roadmap-v2.md#5-per-user-permission-overrides-flatpak-override-flatseal)) |
 | `hostTheming` | bool | `true` | profile option: show the host's GTK themes, `~/.themes`, `~/.icons` and toolkit configuration read-only (architecture.md 6.13) |
 | `hardening.readOnlyRoot` | bool | `true` | profile `options.readOnlyRoot` |
@@ -750,7 +753,7 @@ Manager) are derivations with `report.json` and `report.txt`. They list
 every candidate package with its decision, reason, app ID, match method
 and source.
 
-`report.txt` starts with the host, `Spawn:`, Flathub database and
+`report.txt` starts with the host, `Spawn:`, Flathub database, `CVEs:` and
 `runtimeOverrides` lines below (a blank line follows them when there are
 any), then a summary line (`Summary: sandboxed <n>, not sandboxed <n>,
 skipped <n> (no GUI entry)`, with how many need a look and the errors) and
