@@ -2,6 +2,7 @@
 
 - [Reading the report](#reading-the-report)
 - [When an app misbehaves](#when-an-app-misbehaves)
+- [When an app fails at start](#when-an-app-fails-at-start)
 - [Debugging commands](#debugging-commands)
 - [Exit codes](#exit-codes)
 - [Inspecting the effective permissions](#inspecting-the-effective-permissions)
@@ -329,6 +330,71 @@ The host must run the service: on NixOS, `services.gnome.evolution-data-server.e
 for Evolution. The grant shares the host's data with the sandboxed app; the
 alternative is to leave the app unsandboxed with
 `apps.<name>.enable = false`, which shares everything else as well.
+
+## When an app fails at start
+
+When an app ends within 10 seconds of its start with a non-zero exit
+status, or dies of a crash signal (SIGSYS, SIGSEGV, SIGBUS, SIGILL, SIGFPE,
+SIGABRT or SIGTRAP), the launcher says so on stderr. Where the end matches
+a known pattern, it adds the likely cause and the setting to try in one
+line, for example:
+
+```text
+flatnix-run[org.example.Game]: the app exited with status 159 (SIGSYS, Bad system call) 0.3 s after the start. Likely cause: seccomp killed it, most likely in a 32-bit program it runs: 32-bit system calls need the multiarch filter. Try: apps.<name>.permissions = [ "--allow=multiarch" ] if that program must run.
+flatnix-run[org.example.Game]: launcher log of this start: /run/user/1000/.flatnix/last-failure/org.example.Game.log
+```
+
+The guesses use only generic facts: the exit status, the app's own
+grants and the first bytes of the program the sandbox runs. They never
+depend on which app it is.
+
+| What the launcher sees | Likely cause | What to try |
+|---|---|---|
+| SIGSYS (status 159), no multiarch filter | A 32-bit program: the default seccomp filter kills 32-bit system calls | `apps.<name>.permissions = [ "--allow=multiarch" ]` if that program must run ([32-bit programs outside FHS mode](apps.md#32-bit-programs-outside-fhs-mode)) |
+| SIGSYS with the multiarch filter on | An x32 program, or a seccomp sandbox of the app's own | Run with `FLATNIX_DEBUG=1`; report it |
+| The program is an ELF file whose loader is outside the Nix store (such as `/lib64/ld-linux-x86-64.so.2`) | A prebuilt program: the sandbox has only store paths | Package it with `autoPatchelfHook`, or run it from a `buildFHSEnv` package ([FHS mode](apps.md#buildfhsenv-packages)) |
+| The program is a script whose `#!` interpreter is outside the store (other than `/bin/sh` and `/usr/bin/env`) | The interpreter does not exist in the sandbox | `patchShebangs`, or FHS mode |
+| Status 127 | A program the app runs was not found: the shell's "command not found", or a missing loader | Add the program's package to the app's dependencies; in FHS mode, to the root's `targetPkgs` |
+| Status 126 | A program the app runs could not be executed | Check that it is executable and built for this machine |
+| Another non-zero status, no X11 display in the sandbox, X11 policy other than `flatpak` | If the app printed "cannot open display", it needs X11 | `apps.<name>.x11 = "flatpak"` ([Apps that need X11](apps.md#apps-that-need-x11)) |
+| Another non-zero status, neither Wayland nor X11 in the sandbox | The launch environment had no display | Start the app from a graphical session (`WAYLAND_DISPLAY` or `DISPLAY` set) |
+
+Other failures get no guess, only the log. A status the app chose itself
+can match a row by accident, so take the line as a hint, not a diagnosis.
+CLI sandboxes report only crash signals: a non-zero status of a terminal
+tool is normal. Nothing is said when you stopped the app (^C, `kill`), when
+it ran longer than 10 seconds, or for commands that Spawn starts inside an
+app's sandbox.
+
+### The launcher log of a failed start
+
+On such a failure the launcher also writes its own messages of that start,
+including the debug lines that `FLATNIX_DEBUG=1` would have printed, to
+
+```text
+$XDG_RUNTIME_DIR/.flatnix/last-failure/<appId>.log
+```
+
+You can attach it to a bug report without starting the app again. The
+file holds the launcher's messages, not the app's own output, which still
+goes to the terminal or the journal. Each failed start of the same app
+replaces the file; a start that works leaves it alone.
+
+- **Where and why there.** `$XDG_RUNTIME_DIR` is private to you and
+  emptied when you log out. Sandboxes never see
+  `$XDG_RUNTIME_DIR/.flatnix`, so an app cannot change its own failure
+  log. The app's data directory, `~/.var/app/<appId>`, was not used
+  because the app can write there.
+- **Permissions and size.** The directories are mode 0700 and the file
+  0600; the launcher refuses a directory that is a symlink or not yours.
+  The messages are capped at 256 KiB. Later lines are only counted.
+- **What it contains.** The app ID, its grants, host paths such as your
+  home directory and runtime directory, store paths, and the command line
+  the app was started with, including the names of files you opened with
+  it. Read it before you attach it to a public report.
+
+Failures before the sandbox starts (a refused profile, a setup error) are
+not logged this way; their message on stderr names the reason.
 
 ## Debugging commands
 

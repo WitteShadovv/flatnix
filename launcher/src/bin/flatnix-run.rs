@@ -260,6 +260,11 @@ fn main() {
         },
         Mode::Run(o) => o,
     };
+    // [+] keep the launcher's messages for the log of a failed start
+    // (run/advice.rs); a dry run starts nothing
+    if opts.print.is_none() {
+        flatnix::record_messages();
+    }
     match run::prepare(&opts) {
         Ok(Outcome::Printed(d)) => {
             flatnix::out::print(&render_dry(&d, opts.print, opts.with_proxy));

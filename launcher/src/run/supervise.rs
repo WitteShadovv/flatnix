@@ -38,6 +38,7 @@
 use std::ffi::CString;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
+use super::advice::End;
 use super::Launch;
 use crate::util::{self, Error};
 
@@ -111,6 +112,18 @@ static NIX_PROXY: std::sync::Mutex<Option<Box<super::nixdaemon::Proxy>>> = std::
 /// cli mode: the paths to check when the sandbox has exited
 /// (docs/cli-sandbox.md 5.4).
 static WATCH: std::sync::Mutex<Option<crate::run::cli::SessionWatch>> = std::sync::Mutex::new(None);
+
+/// Signals whose forwarding means the sandbox was asked to stop: its end
+/// is then not a failed start (advice.rs).
+const STOP: &[libc::c_int] = &[
+    libc::SIGHUP,
+    libc::SIGINT,
+    libc::SIGQUIT,
+    libc::SIGTERM,
+    libc::SIGUSR1,
+    libc::SIGUSR2,
+    libc::SIGALRM,
+];
 
 /// Runs once the sandbox has exited, on both ways out (an exit code, or
 /// the signal that killed it, die_of).
@@ -338,23 +351,42 @@ pub fn run(l: Launch) -> Error {
     if let Ok(mut w) = WATCH.lock() {
         *w = l.watch.take();
     }
+    let advice = l.advice.take();
     // bwrap runs: drop our copies of everything passed to it (the proxy's
     // sync fd must close when the sandbox exits) and the per-app lock.
     drop(l);
     drop(cargv);
 
-    let code = supervise(pid, &tty, &forward, &set, spare_outer);
-    run_cleanup();
-    std::process::exit(code);
+    let started = std::time::Instant::now();
+    let (end, forwarded) = supervise(pid, &tty, &forward, &set, spare_outer);
+    // [+] a failed start: the likely cause and the launcher's log
+    // (advice.rs)
+    if let Some(f) = &advice {
+        super::advice::after_exit(f, end, started.elapsed(), forwarded);
+    }
+    match end {
+        End::Exited(code) => {
+            run_cleanup();
+            std::process::exit(code);
+        }
+        End::Signaled(sig) => die_of(sig),
+    }
 }
 
-/// Wait for the sandbox, forwarding signals. Returns the exit code, or
-/// dies of the signal that killed bwrap.
-fn supervise(pid: libc::pid_t, tty: &Tty, forward: &[libc::c_int], set: &libc::sigset_t, spare_outer: bool) -> i32 {
+/// Wait for the sandbox, forwarding signals. Returns how it ended (see
+/// final_status) and whether a stop signal was forwarded to it.
+fn supervise(
+    pid: libc::pid_t,
+    tty: &Tty,
+    forward: &[libc::c_int],
+    set: &libc::sigset_t,
+    spare_outer: bool,
+) -> (End, bool) {
     // SAFETY: getpgrp has no preconditions.
     let own_pgrp = unsafe { libc::getpgrp() };
     let mut outer: Option<libc::c_int> = None;
     let mut inner: Option<libc::c_int> = None;
+    let mut forwarded = false;
 
     // Hand the terminal to the sandbox if we are (again) in the foreground,
     // then continue it.
@@ -388,10 +420,10 @@ fn supervise(pid: libc::pid_t, tty: &Tty, forward: &[libc::c_int], set: &libc::s
                     tty.set_foreground(own_pgrp);
                 }
                 return match outer {
-                    Some(o) => final_status(o, inner),
+                    Some(o) => (final_status(o, inner), forwarded),
                     None => {
                         crate::warn("lost track of the sandbox process");
-                        1
+                        (End::Exited(1), true)
                     }
                 };
             }
@@ -431,6 +463,7 @@ fn supervise(pid: libc::pid_t, tty: &Tty, forward: &[libc::c_int], set: &libc::s
             libc::SIGCONT => resume(),
             s if forward.contains(&s) => {
                 crate::debug(&format!("forwarding signal {} to the sandbox", s));
+                forwarded |= STOP.contains(&s);
                 if spare_outer {
                     // [+] Sub-instances run with --die-with-parent: a signal
                     // that kills the outer bwrap would SIGKILL the payload
@@ -485,16 +518,17 @@ fn is_job_stop(sig: libc::c_int) -> bool {
 }
 
 /// bwrap's own exit code; if it was killed, the exit code of the sandbox's
-/// pid 1 (which bwrap would have reported), else the same signal.
-fn final_status(outer: libc::c_int, inner: Option<libc::c_int>) -> i32 {
+/// pid 1 (which bwrap would have reported), else the same signal (which
+/// the launcher then dies of, die_of).
+fn final_status(outer: libc::c_int, inner: Option<libc::c_int>) -> End {
     if libc::WIFEXITED(outer) {
-        return libc::WEXITSTATUS(outer);
+        return End::Exited(libc::WEXITSTATUS(outer));
     }
     match inner {
-        Some(i) if libc::WIFEXITED(i) => libc::WEXITSTATUS(i),
-        Some(i) if libc::WIFSIGNALED(i) => die_of(libc::WTERMSIG(i)),
-        _ if libc::WIFSIGNALED(outer) => die_of(libc::WTERMSIG(outer)),
-        _ => 1,
+        Some(i) if libc::WIFEXITED(i) => End::Exited(libc::WEXITSTATUS(i)),
+        Some(i) if libc::WIFSIGNALED(i) => End::Signaled(libc::WTERMSIG(i)),
+        _ if libc::WIFSIGNALED(outer) => End::Signaled(libc::WTERMSIG(outer)),
+        _ => End::Exited(1),
     }
 }
 
@@ -515,8 +549,8 @@ mod tests {
 
     #[test]
     fn status_of_bwrap_wins_when_it_exited() {
-        assert_eq!(final_status(exited(3), None), 3);
-        assert_eq!(final_status(exited(0), Some(exited(9))), 0);
+        assert_eq!(final_status(exited(3), None), End::Exited(3));
+        assert_eq!(final_status(exited(0), Some(exited(9))), End::Exited(0));
     }
 
     #[test]
@@ -541,6 +575,16 @@ mod tests {
     #[test]
     fn status_of_reparented_pid1_when_bwrap_was_killed() {
         // bwrap killed by SIGTERM (status = signal number), pid 1 exited 115
-        assert_eq!(final_status(libc::SIGTERM, Some(exited(115))), 115);
+        assert_eq!(final_status(libc::SIGTERM, Some(exited(115))), End::Exited(115));
+    }
+
+    #[test]
+    fn signal_deaths_are_reported_not_raised() {
+        // pid 1 died of SIGSYS after bwrap was killed; bwrap killed alone
+        assert_eq!(
+            final_status(libc::SIGKILL, Some(libc::SIGSYS)),
+            End::Signaled(libc::SIGSYS)
+        );
+        assert_eq!(final_status(libc::SIGKILL, None), End::Signaled(libc::SIGKILL));
     }
 }

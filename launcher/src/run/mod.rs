@@ -9,6 +9,7 @@
 //! Copyright © 2014-2019 Red Hat, Inc) as adapted by
 //! docs/architecture.md 6.3 (sections A-P below).
 
+pub mod advice;
 pub mod appdata;
 pub mod busconf;
 pub mod bwrap;
@@ -834,6 +835,9 @@ pub struct Launch {
     pub nix_proxy: Option<Box<nixdaemon::Proxy>>,
     /// cli mode: what to check when the sandbox has exited.
     pub watch: Option<cli::SessionWatch>,
+    /// [+] What a failed start is checked against (advice.rs); None for
+    /// relaunches and sub-sandboxes, whose commands come from the app.
+    pub advice: Option<Box<advice::Facts>>,
 }
 
 /// Output of a dry run.
@@ -2631,6 +2635,20 @@ fn prepare_full(
     if let Some(pa) = per_app {
         noinherit_extra.push(pa.lock);
     }
+    // [+] for the advice after a failed start (advice.rs): the displays
+    // the sandbox has, as match_session_type sees them
+    let advice_facts = advice::Facts {
+        app_id: app_id.clone(),
+        real_rt: h.real_rt.clone(),
+        cli: is_cli,
+        fhs: fhs_mode,
+        multiarch: features & FEATURE_MULTIARCH != 0,
+        x11: bw.env.get("DISPLAY").is_some_and(|v| !v.is_empty()),
+        wayland: (wayland_socket && bw.env.get("WAYLAND_DISPLAY").map_or(true, |v| !v.is_empty()))
+            || bw.env.get("WAYLAND_SOCKET").is_some_and(|v| !v.is_empty()),
+        x11_policy: profile.options.x11.clone(),
+        command: command0.clone(),
+    };
     let fin = bw.finish(&bwrap_path)?;
     let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
     argv.push(b"--".to_vec());
@@ -2685,6 +2703,7 @@ fn prepare_full(
                 nix_proxy,
                 // a relaunched cli profile is checked at exit as well
                 watch: cli_st.as_mut().and_then(|c| c.watch.take()),
+                advice: None,
             }),
             Some(rec),
         ));
@@ -2716,6 +2735,7 @@ fn prepare_full(
             landlock,
             nix_proxy,
             watch: cli_st.as_mut().and_then(|c| c.watch.take()),
+            advice: Some(Box::new(advice_facts)),
         }),
         None,
     ))

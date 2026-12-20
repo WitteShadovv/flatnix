@@ -28,7 +28,8 @@
 # binds; the 32-bit program finds libc and libz through the in-sandbox
 # ld.so.cache and its i386 syscalls pass the multiarch filter; the checker
 # passes the common sandbox checks from inside the FHS root; without
-# multiarch the 32-bit program dies of SIGSYS while the 64-bit side works;
+# multiarch the 32-bit program dies of SIGSYS while the 64-bit side works,
+# and the launcher names the multiarch grant and keeps its log of that start;
 # steam-run runs the 32-bit program from the app's data directory; each of
 # the two launchers runs its own runScript inside the sandbox, also when the
 # desktop entry names it by its absolute path.
@@ -335,6 +336,36 @@ in
               check_syscalls(probe, [])
               for n in ("user", "pid", "mnt"):
                   check(probe["namespaces"][n].get("unshared") is True, f"namespace {n}")
+
+          with subtest("failed start: SIGSYS names multiarch, the launcher log is kept"):
+              # the hello32 start of the subtest above died of SIGSYS
+              err = sh("cat /tmp/nomulti.err")
+              advice = [ln for ln in err.splitlines() if "Likely cause:" in ln]
+              check(len(advice) == 1, f"no advice line:\n{err}")
+              check("SIGSYS" in advice[0] and "seccomp" in advice[0], f"advice: {advice[0]}")
+              check('[ "--allow=multiarch" ]' in advice[0], f"advice names no setting: {advice[0]}")
+              uid = sh("id -u alice").strip()
+              log_dir = f"/run/user/{uid}/.flatnix/last-failure"
+              log = f"{log_dir}/{nprof['appId']}.log"
+              check(f"launcher log of this start: {log}" in err, f"log path not printed:\n{err}")
+              check(sh(f"stat -c '%a %U' {log}").split() == ["600", "alice"], "log mode")
+              check(sh(f"stat -c '%a %U' {log_dir}").split() == ["700", "alice"], "log directory mode")
+              text = sh(f"cat {log}")
+              machine.log(text)
+              check(f"status {128 + SIGSYS}" in text and "--allow=multiarch" in text, f"log head:\n{text}")
+              # debug lines are kept although FLATNIX_DEBUG was not set
+              check(": debug: [" in text and "seccomp filter" in text, f"no debug lines in the log:\n{text}")
+              check(": debug: [" not in err, f"debug lines on stderr without FLATNIX_DEBUG:\n{err}")
+              # a start that works prints nothing and leaves the log alone
+              before = sh(f"stat -c %Y.%s {log}")
+              st, out = machine.execute(as_alice(f"{NOMULTI} true 2>/tmp/nomulti-ok.err"))
+              check(st == 0, f"64-bit start: exit {st}")
+              ok_err = sh("cat /tmp/nomulti-ok.err")
+              check("Likely cause" not in ok_err and "launcher log" not in ok_err, f"advice after a good start:\n{ok_err}")
+              check(sh(f"stat -c %Y.%s {log}") == before, "a good start rewrote the log")
+              # the sandbox cannot see the log directory
+              st, _ = machine.execute(as_alice(f"{NOMULTI} sh -c 'test ! -e /run/user/{uid}/.flatnix'"))
+              check(st == 0, "the sandbox sees $XDG_RUNTIME_DIR/.flatnix")
 
           with subtest("two launchers of one root: each runs its own runScript"):
               trun, tprof_path, tprof = fhs_profile(TWO + "a")
