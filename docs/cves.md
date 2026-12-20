@@ -106,40 +106,55 @@ vulnix downloads the NVD feed as whole yearly archives (the last six years
 on the first run, then only the changes) from NVD or from the mirror given
 with `--mirror`, and matches locally. The list of your installed software is
 never sent anywhere; the server only sees that you downloaded the public
-feed. The first run is a large download, roughly 100 MB or more; later runs
-within a week fetch only the "modified" archive, and runs within two hours
-of the last update fetch nothing.
+feed. The first run of a login session is a large download, roughly 100 MB
+or more; later runs in the same session within a week fetch only the
+"modified" archive, and runs within two hours of the last update fetch
+nothing.
 
 ## The cache, and why an app must not reach it
 
 vulnix keeps the parsed feed in a database of Python pickles. Loading a
-planted pickle runs its code, so a sandboxed app that could write the cache
-would run code outside its sandbox the next time you run `flatnix cves`.
-The command therefore uses a cache that no installed app can write:
+planted pickle runs its code, so a sandboxed app that could write the cache,
+now or at any time before, would run code outside its sandbox the next time
+you run `flatnix cves`. The command therefore keeps the cache where no
+sandbox can reach it, whatever the sandbox is granted:
+`$XDG_RUNTIME_DIR/.flatnix/vulnix`. flatnix refuses every grant of
+`$XDG_RUNTIME_DIR/.flatnix` and hides it below a host-wide grant, as it does
+for its own sockets and the cache of host store paths
+([architecture.md 6.3](architecture.md#63-bwrap-argv-canonical-order)), so
+this does not depend on which apps are installed, under which ID, or what
+they could write earlier. The command opens the directory by its real path
+and refuses to scan when it, or `.flatnix` above it, is a symbolic link,
+belongs to someone else or can be written by others. Without
+`$XDG_RUNTIME_DIR` it scans nothing. Vulnix's default cache,
+`~/.cache/vulnix`, is never used.
 
-1. Its own cache, `$XDG_CACHE_HOME/flatnix/vulnix` (usually
-   `~/.cache/flatnix/vulnix`, mode 0700), when no flatnix app can write it,
-   checked as `flatnix info --file-access` checks a path, with your runtime
-   overrides applied.
-2. Otherwise a new directory in `$XDG_RUNTIME_DIR` for this run only,
-   removed afterwards. The feed is downloaded again, and a warning names the
-   apps that can write the cache.
-3. Otherwise it refuses and scans nothing.
+The cost: the runtime directory is a memory-backed file system (tmpfs) on
+most systems, emptied when your last login session ends.
 
-The check covers the installed apps, with their Flathub grants, your
-`apps.<name>` settings and runtime overrides. It does not cover
-[command-line sandboxes](cli-sandbox.md): what one can write depends on the
-directory it starts in, so do not start one with your home directory or
-`~/.cache` as its project. Programs outside any sandbox can write the cache
-anyway, as they can write everything else you own.
+- The cache takes memory: about 500 MB after a first run. systemd limits
+  the runtime directory to 10 % of RAM by default (`RuntimeDirectorySize=`
+  in `logind.conf`), so on a machine with less than about 6 GB of RAM a
+  first run can fill it, and vulnix then fails with its error; raise the
+  limit, or run the command on a machine with more memory. The first run
+  also needs a few GB of memory while vulnix parses the feed, wherever the
+  cache is.
+  Remove the cache with `rm -r "$XDG_RUNTIME_DIR/.flatnix/vulnix"` once you
+  have read the list, if you want the memory back.
+- The first run of each login session downloads the feed again.
 
-An app with a writable `home` grant can write `~/.cache`, so with such an
-app installed every run downloads the feed again. Such an app can already
-change your shell start-up files
-([4.2](security-tradeoffs/04-identity-permissions-and-data.md)); the command
-still keeps its own cache out of reach. The entry in
+Programs outside any sandbox can write the cache, as they can write
+everything else you own; that is not a sandbox boundary. The entry in
 [smaller trade-offs](security-tradeoffs/09-smaller-trade-offs.md) has the
 details.
+
+### Mirrors
+
+`--mirror` takes an `https://` or `http://` URL. The feed is JSON that
+vulnix parses itself, so a feed altered on the way cannot run code, but it
+can leave out vulnerabilities and so hide findings. The command warns when a
+mirror is plain `http://` and not on the loopback; use `https://` for any
+other mirror.
 
 ## Why the report does not list the findings
 
