@@ -81,9 +81,8 @@ migrate-path=/org/gnome/calculator/
 The [full excerpt](docs/media/report-excerpt.txt) has more rows, and
 [Reading the report](docs/troubleshooting.md#reading-the-report) explains
 every line. [`docs/performance.md`](docs/performance.md) measures what
-flatnix costs: about 2 % more thunks and function calls at evaluation,
-14 MiB more system closure for 13 sandboxed apps, and 50 to 75 ms more per
-warm launch (about 300 ms more for a cold one) in a small VM.
+flatnix costs: a few percent more evaluation work, a small addition to the
+system closure, and well under a tenth of a second per launch.
 
 ## Quick start
 

@@ -1,1 +1,2 @@
 - README: real report and `--show-permissions` output instead of the file chooser screenshot, a short statement of the problem flatnix solves, and the quick start earlier. `just media` no longer takes a screenshot.
+- docs/performance.md and the FAQ give rounded figures instead of single-run measurements and no details of the machine they ran on; `just bench` writes no host details into bench.md.
