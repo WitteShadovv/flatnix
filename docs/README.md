@@ -1,41 +1,69 @@
 # flatnix documentation
 
-Start with the [README](../README.md) for installation and a quick start.
+A map of the documentation, in the order most readers need it. Installation
+and a quick start are in the [README](../README.md).
 
-## Using flatnix
+## Start here
 
-- [`configuration.md`](configuration.md): every option, per-app overrides,
-  permission syntax, packages installed through other options, the Spawn
-  portal, moving existing app data, sharing data with unsandboxed programs,
-  and the library without the modules.
-- [`apps.md`](apps.md): Firefox-based browsers, Chromium and Electron apps,
-  Steam and gamescope, `buildFHSEnv` packages, apps that need X11.
-- [`desktop-integration.md`](desktop-integration.md): background apps,
-  autostart, launchers, the `flatpak` shim, and theming.
-- [`cli-sandbox.md`](cli-sandbox.md): sandboxes for command-line tools and
-  coding agents, with their design.
-- [`troubleshooting.md`](troubleshooting.md): reading the report, debugging
-  commands, exit codes, effective permissions.
-- [`updates.md`](updates.md): the Flathub database's age, permission
-  changes between generations, end-of-life and renamed apps.
-- [`compatibility.md`](compatibility.md): apps known to work, with known
-  issues and the evidence.
-- [`faq.md`](faq.md): common questions about GPUs, Home Manager, browsers
-  and start-up time.
+- [README](../README.md): what flatnix is, requirements, installation and
+  a quick start. `nix flake init -t github:WitteShadovv/flatnix` gives a
+  new NixOS system with flatnix, the portals and one sample app.
+- [`faq.md`](faq.md): short answers about GPUs, Home Manager on other
+  distributions, browsers, Flatpak next to flatnix, start-up time and
+  trying flatnix on one app.
 - [`migrating.md`](migrating.md): moving from unsandboxed apps, nixpak,
   nix-bwrapper, firejail or Flatpak.
 
-## Security and comparisons
+## Configure
+
+- [`configuration.md`](configuration.md): every option, per-app
+  overrides and the permission syntax; giving an app access to a folder;
+  packages installed through other options; the Spawn portal; moving
+  existing app data; sharing data with unsandboxed programs; the library
+  without the modules.
+- [`apps.md`](apps.md): the kinds of app that need a decision from you:
+  Firefox-based browsers, Chromium and Electron apps, Steam and
+  gamescope, `buildFHSEnv` packages, 32-bit programs, apps that need X11.
+- [`desktop-integration.md`](desktop-integration.md): background apps,
+  autostart, app-installed launchers, the `flatpak` shim, and theming.
+- [`cli-sandbox.md`](cli-sandbox.md): sandboxes for command-line tools and
+  coding agents. Its first part is for users; the rest is the design.
+- [`updates.md`](updates.md): the Flathub database's age, permission
+  changes between generations, end-of-life and renamed apps.
+
+## When something does not work
+
+- [`troubleshooting.md`](troubleshooting.md): common symptoms and their
+  fixes, every line of the report, debugging commands, effective
+  permissions and exit codes.
+- [`compatibility.md`](compatibility.md): apps known to work, with known
+  issues and the evidence.
+- [`app-matrix-results.md`](app-matrix-results.md): the latest full run of
+  the app matrix over Flathub's 100 most installed apps, with the cause of
+  each failure.
+
+## Security
 
 - [`flatpak-comparison.md`](flatpak-comparison.md): the threat model, and
   flatnix compared with Flatpak feature by feature.
 - [`security-tradeoffs.md`](security-tradeoffs.md): every security
   trade-off, with its default, who it affects and a recommended
-  configuration.
+  configuration. The index links to one page per section:
+  [kernel surface](security-tradeoffs/01-kernel-surface.md),
+  [display](security-tradeoffs/02-display.md),
+  [portals and process creation](security-tradeoffs/03-portals-and-process-creation.md),
+  [identity, permissions and data](security-tradeoffs/04-identity-permissions-and-data.md),
+  [what stays unsandboxed](security-tradeoffs/05-what-stays-unsandboxed.md),
+  [host exposure](security-tradeoffs/06-host-exposure.md),
+  [FHS mode and Steam](security-tradeoffs/07-fhs-mode-and-steam.md),
+  [CLI sandboxes](security-tradeoffs/08-cli-sandboxes.md) and
+  [smaller trade-offs](security-tradeoffs/09-smaller-trade-offs.md).
 - [`comparison.md`](comparison.md): flatnix next to nixpak, nix-bwrapper,
   jail.nix, firejail and Flatpak.
 
 ## Design and internals
+
+For contributors, and for readers who want to know how a feature works.
 
 - [`architecture.md`](architecture.md): the design of every component, the
   invariants and the parity table with Flatpak.
@@ -53,8 +81,6 @@ Start with the [README](../README.md) for installation and a quick start.
 - [`app-matrix.md`](app-matrix.md): the app matrix, which tests whether
   Flathub's most installed apps start and run under flatnix: its checks,
   verdicts, data formats, CI and what a PASS means.
-- [`app-matrix-results.md`](app-matrix-results.md): the latest full run
-  of the app matrix, with the cause of each failure.
 - [`examples/`](examples/): example profiles, which the `profile-schema`
   check validates against the schema, and an example `host.json`.
 

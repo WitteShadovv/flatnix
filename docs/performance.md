@@ -9,74 +9,45 @@ launch and memory numbers come from the `vm-bench` NixOS VM test.
 
 ## Results
 
-Measured 2026-12-17 on x86_64-linux (12 threads, 16 GiB RAM), nix (Nix) 2.35.6; flatnix `dc452764913c`, nixpkgs `a349d4b3ce42` (2026-12-09); `--max-jobs 2`.
+Rounded, from one run of `just bench`. Times depend on the hardware and
+its load; run it to measure your own.
 
-| `nix eval` of the toplevel `drvPath` | flatnix off | flatnix on | change |
-|---|---:|---:|---:|
-| wall time (median) | 62.76 s | 47.19 s | -24.8 % |
-| CPU time (median) | 18.24 s | 20.65 s | +13.2 % |
-| thunks | 7,071,250 | 7,190,297 | +1.7 % |
-| function calls | 4,002,422 | 4,085,476 | +2.1 % |
-| allocated | 737 MiB | 802 MiB | +8.7 % |
+| flatnix on, compared with off | |
+|---|---|
+| evaluation | about 2 % more thunks and function calls; roughly 10 % more CPU time and memory allocated |
+| builds on each machine | a few dozen small derivations (profiles, wrappers, the report), built in seconds |
+| system closure | about 15 MiB more, well under 1 % |
+| closures of `flatnix-run` and `zypak` | about 55 MiB and 85 MiB |
 
-| Builds and closure |  |
-|---|---:|
-| packages: sandboxed / passed through / excluded | 13 / 89 / 14 |
-| derivations of the added store paths | 172 |
-| of them built on each machine | 41 |
-| cold build of those 41 | 9 s |
-| system closure, flatnix off | 9,098 MiB (1277 paths) |
-| system closure, flatnix on | 9,112 MiB (1470 paths) |
-| difference | +14.4 MiB (+0.2 %; 212 paths added, 20.9 MiB) |
-| closure of `flatnix-run` | 54.3 MiB |
-| closure of `zypak` | 85.1 MiB |
+In a small VM (2 vCPUs, 2 GiB), for three apps from different toolkits:
 
-In the vm-bench VM (2 vCPUs, 1965 MiB, Linux 6.18.67); medians, milliseconds:
-
-| app (toolkit) | exec, warm: wrapped / unwrapped | exec, cold: wrapped / unwrapped | launcher until bwrap (warm) | first window: wrapped / unwrapped |
-|---|---:|---:|---:|---:|
-| gnome-text-editor (GTK 4 (libadwaita)) | 78.7 / 6.5 | 335.8 / 5.1 | 30.7 | 533 / 1204 |
-| evince (GTK 3) | 66.1 / 5.4 | 397.3 / 5.6 | 25.0 | 334 / 671 |
-| qalculate-qt (Qt 6) | 55.7 / 5.4 | 285.9 / 5.4 | 24.0 | 274 / 290 |
-
-| app | launcher RSS / PSS | xdg-dbus-proxy RSS / PSS | bwrap RSS / PSS |
-|---|---:|---:|---:|
-| gnome-text-editor | 4.3 / 2.3 MiB | 6.2 / 1.0 MiB | 6.5 / 0.9 MiB (3 processes) |
-| evince | 4.3 / 2.4 MiB | 6.2 / 1.0 MiB | 6.4 / 0.9 MiB (3 processes) |
-| qalculate-qt | 4.1 / 2.2 MiB | 6.1 / 1.0 MiB | 6.4 / 0.8 MiB (3 processes) |
+| launch | |
+|---|---|
+| warm start | about 50 to 75 ms more than running the program directly |
+| cold start (empty caches) | about 0.3 s more |
+| first window | not measurably later |
+| memory next to the app | about 4 MiB (PSS) for the launcher, the D-Bus proxy and bwrap together |
 
 How to read them:
 
 * **Evaluation.** Thunks and function calls are exact counts, independent
-  of the host. Wall and CPU time depend on the machine and its load. The
-  machine above was running other builds at the same time, and the wall
-  time of single runs varied by more than 20 s, so the wall-time row says
-  nothing about flatnix; the CPU time is the better guide.
+  of the host; times depend on the machine and its load, so the counts are
+  the better guide.
 * **Builds.** The wrapper profiles, the wrappers and the report are
   built on each machine (`preferLocalBuild`, not substituted). The launcher,
   the seccomp filters, the database and zypak are ordinary packages from
-  the binary cache. The cold build time is `nix build --rebuild` of the
-  per-machine derivations, with `--max-jobs` as shown.
+  the binary cache.
 * **Closure.** The difference holds flatnix's own packages and a wrapper
   per wrapped package. The wrapped apps themselves are unchanged and not
   rebuilt.
-* **Launch.** "exec" is the time from the fork of the launch to the first
-  instruction of a program inside the sandbox (a `bash` from the app's own
-  closure printing `$EPOCHREALTIME`), against the same `bash` run directly.
-  "cold" runs start with the launcher's cache
-  (`$XDG_RUNTIME_DIR/.flatnix/cache`) removed and the guest's page cache
-  dropped. The VM reads the store from the host, whose page cache stays
-  warm, so a cold start after a reboot on real hardware is slower.
-  "launcher until bwrap" is the `FLATNIX_DEBUG=1` timestamp of the
-  launcher's last step, the exec of bwrap, in a warm run. "first window" is
-  the time to sway's `window` event `new`, with software rendering in the
-  VM, so it varies more than the exec times. The two GTK apps showed their
-  first window sooner wrapped than unwrapped in every run, whichever ran
-  first. The two runs differ in more than the sandbox: the unwrapped one
-  has the login environment (`XDG_DATA_DIRS`, `GTK_PATH` and the rest of
-  the system profile), the wrapped one the app's own. The cause is not
-  known, so read the column as "the sandbox does not delay the first
-  window", not as a speed-up.
+* **Launch.** A start is timed from the fork of the launch to the first
+  instruction of a program inside the sandbox, against the same program
+  run directly. A cold start begins with the launcher's cache
+  (`$XDG_RUNTIME_DIR/.flatnix/cache`) and the page cache emptied; after a
+  reboot on real hardware it can be slower. The first window was timed
+  with software rendering and varies more; the wrapped and unwrapped runs
+  also differ in their environment, so read it as "the sandbox does not
+  delay the first window", not as a speed-up.
 * **Memory.** Sampled while the app's window is up. The launcher stays as
   the sandbox's supervisor (architecture.md 6.12). One `xdg-dbus-proxy`
   serves the session, system and accessibility buses of an instance and
@@ -97,7 +68,7 @@ How to read them:
 and 12 graphical apps: Firefox, Thunderbird, LibreOffice, GIMP, Inkscape,
 Evince, GNOME Calculator, GNOME Text Editor, Loupe, Celluloid, KeePassXC
 and Element, plus git, htop, ripgrep and vim, which stay unwrapped. The
-13th sandboxed package in the results is NixOS's own `nixos-help`
+report also sandboxes NixOS's own `nixos-help`
 (see [the report excerpt](media/report-excerpt.txt)).
 
 ## Rerunning
@@ -117,12 +88,10 @@ own `bench.json`, is linked as `<out>/vm`.
 
 ## Earlier measurements
 
-* Launch time on a NixOS desktop without a VM: 45 to 100 ms from
-  `flatnix-run` start to exec inside the sandbox for gnome-calculator, GIMP
-  and LibreOffice (400 to 670 store mounts), about 1 ms for a plain exec,
-  and 200 to 700 ms for the first launch after boot
-  ([architecture.md 8.5](architecture.md#8-open-risks-and-verification-items)).
-* Earlier measurements with 10 apps gave 1.6 % more thunks and 2 % more
-  function calls at evaluation, a launcher closure of 53.9 MiB and a zypak
-  closure of 85 MiB. The run above agrees: 1.7 % more thunks and 2.1 %
-  more function calls with 13 apps sandboxed, 54.3 MiB and 85.1 MiB.
+Launch time on a NixOS desktop without a VM agrees: well under a tenth of
+a second from `flatnix-run` start to exec inside the sandbox for apps with
+hundreds of store mounts, against about a millisecond for a plain exec, and
+up to under a second for the first launch after boot
+([architecture.md 8.5](architecture.md#8-open-risks-and-verification-items)).
+Evaluation counts with a different set of apps were within a few tenths of
+a percent of the ones above.

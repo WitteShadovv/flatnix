@@ -12,6 +12,11 @@ nix build .#nixosConfigurations.myhost.config.system.build.flatnixReport
 cat result/report.txt
 ```
 
+On NixOS the report builds with `security.flatnix.enable = false` too, so
+you can see what flatnix would do before you turn it on.
+[Reading the report](troubleshooting.md#reading-the-report) explains its
+lines.
+
 ## From unsandboxed apps
 
 Once `security.flatnix.enable = true` is set, every GUI app in the
@@ -185,8 +190,9 @@ flatnix gives way:
   brings Spawn back ([Chromium and Electron apps](apps.md#chromium-and-electron-apps);
   [`spawn.md`](spawn.md) §2.2; tests `vm-spawn-intercept`).
 - **The `flatpak` shim** is off. Autostart entries and launchers that
-  flatnix apps create through portals then reach the real Flatpak and
-  fail. `flatpakShim.enable = true` turns it on ([Background apps, autostart and launchers](desktop-integration.md#background-apps-autostart-and-launchers); test `vm-background-flatpak`).
+  flatnix apps create through portals then reach the real Flatpak: they
+  fail, or start an installed Flatpak of the same app ID with that
+  Flatpak's permissions. `flatpakShim.enable = true` turns it on ([Background apps, autostart and launchers](desktop-integration.md#background-apps-autostart-and-launchers); test `vm-background-flatpak`).
 - **Steam** needs Spawn: set `interceptFlatpakPortal` as above ([Steam](apps.md#steam)).
 - **App IDs.** While a Flatpak is installed, flatnix refuses to start an
   app whose ID only the package claims and which equals the Flatpak's
