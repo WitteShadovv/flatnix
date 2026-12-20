@@ -25,10 +25,12 @@ const TARGETS: &[(&str, bool)] = &[
     ("dbus_roundtrip", false),
     ("dbus_address", false),
     ("spawn_request", false),
+    ("gvdb", false),
     ("keyfile_glib", true),
     ("keyfile_write_glib", true),
     ("overrides_glib", true),
     ("gshell_glib", true),
+    ("gvariant_glib", true),
 ];
 
 /// What libfuzzer-sys's `fuzz_target!` does with a typed input.
@@ -57,6 +59,7 @@ fn run(target: &str, data: &[u8]) {
                 f::spawn_request(args, &block)
             }
         }
+        "gvdb" => f::gvdb(data),
         #[cfg(feature = "glib")]
         "keyfile_glib" => f::keyfile_glib(data),
         #[cfg(feature = "glib")]
@@ -65,6 +68,8 @@ fn run(target: &str, data: &[u8]) {
         "overrides_glib" => f::overrides_glib(data),
         #[cfg(feature = "glib")]
         "gshell_glib" => f::gshell_glib(data),
+        #[cfg(feature = "glib")]
+        "gvariant_glib" => f::gvariant_glib(data),
         _ => panic!("no target {}", target),
     }
 }

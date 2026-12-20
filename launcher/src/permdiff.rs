@@ -510,6 +510,9 @@ fn option_rank(key: &str, v: Option<&Value>) -> Option<i32> {
         "hostTheming" => Some(if b.unwrap_or(true) { 1 } else { 0 }),
         "a11yBus" => Some(if b.unwrap_or(true) { 1 } else { 0 }),
         "documentPortal" => Some(if b.unwrap_or(true) { 1 } else { 0 }),
+        // security.flatnix.dconf.enable (absent = false): host settings
+        // copied in is wider
+        "dconf" => Some(if b.unwrap_or(false) { 1 } else { 0 }),
         // apps.<name>.allowUserNamespaces (absent = false)
         "userNamespaces" => Some(if b.unwrap_or(false) { 1 } else { 0 }),
         // hardening.ioUring (absent = allow): denied is narrower

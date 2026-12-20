@@ -940,3 +940,53 @@ fn ephemeral_data_directory() {
         .unwrap();
     refused(&o, 125, "--ephemeral is for apps", "cli --ephemeral");
 }
+
+/// options.dconf (security-tradeoffs.md 4.13): off, no file under /etc/glib-2.0/settings; on, the defaults and
+/// locks of the app's own path are bound there, and a dry run writes no
+/// keyfile into the app's data directory.
+#[test]
+fn dconf_defaults_and_locks_only_when_enabled() {
+    use flatnix::gvariant::{Type, Value as V};
+    use flatnix::gvdb::writer::dconf_db;
+    let Some(e) = Env::new("dconf") else { return };
+    let s = |x: &str| V::Str(x.into());
+    let st = Type::Basic(b's');
+    let site = dconf_db(
+        &[
+            ("/org/gnome/TextEditor/style", st.clone(), s("system")),
+            ("/org/other/App/k", st.clone(), s("other")),
+        ],
+        &["/org/gnome/TextEditor/style"],
+    );
+    std::fs::write(e.p("site.db"), site).unwrap();
+    let user = dconf_db(&[("/org/gnome/TextEditor/style", st, s("mine"))], &[]);
+    e.put("home/.config/dconf/user", "");
+    std::fs::write(e.p("home/.config/dconf/user"), user).unwrap();
+    e.put(
+        "rt/dconf/profile",
+        &format!("user-db:user\nfile-db:{}\n", e.p("site.db")),
+    );
+    let defaults = [
+        "--ro-bind-data",
+        "{fd:dconf-defaults}",
+        "/etc/glib-2.0/settings/defaults",
+    ];
+    let locks = ["--ro-bind-data", "{fd:dconf-locks}", "/etc/glib-2.0/settings/locks"];
+    let set = |on: bool| {
+        e.profile(|v| {
+            v["permissions"]["dconf"] = json!({ "migrate-path": "/org/gnome/TextEditor/" });
+            if on {
+                v["options"]["dconf"] = json!(true);
+            }
+        })
+    };
+    set(false);
+    let a = e.args(&[]);
+    assert!(!a.iter().any(|x| x.contains("glib-2.0/settings")), "{:?}", a);
+    set(true);
+    let a = e.args(&[]);
+    assert!(find(&a, &defaults).is_some(), "{:?}", a);
+    assert!(find(&a, &locks).is_some(), "{:?}", a);
+    let kf = format!("{}/.var/app/{}/config/glib-2.0/settings/keyfile", e.home(), APP);
+    assert!(!std::path::Path::new(&kf).exists(), "a dry run wrote {}", kf);
+}

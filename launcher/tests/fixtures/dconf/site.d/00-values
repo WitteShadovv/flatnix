@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Values of every GVariant type the reader prints, compiled by regen.sh.
+[org/example/App]
+str='plain'
+quote="it's"
+escapes='tab\there\nnew\u0001​\U0001F600'
+int=-3
+uint32=uint32 7
+int16=int16 -2
+uint16=uint16 2
+int64=int64 -9000000000
+uint64=uint64 18446744073709551615
+byte=byte 0x0a
+bool=true
+double=0.1
+dbl-int=2.0
+dbl-big=1.5e300
+dbl-small=1e-05
+handle=handle 1
+path=objectpath '/org/example'
+sig=signature 'a{sv}'
+strv=['a', 'b']
+empty=@as []
+bytes=b'abc'
+raw-bytes=[byte 0x61, 0x00]
+dict={'k': <uint32 1>, 'l': <'x'>}
+emptydict=@a{sv} {}
+tuple=(1, 'x', true)
+single=(uint32 1,)
+unit=()
+maybe=@mi 4
+nothing=@ms nothing
+justnothing=@mmi just nothing
+nested=[[1, 2], [3]]
+variant=<<int64 5>>
+entry=@{sv} {'k', <1>}
+
+[org/example/App/sub]
+deep='down'
+
+[org/example/Other]
+secret='not the app'

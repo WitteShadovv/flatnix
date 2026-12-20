@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 //! libglib-2.0 itself as the oracle (feature `glib`): GKeyFile loading,
-//! reading and writing, `g_shell_parse_argv` and `g_shell_quote`, and
-//! `g_unichar_isgraph`, called through its C API. Used by the targets
-//! keyfile_glib, keyfile_write_glib, overrides_glib and gshell_glib, and by
-//! tests/replay.rs (README.md).
+//! reading and writing, `g_shell_parse_argv` and `g_shell_quote`,
+//! `g_unichar_isgraph`, and GVariant's type strings, normal form and
+//! printer, called through its C API. Used by the targets keyfile_glib,
+//! keyfile_write_glib, overrides_glib, gshell_glib and gvariant_glib, and
+//! by tests/replay.rs (README.md).
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::ptr;
@@ -67,6 +68,34 @@ extern "C" {
     ) -> c_int;
     fn g_shell_quote(s: *const c_char) -> *mut c_char;
     fn g_unichar_isgraph(c: u32) -> c_int;
+    fn g_variant_type_string_is_valid(s: *const c_char) -> c_int;
+    fn g_variant_type_is_definite(t: *const c_char) -> c_int;
+    fn g_variant_new_from_data(
+        t: *const c_char,
+        data: *const c_void,
+        size: usize,
+        trusted: c_int,
+        notify: *const c_void,
+        user_data: *mut c_void,
+    ) -> *mut c_void;
+    fn g_variant_ref_sink(v: *mut c_void) -> *mut c_void;
+    fn g_variant_unref(v: *mut c_void);
+    fn g_variant_is_normal_form(v: *mut c_void) -> c_int;
+    fn g_variant_print(v: *mut c_void, annotate: c_int) -> *mut c_char;
+    fn g_variant_classify(v: *mut c_void) -> c_int;
+    fn g_variant_get_type(v: *mut c_void) -> *const c_void;
+    fn g_variant_type_element(t: *const c_void) -> *const c_void;
+    fn g_variant_n_children(v: *mut c_void) -> usize;
+    fn g_variant_get_child_value(v: *mut c_void, i: usize) -> *mut c_void;
+    fn g_variant_get_variant(v: *mut c_void) -> *mut c_void;
+    fn g_variant_new_variant(v: *mut c_void) -> *mut c_void;
+    fn g_variant_new_maybe(t: *const c_void, v: *mut c_void) -> *mut c_void;
+    fn g_variant_new_array(t: *const c_void, c: *const *mut c_void, n: usize) -> *mut c_void;
+    fn g_variant_new_tuple(c: *const *mut c_void, n: usize) -> *mut c_void;
+    fn g_variant_new_dict_entry(k: *mut c_void, v: *mut c_void) -> *mut c_void;
+    fn g_variant_ref(v: *mut c_void) -> *mut c_void;
+    fn g_variant_get_size(v: *mut c_void) -> usize;
+    fn g_variant_get_data(v: *mut c_void) -> *const c_void;
 }
 
 /// GLib logs a critical for a name `g_key_file_set_*` refuses: silence it
@@ -240,4 +269,105 @@ pub fn shell_quote(s: &str) -> String {
 pub fn unichar_isgraph(c: u32) -> bool {
     // SAFETY: a plain function of an integer.
     unsafe { g_unichar_isgraph(c) != 0 }
+}
+
+/// `g_variant_type_string_is_valid` and `g_variant_type_is_definite`.
+pub fn variant_type_is_definite(t: &str) -> bool {
+    let Ok(c) = CString::new(t) else { return false };
+    // SAFETY: a valid C string; a valid type string is a GVariantType.
+    unsafe { g_variant_type_string_is_valid(c.as_ptr()) != 0 && g_variant_type_is_definite(c.as_ptr()) != 0 }
+}
+
+/// A value of the definite type `t` from untrusted `data`: whether it is
+/// in normal form (`g_variant_is_normal_form`), whether `data` is also
+/// what GLib's serialiser writes for the value (`rebuild`: GLib calls a
+/// few other byte strings normal too, such as an empty tuple whose
+/// framing offset is missing), and `g_variant_print(v, TRUE)`.
+pub fn variant_normal_print(t: &str, data: &[u8]) -> (bool, bool, String) {
+    let c = CString::new(t).expect("no NUL");
+    // GLib wants the data aligned for the type (8 bytes at most)
+    let mut aligned = vec![0u64; data.len().div_ceil(8)];
+    // SAFETY: the u64 buffer holds at least data.len() bytes.
+    unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), aligned.as_mut_ptr() as *mut u8, data.len()) };
+    // SAFETY: `c` is a definite type string (checked by the caller), the
+    // data outlives the variant, which is freed before returning.
+    unsafe {
+        let v = g_variant_ref_sink(g_variant_new_from_data(
+            c.as_ptr(),
+            aligned.as_ptr() as *const c_void,
+            data.len(),
+            0,
+            ptr::null(),
+            ptr::null_mut(),
+        ));
+        let normal = g_variant_is_normal_form(v) != 0;
+        let n = rebuild(v);
+        let size = g_variant_get_size(n);
+        let p = g_variant_get_data(n) as *const u8;
+        let canonical = size == data.len() && (size == 0 || std::slice::from_raw_parts(p, size) == data);
+        g_variant_unref(n);
+        let printed = take(g_variant_print(v, 1)).unwrap_or_default();
+        g_variant_unref(v);
+        (normal, canonical, printed)
+    }
+}
+
+/// The value `v` built again from its parts, so that GLib serialises it
+/// afresh (`g_variant_get_normal_form` returns a value GLib calls normal
+/// as it is). Returns a full reference.
+///
+/// SAFETY: `v` is a valid GVariant.
+unsafe fn rebuild(v: *mut c_void) -> *mut c_void {
+    // containers only: GLib aborts on the children of a basic value
+    let kids = |v: *mut c_void| -> Vec<*mut c_void> {
+        (0..g_variant_n_children(v))
+            .map(|i| {
+                let c = g_variant_get_child_value(v, i);
+                let r = rebuild(c);
+                g_variant_unref(c);
+                r
+            })
+            .collect()
+    };
+    let out = match g_variant_classify(v) as u8 {
+        b'v' => {
+            let c = g_variant_get_variant(v);
+            let r = rebuild(c);
+            g_variant_unref(c);
+            let out = g_variant_new_variant(r);
+            g_variant_unref(r);
+            out
+        }
+        b'm' => {
+            let k = kids(v);
+            let out = match k.first() {
+                Some(&c) => g_variant_new_maybe(ptr::null(), c),
+                None => g_variant_new_maybe(g_variant_type_element(g_variant_get_type(v)), ptr::null_mut()),
+            };
+            k.into_iter().for_each(|c| g_variant_unref(c));
+            out
+        }
+        b'a' => {
+            let k = kids(v);
+            let out = g_variant_new_array(g_variant_type_element(g_variant_get_type(v)), k.as_ptr(), k.len());
+            k.into_iter().for_each(|c| g_variant_unref(c));
+            out
+        }
+        b'(' => {
+            let k = kids(v);
+            let out = g_variant_new_tuple(k.as_ptr(), k.len());
+            k.into_iter().for_each(|c| g_variant_unref(c));
+            out
+        }
+        b'{' => {
+            let k = kids(v);
+            let out = g_variant_new_dict_entry(k[0], k[1]);
+            k.into_iter().for_each(|c| g_variant_unref(c));
+            out
+        }
+        // a basic value's data is its only serialisation
+        _ => return g_variant_ref(v),
+    };
+    // the new container is floating: take that reference
+    g_variant_ref_sink(out)
 }

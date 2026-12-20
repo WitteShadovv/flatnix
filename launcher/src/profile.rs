@@ -536,6 +536,13 @@ pub struct Options {
     /// docs/configuration.md, "Resource limits"). Absent = no limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<Limits>,
+    /// [+] dconf defaults and locks at `/etc/glib-2.0/settings` and the
+    /// one-time copy of the user's settings under the app's `migrate-path`
+    /// (`security.flatnix.dconf.enable`, Flatpak's
+    /// `flatpak_run_add_dconf_args`; dconf.rs, security-tradeoffs.md
+    /// 4.13). Absent = false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dconf: bool,
 }
 
 /// [+] `options.limits`: properties of the instance's transient systemd scope.
@@ -1253,6 +1260,21 @@ mod tests {
         assert!(p.options.dynamic_launcher);
         assert_eq!(serde_json::to_value(&p).unwrap()["options"]["dynamicLauncher"], true);
         v["options"]["dynamicLauncher"] = serde_json::json!("yes");
+        assert!(Profile::from_json(&v.to_string()).is_err());
+    }
+
+    #[test]
+    fn dconf_default_off() {
+        let p = Profile::from_json(EX1).unwrap();
+        assert!(!p.options.dconf);
+        // absent when off, so older launchers still read the profile
+        assert!(serde_json::to_value(&p).unwrap()["options"].get("dconf").is_none());
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        v["options"]["dconf"] = serde_json::json!(true);
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        assert!(p.options.dconf);
+        assert_eq!(serde_json::to_value(&p).unwrap()["options"]["dconf"], true);
+        v["options"]["dconf"] = serde_json::json!("yes");
         assert!(Profile::from_json(&v.to_string()).is_err());
     }
 

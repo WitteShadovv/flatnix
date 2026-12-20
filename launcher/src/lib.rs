@@ -5,8 +5,11 @@
 
 pub mod context;
 pub mod dbus;
+pub mod dconf;
 pub mod doctor;
 pub mod gshell;
+pub mod gvariant;
+pub mod gvdb;
 pub mod inspect;
 pub mod keyfile;
 pub mod overrides;

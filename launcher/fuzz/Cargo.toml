@@ -112,6 +112,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "gvdb"
+path = "fuzz_targets/gvdb.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "keyfile_glib"
 path = "fuzz_targets/keyfile_glib.rs"
 test = false
@@ -138,6 +145,14 @@ required-features = ["glib"]
 [[bin]]
 name = "gshell_glib"
 path = "fuzz_targets/gshell_glib.rs"
+test = false
+doc = false
+bench = false
+required-features = ["glib"]
+
+[[bin]]
+name = "gvariant_glib"
+path = "fuzz_targets/gvariant_glib.rs"
 test = false
 doc = false
 bench = false
