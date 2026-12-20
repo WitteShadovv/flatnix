@@ -1093,8 +1093,13 @@ the one of `vm-sandbox` (headless sway, portals).
   `/dev/shm`. After the last instance exits, the next launch (3 s after
   the per-app lock file was made, as Flatpak's garbage collection does)
   removes the directory and the link.
-- USB portal: a QEMU `usb-serial` device (vendor 0403) next to the test
-  VM's `usb-tablet` (0627:0001) and the root hub; udev names their vendors.
+- USB portal: a QEMU `usb-serial` device (vendor 0403, on an xHCI bus of
+  its own) next to the test VM's `usb-tablet` (0627:0001) and the root
+  hubs; udev names their vendors. xdg-desktop-portal exports the USB
+  interface only when a backend implements it (GNOME's and KDE's do, the
+  gtk one does not), so the test adds a stand-in backend that answers
+  every call with an empty reply: enumeration happens in the frontend,
+  and the backend is asked only when an app acquires a device.
   The portal's `EnumerateDevices` answers from the `[USB Devices]` group of
   the caller's `/.flatpak-info`: `--usb=vnd:0403` lists exactly the serial
   device, `--usb=vnd:0627+dev:0001` exactly the tablet, `--usb=all` with

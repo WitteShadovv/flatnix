@@ -89,6 +89,26 @@ let
     devusb = [ "--device=usb" ];
   };
   apps = lib.mapAttrs (n: _: mkApp "flatnix-vmtest-hs-${n}") perms;
+  # xdg-desktop-portal exports org.freedesktop.portal.Usb only when a
+  # backend implements org.freedesktop.impl.portal.Usb (GNOME's and KDE's
+  # do, the gtk one of the test session does not). Enumeration happens in
+  # the frontend, from the caller's /.flatpak-info; the backend is asked
+  # only when an app acquires a device, which the test does not do. So a
+  # stand-in that answers every call with an empty reply is enough.
+  usbBackendName = "org.freedesktop.impl.portal.desktop.vmtestusb";
+  usbBackend = pkgs.runCommand "vmtest-usb-portal-backend" { } ''
+    mkdir -p $out/share/xdg-desktop-portal/portals $out/share/dbus-1/services
+    cat > $out/share/xdg-desktop-portal/portals/vmtestusb.portal <<EOF
+    [portal]
+    DBusName=${usbBackendName}
+    Interfaces=org.freedesktop.impl.portal.Usb;
+    EOF
+    cat > $out/share/dbus-1/services/${usbBackendName}.service <<EOF
+    [D-BUS Service]
+    Name=${usbBackendName}
+    Exec=${pkgs.dbus}/bin/dbus-test-tool echo --name=${usbBackendName}
+    EOF
+  '';
 in
 {
   name = "flatnix-host-services";
@@ -111,6 +131,10 @@ in
         ) perms;
       };
       environment.systemPackages = lib.attrValues apps;
+      xdg.portal = {
+        extraPortals = [ usbBackend ];
+        config.common."org.freedesktop.impl.portal.Usb" = "vmtestusb";
+      };
 
       services = {
         # CUPS on its local socket; the queue's device does not exist, and
