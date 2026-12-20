@@ -107,6 +107,9 @@ in
   vm-x11-policy = mk ./x11policy.nix { };
   vm-landlock = mk ./landlock.nix { };
   vm-landlock-unavailable = mk ./landlock.nix { withLandlock = false; };
+  # Per-app network control (apps.<name>.network): pasta's private
+  # namespace without the host's loopback, and without the LAN, on two VMs.
+  vm-network = mk ./network.nix { };
 
   # org.freedesktop.portal.Flatpak Spawn: sub-sandboxes, hostile callers,
   # pass-through (docs/spawn.md 10.2). Default: flatnix's own portal (mode

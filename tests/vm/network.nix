@@ -1,0 +1,278 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# vm-network: per-app network control (apps.<name>.network,
+# docs/configuration.md "Network control", docs/security-tradeoffs.md 6.5).
+# Two VMs on the test LAN (192.168.1.0/24): `machine` runs the session and
+# the apps; `server` listens on TCP 8080 on its LAN address and on a
+# second, non-private address (203.0.113.2, standing in for the internet).
+# `machine` has a resolver on its own loopback (dnsmasq on 127.0.0.1, as
+# systemd-resolved or a local cache would be) that knows inet.test and
+# lan.test, and the session's host listener (TCP 127.0.0.1 and an abstract
+# socket, common.nix).
+#   * net (the default, shared=network, landlock off): reaches the host
+#     loopback listener, its abstract socket, the LAN and the "internet"
+#     (control: the host's namespace, as in Flatpak); no pasta, no
+#     --block-fd in the dry run;
+#   * nolo (network = "no-loopback", landlock off): its own namespace:
+#     the host's loopback listener and abstract socket are refused
+#     (ECONNREFUSED: nothing listens there in its namespace), the LAN and
+#     the internet work, names resolve through the host's loopback
+#     resolver; a port it listens on is not reachable from the host; the
+#     dry run has pasta with --map-host-loopback none and no forwarding;
+#   * nolan (network = "no-lan", landlock auto): as nolo, and the LAN
+#     address gives EACCES while the internet one works; the dry run scopes
+#     abstract sockets (the host's abstract sockets are not in its
+#     namespace anyway);
+#   * nonet (network = "no-lan" without shared=network): nothing is
+#     reachable, no pasta (the option only applies with the network);
+#   * no pasta process outlives its sandbox.
+{
+  pkgs,
+  flatnixModule,
+  common,
+  preconditionsOnly ? false,
+  ...
+}:
+
+let
+  inherit (pkgs) lib;
+  # A GUI app whose bin/ entry runs its arguments; `netcheck` on PATH.
+  mkNetApp =
+    pname:
+    pkgs.runCommand "${pname}-1" { } ''
+      mkdir -p $out/bin $out/libexec $out/share/applications
+      cat > $out/libexec/netcheck <<EOF
+      #!${pkgs.bash}/bin/bash
+      exec ${pkgs.python3}/bin/python3 -I ${./netcheck.py} "\$@"
+      EOF
+      cat > $out/bin/${pname} <<EOF
+      #!${pkgs.bash}/bin/bash
+      export PATH=$out/libexec:${
+        lib.makeBinPath [
+          pkgs.bash
+          pkgs.coreutils
+        ]
+      }
+      exec "\$@"
+      EOF
+      chmod 0755 $out/bin/${pname} $out/libexec/netcheck
+      cat > $out/share/applications/${pname}.desktop <<EOF
+      [Desktop Entry]
+      Type=Application
+      Name=flatnix VM test (${pname})
+      Exec=${pname}
+      Terminal=false
+      Categories=Utility;
+      EOF
+    '';
+  names = [
+    "net"
+    "nolo"
+    "nolan"
+    "nonet"
+  ];
+  apps = lib.genAttrs names (n: mkNetApp "flatnix-vmtest-net-${n}");
+  netPerms = [
+    "--share=ipc"
+    "--share=network"
+    "--socket=wayland"
+  ];
+  serverPort = 8080;
+in
+{
+  name = "flatnix-network";
+
+  nodes.server = _: {
+    networking.firewall.allowedTCPPorts = [ serverPort ];
+    systemd.services.vmtest-server = {
+      description = "TCP listener on all addresses (flatnix VM tests)";
+      wantedBy = [ "multi-user.target" ];
+      serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 -m http.server ${toString serverPort} --bind 0.0.0.0";
+    };
+  };
+
+  nodes.machine =
+    { ... }:
+    {
+      imports = [
+        flatnixModule
+        common.sessionModule
+      ];
+      environment.systemPackages = lib.attrValues apps ++ [ pkgs.dnsmasq ];
+      security.flatnix = {
+        enable = true;
+        apps = {
+          flatnix-vmtest-net-net = {
+            replacePermissions = true;
+            permissions = netPerms;
+            landlock = "off";
+          };
+          flatnix-vmtest-net-nolo = {
+            replacePermissions = true;
+            permissions = netPerms;
+            landlock = "off";
+            network = "no-loopback";
+          };
+          flatnix-vmtest-net-nolan = {
+            replacePermissions = true;
+            permissions = netPerms;
+            network = "no-lan";
+          };
+          flatnix-vmtest-net-nonet = {
+            replacePermissions = true;
+            permissions = [ "--socket=wayland" ];
+            network = "no-lan";
+          };
+        };
+      };
+    };
+
+  testScript =
+    { nodes, ... }:
+    common.prelude (
+      {
+        inherit preconditionsOnly;
+        report = "${nodes.machine.system.build.flatnixReport}";
+      }
+      // common.nodeCfg nodes
+    )
+    + ''
+      SW = "/run/current-system/sw/bin"
+      PY = CFG["python"]
+      NETCHECK = "${./netcheck.py}"
+      DNSMASQ = "${pkgs.dnsmasq}/bin/dnsmasq"
+      NAMES = ${builtins.toJSON names}
+      LAN = "${nodes.server.networking.primaryIPAddress}"
+      MACHINE = "${nodes.machine.networking.primaryIPAddress}"
+      INET = "203.0.113.2"
+      PORT = ${toString serverPort}
+      LOOPBACK_PORT = CFG["port"]
+      ABSTRACT = CFG["abstract"]
+
+
+      def app(n: str) -> str:
+          return f"{SW}/flatnix-vmtest-net-{n}"
+
+
+      def inside(n: str, *args: str) -> dict:
+          """netcheck's JSON line from inside app n's sandbox."""
+          err = f"/tmp/net-{n}.err"
+          cmd = " ".join(shlex.quote(a) for a in args)
+          status, out = machine.execute(as_alice(f"{app(n)} netcheck {cmd} 2>{err}"))  # noqa: F821
+          check(
+              status == 0 and bool(out.strip()),
+              f"{n}: netcheck {cmd} exited {status}:\n{out}\n{machine.execute(f'cat {err}')[1]}",  # noqa: F821
+          )
+          return json.loads(out.strip().splitlines()[-1])
+
+
+      def host(*args: str) -> dict:
+          cmd = " ".join(shlex.quote(a) for a in args)
+          return json.loads(alice(f"{PY} -I {NETCHECK} {cmd}").strip().splitlines()[-1])
+
+
+      def dry(n: str) -> dict:
+          run, prof, _ = wrapper_script(app(n))
+          return json.loads(alice(f"{run} --profile {prof} --print-bwrap-args=json -- true"))
+
+
+      def pastas() -> list[str]:
+          return [ln for ln in machine.execute("pgrep -a -x pasta")[1].splitlines() if ln.strip()]  # noqa: F821
+
+
+      with subtest("session preconditions (sway, portal, host services)"):
+          start_session()
+          server.wait_for_unit("vmtest-server.service")  # noqa: F821
+
+      if not CFG["preconditionsOnly"]:
+          with subtest("hosts: an internet-like address, a resolver on the loopback"):
+              # 203.0.113.0/24 (TEST-NET-3) is not a private range: it stands
+              # in for the internet next to the LAN address
+              server.succeed("ip addr add 203.0.113.2/24 dev eth1")  # noqa: F821
+              sh("ip addr add 203.0.113.1/24 dev eth1")
+              server.wait_until_succeeds(f"{PY} -I {NETCHECK} tcp 127.0.0.1 {PORT} | grep -q OK", timeout=60)  # noqa: F821
+              sh(
+                  f"{DNSMASQ} --no-resolv --no-hosts --listen-address=127.0.0.1 --bind-interfaces "
+                  f"--address=/inet.test/{INET} --address=/lan.test/{LAN} --pid-file=/run/vmtest-dnsmasq.pid"
+              )
+              sh("rm -f /etc/resolv.conf && echo 'nameserver 127.0.0.1' > /etc/resolv.conf")
+              machine.wait_until_succeeds(f"{PY} -I {NETCHECK} resolve inet.test | grep -q {INET}", timeout=30)  # noqa: F821
+              for h in (LAN, INET):
+                  check(host("tcp", h, str(PORT))["result"] == "OK", f"host cannot reach {h}:{PORT}")
+              check(host("tcp", "127.0.0.1", str(LOOPBACK_PORT))["result"] == "OK", "no host loopback listener")
+              check(host("abstract", ABSTRACT)["result"] == "OK", "no host abstract socket")
+
+          for n in NAMES:
+              with subtest(f"{n}: profile"):
+                  prof = read_json(wrapper_script(app(n))[1])
+                  machine.log(f"{n}: options {prof['options']} tools {prof['tools']}")  # noqa: F821
+                  want = {"nolo": "no-loopback", "nolan": "no-lan", "nonet": "no-lan"}.get(n)
+                  check(prof["options"].get("network") == want, f"{n}: options.network {prof['options']}")
+                  check(("pasta" in prof["tools"]) == (want is not None), f"{n}: tools {prof['tools']}")
+
+          with subtest("dry runs"):
+              d = {n: dry(n) for n in NAMES}
+              for n in ("net", "nonet"):
+                  check(d[n]["network"] is None, f"{n}: pasta in the dry run: {d[n]['network']}")
+                  for opt in ("--block-fd", "--json-status-fd"):
+                      check(opt not in d[n]["bwrap"], f"{n}: {opt} in the dry run")
+              check("--unshare-net" not in d["net"]["bwrap"], "net: --unshare-net")
+              check("--unshare-net" in d["nonet"]["bwrap"], "nonet: no --unshare-net")
+              for n in ("nolo", "nolan"):
+                  a, p = d[n]["bwrap"], d[n]["network"]
+                  check(p is not None and p[0].endswith("/bin/pasta"), f"{n}: no pasta: {p}")
+                  for opt in ("--unshare-net", "--block-fd", "--json-status-fd"):
+                      check(opt in a, f"{n}: no {opt}")
+                  pairs = {(p[i], p[i + 1]) for i in range(len(p) - 1)}
+                  for k in ("--map-host-loopback", "--tcp-ports", "--udp-ports", "--tcp-ns", "--udp-ns"):
+                      check((k, "none") in pairs, f"{n}: {k} none missing: {p}")
+                  check("--disable-userns" in a, f"{n}: user namespaces not disabled")
+              check(d["nolan"]["landlock"] is not None and "abstract-unix-socket" in d["nolan"]["landlock"]["scoped"], f"nolan: landlock {d['nolan']['landlock']}")
+
+          with subtest("net (host namespace): loopback, abstract socket, LAN and internet"):
+              check(inside("net", "tcp", "127.0.0.1", str(LOOPBACK_PORT))["result"] == "OK", "net: no host loopback")
+              check(inside("net", "abstract", ABSTRACT)["result"] == "OK", "net: no abstract socket")
+              for h in (LAN, INET):
+                  check(inside("net", "tcp", h, str(PORT))["result"] == "OK", f"net: {h}")
+
+          for n in ("nolo", "nolan"):
+              with subtest(f"{n}: no host loopback, no host abstract socket"):
+                  r = inside(n, "tcp", "127.0.0.1", str(LOOPBACK_PORT))["result"]
+                  check(r == "ECONNREFUSED", f"{n}: host loopback listener: {r}")
+                  r = inside(n, "abstract", ABSTRACT)["result"]
+                  check(r == "ECONNREFUSED", f"{n}: host abstract socket: {r}")
+              with subtest(f"{n}: internet and DNS through the host's loopback resolver"):
+                  check(inside(n, "tcp", INET, str(PORT))["result"] == "OK", f"{n}: internet")
+                  res = inside(n, "resolve", "inet.test")
+                  check(res["addrs"] == [INET], f"{n}: resolve inet.test: {res}")
+                  check(inside(n, "tcp", "inet.test", str(PORT))["result"] == "OK", f"{n}: inet.test")
+
+          with subtest("nolo: the LAN"):
+              check(inside("nolo", "tcp", LAN, str(PORT))["result"] == "OK", "nolo: LAN")
+
+          with subtest("nolan: no LAN"):
+              for h in (LAN, "lan.test", "169.254.1.1", "10.0.2.2"):
+                  r = inside("nolan", "tcp", h, str(PORT))["result"]
+                  check(r == "EACCES", f"nolan: {h}: {r}")
+
+          with subtest("nolo: no inbound port forwarding"):
+              machine.execute(as_alice(f"{app('nolo')} netcheck listen 47900 20 >/tmp/net-listen.out 2>&1 &"))  # noqa: F821
+              machine.wait_until_succeeds("grep -q listening /tmp/net-listen.out", timeout=60)  # noqa: F821
+              r = host("tcp", "127.0.0.1", "47900")["result"]
+              check(r == "ECONNREFUSED", f"host reached the app's port: {r}")
+              # pasta binds nothing on the host for it (-t none), on any address
+              ls = sh("ss -ltnH 'sport = :47900'").strip()
+              check(ls == "", f"a host socket listens on the app's port: {ls}")
+              r = json.loads(server.succeed(f"{PY} -I {NETCHECK} tcp {MACHINE} 47900").strip().splitlines()[-1])["result"]  # noqa: F821
+              check(r != "OK", f"the LAN reached the app's port: {r}")
+
+          with subtest("nonet: no network at all"):
+              for h, p in ((LAN, PORT), (INET, PORT), ("127.0.0.1", LOOPBACK_PORT)):
+                  r = inside("nonet", "tcp", h, str(p))["result"]
+                  check(r in ("ENETUNREACH", "ECONNREFUSED"), f"nonet: {h}: {r}")
+
+          with subtest("no pasta outlives its sandbox"):
+              left = wait_gone(pastas, timeout=60)
+              check(not left, f"pasta still runs: {left}")
+    '';
+}

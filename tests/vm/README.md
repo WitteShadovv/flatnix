@@ -30,6 +30,7 @@ behaviour described in `docs/architecture.md`, `docs/interfaces.md` and
 | [`vm-x11-policy`](#vm-x11-policy) | `x11policy.nix` | the X11 policy |
 | [`vm-landlock`](#vm-landlock) | `landlock.nix` | Landlock IPC scoping |
 | [`vm-landlock-unavailable`](#vm-landlock-unavailable) | `landlock.nix` | a kernel without Landlock |
+| [`vm-network`](#vm-network) | `network.nix` | `apps.<name>.network`: pasta's private namespace without the host's loopback, and without the LAN (two VMs) |
 | [`vm-spawn`](#vm-spawn) | `spawn.nix` | the Spawn portal, flatnix's own portal unit |
 | [`vm-spawn-intercept`](#vm-spawn-intercept) | `spawn.nix` | the same with `spawn.interceptFlatpakPortal` |
 | [`vm-zypak`](#vm-zypak) | `zypak.nix` | Chromium's own sandbox through zypak |
@@ -1031,6 +1032,35 @@ sockets inside work), and `apps.<n>.landlock = "require"` refuses to start
 with exit 126, as does `denynet` (`x11 = "deny"` with the network fails
 closed); a network app with a local `DISPLAY` and `denyoff` start with the
 warning.
+
+### `vm-network`
+
+File: `network.nix`, with `netcheck.py` inside the sandboxes.
+
+Per-app network control (docs/configuration.md, "Network control"). Two
+VMs on the test LAN: `server` listens on TCP 8080 on its LAN address and
+on `203.0.113.2`, a non-private address that stands in for the internet;
+`machine` runs the session, a resolver on its loopback (`dnsmasq` on
+`127.0.0.1`, which knows `inet.test` and `lan.test`) and the session's
+host listener (TCP on `127.0.0.1` and an abstract socket).
+
+- `net` (the default, `landlock = "off"`): reaches the host listener, its
+  abstract socket, the LAN and the internet address; its dry run has no
+  pasta and no `--block-fd`.
+- `nolo` (`network = "no-loopback"`, `landlock = "off"`): the host listener
+  and its abstract socket give `ECONNREFUSED` (only the netns keeps them
+  out); the LAN and the internet address work, `inet.test` resolves
+  through the loopback resolver; a port it listens on is not reachable
+  from the host (`ss` shows no host socket on it) nor from `server`.
+- `nolan` (`network = "no-lan"`): as `nolo`, and the LAN address,
+  `lan.test`, `169.254.1.1` and `10.0.2.2` give `EACCES`; its dry run
+  scopes abstract sockets with Landlock.
+- `nonet` (`network = "no-lan"` without `shared=network`): no pasta;
+  nothing outside its namespace is reachable.
+- The dry runs of `nolo` and `nolan` show pasta with
+  `--map-host-loopback none` and `none` for `--tcp-ports`, `--udp-ports`,
+  `--tcp-ns` and `--udp-ns`; their profiles carry `tools.pasta`.
+- No `pasta` process is left once the apps have exited.
 
 ### `vm-spawn`
 
