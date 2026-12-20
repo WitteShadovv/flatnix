@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// `flatnix doctor` as a command: its arguments, its output and its exit
+// status. The probes themselves are unit-tested against a faked host
+// (src/doctor_tests.rs); here the command runs with an empty environment,
+// a throwaway HOME and runtime directory and a configuration whose index
+// and report directory are in a test directory, so there is no session
+// bus and no Wayland session, and no flatnix configuration of the machine
+// running the tests is read. It starts nothing.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+const BIN: &str = env!("CARGO_BIN_EXE_flatnix");
+
+struct Dir(PathBuf);
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn tmp(name: &str) -> Dir {
+    let d = std::env::temp_dir().join(format!("flatnix-doctor-cli-{}-{}", name, std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    Dir(std::fs::canonicalize(&d).unwrap())
+}
+
+fn doctor(d: &Dir, args: &[&str]) -> std::process::Output {
+    let cfg = d.0.join("config.json");
+    std::fs::write(
+        &cfg,
+        serde_json::json!({
+            "schemaVersion": 1,
+            "indexes": [d.0.join("apps.json")],
+            "reportDirs": [d.0.join("report")],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    Command::new(BIN)
+        .arg(format!("--flatnix-config={}", cfg.display()))
+        .arg("--")
+        .arg("doctor")
+        .args(args)
+        .env_clear()
+        .env("HOME", &d.0)
+        .env("XDG_RUNTIME_DIR", &d.0)
+        .env("XDG_DATA_DIRS", d.0.join("share"))
+        .env("PATH", d.0.join("bin"))
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn takes_no_arguments() {
+    let d = tmp("args");
+    let o = doctor(&d, &["--json"]);
+    assert_eq!(o.status.code(), Some(125));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("flatnix doctor: takes no arguments"));
+}
+
+#[test]
+fn one_line_per_item_and_fails_without_a_session_bus() {
+    let d = tmp("run");
+    let o = doctor(&d, &[]);
+    let out = String::from_utf8_lossy(&o.stdout);
+    let status: Vec<&str> = out
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with("      fix: ") && !l.contains(" passed, "))
+        .collect();
+    for (l, name) in status.iter().zip([
+        "user namespaces",
+        "Landlock",
+        "xdg-desktop-portal",
+        "portal backend",
+        "Wayland security context",
+        "PipeWire socket",
+        "PulseAudio socket",
+        "X server on TCP",
+        "Flathub database",
+        "Spawn portal",
+        "unsandboxed copies",
+    ]) {
+        let (label, rest) = l.split_once("  ").unwrap();
+        assert!(["PASS", "WARN", "FAIL", "SKIP"].contains(&label), "{}", l);
+        assert!(rest.starts_with(&format!("{}: ", name)), "{}", l);
+    }
+    assert_eq!(status.len(), 11, "{}", out);
+    // no session bus and no portal backend: FAIL, exit 1
+    assert!(
+        out.contains("FAIL  xdg-desktop-portal: cannot reach the session bus"),
+        "{}",
+        out
+    );
+    assert!(out.contains("FAIL  portal backend: "), "{}", out);
+    assert!(out.contains("SKIP  Wayland security context: "), "{}", out);
+    assert!(out.contains("SKIP  Flathub database: "), "{}", out);
+    assert!(out.contains("PASS  unsandboxed copies: "), "{}", out);
+    assert!(out.contains("\n      fix: "), "{}", out);
+    assert_eq!(o.status.code(), Some(1));
+}

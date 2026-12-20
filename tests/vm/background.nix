@@ -18,6 +18,9 @@
 #     `flatpak info --show-permissions` print the same permissions,
 #     `flatnix list` has both apps and `flatnix report` prints the
 #     configuration's report (/etc/flatnix/report.txt);
+#   * doctor: `flatnix doctor` in the session passes user namespaces, the
+#     portal and its backend, sway's security context, no X server on
+#     TCP, Spawn and no unsandboxed copies, fails nothing and exits 0;
 #   * Background: a sandboxed app calls RequestBackground with autostart;
 #     the portal writes ~/.config/autostart/<appId>.desktop with
 #     `Exec=flatpak run --command=<cmd> <appId> <args>`; the generator's
@@ -291,6 +294,34 @@ in
               check(APP in listed and UAPP in listed, f"flatnix list: {listed}")
               check(sh("readlink -f /etc/flatnix/report.txt").startswith("/nix/store/"), "report not in the store")
               check(alice("flatnix report") == sh("cat /etc/flatnix/report.txt"), "flatnix report is not the report")
+
+          with subtest("flatnix doctor: the host checks in a working session"):
+              st, out = machine.execute(as_alice("flatnix doctor"))
+              machine.log(out)
+              got = {}
+              for ln in out.splitlines():
+                  label, _, rest = ln.partition("  ")
+                  if label in ("PASS", "WARN", "FAIL", "SKIP"):
+                      got[rest.split(": ", 1)[0]] = label
+              must_pass = [
+                  "user namespaces",
+                  "xdg-desktop-portal",
+                  "portal backend",
+                  "Wayland security context",
+                  "X server on TCP",
+                  "Spawn portal",
+                  "unsandboxed copies",
+              ]
+              for name in must_pass:
+                  check(got.get(name) == "PASS", f"flatnix doctor: {name} is {got.get(name)}:\n{out}")
+              # the kernel, the sound stack and the database's date are the
+              # VM's own: these may warn, never fail
+              for name in ["Landlock", "PipeWire socket", "PulseAudio socket", "Flathub database"]:
+                  check(got.get(name) in ("PASS", "WARN"), f"flatnix doctor: {name} is {got.get(name)}:\n{out}")
+              check(len(got) == 11, f"flatnix doctor: {sorted(got)}")
+              check(st == 0, f"flatnix doctor exited {st}:\n{out}")
+              if CFG["withFlatpak"]:
+                  check("(as configured)" in out, f"flatnix doctor: Spawn line:\n{out}")
 
           with subtest("the real flatpak gets everything else"):
               if CFG["withFlatpak"]:

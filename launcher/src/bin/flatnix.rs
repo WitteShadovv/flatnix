@@ -9,11 +9,13 @@
 //!
 //! Without a configuration it reads the system's: /etc/flatnix/apps.json and
 //! /etc/flatnix/report.txt. It only reads; it never starts an app (`check`
-//! reads the user's PATH and XDG directories as well).
+//! reads the user's PATH and XDG directories as well; `doctor` the host's
+//! settings, doctor.rs).
 
 use std::ffi::OsString;
 use std::io::IsTerminal;
 
+use flatnix::doctor;
 use flatnix::inspect::{self, CommandConfig};
 use flatnix::run;
 use flatnix::shim::{self, Lookup};
@@ -25,6 +27,7 @@ const USAGE: &str = "usage:
                [--show-runtime] <appId>
   flatnix report [--json]
   flatnix check
+  flatnix doctor
   flatnix --version | --help
 ";
 
@@ -42,9 +45,16 @@ const HELP_EXTRA: &str = "
            D-Bus services earlier in XDG_DATA_HOME and XDG_DATA_DIRS (an
            imperative install in ~/.nix-profile, a per-user package). It
            only reads files; it starts nothing.
+  doctor   checks the host for what flatnix needs: user namespaces,
+           Landlock, xdg-desktop-portal and its backend, the Wayland
+           security context, the PipeWire and PulseAudio sockets, an X
+           server on TCP, the Flathub database's age, Spawn next to a
+           system Flatpak, and `check`. One PASS, WARN, FAIL or SKIP line
+           per item, with the fix. It changes nothing and starts no app.
 
-exit status: 0 on success, 1 when an app or report is not found or `check`
-finds an unsandboxed copy, 125 on a bad command line or profile.
+exit status: 0 on success, 1 when an app or report is not found, `check`
+finds an unsandboxed copy or `doctor` a failed item, 125 on a bad command
+line or profile.
 ";
 
 fn die(code: i32, msg: &str) -> ! {
@@ -202,6 +212,16 @@ fn main() {
             let found = inspect::check(&search, &cfg.indexes, &cfg.store_dir, user.as_deref(), &mut warn);
             emit(&inspect::format_check(&found));
             if !found.is_empty() {
+                std::process::exit(1);
+            }
+        }
+        "doctor" => {
+            if !rest.is_empty() {
+                usage_error("flatnix doctor: takes no arguments");
+            }
+            let items = doctor::run(&doctor::System { cfg: &cfg });
+            emit(&doctor::format(&items));
+            if doctor::failed(&items) {
                 std::process::exit(1);
             }
         }
