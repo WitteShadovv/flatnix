@@ -832,6 +832,8 @@ pub struct Launch {
     /// The untrusted Nix daemon proxy (`allowNixDaemon`): killed when the
     /// launcher exits.
     pub nix_proxy: Option<Box<nixdaemon::Proxy>>,
+    /// The D-Bus proxy, watched while the sandbox runs (§6.7, §6.12).
+    pub bus_proxy: Option<Box<proxy::Watch>>,
     /// cli mode: what to check when the sandbox has exited.
     pub watch: Option<cli::SessionWatch>,
 }
@@ -2141,6 +2143,7 @@ fn prepare_full(
 
     // proxy
     let mut proxy_dry: Option<Vec<String>> = None;
+    let mut bus_proxy: Option<Box<proxy::Watch>> = None;
     if !px.is_empty() {
         let mut pw = Bwrap::new(dry);
         proxy::wrapper_args(&mut pw, &h.real_rt, info_fd3)?;
@@ -2151,11 +2154,21 @@ fn prepare_full(
             let write = bw.take_sync_write().ok_or_else(|| Error::setup("no sync pipe"))?;
             let _ = sync;
             let read = bw.sync_read_fd().ok_or_else(|| Error::setup("no sync pipe"))?;
-            if let Err(e) = proxy::start(pw, &bwrap_path, &profile.tools.xdg_dbus_proxy, &px, write, read) {
-                for s in &px.created {
-                    let _ = std::fs::remove_file(s);
+            match proxy::start(pw, &bwrap_path, &profile.tools.xdg_dbus_proxy, &px, write, read) {
+                Ok(pidfd) => {
+                    bus_proxy = pidfd.map(|pidfd| {
+                        Box::new(proxy::Watch {
+                            pidfd,
+                            sockets: px.created.clone(),
+                        })
+                    })
                 }
-                return Err(e);
+                Err(e) => {
+                    for s in &px.created {
+                        let _ = std::fs::remove_file(s);
+                    }
+                    return Err(e);
+                }
             }
         }
     }
@@ -2683,6 +2696,7 @@ fn prepare_full(
                 // launch of it would (sub.rs does the same)
                 landlock,
                 nix_proxy,
+                bus_proxy,
                 // a relaunched cli profile is checked at exit as well
                 watch: cli_st.as_mut().and_then(|c| c.watch.take()),
             }),
@@ -2715,6 +2729,7 @@ fn prepare_full(
             spare_outer: false,
             landlock,
             nix_proxy,
+            bus_proxy,
             watch: cli_st.as_mut().and_then(|c| c.watch.take()),
         }),
         None,
