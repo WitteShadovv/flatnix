@@ -674,10 +674,12 @@ engine.
   visible name gives nothing, since no single grant allows it. The
   notification shows the whole `apps."<appId>".permissions` line; it has
   no action and never writes anything (the decision below). Host-escape
-  names and portal names withheld by `dynamicLauncher` and `spawn` get an
-  explanation without a line. Names are checked as D-Bus bus names before
+  names, portal names withheld by `dynamicLauncher` and `spawn`, and
+  requests to own any portal name get an explanation without a line. Names are checked as D-Bus bus names before
   use, escaped and shortened. Once per name and kind, at most five per
-  launch and at most one every five seconds. The proxy keeps SIGPIPE
+  launch and at most one every five seconds. One wake of the supervisor
+  reads a bounded amount of the log, so a chatty app cannot delay its
+  signals. The proxy keeps SIGPIPE
   ignored and the pipe is non-blocking, so a launcher that is gone or
   slow costs log lines, never the app's bus. While `FLATNIX_LOG_DBUS` is
   set the log goes to stdout as before and nothing is sent, since the log
@@ -689,7 +691,11 @@ engine.
   refused by policy (the launcher exits before any app runs, so a
   notification there would also need its own opt-in path); the system and
   accessibility buses (they need a proxy log per bus); a per-session
-  rather than per-launch limit; offering a runtime override.
+  rather than per-launch limit; offering a runtime override; a curated
+  table of host-service names (`org.freedesktop.Notifications`,
+  `org.freedesktop.secrets` and the like) whose `--own-name` line should
+  be replaced by an explanation, as the portal names are (documented as a
+  residual risk for now); a fuzz target for the log parser.
 - **Problem.** A blocked action fails silently or with an error inside
   the app. The user has to know to look at the report or run the app from
   a terminal.

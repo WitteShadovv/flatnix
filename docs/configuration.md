@@ -531,7 +531,12 @@ What it does not do:
   `org.freedesktop.systemd1`, `org.freedesktop.Flatpak`;
   [security-tradeoffs.md 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub))
   and the portal names that `dynamicLauncher` and `spawn` withhold get a
-  notification that explains why no line is offered.
+  notification that explains why no line is offered. So does a request to
+  own a portal's name, whatever those settings are: owning it would let
+  the app stand in for the portal.
+- CLI sandboxes (`cli.<name>`) never notify, even with the global option
+  on. Neither does an app with `--socket=session-bus`: its bus is not
+  filtered, so nothing is refused.
 - Each name is notified once per launch, at most five notifications per
   launch and at most one every five seconds; further refusals of that
   launch are dropped. Each launch starts afresh.
@@ -542,7 +547,19 @@ What it does not do:
 
 The app chooses which names it asks for, so a notification can suggest a
 grant the app wants rather than one it needs. Read the name before you
-add it. See [security-tradeoffs.md, section 9](security-tradeoffs/09-smaller-trade-offs.md#9-smaller-trade-offs).
+add it. Three cases need care:
+
+- An `--own-name` line for a name that a service of your desktop holds
+  (`org.freedesktop.Notifications` or `org.freedesktop.secrets`, for
+  example) lets the app take that name over when the service restarts,
+  and answer other apps in its place. Only portal names are screened for
+  this; add an own grant only for a name that belongs to the app.
+- A refusal of a call that needed only to see a name (asking who owns it,
+  for example) gets a `--talk-name` line, which grants more than that call
+  needed: flatnix permissions have no grant that only shows a name.
+- When the pipe drops log lines, a refusal can be put down to the name of
+  the message before it. The line then names the wrong name, or a grant
+  the app already has; check that the app does not already have it. See [security-tradeoffs.md, section 9](security-tradeoffs/09-smaller-trade-offs.md#9-smaller-trade-offs).
 
 ### Resource limits
 
