@@ -832,7 +832,8 @@ pub struct Launch {
     /// The untrusted Nix daemon proxy (`allowNixDaemon`): killed when the
     /// launcher exits.
     pub nix_proxy: Option<Box<nixdaemon::Proxy>>,
-    /// The D-Bus proxy, watched while the sandbox runs (§6.7, §6.12).
+    /// The D-Bus proxy, watched while the sandbox runs (architecture.md 6.7,
+    /// 6.12).
     pub bus_proxy: Option<Box<proxy::Watch>>,
     /// cli mode: what to check when the sandbox has exited.
     pub watch: Option<cli::SessionWatch>,

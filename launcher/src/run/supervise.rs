@@ -725,6 +725,66 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// [+] A proxy that still listens but accepts nothing (stopped or hung,
+    /// its listen backlog full) counts as alive, and telling so does not
+    /// block the supervisor: a blocking connect(2) would wait forever.
+    #[test]
+    fn proxy_watch_does_not_block_on_a_full_backlog() {
+        use super::super::proxy::Watch;
+        let d = std::env::temp_dir().join(format!("flatnix-proxybacklog-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("session-bus-proxy-hung").to_string_lossy().into_owned();
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        // SAFETY: listen(2) on our socket; backlog 0 fills at once.
+        assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+        // fill the backlog with connections nobody accepts
+        let mut held = Vec::new();
+        for _ in 0..64 {
+            // SAFETY: socket(2)/connect(2) on a fresh fd we own.
+            let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_NONBLOCK, 0) };
+            assert!(fd >= 0);
+            let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+            let mut sa: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+            sa.sun_family = libc::AF_UNIX as libc::sa_family_t;
+            for (i, c) in path.bytes().enumerate() {
+                sa.sun_path[i] = c as libc::c_char;
+            }
+            let r = unsafe {
+                libc::connect(
+                    fd.as_raw_fd(),
+                    &sa as *const _ as *const libc::sockaddr,
+                    std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+                )
+            };
+            if r != 0 {
+                break;
+            }
+            held.push(fd);
+        }
+        let p = path.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // SAFETY: plain syscall; a fresh fd we own.
+            let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, libc::getpid(), 0) };
+            assert!(fd >= 0);
+            let w = Watch {
+                pidfd: unsafe { OwnedFd::from_raw_fd(fd as RawFd) },
+                sockets: vec![p],
+            };
+            let _ = tx.send((w.proxy_gone(), {
+                w.remove_stale_sockets();
+                true
+            }));
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(got, Ok((false, true)), "blocked on, or misjudged, a full backlog");
+        assert!(std::path::Path::new(&path).exists(), "removed a listening socket");
+        drop(held);
+        drop(listener);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn status_of_reparented_pid1_when_bwrap_was_killed() {
         // bwrap killed by SIGTERM (status = signal number), pid 1 exited 115

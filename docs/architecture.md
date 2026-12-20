@@ -2777,11 +2777,17 @@ flatnix-run therefore keeps the caller's process group and supervises `bwrap`
    and the sandbox is still running a second later, the launcher checks
    the proxy's sockets. The second covers a sandbox that is exiting
    anyway, which closes the proxy's sync pipe a moment before it can be
-   reaped. If no socket accepts a connection, the launcher writes a
-   warning to stderr and to the journal (`SYSLOG_IDENTIFIER=flatnix-run`,
-   field `FLATNIX_APP_ID`) and removes those sockets. A socket that still
-   accepts means only the proxy's `bwrap` was killed and the proxy still
-   serves: then nothing is reported. In both cases the sandbox keeps
+   reaped. The check is a non-blocking connect, so a proxy that is
+   stopped or hung cannot stall the supervisor. If no socket accepts a
+   connection, the launcher writes a warning to stderr and to the journal
+   (`SYSLOG_IDENTIFIER` the supervising program: `flatnix-run`, or
+   `flatnix-spawn` for a relaunch through Spawn, §9.1; field
+   `FLATNIX_APP_ID`) and removes those sockets. A socket that still
+   accepts (or has a full backlog) means only the proxy's `bwrap` was
+   killed and the proxy still serves: then nothing is reported, and the
+   watch ends there, because no pidfd of the surviving proxy is held. If
+   that proxy dies later, nothing reports it and its sockets stay until
+   the user removes them. In both cases the sandbox keeps
    running (§6.7), and the exit status is still the app's. Without
    `pidfd_open` (Linux before 5.3) nothing is watched, as in Flatpak.
 
@@ -2794,7 +2800,8 @@ job control) for TUI apps, as for any program. Covered by `vm-process`
 (item 8: the app and the launcher keep running, no bus answers in the
 sandbox, the warning reaches stderr and the journal, the stale sockets
 are gone) and starts 20 instances at once and 20 in a row (no proxy,
-proxy socket, instance record or instance directory is left behind).
+proxy socket, instance record or instance directory is left behind, and
+no normal exit is reported as a dead proxy).
 
 ### 6.13 Host theming (`options.hostTheming`) [+]
 

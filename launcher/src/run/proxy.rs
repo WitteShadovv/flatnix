@@ -1124,9 +1124,11 @@ impl Watch {
 }
 
 /// Whether a Unix stream socket at `path` accepts a connection (closed at
-/// once; the proxy drops a client that sends nothing).
+/// once; the proxy drops a client that sends nothing). Non-blocking: a
+/// stopped proxy with a full backlog counts as alive and does not hang the
+/// supervisor.
 fn accepts(path: &str) -> bool {
-    std::os::unix::net::UnixStream::connect(path).is_ok()
+    util::accepts_connect(path)
 }
 
 /// The pid the intermediate child wrote on `r` (None if it could not fork).

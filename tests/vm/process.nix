@@ -326,6 +326,9 @@ in
               socks0 = listing(f"{RUNTIME}/.dbus-proxy")
               recs0 = listing(f"{RUNTIME}/.flatnix/instances")
               soft(proxies() == [], f"stress: proxies before the test: {proxies()}")
+              # a normal exit must not be reported as a dead proxy
+              died = "journalctl -t flatnix-run -o cat | grep -c 'D-Bus proxy exited' || true"
+              died0 = int(sh(died).strip() or 0)
 
               def leaks(phase: str) -> None:
                   try:
@@ -359,9 +362,16 @@ in
               soft(rcs == [115] * n, f"stress: exit codes of the concurrent instances: {rcs}")
               leaks("concurrent")
 
-              out = alice(f"for i in $(seq 1 {n}); do {BIN} exit 0 || echo FAIL $i; done; echo DONE")
+              soft(machine.execute(f"grep -l 'D-Bus proxy exited' /tmp/{mark}-*.out")[0] != 0,
+                   "stress: a normal exit was reported as a dead D-Bus proxy (concurrent)")
+
+              out = alice(f"for i in $(seq 1 {n}); do {BIN} exit 0 2>&1 || echo FAIL $i; done; echo DONE")
               soft("DONE" in out and "FAIL" not in out, f"stress: rapid restarts: {out!r}")
+              soft("D-Bus proxy exited" not in out,
+                   "stress: a normal exit was reported as a dead D-Bus proxy (restarts)")
               leaks("restarts")
+              died1 = int(sh(died).strip() or 0)
+              soft(died1 == died0, f"stress: {died1 - died0} journal lines about a dead D-Bus proxy")
 
               # instance directories go at the next launch's garbage
               # collection (unlocked and older than 3 s, as in Flatpak)
