@@ -395,7 +395,9 @@ zypak and FHS mode add.
       },
       "landlock": "auto",              // effective options.landlock
       "ioUring": "allow",              // effective options.ioUring (null for passthrough groups)
-      "dynamicLauncher": false         // options.dynamicLauncher (null for passthrough groups)
+      "dynamicLauncher": false,        // options.dynamicLauncher (null for passthrough groups)
+      "ephemeral": false,              // options.ephemeral (null for passthrough groups)
+      "limits": null                   // options.limits, memoryMax in bytes (null: none, or a passthrough group)
       // "passthrough": "<reason>"     // a group left alone inside a wrapped package (appId null for launcher entries)
   } ],
   "unwrappedBins": [],                // foreign bins of an aggregate that belong to no GUI group
@@ -771,7 +773,7 @@ Top-level keys of `report.json`:
 | key | content | in `report.txt` |
 |---|---|---|
 | `schemaVersion` | `1` | |
-| `spawn` | `{ available, status }`: the module's Spawn availability (`spawn.available`, `spawn.status`; spawn.md §2.4) | the `Spawn:` line, `Spawn: <status>`, for example `Spawn: off (Flatpak enabled, see warning)` |
+| `spawn` | `{ available, status, defaultAccess, yielded }`: the module's Spawn availability (`spawn.available`, `spawn.status`, `spawn.yielded`; spawn.md §2.4) | the `Spawn:` line, `Spawn: <status>`, for example `Spawn: off (Flatpak enabled, see warning)` |
 | `host` | `{ landlockOldKernel }` from the NixOS module, or null: the configured kernel's version when it is older than 6.12 and some app or CLI sandbox, of the system or of a Home Manager user, uses Landlock (security-tradeoffs.md 1.2). Report only: no wrapper depends on it | first line `CHECK: configured kernel <version> is older than 6.12: ...`, before the `Spawn:` line |
 | `flatpakShim` | `{ active }`: whether the module's `flatpak` shim serves flatnix apps (`flatpakShim.active`), or null | the DynamicLauncher `CHECK` of a group says when the shim is off |
 | `database` | `{ generated, age }`; `age` is `{ generated, days, maxDays, reference, referenceSource, stale }` from the modules, or null | `Flathub database: generated ...` after the `Spawn:` line, then a `CHECK` line when the database is older than `databaseMaxAgeDays` (updates.md §1) |
@@ -1002,7 +1004,8 @@ NixOS and Home Manager, under `security.flatnix`:
 |---|---|---|---|
 | `spawn.enable` | bool | `true`; Home Manager inside NixOS inherits | Spawn for flatnix apps through flatnix's own `flatnix-flatpak-portal.service` (mode A, spawn.md §2.2). With `services.flatpak.enable` (standalone Home Manager: a host Flatpak's portal found at activation) and neither this nor `interceptFlatpakPortal` set, flatnix gives way: nothing is wired and a warning explains the effect (spawn.md §2.4). Set explicitly to `true` there, it is an evaluation error (Home Manager: activation error) |
 | `spawn.available` | bool, read-only | NixOS: computed; Home Manager inside NixOS: the NixOS value; standalone Home Manager: `enable && spawn.enable` | whether Spawn for flatnix apps is wired; Spawn-dependent features read this (spawn.md §2.4). `apps.<name>.spawn` (sub-sandboxes, relaunches such as Steam's `"all"`) takes effect only when it is `true` |
-| `spawn.status` | str, read-only | as `available` | the reason as one line, for example `off (Flatpak enabled, see warning)`; the report's `Spawn:` line |
+| `spawn.yielded` | bool, read-only | NixOS: computed; Home Manager inside NixOS: the NixOS value; standalone Home Manager: `false` | whether Spawn is off because flatnix gave way to `services.flatpak` (spawn.md §2.4); the report's `spawn.yielded`, which `flatnix doctor` reads |
+| `spawn.status` | str, read-only | as `available` | the reason as one line, for example `off (Flatpak enabled, see warning)`; the report's `Spawn:` line. For people: no tool parses it |
 | `spawn.interceptFlatpakPortal` | bool | `false`; Home Manager inside NixOS inherits | opt-in mode B. NixOS: a drop-in `FLATPAK=<flatnix-spawn>` on the system Flatpak's `flatpak-portal.service` (needs `services.flatpak.enable`; ignored with a warning without it). Standalone Home Manager: flatnix's portal also serves real Flatpak apps (needs `realFlatpak`; ignored with a warning without it) |
 | `spawn.defaultAccess` | enum `none` `sandbox` `all` | `none` | `options.spawn` for apps without `apps.<name>.spawn` (zypak apps get at least `sandbox`; relaunches need `all`, set per app, spawn.md §5.1) |
 | `spawn.maxInstances` | positive int | `256` | live sub-instances per top-level instance |

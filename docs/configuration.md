@@ -182,7 +182,7 @@ See [Theming](desktop-integration.md#theming).
 | `package`, `database`, `seccompFilters` | from this flake | The launcher, the Flathub database and the seccomp filters. |
 | `wrapPackage` | read-only | The configured wrap function, for packages set elsewhere. |
 | `flatpakShim.active` | read-only | Whether the shim serves flatnix apps. |
-| `spawn.available`, `spawn.status` | read-only | Whether Spawn is wired (`false` when flatnix gave way to Flatpak) and why, as the report prints it. `apps.<name>.spawn`, such as Steam's `"all"`, works only when `spawn.available` is `true`. |
+| `spawn.available`, `spawn.status`, `spawn.yielded` | read-only | Whether Spawn is wired (`false` when flatnix gave way to Flatpak), why, as the report prints it, and whether it is off because flatnix gave way to Flatpak (`flatnix doctor` warns then). `apps.<name>.spawn`, such as Steam's `"all"`, works only when `spawn.available` is `true`. |
 
 ## Per-app overrides
 
@@ -480,6 +480,15 @@ running, notifications), secrets it saves through the Secret portal or a
 keyring, and anything it sends over the network. See
 [security-tradeoffs.md 4.12](security-tradeoffs/04-identity-permissions-and-data.md#412-ephemeral-runs-keep-portal-documents-and-grants).
 
+Host theming (`hostTheming`) works as in a normal run: the host's
+toolkit configuration is mounted read-only over the ephemeral `config`
+directory. Nothing of the real `~/.var/app/<appId>` is looked at for it.
+
+The build report has a `NOTE: ephemeral` line under each app with
+`apps.<name>.ephemeral`, and `flatnix-run --show-permissions` ends with a
+`# Ephemeral:` comment for it. A one-off `flatnix-run --ephemeral` is not
+part of the app's profile and shows in neither.
+
 The data counts against the runtime directory's size limit (by default
 about a tenth of the RAM) and against the app's memory: a large cache can
 fill the runtime directory for the whole session. `limits.memoryMax`
@@ -528,7 +537,9 @@ an app that can talk to the systemd user manager could change them. flatnix
 does not take such a grant (`org.freedesktop.systemd1` on the session bus)
 from Flathub, and the sandbox does not see systemd's private socket.
 
-To check a running instance:
+The build report has a `NOTE: resource limits` line under each app with
+limits, and `flatnix-run --show-permissions` ends with a
+`# Resource limits:` comment that lists them. To check a running instance:
 
 ```sh
 systemctl --user list-units 'app-flatnix-*'

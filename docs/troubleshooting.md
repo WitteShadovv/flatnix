@@ -56,7 +56,7 @@ WARN  Wayland security context: the compositor has no wp_security_context_manage
 | `PipeWire socket`, `PulseAudio socket` | `$XDG_RUNTIME_DIR/pipewire-0` (or `$PIPEWIRE_REMOTE`) and `$XDG_RUNTIME_DIR/pulse/native` (or a `unix:` `$PULSE_SERVER`) are sockets. | `WARN`: no screen casting or camera through the portals, or no sound. |
 | `X server on TCP` | A listener on ports 6000 to 6063 in `/proc/net/tcp` and `tcp6`. | `WARN`: every app with the network can reach that X server, whatever its `x11` policy ([X11 over TCP](apps.md#x11-over-tcp)). |
 | `Flathub database` | The generation date of the database in the installed permission manifests (`/etc/flatnix/permissions.json`, the Home Manager generation's `flatnix-permissions.json`), else in the report. | `WARN`: older than `databaseMaxAgeDays` as the installed report records it, or 90 days (its default) without a report. `PASS` with no limit when it is `null`; `SKIP` for a custom database without a generation date ([Database age](updates.md#1-database-age)). |
-| `Spawn portal` | The `Spawn:` status of the installed report. | `WARN`: `services.flatpak.enable` is on next to flatnix and nothing was chosen, so Spawn is off for flatnix apps ([Next to a real Flatpak](configuration.md#next-to-a-real-flatpak)). Spawn turned off with `spawn.enable = false` passes. |
+| `Spawn portal` | The `spawn` field of the installed report (`yielded`: flatnix gave way to Flatpak). | `WARN`: `services.flatpak.enable` is on next to flatnix and nothing was chosen, so Spawn is off for flatnix apps ([Next to a real Flatpak](configuration.md#next-to-a-real-flatpak)). Spawn turned off with `spawn.enable = false` passes. |
 | `unsandboxed copies` | The same as `flatnix check`. | `FAIL`: an unsandboxed copy of a sandboxed app or cli tool comes first on `PATH`, in `XDG_DATA_DIRS` or among the session D-Bus services, for example from `nix profile install`. `flatnix check` lists every copy. |
 
 `SKIP` means the item does not apply here: no Wayland session, or no
@@ -578,6 +578,8 @@ explains the signals.
 | Report line | Meaning | What to do |
 |---|---|---|
 | `NOTE: io_uring denied (hardening.ioUring = deny): ...` | `hardening.ioUring` or `apps.<name>.ioUring` is `deny`, so `io_uring_setup` returns `ENOSYS` in this app. | Nothing, unless the app fails because of it; then set `apps.<name>.ioUring = "allow"` ([trade-off 1.5](security-tradeoffs/01-kernel-surface.md#15-io_uring-hardeningiouring)). |
+| `NOTE: ephemeral (apps.<name>.ephemeral): ...` | The app starts with a fresh, memory-backed `~/.var/app/<appId>` that is deleted when it exits. | Nothing; remove `ephemeral` to keep the app's data ([Ephemeral runs](configuration.md#ephemeral-runs)). |
+| `NOTE: resource limits (apps.<name>.limits): ...` | The app's systemd scope, and each of its Spawn sub-sandboxes, have these limits. | Nothing, unless the app runs out of memory or processes; then raise the limit ([Resource limits](configuration.md#resource-limits)). |
 
 ### `buildFHSEnv` packages
 

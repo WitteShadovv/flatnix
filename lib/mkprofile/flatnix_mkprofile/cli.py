@@ -506,6 +506,8 @@ GROUP_KEYS = (
     "landlock",
     "ioUring",
     "dynamicLauncher",
+    "ephemeral",
+    "limits",
     "layers",
     "launcher",
     "launcherDefault",
@@ -953,6 +955,40 @@ def dependency_service_checks(g):
     ]
 
 
+def _size(n):
+    """A byte count in the largest unit that divides it (2G, 1536M)."""
+    for unit, shift in (("T", 40), ("G", 30), ("M", 20), ("K", 10)):
+        if n % (1 << shift) == 0:
+            return f"{n >> shift}{unit}"
+    return str(n)
+
+
+def ephemeral_and_limits_notes(g):
+    """NOTE lines for apps.<name>.ephemeral and apps.<name>.limits
+    (docs/configuration.md, "Ephemeral runs" and "Resource limits")."""
+    if g.get("passthrough"):
+        return []
+    out = []
+    if g.get("ephemeral"):
+        out.append(
+            "NOTE: ephemeral (apps.<name>.ephemeral): ~/.var/app/{} is a fresh, memory-backed"
+            " directory for each launch, deleted when the app exits".format(g.get("appId"))
+        )
+    limits = g.get("limits") or {}
+    if limits:
+        shown = {
+            "memoryMax": _size,
+            "cpuQuota": lambda v: f"{v}%",
+            "ioWeight": str,
+            "tasksMax": str,
+        }
+        out.append(
+            "NOTE: resource limits (apps.<name>.limits): "
+            + " ".join(f"{k}={f(limits[k])}" for k, f in shown.items() if k in limits)
+        )
+    return out
+
+
 def zypak_hint(spawn):
     """How the report says that zypak would keep Chromium's own sandbox:
     `chromiumSandbox = "zypak"`, or, while Spawn is not wired (docs/spawn.md
@@ -1230,6 +1266,7 @@ def _row_lines(r, spawn=None, shim=None):
                 "NOTE: io_uring denied (hardening.ioUring = deny): io_uring_setup"
                 ' returns ENOSYS; if the app fails because of it, set apps.<name>.ioUring = "allow"'
             )
+        flags += ephemeral_and_limits_notes(g)
         fhs = g.get("fhs") or {}
         if fhs.get("check"):
             # architecture.md 5.10: package bwrap options are never applied
