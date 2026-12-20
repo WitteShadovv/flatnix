@@ -580,7 +580,9 @@ def _reject_dtd(data):
     p.UnparsedEntityDeclHandler = refuse
     try:
         p.Parse(data, True)
-    except xml.parsers.expat.ExpatError as e:
+    # LookupError, ValueError: an encoding expat cannot read (unknown,
+    # multi-byte) in the XML declaration
+    except (xml.parsers.expat.ExpatError, LookupError, ValueError) as e:
         raise ExportError(f"invalid XML: {e}") from e
 
 
@@ -605,7 +607,9 @@ def rewrite_mime_xml(data):
     _reject_dtd(data)
     try:
         root = ET.fromstring(data)
-    except ET.ParseError as e:
+    # LookupError, ValueError: an encoding expat cannot read (unknown,
+    # multi-byte) in the XML declaration
+    except (ET.ParseError, LookupError, ValueError) as e:
         raise ExportError(f"invalid XML: {e}") from e
     if _ns_local(root.tag) != (MIME_NS, "mime-info"):
         raise ExportError(f"root element {root.tag} is not <mime-info>")

@@ -8856,5 +8856,181 @@ class ReportText(unittest.TestCase):
         self.assertIn("broken-1.0                               error        cannot tell", look)
 
 
+def _elf64_dynamic(needed=(), runpath=()):
+    """A minimal little-endian ELF64 image with a PT_LOAD over the whole
+    file (vaddr = offset) and a PT_DYNAMIC: DT_NEEDED for each of `needed`,
+    one DT_RUNPATH of `runpath` joined with ':', DT_STRTAB."""
+    import struct
+
+    strtab = b"\0"
+    dyn = []
+    for n in needed:
+        dyn.append((1, len(strtab)))
+        strtab += n.encode() + b"\0"
+    if runpath:
+        dyn.append((29, len(strtab)))
+        strtab += ":".join(runpath).encode() + b"\0"
+    phoff, phentsize = 64, 56
+    off_str = phoff + 2 * phentsize
+    off_dyn = off_str + len(strtab)
+    dyn += [(5, off_str), (0, 0)]
+    dynb = b"".join(struct.pack("<qQ", t, v) for t, v in dyn)
+    size = off_dyn + len(dynb)
+    hdr = b"\x7fELF" + bytes([2, 1, 1]) + b"\0" * 9
+    hdr += struct.pack("<HHIQQQIHHHHHH", 3, 62, 1, 0, phoff, 0, 0, 64, phentsize, 2, 64, 0, 0)
+    ph = struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, size, size, 0x1000)
+    ph += struct.pack("<IIQQQQQQ", 2, 6, off_dyn, off_dyn, off_dyn, len(dynb), len(dynb), 8)
+    return hdr + ph + strtab + dynb
+
+
+def _mutate(rng, data, n=None):
+    """`data` with a few random byte-level changes: flips, interesting
+    values, insertions, deletions, truncation (what a fuzzer's mutator
+    does, deterministic for a seeded `rng`)."""
+    b = bytearray(data)
+    interesting = (0, 1, 0x7F, 0x80, 0xFF)
+    for _ in range(n or rng.randint(1, 8)):
+        op = rng.randrange(6)
+        i = rng.randrange(len(b) + 1)
+        if op == 0 and b:
+            b[i % len(b)] ^= 1 << rng.randrange(8)
+        elif op == 1 and b:
+            b[i % len(b)] = rng.choice(interesting)
+        elif op == 2:
+            b[i:i] = bytes(rng.randrange(256) for _ in range(rng.randint(1, 8)))
+        elif op == 3:
+            del b[i : i + rng.randint(1, 8)]
+        elif op == 4 and len(b) >= 8:
+            j = rng.randrange(0, len(b) - 7)
+            b[j : j + 8] = rng.choice((0, 2**31, 2**63, 2**64 - 1)).to_bytes(8, "little")
+        elif op == 5:
+            del b[i:]
+    return bytes(b)
+
+
+class PackageReaderProperties(unittest.TestCase):
+    """Property tests of the readers of what a package ships (ELF files,
+    AppStream metainfo) on deterministic random mutations of valid inputs
+    (launcher/fuzz/README.md, Python): no exception escapes, the results
+    keep their bounds, and nothing outside the input is reported."""
+
+    ROUNDS = 5000
+
+    def elf_images(self):
+        W = D.X11_CONNECT_SYMBOLS
+        return [
+            _elf64(rodata=b"\0zwlr_layer_shell_v1\0xdg_wm_base\0", other=b"data"),
+            _elf64(
+                dynsym=[("XOpenDisplay", False, 1), ("xcb_connect", True, 2), (W[-1], False, 1)]
+            ),
+            _elf64_dynamic(["libc.so.6", "libX11.so.6"], ["/nix/store/x/lib", "$ORIGIN"]),
+            _elf_with_interp(2, "/lib64/ld-linux-x86-64.so.2"),
+            _elf_with_interp(1, LD32),
+            _elf32(),
+        ]
+
+    def check_elf(self, img):
+        W = D.X11_CONNECT_SYMBOLS
+        r = D.parse_elf(img)
+        if r is not None:
+            needed, runpath, ranges = r
+            self.assertTrue(all(isinstance(n, str) and n for n in needed), needed)
+            self.assertLessEqual(len(needed), D.MAX_NEEDED)
+            self.assertLessEqual(len(runpath), D.MAX_RUNPATH)
+            self.assertEqual(len(set(runpath)), len(runpath))
+            self.assertTrue(all(d and ":" not in d for d in runpath), runpath)
+            for off, size in ranges or ():
+                self.assertTrue(0 <= off and size > 0 and off + size <= len(img), ranges)
+        else:
+            self.assertFalse(len(img) >= 64 and img[:4] == b"\x7fELF" and img[4] in (1, 2))
+        got = D.elf_imports(img, W)
+        self.assertEqual(got, sorted(set(got)))
+        self.assertTrue(set(got) <= set(W), got)
+        with tempfile.NamedTemporaryFile() as f:
+            f.write(img)
+            f.flush()
+            interp = D.elf_interp(f.name)
+        self.assertTrue(interp is None or isinstance(interp, str), interp)
+
+    def test_elf_readers(self):
+        import random
+
+        rng = random.Random(615)
+        images = self.elf_images()
+        for img in images:
+            self.check_elf(img)
+        self.assertEqual(
+            D.parse_elf(images[2])[:2],
+            (["libc.so.6", "libX11.so.6"], ["/nix/store/x/lib", "$ORIGIN"]),
+        )
+        for i in range(self.ROUNDS):
+            img = _mutate(rng, rng.choice(images))
+            with self.subTest(i=i, img=img.hex()):
+                self.check_elf(img)
+
+    METAINFO = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<component type="desktop-application">\n'
+        "  <id>org.example.App.desktop</id>\n"
+        '  <launchable type="desktop-id">org.example.App.desktop</launchable>\n'
+        '  <launchable type="desktop-id">org.example.Other</launchable>\n'
+        "  <provides><id>org.example.Old</id></provides>\n"
+        "  <replaces><id>org.example.Older.desktop</id></replaces>\n"
+        "</component>\n"
+    )
+    COMPONENTS = (
+        '<components><component type="desktop"><id> a.b </id></component>'
+        "<application><id>c.d</id></application>"
+        '<component type="addon"><id>e.f</id></component></components>'
+    )
+
+    def check_metainfo(self, data):
+        with tempfile.NamedTemporaryFile(suffix=".metainfo.xml") as f:
+            f.write(data)
+            f.flush()
+            cands, launchables = A.parse_metainfo(f.name)
+        for kind, value in cands:
+            self.assertIn(kind, ("metainfo", "launchable", "provides", "replaces"))
+            self.assertTrue(value and value == value.strip(), cands)
+        for la in launchables:
+            self.assertTrue(la.endswith(".desktop"), launchables)
+        self.assertEqual(len(launchables), sum(k == "launchable" for k, _ in cands))
+
+    def test_xml_with_an_encoding_expat_cannot_read(self):
+        """An XML declaration naming an unknown or multi-byte encoding made
+        ElementTree raise LookupError or ValueError, which escaped the
+        metainfo reader and the MIME rewriter and failed the build (found by
+        this class's mutations)."""
+        for enc in (b"UTF-0", b"utf-32", b"cp932"):
+            decl = b'<?xml version="1.0" encoding="' + enc + b'"?>'
+            with self.subTest(enc=enc):
+                body = self.METAINFO.encode().split(b"?>", 1)[1]
+                self.assertEqual(A.parse_metainfo(io.BytesIO(decl + body)), ([], []))
+                with self.assertRaises(X.ExportError):
+                    X.rewrite_mime_xml(decl + b'<mime-info xmlns="' + X.MIME_NS.encode() + b'"/>')
+
+    def test_metainfo_reader(self):
+        import random
+
+        rng = random.Random(615)
+        bases = [self.METAINFO.encode(), self.COMPONENTS.encode()]
+        cands, launchables = A.parse_metainfo(io.BytesIO(bases[0]))
+        self.assertEqual(
+            cands,
+            [
+                ("metainfo", "org.example.App"),
+                ("launchable", "org.example.App"),
+                ("launchable", "org.example.Other"),
+                ("provides", "org.example.Old"),
+                ("replaces", "org.example.Older"),
+            ],
+        )
+        self.assertEqual(launchables, ["org.example.App.desktop", "org.example.Other.desktop"])
+        for i in range(self.ROUNDS // 3):
+            data = _mutate(rng, rng.choice(bases), rng.randint(1, 3))
+            with self.subTest(i=i, data=data):
+                self.check_metainfo(data)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
