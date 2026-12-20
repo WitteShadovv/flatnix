@@ -1,0 +1,1 @@
+- README: real report and `--show-permissions` output instead of the file chooser screenshot, a short statement of the problem flatnix solves, and the quick start earlier. `just media` no longer takes a screenshot.

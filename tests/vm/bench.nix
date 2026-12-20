@@ -18,7 +18,7 @@
 #     the sandbox's supervisor), xdg-dbus-proxy and the bwrap processes
 #     (VmRSS and PSS), sampled while the window is up;
 #   * a screenshot of the wrapped GNOME Text Editor with the file chooser of
-#     the host's portal (xdg-desktop-portal-gtk) open (docs/media).
+#     the host's portal (xdg-desktop-portal-gtk) open, in the test output.
 # The numbers are logged and written to bench.json in the test output. The
 # checks are loose bounds, to catch a launch that got far slower or a
 # supervisor that got far bigger, not to benchmark CI runners.

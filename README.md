@@ -7,115 +7,94 @@
 
 Flatpak-equivalent sandboxing for the GUI apps you install with Nix.
 
+Apps from nixpkgs run with your full user rights: any of them can read
+`~/.ssh`, talk to every D-Bus service and use the network. Flathub already
+knows what each app needs. flatnix gives your nixpkgs apps those Flathub
+permissions and nothing more, in the same bubblewrap sandbox `flatpak run`
+builds.
+
 ```nix
 security.flatnix.enable = true;
 ```
 
 With that line, every graphical app in `environment.systemPackages`,
-`users.users.<name>.packages` and Home Manager's `home.packages` starts in a
-bubblewrap sandbox built the way `flatpak run` builds one. Each app gets the
-permissions its Flathub build declares. Apps that Flathub does not know get
-the strict profile. Nothing is rebuilt: each package gets one small wrapper
-derivation.
+`users.users.<name>.packages` and Home Manager's `home.packages` starts
+sandboxed:
 
-Portals, `flatpak ps` and the compositor see each app as a Flatpak. It has a
-real `/.flatpak-info`, an instance directory under
-`$XDG_RUNTIME_DIR/.flatpak/` and a Wayland security context with engine
-`org.flatpak`, so file choosers, the document portal and per-app permission
-storage work as they do for Flatpak apps.
+- **Flathub's permissions.** Each app gets what its Flathub build declares.
+  An app Flathub does not know gets the strict profile: a window and the
+  GPU, no network, no host files.
+- **Seen as a Flatpak.** Portals, `flatpak ps` and the compositor see each
+  app as a Flatpak, so file choosers, the document portal and per-app
+  permission storage work as they do for Flatpak apps.
+- **Nothing is rebuilt.** Each package gets one small wrapper derivation.
+- **Every decision is reported.** The build writes a report of what it did
+  with each package, and marks what needs a look.
 
-![GNOME Text Editor in a flatnix sandbox, with the host portal's file chooser open (from the vm-bench VM test)](docs/media/filechooser.png)
+## What it looks like
 
-A build reports what it decided for every package
-([excerpt](docs/media/report-excerpt.txt)), and `flatnix-run
---show-permissions` prints an app's effective permissions
-([example](docs/media/show-permissions.txt)).
-[`docs/performance.md`](docs/performance.md) measures what flatnix costs.
+The build's report says, for each package, whether it is sandboxed, which
+Flathub app it matched and where its permissions come from. `CHECK` lines
+need a look:
 
-## Status
+```text
+Summary: sandboxed 13 (11 need a look), not sandboxed 24, skipped 79 (no GUI entry)
 
-flatnix is at version 1 and supports `x86_64-linux` and `aarch64-linux`, on
-NixOS and with Home Manager. The NixOS VM tests and the full check suite run
-on x86_64. On aarch64 the flake evaluates and the seccomp filters are
-generated natively, but flatnix has not been tested on aarch64 hardware.
-There are no seccomp filters for i386: only the x86_64 and aarch64 filters
-and their multiarch variants are pre-generated. Outside FHS mode an app gets
-the multiarch filter only from its Flathub entry, flatnix's own overrides
-(`lib/data/nix-overrides.json`) or your `permissions`; without it, seccomp
-kills 32-bit programs (`Bad system call`). The report
-names the 32-bit programs it finds in a package without the grant, but not
-32-bit code that a launcher downloads at run time
-([security-tradeoffs.md 1.3](docs/security-tradeoffs/01-kernel-surface.md#13-seccomp-the-multiarch-filter-and-i386)).
-flatnix has one author and has had no outside security review.
+=== Need a look ===
+gimp-3.2.8                               wrapped
+    org.gimp.GIMP                            method=metainfo    source=flathub
+        CHECK: host-escape grants not applied: org.gnome.Shell.Screenshot=talk
+          org.kde.kwin.Screenshot=talk; grant them with apps.<name>.permissions if intended
+        CHECK: not meaningfully sandboxed: host reaches the raw session bus and the compositor,
+          PipeWire and PulseAudio sockets in your runtime directory, even read-only; ...
+nixos-help                               wrapped
+    org.flatnix.nixos-help                   method=synthesized source=strict
+        CHECK: unknown app sandboxed with the strict profile (no network, no bus names, no host
+          files): grant permissions with apps.nixos-help.permissions or exclude it
 
-### Known gaps
+=== Not sandboxed ===
+vim-9.2.1252                             not-wrapped  builtin-exclude
+systemd-262.2                            passthrough  system-component:share/polkit-1/actions
+```
 
-- dconf defaults and locks (`[X-DConf]`) are written to `/.flatpak-info`,
-  but the dconf binds are not implemented: apps that rely on
-  `migrate-path` do not migrate their settings
-  ([Not implemented](docs/flatpak-comparison.md#not-implemented)).
-- Imperative installs (`nix profile install`, `nix-env -i`) cannot be
-  seen at evaluation time. Their desktop entries, D-Bus services and
-  programs come first and shadow the sandboxed ones; `flatnix check` lists
-  them for your user
-  ([security-tradeoffs 5.5](docs/security-tradeoffs/05-what-stays-unsandboxed.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)).
-- Some paths are not exercised in tests and may differ from Flatpak: pcsc,
-  cups, `per-app-dev-shm`, a real Xorg server, PulseAudio itself (the
-  tests use pipewire-pulse), real GPUs, systemd scope naming and aarch64
-  hardware. [`tests/vm/README.md`](tests/vm/README.md) lists what the VM
-  tests cover and what they do not.
+`flatnix-run --show-permissions` prints what an app actually gets, in
+Flatpak's format. GNOME Calculator gets a window, the GPU and the network, but
+no host files and no bus names:
 
-## How it works
+```console
+$ flatnix-run --show-permissions org.gnome.Calculator
+[Context]
+shared=ipc;network;
+sockets=fallback-x11;wayland;
+devices=dri;
 
-1. **At evaluation time** the module hooks the package-list options with an
-   `apply` that replaces each package with a wrapper derivation. There is no
-   import-from-derivation (IFD). Packages without a GUI get a wrapper too,
-   and the builder turns it into plain symlinks.
-2. **At build time** the wrapper builder, `flatnix-mkprofile`, classifies
-   the package (GUI app, terminal tool, system or desktop component,
-   launcher or bundle). It resolves the Flathub app ID from metainfo,
-   desktop file IDs and a curated alias table, merges the Flathub
-   permissions with your overrides, and writes a JSON profile and the app's
-   store closure. It rewrites every launch point (`bin/*`, `.desktop` files,
-   D-Bus services, systemd user units, autostart entries) to go through the
-   launcher. What the host reads from the wrapper, such as desktop entries
-   and D-Bus service files, is filtered by Flatpak's export rules
-   ([architecture.md §5.4.1](docs/architecture.md#541-export-sanitisation-flatpaks-export-rules)).
-3. **At launch** the launcher, `flatnix-run`, reads the profile. It sets up
-   the instance directory and `/.flatpak-info`, starts `xdg-dbus-proxy` in
-   its own `bwrap`, creates the Wayland security context and the document
-   portal mount, and passes Flatpak's seccomp filter, byte-identical to
-   Flatpak's. Then it executes `bwrap`, which mounts only the store paths
-   the app needs.
+[X-DConf]
+migrate-path=/org/gnome/calculator/
+```
 
-The design and every difference from Flatpak are in
-[`docs/architecture.md`](docs/architecture.md) (the parity table is §7),
-[`docs/interfaces.md`](docs/interfaces.md) and
-[`docs/profile-schema.md`](docs/profile-schema.md).
-
-## Requirements
-
-- NixOS, or Home Manager on any Linux distribution.
-- Nix with flakes enabled. flatnix is distributed as a flake.
-- Unprivileged user namespaces (the NixOS default). Ubuntu 23.10 and later
-  restrict them with AppArmor (`kernel.apparmor_restrict_unprivileged_userns`),
-  so standalone Home Manager there needs that sysctl set to 0 or an
-  AppArmor profile for the store `bwrap`.
-  [Unprivileged user namespaces](docs/security-tradeoffs/01-kernel-surface.md#14-host-requirement-unprivileged-user-namespaces)
-  compares the two.
-- xdg-desktop-portal with a backend for your desktop. Without a portal, apps
-  on the strict profile cannot open files.
-
-CI tests nixos-unstable (this flake's `flake.lock`) and the NixOS release
-named by `BRANCH` in [`.github/workflows/ci.yml`](.github/workflows/ci.yml),
-currently nixos-26.11. The VM tests run on x86_64 only; aarch64 is only
-built. Other releases are best effort, and flatnix is built locally for
-them.
+The [full excerpt](docs/media/report-excerpt.txt) has more rows, and
+[Reading the report](docs/troubleshooting.md#reading-the-report) explains
+every line. [`docs/performance.md`](docs/performance.md) measures what
+flatnix costs: about 2 % more evaluation work, 14 MiB of closure, and 50
+to 75 ms more per warm launch in a small VM.
 
 ## Quick start
 
-A new system from the template (flatnix, portals and a sample app,
-buildable as a VM, MIT-0): `nix flake init -t github:WitteShadovv/flatnix`.
+Requirements:
+
+- NixOS, or Home Manager on any Linux distribution, with flakes enabled.
+- Unprivileged user namespaces (the NixOS default). Ubuntu 23.10 and later
+  restrict them with AppArmor (`kernel.apparmor_restrict_unprivileged_userns`),
+  so standalone Home Manager there needs that sysctl set to 0 or an
+  AppArmor profile for the store `bwrap`
+  ([Unprivileged user namespaces](docs/security-tradeoffs/01-kernel-surface.md#14-host-requirement-unprivileged-user-namespaces)
+  compares the two).
+- xdg-desktop-portal with a backend for your desktop. Without a portal,
+  apps on the strict profile cannot open files.
+
+To try it on a new system, the template has flatnix, portals and a sample
+app, and builds as a VM: `nix flake init -t github:WitteShadovv/flatnix`.
+To add it to an existing flake:
 
 ```nix
 # flake.nix
@@ -146,7 +125,8 @@ buildable as a VM, MIT-0): `nix flake init -t github:WitteShadovv/flatnix`.
 }
 ```
 
-Rebuild, then start any GUI app as usual.
+Rebuild, then start any GUI app as usual. To skip compiling the launcher,
+add the [binary cache](#binary-cache) first.
 
 ### After the first rebuild
 
@@ -154,28 +134,16 @@ Rebuild, then start any GUI app as usual.
   Flatpak, so apps start with empty settings. Copy what you want to keep
   with `flatnix-migrate`, for example `flatnix-migrate firefox ~/.mozilla`
   ([Moving existing app data](docs/configuration.md#moving-existing-app-data)).
-- A Flathub Flatpak with the same app ID uses the same directory.
+  A Flathub Flatpak with the same app ID uses the same directory.
+- Read the report ([Checking what flatnix did](#checking-what-flatnix-did)).
 - `apps.<name>.enable = false` undoes it for one app, and
   `security.flatnix.enable = false` for all. Nothing is deleted.
-- Read the report ([Checking what flatnix did](#checking-what-flatnix-did)).
 
 ### Home Manager
 
 Inside NixOS nothing else is needed. When Home Manager's NixOS module is
 imported, flatnix adds its Home Manager module to
 `home-manager.sharedModules`, and it inherits the NixOS settings.
-
-If your flake has a `home-manager` input, let flatnix's input of that name
-follow it, so that your `flake.lock` has one Home Manager. Without Home
-Manager, use `""` ([below](#the-home-manager-flake-input)).
-
-```nix
-inputs.flatnix = {
-  url = "github:WitteShadovv/flatnix";
-  inputs.nixpkgs.follows = "nixpkgs";
-  inputs.home-manager.follows = "home-manager";
-};
-```
 
 For standalone Home Manager:
 
@@ -189,13 +157,12 @@ homeConfigurations.me = home-manager.lib.homeManagerConfiguration {
 [Standalone Home Manager](docs/configuration.md#standalone-home-manager)
 describes what differs without NixOS.
 
-### The `home-manager` flake input
-
-flatnix's flake input `home-manager` is used only by its own `checks`, not
-by the modules, packages or library. Nix fetches a flake input when it is
-first accessed, so a configuration that uses flatnix never downloads it. To
-keep its entry out of your `flake.lock` as well, add
-`inputs.flatnix.inputs.home-manager.follows = "";`.
+flatnix's flake input `home-manager` is used only by its own `checks`, and
+Nix never downloads it for a configuration that uses flatnix. If your flake
+has a `home-manager` input, add
+`inputs.flatnix.inputs.home-manager.follows = "home-manager";` so that your
+`flake.lock` has one Home Manager; without one, `follows = "";` keeps the
+entry out of your `flake.lock`.
 
 ## Binary cache
 
@@ -243,49 +210,22 @@ security.flatnix = {
 
 The wrappers themselves are small and always built locally.
 
-The flake declares no `nixConfig`. Nix would ask whether to trust it on
-every `nix develop`, which hangs non-interactive callers such as direnv, and
-it ignores substituters from a flake unless you are in `trusted-users`. Use
-`nix.settings` as above.
+The flake declares no `nixConfig`: Nix would ask whether to trust it on
+every `nix develop`, which hangs non-interactive callers such as direnv,
+and it ignores substituters from a flake unless you are in
+`trusted-users`.
 
 ## Checking what flatnix did
-
-The report lists every package: sandboxed or not, its app ID, how it was
-matched and where its permissions come from.
 
 ```sh
 nix build .#nixosConfigurations.myhost.config.system.build.flatnixReport
 cat result/report.txt
 ```
 
-Lines marked `CHECK` need a look, and lines marked `NOTE` are for
-information. [Reading the report](docs/troubleshooting.md#reading-the-report)
-explains every line and what to do about it.
-
-## Updates and permission changes
-
-An update of nixpkgs, flatnix or its Flathub database can change an app's
-sandbox. Where Flatpak asks "New permissions ... Proceed?", flatnix shows
-the change:
-
-- The report starts with the database's generation date. Evaluation warns
-  when the database is more than `databaseMaxAgeDays` (90) days older than
-  the nixpkgs you build with.
-- Activation prints the apps whose sandbox widened, narrowed, appeared or
-  disappeared. `flatnix-permissions-diff` compares any two generations,
-  also before a switch:
-
-  ```sh
-  nixos-rebuild build && flatnix-permissions-diff /run/current-system ./result
-  ```
-
-- `permissionChanges.baseline`, a reviewed copy of the permission
-  manifest, makes evaluation warn (or fail) when an app's Flathub
-  permissions change.
-- A renamed app's data in `~/.var/app/<old ID>` moves to the new ID at its
-  first launch, as with Flatpak.
-
-[`docs/updates.md`](docs/updates.md) has the details.
+The report starts with a summary and lists the packages that need a look
+first: `CHECK` lines need a look, `NOTE` lines are for information.
+[Reading the report](docs/troubleshooting.md#reading-the-report) explains
+every line and what to do about it.
 
 ## Configuring apps
 
@@ -311,15 +251,40 @@ security.flatnix.apps = {
 
 To leave a package unsandboxed, use any of these:
 
+- `apps.<name>.enable = false`, for one app.
+- `security.flatnix.exclude`, which takes package names or packages.
 - `passthru.flatnixSkip = true` on the package. The package decides this,
   so flatnix warns about every installed package that sets it until you
   list it in `exclude`
   ([security-tradeoffs.md 5.6](docs/security-tradeoffs/05-what-stays-unsandboxed.md#56-package-attributes-that-skip-wrapping)).
-- `security.flatnix.exclude`, which takes package names or packages.
-- `apps.<name>.enable = false`, for one app.
 
 [`docs/configuration.md`](docs/configuration.md) lists every option and the
 full permission syntax.
+
+## Updates and permission changes
+
+An update of nixpkgs, flatnix or its Flathub database can change an app's
+sandbox. Where Flatpak asks "New permissions ... Proceed?", flatnix shows
+the change:
+
+- Activation prints the apps whose sandbox widened, narrowed, appeared or
+  disappeared. `flatnix-permissions-diff` compares any two generations,
+  also before a switch:
+
+  ```sh
+  nixos-rebuild build && flatnix-permissions-diff /run/current-system ./result
+  ```
+
+- `permissionChanges.baseline`, a reviewed copy of the permission
+  manifest, makes evaluation warn (or fail) when an app's Flathub
+  permissions change.
+- The report starts with the database's generation date, and evaluation
+  warns when the database is more than `databaseMaxAgeDays` (90) days older
+  than the nixpkgs you build with.
+- A renamed app's data in `~/.var/app/<old ID>` moves to the new ID at its
+  first launch, as with Flatpak.
+
+[`docs/updates.md`](docs/updates.md) has the details.
 
 ## Security model
 
@@ -327,7 +292,8 @@ The app is untrusted. Everything outside the sandbox is trusted: the
 launcher, bubblewrap, xdg-dbus-proxy, the portals, your Nix configuration
 and other processes running as your user.
 
-flatnix protects against an app:
+flatnix gives an app roughly the confinement it would have as a Flathub
+Flatpak. It protects against an app:
 
 - reading or writing host files it has no filesystem grant for;
 - using the network, audio, devices or D-Bus names it has no grant for;
@@ -340,9 +306,7 @@ flatnix protects against an app:
 It does not protect against:
 
 - kernel exploits: the sandbox shares the host kernel, as Flatpak does;
-- apps that keep a `home` or `host` grant: they can change your files,
-  including shell start-up files, and `host`, even read-only, reaches the
-  raw session bus (the report marks it `CHECK`);
+- apps that keep a `home` or `host` grant (see below);
 - X11 apps reading each other's input and windows;
 - malicious code in nixpkgs itself: flatnix sandboxes what nixpkgs builds,
   it does not review it;
@@ -351,21 +315,23 @@ It does not protect against:
   portal backends;
 - an app you opt in with `allowUserNamespaces` hiding or forging its app ID
   towards a compositor without the Wayland security context, which may
-  read `/.flatpak-info` instead; under the default
+  read `/.flatpak-info` instead. Under the default
   `wayland.securityContext = "auto"` the launcher warns at each start of
-  such an app, and `"require"` refuses to start it ([security-tradeoffs 1.1](docs/security-tradeoffs/01-kernel-surface.md#11-appsnameallowusernamespaces)).
+  such an app, and `"require"` refuses to start it
+  ([security-tradeoffs 1.1](docs/security-tradeoffs/01-kernel-surface.md#11-appsnameallowusernamespaces)).
 
-flatnix gives an app roughly the confinement it would have as a Flathub
-Flatpak. The guarantee is no stronger than the permissions: an app that
-Flathub grants `--filesystem=home` or `--socket=x11` can read your home
-directory or log your X11 keystrokes, as it can under Flatpak.
-Some apps keep such a `home` or `host` grant from Flathub:
-`gnome-text-editor`, for example, has `filesystems=host` and can write
-`~/.ssh`. A writable grant like that, or one of the whole `~/.config`
-or `~/.local`, equals running code outside the sandbox. Set `security.flatnix.warnBroadGrants = true` to list them, or
-`security.flatnix.broadGrantsCheck = "error"` to make each one a build
-error until you narrow or acknowledge it, and narrow one as in the
-[per-app override example](docs/configuration.md#per-app-overrides)
+**The guarantee is no stronger than the permissions.** An app that Flathub
+grants `--filesystem=home` or `--socket=x11` can read your home directory
+or log your X11 keystrokes, as it can under Flatpak. Some apps keep such a
+grant: `gnome-text-editor`, for example, has `filesystems=host` and can
+write `~/.ssh`. A writable grant like that, or one of the whole `~/.config`
+or `~/.local`, equals running code outside the sandbox, and `host`, even
+read-only, reaches the raw session bus. The report marks these `CHECK`.
+`security.flatnix.warnBroadGrants = true` lists them, and
+`security.flatnix.broadGrantsCheck = "error"` makes each one a build error
+until you narrow it, as in the
+[per-app override example](docs/configuration.md#per-app-overrides), or
+acknowledge it
 ([security-tradeoffs 4.2](docs/security-tradeoffs/04-identity-permissions-and-data.md#42-flathubs-broad-grants-and-warnbroadgrants)).
 
 An app without a Flathub match gets the strict profile:
@@ -391,13 +357,13 @@ Two defaults are stricter than Flatpak:
   sandbox cannot connect to abstract Unix sockets created outside it or
   signal processes outside it.
 
-flatnix also does not trust what a package says about itself. It never takes
-host-escape grants (such as `flatpak-spawn --host` or write access to
-autostart and shell start-up files) from the Flathub database, and it adopts
-a Flathub entry only when the package's program names agree with it. Some
-desktop shells serve several well-known names on one session-bus connection;
-a grant of one of those names reaches only that service's own objects
-([architecture §6.7](docs/architecture.md#67-d-bus-proxy)).
+flatnix also does not trust what a package says about itself. It never
+takes host-escape grants (such as `flatpak-spawn --host` or write access to
+autostart and shell start-up files) from the Flathub database, and it
+adopts a Flathub entry only when the package's program names agree with
+it. Some desktop shells serve several well-known names on one session-bus
+connection; a grant of one of those names reaches only that service's own
+objects ([architecture §6.7](docs/architecture.md#67-d-bus-proxy)).
 
 [`docs/flatpak-comparison.md`](docs/flatpak-comparison.md) describes the
 threat model and every difference from Flatpak.
@@ -433,6 +399,75 @@ configuration.
 
 [What stays unsandboxed](docs/security-tradeoffs/05-what-stays-unsandboxed.md#5-what-stays-unsandboxed)
 has the details and how to close each gap.
+
+## How it works
+
+1. **At evaluation time** the module hooks the package-list options with an
+   `apply` that replaces each package with a wrapper derivation. There is no
+   import-from-derivation (IFD). Packages without a GUI get a wrapper too,
+   and the builder turns it into plain symlinks.
+2. **At build time** the wrapper builder, `flatnix-mkprofile`, classifies
+   the package (GUI app, terminal tool, system or desktop component,
+   launcher or bundle). It resolves the Flathub app ID from metainfo,
+   desktop file IDs and a curated alias table, merges the Flathub
+   permissions with your overrides, and writes a JSON profile and the app's
+   store closure. It rewrites every launch point (`bin/*`, `.desktop` files,
+   D-Bus services, systemd user units, autostart entries) to go through the
+   launcher. What the host reads from the wrapper, such as desktop entries
+   and D-Bus service files, is filtered by Flatpak's export rules
+   ([architecture.md §5.4.1](docs/architecture.md#541-export-sanitisation-flatpaks-export-rules)).
+3. **At launch** the launcher, `flatnix-run`, reads the profile. It sets up
+   the instance directory under `$XDG_RUNTIME_DIR/.flatpak/` and a real
+   `/.flatpak-info`, starts `xdg-dbus-proxy` in its own `bwrap`, creates the
+   Wayland security context (engine `org.flatpak`) and the document portal
+   mount, and passes Flatpak's seccomp filter, byte-identical to Flatpak's.
+   Then it executes `bwrap`, which mounts only the store paths the app
+   needs.
+
+The design and every difference from Flatpak are in
+[`docs/architecture.md`](docs/architecture.md) (the parity table is §7),
+[`docs/interfaces.md`](docs/interfaces.md) and
+[`docs/profile-schema.md`](docs/profile-schema.md).
+
+## Status
+
+flatnix is at version 1 and supports `x86_64-linux` and `aarch64-linux`, on
+NixOS and with Home Manager. flatnix has one author and has had no outside
+security review.
+
+CI tests nixos-unstable (this flake's `flake.lock`) and the NixOS release
+named by `BRANCH` in [`.github/workflows/ci.yml`](.github/workflows/ci.yml),
+currently nixos-26.11. The NixOS VM tests and the full check suite run on
+x86_64. On aarch64 the flake evaluates and the seccomp filters are
+generated natively, but flatnix has not been tested on aarch64 hardware.
+Other NixOS releases are best effort, and flatnix is built locally for
+them. A weekly [app matrix](docs/app-matrix.md) starts the 100 most popular
+Flathub apps in a VM ([latest results](docs/app-matrix-results.md)).
+
+### Known gaps
+
+- dconf defaults and locks (`[X-DConf]`) are written to `/.flatpak-info`,
+  but the dconf binds are not implemented: apps that rely on
+  `migrate-path` do not migrate their settings
+  ([Not implemented](docs/flatpak-comparison.md#not-implemented)).
+- Imperative installs (`nix profile install`, `nix-env -i`) cannot be
+  seen at evaluation time. Their desktop entries, D-Bus services and
+  programs come first and shadow the sandboxed ones; `flatnix check` lists
+  them for your user
+  ([security-tradeoffs 5.5](docs/security-tradeoffs/05-what-stays-unsandboxed.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)).
+- There are no seccomp filters for i386: only the x86_64 and aarch64
+  filters and their multiarch variants are pre-generated. Outside FHS mode
+  an app gets the multiarch filter only from its Flathub entry, flatnix's
+  own overrides (`lib/data/nix-overrides.json`) or your `permissions`;
+  without it, seccomp kills 32-bit programs (`Bad system call`). The report
+  names the 32-bit programs it finds in a package without the grant, but
+  not 32-bit code that a launcher downloads at run time
+  ([security-tradeoffs.md 1.3](docs/security-tradeoffs/01-kernel-surface.md#13-seccomp-the-multiarch-filter-and-i386)).
+- Some paths are not exercised in tests and may differ from Flatpak: pcsc,
+  cups, `per-app-dev-shm`, a real Xorg server, PulseAudio itself (the
+  tests use pipewire-pulse), real GPUs, systemd scope naming and aarch64
+  hardware. [`tests/vm/README.md`](tests/vm/README.md) lists what the VM
+  tests cover and what they do not.
 
 ## Documentation
 
