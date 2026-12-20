@@ -37,7 +37,6 @@ import contextlib
 import datetime
 import fcntl
 import json
-import math
 import os
 import platform
 import re
@@ -327,9 +326,8 @@ def row(*cells: object) -> str:
 def markdown(r: dict) -> str:
     h = r["host"]
     lines = [
-        # the hardware only roughly: bench.json keeps the exact host details
-        f"Measured {h['date']} on {h['system']} ({h['cores']} threads, "
-        f"{math.ceil(h['memory_gib'])} GiB RAM), {h['nix']}; "
+        # no host details: bench.json keeps them for whoever ran it
+        f"Measured {h['date']} on {h['system']}, {h['nix']}; "
         f"flatnix `{h['flatnix'][:12]}`, nixpkgs "
         f"`{h['nixpkgs'][:12]}` ({h['nixpkgs_date']}); `--max-jobs {h['max_jobs']}`.",
         "",

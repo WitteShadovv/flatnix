@@ -3,31 +3,25 @@
 #
 # The demo assets in docs/media (`just media`; README.md, docs/performance.md):
 #
-#   filechooser.png       the vm-bench screenshot (tests/vm/bench.nix): the
-#                         wrapped GNOME Text Editor with the file chooser of
-#                         the host's portal open, in the VM's headless sway
 #   report-excerpt.txt    lines of system.build.flatnixReport of
 #                         scripts/bench-desktop.nix: the header, a few rows
 #                         of each decision, and the CHECK and NOTE lines
 #   show-permissions.txt  `flatnix-run --show-permissions` for one app of
-#                         that system ($MEDIA_APP, default gnome-text-editor),
+#                         that system ($MEDIA_APP, default gnome-calculator),
 #                         run with an empty environment and a throwaway HOME
 #                         (no user override files are read); it refuses to
 #                         run when the host has admin overrides for the app
 #                         (/etc/flatnix/overrides/global or /<appId>), which
 #                         the launcher would merge in; it starts nothing
 #
-# Nothing runs on the host's graphical session. FLATNIX_VM_LOCK=<file> runs
-# the VM test under flock; MEDIA_VM_OUT=<dir> takes the screenshot from a
-# vm-bench output instead (`scripts/bench` leaves one in <out>/vm);
-# MAX_JOBS (default 2) is nix's --max-jobs;
-# FLATNIX_MIN_FREE_GIB (default 4) is the memory to wait for before each
-# build.
+# Nothing runs on the host's graphical session. MAX_JOBS (default 2) is
+# nix's --max-jobs; FLATNIX_MIN_FREE_GIB (default 4) is the memory to wait
+# for before each build.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 out=docs/media
-app=${MEDIA_APP:-gnome-text-editor}
+app=${MEDIA_APP:-gnome-calculator}
 jobs=${MAX_JOBS:-2}
 min_free=${FLATNIX_MIN_FREE_GIB:-4}
 system=$(nix eval --impure --raw --expr builtins.currentSystem)
@@ -56,22 +50,6 @@ system_attr() {
         inherit flake; enable = true; system = \"$system\";
       }).config.system.build.$1"
 }
-
-# --- the screenshot ---------------------------------------------------
-vm=${MEDIA_VM_OUT:-}
-if [ -z "$vm" ]; then
-    lock=()
-    [ -z "${FLATNIX_VM_LOCK:-}" ] || lock=(flock "$FLATNIX_VM_LOCK")
-    wait_mem
-    echo "media: vm-bench (a NixOS VM test, headless)" >&2
-    vm=$("${lock[@]}" nix build --no-link --print-out-paths --max-jobs "$jobs" "$flake#checks.$system.vm-bench")
-fi
-# a palette PNG: small enough for the README (about 200 KB at most)
-# shellcheck disable=SC2016 # expanded by the inner sh
-nix shell --inputs-from "$flake" nixpkgs#pngquant nixpkgs#oxipng --command sh -euc '
-    pngquant --force --strip --quality 70-95 --output "$1" -- "$2"
-    oxipng --quiet --opt 4 --strip safe "$1"
-' sh "$out/filechooser.png" "$vm/bench-filechooser.png"
 
 # --- the report excerpt ------------------------------------------------
 echo "media: the flatnix report of scripts/bench-desktop.nix" >&2

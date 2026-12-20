@@ -2,7 +2,9 @@
 
 Which nixpkgs apps are known to work under flatnix, which have known
 issues, and which flatnix leaves unsandboxed on purpose. The list is
-curated by hand: an app that is not listed may work fine.
+curated by hand: an app that is not listed may work fine. For a wider,
+automated view, [`app-matrix-results.md`](app-matrix-results.md) has a run
+over Flathub's 100 most installed apps, with the cause of each failure.
 
 To add an app or correct an entry, open an issue with the
 [wrong app match or permissions template](../.github/ISSUE_TEMPLATE/app_profile.md)
@@ -52,7 +54,7 @@ not whether the apps work.
 
 ## Known issues by kind
 
-These affect groups of apps rather than one package. Each is described in [What stays unsandboxed](flatpak-comparison.md#what-stays-unsandboxed) and in [security-tradeoffs.md](security-tradeoffs.md).
+These affect groups of apps rather than one package. Each links to its full description; [security-tradeoffs.md](security-tradeoffs.md) has the risks.
 
 - **Apps that need X11 but also declare Wayland** lose X11 on a Wayland
   session under the default X11 policy, unless the build shows them to be
@@ -70,6 +72,10 @@ These affect groups of apps rather than one package. Each is described in [What 
 - **Desktop components that use only one privileged Wayland protocol**
   (some launchers and on-screen displays) are sandboxed and do not work
   until you exclude them ([Desktop components](flatpak-comparison.md#desktop-components)).
+- **Apps already sandboxed by nixpak or a similar tool** start their own
+  bubblewrap, which cannot start inside flatnix's sandbox. Install the
+  plain package instead, or set `apps.<name>.enable = false` to keep only
+  the other sandbox ([Apps already sandboxed by another tool](apps.md#apps-already-sandboxed-by-another-tool)).
 - **Apps that Flathub grants a host-escape location** (writing autostart
   entries, GNOME Shell extensions, KDE's `org.kde.*` names, native-messaging
   manifests and others) lose that grant ([What a package can claim](flatpak-comparison.md#what-a-package-can-claim);

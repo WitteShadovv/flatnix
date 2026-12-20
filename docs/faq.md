@@ -1,7 +1,9 @@
 # Frequently asked questions
 
-Short answers, with links to the full explanation.
+Short answers to the questions people ask before and just after they
+install flatnix, with links to the full explanation.
 
+- [How do I start a new system with flatnix?](#how-do-i-start-a-new-system-with-flatnix)
 - [Does my GPU work? What about NVIDIA?](#does-my-gpu-work-what-about-nvidia)
 - [Does it work with Home Manager on another distribution?](#does-it-work-with-home-manager-on-another-distribution)
 - [Do browser extensions that talk to native programs work, such as password managers?](#do-browser-extensions-that-talk-to-native-programs-work-such-as-password-managers)
@@ -11,6 +13,26 @@ Short answers, with links to the full explanation.
 - [Can I keep `services.flatpak` next to it?](#can-i-keep-servicesflatpak-next-to-it)
 - [What about Chromium and Electron apps?](#what-about-chromium-and-electron-apps)
 - [Can I try it on one app first?](#can-i-try-it-on-one-app-first)
+
+## How do I start a new system with flatnix?
+
+Use the flake template:
+
+```sh
+nix flake init -t github:WitteShadovv/flatnix
+```
+
+It writes a `flake.nix` and a `configuration.nix` for a NixOS system with
+flatnix, xdg-desktop-portal and one sample app (gnome-calculator). Try it
+as a VM:
+
+```sh
+nixos-rebuild build-vm --flake .#flatnix-demo && ./result/bin/run-*-vm
+```
+
+The comments in its `flake.nix` say how to log in and how to adapt it to
+a real machine (the platform, the file systems and the boot loader). For
+an existing system, follow the [Quick start](../README.md#quick-start).
 
 ## Does my GPU work? What about NVIDIA?
 
@@ -142,11 +164,11 @@ whether the sandbox causes a problem ([Debugging commands](troubleshooting.md#de
 
 ## How much slower do apps start?
 
-Measured on a NixOS desktop with a warm cache: 45 to 100 ms from
-`flatnix-run` to the app's `exec` for gnome-calculator, GIMP and
-LibreOffice, against about 1 ms for a plain exec. Most of it is bwrap
-setting up one mount per store path. The first launch after boot takes
-200 to 700 ms ([`architecture.md`](architecture.md) §8, item 5).
+With a warm cache, well under a tenth of a second from `flatnix-run` to
+the app's `exec`, against about a millisecond for a plain exec. Most of it
+is bwrap setting up one mount per store path. The first launch after boot
+takes up to under a second ([`architecture.md`](architecture.md) §8,
+item 5).
 `FLATNIX_DEBUG=1` prints millisecond timestamps if you want to measure
 your own apps. [`performance.md`](performance.md) has reproducible numbers
 for evaluation, builds, closure size, launch time and memory.
@@ -198,6 +220,10 @@ Without the module you get the sandbox, but not the rest:
   `lib/wrapPackage.nix`, `defaultChromiumSandbox`);
 - no `/etc/flatnix/host.json`, so the first launch computes the GPU and
   font closures with `nix-store -qR`.
+
+On NixOS, while `security.flatnix.enable` is `false`, evaluation warns
+about such wrappers in `environment.systemPackages` and lists what the
+module would add.
 
 When you then enable the module, replace the library wrapper with the
 plain package. The module wraps it with its own settings. A wrapper made
