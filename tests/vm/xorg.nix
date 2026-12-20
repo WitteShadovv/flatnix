@@ -133,7 +133,7 @@ in
           'echo "XAUTHORITY=''${XAUTHORITY-unset}"; '
           'echo "X11DIR=$(ls -A /tmp/.X11-unix | tr "\\n" " ")"; '
           'echo "SOCKETS=$(sed -n "s/^sockets=//p" /.flatpak-info)"; '
-          'if [ -n "''${XAUTHORITY-}" ]; then xauth -f "$XAUTHORITY" list | sed "s/^/XAUTH /"; fi; '
+          'if [ -n "''${XAUTHORITY-}" ]; then xauth -i -n -f "$XAUTHORITY" list | sed "s/^/XAUTH /"; fi; '
           "timeout 20 xdpyinfo >/dev/null 2>&1; echo XDPY_RC=$?"
       )
 

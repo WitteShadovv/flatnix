@@ -135,10 +135,13 @@ in
       ];
 
       # a USB device with a vendor of its own, next to the tablet that the
-      # test VM always has
+      # test VM always has. On an xHCI controller of its own: the default
+      # bus of the q35 machine is EHCI, which does not take a full-speed
+      # device such as usb-serial.
       virtualisation.qemu.options = [
+        "-device qemu-xhci,id=vmtestxhci"
         "-chardev null,id=vmtestserial"
-        "-device usb-serial,chardev=vmtestserial"
+        "-device usb-serial,bus=vmtestxhci.0,chardev=vmtestserial"
       ];
     };
 
@@ -270,6 +273,7 @@ in
 
           with subtest("USB portal: devices in the VM"):
               # udev's usb_id has named them
+              machine.log(sh("grep -H . /sys/bus/usb/devices/*/idVendor /sys/bus/usb/devices/*/idProduct || true"))  # noqa: F821
               machine.wait_until_succeeds("udevadm info --export-db | grep -qx 'E: ID_VENDOR_ID=0403'", timeout=60)
               sh("udevadm info --export-db | grep -qx 'E: ID_VENDOR_ID=0627'")
               v = alice(
