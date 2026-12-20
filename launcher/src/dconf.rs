@@ -27,7 +27,7 @@
 //! that has no access to dconf itself.
 
 use crate::gvariant::{self, Type, Value};
-use crate::gvdb::{Gvdb, Table};
+use crate::gvdb::{self, Gvdb, Table};
 use crate::keyfile::{self, KeyFile};
 use std::collections::BTreeSet;
 
@@ -37,6 +37,9 @@ pub const DB_MAX_BYTES: u64 = 32 << 20;
 pub const MAX_ENTRIES: usize = 100_000;
 /// Most bytes of the three files together.
 pub const MAX_OUTPUT_BYTES: usize = 8 << 20;
+/// Most directory levels the walk descends below the path it starts at
+/// (the walk recurses; real settings are a few levels deep).
+pub const MAX_DEPTH: usize = 256;
 
 /// Where dconf looks, from the launcher's environment.
 #[derive(Clone, Debug)]
@@ -120,15 +123,31 @@ impl Source {
 }
 
 /// Read a regular file of at most `max` bytes: `None` when it is missing,
-/// not a regular file (opened without blocking, so a FIFO planted in its
-/// place cannot stall the launch) or larger.
+/// not a regular file or larger. The path is first opened with `O_PATH`,
+/// which opens nothing for reading: a FIFO or a device node named in a
+/// profile cannot stall the launch or see an `open`. Only a regular file
+/// is then opened for reading, through `/proc/self/fd`, so it is the same
+/// file that was checked.
 fn read_file(path: &str, max: u64) -> Result<Vec<u8>, String> {
     use std::io::Read as _;
     use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::AsRawFd;
+    let p = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    let md = p.metadata().map_err(|e| e.to_string())?;
+    if !md.is_file() {
+        return Err("not a regular file".into());
+    }
+    if md.len() > max {
+        return Err(format!("larger than {} bytes", max));
+    }
     let f = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC)
-        .open(path)
+        .open(format!("/proc/self/fd/{}", p.as_raw_fd()))
         .map_err(|e| e.to_string())?;
     let md = f.metadata().map_err(|e| e.to_string())?;
     if !md.is_file() {
@@ -257,6 +276,14 @@ pub fn is_dir(p: &str) -> bool {
 }
 
 impl Engine {
+    /// The work the sources' lookups have done (gvdb.rs).
+    pub fn work(&self) -> u64 {
+        self.sources
+            .iter()
+            .filter_map(|s| s.values.as_ref())
+            .fold(0u64, |a, v| a.saturating_add(v.work()))
+    }
+
     /// The engine of the user's profile.
     pub fn open(env: &Env, warnings: &mut Vec<String>) -> Engine {
         let sources = profile_sources(env, warnings)
@@ -417,6 +444,8 @@ pub struct Data {
 struct Walk<'a> {
     engine: &'a Engine,
     entries: usize,
+    /// Bytes of the paths the walk built.
+    path_bytes: u64,
 }
 
 impl Walk<'_> {
@@ -424,6 +453,11 @@ impl Walk<'_> {
         self.entries += 1;
         if self.entries > MAX_ENTRIES {
             return Err(format!("more than {} dconf keys and directories", MAX_ENTRIES));
+        }
+        // the lookups' work (gvdb.rs) and the paths built: a database can
+        // be slow to read long before it reaches the caps above
+        if self.engine.work().saturating_add(self.path_bytes / 64) > gvdb::WORK_MAX {
+            return Err("the dconf databases take too much work to read".into());
         }
         Ok(())
     }
@@ -447,7 +481,14 @@ impl Walk<'_> {
 
     /// `add_dconf_dir_to_keyfile`
     fn dir(&mut self, kf: &mut KeyFile, dir: &str, flags: Read) -> Result<(), String> {
+        self.dir_at(kf, dir, flags, 0)
+    }
+
+    fn dir_at(&mut self, kf: &mut KeyFile, dir: &str, flags: Read, depth: usize) -> Result<(), String> {
         self.count()?;
+        if depth > MAX_DEPTH {
+            return Err(format!("dconf directories nested deeper than {} levels", MAX_DEPTH));
+        }
         for name in self.engine.list(dir) {
             // an invalid list entry reads as empty: the directory itself
             // again (Flatpak would loop)
@@ -456,8 +497,9 @@ impl Walk<'_> {
                 continue;
             }
             let k = format!("{}{}", dir, name);
+            self.path_bytes = self.path_bytes.saturating_add(k.len() as u64);
             if is_dir(&k) {
-                self.dir(kf, &k, flags)?;
+                self.dir_at(kf, &k, flags, depth + 1)?;
             } else if is_key(&k) {
                 self.key(kf, &k, flags)?;
             }
@@ -478,7 +520,11 @@ pub fn data_for_app(
     let mut values = KeyFile::new();
     let mut locks = BTreeSet::new();
     let mut warnings = Vec::new();
-    let mut w = Walk { engine, entries: 0 };
+    let mut w = Walk {
+        engine,
+        entries: 0,
+        path_bytes: 0,
+    };
     let prefix = path_for_app_id(app_id);
     let mut own = None;
     if let Some(mp) = migrate_path {
@@ -763,6 +809,10 @@ mod tests {
         assert!(read_db(&p, &mut w).is_none());
         assert!(w[0].contains("not a regular file"), "{:?}", w);
         assert!(read_profile(&p).is_none());
+        // a device node is refused before it is opened for reading
+        let mut w = Vec::new();
+        assert!(read_db("/dev/null", &mut w).is_none());
+        assert!(w[0].contains("not a regular file"), "{:?}", w);
         let _ = std::fs::remove_dir_all(&t);
     }
 
@@ -783,5 +833,70 @@ mod tests {
         assert_eq!(e.list("/a/").into_iter().collect::<Vec<_>>(), vec![Vec::<u8>::new()]);
         let r = data_for_app(&e, "a", &[], Some("/a/")).unwrap();
         assert_eq!(r.values, "");
+    }
+
+    /// A database that makes each lookup slow (every item in one bucket,
+    /// or directories nested thousands deep) stays below the entry and
+    /// output caps but would take the launcher seconds to minutes: the
+    /// work budget stops the walk, and the app starts without the files.
+    #[test]
+    fn slow_databases_run_out_of_work_budget() {
+        let one_bucket: Vec<(String, Type, Value)> = (0..10_000)
+            .map(|i| (format!("/org/example/App/k{}", i), st(), s("v")))
+            .collect();
+        let refs: Vec<_> = one_bucket
+            .iter()
+            .map(|(k, t, v)| (k.as_str(), t.clone(), v.clone()))
+            .collect();
+        let e = Engine {
+            sources: vec![Source::new(true, Some(dconf_db(&refs, &[])))],
+        };
+        let t = std::time::Instant::now();
+        let r = data_for_app(&e, "org.example.App", &[], Some("/org/example/App/"));
+        assert!(
+            r.as_ref().is_err_and(|m| m.contains("work")),
+            "{:?}",
+            r.map(|d| d.values.len())
+        );
+        assert!(t.elapsed() < std::time::Duration::from_secs(60), "{:?}", t.elapsed());
+
+        // nesting: past MAX_DEPTH levels the walk stops (it recurses), and
+        // below that each lookup's parent chain counts as work
+        let deep = format!("/org/example/App/{}k", "d/".repeat(MAX_DEPTH + 1));
+        let e = Engine {
+            sources: vec![Source::new(true, Some(dconf_db(&[(deep.as_str(), st(), s("v"))], &[])))],
+        };
+        let r = data_for_app(&e, "org.example.App", &[], Some("/org/example/App/"));
+        assert!(
+            r.as_ref().is_err_and(|m| m.contains("deeper")),
+            "{:?}",
+            r.map(|d| d.values.len())
+        );
+        let deep = format!("/org/example/App/{}k", "d/".repeat(MAX_DEPTH - 1));
+        let e = Engine {
+            sources: vec![Source::new(true, Some(dconf_db(&[(deep.as_str(), st(), s("v"))], &[])))],
+        };
+        let d = data_for_app(&e, "org.example.App", &[], Some("/org/example/App/")).unwrap();
+        assert!(d.values.ends_with("k='v'\n"), "{}", d.values);
+        // a long chain of parents with many keys at the bottom
+        let base = format!("/org/example/App/{}", "d/".repeat(200));
+        let many: Vec<(String, Type, Value)> = (0..6000).map(|i| (format!("{}k{}", base, i), st(), s("v"))).collect();
+        let refs: Vec<_> = many
+            .iter()
+            .map(|(k, t, v)| (k.as_str(), t.clone(), v.clone()))
+            .collect();
+        let e = Engine {
+            sources: vec![Source::new(true, Some(dconf_db(&refs, &[])))],
+        };
+        let r = data_for_app(&e, "org.example.App", &[], Some("/org/example/App/"));
+        assert!(
+            r.as_ref().is_err_and(|m| m.contains("work")),
+            "{:?}",
+            r.map(|d| d.values.len())
+        );
+
+        // an ordinary database stays well inside the budget
+        let e = engine();
+        data_for_app(&e, "org.example.App", &[], Some("/org/example/App/")).unwrap();
     }
 }

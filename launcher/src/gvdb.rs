@@ -10,7 +10,13 @@
 //! in normal form (gvariant.rs); a value in any other form reads as
 //! missing. Naming the items of a table (`names`) has a cost limit, since
 //! a corrupted file can chain its items so that the names grow with the
-//! square of their number.
+//! square of their number. Lookups count their work (items scanned,
+//! parents followed, bytes hashed and compared; [`Gvdb::work`]): a file
+//! that puts all its items in one bucket or nests them thousands deep
+//! makes every lookup slow, and past [`WORK_MAX`] a file's lookups find
+//! nothing, so its reader can stop.
+
+use std::cell::Cell;
 
 use crate::gvariant::{self, Type, Value};
 
@@ -19,12 +25,19 @@ const ITEM: usize = 24;
 const ROOT_PARENT: u32 = u32::MAX;
 /// Most bytes `names` builds for one table.
 pub const NAMES_MAX_BYTES: usize = 16 << 20;
+/// Most work (in [`Gvdb::work`]'s units) the lookups in one file may do;
+/// an ordinary database needs a few per lookup.
+pub const WORK_MAX: u64 = 10_000_000;
+/// Bytes hashed or compared that count as one unit of work.
+const BYTES_PER_WORK: u64 = 64;
 
 /// An open GVDB file.
 pub struct Gvdb {
     data: Vec<u8>,
     /// The values' numbers are big-endian.
     values_be: bool,
+    /// The work the lookups have done so far.
+    work: Cell<u64>,
 }
 
 /// A hash table of a file: the root table or one nested in it (`.locks`).
@@ -72,7 +85,25 @@ impl Gvdb {
         };
         // the signature is compared in the host's byte order
         let values_be = swapped != cfg!(target_endian = "big");
-        Some(Gvdb { data, values_be })
+        Some(Gvdb {
+            data,
+            values_be,
+            work: Cell::new(0),
+        })
+    }
+
+    /// The work the lookups in this file have done: items scanned,
+    /// parents followed, and bytes hashed or compared (per 64).
+    pub fn work(&self) -> u64 {
+        self.work.get()
+    }
+
+    /// Count `n` units of work; `false` once the file is past
+    /// [`WORK_MAX`].
+    fn spend(&self, n: u64) -> bool {
+        let w = self.work.get().saturating_add(n);
+        self.work.set(w);
+        w <= WORK_MAX
     }
 
     /// The root table.
@@ -147,6 +178,9 @@ impl Gvdb {
         let mut len = key.len();
         loop {
             let Some(this) = self.key(&it) else { return false };
+            if !self.spend(1 + this.len() as u64 / BYTES_PER_WORK) {
+                return false;
+            }
             if this.len() > len || &key[len - this.len()..len] != this {
                 return false;
             }
@@ -176,6 +210,9 @@ impl Gvdb {
         if t.n_buckets == 0 || t.n_items == 0 {
             return None;
         }
+        if !self.spend(1 + key.len() as u64 / BYTES_PER_WORK) {
+            return None;
+        }
         let h = hash(key);
         if !self.bloom(t, h) {
             return None;
@@ -188,6 +225,9 @@ impl Gvdb {
             u32_at(&self.data, t.buckets + (bucket as usize + 1) * 4).min(t.n_items)
         };
         while itemno < lastno {
+            if !self.spend(1) {
+                return None;
+            }
             let it = self.item(t, itemno);
             if it.hash == h && it.typ == typ {
                 let parent_ok = self.check_name(t, self.item(t, itemno), key);
