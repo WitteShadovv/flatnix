@@ -142,8 +142,9 @@ pull request (into `main` or a release branch) that run is the widest one:
 - `vm-tests`: every VM test group, against both nixpkgs branches (a pull
   request into `development` runs them against nixos-unstable only).
 
-The app matrix ([app-matrix.md](app-matrix.md)) runs weekly and is not
-part of `ci-result`. Before a release, compare its latest results with
+The app matrix ([app-matrix.md](app-matrix.md)) runs weekly against the
+locked nixpkgs and daily against nixos-unstable, and is not part of
+`ci-result`. Before a release, compare its latest locked results with
 those of the previous release; a new failure is a regression to look at
 before tagging.
 
