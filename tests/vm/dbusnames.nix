@@ -19,8 +19,10 @@
 #     D-Bus names"), with a notification daemon stub (notifyd.py) on the
 #     host: the app with the option gets one notification for a refused
 #     name, with the --own-name line, rate-limited within a launch; a
-#     host-escape name (org.kde.KWin) gets one without a line; the app
-#     without the option gets none.
+#     host-escape name (org.kde.KWin) gets one without a line; a call to a
+#     name the app cannot see gets one with the --talk-name line; with
+#     FLATNIX_LOG_DBUS set, a refusal gets none; the app without the option
+#     gets none.
 {
   flatnixModule,
   common,
@@ -247,5 +249,29 @@ in
               check("org.kde.KWin" in body, f"body {body!r}")
               check("permissions =" not in body and "--own-name" not in body, f"a line in {body!r}")
               check("4.3" in body, f"no link to the trade-off in {body!r}")
+
+          with subtest("notifyBlocked: a call to a name the app cannot see gets the --talk-name line"):
+              hidden = "org.flatnix.vmtest.Hidden"
+              res = json.loads(alice_run(f"flatnix-vmtest-traygrant call:{hidden}", "/tmp/traygrant3.err"))
+              check(res["names"].get(f"call:{hidden}") != "granted", f"replies {res['names']}")
+              notes = wait_for(lambda: notifications()[2:] or None, timeout=30)
+              machine.log(f"notifications: {notes}")
+              check(len(notes) == 1, f"want one more notification, got {notes}")
+              line = f'security.flatnix.apps."{app_id}".permissions = [ "--talk-name={hidden}" ];'
+              check(line in notes[0]["body"], f"no Nix line in {notes[0]['body']!r}")
+
+          with subtest("notifyBlocked: nothing is sent while FLATNIX_LOG_DBUS is set"):
+              alice_run(
+                  "FLATNIX_LOG_DBUS=session flatnix-vmtest-traygrant"
+                  " 'org.kde.StatusNotifierItem-other-{pid}' > /tmp/traygrant4.log",
+                  "/tmp/traygrant4.err",
+              )
+              refused = "Filtering message due to arg0 org.kde.StatusNotifierItem-other-2"
+              wait = f"until grep -qF {shlex.quote(refused)} /tmp/traygrant4.log /tmp/traygrant4.err; do sleep 1; done"
+              status, _ = machine.execute(f"timeout 30 sh -c {shlex.quote(wait)}")
+              check(status == 0, "no refused RequestName in the proxy log")
+              # the launcher would have sent it by now; give it a few seconds
+              machine.sleep(5)
+              check(len(notifications()) == 3, f"notifications with FLATNIX_LOG_DBUS: {notifications()[3:]}")
     '';
 }
