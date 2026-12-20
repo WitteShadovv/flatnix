@@ -424,3 +424,71 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   `userns_raw_socket_warning_only_for_userns_auto` covers when the
   `allowUserNamespaces` warning is printed. Not tested: the globals Wayfire
   offers, which come from the wayland.app tables.
+
+## 2.4 X11 for FHS apps: `fhs.x11`
+
+- **What.** `fhs.x11 = "declared"` lets every app in FHS mode (a
+  `buildFHSEnv` package, 7.1) that declares both Wayland and X11 keep its
+  X11 under `x11 = "wayland-preferred"`. Its profile then carries
+  `x11 = "flatpak"`, as if `apps.<name>.x11 = "flatpak"` were set for it.
+  It never adds an X11 grant the app did not declare. It does not apply
+  to apps outside FHS mode, to an app whose `apps.<name>.x11` is set (that
+  setting wins, also `"wayland-preferred"`), or when the global `x11` is
+  `"flatpak"` or `"deny"`.
+- **Why.** The X11 policy keeps an app's X11 only when the build shows that
+  it is an X11-only client (2.1). For FHS apps that proof is often
+  impossible: game launchers and similar clients download their toolkits,
+  runtimes and games at run time, and the build sees only the script that
+  starts them. Under the default such an app loses X11 and may show no
+  window on a Wayland session. The option makes the choice explicit and
+  global instead of one `apps.<name>.x11 = "flatpak"` per app.
+- **Risk.** Security: each FHS app that keeps X11 gets the input and
+  windows of every other X11 client on the same server, including every
+  app that runs on Xwayland. It can log their keystrokes, read their
+  windows and inject input. Together with the network, Landlock then
+  scopes only signals, so the host's abstract Unix sockets stay reachable
+  from that sandbox (1.2). The option widens every FHS app that declares
+  X11, not only the one you had in mind; FHS apps are the ones that run
+  code the build never saw. Breakage: none; the option only keeps grants.
+- **Default.** `"policy"`: FHS apps follow the X11 policy like every other
+  app, and the wrappers are the same as without the option. Steam still
+  needs its own `apps.steam.x11 = "flatpak"` (7.2).
+- **Who is affected.** Only configurations that set `fhs.x11 = "declared"`,
+  and in them only FHS apps that declare `wayland` and `x11` without
+  `fallback-x11`. The report marks each one with `CHECK: X11 kept
+  (fhs.x11 = declared)`, and with `CHECK: X11 + network: abstract-socket
+  scoping off` when it also has the network. The manifest's
+  `x11.action` is `kept-fhs-declared`.
+- **How to decide.** Count the FHS apps you run that declare X11 next to
+  Wayland, and ask whether each of them needs X11. With one or two (Steam
+  alone, for example), set `apps.<name>.x11 = "flatpak"` for those only.
+  With several FHS launchers that all need X11, the global option saves
+  the per-app lines, and `apps.<name>.x11 = "wayland-preferred"` takes X11
+  back from one that works on Wayland.
+- **Recommended.** Keep the default and give X11 per app:
+
+  ```nix
+  security.flatnix.apps.steam.x11 = "flatpak"; # with the rest of 7.2
+  ```
+
+  If you set the option, keep `landlock = "auto"` or `"require"` so that
+  FHS apps without X11 still have the abstract-socket scope:
+
+  ```nix
+  security.flatnix = {
+    fhs.x11 = "declared";
+    landlock = "require"; # needs Linux 6.12 or later with landlock in security.lsm
+  };
+  ```
+- **Evidence.** [Apps that need X11](../apps.md#apps-that-need-x11) and
+  [`buildFHSEnv` packages](../apps.md#buildfhsenv-packages). Checks:
+  `lib/tests/test_mkprofile.py` (`DisplayPolicyLayer`: an FHS app keeps
+  its declared X11 whatever the detection would find; the default, a
+  non-FHS package, a group of the package outside FHS mode, a per-app
+  `x11`, a global `deny` and apps that declare no `x11` are unchanged; the
+  report line); `lib-tests` (`fhs-x11-declared`, `fhs-x11-policy`,
+  `fhs-x11-declared-non-fhs`, `fhs-x11-spec`: the setting is in the
+  wrapper spec only when it is `"declared"`); `eval-option-plumbing` (the
+  default and the setting reaching an FHS package's spec). No VM test
+  starts an FHS app with the option; `vm-x11-policy` covers the profile's
+  `x11 = "flatpak"` at launch, which is what the option writes.

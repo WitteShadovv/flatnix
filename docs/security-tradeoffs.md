@@ -45,6 +45,7 @@ Each numbered section is a page of its own.
   - [2.1 X11 policy: Wayland preferred, X11 only on positive evidence](security-tradeoffs/02-display.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence)
   - [2.2 X11 over TCP](security-tradeoffs/02-display.md#22-x11-over-tcp)
   - [2.3 Wayland security context falls back to the raw socket](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)
+  - [2.4 X11 for FHS apps: `fhs.x11`](security-tradeoffs/02-display.md#24-x11-for-fhs-apps-fhsx11)
 - [3. Portals and process creation](security-tradeoffs/03-portals-and-process-creation.md#3-portals-and-process-creation)
   - [3.1 DynamicLauncher is opt-in](security-tradeoffs/03-portals-and-process-creation.md#31-dynamiclauncher-is-opt-in)
   - [3.2 Spawn: on by default, and what happens next to Flatpak](security-tradeoffs/03-portals-and-process-creation.md#32-spawn-on-by-default-and-what-happens-next-to-flatpak)
@@ -98,6 +99,7 @@ Options are under `security.flatnix`.
 | unprivileged user namespaces on the host | required; flatnix changes no host setting | a host sysctl or an AppArmor profile (Ubuntu) | [1.4](security-tradeoffs/01-kernel-surface.md#14-host-requirement-unprivileged-user-namespaces) |
 | io_uring in the sandbox | `allow` (as Flatpak) | `hardening.ioUring`, `apps.<name>.ioUring`, `cli.<name>.ioUring` | [1.5](security-tradeoffs/01-kernel-surface.md#15-io_uring-hardeningiouring) |
 | X11 next to Wayland | `wayland-preferred` | `x11`, `apps.<name>.x11` | [2.1](security-tradeoffs/02-display.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence) |
+| X11 for FHS apps that declare it | `policy` (the X11 policy decides) | `fhs.x11` | [2.4](security-tradeoffs/02-display.md#24-x11-for-fhs-apps-fhsx11) |
 | Wayland security context | `auto` (raw socket without it) | `wayland.securityContext` | [2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket) |
 | DynamicLauncher portal | off per app | `apps.<name>.dynamicLauncher` | [3.1](security-tradeoffs/03-portals-and-process-creation.md#31-dynamiclauncher-is-opt-in) |
 | Spawn for flatnix apps | on (flatnix's own portal); off next to `services.flatpak.enable` | `spawn.enable`, `spawn.interceptFlatpakPortal` | [3.2](security-tradeoffs/03-portals-and-process-creation.md#32-spawn-on-by-default-and-what-happens-next-to-flatpak) |

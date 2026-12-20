@@ -838,6 +838,22 @@ engine.
 
 ### 6.7 Steam and other FHS apps out of the box
 
+- **Status.** Partly built. The X11 rule exists as the third option
+  below: `fhs.x11 = "declared"`, off by default
+  ([2.4](security-tradeoffs/02-display.md#24-x11-for-fhs-apps-fhsx11)).
+  Under `wayland-preferred` an FHS-mode app then keeps the X11 it
+  declares; the default, non-FHS apps, per-app `x11` and a global `deny`
+  are unchanged, and Steam still needs its two per-app settings. Tested in
+  `lib/tests/test_mkprofile.py`, `lib-tests` (`fhs-x11-*`),
+  `eval-option-plumbing` and `vm-x11-policy` (an FHS app keeps X11 on a
+  Wayland session, one with `apps.<name>.x11 = "wayland-preferred"` and a
+  non-FHS app of the same shape do not). Not built: the notice for a
+  refused Spawn call, because under the default `spawn = "none"` the D-Bus
+  proxy refuses the call before flatnix sees it, so the notice needs the
+  proxy log of 6.2 and the notifications of 6.3; until then the
+  evaluation warning about multi-arch FHS environments with Spawn access
+  `none` names the missing setting. Not built either: the VM tests that
+  take the other launchers out of `excludes.json`.
 - **Problem.** Steam needs two settings that widen its sandbox,
   `spawn = "all"` and `x11 = "flatpak"`
   ([7.2](security-tradeoffs/07-fhs-mode-and-steam.md#72-steam)), and other

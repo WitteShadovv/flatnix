@@ -3579,7 +3579,15 @@ class X11Policy(unittest.TestCase):
 class DisplayPolicyLayer(unittest.TestCase):
     """build_permissions: the policy:x11 layer, per-app keys."""
 
-    def plan(self, overrides=None, options=None, kind=None, extra_args=None, client="wayland"):
+    def plan(
+        self,
+        overrides=None,
+        options=None,
+        kind=None,
+        extra_args=None,
+        client="wayland",
+        fhs_env=None,
+    ):
         from flatnix_mkprofile.wrap import Group, Plan
 
         class P(Plan):
@@ -3588,7 +3596,7 @@ class DisplayPolicyLayer(unittest.TestCase):
                 self.spec = {"profileDefaults": {"options": options or {}}}
                 self.overrides = overrides or {}
                 self.nix_overrides = {}
-                self.fhs_env = None
+                self.fhs_env = fhs_env
                 self.arch = "x86_64"
                 self.scanner = D.ExecScanner()
 
@@ -3657,6 +3665,93 @@ class DisplayPolicyLayer(unittest.TestCase):
         self.assertEqual(sorted(perms["context"]["sockets"]), ["wayland", "x11"])
         self.assertNotIn("policy:x11=wayland-preferred", layers)
         self.assertIsNone(C.x11_policy_conflict(perms["context"]["sockets"], "flatpak"))
+
+    def test_fhs_declared_keeps_x11(self):
+        """fhs.x11 = "declared" (security-tradeoffs.md 2.4): an FHS-mode app
+        that declares wayland + x11 keeps its X11 under wayland-preferred,
+        even where the detection would take it (Wayland code found, or an
+        incomplete search), without running the detection; its profile
+        carries `flatpak` so that the launcher keeps it too."""
+        wx = {"replacePermissions": True, "permissions": ["--socket=wayland", "--socket=x11"]}
+        for client in ("wayland", "none", "incomplete", "x11"):
+            g, layers, perms = self.build(
+                overrides={"fake": wx}, client=client, fhs_env={"x11": "declared"}
+            )
+            self.assertEqual(self.detected, [], client)
+            self.assertEqual(g.x11["mode"], "wayland-preferred")
+            self.assertEqual(g.x11["effective"], "flatpak")
+            self.assertEqual(g.x11["action"], "kept-fhs-declared")
+            self.assertNotIn("detection", g.x11)
+            self.assertEqual(sorted(perms["context"]["sockets"]), ["wayland", "x11"])
+            self.assertNotIn("policy:x11=wayland-preferred", layers)
+            self.assertIsNone(C.x11_policy_conflict(perms["context"]["sockets"], "flatpak"))
+
+    def test_fhs_x11_default_unchanged(self):
+        """Without fhs.x11 (the spec has no `x11` in fhsEnv, which means
+        `policy`) or with `policy`, an FHS app follows the X11 policy as
+        before: fallback-x11 unless the detection finds X11-only evidence."""
+        wx = {"replacePermissions": True, "permissions": ["--socket=wayland", "--socket=x11"]}
+        for fe in ({}, {"x11": "policy"}):
+            g, _l, perms = self.build(overrides={"fake": wx}, client="wayland", fhs_env=fe)
+            self.assertEqual(
+                (g.x11["effective"], g.x11["action"]), ("wayland-preferred", "fallback")
+            )
+            self.assertEqual(len(self.detected), 1)
+            self.assertEqual(sorted(perms["context"]["sockets"]), ["fallback-x11", "wayland"])
+            g, _l, _p = self.build(overrides={"fake": wx}, client="x11", fhs_env=fe)
+            self.assertEqual(g.x11["action"], "kept-x11-client")
+
+    def test_fhs_declared_scope(self):
+        """fhs.x11 = "declared" never widens anything else: not a non-FHS
+        package, not an app's member groups outside FHS mode, not an
+        explicit apps.<name>.x11 (also "wayland-preferred"), not a global
+        `deny`; an app that declares only Wayland gets no X11, and one that
+        declares only fallback-x11 keeps that."""
+        wx = ["--socket=wayland", "--socket=x11"]
+        declared = {"x11": "declared"}
+        # a package outside FHS mode: the setting is not in its spec
+        g, _l, perms = self.build(
+            overrides={"fake": {"replacePermissions": True, "permissions": wx}}, client="wayland"
+        )
+        self.assertEqual(g.x11["action"], "fallback")
+        # a group of the FHS package that does not run in FHS mode
+        p, g = self.plan(
+            overrides={"fake": {"replacePermissions": True, "permissions": wx}},
+            fhs_env=declared,
+        )
+        g.owners = {"/nix/store/00000000000000000000000000000000-dep-1.0"}
+        p.build_permissions(g)
+        self.assertEqual(g.x11["action"], "fallback")
+        # the per-app key wins
+        for mode, action, socks in (
+            ("wayland-preferred", "fallback", ["fallback-x11", "wayland"]),
+            ("deny", "denied", ["wayland"]),
+        ):
+            g, _l, perms = self.build(
+                overrides={"fake": {"replacePermissions": True, "permissions": wx, "x11": mode}},
+                fhs_env=declared,
+            )
+            self.assertEqual((g.x11["effective"], g.x11["action"]), (mode, action))
+            self.assertEqual(sorted(perms["context"]["sockets"]), socks)
+        # a global deny wins
+        g, _l, perms = self.build(
+            overrides={"fake": {"replacePermissions": True, "permissions": wx}},
+            options={"x11": "deny"},
+            fhs_env=declared,
+        )
+        self.assertEqual(g.x11["action"], "denied")
+        self.assertEqual(perms["context"]["sockets"], ["wayland"])
+        # never adds X11
+        for socks, action in (
+            (["--socket=wayland"], "none"),
+            (["--socket=wayland", "--socket=fallback-x11"], "none"),
+        ):
+            g, _l, perms = self.build(
+                overrides={"fake": {"replacePermissions": True, "permissions": socks}},
+                fhs_env=declared,
+            )
+            self.assertEqual(g.x11["action"], action, socks)
+            self.assertNotIn("x11", perms["context"]["sockets"])
 
     def test_unclear_loses_x11(self):
         """Fail-closed: Wayland window code found, nothing found either
@@ -3951,6 +4046,11 @@ class DisplayPolicyLayer(unittest.TestCase):
             return x11_flags({"x11": {"mode": mode, "action": action, **kw}, "landlock": "auto"})
 
         self.assertIn("CHECK: X11 app: can read input of other X11 apps", flags("kept-x11-only")[0])
+        # security-tradeoffs.md 2.4: kept by fhs.x11 = "declared"
+        line = flags("kept-fhs-declared")[0]
+        self.assertTrue(line.startswith("CHECK: X11 kept (fhs.x11 = declared): "), line)
+        self.assertIn('its profile gets x11 = "flatpak" instead of wayland-preferred', line)
+        self.assertIn('apps.<name>.x11 = "wayland-preferred"', line)
         # wayland-only.md 2.6: kept on X11-only evidence
         x = {"program": "jre/lib/libawt_xawt.so", "symbol": "XOpenDisplay"}
         w = {"found": False, "programs": ["bin/a"], "complete": True, "x11": x}

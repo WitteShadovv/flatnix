@@ -117,6 +117,13 @@ let
       true
     ]
     [
+      [
+        "fhs"
+        "x11"
+      ]
+      "policy"
+    ]
+    [
       [ "wrapServicePackages" ]
       true
     ]
@@ -310,6 +317,16 @@ let
   limitedEntry = (specFull limitedSys).overrides.swayimg;
   # an entry that sets something else does not carry them either
   otherEntry = (specFull (sysWith [ { apps.swayimg.x11 = "deny"; } ])).overrides.swayimg;
+
+  # fhs.x11 (docs/security-tradeoffs.md 2.4) reaches an FHS package's
+  # fhsEnv, and only when it is not the default (no wrapper is rebuilt)
+  fhsPlumb = pkgs.buildFHSEnv {
+    name = "flatnix-plumbing-fhs";
+    runScript = "true";
+  };
+  fhsEnvOf = sys: (sys.config.security.flatnix.wrapPackage fhsPlumb).flatnixSpec.fhsEnv;
+  fhsDefault = fhsEnvOf enabled;
+  fhsDeclared = fhsEnvOf (sysWith [ { fhs.x11 = "declared"; } ]);
 in
 {
   eval-option-plumbing =
@@ -362,5 +379,7 @@ in
     assert lib.assertMsg (
       (specFull enabled).profileDefaults.options == (specFull limitedSys).profileDefaults.options
     ) "eval-option-plumbing: per-app ephemeral or limits changed the global options";
+    assert lib.assertMsg (!(fhsDefault ? x11) && fhsDeclared.x11 or null == "declared")
+      "eval-option-plumbing: fhs.x11 does not reach fhsEnv: ${json (fhsDefault.x11 or null)} ${json (fhsDeclared.x11 or null)}";
     evalCheck "eval-option-plumbing" (json all.options);
 }

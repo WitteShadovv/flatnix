@@ -83,6 +83,7 @@ security.flatnix.apps.myapp.appId = "org.example.MyApp";
 | `permissionChanges.baseline` | `null` | A reviewed copy of `/etc/flatnix/permissions.json`. Evaluation warns when an app's Flathub permissions differ from it. |
 | `permissionChanges.baselineCheck` | `"warn"` | `warn`, or `error` (a failed assertion) for a difference from the baseline. |
 | `fhs.enable` | `true` | Sandbox `buildFHSEnv` packages in FHS mode. `false` passes them through unsandboxed. |
+| `fhs.x11` | `"policy"` | X11 for FHS-mode apps that declare Wayland and X11: `policy` (the `x11` policy decides, as for every app) or `declared` (under `wayland-preferred` they keep the X11 they declare). See [trade-off 2.4](security-tradeoffs/02-display.md#24-x11-for-fhs-apps-fhsx11). |
 
 ### Sandbox
 

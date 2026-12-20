@@ -209,7 +209,8 @@ uses neither. The `ELECTRON_DISABLE_SANDBOX`/`--no-sandbox` rule
 
 The manifest has `x11: {mode, effective, action, …}`. `action` is one of
 `none`, `fallback` (rewritten), `kept-x11-only`, `kept-x11-client` (§2.6),
-`denied` or `no-display`. `effective` is the policy the profile carries
+`kept-fhs-declared` (an FHS-mode app under `fhs.x11 = "declared"`, which
+skips §2.6; security-tradeoffs.md 2.4), `denied` or `no-display`. `effective` is the policy the profile carries
 (`options.x11`), and `detection` holds the result of §2.6 where it ran.
 `cli.py` prints:
 
