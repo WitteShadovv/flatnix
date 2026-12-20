@@ -554,6 +554,12 @@ let
     // lib.optionalAttrs ((cfg.broadGrantsCheck or "off") != "off") {
       inherit (cfg) broadGrantsCheck;
     }
+    # `flatnix permissions` (docs/configuration.md, "Where a permission
+    # comes from"): only when on, so that the default leaves every
+    # wrapper's spec as it was
+    // lib.optionalAttrs (cfg.permissionOrigins or false) {
+      permissionOrigins = true;
+    }
     // {
       # architecture.md 5.1.1: "unsandboxed" or "report-only"
       desktopComponents = cfg.desktopComponents or "unsandboxed";
@@ -810,6 +816,7 @@ let
       chromiumSandboxDefaults ? { },
       fhs ? { },
       broadGrantsCheck ? "off",
+      permissionOrigins ? false,
     }:
     let
       cfg = {
@@ -822,6 +829,7 @@ let
           tools
           fhs
           broadGrantsCheck
+          permissionOrigins
           ;
         chromiumSandbox = chromiumSandboxDefaults;
       }
@@ -867,6 +875,7 @@ let
         chromiumSandbox = args.chromiumSandboxDefaults or { };
         fhs = args.fhs or { };
         broadGrantsCheck = args.broadGrantsCheck or "off";
+        permissionOrigins = args.permissionOrigins or false;
         origin.direct = "flatnix.lib.mkProfile";
       }
       // userLauncherCfg args;

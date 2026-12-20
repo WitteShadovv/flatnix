@@ -619,6 +619,8 @@ flatnix list                                         # the flatnix apps installe
 flatnix info org.gnome.TextEditor                    # ref, package, profile path
 flatnix info org.gnome.TextEditor --show-permissions # as flatpak info --show-permissions prints them
 flatnix info org.gnome.TextEditor --file-access ~/Documents  # hidden, read-only or read-write
+flatnix permissions org.gnome.TextEditor             # each permission and where it comes from
+flatnix permissions org.gnome.TextEditor --nix       # the apps.<name>.permissions lines that change them
 flatnix report                                       # the report of the installed configuration
 flatnix check                                        # unsandboxed copies that come first for you
 flatnix doctor                                       # the host: user namespaces, portals, Landlock, ...

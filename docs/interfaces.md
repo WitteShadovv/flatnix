@@ -27,12 +27,14 @@ launcher/                         Cargo package, crate "flatnix"
   src/bin/flatpak-shim.rs
   src/inspect.rs  src/bin/flatnix.rs  `flatnix list/info/report/check`, and the shim's `flatpak list/info`
   src/doctor.rs                   `flatnix doctor`: the host checks, each against a faked host in doctor_tests.rs
+  src/permview.rs                 `flatnix permissions`: each permission's layer, the revoking finish-args, the --nix list
   src/bin/flatnix-profile-tool.rs debugging: parse-finish-args and check-profile through the Rust code
   tests/spawn_cli.rs              flatnix-spawn pass-through and refusals, run as a program
   tests/shim_cli.rs               the shim's dispatch, pass-through and refusals, run as a program
   tests/run_info_cli.rs           --show-permissions and --file-access, run as a program
   tests/flatnix_check_cli.rs      `flatnix check` with a fake store, PATH and XDG_DATA_DIRS
   tests/doctor_cli.rs             `flatnix doctor`'s arguments, output and exit status, without a session
+  tests/permissions_cli.rs        `flatnix permissions`: an indexed profile in a fake store, override files at launch
   fuzz/                           cargo-fuzz targets for the parsers (launcher/fuzz/README.md)
 lib/default.nix                   the Nix library (section 4)
 lib/wrapPackage.nix               the wrapper derivation and the eval-time rules
@@ -465,6 +467,7 @@ zypak and FHS mode add.
     , chromiumSandboxDefaults ? { }  # { browsers ? "unsandboxed-app"; electron ? "disabled"; } (6.5)
     , fhs ? { }                   # { enable ? true; }: FHS mode for buildFHSEnv packages (architecture.md 5.10)
     , broadGrantsCheck ? "off"    # "off" | "error" (5.1; security-tradeoffs.md 4.2)
+    , permissionOrigins ? false   # record each layer's grants in the profile (security-tradeoffs.md 4.13)
     }: <derivation>;
 
   # What the modules use: a single-argument function suitable for `apply = map (mkWrapFn cfg)`.
@@ -558,6 +561,7 @@ reads:
     policy = "strict"; force = false; appIdOverride = null; useBuiltinExcludes = true; exclude = [ ];
     desktopComponents = "unsandboxed";   # or "report-only" (architecture.md 5.1.1)
     broadGrantsCheck = "error";          # only when not "off" (security-tradeoffs.md 4.2)
+    permissionOrigins = true;            # only when on: match.layerGrants (security-tradeoffs.md 4.13)
     overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough;
                                          spawn; chromiumSandbox; hostTheming; x11; landlock; ioUring; dynamicLauncher; allowUserNamespaces;
                                          acknowledgedBroadGrants; ephemeral; limits; /* these three only when set */ }; };
@@ -651,6 +655,7 @@ Spawn and Chromium sandboxing are in §6.5.
 | `useBuiltinExcludes` | bool | `true` | apply `lib/data/excludes.json` |
 | `warnBroadGrants` | bool | `false` | one informational warning listing wrapped packages whose eval-time app ID (`apps.<pname>.appId` or a `byPname` alias) has a broad Flathub filesystem grant that no override revokes or `acknowledgedBroadGrants` lists: `home`, `host`, `host-os`, `host-root`, or the whole `xdg-config`, `xdg-data` or `~/.local` |
 | `broadGrantsCheck` | enum `"off"` `"error"` | `"off"` | `"error"`: the builder fails for a broad Flathub filesystem grant that survives the overrides and that no `apps.*.acknowledgedBroadGrants` of the group lists, after build-time app ID resolution; passthrough groups are not checked (security-tradeoffs.md 4.2) |
+| `permissionOrigins` | bool | `false` | record in each profile what every permission layer set (`match.layerGrants`), for `flatnix permissions`; informational, the launcher never reads it; changing it rebuilds every wrapper (security-tradeoffs.md 4.13) |
 | `databaseMaxAgeDays` | nullOr positive int | `90` | warn when the Flathub database is more than this many days older than the nixpkgs date (`lib.trivial.versionSuffix`; in an impure evaluation, the current time when later); `null` turns it off (updates.md §1) |
 | `permissionChanges.onActivation` | bool | `true` | print the permission changes against the running generation on activation (updates.md §2.2) |
 | `permissionChanges.baseline` | nullOr path | `null` | a permission manifest; evaluation compares its `flathub` sections with the current database (updates.md §2.3) |

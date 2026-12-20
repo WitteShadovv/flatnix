@@ -4072,6 +4072,81 @@ class DisplayPolicyLayer(unittest.TestCase):
             self.assertTrue(lines[0].startswith("CHECK: X11 withheld, but landlock = off"), mode)
 
 
+class PermissionOrigins(unittest.TestCase):
+    """build_permissions records what each layer itself set (g.layer_grants),
+    which the profile carries as match.layerGrants only with
+    permissionOrigins (`flatnix permissions`, docs/configuration.md)."""
+
+    class DB:
+        arch = "x86_64"
+
+        def entry(self, app_id):
+            return {
+                "context": {"filesystems": ["home", "xdg-download"], "sockets": ["wayland", "x11"]}
+            }
+
+    def build(self, overrides=None, matched=True):
+        p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
+        p.db = self.DB()
+        p.nix_overrides = {"org.example.Fake": ["--env=FAKE_PORTAL=1"]}
+        g.res = {"matched": matched, "method": "metainfo", "eolRebasedFrom": None}
+        _source, layers, perms, _env, _ctx = p.build_permissions(g)
+        return g, layers, perms
+
+    def test_layers_in_order(self):
+        user = ["--nofilesystem=home", "--filesystem=xdg-pictures:ro"]
+        g, layers, perms = self.build({"fake": {"permissions": user, "environment": {"FOO": "1"}}})
+        names = [r["layer"] for r in g.layer_grants]
+        self.assertEqual(
+            names,
+            [
+                "flathub:org.example.Fake",
+                "nix-overrides:org.example.Fake",
+                "module:apps.fake",
+                "policy:x11=wayland-preferred",
+            ],
+        )
+        # every applied layer that sets something is recorded
+        self.assertEqual([n for n in layers if n in names], names)
+        flathub, nixov, mine, x11 = g.layer_grants
+        self.assertEqual(flathub["permissions"]["context"]["filesystems"], ["home", "xdg-download"])
+        self.assertEqual(sorted(flathub["permissions"]["context"]["sockets"]), ["wayland", "x11"])
+        self.assertEqual(nixov["permissions"]["environment"], {"FAKE_PORTAL": "1"})
+        self.assertNotIn("args", flathub)
+        # the user's entry as written, and what it set
+        self.assertEqual(mine["args"], user)
+        self.assertEqual(mine["option"], "apps.fake.permissions")
+        self.assertEqual(
+            mine["permissions"]["context"]["filesystems"], ["!home", "xdg-pictures:ro"]
+        )
+        self.assertEqual(mine["permissions"]["environment"], {"FOO": "1"})
+        # the X11 policy: only what it added, not the wayland it kept
+        self.assertEqual(x11["permissions"]["context"]["sockets"], ["fallback-x11"])
+        # the effective profile is unchanged by the recording
+        self.assertEqual(sorted(perms["context"]["sockets"]), ["fallback-x11", "wayland"])
+
+    def test_strict_base(self):
+        g, _layers, _perms = self.build(matched=False)
+        self.assertEqual(g.layer_grants[0]["layer"], "strict")
+        self.assertEqual(
+            g.layer_grants[0]["permissions"],
+            C.strict_context().profile_permissions(),
+        )
+
+    def test_records_fit_the_profile_schema(self):
+        # a closed object, as the launcher's deny_unknown_fields
+        with open(SCHEMA) as f:
+            schema = json.load(f)
+        item = schema["$defs"]["match"]["properties"]["layerGrants"]["items"]
+        self.assertIs(item.get("additionalProperties"), False)
+        perm_keys = set(schema["$defs"]["permissions"]["required"])
+        g, _layers, _perms = self.build({"fake": {"permissions": ["--share=network"]}})
+        for r in g.layer_grants:
+            self.assertLessEqual(set(r), set(item["properties"]), r["layer"])
+            self.assertLessEqual(set(item["required"]), set(r), r["layer"])
+            self.assertEqual(set(r["permissions"]), perm_keys, r["layer"])
+
+
 class UserHomeGrants(unittest.TestCase):
     """build_permissions: the writable home grants that apps.<name> entries
     add are listed (userHomeGrants) and the report marks them CHECK

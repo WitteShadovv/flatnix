@@ -972,6 +972,26 @@ engine.
 
 ### 6.11 Permissions viewer that writes Nix
 
+- **Built (command line).** `flatnix permissions <appId>` lists an app's
+  effective permissions as finish-args, each with the layer it comes
+  from (Flathub entry, strict or empty base, curated overrides, generated
+  layers such as the X11 policy, `apps.<name>` entries, an override file
+  read at launch), and the grants an override file takes away at launch.
+  `--nix` prints the `apps.<name>.permissions` list: the current entries
+  and, commented out, the finish-arg that revokes each other grant. It
+  only prints. The sources come from `match.layerGrants`, which the
+  builder writes into each profile only with
+  `security.flatnix.permissionOrigins = true` (off by default; without
+  it, only apps with a single layer have a known source). See
+  [configuration.md](configuration.md#where-a-permission-comes-from) and
+  [security-tradeoffs.md 4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-the-permissions-viewer-prints-nix-it-changes-nothing).
+- **Remaining.** The interactive terminal UI over every app of the
+  indexes and a GUI (design only); writing runtime override files
+  (not built: it would have to refuse host-escape grants and run outside
+  every sandbox); sources for CLI sandboxes (their builder does not
+  record layers yet); a VM test that applies a printed snippet,
+  rebuilds and compares `--show-permissions` before and after (the unit
+  test `snippet_applies` checks this on the merged context).
 - **Problem.** Flatseal cannot list flatnix apps, and its grants are
   ignored ([Interoperating with Flatpak tooling](#interoperating-with-flatpak-tooling)).
   Reading `--show-permissions` output is not a substitute for a view of

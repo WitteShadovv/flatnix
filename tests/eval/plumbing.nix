@@ -143,6 +143,10 @@ let
       "off"
     ]
     [
+      [ "permissionOrigins" ]
+      false
+    ]
+    [
       [ "exclude" ]
       [ ]
     ]
@@ -310,6 +314,9 @@ let
   limitedEntry = (specFull limitedSys).overrides.swayimg;
   # an entry that sets something else does not carry them either
   otherEntry = (specFull (sysWith [ { apps.swayimg.x11 = "deny"; } ])).overrides.swayimg;
+  # permissionOrigins (docs/configuration.md, "Where a permission comes
+  # from"): absent from the spec by default (no wrapper is rebuilt)
+  originsSpec = specFull (sysWith [ { permissionOrigins = true; } ]);
 in
 {
   eval-option-plumbing =
@@ -362,5 +369,8 @@ in
     assert lib.assertMsg (
       (specFull enabled).profileDefaults.options == (specFull limitedSys).profileDefaults.options
     ) "eval-option-plumbing: per-app ephemeral or limits changed the global options";
+    assert lib.assertMsg (
+      !((specFull enabled) ? permissionOrigins) && originsSpec.permissionOrigins or null == true
+    ) "eval-option-plumbing: permissionOrigins is in the default spec or does not reach it";
     evalCheck "eval-option-plumbing" (json all.options);
 }

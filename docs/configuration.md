@@ -78,6 +78,7 @@ security.flatnix.apps.myapp.appId = "org.example.MyApp";
 | `userLaunchers` | `[ ]` | Launcher packages your configuration wrote, trusted like the configuration. Home Manager's `xdg.desktopEntries` are recognised without this. |
 | `warnBroadGrants` | `false` | One informational warning that lists the apps that keep a broad Flathub filesystem grant, such as `home`, `host` or the whole `xdg-config`. |
 | `broadGrantsCheck` | `"off"` | `"error"` fails the build of every app that keeps a broad Flathub filesystem grant you have not acknowledged. See [Narrowing broad grants](#narrowing-broad-grants). |
+| `permissionOrigins` | `false` | Record in each profile what every permission layer set, so that `flatnix permissions <appId>` shows where each permission comes from. Changes no permission. See [Where a permission comes from](#where-a-permission-comes-from). |
 | `databaseMaxAgeDays` | `90` | Warn when the Flathub database is this many days older than the nixpkgs you build with. Needs impure evaluation (the current time). `null` turns it off. See [Updates](updates.md). |
 | `permissionChanges.onActivation` | `true` | Print the sandboxes a new generation widens, narrows, adds or removes when it is activated. |
 | `permissionChanges.baseline` | `null` | A reviewed copy of `/etc/flatnix/permissions.json`. Evaluation warns when an app's Flathub permissions differ from it. |
@@ -420,6 +421,80 @@ see the next. `system.build.flatnixReport` (Home Manager:
 message and keeps the package's apps with their `NOTE` and `CHECK` lines,
 so one report build lists every failing package. See
 [security-tradeoffs.md 4.2](security-tradeoffs/04-identity-permissions-and-data.md#42-flathubs-broad-grants-and-warnbroadgrants).
+
+### Where a permission comes from
+
+`flatnix permissions <appId>` lists an app's permissions as finish-args,
+one per line, each with where it comes from:
+
+```console
+$ flatnix permissions org.gnome.TextEditor
+org.gnome.TextEditor (gnome-text-editor-51.0)
+layers: flathub:org.gnome.TextEditor, module:apps.gnome-text-editor, policy:x11=wayland-preferred
+
+  --share=ipc                               Flathub
+  --socket=fallback-x11                     flatnix X11 policy (wayland-preferred)
+  --socket=wayland                          Flathub
+  --device=dri                              Flathub
+  --filesystem=xdg-run/gvfsd                Flathub
+  --nofilesystem=host                       your config (apps.gnome-text-editor)
+  --filesystem=xdg-run/gvfs                 Flathub
+  --filesystem=xdg-documents                your config (apps.gnome-text-editor)
+  --talk-name=org.freedesktop.FileManager1  Flathub
+  --talk-name=org.gtk.vfs.*                 Flathub
+```
+
+The sources are the app's Flathub entry, flatnix's strict base (apps
+without a Flathub entry), the curated overrides in
+`lib/data/nix-overrides.json` (`flatnix overrides`), layers flatnix
+generates (the X11 policy, the Electron and Chromium settings, the FHS
+mode), your `apps.<name>` entries, and an override file read at launch
+([`flatpak override` and Flatseal files](#flatpak-override-and-flatseal-files)).
+A permission that several layers set is shown with the last one, which is
+the one that decides it. The list is what a launch applies: grants that
+an override file takes away are listed below it.
+
+`--nix` prints the list to paste into your configuration:
+
+```console
+$ flatnix permissions org.gnome.TextEditor --nix
+# flatnix permissions org.gnome.TextEditor --nix
+# Paste into your configuration and rebuild. A line that is commented out
+# revokes a grant the app has now: uncomment the ones you do not want.
+security.flatnix.apps.gnome-text-editor.permissions = [
+  "--nofilesystem=host"
+  "--filesystem=xdg-documents"
+  # from flatnix X11 policy (wayland-preferred)
+  # "--nosocket=x11"
+  # from Flathub
+  # "--unshare=ipc"
+  # "--nosocket=wayland"
+  ...
+];
+```
+
+Your current entries come first, then, commented out, the line that
+revokes each other grant. Uncomment the lines you want, add the
+directories the app needs, replace the option in your configuration and
+rebuild. The command only prints: it changes no file and no permission.
+Grants that no finish-arg takes back (`--persist`, `extraBinds`, a
+restriction) have no line.
+
+Where each permission comes from is recorded at build time, and only
+with
+
+```nix
+security.flatnix.permissionOrigins = true;
+```
+
+The record is part of each app's profile; the launcher never reads it.
+Turning the option on or off rebuilds every wrapper. Without it,
+`flatnix permissions` still lists the permissions and their revoking
+lines; an app with a single layer (its Flathub entry, or the strict base,
+and nothing else) is still shown with that source, the others with `?`,
+and `--nix` cannot show your current entries, so keep them when you paste.
+See
+[security-tradeoffs.md 4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-the-permissions-viewer-prints-nix-it-changes-nothing).
 
 ### Ephemeral runs
 

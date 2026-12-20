@@ -64,6 +64,7 @@ Each numbered section is a page of its own.
   - [4.10 Apps that Flathub rebased: the package's ID wins](security-tradeoffs/04-identity-permissions-and-data.md#410-apps-that-flathub-rebased-the-packages-id-wins)
   - [4.11 A Flathub ID the package ships: what corroborates it](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)
   - [4.12 Ephemeral runs keep portal documents and grants](security-tradeoffs/04-identity-permissions-and-data.md#412-ephemeral-runs-keep-portal-documents-and-grants)
+  - [4.13 The permissions viewer prints Nix, it changes nothing](security-tradeoffs/04-identity-permissions-and-data.md#413-the-permissions-viewer-prints-nix-it-changes-nothing)
 - [5. What stays unsandboxed](security-tradeoffs/05-what-stays-unsandboxed.md#5-what-stays-unsandboxed)
   - [5.1 Desktop components, detected by package-controlled signals](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals)
   - [5.2 System components](security-tradeoffs/05-what-stays-unsandboxed.md#52-system-components)

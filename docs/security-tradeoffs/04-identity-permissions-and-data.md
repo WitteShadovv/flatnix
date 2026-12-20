@@ -794,3 +794,59 @@ the fields of each entry.
   `vm-process` ("an ephemeral run leaves nothing behind": nothing under
   `~/.var/app/<appId>` or in the instance directory after exit, the mode
   refusals). The document portal is not exercised in an ephemeral run.
+
+## 4.13 The permissions viewer prints Nix, it changes nothing
+
+- **What.** `flatnix permissions <appId>` lists an app's effective
+  permissions with the layer each one comes from, and `--nix` prints the
+  `apps.<name>.permissions` list that would change them: the user's
+  current entries and, commented out, the finish-arg that revokes each
+  other grant. Where each permission comes from is recorded at build time
+  in the profile (`match.layerGrants`) only with
+  `security.flatnix.permissionOrigins = true`.
+- **Why.** Flatseal cannot list flatnix apps, and the grants it writes are
+  ignored ([4.6](#46-flatpak-override-files-restrictions-only-fail-closed)).
+  The keyfile that `flatnix info --show-permissions` prints says what an
+  app may do but not why, so narrowing an app meant reading the Flathub
+  database, the curated overrides and one's own configuration side by
+  side.
+- **Risk.** The command reads and prints; it writes no file and changes no
+  permission, so it cannot widen a sandbox. Every change goes through the
+  configuration and a rebuild, which the user makes. The snippet only
+  offers revoking lines: it never suggests a grant. What it prints comes
+  from the profile and the override files, which an app can influence
+  only as far as it already can (an app whose permissions reach the
+  override directory is flagged in the report,
+  [4.7](#47-runtimeoverrides-experimental)); the values are printed with
+  control characters escaped, and in the snippet as Nix strings in which
+  `${` is escaped, so a pasted line interpolates nothing. The record of
+  the layers is informational: the launcher never applies it, and a
+  record that is missing or cannot be read only makes the sources
+  unknown. Attribution is to the last layer that set a permission as it
+  is; a permission no layer set as it is (a build-time adjustment) is
+  shown as such. The record makes each profile larger by roughly the size
+  of its permissions once per layer.
+- **Default.** The command is installed with the other `flatnix`
+  commands and runs only when called. `permissionOrigins` is off: the
+  profiles are unchanged, and the command shows the sources only of apps
+  with a single layer.
+- **Who is affected.** Users who run the command; with the option on,
+  every wrapper is rebuilt once.
+- **How to decide.** Turn `permissionOrigins` on when you narrow apps and
+  want to see which grants are Flathub's, flatnix's or your own. Leave it
+  off to keep the profiles as small as before.
+- **Recommended.** Off by default; on while you review your apps'
+  permissions. A later version may let the viewer write runtime override
+  files ([4.7](#47-runtimeoverrides-experimental)); it would then have to
+  refuse host-escape grants as the override loader does and run outside
+  every sandbox. This version does not.
+- **Evidence.** [Where a permission comes from](../configuration.md#where-a-permission-comes-from);
+  `launcher/src/permview.rs` and its unit tests in
+  `launcher/src/permview_tests.rs` (`snippet_applies`: every revoking line,
+  applied after the profile, takes away exactly its grant;
+  `hostile_values_stay_inert`), `launcher/tests/permissions_cli.rs` (the
+  command against a fake store and throwaway home, with an override file),
+  the builder's record in `lib/mkprofile/flatnix_mkprofile/wrap.py`
+  (`build_permissions`) with `PermissionOrigins` in
+  `lib/tests/test_mkprofile.py`, and `eval-option-plumbing` (absent from
+  every wrapper's spec by default).

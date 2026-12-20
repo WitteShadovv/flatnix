@@ -57,6 +57,7 @@ Rules that hold for every profile:
 | `desktopFiles` | the desktop files that share the profile, primary first |
 | `alias` | the name of the generated `<appId>.desktop`, or null |
 | `layers` | the permission layers in the order they were applied, for example `flathub:<id>`, `strict`, `nix-overrides:<id>`, generated layers such as `nix-fhs:multiarch` and `nix-userns:pipewire` (apps with `allowUserNamespaces`: the PipeWire sockets withheld, [apps.md](apps.md#the-pipewire-socket-is-withheld)), `module:apps.<name>` |
+| `layerGrants` | only with `permissionOrigins` ([configuration.md](configuration.md#where-a-permission-comes-from)): one entry per layer that set something, in order, each with `layer` (a `layers` name), `permissions` (what the layer itself set, in the form of the profile's `permissions`) and, for `module:apps.<name>` layers, `option` (the option that set it) and `args` (its `permissions` as written). Informational: `flatnix permissions` attributes each effective permission to the last layer that set it; the launcher never applies it |
 | `dropped` | everything the filters removed, as `{kind, value, reason}`; the entry of a dropped bus-name wildcard adds `kept`, the tray names it covered that stay granted, as `name=policy` |
 
 The builder never produces the method `heuristic`; the value is reserved.

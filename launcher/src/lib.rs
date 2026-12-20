@@ -11,6 +11,7 @@ pub mod inspect;
 pub mod keyfile;
 pub mod overrides;
 pub mod permdiff;
+pub mod permview;
 pub mod profile;
 pub mod run;
 pub mod shim;

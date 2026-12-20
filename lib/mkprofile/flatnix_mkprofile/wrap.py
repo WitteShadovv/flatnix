@@ -2821,6 +2821,15 @@ class Plan:
         # (layer, its own multiarch setting): who turned the multiarch
         # seccomp filter on, for the report (multiarch_granted_by)
         multiarch = []
+        # what each layer itself set (permissionOrigins: the profile's
+        # match.layerGrants, read by `flatnix permissions`)
+        g.layer_grants = []
+
+        def record(name, layer_ctx, **extra):
+            g.layer_grants.append(
+                {"layer": name, "permissions": layer_ctx.profile_permissions(), **extra}
+            )
+
         if replace:
             ctx = Context()
             source, layers = "empty", ["empty"]
@@ -2835,6 +2844,7 @@ class Plan:
         else:
             ctx = strict_context()
             source, layers = "strict", ["strict"]
+        record(layers[0], ctx)
         if g.res["matched"]:
             entry = entry_for_arch(self.db.entry(g.app_id), self.db.arch)
             dconf = {k: v for k, v in (entry.get("dconf") or {}).items() if isinstance(v, str)}
@@ -2846,18 +2856,22 @@ class Plan:
             except ContextError as e:
                 raise BuildError(f"lib/data/nix-overrides.json[{g.app_id}]: {e}") from e
             layers.append("nix-overrides:" + g.app_id)
+            record(layers[-1], layer)
             multiarch.append(("nix-overrides:" + g.app_id, multiarch_layer(layer)))
         for v in (g.res or {}).get("ownIdVariants") or []:
             # the package's own ID in another case (appid.own_id_variants):
             # part of the app's identity, like the implicit --own=<appId>.*
-            ctx.merge(parse_finish_args([f"--own-name={v}.*"]))
+            layer = parse_finish_args([f"--own-name={v}.*"])
+            ctx.merge(layer)
             layers.append("nix-own-id:" + v)
+            record(layers[-1], layer)
         if self.is_fhs_group(g) and self.fhs_env.get("multiArch"):
             # i386 programs of the FHS root (and its 32-bit ldconfig) need
             # the multiarch seccomp filter (seccomp/README.md)
             layer = parse_finish_args(FHS_MULTIARCH_ARGS)
             ctx.merge(layer)
             layers.append(FHS_MULTIARCH_LAYER)
+            record(layers[-1], layer)
             multiarch.append((FHS_MULTIARCH_LAYER, multiarch_layer(layer)))
         g.extra_args = []
         g.wrapper = []
@@ -2866,12 +2880,17 @@ class Plan:
             # docs/spawn.md 6.2: zypak in front of the group's own programs;
             # no ELECTRON_DISABLE_SANDBOX / --no-sandbox
             g.wrapper = [self.zypak()["launch"]]
+            layer = Context()
             if helper and helper != ZYPAK_DEFAULT_HELPER and HELPER_NAME_RE.match(helper):
-                ctx.merge(parse_finish_args([f"--env=ZYPAK_SANDBOX_FILENAME={helper}"]))
+                layer = parse_finish_args([f"--env=ZYPAK_SANDBOX_FILENAME={helper}"])
+                ctx.merge(layer)
             layers.append("nix-zypak:" + why)
+            record(layers[-1], layer)
         elif kind == "electron":
-            ctx.merge(parse_finish_args(ELECTRON_NO_SANDBOX_ARGS))
+            layer = parse_finish_args(ELECTRON_NO_SANDBOX_ARGS)
+            ctx.merge(layer)
             layers.append("nix-electron:" + why)
+            record(layers[-1], layer)
         elif kind == "chromium":
             g.extra_args = list(CHROMIUM_NO_SANDBOX_ARGS)
             layers.append("nix-chromium:" + why)
@@ -2887,8 +2906,10 @@ class Plan:
                 if m != MODE_NONE and USERNS_PIPEWIRE_SOCKET_RE.fullmatch(fs)
             )
             if withheld:
-                ctx.merge(parse_finish_args(["--nofilesystem=" + fs for fs in withheld]))
+                layer = parse_finish_args(["--nofilesystem=" + fs for fs in withheld])
+                ctx.merge(layer)
                 layers.append(USERNS_PIPEWIRE_LAYER)
+                record(layers[-1], layer)
         extra_binds = []
         passthrough_env = []
         # writable home grants the apps.<name> entries add: filesystem ->
@@ -2902,6 +2923,8 @@ class Plan:
         for key, ent in entries:
             perms = ent.get("permissions") or []
             env = ent.get("environment") or {}
+            binds_before = len(extra_binds)
+            user_layer = None
             if perms or env:
                 for a in perms:
                     try:
@@ -2922,6 +2945,7 @@ class Plan:
                 except ContextError as e:
                     raise BuildError(f"{self.option_name(key)} ({self.pkg['name']}): {e}") from e
                 layers.append("module:apps." + key)
+                user_layer = layer
                 multiarch.append((self.option_name(key, "permissions"), multiarch_layer(layer)))
                 for fs in writable_home_grants(layer):
                     user_home.setdefault(fs, self.option_name(key, "permissions"))
@@ -2945,9 +2969,32 @@ class Plan:
                     )
                 if n not in passthrough_env:
                     passthrough_env.append(n)
+            if user_layer is not None or len(extra_binds) > binds_before:
+                # the entry as written (`args`: its `permissions`), so that
+                # `flatnix permissions --nix` can repeat it
+                rec = (user_layer or Context()).profile_permissions(
+                    extra_binds=extra_binds[binds_before:]
+                )
+                g.layer_grants.append(
+                    {
+                        "layer": "module:apps." + key,
+                        "option": self.option_name(key, "permissions"),
+                        "args": list(perms),
+                        "permissions": rec,
+                    }
+                )
         # X11 policy: last layer, over the user's (the profile, the report
         # and /.flatpak-info all come from this context)
+        sockets_before = set(ctx.sockets.profile_list())
         self.apply_display_policy(g, ctx, entries, layers)
+        if layers[-1].startswith("policy:x11="):
+            # only what the policy added (fallback-x11): the grants it kept
+            # stay with the layers that set them
+            layer = Context()
+            for s in ctx.sockets.profile_list():
+                if s not in sockets_before:
+                    layer.sockets.from_strv([s])
+            record(layers[-1], layer)
         # report only: 32-bit programs that seccomp kills without multiarch
         g.compat_programs = self.compat_programs(g, ctx)
         # post-merge sanity (DB refusals were dropped, overrides refused at parse)
@@ -3698,6 +3745,10 @@ class Plan:
             match["desktopFiles"] = [it.desktop_id for it in g.desktops]
             match["alias"] = g.alias
             match["layers"] = layers
+            if spec.get("permissionOrigins"):
+                # opt-in (docs/configuration.md, "Where a permission comes
+                # from"): absent, the profile stays as it was
+                match["layerGrants"] = g.layer_grants
             match["dropped"] = g.dropped  # filled further below (services/units/propagated)
 
             opts = dict(defaults.get("options") or {})
