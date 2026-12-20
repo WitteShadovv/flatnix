@@ -476,7 +476,7 @@ in
                   break
               if t0 + 30 < time.time() and alice("systemctl --user is-active vmtest-steam || true").strip() != "active":
                   break
-              time.sleep(1)
+              time.sleep(1)  # sleep-ok: the poll interval of the process scan
           machine.log("Steam processes seen:\n" + json.dumps(seen, indent=1)[:8000])
           machine.log(sh("ls -la " + DATA + "/data/Steam 2>&1 | head -40 || true"))
           machine.log(sh("grep -v -E 'os-release|Gdk-WARN|Gtk-WARN' " + DATA + "/data/Steam/logs/console-linux.txt 2>&1 | tail -n 200 || true"))
