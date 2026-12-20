@@ -215,15 +215,29 @@ depend on which app it is.
 | The program is a script whose `#!` interpreter is outside the store (other than `/bin/sh` and `/usr/bin/env`) | The interpreter does not exist in the sandbox | `patchShebangs`, or FHS mode |
 | Status 127 | A program the app runs was not found: the shell's "command not found", or a missing loader | Add the program's package to the app's dependencies; in FHS mode, to the root's `targetPkgs` |
 | Status 126 | A program the app runs could not be executed | Check that it is executable and built for this machine |
-| Another non-zero status, no X11 display in the sandbox, X11 policy other than `flatpak` | If the app printed "cannot open display", it needs X11 | `apps.<name>.x11 = "flatpak"` ([Apps that need X11](apps.md#apps-that-need-x11)) |
-| Another non-zero status, neither Wayland nor X11 in the sandbox | The launch environment had no display | Start the app from a graphical session (`WAYLAND_DISPLAY` or `DISPLAY` set) |
+| Another non-zero status, no X11 display in the sandbox, and the X11 policy (`wayland-preferred`) turned the app's X11 grant into `fallback-x11` | If the app printed "cannot open display", it needs X11 | `apps.<name>.x11 = "flatpak"` ([Apps that need X11](apps.md#apps-that-need-x11)) |
+| Another non-zero status, neither Wayland nor X11 in the sandbox, and none in the launch environment | The launch environment had no display | Start the app from a graphical session (`WAYLAND_DISPLAY` or `DISPLAY` set) |
+| Another non-zero status, neither Wayland nor X11 in the sandbox, but a display in the launch environment | If it is a graphical app, its grants gave it no display in this session | Check its socket grants in the report |
 
 Other failures get no guess, only the log. A status the app chose itself
 can match a row by accident, so take the line as a hint, not a diagnosis.
-CLI sandboxes report only crash signals: a non-zero status of a terminal
-tool is normal. Nothing is said when you stopped the app (^C, `kill`), when
-it ran longer than 10 seconds, or for commands that Spawn starts inside an
-app's sandbox.
+This holds for CLI sandboxes too: a tool that passes on a child's status
+of 129 or more (such as 139) is read as a crash. CLI sandboxes otherwise
+report only crash signals: a non-zero status of a terminal tool is normal.
+An app whose X11 grant you removed with `x11 = "deny"`, or that never asked
+for X11, gets no X11 hint.
+
+Nothing is said when the app ran longer than 10 seconds, for commands
+that Spawn starts inside an app's sandbox, or when the launcher passed a
+stop signal on to it (`kill` of the launcher). A ^C typed in the terminal
+goes to the app directly: an app that dies of it stays quiet, but one that
+catches it and exits with a non-zero status within 10 seconds is reported
+like any other failure.
+
+The checks read the first bytes of the command the profile starts. When
+that command is a wrapper script in the store, they look at the wrapper,
+not at the program it runs, so a prebuilt program behind such a wrapper
+is not recognised.
 
 ### The launcher log of a failed start
 

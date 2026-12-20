@@ -357,12 +357,12 @@ in
               check(": debug: [" in text and "seccomp filter" in text, f"no debug lines in the log:\n{text}")
               check(": debug: [" not in err, f"debug lines on stderr without FLATNIX_DEBUG:\n{err}")
               # a start that works prints nothing and leaves the log alone
-              before = sh(f"stat -c %Y.%s {flog}")
+              before = sh(f"stat -c %i.%Y.%s {flog}")
               st, out = machine.execute(as_alice(f"{NOMULTI} true 2>/tmp/nomulti-ok.err"))
               check(st == 0, f"64-bit start: exit {st}")
               ok_err = sh("cat /tmp/nomulti-ok.err")
               check("Likely cause" not in ok_err and "launcher log" not in ok_err, f"advice after a good start:\n{ok_err}")
-              check(sh(f"stat -c %Y.%s {flog}") == before, "a good start rewrote the log")
+              check(sh(f"stat -c %i.%Y.%s {flog}") == before, "a good start rewrote the log")
               # the sandbox cannot see the log directory
               st, _ = machine.execute(as_alice(f"{NOMULTI} sh -c 'test ! -e /run/user/{uid}/.flatnix'"))
               check(st == 0, "the sandbox sees $XDG_RUNTIME_DIR/.flatnix")

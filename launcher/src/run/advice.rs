@@ -12,7 +12,8 @@
 //!   32-bit system calls without the multiarch filter), the shell's
 //!   "command not found" and "cannot execute" statuses, a prebuilt program
 //!   whose loader or `#!` interpreter the sandbox does not have, or no X11
-//!   display in a sandbox whose X11 policy may have removed it. Nothing
+//!   display in a sandbox whose X11 policy turned the X11 grant into
+//!   fallback-x11. Nothing
 //!   here knows any app: only the exit status, the profile's own grants
 //!   and the command's file header are read;
 //! * writes the launcher's messages of that start, debug lines included,
@@ -111,6 +112,12 @@ pub struct Facts {
     pub wayland: bool,
     /// The profile's X11 policy (`flatpak`, `wayland-preferred`, `deny`).
     pub x11_policy: String,
+    /// The app holds an unconditional `fallback-x11` grant after the X11
+    /// policy: it asked for X11 and gets it only without Wayland.
+    pub fallback_x11: bool,
+    /// The launch environment names a display (`WAYLAND_DISPLAY`,
+    /// `WAYLAND_SOCKET` or `DISPLAY`).
+    pub host_display: bool,
     /// The program the sandbox runs (host path, in the store).
     pub command: String,
 }
@@ -321,12 +328,24 @@ pub fn classify(end: End, f: &Facts, program: &Program) -> Option<Advice> {
         return None;
     }
     if !f.x11 && !f.wayland {
+        if !f.host_display {
+            return a(
+                "the sandbox had no display: no Wayland socket and no X11 display".into(),
+                "start the app from a graphical session (WAYLAND_DISPLAY or DISPLAY set)".into(),
+            );
+        }
         return a(
-            "the sandbox had no display: no Wayland socket and no X11 display".into(),
-            "start the app from a graphical session (WAYLAND_DISPLAY or DISPLAY set)".into(),
+            format!(
+                "if it is a graphical app, it had no display: its grants (wayland, x11, fallback-x11) \
+                 gave it none in this session (X11 policy: {})",
+                f.x11_policy
+            ),
+            "check its socket grants in `flatnix report` (docs/apps.md, \"Apps that need X11\")".into(),
         );
     }
-    if !f.x11 && f.x11_policy != "flatpak" {
+    // only when the policy turned the app's X11 grant into fallback-x11:
+    // a Wayland-only app lost nothing, and `deny` is the user's choice
+    if !f.x11 && f.fallback_x11 && f.x11_policy != "flatpak" {
         return a(
             format!(
                 "if it printed \"cannot open display\", it needs X11, which the X11 policy ({}) does \
@@ -427,6 +446,7 @@ mod tests {
             app_id: "org.example.App".into(),
             real_rt: "/run/user/1000".into(),
             wayland: true,
+            host_display: true,
             x11_policy: "wayland-preferred".into(),
             command: "/nix/store/00000000000000000000000000000000-app/bin/app".into(),
             ..Facts::default()
@@ -604,25 +624,32 @@ mod tests {
 
     #[test]
     fn display_hints() {
-        // X11 policy took X11 away: the per-app x11 option
-        let a = classify(End::Exited(1), &facts(), &Program::Other).unwrap();
+        // X11 policy turned the app's X11 grant into fallback-x11: the
+        // per-app x11 option
+        let x = Facts {
+            fallback_x11: true,
+            ..facts()
+        };
+        let a = classify(End::Exited(1), &x, &Program::Other).unwrap();
         assert!(a.cause.contains("cannot open display"), "{:?}", a);
         assert!(a.try_.contains("x11 = \"flatpak\""), "{:?}", a);
         // the app has X11, or the policy is Flatpak's: nothing to say
-        let f = Facts { x11: true, ..facts() };
+        let f = Facts { x11: true, ..x.clone() };
         assert_eq!(classify(End::Exited(1), &f, &Program::Other), None);
         let f = Facts {
             x11_policy: "flatpak".into(),
-            ..facts()
+            ..x.clone()
         };
         assert_eq!(classify(End::Exited(1), &f, &Program::Other), None);
-        // no display at all
+        // no display at all, and none in the launch environment either
         let f = Facts {
             wayland: false,
+            host_display: false,
             ..facts()
         };
         let a = classify(End::Exited(1), &f, &Program::Other).unwrap();
         assert!(a.cause.contains("no display"), "{:?}", a);
+        assert!(a.try_.contains("graphical session"), "{:?}", a);
         // cli tools: no display hints
         let f = Facts {
             cli: true,
@@ -630,6 +657,48 @@ mod tests {
             ..facts()
         };
         assert_eq!(classify(End::Exited(1), &f, &Program::Other), None);
+    }
+
+    #[test]
+    fn wayland_only_apps_get_no_x11_hint() {
+        // granted only wayland: the policy removed nothing, so switching
+        // it to flatpak would not help
+        assert_eq!(classify(End::Exited(1), &facts(), &Program::Other), None);
+        // x11 = "deny" removed both grants: the user chose that, no hint
+        let f = Facts {
+            x11_policy: "deny".into(),
+            ..facts()
+        };
+        assert_eq!(classify(End::Exited(1), &f, &Program::Other), None);
+    }
+
+    #[test]
+    fn no_display_in_the_sandbox_but_on_the_host_is_not_a_session_problem() {
+        // the host has a display; the sandbox got none (no grant, or the
+        // policy removed X11): do not send the user to a graphical session
+        let f = Facts {
+            wayland: false,
+            x11_policy: "deny".into(),
+            ..facts()
+        };
+        let a = classify(End::Exited(1), &f, &Program::Other).unwrap();
+        assert!(!a.try_.contains("graphical session"), "{:?}", a);
+        assert!(a.cause.contains("grants"), "{:?}", a);
+    }
+
+    #[test]
+    fn a_forwarded_stop_writes_no_log() {
+        let d = std::env::temp_dir().join(format!("flatnix-advice-fwd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir(&d).unwrap();
+        let f = Facts {
+            real_rt: d.to_str().unwrap().into(),
+            ..facts()
+        };
+        after_exit(&f, End::Exited(1), S, true);
+        let left = d.join(".flatnix").exists();
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(!left);
     }
 
     #[test]

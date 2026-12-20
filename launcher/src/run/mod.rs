@@ -2647,6 +2647,10 @@ fn prepare_full(
         wayland: (wayland_socket && bw.env.get("WAYLAND_DISPLAY").map_or(true, |v| !v.is_empty()))
             || bw.env.get("WAYLAND_SOCKET").is_some_and(|v| !v.is_empty()),
         x11_policy: profile.options.x11.clone(),
+        fallback_x11: ctx.sockets.allows_unconditionally("fallback-x11"),
+        host_display: ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"]
+            .iter()
+            .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty())),
         command: command0.clone(),
     };
     let fin = bw.finish(&bwrap_path)?;
