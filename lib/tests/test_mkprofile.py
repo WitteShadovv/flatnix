@@ -2009,6 +2009,62 @@ class EnvAndPaths(unittest.TestCase):
         with self.assertRaises(BuildError):
             P([], "yes").io_uring(g)
 
+    def test_ephemeral_and_limits_options(self):
+        # docs/configuration.md, "Ephemeral runs" and "Resource limits":
+        # opt-in only; limits merge field by field (app ID entry, then
+        # package name entry), sizes become bytes, bad values are refused
+        from types import SimpleNamespace
+
+        from flatnix_mkprofile.wrap import BuildError, Plan
+
+        class P(Plan):
+            def __init__(self, entries):
+                self.entries = entries
+                self.spec = {"profileDefaults": {"options": {}}}
+
+            def override_entries(self, g):
+                return self.entries
+
+        g = SimpleNamespace(app_id="org.x.A")
+        self.assertFalse(P([]).ephemeral(g))
+        self.assertFalse(P([("org.x.A", {"ephemeral": False})]).ephemeral(g))
+        self.assertTrue(
+            P([("org.x.A", {"ephemeral": False}), ("a", {"ephemeral": True})]).ephemeral(g)
+        )
+        with self.assertRaises(BuildError):
+            P([("a", {"ephemeral": "yes"})]).ephemeral(g)
+        self.assertEqual(P([]).limits(g), {})
+        self.assertEqual(P([("a", {"limits": {}})]).limits(g), {})
+        self.assertEqual(
+            P([("a", {"limits": {"memoryMax": None, "tasksMax": 64}})]).limits(g), {"tasksMax": 64}
+        )
+        self.assertEqual(
+            P(
+                [
+                    ("org.x.A", {"limits": {"memoryMax": "2G", "cpuQuota": 50}}),
+                    ("a", {"limits": {"cpuQuota": 150, "ioWeight": 20}}),
+                ]
+            ).limits(g),
+            {"memoryMax": 2 << 30, "cpuQuota": 150, "ioWeight": 20},
+        )
+        self.assertEqual(
+            P([("a", {"limits": {"memoryMax": 1 << 20}})]).limits(g), {"memoryMax": 1 << 20}
+        )
+        for bad in (
+            {"memoryMax": "2 G"},
+            {"memoryMax": "2g"},
+            {"memoryMax": "512K"},
+            {"memoryMax": 0},
+            {"cpuQuota": 0},
+            {"cpuQuota": 200000},
+            {"ioWeight": 10001},
+            {"tasksMax": True},
+            {"tasksMax": "10"},
+            {"cpuWeight": 10},
+        ):
+            with self.assertRaises(BuildError, msg=repr(bad)):
+                P([("a", {"limits": bad})]).limits(g)
+
     def test_report_io_uring(self):
         from flatnix_mkprofile.cli import GROUP_KEYS, _row_lines
 
