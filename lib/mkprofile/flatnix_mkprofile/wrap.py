@@ -2748,6 +2748,22 @@ class Plan:
                 raise BuildError(f"{self.option_name(key, 'ephemeral')}: invalid value {v!r}")
         return any(ent.get("ephemeral") is True for _k, ent in self.override_entries(g))
 
+    def notify_blocked(self, g):
+        """`options.notifyBlocked` (docs/roadmap-v2.md 6.3): the last
+        `apps.<key>.notifyBlocked` that is set (appId-keyed, then
+        pname-keyed entry), else the global option, else off."""
+        defaults = (self.spec.get("profileDefaults") or {}).get("options") or {}
+        on = defaults.get("notifyBlocked", False)
+        if on not in (True, False):
+            raise BuildError(f"options.notifyBlocked: invalid value {on!r}")
+        for key, ent in self.override_entries(g):
+            v = ent.get("notifyBlocked")
+            if v not in (None, True, False):
+                raise BuildError(f"{self.option_name(key, 'notifyBlocked')}: invalid value {v!r}")
+            if v is not None:
+                on = v
+        return on
+
     def limits(self, g):
         """`apps.<name>.limits` as the profile's `options.limits` (fields in
         application order: app ID entry, then package name entry, a later
@@ -3776,6 +3792,12 @@ class Plan:
                 opts["ephemeral"] = True
             else:
                 opts.pop("ephemeral", None)
+            # [+] opt-in, absent when off (docs/configuration.md,
+            # "Notifications for refused D-Bus names")
+            if self.notify_blocked(g):
+                opts["notifyBlocked"] = True
+            else:
+                opts.pop("notifyBlocked", None)
             limits = self.limits(g)
             if limits:
                 if opts.get("systemdScope") is False:
