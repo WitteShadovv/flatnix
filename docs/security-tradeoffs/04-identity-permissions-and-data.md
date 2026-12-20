@@ -805,7 +805,11 @@ the fields of each entry.
   read-only into the sandbox: the default values and the locks under the
   app's own settings path (its app ID with `.` as `/`) and under the
   `paths` of its `[X-DConf]` entry, at `/etc/glib-2.0/settings/defaults`
-  and `/etc/glib-2.0/settings/locks`. If the entry has a `migrate-path`
+  and `/etc/glib-2.0/settings/locks`. dconf paths are case-sensitive, and
+  as in Flatpak the `migrate-path` itself gives no defaults or locks: an
+  app whose settings live at `/org/gnome/calculator/` while its ID gives
+  `/org/gnome/Calculator/` gets the administrator's defaults there only if
+  its entry's `paths` names that path. If the entry has a `migrate-path`
   that is the app's own path (Flatpak's check: equal but for case, `-`
   and `_`, and a version number at the end), and the app has no
   `config/glib-2.0/settings/keyfile` in `~/.var/app/<appId>` yet, the
@@ -827,14 +831,23 @@ the fields of each entry.
     against the file, skips files over 32 MiB and values that are not
     in GVariant's normal form (the only form dconf writes), stops after
     about 100,000 keys or 8 MiB of output, and is fuzzed, also against
-    GLib itself. A hostile database can make the launcher skip the
-    files with a warning, or give an app wrong defaults; the launch goes
-    on without them.
+    GLib itself. A database can also be built to make every lookup slow
+    (all items in one hash bucket, or directories nested thousands
+    deep); the reader descends at most 256 directory levels, counts the
+    items it scans, the parents it follows and the bytes it hashes and
+    builds, and stops at a fixed work budget that an ordinary database
+    stays far below. A hostile database can
+    make the launcher skip the files with a warning, give an app wrong
+    defaults, or delay the launch by up to a fraction of a second; the
+    launch goes on without the files.
   - The app gets the system's defaults and locks of the paths its entry
     names, which can be any path: an administrator's settings for other
     programs are visible to it. They are defaults, not the user's
     values. The user's values only come from under the checked
-    `migrate-path`. Flatpak also copies the user's value of each single
+    `migrate-path`. That check is only as narrow as the app ID: an ID
+    with few components gives a broad path. The ID comes from the
+    reviewed Flathub metadata or from the user's own `apps.<name>.appId`,
+    and must have at least three components. Flatpak also copies the user's value of each single
     key `paths` names, wherever it is; flatnix only does so for keys
     below the checked `migrate-path`, so an entry cannot name another
     program's key and receive the user's value of it.
@@ -870,9 +883,11 @@ the fields of each entry.
   tests; `launcher/tests/dconf_fixture.rs` (a database `dconf compile`
   wrote, every value printed as dconf reads it; fixtures in
   `launcher/tests/fixtures/dconf`); the keyfile writer's test
-  `dconf_keyfile_is_written_once_and_never_through_a_link` and the
+  `dconf_keyfile_is_written_once_and_never_through_a_link`, the work
+  budget's test `slow_databases_run_out_of_work_budget`, and the
   dry-run test `dconf_defaults_and_locks_only_when_enabled`; the fuzz
   targets `gvdb` and `gvariant_glib` ([`launcher/fuzz/README.md`](../../launcher/fuzz/README.md));
   `vm-dconf` (with the option off, no files and the schema's defaults;
-  with it on, the system default and lock in the sandbox, the user's
+  with it on, the system default and lock of the app ID's own path in
+  the sandbox and none for the `migrate-path`, the user's
   value copied once and not again, the app's writes kept out of dconf).
