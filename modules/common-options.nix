@@ -1124,6 +1124,62 @@ let
             evidence, a decision table and how to read the `CHECK`.
           '';
         };
+        ephemeral = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Start every instance of the app with a fresh, empty
+            `~/.var/app/<appId>` (its data, configuration and cache) that
+            lives in memory, in the user's runtime directory, and is deleted
+            when the instance exits. The real `~/.var/app/<appId>` is neither
+            shown nor created. `flatnix-run --ephemeral <appId>` does the same
+            for one launch. Not a security boundary: files the app gets
+            through the document portal or a filesystem grant are the real
+            ones, and changes to them stay. A launch is refused while an
+            instance of the same app runs in the other mode. See
+            docs/configuration.md, "Ephemeral runs", and
+            docs/security-tradeoffs.md 4.12.
+          '';
+        };
+        limits = mkOption {
+          type = types.submodule {
+            options = {
+              memoryMax = mkOption {
+                type = types.nullOr (types.either types.ints.positive (types.strMatching "[1-9][0-9]*[KMGT]"));
+                default = null;
+                example = "4G";
+                description = "`MemoryMax=` of the app's systemd scope: bytes, or a number with `K`, `M`, `G` or `T` (powers of 1024). At least 1 MiB.";
+              };
+              cpuQuota = mkOption {
+                type = types.nullOr types.ints.positive;
+                default = null;
+                example = 200;
+                description = "`CPUQuota=` of the app's systemd scope, in percent of one CPU (`200`: two CPUs).";
+              };
+              ioWeight = mkOption {
+                type = types.nullOr (types.ints.between 1 10000);
+                default = null;
+                example = 50;
+                description = "`IOWeight=` of the app's systemd scope, 1 to 10000 (systemd's default is 100).";
+              };
+              tasksMax = mkOption {
+                type = types.nullOr types.ints.positive;
+                default = null;
+                example = 512;
+                description = "`TasksMax=` of the app's systemd scope: the most processes and threads.";
+              };
+            };
+          };
+          default = { };
+          description = ''
+            Resource limits of the transient systemd scope the app runs in
+            (`app-flatnix-<appId>-<instance>.scope`), one scope per instance
+            and per Spawn sub-sandbox. No limits by default. They need
+            `systemdScope = true`; with limits set, an instance that cannot
+            get its scope does not start. See docs/configuration.md,
+            "Resource limits".
+          '';
+        };
       };
     }
   );

@@ -32,7 +32,17 @@
 #     the proxy's stale sockets are removed (architecture.md 6.7, 6.12);
 #   * stress: 20 concurrent instances of the app and 20 rapid restarts
 #     leave no proxy, proxy socket, instance record or (after the next
-#     launch's garbage collection) instance directory behind.
+#     launch's garbage collection) instance directory behind;
+#   * resource limits (apps.<name>.limits): the instance's scope carries
+#     MemoryMax, CPUQuota, IOWeight and TasksMax, and its cgroup the
+#     matching memory.max, cpu.max and pids.max (not io.weight: the user
+#     manager has no io controller delegated by default, so only the
+#     property is checked);
+#   * ephemeral runs (flatnix-run --ephemeral <appId>): the app starts with
+#     an empty data directory that is not the real one, nothing it wrote is
+#     left in ~/.var/app/<appId> or in the runtime directory after it
+#     exits, and an ephemeral launch next to a normal instance of the same
+#     app (and the other way round) is refused with 125.
 {
   pkgs,
   flatnixModule,
@@ -66,6 +76,16 @@ in
         common.sessionModule
       ];
       security.flatnix.enable = true;
+      # Generous enough for every other check of this test. With limits
+      # every launch here takes the limits path (the scope is always
+      # created and its failure is fatal); the default path, without
+      # limits, is covered by the other VM tests.
+      security.flatnix.apps.flatnix-vmtest-proc.limits = {
+        memoryMax = "1G";
+        cpuQuota = 150;
+        ioWeight = 50;
+        tasksMax = 512;
+      };
       users.users.${common.user}.packages = [ common.procApp ];
     };
 
@@ -381,6 +401,84 @@ in
               alice(f"{BIN} exit 0")
               dirs = [d for d in listing(f"{RUNTIME}/.flatpak") if d.isdigit()]
               soft(len(dirs) <= 1, f"stress: instance directories left after garbage collection: {sorted(dirs)}")
+
+          RUN, PROFILE, _orig = wrapper_script(BIN)
+          APP_ID = json.loads(sh(f"cat {PROFILE}"))["appId"]
+          DATA = f"/home/{CFG['user']}/.var/app/{APP_ID}"
+
+          with subtest("resource limits reach the scope"):
+              mark = "vmproc-limits"
+              pid = start_bg(mark)
+              # the launcher's own cgroup names the scope; unit names escape
+              # "-" in the app id as \x2d, so it is not matched by app id
+              cgline = sh(f"cat /proc/{pid}/cgroup").strip()
+              machine.log(f"launcher cgroup: {cgline!r}")
+              scope = cgline.rsplit("/", 1)[-1]
+              soft(scope.startswith("app-flatnix-") and scope.endswith(".scope"),
+                   f"limits: the launcher is not in an app scope: {cgline!r}")
+              if scope.endswith(".scope"):
+                  props = alice(f"systemctl --user show {shlex.quote(scope)} -p MemoryMax -p CPUQuotaPerSecUSec -p IOWeight -p TasksMax -p ControlGroup")
+                  machine.log(props)
+                  for want in ("MemoryMax=1073741824", "IOWeight=50", "TasksMax=512"):
+                      soft(want in props.split("\n"), f"limits: {want} missing: {props!r}")
+                  soft(re.search(r"^CPUQuotaPerSecUSec=1\.5(0*)s$", props, re.M) is not None,
+                       f"limits: CPUQuotaPerSecUSec is not 1.5s: {props!r}")
+                  cg = re.search(r"^ControlGroup=(\S+)$", props, re.M)
+                  if cg is not None:
+                      d = f"/sys/fs/cgroup{cg.group(1)}"
+                      for f, want in (("memory.max", "1073741824"), ("pids.max", "512"), ("cpu.max", "150000 100000")):
+                          st, got = machine.execute(f"cat {shlex.quote(d + '/' + f)}")
+                          soft(st == 0 and got.strip() == want, f"limits: {f} is {got.strip()!r}, want {want!r}")
+              sh(f"kill -TERM {pid}")
+              finish(mark)
+              soft(gone(mark), "limits: leftover processes")
+
+          with subtest("an ephemeral run leaves nothing behind"):
+              # a file of a normal run, which the ephemeral run must not see
+              alice(f"{BIN} write vmproc-persistent")
+              soft(machine.execute(f"test -f {DATA}/data/vmproc-persistent")[0] == 0,
+                   "ephemeral: the normal run did not write its data directory")
+              out = alice(f"{RUN} --ephemeral {APP_ID} write vmproc-ephemeral; echo rc=$?")
+              machine.log(f"ephemeral: {out!r}")
+              soft("WROTE" in out and "rc=0" in out, f"ephemeral: the run failed: {out!r}")
+              seen = re.search(r"^SEEN (.*)$", out, re.M)
+              soft(seen is not None and json.loads(seen.group(1)) == [],
+                   f"ephemeral: the data directory was not empty: {out!r}")
+              iid = re.search(r"IID (\d+)", out)
+              soft(iid is not None, f"ephemeral: no instance id: {out!r}")
+              for sub in ("data", "config", "cache"):
+                  soft(machine.execute(f"test -e {DATA}/{sub}/vmproc-ephemeral")[0] != 0,
+                       f"ephemeral: {sub}/vmproc-ephemeral reached the real data directory")
+              left = sh(f"find {RUNTIME} -xdev -name vmproc-ephemeral 2>/dev/null || true").strip()
+              soft(left == "", f"ephemeral: files left in the runtime directory: {left!r}")
+              if iid is not None:
+                  soft(machine.execute(f"test -e {RUNTIME}/.flatpak/{iid.group(1)}-private/app-data")[0] != 0,
+                       "ephemeral: the instance's data directory is left")
+              soft(machine.execute(f"test -f {DATA}/data/vmproc-persistent")[0] == 0,
+                   "ephemeral: the real data directory lost a file")
+
+          with subtest("ephemeral and normal instances of one app do not mix"):
+              mark = "vmproc-mixnormal"
+              pid = start_bg(mark)
+              st, out = machine.execute(as_alice(f"{RUN} --ephemeral {APP_ID} exit 0 2>&1"))
+              soft(st == 125 and "persistent data" in out, f"mix: ephemeral next to a normal instance: {st} {out!r}")
+              sh(f"kill -TERM {pid}")
+              finish(mark)
+              soft(gone(mark), "mix: leftover processes (normal)")
+              mark = "vmproc-mixeph"
+              out = f"/tmp/{mark}"
+              alice(f"rm -f {out}.out {out}.rc {out}.sh; setsid -f sh -c "
+                    f"'echo $$ >{out}.sh; {RUN} --ephemeral {APP_ID} wait {mark} >{out}.out 2>&1 </dev/null; echo $? >{out}.rc' </dev/null >/dev/null 2>&1")
+              machine.wait_until_succeeds(f"grep -q READY {out}.out", timeout=60)
+              epid = launcher_of(f"{out}.sh")
+              st, txt = machine.execute(as_alice(f"{BIN} exit 0 2>&1"))
+              soft(st == 125 and "ephemeral instance" in txt, f"mix: a normal run next to an ephemeral one: {st} {txt!r}")
+              # a second ephemeral instance may run next to the first
+              txt = alice(f"{RUN} --ephemeral {APP_ID} exit 0; echo rc=$?")
+              soft("rc=0" in txt, f"mix: a second ephemeral instance was refused: {txt!r}")
+              sh(f"kill -TERM {epid}")
+              finish(mark)
+              soft(gone(mark), "mix: leftover processes (ephemeral)")
 
           check(failures == [], "process handling:\n  " + "\n  ".join(failures))
     '';

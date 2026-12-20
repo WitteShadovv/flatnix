@@ -587,6 +587,13 @@ in
 {
   _class = "nixos";
 
+  # Renamed, deprecated and removed options (CONTRIBUTING.md, "Deprecating
+  # options"; the list is modules/deprecated-options.json).
+  imports = import ./deprecated-options.nix {
+    inherit lib;
+    variant = "nixos";
+  };
+
   options = {
     security.flatnix = common.options // {
       wrapPackage = common.wrapPackageOption glue.wrap;

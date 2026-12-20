@@ -71,6 +71,7 @@ path = [
   "docs/examples/*.json",
   "tests/fixtures/*.json",
   "tests/vm/ci-groups.json",
+  "modules/deprecated-options.json",
   "tests/probe/reference/**",
   "tests/probe/parity-allow.json",
   "seccomp/tests/golden-x86_64.json",

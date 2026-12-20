@@ -511,6 +511,20 @@ fn file_access_answers_like_flatpak() {
     assert!(stdout(&o).ends_with("filesystems=~/Documents:ro;\n\n[Session Bus Policy]\norg.freedesktop.FileManager1=talk\norg.gtk.vfs.*=talk\nread-only\n"), "{}", stdout(&o));
 }
 
+/// An ephemeral profile never sees the real ~/.var/app/<id> (run/ephemeral.rs):
+/// --file-access says hidden for it, like for any other unexported path.
+#[test]
+fn file_access_of_an_ephemeral_profile_hides_the_real_data_directory() {
+    let e = Env::new("access-eph");
+    let home = e.home();
+    std::fs::create_dir_all(format!("{}/.var/app/{}/data", home, APP)).unwrap();
+    e.profile(|v| v["options"]["ephemeral"] = serde_json::json!(true));
+    assert_eq!(e.access(&format!("{}/.var/app/{}", home, APP)), "hidden");
+    assert_eq!(e.access(&format!("{}/.var/app/{}/data", home, APP)), "hidden");
+    e.profile(|_| {});
+    assert_eq!(e.access(&format!("{}/.var/app/{}", home, APP)), "read-write");
+}
+
 #[test]
 fn file_access_includes_the_previous_id_of_a_renamed_app() {
     let e = Env::new("renamed");

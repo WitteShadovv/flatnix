@@ -555,10 +555,9 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
     env::match_session_type(&mut bw.env, wayland_socket, explicit);
 
     // ---- systemd scope: always one per sub-instance ----
+    // [+] with the caller's limits (each sub-sandbox has its own scope)
     if !dry && profile.options.systemd_scope {
-        if let Err(e) = portal::run_in_transient_unit(h.uid, &app_id, &instance_id) {
-            crate::debug(&format!("Failed to run in transient scope: {}", e));
-        }
+        portal::enter_scope(h.uid, &app_id, &instance_id, profile.options.limits.as_ref(), false)?;
     }
 
     // ---- pid namespace ----
@@ -664,6 +663,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
             nix_proxy: None,
             bus_proxy: None,
             watch: None,
+            advice: None,
         }),
         Some(rec),
     ))
