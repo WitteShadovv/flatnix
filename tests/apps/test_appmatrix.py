@@ -24,6 +24,7 @@ import os
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -33,6 +34,7 @@ from appmatrix import (  # noqa: E402
     cli,
     common,
     diag,
+    expected,
     flathub,
     gate,
     mapping,
@@ -1529,6 +1531,218 @@ class MappingTest(unittest.TestCase):
                 self.assertIn(app_id, aliased)
 
 
+# ------------------------------------------------- the expected verdicts
+
+
+def exp(**apps):
+    return {"schemaVersion": 1, "source": {"run": "https://x", "date": "2026-12-18"}, "apps": apps}
+
+
+class ExpectedTest(unittest.TestCase):
+    WANT = exp(
+        **{
+            "a.b.Pass": {"verdict": "pass"},
+            "a.b.Warn": {"verdict": "warn", "warnings": ["broad-grant"]},
+            "a.b.Fail": {
+                "verdict": "fail",
+                "detail": "launch",
+                "category": "known-issue",
+                "link": "docs/compatibility.md",
+                "why": "the default X11 policy",
+            },
+            "a.b.Skip": {
+                "verdict": "skip",
+                "detail": "no-window",
+                "category": "not-flatnix",
+                "why": "a daemon, no window",
+            },
+            "a.b.Gone": {"verdict": "pass"},
+        }
+    )
+
+    def run_(self, *results, strict_warn=False):
+        return expected.compare(self.WANT, report.merge(list(results), {}), strict_warn)
+
+    def ids(self, diff, key):
+        return [d["appId"] for d in diff[key]]
+
+    def test_same_verdicts_are_quiet(self):
+        d = self.run_(
+            res("a.b.Pass", "pass"),
+            res("a.b.Warn", "warn", warnings=[{"kind": "broad-grant"}]),
+            res("a.b.Fail", "fail", "launch"),
+            res("a.b.Skip", "skip", "no-window"),
+        )
+        for key in ("worse", "better", "changed", "newWarnings", "notCompared", "added"):
+            self.assertEqual(d[key], [], key)
+        self.assertEqual(d["missing"], ["a.b.Gone"])
+        self.assertEqual(expected.failures(d), [])
+
+    def test_worse(self):
+        d = self.run_(
+            res("a.b.Pass", "fail", "window", cause="flatnix", reasons=["no window"]),
+            res("a.b.Warn", "fail", "crashed", cause="environment"),
+        )
+        self.assertEqual(self.ids(d, "worse"), ["a.b.Pass", "a.b.Warn"])
+        # a FAIL the control run without flatnix shares is listed, not fatal
+        self.assertEqual([x["appId"] for x in expected.failures(d)], ["a.b.Pass"])
+        self.assertEqual(d["worse"][0]["expected"], "pass")
+        self.assertEqual(d["worse"][0]["actual"], "fail window")
+        self.assertEqual(d["worse"][0]["reason"], "no window")
+
+    def test_unsandboxed_is_worse(self):
+        d = self.run_(res("a.b.Pass", "skip", "not-sandboxed"))
+        self.assertEqual(self.ids(d, "worse"), ["a.b.Pass"])
+        self.assertEqual(len(expected.failures(d)), 1)
+
+    def test_security_fail_is_always_worse(self):
+        # a sandbox violation is never the environment's fault, even when
+        # the control run without flatnix failed too (as report.compare)
+        d = self.run_(res("a.b.Pass", "fail", "security", cause="environment"))
+        self.assertEqual(self.ids(d, "worse"), ["a.b.Pass"])
+        self.assertEqual([x["appId"] for x in expected.failures(d)], ["a.b.Pass"])
+        # an expected FAIL of another step that now violates the sandbox
+        d = self.run_(res("a.b.Fail", "fail", "security", cause="flatnix"))
+        self.assertEqual(self.ids(d, "worse"), ["a.b.Fail"])
+        self.assertEqual(d["changed"], [])
+        self.assertEqual(len(expected.failures(d)), 1)
+        # an expected SKIP that is now tested and violates the sandbox
+        want = copy.deepcopy(self.WANT)
+        want["apps"]["a.b.Skip"]["detail"] = "not-sandboxed"
+        d = expected.compare(want, report.merge([res("a.b.Skip", "fail", "security")], {}))
+        self.assertEqual(self.ids(d, "worse"), ["a.b.Skip"])
+        self.assertEqual(d["changed"], [])
+        self.assertEqual(len(expected.failures(d)), 1)
+        # an expected security FAIL that still is one is quiet
+        want["apps"]["a.b.Fail"]["detail"] = "security"
+        d = expected.compare(want, report.merge([res("a.b.Fail", "fail", "security")], {}))
+        self.assertEqual((d["worse"], d["changed"]), ([], []))
+
+    def test_annotation_is_escaped(self):
+        # a reason with a newline must not start a workflow command of its own
+        buf = io.StringIO()
+        with unittest.mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            with contextlib.redirect_stdout(buf):
+                cli.gh_error("app matrix: worse, now", "a.b: 50% done\n::add-mask::x\r")
+        self.assertEqual(
+            buf.getvalue(),
+            "::error title=app matrix%3A worse%2C now::a.b: 50%25 done%0A::add-mask::x%0D\n",
+        )
+
+    def test_unfree_policy_is_not_compared(self):
+        d = self.run_(res("a.b.Pass", "skip", "unfree-policy"))
+        self.assertEqual(self.ids(d, "notCompared"), ["a.b.Pass"])
+        self.assertEqual(d["changed"], [])
+
+    def test_lint_detail(self):
+        bad = copy.deepcopy(self.WANT)
+        bad["apps"]["a.b.Skip"]["detail"] = "not-in-nixpkg"
+        bad["apps"]["a.b.Fail"]["detail"] = "lunch"
+        pop = {"apps": [{"appId": a} for a in bad["apps"]]}
+        errs = expected.lint(bad, pop)
+        self.assertTrue(
+            any("a.b.Skip: unknown skip reason `not-in-nixpkg`" in e for e in errs), errs
+        )
+        self.assertTrue(any("a.b.Fail: unknown fail category `lunch`" in e for e in errs), errs)
+        self.assertEqual(expected.lint(self.WANT, pop), [])
+
+    def test_better(self):
+        d = self.run_(res("a.b.Fail", "warn"), res("a.b.Skip", "pass"))
+        self.assertEqual(self.ids(d, "better"), ["a.b.Fail", "a.b.Skip"])
+        self.assertEqual(d["worse"], [])
+
+    def test_not_compared(self):
+        # ERROR is the infrastructure; the build gate's skip on another
+        # nixpkgs says nothing about the app under flatnix
+        d = self.run_(
+            res("a.b.Pass", "error", "infra"),
+            res("a.b.Warn", "skip", "not-in-binary-cache"),
+        )
+        self.assertEqual(self.ids(d, "notCompared"), ["a.b.Pass", "a.b.Warn"])
+        self.assertEqual(d["worse"], [])
+
+    def test_changed(self):
+        d = self.run_(
+            res("a.b.Fail", "fail", "window"),
+            res("a.b.Skip", "skip", "not-in-nixpkgs"),
+        )
+        self.assertEqual(self.ids(d, "changed"), ["a.b.Fail", "a.b.Skip"])
+        self.assertEqual(d["worse"], [])
+
+    def test_warnings(self):
+        w = [{"kind": "broad-grant"}, {"kind": "stderr", "signature": "gtk-critical"}]
+        d = self.run_(res("a.b.Pass", "warn", warnings=w), res("a.b.Warn", "warn", warnings=w))
+        # PASS to WARN works: new kinds, not worse ...
+        self.assertEqual(d["worse"], [])
+        self.assertEqual(
+            {x["appId"]: x["kinds"] for x in d["newWarnings"]},
+            {"a.b.Pass": ["broad-grant", "gtk-critical"], "a.b.Warn": ["gtk-critical"]},
+        )
+        # ... unless --strict-warn
+        d = self.run_(res("a.b.Pass", "warn", warnings=w), strict_warn=True)
+        self.assertEqual(self.ids(d, "worse"), ["a.b.Pass"])
+        # a pass on retry is not a warning, strict or not
+        d = self.run_(
+            res("a.b.Pass", "warn", warnings=[{"kind": "flaky"}], flaky=True), strict_warn=True
+        )
+        self.assertEqual((d["worse"], d["newWarnings"]), ([], []))
+        # and WARN to PASS is better only under --strict-warn
+        self.assertEqual(self.run_(res("a.b.Warn", "pass"))["better"], [])
+        d = self.run_(res("a.b.Warn", "pass"), strict_warn=True)
+        self.assertEqual(self.ids(d, "better"), ["a.b.Warn"])
+
+    def test_added(self):
+        d = self.run_(res("a.b.New", "pass"))
+        self.assertEqual(d["added"], [{"appId": "a.b.New", "actual": "pass"}])
+
+    def test_render(self):
+        d = self.run_(
+            res("a.b.Pass", "fail", "window", cause="environment", reasons=["a | b"]),
+            res("a.b.Fail", "pass"),
+        )
+        md = "\n".join(expected.render_md(d, "tests/apps/expected.json"))
+        self.assertIn("1 worse, 1 better", md)
+        self.assertIn("| `a.b.Pass` | pass | fail window | without flatnix too: a \\| b |", md)
+        self.assertIn("### Better than expected", md)
+
+    def test_schema_and_lint(self):
+        self.assertEqual(minischema.errors(self.WANT, schema("expected")), [])
+        bad = copy.deepcopy(self.WANT)
+        bad["apps"]["a.b.Skip"].pop("category")
+        self.assertTrue(minischema.errors(bad, schema("expected")))
+        bad = copy.deepcopy(self.WANT)
+        bad["apps"]["a.b.Pass"]["category"] = "environment"
+        bad["apps"]["a.b.Pass"]["why"] = "a pass needs none"
+        self.assertTrue(minischema.errors(bad, schema("expected")))
+        bad = copy.deepcopy(self.WANT)
+        bad["apps"]["a.b.Fail"]["category"] = "flaky"
+        self.assertTrue(minischema.errors(bad, schema("expected")))
+        bad = copy.deepcopy(self.WANT)
+        bad["apps"]["a.b.Fail"].pop("link")
+        bad["apps"]["a.b.Warn"].pop("warnings")
+        pop = {"apps": [{"appId": a} for a in ("a.b.Pass", "a.b.Warn", "a.b.Fail", "a.b.New")]}
+        errs = expected.lint(bad, pop)
+        self.assertTrue(any("a.b.Fail: a known issue needs a `link`" in e for e in errs), errs)
+        self.assertTrue(any("a.b.Warn: a WARN lists its `warnings`" in e for e in errs), errs)
+        self.assertTrue(any("no entry for a.b.New" in e for e in errs), errs)
+        self.assertTrue(any("a.b.Skip is not in popular.json" in e for e in errs), errs)
+
+    def test_checked_in_file(self):
+        doc = common.load_json(os.path.join(HERE, "expected.json"))
+        pop = common.load_json(os.path.join(HERE, "popular.json"))
+        self.assertEqual(minischema.errors(doc, schema("expected")), [])
+        self.assertEqual(expected.lint(doc, pop), [])
+        repo = os.path.join(HERE, "..", "..")
+        for app_id, e in doc["apps"].items():
+            if e.get("detail") and e["verdict"] == "fail":
+                self.assertIn(e["detail"], common.FAIL_CATEGORIES, app_id)
+            if e.get("detail") and e["verdict"] == "skip":
+                self.assertIn(e["detail"], common.SKIP_REASONS, app_id)
+            link = e.get("link") or ""
+            if link and not link.startswith("https://"):
+                self.assertTrue(os.path.exists(os.path.join(repo, link.split("#")[0])), link)
+
+
 # ------------------------------------------------------ the host command
 
 
@@ -1785,7 +1999,9 @@ class PlanTest(unittest.TestCase):
             common.write_json(apps, PLAN_APPS)
             gho = os.path.join(tmp, "gh-output")
             out = os.path.join(tmp, "plan.json")
-            argv = ["--popular", pop, "--apps-table", apps, "plan", "--out", out]
+            none = os.path.join(tmp, "no-expected.json")
+            argv = ["--popular", pop, "--apps-table", apps, "--expected-table", none]
+            argv += ["plan", "--out", out]
             rc = quiet(cli.main, argv + ["--shards", "3", "--github-output", gho], nx=plan_nix())
             self.assertEqual(rc, 0)
             with open(gho) as f:
@@ -1800,6 +2016,10 @@ class PlanTest(unittest.TestCase):
             bad = copy.deepcopy(PLAN_APPS)
             del bad["apps"]["com.example.Broken"]
             common.write_json(apps, bad)
+            self.assertEqual(quiet(cli.main, argv + ["--check"], nx=None), 1)
+            # the expected verdicts are checked against the same popular.json
+            common.write_json(apps, PLAN_APPS)
+            common.write_json(none, exp(**{"com.spotify.Client": {"verdict": "pass"}}))
             self.assertEqual(quiet(cli.main, argv + ["--check"], nx=None), 1)
 
 
@@ -2050,6 +2270,65 @@ class ReportCommandTest(unittest.TestCase):
         )
         diff = common.load_json(os.path.join(self.out, "diff.json"))
         self.assertEqual([r["appId"] for r in diff["regressions"]], ["com.spotify.Client"])
+
+    def test_worse_than_expected_fails_the_report(self):
+        path = os.path.join(self.tmp.name, "expected.json")
+        common.write_json(path, exp(**{"com.spotify.Client": {"verdict": "pass"}}))
+        d = os.path.join(self.tmp.name, "shards", "app-matrix-shard-1", "com.spotify.Client")
+        bad = res("com.spotify.Client", "fail", "crashed", cause="flatnix", reasons=["closed"])
+        common.write_json(os.path.join(d, "result.json"), bad)
+        # no --expected: no comparison, no file
+        self.assertEqual(self.report("--max-error-share", "1"), 0)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "expected-diff.json")))
+        self.assertEqual(self.report("--expected", path, "--max-error-share", "1"), 1)
+        diff = common.load_json(os.path.join(self.out, "expected-diff.json"))
+        self.assertEqual([r["appId"] for r in diff["worse"]], ["com.spotify.Client"])
+        with open(os.path.join(self.out, cli.MATRIX_MD)) as f:
+            self.assertIn("### Worse than expected", f.read())
+        with open(self.summary) as f:
+            self.assertIn("Compared with the expected verdicts", f.read())
+        args = ("--expected", path, "--max-error-share", "1", "--fail-on", "never")
+        self.assertEqual(self.report(*args), 0)
+        # the same FAIL without flatnix too: listed, the report passes
+        bad["cause"] = "environment"
+        common.write_json(os.path.join(d, "result.json"), bad)
+        self.assertEqual(self.report("--expected", path, "--max-error-share", "1"), 0)
+        # better than expected: printed, the report passes
+        common.write_json(
+            path,
+            exp(
+                **{
+                    "com.spotify.Client": {
+                        "verdict": "fail",
+                        "detail": "crashed",
+                        "category": "environment",
+                        "why": "no GPU",
+                    }
+                }
+            ),
+        )
+        common.write_json(os.path.join(d, "result.json"), res("com.spotify.Client", "pass"))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            st = cli.main(
+                [
+                    "report",
+                    "--results",
+                    os.path.join(self.tmp.name, "shards"),
+                    "--plan",
+                    self.plan,
+                    "--out",
+                    self.out,
+                    "--summary",
+                    self.summary,
+                    "--expected",
+                    path,
+                    "--max-error-share",
+                    "1",
+                ]
+            )
+        self.assertEqual(st, 0)
+        self.assertIn("better than expected: com.spotify.Client", err.getvalue())
 
 
 class RenderTest(unittest.TestCase):

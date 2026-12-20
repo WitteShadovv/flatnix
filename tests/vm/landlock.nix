@@ -451,7 +451,7 @@ in
                       f"{PY} -I -c 'import socket, time; s = socket.socket(); "
                       f"s.bind((\"127.0.0.1\", 6040)); s.listen(); "
                       f"s6 = socket.socket(socket.AF_INET6); s6.bind((\"::1\", 6041)); s6.listen(); "
-                      f"time.sleep(600)' >/dev/null 2>&1 &"
+                      f"time.sleep(600)' >/dev/null 2>&1 &"  # sleep-ok: holds the listeners open
                   )
                   machine.wait_until_succeeds("ss -Hltn 'sport = :6040' | grep -q .", timeout=30)  # noqa: F821
                   machine.wait_until_succeeds("ss -Hltn 'sport = :6041' | grep -q .", timeout=30)  # noqa: F821
@@ -506,6 +506,7 @@ in
               machine.wait_until_succeeds(f"grep -q result {outf}", timeout=90)  # noqa: F821
               res = json.loads(sh(f"cat {outf}").strip().splitlines()[-1])
               # (the sandbox holds its pid namespace, and so the target, 10 s)
+              # sleep-ok: a refused kill gives no event; a delivered SIGKILL ends the target within 1 s
               time.sleep(1)
               alive = machine.execute(f"pgrep -x -f '${pkgs.coreutils}/bin/sleep {mark}'")[0] == 0  # noqa: F821
               sh(f"pkill -x -f '${pkgs.coreutils}/bin/sleep {mark}' || true")

@@ -203,9 +203,15 @@ CHANGES = (
 )
 
 
-def render_md(doc: dict[str, Any], diff: dict[str, Any], limit: int | None = None) -> str:
-    """matrix.md (and the job summary, cut to `limit` bytes)."""
-    lines = _header(doc)
+def render_md(
+    doc: dict[str, Any],
+    diff: dict[str, Any],
+    limit: int | None = None,
+    extra: list[str] | None = None,
+) -> str:
+    """matrix.md (and the job summary, cut to `limit` bytes). `extra`:
+    lines after the header (the comparison with the expected verdicts)."""
+    lines = _header(doc) + (extra or [])
     for key, title in CHANGES:
         if diff[key]:
             lines += [f"## {title}", "", "| app | before | after | reason |", "|---|---|---|---|"]
