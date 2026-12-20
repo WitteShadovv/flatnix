@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Build flake outputs a second time and fail if an output differs from the
+# first build (docs/releasing.md, "Reproducibility").
+#
+#   scripts/check-reproducible                   checks.<system>.reproducible-wrapper
+#   scripts/check-reproducible --inputs          that wrapper, and the flatnix
+#                                                derivations it is built from
+#                                                (launcher, wrapper builder,
+#                                                seccomp filters, database)
+#   scripts/check-reproducible KIND.NAME...      e.g. packages.seccomp-filters
+#
+# Each output is built (or substituted) once, then built again with
+# `nix build --rebuild`, which compares the two. A difference fails with the
+# path of the second build kept next to the first (`<path>.check`):
+# `diffoscope <path> <path>.check` shows what differs.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+system=$(nix eval --impure --raw --expr builtins.currentSystem)
+
+inputs=0
+attrs=()
+for a in "$@"; do
+    case $a in
+        --inputs) inputs=1 ;;
+        -h | --help)
+            sed -n '4,17p' "$0" | sed 's/^# \{0,1\}//'
+            exit 0
+            ;;
+        -*)
+            echo "$0: unknown option $a" >&2
+            exit 2
+            ;;
+        *) attrs+=("$a") ;;
+    esac
+done
+[ ${#attrs[@]} -gt 0 ] || attrs=(checks.reproducible-wrapper)
+
+drvs=()
+for a in "${attrs[@]}"; do
+    kind=${a%%.*} name=${a#*.}
+    drv=$(nix eval --raw ".#$kind.$system.$name.drvPath")
+    drvs+=("$drv")
+    if [ "$inputs" = 1 ]; then
+        # the direct inputs that are flatnix's own derivations
+        while IFS= read -r d; do
+            [ -n "$d" ] && drvs+=("$d")
+        done < <(nix-store --query --references "$drv" | grep -E '^/nix/store/[a-z0-9]{32}-flatnix-.*\.drv$' || true)
+    fi
+done
+
+rc=0
+for drv in "${drvs[@]}"; do
+    echo "== ${drv#/nix/store/*-}"
+    nix build --no-link "$drv^*"
+    if ! nix build --no-link --keep-failed --rebuild "$drv^*"; then
+        echo "$0: not reproducible: $drv (compare its outputs with <output>.check, e.g. with diffoscope)" >&2
+        rc=1
+    fi
+done
+exit "$rc"

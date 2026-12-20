@@ -291,6 +291,13 @@ in
 {
   _class = "homeManager";
 
+  # Renamed, deprecated and removed options (CONTRIBUTING.md, "Deprecating
+  # options"; the list is modules/deprecated-options.json).
+  imports = import ./deprecated-options.nix {
+    inherit lib;
+    variant = "home-manager";
+  };
+
   options = {
     security.flatnix = common.options // {
       wrapPackage = common.wrapPackageOption glue.wrap;

@@ -29,7 +29,8 @@ and a quick start are in the [README](../README.md).
 - [`cli-sandbox.md`](cli-sandbox.md): sandboxes for command-line tools and
   coding agents. Its first part is for users; the rest is the design.
 - [`updates.md`](updates.md): the Flathub database's age, permission
-  changes between generations, end-of-life and renamed apps.
+  changes between generations, end-of-life and renamed apps, and rolling
+  back an update.
 
 ## When something does not work
 
@@ -98,3 +99,5 @@ Elsewhere in the repository:
   files, self-test and unit tests.
 - [`TODO.md`](../TODO.md): open work.
 - [`CONTRIBUTING.md`](../CONTRIBUTING.md): development and checks.
+- [`releasing.md`](releasing.md): release branches, tags, the changelog,
+  what CI must pass, option deprecations and the reproducibility check.
