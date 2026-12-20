@@ -1160,6 +1160,133 @@ in
       }
     );
 
+  # One wrapper, as `flatnix.lib.wrapPackage` builds it with the defaults
+  # (gnome-calculator: matched to Flathub, a small closure).
+  # scripts/check-reproducible builds it a second time and fails if the two
+  # outputs differ (docs/releasing.md, "Reproducibility").
+  reproducible-wrapper = self.lib.${system}.wrapPackage { package = pkgs.gnome-calculator; };
+
+  # Renamed, deprecated and removed options (modules/deprecated-options.nix,
+  # CONTRIBUTING.md "Deprecating options"): every entry of
+  # modules/deprecated-options.json, and a fixture with one entry of each
+  # kind that tests the mechanism even while that list is empty. In NixOS
+  # and in Home Manager (the stub), setting the old option to the entry's
+  # `testValue` must: (renamed) still evaluate, warn with both names and set
+  # the new option to that value; (deprecated) evaluate and warn with its
+  # name; (removed) fail with an assertion that names it. That nothing
+  # warns while no old option is set is eval-nixos and
+  # eval-home-manager-stub.
+  eval-deprecated-options =
+    let
+      listed = lib.importJSON ../modules/deprecated-options.json;
+      fixture = {
+        renamed = [
+          {
+            from = [
+              "security"
+              "flatnix"
+              "deprecationTestOldName"
+            ];
+            to = [
+              "security"
+              "flatnix"
+              "warnBroadGrants"
+            ];
+            since = "unreleased";
+            testValue = true;
+          }
+        ];
+        deprecated = [
+          {
+            option = [
+              "security"
+              "flatnix"
+              "deprecationTestNoEffect"
+            ];
+            since = "unreleased";
+            message = "Test entry (eval-deprecated-options).";
+            testValue = 1;
+          }
+        ];
+        removed = [
+          {
+            option = [
+              "security"
+              "flatnix"
+              "deprecationTestRemoved"
+            ];
+            since = "unreleased";
+            message = "Test entry (eval-deprecated-options).";
+            testValue = "x";
+          }
+        ];
+      };
+      bases = {
+        nixos = enabled;
+        home-manager = hmStub;
+      };
+      # the configuration with the old option set (and the fixture's
+      # modules imported, for a fixture entry)
+      evalWith =
+        variant: entries: path: value:
+        (bases.${variant}.extendModules {
+          modules =
+            lib.optionals (entries == fixture) (
+              import ../modules/deprecated-options.nix { inherit lib variant entries; }
+            )
+            ++ [ (lib.setAttrByPath path value) ];
+        }).config;
+      quoted = path: "`${lib.showOption path}'";
+      failures =
+        variant: entries:
+        let
+          mine =
+            kind:
+            lib.filter (
+              e:
+              builtins.elem variant (
+                e.modules or [
+                  "nixos"
+                  "home-manager"
+                ]
+              )
+            ) (entries.${kind} or [ ]);
+          renamed = map (
+            e:
+            let
+              c = evalWith variant entries e.from e.testValue;
+            in
+            lib.optional
+              (
+                !(lib.any (w: lib.hasInfix (quoted e.from) w && lib.hasInfix (quoted e.to) w) c.warnings)
+                || lib.getAttrFromPath e.to c != e.testValue
+              )
+              "${variant}: renamed ${lib.showOption e.from}: no warning, or its value does not reach ${lib.showOption e.to}"
+          ) (mine "renamed");
+          deprecated = map (
+            e:
+            lib.optional (
+              !(lib.any (lib.hasInfix (quoted e.option)) (evalWith variant entries e.option e.testValue).warnings)
+            ) "${variant}: deprecated ${lib.showOption e.option}: no warning"
+          ) (mine "deprecated");
+          removed = map (
+            e:
+            lib.optional (
+              !(lib.any (a: !a.assertion && lib.hasInfix (quoted e.option) a.message)
+                (evalWith variant entries e.option e.testValue).assertions
+              )
+            ) "${variant}: removed ${lib.showOption e.option}: no failed assertion"
+          ) (mine "removed");
+        in
+        lib.concatLists (renamed ++ deprecated ++ removed);
+      failed = lib.concatMap (v: failures v listed ++ failures v fixture) [
+        "nixos"
+        "home-manager"
+      ];
+    in
+    assert lib.assertMsg (failed == [ ]) "eval-deprecated-options: ${lib.concatStringsSep "; " failed}";
+    evalCheck "eval-deprecated-options" (builtins.toJSON listed);
+
   # enable = false must not change the system at all.
   eval-nixos-disabled =
     assert lib.assertMsg (

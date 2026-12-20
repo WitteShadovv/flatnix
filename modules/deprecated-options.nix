@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Renamed, deprecated and removed options of the NixOS and Home Manager
+# modules, read from ./deprecated-options.json (CONTRIBUTING.md,
+# "Deprecating options"):
+#
+#   imports = import ./deprecated-options.nix { inherit lib; variant = "nixos"; };
+#
+# - renamed: lib.mkRenamedOptionModule. The old name keeps working and
+#   warns; its value goes to the new option.
+# - deprecated: the old option is still accepted, has no effect and warns.
+#   For an option whose feature is gone, before it is removed.
+# - removed: lib.mkRemovedOptionModule. Setting the option fails evaluation
+#   with the entry's message. Only for an option that was `renamed` or
+#   `deprecated` in at least one release.
+#
+# Every entry has `since` (the release that made the change, "unreleased"
+# until it is tagged) and `testValue`, a value the check
+# `eval-deprecated-options` (tests/flake-checks.nix) sets the old option to.
+# `modules` (default both) limits an entry to "nixos" or "home-manager".
+# Option paths are lists of attribute names. Entries name top-level options
+# only: a submodule such as `apps.<name>` has no `warnings` of its own.
+{
+  lib,
+  variant,
+  entries ? lib.importJSON ./deprecated-options.json,
+}:
+let
+  inherit (lib) showOption;
+
+  fields = {
+    renamed = [
+      "from"
+      "to"
+      "since"
+      "testValue"
+    ];
+    deprecated = [
+      "option"
+      "since"
+      "message"
+      "testValue"
+    ];
+    removed = [
+      "option"
+      "since"
+      "message"
+      "testValue"
+    ];
+  };
+
+  valid =
+    kind: e:
+    let
+      missing = lib.filter (k: !(e ? ${k})) fields.${kind};
+    in
+    if missing == [ ] then
+      e
+    else
+      throw "modules/deprecated-options.json: a ${kind} entry lacks ${lib.concatStringsSep ", " missing}: ${builtins.toJSON e}";
+
+  unknownKinds = lib.subtractLists (lib.attrNames fields) (lib.attrNames entries);
+
+  forVariant =
+    kind:
+    lib.filter (
+      e:
+      builtins.elem variant (
+        e.modules or [
+          "nixos"
+          "home-manager"
+        ]
+      )
+    ) (map (valid kind) (entries.${kind} or [ ]));
+
+  deprecatedModule =
+    e:
+    { options, ... }:
+    {
+      options = lib.setAttrByPath e.option (
+        lib.mkOption {
+          type = lib.types.anything;
+          visible = false;
+          description = "Deprecated, has no effect: ${e.message}";
+        }
+      );
+      config.warnings = lib.optional (lib.getAttrFromPath e.option options).isDefined "The option `${showOption e.option}' is deprecated and has no effect; a later release removes it. ${e.message}";
+    };
+in
+if unknownKinds != [ ] then
+  throw "modules/deprecated-options.json: unknown kinds ${toString unknownKinds} (renamed, deprecated, removed)"
+else
+  map (e: lib.mkRenamedOptionModule e.from e.to) (forVariant "renamed")
+  ++ map deprecatedModule (forVariant "deprecated")
+  ++ map (e: lib.mkRemovedOptionModule e.option e.message) (forVariant "removed")
