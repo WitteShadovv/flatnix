@@ -93,6 +93,7 @@ let
     launcher = cfg.package;
     indexes = [ "/etc/flatnix/apps.json" ];
     reportDirs = [ "/etc/flatnix" ];
+    vulnix = if cfg.cves.enable then cfg.cves.package else null;
   };
 
   # ---------------------------------------------------------------------

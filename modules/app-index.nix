@@ -53,23 +53,29 @@ in
   # `flatpak` shim) and the reports in `reportDirs` (directories with
   # report.txt and report.json). All are fixed paths, never store paths
   # of the configuration's packages: the command is one of those packages.
+  # `vulnix`: the package `flatnix cves` runs (security.flatnix.cves,
+  # docs/cves.md), or null: `flatnix cves` is off.
   command =
     {
       launcher,
       indexes,
       reportDirs,
+      vulnix ? null,
     }:
     pkgs.runCommand "flatnix-command-${launcher.version}"
       {
         nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
-        config = builtins.toJSON {
-          schemaVersion = 1;
-          inherit indexes reportDirs storeDir;
-        };
+        config = builtins.toJSON (
+          {
+            schemaVersion = 1;
+            inherit indexes reportDirs storeDir;
+          }
+          // lib.optionalAttrs (vulnix != null) { vulnix = lib.getExe vulnix; }
+        );
         passAsFile = [ "config" ];
         preferLocalBuild = true;
         passthru = {
-          inherit indexes reportDirs;
+          inherit indexes reportDirs vulnix;
           # never wrapped by the flatnix package hooks (no desktop entry anyway)
           flatnixSkip = true;
         };

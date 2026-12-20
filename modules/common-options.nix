@@ -1504,6 +1504,34 @@ in
       // dflt [ "broadGrantsCheck" ] "off" null
     );
 
+    cves = {
+      enable = mkOption (
+        {
+          type = types.bool;
+          description = ''
+            Turn on `flatnix cves [appId...]`, which lists known
+            vulnerabilities (CVEs) in the package closure of each installed
+            flatnix app next to the app's broad grants. It runs `vulnix`
+            (`cves.package`) on request only, never during a build: vulnix
+            downloads the NVD feed into `~/.cache/vulnix` (a large download
+            on the first run) and matches package names and versions
+            locally, so the list of installed software is not sent
+            anywhere. Matching by name and version gives false positives
+            and misses code an app bundles. No sandbox changes. See
+            docs/cves.md.
+          '';
+        }
+        // dflt [ "cves" "enable" ] false null
+      );
+      package = mkOption (
+        {
+          type = types.package;
+          description = "The vulnix package `flatnix cves` runs.";
+        }
+        // dflt [ "cves" "package" ] pkgs.vulnix "pkgs.vulnix"
+      );
+    };
+
     databaseMaxAgeDays = mkOption (
       {
         type = types.nullOr types.ints.positive;

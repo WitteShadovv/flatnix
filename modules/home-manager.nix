@@ -272,6 +272,7 @@ let
         reportDir
         "/etc/flatnix"
       ];
+      vulnix = if cfg.cves.enable then cfg.cves.package else null;
     };
   # flatnix's own packages for a list of wrapped packages
   ownFor =

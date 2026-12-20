@@ -1004,6 +1004,9 @@ let
         # { active; } of the module's `flatpak` shim
         # (docs/security-tradeoffs.md 3.1), or null
         flatpakShim = cfg.flatpakShim or null;
+        # { command; } when `flatnix cves` is installed (docs/cves.md), or
+        # null: one report line, never the findings
+        cves = cfg.cves or null;
         # options.runtimeOverrides (security-tradeoffs.md 4.7): a report NOTE
         inherit (defaultOptions // (cfg.options or { })) runtimeOverrides;
         # docs/updates.md 1: when the DB was generated; with the modules,
