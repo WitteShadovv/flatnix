@@ -16,6 +16,8 @@ This document describes what flatnix does instead:
    against a baseline;
 3. what happens to apps that Flathub marks end-of-life or renames (EOL
    notices, and moving the data in `~/.var/app`).
+4. how to go back when an update breaks something: the whole generation,
+   the flatnix input, or one app.
 
 Which checks are applied to the downloaded data itself is described in
 [`db/README.md`](../db/README.md#what-is-verified-and-what-is-not).
@@ -332,3 +334,49 @@ installed Flatpak of the old ID, dry runs and invalid IDs.
 entries: a superseded app and a renamed app whose package still ships the
 old ID keep it, a package that declares its old ID is a rename, and a
 successor that does not declare it moves no data.
+
+## 4. Rolling back
+
+An update of flatnix, of nixpkgs or of the database can break an app, or
+change its sandbox in a way you do not want. Three ways back, from the
+widest to the narrowest:
+
+**The whole generation.** flatnix lives in your NixOS or Home Manager
+generation like any other module, so the usual rollback restores the
+previous wrappers, profiles and Spawn set-up together:
+
+```sh
+sudo nixos-rebuild switch --rollback   # NixOS: the previous system generation
+home-manager generations               # Home Manager: list them, then run
+/nix/store/<...>-home-manager-generation/activate   # the one to go back to
+```
+
+On NixOS you can also pick an older generation in the boot menu. The
+activation of the older generation prints the permission changes back
+(2.2), so you see what the rollback narrows or widens.
+
+**The flatnix input only.** To keep the rest of an update and go back to
+the flatnix you had, return `flake.lock` to its previous state (for
+example `git checkout HEAD~1 -- flake.lock` in your configuration's
+repository), or pin the input to a known commit:
+
+```sh
+nix flake lock --override-input flatnix github:WitteShadovv/flatnix/<commit>
+```
+
+Once flatnix tags releases, `inputs.flatnix.url` can name a tag or a
+release branch instead of `main` ([`releasing.md`](releasing.md)).
+
+**One app.** `security.flatnix.apps.<name>.enable = false` lets that one
+package through unwrapped while everything else stays sandboxed. The app
+then runs with your full user rights, as an `exclude` would
+([configuration.md](configuration.md)); turn the entry off again once the
+problem is fixed. Before you do, the report and a launch with
+`FLATNIX_DEBUG=1`
+([troubleshooting.md](troubleshooting.md#when-an-app-misbehaves)) often
+show a narrower fix, such as one permission in `apps.<name>.permissions`.
+
+A rollback does not undo what an app did to its data. A data directory
+moved to a new app ID (3.2) stays where it is; the symlink under the old
+name keeps the old ID working. Data an app wrote in a newer format stays
+in that format.

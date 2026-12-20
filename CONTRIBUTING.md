@@ -34,6 +34,7 @@ inside it, or with direnv active.
 | `just flake-eval` | every output but the VM tests evaluates: a quicker look |
 | `just check-changed` | the parts of `just check` that your changes need (the pre-push hook) |
 | `just build` | build the launcher, the seccomp filters, the Flathub database and the probe |
+| `just reproducible` | build one wrapper a second time and fail if it differs (`--inputs`: its flatnix inputs too; [docs/releasing.md](docs/releasing.md#6-reproducibility)) |
 | `just test <name>` | one VM test, for example `just test vm-strict` (needs KVM) |
 | `just test-group <group>` | one CI group of VM tests from [`tests/vm/ci-groups.json`](tests/vm/ci-groups.json), as CI runs it (needs KVM) |
 | `just test-all` | every VM test (needs KVM; slow) |
@@ -138,6 +139,7 @@ Before pushing a change that cuts across components, run
 | `consumer` | a minimal NixOS system that uses the module builds |
 | `vm-*` (alias `nixos-basic` for `vm-sandbox`) | VM tests: real launches under a headless compositor, the probe inside the sandbox, the invariants of `docs/architecture.md` §1 ([`tests/vm/README.md`](tests/vm/README.md)) |
 | `options-doc`, `probe` | the rendered option documentation; the static probe |
+| `eval-deprecated-options`, `reproducible-wrapper` | every renamed, deprecated and removed option still evaluates with its warning, or fails with its message ([Deprecating options](#deprecating-options)); one wrapper, which `scripts/check-reproducible` builds a second time and compares ([docs/releasing.md](docs/releasing.md#6-reproducibility)) |
 
 The comment above each check in `tests/flake-checks.nix`,
 `tests/home-manager.nix` and `tests/vm/default.nix` says exactly what it
@@ -226,7 +228,8 @@ feature branch  ->  development  ->  main
   review, so request a review first if you want one.
   `gh pr merge --disable-auto <number>` cancels auto-merge.
 - A release merges `development` into `main`. `main` is what users get
-  from `github:WitteShadovv/flatnix`.
+  from `github:WitteShadovv/flatnix`. Tags, release branches and fixes
+  for released versions: [`docs/releasing.md`](docs/releasing.md).
 - Do not force-push shared branches (`development`, `main`).
 
 ## CI
@@ -411,6 +414,60 @@ every fragment into the `[Unreleased]` section of `CHANGELOG.md`, in file
 name order, and deletes it; `just changelog --dry-run` prints the result
 without changing anything. The section is then renamed for the release.
 
+## Deprecating options
+
+Users set flatnix's options in configurations they update without reading
+every changelog, so an option is never renamed or removed in one step:
+
+- **A renamed option** keeps working for at least one release. Its old
+  name is an alias that warns and passes the value on to the new option
+  (`lib.mkRenamedOptionModule`).
+- **An option whose feature is gone** is still accepted for at least one
+  release: setting it has no effect and warns, with a message that says
+  what to use instead.
+- **After that release**, either kind may become an error that names the
+  replacement (`lib.mkRemovedOptionModule`), and the release after that
+  may drop it.
+- A changed default is not a rename: it needs a changelog entry under
+  `Changed`, and, if it widens a sandbox, an entry in
+  [`docs/security-tradeoffs.md`](docs/security-tradeoffs.md).
+
+Every such option has an entry in
+[`modules/deprecated-options.json`](modules/deprecated-options.json), which
+both modules read through
+[`modules/deprecated-options.nix`](modules/deprecated-options.nix):
+
+```json
+{
+  "renamed": [
+    { "from": ["security", "flatnix", "oldName"], "to": ["security", "flatnix", "newName"],
+      "since": "unreleased", "testValue": true }
+  ],
+  "deprecated": [
+    { "option": ["security", "flatnix", "gone"], "since": "unreleased",
+      "message": "Use security.flatnix.other instead.", "testValue": true }
+  ],
+  "removed": []
+}
+```
+
+- `since` is `"unreleased"` until the release that ships the change; the
+  release sets it to its version ([docs/releasing.md](docs/releasing.md)).
+- `testValue` is a value of the option's type. The check
+  `eval-deprecated-options` sets the old option to it in NixOS and in Home
+  Manager, and fails unless a renamed option warns and passes the value
+  on, a deprecated one warns, and a removed one fails with its message.
+- `"modules": ["nixos"]` or `["home-manager"]` limits an entry to one
+  module (default: both).
+- Entries are top-level options. An option inside a submodule such as
+  `apps.<name>` cannot warn by itself; rename it in the submodule's code
+  and add a warning there, with a test.
+
+Remove the old option from `modules/common-options.nix` in the same pull
+request that adds its entry (the two cannot both declare it), add a
+changelog fragment of type `deprecated` (or `removed`), and update the
+documentation to the new name.
+
 ## Tests
 
 - A behaviour change in the launcher, the wrapper builder or the modules
@@ -479,7 +536,7 @@ zypak/                  zypak with flatnix's patches, for Chromium and Electron 
 tests/vm/               NixOS VM tests
 tests/probe/            sandbox probe and the flatnix-vs-Flatpak comparison
 tests/flake-checks.nix  the other integration checks
-scripts/                CI and pre-push helpers (check-changed, ci-build, ci-docs-only, ci-vm-group), the link checker, the changelog fragment tool
+scripts/                CI and pre-push helpers (check-changed, ci-build, ci-docs-only, ci-vm-group), the link checker, the changelog fragment tool, the reproducibility check
 nix/devshell.nix        the development shell (linters, formatters, test runners, git hooks)
 nix/fuzzshell.nix       the fuzzing shell (nix develop .#fuzz: cargo-fuzz, GLib)
 docs/                   design documents, the profile schema, security trade-offs (docs/security-tradeoffs/)
