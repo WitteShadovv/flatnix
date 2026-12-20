@@ -200,6 +200,11 @@ json-lint:
 changelog *args:
     python3 -I scripts/changelog.py assemble {{ args }}
 
+# Build one wrapper again and compare it with the first build (`--inputs`:
+# its flatnix inputs too; docs/releasing.md, "Reproducibility").
+reproducible *args:
+    scripts/check-reproducible {{ args }}
+
 # Lint, run the unit tests, then evaluate every output of the flake (no VM tests built).
 check: lint unit flake-eval-all
 

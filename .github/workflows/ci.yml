@@ -237,6 +237,12 @@ jobs:
           # db-consistency fails when an alias names an app that left Flathub:
           # the check a database update needs
           scripts/ci-build rest
+      - name: Build one wrapper and its flatnix inputs again, and compare
+        # docs/releasing.md, "Reproducibility". A few minutes (the launcher
+        # is compiled again); once per run, as the builders do not depend on
+        # the nixpkgs branch.
+        if: matrix.nixpkgs == 'unstable'
+        run: scripts/check-reproducible --inputs
 
   # aarch64 has no VM tests (GitHub's arm64 runners have no /dev/kvm,
   # 2026-12): one job per nixpkgs builds everything else.
