@@ -170,7 +170,7 @@ in
               st, out = machine.execute(f"{CFG['python']} -I {CFG['geckoinspect']} marionette {PORT} {shlex.quote(PREF_JS)} 2>&1")
               if st == 0:
                   break
-              machine.sleep(2)
+              machine.sleep(2)  # sleep-ok: the retry interval of the Marionette query
           alice(f"systemctl --user stop {unit}")
           machine.wait_until_fails(f"{CFG['python']} -I -c \"import socket; socket.create_connection(('127.0.0.1', {PORT}), 1)\"", timeout=60)
           check(st == 0, f"{unit}: Marionette failed: {out}")
