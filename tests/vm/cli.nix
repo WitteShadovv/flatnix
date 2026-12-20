@@ -676,7 +676,7 @@ in
               # tools run often), an entry without the network never
               alice(
                   f"{CFG['python']} -I -c 'import socket, time; s = socket.socket(); "
-                  f"s.bind((\"127.0.0.1\", 6040)); s.listen(); time.sleep(600)' >/dev/null 2>&1 &"
+                  f"s.bind((\"127.0.0.1\", 6040)); s.listen(); time.sleep(600)' >/dev/null 2>&1 &"  # sleep-ok: holds the listener open
               )
               machine.wait_until_succeeds("ss -Hltn 'sport = :6040' | grep -q .", timeout=30)
               errs = []

@@ -308,7 +308,7 @@ in
                       break
                   if machine.execute("test -s /tmp/av-paplay.rc")[0] == 0:  # noqa: F821
                       break
-                  time.sleep(0.2)
+                  time.sleep(0.2)  # sleep-ok: the poll interval (until the stream is linked)
               if not linked:
                   diag = machine.execute(  # noqa: F821
                       f"cat /tmp/av-paplay.rc /tmp/av-paplay.log; {CFG['asAlice']} '{PACTL} list sink-inputs'"
@@ -416,13 +416,13 @@ in
                       props = (client or {}).get("info", {}).get("props", {})
                       if "pipewire.access.effective" in props:
                           break
-                      time.sleep(1)
+                      time.sleep(1)  # sleep-ok: the poll interval (until PipeWire sets the access)
                   # the mute is applied asynchronously
                   for _ in range(5):
                       muted = sink_muted()
                       if muted:
                           break
-                      time.sleep(1)
+                      time.sleep(1)  # sleep-ok: the poll interval (the mute is asynchronous)
               # [p]: the pattern must not match this shell's own command line
               sh(f"pkill -f '[p]ulseprobe.py {mode} {name} ' || true")
               machine.wait_until_succeeds(f"test -s {out}.rc", timeout=30)  # noqa: F821
