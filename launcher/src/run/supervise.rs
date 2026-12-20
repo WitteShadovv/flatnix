@@ -377,6 +377,9 @@ pub fn run(l: Launch) -> Error {
         *w = l.watch.take();
     }
     let advice = l.advice.take();
+    // [+] audit mode: read the proxy's log from now on (after the fork:
+    // no fork happens while the reader thread runs)
+    let audit = l.audit.take().map(|a| a.start());
     // bwrap runs: drop our copies of everything passed to it (the proxy's
     // sync fd must close when the sandbox exits) and the per-app lock.
     drop(l);
@@ -388,6 +391,9 @@ pub fn run(l: Launch) -> Error {
     // (advice.rs)
     if let Some(f) = &advice {
         super::advice::after_exit(f, end, started.elapsed(), forwarded);
+    }
+    if let Some(a) = audit {
+        a.finish();
     }
     match end {
         End::Exited(code) => {

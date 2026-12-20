@@ -588,6 +588,34 @@ engine.
 
 ### 6.2 Learning and audit mode (`FLATNIX_AUDIT=1`)
 
+- **Status.** A first version, for D-Bus only, is built.
+  `FLATNIX_AUDIT=1 <app>` passes `--log` to the session bus proxy, which
+  writes into a pipe that the launcher reads while the sandbox runs
+  (`launcher/src/run/audit.rs`). At exit the launcher prints on stderr the
+  `--talk-name` and `--own-name` lines that would have allowed what the
+  proxy refused, as a snippet for `apps.<name>.permissions`. Host-escape
+  names, portal names and portal backends are named with the reason and
+  never offered as a line; calls refused by a visible name's call rules
+  are listed without a line; the output says that it covers only what the
+  run did. The supervisor is part of the launcher, and the output is only
+  printed: no override or audit file is written. Lines and entries are
+  bounded, names are validated, and the parser has a fuzz target
+  (`audit_log`). Tests: `run::audit` unit tests, two launcher CLI tests
+  (the app's bwrap arguments are unchanged, only the session proxy gains
+  `--log`) and `vm-audit`, whose printed lines, applied to a second app,
+  let the same run pass. Documented in
+  [troubleshooting.md](troubleshooting.md#audit-mode) and in section 9 of
+  the trade-offs.
+
+  What remains of the design below: the system and accessibility buses
+  (the proxy writes one log for every bus without naming the bus, so this
+  needs one proxy per bus in audit mode, or a bus tag in xdg-dbus-proxy's
+  log); the file recorder (the seccomp user-notification supervisor, with
+  the listener passed from an in-sandbox helper or a bwrap change); the
+  network recorder; narrowing suggestions for broad grants; a mode-0600
+  record under `$XDG_STATE_HOME/flatnix/audit/<appId>/`; a
+  `flatnix audit <app>` command.
+
 - **Problem.** When an app misbehaves, finding the missing permission
   means reading `FLATNIX_LOG_DBUS` output and guessing at files. The
   reverse question, which part of a broad grant an app actually uses, has

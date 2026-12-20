@@ -11,6 +11,7 @@
 
 pub mod advice;
 pub mod appdata;
+pub mod audit;
 pub mod busconf;
 pub mod bwrap;
 pub mod cli;
@@ -844,6 +845,9 @@ pub struct Launch {
     /// The D-Bus proxy, watched while the sandbox runs (architecture.md 6.7,
     /// 6.12).
     pub bus_proxy: Option<Box<proxy::Watch>>,
+    /// [+] Audit mode (`FLATNIX_AUDIT=1`): the proxy's log, read while the
+    /// sandbox runs and reported when it has exited (audit.rs).
+    pub audit: Option<Box<audit::Pending>>,
     /// cli mode: what to check when the sandbox has exited.
     pub watch: Option<cli::SessionWatch>,
     /// [+] What a failed start is checked against (advice.rs); None for
@@ -2198,6 +2202,18 @@ fn prepare_full(
     // buses
     let log = std::env::var("FLATNIX_LOG_DBUS").unwrap_or_default();
     let log_bus = |b: &str| log.split(',').any(|x| x.trim() == b);
+    // [+] audit mode (audit.rs): the session bus proxy logs into a pipe the
+    // launcher reads; not for a relaunch (flatnix-spawn starts it)
+    let auditing = audit::requested() && rl.is_none();
+    let echo_session = log_bus("session");
+    if auditing && (log_bus("system") || log_bus("a11y")) {
+        crate::warn(
+            "FLATNIX_AUDIT: FLATNIX_LOG_DBUS=system/a11y ignored (the proxy writes one log for every bus, \
+             and audit mode reads the session bus's)",
+        );
+    }
+    let log_bus = |b: &str| if auditing { b == "session" } else { log_bus(b) };
+    let mut audit_pending: Option<Box<audit::Pending>> = None;
     let mut px = proxy::ProxyArgs::new(dry, &h.real_rt);
     px.portal_interface_dirs = portal_interface_dirs();
     // [+] cli mode: no session bus unless granted (C2)
@@ -2231,6 +2247,14 @@ fn prepare_full(
             log_bus("session"),
         )?;
     }
+    // the session bus is the first one added: its `--log` is the only one
+    let session_logged = px.args.iter().any(|a| a == "--log");
+    if auditing && !session_logged {
+        crate::warn(
+            "FLATNIX_AUDIT: the app has no filtered session bus (none, or the whole bus is granted); \
+             nothing to audit",
+        );
+    }
     proxy::add_system_dbus_args(&mut bw, &mut px, sockets, &ctx, log_bus("system"))?;
     if opts_p.a11y_bus && !is_cli {
         let addr = portal::a11y_address(&mut session);
@@ -2259,10 +2283,23 @@ fn prepare_full(
         if dry {
             proxy_dry = Some(proxy::render_dry(&pw, &bwrap_path, &profile.tools.xdg_dbus_proxy, &px));
         } else {
+            if auditing && session_logged {
+                let (r, w) = proxy::cloexec_pipe()?;
+                px.stdout = Some(w);
+                audit_pending = Some(Box::new(audit::Pending {
+                    app_id: app_id.clone(),
+                    log: r,
+                    echo: echo_session,
+                }));
+            }
             let write = bw.take_sync_write().ok_or_else(|| Error::setup("no sync pipe"))?;
             let _ = sync;
             let read = bw.sync_read_fd().ok_or_else(|| Error::setup("no sync pipe"))?;
-            match proxy::start(pw, &bwrap_path, &profile.tools.xdg_dbus_proxy, &px, write, read) {
+            let started = proxy::start(pw, &bwrap_path, &profile.tools.xdg_dbus_proxy, &px, write, read);
+            // only the proxy may hold the log's write end: its log ends
+            // when it exits
+            px.stdout = None;
+            match started {
                 Ok(pidfd) => {
                     bus_proxy = pidfd.map(|pidfd| {
                         Box::new(proxy::Watch {
@@ -2824,6 +2861,7 @@ fn prepare_full(
                 landlock,
                 nix_proxy,
                 bus_proxy,
+                audit: None,
                 // a relaunched cli profile is checked at exit as well
                 watch: cli_st.as_mut().and_then(|c| c.watch.take()),
                 advice: None,
@@ -2859,6 +2897,7 @@ fn prepare_full(
             landlock,
             nix_proxy,
             bus_proxy,
+            audit: audit_pending,
             watch: cli_st.as_mut().and_then(|c| c.watch.take()),
             advice: Some(Box::new(advice_facts)),
         }),

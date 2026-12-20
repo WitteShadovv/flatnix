@@ -39,6 +39,8 @@ environment:
   FLATNIX_DEBUG=1                         log every launcher decision to stderr
                                           (any value but empty, 0, false, no or off)
   FLATNIX_LOG_DBUS=session,system,a11y    log the D-Bus traffic the proxy filters
+  FLATNIX_AUDIT=1                         at exit, print the permission lines for what
+                                          the session bus proxy refused (grants nothing)
 
 exit status:
   125  bad profile, bad command line or refused command

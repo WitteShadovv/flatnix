@@ -66,6 +66,9 @@ pub struct ProxyArgs {
     /// newer than `PORTAL_INTERFACES` (`host_portal_interfaces`). Empty:
     /// none (unit tests).
     pub portal_interface_dirs: Vec<String>,
+    /// [+] The proxy's stdout, where `--log` writes (audit mode, audit.rs);
+    /// None: the launcher's.
+    pub stdout: Option<OwnedFd>,
 }
 
 pub fn extract_unix_path(address: &str) -> Option<String> {
@@ -83,6 +86,7 @@ impl ProxyArgs {
             real_runtime_dir: real_runtime_dir.into(),
             created: Vec::new(),
             portal_interface_dirs: Vec::new(),
+            stdout: None,
         }
     }
 
@@ -935,7 +939,7 @@ fn fds_to_close(open: &[RawFd], inherit: &[RawFd]) -> Vec<RawFd> {
 const PROXY_IGNORED: &[libc::c_int] = &[libc::SIGHUP, libc::SIGINT, libc::SIGTERM];
 
 /// A pipe with both ends close-on-exec.
-fn cloexec_pipe() -> Result<(OwnedFd, OwnedFd)> {
+pub(crate) fn cloexec_pipe() -> Result<(OwnedFd, OwnedFd)> {
     let mut p = [0 as RawFd; 2];
     // SAFETY: p is a valid 2-element array.
     if unsafe { libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC) } < 0 {
@@ -997,6 +1001,7 @@ pub fn start(
     let (report_r, report_w) = cloexec_pipe()?;
     let (gate_r, gate_w) = cloexec_pipe()?;
     let close = fds_to_close(&open_fds(), &inherit);
+    let stdout: RawFd = px.stdout.as_ref().map_or(-1, |f| f.as_raw_fd());
 
     extern "C" {
         static environ: *const *const libc::c_char;
@@ -1043,6 +1048,11 @@ pub fn start(
             libc::sigemptyset(&mut set);
             libc::sigprocmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
             if libc::dup2(devnull.as_raw_fd(), 0) < 0 {
+                libc::_exit(127);
+            }
+            // [+] audit mode: the log into the launcher's pipe (the
+            // original fd is closed below with the others)
+            if stdout >= 0 && libc::dup2(stdout, 1) < 0 {
                 libc::_exit(127);
             }
             for fd in &close {
