@@ -526,6 +526,77 @@ pub struct Options {
     /// io_uring_enter and io_uring_register return ENOSYS). Absent = allow.
     #[serde(default = "default_io_uring", skip_serializing_if = "is_default_io_uring")]
     pub io_uring: String,
+    /// [+] Ephemeral data directory (`apps.<name>.ephemeral`, docs/configuration.md,
+    /// "Ephemeral runs"): every launch gets a fresh, memory-backed
+    /// `~/.var/app/<appId>` that is deleted when the instance exits.
+    /// Absent = false (`flatnix-run --ephemeral` asks for the same per launch).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ephemeral: bool,
+    /// [+] Resource limits of the app's systemd scope (`apps.<name>.limits`,
+    /// docs/configuration.md, "Resource limits"). Absent = no limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<Limits>,
+}
+
+/// [+] `options.limits`: properties of the instance's transient systemd scope.
+/// Every field is optional; an absent field leaves systemd's default.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Limits {
+    /// `MemoryMax=`, in bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_max: Option<u64>,
+    /// `CPUQuota=`, in percent of one CPU (200 = two CPUs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_quota: Option<u64>,
+    /// `IOWeight=`, 1 to 10000 (systemd's default is 100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub io_weight: Option<u64>,
+    /// `TasksMax=`, the most processes and threads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tasks_max: Option<u64>,
+}
+
+/// Bounds of the `options.limits` fields (systemd accepts these).
+pub const LIMIT_MEMORY_MIN: u64 = 1 << 20;
+pub const LIMIT_CPU_QUOTA_MAX: u64 = 100 * 1024;
+pub const LIMIT_IO_WEIGHT: (u64, u64) = (1, 10000);
+
+impl Limits {
+    pub fn is_empty(&self) -> bool {
+        self == &Limits::default()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.is_empty() {
+            return Err("options.limits: no limit set (leave it out instead)".into());
+        }
+        if let Some(m) = self.memory_max {
+            if m < LIMIT_MEMORY_MIN {
+                return Err(format!(
+                    "options.limits.memoryMax: {} bytes is below {} (1 MiB)",
+                    m, LIMIT_MEMORY_MIN
+                ));
+            }
+        }
+        if let Some(c) = self.cpu_quota {
+            if c == 0 || c > LIMIT_CPU_QUOTA_MAX {
+                return Err(format!(
+                    "options.limits.cpuQuota: {} is not between 1 and {} (percent of one CPU)",
+                    c, LIMIT_CPU_QUOTA_MAX
+                ));
+            }
+        }
+        if let Some(w) = self.io_weight {
+            if w < LIMIT_IO_WEIGHT.0 || w > LIMIT_IO_WEIGHT.1 {
+                return Err(format!("options.limits.ioWeight: {} is not between 1 and 10000", w));
+            }
+        }
+        if self.tasks_max == Some(0) {
+            return Err("options.limits.tasksMax: must be at least 1".into());
+        }
+        Ok(())
+    }
 }
 
 /// `options.ioUring` values (the first is the default).
@@ -809,6 +880,12 @@ impl Profile {
         if !IO_URING_MODES.contains(&o.io_uring.as_str()) {
             return Err(format!("invalid options.ioUring {:?} (allow or deny)", o.io_uring));
         }
+        if let Some(l) = &o.limits {
+            l.validate()?;
+        }
+        if self.cli.is_some() && (o.ephemeral || o.limits.is_some()) {
+            return Err("options.ephemeral and options.limits are for apps, not cli profiles".into());
+        }
         if let Some(why) = context::x11_policy_conflict(&self.permissions.context.sockets, &o.x11) {
             return Err(format!(
                 "{} (permissions.context.sockets {:?})",
@@ -1039,6 +1116,48 @@ mod tests {
         assert!(!Profile::from_json(&v.to_string()).unwrap().options.runtime_overrides);
         v["options"]["runtimeOverrides"] = serde_json::json!(true);
         assert!(Profile::from_json(&v.to_string()).unwrap().options.runtime_overrides);
+    }
+
+    #[test]
+    fn ephemeral_and_limits_round_trip() {
+        // absent (the default): off, no limits, and not written back
+        let p = Profile::from_json(EX1).unwrap();
+        assert!(!p.options.ephemeral);
+        assert_eq!(p.options.limits, None);
+        let back = serde_json::to_string(&p).unwrap();
+        assert!(!back.contains("ephemeral") && !back.contains("limits"), "{}", back);
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        v["options"]["ephemeral"] = serde_json::json!(true);
+        v["options"]["limits"] = serde_json::json!({
+            "memoryMax": 2u64 << 30, "cpuQuota": 150, "ioWeight": 50, "tasksMax": 256
+        });
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        assert!(p.options.ephemeral);
+        let l = p.options.limits.clone().unwrap();
+        assert_eq!(
+            (l.memory_max, l.cpu_quota, l.io_weight, l.tasks_max),
+            (Some(2 << 30), Some(150), Some(50), Some(256))
+        );
+        let back = serde_json::to_string(&p).unwrap();
+        assert_eq!(Profile::from_json(&back).unwrap(), p);
+        // one field alone
+        v["options"]["limits"] = serde_json::json!({ "tasksMax": 64 });
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        assert_eq!(p.options.limits.unwrap().memory_max, None);
+        for bad in [
+            serde_json::json!({}),
+            serde_json::json!({ "memoryMax": 4096 }),
+            serde_json::json!({ "cpuQuota": 0 }),
+            serde_json::json!({ "cpuQuota": 200000 }),
+            serde_json::json!({ "ioWeight": 0 }),
+            serde_json::json!({ "ioWeight": 10001 }),
+            serde_json::json!({ "tasksMax": 0 }),
+            serde_json::json!({ "memoryMax": -1 }),
+            serde_json::json!({ "cpuWeight": 10 }),
+        ] {
+            v["options"]["limits"] = bad.clone();
+            assert!(Profile::from_json(&v.to_string()).is_err(), "{}", bad);
+        }
     }
 
     #[test]

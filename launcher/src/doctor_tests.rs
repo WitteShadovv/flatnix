@@ -1,0 +1,659 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Unit tests of `flatnix doctor` (doctor.rs): every probe against a faked
+// host. Nothing of the machine running the tests is read.
+
+// the fakes are built field by field, one probe input at a time
+#![allow(clippy::field_reassign_with_default)]
+
+use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Default)]
+struct Fake {
+    env: BTreeMap<String, String>,
+    files: BTreeMap<String, String>,
+    sockets: BTreeSet<String>,
+    now: u64,
+    userns: Option<String>,
+    abi: Option<Result<i32, i32>>,
+    release: String,
+    globals: Option<Result<Vec<String>, String>>,
+    bus: Option<Result<NameState, String>>,
+    reports: Vec<(String, String)>,
+    manifests: Vec<(String, String)>,
+    shadows: Vec<String>,
+}
+
+impl Fake {
+    fn env(mut self, k: &str, v: &str) -> Self {
+        self.env.insert(k.into(), v.into());
+        self
+    }
+    fn file(mut self, p: &str, t: &str) -> Self {
+        self.files.insert(p.into(), t.into());
+        self
+    }
+    fn socket(mut self, p: &str) -> Self {
+        self.sockets.insert(p.into());
+        self
+    }
+}
+
+impl Host for Fake {
+    fn env(&self, key: &str) -> Option<String> {
+        self.env.get(key).cloned()
+    }
+    fn read(&self, path: &str) -> Option<String> {
+        self.files.get(path).cloned()
+    }
+    fn is_socket(&self, path: &str) -> bool {
+        self.sockets.contains(path)
+    }
+    fn list_dir(&self, path: &str) -> Vec<String> {
+        let pre = format!("{}/", path);
+        self.files
+            .keys()
+            .filter_map(|k| k.strip_prefix(&pre))
+            .filter(|r| !r.contains('/'))
+            .map(String::from)
+            .collect()
+    }
+    fn now(&self) -> u64 {
+        self.now
+    }
+    fn userns_probe(&self) -> Result<(), String> {
+        match &self.userns {
+            None => Ok(()),
+            Some(e) => Err(e.clone()),
+        }
+    }
+    fn landlock_abi(&self) -> Result<i32, i32> {
+        self.abi.unwrap_or(Ok(6))
+    }
+    fn kernel_release(&self) -> Option<String> {
+        Some(self.release.clone())
+    }
+    fn nodename(&self) -> String {
+        "host".into()
+    }
+    fn wayland_globals(&self, _: &str) -> Result<Vec<String>, String> {
+        self.globals.clone().unwrap_or_else(|| Ok(vec![]))
+    }
+    fn bus_name(&self, _: &str) -> Result<NameState, String> {
+        self.bus.clone().unwrap_or(Ok(NameState::Running))
+    }
+    fn reports(&self) -> Vec<(String, String)> {
+        self.reports.clone()
+    }
+    fn manifests(&self) -> Vec<(String, String)> {
+        self.manifests.clone()
+    }
+    fn shadows(&self) -> Vec<String> {
+        self.shadows.clone()
+    }
+}
+
+fn has_fix(i: &Item, needle: &str) -> bool {
+    i.fix.as_deref().is_some_and(|f| f.contains(needle))
+}
+
+// --- user namespaces
+
+#[test]
+fn userns_pass() {
+    let i = userns(&Fake::default());
+    assert_eq!(i.status, Status::Pass);
+}
+
+#[test]
+fn userns_max_zero_fails() {
+    let mut f = Fake::default().file("/proc/sys/user/max_user_namespaces", "0\n");
+    f.userns = Some("unshare(CLONE_NEWUSER) failed".into());
+    let i = userns(&f);
+    assert_eq!(i.status, Status::Fail);
+    assert!(i.detail.contains("max_user_namespaces is 0"), "{:?}", i);
+    assert!(has_fix(&i, "security.allowUserNamespaces = true"));
+}
+
+#[test]
+fn userns_clone_zero_fails() {
+    let mut f = Fake::default()
+        .file("/proc/sys/user/max_user_namespaces", "63000\n")
+        .file("/proc/sys/kernel/unprivileged_userns_clone", "0\n");
+    f.userns = Some("unshare(CLONE_NEWUSER) failed".into());
+    let i = userns(&f);
+    assert_eq!(i.status, Status::Fail);
+    assert!(has_fix(&i, "kernel.unprivileged_userns_clone = 1"));
+}
+
+#[test]
+fn userns_apparmor_warns() {
+    // Ubuntu 23.10+: unshare works, mounting in the namespace does not
+    let mut f = Fake::default().file("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "1\n");
+    f.userns = Some("the new user namespace may not mount".into());
+    let i = userns(&f);
+    assert_eq!(i.status, Status::Warn);
+    assert!(has_fix(&i, "kernel.apparmor_restrict_unprivileged_userns = 0"));
+    assert!(has_fix(&i, "AppArmor profile"));
+}
+
+#[test]
+fn userns_apparmor_set_but_working_passes() {
+    let f = Fake::default().file("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "1\n");
+    assert_eq!(userns(&f).status, Status::Pass);
+}
+
+#[test]
+fn userns_unknown_cause_fails() {
+    let mut f = Fake::default();
+    f.userns = Some("unshare(CLONE_NEWUSER) failed".into());
+    let i = userns(&f);
+    assert_eq!(i.status, Status::Fail);
+    assert!(i.detail.contains("unshare"));
+}
+
+// --- Landlock
+
+#[test]
+fn landlock_abi6_passes() {
+    let mut f = Fake::default();
+    f.release = "6.12.7".into();
+    f.abi = Some(Ok(7));
+    assert_eq!(landlock_item(&f).status, Status::Pass);
+}
+
+#[test]
+fn landlock_not_in_lsm_warns() {
+    let mut f = Fake::default().file("/sys/kernel/security/lsm", "capability,yama,apparmor\n");
+    f.release = "6.12.7".into();
+    f.abi = Some(Err(libc::EOPNOTSUPP));
+    let i = landlock_item(&f);
+    assert_eq!(i.status, Status::Warn);
+    assert!(
+        i.detail.contains("not in the LSM list (capability,yama,apparmor)"),
+        "{:?}",
+        i
+    );
+    assert!(has_fix(&i, "lsm="));
+}
+
+#[test]
+fn landlock_old_kernel_warns() {
+    let mut f = Fake::default().file("/sys/kernel/security/lsm", "capability,landlock\n");
+    f.release = "6.6.30".into();
+    f.abi = Some(Ok(4));
+    let i = landlock_item(&f);
+    assert_eq!(i.status, Status::Warn);
+    assert!(i.detail.contains("ABI 4 on Linux 6.6.30"), "{:?}", i);
+    assert!(has_fix(&i, "6.12 or later"));
+}
+
+#[test]
+fn landlock_no_syscalls_warns() {
+    let mut f = Fake::default();
+    f.release = "6.13.0".into();
+    f.abi = Some(Err(libc::ENOSYS));
+    let i = landlock_item(&f);
+    assert_eq!(i.status, Status::Warn);
+    assert!(has_fix(&i, "CONFIG_SECURITY_LANDLOCK"));
+}
+
+// --- portal
+
+#[test]
+fn portal_states() {
+    let mut f = Fake::default();
+    assert_eq!(portal(&f).status, Status::Pass);
+    f.bus = Some(Ok(NameState::Activatable));
+    let i = portal(&f);
+    assert_eq!(i.status, Status::Pass);
+    assert!(i.detail.contains("first use"));
+    f.bus = Some(Ok(NameState::Missing));
+    let i = portal(&f);
+    assert_eq!(i.status, Status::Fail);
+    assert!(has_fix(&i, "xdg.portal.enable"));
+    f.bus = Some(Err("no session bus address".into()));
+    assert_eq!(portal(&f).status, Status::Fail);
+}
+
+const PORTALS: &str = "/run/sw/share/xdg-desktop-portal/portals";
+
+fn portal_host() -> Fake {
+    Fake::default()
+        .env("HOME", "/home/u")
+        .env("XDG_DATA_DIRS", "/run/sw/share")
+        .env("XDG_CONFIG_DIRS", "/etc/xdg")
+        .env("XDG_CURRENT_DESKTOP", "Sway")
+}
+
+#[test]
+fn backend_none_installed_fails() {
+    let i = portal_backend(&portal_host());
+    assert_eq!(i.status, Status::Fail);
+}
+
+#[test]
+fn backend_from_desktop_config_passes() {
+    let f = portal_host()
+        .file(&format!("{}/gtk.portal", PORTALS), "[portal]\nDBusName=x\n")
+        .file(&format!("{}/wlr.portal", PORTALS), "[portal]\nDBusName=y\n")
+        .file(
+            "/etc/xdg/xdg-desktop-portal/sway-portals.conf",
+            "[preferred]\ndefault=wlr;gtk\n",
+        );
+    let i = portal_backend(&f);
+    assert_eq!(i.status, Status::Pass, "{:?}", i);
+    assert!(i.detail.contains("sway-portals.conf"));
+    assert!(i.detail.contains("default=wlr;gtk"));
+}
+
+#[test]
+fn backend_dir_from_nix_variable() {
+    let f = portal_host()
+        .env("NIX_XDG_DESKTOP_PORTAL_DIR", "/run/current/portals")
+        .file("/run/current/portals/gtk.portal", "[portal]\nUseIn=sway\n");
+    let i = portal_backend(&f);
+    assert_eq!(i.status, Status::Pass, "{:?}", i);
+    assert!(i.detail.contains("UseIn"));
+}
+
+#[test]
+fn backend_default_not_installed_warns() {
+    let f = portal_host()
+        .file(&format!("{}/gtk.portal", PORTALS), "[portal]\n")
+        .file(
+            "/home/u/.config/xdg-desktop-portal/portals.conf",
+            "[preferred]\ndefault=kde\n",
+        );
+    let i = portal_backend(&f);
+    assert_eq!(i.status, Status::Warn, "{:?}", i);
+    assert!(has_fix(&i, "xdg.portal.config.common.default = [ \"gtk\" ]"));
+}
+
+#[test]
+fn backend_without_config_or_usein_warns() {
+    let f = portal_host().file(&format!("{}/gtk.portal", PORTALS), "[portal]\nUseIn=gnome\n");
+    let i = portal_backend(&f);
+    assert_eq!(i.status, Status::Warn, "{:?}", i);
+    assert!(i.detail.contains("sway"));
+}
+
+#[test]
+fn backend_config_without_default_passes() {
+    let f = portal_host()
+        .file(&format!("{}/gtk.portal", PORTALS), "[portal]\n")
+        .file(
+            "/etc/xdg/xdg-desktop-portal/portals.conf",
+            "[preferred]\norg.freedesktop.impl.portal.Background=gtk\n",
+        );
+    assert_eq!(portal_backend(&f).status, Status::Pass);
+}
+
+#[test]
+fn backend_config_directory_order_first() {
+    // xdg-desktop-portal takes each directory in turn (user config first)
+    // and tries <desktop>-portals.conf, then portals.conf, in it: the
+    // user's portals.conf wins over sway-portals.conf in /etc/xdg
+    let f = portal_host()
+        .file(&format!("{}/gtk.portal", PORTALS), "[portal]\n")
+        .file(
+            "/home/u/.config/xdg-desktop-portal/portals.conf",
+            "[preferred]\ndefault=kde\n",
+        )
+        .file(
+            "/etc/xdg/xdg-desktop-portal/sway-portals.conf",
+            "[preferred]\ndefault=gtk\n",
+        );
+    let i = portal_backend(&f);
+    assert_eq!(i.status, Status::Warn, "{:?}", i);
+    assert!(
+        i.detail.contains("/home/u/.config/xdg-desktop-portal/portals.conf"),
+        "{:?}",
+        i
+    );
+
+    // within one directory the desktop file comes first
+    let f = portal_host()
+        .file(&format!("{}/gtk.portal", PORTALS), "[portal]\n")
+        .file("/etc/xdg/xdg-desktop-portal/portals.conf", "[preferred]\ndefault=kde\n")
+        .file(
+            "/etc/xdg/xdg-desktop-portal/sway-portals.conf",
+            "[preferred]\ndefault=gtk\n",
+        );
+    assert_eq!(portal_backend(&f).status, Status::Pass);
+}
+
+// --- Wayland
+
+fn wl_host() -> Fake {
+    Fake::default()
+        .env("XDG_RUNTIME_DIR", "/run/user/1000")
+        .env("WAYLAND_DISPLAY", "wayland-1")
+        .socket("/run/user/1000/wayland-1")
+}
+
+#[test]
+fn wayland_skips_without_session() {
+    assert_eq!(wayland_item(&Fake::default()).status, Status::Skip);
+    let f = Fake::default()
+        .env("XDG_RUNTIME_DIR", "/r")
+        .env("WAYLAND_DISPLAY", "wayland-0");
+    assert_eq!(wayland_item(&f).status, Status::Skip);
+}
+
+#[test]
+fn wayland_security_context_passes() {
+    let mut f = wl_host();
+    f.globals = Some(Ok(vec![
+        "wl_compositor".into(),
+        "wp_security_context_manager_v1".into(),
+    ]));
+    assert_eq!(wayland_item(&f).status, Status::Pass);
+}
+
+#[test]
+fn wayland_without_security_context_warns_with_privileged_globals() {
+    let mut f = wl_host();
+    f.globals = Some(Ok(vec!["wl_compositor".into(), "zwlr_screencopy_manager_v1".into()]));
+    let i = wayland_item(&f);
+    assert_eq!(i.status, Status::Warn);
+    assert!(i.detail.contains("zwlr_screencopy_manager_v1"), "{:?}", i);
+    let mut f = wl_host();
+    f.globals = Some(Ok(vec!["wl_compositor".into()]));
+    let i = wayland_item(&f);
+    assert_eq!(i.status, Status::Warn);
+    assert!(i.detail.contains("no privileged global"));
+}
+
+#[test]
+fn wayland_absolute_display() {
+    let mut f = Fake::default()
+        .env("XDG_RUNTIME_DIR", "/r")
+        .env("WAYLAND_DISPLAY", "/tmp/wl")
+        .socket("/tmp/wl");
+    f.globals = Some(Ok(vec!["wp_security_context_manager_v1".into()]));
+    assert_eq!(wayland_item(&f).status, Status::Pass);
+}
+
+// --- sound sockets
+
+#[test]
+fn sound_sockets() {
+    let f = Fake::default()
+        .env("XDG_RUNTIME_DIR", "/run/user/1000")
+        .socket("/run/user/1000/pipewire-0")
+        .socket("/run/user/1000/pulse/native");
+    let v = sockets(&f);
+    assert_eq!(
+        v.iter().map(|i| i.status).collect::<Vec<_>>(),
+        [Status::Pass, Status::Pass]
+    );
+
+    let f = Fake::default().env("XDG_RUNTIME_DIR", "/run/user/1000");
+    let v = sockets(&f);
+    assert_eq!(v[0].status, Status::Warn);
+    assert!(has_fix(&v[0], "services.pipewire.enable"));
+    assert_eq!(v[1].status, Status::Warn);
+    assert!(has_fix(&v[1], "services.pipewire.pulse.enable"));
+
+    let f = Fake::default()
+        .env("XDG_RUNTIME_DIR", "/r")
+        .env("PULSE_SERVER", "unix:/tmp/pulse.sock")
+        .socket("/tmp/pulse.sock");
+    assert_eq!(sockets(&f)[1].status, Status::Pass);
+    let f = Fake::default()
+        .env("XDG_RUNTIME_DIR", "/r")
+        .env("PULSE_SERVER", "tcp:host:4713");
+    assert_eq!(sockets(&f)[1].status, Status::Warn);
+
+    let v = sockets(&Fake::default());
+    assert!(v.iter().all(|i| i.status == Status::Warn));
+}
+
+// --- X server on TCP
+
+const TCP_HEADER: &str =
+    "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+
+#[test]
+fn x11_tcp_none_passes() {
+    let f = Fake::default().file(
+        "/proc/net/tcp",
+        &format!("{}   0: 0100007F:0277 00000000:0000 0A 0 0 0 0 0 0\n", TCP_HEADER),
+    );
+    assert_eq!(x11_tcp(&f).status, Status::Pass);
+    assert_eq!(x11_tcp(&Fake::default()).status, Status::Skip);
+}
+
+#[test]
+fn x11_tcp_listener_with_socket_warns() {
+    // 0.0.0.0:6000 listening, display :0 has a local socket
+    let f = Fake::default()
+        .file(
+            "/proc/net/tcp",
+            &format!("{}   0: 00000000:1770 00000000:0000 0A 0 0 0 0 0 0\n", TCP_HEADER),
+        )
+        .socket("/tmp/.X11-unix/X0");
+    let i = x11_tcp(&f);
+    assert_eq!(i.status, Status::Warn);
+    assert!(i.detail.starts_with("an X server listens on 0.0.0.0:6000"), "{:?}", i);
+    assert!(has_fix(&i, "-listen tcp"));
+}
+
+#[test]
+fn x11_tcp_port_only_is_softer() {
+    let f = Fake::default().file(
+        "/proc/net/tcp",
+        &format!("{}   0: 0100007F:1776 00000000:0000 0A 0 0 0 0 0 0\n", TCP_HEADER),
+    );
+    let i = x11_tcp(&f);
+    assert_eq!(i.status, Status::Warn);
+    assert!(i.detail.contains("if it is an X server"), "{:?}", i);
+}
+
+// --- database
+
+const DAY: u64 = 86400;
+
+#[test]
+fn date_parsing() {
+    assert_eq!(date_days("1970-01-01T00:00:00Z"), Some(0));
+    assert_eq!(date_days("2000-03-01"), Some(11017));
+    assert_eq!(date_days("2026-12-14T07:41:51Z"), Some(20801));
+    assert_eq!(date_days("2026-13-01"), None);
+    assert_eq!(date_days("garbage"), None);
+}
+
+fn manifest(gen: Option<&str>) -> String {
+    serde_json::json!({"kind": "flatnix-permissions", "dbGenerated": gen, "apps": {}}).to_string()
+}
+
+#[test]
+fn database_age() {
+    let mut f = Fake::default();
+    assert_eq!(database(&f).status, Status::Skip);
+
+    f.now = 20801 * DAY + 10 * DAY;
+    f.manifests = vec![(
+        "/etc/flatnix/permissions.json".into(),
+        manifest(Some("2026-12-14T07:41:51Z")),
+    )];
+    let i = database(&f);
+    assert_eq!(i.status, Status::Pass);
+    assert!(i.detail.contains("generated 2026-12-14 (10 days ago"), "{:?}", i);
+
+    f.now = 20801 * DAY + 200 * DAY;
+    let i = database(&f);
+    assert_eq!(i.status, Status::Warn);
+    assert!(i.detail.contains("200 days ago"));
+    assert!(has_fix(&i, "nix flake update"));
+}
+
+#[test]
+fn database_without_generation_date_skips() {
+    // a custom database without meta.generated: rebuilding does not
+    // change that, so there is nothing to fix
+    let mut f = Fake::default();
+    f.now = 20801 * DAY;
+    f.manifests = vec![("/etc/flatnix/permissions.json".into(), manifest(None))];
+    let i = database(&f);
+    assert_eq!(i.status, Status::Skip, "{:?}", i);
+    assert!(i.detail.contains("no generation date"), "{:?}", i);
+    assert!(i.fix.is_none());
+
+    // a dated one next to it is still checked
+    f.manifests.push((
+        "/hm/flatnix-permissions.json".into(),
+        manifest(Some("2026-01-01T00:00:00Z")),
+    ));
+    assert_eq!(database(&f).status, Status::Warn);
+}
+
+fn age_report(max: serde_json::Value) -> Vec<(String, String)> {
+    vec![(
+        "/etc/flatnix/report.json".into(),
+        serde_json::json!({"database": {"generated": "2026-01-01T00:00:00Z",
+            "age": {"days": 1, "maxDays": max, "stale": false}}})
+        .to_string(),
+    )]
+}
+
+#[test]
+fn database_limit_from_configuration() {
+    // security.flatnix.databaseMaxAgeDays, as the report carries it
+    let mut f = Fake::default();
+    f.manifests = vec![(
+        "/etc/flatnix/permissions.json".into(),
+        manifest(Some("2026-12-14T00:00:00Z")),
+    )];
+    f.now = 20801 * DAY + 200 * DAY;
+    f.reports = age_report(serde_json::json!(365));
+    let i = database(&f);
+    assert_eq!(i.status, Status::Pass, "{:?}", i);
+
+    f.now = 20801 * DAY + 60 * DAY;
+    f.reports = age_report(serde_json::json!(30));
+    let i = database(&f);
+    assert_eq!(i.status, Status::Warn, "{:?}", i);
+    assert!(i.detail.contains("more than 30"), "{:?}", i);
+
+    f.now = 20801 * DAY + 2000 * DAY;
+    f.reports = age_report(serde_json::Value::Null);
+    let i = database(&f);
+    assert_eq!(i.status, Status::Pass, "{:?}", i);
+    assert!(i.detail.contains("databaseMaxAgeDays = null"), "{:?}", i);
+}
+
+#[test]
+fn database_oldest_generation_counts() {
+    let mut f = Fake::default();
+    f.now = 20801 * DAY;
+    f.manifests = vec![
+        (
+            "/etc/flatnix/permissions.json".into(),
+            manifest(Some("2026-12-14T00:00:00Z")),
+        ),
+        (
+            "/hm/flatnix-permissions.json".into(),
+            manifest(Some("2026-01-01T00:00:00Z")),
+        ),
+    ];
+    let i = database(&f);
+    assert_eq!(i.status, Status::Warn);
+    assert!(i.detail.contains("/hm/flatnix-permissions.json"), "{:?}", i);
+}
+
+#[test]
+fn database_from_report_without_manifest() {
+    let mut f = Fake::default();
+    f.now = 20801 * DAY;
+    f.reports = vec![(
+        "/etc/flatnix/report.json".into(),
+        serde_json::json!({"database": {"generated": "2026-12-01T00:00:00Z", "age": null}}).to_string(),
+    )];
+    assert_eq!(database(&f).status, Status::Pass);
+}
+
+// --- Spawn
+
+fn spawn_report(available: bool, status: &str) -> Vec<(String, String)> {
+    vec![(
+        "/etc/flatnix/report.json".into(),
+        serde_json::json!({"spawn": {"available": available, "status": status, "defaultAccess": "none"}}).to_string(),
+    )]
+}
+
+#[test]
+fn spawn_states() {
+    let mut f = Fake::default();
+    assert_eq!(spawn(&f).status, Status::Skip);
+    f.reports = spawn_report(true, "on (flatnix-flatpak-portal.service)");
+    assert_eq!(spawn(&f).status, Status::Pass);
+    f.reports = spawn_report(false, "off (Flatpak enabled, see warning)");
+    let i = spawn(&f);
+    assert_eq!(i.status, Status::Warn);
+    assert!(has_fix(&i, "interceptFlatpakPortal = true"));
+    f.reports = spawn_report(false, "off (security.flatnix.spawn.enable = false)");
+    assert_eq!(spawn(&f).status, Status::Pass);
+}
+
+// --- flatnix check
+
+#[test]
+fn shadows_fail() {
+    let mut f = Fake::default();
+    assert_eq!(shadows(&f).status, Status::Pass);
+    f.shadows = vec![
+        "program app: /home/u/.nix-profile/bin/app comes first on PATH ...".into(),
+        "desktop entry a.desktop: ...".into(),
+    ];
+    let i = shadows(&f);
+    assert_eq!(i.status, Status::Fail);
+    assert!(i.detail.ends_with("(and 1 more)"), "{:?}", i);
+    assert!(has_fix(&i, "flatnix check"));
+}
+
+// --- the whole run
+
+#[test]
+fn run_and_format() {
+    let mut f = wl_host()
+        .socket("/run/user/1000/pipewire-0")
+        .socket("/run/user/1000/pulse/native")
+        .env("XDG_CURRENT_DESKTOP", "sway")
+        .env("XDG_DATA_DIRS", "/run/sw/share")
+        .file(&format!("{}/wlr.portal", PORTALS), "[portal]\nUseIn=sway\n")
+        .file("/proc/net/tcp", TCP_HEADER);
+    f.release = "6.12.1".into();
+    f.globals = Some(Ok(vec!["wp_security_context_manager_v1".into()]));
+    let items = run(&f);
+    assert!(!failed(&items));
+    let names: Vec<&str> = items.iter().map(|i| i.name).collect();
+    assert_eq!(
+        names,
+        [
+            "user namespaces",
+            "Landlock",
+            "xdg-desktop-portal",
+            "portal backend",
+            "Wayland security context",
+            "PipeWire socket",
+            "PulseAudio socket",
+            "X server on TCP",
+            "Flathub database",
+            "Spawn portal",
+            "unsandboxed copies"
+        ]
+    );
+    let out = format(&items);
+    assert!(out.starts_with("PASS  user namespaces: "), "{}", out);
+    assert!(out.ends_with("9 passed, 0 warnings, 0 failed, 2 skipped\n"), "{}", out);
+
+    f.userns = Some("unshare(CLONE_NEWUSER) failed".into());
+    let items = run(&f);
+    assert!(failed(&items));
+    let out = format(&items);
+    assert!(out.contains("FAIL  user namespaces: "), "{}", out);
+    assert!(out.contains("\n      fix: "), "{}", out);
+}

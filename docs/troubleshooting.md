@@ -2,9 +2,11 @@
 
 Read this page when an app does not start, cannot see a file or a device,
 or behaves differently from its Flatpak, or when you want to know what
-flatnix did with a package. Start with the report: it names most problems
-and the option that fixes each one.
+flatnix did with a package. Start with `flatnix doctor`, which checks the
+host, then the report: it names most problems and the option that fixes
+each one.
 
+- [Run flatnix doctor first](#run-flatnix-doctor-first): the host checks
 - [When an app misbehaves](#when-an-app-misbehaves): common symptoms and
   their fixes, refused bus names, services an app links
 - [When an app fails at start](#when-an-app-fails-at-start): the hint
@@ -15,6 +17,56 @@ and the option that fixes each one.
 - [Inspecting the effective permissions](#inspecting-the-effective-permissions)
 - [Exit codes](#exit-codes)
 - [Comparing with Flatpak](#comparing-with-flatpak)
+
+## Run flatnix doctor first
+
+`flatnix doctor` checks the host for what flatnix needs. Run it in your
+desktop session, from a terminal, as the user whose apps misbehave:
+
+```sh
+flatnix doctor
+```
+
+It prints one line per item, `PASS`, `WARN`, `FAIL` or `SKIP`, and below each
+`WARN` and `FAIL` the fix. It exits 1 when an item fails, else 0. It only
+reads: sysctls and `/proc`, the session bus's list of names, the
+compositor's list of globals, the portal configuration files and the
+installed report and permission manifests. It changes nothing and starts no
+app. The one thing it runs is a probe for user namespaces: a child process
+creates a user namespace, makes its mounts private, as bwrap does, and
+exits.
+
+```text
+PASS  user namespaces: unprivileged user namespaces work
+PASS  Landlock: ABI 7 (abstract-socket and signal scoping available)
+PASS  xdg-desktop-portal: org.freedesktop.portal.Desktop is running
+PASS  portal backend: /etc/xdg/xdg-desktop-portal/portals.conf for sway: default=gtk (installed: gtk)
+WARN  Wayland security context: the compositor has no wp_security_context_manager_v1; apps get the raw socket, with zwlr_screencopy_manager_v1
+      fix: use a compositor that implements wp_security_context_v1; security.flatnix.wayland.securityContext = "require" ...
+...
+```
+
+| Item | Checks | `FAIL` or `WARN` means |
+|---|---|---|
+| `user namespaces` | A child process can create a user namespace and mount in it; the sysctls `user.max_user_namespaces`, `kernel.unprivileged_userns_clone` and `kernel.apparmor_restrict_unprivileged_userns`. | `FAIL`: bwrap cannot build a sandbox, so no app starts. `WARN`: AppArmor restricts user namespaces; apps start only if the store `bwrap` has an AppArmor profile that allows them ([trade-off 1.4](security-tradeoffs/01-kernel-surface.md#14-host-requirement-unprivileged-user-namespaces)). |
+| `Landlock` | The kernel's Landlock ABI, and `landlock` in the LSM list (`/sys/kernel/security/lsm`). | `WARN`: no abstract-socket and signal scoping, as under Flatpak ([trade-off 1.2](security-tradeoffs/01-kernel-surface.md#12-landlock-ipc-scoping-is-best-effort)). The line says whether the kernel is older than 6.12, Landlock is left out of `lsm=`, or the syscalls are missing. |
+| `xdg-desktop-portal` | `org.freedesktop.portal.Desktop` has an owner on the session bus, or can be activated. | `FAIL`: no portal, so no file chooser and no document portal; apps on the strict profile cannot open files. |
+| `portal backend` | A `.portal` file is installed, and `<desktop>-portals.conf` or `portals.conf` names an installed default for `$XDG_CURRENT_DESKTOP` (or a backend lists the desktop in `UseIn=`). | `FAIL`: no backend. `WARN`: the configured default is not installed, or nothing picks a backend for your desktop. |
+| `Wayland security context` | The compositor offers `wp_security_context_manager_v1`. `SKIP` outside a Wayland session. | `WARN`: apps get the raw Wayland socket; the line lists the privileged globals it offers, such as screen capture ([trade-off 2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)). |
+| `PipeWire socket`, `PulseAudio socket` | `$XDG_RUNTIME_DIR/pipewire-0` (or `$PIPEWIRE_REMOTE`) and `$XDG_RUNTIME_DIR/pulse/native` (or a `unix:` `$PULSE_SERVER`) are sockets. | `WARN`: no screen casting or camera through the portals, or no sound. |
+| `X server on TCP` | A listener on ports 6000 to 6063 in `/proc/net/tcp` and `tcp6`. | `WARN`: every app with the network can reach that X server, whatever its `x11` policy ([X11 over TCP](apps.md#x11-over-tcp)). |
+| `Flathub database` | The generation date of the database in the installed permission manifests (`/etc/flatnix/permissions.json`, the Home Manager generation's `flatnix-permissions.json`), else in the report. | `WARN`: older than `databaseMaxAgeDays` as the installed report records it, or 90 days (its default) without a report. `PASS` with no limit when it is `null`; `SKIP` for a custom database without a generation date ([Database age](updates.md#1-database-age)). |
+| `Spawn portal` | The `Spawn:` status of the installed report. | `WARN`: `services.flatpak.enable` is on next to flatnix and nothing was chosen, so Spawn is off for flatnix apps ([Next to a real Flatpak](configuration.md#next-to-a-real-flatpak)). Spawn turned off with `spawn.enable = false` passes. |
+| `unsandboxed copies` | The same as `flatnix check`. | `FAIL`: an unsandboxed copy of a sandboxed app or cli tool comes first on `PATH`, in `XDG_DATA_DIRS` or among the session D-Bus services, for example from `nix profile install`. `flatnix check` lists every copy. |
+
+`SKIP` means the item does not apply here: no Wayland session, or no
+flatnix report or manifest installed (a machine where only a cli sandbox or
+a single `wrapPackage` is used).
+
+What it does not check: GPU drivers ([FAQ](faq.md)), the apps' own
+permissions (the report and `flatnix info --show-permissions`), and whether
+a standalone Home Manager's Spawn portal gave way to a host Flatpak portal
+at activation (the activation's warning says so).
 
 ## When an app misbehaves
 
@@ -568,6 +620,7 @@ flatnix info org.gnome.TextEditor --show-permissions # as flatpak info --show-pe
 flatnix info org.gnome.TextEditor --file-access ~/Documents  # hidden, read-only or read-write
 flatnix report                                       # the report of the installed configuration
 flatnix check                                        # unsandboxed copies that come first for you
+flatnix doctor                                       # the host: user namespaces, portals, Landlock, ...
 ```
 
 The launcher, `flatnix-run`, is the program named on the `exec` line. It is

@@ -10,7 +10,8 @@ use flatnix::run::{self, Options, Outcome, PrintFormat};
 use flatnix::util::{Error, EXIT_USAGE};
 
 const USAGE: &str = "usage:
-  flatnix-run --profile <profile.json> [--file-forwarding] [--project <dir>] [--] [<cmd> [<arg>...]]
+  flatnix-run --profile <profile.json> [--file-forwarding] [--project <dir>] [--ephemeral] [--] [<cmd> [<arg>...]]
+  flatnix-run --ephemeral [--] <appId> [<arg>...]
   flatnix-run --profile <profile.json> --print-bwrap-args[=lines|json] [--with-proxy] [--] [<cmd> [<arg>...]]
   flatnix-run --show-permissions [--file-access <path>] (--profile <profile.json> | <appId>)
   flatnix-run --file-access <path> (--profile <profile.json> | <appId>)
@@ -25,6 +26,8 @@ options:
   --profile <profile.json>         the app's profile (the wrappers pass it)
   --file-forwarding                export @@ ... @@ files via the document portal
   --project <dir>                  cli profiles: this launch's project directory
+  --ephemeral                      a fresh, memory-backed ~/.var/app/<appId> for this
+                                   run only, deleted at exit (not a security boundary)
   --print-bwrap-args[=lines|json]  print the bwrap argv instead of running
   --with-proxy                     with --print-bwrap-args: the proxy argv too
   --show-permissions               print the effective permissions (a keyfile)
@@ -115,6 +118,7 @@ fn parse(args: &[OsString]) -> Result<Mode, Error> {
             }
             s if s.starts_with("--file-access=") => file_access = Some(s["--file-access=".len()..].to_string()),
             "--with-proxy" => o.with_proxy = true,
+            "--ephemeral" => o.ephemeral = true,
             "--print-bwrap-args" | "--print-bwrap-args=lines" => o.print = Some(PrintFormat::Lines),
             "--print-bwrap-args=json" => o.print = Some(PrintFormat::Json),
             "--profile" => {
@@ -138,7 +142,7 @@ fn parse(args: &[OsString]) -> Result<Mode, Error> {
         i += 1;
     }
     if show || file_access.is_some() {
-        if o.print.is_some() || o.with_proxy || o.file_forwarding || o.project.is_some() {
+        if o.print.is_some() || o.with_proxy || o.file_forwarding || o.project.is_some() || o.ephemeral {
             return Err(Error::usage(
                 "--show-permissions and --file-access take only --profile or an app ID",
             ));
@@ -162,6 +166,22 @@ fn parse(args: &[OsString]) -> Result<Mode, Error> {
             show,
             file_access,
         });
+    }
+    if !have_profile && o.ephemeral {
+        // `flatnix-run --ephemeral <appId> [<arg>...]`: the installed
+        // profile of that app, its default command with these arguments
+        let Some((app, args)) = o.command.split_first() else {
+            return Err(Error::usage(format!(
+                "--ephemeral needs --profile or an app ID\n{}",
+                USAGE
+            )));
+        };
+        let app = utf8(app)?;
+        let dirs = run::info::profile_dirs(std::env::var("XDG_DATA_DIRS").ok().as_deref());
+        o.profile = run::info::find_profile(&app, &dirs, &|p| flatnix::util::store_root(p).is_some())?;
+        o.default_command_args = Some(args.to_vec());
+        o.command = Vec::new();
+        have_profile = true;
     }
     if !have_profile {
         return Err(Error::usage(format!("--profile is required\n{}", USAGE)));
@@ -272,5 +292,38 @@ fn main() {
         }
         Ok(Outcome::Exec(l)) => fail(&run::supervise::run(l)),
         Err(e) => fail(&e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(a: &[&str]) -> Vec<OsString> {
+        a.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn ephemeral_option() {
+        let Ok(Mode::Run(o)) = parse(&args(&["--profile", "/p.json", "--ephemeral", "--", "app", "x"])) else {
+            panic!("not a run");
+        };
+        assert!(o.ephemeral);
+        assert_eq!(o.command, args(&["app", "x"]));
+        assert_eq!(o.default_command_args, None);
+        let Ok(Mode::Run(o)) = parse(&args(&["--profile", "/p.json", "app"])) else {
+            panic!("not a run");
+        };
+        assert!(!o.ephemeral);
+        // an app ID needs --ephemeral (or --show-permissions) to be looked up
+        for bad in [
+            &["--ephemeral"][..],
+            &["--ephemeral", "--", "not an id"],
+            &["--ephemeral", "--show-permissions", "org.example.App"],
+            &["--ephemeral", "--file-access", "/x", "org.example.App"],
+        ] {
+            let e = parse(&args(bad)).err().unwrap_or_else(|| panic!("{:?} accepted", bad));
+            assert_eq!(e.code, flatnix::util::EXIT_USAGE, "{:?}", bad);
+        }
     }
 }

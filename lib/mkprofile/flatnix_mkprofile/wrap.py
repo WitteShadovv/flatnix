@@ -366,6 +366,32 @@ X11_COOKIE_FILESYSTEMS = ("home", "host")
 # Library defaults of the global options (lib/wrapPackage.nix sets them too).
 DEFAULT_X11 = "wayland-preferred"
 DEFAULT_LANDLOCK = "auto"
+# apps.<name>.limits (docs/configuration.md, "Resource limits"): the bounds
+# the launcher checks again (launcher/src/profile.rs, Limits::validate)
+LIMIT_FIELDS = ("memoryMax", "cpuQuota", "ioWeight", "tasksMax")
+_SIZE_UNITS = {"K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}
+
+
+def parse_limit(field, v, where):
+    """One `limits` field as the profile carries it (an int), or BuildError."""
+    if field not in LIMIT_FIELDS:
+        raise BuildError(f"{where}: unknown limit (one of {', '.join(LIMIT_FIELDS)})")
+    if field == "memoryMax" and isinstance(v, str):
+        m = re.fullmatch(r"([1-9][0-9]*)([KMGT])", v)
+        if not m:
+            raise BuildError(f"{where}: {v!r} is not a size such as 512M or 4G")
+        v = int(m.group(1)) * _SIZE_UNITS[m.group(2)]
+    if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+        raise BuildError(f"{where}: {v!r} is not a positive integer")
+    if field == "memoryMax" and v < 1 << 20:
+        raise BuildError(f"{where}: {v} bytes is below 1 MiB")
+    if field == "cpuQuota" and v > 100 * 1024:
+        raise BuildError(f"{where}: {v} is above {100 * 1024} (percent of one CPU)")
+    if field == "ioWeight" and v > 10000:
+        raise BuildError(f"{where}: {v} is not between 1 and 10000")
+    return v
+
+
 # hardening.ioUring (docs/security-tradeoffs.md 1.5): the first is the default
 IO_URING_MODES = ("allow", "deny")
 # Launcher-only packages (architecture.md 5.1.2): nothing but desktop
@@ -2679,6 +2705,28 @@ class Plan:
             list(reversed(self.override_entries(g))), "ioUring", IO_URING_MODES, IO_URING_MODES[0]
         )
 
+    def ephemeral(self, g):
+        """`apps.<name>.ephemeral`: true when an entry that applies to the
+        group (app ID or package name key) sets it. Opt-in only."""
+        for key, ent in self.override_entries(g):
+            v = ent.get("ephemeral")
+            if v not in (None, True, False):
+                raise BuildError(f"{self.option_name(key, 'ephemeral')}: invalid value {v!r}")
+        return any(ent.get("ephemeral") is True for _k, ent in self.override_entries(g))
+
+    def limits(self, g):
+        """`apps.<name>.limits` as the profile's `options.limits` (fields in
+        application order: app ID entry, then package name entry, a later
+        one wins), memoryMax in bytes; {} when none is set."""
+        out = {}
+        for key, ent in self.override_entries(g):
+            for field, v in (ent.get("limits") or {}).items():
+                if v is None:
+                    continue
+                where = self.option_name(key, f"limits.{field}")
+                out[field] = parse_limit(field, v, where)
+        return out
+
     def user_namespaces(self, g):
         """`apps.<name>.allowUserNamespaces`: true when an entry that applies
         to the group (app ID or package name key) sets it. Opt-in only: no
@@ -3683,6 +3731,22 @@ class Plan:
                 opts["ioUring"] = "deny"
             else:
                 opts.pop("ioUring", None)
+            # [+] opt-in only, absent when off (docs/configuration.md,
+            # "Ephemeral runs" and "Resource limits")
+            if self.ephemeral(g):
+                opts["ephemeral"] = True
+            else:
+                opts.pop("ephemeral", None)
+            limits = self.limits(g)
+            if limits:
+                if opts.get("systemdScope") is False:
+                    raise BuildError(
+                        f"{g.app_id}: apps.<name>.limits needs systemdScope = true"
+                        " (the limits are properties of the app's systemd scope)"
+                    )
+                opts["limits"] = limits
+            else:
+                opts.pop("limits", None)
             opts["extraEnvPassthrough"] = list(
                 dict.fromkeys(list(opts.get("extraEnvPassthrough") or []) + env_pass)
             )

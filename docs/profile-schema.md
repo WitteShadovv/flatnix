@@ -292,7 +292,7 @@ Options marked [+] are flatnix additions with no Flatpak equivalent.
 |---|---|---|
 | `readOnlyRoot` | `true` | `--remount-ro /` last; `$HOME` is mounted as `--tmpfs` when it is not exported |
 | `waylandSecurityContext` | `"auto"` | `auto`: use the security context if the compositor offers it, else bind the raw socket (as Flatpak does). `require`: error if it is missing. `off`: always the raw socket |
-| `systemdScope` | `true` | run the app in `app-flatnix-<appId>-<id>.scope`; skipped inside `.service` cgroups |
+| `systemdScope` | `true` | run the app in `app-flatnix-<appId>-<id>.scope`; skipped inside `.service` cgroups (not with `limits`) |
 | `documentPortal` | `true` | the document portal's `by-app` bind and file forwarding |
 | `a11yBus` | `true` | proxy the accessibility bus; `false` gives `[Instance] no-a11y-bus=true` |
 | `extraEnvPassthrough` | `[]` | host variables to copy in addition to the built-in allowlist |
@@ -304,6 +304,8 @@ Options marked [+] are flatnix additions with no Flatpak equivalent.
 | `dynamicLauncher` | `false` (absent when false) | [+] the session-bus proxy lets the app call `org.freedesktop.portal.DynamicLauncher`; see [DynamicLauncher](#dynamiclauncher) |
 | `runtimeOverrides` | `false` (may be absent) | experimental: merge permission override files at launch; see [Runtime overrides](#runtime-overrides) |
 | `spawn` | `"none"` (may be absent) | which Spawn requests this app's instances may make; see [Spawn](#spawn) |
+| `ephemeral` | `false` (absent when false) | [+] a fresh `~/.var/app/<appId>` per instance, in `<instance>-private/app-data` (a tmpfs), deleted at exit; see [configuration.md, "Ephemeral runs"](configuration.md#ephemeral-runs) |
+| `limits` | absent (no limits) | [+] `{ memoryMax?, cpuQuota?, ioWeight?, tasksMax? }`, integers (bytes; percent of one CPU; 1-10000; tasks), at least one: `MemoryMax`, `CPUQuotaPerSecUSec` (`cpuQuota` × 10000), `IOWeight` and `TasksMax` of the scope. Needs `systemdScope`; the scope is then created inside `.service` cgroups too, also for Spawn sub-sandboxes, and a launch whose scope cannot be created exits with 126; see [configuration.md, "Resource limits"](configuration.md#resource-limits) |
 
 ### Host theming
 
