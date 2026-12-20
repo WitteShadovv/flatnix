@@ -1400,9 +1400,8 @@ fn prepare_full(
     // [+] Host theming (architecture.md 6.13): the toolkit configuration
     // and the Qt plugins the host selects; mounted below.
     if host_theming {
-        // [+] an ephemeral run's data directory exists only in the sandbox
-        let dir = eph_dir.as_ref().map_or(app_id_dir.as_str(), |e| e.dest.as_str());
-        let (config, roots) = plan_host_config(&h, &ctx, dir, &theming_plan.qt.keys, &data_dirs);
+        let base = host_config_base(&app_id_dir, eph_dir.as_ref(), &util::realpath);
+        let (config, roots) = plan_host_config(&h, &ctx, &base, &theming_plan.qt.keys, &data_dirs);
         theming_plan.config = config;
         theming_plan.store_roots = roots;
     }
@@ -3372,10 +3371,30 @@ fn host_qt(h: &Host, mut sel: qttheme::Selection, closure: &BTreeSet<String>) ->
 /// brings in is left to the grant. Absolute paths in the top-level files of
 /// a plugin's directory are rewritten to where the same files are in the
 /// sandbox (store targets resolved, nothing else).
+/// [+] The sandbox path of the app's `$XDG_CONFIG_HOME`
+/// (`~/.var/app/<appId>/config`) that host theming mounts below: its
+/// realpath on the host, as Flatpak's binds resolve it. An ephemeral run's
+/// data directory is not the host's `~/.var/app/<appId>`, which must not
+/// be looked at (it may not exist, or be a link to anywhere): its
+/// destination already has the host's links of the parents resolved
+/// (`ephemeral::sandbox_dest`), and the fresh backing directory holds no
+/// link, so `config` is taken as it is.
+fn host_config_base(
+    app_id_dir: &str,
+    eph: Option<&ephemeral::Dir>,
+    realpath: &dyn Fn(&str) -> Option<String>,
+) -> String {
+    if let Some(e) = eph {
+        return format!("{}/config", e.dest);
+    }
+    let config = format!("{}/config", app_id_dir);
+    realpath(&config).unwrap_or(config)
+}
+
 fn plan_host_config(
     h: &Host,
     ctx: &Context,
-    app_id_dir: &str,
+    base: &str,
     keys: &BTreeSet<String>,
     data_dirs: &[String],
 ) -> (Vec<ConfigMount>, BTreeSet<String>) {
@@ -3389,8 +3408,6 @@ fn plan_host_config(
         .iter()
         .map(|(f, m)| (f.clone(), *m != FsMode::None))
         .collect();
-    let config = format!("{}/config", app_id_dir);
-    let base = util::realpath(&config).unwrap_or(config);
     let mut mounts = Vec::new();
     let mut store_roots = BTreeSet::new();
     let store_policy = LinkPolicy::new(Vec::new());
@@ -4291,6 +4308,29 @@ fn export_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Host theming's base in an ephemeral run is the launch's own
+    /// `config`, never the realpath of the host's `~/.var/app/<id>/config`.
+    #[test]
+    fn host_config_base_of_an_ephemeral_run_is_not_resolved() {
+        let rp =
+            |p: &str| -> Option<String> { (p == "/home/u/.var/app/a.b/config").then(|| "/home/u/elsewhere".into()) };
+        assert_eq!(host_config_base("/home/u/.var/app/a.b", None, &rp), "/home/u/elsewhere");
+        let e = ephemeral::Dir {
+            dest: "/var/home/u/.var/app/a.b".into(),
+            backing: "/run/user/1/.flatpak/1-private/app-data".into(),
+            app_id_dir: "/home/u/.var/app/a.b".into(),
+        };
+        assert_eq!(
+            host_config_base("/home/u/.var/app/a.b", Some(&e), &rp),
+            "/var/home/u/.var/app/a.b/config"
+        );
+        let none = |_: &str| -> Option<String> { None };
+        assert_eq!(
+            host_config_base("/home/u/.var/app/a.b", None, &none),
+            "/home/u/.var/app/a.b/config"
+        );
+    }
 
     /// `options.ioUring = "deny"` (docs/security-tradeoffs.md 1.5): the
     /// stacked filter's path, and the argv: Flatpak's filter alone through
