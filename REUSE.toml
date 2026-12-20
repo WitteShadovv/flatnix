@@ -46,8 +46,8 @@ precedence = "closest"
 SPDX-FileCopyrightText = "flatnix contributors"
 SPDX-License-Identifier = "GPL-3.0-or-later"
 
-# The demo assets the docs show (scripts/media): a screenshot of the
-# vm-bench session and output of flatnix's own tools.
+# The demo output the docs show (scripts/media): output of flatnix's own
+# tools.
 [[annotations]]
 path = "docs/media/**"
 precedence = "closest"

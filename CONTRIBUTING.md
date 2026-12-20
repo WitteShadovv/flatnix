@@ -186,9 +186,8 @@ same value as `vm-sandbox`, so it is evaluated once.
 
 Measured with [`scripts/eval-cost`](scripts/eval-cost) (wall time, peak
 memory of the largest process, and Nix's own `NIX_SHOW_STATS` counters)
-on a 16-core x86_64 build server, nixos-unstable as locked. The server
-was running other jobs, so the times are rough; the thunk counts are
-exact.
+on x86_64, nixos-unstable as locked. The times are rough; the thunk
+counts are exact.
 
 | Evaluation | Before | After |
 |---|---|---|
