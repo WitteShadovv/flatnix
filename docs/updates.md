@@ -1,5 +1,9 @@
 # Updates and the Flathub database
 
+Read this page to know what can change in your sandboxes when you update,
+and how to review it. It matters most if you update unattended or pin the
+flatnix input.
+
 flatnix takes each app's default permissions from a vendored snapshot of
 Flathub's metadata (`db/`). When you update nixpkgs, flatnix or the
 snapshot, an app's sandbox can change without you asking for it. Flatpak
@@ -12,18 +16,26 @@ This document describes what flatnix does instead:
    against a baseline;
 3. what happens to apps that Flathub marks end-of-life or renames (EOL
    notices, and moving the data in `~/.var/app`).
+4. how to go back when an update breaks something: the whole generation,
+   the flatnix input, or one app.
 
 Which checks are applied to the downloaded data itself is described in
 [`db/README.md`](../db/README.md#what-is-verified-and-what-is-not).
 
 ## 1. Database age
 
-**What.** The report (`system.build.flatnixReport`, Home Manager:
-`home.flatnixReport`) starts with a line like this:
+**What.** The report (`flatnix report`, or the build attribute
+`system.build.flatnixReport`, Home Manager: `home.flatnixReport`) has a
+line like this at the top, below the `Spawn:` line:
 
 ```
-Flathub database: generated 2026-12-14T07:41:51Z (4198 apps); 5 days newer than 2026-12-09 (the date of the nixpkgs you build with)
+Flathub database: generated 2026-12-14T23:18:11Z (4199 apps); 5 days older than 2026-12-19 (the date
+  of the nixpkgs you build with)
 ```
+
+When the database is older than the limit below, an indented
+`(CHECK: older than security.flatnix.databaseMaxAgeDays = 90: ...)` line
+follows it.
 
 Evaluation warns when the database was generated more than
 `security.flatnix.databaseMaxAgeDays` days (default 90) before the
@@ -322,3 +334,52 @@ installed Flatpak of the old ID, dry runs and invalid IDs.
 entries: a superseded app and a renamed app whose package still ships the
 old ID keep it, a package that declares its old ID is a rename, and a
 successor that does not declare it moves no data.
+
+## 4. Rolling back
+
+An update of flatnix, of nixpkgs or of the database can break an app, or
+change its sandbox in a way you do not want. Three ways back, from the
+widest to the narrowest:
+
+**The whole generation.** flatnix lives in your NixOS or Home Manager
+generation like any other module, so the usual rollback restores the
+previous wrappers, profiles and Spawn set-up together:
+
+```sh
+sudo nixos-rebuild switch --rollback   # NixOS: the previous system generation
+home-manager generations               # Home Manager: list them, then run
+/nix/store/<...>-home-manager-generation/activate   # the one to go back to
+```
+
+`switch --rollback` and a Home Manager `activate` print the permission
+changes back (2.2), so you see what the rollback narrows or widens. On
+NixOS you can also pick an older generation in the boot menu; booting it
+does not compare it with the newer one, so nothing is printed.
+
+**The flatnix input only.** To keep the rest of an update and go back to
+the flatnix you had, return `flake.lock` to its previous state (for
+example `git checkout HEAD~1 -- flake.lock` in your configuration's
+repository), or pin the input to a known commit:
+
+```sh
+nix flake lock --override-input flatnix github:WitteShadovv/flatnix/<commit>
+```
+
+Once flatnix tags releases, `inputs.flatnix.url` can name a tag or a
+release branch instead of `main` ([`releasing.md`](releasing.md)).
+
+**One app.** `security.flatnix.apps.<name>.enable = false` lets that one
+package through unwrapped while everything else stays sandboxed. The app
+then runs with your full user rights, as an `exclude` would
+([configuration.md](configuration.md); what that leaves open is in
+[security trade-offs: what stays
+unsandboxed](security-tradeoffs/05-what-stays-unsandboxed.md)); turn the entry off again once the
+problem is fixed. Before you do, the report and a launch with
+`FLATNIX_DEBUG=1`
+([troubleshooting.md](troubleshooting.md#when-an-app-misbehaves)) often
+show a narrower fix, such as one permission in `apps.<name>.permissions`.
+
+A rollback does not undo what an app did to its data. A data directory
+moved to a new app ID (3.2) stays where it is; the symlink under the old
+name keeps the old ID working. Data an app wrote in a newer format stays
+in that format.

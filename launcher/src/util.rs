@@ -9,7 +9,7 @@
 //   Copyright © 2014-2019 Red Hat, Inc
 //   Authors: Alexander Larsson <alexl@redhat.com>
 
-use std::ffi::{CString, OsStr};
+use std::ffi::{CStr, CString, OsStr};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -556,6 +556,53 @@ pub fn random_u32() -> u32 {
     u32::from_ne_bytes(buf)
 }
 
+/// Whether `path` is a unix socket that accepts a connection now: a
+/// server (a compositor, the D-Bus proxy) listens on it. The connect is
+/// non-blocking, so a listener that accepts nothing cannot hang the
+/// caller. A socket file whose listener is gone (ECONNREFUSED), a missing
+/// path or a file of another type is not live. Nothing is sent; the
+/// connection is closed at once.
+pub fn accepts_connect(path: &str) -> bool {
+    if path.len() > UNIX_PATH_MAX || !is_socket(path) {
+        return false;
+    }
+    // SAFETY: socket(2).
+    let raw = unsafe {
+        libc::socket(
+            libc::AF_UNIX,
+            libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+            0,
+        )
+    };
+    if raw < 0 {
+        return false;
+    }
+    // SAFETY: a fresh fd we own; closed when dropped.
+    let _fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    // SAFETY: an all-zero sockaddr_un is valid.
+    let mut sa: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    sa.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (i, c) in path.bytes().enumerate() {
+        sa.sun_path[i] = c as libc::c_char;
+    }
+    // SAFETY: valid sockaddr of the given size.
+    let r = unsafe {
+        libc::connect(
+            raw,
+            &sa as *const _ as *const libc::sockaddr,
+            std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+        )
+    };
+    if r == 0 {
+        return true;
+    }
+    // A full backlog: someone listens.
+    matches!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::EAGAIN) | Some(libc::EINPROGRESS)
+    )
+}
+
 /// Longest filesystem path usable as an `AF_UNIX` address: `sun_path`
 /// (108 bytes on Linux) minus the terminating NUL.
 pub const UNIX_PATH_MAX: usize = {
@@ -580,6 +627,59 @@ pub fn check_unix_socket_path(what: &str, path: &str) -> Result<()> {
         path.len(),
         UNIX_PATH_MAX
     )))
+}
+
+/// Remove a directory tree, best effort. When a plain removal fails
+/// (a directory in it lacks write or search permission for its owner, as
+/// a Go module cache does, or the app chmod-ed it), give every directory
+/// in the tree u+rwx and try again. Modes are changed without following
+/// symlinks (fchmodat with AT_SYMLINK_NOFOLLOW, then openat with
+/// O_NOFOLLOW), so nothing outside the tree changes.
+pub fn remove_tree(path: &str) {
+    if std::fs::remove_dir_all(path).is_ok() {
+        return;
+    }
+    if let Ok(p) = cstr(path) {
+        make_tree_removable(libc::AT_FDCWD, &p, 0);
+    }
+    let _ = std::fs::remove_dir_all(path);
+}
+
+/// The depth past which make_tree_removable stops descending (each level
+/// holds a file descriptor and a stack frame).
+const REMOVABLE_MAX_DEPTH: u32 = 256;
+
+fn make_tree_removable(parent: RawFd, name: &CStr, depth: u32) {
+    // SAFETY: plain syscalls on a valid C string and a dirfd we own.
+    if unsafe { libc::fchmodat(parent, name.as_ptr(), 0o700, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+        return;
+    }
+    let fd = unsafe {
+        libc::openat(
+            parent,
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return;
+    }
+    // SAFETY: fd is a fresh descriptor owned here.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    if depth >= REMOVABLE_MAX_DEPTH {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(format!("/proc/self/fd/{}", fd.as_raw_fd())) else {
+        return;
+    };
+    for e in entries.flatten() {
+        // file_type does not follow symlinks
+        if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            if let Ok(n) = CString::new(e.file_name().as_bytes()) {
+                make_tree_removable(fd.as_raw_fd(), &n, depth + 1);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -684,5 +784,45 @@ pub(crate) mod tests {
             Some("/nix/store/jg2c89wradf1xa600akq59mw8i78lwz3-gte")
         );
         assert_eq!(store_root("/usr/bin"), None);
+    }
+
+    /// A tree the app made read-only (a Go module cache is 0555, or a
+    /// deliberate chmod) is still removed: an ephemeral run's data must not
+    /// outlive the instance. Symlinks are not followed while fixing modes.
+    #[test]
+    fn remove_tree_removes_read_only_directories() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("flatnix-rmtree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("app-data");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(root.join("ro/deeper/locked")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("ro/deeper/locked/f"), b"x").unwrap();
+        std::fs::write(root.join("ro/f"), b"x").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("ro/link")).unwrap();
+        let mode =
+            |p: &std::path::Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(&outside, 0o500);
+        mode(&root.join("ro/deeper/locked"), 0o000);
+        mode(&root.join("ro/deeper"), 0o555);
+        mode(&root.join("ro"), 0o500);
+        mode(&root, 0o500);
+        remove_tree(root.to_str().unwrap());
+        let gone = !root.exists();
+        // the link target keeps its mode
+        let outside_mode = std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777;
+        mode(&outside, 0o700);
+        if root.exists() {
+            // leave nothing behind for the next run
+            let _ = std::process::Command::new("chmod")
+                .arg("-R")
+                .arg("u+rwx")
+                .arg(&base)
+                .status();
+        }
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(gone, "a read-only tree survived remove_tree");
+        assert_eq!(outside_mode, 0o500, "remove_tree followed a symlink");
     }
 }

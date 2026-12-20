@@ -875,3 +875,68 @@ fn portal_grant_warning_names_every_option() {
     assert!(err.contains("spawn = \"sandbox\" or \"all\""), "{}", err);
     assert!(!err.contains("dynamicLauncher = true"), "{}", err);
 }
+
+/// An ephemeral run (`options.ephemeral` or `--ephemeral`): the data
+/// directory is the launch's own, bound at ~/.var/app/<appId> after the
+/// tmpfs on ~/.var/app; the host's directory is neither exported nor
+/// created, and the eol-rebase migration does not run. A cli profile
+/// refuses `--ephemeral`.
+#[test]
+fn ephemeral_data_directory() {
+    let Some(e) = Env::new("ephemeral") else { return };
+    let apps = format!("{}/.var/app", e.home());
+    let own = format!("{}/{}", apps, APP);
+    let bind = |a: &[String]| find(a, &["--bind-fd", "{fd:ephemeral-app-data}", &own]);
+    // a normal dry run exports the real directory
+    let a = e.args(&[]);
+    assert!(bind(&a).is_none(), "{:?}", a);
+    for (how, args) in [("profile", false), ("flag", true)] {
+        e.profile(|v| {
+            if !args {
+                v["options"]["ephemeral"] = json!(true);
+            }
+            v["match"]["eolRebasedFrom"] = json!("org.example.Old");
+        });
+        std::fs::create_dir_all(format!("{}/org.example.Old", apps)).unwrap();
+        let prof = e.p("profile.json");
+        let mut argv = vec!["--profile", prof.as_str(), "--print-bwrap-args=json"];
+        if args {
+            argv.push("--ephemeral");
+        }
+        let o = e.cmd(&argv).output().unwrap();
+        assert!(o.status.success(), "{}: {}", how, stderr(&o));
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        let a: Vec<String> = v["bwrap"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_str().unwrap().to_string())
+            .collect();
+        let at = bind(&a).unwrap_or_else(|| panic!("{}: no ephemeral bind: {:?}", how, a));
+        let hide = find(&a, &["--tmpfs", &apps])
+            .or_else(|| find(&a, &["--dir", &apps]))
+            .unwrap_or_else(|| panic!("{}: ~/.var/app not hidden: {:?}", how, a));
+        assert!(hide < at, "{}: the bind must come after the tmpfs: {:?}", how, a);
+        // the real directory (and the old ID's) is not shown
+        for p in [own.as_str(), &format!("{}/org.example.Old", apps)] {
+            assert!(
+                find(&a, &["--bind", p, p]).is_none(),
+                "{}: {} exported: {:?}",
+                how,
+                p,
+                a
+            );
+        }
+        assert!(!std::path::Path::new(&own).exists(), "{}: {} created", how, own);
+        assert!(std::path::Path::new(&format!("{}/org.example.Old", apps)).is_dir());
+        // the app's XDG directories are still where Flatpak puts them
+        assert_eq!(v["env"]["XDG_DATA_HOME"], json!(format!("{}/data", own)), "{}", how);
+    }
+    e.cli_profile(|_| {});
+    let prof = e.p("profile.json");
+    let o = e
+        .cmd(&["--profile", &prof, "--print-bwrap-args=json", "--ephemeral"])
+        .output()
+        .unwrap();
+    refused(&o, 125, "--ephemeral is for apps", "cli --ephemeral");
+}

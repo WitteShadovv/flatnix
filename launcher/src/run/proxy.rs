@@ -963,7 +963,7 @@ pub fn start(
     px: &ProxyArgs,
     sync_write: OwnedFd,
     sync_read: RawFd,
-) -> Result<()> {
+) -> Result<Option<OwnedFd>> {
     let fin = pw.finish(bwrap_path)?;
     // xdg-dbus-proxy arguments: --fd=W, then the bus args, in a memfd.
     let mut data = Vec::new();
@@ -1080,13 +1080,55 @@ pub fn start(
         // SAFETY: valid buffer, our read end.
         let n = unsafe { libc::read(sync_read, x.as_mut_ptr() as *mut libc::c_void, 1) };
         if n == 1 {
-            return Ok(());
+            return Ok(proxy_pidfd);
         }
         if n < 0 && util::errno() == libc::EINTR {
             continue;
         }
         return Err(Error::setup("Failed to sync with dbus proxy"));
     }
+}
+
+/// The running D-Bus proxy of a launch, watched by the supervisor while
+/// the sandbox runs (architecture.md 6.7, 6.12).
+pub struct Watch {
+    /// pidfd of the proxy's `bwrap` (readable once it has exited).
+    pub pidfd: OwnedFd,
+    /// The proxy's listening sockets on the host.
+    pub sockets: Vec<String>,
+}
+
+impl Watch {
+    /// Whether the proxy no longer listens: none of its sockets accepts a
+    /// connection. The proxy's `bwrap` exiting is only the hint; the proxy
+    /// itself would keep running if just its `bwrap` had been killed.
+    pub fn proxy_gone(&self) -> bool {
+        !self.sockets.is_empty() && self.sockets.iter().all(|s| !accepts(s))
+    }
+
+    /// Remove the sockets a killed proxy left behind (a proxy that exits
+    /// normally removes them itself). Only sockets that accept no
+    /// connection are removed: their paths are unique (`mkstemp`) and
+    /// no other proxy can be listening on them.
+    pub fn remove_stale_sockets(&self) {
+        for s in &self.sockets {
+            let is_socket = std::fs::symlink_metadata(s).is_ok_and(|m| {
+                use std::os::unix::fs::FileTypeExt;
+                m.file_type().is_socket()
+            });
+            if is_socket && !accepts(s) {
+                let _ = std::fs::remove_file(s);
+            }
+        }
+    }
+}
+
+/// Whether a Unix stream socket at `path` accepts a connection (closed at
+/// once; the proxy drops a client that sends nothing). Non-blocking: a
+/// stopped proxy with a full backlog counts as alive and does not hang the
+/// supervisor.
+fn accepts(path: &str) -> bool {
+    util::accepts_connect(path)
 }
 
 /// The pid the intermediate child wrote on `r` (None if it could not fork).
@@ -1184,7 +1226,7 @@ mod tests {
         let read = r.as_raw_fd();
         std::thread::spawn(move || {
             let res = start(Bwrap::new(false), &fake_s, "/nonexistent/proxy", &px, w, read);
-            let _ = tx.send(res.map_err(|e| e.msg));
+            let _ = tx.send(res.map(|_| ()).map_err(|e| e.msg));
         });
         let res = rx
             .recv_timeout(std::time::Duration::from_secs(30))

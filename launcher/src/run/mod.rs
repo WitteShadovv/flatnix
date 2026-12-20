@@ -9,11 +9,13 @@
 //! Copyright © 2014-2019 Red Hat, Inc) as adapted by
 //! docs/architecture.md 6.3 (sections A-P below).
 
+pub mod advice;
 pub mod appdata;
 pub mod busconf;
 pub mod bwrap;
 pub mod cli;
 pub mod env;
+pub mod ephemeral;
 pub mod exports;
 pub mod fallback_x11;
 pub mod fhs;
@@ -68,6 +70,12 @@ pub struct Options {
     pub project: Option<String>,
     /// Command and arguments as raw bytes (arguments need not be UTF-8).
     pub command: Vec<OsString>,
+    /// [+] `--ephemeral` (run/ephemeral.rs): a fresh data directory for this
+    /// launch only, whatever the profile says.
+    pub ephemeral: bool,
+    /// [+] `flatnix-run --ephemeral <appId> [<arg>...]`: run the profile's
+    /// `command.default` with these arguments (`command` is then empty).
+    pub default_command_args: Option<Vec<OsString>>,
 }
 
 const NSSWITCH: &str = "passwd: files\ngroup: files\nshadow: files\nhosts: files dns\nnetworks: files\nprotocols: files\nservices: files\nethers: files\nrpc: files\n";
@@ -822,7 +830,8 @@ pub struct Launch {
     /// written to this fd, which is then closed, right after the pid file
     /// (Flatpak's finalize_instance_dir).
     pub notify: Option<(OwnedFd, String)>,
-    /// Files removed when the launcher exits (the instance record).
+    /// Paths removed when the launcher exits (the instance record; [+] an
+    /// ephemeral run's data directory, with everything in it).
     pub cleanup: Vec<String>,
     /// Forward signals to the sandbox's processes but not to the outer
     /// bwrap (sub-instances, which run with --die-with-parent).
@@ -832,8 +841,14 @@ pub struct Launch {
     /// The untrusted Nix daemon proxy (`allowNixDaemon`): killed when the
     /// launcher exits.
     pub nix_proxy: Option<Box<nixdaemon::Proxy>>,
+    /// The D-Bus proxy, watched while the sandbox runs (architecture.md 6.7,
+    /// 6.12).
+    pub bus_proxy: Option<Box<proxy::Watch>>,
     /// cli mode: what to check when the sandbox has exited.
     pub watch: Option<cli::SessionWatch>,
+    /// [+] What a failed start is checked against (advice.rs); None for
+    /// relaunches and sub-sandboxes, whose commands come from the app.
+    pub advice: Option<Box<advice::Facts>>,
 }
 
 /// Output of a dry run.
@@ -895,6 +910,11 @@ fn prepare_full(
         ));
     }
     let cli_cfg = profile.cli.clone();
+    if cli_cfg.is_some() && opts.ephemeral {
+        return Err(Error::usage(
+            "--ephemeral is for apps; a cli sandbox keeps its own private home",
+        ));
+    }
     if cli_cfg.is_none() && opts.project.is_some() {
         return Err(Error::usage("--project is only accepted for cli profiles"));
     }
@@ -905,6 +925,8 @@ fn prepare_full(
         None => None,
     };
     let is_cli = cli_st.is_some();
+    // [+] Ephemeral runs (run/ephemeral.rs): per launch or per profile
+    let ephemeral = !is_cli && (opts.ephemeral || profile.options.ephemeral);
     // [+] An app ID that only the package claims (no corroborated Flathub
     // match, no explicit appId) must not take over an installed Flatpak's
     // identity: ~/.var/app/<id>, $XDG_RUNTIME_DIR/app/<id> and its portal
@@ -957,7 +979,17 @@ fn prepare_full(
     // (docs/spawn.md 5.5); it always follows `--`.
     let (command0, command_args) = match &rl {
         Some(r) => (String::from_utf8_lossy(&r.command).into_owned(), Vec::new()),
-        None => resolve_command(&profile, &opts.command, &closure)?,
+        None => match &opts.default_command_args {
+            Some(args) if opts.command.is_empty() => {
+                let mut argv: Vec<OsString> = profile.command.default.iter().map(OsString::from).collect();
+                if argv.is_empty() {
+                    return Err(Error::usage("no command given and command.default is empty"));
+                }
+                argv.extend(args.iter().cloned());
+                resolve_command(&profile, &argv, &closure)?
+            }
+            _ => resolve_command(&profile, &opts.command, &closure)?,
+        },
     };
     if rl.as_ref().map(|r| r.no_network).unwrap_or(false) {
         ctx.shares.set_not_allowed("network");
@@ -1246,8 +1278,9 @@ fn prepare_full(
     // eol-rebase data migration (run/appdata.rs, Flatpak's previous_ids):
     // before the data dir is created, so an app that Flathub renamed finds
     // the data it kept under its old ID.
+    // [+] Not in an ephemeral run: it neither moves nor shows the real data.
     let previous_app_id_dirs = match (&cli_st, &profile.match_.eol_rebased_from) {
-        (None, Some(old)) => {
+        (None, Some(old)) if !ephemeral => {
             let installs = flatpak_installations(&h.data_home);
             let o = appdata::migrate(
                 &format!("{}/.var/app", h.home),
@@ -1276,9 +1309,62 @@ fn prepare_full(
         _ => Vec::new(),
     };
 
+    // [+] An ephemeral run never starts next to a persistent instance of
+    // the same app, nor a normal run next to an ephemeral one
+    // (instance::mode_conflict). Checked before this launch's own instance
+    // exists; two launches at the same moment are not serialised.
+    // A relaunch (Spawn) of an instance started with `--ephemeral` is
+    // refused by the same check: it would run with the persistent data.
+    if !dry && !is_cli {
+        let running = instance::running_app_instances(&base, &app_id);
+        if let Some(why) = instance::mode_conflict(&app_id, ephemeral, &running) {
+            return Err(Error::usage(why));
+        }
+    }
+    // [+] Ephemeral runs: the data directory is a fresh one in the
+    // instance's private directory (run/ephemeral.rs), never the host's, so
+    // the instance is allocated here, before it; otherwise in step D.
+    let mut early_inst = if !dry && ephemeral {
+        Some(instance::allocate(&base)?)
+    } else {
+        None
+    };
+    let eph_dir: Option<ephemeral::Dir> = ephemeral.then(|| ephemeral::Dir {
+        dest: ephemeral::sandbox_dest(&app_id_dir, &h.home, &util::realpath),
+        backing: match &early_inst {
+            Some(i) => format!("{}/{}", i.private_dir, ephemeral::DIR_NAME),
+            None => format!("{}/{{instance-id}}-private/{}", base, ephemeral::DIR_NAME),
+        },
+        app_id_dir: app_id_dir.clone(),
+    });
+    if let Some(e) = &eph_dir {
+        crate::debug(&format!("ephemeral: {} is {} for this run", app_id_dir, e.backing));
+    }
+    // removes the directory if the launch fails before the sandbox starts
+    let mut eph_guard = ephemeral::Guard::new(
+        eph_dir
+            .as_ref()
+            .filter(|_| early_inst.is_some())
+            .map(|e| e.backing.clone()),
+    );
+
     // Data dir (flatpak_ensure_data_dir).
     let app_dir_fd = if dry {
         None
+    } else if let Some(i) = &early_inst {
+        let (dir, fd) = ephemeral::create(&i.private_dir, true)?;
+        for sub in [
+            "data",
+            "cache",
+            "cache/fontconfig",
+            "cache/tmp",
+            "config",
+            ".local/state",
+        ] {
+            mkdir_open_beneath(fd.as_raw_fd(), sub, 0o755)
+                .map_err(|e| Error::setup(format!("{}/{}: {}", dir, sub, e)))?;
+        }
+        Some(fd)
     } else if let Some(c) = &cli_st {
         // [+] The private home: created below the real home without
         // following a symlink in any component (~/.var/cli/<name>[/...]).
@@ -1314,7 +1400,9 @@ fn prepare_full(
     // [+] Host theming (architecture.md 6.13): the toolkit configuration
     // and the Qt plugins the host selects; mounted below.
     if host_theming {
-        let (config, roots) = plan_host_config(&h, &ctx, &app_id_dir, &theming_plan.qt.keys, &data_dirs);
+        // [+] an ephemeral run's data directory exists only in the sandbox
+        let dir = eph_dir.as_ref().map_or(app_id_dir.as_str(), |e| e.dest.as_str());
+        let (config, roots) = plan_host_config(&h, &ctx, dir, &theming_plan.qt.keys, &data_dirs);
         theming_plan.config = config;
         theming_plan.store_roots = roots;
     }
@@ -1609,7 +1697,11 @@ fn prepare_full(
     }
 
     // ---- D: flatpak_run_add_app_info_args ----
-    let inst = if dry { None } else { Some(instance::allocate(&base)?) };
+    let inst = match early_inst.take() {
+        Some(i) => Some(i),
+        None if dry => None,
+        None => Some(instance::allocate(&base)?),
+    };
     if !dry {
         crate::spawn::record::gc(&h.real_rt);
     }
@@ -1647,6 +1739,9 @@ fn prepare_full(
         kf.set_boolean("Instance", "no-a11y-bus", true);
     }
     kf.set_string("Instance", "flatnix-version", crate::VERSION);
+    if ephemeral {
+        kf.set_boolean("Instance", instance::EPHEMERAL_KEY, true);
+    }
     ctx.save_metadata(true, &mut kf);
     let info_data = kf.to_data();
     let info_path = format!("{}/info", instance_dir);
@@ -1826,7 +1921,7 @@ fn prepare_full(
         &mut ex,
         &h,
         &special,
-        &app_id_dir,
+        (!ephemeral).then_some(app_id_dir.as_str()),
         &previous_app_id_dirs,
         is_cli,
         !dry,
@@ -1952,6 +2047,19 @@ fn prepare_full(
         bw.add_runtime_dir_member("app");
     }
     ex.append_bwrap_args(&mut bw, home_tmpfs.as_deref());
+    // [+] Ephemeral run: the fresh data directory at ~/.var/app/<appId>,
+    // after the exports' tmpfs on ~/.var/app and before anything that is
+    // mounted below it.
+    if let Some(e) = &eph_dir {
+        let src = match &app_dir_fd {
+            Some(fd) => FdSource::Owned(
+                fd.try_clone()
+                    .map_err(|err| Error::setup(format!("{}: {}", e.backing, err)))?,
+            ),
+            None => FdSource::Dry,
+        };
+        bw.add_fd_arg("--bind-fd", "ephemeral-app-data", src, Some(&e.dest));
+    }
     // [+] Host paths the exports hide (export_context): the permission
     // override directory and Flatpak's user directory. The mirror binds
     // below show xdg-* subpaths a second time, at the app's own XDG
@@ -1996,7 +2104,7 @@ fn prepare_full(
                 crate::warn(&format!("Not sharing \"{}\" with sandbox: {}", xdg_path, why));
                 continue;
             }
-            if add_bind_arg(&mut bw, opt, &real, &in_app) {
+            if add_app_bind_arg(&mut bw, opt, &real, &in_app, eph_dir.as_ref()) {
                 let dest = util::build_filename(
                     &util::realpath(&util::dirname(&in_app)).unwrap_or_else(|| util::dirname(&in_app)),
                     &util::basename(&in_app),
@@ -2015,11 +2123,12 @@ fn prepare_full(
     if home_access {
         let src = format!("{}/user-dirs.dirs", h.config_home);
         if util::exists(&src) {
-            add_bind_arg(
+            add_app_bind_arg(
                 &mut bw,
                 "--ro-bind",
                 &src,
                 &format!("{}/{}/user-dirs.dirs", app_id_dir, config_sub),
+                eph_dir.as_ref(),
             );
         }
     } else if !xdg_dirs_conf.is_empty() {
@@ -2131,16 +2240,18 @@ fn prepare_full(
     // systemd scope (before the proxy so it lands in the same cgroup)
     if !dry && opts_p.systemd_scope {
         // [+] a relaunch always gets its own scope (docs/spawn.md 5.8): it
-        // would otherwise run in the portal service's cgroup
-        if !relaunching && portal::in_service_cgroup() {
-            crate::debug("already in a .service cgroup; not creating a scope");
-        } else if let Err(e) = portal::run_in_transient_unit(h.uid, &app_id, &instance_id) {
-            crate::debug(&format!("Failed to run in transient scope: {}", e));
-        }
+        // would otherwise run in the portal service's cgroup; so does an
+        // app with limits, which need the scope (portal::enter_scope)
+        portal::enter_scope(h.uid, &app_id, &instance_id, opts_p.limits.as_ref(), !relaunching)?;
+    } else if !dry && opts_p.limits.is_some() {
+        return Err(Error::usage(
+            "options.limits needs options.systemdScope (security.flatnix.systemdScope = true)",
+        ));
     }
 
     // proxy
     let mut proxy_dry: Option<Vec<String>> = None;
+    let mut bus_proxy: Option<Box<proxy::Watch>> = None;
     if !px.is_empty() {
         let mut pw = Bwrap::new(dry);
         proxy::wrapper_args(&mut pw, &h.real_rt, info_fd3)?;
@@ -2151,11 +2262,21 @@ fn prepare_full(
             let write = bw.take_sync_write().ok_or_else(|| Error::setup("no sync pipe"))?;
             let _ = sync;
             let read = bw.sync_read_fd().ok_or_else(|| Error::setup("no sync pipe"))?;
-            if let Err(e) = proxy::start(pw, &bwrap_path, &profile.tools.xdg_dbus_proxy, &px, write, read) {
-                for s in &px.created {
-                    let _ = std::fs::remove_file(s);
+            match proxy::start(pw, &bwrap_path, &profile.tools.xdg_dbus_proxy, &px, write, read) {
+                Ok(pidfd) => {
+                    bus_proxy = pidfd.map(|pidfd| {
+                        Box::new(proxy::Watch {
+                            pidfd,
+                            sockets: px.created.clone(),
+                        })
+                    })
                 }
-                return Err(e);
+                Err(e) => {
+                    for s in &px.created {
+                        let _ = std::fs::remove_file(s);
+                    }
+                    return Err(e);
+                }
             }
         }
     }
@@ -2631,6 +2752,24 @@ fn prepare_full(
     if let Some(pa) = per_app {
         noinherit_extra.push(pa.lock);
     }
+    // [+] for the advice after a failed start (advice.rs): the displays
+    // the sandbox has, as match_session_type sees them
+    let advice_facts = advice::Facts {
+        app_id: app_id.clone(),
+        real_rt: h.real_rt.clone(),
+        cli: is_cli,
+        fhs: fhs_mode,
+        multiarch: features & FEATURE_MULTIARCH != 0,
+        x11: bw.env.get("DISPLAY").is_some_and(|v| !v.is_empty()),
+        wayland: (wayland_socket && bw.env.get("WAYLAND_DISPLAY").map_or(true, |v| !v.is_empty()))
+            || bw.env.get("WAYLAND_SOCKET").is_some_and(|v| !v.is_empty()),
+        x11_policy: profile.options.x11.clone(),
+        fallback_x11: ctx.sockets.allows_unconditionally("fallback-x11"),
+        host_display: ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"]
+            .iter()
+            .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty())),
+        command: command0.clone(),
+    };
     let fin = bw.finish(&bwrap_path)?;
     let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
     argv.push(b"--".to_vec());
@@ -2669,6 +2808,7 @@ fn prepare_full(
                 .collect::<Vec<_>>()
                 .join(" ")
         ));
+        eph_guard.disarm();
         return Ok((
             Outcome::Exec(Launch {
                 argv,
@@ -2676,20 +2816,23 @@ fn prepare_full(
                 noinherit,
                 pid_file: Some(format!("{}/pid", instance_dir)),
                 notify: r.notify_fd.take().map(|fd| (fd, instance_id.clone())),
-                cleanup: Vec::new(),
+                cleanup: eph_dir.iter().map(|e| e.backing.clone()).collect(),
                 spare_outer: true,
                 // flatnix-spawn runs outside the caller's Landlock domain:
                 // the relaunch gets the profile's own decision, as a normal
                 // launch of it would (sub.rs does the same)
                 landlock,
                 nix_proxy,
+                bus_proxy,
                 // a relaunched cli profile is checked at exit as well
                 watch: cli_st.as_mut().and_then(|c| c.watch.take()),
+                advice: None,
             }),
             Some(rec),
         ));
     }
-    let mut cleanup = Vec::new();
+    eph_guard.disarm();
+    let mut cleanup: Vec<String> = eph_dir.iter().map(|e| e.backing.clone()).collect();
     match crate::spawn::record::write(&h.real_rt, &rec) {
         Ok(p) => cleanup.push(p),
         Err(e) => crate::warn(&format!(
@@ -2715,7 +2858,9 @@ fn prepare_full(
             spare_outer: false,
             landlock,
             nix_proxy,
+            bus_proxy,
             watch: cli_st.as_mut().and_then(|c| c.watch.take()),
+            advice: Some(Box::new(advice_facts)),
         }),
         None,
     ))
@@ -2758,6 +2903,30 @@ fn basename_bytes(path: &[u8]) -> &[u8] {
 
 /// `flatpak_bwrap_add_bind_arg`: resolve the destination's parent on the
 /// host. Returns whether the bind was added.
+/// [+] `add_bind_arg` for a destination that may lie in the app's data
+/// directory, which an ephemeral run does not have on the host
+/// (ephemeral::Dir::map).
+fn add_app_bind_arg(bw: &mut Bwrap, opt: &str, src: &str, dest: &str, eph: Option<&ephemeral::Dir>) -> bool {
+    match eph.and_then(|e| e.map(dest)) {
+        None => add_bind_arg(bw, opt, src, dest),
+        Some(Some(d)) => {
+            bw.add(&[opt, src, &d]);
+            true
+        }
+        Some(None) if bw.dry => {
+            bw.add(&[opt, src, dest]);
+            true
+        }
+        Some(None) => {
+            crate::warn(&format!(
+                "Unable to resolve bind mount destination parent directory {}, skipping mount",
+                util::dirname(dest)
+            ));
+            false
+        }
+    }
+}
+
 fn add_bind_arg(bw: &mut Bwrap, opt: &str, src: &str, dest: &str) -> bool {
     let parent = util::dirname(dest);
     match util::realpath(&parent) {
@@ -3894,7 +4063,7 @@ fn export_context(
     ex: &mut Exports,
     h: &Host,
     special: &BTreeMap<String, String>,
-    app_id_dir: &str,
+    app_id_dir: Option<&str>,
     previous_app_id_dirs: &[String],
     is_cli: bool,
     do_create: bool,
@@ -4076,11 +4245,15 @@ fn export_context(
             log(FsMode::None, if_visible, &e);
         }
     }
-    if !do_create && !util::exists(app_id_dir) {
-        // dry run: the real launch creates it before exporting
-        ex.add_path_assumed(FsMode::ReadWrite, app_id_dir);
-    } else if let Err(e) = ex.add_path_expose(FsMode::ReadWrite, app_id_dir) {
-        log(FsMode::ReadWrite, app_id_dir, &e);
+    // ([+] None in an ephemeral run: the launcher binds its fresh
+    // directory there after the exports)
+    if let Some(app_id_dir) = app_id_dir {
+        if !do_create && !util::exists(app_id_dir) {
+            // dry run: the real launch creates it before exporting
+            ex.add_path_assumed(FsMode::ReadWrite, app_id_dir);
+        } else if let Err(e) = ex.add_path_expose(FsMode::ReadWrite, app_id_dir) {
+            log(FsMode::ReadWrite, app_id_dir, &e);
+        }
     }
     // the directories of the IDs the app was rebased from (run/appdata.rs;
     // flatpak_context_export's extra_app_id_dirs)

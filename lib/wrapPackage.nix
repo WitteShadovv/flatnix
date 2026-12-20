@@ -99,6 +99,10 @@ let
     # docs/security-tradeoffs.md 4.2 (in the spec only when not empty,
     # see specEntry)
     acknowledgedBroadGrants = [ ];
+    # docs/configuration.md, "Ephemeral runs" and "Resource limits": opt-in
+    # only, in the spec only when set (see specEntry)
+    ephemeral = false;
+    limits = { };
   };
 
   # docs/spawn.md 6.4: what happens to Chromium's own sandbox. Defaults for
@@ -117,6 +121,8 @@ let
     e'
     // {
       appId = e.appId or null;
+      # the fields that are set (the module's submodule has every one)
+      limits = lib.filterAttrs (_: v: v != null) (e'.limits or { });
       extraBinds = map (b: {
         inherit (b) src;
         dest = if (b.dest or null) == null then b.src else b.dest;
@@ -144,17 +150,20 @@ let
     dynamicLauncher = a.dynamicLauncher || b.dynamicLauncher;
     allowUserNamespaces = a.allowUserNamespaces || b.allowUserNamespaces;
     acknowledgedBroadGrants = lib.unique (a.acknowledgedBroadGrants ++ b.acknowledgedBroadGrants);
+    ephemeral = a.ephemeral || b.ephemeral;
+    limits = a.limits // b.limits;
   };
 
   # An entry as the spec carries it: without an empty
-  # acknowledgedBroadGrants, so that the default leaves every wrapper's
-  # spec as it was.
+  # acknowledgedBroadGrants, ephemeral = false or empty limits, so that the
+  # defaults leave every wrapper's spec as it was.
   specEntry =
     e:
-    if e.acknowledgedBroadGrants or [ ] == [ ] then
-      builtins.removeAttrs e [ "acknowledgedBroadGrants" ]
-    else
-      e;
+    builtins.removeAttrs e (
+      lib.optional (e.acknowledgedBroadGrants or [ ] == [ ]) "acknowledgedBroadGrants"
+      ++ lib.optional (!(e.ephemeral or false)) "ephemeral"
+      ++ lib.optional (e.limits or { } == { }) "limits"
+    );
 
   nameOf = p: if builtins.isString p then p else lib.getName p;
 
@@ -788,6 +797,8 @@ let
       dynamicLauncher ? false,
       allowUserNamespaces ? false,
       acknowledgedBroadGrants ? [ ],
+      ephemeral ? false,
+      limits ? { },
       policy ? "strict",
       desktopComponents ? "unsandboxed",
       force ? false,
@@ -835,6 +846,8 @@ let
           dynamicLauncher
           allowUserNamespaces
           acknowledgedBroadGrants
+          ephemeral
+          limits
           ;
         enable = true;
       };
@@ -874,6 +887,8 @@ let
         dynamicLauncher = args.dynamicLauncher or false;
         allowUserNamespaces = args.allowUserNamespaces or false;
         acknowledgedBroadGrants = args.acknowledgedBroadGrants or [ ];
+        ephemeral = args.ephemeral or false;
+        limits = args.limits or { };
         enable = true;
       };
       spec = mkSpec cfg {

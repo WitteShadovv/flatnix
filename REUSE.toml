@@ -46,8 +46,8 @@ precedence = "closest"
 SPDX-FileCopyrightText = "flatnix contributors"
 SPDX-License-Identifier = "GPL-3.0-or-later"
 
-# The demo assets the docs show (scripts/media): a screenshot of the
-# vm-bench session and output of flatnix's own tools.
+# The demo output the docs show (scripts/media): output of flatnix's own
+# tools.
 [[annotations]]
 path = "docs/media/**"
 precedence = "closest"
@@ -71,6 +71,7 @@ path = [
   "docs/examples/*.json",
   "tests/fixtures/*.json",
   "tests/vm/ci-groups.json",
+  "modules/deprecated-options.json",
   "tests/probe/reference/**",
   "tests/probe/parity-allow.json",
   "seccomp/tests/golden-x86_64.json",

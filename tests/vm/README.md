@@ -12,7 +12,7 @@ behaviour described in `docs/architecture.md`, `docs/interfaces.md` and
 | [`vm-sandbox`](#vm-sandbox-alias-nixos-basic) (alias `nixos-basic`) | `sandbox.nix` | a real session: the common sandbox checks, live instances, the document portal, D-Bus activation, `flatnix-migrate` (dbus-broker) |
 | [`vm-sandbox-dbus-daemon`](#vm-sandbox-dbus-daemon) | `sandbox.nix` | the same with dbus-daemon |
 | [`vm-strict`](#vm-strict) | `strict.nix` | the strict profile, override files, `runtimeOverrides` |
-| [`vm-process`](#vm-process) | `process.nix` | exit status, signals and the terminal |
+| [`vm-process`](#vm-process) | `process.nix` | exit status, signals and the terminal, resource limits, ephemeral runs |
 | [`vm-wayland`](#vm-wayland) | `wayland.nix` | `wp_security_context_v1`, ALSA configuration |
 | [`vm-gpu`](#vm-gpu) | `gpu.nix` | GPU devices and the host's driver closure |
 | [`vm-sockets`](#vm-sockets) | `sockets.nix` | sound, X11 under Xwayland, the accessibility bus, names on a desktop shell's session-bus connection |
@@ -309,6 +309,17 @@ pid namespace and by the Landlock signal scope; `kill(0)` and `killpg` also
 by the sandbox's own process group. Removing one layer leaves the check
 passing; with both the pid namespace and the signal scope removed,
 `kill(-1)` kills the `sh -c` and the `sleep` and the check fails.
+
+The app has `apps.<name>.limits` set (generous enough for the other
+checks): its instance's scope carries `MemoryMax`, `CPUQuotaPerSecUSec`,
+`IOWeight` and `TasksMax`, its cgroup the matching `memory.max`, `cpu.max`
+and `pids.max`, and the launcher runs in it. `flatnix-run --ephemeral
+<appId> write <mark>` starts with an empty `$XDG_DATA_HOME` (a file of an
+earlier normal run is not there), and after it exits nothing it wrote is in
+`~/.var/app/<appId>` or anywhere in the runtime directory, and its
+`<instance>-private/app-data` is gone. An ephemeral launch next to a
+running normal instance, and a normal launch next to an ephemeral one,
+exit with 125; a second ephemeral instance starts.
 
 ### `vm-wayland`
 
@@ -627,9 +638,14 @@ Chromium's process singleton: a second launch while the first runs exits
 with `requestSingleInstanceLock()` false and the first gets
 `second-instance` (the per-app `/tmp` is shared, as in Flatpak); after
 `SIGKILL` of the whole unit `SingletonLock` (`<hostname>-2`: the app is pid
-2 in its namespace in every run) stays behind, and the next launch takes the
-lock and maps its window. Skipped in `vm-electron-inner-sandbox`. Needs 4
-GiB guest RAM.
+2 in its namespace in every run) stays behind, and the next launch (started
+once sway has dropped the killed instance's window) gets the lock, replaces
+the link with its own (newer than a file written after the kill) and shows
+its window (Electron's `ready-to-show`). Whether that window also appears in
+sway's tree is logged, not asserted: the subtest before shows the Xwayland
+window, and sway mapping a new X11 window right after an X client was
+killed is up to Xwayland and the compositor, not the sandbox. Skipped in
+`vm-electron-inner-sandbox`. Needs 4 GiB guest RAM.
 
 ### `vm-electron-inner-sandbox`
 
@@ -1189,6 +1205,14 @@ in the store and has the system app for everyone and alice's own app only
 for her (root gets 127); every non-run call exits 127 with "no real
 flatpak".
 
+`flatnix doctor` in alice's session prints one line for each of its 11
+items: user namespaces, xdg-desktop-portal, the portal backend (`gtk`),
+sway's Wayland security context, no X server on TCP, Spawn and no
+unsandboxed copies pass; Landlock, the sound sockets and the database's
+age may pass or warn (the VM's own kernel, sound stack and date); nothing
+fails and it exits 0. With `withFlatpak` the Spawn line is the configured
+`spawn.enable = false`.
+
 A sandboxed app (`bgapp.py`) calls `RequestBackground` with autostart:
 `~/.config/autostart/<appId>.desktop` has `Exec=flatpak run --command=<cmd>
 <appId> marker autostart`, `X-Flatpak`, `X-XDP-Autostart`; after
@@ -1426,7 +1450,7 @@ manager's `PATH`, which finds the shim).
 | `unixlisten.py` | stand-in unix socket listeners (pcscd, cups, ssh agent, display and sound servers) |
 | `service.py` | activatable session service: owns a name and writes `$XDG_DATA_HOME/activated.json` (`/.flatpak-info`, environment, and its confinement: seccomp, NoNewPrivs, `unshare`, `/nix/store`, home and host paths) |
 | `agent.py` | the `vm-cli` stand-in agent: runs a JSON list of operations (read, write, listdir, env, id, http, unix connect, run a program, syscalls, terminfo) and prints the results; exit codes, signals, the `wait` and `tty` modes of `proc.py`, plus `TIOCSTI` and the window size |
-| `proc.py` | the `vm-process` test app: exits with a code, raises a signal, waits for signals (handlers print `GOT <SIG>` and exit 100+N), reports and reads the terminal |
+| `proc.py` | the `vm-process` test app: exits with a code, raises a signal, waits for signals (handlers print `GOT <SIG>` and exit 100+N), reports and reads the terminal, writes marker files into its XDG directories |
 | `listener.py` | a TCP and abstract-socket listener in the host network namespace |
 | `a11ycheck.py` | `vm-sockets`: a JSON report of what an accessibility bus allows (inside: the proxied `$AT_SPI_BUS_ADDRESS`; host control: the real bus), and a host owner of a name on that bus |
 | `sharedconn.py` | `vm-sockets`: a host owner of several of a desktop shell's names on one session-bus connection, answering a method on each of its objects |
@@ -1443,6 +1467,45 @@ The probe sits in each test app's closure and runs as a normal `bin/`
 entry with the app's profile. It receives its `PROBE_*` variables through
 `security.flatnix.apps.<pname>.envPassthrough`, so the VM tests exercise
 the launcher build that the module uses by default.
+
+## Waits, not sleeps
+
+A test waits for a condition, never for a fixed time. A sleep that stands
+in for a wait (`machine.sleep(2)` and hope the window is there) passes on a
+fast machine and fails on a slow or busy CI runner, and a longer sleep only
+makes the failure rarer and every run slower. Wait on what the next step
+needs instead:
+
+- a shell condition: `machine.wait_until_succeeds(cmd, timeout=...)` or
+  `machine.wait_until_fails(...)` (a file, a socket, a process, a journal
+  line, a unit state);
+- a condition read in the test script (a parsed `swaymsg -t get_tree`, a
+  process list): `wait_for(fn, timeout, interval)` in `helpers.py` returns
+  the first truthy value of `fn()`, or the last value on a timeout, so the
+  caller can report what it saw; `wait_gone(fn, timeout)` waits for an
+  empty list;
+- an order between two events (a window gone before the next one starts,
+  a lock written after a marker file): wait for the first event, then
+  compare with `find -newer` or the like, not with clock times.
+
+Some sleeps are meant, and say so with a `# sleep-ok: <reason>` comment on
+their line or in the comment lines right above it:
+
+- the interval of a poll loop that checks a condition each round;
+- a duration the test is about ("still running after 20 s");
+- an absence, which has no event to wait for (a signal that must not kill,
+  a marker that must not appear): the sleep is the grace period in which
+  the event would have happened;
+- a measurement of a settled state (`vm-bench`).
+
+`just hygiene` runs `scripts/check-vm-sleeps.py` over the test scripts
+(`tests/vm/*.nix`, `helpers.py`, `tests/apps/vm.nix`). It flags every
+`sleep(` call (`machine.sleep`, `time.sleep`) and every shell command that is
+only a sleep (`sh("sleep 2")`) without a `sleep-ok:` reason. A `sleep` inside
+a longer shell command (a poll loop in the guest, a process that holds a
+socket open) is not flagged. The programs that run inside the guest
+(`proc.py`, `agent.py` and the other probes) are not checked: their sleeps
+keep a process alive for the host to inspect.
 
 ## Running
 
@@ -1627,6 +1690,8 @@ No VM test exercises:
   displays (`vm-landlock` covers a local TCP X display);
 - PulseAudio itself (sound is tested with PipeWire's pulse server);
 - pcsc, cups and `per-app-dev-shm`;
+- the USB portal (what `--usb`, `--nousb` and `--device=usb` let it
+  enumerate);
 - eavesdropping match rules (dbus-broker has none; the proxy filters every
   inbound message, and `BecomeMonitor` is tested);
 - real GPU hardware and a hardware Mesa driver (`vm-gpu` renders with

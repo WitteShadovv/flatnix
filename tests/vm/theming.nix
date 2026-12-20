@@ -250,7 +250,7 @@ in
               if key == prev or time.monotonic() >= deadline:
                   break
               prev = key
-              time.sleep(0.5)
+              time.sleep(0.5)  # sleep-ok: the poll interval between two screenshots
           res["view"] = {"rect": r, "window_rect": w, "focused": v.get("focused"), "app_id": v.get("app_id")}
           res["log"] = sh(f"cat /tmp/{label}.log")[-2000:]
           machine.copy_from_machine(shot, "")  # noqa: F821

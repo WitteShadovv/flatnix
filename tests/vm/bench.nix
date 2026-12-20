@@ -18,7 +18,7 @@
 #     the sandbox's supervisor), xdg-dbus-proxy and the bwrap processes
 #     (VmRSS and PSS), sampled while the window is up;
 #   * a screenshot of the wrapped GNOME Text Editor with the file chooser of
-#     the host's portal (xdg-desktop-portal-gtk) open (docs/media).
+#     the host's portal (xdg-desktop-portal-gtk) open, in the test output.
 # The numbers are logged and written to bench.json in the test output. The
 # checks are loose bounds, to catch a launch that got far slower or a
 # supervisor that got far bigger, not to benchmark CI runners.
@@ -135,7 +135,7 @@ in
           while not pred(len(views())):
               if time.monotonic() >= end:
                   return False
-              machine.sleep(1)
+              machine.sleep(1)  # sleep-ok: the poll interval of views_reach
           return True
 
 
@@ -179,6 +179,7 @@ in
 
 
       def overhead(launcher_pid):
+          # sleep-ok: a measurement of the settled app (memory after start-up), not a wait for an event
           machine.sleep(3)
           comm = sh(f"cat /proc/{launcher_pid}/comm").strip()
           proxies = sh(f"pgrep -u {UID} -x xdg-dbus-proxy || true").split()
@@ -285,12 +286,14 @@ in
                           break
                   else:
                       return None
+                  # sleep-ok: the screenshot shows the dialog after it drew its contents (no event for that)
                   machine.sleep(2)
                   # smaller than the output, so that the app shows behind it
                   alice(
                       f"{SWAYMSG} '[app_id=\"xdg-desktop-portal-gtk\"] "
                       "floating enable, resize set 880 540, move position center'"
                   )
+                  # sleep-ok: the dialog redraws at its new size before the screenshot (no event for that)
                   machine.sleep(2)
                   ids = sorted(v.get("app_id") or "" for v in views())
                   png = "/tmp/bench-filechooser.png"

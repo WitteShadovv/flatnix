@@ -129,9 +129,26 @@ const PRIVILEGED_GLOBALS: &[&str] = &[
     "hyprland_ctm_control_manager_v1",
 ];
 
-/// The globals of `offered` that are in [`PRIVILEGED_GLOBALS`], sorted and
+/// The interface names of the globals the compositor at `path` offers
+/// (`flatnix doctor`): one connection and one roundtrip, nothing bound.
+pub fn compositor_globals(path: &str) -> Result<Vec<String>, String> {
+    let stream = UnixStream::connect(path).map_err(|e| format!("connect {}: {}", path, e))?;
+    let conn = Connection::from_socket(stream).map_err(|e| format!("wayland connection: {}", e))?;
+    let (globals, _queue) = registry_queue_init::<State>(&conn).map_err(|e| format!("wayland registry: {}", e))?;
+    let mut v: Vec<String> = globals
+        .contents()
+        .with_list(|l| l.iter().map(|g| g.interface.clone()).collect());
+    v.sort();
+    v.dedup();
+    Ok(v)
+}
+
+/// The interface name of the security-context manager global.
+pub const SECURITY_CONTEXT_GLOBAL: &str = "wp_security_context_manager_v1";
+
+/// The globals of `offered` that are in `PRIVILEGED_GLOBALS`, sorted and
 /// without duplicates (a compositor may offer one global per output).
-fn privileged_globals<'a>(offered: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+pub fn privileged_globals<'a>(offered: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut v: Vec<String> = offered
         .into_iter()
         .filter(|i| PRIVILEGED_GLOBALS.contains(i))

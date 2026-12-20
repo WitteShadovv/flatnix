@@ -42,7 +42,8 @@ lint: nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene
 # REUSE.toml), and every licence has its text in LICENSES/. And every
 # citation of the documentation in the code (`architecture.md 6.4`, or a
 # title: `"D-Bus proxy" in docs/architecture.md`) names an existing heading.
-# And the links between the files, and the changelog fragments.
+# And the links between the files, and the changelog fragments. And no
+# unexplained fixed sleep in a VM test script (scripts/check-vm-sleeps.py).
 hygiene:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -51,6 +52,10 @@ hygiene:
     reuse lint --lines || rc=1
     python3 -I scripts/check-doc-citations.py --self-test || rc=1
     {{ files }} '*.nix' '*.rs' '*.py' ':!scripts/check-doc-citations.py' | xargs -r python3 -I scripts/check-doc-citations.py || rc=1
+    # no fixed sleeps as synchronisation in the VM test scripts
+    # (scripts/check-vm-sleeps.py, tests/vm/README.md "Waits, not sleeps")
+    python3 -I scripts/check-vm-sleeps.py --self-test || rc=1
+    {{ files }} 'tests/vm/*.nix' 'tests/vm/helpers.py' 'tests/apps/vm.nix' | xargs -r python3 -I scripts/check-vm-sleeps.py || rc=1
     while IFS= read -r f; do
         [ -f "$f" ] && [ ! -L "$f" ] || continue
         grep -qI . "$f" || continue # binary or empty
@@ -193,12 +198,18 @@ json-lint:
     for s in popular apps plan result; do check-jsonschema --schemafile tests/apps/$s.schema.json tests/apps/testdata/examples/$s.json; done
     check-jsonschema --schemafile tests/apps/popular.schema.json tests/apps/popular.json
     check-jsonschema --schemafile tests/apps/apps.schema.json tests/apps/apps.json
+    check-jsonschema --schemafile tests/apps/expected.schema.json tests/apps/expected.json
     scripts/app-matrix plan --check
 
 # e.g. `just changelog --dry-run` (prints the result, changes nothing).
 # Before a release: fold the changelog fragments (changelog.d/) into the [Unreleased] section of CHANGELOG.md and delete them.
 changelog *args:
     python3 -I scripts/changelog.py assemble {{ args }}
+
+# Build one wrapper again and compare it with the first build (`--inputs`:
+# its flatnix inputs too; docs/releasing.md, "Reproducibility").
+reproducible *args:
+    scripts/check-reproducible {{ args }}
 
 # Lint, run the unit tests, then evaluate every output of the flake (no VM tests built).
 check: lint unit flake-eval-all
@@ -318,8 +329,8 @@ ci-vm target branch="":
 bench *args:
     scripts/bench {{ args }}
 
-# The demo assets in docs/media (README): the vm-bench screenshot, a
-# report.txt excerpt and `flatnix-run --show-permissions` output. Needs KVM.
+# The demo output in docs/media (README): a report.txt excerpt and
+# `flatnix-run --show-permissions` output. Starts no app.
 media:
     scripts/media
 

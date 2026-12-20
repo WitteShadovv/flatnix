@@ -1,10 +1,8 @@
-$ flatnix-run --show-permissions org.gnome.TextEditor
+$ flatnix-run --show-permissions org.gnome.Calculator
 [Context]
-shared=ipc;
+shared=ipc;network;
 sockets=fallback-x11;wayland;
 devices=dri;
-filesystems=xdg-run/gvfsd;host;xdg-run/gvfs;
 
-[Session Bus Policy]
-org.freedesktop.FileManager1=talk
-org.gtk.vfs.*=talk
+[X-DConf]
+migrate-path=/org/gnome/calculator/
