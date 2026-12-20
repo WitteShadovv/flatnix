@@ -269,6 +269,7 @@ The launcher does not check this; the modules and the library use matching
 | `waylandSecurityContext` | `"builtin"` |
 | `nixStore` | used only for `hostClosures.fallback = "nix-store"`; may be null |
 | `gpgconf` | used for the `gpg-agent` socket; may be null |
+| `pasta` | [+] a store path of `pasta` (passt); present only with `options.network`, which needs it |
 
 A tool path that does not exist is treated like null. The launcher never
 looks up a tool in `$PATH`.
@@ -306,6 +307,7 @@ Options marked [+] are flatnix additions with no Flatpak equivalent.
 | `spawn` | `"none"` (may be absent) | which Spawn requests this app's instances may make; see [Spawn](#spawn) |
 | `ephemeral` | `false` (absent when false) | [+] a fresh `~/.var/app/<appId>` per instance, in `<instance>-private/app-data` (a tmpfs), deleted at exit; see [configuration.md, "Ephemeral runs"](configuration.md#ephemeral-runs) |
 | `limits` | absent (no limits) | [+] `{ memoryMax?, cpuQuota?, ioWeight?, tasksMax? }`, integers (bytes; percent of one CPU; 1-10000; tasks), at least one: `MemoryMax`, `CPUQuotaPerSecUSec` (`cpuQuota` × 10000), `IOWeight` and `TasksMax` of the scope. Needs `systemdScope`; the scope is then created inside `.service` cgroups too, also for Spawn sub-sandboxes, and a launch whose scope cannot be created exits with 126; see [configuration.md, "Resource limits"](configuration.md#resource-limits) |
+| `network` | absent (the host's network namespace) | [+] `"no-loopback"` or `"no-lan"`: with `shared=network`, a private network namespace (`--unshare-net`) that the launcher connects through `tools.pasta` before the app starts (bwrap `--block-fd`, `--json-status-fd`), without the host's loopback or port forwarding, with a synthesised `/etc/resolv.conf`; `no-lan` adds routing rules that refuse private, link-local, shared-address and multicast destinations. Spawn sub-sandboxes get no network. Needs `tools.pasta`; refused in cli profiles; see [configuration.md, "Network control"](configuration.md#network-control) |
 
 ### Host theming
 

@@ -322,6 +322,26 @@ replaces the file; a start that works leaves it alone.
 Failures before the sandbox starts (a refused profile, a setup error) are
 not logged this way; their message on stderr names the reason.
 
+### Network control
+
+An app with `apps.<name>.network` ([Network control](configuration.md#network-control))
+does not start when its private network namespace cannot be connected.
+The launcher then exits with 126 and a message that starts with
+`Unable to start app: options.network:`, followed by the step that
+failed:
+
+| Message | Likely cause | What to try |
+|---|---|---|
+| `pasta could not connect the sandbox's network namespace` | pasta printed the reason just above: often `/dev/net/tun` missing or not usable, or no default route on the host | Check `ls -l /dev/net/tun` (it should be `crw-rw-rw-`) and that the host is online |
+| `no-lan: adding the routing rules failed: Address family not supported` or `Operation not supported` | The kernel lacks policy routing (`CONFIG_IP_MULTIPLE_TABLES`) | Use `"no-loopback"`, or a kernel with it |
+| `NS_GET_USERNS ...` or `joining the sandbox's user namespace failed` | A kernel before 4.9, or a security module that forbids joining namespaces | Report it with `FLATNIX_DEBUG=1` output |
+| `bwrap exited before it reported the sandbox's pid` | bubblewrap failed; its own message is above | As for any bubblewrap error |
+
+When the app starts but cannot resolve names, check the host's
+`/etc/resolv.conf`: pasta forwards to its first `nameserver`. When the app
+cannot reach something on your LAN or on the host, that is what the option
+does; set `network = "host"` (or remove it) for that app.
+
 ## Reading the report
 
 The report says what flatnix did with each package: sandboxed or not, the

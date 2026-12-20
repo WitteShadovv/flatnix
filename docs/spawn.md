@@ -712,7 +712,7 @@ the request asks for it and the caller's record has it":
 
 | dimension | sub-sandbox gets |
 |---|---|
-| shares | `network` if the caller has it and `NO_NETWORK` is not set; `ipc` if `SHARE_DISPLAY` and the caller has `ipc` and an X11 socket (Flatpak's rule). Otherwise `--unshare-net`/`--unshare-ipc` |
+| shares | `network` if the caller has it and `NO_NETWORK` is not set; `ipc` if `SHARE_DISPLAY` and the caller has `ipc` and an X11 socket (Flatpak's rule). Otherwise `--unshare-net`/`--unshare-ipc`. [+] Never `network` for a caller with `options.network` (configuration.md, "Network control"): the sub-sandbox cannot join the caller's private namespace, and the host's would undo the option, so it gets its own with only a loopback (the caller's record lists no `network`) |
 | sockets | `wayland`, `fallback-x11`, `x11` if `SHARE_DISPLAY` and the caller has that socket; `pulseaudio` if `SHARE_SOUND`. Never `session-bus`, `system-bus`, `ssh-auth`, `pcsc`, `cups`, `gpg-agent` |
 | devices | `dri` if `SHARE_GPU` and the caller has `dri` or `all`; `input`/`usb`/`kvm` likewise with `SHARE_INPUT`/`SHARE_USB`/`SHARE_KVM`; `shm` if `SHARE_SHM` and the caller has `shm`; `all` if `SHARE_DEVICES` and the caller has `all` |
 | features | `multiarch` if the caller has it. Never `devel`, `bluetooth`, `canbus`, `per-app-dev-shm` |
@@ -741,7 +741,9 @@ profile launched again with runtime overrides re-applied, as a new
 `flatnix-run --profile <P>` would do, plus the request's modifiers:
 
 * `NO_NETWORK` removes `network`. `CLEAR_ENV`, the environment and cwd work
-  as in §5.5 and §5.6.
+  as in §5.5 and §5.6. [+] With `options.network` the relaunch gets a
+  private namespace of its own through pasta, as a fresh launch would
+  (configuration.md, "Network control").
 * Exposes work as in §5.7, the pid namespace as in §5.8.
 * `app-fd` is mounted read-only at `/app` (same checks as `usr-fd`).
   `EMPTY_APP` gives an empty `/app`. `/run/parent/app` is an empty
