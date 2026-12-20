@@ -554,6 +554,11 @@ let
     // lib.optionalAttrs ((cfg.broadGrantsCheck or "off") != "off") {
       inherit (cfg) broadGrantsCheck;
     }
+    # `flatnix run` (wrapImperative): only there, so that every other
+    # wrapper's spec stays as it was
+    // lib.optionalAttrs (cfg.imperativeRun or false) {
+      imperativeRun = true;
+    }
     // {
       # architecture.md 5.1.1: "unsandboxed" or "report-only"
       desktopComponents = cfg.desktopComponents or "unsandboxed";
@@ -853,6 +858,51 @@ let
       };
     };
 
+  # `flatnix run <installable>` (docs/security-tradeoffs/05, 5.7): a package
+  # that a user runs imperatively, wrapped with the configuration's global
+  # `settings` (lib/imperative-run.nix passes them) and nothing the package
+  # controls:
+  #   * every program is sandboxed (force): no exclude, desktop-component
+  #     or system-component pass-through, the strict profile for what has
+  #     no entry;
+  #   * no `apps.<name>` entry applies (it would be chosen by the package's
+  #     own pname);
+  #   * the app ID is org.flatnix.run.<pname> (wrap.py imperative_run):
+  #     never a Flathub match, alias or own ID from the package's files.
+  #     `appId` (the user's --app-id) is an override, as apps.<name>.appId:
+  #     with a Flathub entry its permissions apply.
+  wrapImperative =
+    {
+      package,
+      appId ? null,
+      settings ? { },
+    }:
+    let
+      cfg =
+        builtins.intersectAttrs {
+          chromiumSandbox = null;
+          options = null;
+          tools = null;
+          hostClosures = null;
+          fhs = null;
+          broadGrantsCheck = null;
+        } settings
+        // {
+          policy = "strict";
+          overrides = { };
+          useBuiltinExcludes = false;
+          imperativeRun = true;
+          origin.direct = "flatnix run --app-id";
+        };
+    in
+    mkWrapper cfg (mkWrapFn cfg) {
+      inherit package;
+      force = true;
+      direct = emptyEntry // {
+        inherit appId;
+      };
+    };
+
   # Profile(s) only: $out/<appId>.profile.json, <appId>.closure, manifest.json.
   mkProfile =
     args@{ package, ... }:
@@ -1023,6 +1073,7 @@ in
 {
   inherit
     wrapPackage
+    wrapImperative
     mkWrapFn
     mkProfile
     resolveAppId

@@ -218,15 +218,18 @@ pub const RESERVED_ID_NAMESPACES: &[&str] = &["org.freedesktop", "org.a11y", "or
 
 /// The reserved namespace an unverified app ID lies in, if any. flatnix's
 /// own IDs are allowed: `org.flatnix.<name>` synthesized from a package
-/// name (one component, never `cli`) and `org.flatnix.cli.<name>` of cli
-/// sandboxes.
+/// name (one component, never `cli` or `run`), `org.flatnix.run.<name>`
+/// synthesized for `flatnix run` (one component below `run`) and
+/// `org.flatnix.cli.<name>` of cli sandboxes.
 pub fn reserved_app_id_namespace(app_id: &str, method: &str) -> Option<&'static str> {
     let ns = RESERVED_ID_NAMESPACES
         .iter()
         .find(|ns| app_id == **ns || app_id.strip_prefix(**ns).is_some_and(|r| r.starts_with('.')))?;
     if *ns == "org.flatnix" {
         let rest = &app_id["org.flatnix.".len().min(app_id.len())..];
-        let synthesized = method == "synthesized" && !rest.contains('.') && rest != "cli";
+        let one = |c: &str| !c.is_empty() && !c.contains('.');
+        let synthesized = method == "synthesized"
+            && ((one(rest) && rest != "cli" && rest != "run") || rest.strip_prefix("run.").is_some_and(one));
         let cli = method == "cli" && rest.starts_with("cli.");
         if synthesized || cli {
             return None;
@@ -987,12 +990,16 @@ mod tests {
             ("org.flatnix.victim", "own-id"),
             ("org.flatnix.cli.git", "own-id"),
             ("org.flatnix.cli", "synthesized"),
+            ("org.flatnix.run", "synthesized"),
+            ("org.flatnix.run.a.b", "synthesized"),
+            ("org.flatnix.run.a", "own-id"),
             ("org.flatnix.a.b", "synthesized"),
         ] {
             assert!(reserved_app_id_namespace(id, method).is_some(), "{} {}", id, method);
         }
         for (id, method) in [
             ("org.flatnix.swayimg", "synthesized"),
+            ("org.flatnix.run.swayimg", "synthesized"),
             ("org.flatnix.cli.git", "cli"),
             ("org.freedesktopx.App", "own-id"),
             ("io.example.App", "own-id"),
