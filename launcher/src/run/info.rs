@@ -139,7 +139,7 @@ pub fn render_ignored(ignored: &[String]) -> String {
 /// path `target` (relative paths are taken from the working directory, as
 /// Flatpak does): `hidden`, `read-only` or `read-write`. Like Flatpak's, the
 /// answer covers the filesystem permissions and the app's own data
-/// directory (`~/.var/app/<id>`), plus flatnix's `extraBinds` and the
+/// directory (`~/.var/app/<id>`, hidden for an ephemeral profile), plus flatnix's `extraBinds` and the
 /// previous data directories of a renamed app (which Flatpak's leaves
 /// out, though its launches expose them too); not the
 /// read-only Nix store paths the app runs from, nor portal (document)
@@ -163,8 +163,12 @@ fn file_access(profile: &Profile, ctx: &Context, h: &Host, target: &str) -> Resu
     // [+] The directories of the ID Flathub renamed the app from, which a
     // launch exposes read-write (run/appdata.rs; docs/updates.md 3.2).
     // `flatpak info --file-access` leaves them out; a launch does not.
+    // [+] An ephemeral profile (run/ephemeral.rs) gets an empty directory
+    // in place of ~/.var/app/<id>: neither the real one nor the previous
+    // IDs' directories are exposed.
+    let ephemeral = profile.options.ephemeral;
     let previous = match &profile.match_.eol_rebased_from {
-        Some(old) => {
+        Some(old) if !ephemeral => {
             let installs = flatpak_installations(&h.data_home);
             appdata::migrate(
                 &format!("{}/.var/app", h.home),
@@ -175,9 +179,10 @@ fn file_access(profile: &Profile, ctx: &Context, h: &Host, target: &str) -> Resu
             )
             .expose
         }
-        None => Vec::new(),
+        _ => Vec::new(),
     };
-    export_context(ctx, &mut ex, h, &special, &app_id_dir, &previous, false, false);
+    let own_dir = (!ephemeral).then_some(app_id_dir.as_str());
+    export_context(ctx, &mut ex, h, &special, own_dir, &previous, false, false);
     Ok(match exposed_mode(&ex, profile, h, &target) {
         FsMode::None => "hidden",
         FsMode::ReadOnly => "read-only",

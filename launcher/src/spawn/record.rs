@@ -157,10 +157,16 @@ fn is_instance_id(s: &str) -> bool {
 /// Create `<real_rt>/.flatnix/instances` (0700 each) and return an fd of
 /// it, refusing symlinks and directories that are not the user's own 0700.
 pub fn open_dir(real_rt: &str, create: bool) -> Result<OwnedFd> {
+    open_private_dir(real_rt, &[".flatnix", "instances"], create)
+}
+
+/// Create `<real_rt>/<comps...>` (0700 each) and return an fd of the last,
+/// refusing symlinks and directories that are not the user's own 0700.
+pub fn open_private_dir(real_rt: &str, comps: &[&str], create: bool) -> Result<OwnedFd> {
     let rt = util::open_fd(real_rt, libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0)
         .map_err(|e| Error::setup(format!("{}: {}", real_rt, e)))?;
     let mut cur = rt;
-    for comp in [".flatnix", "instances"] {
+    for &comp in comps {
         if create {
             let c = util::cstr(comp)?;
             // SAFETY: valid dirfd and C string.

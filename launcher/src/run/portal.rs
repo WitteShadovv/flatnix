@@ -646,8 +646,38 @@ pub fn in_service_cgroup() -> bool {
     }
 }
 
+/// [+] The properties of the transient scope: `PIDs`, and the resource
+/// limits of `options.limits` (docs/configuration.md, "Resource limits").
+pub fn scope_properties(pid: u32, limits: Option<&crate::profile::Limits>) -> Vec<Value> {
+    let prop = |name: &str, v: Value| Value::Struct(vec![Value::Str(name.into()), Value::Variant(Box::new(v))]);
+    let mut props = vec![prop("PIDs", Value::Array("u".into(), vec![Value::U32(pid)]))];
+    if let Some(l) = limits {
+        if let Some(m) = l.memory_max {
+            props.push(prop("MemoryMax", Value::U64(m)));
+        }
+        if let Some(c) = l.cpu_quota {
+            // CPUQuota=N% is N% of one second of CPU time per second
+            props.push(prop("CPUQuotaPerSecUSec", Value::U64(c.saturating_mul(10_000))));
+        }
+        if let Some(w) = l.io_weight {
+            props.push(prop("IOWeight", Value::U64(w)));
+        }
+        if let Some(t) = l.tasks_max {
+            props.push(prop("TasksMax", Value::U64(t)));
+        }
+    }
+    props
+}
+
 /// `flatpak_run_in_transient_unit`, named `app-flatnix-<app>-<id>.scope`.
-pub fn run_in_transient_unit(uid: u32, app_id: &str, instance_id: &str) -> Result<(), String> {
+/// [+] With `limits`, the scope also gets those resource limits; the job's
+/// result must be `done`.
+pub fn run_in_transient_unit(
+    uid: u32,
+    app_id: &str,
+    instance_id: &str,
+    limits: Option<&crate::profile::Limits>,
+) -> Result<(), String> {
     let path = format!("/run/user/{}/systemd/private", uid);
     if !util::exists(&path) {
         return Err("No systemd user session available, cgroups not available".into());
@@ -660,13 +690,7 @@ pub fn run_in_transient_unit(uid: u32, app_id: &str, instance_id: &str) -> Resul
     );
     // SAFETY: getpid has no preconditions.
     let pid = unsafe { libc::getpid() } as u32;
-    let props = Value::Array(
-        "(sv)".into(),
-        vec![Value::Struct(vec![
-            Value::Str("PIDs".into()),
-            Value::Variant(Box::new(Value::Array("u".into(), vec![Value::U32(pid)]))),
-        ])],
-    );
+    let props = Value::Array("(sv)".into(), scope_properties(pid, limits));
     let aux = Value::Array("(sa(sv))".into(), vec![]);
     let reply = c
         .call(
@@ -694,7 +718,38 @@ pub fn run_in_transient_unit(uid: u32, app_id: &str, instance_id: &str) -> Resul
             && m.member.as_deref() == Some("JobRemoved")
             && m.body.get(1).and_then(|v| v.as_str()) == Some(job.as_str())
         {
-            return Ok(());
+            return match m.body.get(3).and_then(|v| v.as_str()) {
+                Some("done") | None => Ok(()),
+                Some(r) => Err(format!("{}: job result {}", name, r)),
+            };
+        }
+    }
+}
+
+/// [+] Move this process into its transient scope (architecture.md 6.10).
+/// Without limits a failure is only logged, as in Flatpak. With
+/// `options.limits` the scope is created even inside a `.service` cgroup,
+/// and a launch without it is refused: the limits would silently not apply.
+pub fn enter_scope(
+    uid: u32,
+    app_id: &str,
+    instance_id: &str,
+    limits: Option<&crate::profile::Limits>,
+    skip_in_service: bool,
+) -> crate::util::Result<()> {
+    if limits.is_none() && skip_in_service && in_service_cgroup() {
+        crate::debug("already in a .service cgroup; not creating a scope");
+        return Ok(());
+    }
+    match run_in_transient_unit(uid, app_id, instance_id, limits) {
+        Ok(()) => Ok(()),
+        Err(e) if limits.is_some() => Err(crate::util::Error::setup(format!(
+            "cannot create the systemd scope that carries apps.<name>.limits: {}",
+            e
+        ))),
+        Err(e) => {
+            crate::debug(&format!("Failed to run in transient scope: {}", e));
+            Ok(())
         }
     }
 }
@@ -792,6 +847,56 @@ mod tests {
             .map(|(n, _)| n.as_str())
             .collect();
         assert_eq!(foreign, ["org.example.Term"]);
+    }
+
+    #[test]
+    fn scope_properties_carry_the_limits() {
+        let names = |v: &[Value]| -> Vec<(String, String)> {
+            v.iter()
+                .map(|p| match p {
+                    Value::Struct(f) => (
+                        f[0].as_str().unwrap().to_string(),
+                        match &f[1] {
+                            Value::Variant(b) => format!("{:?}", b),
+                            x => panic!("not a variant: {:?}", x),
+                        },
+                    ),
+                    x => panic!("not a struct: {:?}", x),
+                })
+                .collect()
+        };
+        // no limits: PIDs only, as before
+        let p = names(&scope_properties(7, None));
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].0, "PIDs");
+        let l = crate::profile::Limits {
+            memory_max: Some(512 << 20),
+            cpu_quota: Some(150),
+            io_weight: Some(20),
+            tasks_max: Some(64),
+        };
+        let p = names(&scope_properties(7, Some(&l)));
+        let want = [
+            ("PIDs", "Array(\"u\", [U32(7)])".to_string()),
+            ("MemoryMax", format!("U64({})", 512u64 << 20)),
+            ("CPUQuotaPerSecUSec", "U64(1500000)".to_string()),
+            ("IOWeight", "U64(20)".to_string()),
+            ("TasksMax", "U64(64)".to_string()),
+        ];
+        assert_eq!(p.len(), want.len());
+        for ((n, v), (wn, wv)) in p.iter().zip(want.iter()) {
+            assert_eq!((n.as_str(), v), (*wn, wv));
+        }
+        // the D-Bus signature systemd expects: a(sv)
+        let arr = Value::Array("(sv)".into(), scope_properties(7, Some(&l)));
+        assert_eq!(arr.signature(), "a(sv)");
+        // a field left out is not sent
+        let only = crate::profile::Limits {
+            tasks_max: Some(10),
+            ..Default::default()
+        };
+        let p = names(&scope_properties(1, Some(&only)));
+        assert_eq!(p.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["PIDs", "TasksMax"]);
     }
 
     #[test]
