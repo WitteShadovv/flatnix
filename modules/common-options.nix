@@ -2061,6 +2061,17 @@ in
           }
         '';
       };
+      yielded = mkOption {
+        type = types.bool;
+        readOnly = true;
+        description = ''
+          Read-only: whether Spawn is off because the NixOS module gave way
+          to `services.flatpak` (neither `interceptFlatpakPortal` nor an
+          explicit `spawn.enable` set; "Mode A next to a system Flatpak" in
+          docs/spawn.md). The report carries it as `spawn.yielded`, which
+          `flatnix doctor` reads; `status` is the same for people.
+        '';
+      };
       status = mkOption {
         type = types.str;
         readOnly = true;
