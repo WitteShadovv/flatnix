@@ -107,9 +107,7 @@ impl Tty {
 /// followed.
 pub(crate) fn remove_path(p: &str) {
     match std::fs::symlink_metadata(p) {
-        Ok(m) if m.is_dir() => {
-            let _ = std::fs::remove_dir_all(p);
-        }
+        Ok(m) if m.is_dir() => crate::util::remove_tree(p),
         Ok(_) => {
             let _ = std::fs::remove_file(p);
         }

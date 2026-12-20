@@ -1333,6 +1333,13 @@ fn prepare_full(
     if let Some(e) = &eph_dir {
         crate::debug(&format!("ephemeral: {} is {} for this run", app_id_dir, e.backing));
     }
+    // removes the directory if the launch fails before the sandbox starts
+    let mut eph_guard = ephemeral::Guard::new(
+        eph_dir
+            .as_ref()
+            .filter(|_| early_inst.is_some())
+            .map(|e| e.backing.clone()),
+    );
 
     // Data dir (flatpak_ensure_data_dir).
     let app_dir_fd = if dry {
@@ -2765,6 +2772,7 @@ fn prepare_full(
                 .collect::<Vec<_>>()
                 .join(" ")
         ));
+        eph_guard.disarm();
         return Ok((
             Outcome::Exec(Launch {
                 argv,
@@ -2785,6 +2793,7 @@ fn prepare_full(
             Some(rec),
         ));
     }
+    eph_guard.disarm();
     let mut cleanup: Vec<String> = eph_dir.iter().map(|e| e.backing.clone()).collect();
     match crate::spawn::record::write(&h.real_rt, &rec) {
         Ok(p) => cleanup.push(p),

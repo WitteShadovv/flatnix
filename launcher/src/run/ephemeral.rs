@@ -116,6 +116,30 @@ impl Dir {
     }
 }
 
+/// Removes the data directory when dropped, unless disarmed: a launch that
+/// fails between creating the directory and starting the sandbox leaves
+/// nothing behind. A started launch disarms it and passes the directory
+/// to the exit cleanup (supervise.rs).
+pub struct Guard(Option<String>);
+
+impl Guard {
+    pub fn new(dir: Option<String>) -> Self {
+        Guard(dir)
+    }
+
+    pub fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        if let Some(d) = self.0.take() {
+            util::remove_tree(&d);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,6 +149,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d.to_str().unwrap().to_string()
+    }
+
+    /// A launch that fails after the directory was made (a scope that
+    /// cannot be created, a Wayland setup error) removes it at once; a
+    /// launch that starts hands it to the exit cleanup instead.
+    #[test]
+    fn a_failed_launch_removes_the_directory() {
+        let d = tmp("guard");
+        let (dir, _fd) = create(&d, false).unwrap();
+        std::fs::write(format!("{}/f", dir), b"x").unwrap();
+        drop(Guard::new(Some(dir.clone())));
+        assert!(!std::path::Path::new(&dir).exists(), "a failed launch left its data");
+        let (dir, _fd) = create(&d, false).unwrap();
+        let mut g = Guard::new(Some(dir.clone()));
+        g.disarm();
+        drop(g);
+        assert!(std::path::Path::new(&dir).exists(), "a started launch lost its data");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

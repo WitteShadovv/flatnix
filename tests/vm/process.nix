@@ -27,7 +27,9 @@
 #     the launcher's own process group lives on.
 #   * resource limits (apps.<name>.limits): the instance's scope carries
 #     MemoryMax, CPUQuota, IOWeight and TasksMax, and its cgroup the
-#     matching memory.max, cpu.max and pids.max;
+#     matching memory.max, cpu.max and pids.max (not io.weight: the user
+#     manager has no io controller delegated by default, so only the
+#     property is checked);
 #   * ephemeral runs (flatnix-run --ephemeral <appId>): the app starts with
 #     an empty data directory that is not the real one, nothing it wrote is
 #     left in ~/.var/app/<appId> or in the runtime directory after it
@@ -66,7 +68,10 @@ in
         common.sessionModule
       ];
       security.flatnix.enable = true;
-      # generous enough for every other check of this test
+      # Generous enough for every other check of this test. With limits
+      # every launch here takes the limits path (the scope is always
+      # created and its failure is fatal); the default path, without
+      # limits, is covered by the other VM tests.
       security.flatnix.apps.flatnix-vmtest-proc.limits = {
         memoryMax = "1G";
         cpuQuota = 150;
@@ -275,12 +280,15 @@ in
           with subtest("resource limits reach the scope"):
               mark = "vmproc-limits"
               pid = start_bg(mark)
-              units = alice(f"systemctl --user list-units --plain --no-legend 'app-flatnix-*' | grep -F -- '-{APP_ID}-' || true")
-              machine.log(f"scopes: {units!r}")
-              scope = next((ln.split()[0] for ln in units.splitlines() if ln.strip()), "")
-              soft(scope.endswith(".scope"), f"limits: no scope of the app: {units!r}")
-              if scope:
-                  props = alice(f"systemctl --user show {scope} -p MemoryMax -p CPUQuotaPerSecUSec -p IOWeight -p TasksMax -p ControlGroup")
+              # the launcher's own cgroup names the scope; unit names escape
+              # "-" in the app id as \x2d, so it is not matched by app id
+              cgline = sh(f"cat /proc/{pid}/cgroup").strip()
+              machine.log(f"launcher cgroup: {cgline!r}")
+              scope = cgline.rsplit("/", 1)[-1]
+              soft(scope.startswith("app-flatnix-") and scope.endswith(".scope"),
+                   f"limits: the launcher is not in an app scope: {cgline!r}")
+              if scope.endswith(".scope"):
+                  props = alice(f"systemctl --user show {shlex.quote(scope)} -p MemoryMax -p CPUQuotaPerSecUSec -p IOWeight -p TasksMax -p ControlGroup")
                   machine.log(props)
                   for want in ("MemoryMax=1073741824", "IOWeight=50", "TasksMax=512"):
                       soft(want in props.split("\n"), f"limits: {want} missing: {props!r}")
@@ -292,8 +300,6 @@ in
                       for f, want in (("memory.max", "1073741824"), ("pids.max", "512"), ("cpu.max", "150000 100000")):
                           st, got = machine.execute(f"cat {d}/{f}")
                           soft(st == 0 and got.strip() == want, f"limits: {f} is {got.strip()!r}, want {want!r}")
-                  # the launcher itself is in the scope
-                  soft(scope in sh(f"cat /proc/{pid}/cgroup"), "limits: the launcher is not in the scope")
               sh(f"kill -TERM {pid}")
               finish(mark)
               soft(gone(mark), "limits: leftover processes")

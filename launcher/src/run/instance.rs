@@ -59,7 +59,7 @@ pub fn instances_dir(real_runtime_dir: &str) -> String {
 }
 
 fn rm_rf(path: &str) {
-    let _ = std::fs::remove_dir_all(path);
+    util::remove_tree(path);
 }
 
 /// `flatpak_instance_gc_per_app_dirs`.

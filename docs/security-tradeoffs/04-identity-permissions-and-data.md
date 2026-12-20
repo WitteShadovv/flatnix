@@ -771,6 +771,10 @@ the fields of each entry.
   of the same app runs in the other mode is refused, because the two
   would share D-Bus names and runtime files and a launch could open in
   the other instance; two launches at the same moment are not serialised.
+  The check covers launches through `flatnix-run` only: a D-Bus
+  activation or `Activate`/`Open` call on a name that a running
+  ephemeral instance owns opens in that instance, and nothing it writes
+  is kept.
 - **Default.** Off. `--ephemeral` affects one launch;
   `apps.<name>.ephemeral` every launch of that app.
 - **Who is affected.** Only users who turn it on.

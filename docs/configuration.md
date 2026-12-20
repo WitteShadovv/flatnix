@@ -402,7 +402,12 @@ What happens:
   that already runs: the "ephemeral" window would then be the persistent
   instance, or the other way round. Several ephemeral instances may run at
   once; each has its own directory. Two launches started at the same
-  moment are not checked against each other.
+  moment are not checked against each other. The check runs in
+  `flatnix-run`, so it covers only launches that go through it: when an
+  ephemeral instance owns the app's D-Bus name, a desktop entry started
+  by D-Bus activation or another program's `Activate`/`Open` call on that
+  name reaches the running ephemeral instance directly, and what the
+  window then writes is not kept.
 - A Spawn relaunch of the app (rare; Steam uses it) is a new instance.
   With `apps.<name>.ephemeral` it gets its own empty directory; after
   `flatnix-run --ephemeral` it is refused, since it would use the real
@@ -443,8 +448,12 @@ default. When the app reaches `memoryMax`, the kernel reclaims its memory
 and then kills processes of the scope. At `tasksMax`, creating another
 process or thread fails. `cpuQuota` throttles the scope to that share of
 CPU time. `ioWeight` is relative to other cgroups and takes effect only
-where the kernel's I/O controller and the disk's scheduler support
-weights.
+where the user's systemd manager has the `io` controller delegated to
+it and the disk's scheduler supports weights. systemd's default
+`user@.service` delegates only `cpu`, `memory` and `pids`, so on most
+systems `IOWeight` shows in `systemctl --user show` but does nothing;
+delegating `io` takes a drop-in for `user@.service` with
+`Delegate=cpu cpuset io memory pids`.
 
 The scope holds the app, the launcher and its D-Bus proxy. Each Spawn
 sub-sandbox (a browser's renderer processes under zypak, for example) gets

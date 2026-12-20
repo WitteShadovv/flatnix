@@ -1138,7 +1138,7 @@ let
             ones, and changes to them stay. A launch is refused while an
             instance of the same app runs in the other mode. See
             docs/configuration.md, "Ephemeral runs", and
-            docs/security-tradeoffs.md 9.
+            docs/security-tradeoffs.md 4.12.
           '';
         };
         limits = mkOption {
