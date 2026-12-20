@@ -346,23 +346,23 @@ in
               check('[ "--allow=multiarch" ]' in advice[0], f"advice names no setting: {advice[0]}")
               uid = sh("id -u alice").strip()
               log_dir = f"/run/user/{uid}/.flatnix/last-failure"
-              log = f"{log_dir}/{nprof['appId']}.log"
-              check(f"launcher log of this start: {log}" in err, f"log path not printed:\n{err}")
-              check(sh(f"stat -c '%a %U' {log}").split() == ["600", "alice"], "log mode")
+              flog = f"{log_dir}/{nprof['appId']}.log"
+              check(f"launcher log of this start: {flog}" in err, f"log path not printed:\n{err}")
+              check(sh(f"stat -c '%a %U' {flog}").split() == ["600", "alice"], "log mode")
               check(sh(f"stat -c '%a %U' {log_dir}").split() == ["700", "alice"], "log directory mode")
-              text = sh(f"cat {log}")
+              text = sh(f"cat {flog}")
               machine.log(text)
               check(f"status {128 + SIGSYS}" in text and "--allow=multiarch" in text, f"log head:\n{text}")
               # debug lines are kept although FLATNIX_DEBUG was not set
               check(": debug: [" in text and "seccomp filter" in text, f"no debug lines in the log:\n{text}")
               check(": debug: [" not in err, f"debug lines on stderr without FLATNIX_DEBUG:\n{err}")
               # a start that works prints nothing and leaves the log alone
-              before = sh(f"stat -c %Y.%s {log}")
+              before = sh(f"stat -c %Y.%s {flog}")
               st, out = machine.execute(as_alice(f"{NOMULTI} true 2>/tmp/nomulti-ok.err"))
               check(st == 0, f"64-bit start: exit {st}")
               ok_err = sh("cat /tmp/nomulti-ok.err")
               check("Likely cause" not in ok_err and "launcher log" not in ok_err, f"advice after a good start:\n{ok_err}")
-              check(sh(f"stat -c %Y.%s {log}") == before, "a good start rewrote the log")
+              check(sh(f"stat -c %Y.%s {flog}") == before, "a good start rewrote the log")
               # the sandbox cannot see the log directory
               st, _ = machine.execute(as_alice(f"{NOMULTI} sh -c 'test ! -e /run/user/{uid}/.flatnix'"))
               check(st == 0, "the sandbox sees $XDG_RUNTIME_DIR/.flatnix")
