@@ -104,7 +104,7 @@ pub fn manifest_entry(profile: &Value, db: Option<(&Value, &str)>) -> Option<(St
     e.insert("appId".into(), json!(app_id));
     e.insert("package".into(), pkg.get("name").cloned().unwrap_or(Value::Null));
     e.insert("source".into(), json!(source));
-    for k in ["method", "layers", "eolRebasedFrom", "dbGenerated"] {
+    for k in ["method", "layers", "eolRebasedFrom", "dbGenerated", "sourceProvenance"] {
         if let Some(v) = m.get(k) {
             e.insert(k.into(), normalize(v));
         }
@@ -643,6 +643,19 @@ pub fn diff_entry(old: &Value, new: &Value) -> Vec<Change> {
             ),
         ));
     }
+    // meta.sourceProvenance (security-tradeoffs.md 4.13): informational,
+    // never a widening, and only when both manifests record it, so that a
+    // manifest or baseline written before the field existed compares
+    // cleanly
+    if let (Some(a), Some(b)) = (old.get("sourceProvenance"), new.get("sourceProvenance")) {
+        if a != b {
+            let names = |v: &Value| str_set(Some(v)).into_iter().collect::<Vec<_>>().join(" ");
+            out.push(change(
+                Dir::Other,
+                format!("~ sourceProvenance: {} -> {}", names(a), names(b)),
+            ));
+        }
+    }
     // Widened first: they are what a reviewer looks for.
     out.sort_by_key(|c| c.dir);
     out
@@ -988,6 +1001,32 @@ mod tests {
     }
 
     #[test]
+    fn source_provenance_is_never_a_widening() {
+        let perms = json!({"context": {"shared": ["network"]}});
+        let plain = entry("a-1", perms.clone(), json!({}));
+        let mut binary = plain.clone();
+        binary["sourceProvenance"] = json!(["binaryNativeCode"]);
+        // a baseline written before the field existed compares cleanly
+        assert!(diff_entry(&plain, &binary).is_empty());
+        assert!(diff(
+            &manifest(json!({"x": plain.clone()})),
+            &manifest(json!({"x": binary.clone()}))
+        )
+        .is_empty());
+        assert!(diff_entry(&binary, &plain).is_empty());
+        // a recorded change is shown, as an other change, not a widening
+        let mut source = plain.clone();
+        source["sourceProvenance"] = json!(["fromSource"]);
+        let c = diff_entry(&source, &binary);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].dir, Dir::Other);
+        assert_eq!(c[0].text, "~ sourceProvenance: fromSource -> binaryNativeCode");
+        let d = diff(&manifest(json!({"x": source})), &manifest(json!({"x": binary})));
+        assert_eq!(d.len(), 1);
+        assert!(!d[0].widened() && !d[0].narrowed());
+    }
+
+    #[test]
     fn manifest_from_profiles() {
         let d = std::env::temp_dir().join(format!("flatnix-permdiff-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -997,7 +1036,8 @@ mod tests {
         let prof = json!({
             "appId": "org.a.A",
             "match": {"source": "flathub", "method": "metainfo", "layers": ["flathub:org.a.A"],
-                      "dbGenerated": "2026-12-14T07:41:51Z", "package": {"name": "a-1"}},
+                      "dbGenerated": "2026-12-14T07:41:51Z", "package": {"name": "a-1"},
+                      "sourceProvenance": ["binaryNativeCode"]},
             "permissions": {"context": {"shared": ["network"]},
                             "environment": {"GST": format!("/nix/store/{}-gst/lib", h)}},
             "options": {"x11": "wayland-preferred"},
@@ -1012,6 +1052,7 @@ mod tests {
         let a = &m["apps"]["org.a.A"];
         assert_eq!(m["apps"].as_object().unwrap().len(), 1);
         assert_eq!(a["package"], "a-1");
+        assert_eq!(a["sourceProvenance"], json!(["binaryNativeCode"]));
         assert_eq!(a["permissions"]["environment"]["GST"], "/nix/store/<path>/lib");
         assert_eq!(
             a["flathub"],

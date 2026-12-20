@@ -100,7 +100,8 @@ profiles of the generation's wrappers. It reads the wrappers of
 `environment.systemPackages`, `users.users.*.packages` and `home.packages`,
 GUI apps and CLI sandboxes alike. Per app it records the merged
 permissions and options that the launcher applies, the base layer
-(`flathub`, `strict`, `empty`) and the package name. For apps based on a
+(`flathub`, `strict`, `empty`), the package name and, when the package
+sets it, its `meta.sourceProvenance`. For apps based on a
 Flathub entry it also records that entry's own permissions (`flathub`),
 which the baseline check (2.3) uses. Store paths are replaced by
 `/nix/store/<path>`: they change on every update and never widen a sandbox,
@@ -148,7 +149,11 @@ The rules:
 - **Narrowed** is the opposite.
 - **Changed** means only environment variables, other options (such as
   `systemdScope`), other CLI sandbox settings (the shell, the project
-  mode) or the base layer changed.
+  mode) or the base layer changed. A change of `meta.sourceProvenance`
+  (`~ sourceProvenance: fromSource -> binaryNativeCode`) is also only a
+  change, never a widening, and it is shown only when both manifests record
+  the field: a manifest or baseline written by an older flatnix, which has
+  no such field, compares as before.
 
 Apps that were added or removed are listed as such. An app that Flathub
 renamed (section 3) is compared with its entry under the old ID. A version
@@ -265,15 +270,15 @@ An explicit `apps.<name>.appId` is used as it is, in every case.
 ### 3.1 Notices in the report
 
 ```
-    org.example.New                          method=desktop-id  source=flathub
+    org.example.New                          method=desktop-id  source=flathub provenance=unknown
         NOTE: Flathub renamed org.example.Old to org.example.New (end-of-life rebase: <message>);
           data in ~/.var/app/org.example.Old moves to ~/.var/app/org.example.New at the first launch
-    org.example.Old                          method=metainfo    source=flathub
+    org.example.Old                          method=metainfo    source=flathub provenance=unknown
         NOTE: Flathub moved org.example.Old to org.example.New (end-of-life rebase); this package
           still uses org.example.Old, so it keeps org.example.Old, that entry's permissions and
           ~/.var/app/org.example.Old
         NOTE: end-of-life on Flathub: <message>; its Flathub permissions are no longer updated
-    org.example.Gone                         method=metainfo    source=flathub
+    org.example.Gone                         method=metainfo    source=flathub provenance=unknown
         NOTE: end-of-life on Flathub: <message>; its Flathub permissions are no longer updated
 ```
 

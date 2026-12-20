@@ -355,6 +355,27 @@ let
   # the result are the original package's (see mkResult).
   builtOutputsOf = p: lib.unique ([ (builtins.head (outputsOf p)) ] ++ outputsToInstallOf p);
 
+  # The short names of meta.sourceProvenance (lib.sourceTypes: fromSource,
+  # binaryNativeCode, binaryBytecode, binaryFirmware), or null when the
+  # package does not set it. Metadata of the package's maintainers, not
+  # verified (docs/security-tradeoffs.md 4.13); a value that is not a
+  # source type is kept as an empty string, which the report counts as
+  # unknown.
+  sourceProvenanceOf =
+    p:
+    let
+      v = p.meta.sourceProvenance or null;
+      name =
+        t:
+        if builtins.isAttrs t then
+          (if builtins.isString (t.shortName or null) then t.shortName else "")
+        else if builtins.isString t then
+          t
+        else
+          "";
+    in
+    if v == null then null else map name (lib.toList v);
+
   homepageOf =
     p:
     let
@@ -522,6 +543,12 @@ let
         # Icon, Path); the name and the local-only attributes alone are the
         # package's own and vouch for nothing.
         userLauncher = userLauncherOf cfg package;
+      }
+      # meta.sourceProvenance (docs/security-tradeoffs.md 4.13), only when
+      # the package sets it, so that the spec of every other package stays
+      # as it was
+      // lib.optionalAttrs (sourceProvenanceOf package != null) {
+        sourceProvenance = sourceProvenanceOf package;
       };
       # `apps.<pname>` entries of other packages: a launcher-only package
       # takes the identity of the app its entries start, and that app's

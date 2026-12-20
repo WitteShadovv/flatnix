@@ -486,6 +486,8 @@ GROUP_KEYS = (
     "escapeTrayNamesKept",
     "broadGrants",
     "hostGrants",
+    "provenance",
+    "sourceProvenance",
     "multiarch",
     "eol",
     "userHomeGrants",
@@ -908,6 +910,34 @@ def broad_grant_notes(grants):
     return out
 
 
+def binary_broad_note(g, host_grants):
+    """The NOTE of a group whose package says it repackages binaries
+    (meta.sourceProvenance, provenance = binary) and that keeps a broad
+    Flathub grant or a host grant (docs/security-tradeoffs.md 4.13), or
+    None. The values are the package maintainers' metadata, not verified."""
+    if g.get("provenance") != "binary" or g.get("passthrough"):
+        return None
+    grants = list(dict.fromkeys(list(g.get("broadGrants") or []) + list(host_grants or [])))
+    if not grants:
+        return None
+    kinds = [x for x in g.get("sourceProvenance") or [] if x != "fromSource"]
+    return (
+        "NOTE: binary app ({}) with broad grants: {}; code nixpkgs did not build from"
+        " source runs with this access (meta.sourceProvenance, set by the package's"
+        " maintainers and not verified)".format(" ".join(kinds) or "binary", " ".join(grants))
+    )
+
+
+def group_line(g):
+    """A group's line in report.txt: app ID, match method, base layer and,
+    for a manifest that records it (not an older one), the provenance of
+    its package (source, binary or unknown; security-tradeoffs.md 4.13)."""
+    line = "    {!s:<40} method={!s:<11} source={}".format(g["appId"], g["method"], g["source"])
+    if g.get("provenance"):
+        line += " provenance={}".format(g["provenance"])
+    return line
+
+
 def runtime_dir_check(grants):
     """The CHECK of the runtime-directory grants an apps.<name> entry added
     (docs/configuration.md, "Sharing data with unsandboxed programs"), or
@@ -1150,6 +1180,9 @@ def _row_lines(r, spawn=None, shim=None):
             if host:
                 flags.append(host)
             flags += broad_grant_notes(g.get("broadGrants"))
+            note = binary_broad_note(g, host_grants)
+            if note:
+                flags.append(note)
             # a host grant the configuration added is a writable home and a
             # runtime-directory grant as well: the CHECK above covers it
             covered = {x.partition(":")[0] for x in host_grants}
@@ -1247,9 +1280,7 @@ def _row_lines(r, spawn=None, shim=None):
                 "CHECK: D-Bus services removed: {}; exclude the package if it is a"
                 " desktop service".format(",".join(g["removedServices"]))
             )
-        out.append(
-            "    {!s:<40} method={!s:<11} source={}".format(g["appId"], g["method"], g["source"])
-        )
+        out.append(group_line(g))
         # one line per flag below its group (report_text wraps long ones)
         out += ["        " + x for x in flags]
     return out
@@ -1431,6 +1462,8 @@ REPORT_LEGEND = (
     "    method=synthesized  no Flathub entry, alias or override matched: the app ID is made up",
     "                        from the package name (own-id: the package's own ID, not on Flathub)",
     "    source=strict       the strict profile: no network, no bus names, no host files",
+    "    provenance=binary   meta.sourceProvenance: the package repackages binaries (source:",
+    "                        built from source; unknown: not set); not verified",
     "    CHECK        worth a decision (grant, exclude or override); NOTE: worth knowing",
 )
 

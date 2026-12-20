@@ -522,6 +522,27 @@ def broad_grant_ack(grant):
     return grant if grant.endswith(":ro") else broad_grant_key(grant)
 
 
+# lib.sourceTypes that are not built from source (meta.sourceProvenance;
+# docs/security-tradeoffs.md 4.13)
+BINARY_SOURCE_TYPES = ("binaryNativeCode", "binaryBytecode", "binaryFirmware")
+
+
+def source_provenance(values):
+    """How the report shows meta.sourceProvenance (the short names of
+    lib.sourceTypes, spec package.sourceProvenance): "binary" when any
+    value is a binary type (some of the code was not built from source),
+    "source" when every value is fromSource, else "unknown" (not set,
+    empty, or a value that is not a source type). Metadata of the package's
+    maintainers, not verified: "source" is a claim, and "unknown" is not
+    "source" (docs/security-tradeoffs.md 4.13)."""
+    vals = [v for v in values or [] if isinstance(v, str)]
+    if any(v in BINARY_SOURCE_TYPES for v in vals):
+        return "binary"
+    if vals and len(vals) == len(values) and all(v == "fromSource" for v in vals):
+        return "source"
+    return "unknown"
+
+
 def log(msg):
     sys.stderr.write(f"flatnix-mkprofile: {msg}\n")
 
@@ -3674,6 +3695,11 @@ class Plan:
                 match.update(self.db.provenance(g.app_id))
             if g.res.get("eolRebasedFrom"):
                 match["eolRebasedFrom"] = g.res["eolRebasedFrom"]
+            src = self.group_source_provenance(g)
+            if src is not None:
+                # meta.sourceProvenance as the package sets it (the
+                # permissions manifest copies it; security-tradeoffs.md 4.13)
+                match["sourceProvenance"] = src
             if g.res.get("heuristicCandidates"):
                 match["heuristicCandidates"] = g.res["heuristicCandidates"]
             pkgm = {
@@ -5056,6 +5082,15 @@ class Plan:
         out += [a for a in (prof.get("command") or {}).get("extraArgs", []) if a == "--no-sandbox"]
         return out
 
+    def group_source_provenance(self, g):
+        """The package's meta.sourceProvenance (short names) for a group of
+        its own (SELF), or None: not set, or a group of another member
+        package, whose meta the builder does not see."""
+        if SELF not in g.owners:
+            return None
+        src = self.pkg.get("sourceProvenance")
+        return list(src) if isinstance(src, list) else None
+
     def eol_notice(self, g):
         """The group's end-of-life data in the Flathub DB (docs/updates.md 3):
         the `eol` message of its entry; when the package was recognised as
@@ -5123,6 +5158,12 @@ class Plan:
                         for k in d.get("kept", [])
                     )
                 ),
+                # meta.sourceProvenance and how the report shows it
+                # (security-tradeoffs.md 4.13): source, binary or unknown
+                "sourceProvenance": self.group_source_provenance(g) if g.owners else None,
+                "provenance": source_provenance(self.group_source_provenance(g))
+                if g.owners
+                else "unknown",
                 "broadGrants": list(g.broad_grants),
                 # host/host-root grants from any layer (report CHECK: not
                 # meaningfully sandboxed)
