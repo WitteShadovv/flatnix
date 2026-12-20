@@ -148,6 +148,8 @@ let
         landlock
         ;
       spawn = cfg.spawn.defaultAccess;
+      # absent from the profiles unless on (lib/mkprofile wrap.py)
+      dconf = cfg.dconf.enable;
     };
     tools = checkedTools;
   }

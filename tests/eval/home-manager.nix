@@ -169,6 +169,13 @@ let
       true
     ]
     [
+      [
+        "dconf"
+        "enable"
+      ]
+      true
+    ]
+    [
       [ "hostTheming" ]
       false
     ]
