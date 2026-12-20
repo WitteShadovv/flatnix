@@ -42,7 +42,8 @@ lint: nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene
 # REUSE.toml), and every licence has its text in LICENSES/. And every
 # citation of the documentation in the code (`architecture.md 6.4`, or a
 # title: `"D-Bus proxy" in docs/architecture.md`) names an existing heading.
-# And the links between the files, and the changelog fragments.
+# And the links between the files, and the changelog fragments. And no
+# unexplained fixed sleep in a VM test script (scripts/check-vm-sleeps.py).
 hygiene:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -51,6 +52,10 @@ hygiene:
     reuse lint --lines || rc=1
     python3 -I scripts/check-doc-citations.py --self-test || rc=1
     {{ files }} '*.nix' '*.rs' '*.py' ':!scripts/check-doc-citations.py' | xargs -r python3 -I scripts/check-doc-citations.py || rc=1
+    # no fixed sleeps as synchronisation in the VM test scripts
+    # (scripts/check-vm-sleeps.py, tests/vm/README.md "Waits, not sleeps")
+    python3 -I scripts/check-vm-sleeps.py --self-test || rc=1
+    {{ files }} 'tests/vm/*.nix' 'tests/vm/helpers.py' 'tests/apps/vm.nix' | xargs -r python3 -I scripts/check-vm-sleeps.py || rc=1
     while IFS= read -r f; do
         [ -f "$f" ] && [ ! -L "$f" ] || continue
         grep -qI . "$f" || continue # binary or empty
