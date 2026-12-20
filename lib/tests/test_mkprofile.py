@@ -2009,6 +2009,39 @@ class EnvAndPaths(unittest.TestCase):
         with self.assertRaises(BuildError):
             P([], "yes").io_uring(g)
 
+    def test_notify_blocked_option(self):
+        # docs/roadmap-v2.md 6.3: off unless the global option or an
+        # apps.<key>.notifyBlocked says so; the last entry that is set wins
+        # (app ID, then package name), null keeps the global value
+        from types import SimpleNamespace
+
+        from flatnix_mkprofile.wrap import BuildError, Plan
+
+        class P(Plan):
+            def __init__(self, entries, default=None):
+                self.entries = entries
+                opts = {} if default is None else {"notifyBlocked": default}
+                self.spec = {"profileDefaults": {"options": opts}}
+
+            def override_entries(self, g):
+                return self.entries
+
+        g = SimpleNamespace(app_id="org.x.A")
+        self.assertFalse(P([]).notify_blocked(g))
+        self.assertTrue(P([], True).notify_blocked(g))
+        self.assertTrue(P([("org.x.A", {"notifyBlocked": True})]).notify_blocked(g))
+        self.assertFalse(P([("org.x.A", {"notifyBlocked": False})], True).notify_blocked(g))
+        self.assertTrue(P([("org.x.A", {"notifyBlocked": None})], True).notify_blocked(g))
+        self.assertFalse(
+            P(
+                [("org.x.A", {"notifyBlocked": True}), ("a", {"notifyBlocked": False})]
+            ).notify_blocked(g)
+        )
+        with self.assertRaises(BuildError):
+            P([("a", {"notifyBlocked": "yes"})]).notify_blocked(g)
+        with self.assertRaises(BuildError):
+            P([], "yes").notify_blocked(g)
+
     def test_ephemeral_and_limits_options(self):
         # docs/configuration.md, "Ephemeral runs" and "Resource limits":
         # opt-in only; limits merge field by field (app ID entry, then
