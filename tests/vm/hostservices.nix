@@ -137,10 +137,12 @@ in
       # a USB device with a vendor of its own, next to the tablet that the
       # test VM always has. On an xHCI controller of its own: the default
       # bus of the q35 machine is EHCI, which does not take a full-speed
-      # device such as usb-serial.
+      # device such as usb-serial. The serial device attaches only once its
+      # chardev backend is open, which a null chardev never is; a file one
+      # is at once.
       virtualisation.qemu.options = [
         "-device qemu-xhci,id=vmtestxhci"
-        "-chardev null,id=vmtestserial"
+        "-chardev file,id=vmtestserial,path=/dev/null"
         "-device usb-serial,bus=vmtestxhci.0,chardev=vmtestserial"
       ];
     };
