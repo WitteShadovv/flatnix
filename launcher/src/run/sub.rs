@@ -662,6 +662,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
             landlock,
             nix_proxy: None,
             watch: None,
+            advice: None,
         }),
         Some(rec),
     ))

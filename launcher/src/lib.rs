@@ -20,7 +20,7 @@ pub mod util;
 
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 static DEBUG: AtomicBool = AtomicBool::new(false);
@@ -30,6 +30,74 @@ static DEBUG_T0: OnceLock<Instant> = OnceLock::new();
 static PROGRAM: OnceLock<String> = OnceLock::new();
 /// The app the messages are about, once its profile is loaded (`set_app_id`).
 static APP_ID: OnceLock<String> = OnceLock::new();
+
+/// The launcher's own messages of this run, kept for the log of a failed
+/// start (`record_messages`, docs/troubleshooting.md "When an app fails at
+/// start"). `None`: not recording.
+static RECORD: Mutex<Option<Recorder>> = Mutex::new(None);
+
+/// Most bytes of messages `RECORD` keeps; later lines are counted, not kept.
+pub const RECORD_CAP: usize = 256 * 1024;
+
+#[derive(Default)]
+struct Recorder {
+    buf: String,
+    dropped: usize,
+}
+
+impl Recorder {
+    fn push(&mut self, line: &str) {
+        if self.dropped > 0 || self.buf.len() + line.len() + 1 > RECORD_CAP {
+            self.dropped += 1;
+            return;
+        }
+        self.buf.push_str(line);
+        self.buf.push('\n');
+    }
+
+    fn text(&self) -> String {
+        let mut s = self.buf.clone();
+        if self.dropped > 0 {
+            s.push_str(&format!(
+                "[{} more lines not kept: the log is capped at {} KiB]\n",
+                self.dropped,
+                RECORD_CAP / 1024
+            ));
+        }
+        s
+    }
+}
+
+/// Keep every message of this process from now on, debug lines included
+/// whether or not `FLATNIX_DEBUG` is set, up to `RECORD_CAP` bytes.
+pub fn record_messages() {
+    DEBUG_T0.get_or_init(Instant::now);
+    if let Ok(mut r) = RECORD.lock() {
+        r.get_or_insert_with(Recorder::default);
+    }
+}
+
+/// The messages kept since `record_messages` (None: not recording).
+pub fn recorded_messages() -> Option<String> {
+    RECORD.lock().ok()?.as_ref().map(Recorder::text)
+}
+
+fn recording() -> bool {
+    RECORD.lock().map(|r| r.is_some()).unwrap_or(false)
+}
+
+fn record(line: &str) {
+    if let Ok(mut r) = RECORD.lock() {
+        if let Some(r) = r.as_mut() {
+            r.push(line);
+        }
+    }
+}
+
+/// The app ID set with `set_app_id`, if any.
+pub fn app_id() -> Option<&'static str> {
+    APP_ID.get().map(String::as_str)
+}
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -100,11 +168,18 @@ fn stderr_line(line: &str) {
 }
 
 /// Log a decision to stderr when `FLATNIX_DEBUG` is set.
+/// Also kept for the log of a failed start when recording
+/// (`record_messages`).
 pub fn debug(msg: &str) {
-    if debug_enabled() {
+    let on = debug_enabled();
+    if on || recording() {
         // Milliseconds since start-up, for launch profiling (`FLATNIX_DEBUG`).
         let ms = DEBUG_T0.get().map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-        stderr_line(&debug_line(&tag(), ms, msg));
+        let line = debug_line(&tag(), ms, msg);
+        record(&line);
+        if on {
+            stderr_line(&line);
+        }
     }
 }
 
@@ -115,12 +190,16 @@ fn debug_line(tag: &str, ms: f64, msg: &str) -> String {
 }
 
 pub fn warn(msg: &str) {
-    stderr_line(&format!("{}: warning: {}", tag(), msg));
+    let line = format!("{}: warning: {}", tag(), msg);
+    record(&line);
+    stderr_line(&line);
 }
 
 /// An error or notice for the user: `<tag>: <msg>` on stderr.
 pub fn error(msg: &str) {
-    stderr_line(&format!("{}: {}", tag(), msg));
+    let line = format!("{}: {}", tag(), msg);
+    record(&line);
+    stderr_line(&line);
 }
 
 /// Writing to stdout without panicking. `print!` panics when stdout is a
@@ -184,6 +263,25 @@ mod tests {
             debug_line("flatnix-run", 0.12, "start"),
             "flatnix-run: debug: [   0.120ms] start"
         );
+    }
+
+    #[test]
+    fn recorder_caps_and_counts() {
+        let mut r = Recorder::default();
+        r.push("first");
+        assert_eq!(r.text(), "first\n");
+        let big = "x".repeat(RECORD_CAP);
+        r.push(&big);
+        r.push("later");
+        let t = r.text();
+        assert!(t.starts_with("first\n"));
+        assert!(!t.contains("xxx"), "a line past the cap was kept");
+        assert!(
+            t.ends_with("[2 more lines not kept: the log is capped at 256 KiB]\n"),
+            "{}",
+            t
+        );
+        assert!(t.len() < RECORD_CAP);
     }
 
     #[test]
