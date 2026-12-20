@@ -164,11 +164,11 @@ whether the sandbox causes a problem ([Debugging commands](troubleshooting.md#de
 
 ## How much slower do apps start?
 
-Measured on a NixOS desktop with a warm cache: 45 to 100 ms from
-`flatnix-run` to the app's `exec` for gnome-calculator, GIMP and
-LibreOffice, against about 1 ms for a plain exec. Most of it is bwrap
-setting up one mount per store path. The first launch after boot takes
-200 to 700 ms ([`architecture.md`](architecture.md) §8, item 5).
+With a warm cache, well under a tenth of a second from `flatnix-run` to
+the app's `exec`, against about a millisecond for a plain exec. Most of it
+is bwrap setting up one mount per store path. The first launch after boot
+takes up to under a second ([`architecture.md`](architecture.md) §8,
+item 5).
 `FLATNIX_DEBUG=1` prints millisecond timestamps if you want to measure
 your own apps. [`performance.md`](performance.md) has reproducible numbers
 for evaluation, builds, closure size, launch time and memory.

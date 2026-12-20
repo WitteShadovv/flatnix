@@ -318,8 +318,8 @@ ci-vm target branch="":
 bench *args:
     scripts/bench {{ args }}
 
-# The demo assets in docs/media (README): the vm-bench screenshot, a
-# report.txt excerpt and `flatnix-run --show-permissions` output. Needs KVM.
+# The demo output in docs/media (README): a report.txt excerpt and
+# `flatnix-run --show-permissions` output. Starts no app.
 media:
     scripts/media
 
