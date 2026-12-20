@@ -305,6 +305,7 @@ Options marked [+] are flatnix additions with no Flatpak equivalent.
 | `runtimeOverrides` | `false` (may be absent) | experimental: merge permission override files at launch; see [Runtime overrides](#runtime-overrides) |
 | `spawn` | `"none"` (may be absent) | which Spawn requests this app's instances may make; see [Spawn](#spawn) |
 | `ephemeral` | `false` (absent when false) | [+] a fresh `~/.var/app/<appId>` per instance, in `<instance>-private/app-data` (a tmpfs), deleted at exit; see [configuration.md, "Ephemeral runs"](configuration.md#ephemeral-runs) |
+| `notifyBlocked` | `false` (absent when false) | [+] the session bus proxy runs with `--log` into a pipe the launcher reads, and the launcher sends a desktop notification for a name it refused, with the Nix line that grants it (none for host-escape names and withheld portal names); off while `FLATNIX_LOG_DBUS` is set; see [configuration.md, "Notifications for refused D-Bus names"](configuration.md#notifications-for-refused-d-bus-names) |
 | `limits` | absent (no limits) | [+] `{ memoryMax?, cpuQuota?, ioWeight?, tasksMax? }`, integers (bytes; percent of one CPU; 1-10000; tasks), at least one: `MemoryMax`, `CPUQuotaPerSecUSec` (`cpuQuota` × 10000), `IOWeight` and `TasksMax` of the scope. Needs `systemdScope`; the scope is then created inside `.service` cgroups too, also for Spawn sub-sandboxes, and a launch whose scope cannot be created exits with 126; see [configuration.md, "Resource limits"](configuration.md#resource-limits) |
 
 ### Host theming

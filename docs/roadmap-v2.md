@@ -662,6 +662,34 @@ engine.
 
 ### 6.3 Desktop notifications for blocked actions
 
+- **Status.** Built for D-Bus names, off by default:
+  `security.flatnix.notifyBlocked` and `apps.<name>.notifyBlocked`
+  (profile `options.notifyBlocked`;
+  [configuration.md](configuration.md#notifications-for-refused-d-bus-names),
+  `launcher/src/run/notify.rs`). With it, the session bus proxy runs with
+  `--log` into a pipe the launcher polls while it supervises the sandbox.
+  A refused `RequestName` (or another bus method with a name argument)
+  gives `--own-name` or `--talk-name`, a call hidden from a name the app
+  cannot see gives `--talk-name`; a call the call filter denied on a
+  visible name gives nothing, since no single grant allows it. The
+  notification shows the whole `apps."<appId>".permissions` line; it has
+  no action and never writes anything (the decision below). Host-escape
+  names and portal names withheld by `dynamicLauncher` and `spawn` get an
+  explanation without a line. Names are checked as D-Bus bus names before
+  use, escaped and shortened. Once per name and kind, at most five per
+  launch and at most one every five seconds. The proxy keeps SIGPIPE
+  ignored and the pipe is non-blocking, so a launcher that is gone or
+  slow costs log lines, never the app's bus. While `FLATNIX_LOG_DBUS` is
+  set the log goes to stdout as before and nothing is sent, since the log
+  does not name the bus of a line. The trade-off is a row in section 9.
+  Tests: `run::notify` unit tests, a proxy-start test of the log pipe, and
+  `vm-dbus-names` with a notification daemon stub.
+  Remaining: Spawn calls refused under `spawn = "none"` (they are seen by
+  `flatnix-spawn`, a separate process, not by the launcher); launches
+  refused by policy (the launcher exits before any app runs, so a
+  notification there would also need its own opt-in path); the system and
+  accessibility buses (they need a proxy log per bus); a per-session
+  rather than per-launch limit; offering a runtime override.
 - **Problem.** A blocked action fails silently or with an error inside
   the app. The user has to know to look at the report or run the app from
   a terminal.
@@ -689,7 +717,9 @@ engine.
   belongs in section 9.
 - **Decisions.** Whether a notification may offer to write a runtime
   override (only with `runtimeOverrides` on), or only show the Nix line;
-  which blocks are worth a notification at all.
+  which blocks are worth a notification at all. Taken for now: only the
+  Nix line, never an override or an action button; only refusals that
+  map to exactly one grant.
 - **Tests.** Unit tests for the message builder (escaping, length limits,
   no line for host-escape names, rate limit); a VM test with a
   notification daemon stub that records one notification for a refused
