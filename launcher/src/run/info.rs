@@ -177,7 +177,7 @@ fn file_access(profile: &Profile, ctx: &Context, h: &Host, target: &str) -> Resu
         }
         None => Vec::new(),
     };
-    export_context(ctx, &mut ex, h, &special, &app_id_dir, &previous, false, false);
+    export_context(ctx, &mut ex, h, &special, Some(&app_id_dir), &previous, false, false);
     Ok(match exposed_mode(&ex, profile, h, &target) {
         FsMode::None => "hidden",
         FsMode::ReadOnly => "read-only",

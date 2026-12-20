@@ -102,7 +102,23 @@ impl Tty {
     }
 }
 
-/// Files to remove before the launcher exits (the instance record).
+/// Remove a cleanup path: a file, or a directory with everything in it
+/// (an ephemeral run's data directory). Symlinks are removed, never
+/// followed.
+pub(crate) fn remove_path(p: &str) {
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if m.is_dir() => {
+            let _ = std::fs::remove_dir_all(p);
+        }
+        Ok(_) => {
+            let _ = std::fs::remove_file(p);
+        }
+        Err(_) => {}
+    }
+}
+
+/// Paths to remove before the launcher exits (the instance record, an
+/// ephemeral run's data directory).
 static CLEANUP: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 /// The untrusted Nix daemon proxy, killed before the launcher exits
 /// (`std::process::exit` runs no destructors).
@@ -117,7 +133,7 @@ static WATCH: std::sync::Mutex<Option<crate::run::cli::SessionWatch>> = std::syn
 fn run_cleanup() {
     if let Ok(mut v) = CLEANUP.lock() {
         for p in v.drain(..) {
-            let _ = std::fs::remove_file(&p);
+            remove_path(&p);
         }
     }
     if let Ok(mut p) = NIX_PROXY.lock() {
@@ -298,7 +314,7 @@ pub fn run(l: Launch) -> Error {
     drop(err_r);
     if n == 8 {
         for p in &l.cleanup {
-            let _ = std::fs::remove_file(p);
+            remove_path(p);
         }
         // SAFETY: reap the failed child.
         unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };

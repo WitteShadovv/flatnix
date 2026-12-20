@@ -209,6 +209,86 @@ pub fn gc(base: &str) {
     }
 }
 
+/// [+] The `[Instance]` key that marks an ephemeral instance
+/// (docs/configuration.md, "Ephemeral runs").
+pub const EPHEMERAL_KEY: &str = "flatnix-ephemeral";
+
+/// Whether another process holds a lock on `<base>/<id>/.ref` (the instance
+/// runs: bwrap keeps it read-locked).
+fn ref_locked(base: &str, id: &str) -> bool {
+    let Ok(fd) = util::open_fd(&format!("{}/{}/.ref", base, id), libc::O_RDWR | libc::O_CLOEXEC, 0) else {
+        return false;
+    };
+    let mut l = flock(libc::F_WRLCK as i16);
+    // SAFETY: valid fd and flock.
+    unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETLK, &mut l) == 0 && l.l_type != libc::F_UNLCK as i16 }
+}
+
+/// [+] The running app instances of `app_id` in `base`, as (instance id,
+/// ephemeral). Spawn sub-sandboxes (`sandbox=true`, no `instance-path`) do
+/// not count: they have no data directory. Instances started by Flatpak, or
+/// by a flatnix without the key, count as not ephemeral.
+pub fn running_app_instances(base: &str, app_id: &str) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(base) else { return out };
+    for ent in rd.flatten() {
+        let name = ent.file_name().to_string_lossy().into_owned();
+        if !is_integer(&name) {
+            continue;
+        }
+        let Ok(info) = std::fs::read_to_string(format!("{}/{}/info", base, name)) else {
+            continue;
+        };
+        let kf = KeyFile::parse(&info);
+        if kf.get_string("Application", "name").as_deref() != Some(app_id)
+            || kf.get_string("Instance", "sandbox").as_deref() == Some("true")
+            || !kf.has_key("Instance", "instance-path")
+        {
+            continue;
+        }
+        if !ref_locked(base, &name) {
+            continue;
+        }
+        let eph = kf.get_string("Instance", EPHEMERAL_KEY).as_deref() == Some("true");
+        out.push((name, eph));
+    }
+    out.sort();
+    out
+}
+
+/// [+] Why a launch with `ephemeral` must not start next to the running
+/// instances `running` of the same app, or None. Instances of one app share
+/// `$XDG_RUNTIME_DIR/app/<appId>`, `/tmp` and their D-Bus names: a
+/// single-instance app hands a second launch over to the one that runs, so
+/// an ephemeral launch would open in the persistent instance (and write to
+/// the real data directory), or a normal launch would open in the ephemeral
+/// one (and lose what it writes).
+pub fn mode_conflict(app_id: &str, ephemeral: bool, running: &[(String, bool)]) -> Option<String> {
+    let other: Vec<&str> = running
+        .iter()
+        .filter(|(_, e)| *e != ephemeral)
+        .map(|(id, _)| id.as_str())
+        .collect();
+    if other.is_empty() {
+        return None;
+    }
+    Some(if ephemeral {
+        format!(
+            "{} is running with its persistent data (instance {}); an ephemeral run would share \
+             its runtime directory and D-Bus names. Quit it first",
+            app_id,
+            other.join(", ")
+        )
+    } else {
+        format!(
+            "{} is running as an ephemeral instance (instance {}); a normal run would share its \
+             runtime directory and D-Bus names and could open in it, where nothing is kept. Quit it first",
+            app_id,
+            other.join(", ")
+        )
+    })
+}
+
 fn create_lock_file(instance_dir: &str) -> Option<OwnedFd> {
     let fd = util::open_fd(
         &format!("{}/.ref", instance_dir),
@@ -467,6 +547,75 @@ mod tests {
         assert!(util::exists(&fresh));
         assert!(util::exists(&format!("{}/44", base)));
         assert!(util::exists(&live));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn running_instances_and_mode_conflicts() {
+        let base = tmpbase("running");
+        let mk = |id: &str, info: &str| {
+            let d = format!("{}/{}", base, id);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(format!("{}/.ref", d), b"").unwrap();
+            std::fs::write(format!("{}/info", d), info).unwrap();
+            d
+        };
+        let app = "org.example.App";
+        let normal = mk(
+            "10",
+            "[Application]\nname=org.example.App\n[Instance]\ninstance-path=/h/.var/app/org.example.App\n",
+        );
+        let eph = mk(
+            "11",
+            "[Application]\nname=org.example.App\n[Instance]\ninstance-path=/h/.var/app/org.example.App\nflatnix-ephemeral=true\n",
+        );
+        // a sub-sandbox of the app, another app, and a stopped instance
+        let sub = mk("12", "[Application]\nname=org.example.App\n[Instance]\nsandbox=true\n");
+        let other = mk(
+            "13",
+            "[Application]\nname=org.example.Other\n[Instance]\ninstance-path=/h/.var/app/org.example.Other\n",
+        );
+        mk(
+            "14",
+            "[Application]\nname=org.example.App\n[Instance]\ninstance-path=/h/.var/app/org.example.App\n",
+        );
+        let mut p = [0i32; 2];
+        // SAFETY: pipe for child sync.
+        unsafe { libc::pipe(p.as_mut_ptr()) };
+        // SAFETY: fork; the child read-locks the running instances and waits.
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            let _l: Vec<_> = [&normal, &eph, &sub, &other]
+                .iter()
+                .map(|d| create_lock_file(d).unwrap())
+                .collect();
+            // SAFETY: child signals readiness, then sleeps until killed.
+            unsafe {
+                libc::write(p[1], b"x".as_ptr() as *const libc::c_void, 1);
+                libc::sleep(30);
+                libc::_exit(0);
+            }
+        }
+        let mut b = [0u8; 1];
+        // SAFETY: wait for the child.
+        unsafe { libc::read(p[0], b.as_mut_ptr() as *mut libc::c_void, 1) };
+        let running = running_app_instances(&base, app);
+        // SAFETY: cleanup child.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+            libc::waitpid(pid, std::ptr::null_mut(), 0);
+        }
+        assert_eq!(running, [("10".to_string(), false), ("11".to_string(), true)]);
+        // the other mode refuses, the same mode does not
+        let e = mode_conflict(app, true, &running[..1]).unwrap();
+        assert!(e.contains("instance 10") && e.contains("persistent"), "{}", e);
+        assert_eq!(mode_conflict(app, false, &running[..1]), None);
+        let e = mode_conflict(app, false, &running[1..]).unwrap();
+        assert!(e.contains("instance 11") && e.contains("ephemeral"), "{}", e);
+        assert_eq!(mode_conflict(app, true, &running[1..]), None);
+        assert_eq!(mode_conflict(app, true, &[]), None);
+        // once nothing holds the locks, nothing runs
+        assert_eq!(running_app_instances(&base, app), []);
         let _ = std::fs::remove_dir_all(&base);
     }
 
