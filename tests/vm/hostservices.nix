@@ -110,8 +110,7 @@ in
           }
         ) perms;
       };
-      # pcsc_scan for the host's own look at the reader
-      environment.systemPackages = lib.attrValues apps ++ [ pkgs.pcsc-tools ];
+      environment.systemPackages = lib.attrValues apps;
 
       services = {
         # CUPS on its local socket; the queue's device does not exist, and
@@ -148,6 +147,9 @@ in
     common.prelude ({ inherit preconditionsOnly; } // common.nodeCfg nodes)
     + ''
       SW = "/run/current-system/sw/bin"
+      # the host's own look at the reader: the store path, since pcsc-tools
+      # in the system profile would be wrapped (it ships desktop entries)
+      PCSC_SCAN = "${pkgs.pcsc-tools}/bin/pcsc_scan"
 
 
       def app(n: str) -> str:
@@ -219,7 +221,7 @@ in
 
           with subtest("pcsc: the granted app lists the virtual reader"):
               machine.wait_for_unit("pcscd.socket")
-              host = sh("timeout 30 pcsc_scan -r 2>&1")
+              host = sh(f"timeout 30 {PCSC_SCAN} -r 2>&1")
               check("Virtual PCD" in host, f"host: no virtual reader:\n{host}")
               out = inside_ok("pcsc", 'echo "SOCK=$PCSCLITE_CSOCK_NAME"; test -S /run/pcscd/pcscd.comm && timeout 30 pcsc_scan -r 2>&1')
               check("SOCK=/run/pcscd/pcscd.comm" in out, f"pcsc: PCSCLITE_CSOCK_NAME: {out}")

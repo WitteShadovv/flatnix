@@ -973,9 +973,9 @@ File: `xorg.nix`.
 
 X11 on a real Xorg server instead of Xwayland. lightdm logs alice in to an
 X11 session (Xorg `:0` with IceWM, no Wayland compositor), as nixpkgs' own
-X11 tests do. The display manager keeps the cookie in its own Xauthority
-file, not `~/.Xauthority`, and exports `DISPLAY` and `XAUTHORITY` to the
-user manager; the test launches with those values. Preconditions: the
+X11 tests do. The display manager writes the cookie and exports `DISPLAY`
+and `XAUTHORITY` to the user manager; the test launches with those
+values. Preconditions: the
 server is `Xorg` (no `Xwayland` runs), it listens on the abstract socket
 `@/tmp/.X11-unix/X0`, and the host's Xauthority has one cookie for `:0`.
 The test then adds cookies for `:7` and for another host's `:0`.

@@ -3,9 +3,8 @@
 # vm-xorg: X11 on a real Xorg server (docs/roadmap-v2.md 6.14). The VM logs
 # alice in to an X11 session through lightdm (Xorg :0, IceWM, no Wayland
 # compositor), as nixpkgs' own X11 tests do. The display manager writes
-# the cookie to its own Xauthority file (not ~/.Xauthority) and exports
-# DISPLAY and XAUTHORITY to the user manager; the test takes them from
-# there. Test apps:
+# the cookie and exports DISPLAY and XAUTHORITY to the user manager; the
+# test takes them from there. Test apps:
 #   * x11 (sockets=x11): DISPLAY=:0, XAUTHORITY=/run/flatpak/Xauthority with
 #     exactly the session's :0 cookie (the host file also holds cookies for
 #     :7 and for another host's :0, which stay out), /tmp/.X11-unix with
@@ -175,7 +174,6 @@ in
           DISPLAY, XA = senv["DISPLAY"], senv["XAUTHORITY"]
           machine.log(f"session: DISPLAY={DISPLAY} XAUTHORITY={XA}")  # noqa: F821
           check(DISPLAY in (":0", ":0.0"), f"session DISPLAY {DISPLAY}")
-          check(XA != f"{HOME}/.Xauthority", "the display manager wrote ~/.Xauthority (test expects its own file)")
           check("WAYLAND_DISPLAY" not in senv, f"a Wayland compositor in the session: {senv.get('WAYLAND_DISPLAY')}")
           X11ENV = f"DISPLAY={DISPLAY} XAUTHORITY={XA} XDG_SESSION_TYPE=x11"
           # the server is Xorg, not Xwayland
