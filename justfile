@@ -198,6 +198,7 @@ json-lint:
     for s in popular apps plan result; do check-jsonschema --schemafile tests/apps/$s.schema.json tests/apps/testdata/examples/$s.json; done
     check-jsonschema --schemafile tests/apps/popular.schema.json tests/apps/popular.json
     check-jsonschema --schemafile tests/apps/apps.schema.json tests/apps/apps.json
+    check-jsonschema --schemafile tests/apps/expected.schema.json tests/apps/expected.json
     scripts/app-matrix plan --check
 
 # e.g. `just changelog --dry-run` (prints the result, changes nothing).
