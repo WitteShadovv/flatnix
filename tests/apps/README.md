@@ -11,16 +11,20 @@ reference: the checks, the verdicts, the data formats, CI and fidelity.
 |---|---|
 | `popular.json` | Flathub's most installed apps, as `scripts/app-matrix update` fetched them (generated) |
 | `apps.json` | per Flathub ID: the nixpkgs attribute, or a skip with a reason; hints with a reason (curated) |
+| `expected.json` | per Flathub ID: the expected verdict, and for each FAIL and SKIP why (not-flatnix, environment, or a known issue with a link) (curated) |
 | `vm.nix` | the VM image; `checks.<system>.vm-app-matrix` (the self-test) and `legacyPackages.<system>.appMatrix` (driver, driver script, the wrapped apps, what the planner evaluates, revisions) |
 | `matrix.py` | the driver script: the per-app steps in the guest, teardown and health checks, retries in a fresh boot, the self-test |
 | `appcheck.py` | runs as root in the guest: the app's processes seen from outside their sandbox |
-| `appmatrix/` | the host side and the pure parts, standard library only: the command (`cli.py`, run as `scripts/app-matrix`), Flathub's ranking (`flathub.py`), the app table (`mapping.py`), the `nix` commands (`nix.py`), verdicts (`result.py`), the profile checks P1 to P4 (`profilecheck.py`, `prepare.py`), the sandbox checks X1 to X6 (`sandbox.py`), stderr signatures, the proxy log, pixels and grants (`diag.py`), the build gate (`gate.py`), shard packing (`shards.py`), the comparison with a baseline and the rendered matrix (`report.py`) |
+| `appmatrix/` | the host side and the pure parts, standard library only: the command (`cli.py`, run as `scripts/app-matrix`), Flathub's ranking (`flathub.py`), the app table (`mapping.py`), the `nix` commands (`nix.py`), verdicts (`result.py`), the profile checks P1 to P4 (`profilecheck.py`, `prepare.py`), the sandbox checks X1 to X6 (`sandbox.py`), stderr signatures, the proxy log, pixels and grants (`diag.py`), the build gate (`gate.py`), shard packing (`shards.py`), the comparison with a baseline and the rendered matrix (`report.py`), the comparison with the expected verdicts (`expected.py`) |
 | `signatures.json` | stderr patterns of toolkits and runtimes; a match is a WARN |
-| `popular.schema.json`, `apps.schema.json`, `plan.schema.json`, `result.schema.json` | the JSON Schemas of the matrix's files |
+| `popular.schema.json`, `apps.schema.json`, `expected.schema.json`, `plan.schema.json`, `result.schema.json` | the JSON Schemas of the matrix's files |
 | `fixtures/amfixture.py` | the self-test's fixture app, one mode per verdict |
 | `test_appmatrix.py`, `minischema.py`, `testdata/` | unit tests on recorded inputs, with Nix and Flathub replaced by fakes ([`testdata/README.md`](testdata/README.md)) |
 
-The weekly workflow is `.github/workflows/app-matrix.yml`. On a pull
+The weekly workflow is `.github/workflows/app-matrix.yml`; the daily
+one against the head of nixos-unstable,
+`.github/workflows/app-matrix-unstable.yml`, compares with
+`expected.json`. On a pull
 request, adding the label `app-matrix` runs the whole matrix on the pull
 request's merge commit; remove the label and add it again for another
 run. The label has to exist in the repository's labels. Its 8 VM jobs
@@ -36,7 +40,7 @@ just unit-apps                          # unit tests: no network, no Nix, no VM
 just test vm-app-matrix                 # the self-test in a VM (needs KVM)
 just app-test gnome-calculator loupe    # a few apps, each in the VM (needs KVM)
 just app-matrix-update                  # refresh popular.json, propose apps.json rows
-scripts/app-matrix plan --check         # lint apps.json against popular.json
+scripts/app-matrix plan --check         # lint apps.json and expected.json against popular.json
 ```
 
 `just app-test` takes Flathub IDs or nixpkgs attributes of `apps.json`.

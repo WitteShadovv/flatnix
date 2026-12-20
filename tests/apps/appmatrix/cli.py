@@ -7,8 +7,9 @@ plan     evaluate the apps, apply the build gate, pack the shards -> plan.json
          (--check: only the rules of apps.json a schema cannot express)
 run      one shard of a plan (or the apps named) in a VM: realise and wrap
          on the host, then the test driver of vm-app-matrix
-report   merge the results, compare them with a baseline run, write
-         results.json, diff.json, matrix.md and matrix.html
+report   merge the results, compare them with a baseline run and the
+         expected verdicts, write results.json, diff.json,
+         expected-diff.json, matrix.md and matrix.html
 """
 
 import argparse
@@ -27,6 +28,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from . import expected as X
 from . import flathub, gate, mapping, prepare, profilecheck, report, shards
 from . import nix as N
 from . import result as R
@@ -72,6 +74,11 @@ def log(msg: str) -> None:
 def gh_error(title: str, msg: str) -> None:
     if os.environ.get("GITHUB_ACTIONS"):
         print(f"::error title={title}::{msg}", flush=True)
+
+
+def gh_notice(title: str, msg: str) -> None:
+    if os.environ.get("GITHUB_ACTIONS"):
+        print(f"::notice title={title}::{msg}", flush=True)
 
 
 def names_of(text: str | None) -> list[str]:
@@ -280,6 +287,8 @@ def cmd_plan(a: argparse.Namespace, nx: Any) -> int:
     popular, apps = load_json(a.popular), load_json(a.apps_table)
     if a.check:
         errors = mapping.lint_rows(popular, apps)
+        if os.path.exists(a.expected_table):
+            errors += X.lint(load_json(a.expected_table), popular)
         for err in errors:
             print(err, file=sys.stderr)
         return 1 if errors else 0
@@ -630,14 +639,19 @@ def cmd_report(a: argparse.Namespace, fetch: Callable[[str], Any] | None) -> int
     diff = report.compare(baseline_doc(a.baseline), doc)
     write_json(os.path.join(out, "results.json"), doc)
     write_json(os.path.join(out, "diff.json"), diff)
+    ediff, extra = None, None
+    if a.expected:
+        ediff = X.compare(X.load(a.expected), doc, a.strict_warn)
+        write_json(os.path.join(out, "expected-diff.json"), ediff)
+        extra = X.render_md(ediff, a.expected)
     with open(os.path.join(out, MATRIX_MD), "w", encoding="utf-8") as f:
-        f.write(report.render_md(doc, diff))
+        f.write(report.render_md(doc, diff, extra=extra))
     with open(os.path.join(out, "matrix.html"), "w", encoding="utf-8") as f:
         f.write(report.render_html(doc, diff, out, roots))
     summary = a.summary or os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as f:
-            f.write(report.render_md(doc, diff, limit=900_000))
+            f.write(report.render_md(doc, diff, limit=900_000, extra=extra))
     for r in diff["regressions"]:
         gh_error(
             "app matrix regression", f"{r['appId']}: {r['before']} -> {r['after']}: {r['reason']}"
@@ -646,6 +660,19 @@ def cmd_report(a: argparse.Namespace, fetch: Callable[[str], Any] | None) -> int
         gh_error("app matrix security FAIL", f"{r['appId']}: {r['reason']}")
     log(f"{out}/matrix.html: {doc['run']['counts']}")
     why = report.exit_status(diff, doc, a.fail_on, a.max_error_share)
+    if ediff is not None:
+        for d in ediff["worse"]:
+            note = " (without flatnix too)" if d.get("environment") else ""
+            msg = f"{d['appId']}: expected {d['expected']}, now {d['actual']}{note}: {d['reason']}"
+            log(f"worse than expected: {msg}")
+            if not d.get("environment"):
+                gh_error("app matrix: worse than expected", msg)
+        for d in ediff["better"]:
+            log(f"better than expected: {d['appId']}: expected {d['expected']}, now {d['actual']}")
+            gh_notice("app matrix: better than expected", f"{d['appId']}: now {d['actual']}")
+        worse = X.failures(ediff)
+        if worse and a.fail_on != "never":
+            why.append(f"{len(worse)} app(s) worse than {os.path.basename(a.expected)}")
     for w in why:
         log(f"failing: {w}")
     return 1 if why else 0
@@ -675,6 +702,9 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--flake", default=str(REPO), help="the flatnix flake (default: this checkout)")
     ap.add_argument("--popular", default=str(APPS_DIR / "popular.json"), help=argparse.SUPPRESS)
     ap.add_argument("--apps-table", default=str(APPS_DIR / "apps.json"), help=argparse.SUPPRESS)
+    ap.add_argument(
+        "--expected-table", default=str(APPS_DIR / "expected.json"), help=argparse.SUPPRESS
+    )
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("update", help="refresh popular.json, propose rows in apps.json")
@@ -717,6 +747,13 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--max-error-share", type=float, default=0.1)
     p.add_argument("--summary", help="append the Markdown here (default: $GITHUB_STEP_SUMMARY)")
     p.add_argument("--live", action="store_true", help="list apps new in Flathub's live list")
+    p.add_argument(
+        "--expected",
+        help="expected verdicts (tests/apps/expected.json): a worse verdict fails the report",
+    )
+    p.add_argument(
+        "--strict-warn", action="store_true", help="with --expected: PASS to WARN is worse too"
+    )
     return ap
 
 

@@ -1,0 +1,171 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The expected verdict per app (tests/apps/expected.json) and the
+comparison of a run with it (docs/app-matrix.md 5.5 and 8.3).
+
+The baseline run of report.compare() is whatever the last good run saw;
+this file is the reviewed record: each FAIL and SKIP says why, and a run
+that does worse than it is a regression, whichever nixpkgs it ran on."""
+
+from typing import Any
+
+from .common import load_json
+
+CATEGORIES = ("not-flatnix", "environment", "known-issue")
+VERDICTS = ("pass", "warn", "fail", "skip")
+# a SKIP the run decided that says nothing about the app under flatnix
+# (the build gate, a failed evaluation): the app was not compared
+UNCOMPARED_SKIPS = ("not-in-binary-cache", "build-budget-exceeded", "attr-error", "broken")
+KEYS = ("worse", "better", "changed", "newWarnings", "notCompared", "added", "missing")
+
+
+def load(path: str) -> dict[str, Any]:
+    return load_json(path)
+
+
+def lint(expected: dict[str, Any], popular: dict[str, Any]) -> list[str]:
+    """The rules of expected.schema.json that JSON Schema cannot express."""
+    errors = []
+    apps = expected.get("apps") or {}
+    for app_id, e in apps.items():
+        where = f"expected.json {app_id}"
+        if e.get("category") == "known-issue" and not e.get("link"):
+            errors.append(f"{where}: a known issue needs a `link` (an issue or a document)")
+        if e.get("verdict") == "warn" and not e.get("warnings"):
+            errors.append(f"{where}: a WARN lists its `warnings`")
+        if e.get("verdict") != "warn" and e.get("warnings"):
+            errors.append(f"{where}: `warnings` belong to a WARN")
+    ranked = {a["appId"] for a in popular.get("apps") or []}
+    for app_id in sorted(ranked - apps.keys()):
+        errors.append(f"expected.json: no entry for {app_id}")
+    for app_id in sorted(apps.keys() - ranked):
+        errors.append(f"expected.json: {app_id} is not in popular.json")
+    return errors
+
+
+def _kinds(r: dict[str, Any]) -> set[str]:
+    """The warning kinds and signatures of a result, in the words of the
+    report's warnings column (a signature where there is one)."""
+    return {w.get("signature") or w.get("kind") for w in r.get("warnings") or []} - {None}
+
+
+def _level(r: dict[str, Any], strict_warn: bool) -> int:
+    """0 works, 1 works with warnings (only with strict_warn), 2 fails.
+    A WARN whose only warning is `flaky` passed on its retry."""
+    if r["status"] == "fail":
+        return 2
+    if r["status"] == "warn" and strict_warn and _kinds(r) - {"flaky"}:
+        return 1
+    return 0
+
+
+def _verdict(e: dict[str, Any]) -> str:
+    return f"{e['verdict']} {e.get('detail') or ''}".strip()
+
+
+def compare(
+    expected: dict[str, Any], current: dict[str, Any], strict_warn: bool = False
+) -> dict[str, Any]:
+    """Per app: worse or better than expected, a different failing step or
+    skip reason (changed), new warning kinds, not compared (ERROR, or a
+    skip that says nothing about flatnix), not in the file (added), and
+    expected but not in this run (missing: a run of a few apps)."""
+    out: dict[str, Any] = {k: [] for k in KEYS}
+    want = expected.get("apps") or {}
+    seen = set()
+    for r in current.get("apps") or []:
+        app_id, st = r["appId"], r["status"]
+        seen.add(app_id)
+        e = want.get(app_id)
+        if e is None:
+            out["added"].append({"appId": app_id, "actual": st})
+            continue
+        row = {
+            "appId": app_id,
+            "expected": _verdict(e),
+            "actual": f"{st} {r.get('category') or ''}".strip(),
+            "category": e.get("category"),
+            "link": e.get("link"),
+            "reason": "; ".join(r.get("reasons") or [])[:300],
+        }
+        ev = e["verdict"]
+        if st == "error":
+            out["notCompared"].append({**row, "why": "ERROR (infrastructure)"})
+        elif st == "skip":
+            if ev == "skip":
+                if r.get("category") != e.get("detail"):
+                    out["changed"].append(row)
+            elif r.get("category") == "not-sandboxed":
+                # flatnix stopped sandboxing an app it sandboxed before
+                out["worse"].append({**row, "environment": False})
+            elif r.get("category") in UNCOMPARED_SKIPS:
+                out["notCompared"].append({**row, "why": f"SKIP {r.get('category')}"})
+            else:
+                out["changed"].append(row)
+        elif ev == "skip":
+            # tested now, never before: nothing to hold it to
+            (out["better"] if st in ("pass", "warn") else out["changed"]).append(row)
+        else:
+            exp = {"status": ev, "warnings": [{"kind": k} for k in e.get("warnings") or []]}
+            was, now = _level(exp, strict_warn), _level(r, strict_warn)
+            if now > was:
+                # the control run without flatnix failed too: listed, but
+                # it is the app or the test environment, not flatnix
+                env = st == "fail" and r.get("cause") == "environment"
+                out["worse"].append({**row, "environment": env})
+            elif now < was:
+                out["better"].append(row)
+            elif st == "fail" and r.get("category") != e.get("detail"):
+                out["changed"].append(row)
+            if st == "warn":
+                new = sorted(_kinds(r) - set(e.get("warnings") or []) - {"flaky"})
+                if new:
+                    out["newWarnings"].append({"appId": app_id, "kinds": new})
+    out["missing"] = sorted(want.keys() - seen)
+    return out
+
+
+def failures(diff: dict[str, Any]) -> list[dict[str, Any]]:
+    """The worse verdicts that fail the report: not those that happen
+    without flatnix too."""
+    return [d for d in diff["worse"] if not d.get("environment")]
+
+
+def _md(text: Any) -> str:
+    return str(text if text is not None else "").replace("|", "\\|").replace("\n", " ")
+
+
+def render_md(diff: dict[str, Any], path: str) -> list[str]:
+    """The report's section on the expected verdicts (matrix.md)."""
+    lines = [f"## Compared with the expected verdicts (`{path}`)", ""]
+    worse, better = diff["worse"], diff["better"]
+    lines.append(
+        f"{len(worse)} worse, {len(better)} better, {len(diff['changed'])} changed, "
+        f"{len(diff['notCompared'])} not compared, {len(diff['added'])} not in the file, "
+        f"{len(diff['missing'])} not in this run."
+    )
+    lines.append("")
+    for key, title in (
+        ("worse", "Worse than expected"),
+        ("better", "Better than expected (update the file)"),
+        ("changed", "Same verdict, another step or reason"),
+        ("notCompared", "Not compared"),
+    ):
+        rows = diff[key]
+        if not rows:
+            continue
+        lines += [f"### {title}", "", "| app | expected | now | reason |", "|---|---|---|---|"]
+        for d in rows:
+            why = d.get("why") or d["reason"]
+            if d.get("environment"):
+                why = f"without flatnix too: {why}"
+            lines.append(f"| `{d['appId']}` | {d['expected']} | {d['actual']} | {_md(why)} |")
+        lines.append("")
+    if diff["newWarnings"]:
+        lines += ["### New warning kinds", ""]
+        lines += [f"- `{d['appId']}`: {', '.join(d['kinds'])}" for d in diff["newWarnings"]]
+        lines.append("")
+    if diff["added"]:
+        lines += ["### Not in the file", ""]
+        lines.append(", ".join(f"`{d['appId']}` ({d['actual']})" for d in diff["added"]))
+        lines.append("")
+    return lines
