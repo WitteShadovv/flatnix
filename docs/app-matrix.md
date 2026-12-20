@@ -509,7 +509,10 @@ running app, but the diagnostics are still collected. The status is
   wider permission is WARN `wider-than-flathub`; narrower ones are
   information. The tool compares sets, so the X11 policy's change of `x11`
   into `fallback-x11` would read as one socket added and one taken away;
-  the harness counts that pair as narrower.
+  the harness counts that pair as narrower. Likewise, under
+  `--strictness narrowed` the filesystems that the wrapper's manifest
+  records as the replacement of a revoked broad grant (its `narrowing`)
+  count as narrower, since they lie inside that grant.
 
 **Guest side** (user `alice`, the session of `start_session()`)
 

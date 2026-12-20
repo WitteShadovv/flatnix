@@ -812,7 +812,9 @@ the fields of each entry.
   programs, or a library or plugin it loads, carries the client code of
   `org.freedesktop.portal.FileChooser` (GTK 3 and 4, Qt's
   `xdgdesktopportal` platform theme, Chromium, Electron), found by the same
-  search the X11 policy uses for Wayland support. A grant that an
+  search the X11 policy uses for Wayland support. An app that loads its
+  toolkit only through GObject introspection (a Python or JavaScript GTK
+  app) shows no such signal and keeps its grant. A grant that an
   `apps.<name>.permissions` adds, or that an
   `apps.<name>.acknowledgedBroadGrants` lists, is never narrowed. The table
   has no per-app exceptions.

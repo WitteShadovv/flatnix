@@ -554,7 +554,10 @@ engine.
   (the default leaves every spec unchanged). The app matrix runs with the
   rules through `scripts/app-matrix --strictness narrowed`
   (`appMatrixNarrowed`); CI does not run that mode.
-- **What remains.** A full matrix run under `"narrowed"` compared with the
+- **What remains.** The signal misses apps that load their toolkit only
+  through GObject introspection (Python and JavaScript GTK apps keep their
+  grant; following the typelibs they load would find it). A full matrix
+  run under `"narrowed"` compared with the
   default run, whose result decides whether the rules stay as they are
   and whether rules for `host-os` and the `xdg-config` family are worth
   having; a VM test in which a narrowed app opens a file through the

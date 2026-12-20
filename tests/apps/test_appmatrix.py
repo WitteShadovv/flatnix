@@ -816,6 +816,42 @@ class ProfileCheckTest(unittest.TestCase):
         self.assertEqual(res["warnings"][0]["kind"], "wider-than-flathub")
         self.assertEqual(res["warnings"][0]["sample"], "+ filesystems=home")
 
+    def test_narrowed_replacements_are_not_wider(self):
+        """strictness = "narrowed": the replacements of a revoked broad
+        grant (the group's `narrowing`) are inside it, not wider; another
+        added filesystem still warns."""
+        w = fake_wrapper(self.tmp.name, "org.example.App", fs=["!host", "xdg-documents"])
+        man = os.path.join(w, "nix-support", "flatnix-manifest.json")
+        with open(man) as f:
+            m = json.load(f)
+        m["groups"][0]["narrowing"] = {
+            "narrowed": [
+                {"grant": "host", "replacement": ["xdg-documents", "xdg-download"], "evidence": "x"}
+            ],
+            "kept": [],
+        }
+        with open(man, "w") as f:
+            json.dump(m, f)
+        diff = [
+            {
+                "app": "org.example.App",
+                "changes": [
+                    {"direction": "widen", "change": "+ filesystems=xdg-documents"},
+                    {"direction": "widen", "change": "+ filesystems=xdg-download"},
+                    {"direction": "narrow", "change": "- filesystems=host"},
+                ],
+            }
+        ]
+        _, res, _ = self.job(w, tools=FakeTools(diff=diff))
+        d = res["profile"]["diffVsFlathub"]
+        self.assertEqual(d["wider"], [])
+        self.assertIn("+ filesystems=xdg-documents (narrowed from host)", d["narrower"])
+        self.assertEqual(res["warnings"], [])
+        diff[0]["changes"].append({"direction": "widen", "change": "+ filesystems=xdg-music"})
+        _, res, _ = self.job(w, tools=FakeTools(diff=diff))
+        self.assertEqual(res["profile"]["diffVsFlathub"]["wider"], ["+ filesystems=xdg-music"])
+        self.assertEqual(res["warnings"][0]["kind"], "wider-than-flathub")
+
     def test_mapping_failure(self):
         w = fake_wrapper(self.tmp.name, "org.example.Other", source="synthesized")
         job, res, _ = self.job(w)
