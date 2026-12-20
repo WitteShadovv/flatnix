@@ -5,6 +5,8 @@ reading Flatpak's own directories. This document studies how each one works
 upstream and how flatnix provides it: the `flatpak` shim (section 0), the
 Background and DynamicLauncher portals that depend on it (1, 2), Spawn (3),
 `flatpak ps`, `kill` and `enter` (4), and per-user permission overrides (5).
+Section 6 holds design notes for further features: narrowing broad
+grants, an audit mode, per-app network control and others.
 
 The normative descriptions are
 [architecture.md §6.15](architecture.md#615-the-flatpak-shim-launchersrcshimrs-modulesflatpak-shimnix)
@@ -498,6 +500,588 @@ of grants that reach into the directory, and VM coverage:
 
 Not implemented: the `host.json` switch, the shim's `override`
 subcommand, and Flatpak-directory compatibility.
+
+## 6. Further ideas (batch 2)
+
+This section collects design notes for features that are not implemented.
+None of them changes a default: each is opt-in, or only adds information
+to the report or a separate command. The established defaults stay as
+they are: Spawn on with `spawn.defaultAccess = "none"`,
+`interceptFlatpakPortal` opt-in, DynamicLauncher blocked,
+`x11 = "wayland-preferred"` and `allowUserNamespaces` opt-in.
+
+Each subsection has the same parts:
+
+- **Problem.** What is missing or weak today.
+- **Design.** The proposed mechanism, in enough detail to estimate it.
+- **Default.** What a user gets without setting anything.
+- **Security trade-offs.** What the feature costs or exposes, and the
+  section of [security-tradeoffs.md](security-tradeoffs.md) whose file
+  gets an entry once the feature exists.
+- **Decisions.** The choices the maintainers have to make before or while
+  it is built.
+- **Tests.** What would show that it works and that the default is
+  unchanged.
+- **Size.** S is days, M is one to two weeks, L is more, as in
+  [`TODO.md`](../TODO.md).
+
+No idea here relies on knowledge of single programs. Where a feature
+needs data, the data is a curated table in `lib/data/`, validated by a
+test, or comes from generic signals of the package and its toolkit or
+engine.
+
+### 6.1 Narrowing Flathub's broad grants (`strictness = "narrowed"`)
+
+- **Problem.** About a quarter of the apps in the Flathub database have a
+  broad filesystem grant: `home`, `host`, `host-os`, `host-root`, or the
+  whole `xdg-config`, `xdg-data` or `~/.local`
+  ([4.2](security-tradeoffs/04-identity-permissions-and-data.md#42-flathubs-broad-grants-and-warnbroadgrants)).
+  Most use it only to open files the user picks. Today you narrow each app
+  by hand with `apps.<name>.permissions`, and `broadGrantsCheck` stops the
+  build until you do.
+- **Design.** A global `security.flatnix.strictness` and a per-app
+  `apps.<name>.strictness`, with the values `"flathub"` (today's
+  behaviour) and `"narrowed"`. Under `"narrowed"`, mkprofile replaces each
+  broad grant of the Flathub entry by the replacement that a curated table,
+  `lib/data/narrowing.json`, gives for that grant. The table is keyed by
+  grant, not by app: for example `host` and `home` become
+  `xdg-documents`, `xdg-download` and the FileChooser portal, which hands
+  the app every other file the user picks through the document portal.
+  The rule applies only when the build shows that the app can use the
+  FileChooser portal: a toolkit or engine that calls it (GTK, Qt with the
+  portal platform theme, Chromium and Electron with the portal enabled),
+  found by the same engine detection the X11 policy uses. An app without
+  that signal keeps its grant, and the report says why. Where the app
+  matrix shows that the generic rule breaks an app, the table may carry a
+  per-app-ID exception (keep the grant, or a different replacement), as
+  `aliases.json` carries per-app data today; an exception is data with a
+  matrix result as its evidence, not code. Grants you add yourself are
+  never narrowed. The report marks each narrowed grant with
+  `NOTE: narrowed: host -> xdg-documents, portal`, and
+  `acknowledgedBroadGrants` keeps a grant you want.
+- **Default.** `"flathub"`: no change. `broadGrantsCheck` treats a grant
+  that `"narrowed"` removed as resolved.
+- **Security trade-offs.** Narrowing only removes access, so it cannot
+  widen a sandbox. The cost is breakage: apps that scan directories on
+  their own (photo and music libraries, IDEs that open folders by path,
+  recent-file lists that store host paths) lose files they could reach
+  before. The document portal can export folders, but an app has to ask
+  for them through the portal. A per-app exception in the table is a
+  decision about an app's grants that users inherit; it has to be
+  reviewable like the database itself. The entry belongs in section 4 of
+  the trade-offs.
+- **Decisions.** The replacement for each broad grant (`host-os` and the
+  `xdg-config` family may need different rules from `home`); whether the
+  table may hold per-app exceptions at all, or only grant rules; whether
+  `"narrowed"` is a candidate for a later default once the matrix result
+  is known.
+- **Tests.** Unit tests in `lib/tests/test_mkprofile.py` for every table
+  rule, the engine condition and that a user grant is never touched; an
+  evaluation check that the default leaves every profile unchanged; a
+  check that the table parses and names only known grants; a second app
+  matrix column under `"narrowed"`, whose PASS rate decides which rules
+  ship; a VM test in which a narrowed app opens a file through the
+  FileChooser portal (it depends on the portal end-to-end tests in
+  `TODO.md`).
+- **Size.** M for the option and table, plus matrix runs.
+
+### 6.2 Learning and audit mode (`FLATNIX_AUDIT=1`)
+
+- **Problem.** When an app misbehaves, finding the missing permission
+  means reading `FLATNIX_LOG_DBUS` output and guessing at files. The
+  reverse question, which part of a broad grant an app actually uses, has
+  no tool at all.
+- **Design.** `FLATNIX_AUDIT=1 <app>`, or `flatnix audit <app>`, runs the
+  app with its normal sandbox and records three kinds of event into
+  `$XDG_STATE_HOME/flatnix/audit/<appId>/`. When the app exits, it prints
+  the smallest set of permissions that would have allowed what it did, as
+  a Nix snippet for `apps.<name>.permissions`.
+  - D-Bus: the proxy already takes `--log` (`FLATNIX_LOG_DBUS`). Audit
+    mode passes it for every bus and parses the log for calls the proxy
+    refused and names it hid, which map to `--talk-name`,
+    `--system-talk-name` and `--own-name`.
+  - Files: a path the sandbox does not grant is not mounted, so the app
+    sees `ENOENT`, not a permission error. Landlock's audit log
+    (Linux 6.15, ABI 7) records only denials of Landlock rules, which
+    flatnix uses for its IPC scopes and not for files, and those records
+    go to the kernel audit log, which an ordinary user often cannot
+    read. fanotify on the host sees only files that exist in the sandbox,
+    and its useful mark types need privileges. So the file recorder is a
+    seccomp user-notification supervisor in the launcher: a stacked filter
+    sends `openat`, `openat2`, `statx`, `newfstatat`, `access`,
+    `faccessat2`, `execve` and `readlink` to the launcher, which reads the
+    path, records it and lets the call continue unchanged
+    (`SECCOMP_USER_NOTIF_FLAG_CONTINUE`). It decides nothing, so the
+    known race of reading paths from another process's memory does not
+    matter. Paths are reported only when they name a host location that
+    exists and is not granted, or when they fall inside a broad grant,
+    which gives the narrowing suggestion ("`home` used only under
+    `~/Documents`").
+  - Network: whether the app opened any internet socket, and to which
+    addresses, from the same supervisor (`connect`, `sendto`), or from
+    the DNS log of a private network namespace (6.4). An app that never
+    used the network gets `--unshare=network` suggested.
+- **Default.** Off. Audit mode never grants anything: the app runs with
+  exactly the sandbox it has without it.
+- **Security trade-offs.** The log holds file paths and host names the
+  app touched, so it is written with mode 0600 and only on request. The
+  supervisor parses data the app controls (paths, socket addresses); it
+  must bound its sizes and the log's total size, and the parser gets a
+  fuzz target. The suggestion covers only what the run exercised, so a
+  feature the user did not try is missing from it; the output says so.
+  Host-escape grants (4.3) are never suggested, only named. Audit mode
+  slows every path lookup. The entry belongs in section 9.
+- **Decisions.** Whether the supervisor lives in the launcher or in a
+  separate helper; whether a narrowing suggestion may also be written as
+  a runtime override file when `runtimeOverrides` is on, or only printed.
+- **Tests.** Unit tests for the proxy-log parser, the path filter and the
+  snippet writer; a VM test with a test app that calls a denied bus name,
+  opens an ungranted file under the home and connects to a local
+  listener, and whose printed snippet, applied, lets the same run pass;
+  a check that audit mode leaves the bwrap arguments unchanged apart from
+  the stacked filter.
+- **Size.** L.
+
+### 6.3 Desktop notifications for blocked actions
+
+- **Problem.** A blocked action fails silently or with an error inside
+  the app. The user has to know to look at the report or run the app from
+  a terminal.
+- **Design.** An option `notifyBlocked` (global and per app). The
+  launcher, which runs outside the sandbox, sends a desktop notification
+  through `org.freedesktop.Notifications` when it sees a block that it can
+  attribute without guessing:
+  - a bus call the proxy refused (from the proxy log, as in 6.2);
+  - a Spawn call refused under `spawn.defaultAccess = "none"`, with
+    `apps.<name>.spawn = "all"` as the grant to add;
+  - a launch refused by policy (`landlock = "require"`, `x11 = "deny"`
+    with the network and no Landlock), with the setting that refused it.
+
+  The notification names the app, what was blocked and the Nix line that
+  grants it. It is sent at most once per app, kind and name in a session.
+- **Default.** Off.
+- **Security trade-offs.** The app chooses what it tries, so it can make
+  the notification suggest a grant of its choosing, which is a way to talk
+  the user into widening its sandbox. Host-escape names (4.3) and grants
+  that the report marks `CHECK` are therefore never offered as a line to
+  copy; the notification names them and links the trade-off instead.
+  Names from the app are escaped for notification markup and shortened.
+  The notification never applies a grant. Frequent notifications train
+  users to dismiss them, so they are rate-limited and opt-in. The entry
+  belongs in section 9.
+- **Decisions.** Whether a notification may offer to write a runtime
+  override (only with `runtimeOverrides` on), or only show the Nix line;
+  which blocks are worth a notification at all.
+- **Tests.** Unit tests for the message builder (escaping, length limits,
+  no line for host-escape names, rate limit); a VM test with a
+  notification daemon stub that records one notification for a refused
+  bus call and none with the option off.
+- **Size.** M.
+
+### 6.4 Per-app network control
+
+- **Problem.** An app has the host's network or none, as under Flatpak.
+  With the network it shares the host's network namespace: it reaches
+  services on the host's loopback, the LAN, and every abstract Unix
+  socket of the host, which only Landlock's scope on Linux 6.12 and later
+  closes ([1.2](security-tradeoffs/01-kernel-surface.md#12-landlock-ipc-scoping-is-best-effort)).
+- **Design.** `apps.<name>.network` with `"host"` (today's
+  `shared=network`), `"private"` and `"none"`. `"private"` gives the app
+  its own network namespace connected through a user-mode stack, `pasta`
+  (or `slirp4netns`), without access to the host's loopback. Abstract
+  Unix sockets belong to the network namespace, so a private namespace
+  also closes the X server's abstract socket on kernels without
+  Landlock's scope. On top of `"private"`:
+  - `allow = [ "example.org:443" ]`: a resolver in the launcher answers
+    only the listed names and adds their addresses to an nftables set in
+    the namespace, which drops everything else. The rules are written
+    while the launcher still holds `CAP_NET_ADMIN` in the namespace; the
+    app never has it.
+  - `lan = false` or `lan = "only"`: drop or allow only private, link-local
+    and unique-local destinations.
+  - `via = "socks5://..."` or a WireGuard configuration: route the
+    namespace through a userspace tunnel (a tun-to-SOCKS bridge to a
+    local Tor or other proxy, or `wireguard-go`), so a single app uses a
+    VPN or Tor without the rest of the session.
+  - `dnsLog = true`: the resolver records the names the app looked up.
+  - `forward = [ 8080 ]`: ports forwarded from the host's loopback, for
+    login callbacks to `127.0.0.1`.
+
+  The CLI sandbox design already plans the same base as
+  `network = "isolated"` ([cli-sandbox.md §10](cli-sandbox.md#10-not-implemented));
+  both would share one implementation.
+- **Default.** `"host"` for apps whose entry shares the network, as now.
+- **Security trade-offs.** A name allowlist is only as strong as the
+  resolver: an app can connect to a literal address that the set does not
+  hold (dropped), but several names share addresses on content delivery
+  networks, so an allowed name can open more of the internet than it
+  says. LAN discovery (mDNS, printers, casting) breaks in `"private"`.
+  OAuth flows that redirect to the app's loopback port need `forward`.
+  Each instance runs a `pasta` process, which costs memory and some
+  throughput. The DNS log is personal data and is off by default. The
+  entry belongs in section 6.
+- **Decisions.** `pasta` or `slirp4netns` as the stack; whether name
+  allowlists are in scope, or only address and port rules; whether Tor
+  and VPN routing belong in flatnix or in a documented recipe.
+- **Tests.** A VM test with a private app that cannot reach the host's
+  loopback listener or a host abstract socket with Landlock off, reaches
+  an allowed name on a second VM and not another one, and whose DNS log
+  records the lookup; unit tests for the option parsing and the nftables
+  rules; a check that `"host"` leaves the bwrap arguments unchanged.
+- **Size.** L.
+
+### 6.5 Sandboxing imperative runs (`flatnix run`)
+
+- **Problem.** `nix run`, `nix shell` and `nix profile install` bypass
+  flatnix ([5.5](security-tradeoffs/05-what-stays-unsandboxed.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)).
+  Trying an app means running it unsandboxed.
+- **Design.** `flatnix run <installable> [-- args]` builds the installable,
+  wraps it with the same builder and the same global settings as the
+  configuration, and runs the wrapper. The modules install a small Nix
+  file (for example `/etc/flatnix/wrap.nix`) that holds the system's
+  `wrapPackage` with its settings, so the command does not need to know
+  the configuration; it calls
+  `nix build --impure --expr` with that function and the installable. An
+  optional shell integration (`programs.flatnix.shellShim`) defines
+  `nix run`, `nix shell` and `nix-shell -p` wrappers for interactive shells
+  that route a package with GUI signals (a desktop entry, the same signals
+  the builder uses) through `flatnix run` and leave everything else alone.
+- **Default.** The command is installed with `security.flatnix.enable`;
+  the shell integration is off.
+- **Security trade-offs.** Evaluating a flake runs its Nix code, as
+  `nix run` does, and flatnix does not sandbox evaluation. The shell
+  integration is a convenience, not a boundary: `command nix run`,
+  scripts and non-interactive shells bypass it, and the documentation has
+  to say so. A run that changes nothing on the system also leaves no trace
+  in the permissions manifest, so `flatnix-permissions-diff` does not see
+  it. The entry belongs in section 5, next to 5.5.
+- **Decisions.** Whether `flatnix run` replaces the `wrap` helper listed
+  in `TODO.md`; whether the shell integration is worth its bypass caveat.
+- **Tests.** A VM test that runs a local flake's test app through
+  `flatnix run` and finds it sandboxed (`/.flatpak-info`, the instance
+  directory) with the configuration's settings; a test that the shell
+  integration leaves a command-line package unwrapped.
+- **Size.** M.
+
+### 6.6 dconf binds and `migrate-path`
+
+- **Problem.** `[X-DConf]` is written to `/.flatpak-info`, but the binds
+  of `flatpak_run_add_dconf_args` are missing
+  ([flatpak-comparison.md, Not implemented](flatpak-comparison.md#not-implemented)).
+  Apps that use GLib's keyfile settings backend in the sandbox do not see
+  the system's dconf defaults and locks, and an app with a `migrate-path`,
+  such as GNOME Calculator, does not take over its settings from the host.
+- **Design.** A port of Flatpak's behaviour: read the host's dconf
+  databases for the `paths` and `migrate-path` of the entry, write the
+  defaults and locks under those paths as keyfiles that bwrap binds at
+  `/etc/glib-2.0/settings/`, and, on the first start only, when the app has
+  no keyfile yet, copy the user's values under `migrate-path` into the
+  app's keyfile in `~/.var/app/<appId>`. Flatpak accepts only a
+  `migrate-path` that corresponds to the app ID; the port keeps that
+  check. The launcher needs a reader for dconf's GVDB files.
+- **Default.** Off at first (`dconf.migrate = false`), so the new parser
+  and the copy can be tested before they run for everyone. Flatpak does
+  this by default, so parity is the argument for turning it on later.
+- **Security trade-offs.** The launcher reads the user's whole dconf
+  database, which holds settings of every program, and copies the subtree
+  the entry names into the app's data. The app-ID check limits that to
+  the app's own path. The GVDB reader parses a file other programs write,
+  so it needs a fuzz target. The entry belongs in section 4.
+- **Decisions.** Whether to turn it on by default once tested, as under
+  Flatpak.
+- **Tests.** Unit tests for the GVDB reader against files written by
+  dconf, and for the path check; a fuzz target; a VM test with a host
+  dconf value under a test app's `migrate-path` that the sandboxed app
+  reads once, and a lock that it cannot change.
+- **Size.** M.
+
+### 6.7 Steam and other FHS apps out of the box
+
+- **Problem.** Steam needs two settings that widen its sandbox,
+  `spawn = "all"` and `x11 = "flatpak"`
+  ([7.2](security-tradeoffs/07-fhs-mode-and-steam.md#72-steam)), and other
+  FHS game launchers are built-in excludes until each has a VM test. Under
+  the default `wayland-preferred` policy an FHS app loses X11 whenever the
+  build cannot prove that it is an X11-only client, and for FHS apps the
+  proof is often impossible: much of what they run is downloaded at run
+  time.
+- **Design.** No per-app preset: the settings must follow from generic
+  signals. Three building blocks:
+  - The notification of 6.3 for a refused Spawn call names
+    `spawn = "all"`, so the missing setting is visible at the first start.
+  - An X11 rule for FHS roots, chosen by the maintainers (below).
+  - VM tests for the excluded launchers, one by one, after which each
+    leaves `excludes.json`.
+- **Default.** Unchanged: Steam needs the two settings, and the launchers
+  stay excluded until tested.
+- **Security trade-offs.** `spawn = "all"` lets the app relaunch itself
+  with a caller-chosen `/usr`
+  ([3.3](security-tradeoffs/03-portals-and-process-creation.md#33-spawn-access-none-by-default-all-for-relaunches-steam)).
+  X11 gives the app the input and windows of every X11 client, and with
+  the network it turns Landlock's abstract-socket scope off
+  ([2.1](security-tradeoffs/02-display.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence)).
+  Any rule that gives FHS apps X11 by default widens every FHS app, not
+  only games.
+- **Decisions.** The open question is X11 for FHS apps. The options are:
+  keep the current policy (an FHS app that declares Wayland loses X11
+  unless the build proves it needs it); treat "FHS root with code
+  downloaded at run time" as positive evidence, so such an app keeps the
+  X11 it declares; or a separate global option, for example
+  `fhs.x11 = "declared"`, off by default. The second changes a default
+  and needs a trade-off entry in section 2; the third keeps the default
+  and makes the choice explicit. Spawn stays `none` by default in every
+  option.
+- **Tests.** For each launcher that leaves the excludes: a VM test of its
+  offline start in FHS mode. For the X11 rule: evaluation and VM checks of
+  the chosen option, and that non-FHS apps are unaffected.
+- **Size.** M for the X11 rule and the notification, M per launcher.
+
+### 6.8 CVE report per app closure
+
+- **Problem.** A sandbox limits what a vulnerable app can reach, but
+  users do not see which of their apps carry known vulnerabilities.
+- **Design.** `flatnix cves [app]`, a diagnostic command that runs
+  `vulnix` (or a similar matcher) on each wrapped app's inner package
+  closure, not the wrapper's, and prints the findings per app next to the
+  app's broad grants, so that a vulnerable app with `home` stands out.
+  The vulnerability feed is downloaded and matched locally. It runs on
+  demand, never during a build, because builds have no network.
+- **Default.** Not run; the command exists only on request
+  (`security.flatnix.tools.cves = true`).
+- **Security trade-offs.** No sandbox change. Matching by name and
+  version gives false positives (nixpkgs patches without a version
+  change) and misses vulnerabilities in vendored code; the output says
+  so. Querying an online service would leak the installed software, so
+  the design matches locally. The feed is a large download. No
+  trade-off entry is needed; the limits go in the command's
+  documentation.
+- **Decisions.** `vulnix` or another matcher; whether the report links to
+  the output or stays separate.
+- **Tests.** A check with a small fixture feed and a closure with a known
+  matching name and version; unit tests for the per-app grouping.
+- **Size.** S.
+
+### 6.9 Provenance in the report
+
+- **Problem.** The report does not say whether an app was built from
+  source or repackages a binary. A binary app with a broad grant runs code
+  nobody in nixpkgs built, with wide access.
+- **Design.** The builder reads `meta.sourceProvenance` (`fromSource`,
+  `binaryNativeCode`, `binaryBytecode`, `binaryFirmware`) at evaluation
+  time and records it in the profile and the permissions manifest. The
+  report shows `provenance=source`, `binary` or `unknown` (the attribute
+  is not set), and adds
+  `NOTE: binary app with broad grants` when a binary app keeps a broad
+  grant or `host`. Flathub's `verified` and FLOSS flags, which the
+  database already records, fit in the same column.
+- **Default.** On as report information, since it only adds lines. An
+  optional build check, like `broadGrantsCheck`, stays opt-in.
+- **Security trade-offs.** `sourceProvenance` is metadata set by package
+  maintainers. It is not verified, and a missing value does not mean
+  "from source"; the report must not present it as a guarantee. The entry
+  belongs in section 4.
+- **Decisions.** Whether to add the opt-in build check; how to show
+  `unknown`, which is common.
+- **Tests.** Unit tests for the mapping of the provenance values; a
+  `lib-tests` check with a test package marked `binaryNativeCode` and a
+  broad grant that gets the `NOTE`.
+- **Size.** S.
+
+### 6.10 Per-app seccomp from observed syscalls
+
+- **Problem.** Every app gets Flatpak's denylist filter (with its
+  features). A program that uses a few dozen syscalls can make every
+  other syscall the kernel allows, which is the kernel's attack surface.
+- **Design.** A recording run, part of the audit mode of 6.2, logs the
+  syscalls the app made (a stacked filter that returns
+  `SECCOMP_RET_LOG`, or the user-notification supervisor). The result is a
+  list per architecture that you commit next to the configuration and set
+  as `apps.<name>.seccomp.allow = ./app-syscalls.json`. The builder
+  generates a stacked allowlist filter from it, which runs together with
+  the Flatpak filter, as the stacked io_uring filter does today
+  ([seccomp/README.md](../seccomp/README.md)). Stacked filters can only
+  narrow. Syscalls outside the list fail with `ENOSYS`, so that libraries
+  fall back as they do on an older kernel, and are logged.
+- **Default.** Off.
+- **Security trade-offs.** A recording misses code paths the run did not
+  take, and a library update can switch to a newer syscall (`clone3`,
+  `statx`, `faccessat2`), so allowlisted apps break after updates in ways
+  that are hard to trace. `ENOSYS` makes most of these fallbacks work
+  but can turn a failure into a quiet behaviour change. The list is
+  architecture-specific. The entry belongs in section 1.
+- **Decisions.** `ENOSYS` or `EPERM` for unlisted syscalls; whether
+  argument filtering is in scope, or only syscall numbers.
+- **Tests.** Generator unit tests and a golden file for a fixed list; a
+  VM test in which an app runs under its recorded list and an unlisted
+  syscall returns `ENOSYS`; a check that the default filter set is byte
+  for byte unchanged.
+- **Size.** M.
+
+### 6.11 Permissions viewer that writes Nix
+
+- **Problem.** Flatseal cannot list flatnix apps, and its grants are
+  ignored ([Interoperating with Flatpak tooling](#interoperating-with-flatpak-tooling)).
+  Reading `--show-permissions` output is not a substitute for a view of
+  every app.
+- **Design.** A viewer, first as a terminal UI and later perhaps a GUI,
+  that lists the apps from the app indexes and shows each permission with
+  its layer (Flathub entry, strict base, your `permissions`, overrides),
+  using the data behind `flatnix info`. Toggling a permission does not
+  change the system: it produces the Nix line, for example
+  `apps.gimp.permissions = [ "--nofilesystem=home" ];`, to paste into the
+  configuration. With `runtimeOverrides` on it could also write the
+  override file.
+- **Default.** Not installed; a separate package or `tools.viewer`.
+- **Security trade-offs.** As long as it only prints Nix, it changes
+  nothing. Writing override files makes it a way to widen sandboxes
+  without a rebuild; it then has to refuse host-escape grants, as the
+  override loader does
+  ([4.7](security-tradeoffs/04-identity-permissions-and-data.md#47-runtimeoverrides-experimental)),
+  and run outside every sandbox. The override directory is already masked
+  inside sandboxes. The entry belongs in section 4.
+- **Decisions.** Terminal UI, GUI or both; whether it may write override
+  files.
+- **Tests.** Unit tests for the snippet writer against the profile
+  schema; a test that every snippet it writes, applied, gives the shown
+  permissions (`--show-permissions` before and after).
+- **Size.** M for a terminal UI, L for a GUI.
+
+### 6.12 Permission diffs in dotfiles CI and team baselines
+
+- **Problem.** `flatnix-permissions-diff` and the baseline
+  ([updates.md §2](updates.md#2-permission-changes-between-generations))
+  work on one machine. Users who keep their configuration in a repository
+  cannot see a permission change in a pull request, and a team has no
+  shared policy.
+- **Design.** A GitHub Action in this repository that builds the
+  permissions manifest of a configuration for the base and the head of a
+  pull request, runs `flatnix-permissions-diff --json` on them, and posts
+  the result as a job summary. With `--exit-code` it fails on an added or
+  widened app. A team baseline is a manifest kept in a shared repository
+  that several configurations import as `permissionChanges.baseline`. A
+  policy file next to it (grants that are never allowed, such as `host`,
+  or allowed only with an acknowledgement) is checked by a new
+  `flatnix-permissions-diff --policy` mode.
+- **Default.** Nothing changes for users who do not add the action.
+- **Security trade-offs.** Building a configuration from a pull request
+  runs that pull request's Nix code in CI. The action must run on the
+  `pull_request` event with a read-only token and no secrets, never on
+  `pull_request_target`; posting a comment on a fork's pull request then
+  needs a separate step. Building the manifest builds the wrappers and
+  their profiles, which takes as long as building the configuration
+  without a binary cache. The entry belongs in section 4, next to 4.8.
+- **Decisions.** Whether the action lives in this repository; the policy
+  file's format.
+- **Tests.** A workflow in this repository that runs the action on two
+  test configurations and checks its summary and exit status; unit tests
+  for the policy mode.
+- **Size.** M.
+
+### 6.13 aarch64 VM tests
+
+- **Problem.** aarch64 is built in CI but not tested: GitHub's arm64
+  runners have no `/dev/kvm`, so the VM tests do not run there.
+- **Design.** Three options, not exclusive:
+  - a small group (`vm-basic`, `vm-strict`, `vm-fhs-env`) under QEMU's
+    software emulation on the arm64 runner, with longer timeouts. It is
+    many times slower than KVM, so it can only be a smoke test, run on a
+    schedule;
+  - adding the existing groups as soon as GitHub's arm64 runners offer
+    `/dev/kvm`; the CI step already fails rather than skips without it;
+  - a runner with arm64 KVM elsewhere, used only for pushes to
+    `development` and `main`, never for pull requests from forks.
+
+  The byte comparison of the aarch64 seccomp filters with Flatpak's
+  (`seccomp/tests/compare-with-flatpak.sh`) needs a Flatpak with one app
+  installed but no VM, so it can run on the arm64 runner now.
+- **Default.** Not applicable.
+- **Security trade-offs.** A self-hosted runner that ran code from fork
+  pull requests would give strangers a machine; hence pushes only, and
+  ephemeral runners. No trade-off entry is needed.
+- **Decisions.** Which option, and whether the cost of an outside runner
+  is acceptable.
+- **Tests.** The point of the item.
+- **Size.** M.
+
+### 6.14 Tests for untested paths
+
+- **Problem.** Several forwarding paths have no VM test
+  ([`tests/vm/README.md`, Not covered](../tests/vm/README.md#not-covered)).
+- **Design.** One test each:
+  - cups: a CUPS daemon with a file backend in the VM; an app with
+    `--socket=cups` prints, an app without it cannot reach the socket;
+  - pcsc: `pcscd` with a virtual reader; the granted app lists the
+    reader, an ungranted one cannot connect;
+  - `per-app-dev-shm`: two instances of one app share `/dev/shm`, another
+    app and the host do not see it, and it is removed with the last
+    instance;
+  - real Xorg: a VM with an Xorg session instead of Xwayland; X11 apps,
+    Xauthority filtering, and the abstract socket with and without
+    Landlock;
+  - USB portal: a QEMU USB device with a known vendor and product; the
+    `--usb` and `--nousb` lists and `--device=usb` decide what the portal
+    enumerates.
+- **Default.** Not applicable.
+- **Security trade-offs.** None; the tests check existing behaviour.
+- **Decisions.** None beyond the CI time each test adds.
+- **Tests.** The point of the item.
+- **Size.** S each, M together.
+
+### 6.15 Fuzzing the remaining parsers
+
+- **Problem.** The fuzz targets in `launcher/fuzz` cover the key file,
+  override, metadata, finish-args, profile, shim, shell-quoting and D-Bus
+  parsers ([`launcher/fuzz/README.md`](../launcher/fuzz/README.md)). Other
+  parsers read data from files, the environment or the sandbox without a
+  target.
+- **Design.** New targets, each with properties as the existing ones:
+  - the launcher: Xauthority files and `DISPLAY` (`run/x11.rs`), X11 TCP
+    addresses, `PULSE_SERVER`, Qt plugin metadata (`run/qttheme.rs`),
+    the Spawn environment block and mount info (`spawn/envfd.rs`,
+    `spawn/expose.rs`), the permissions manifest (`permdiff.rs`), the
+    proxy log parser of 6.2 and the GVDB reader of 6.6;
+  - the Python side, with a Python fuzzer such as Atheris or property
+    tests: mkprofile's readers of package files (ELF and metainfo), which
+    read what a package ships, and `db/gvariant.py`, which reads data
+    fetched from Flathub.
+
+  They join the weekly workflow and the seed replay in every pull
+  request.
+- **Default.** Not applicable.
+- **Security trade-offs.** None.
+- **Decisions.** The Python fuzzer.
+- **Tests.** The targets' properties, replayed over their seeds in
+  `just unit-launcher`.
+- **Size.** S per target, M together.
+
+### 6.16 An outside security audit
+
+- **Problem.** No one outside the project has reviewed the launcher, the
+  builder and the module guards (listed in `TODO.md`).
+- **Design.** What an auditor needs:
+  - a threat model: what flatnix protects against and what not, from
+    [architecture.md §1](architecture.md#1-goal-and-threat-model) and the
+    [Flatpak comparison](flatpak-comparison.md#threat-model), in one
+    place;
+  - the scope: the launcher (`launcher/src/run`, `spawn`, the shim), the
+    seccomp generator and filters, the builder and mkprofile (which trust
+    package-controlled signals), the modules' guards, the database
+    pipeline and its signature check, and the CLI sandboxes. bubblewrap,
+    xdg-dbus-proxy, the kernel and Flatpak are out of scope except where
+    flatnix uses them;
+  - a tagged release to audit, a guide to build and run the VM tests, the
+    trade-off documents as the list of known weaknesses, the fuzzing and
+    test coverage, and the past security fixes from the changelog;
+  - a disclosure route for the findings, as in `SECURITY.md`, and a plan
+    to publish the report.
+- **Default.** Not applicable.
+- **Security trade-offs.** None in code. Findings would get trade-off
+  entries or fixes.
+- **Decisions.** Funding (for example a grant from a programme that
+  funds free-software security), the auditor, the scope, and whether the
+  report is published in full.
+- **Tests.** Not applicable.
+- **Size.** L, most of it outside the project.
 
 ## Open questions
 
