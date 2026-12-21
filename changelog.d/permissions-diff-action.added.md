@@ -8,4 +8,4 @@
   request comment from a separate `workflow_run` job that treats the
   report as untrusted data. Nothing runs unless a repository adds them. See
   [updates.md 2.4](docs/updates.md#24-in-pull-requests-to-your-configuration-github-action-optional)
-  and [security trade-off 4.14](docs/security-tradeoffs/04-identity-permissions-and-data.md#414-permission-diffs-in-pull-requests-a-report-not-a-gate).
+  and [security trade-off 4.16](docs/security-tradeoffs/04-identity-permissions-and-data.md#416-permission-diffs-in-pull-requests-a-report-not-a-gate).

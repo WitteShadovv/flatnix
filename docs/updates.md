@@ -319,7 +319,7 @@ to hide a change: read the diff of `apps.*` settings as well. Run the job
 on `pull_request` with `contents: read` and no secrets, never on
 `pull_request_target`, which would run the pull request's code with a
 write token and the repository's secrets.
-[security-tradeoffs.md 4.14](security-tradeoffs/04-identity-permissions-and-data.md#414-permission-diffs-in-pull-requests-a-report-not-a-gate)
+[security-tradeoffs.md 4.16](security-tradeoffs/04-identity-permissions-and-data.md#416-permission-diffs-in-pull-requests-a-report-not-a-gate)
 has the trade-off.
 
 **A comment on the pull request (optional).** A `pull_request` job from a

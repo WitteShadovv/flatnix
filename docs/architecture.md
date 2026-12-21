@@ -394,7 +394,7 @@ The flake checks (`nix flake check`; how to run them is in
 | seccomp | `seccomp-filters`, `seccomp-behaviour` (every filter under `bwrap`), `seccomp-sanitizers` |
 | Flathub database | `flathub-db`, `db-units`, `db-consistency` |
 | profiles and wrapper builder | `profile-schema` (the examples validate against the JSON Schema), `lib-tests` (the wrapper-builder suite: real wrappers of several apps, each profile accepted by `flatnix-run --check-profile`), `report-user-home-grants`, `app-index`, `flatpak-shim-index` |
-| module evaluation | `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-home-manager-nixos`, `eval-home-manager-standalone`, `eval-graphics-32bit`, `eval-host-userns`, `eval-landlock-kernel`, `eval-allow-userns`, `eval-broad-grants`, `eval-host-x11-tcp`, `eval-chromium-sandbox`, `eval-cli`, `eval-desktop-components`, `eval-finish-arg-type`, `eval-flatpak-shim`, `eval-spawn-modes`, `eval-spawn-portal-version`, `eval-fhs-disabled` |
+| module evaluation | `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-home-manager-nixos`, `eval-home-manager-standalone`, `eval-graphics-32bit`, `eval-host-userns`, `eval-landlock-kernel`, `eval-allow-userns`, `eval-broad-grants`, `eval-narrowing`, `eval-host-x11-tcp`, `eval-chromium-sandbox`, `eval-cli`, `eval-desktop-components`, `eval-finish-arg-type`, `eval-flatpak-shim`, `eval-spawn-modes`, `eval-spawn-portal-version`, `eval-fhs-disabled` |
 | Spawn | `spawn-units` (the Spawn tests in the launcher's `cargo test`), `spawn-report`, `spawn-host-portal-check`, `spawn-portal-conflict` |
 | Home Manager | `home-manager-standalone` and `report-home-manager-nixos` (the real Home Manager, from the checks-only flake input `home-manager`) |
 | other modules, library, template | `eval-programs-modules`, `eval-home-manager-firefox`, `eval-library-without-module`, `template-default` |
@@ -416,8 +416,9 @@ PulseAudio, X11 under Xwayland, the a11y bus), `vm-theming` and
 `vm-userns`, `vm-compat`, `vm-compat-lib-disabled`,
 `vm-compat-lib-none`, `vm-spawn`, `vm-spawn-intercept`, `vm-fhs-env`,
 `vm-fhs-libs`, `vm-steam-fhs`, `vm-background`, `vm-background-flatpak`,
-`vm-cli`, `vm-cli-grants`, `vm-home-manager-nixos` and
-`vm-home-manager-standalone`.
+`vm-cli`, `vm-cli-grants`, `vm-host-services` (cups, pcsc,
+`per-app-dev-shm`, the USB portal), `vm-xorg` (X11 on Xorg),
+`vm-home-manager-nixos` and `vm-home-manager-standalone`.
 
 The differential test is not a flake check, because it needs a real
 Flatpak. For each reference app, this command must report no
@@ -740,7 +741,13 @@ corroboration (below).
 | 4 | alias table `lib/data/aliases.json`: `{ "byPname": {...}, "byDesktopId": {...}, "byBinary": {...} }` (curated; e.g. `firefox → org.mozilla.firefox`, `element-desktop → im.riot.Riot`, `chromium-browser.desktop → org.chromium.Chromium`). Lookup order: `<pname>@<release line>`, the pname, the desktop IDs, the programs (`appid.alias_keys`) | the release line is the letters a version ends with (`153.9.0esr` → `esr`): `thunderbird@esr → org.mozilla.thunderbird_esr` tells thunderbird-esr from thunderbird, which share the pname. No derivation name contains `@` |
 | 5 | heuristic: lowercase desktop basename or bin name == lowercase last ID component; == database `command`; ∈ `desktopIndex.byBinary`; normalised `meta.homepage` == `apps.*.homepage` | never adopted (see *Heuristic matches* below). Candidates are recorded in `match.heuristicCandidates`, and the report marks the group `CHECK` |
 | 6a | unmatched, own ID: the first valid reverse-DNS ID from step 2 or 3 (≥3 elements, valid per `xdp_is_valid_app_id`) that is not a Flathub app's ID (not a database key, not in the desktop-ID index), not in a reserved bus-name namespace, not above a Flathub ID and clear of the desktop shells' bus names (see "Own IDs and the session bus" below) | strict profile. Rationale: this keeps `DBusActivatable=true` and GApplication single-instance working (the app owns `<its id>`, which `--own=<appId>.*` and the implicit own of `<appId>` allow), and the portal finds `<id>.desktop` without an alias. At launch, `flatnix-run` refuses such an ID (exit 126) while a real Flatpak with that ID is installed in a Flatpak installation (user, system, `installations.d`): it would share that app's `~/.var/app/<id>`, `$XDG_RUNTIME_DIR/app/<id>` and permission-store entries. A Flathub match (steps 2 to 4) or an explicit `appId` with the ID of an installed Flatpak shares them by design; the launch, `flatnix-run --show-permissions` and `flatnix info` then print one warning that says so ([trade-off 4.5](security-tradeoffs/04-identity-permissions-and-data.md#45-sharing-varappid-with-a-real-flatpak-of-the-same-id)) |
-| 6b | unmatched, synthesised: `org.flatnix.<sanitized pname>` | strict profile. Sanitise: replace every char outside `[A-Za-z0-9_-]` with `_`; prefix `_` if it starts with a digit or is `cli` (`org.flatnix.cli.*` holds the cli sandboxes); empty → `app`; truncate to 255 |
+| 6b | unmatched, synthesised: `org.flatnix.<sanitized pname>` | strict profile. Sanitise: replace every char outside `[A-Za-z0-9_-]` with `_`; prefix `_` if it starts with a digit or is `cli` or `run` (`org.flatnix.cli.*` holds the cli sandboxes, `org.flatnix.run.*` the runs of `flatnix run`); empty → `app`; truncate to 255 |
+
+`flatnix run` (spec `imperativeRun`, `lib/wrapPackage.nix` `wrapImperative`)
+skips steps 2 to 6b: without an explicit `appId` (`--app-id`, step 1) every
+group gets `org.flatnix.run.<sanitized pname>` and the strict profile,
+because the package comes from an arbitrary flake
+([trade-off 5.7](security-tradeoffs/05-what-stays-unsandboxed.md#57-flatnix-run-sandboxes-the-program-not-the-evaluation)).
 
 **Own IDs and the session bus (security).** The session-bus proxy lets
 every app own, and therefore talk to, `<appId>.*` and
@@ -760,8 +767,9 @@ lies below the chosen ID. So flatnix checks an own ID in five ways:
   namespaces, not app names: no app is listed. `flatnix-run` refuses a
   profile whose unverified ID (match source not `flathub`, method not
   `override`) lies in one, so an older or hand-written profile cannot do it
-  either; the only exceptions are flatnix's own `org.flatnix.<name>`
-  (synthesised) and `org.flatnix.cli.<name>` (cli) IDs.
+  either; the only exceptions are flatnix's own `org.flatnix.<name>` and
+  `org.flatnix.run.<name>` (synthesised) and `org.flatnix.cli.<name>`
+  (cli) IDs.
 * **Above a Flathub ID.** Step 6a never adopts an ID that is a dotted
   prefix of a Flathub app's ID (`io.github.user` above
   `io.github.user.App`): owning `<id>.*` would take that app's
@@ -1114,6 +1122,13 @@ reason.
   present only when on) the builder fails on each broad grant that no
   `acknowledgedBroadGrants` of the group's `apps.*` entries lists
   (security-tradeoffs.md 4.2).
+  With the opt-in `strictness = "narrowed"` (spec `strictness`, present
+  only when not `"flathub"`, or `apps.*.strictness`) a `nix-narrowed`
+  layer right after the Flathub layer revokes each broad grant that a rule
+  of `lib/data/narrowing.json` covers and adds the rule's replacements in
+  the grant's mode, when the group's programs carry the FileChooser
+  portal's client code; the `apps.*` layers come after it, so a grant
+  they add is never narrowed (security-tradeoffs.md 4.14).
 * **`[Environment]` layout filter.** Applies to layer 1 only; overrides are
   trusted. Drop a variable when its value, or any `:`-separated element of
   it, is an absolute path whose first component is `/app`, `/usr`, `/lib`,
@@ -3167,11 +3182,13 @@ the Nix options at build time), then the runtime overrides when
 override files, then the X11 policy. It runs the same function as a launch
 (`run/mod.rs` `apply_overrides`), so a broken override file fails here as
 it fails a launch, and the restrictions are reported on stderr. A profile
-with `[X-DConf]` keys prints that group too. The grants of Flatpak's
-override files that were not applied (§6.11) follow the permissions as
+with `[X-DConf]` keys prints that group too. A profile with
+`options.ephemeral` or `options.limits` gets a `# Ephemeral: ...` or
+`# Resource limits: ...` comment after the permissions. The grants of Flatpak's
+override files that were not applied (§6.11) follow as
 keyfile comments, under `# Not applied: grants in Flatpak override files
 (flatnix applies only their restrictions)`, one `#   <grant>` line each;
-the output is still a keyfile, and without such grants it is exactly
+the output is still a keyfile, and without such grants or options it is exactly
 `flatpak info --show-permissions`'s format.
 
 `flatnix-run --file-access <path>` answers like `flatpak info

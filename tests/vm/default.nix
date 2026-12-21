@@ -107,6 +107,15 @@ in
   vm-x11-policy = mk ./x11policy.nix { };
   vm-landlock = mk ./landlock.nix { };
   vm-landlock-unavailable = mk ./landlock.nix { withLandlock = false; };
+  # Per-app network control (apps.<name>.network): pasta's private
+  # namespace without the host's loopback, and without the LAN, on two VMs.
+  vm-network = mk ./network.nix { };
+
+  # Paths without other coverage (docs/roadmap-v2.md 6.14): cups, pcsc,
+  # per-app-dev-shm and the USB portal with real host services and a QEMU
+  # USB device; X11 on a real Xorg server in a display manager's session.
+  vm-host-services = mk ./hostservices.nix { };
+  vm-xorg = mk ./xorg.nix { };
 
   # org.freedesktop.portal.Flatpak Spawn: sub-sandboxes, hostile callers,
   # pass-through (docs/spawn.md 10.2). Default: flatnix's own portal (mode
@@ -133,6 +142,9 @@ in
   vm-compat = mk ./compat.nix { };
   # flatnix.lib.wrapPackage without the module: imported but disabled, and
   # not imported.
+  # `flatnix run` (security.flatnix.imperativeRun): a local flake's
+  # package built and run sandboxed with the configuration's settings.
+  vm-flatnix-run = mk ./imperative-run.nix { };
   vm-compat-lib-disabled = mk ./compat-lib.nix { withModule = true; };
   vm-compat-lib-none = mk ./compat-lib.nix { withModule = false; };
   # Launch overhead of three wrapped apps against their unwrapped programs

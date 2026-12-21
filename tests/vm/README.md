@@ -28,8 +28,11 @@ behaviour described in `docs/architecture.md`, `docs/interfaces.md` and
 | [`vm-cli`](#vm-cli) | `cli.nix` | CLI sandboxes: defaults |
 | [`vm-cli-grants`](#vm-cli-grants) | `cli.nix` | CLI sandboxes: grants |
 | [`vm-x11-policy`](#vm-x11-policy) | `x11policy.nix` | the X11 policy |
+| [`vm-xorg`](#vm-xorg) | `xorg.nix` | X11 on a real Xorg server in a display manager's session |
 | [`vm-landlock`](#vm-landlock) | `landlock.nix` | Landlock IPC scoping |
 | [`vm-landlock-unavailable`](#vm-landlock-unavailable) | `landlock.nix` | a kernel without Landlock |
+| [`vm-network`](#vm-network) | `network.nix` | `apps.<name>.network`: pasta's private namespace without the host's loopback, and without the LAN (two VMs) |
+| [`vm-host-services`](#vm-host-services) | `hostservices.nix` | cups, pcsc, `per-app-dev-shm` and the USB portal |
 | [`vm-spawn`](#vm-spawn) | `spawn.nix` | the Spawn portal, flatnix's own portal unit |
 | [`vm-spawn-intercept`](#vm-spawn-intercept) | `spawn.nix` | the same with `spawn.interceptFlatpakPortal` |
 | [`vm-zypak`](#vm-zypak) | `zypak.nix` | Chromium's own sandbox through zypak |
@@ -39,6 +42,7 @@ behaviour described in `docs/architecture.md`, `docs/interfaces.md` and
 | [`vm-userns`](#vm-userns) | `userns.nix` | `apps.<name>.allowUserNamespaces` with Firefox |
 | [`vm-compat`](#vm-compat) | `compat.nix` | `programs.firefox` and its policies, other bubblewrap wrappers |
 | [`vm-compat-lib-disabled`, `vm-compat-lib-none`](#vm-compat-lib-disabled-vm-compat-lib-none) | `compat-lib.nix` | `flatnix.lib.wrapPackage` without the module |
+| [`vm-flatnix-run`](#vm-flatnix-run) | `imperative-run.nix` | `flatnix run` of a local flake's package |
 | [`vm-bench`](#vm-bench) | `bench.nix` | launch latency and memory against unwrapped programs (`scripts/bench`), the file chooser screenshot |
 | [`vm-home-manager-nixos`](#vm-home-manager-nixos) | `home-manager.nix` | Home Manager as a NixOS module |
 | [`vm-home-manager-standalone`](#vm-home-manager-standalone) | `home-manager.nix` | standalone Home Manager, Spawn and the shim there |
@@ -965,6 +969,32 @@ and `x11`, the host's value for `flatpak` (both displays) and `deny-xo`
 (none); `FLATNIX_DEBUG=1` logs `session type: XDG_SESSION_TYPE="wayland" ->
 "x11"` for `xo`.
 
+### `vm-xorg`
+
+File: `xorg.nix`.
+
+X11 on a real Xorg server instead of Xwayland. lightdm logs alice in to an
+X11 session (Xorg `:0` with IceWM, no Wayland compositor), as nixpkgs' own
+X11 tests do. The display manager writes the cookie and exports `DISPLAY`
+and `XAUTHORITY` to the user manager; the test launches with those
+values. Preconditions: the
+server is `Xorg` (no `Xwayland` runs), it listens on the abstract socket
+`@/tmp/.X11-unix/X0`, and the host's Xauthority has one cookie for `:0`.
+The test then adds cookies for `:7` and for another host's `:0`.
+
+`x11` (`sockets=x11`) and `fb` (`wayland` + `x11`, which
+`x11 = "wayland-preferred"` turns into `fallback-x11;wayland`) get the
+session's `DISPLAY`, `XAUTHORITY=/run/flatpak/Xauthority` with exactly the
+`:0` cookie of the host file, `/tmp/.X11-unix` with only `X0`, and a
+working `xdpyinfo` without a network. `fb` gets X11 because no Wayland
+compositor runs (`FLATNIX_DEBUG=1`: `has-wayland=false allowed=true`).
+
+`deny` (`x11 = "deny"`, `sockets=x11` and the network): no `DISPLAY`, no
+`X0`, no cookie, `xdpyinfo` fails, and Landlock refuses the X server's
+abstract socket (`EPERM`) without a launcher warning. `denyoff` (the same
+with `landlock = "off"`) reaches the abstract socket, as under Flatpak, and
+the launcher warns that the withheld X server stays reachable.
+
 ### `vm-landlock`
 
 File: `landlock.nix`.
@@ -1031,6 +1061,94 @@ sockets inside work), and `apps.<n>.landlock = "require"` refuses to start
 with exit 126, as does `denynet` (`x11 = "deny"` with the network fails
 closed); a network app with a local `DISPLAY` and `denyoff` start with the
 warning.
+
+### `vm-network`
+
+File: `network.nix`, with `netcheck.py` inside the sandboxes.
+
+Per-app network control (docs/configuration.md, "Network control"). Two
+VMs on the test LAN: `server` listens on TCP 8080 on its LAN address and
+on `203.0.113.2`, a non-private address that stands in for the internet;
+`machine` runs the session, a resolver on its loopback (`dnsmasq` on
+`127.0.0.1`, which knows `inet.test` and `lan.test`) and the session's
+host listener (TCP on `127.0.0.1` and an abstract socket).
+
+- `net` (the default, `landlock = "off"`): reaches the host listener, its
+  abstract socket, the LAN and the internet address; its dry run has no
+  pasta and no `--block-fd`.
+- `nolo` (`network = "no-loopback"`, `landlock = "off"`): the host listener
+  and its abstract socket give `ECONNREFUSED` (only the netns keeps them
+  out); the LAN and the internet address work, `inet.test` resolves
+  through the loopback resolver; a port it listens on is not reachable
+  from the host (`ss` shows no host socket on it) nor from `server`.
+- `nolo` and `nolan`: a listener on all addresses of `machine` is not
+  reached through `machine`'s own addresses (`EACCES` from a rule, or
+  `ECONNREFUSED` for the address pasta copied into the namespace); the
+  app cannot delete the `no-lan` rule for `10/8` or add a rule of its own
+  (`EPERM` for both).
+- `nolan` (`network = "no-lan"`): as `nolo`, and the LAN address,
+  `lan.test`, `169.254.1.1`, `10.0.2.2`, `fd12::1` and `fec0::1` give
+  `EACCES`, as does port 80 on the two resolver addresses (the DNS
+  exemption is port 53 only); its dry run scopes abstract sockets with
+  Landlock.
+- `nonet` (`network = "no-lan"` without `shared=network`): no pasta;
+  nothing outside its namespace is reachable.
+- The dry runs of `nolo` and `nolan` show pasta with
+  `--map-host-loopback none` and `none` for `--tcp-ports`, `--udp-ports`,
+  `--tcp-ns` and `--udp-ns`; their profiles carry `tools.pasta`.
+- No `pasta` process is left once the apps have exited.
+
+### `vm-host-services`
+
+File: `hostservices.nix`.
+
+Forwarding paths that need a host service or a device, each with a granted
+app and `plain` (`ipc` and `wayland` only) as the control. The session is
+the one of `vm-sandbox` (headless sway, portals).
+
+- cups: CUPS with a queue whose device is not there; the test disables the
+  queue, so jobs wait in the spool. An app with `sockets=cups` sees the
+  host's socket at `/var/run/cups/cups.sock` (`lpstat -H`), and `lp` from
+  inside queues a job that the host lists for alice, with the app's data
+  in the spool. The dry run binds `/var/run/cups/cups.sock`, or the path in
+  `CUPS_SERVER` when that names a socket path (a link to the same socket;
+  `lp` works through it); `CUPS_SERVER=localhost:631` falls back to the
+  default. `plain` has no CUPS socket, its `lp` fails and nothing reaches
+  the spool.
+- pcsc: pcscd (the build without polkit: the test's `runuser` sessions are
+  no logind sessions) with vsmartcard's virtual reader. An app with
+  `sockets=pcsc` gets the socket at `/run/pcscd/pcscd.comm`
+  (`PCSCLITE_CSOCK_NAME`) and `pcsc_scan -r` lists `Virtual PCD`, as on
+  the host. `plain` has no socket and lists no reader, also when it names
+  the host path itself.
+- `per-app-dev-shm`: two instances of an app with
+  `--allow=per-app-dev-shm` share `/dev/shm` both ways (the first writes a
+  file and waits until the second has read it and answered). On the host it
+  is `$XDG_RUNTIME_DIR/.flatpak/<app>/dev-shm` ->
+  `/dev/shm/flatpak-<app>-XXXXXX` (alice, 0700, with Flatpak's
+  `.flatpak-tmpdir`). A second app with the same grant gets a directory of
+  its own and does not see the file, nor does `plain` or the host's
+  `/dev/shm`. The first instance keeps running through these checks, and
+  a launch of another app past the 3 s grace on the per-app lock file
+  leaves its directory and link alone. After the last instance exits, the
+  next launch (3 s after
+  the per-app lock file was made, as Flatpak's garbage collection does)
+  removes the directory and the link.
+- USB portal: a QEMU `usb-serial` device (vendor 0403, on an xHCI bus of
+  its own) next to the test VM's `usb-tablet` (0627:0001) and the root
+  hubs; udev names their vendors. xdg-desktop-portal exports the USB
+  interface only when a backend implements it (GNOME's and KDE's do, the
+  gtk one does not), so the test adds a stand-in backend that answers
+  every call with an empty reply: enumeration happens in the frontend,
+  and the backend is asked only when an app acquires a device.
+  The portal's `EnumerateDevices` answers from the `[USB Devices]` group of
+  the caller's `/.flatpak-info`: `--usb=vnd:0403` lists exactly the serial
+  device, `--usb=vnd:0627+dev:0001` exactly the tablet, `--usb=all` with
+  `--nousb=vnd:0403` everything but the serial device, and an app without
+  a list nothing. `--device=usb` binds `/dev/bus/usb` (which `plain` and the
+  list-only apps do not get) and does not change what the portal lists:
+  the portal does not read `devices=`. The portal's device acquisition
+  (`AcquireDevices`, which asks the user) is not tested.
 
 ### `vm-spawn`
 
@@ -1372,6 +1490,30 @@ exactly its app ID. The host closures come from `nix-store` (there is no
 `/etc/flatnix/host.json`), there is no Spawn portal and no `flatpak` shim,
 and only the disabled module warns about what it leaves out.
 
+### `vm-flatnix-run`
+
+File: `imperative-run.nix` (package: `imperative-app.nix`).
+
+`flatnix run` with `imperativeRun.enable` and `x11 = "deny"`. A local
+flake (the system's nixpkgs as its input) holds a package that ships a
+Flathub app's desktop ID and program name. The test user runs it through
+`flatnix run`, which evaluates the store path of `/etc/flatnix/wrap.nix` and builds the
+wrapper in the VM without network (the wrapper's inputs are in the store).
+`--print-wrapper` prints the program without running it; the manifest has
+one sandboxed group with the ID `org.flatnix.run.flatnix-vmtest-imperative`
+(synthesized, not the claimed Flathub ID), the strict context and
+`options.x11 = "deny"`. Run, the program gets its arguments after `--`,
+sees `/.flatpak-info` with that ID, the host's live instance directory has
+the same info, and the home directory's files are hidden.
+`--app-id org.gnome.Calculator` gives that ID and the Flathub entry
+(`override`, source `flathub`). Every run happens with nixpkgs overlays
+and a `config.nix` planted in the test user's `~/.config/nixpkgs`, and
+with `NIXPKGS_CONFIG` and a `nixpkgs-overlays` entry in `NIX_PATH`, each
+replacing `bubblewrap` and `xdg-dbus-proxy`: the profile still names the
+configuration's tools. The evaluation is pure: a package that throws when
+it sees an environment variable builds, and one that reads
+`~/secret.txt` fails with Nix's pure-evaluation error.
+
 ### `vm-bench`
 
 File: `bench.nix` (helper: `benchprobe.py`).
@@ -1686,12 +1828,13 @@ session bus and the security-context Wayland socket.
 No VM test exercises:
 
 - the setuid-`bwrap` path (the module refuses a setuid `bwrap`);
-- X11 on a real Xorg server (X11 is tested under Xwayland), and remote X11
-  displays (`vm-landlock` covers a local TCP X display);
+- remote X11 displays (`vm-landlock` covers a local TCP X display,
+  `vm-xorg` a real Xorg server);
 - PulseAudio itself (sound is tested with PipeWire's pulse server);
-- pcsc, cups and `per-app-dev-shm`;
-- the USB portal (what `--usb`, `--nousb` and `--device=usb` let it
-  enumerate);
+- the USB portal's device acquisition (`AcquireDevices` and its dialog;
+  `vm-host-services` covers what it enumerates), and real printers and
+  card readers (`vm-host-services` uses a spool queue and a virtual
+  reader);
 - eavesdropping match rules (dbus-broker has none; the proxy filters every
   inbound message, and `BecomeMonitor` is tested);
 - real GPU hardware and a hardware Mesa driver (`vm-gpu` renders with

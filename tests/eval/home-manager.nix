@@ -95,6 +95,14 @@ let
       "error"
     ]
     [
+      [ "strictness" ]
+      "narrowed"
+    ]
+    [
+      [ "permissionOrigins" ]
+      true
+    ]
+    [
       [ "databaseMaxAgeDays" ]
       30
     ]

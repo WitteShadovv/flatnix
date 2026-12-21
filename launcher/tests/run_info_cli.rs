@@ -761,3 +761,46 @@ fn same_id_as_an_installed_flatpak_is_reported() {
         assert!(stderr(&o).contains("Flatpak installed in"), "{}", stderr(&o));
     }
 }
+
+/// `--show-permissions` names an ephemeral data directory and resource
+/// limits after the keyfile, as keyfile comments (the output stays a
+/// keyfile); a profile without them prints nothing of the kind.
+#[test]
+fn show_permissions_names_ephemeral_and_limits() {
+    let e = Env::new("show-eph");
+    let o = e.show();
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        !stdout(&o).contains("Ephemeral") && !stdout(&o).contains("limits"),
+        "{}",
+        stdout(&o)
+    );
+    e.profile(|v| {
+        v["options"]["ephemeral"] = serde_json::json!(true);
+        v["options"]["systemdScope"] = serde_json::json!(true);
+        v["options"]["limits"] =
+            serde_json::json!({ "memoryMax": 2u64 << 30, "cpuQuota": 150, "ioWeight": 20, "tasksMax": 512 });
+    });
+    let o = e.show();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert!(
+        out.contains(&format!(
+            "\n# Ephemeral: ~/.var/app/{} is a fresh, memory-backed directory for each launch, deleted when the app exits\n",
+            APP
+        )),
+        "{}",
+        out
+    );
+    assert!(
+        out.contains("\n# Resource limits: memoryMax=2G cpuQuota=150% ioWeight=20 tasksMax=512\n"),
+        "{}",
+        out
+    );
+    for l in out
+        .lines()
+        .filter(|l| l.contains("Ephemeral") || l.contains("Resource limits"))
+    {
+        assert!(l.starts_with('#'), "not a comment: {}", l);
+    }
+}

@@ -503,7 +503,8 @@ subcommand, and Flatpak-directory compatibility.
 
 ## 6. Further ideas (batch 2)
 
-This section collects design notes for features that are not implemented.
+This section collects design notes for features that are not implemented,
+and (6.17) the follow-ups of the first batch.
 None changes a default as proposed: each is opt-in, or only adds
 information to the report or a separate command. Options that would
 change a default later are listed as decisions. The established defaults stay as
@@ -533,6 +534,38 @@ engine.
 
 ### 6.1 Narrowing Flathub's broad grants (`strictness = "narrowed"`)
 
+- **Status.** Built, opt-in, with grant rules only
+  ([security-tradeoffs.md 4.14](security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed),
+  [Narrowing by rule](configuration.md#narrowing-by-rule-strictness--narrowed)).
+  `security.flatnix.strictness` and `apps.<name>.strictness` take
+  `"flathub"` (the default) and `"narrowed"`. `lib/data/narrowing.json`
+  narrows `home`, `host` and `host-root` to `xdg-documents` and
+  `xdg-download` in the grant's own mode, plus the FileChooser portal, and
+  names `host-os` and the `xdg-config`, `xdg-data` and `~/.local` family
+  as kept, each with its reason. The signal is the FileChooser portal's
+  interface name in the app's programs or the libraries and plugins they
+  load (`ExecScanner.file_chooser_portal`, the search the X11 policy uses).
+  The table holds no per-app exceptions. User and acknowledged grants are
+  never narrowed, a replacement never lowers a grant the entry already
+  has, `broadGrantsCheck` treats a narrowed grant as resolved, and the
+  report says `NOTE: narrowed: <grant> -> <replacement>, FileChooser
+  portal` or `NOTE: not narrowed: <grant> (<reason>)`. Tests: the
+  `Narrowing` and `FileChooserPortalDetection` unit tests, `lib-tests`
+  `narrowing` (GNOME Text Editor, GTK 4 as the evidence), `eval-narrowing`
+  (the default leaves every spec unchanged). The app matrix runs with the
+  rules through `scripts/app-matrix --strictness narrowed`
+  (`appMatrixNarrowed`); CI does not run that mode.
+- **What remains.** The signal misses apps that load their toolkit only
+  through GObject introspection (Python and JavaScript GTK apps keep their
+  grant; following the typelibs they load would find it). A full matrix
+  run under `"narrowed"` compared with the
+  default run, whose result decides whether the rules stay as they are
+  and whether rules for `host-os` and the `xdg-config` family are worth
+  having; a VM test in which a narrowed app opens a file through the
+  FileChooser portal (it depends on the portal end-to-end tests in
+  `TODO.md`); whether `"narrowed"` becomes a default later. The design
+  notes below are the original proposal; where they differ, the status
+  above is what was built.
 - **Problem.** About a quarter of the apps in the Flathub database have a
   broad filesystem grant: `home`, `host`, `host-os`, `host-root`, or the
   whole `xdg-config`, `xdg-data` or `~/.local`
@@ -734,6 +767,49 @@ engine.
 
 ### 6.4 Per-app network control
 
+**Status: first version built** (`apps.<name>.network`;
+[configuration.md, "Network control"](configuration.md#network-control),
+[security-tradeoffs.md 6.5](security-tradeoffs/06-host-exposure.md#65-network-control-a-private-namespace-through-pasta)).
+What exists:
+
+- `network = "no-loopback"`: with the network, a private namespace that
+  `pasta` connects (decision: `pasta`, from nixpkgs), always with
+  `--map-host-loopback none` and `-t none -u none -T none -U none`, which
+  a unit test checks as an invariant. DNS to two link-local and
+  unique-local addresses is forwarded to the host's first resolver, also
+  on the host's loopback.
+- `network = "no-lan"`: in addition, policy-routing rules (not nftables)
+  that refuse private, shared-address, link-local, unique-local and
+  multicast destinations with `EACCES`, written by a helper in the
+  namespace's owning user namespace before the app starts. Policy
+  routing needs no nftables module in the namespace and no extra tool.
+  Both modes also refuse the host's own addresses at launch (pasta would
+  deliver them over the host's loopback, past its inbound firewall).
+- bwrap waits on `--block-fd` until pasta and the rules are in place; a
+  failure, or a launcher that dies during the set-up, kills the sandbox
+  before the app runs.
+- Spawn sub-sandboxes of such an app get no network (they cannot join its
+  namespace); relaunches get their own namespace. Landlock is decided for
+  the private namespace as for an app without the host network (the
+  abstract-socket scope applies), and the TCP X display warning is not
+  given (a TCP X server on all addresses is out of reach through the
+  host's addresses known at launch, not through ones added later).
+- Tests: unit tests (pasta's arguments, the rule messages, the rules in a
+  real namespace, the option in the profile and the builder),
+  `eval-option-plumbing`, and `vm-network` (two VMs: the host's loopback
+  listener and abstract socket refused, LAN reachable or `EACCES`, an
+  internet-like address and DNS through a loopback resolver, no inbound
+  port, no pasta left after the app).
+
+What remains of the design below: `"none"` as a value (today
+`--unshare=network` in `permissions`), name allowlists with a resolver
+and nftables sets, `dnsLog`, `forward` for loopback login callbacks,
+`lan = "only"`, routing through a SOCKS proxy, Tor or WireGuard, and the
+same base for the CLI sandboxes' `network = "isolated"`. Tor and VPN
+routing would come as a documented recipe first. The original design
+follows.
+
+
 - **Problem.** An app has the host's network or none, as under Flatpak.
   With the network it shares the host's network namespace: it reaches
   services on the host's loopback, the LAN, and every abstract Unix
@@ -792,6 +868,35 @@ engine.
 
 ### 6.5 Sandboxing imperative runs (`flatnix run`)
 
+- **Status.** Built, behind `security.flatnix.imperativeRun.enable`
+  (default `false`):
+  `flatnix run [--app-id ID] [--print-wrapper] <installable> [-- args]`
+  ([configuration.md](configuration.md#running-a-package-imperatively),
+  [trade-off 5.7](security-tradeoffs/05-what-stays-unsandboxed.md#57-flatnix-run-sandboxes-the-program-not-the-evaluation)).
+  The modules install `/etc/flatnix/wrap.nix` (standalone Home Manager:
+  `$XDG_DATA_HOME/flatnix/wrap.nix`), which applies
+  `lib/imperative-run.nix` to the configuration's store paths (including
+  the sandbox's tools) and global settings, and name its store path in the
+  command's configuration. The command evaluates the flake output and
+  applies the file to it in pure mode as `nix run` does
+  (values as JSON data in a fixed expression; no `--impure`, so the flake's code reads no
+  environment variables and no file by its absolute path, and nixpkgs
+  overlays in the home directory do not reach the builder; a flake input
+  can still name the user's files, as with `nix run`), builds the wrapper of
+  `lib.wrapImperative` and runs the program only if the wrapper sandboxes
+  it. Runs get the strict profile
+  and the app ID `org.flatnix.run.<pname>` (no Flathub match, alias or own
+  ID from the package, no `apps` entries, every program wrapped);
+  `--app-id` is an override with the Flathub entry's permissions. Tests:
+  `vm-flatnix-run`, `eval-imperative-run`, `ImperativeRun` in
+  `lib/tests/test_mkprofile.py`, `launcher/tests/flatnix_run_cli.rs`.
+  Decisions taken: Flathub matching only with an explicit `--app-id`; no
+  shell integration (the configuration guide shows an optional alias and
+  its bypass); the `wrap` helper of `TODO.md` stays a separate item.
+  What remains: `nix shell` and `nix-shell -p`, flake `apps` outputs,
+  raw store paths and Nix files as installables, `apps.<name>` entries
+  for a run named with `--app-id`, a GC root for the wrapper, and the
+  `programs.flatnix.shellShim` below if the alias proves too weak.
 - **Problem.** `nix run`, `nix shell` and `nix profile install` bypass
   flatnix ([5.5](security-tradeoffs/05-what-stays-unsandboxed.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)).
   Trying an app means running it unsandboxed.
@@ -801,7 +906,7 @@ engine.
   file (for example `/etc/flatnix/wrap.nix`) that holds the system's
   `wrapPackage` with its settings, so the command does not need to know
   the configuration; it calls
-  `nix build --impure --expr` with that function and the installable. An
+  `nix build` with that function and the installable. An
   optional shell integration (`programs.flatnix.shellShim`) defines
   `nix run`, `nix shell` and `nix-shell -p` wrappers for interactive shells
   that route a package with GUI signals (a desktop entry, the same signals
@@ -812,8 +917,9 @@ engine.
   profile with a synthesised ID by default; it uses a Flathub entry only
   when the user names it with `--app-id`.
 - **Default.** The command is installed with `security.flatnix.enable`;
-  the shell integration is off; runs get the strict profile unless
-  `--app-id` names a Flathub entry.
+  `flatnix run` is off until `imperativeRun.enable` is set; the shell
+  integration is off; runs get the strict
+  profile unless `--app-id` names a Flathub entry.
 - **Security trade-offs.** Evaluating a flake runs its Nix code, as
   `nix run` does, and flatnix does not sandbox evaluation. The shell
   integration is a convenience, not a boundary: `command nix run`,
@@ -1027,6 +1133,26 @@ engine.
 
 ### 6.11 Permissions viewer that writes Nix
 
+- **Built (command line).** `flatnix permissions <appId>` lists an app's
+  effective permissions as finish-args, each with the layer it comes
+  from (Flathub entry, strict or empty base, curated overrides, generated
+  layers such as the X11 policy, `apps.<name>` entries, an override file
+  read at launch), and the grants an override file takes away at launch.
+  `--nix` prints the `apps.<name>.permissions` list: the current entries
+  and, commented out, the finish-arg that revokes each other grant. It
+  only prints. The sources come from `match.layerGrants`, which the
+  builder writes into each profile only with
+  `security.flatnix.permissionOrigins = true` (off by default; without
+  it, only apps with a single layer have a known source). See
+  [configuration.md](configuration.md#where-a-permission-comes-from) and
+  [security-tradeoffs.md 4.15](security-tradeoffs/04-identity-permissions-and-data.md#415-the-permissions-viewer-prints-nix-it-changes-nothing).
+- **Remaining.** The interactive terminal UI over every app of the
+  indexes and a GUI (design only); writing runtime override files
+  (not built: it would have to refuse host-escape grants and run outside
+  every sandbox); sources for CLI sandboxes (their builder does not
+  record layers yet); a VM test that applies a printed snippet,
+  rebuilds and compares `--show-permissions` before and after (the unit
+  test `snippet_applies` checks this on the merged context).
 - **Problem.** Flatseal cannot list flatnix apps, and its grants are
   ignored ([Interoperating with Flatpak tooling](#interoperating-with-flatpak-tooling)).
   Reading `--show-permissions` output is not a substitute for a view of
@@ -1096,7 +1222,7 @@ engine.
   commit before it posts, the documentation
   ([updates.md 2.4](updates.md#24-in-pull-requests-to-your-configuration-github-action-optional)),
   the trade-off
-  ([4.14](security-tradeoffs/04-identity-permissions-and-data.md#414-permission-diffs-in-pull-requests-a-report-not-a-gate)),
+  ([4.16](security-tradeoffs/04-identity-permissions-and-data.md#416-permission-diffs-in-pull-requests-a-report-not-a-gate)),
   unit tests of the action's scripts with a stub `nix` and `gh`, and a
   workflow that runs the action on a two-commit fixture repository. The
   action lives in this repository, so a user pins one commit for flatnix
@@ -1143,8 +1269,8 @@ engine.
   - pcsc: `pcscd` with a virtual reader; the granted app lists the
     reader, an ungranted one cannot connect;
   - `per-app-dev-shm`: two instances of one app share `/dev/shm`, another
-    app and the host do not see it, and it is removed with the last
-    instance;
+    app and the host do not see it, it is kept while an instance runs,
+    and it is removed with the last instance;
   - real Xorg: a VM with an Xorg session instead of Xwayland; X11 apps,
     Xauthority filtering, and the abstract socket with and without
     Landlock;
@@ -1156,6 +1282,20 @@ engine.
 - **Decisions.** None beyond the CI time each test adds.
 - **Tests.** The point of the item.
 - **Size.** S each, M together.
+- **Status.** Built as two VM tests
+  ([`tests/vm/README.md`](../tests/vm/README.md)). `vm-host-services`
+  covers cups (a spool queue on a missing device), pcsc (vsmartcard's
+  virtual reader), `per-app-dev-shm` and the USB portal (a QEMU
+  `usb-serial` device). `vm-xorg` runs an Xorg session under lightdm and
+  checks X11 apps, the Xauthority filter and the abstract socket with and
+  without Landlock. Both run in existing CI groups (`spawn-cli` and
+  `display`). Two findings changed the design: the portal decides what it
+  enumerates from the `--usb`/`--nousb` lists alone, and `--device=usb`
+  only binds `/dev/bus/usb`, so the test checks the two separately; and
+  per-app `/dev/shm` is removed by the next launch after the last
+  instance, as in Flatpak, not when that instance exits. What remains:
+  the USB portal's device acquisition (`AcquireDevices` and its dialog),
+  real printers and card readers, and remote X11 displays.
 
 ### 6.15 Fuzzing the remaining parsers
 
@@ -1183,6 +1323,20 @@ engine.
 - **Tests.** The targets' properties, replayed over their seeds in
   `just unit-launcher`.
 - **Size.** S per target, M together.
+- **Status.** Built: the targets `x11`, `x11_tcp`, `pulse_server`,
+  `qt_plugin`, `qt_conf` and `permdiff`; property tests on seeded random
+  mutations for mkprofile's ELF and metainfo readers and the MIME
+  rewriter (`PackageReaderProperties` in
+  `lib/tests/test_mkprofile.py`); and a short run of every target in each
+  pull request that changes the launcher (8 seconds each, from the seeds
+  and the corpus the weekly run caches; not a required check). The Python
+  side uses property tests with the standard library instead of Atheris,
+  so it needs no new dependency and runs with the other unit tests.
+  `db/gvariant.py` already had mutation tests against GLib
+  (`db/tests/test_units.py`). The targets found four bugs, each fixed
+  with a regression test ([`launcher/fuzz/README.md`](../launcher/fuzz/README.md)).
+  Remaining: targets for the proxy log parser of 6.2 and the GVDB reader
+  of 6.6, which are not merged yet.
 
 ### 6.16 An outside security audit
 
@@ -1212,6 +1366,52 @@ engine.
   report is published in full.
 - **Tests.** Not applicable.
 - **Size.** L, most of it outside the project.
+- **State.** Built: [security-audit-scope.md](security-audit-scope.md)
+  collects the threat model, the scope and what is out of it, the entry
+  points of untrusted input, how to build and run the tests, the test and
+  fuzzing coverage, the known weaknesses, and how findings and the report
+  are handled. Remaining: a tagged release to audit (until then a
+  recorded commit of `main`), funding, the choice of auditor, and the
+  audit itself.
+
+### 6.17 Follow-ups of the first batch
+
+Small gaps left by ephemeral runs and resource limits, `flatnix doctor`,
+the `vm-electron` restart subtest and the app matrix's expected verdicts.
+
+- **Built.**
+  - Host theming in an ephemeral run mounts the host's toolkit
+    configuration over the run's own `config` directory and no longer
+    resolves the real `~/.var/app/<appId>/config` on the host
+    (`run_refusals_cli` `ephemeral_host_theming_ignores_the_real_data_directory`).
+  - The build report has a `NOTE` line for `apps.<name>.ephemeral` and
+    `apps.<name>.limits`, and `flatnix-run --show-permissions` ends with
+    `# Ephemeral:` and `# Resource limits:` comments (the output stays a
+    keyfile).
+  - `flatnix doctor` reads the report's `spawn.yielded` (the read-only
+    option `security.flatnix.spawn.yielded`, set by the NixOS module)
+    instead of matching the text of the `Spawn:` line.
+  - `vm-electron` fails when the window of the app restarted after
+    SIGKILL never appears. The wait for the killed instance's window to
+    go makes the restarted window appear reliably.
+  - The scheduled weekly app-matrix run compares with
+    `tests/apps/expected.json` too. The entries of the Epic Games
+    Launcher and Thunderbird ESR are WARN now, as the weekly run of
+    2026-12-20 showed.
+- **Default.** Unchanged. Nothing new is on: the report and
+  `--show-permissions` lines appear only for apps that set the options.
+- **Security trade-offs.** None. The theming change removes a case where
+  an ephemeral run looked at the real data directory.
+- **What remains.** ONLYOFFICE still fails in the weekly run at a later
+  step: its Qt connects only through xcb, and `wayland-preferred` gives it
+  no X11. Zoom exits before a window after two segfaults. ProtonUp-Qt
+  now gets its Flathub ID but fails at launch with status 127: its
+  `bin/protonup-qt` script cannot find `bin/.protonup-qt-wrapped`, which
+  looks like a fault in how flatnix wraps the package; not investigated
+  yet. All three are recorded with notes in `expected.json` and
+  [app-matrix-results.md](app-matrix-results.md#the-failures). PPSSPP and
+  OrcaSlicer do better than recorded; their entries are left to the
+  changes that fixed them.
 
 ## Open questions
 

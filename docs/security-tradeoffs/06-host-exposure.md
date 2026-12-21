@@ -29,7 +29,13 @@ the fields of each entry.
   are followed only into the store or your theme directories, and nothing
   in `$XDG_RUNTIME_DIR` is mounted. An app that can write these locations
   (a `home` or `xdg-config` grant) can already change what your
-  unsandboxed GTK and Qt apps load.
+  unsandboxed GTK and Qt apps load. The theming mounts go below the
+  resolved path of the app's own `~/.var/app/<appId>/config`, which the
+  app can write: an app that replaces it with a link moves these
+  read-only mounts to another place inside its own sandbox. That shows it
+  nothing more: the content is the same theme configuration, and missing
+  directories are created only inside the app's own data directory. An
+  ephemeral run does not look at the real `~/.var/app/<appId>` at all.
 - **Default.** On.
 - **Who is affected.** Every app. The report lists the apps with host
   theming on and off.
@@ -166,3 +172,133 @@ the fields of each entry.
   a document (`XDP:document-portal/document-portal.c`
   `app_has_file_access`). The shim's answer: `launcher/tests/shim_cli.rs`.
   Open item in [`TODO.md`](../../TODO.md): "Document portal file access".
+
+## 6.5 Network control: a private namespace through pasta
+
+- **What.** With `apps.<name>.network = "no-loopback"` or `"no-lan"`, an
+  app that has the network (`--share=network`) no longer shares the host's
+  network namespace. bubblewrap gives it its own, and
+  [pasta](https://passt.top/) (passt) connects that namespace to the
+  outside through ordinary sockets of the host. The launcher starts pasta
+  with the host's loopback unmapped (`--map-host-loopback none`) and
+  without port forwarding in either direction (`-t none -u none -T none
+  -U none`), so the app reaches neither services on `127.0.0.1` and `::1`
+  of the host nor the host's abstract Unix sockets, and nothing outside
+  can connect to a port the app listens on. DNS queries to the two
+  addresses in the sandbox's `/etc/resolv.conf` (port 53 only) go to the
+  host's first resolver, also when that resolver listens on the host's
+  loopback. Both modes add policy-routing rules in the namespace that
+  refuse every address the host's interfaces have at launch with
+  `EACCES` (see Risk). `"no-lan"` adds rules that
+  refuse private (`10/8`, `172.16/12`, `192.168/16`), shared-address
+  (`100.64/10`), link-local (`169.254/16`, `fe80::/10`), unique-local
+  (`fc00::/7`), site-local (`fec0::/10`) and multicast destinations with
+  `EACCES`, before any route is looked up. Off by default: every app keeps
+  the host's namespace, as under Flatpak.
+- **Why.** Under Flatpak an app has the host's network or none. With the
+  host's network it can talk to every local service that trusts
+  connections from the loopback (databases, development servers,
+  printer and admin interfaces, other apps' local APIs, an X server on
+  TCP), and to every device on the LAN. Abstract Unix sockets belong to
+  the network namespace, so a private namespace also closes them on
+  kernels without Landlock's abstract-socket scope
+  ([1.2](01-kernel-surface.md#12-landlock-ipc-scoping-is-best-effort)).
+- **Risk.**
+  - DNS stays open: the app can send any query to the host's resolver,
+    and through it reach whatever names that resolver answers, LAN names
+    included (it cannot connect to a LAN address under `"no-lan"`). A
+    resolver on the host's loopback (systemd-resolved, dnsmasq, a local
+    cache) is reachable on port 53 only; under `"no-lan"` the exemption
+    for the two resolver addresses covers port 53 over UDP and TCP only.
+    With systemd-resolved the app can also use its Varlink socket, as
+    under Flatpak. The host's `search`, `domain` and `options` lines are
+    copied into the sandbox's `/etc/resolv.conf`.
+  - pasta connects from the host. A connection from the app to an address
+    of the host that is not in the namespace is therefore delivered to
+    the host over its loopback interface, where firewalls usually accept
+    everything: the host's inbound firewall does not apply. A service
+    that listens on all addresses (`0.0.0.0`, `::`), firewalled from the
+    LAN, would be reachable through any such address (a second
+    interface, a container or VM bridge, a VPN, a public address). Both
+    modes therefore refuse every address the host's interfaces have when
+    the app starts. The address pasta copies into the namespace names the
+    namespace itself, not the host. An address the host gets later (a new
+    IPv6 temporary address after rotation, a VPN that comes up, a new
+    DHCP lease) is not covered until the app is restarted. A long-running
+    app can learn such an address, for example from a service on the
+    internet that echoes the source address of its connections, and reach
+    the host's wildcard services through it. Bind such services to the
+    addresses that need them, or restart the app after the host's
+    addresses change.
+  - The option restricts only the app's own sockets. Host services the
+    app is allowed to use still reach the LAN and the host's loopback on
+    its behalf: systemd-resolved's Varlink socket and gssproxy when the
+    app has them, and D-Bus names it may talk to, such as GVfs
+    (`org.gtk.vfs.*`, which mounts `smb://` and `http://` shares), Avahi
+    and printing (CUPS). PipeWire or PulseAudio network modules on the
+    host stream wherever they are configured to. Deny those names and
+    sockets as well where they matter.
+  - `"no-lan"` is a list of address ranges. A LAN that uses public
+    addresses, IPv6 global addresses of the local network, or a NAT64
+    gateway that maps into the LAN is not covered. Name allowlists, VPN
+    and Tor routing are not part of this version.
+  - pasta runs outside the sandbox as your user, one process per
+    instance, in the app's systemd scope when `systemdScope` is on. It
+    exits about a second after the sandbox; a pid reused within that
+    second keeps it until its next check, connected to nothing. It
+    handles the app's traffic,
+    so a flaw in it is reachable from the app; pasta isolates itself
+    (its own namespaces, seccomp, no capabilities) to limit that. It
+    costs some memory per instance and some throughput.
+  - The rules and pasta are set up after bubblewrap has made the
+    namespace and before the app starts (bwrap `--block-fd`). If a step
+    fails, the launcher kills the sandbox before it lets bubblewrap go
+    on, so the app never runs; an app is never started on the host's
+    network or without its rules. A guard process kills the sandbox as
+    well if the launcher itself dies during the set-up. The rules are
+    written by a short-lived helper that joins the namespace's owning
+    user namespace; the app holds no capability there and cannot change
+    them. Both modes need policy routing in the kernel
+    (`CONFIG_IP_MULTIPLE_TABLES`), which common distribution kernels and
+    NixOS's have. A kernel with IPv6 but without
+    `CONFIG_IPV6_MULTIPLE_TABLES` takes no IPv6 rules: pasta then leaves
+    IPv6 unconnected (`--ipv4-only`) and the app has IPv4 only.
+  - Spawn sub-sandboxes of the app (`flatpak-spawn --sandbox`, zypak's
+    renderer and utility processes) get no network: they cannot join the
+    app's namespace, and the host's would undo the setting. Chromium's
+    and Electron's children already ask for none. A relaunch through
+    Spawn (`spawn = "all"`) gets its own private namespace, as a new
+    launch would.
+  - What breaks: LAN discovery (mDNS, SSDP, printers, casting) under
+    either mode; logins that redirect to a port the app listens on at
+    `127.0.0.1` (the browser outside cannot reach it); X11 or PulseAudio
+    servers on TCP; anything on the host that the app is meant to reach
+    over the loopback (a local proxy, a local language model server).
+- **Default.** Off (`null`): the host's network namespace, as in Flatpak.
+- **Who is affected.** Only apps with the option set and the network
+  granted. An app without the network is unchanged (its namespace has
+  only a loopback); the option takes effect if a runtime override later
+  grants the network. CLI sandboxes do not have the option.
+- **How to decide.** Use `"no-loopback"` for apps that need the internet
+  but no local services: browsers you do not develop with, chat clients,
+  media players that stream. Use `"no-lan"` for apps that should not see
+  your local network at all: untrusted or proprietary clients, apps that
+  scan the network. Keep the default for apps that cast, print through
+  the network, discover devices, sync with a local server, or log in
+  through a loopback redirect.
+- **Recommended.** The default for most apps; `"no-lan"` for the apps you
+  trust least that need only the internet.
+- **Evidence.** [Network control](../configuration.md#network-control).
+  Code: `launcher/src/run/netns.rs` (a unit test checks pasta's arguments
+  as an invariant; another adds the rules in a real namespace and checks
+  that private destinations, a host address and a resolver address on a
+  port other than 53 get `EACCES`; others check that a failed set-up or
+  a launcher that dies during it never lets the sandbox run, and that
+  IPv6 without rules is never connected). Check: `vm-network` (two VMs:
+  the host's loopback listener and abstract socket are refused, a
+  wildcard listener of the host is not reached through the host's
+  addresses, the LAN works under `"no-loopback"` and gives `EACCES` under
+  `"no-lan"`, as do IPv6 unique-local and site-local addresses, an
+  internet-like address and DNS through a loopback resolver work, the
+  app cannot delete or add routing rules, no port of the app is reachable
+  from the host, no pasta outlives its sandbox).

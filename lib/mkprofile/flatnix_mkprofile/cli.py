@@ -487,6 +487,7 @@ GROUP_KEYS = (
     "escapeGrantsDropped",
     "escapeTrayNamesKept",
     "broadGrants",
+    "narrowing",
     "hostGrants",
     "provenance",
     "sourceProvenance",
@@ -510,6 +511,8 @@ GROUP_KEYS = (
     "landlock",
     "ioUring",
     "dynamicLauncher",
+    "ephemeral",
+    "limits",
     "layers",
     "launcher",
     "launcherDefault",
@@ -912,6 +915,41 @@ def broad_grant_notes(grants):
     return out
 
 
+# why strictness = "narrowed" kept a broad grant (wrap.Plan.apply_narrowing)
+NARROWING_KEPT = {
+    "acknowledged": "apps.<name>.acknowledgedBroadGrants lists it",
+    "no-rule": "no rule in lib/data/narrowing.json",
+    "no-portal-signal": "no FileChooser portal client code found in its programs",
+    "no-portal-signal-incomplete": "no FileChooser portal client code found in its programs;"
+    " the search was cut short",
+    "granted-again": "apps.<name>.permissions grants it again",
+    "revoked": "apps.<name>.permissions revokes it",
+}
+
+
+def narrowing_notes(n):
+    """The NOTEs of strictness = "narrowed" (docs/security-tradeoffs.md
+    4.14): each grant it narrowed, with its replacement, and each broad
+    grant it kept, with the reason."""
+    out = []
+    for x in (n or {}).get("narrowed") or []:
+        out.append(
+            "NOTE: narrowed: {} -> {}, FileChooser portal (strictness = narrowed;"
+            " evidence: {})".format(
+                x["grant"],
+                " ".join(x["replacement"]) or "nothing new (already granted)",
+                x["evidence"],
+            )
+        )
+    for x in (n or {}).get("kept") or []:
+        out.append(
+            "NOTE: not narrowed: {} ({})".format(
+                x["grant"], NARROWING_KEPT.get(x["reason"], x["reason"])
+            )
+        )
+    return out
+
+
 def binary_broad_note(g, host_grants):
     """The NOTE of a group whose package says it repackages binaries
     (meta.sourceProvenance, provenance = binary) and that keeps a broad
@@ -990,6 +1028,40 @@ def dependency_service_checks(g):
         )
         for pkg, names in sorted(by_pkg.items())
     ]
+
+
+def _size(n):
+    """A byte count in the largest unit that divides it (2G, 1536M)."""
+    for unit, shift in (("T", 40), ("G", 30), ("M", 20), ("K", 10)):
+        if n % (1 << shift) == 0:
+            return f"{n >> shift}{unit}"
+    return str(n)
+
+
+def ephemeral_and_limits_notes(g):
+    """NOTE lines for apps.<name>.ephemeral and apps.<name>.limits
+    (docs/configuration.md, "Ephemeral runs" and "Resource limits")."""
+    if g.get("passthrough"):
+        return []
+    out = []
+    if g.get("ephemeral"):
+        out.append(
+            "NOTE: ephemeral (apps.<name>.ephemeral): ~/.var/app/{} is a fresh, memory-backed"
+            " directory for each launch, deleted when the app exits".format(g.get("appId"))
+        )
+    limits = g.get("limits") or {}
+    if limits:
+        shown = {
+            "memoryMax": _size,
+            "cpuQuota": lambda v: f"{v}%",
+            "ioWeight": str,
+            "tasksMax": str,
+        }
+        out.append(
+            "NOTE: resource limits (apps.<name>.limits): "
+            + " ".join(f"{k}={f(limits[k])}" for k, f in shown.items() if k in limits)
+        )
+    return out
 
 
 def zypak_hint(spawn):
@@ -1111,7 +1183,8 @@ def _row_lines(r, spawn=None, shim=None):
             # security-tradeoffs.md 7.3: detected from the package's files,
             # never passed through on that alone; the package's own name:
             # its apps.<name>.enable = false leaves the whole package alone
-            key = r.get("pname") or g.get("pname") or "<name>"
+            pname = r.get("pname") or g.get("pname")
+            key = nix_attr_name(pname) if pname else "<name>"
             flags.append(
                 "CHECK: starts another tool's bubblewrap sandbox ({}); sandboxed by flatnix,"
                 " where that bubblewrap cannot start: install the plain package, or"
@@ -1189,6 +1262,7 @@ def _row_lines(r, spawn=None, shim=None):
             if host:
                 flags.append(host)
             flags += broad_grant_notes(g.get("broadGrants"))
+            flags += narrowing_notes(g.get("narrowing"))
             note = binary_broad_note(g, host_grants)
             if note:
                 flags.append(note)
@@ -1272,6 +1346,7 @@ def _row_lines(r, spawn=None, shim=None):
                 "NOTE: io_uring denied (hardening.ioUring = deny): io_uring_setup"
                 ' returns ENOSYS; if the app fails because of it, set apps.<name>.ioUring = "allow"'
             )
+        flags += ephemeral_and_limits_notes(g)
         fhs = g.get("fhs") or {}
         if fhs.get("check"):
             # architecture.md 5.10: package bwrap options are never applied

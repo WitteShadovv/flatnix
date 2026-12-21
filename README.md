@@ -62,13 +62,14 @@ vim-9.2.1252                             not-wrapped  builtin-exclude
 systemd-262.2                            passthrough  system-component:share/polkit-1/actions
 ```
 
-`flatnix-run --show-permissions` prints what an app actually gets, in
-Flatpak's format. GNOME Calculator gets a window, the GPU and the network, but
-no host files and no bus names (the `[X-DConf]` entry is recorded but not
-yet applied, see [Known gaps](#known-gaps)):
+`flatnix info <appId> --show-permissions` prints what an app actually gets,
+in Flatpak's format (`flatnix list` shows the app IDs). GNOME Calculator
+gets a window, the GPU and the network, but no host files and no bus names
+(the `[X-DConf]` entry is recorded but not yet applied, see
+[Known gaps](#known-gaps)):
 
 ```console
-$ flatnix-run --show-permissions org.gnome.Calculator
+$ flatnix info org.gnome.Calculator --show-permissions
 [Context]
 shared=ipc;network;
 sockets=fallback-x11;wayland;
@@ -392,7 +393,10 @@ configuration.
   report lists each one with its evidence.
 - Apps installed or started imperatively: `nix profile install`,
   `nix-env -i`, `nix run`, `nix shell`. `flatnix check` lists the copies
-  that shadow a sandboxed app or cli tool for your user.
+  that shadow a sandboxed app or cli tool for your user. With
+  `imperativeRun.enable`, `flatnix run` runs a flake's package sandboxed
+  instead of `nix run`
+  ([Running a package imperatively](docs/configuration.md#running-a-package-imperatively)).
 - Programs started by their raw store path, such as
   `ExecStart=${pkgs.foo}/bin/foo` or a compositor key binding
   `exec ${pkgs.foo}/bin/foo`. flatnix warns about the ones it can see.
@@ -469,11 +473,12 @@ Flathub apps in a VM ([latest results](docs/app-matrix-results.md)).
   names the 32-bit programs it finds in a package without the grant, but
   not 32-bit code that a launcher downloads at run time
   ([security-tradeoffs.md 1.3](docs/security-tradeoffs/01-kernel-surface.md#13-seccomp-the-multiarch-filter-and-i386)).
-- Some paths are not exercised in tests and may differ from Flatpak: pcsc,
-  cups, `per-app-dev-shm`, a real Xorg server, PulseAudio itself (the
-  tests use pipewire-pulse), real GPUs, systemd scope naming and aarch64
-  hardware. [`tests/vm/README.md`](tests/vm/README.md) lists what the VM
-  tests cover and what they do not.
+- Some paths are not exercised in tests and may differ from Flatpak:
+  PulseAudio itself (the tests use pipewire-pulse), real GPUs, real
+  printers and card readers (the tests use a spool queue and a virtual
+  reader), device acquisition through the USB portal, systemd scope
+  naming and aarch64 hardware. [`tests/vm/README.md`](tests/vm/README.md)
+  lists what the VM tests cover and what they do not.
 
 ## Documentation
 

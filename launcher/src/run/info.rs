@@ -75,6 +75,15 @@ fn effective(path: &str) -> Result<(Profile, Context, Host, Vec<String>)> {
     Ok((profile, ctx, h, ignored))
 }
 
+/// The permissions a launch of the profile at `path` applies: the
+/// profile's, after the runtime overrides and the restrictions of
+/// Flatpak's override files (`flatnix permissions`, permview.rs).
+pub fn launch_context(path: &str) -> Result<Context> {
+    let (profile, ctx, h, _ignored) = effective(path)?;
+    warn_same_id_flatpak(&profile, &h);
+    Ok(ctx)
+}
+
 /// What `flatpak info --show-permissions [--file-access=<target>]` prints,
 /// for the profile at `path`: the permissions when `show`, then the
 /// file-access answer when a target is given.
@@ -85,6 +94,7 @@ pub fn info(path: &str, show: bool, file_access_target: Option<&str>) -> Result<
     let mut out = String::new();
     if show {
         out.push_str(&render_permissions(&ctx));
+        out.push_str(&render_options(&profile));
         out.push_str(&render_ignored(&ignored));
     }
     if let Some(t) = file_access_target {
@@ -117,6 +127,54 @@ pub fn render_permissions(ctx: &Context) -> String {
     let mut kf = KeyFile::new();
     ctx.save_metadata(true, &mut kf);
     kf.to_data()
+}
+
+/// [+] The launch options that change what the app keeps and how much it
+/// may use, as keyfile comments after the permissions (docs/configuration.md,
+/// "Ephemeral runs" and "Resource limits"); nothing when neither is set.
+/// `flatnix-run --ephemeral` asks for an ephemeral run per launch and is
+/// not part of the profile.
+pub fn render_options(profile: &Profile) -> String {
+    let o = &profile.options;
+    let mut s = String::new();
+    if o.ephemeral {
+        s.push_str(&format!(
+            "\n# Ephemeral: ~/.var/app/{} is a fresh, memory-backed directory for each launch, \
+             deleted when the app exits\n",
+            profile.app_id
+        ));
+    }
+    if let Some(l) = o.limits.as_ref().filter(|l| !l.is_empty()) {
+        let mut parts = Vec::new();
+        if let Some(v) = l.memory_max {
+            parts.push(format!("memoryMax={}", size(v)));
+        }
+        if let Some(v) = l.cpu_quota {
+            parts.push(format!("cpuQuota={}%", v));
+        }
+        if let Some(v) = l.io_weight {
+            parts.push(format!("ioWeight={}", v));
+        }
+        if let Some(v) = l.tasks_max {
+            parts.push(format!("tasksMax={}", v));
+        }
+        if !o.ephemeral {
+            s.push('\n');
+        }
+        s.push_str(&format!("# Resource limits: {}\n", parts.join(" ")));
+    }
+    s
+}
+
+/// A byte count in the largest unit that divides it (2G, 1536M), as
+/// `apps.<name>.limits.memoryMax` is written.
+fn size(n: u64) -> String {
+    for (unit, shift) in [("T", 40), ("G", 30), ("M", 20), ("K", 10)] {
+        if n % (1u64 << shift) == 0 {
+            return format!("{}{}", n >> shift, unit);
+        }
+    }
+    n.to_string()
 }
 
 /// [+] The grants of Flatpak's override files that were not applied

@@ -940,3 +940,126 @@ fn ephemeral_data_directory() {
         .unwrap();
     refused(&o, 125, "--ephemeral is for apps", "cli --ephemeral");
 }
+
+/// [+] `options.network` (docs/configuration.md, "Network control"): with
+/// the network, a private namespace that bwrap holds (`--block-fd`) until
+/// pasta has connected it, and the synthesised resolv.conf; pasta's argv
+/// in the dry run's `network`. Without the network, or without the option,
+/// the launch is as before: no pasta, no extra bwrap options.
+#[test]
+fn network_option_private_namespace() {
+    let Some(e) = Env::new("network") else { return };
+    let pasta = e.s.b_exe.clone();
+    let run = |shared: Value, network: Option<&str>| -> Value {
+        let pasta = pasta.clone();
+        let network = network.map(str::to_string);
+        e.profile(move |v| {
+            v["permissions"]["context"]["shared"] = shared;
+            if let Some(n) = network {
+                v["options"]["network"] = json!(n);
+                v["tools"]["pasta"] = json!(pasta);
+            }
+        });
+        let o = e.dry(&[]);
+        assert!(o.status.success(), "{:?}: {}", o.status, stderr(&o));
+        serde_json::from_slice(&o.stdout).unwrap()
+    };
+    let strs = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .map(|a| a.iter().map(|x| x.as_str().unwrap().to_string()).collect())
+            .unwrap_or_default()
+    };
+    // the default: the host's namespace
+    let host = run(json!(["network"]), None);
+    let a = strs(&host["bwrap"]);
+    assert!(host["network"].is_null());
+    for opt in ["--unshare-net", "--block-fd", "--json-status-fd"] {
+        assert!(!a.contains(&opt.to_string()), "default: {}", opt);
+    }
+    for mode in ["no-loopback", "no-lan"] {
+        let d = run(json!(["network"]), Some(mode));
+        let a = strs(&d["bwrap"]);
+        assert!(a.contains(&"--unshare-net".to_string()), "{}", mode);
+        assert!(
+            find(&a, &["--block-fd", "{fd:net-block}"]).is_some(),
+            "{}: {:?}",
+            mode,
+            a
+        );
+        assert!(find(&a, &["--json-status-fd", "{fd:net-status}"]).is_some(), "{}", mode);
+        assert!(
+            find(&a, &["--ro-bind-data", "{fd:resolv-conf}", "/etc/resolv.conf"]).is_some(),
+            "{}: {:?}",
+            mode,
+            a
+        );
+        assert!(find(&a, &["--ro-bind", "/etc/resolv.conf", "/etc/resolv.conf"]).is_none());
+        let p = strs(&d["network"]);
+        assert_eq!(p.first(), Some(&pasta), "{}", mode);
+        assert!(
+            find(&p, &["--map-host-loopback", "none"]).is_some(),
+            "{}: {:?}",
+            mode,
+            p
+        );
+        for k in ["--tcp-ports", "--udp-ports", "--tcp-ns", "--udp-ns"] {
+            assert!(find(&p, &[k, "none"]).is_some(), "{}: {}", mode, k);
+        }
+        // the host's abstract sockets are not in the namespace: Landlock
+        // decides as for an app without the host network
+        let ll = &d["landlock"];
+        if !ll.is_null() {
+            assert!(
+                strs(&ll["scoped"]).contains(&"abstract-unix-socket".to_string()),
+                "{}: {}",
+                mode,
+                ll
+            );
+        }
+    }
+    // the option without the network: an empty namespace as before, no pasta
+    let d = run(json!([]), Some("no-lan"));
+    let a = strs(&d["bwrap"]);
+    assert!(d["network"].is_null());
+    assert!(a.contains(&"--unshare-net".to_string()));
+    assert!(!a.contains(&"--block-fd".to_string()));
+}
+
+/// Host theming in an ephemeral run mounts the host's toolkit configuration
+/// over the launch's own data directory: the host's `~/.var/app/<appId>`
+/// (here its `config`, a link to a directory elsewhere) is never resolved,
+/// so nothing of it reaches the bind destinations.
+#[test]
+fn ephemeral_host_theming_ignores_the_real_data_directory() {
+    let Some(e) = Env::new("ephemeral-theming") else { return };
+    let own = format!("{}/.var/app/{}", e.home(), APP);
+    e.put(
+        "home/.config/gtk-3.0/settings.ini",
+        "[Settings]\ngtk-theme-name=Adwaita\n",
+    );
+    std::fs::create_dir_all(e.p("home/elsewhere")).unwrap();
+    std::fs::create_dir_all(&own).unwrap();
+    symlink(e.p("home/elsewhere"), format!("{}/config", own)).unwrap();
+    e.profile(|v| {
+        v["options"]["hostTheming"] = json!(true);
+        v["options"]["ephemeral"] = json!(true);
+    });
+    let a = e.args(&[]);
+    let dest = format!("{}/config/gtk-3.0", own);
+    assert!(
+        a.iter().any(|x| x == &dest || x.starts_with(&format!("{}/", dest))),
+        "no host theming mount at {}: {:?}",
+        dest,
+        a
+    );
+    assert!(
+        !a.iter().any(|x| x.contains("/elsewhere")),
+        "the host's ~/.var/app/{}/config was resolved: {:?}",
+        APP,
+        a
+    );
+    // a normal run still follows the link, as before
+    e.profile(|v| v["options"]["hostTheming"] = json!(true));
+    let a = e.args(&[]);
+    assert!(a.iter().any(|x| x.contains("/elsewhere/gtk-3.0")), "{:?}", a);
+}

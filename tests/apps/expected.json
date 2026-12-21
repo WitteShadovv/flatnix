@@ -3,7 +3,7 @@
   "source": {
     "run": "https://github.com/WitteShadovv/flatnix/actions/runs/50369698157",
     "date": "2026-12-18",
-    "notes": "docs/app-matrix-results.md: the verdict per app of this run; update an entry in the pull request that changes it"
+    "notes": "docs/app-matrix-results.md: the verdict per app of this run; update an entry in the pull request that changes it. ONLYOFFICE, Zoom, the Epic Games Launcher and Thunderbird ESR follow the weekly run of 2026-12-20 (actions/runs/50600799874)"
   },
   "apps": {
     "org.mozilla.firefox": {"verdict": "warn", "warnings": ["dbus-denials"]},
@@ -20,7 +20,7 @@
     "com.obsproject.Studio": {"verdict": "warn", "warnings": ["broad-grant", "dbus-denials"]},
     "org.telegram.desktop": {"verdict": "warn", "warnings": ["dbus-denials"]},
     "com.github.tchx84.Flatseal": {"verdict": "skip", "detail": "not-in-nixpkgs", "category": "not-flatnix", "why": "no nixpkgs package (a Flatpak permission editor)"},
-    "org.onlyoffice.desktopeditors": {"verdict": "fail", "detail": "launch", "category": "known-issue", "link": "docs/app-matrix-results.md#the-failures", "why": "desktop entries named the package's own bubblewrap launcher by store path; fixed since this run (lib-test fhs-absolute-exec), an improvement is expected"},
+    "org.onlyoffice.desktopeditors": {"verdict": "fail", "detail": "launch", "category": "known-issue", "link": "docs/app-matrix-results.md#the-failures", "why": "the store-path launcher failure of this run is fixed (lib-test fhs-absolute-exec); the weekly run of 2026-12-20 fails at a later step: the default X11 policy (wayland-preferred) turns x11 into fallback-x11 and its Qt connects only through xcb (Could not connect to any X display)"},
     "it.mijorus.gearlever": {"verdict": "warn", "warnings": ["broad-grant"]},
     "org.localsend.localsend_app": {"verdict": "warn", "warnings": ["gtk-critical"]},
     "com.mattjakeman.ExtensionManager": {"verdict": "pass"},
@@ -32,7 +32,7 @@
     "com.visualstudio.code": {"verdict": "skip", "detail": "not-sandboxed", "category": "known-issue", "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md", "why": "a builtin exclude (lib/data/excludes.json): an editor used as a development tool, needs host toolchains and files"},
     "md.obsidian.Obsidian": {"verdict": "warn", "warnings": ["broad-grant", "dbus-denials"]},
     "org.qbittorrent.qBittorrent": {"verdict": "warn", "warnings": ["broad-grant"]},
-    "net.davidotek.pupgui2": {"verdict": "fail", "detail": "mapping", "category": "known-issue", "link": "lib/data/aliases.json", "why": "nothing in the package names its Flathub ID and the alias table has no entry: a strict profile with a synthesized ID"},
+    "net.davidotek.pupgui2": {"verdict": "fail", "detail": "launch", "category": "known-issue", "link": "docs/app-matrix-results.md#the-failures", "why": "the mapping failure of this run is fixed (the package ships its Flathub ID, corroborated by meta.homepage); the weekly run of 2026-12-20 fails at launch with status 127: the package's bin/protonup-qt cannot find its bin/.protonup-qt-wrapped; not investigated yet"},
     "org.gimp.GIMP": {"verdict": "warn", "warnings": ["broad-grant"]},
     "org.libretro.RetroArch": {"verdict": "warn", "warnings": ["broad-grant", "flaky"]},
     "net.lutris.Lutris": {"verdict": "skip", "detail": "not-sandboxed", "category": "known-issue", "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md", "why": "a builtin exclude (lib/data/excludes.json): a buildFHSEnv launcher, excluded until it has a profile check and a VM test"},
@@ -55,7 +55,7 @@
     "com.rustdesk.RustDesk": {"verdict": "skip", "detail": "not-in-binary-cache", "category": "environment", "why": "the build gate (repack) would compile libsciter-4.4.8.23-bis"},
     "dev.vencord.Vesktop": {"verdict": "warn", "warnings": ["dbus-denials"]},
     "app.xemu.xemu": {"verdict": "warn", "warnings": ["broad-grant", "dbus-denials"]},
-    "com.epicgames.launcher": {"verdict": "fail", "detail": "mapping", "category": "known-issue", "link": "lib/data/aliases.json", "why": "the alias table had no entry and the wrapper got a synthesized ID; an alias was added since this run, an improvement is expected"},
+    "com.epicgames.launcher": {"verdict": "warn", "warnings": ["dbus-denials"]},
     "org.kde.krita": {"verdict": "warn", "warnings": ["broad-grant"]},
     "org.mozilla.thunderbird": {"verdict": "warn", "warnings": ["dbus-denials"]},
     "org.torproject.torbrowser-launcher": {"verdict": "warn", "warnings": ["dbus-denials"]},
@@ -81,10 +81,10 @@
     "org.vinegarhq.Vinegar": {"verdict": "pass"},
     "fr.handbrake.ghb": {"verdict": "warn", "warnings": ["broad-grant"]},
     "net.nokyan.Resources": {"verdict": "skip", "detail": "not-sandboxed", "category": "known-issue", "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md", "why": "the wrapper build passed it through unsandboxed: system-component:share/polkit-1/actions"},
-    "us.zoom.Zoom": {"verdict": "fail", "detail": "profile", "category": "known-issue", "link": "docs/app-matrix-results.md#the-failures", "why": "flatnix-run rejected the `kept` field of match.dropped that flatnix-mkprofile writes; the launcher reads it since this run, an improvement is expected"},
+    "us.zoom.Zoom": {"verdict": "fail", "detail": "launch", "category": "known-issue", "link": "docs/app-matrix-results.md#the-failures", "why": "the profile failure of this run is fixed (lib-test escape-tray-names); in the weekly run of 2026-12-20 the profile is accepted, but Zoom exits with status 0 before a window after two segfaults, while it opens its window without flatnix; not investigated yet"},
     "org.gnome.Snapshot": {"verdict": "fail", "detail": "blank", "category": "environment", "why": "the test VM has no camera: a blank window with a spinner, without flatnix too"},
     "org.gnome.Calculator": {"verdict": "pass"},
-    "org.mozilla.thunderbird_esr": {"verdict": "fail", "detail": "mapping", "category": "known-issue", "link": "lib/data/aliases.json", "why": "thunderbird-esr shares the pname of thunderbird and got its ID; release-line aliases were added since this run, an improvement is expected"},
+    "org.mozilla.thunderbird_esr": {"verdict": "warn", "warnings": ["dbus-denials"]},
     "org.jellyfin.JellyfinDesktop": {"verdict": "pass"},
     "io.gitlab.adhami3310.Impression": {"verdict": "pass"},
     "com.fightcade.Fightcade": {"verdict": "skip", "detail": "not-in-nixpkgs", "category": "not-flatnix", "why": "no nixpkgs package"},

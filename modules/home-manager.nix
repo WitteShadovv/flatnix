@@ -272,7 +272,13 @@ let
         reportDir
         "/etc/flatnix"
       ];
+      # the file's own store path, not the link in the (user-writable)
+      # data directory
+      imperativeRun = if imperativeRunOn then "${glue.imperativeRunFile}" else null;
     };
+  # `flatnix run` (security.flatnix.imperativeRun.enable), standalone only:
+  # inside NixOS the system's command and settings serve it
+  imperativeRunOn = cfg.enable && !insideNixOS && cfg.imperativeRun.enable;
   # flatnix's own packages for a list of wrapped packages
   ownFor =
     wrapped:
@@ -325,6 +331,7 @@ in
         if insideNixOS then
           {
             available = osCfg.spawn.available or false;
+            yielded = (osCfg.enable or false) && (osCfg.spawn.yielded or false);
             status =
               if !(osCfg.enable or false) then
                 "off (the NixOS module wires Spawn, and security.flatnix.enable is off in NixOS)"
@@ -334,6 +341,9 @@ in
         else
           {
             available = cfg.enable && cfg.spawn.enable;
+            # only the NixOS module gives way to a system Flatpak at
+            # evaluation time; activation's own check warns by itself
+            yielded = false;
             status =
               if !cfg.enable then
                 "off (security.flatnix.enable = false)"
@@ -409,6 +419,7 @@ in
           xdg.dataFile = lib.mkIf (!insideNixOS) {
             "flatnix/report.txt".source = "${config.home.flatnixReport}/report.txt";
             "flatnix/report.json".source = "${config.home.flatnixReport}/report.json";
+            "flatnix/wrap.nix" = lib.mkIf imperativeRunOn { source = glue.imperativeRunFile; };
           };
 
           home = {
