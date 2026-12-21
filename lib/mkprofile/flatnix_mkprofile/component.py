@@ -730,6 +730,12 @@ class ExecScanner:
 
     @staticmethod
     def _resolve_needed(real, needed, runpath, store="/nix/store/"):
+        return [p for _n, p in ExecScanner._resolve_names(real, needed, runpath, store) if p]
+
+    @staticmethod
+    def _resolve_names(real, needed, runpath, store="/nix/store/"):
+        """[(name, the store file it resolves to in the RUNPATH, or None)]
+        for the first MAX_NEEDED of `needed`."""
         out = []
         origin = os.path.dirname(real)
         dirs = [d.replace("$ORIGIN", origin).replace("${ORIGIN}", origin) for d in runpath]
@@ -739,27 +745,26 @@ class ExecScanner:
                 cands = [n]
             else:
                 cands = [os.path.join(d, n) for d in dirs[:MAX_RUNPATH]]
-            for c in cands:
-                if c.startswith(store) and os.path.isfile(c):
-                    out.append(c)
-                    break
+            out.append(
+                (n, next((c for c in cands if c.startswith(store) and os.path.isfile(c)), None))
+            )
         return out
 
     # -- Wayland client support (docs/wayland-only.md 2.6) -----------------
 
-    def wayland_window(self, entries):
+    def wayland_window(self, entries, root_lib=None):
         """(chain, complete) for the X11 policy: marker_chain with
         WAYLAND_WINDOW_MARKER, the first file that can open a Wayland
         window."""
-        return self.marker_chain(entries, WAYLAND_WINDOW_MARKER)
+        return self.marker_chain(entries, WAYLAND_WINDOW_MARKER, root_lib)
 
-    def file_chooser_portal(self, entries):
+    def file_chooser_portal(self, entries, root_lib=None):
         """(chain, complete) for strictness = "narrowed": marker_chain with
         FILE_CHOOSER_PORTAL_MARKER, the first file that can call the
         FileChooser portal."""
-        return self.marker_chain(entries, FILE_CHOOSER_PORTAL_MARKER)
+        return self.marker_chain(entries, FILE_CHOOSER_PORTAL_MARKER, root_lib)
 
-    def marker_chain(self, entries, marker):
+    def marker_chain(self, entries, marker, root_lib=None):
         """(chain, complete): `chain` is [real, ...] from
         one of `entries` (the app's programs) to the first file that has
         `marker` in its .rodata, None
@@ -785,7 +790,15 @@ class ExecScanner:
         removes X11, and a toolkit it cannot see is the fail-open case
         (docs/wayland-only.md 2.6); for strictness = "narrowed", finding it
         only removes broad filesystem grants (docs/security-tradeoffs.md
-        4.14)."""
+        4.14).
+
+        `root_lib` (FHS mode): a function from a library name to the store
+        file the FHS root's library directories hold under it, or None. A
+        program in an FHS root finds most of its libraries there (the
+        root's ld.so.cache), not in a RUNPATH: a DT_NEEDED or dlopen() name
+        the RUNPATH does not resolve is looked up with it, and a DT_NEEDED
+        name it does not resolve either cuts the search short (a library
+        the search cannot see; wayland-only.md 2.6)."""
         seen, roots, queued = set(), [], set()
         budget = MAX_SCAN_BYTES
         cut = False
@@ -801,7 +814,7 @@ class ExecScanner:
                     return None, False
                 chain = via + (real,)
                 elf, has, libs, refs, named, cost, short = self._window_file(
-                    real, follow, budget, marker
+                    real, follow, budget, marker, root_lib
                 )
                 budget -= cost
                 cut = cut or short
@@ -848,7 +861,7 @@ class ExecScanner:
         refs = ExecScanner._exec_refs(data, real, script)
         return [p for p, run in refs if run], len(refs) >= FOLLOW_MAX
 
-    def _window_file(self, real, follow, budget, marker=WAYLAND_WINDOW_MARKER):
+    def _window_file(self, real, follow, budget, marker=WAYLAND_WINDOW_MARKER, root_lib=None):
         """(is ELF, has the window marker, libraries to follow (DT_NEEDED and
         dlopen() names resolved), exec targets, library directories and
         libraries a wrapper names (_named_libs), bytes searched, a bound cut
@@ -901,9 +914,17 @@ class ExecScanner:
                 has, names, short = cached
                 if not has and (len(needed) > MAX_NEEDED or len(runpath) > MAX_RUNPATH):
                     short = True
-                libs = self._resolve_needed(
+                libs = []
+                for n, p in self._resolve_names(
                     real, list(needed) + [n for n in names if n not in needed], runpath, self.store
-                )
+                ):
+                    if p is None and root_lib is not None:
+                        p = root_lib(n)
+                        # a DT_NEEDED library the search cannot see (a
+                        # dlopen() name may be optional)
+                        short = short or (p is None and n in needed)
+                    if p is not None:
+                        libs.append(p)
                 refs, named = (), ()
                 if follow and st.st_size <= SMALL_ELF:
                     data = mm[:]

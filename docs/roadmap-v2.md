@@ -1392,9 +1392,10 @@ follows.
   enumerates from the `--usb`/`--nousb` lists alone, and `--device=usb`
   only binds `/dev/bus/usb`, so the test checks the two separately; and
   per-app `/dev/shm` is removed by the next launch after the last
-  instance, as in Flatpak, not when that instance exits. What remains:
-  the USB portal's device acquisition (`AcquireDevices` and its dialog),
-  real printers and card readers, and remote X11 displays.
+  instance, as in Flatpak, not when that instance exits. The USB portal's
+  device acquisition (`AcquireDevices`) is tested as well, with a stand-in
+  backend for the consent step. What remains: a desktop's own consent
+  dialog, real printers and card readers, and remote X11 displays.
 
 ### 6.15 Fuzzing the remaining parsers
 
@@ -1504,7 +1505,9 @@ the `vm-electron` restart subtest and the app matrix's expected verdicts.
   an ephemeral run looked at the real data directory.
 - **What remains.** ONLYOFFICE still fails in the weekly run at a later
   step: its Qt connects only through xcb, and `wayland-preferred` gives it
-  no X11. Zoom exits before a window after two segfaults. ProtonUp-Qt
+  no X11 (fixed since in
+  [#178](https://github.com/WitteShadovv/flatnix/pull/178): the X11
+  detection follows the FHS runScript). Zoom exits before a window after two segfaults. ProtonUp-Qt
   now gets its Flathub ID but fails at launch with status 127: its
   `bin/protonup-qt` script cannot find `bin/.protonup-qt-wrapped`, which
   looks like a fault in how flatnix wraps the package; not investigated

@@ -1164,17 +1164,37 @@ the one of `vm-sandbox` (headless sway, portals).
   its own) next to the test VM's `usb-tablet` (0627:0001) and the root
   hubs; udev names their vendors. xdg-desktop-portal exports the USB
   interface only when a backend implements it (GNOME's and KDE's do, the
-  gtk one does not), so the test adds a stand-in backend that answers
-  every call with an empty reply: enumeration happens in the frontend,
-  and the backend is asked only when an app acquires a device.
+  gtk one does not), so the test adds a stand-in backend
+  (`usbbackend.py`): enumeration happens in the frontend, and the backend
+  is asked only when an app acquires a device, as the consent step. The
+  stand-in answers from a file the test writes (approve or cancel) and
+  records each call.
   The portal's `EnumerateDevices` answers from the `[USB Devices]` group of
   the caller's `/.flatpak-info`: `--usb=vnd:0403` lists exactly the serial
   device, `--usb=vnd:0627+dev:0001` exactly the tablet, `--usb=all` with
   `--nousb=vnd:0403` everything but the serial device, and an app without
   a list nothing. `--device=usb` binds `/dev/bus/usb` (which `plain` and the
   list-only apps do not get) and does not change what the portal lists:
-  the portal does not read `devices=`. The portal's device acquisition
-  (`AcquireDevices`, which asks the user) is not tested.
+  the portal does not read `devices=`.
+- USB device acquisition: `usbclient.py` inside the sandbox calls
+  `AcquireDevices`, waits for the `Response` of its request and calls
+  `FinishAcquireDevices`. Refused at the consent step, the app gets
+  response 1 and no fd, and `FinishAcquireDevices` fails; the backend was
+  asked once, for the app's own id and the serial device. Approved, the
+  `--usb=vnd:0403` app gets one fd for the serial device and the
+  `--usb=vnd:0627+dev:0001` app one for the tablet: read-only, a USB device
+  node (major 189), and the descriptor read from it names the device
+  (0403:6001, 0627:0001); the request path is the one derived from the
+  app's `handle_token`. The permission store's `usb` table then records
+  each approval for that app alone (the serial device for the
+  `--usb=vnd:0403` app, the tablet for the other). A second app with the
+  same `--usb=vnd:0403` list does not inherit the first app's approval:
+  the consent step is asked again, for the second app's id, and when it
+  refuses the app gets response 1 and no fd. Refused before the consent step is
+  asked (`NotAllowed`, no request, no fd): writable access to a node the
+  user cannot write, and a device outside the app's lists (`plain`,
+  `--device=usb` alone, `--nousb` hiding it, another vendor or product),
+  also after another app's approval; an unknown id is `InvalidArgument`.
 
 ### `vm-spawn`
 
@@ -1878,8 +1898,11 @@ No VM test exercises:
 - remote X11 displays (`vm-landlock` covers a local TCP X display,
   `vm-xorg` a real Xorg server);
 - PulseAudio itself (sound is tested with PipeWire's pulse server);
-- the USB portal's device acquisition (`AcquireDevices` and its dialog;
-  `vm-host-services` covers what it enumerates), and real printers and
+- a desktop's own USB consent dialog (GNOME's or KDE's backend;
+  `vm-host-services` drives `AcquireDevices` with a stand-in backend for
+  the consent step), an approved writable acquisition (the test session
+  gives the user no write access to the device node), real USB hardware,
+  and real printers and
   card readers (`vm-host-services` uses a spool queue and a virtual
   reader);
 - eavesdropping match rules (dbus-broker has none; the proxy filters every

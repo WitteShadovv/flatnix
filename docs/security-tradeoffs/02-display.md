@@ -106,8 +106,12 @@ the fields of each entry.
   [Landlock IPC scoping](../flatpak-comparison.md#landlock-ipc-scoping).
   Checks: `vm-x11-policy`, `lib/tests/test_mkprofile.py`; `lib-tests`
   (`x11-detect-forced*`: a wrapper script, a binary wrapper, the app's
-  environment and an `Exec` line that force an X11 backend keep X11, a
-  default or a list that names Wayland does not); `vm-landlock`
+  environment and an `Exec` line that force an X11 backend keep X11, also
+  behind an FHS launcher whose runScript names the wrapper by its path in
+  the root, a default or a list that names Wayland does not;
+  `x11-detect-fhs-root-lib`: an FHS program that imports `XOpenDisplay`
+  and links Wayland window code from the root's `/usr/lib` does not keep
+  X11); `vm-landlock`
   (a network app without X11 gets `EPERM` on the X server's abstract
   socket, and the same app with `landlock = "off"` reaches it; an app
   granted X11 with the network gets only the signal scope, and X11 works;
@@ -440,8 +444,16 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
 - **Why.** The X11 policy keeps an app's X11 only when the build shows that
   it is an X11-only client (2.1). For FHS apps that proof is often
   impossible: game launchers and similar clients download their toolkits,
-  runtimes and games at run time, and the build sees only the script that
-  starts them. Under the default such an app loses X11 and may show no
+  runtimes and games at run time. The build follows each launcher's
+  runScript into the FHS root (`runScript = "/bin/<name>"` is the program
+  the root links there), and resolves that program's libraries in the
+  root's library directories as its `ld.so.cache` does, so a vendor build
+  whose program, wrapper and libraries are in the store gets the same
+  detection as any other app, a wrapper that sets `QT_QPA_PLATFORM=xcb`
+  included. A library the program needs that the root does not hold
+  makes the search incomplete, and then X11 is not kept on X11-client
+  evidence alone (wayland-only.md 2.6). What is downloaded at run time
+  stays unseen. Under the default such an app loses X11 and may show no
   window on a Wayland session. The option makes the choice explicit and
   global instead of one `apps.<name>.x11 = "flatpak"` per app.
 - **Risk.** Security: each FHS app that keeps X11 gets the input and
