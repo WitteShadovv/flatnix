@@ -1156,8 +1156,8 @@ engine.
   - pcsc: `pcscd` with a virtual reader; the granted app lists the
     reader, an ungranted one cannot connect;
   - `per-app-dev-shm`: two instances of one app share `/dev/shm`, another
-    app and the host do not see it, and it is removed with the last
-    instance;
+    app and the host do not see it, it is kept while an instance runs,
+    and it is removed with the last instance;
   - real Xorg: a VM with an Xorg session instead of Xwayland; X11 apps,
     Xauthority filtering, and the abstract socket with and without
     Landlock;
@@ -1169,6 +1169,20 @@ engine.
 - **Decisions.** None beyond the CI time each test adds.
 - **Tests.** The point of the item.
 - **Size.** S each, M together.
+- **Status.** Built as two VM tests
+  ([`tests/vm/README.md`](../tests/vm/README.md)). `vm-host-services`
+  covers cups (a spool queue on a missing device), pcsc (vsmartcard's
+  virtual reader), `per-app-dev-shm` and the USB portal (a QEMU
+  `usb-serial` device). `vm-xorg` runs an Xorg session under lightdm and
+  checks X11 apps, the Xauthority filter and the abstract socket with and
+  without Landlock. Both run in existing CI groups (`spawn-cli` and
+  `display`). Two findings changed the design: the portal decides what it
+  enumerates from the `--usb`/`--nousb` lists alone, and `--device=usb`
+  only binds `/dev/bus/usb`, so the test checks the two separately; and
+  per-app `/dev/shm` is removed by the next launch after the last
+  instance, as in Flatpak, not when that instance exits. What remains:
+  the USB portal's device acquisition (`AcquireDevices` and its dialog),
+  real printers and card readers, and remote X11 displays.
 
 ### 6.15 Fuzzing the remaining parsers
 
