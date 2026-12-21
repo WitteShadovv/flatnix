@@ -124,11 +124,20 @@ popular.json (generated) + apps.json (curated)
   never evaluate 100 apps. The test's own package set allows unfree
   packages so that the matrix can wrap fetchable unfree apps; the image
   contains nothing unfree and no module or library code changes.
+- `legacyPackages.<system>.appMatrixNarrowed` is the same with the apps
+  wrapped under `security.flatnix.strictness = "narrowed"`
+  ([security-tradeoffs.md 4.14](security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed)):
+  its `wrap`, `plan` and `info` (with `strictness = "narrowed"`) differ,
+  the driver, its script and the image are those of `appMatrix`.
 
 ### 3.2 The host command: `scripts/app-matrix`
 
 Python with the standard library only (`tests/apps/appmatrix/cli.py`).
-Subcommands:
+`--strictness narrowed`, before the subcommand, takes the apps' wrappers
+and plan entries from `appMatrixNarrowed` instead of `appMatrix` (3.1).
+The plan records it as `strictness`, `run --plan` follows the plan, and
+the report's header names it. The default, `flathub`, is the matrix as CI
+runs it. Subcommands:
 
 - `update [--count 100]` fetches the Flathub ranking, writes
   `tests/apps/popular.json`, and adds rows for new apps to
@@ -360,6 +369,9 @@ with the reason.
 }
 ```
 
+A plan made with `--strictness narrowed` has `"strictness": "narrowed"`
+as well; a default plan has no `strictness`.
+
 ### 5.4 `result.json` (one per app, `out/<appId>/result.json`)
 
 ```json
@@ -497,7 +509,10 @@ running app, but the diagnostics are still collected. The status is
   wider permission is WARN `wider-than-flathub`; narrower ones are
   information. The tool compares sets, so the X11 policy's change of `x11`
   into `fallback-x11` would read as one socket added and one taken away;
-  the harness counts that pair as narrower.
+  the harness counts that pair as narrower. Likewise, under
+  `--strictness narrowed` the filesystems that the wrapper's manifest
+  records as the replacement of a revoked broad grant (its `narrowing`)
+  count as narrower, since they lie inside that grant.
 
 **Guest side** (user `alice`, the session of `start_session()`)
 
@@ -903,6 +918,12 @@ The comparison is in `matrix.md`, the job summary and
   apps. Keep local runs to a few apps; the full matrix runs in CI.
 - `just app-matrix [--shard K/N]` runs all apps, shard after shard. That
   takes hours on a laptop.
+- `scripts/app-matrix --strictness narrowed run --apps <names> ...` runs
+  the same apps with the narrowing rules of `strictness = "narrowed"`
+  (security-tradeoffs.md 4.14). Give the report the result of a run
+  without them as `--baseline`, and its regressions are the apps the
+  rules break. CI does not run this mode; the matrix's default and its
+  expected verdicts are for `flathub`.
 - `just app-matrix-update` refreshes `popular.json` and proposes rows.
 - `just test vm-app-matrix` runs the self-test, `just unit-apps` the unit
   tests.

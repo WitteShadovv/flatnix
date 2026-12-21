@@ -232,6 +232,7 @@ def check_wrapper(
     if d is None:
         res["failure"] = ("profile", f"flatnix-permissions-diff: {err}")
         return res
+    narrowed_replacements(d, group)
     res["profile"]["diffVsFlathub"] = d
     if d["wider"]:
         res["warnings"].append(
@@ -248,6 +249,24 @@ def check_wrapper(
         ((profile.get("permissions") or {}).get("context") or {}).get("shared") or []
     )
     return res
+
+
+def narrowed_replacements(d: dict[str, list[str]], group: dict[str, Any]) -> None:
+    """strictness = "narrowed" (docs/security-tradeoffs.md 4.14): the
+    filesystems that replaced a revoked broad grant lie inside it, so the
+    build's own record of them (the group's `narrowing`) moves them from
+    `wider` to `narrower`. Other added filesystems stay wider."""
+    repl: dict[str, str] = {}
+    for x in (group.get("narrowing") or {}).get("narrowed") or []:
+        for r in x.get("replacement") or []:
+            repl.setdefault(f"+ filesystems={r}", x.get("grant") or "?")
+    keep = []
+    for c in d["wider"]:
+        if c in repl:
+            d["narrower"].append(f"{c} (narrowed from {repl[c]})")
+        else:
+            keep.append(c)
+    d["wider"] = keep
 
 
 def flathub_comparison(

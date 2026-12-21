@@ -458,6 +458,7 @@ zypak and FHS mode add.
     , dynamicLauncher ? false     # let this app reach the DynamicLauncher portal (architecture.md 6.7)
     , allowUserNamespaces ? false # profile options.userNamespaces (docs/apps.md, "Firefox-based browsers"); opt-in only
     , acknowledgedBroadGrants ? [ ]  # broad Flathub grants accepted under broadGrantsCheck (5.2)
+    , strictness ? null           # "flathub" | "narrowed" for this app (security-tradeoffs.md 4.14); opt-in only
     , ephemeral ? false           # profile options.ephemeral (configuration.md, "Ephemeral runs"); opt-in only
     , limits ? { }                # { memoryMax; cpuQuota; ioWeight; tasksMax; } -> options.limits (5.2)
     , policy ? "strict"           # "strict" | "unsandboxed": for unmatched apps
@@ -567,9 +568,10 @@ reads:
     policy = "strict"; force = false; appIdOverride = null; useBuiltinExcludes = true; exclude = [ ];
     desktopComponents = "unsandboxed";   # or "report-only" (architecture.md 5.1.1)
     broadGrantsCheck = "error";          # only when not "off" (security-tradeoffs.md 4.2)
+    strictness = "narrowed";             # only when not "flathub" (security-tradeoffs.md 4.14)
     overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough;
                                          spawn; chromiumSandbox; hostTheming; x11; landlock; ioUring; dynamicLauncher; allowUserNamespaces;
-                                         acknowledgedBroadGrants; ephemeral; limits; /* these three only when set */ }; };
+                                         acknowledgedBroadGrants; strictness; ephemeral; limits; /* these only when set */ }; };
     # local-only packages and user launchers: the other packages' `apps.<pname>` entries,
     # for the targets of launcher entries (architecture.md 5.1.2); { } otherwise
     launcherOverrides = { "<pname>" = { ... }; };
@@ -659,6 +661,7 @@ Spawn and Chromium sandboxing are in §6.5.
 | `exclude` | listOf (either str package) | `[ ]` | never wrap (str = pname; a package is compared by `lib.getName`) |
 | `useBuiltinExcludes` | bool | `true` | apply `lib/data/excludes.json` |
 | `warnBroadGrants` | bool | `false` | one informational warning listing wrapped packages whose eval-time app ID (`apps.<pname>.appId` or a `byPname` alias) has a broad Flathub filesystem grant that no override revokes or `acknowledgedBroadGrants` lists: `home`, `host`, `host-os`, `host-root`, or the whole `xdg-config`, `xdg-data` or `~/.local` |
+| `strictness` | enum `"flathub"` `"narrowed"` | `"flathub"` | `"narrowed"`: the builder replaces the broad Flathub filesystem grants that a rule of `lib/data/narrowing.json` covers (`home`, `host`, `host-root` -> `xdg-documents`, `xdg-download` in the grant's mode) when the app carries the FileChooser portal's client code; never a grant of the overrides or one that `acknowledgedBroadGrants` lists (security-tradeoffs.md 4.14) |
 | `broadGrantsCheck` | enum `"off"` `"error"` | `"off"` | `"error"`: the builder fails for a broad Flathub filesystem grant that survives the overrides and that no `apps.*.acknowledgedBroadGrants` of the group lists, after build-time app ID resolution; passthrough groups are not checked (security-tradeoffs.md 4.2) |
 | `databaseMaxAgeDays` | nullOr positive int | `90` | warn when the Flathub database is more than this many days older than the nixpkgs date (`lib.trivial.versionSuffix`; in an impure evaluation, the current time when later); `null` turns it off (updates.md §1) |
 | `permissionChanges.onActivation` | bool | `true` | print the permission changes against the running generation on activation (updates.md §2.2) |
@@ -709,6 +712,7 @@ A wrapped multi-arch FHS package installed without
 | `ioUring` | nullOr (enum `"allow"` `"deny"`) | `null` | this app's `options.ioUring` (`null`: the global `hardening.ioUring`) |
 | `dynamicLauncher` | bool | `false` | profile `options.dynamicLauncher`: the app may call the DynamicLauncher portal (architecture.md §6.7); on when any entry of the app (pname or app ID key) sets it; the report marks it `CHECK` |
 | `allowUserNamespaces` | bool | `false` | profile `options.userNamespaces`: no `--disable-userns`, the `nsnomount` seccomp variant (namespaces and `chroot`, no mount syscalls; see [Firefox-based browsers](apps.md#firefox-based-browsers)); flatnix never sets it; a build error with `chromiumSandbox = "zypak"`; the report marks it `CHECK` |
+| `strictness` | null or enum `"flathub"` `"narrowed"` | `null` | this app's `strictness`; `null` uses the global one; the package-name entry wins (security-tradeoffs.md 4.14) |
 | `acknowledgedBroadGrants` | listOf (enum of the broad filesystems, each also with `:ro`) | `[ ]` | broad Flathub filesystem grants accepted under `broadGrantsCheck = "error"`: `"home"` covers `home` in any mode, `"home:ro"` only the read-only grant; the entries of every key that matches the app add up; also left out of `warnBroadGrants` |
 | `ephemeral` | bool | `false` | profile `options.ephemeral`: every instance gets a fresh `~/.var/app/<appId>` in its private instance directory, deleted at exit ([configuration.md, "Ephemeral runs"](configuration.md#ephemeral-runs)); on when any entry of the app sets it |
 | `limits` | submodule `{ memoryMax ? null (positive int or str `"<n>[KMGT]"`); cpuQuota ? null (positive int, percent of one CPU); ioWeight ? null (1-10000); tasksMax ? null (positive int); }` | `{ }` | profile `options.limits` (memoryMax in bytes): properties of the app's systemd scope; the fields of the app ID entry, then the pname entry, a later one wins; a build error with `systemdScope = false` ([configuration.md, "Resource limits"](configuration.md#resource-limits)) |

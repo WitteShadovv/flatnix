@@ -20,6 +20,10 @@
 #                         (derivations, licence, platforms, evaluation errors)
 #                flathubDb  the Flathub database the wrappers are built with
 #                info     revisions, database date, flatnix's own packages
+#   appMatrixNarrowed  legacyPackages.<system>.appMatrixNarrowed: the same,
+#              with the apps wrapped under security.flatnix.strictness =
+#              "narrowed" (docs/security-tradeoffs.md 4.14); the driver,
+#              its script and the image are appMatrix's
 {
   pkgs,
   self,
@@ -252,9 +256,16 @@ let
   inherit (lib.importJSON ../../lib/data/excludes.json) excludes;
   pkgOf = r: lib.attrByPath (lib.splitString "." r.attr) null appPkgs;
   wrapFn = check.nodes.machine.security.flatnix.wrapPackage;
-  wrap = lib.mapAttrs (_: r: wrapFn (pkgOf r)) rows;
+  # strictness = "narrowed": only the wrappers differ, the image does not
+  # depend on the apps
+  wrapFnNarrowed =
+    (check.extend {
+      modules = [ { nodes.machine.security.flatnix.strictness = "narrowed"; } ];
+    }).nodes.machine.security.flatnix.wrapPackage;
+  wrapsWith = fn: lib.mapAttrs (_: r: fn (pkgOf r)) rows;
+  wrap = wrapsWith wrapFn;
   planOf =
-    id: r:
+    wraps: id: r:
     let
       p = pkgOf r;
       meta = p.meta or { };
@@ -265,7 +276,7 @@ let
         builtins.deepSeq [
           p.drvPath
           p.outPath
-          wrap.${id}.drvPath
+          wraps.${id}.drvPath
         ] true
       );
     in
@@ -284,7 +295,7 @@ let
         outputs = meta.outputsToInstall or [ (builtins.head (p.outputs or [ "out" ])) ];
         # false: the wrap function returned the package unchanged (flatnix's
         # builtin excludes): the app is not sandboxed, nothing to test
-        wrapped = wrap.${id}.flatnixWrapped or false;
+        wrapped = wraps.${id}.flatnixWrapped or false;
         excludedBecause = excludes.${lib.getName p} or null;
       }
       // (
@@ -293,20 +304,17 @@ let
             inherit (p) drvPath;
             # not `outPath`: builtins.toJSON would print the whole entry as it
             appOutPath = p.outPath;
-            wrapperDrv = wrap.${id}.drvPath;
+            wrapperDrv = wraps.${id}.drvPath;
           }
         else
           {
             error = "does not evaluate (broken, insecure, or not supported on ${pkgs.stdenv.hostPlatform.system})";
           }
       );
-in
-{
-  inherit check;
   appMatrix = {
     inherit (check) driver;
     inherit wrap;
-    plan = lib.mapAttrs planOf rows;
+    plan = lib.mapAttrs (planOf wrap) rows;
     flathubDb = packages.flathub-db;
     script = pkgs.writeText "app-matrix-driver.py" (
       scriptHead check.nodes
@@ -324,6 +332,18 @@ in
       ownNames = lib.unique (
         map lib.getName (lib.attrValues (lib.filterAttrs (_: lib.isDerivation) packages))
       );
+    };
+  };
+  wrapNarrowed = wrapsWith wrapFnNarrowed;
+in
+{
+  inherit check appMatrix;
+  # scripts/app-matrix --strictness narrowed (docs/app-matrix.md 9)
+  appMatrixNarrowed = appMatrix // {
+    wrap = wrapNarrowed;
+    plan = lib.mapAttrs (planOf wrapNarrowed) rows;
+    info = appMatrix.info // {
+      strictness = "narrowed";
     };
   };
 }
