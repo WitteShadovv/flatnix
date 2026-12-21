@@ -76,8 +76,8 @@ confines more. Flatpak is stronger in these places:
   (most of them reported by outside researchers), and testing on many
   architectures and much hardware. flatnix is v1 with one author. It has
   no release tag and no outside security review, aarch64 is built but
-  never run, and several forwarding paths have no test (pcsc, cups,
-  gpg-agent, ssh-auth, real PulseAudio, real Xorg, real GPUs).
+  never run, and some paths have no test (real PulseAudio, real GPUs,
+  the USB portal's device acquisition).
 
 "Identical" on this page means identical by code reading and by the probe
 and VM tests cited, not by long field exposure.
@@ -627,15 +627,15 @@ Abbreviations in the Evidence column:
 | root filesystem layout | tmpfs root, runtime at `/usr`, app at `/app` | BY DESIGN via Nix | The store closure is bound at its own paths. There is no `/app` and no `/usr/lib`. Only `/bin/sh` and `/usr/bin/env` shims exist. | arch §6.3; PARITY |
 | writable root | the root tmpfs stays writable | BETTER | `--remount-ro /` is the last mount. `$HOME` is a tmpfs when not exported. | `run/mod.rs:1240-1242`; `opts:738-747`; `vm-basic`, `vm-strict` |
 | `/etc` | the runtime's `/etc` | BY DESIGN | A minimal synthesised set (passwd, group, fonts, CA, timezone and others). | arch §6.3 B |
-| `/proc`, `/sys`, `/dev`, devices (dri, input, usb, kvm, shm, all) | `--proc`, `--dev`, specific dev-binds | HAVE | Only `dri` is VM-tested (`vm-gpu`). | `run/mod.rs:912-960`; `FP:common/flatpak-run.c:412-540` |
-| `per-app-dev-shm` | per-app `/dev/shm` | HAVE (untested) | | `run/instance.rs:285` |
+| `/proc`, `/sys`, `/dev`, devices (dri, input, usb, kvm, shm, all) | `--proc`, `--dev`, specific dev-binds | HAVE | `dri` is VM-tested (`vm-gpu`), `usb` (`/dev/bus/usb`) in `vm-host-services`. | `run/mod.rs:912-960`; `FP:common/flatpak-run.c:412-540` |
+| `per-app-dev-shm` | per-app `/dev/shm` | HAVE | Shared between instances of one app, removed by the next launch after the last one (`vm-host-services`). | `run/instance.rs:285` |
 | conditional permissions (`-if`) | true, false, has-input-device, has-usb-device, has-wayland, has-usb-portal | HAVE | Same constants and the same always-true set. | `ctx/mod.rs:45-94`; `FP:common/flatpak-context.c:101-115` |
 | D-Bus proxy (session, system, a11y) | xdg-dbus-proxy in a `bwrap` with `/.flatpak-info` | HAVE | Fails closed. The implicit own rule, the portal call and broadcast rules and the a11y rules are ported. Stricter: a grant of a name that a desktop shell serves on a shared connection is narrowed to that service's objects (security-tradeoffs.md 4.9). | arch §1 I1-I2, §6.7; `run/proxy.rs`; `vm-sandbox`, `vm-sockets` |
 | Wayland security context | `wp_security_context_v1` | HAVE | In-process, engine `org.flatpak`. Can be made mandatory. Without it, a warning names the privileged globals of the raw socket (Flatpak prints none). | `run/wayland.rs`; `opts:749-763`; `vm-wayland` |
-| X11 | filtered Xauthority | BETTER (Xwayland tested) | Same cookie filtering. The [X11 policy](#x11-policy) withholds X11 from apps that declare Wayland. With Landlock (Linux 6.12 and later) the abstract X socket is out of reach of network apps; without it, it is reachable with `shared=network`, the same weakness as Flatpak. | `run/x11.rs`; `run/landlock.rs`; PARITY; `vm-x11-policy`, `vm-landlock` |
+| X11 | filtered Xauthority | BETTER (Xwayland and Xorg tested) | Same cookie filtering. The [X11 policy](#x11-policy) withholds X11 from apps that declare Wayland. With Landlock (Linux 6.12 and later) the abstract X socket is out of reach of network apps; without it, it is reachable with `shared=network`, the same weakness as Flatpak. | `run/x11.rs`; `run/landlock.rs`; PARITY; `vm-x11-policy`, `vm-landlock`, `vm-xorg` |
 | abstract sockets, signals | shared with the host's network namespace; signals limited by the pid namespace | BETTER (Linux 6.12 and later) | [Landlock IPC scoping](#landlock-ipc-scoping). | `run/landlock.rs`; `vm-landlock`, `vm-landlock-unavailable` |
 | PulseAudio, PipeWire | pulse socket, `xdg-run/pipewire-0` | HAVE | Tested with pipewire-pulse and native PipeWire. Real PulseAudio is untested. | `run/sockets.rs:121`; `tests/vm/sockets.nix:205-293` |
-| ssh-auth, pcsc, cups, gpg-agent | sockets | HAVE (untested) | | `run/sockets.rs:187-260` |
+| ssh-auth, pcsc, cups, gpg-agent | sockets | HAVE | pcsc and cups with real daemons (`vm-host-services`), ssh-auth and gpg-agent with real agents (`vm-landlock`). | `run/sockets.rs:187-260` |
 | environment | host environment minus an unset list | BETTER | Allowlist. | arch §1 I7, §6.6; PARITY |
 | `persist`, symlink-swap protection (CVE-2024-42472 class) | `--persist` | HAVE | `O_PATH` and `O_NOFOLLOW`. | `run/exports.rs:389`; `vm-sandbox` |
 | filesystem tokens | host, host-root, home, xdg-*, host-os, host-etc, `:create`, `host:reset` | HAVE, stricter | Also refuses `/nix`, the store, the daemon socket and the runtime-directory guard. | `run/exports.rs:430-475`; arch §6.11 |
@@ -662,7 +662,7 @@ Abbreviations in the Evidence column:
 | app identity | bound to a GPG-signed remote | PARTIAL (compensating control) | Heuristics plus a corroborated Flathub match. A package-only ID is never in a reserved bus-name namespace (`org.freedesktop` and others) or above a Flathub ID. It is refused at launch while a Flatpak with that ID is installed, another program owns a bus name below it, or the bus would start a host program for one (arch §5.2). | `run/mod.rs:459-473`; `vm-strict` ("an app ID of an installed Flatpak is refused"); `FP:common/flatpak-dir.c:4667-4690` |
 | effective-permission view | `flatpak info --show-permissions`, `--file-access` | HAVE | `flatnix-run --show-permissions` and `--file-access <path>` (by app ID or `--profile`), in Flatpak's output format, with runtime and Flatpak overrides applied by the launch's own code. The same through `flatnix info <appId>` and the shim's `flatpak info`. At build time: `flatnixReport`. | `run/info.rs`; `inspect.rs`; `launcher/tests/run_info_cli.rs`, `shim_cli.rs`; arch §6.16 |
 | document portal file-access check | XDP asks `flatpak info --file-access` | PARTIAL | It asks the installed Flatpak of the same ID; without one, the shim answers from the profile. It never grants more than the profile mounts. | [The document portal asks the installed Flatpak](#the-document-portal-asks-the-installed-flatpak) |
-| USB (`--usb`, `--nousb`, USB portal) | `[USB Devices]`, `check_usb_portal` | PARTIAL | Parsed and written to `.flatpak-info`. No portal test. | `ctx/mod.rs:1153-1159`; `run/portal.rs:43-55` |
+| USB (`--usb`, `--nousb`, USB portal) | `[USB Devices]`, `check_usb_portal` | HAVE | Parsed and written to `.flatpak-info`; the portal enumerates by these lists (`vm-host-services`). Device acquisition through the portal is not tested. | `ctx/mod.rs:1153-1159`; `run/portal.rs:43-55` |
 
 ### 3. Desktop integration and runtime UX
 
