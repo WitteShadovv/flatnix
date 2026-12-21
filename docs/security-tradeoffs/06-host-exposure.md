@@ -29,7 +29,13 @@ the fields of each entry.
   are followed only into the store or your theme directories, and nothing
   in `$XDG_RUNTIME_DIR` is mounted. An app that can write these locations
   (a `home` or `xdg-config` grant) can already change what your
-  unsandboxed GTK and Qt apps load.
+  unsandboxed GTK and Qt apps load. The theming mounts go below the
+  resolved path of the app's own `~/.var/app/<appId>/config`, which the
+  app can write: an app that replaces it with a link moves these
+  read-only mounts to another place inside its own sandbox. That shows it
+  nothing more: the content is the same theme configuration, and missing
+  directories are created only inside the app's own data directory. An
+  ephemeral run does not look at the real `~/.var/app/<appId>` at all.
 - **Default.** On.
 - **Who is affected.** Every app. The report lists the apps with host
   theming on and off.

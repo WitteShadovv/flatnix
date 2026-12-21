@@ -111,6 +111,12 @@ in
   # namespace without the host's loopback, and without the LAN, on two VMs.
   vm-network = mk ./network.nix { };
 
+  # Paths without other coverage (docs/roadmap-v2.md 6.14): cups, pcsc,
+  # per-app-dev-shm and the USB portal with real host services and a QEMU
+  # USB device; X11 on a real Xorg server in a display manager's session.
+  vm-host-services = mk ./hostservices.nix { };
+  vm-xorg = mk ./xorg.nix { };
+
   # org.freedesktop.portal.Flatpak Spawn: sub-sandboxes, hostile callers,
   # pass-through (docs/spawn.md 10.2). Default: flatnix's own portal (mode
   # A); -intercept: the system Flatpak's portal with

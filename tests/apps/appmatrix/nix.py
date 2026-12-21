@@ -10,6 +10,9 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 SYSTEM = "x86_64-linux"
+# --strictness -> the flake attribute with the wrappers and plan entries
+# (tests/apps/vm.nix); the driver, its script and the image are appMatrix's
+MATRICES = {"flathub": "appMatrix", "narrowed": "appMatrixNarrowed"}
 
 
 class NixError(Exception):
@@ -36,8 +39,8 @@ def nix_list(xs: list[str]) -> str:
     return "[ " + " ".join(json.dumps(x) for x in xs) + " ]"
 
 
-def matrix_attr(flake: str, name: str) -> str:
-    return f"{flake}#legacyPackages.{SYSTEM}.appMatrix.{name}"
+def matrix_attr(flake: str, name: str, matrix: str = MATRICES["flathub"]) -> str:
+    return f"{flake}#legacyPackages.{SYSTEM}.{matrix}.{name}"
 
 
 def flake_url(flake: str) -> str:
@@ -50,6 +53,9 @@ def flake_url(flake: str) -> str:
 
 
 class Nix:
+    # the attribute that plans and wrappers come from (MATRICES)
+    matrix = MATRICES["flathub"]
+
     def eval_json(self, installable: str, apply: str | None = None, timeout: float = 1800) -> Any:
         argv = nix("eval", "--json", installable)
         if apply:
@@ -60,7 +66,7 @@ class Nix:
         return json.loads(out)
 
     def eval_info(self, flake: str) -> dict[str, Any]:
-        return self.eval_json(matrix_attr(flake, "info"))
+        return self.eval_json(matrix_attr(flake, "info", self.matrix))
 
     def eval_plan(
         self, flake: str, ids: list[str], parallel: int = 4
@@ -71,7 +77,7 @@ class Nix:
         keys = f"builtins.listToAttrs (map (n: {{ name = n; value = null; }}) {nix_list(ids)})"
         pick = f"m: {{ info = m.info; plan = builtins.intersectAttrs ({keys}) m.plan; }}"
         try:
-            res = self.eval_json(f"{flake}#legacyPackages.{SYSTEM}.appMatrix", pick)
+            res = self.eval_json(f"{flake}#legacyPackages.{SYSTEM}.{self.matrix}", pick)
             return res["info"], res["plan"]
         except NixError:
             info = self.eval_info(flake)
@@ -80,7 +86,7 @@ class Nix:
 
         def one(i: str) -> tuple[str, Any]:
             try:
-                return i, self.eval_json(matrix_attr(flake, f'plan."{i}"'))
+                return i, self.eval_json(matrix_attr(flake, f'plan."{i}"', self.matrix))
             except NixError as e:
                 return i, {"error": "evaluation failed: " + str(e).splitlines()[-1][:300]}
 

@@ -329,7 +329,9 @@ of `spawn.enable` above the option default, `mkDefault` included. Then:
   `CHECK: Spawn access <access> but Spawn is off (...); its Spawn calls fail`.
   Access that comes only from `spawn.defaultAccess`, which applies to every
   app without its own setting, is covered by the `Spawn:` line.
-  `report.json` has `spawn: { available, status, defaultAccess }` and each
+  `report.json` has `spawn: { available, status, defaultAccess, yielded }`
+  (`yielded`: Spawn is off because flatnix gave way to the system Flatpak;
+  `flatnix doctor` warns from it) and each
   group's `spawn` and `spawnPerApp`. While Spawn is on, the report marks
   Spawn access instead (§5.1).
 * NixOS adds the warning below to `warnings`.

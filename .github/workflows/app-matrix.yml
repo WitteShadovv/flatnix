@@ -16,8 +16,9 @@
 # here is pushed, which also keeps the unfree apps out of the cache.
 #
 # app-matrix-unstable.yml calls it daily with nixpkgs at the head of
-# nixos-unstable instead of the flake lock, and with the expected verdicts
-# of tests/apps/expected.json (docs/app-matrix.md 7.6).
+# nixos-unstable instead of the flake lock. Both scheduled runs compare
+# with the expected verdicts of tests/apps/expected.json (docs/app-matrix.md
+# 7.6).
 name: App matrix
 on:
   schedule:
@@ -94,7 +95,9 @@ env:
   ALLOW_BUILD: ${{ inputs.allow-build || 'repack' }}
   FAIL_ON: ${{ inputs.fail-on || 'regression' }}
   NIXPKGS: ${{ inputs.nixpkgs || 'lock' }}
-  EXPECTED: ${{ inputs.expected && 'tests/apps/expected.json' || '' }}
+  # the scheduled weekly run compares with the expected verdicts too
+  # (docs/app-matrix.md 7.6); a manual run only when asked
+  EXPECTED: ${{ (inputs.expected || github.event_name == 'schedule') && 'tests/apps/expected.json' || '' }}
   # the baseline: the last scheduled run on the same nixpkgs (a manual run
   # on nixos-unstable compares with the daily run, not the weekly one)
   HISTORY: ${{ inputs.history || (inputs.nixpkgs != '' && inputs.nixpkgs != 'lock') && 'app-matrix-unstable.yml' || 'app-matrix.yml' }}
