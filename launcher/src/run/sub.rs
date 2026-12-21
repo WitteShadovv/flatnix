@@ -160,7 +160,13 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
     let dry = s.dry;
     let profile = s.profile;
     let app_id = profile.app_id.clone();
-    let g = s.grants;
+    let mut g = s.grants;
+    // [+] options.network (netns.rs): the caller has its own network
+    // namespace, which a sub-sandbox cannot join; it gets none rather than
+    // the host's (the caller's record withholds the network already)
+    if profile.private_network() {
+        g.shares &= !SHARED_NETWORK;
+    }
     let (shares, sockets, devices, features) = (g.shares, g.sockets, g.devices, g.features);
     crate::debug(&format!(
         "sub-sandbox of {} ({}): shares={:#x} sockets={:#x} devices={:#x} features={:#x}",
@@ -626,6 +632,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
                 proxy: None,
                 env: env_snapshot,
                 landlock: landlock_plan,
+                network: None,
             }),
             None,
         ));
@@ -660,6 +667,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
             cleanup: Vec::new(),
             spare_outer: true,
             landlock,
+            network: None,
             nix_proxy: None,
             bus_proxy: None,
             audit: None,
@@ -931,6 +939,101 @@ mod tests {
             e.msg
         );
         assert_eq!(build(&allow).map_err(|e| e.msg).unwrap(), flatpak);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// [+] options.network: a caller with a private network namespace
+    /// gets sub-sandboxes without the network, even when the grants have
+    /// it (a sub-sandbox cannot join the caller's namespace, and the
+    /// host's would undo the option). Without the option the grant stands.
+    #[test]
+    fn sub_sandboxes_of_a_private_network_caller_get_no_network() {
+        let path = std::env::var("PATH").unwrap_or_default();
+        let exe = std::iter::once("/bin/sh".to_string())
+            .chain(
+                path.split(':')
+                    .flat_map(|d| ["sh", "env"].map(|n| format!("{}/{}", d, n))),
+            )
+            .filter_map(|f| std::fs::canonicalize(f).ok()?.to_str().map(String::from))
+            .find(|f| util::store_root(f).is_some() && util::is_regular(f));
+        let Some(exe) = exe else {
+            eprintln!("no sh or env in the Nix store on PATH; skipped");
+            return;
+        };
+        let base = std::env::temp_dir().join(format!("flatnix-sub-network-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for d in ["filters", "home", "rt"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        let base = base.canonicalize().unwrap();
+        let b = |rel: &str| base.join(rel).to_str().unwrap().to_string();
+        std::fs::write(b("filters/base.bpf"), [0u8; 8]).unwrap();
+        std::fs::write(b("closure"), format!("{}\n", util::store_root(&exe).unwrap())).unwrap();
+        let profile = |network: Option<&str>| {
+            let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+            v["permissions"]["context"]["shared"] = serde_json::json!(["network"]);
+            v["storeClosure"] = serde_json::json!(b("closure"));
+            v["hostClosures"] = serde_json::json!({ "index": [], "fallback": "none" });
+            v["tools"]["bwrap"] = serde_json::json!(exe);
+            v["fhs"]["binSh"] = serde_json::json!(exe);
+            v["fhs"]["usrBinEnv"] = serde_json::json!(exe);
+            if let Some(n) = network {
+                v["options"]["network"] = serde_json::json!(n);
+                v["tools"]["pasta"] = serde_json::json!(exe);
+            }
+            let mut p = Profile::from_json(&v.to_string()).unwrap();
+            p.seccomp.filters_dir = b("filters");
+            p
+        };
+        let root = dir_fd(&base);
+        let pidfd = dir_fd(&base);
+        // SAFETY: trivial syscalls.
+        let (uid, gid, pid) = unsafe { (libc::getuid(), libc::getgid(), libc::getpid()) };
+        let build = |p: &Profile| {
+            let h = Host {
+                uid,
+                gid,
+                user: "user".into(),
+                real_name: String::new(),
+                home: b("home"),
+                runtime_dir: b("rt"),
+                real_rt: b("rt"),
+                config_home: b("home/.config"),
+                cache_home: b("home/.cache"),
+                data_home: b("home/.local/share"),
+            };
+            let s = SubSandbox {
+                dry: true,
+                profile: p,
+                caller_id: "1",
+                caller_root_id: "1",
+                caller_proc_root: &root,
+                caller_pid: pid,
+                caller_pidfd: &pidfd,
+                grants: Grants {
+                    shares: SHARED_NETWORK,
+                    ..Grants::default()
+                },
+                clear_env: true,
+                env: Vec::new(),
+                unset_env: Vec::new(),
+                exposes: Vec::new(),
+                pid_mode: PidMode::New,
+                cwd: None,
+                command: b"/bin/sh".to_vec(),
+                args: Vec::new(),
+                notify_fd: None,
+            };
+            match build_sandbox(s, h).map_err(|e| e.msg).unwrap() {
+                (Outcome::Printed(d), _) => d.bwrap,
+                (Outcome::Exec(_), _) => panic!("a dry run started a sandbox"),
+            }
+        };
+        let unshared = |a: &[String]| a.iter().any(|x| x == "--unshare-net");
+        assert!(!unshared(&build(&profile(None))), "the grant stands without the option");
+        for mode in crate::profile::NETWORK_MODES {
+            assert!(unshared(&build(&profile(Some(mode)))), "{}", mode);
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 

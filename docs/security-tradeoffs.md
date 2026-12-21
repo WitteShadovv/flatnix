@@ -66,6 +66,7 @@ Each numbered section is a page of its own.
   - [4.12 Ephemeral runs keep portal documents and grants](security-tradeoffs/04-identity-permissions-and-data.md#412-ephemeral-runs-keep-portal-documents-and-grants)
   - [4.13 Source provenance is the package maintainers' claim](security-tradeoffs/04-identity-permissions-and-data.md#413-source-provenance-is-the-package-maintainers-claim)
   - [4.14 Narrowed broad grants (`strictness = "narrowed"`)](security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed)
+  - [4.15 The permissions viewer prints Nix, it changes nothing](security-tradeoffs/04-identity-permissions-and-data.md#415-the-permissions-viewer-prints-nix-it-changes-nothing)
 - [5. What stays unsandboxed](security-tradeoffs/05-what-stays-unsandboxed.md#5-what-stays-unsandboxed)
   - [5.1 Desktop components, detected by package-controlled signals](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals)
   - [5.2 System components](security-tradeoffs/05-what-stays-unsandboxed.md#52-system-components)
@@ -73,11 +74,13 @@ Each numbered section is a page of its own.
   - [5.4 Built-in excludes and `defaultPolicy`](security-tradeoffs/05-what-stays-unsandboxed.md#54-built-in-excludes-and-defaultpolicy)
   - [5.5 Imperative installs and raw store paths bypass flatnix](security-tradeoffs/05-what-stays-unsandboxed.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)
   - [5.6 Package attributes that skip wrapping](security-tradeoffs/05-what-stays-unsandboxed.md#56-package-attributes-that-skip-wrapping)
+  - [5.7 `flatnix run` sandboxes the program, not the evaluation](security-tradeoffs/05-what-stays-unsandboxed.md#57-flatnix-run-sandboxes-the-program-not-the-evaluation)
 - [6. Host exposure](security-tradeoffs/06-host-exposure.md#6-host-exposure)
   - [6.1 Host theming](security-tradeoffs/06-host-exposure.md#61-host-theming)
   - [6.2 `filesystems=host` and `host-root`](security-tradeoffs/06-host-exposure.md#62-filesystemshost-and-host-root)
   - [6.3 Grants you add: writable home and runtime-directory grants](security-tradeoffs/06-host-exposure.md#63-grants-you-add-writable-home-and-runtime-directory-grants)
   - [6.4 The document portal asks the installed Flatpak](security-tradeoffs/06-host-exposure.md#64-the-document-portal-asks-the-installed-flatpak)
+  - [6.5 Network control: a private namespace through pasta](security-tradeoffs/06-host-exposure.md#65-network-control-a-private-namespace-through-pasta)
 - [7. FHS mode and Steam](security-tradeoffs/07-fhs-mode-and-steam.md#7-fhs-mode-and-steam)
   - [7.1 FHS packages: their own sandbox options are not applied](security-tradeoffs/07-fhs-mode-and-steam.md#71-fhs-packages-their-own-sandbox-options-are-not-applied)
   - [7.2 Steam](security-tradeoffs/07-fhs-mode-and-steam.md#72-steam)
@@ -124,7 +127,9 @@ Options are under `security.flatnix`.
 | built-in excludes | applied | `useBuiltinExcludes`, `extraPackagesToWrap` | [5.4](security-tradeoffs/05-what-stays-unsandboxed.md#54-built-in-excludes-and-defaultpolicy) |
 | packages that opt out (`passthru.flatnixSkip`) | honoured, with a warning | `exclude` (acknowledge), `extraPackagesToWrap` (sandbox) | [5.6](security-tradeoffs/05-what-stays-unsandboxed.md#56-package-attributes-that-skip-wrapping) |
 | packages with the shape of a flatnix wrapper that this configuration did not make | passed through, with a `CHECK` | `exclude` (acknowledge), `extraPackagesToWrap` (wrap) | [5.6](security-tradeoffs/05-what-stays-unsandboxed.md#56-package-attributes-that-skip-wrapping) |
+| `flatnix run` for flake packages | off; strict profile and `org.flatnix.run.<pname>` when on | `imperativeRun.enable`, `flatnix run --app-id` | [5.7](security-tradeoffs/05-what-stays-unsandboxed.md#57-flatnix-run-sandboxes-the-program-not-the-evaluation) |
 | host theming | on | `hostTheming`, `apps.<name>.hostTheming` | [6.1](security-tradeoffs/06-host-exposure.md#61-host-theming) |
+| network control (private namespace through pasta) | off: the host's network namespace | `apps.<name>.network` | [6.5](security-tradeoffs/06-host-exposure.md#65-network-control-a-private-namespace-through-pasta) |
 | FHS mode | on | `exclude` per package (`fhs.enable = false` unsandboxes every FHS package) | [7.1](security-tradeoffs/07-fhs-mode-and-steam.md#71-fhs-packages-their-own-sandbox-options-are-not-applied) |
 | apps that start their own bubblewrap (nixpak and similar) | wrapped, report `CHECK` (the app fails to start) | install the plain package, or `apps.<name>.enable = false` (other sandbox only) | [7.3](security-tradeoffs/07-fhs-mode-and-steam.md#73-apps-already-sandboxed-by-another-bubblewrap-wrapper) |
 | CLI sandbox: protected project paths | `.git/config`, `.git/config.worktree`, `.git/hooks`, `.envrc`, `.direnv` | `cli.<name>.protectHostExecuted`, `projectReadOnly` | [8.1](security-tradeoffs/08-cli-sandboxes.md#81-the-project-is-writable-protecthostexecuted) |

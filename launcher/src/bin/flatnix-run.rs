@@ -225,6 +225,7 @@ fn render_dry(d: &run::DryRun, format: Option<PrintFormat>, with_proxy: bool) ->
                 "proxy": d.proxy.as_ref().map(|p| json_str(p)).unwrap_or(serde_json::Value::Null),
                 "env": env,
                 "landlock": landlock,
+                "network": d.network.as_ref().map(|p| json_str(p)).unwrap_or(serde_json::Value::Null),
             });
             serde_json::to_string_pretty(&j).unwrap_or_default() + "\n"
         }

@@ -41,6 +41,10 @@ pub struct CommandConfig {
     /// store), in order; every one that exists is shown.
     #[serde(default)]
     pub report_dirs: Vec<String>,
+    /// The file `flatnix run` evaluates (security.flatnix.imperativeRun,
+    /// imperative.rs); absent: `flatnix run` is off.
+    #[serde(default)]
+    pub imperative_run: Option<String>,
 }
 
 fn default_store() -> String {
@@ -54,6 +58,7 @@ impl Default for CommandConfig {
             indexes: vec!["/etc/flatnix/apps.json".into()],
             store_dir: default_store(),
             report_dirs: vec!["/etc/flatnix".into()],
+            imperative_run: None,
         }
     }
 }
@@ -71,6 +76,9 @@ impl CommandConfig {
         }
         if c.indexes.iter().chain(&c.report_dirs).any(|i| !i.starts_with('/')) {
             return Err(format!("{}: indexes and reportDirs must be absolute", path));
+        }
+        if c.imperative_run.as_ref().is_some_and(|p| !p.starts_with('/')) {
+            return Err(format!("{}: imperativeRun must be absolute", path));
         }
         Ok(c)
     }

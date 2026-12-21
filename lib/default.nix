@@ -47,6 +47,7 @@ in
   inherit (impl)
     wrapPackage
     wrapPackages
+    wrapImperative
     mkWrapFn
     mkProfile
     resolveAppId

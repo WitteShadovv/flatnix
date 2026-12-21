@@ -1952,6 +1952,9 @@ reaches.
 * **A private network mode** (`network = "isolated"`): `pasta` with no host
   loopback and no abstract sockets, with ports forwarded for login
   callbacks. It would also be the base for filtering by destination.
+  Apps have the base of it as `apps.<name>.network`
+  ([configuration.md, "Network control"](configuration.md#network-control));
+  CLI sandboxes would reuse it (`launcher/src/run/netns.rs`).
 * **Sub-sandboxes through the Spawn portal.** With the Spawn portal, tools
   could get sub-sandboxes without user namespaces. That helps only tools
   that use the portal, which command-line tools do not today.
