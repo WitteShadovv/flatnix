@@ -86,7 +86,7 @@ audit should try to break.
 | The `flatpak` shim: the command lines portals write, parsed and dispatched | `launcher/src/shim.rs`, `launcher/src/gshell.rs`, `launcher/src/bin/flatpak-shim.rs`, `modules/flatpak-shim.nix` | [architecture.md §6.15](architecture.md#615-the-flatpak-shim-launchersrcshimrs-modulesflatpak-shimnix) |
 | Flatpak override files and the `runtimeOverrides` prototype | `launcher/src/overrides.rs` | [security-tradeoffs.md 4.6](security-tradeoffs/04-identity-permissions-and-data.md#46-flatpak-override-files-restrictions-only-fail-closed), [4.7](security-tradeoffs/04-identity-permissions-and-data.md#47-runtimeoverrides-experimental) |
 | Seccomp generation and the generated filters | `seccomp/src/flatnix-seccomp-gen.c`, `seccomp/filters.nix` | [seccomp/README.md](../seccomp/README.md), [architecture.md §6.5](architecture.md#65-seccomp) |
-| The wrapper builder: classification, app ID resolution, grant merging and the host-escape grant filter, export sanitisation of desktop files, D-Bus services, units and other launch points, engine detection | `lib/mkprofile/flatnix_mkprofile/`, `lib/wrapPackage.nix`, `lib/default.nix`, `lib/data/` | [architecture.md §5](architecture.md#5-build-time-decisions-wrapper-classification-app-id) |
+| The wrapper builder: classification, app ID resolution, grant merging and the host-escape grant filter, narrowing of broad Flathub grants by rule (`strictness = "narrowed"`, off by default), export sanitisation of desktop files, D-Bus services, units and other launch points, engine detection | `lib/mkprofile/flatnix_mkprofile/`, `lib/wrapPackage.nix`, `lib/default.nix`, `lib/data/` | [architecture.md §5](architecture.md#5-build-time-decisions-wrapper-classification-app-id) |
 | The modules' guards: assertions, which packages are wrapped, the setuid-`bwrap` refusal, `extraBinds` validation, permission-change checks | `modules/` | [interfaces.md §5](interfaces.md#5-module-options), [architecture.md §4.4](architecture.md#44-nixos-module) |
 | The Flathub database pipeline and its signature check | `db/scrape.py`, `db/gvariant.py`, `db/update.sh`, `db/flathub.gpg` | [db/README.md](../db/README.md) |
 | The `flatnix` command and the permission diff: reading app indexes, profiles and manifests that packages and apps influence (`inspect.rs` also answers the shim's `flatpak list` and `flatpak info`); `flatnix-permissions-diff` runs as root at NixOS activation | `launcher/src/bin/flatnix.rs`, `launcher/src/doctor.rs`, `launcher/src/inspect.rs`, `launcher/src/permdiff.rs`, `launcher/src/bin/flatnix-permissions-diff.rs` | [updates.md §2](updates.md#2-permission-changes-between-generations) |
@@ -250,9 +250,13 @@ what it checks. A VM test is also the most useful form for a finding
   refresh, with throwaway keys, and the parsers, compared with GLib).
 - **Fuzzing:** cargo-fuzz targets for the launcher's parsers of untrusted
   data (key files, metadata, finish-args, D-Bus messages and addresses,
-  profiles, Spawn requests, the shim's command lines, `g_shell_parse_argv`),
-  several compared with GLib. Every pull request replays their seeds; a
-  weekly job fuzzes each target ([launcher/fuzz/README.md](../launcher/fuzz/README.md)).
+  profiles, Spawn requests, the shim's command lines, `g_shell_parse_argv`,
+  X11 displays and `Xauthority` files, `/proc/net/tcp`, PulseAudio server
+  strings, Qt configuration and plugin metadata, the permission diff),
+  several compared with GLib. Every pull request replays their seeds, a
+  pull request that changes `launcher/` fuzzes each target briefly, and a
+  weekly job fuzzes each target for longer
+  ([launcher/fuzz/README.md](../launcher/fuzz/README.md)).
 - **VM tests:** NixOS VMs that run real apps in the sandbox and probe it
   from inside and outside ([tests/vm/README.md](../tests/vm/README.md)).
   [Not covered](../tests/vm/README.md#not-covered) lists the paths no VM
