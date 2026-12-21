@@ -416,8 +416,9 @@ PulseAudio, X11 under Xwayland, the a11y bus), `vm-theming` and
 `vm-userns`, `vm-compat`, `vm-compat-lib-disabled`,
 `vm-compat-lib-none`, `vm-spawn`, `vm-spawn-intercept`, `vm-fhs-env`,
 `vm-fhs-libs`, `vm-steam-fhs`, `vm-background`, `vm-background-flatpak`,
-`vm-cli`, `vm-cli-grants`, `vm-home-manager-nixos` and
-`vm-home-manager-standalone`.
+`vm-cli`, `vm-cli-grants`, `vm-host-services` (cups, pcsc,
+`per-app-dev-shm`, the USB portal), `vm-xorg` (X11 on Xorg),
+`vm-home-manager-nixos` and `vm-home-manager-standalone`.
 
 The differential test is not a flake check, because it needs a real
 Flatpak. For each reference app, this command must report no
