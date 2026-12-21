@@ -80,6 +80,7 @@ let
       acknowledgedBroadGrants
       ephemeral
       limits
+      notifyBlocked
       ;
     extraBinds = map (b: {
       inherit (b)
@@ -148,7 +149,9 @@ let
         landlock
         ;
       spawn = cfg.spawn.defaultAccess;
-    };
+    }
+    # opt-in, and absent when off so that no wrapper changes
+    // lib.optionalAttrs cfg.notifyBlocked { notifyBlocked = true; };
     tools = checkedTools;
   }
   // lib.optionalAttrs (homeManagerPaths != null) { inherit homeManagerPaths; };

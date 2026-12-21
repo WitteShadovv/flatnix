@@ -337,6 +337,13 @@ zypak and FHS mode add.
                                        // after the overrides (informational, architecture.md 5.3)
       "hostGrants": ["host"],          // host and host-root grants of any layer, any mode, after the overrides
                                        // (report CHECK: not meaningfully sandboxed; security-tradeoffs.md 6.2)
+      "provenance": "unknown",         // meta.sourceProvenance as the report shows it: source (every value
+                                       // fromSource), binary (any binary type) or unknown (not set, or a group
+                                       // of another member package); report NOTE for a binary app with a
+                                       // broad or host grant (security-tradeoffs.md 4.13)
+      "sourceProvenance": null,        // the package's meta.sourceProvenance short names, e.g.
+                                       // ["binaryNativeCode"]; a value that is not a lib.sourceTypes
+                                       // name is recorded as ""; null: not set
       "multiarch": null,               // multiarch seccomp filter on: {"from": [layers that granted it]}, e.g.
                                        // ["flathub:com.valvesoftware.Steam", "nix-fhs:multiarch"]; no socket-family
                                        // filtering (report CHECK, docs/security-tradeoffs.md 1.3); null: off
@@ -467,7 +474,7 @@ zypak and FHS mode add.
     , chromiumSandboxDefaults ? { }  # { browsers ? "unsandboxed-app"; electron ? "disabled"; } (6.5)
     , fhs ? { }                   # { enable ? true; }: FHS mode for buildFHSEnv packages (architecture.md 5.10)
     , broadGrantsCheck ? "off"    # "off" | "error" (5.1; security-tradeoffs.md 4.2)
-    , permissionOrigins ? false   # record each layer's grants in the profile (security-tradeoffs.md 4.13)
+    , permissionOrigins ? false   # record each layer's grants in the profile (security-tradeoffs.md 4.14)
     }: <derivation>;
 
   # What the modules use: a single-argument function suitable for `apply = map (mkWrapFn cfg)`.
@@ -561,7 +568,7 @@ reads:
     policy = "strict"; force = false; appIdOverride = null; useBuiltinExcludes = true; exclude = [ ];
     desktopComponents = "unsandboxed";   # or "report-only" (architecture.md 5.1.1)
     broadGrantsCheck = "error";          # only when not "off" (security-tradeoffs.md 4.2)
-    permissionOrigins = true;            # only when on: match.layerGrants (security-tradeoffs.md 4.13)
+    permissionOrigins = true;            # only when on: match.layerGrants (security-tradeoffs.md 4.14)
     overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough;
                                          spawn; chromiumSandbox; hostTheming; x11; landlock; ioUring; dynamicLauncher; allowUserNamespaces;
                                          acknowledgedBroadGrants; ephemeral; limits; /* these three only when set */ }; };
@@ -655,7 +662,7 @@ Spawn and Chromium sandboxing are in §6.5.
 | `useBuiltinExcludes` | bool | `true` | apply `lib/data/excludes.json` |
 | `warnBroadGrants` | bool | `false` | one informational warning listing wrapped packages whose eval-time app ID (`apps.<pname>.appId` or a `byPname` alias) has a broad Flathub filesystem grant that no override revokes or `acknowledgedBroadGrants` lists: `home`, `host`, `host-os`, `host-root`, or the whole `xdg-config`, `xdg-data` or `~/.local` |
 | `broadGrantsCheck` | enum `"off"` `"error"` | `"off"` | `"error"`: the builder fails for a broad Flathub filesystem grant that survives the overrides and that no `apps.*.acknowledgedBroadGrants` of the group lists, after build-time app ID resolution; passthrough groups are not checked (security-tradeoffs.md 4.2) |
-| `permissionOrigins` | bool | `false` | record in each profile what every permission layer set (`match.layerGrants`), for `flatnix permissions`; informational, the launcher never reads it; changing it rebuilds every wrapper (security-tradeoffs.md 4.13) |
+| `permissionOrigins` | bool | `false` | record in each profile what every permission layer set (`match.layerGrants`), for `flatnix permissions`; informational, the launcher never reads it; changing it rebuilds every wrapper (security-tradeoffs.md 4.14) |
 | `databaseMaxAgeDays` | nullOr positive int | `90` | warn when the Flathub database is more than this many days older than the nixpkgs date (`lib.trivial.versionSuffix`; in an impure evaluation, the current time when later); `null` turns it off (updates.md §1) |
 | `permissionChanges.onActivation` | bool | `true` | print the permission changes against the running generation on activation (updates.md §2.2) |
 | `permissionChanges.baseline` | nullOr path | `null` | a permission manifest; evaluation compares its `flathub` sections with the current database (updates.md §2.3) |
@@ -766,8 +773,11 @@ and `=== Not sandboxed ===`. Packages without a GUI entry (`passthrough
 no-gui-entry`) are one count line there; `report.json` lists every package.
 Identical rows are shown once, so the summary counts can be lower than the
 number of entries in `report.json`'s `packages`. Each app of a package is one line (app ID,
-match method, permission source) with its `CHECK` and `NOTE` lines below
-it. Lines longer than 100 columns wrap onto continuation lines indented two
+match method, permission source and `provenance=source`, `binary` or
+`unknown` from the package's `meta.sourceProvenance`) with its `CHECK` and
+`NOTE` lines below it. A binary app that keeps a broad Flathub grant or a
+host grant gets `NOTE: binary app (<types>) with broad grants: ...`
+([security-tradeoffs 4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-source-provenance-is-the-package-maintainers-claim)). Lines longer than 100 columns wrap onto continuation lines indented two
 columns more. Every later section, appended reports included, has a
 `=== <title> ===` header.
 
