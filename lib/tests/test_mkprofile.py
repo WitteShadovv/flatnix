@@ -2109,6 +2109,36 @@ class EnvAndPaths(unittest.TestCase):
         for off in (g, g | {"ioUring": "allow"}, g | {"ioUring": None}):
             self.assertNotIn("io_uring", "\n".join(_row_lines(row | {"groups": [off]})))
 
+    def test_report_ephemeral_and_limits(self):
+        # docs/configuration.md, "Ephemeral runs" and "Resource limits":
+        # a NOTE under the group when either is set; nothing otherwise
+        from flatnix_mkprofile.cli import GROUP_KEYS, _row_lines
+
+        self.assertIn("ephemeral", GROUP_KEYS)
+        self.assertIn("limits", GROUP_KEYS)
+        g = {"appId": "org.x.A", "method": "flathub", "source": "flathub"}
+        row = {"package": "a-1", "decision": "wrapped", "reason": None}
+        text = "\n".join(_row_lines(row | {"groups": [g | {"ephemeral": True}]}))
+        self.assertIn("NOTE: ephemeral (apps.<name>.ephemeral): ~/.var/app/org.x.A", text)
+        limits = {"memoryMax": 2 << 30, "cpuQuota": 150, "ioWeight": 20, "tasksMax": 512}
+        text = "\n".join(_row_lines(row | {"groups": [g | {"limits": limits}]}))
+        self.assertIn(
+            "NOTE: resource limits (apps.<name>.limits): memoryMax=2G cpuQuota=150%"
+            " ioWeight=20 tasksMax=512",
+            text,
+        )
+        text = "\n".join(_row_lines(row | {"groups": [g | {"limits": {"memoryMax": 1536 << 20}}]}))
+        self.assertIn("memoryMax=1536M", text)
+        for off in (
+            g,
+            g | {"ephemeral": False, "limits": None},
+            g | {"limits": {}},
+            g | {"ephemeral": True, "limits": limits, "passthrough": "excluded"},
+        ):
+            text = "\n".join(_row_lines(row | {"groups": [off]}))
+            self.assertNotIn("ephemeral", text)
+            self.assertNotIn("resource limits", text)
+
     def test_report_dynamic_launcher(self):
         from flatnix_mkprofile.cli import _row_lines
 

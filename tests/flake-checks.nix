@@ -2715,9 +2715,22 @@ in
       )
       "eval-spawn-modes: default with Flatpak: spawn.available/status ${builtins.toJSON (spawnOf fpDefault)}";
     assert lib.assertMsg (
-      fpDefault.config.system.build.flatnixReport.flatnix.spawn
-      == spawnOf fpDefault // { defaultAccess = "none"; }
-    ) "eval-spawn-modes: the report does not get the Spawn status and default access";
+      fpDefault.config.system.build.flatnixReport.flatnix.spawn == spawnOf fpDefault
+      // {
+        defaultAccess = "none";
+        yielded = true;
+      }
+    ) "eval-spawn-modes: the report does not get the Spawn status, default access and yielded";
+    # spawn.yielded (read by flatnix doctor instead of the status text):
+    # true only when the module gave way to services.flatpak
+    assert lib.assertMsg (
+      fpDefault.config.security.flatnix.spawn.yielded
+      && !enabled.config.security.flatnix.spawn.yielded
+      && !fpIntercept.config.security.flatnix.spawn.yielded
+      && !fpOff.config.security.flatnix.spawn.yielded
+      && !fpExplicit.config.security.flatnix.spawn.yielded
+      && !enabled.config.system.build.flatnixReport.flatnix.spawn.yielded
+    ) "eval-spawn-modes: spawn.yielded is not true exactly when Spawn gave way to a system Flatpak";
     # spawn.defaultAccess (security-tradeoffs.md 3.3, docs/spawn.md 5.1):
     # exactly one warning for "all", none for "none" (the default) and
     # "sandbox" (narrower than the caller by construction); the report's

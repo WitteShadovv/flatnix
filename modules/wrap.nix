@@ -172,6 +172,9 @@ let
     // lib.optionalAttrs (cfg.spawn ? available) {
       spawn = {
         inherit (cfg.spawn) available status defaultAccess;
+        # structured for `flatnix doctor`: Spawn given way to a system
+        # Flatpak (modules/nixos.nix); never parsed from `status`
+        yielded = cfg.spawn.yielded or false;
       };
     }
     // lib.optionalAttrs (reportHost != null) {
