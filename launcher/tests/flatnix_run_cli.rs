@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // `flatnix run` (docs/security-tradeoffs/05-what-stays-unsandboxed.md 5.7)
-// against a fake `nix` and a fake store in a test directory: the values go
-// to nix as --argstr arguments, only the configured file in the store is
-// evaluated (in pure mode, after the reference is locked), and only a program the wrapper sandboxes is run. Nothing of
-// the machine running the tests is read and no real nix is started; the
-// "programs" are shell scripts in the test directory.
+// against a fake `nix` and a fake store in a test directory: the reference
+// is locked first, the values go to nix as data in a pure evaluation, only
+// the configured file in the store is evaluated, and only a program the
+// wrapper sandboxes is run. Nothing of the machine running the tests is
+// read and no real nix is started; the "programs" are shell scripts in the
+// test directory.
 
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -52,6 +53,7 @@ impl Env {
                 "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done >> {log}\nprintf -- '---\\n' >> {log}\n\
                  case \"$3\" in\n\
                  flake) printf '%s\\n' '{{\"hash\":\"sha256-h\",\"locked\":{{\"type\":\"path\",\"path\":\"/f\"}},\"storePath\":\"{store}/ffff-source\"}}' ;;\n\
+                 path-info) printf '%s\\n' '{{\"{store}/aaaa-flatnix-wrap.nix\":{{\"narHash\":\"sha256-w\",\"references\":[]}}}}' ;;\n\
                  eval) printf '%s\\n' '{{\"drvPath\":\"{store}/dddd-x-1.drv\",\"program\":\"x\",\"attribute\":\"packages.x86_64-linux.default\"}}' ;;\n\
                  build) printf '%s\\n' {out} ;;\n\
                  *) exit 9 ;;\nesac\n",
@@ -140,41 +142,39 @@ fn runs_the_sandboxed_program_with_its_arguments() {
     assert!(stderr(&o).contains("sandboxed as org.flatnix.run.x"), "{}", stderr(&o));
     let log = e.nix_log();
     let calls: Vec<&str> = log.split("---\n").filter(|c| !c.is_empty()).collect();
-    assert_eq!(calls.len(), 3, "{}", log);
+    assert_eq!(calls.len(), 4, "{}", log);
     let flake = e.path("flake");
     let prefetch: Vec<&str> = calls[0].lines().collect();
     assert_eq!(prefetch[2..], ["flake", "prefetch", "--json", flake.to_str().unwrap()]);
-    let eval: Vec<&str> = calls[1].lines().collect();
-    let locked = format!(
-        r#"{{"hash":"sha256-h","locked":{{"path":"/f","type":"path"}},"storePath":"{}/ffff-source"}}"#,
-        e.store.display()
-    );
-    // the store file, not the link; values only as --argstr
+    // the store file, not the link
     let file = e.store.join("aaaa-flatnix-wrap.nix");
-    // pure evaluation (no --impure), as `nix run`
-    let expect = [
-        "--extra-experimental-features",
-        "nix-command flakes",
-        "eval",
-        "--json",
-        "--file",
-        file.to_str().unwrap(),
-        "flatnixRun",
-        "--argstr",
-        "flakeRef",
-        flake.to_str().unwrap(),
-        "--argstr",
-        "locked",
-        locked.as_str(),
-        "--argstr",
-        "attrPath",
-        "x",
-        "--argstr",
-        "appId",
-        "org.example.App",
-    ];
-    assert_eq!(eval, expect);
-    let build: Vec<&str> = calls[2].lines().collect();
+    let info: Vec<&str> = calls[1].lines().collect();
+    assert_eq!(
+        info[2..],
+        ["path-info", "--json", "--recursive", file.to_str().unwrap()]
+    );
+    // pure evaluation (no --impure, no --file), as `nix run`; the values
+    // are JSON data in one string literal of a fixed expression
+    let eval: Vec<&str> = calls[2].lines().collect();
+    assert_eq!(
+        eval[2..8],
+        ["eval", "--json", "--option", "pure-eval", "true", "--expr"]
+    );
+    assert_eq!(eval.len(), 9, "{:?}", eval);
+    let expr = eval[8];
+    assert!(expr.starts_with("let r = builtins.fromJSON \"{"), "{}", expr);
+    for part in [
+        format!(r#"\"file\":\"{}\""#, file.display()),
+        format!(r#"\"narHashes\":{{\"{}\":\"sha256-w\"}}"#, file.display()),
+        format!(r#"\"flakeRef\":\"{}\""#, flake.display()),
+        r#"\"attrPath\":\"x\""#.to_string(),
+        r#"\"appId\":\"org.example.App\""#.to_string(),
+        r#"\"locked\":{\"hash\":\"sha256-h\""#.to_string(),
+    ] {
+        assert!(expr.contains(&part), "{} not in {}", part, expr);
+    }
+    assert!(expr.ends_with("}).outPath r"), "{}", expr);
+    let build: Vec<&str> = calls[3].lines().collect();
     let drv = format!("{}/dddd-x-1.drv^*", e.store.display());
     assert_eq!(build[2..], ["build", "--no-link", "--print-out-paths", drv.as_str()]);
 }
@@ -191,7 +191,7 @@ fn print_wrapper_does_not_run() {
         format!("{}/bin/x\n", e.out.display())
     );
     assert!(!e.path("ran").exists());
-    assert!(e.nix_log().contains("flakeRef\nnixpkgs\n"));
+    assert!(e.nix_log().contains("prefetch\n--json\nnixpkgs\n"));
 }
 
 #[test]

@@ -12,15 +12,18 @@
 //! 1. resolves that path and uses it only if it lies in the store (a file
 //!    planted in the home directory is never evaluated);
 //! 2. locks the flake reference with `nix flake prefetch --json`, which
-//!    fetches the source and evaluates no Nix code;
+//!    fetches the source and evaluates no Nix code, and looks up the NAR
+//!    hashes of the file and its references with `nix path-info`;
 //! 3. evaluates the file in pure mode, as `nix run` evaluates a flake:
-//!    `nix eval --json --file <file> flatnixRun`, the flake reference, the
-//!    locked reference, attribute path and app ID passed as `--argstr`
-//!    values (never spliced into Nix code), which gives the wrapper's
-//!    derivation and the program `nix run` would start. Without
-//!    `--impure` the flake's Nix code cannot read files outside the store
-//!    or the environment, and the user's nixpkgs overlays and config.nix
-//!    are not read;
+//!    `nix eval --json --option pure-eval true --expr <fixed expression>`.
+//!    The request (flake reference, prefetch result, attribute path, app
+//!    ID, the file and the hashes) is JSON data in one escaped Nix string
+//!    literal ([`nix_string`]), never Nix code. (`--file` would turn pure
+//!    evaluation off.) Pure evaluation keeps the flake's Nix code from
+//!    reading files outside the store and environment variables, and the
+//!    user's nixpkgs overlays and config.nix out of the builder. It
+//!    returns the wrapper's derivation and the program `nix run` would
+//!    start;
 //! 4. builds the derivation with `nix build --no-link --print-out-paths`;
 //! 5. runs the program only if the wrapper sandboxes it: the manifest says
 //!    the package was wrapped and a sandboxed group holds the program, and
@@ -267,33 +270,145 @@ pub fn parse_prefetched(json: &str, store_dir: &str) -> Result<String, Error> {
     Ok(v.to_string())
 }
 
-/// The `nix eval` command line (after the program name). Pure evaluation:
-/// no `--impure`.
-pub fn eval_argv(file: &str, t: &Target, locked: &str, app_id: Option<&str>) -> Vec<String> {
+/// The `nix path-info` command line that gives the NAR hashes of `file`
+/// and its closure.
+pub fn path_info_argv(file: &str) -> Vec<String> {
     let mut v: Vec<String> = NIX_FEATURES.iter().map(|s| s.to_string()).collect();
     v.extend(
-        [
-            "eval",
-            "--json",
-            "--file",
-            file,
-            "flatnixRun",
-            "--argstr",
-            "flakeRef",
-            &t.flake_ref,
-            "--argstr",
-            "locked",
-            locked,
-            "--argstr",
-            "attrPath",
-            &t.attr_path,
-            "--argstr",
-            "appId",
-            app_id.unwrap_or(""),
-        ]
-        .iter()
-        .map(|s| s.to_string()),
+        ["path-info", "--json", "--recursive", file]
+            .iter()
+            .map(|s| s.to_string()),
     );
+    v
+}
+
+/// The NAR hashes of `file` and of its direct references, from
+/// `nix path-info --json --recursive` (an object keyed by path, a list
+/// with `path`, or `{"info": ...}` keyed by base name, as Nix versions
+/// print it). The evaluation reads these paths only by their hash.
+pub fn nar_hashes(json: &str, file: &str, store_dir: &str) -> Result<serde_json::Map<String, Value>, Error> {
+    let bad = |why: String| Error {
+        code: 1,
+        msg: format!("flatnix run: unexpected output of nix path-info: {}", why),
+    };
+    let v: Value = serde_json::from_str(json.trim()).map_err(|e| bad(e.to_string()))?;
+    let store = store_dir.trim_end_matches('/');
+    let full = |p: &str| {
+        if p.starts_with('/') {
+            p.to_string()
+        } else {
+            format!("{}/{}", store, p)
+        }
+    };
+    let mut infos: Vec<(String, Value)> = Vec::new();
+    match &v {
+        Value::Object(m) if m.contains_key("info") => {
+            for (k, i) in m["info"].as_object().into_iter().flatten() {
+                infos.push((full(k), i.clone()));
+            }
+        }
+        Value::Object(m) => {
+            for (k, i) in m {
+                infos.push((full(k), i.clone()));
+            }
+        }
+        Value::Array(a) => {
+            for i in a {
+                if let Some(p) = i["path"].as_str() {
+                    infos.push((full(p), i.clone()));
+                }
+            }
+        }
+        _ => return Err(bad("not an object or list".into())),
+    }
+    let find = |p: &str| infos.iter().find(|(k, _)| k == p).map(|(_, i)| i);
+    let hash_of = |p: &str| -> Result<String, Error> {
+        match find(p).and_then(|i| i["narHash"].as_str()) {
+            Some(h) if !h.is_empty() => Ok(h.to_string()),
+            _ => Err(bad(format!("no NAR hash of {}", p))),
+        }
+    };
+    let mut out = serde_json::Map::new();
+    out.insert(file.to_string(), Value::String(hash_of(file)?));
+    let refs = find(file)
+        .and_then(|i| i["references"].as_array())
+        .ok_or_else(|| bad(format!("no references of {}", file)))?;
+    for r in refs {
+        let Some(r) = r.as_str() else {
+            return Err(bad("a reference is not a string".into()));
+        };
+        let r = full(r);
+        if !in_store_dir(store_dir, &r) {
+            return Err(bad(format!("reference {} outside {}", r, store_dir)));
+        }
+        let h = hash_of(&r)?;
+        out.insert(r, Value::String(h));
+    }
+    Ok(out)
+}
+
+/// `s` as a Nix string literal: `"`, `\` and `$` escaped (so neither the
+/// end of the string nor an interpolation can appear), everything else
+/// as is (compact JSON holds no raw control characters, and Nix takes
+/// them literally anyway).
+pub fn nix_string(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' | '\\' | '$' => {
+                o.push('\\');
+                o.push(c);
+            }
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            _ => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+/// The request lib/imperative-run.nix (through the generated file) gets.
+pub fn request_json(
+    file: &str,
+    hashes: serde_json::Map<String, Value>,
+    t: &Target,
+    prefetched: &str,
+    app_id: Option<&str>,
+) -> Result<String, Error> {
+    let locked: Value = serde_json::from_str(prefetched).map_err(|e| Error {
+        code: 1,
+        msg: format!("flatnix run: {}", e),
+    })?;
+    Ok(serde_json::json!({
+        "file": file,
+        "narHashes": hashes,
+        "flakeRef": t.flake_ref,
+        "locked": locked,
+        "attrPath": t.attr_path,
+        "appId": app_id.unwrap_or(""),
+    })
+    .to_string())
+}
+
+/// The fixed expression around the request: fetch the generated file by
+/// its NAR hash (pure evaluation reads a store path no other way) and
+/// apply it to the request.
+const EVAL_EXPR: &str = "let r = builtins.fromJSON REQUEST; in import (builtins.fetchTree { type = \"path\"; \
+                         path = r.file; narHash = r.narHashes.${r.file}; }).outPath r";
+
+/// The `nix eval` command line (after the program name). Pure evaluation,
+/// also against a `pure-eval = false` in nix.conf.
+pub fn eval_argv(request: &str) -> Vec<String> {
+    let mut v: Vec<String> = NIX_FEATURES.iter().map(|s| s.to_string()).collect();
+    v.extend(
+        ["eval", "--json", "--option", "pure-eval", "true", "--expr"]
+            .iter()
+            .map(|s| s.to_string()),
+    );
+    v.push(EVAL_EXPR.replacen("REQUEST", &nix_string(request), 1));
     v
 }
 
@@ -557,27 +672,132 @@ mod tests {
     }
 
     #[test]
-    fn values_are_arguments_not_code() {
+    fn values_are_data_not_code() {
         let t = Target {
             flake_ref: "path:/tmp/a\"; builtins.abort \"x".into(),
             attr_path: "${x}".into(),
         };
-        let v = eval_argv("/nix/store/w-wrap.nix", &t, "{\"x\":1}", Some("org.example.App"));
-        let i = v.iter().position(|s| s == "flakeRef").unwrap();
-        assert_eq!(v[i - 1], "--argstr");
-        assert_eq!(v[i + 1], t.flake_ref);
-        let i = v.iter().position(|s| s == "locked").unwrap();
-        assert_eq!((v[i - 1].as_str(), v[i + 1].as_str()), ("--argstr", "{\"x\":1}"));
+        let mut h = serde_json::Map::new();
+        h.insert("/nix/store/w-wrap.nix".into(), Value::String("sha256-a".into()));
+        let req = request_json(
+            "/nix/store/w-wrap.nix",
+            h,
+            &t,
+            r#"{"hash":"sha256-x","locked":{"type":"path"}}"#,
+            Some("org.example.App"),
+        )
+        .unwrap();
+        let r: Value = serde_json::from_str(&req).unwrap();
+        assert_eq!(r["flakeRef"], t.flake_ref.as_str());
+        assert_eq!(r["attrPath"], "${x}");
+        assert_eq!(r["appId"], "org.example.App");
+        assert_eq!(r["locked"]["hash"], "sha256-x");
+        let v = eval_argv(&req);
         // pure evaluation, as `nix run`: the flake's code cannot read the
         // home directory or the environment
-        assert!(!v.iter().any(|s| s == "--impure"));
+        assert!(!v.iter().any(|s| s == "--impure" || s == "--file"));
+        let i = v.iter().position(|s| s == "pure-eval").unwrap();
+        assert_eq!((v[i - 1].as_str(), v[i + 1].as_str()), ("--option", "true"));
+        let expr = v.last().unwrap();
+        assert_eq!(v[v.len() - 2], "--expr");
+        // the request is one string literal in the fixed text
+        let lit = nix_string(&req);
+        assert_eq!(expr.matches(&lit).count(), 1);
+        assert_eq!(expr.replacen(&lit, "REQUEST", 1), EVAL_EXPR);
+        assert_eq!(unnix(&lit).as_deref(), Some(req.as_str()));
         assert_eq!(
             prefetch_argv(&t.flake_ref)[2..],
             ["flake", "prefetch", "--json", t.flake_ref.as_str()]
         );
-        assert_eq!(v[v.len() - 1], "org.example.App");
-        assert!(!v.iter().any(|s| s == "--expr"));
         assert_eq!(build_argv("/nix/store/a.drv").last().unwrap(), "/nix/store/a.drv^*");
+    }
+
+    /// Read a Nix string literal back as Nix does (the escapes
+    /// `nix_string` writes); None if it ends early or interpolates.
+    fn unnix(lit: &str) -> Option<String> {
+        let inner = lit.strip_prefix('"')?.strip_suffix('"')?;
+        let mut out = String::new();
+        let mut it = inner.chars().peekable();
+        while let Some(c) = it.next() {
+            match c {
+                '\\' => match it.next()? {
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    o => out.push(o),
+                },
+                '"' => return None,
+                '$' if it.peek() == Some(&'{') => return None,
+                _ => out.push(c),
+            }
+        }
+        Some(out)
+    }
+
+    #[test]
+    fn nix_string_literals() {
+        for s in [
+            "",
+            "plain",
+            "\"",
+            "\\",
+            "\\\"",
+            "${builtins.abort \"x\"}",
+            "$${x}",
+            "\\${x}",
+            "a\nb\tc\rd",
+            "''${x}''",
+            "\u{1F600} é",
+            r#"{"a":"\"; abort \"\\${x}"}"#,
+        ] {
+            assert_eq!(
+                unnix(&nix_string(s)).as_deref(),
+                Some(s),
+                "{:?} -> {}",
+                s,
+                nix_string(s)
+            );
+        }
+        assert_eq!(nix_string("a\"$\\"), r#""a\"\$\\""#);
+    }
+
+    #[test]
+    fn nar_hashes_of_the_file_and_its_references() {
+        let f = "/nix/store/w-wrap.nix";
+        let by_path = serde_json::json!({
+            f: {"narHash": "sha256-w", "references": ["/nix/store/n-source", "/nix/store/s-settings.json"]},
+            "/nix/store/n-source": {"narHash": "sha256-n", "references": []},
+            "/nix/store/s-settings.json": {"narHash": "sha256-s", "references": ["/nix/store/t-tool"]},
+            "/nix/store/t-tool": {"narHash": "sha256-t", "references": []},
+        });
+        let h = nar_hashes(&by_path.to_string(), f, "/nix/store").unwrap();
+        assert_eq!(h.len(), 3);
+        assert_eq!(h["/nix/store/n-source"], "sha256-n");
+        assert!(!h.contains_key("/nix/store/t-tool"));
+        // older Nix: a list with `path`
+        let list = serde_json::json!([
+            {"path": f, "narHash": "sha256-w", "references": ["/nix/store/n-source"]},
+            {"path": "/nix/store/n-source", "narHash": "sha256-n", "references": []},
+        ]);
+        assert_eq!(nar_hashes(&list.to_string(), f, "/nix/store").unwrap().len(), 2);
+        // --json-format 2: base names under `info`
+        let v2 = serde_json::json!({"info": {
+            "w-wrap.nix": {"narHash": "sha256-w", "references": ["n-source"]},
+            "n-source": {"narHash": "sha256-n", "references": []},
+        }, "storeDir": "/nix/store", "version": 2});
+        assert_eq!(
+            nar_hashes(&v2.to_string(), f, "/nix/store").unwrap()["/nix/store/n-source"],
+            "sha256-n"
+        );
+        for bad in [
+            "not json".to_string(),
+            serde_json::json!({f: {"references": []}}).to_string(),
+            serde_json::json!({f: {"narHash": "sha256-w", "references": ["/nix/store/missing"]}}).to_string(),
+            serde_json::json!({f: {"narHash": "sha256-w", "references": ["/tmp/x"]}}).to_string(),
+            serde_json::json!({f: {"narHash": "sha256-w"}}).to_string(),
+        ] {
+            assert!(nar_hashes(&bad, f, "/nix/store").is_err(), "{}", bad);
+        }
     }
 
     #[test]

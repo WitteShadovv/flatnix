@@ -359,9 +359,12 @@ the fields of each entry.
   (`/etc/flatnix/wrap.nix`, or `$XDG_DATA_HOME/flatnix/wrap.nix` with
   standalone Home Manager; the command's configuration names the file's
   store path). It locks the flake reference with `nix flake prefetch` and
-  evaluates the file in pure mode, as `nix run` evaluates a flake, passing
-  the flake reference, the locked reference, attribute path and app ID as
-  `--argstr` values. The builder uses the configuration's own store paths
+  evaluates the file in pure mode, as `nix run` evaluates a flake. The
+  flake reference, the locked reference, attribute path and app ID reach
+  the evaluation as JSON data in one string, never as Nix code. Pure mode
+  reads a store path only by its content hash, so the command looks up the
+  hashes of the file and the paths it refers to with `nix path-info`
+  first. The builder uses the configuration's own store paths
   of `bwrap`, `xdg-dbus-proxy`, the shell and core utilities, and imports
   nixpkgs without user configuration or overlays. The wrapper
   differs from an installed app's in what the package may decide:
@@ -445,7 +448,7 @@ the fields of each entry.
   standalone Home Manager), `ImperativeRun` in
   `lib/tests/test_mkprofile.py` (no Flathub or own ID from the package,
   `--app-id` as an override), `launcher/tests/flatnix_run_cli.rs` (with a
-  fake `nix`: values as `--argstr`, a file outside the store not
+  fake `nix`: values as data in a pure evaluation, a file outside the store not
   evaluated, a passed-through or missing program not run) and
   `unverified_app_ids_stay_out_of_reserved_namespaces` in
   `launcher/src/profile.rs`. Not covered: a test of the optional shell

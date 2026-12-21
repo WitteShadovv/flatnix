@@ -3,32 +3,41 @@
 # `flatnix run <installable>` (docs/configuration.md, "Running a package
 # imperatively"; docs/security-tradeoffs/05-what-stays-unsandboxed.md 5.7).
 #
-# The modules write a file (modules/wrap.nix imperativeRunFile) that applies
-# this function to the configuration's settings (store paths and the global
-# options, as JSON). `flatnix run` first locks the flake reference with
-# `nix flake prefetch --json` and then evaluates that file in pure mode:
+# The modules write a file (modules/wrap.nix imperativeRunFile) that
+# applies this function to the configuration's settings (store paths and
+# the global options, as JSON) and to its nixpkgs source, both read by
+# their NAR hash (pure evaluation reads a store path no other way).
+# `flatnix run` locks the flake reference with `nix flake prefetch --json`,
+# looks up the NAR hashes of the file and its references with
+# `nix path-info`, and evaluates, in pure mode,
 #
-#   nix eval --json --file <file> flatnixRun --argstr flakeRef <ref> \
-#     --argstr locked <prefetch JSON> --argstr attrPath <path> \
-#     --argstr appId <id>
+#   nix eval --json --option pure-eval true --expr \
+#     'let a = builtins.fromJSON "<request>"; in import (<the file, fetched
+#      by its NAR hash>) a'
 #
-# (every value an --argstr, never spliced into Nix code; no --impure) and
-# builds the derivation it returns. Evaluating the flake runs its Nix code
-# as `nix run` does, in the same pure mode: it cannot read files outside
-# the store or the environment, and nothing from the user's home
+# The request (flake reference, the prefetch result, attribute path, app
+# ID, the file and the NAR hashes) is JSON data in one escaped string
+# literal, never Nix code; the expression around it is fixed. `--file`
+# would turn pure evaluation off, and pure evaluation reads a store path
+# only through a fetcher with its hash. Evaluating the flake runs its Nix
+# code as `nix run` does, in the same pure mode: it cannot read files
+# outside the store or the environment, and nothing from the user's home
 # directory (nixpkgs overlays or config.nix) reaches the builder.
-settings:
+{
+  settings,
+  nixpkgs,
+}:
 {
   flakeRef,
   locked,
   attrPath ? "",
   appId ? "",
+  ...
 }:
 let
-  # A store path of the settings as a string with its context: the settings
-  # file is read without context (fromJSON refuses it), and pure evaluation
-  # allows neither builtins.storePath nor plain absolute paths. Every path
-  # is in the closure of the generated file, so it is in the store.
+  # A store path that is only referred to, not read: a string with its
+  # context, so that the wrapper refers to it (it is in the closure of the
+  # generated file, so it is valid).
   sp =
     p:
     builtins.appendContext p {
@@ -61,7 +70,7 @@ let
   inherit (settings) system;
   # Only to build the wrapper (runCommand, the builder's helpers): no user
   # configuration or overlays, which pure mode would not read anyway.
-  basePkgs = import (sp settings.nixpkgs) {
+  basePkgs = import nixpkgs {
     localSystem = { inherit system; };
     config = { };
     overlays = [ ];
@@ -91,7 +100,7 @@ let
 
   # The reference `nix flake prefetch` locked: the same source, by its
   # hash, so pure evaluation accepts it (a dirty Git tree included).
-  prefetched = builtins.fromJSON locked;
+  prefetched = locked;
   lockedRef = builtins.flakeRefToString (
     builtins.removeAttrs prefetched.locked [
       "__final"
@@ -160,11 +169,8 @@ let
   };
 in
 {
-  # `nix eval --file` calls the function only for an attribute path
-  flatnixRun = {
-    inherit (wrapped) drvPath;
-    # what `nix run` starts: meta.mainProgram, else the name without version
-    program = package.meta.mainProgram or (lib.getName package);
-    attribute = lib.concatStringsSep "." found;
-  };
+  inherit (wrapped) drvPath;
+  # what `nix run` starts: meta.mainProgram, else the name without version
+  program = package.meta.mainProgram or (lib.getName package);
+  attribute = lib.concatStringsSep "." found;
 }

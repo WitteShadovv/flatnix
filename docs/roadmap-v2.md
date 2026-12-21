@@ -767,7 +767,7 @@ engine.
   the sandbox's tools) and global settings, and name its store path in the
   command's configuration. The command locks the flake reference with
   `nix flake prefetch`, evaluates the file in pure mode as `nix run` does
-  (values as `--argstr`; no `--impure`, so the flake's code reads no home
+  (values as JSON data in a fixed expression; no `--impure`, so the flake's code reads no home
   files or environment variables and nixpkgs overlays in the home
   directory do not reach the builder), builds the wrapper of
   `lib.wrapImperative` and runs the program only if the wrapper sandboxes
