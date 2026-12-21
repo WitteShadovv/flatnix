@@ -127,6 +127,35 @@ let
   '';
 
   # A Home Manager-style dotfile: ~/hmlink -> this store file.
+  # The flake's Flathub database with extra entries (app ID -> Flathub-style
+  # profile), so that a test can give a package a profile from the database
+  # without following Flathub's data. Use with `security.flatnix.database`
+  # and `apps.<name>.appId`.
+  mkTestDb =
+    name: entries:
+    let
+      baseDb = pkgs.callPackage ../../db { };
+    in
+    pkgs.runCommand name
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        extra = builtins.toJSON entries;
+        passAsFile = [ "extra" ];
+        passthru = {
+          inherit (baseDb) meta';
+          permissions = baseDb.permissions // entries;
+        };
+      }
+      ''
+        mkdir -p $out/share/flatnix
+        for f in ${baseDb}/share/flatnix/*.json; do
+          [ "$(basename "$f")" = flathub-permissions.json ] || cp "$f" $out/share/flatnix/
+        done
+        jq --slurpfile extra "$extraPath" '. + $extra[0]' \
+          ${baseDb}/share/flatnix/flathub-permissions.json \
+          > $out/share/flatnix/flathub-permissions.json
+      '';
+
   hmFile = pkgs.writeText "flatnix-vmtest-hmfile" "hm-managed\n";
 
   envSh = pkgs.writeText "vmtest-session-env.sh" ''
@@ -311,6 +340,7 @@ in
     persistApp
     persistPermissions
     mkTestApp
+    mkTestDb
     evilApp
     procApp
     iconTheme

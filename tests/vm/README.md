@@ -424,6 +424,15 @@ The strict profile sees none of `$XDG_RUNTIME_DIR/pulse`,
 `PULSE_SERVER`, and `pactl info` fails, also with `PULSE_SERVER` naming the
 host socket.
 
+Audio is not isolated (docs/security-tradeoffs 6.7): a virtual source
+(`module-null-sink media.class=Audio/Source/Virtual`) stands in for a
+microphone. An app whose profile comes from a Flathub-style entry of the
+test's database with `sockets=pulseaudio` records from it with `parec` and
+lists a host player's stream with `pactl list sink-inputs`. The same entry
+with `--nosocket=pulseaudio` in `apps.<name>.permissions` keeps its other
+sockets but has no pulse socket and no `PULSE_SERVER`, and `pactl` and
+`parec` fail, also with `PULSE_SERVER` naming the host socket.
+
 PulseAudio and app identity (docs/apps.md "Firefox-based browsers", Cost
 2): two apps with `allowUserNamespaces` and `--socket=pulseaudio`, one with
 `--device=all` and one with `--device=dri`, run `pulseprobe.py` in three

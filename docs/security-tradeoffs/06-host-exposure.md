@@ -385,3 +385,99 @@ the fields of each entry.
   loopback. `vm-host-services` checks that
   an app without `--socket=cups` gets no CUPS socket; no test connects to
   CUPS over TCP.
+
+## 6.7 Audio is not isolated: the PulseAudio socket
+
+- **What.** An app whose profile has `sockets=pulseaudio` gets the
+  PulseAudio socket of your session, bound at `/run/flatpak/pulse/native`,
+  as under Flatpak. flatnix puts nothing between the app and the sound
+  server: what the app may do is decided by the server, and on a PipeWire
+  system by `pipewire-pulse` and the session manager (WirePlumber). Over
+  the socket the app can:
+  - play sound;
+  - record from every source, which includes every microphone and the
+    monitor of every output (what other apps play), with no dialog and no
+    indicator from flatnix;
+  - list the other apps' streams with their properties (application names,
+    often the title of what is playing), and the devices;
+  - with full access, change what is not its own: mute or change the
+    volume of other apps' streams and of devices, move streams, change the
+    default devices. Any client can get full access by declaring itself a
+    sound manager (`media.category=Manager`), and `pipewire-pulse` gives it
+    to an app whose profile has `devices=all` without asking
+    ([Firefox-based browsers, Cost 2](../apps.md#cost-2-app-identity-towards-services-that-read-flatpak-info)
+    has the measurements).
+
+  The socket comes from the app's profile: from its Flathub entry, which
+  declares it for most media players, browsers, chat and video-call apps
+  and games, or from your `apps.<name>.permissions`. Apps on the strict
+  profile (unknown apps under `defaultPolicy = "strict"`) do not get it
+  and reach no sound server. A grant of PipeWire's own socket
+  (`xdg-run/pipewire-0`) reaches the same sources and more
+  ([1.1](01-kernel-surface.md#11-appsnameallowusernamespaces),
+  [6.3](#63-grants-you-add-writable-home-and-runtime-directory-grants)).
+- **Why.** Flatpak behaves the same way, and Flathub's profiles assume it.
+  The PulseAudio protocol has no separate permission for playback and
+  recording, and Flatpak has no grant finer than the whole socket. The
+  original PulseAudio server has no per-client permissions at all.
+  Withholding the socket by default would break sound for nearly every
+  media app. Separating playback from recording needs a filter between the
+  app and the server, which flatnix does not have (see Future work below).
+- **Risk.** A compromised or malicious app with the socket can record your
+  microphone, and the sound of other apps such as a call, silently and for
+  as long as it runs. It learns what other apps play from their stream
+  properties. With full access, which it can claim, it can mute or turn
+  up other apps and devices and switch your default output or input. A
+  microphone muted on the host is
+  no protection against such an app, because it can unmute it; a hardware
+  switch is. Some desktops show an indicator for any recording stream;
+  flatnix does not rely on that. Measured with PipeWire and WirePlumber:
+  an app without `devices=all` that does not claim full access may record
+  but may not mute another app's output. The original PulseAudio server
+  is not tested; it has no per-client permissions, so every client that
+  connects has full access.
+- **Default.** The socket as the profile says, as under Flatpak. No `CHECK`
+  or warning in the report: the grant is listed with the other sockets.
+- **Who is affected.** Every app with `sockets=pulseaudio`: in the
+  database snapshot about 45 % of Flathub's apps, and any app you grant
+  it. `flatnix permissions <appId>` and `flatnix-run --show-permissions`
+  list the grant (a `sockets=` line that names `pulseaudio`).
+- **How to decide.** Ask, per app, whether it needs sound or the
+  microphone. If it needs neither (an editor, a viewer, an office or
+  development tool, a game you play muted), remove the socket. If it needs
+  only playback, the microphone comes with it: there is no grant for
+  playback alone. Decide then whether you trust the app with the
+  microphone, or run it without sound.
+- **Recommended.** Remove the socket from every app that needs no audio:
+
+  ```nix
+  security.flatnix.apps.<name>.permissions = [ "--nosocket=pulseaudio" ];
+  ```
+
+  Keep `defaultPolicy = "strict"`, so that unknown apps get no sound. Do
+  not grant `xdg-run/pipewire-0` unless the app needs PipeWire directly.
+  Where the microphone matters, use a hardware switch or unplug it.
+- **Future work.** A PulseAudio or PipeWire filter that lets an app play
+  and asks before it records, access control in `pipewire-pulse` per
+  app, and microphone access through a portal. None of this exists in
+  flatnix; [roadmap-v2.md §6.18](../roadmap-v2.md#618-audio-isolation)
+  describes the options.
+- **Evidence.** [Firefox-based browsers, Cost 2](../apps.md#cost-2-app-identity-towards-services-that-read-flatpak-info)
+  (what `pipewire-pulse` and WirePlumber grant to which client).
+  Check: `vm-sockets`, with PipeWire, `pipewire-pulse` and WirePlumber in
+  a session: subtest "sockets=pulseaudio: pactl info and paplay into the
+  null sink" (the app plays, PipeWire identifies it as the Flatpak app);
+  subtest "Flathub-style sockets=pulseaudio: recording and other apps'
+  streams; --nosocket removes it" (an app whose profile comes from a
+  Flathub-style database entry records from a virtual source standing in
+  for a microphone and lists a host player's stream; the same entry with
+  `--nosocket=pulseaudio` in `apps.<name>.permissions` has no socket, no
+  `PULSE_SERVER`, and reaches no server, also when it names the host's
+  socket); subtest "no sound permission: neither server is reachable"
+  (the strict profile); subtest "allowUserNamespaces: pipewire-pulse's
+  verdict for a hidden or forged identity" (recording from a monitor works
+  for every client, muting another app's output only with full access).
+  Not tested: a real microphone (a virtual source stands in), the original
+  PulseAudio server, and session managers other than WirePlumber; what
+  WirePlumber grants is read from its source and checked only through the
+  mute.

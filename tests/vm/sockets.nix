@@ -14,6 +14,12 @@
 #     (`pw-cli info 0`) and gets no pulse socket. An app with neither (the
 #     strict profile) sees no pulse or pipewire socket and reaches neither
 #     server, even when it names the host path itself.
+#   * audio is not isolated (docs/security-tradeoffs 6.7): an app whose
+#     Flathub-style profile (an entry of the test's database) declares
+#     sockets=pulseaudio records from a virtual source standing in for a
+#     microphone, without any dialog, and lists another app's stream. The
+#     same profile with --nosocket=pulseaudio in apps.<name>.permissions
+#     has no socket and reaches no server.
 #   * X11 under a standalone Xwayland (:5, cookie authentication enforced:
 #     the host itself fails without the cookie). The host's Xauthority holds
 #     cookies for :5, :6, another host's :5 and a TCP :5. An app with
@@ -122,7 +128,36 @@ let
     # devices=all (pipewire-pulse's identity check, below)
     pulse-ns-all = mkAvApp "flatnix-vmtest-pulse-ns-all";
     pulse-ns-dri = mkAvApp "flatnix-vmtest-pulse-ns-dri";
+    # the PulseAudio socket from a Flathub-style profile, and the same
+    # profile with the socket removed in apps.<name>.permissions
+    pulse-db = mkAvApp "flatnix-vmtest-pulse-db";
+    pulse-nosock = mkAvApp "flatnix-vmtest-pulse-nosock";
   };
+  # Flathub-style profiles that declare sockets=pulseaudio, as most media
+  # apps on Flathub do, as entries of the test's database (so that the
+  # test does not follow Flathub's data)
+  pulseDbIds = {
+    pulse-db = "io.example.PulseGranted";
+    pulse-nosock = "io.example.PulseRevoked";
+  };
+  pulseDbEntry = {
+    arches = [
+      "x86_64"
+      "aarch64"
+    ];
+    context = {
+      devices = [ "dri" ];
+      shared = [ "ipc" ];
+      sockets = [
+        "wayland"
+        "fallback-x11"
+        "pulseaudio"
+      ];
+    };
+  };
+  testDb = common.mkTestDb "flatnix-vmtest-db-pulse" (
+    lib.mapAttrs' (_: id: lib.nameValuePair id pulseDbEntry) pulseDbIds
+  );
 in
 {
   name = "flatnix-sockets";
@@ -136,8 +171,16 @@ in
       ];
       security.flatnix = {
         enable = true;
+        database = testDb;
         apps = {
           flatnix-vmtest-pulse.permissions = [ "--socket=pulseaudio" ];
+          flatnix-vmtest-pulse-db.appId = pulseDbIds.pulse-db;
+          # docs/security-tradeoffs 6.7: the recommended way to take sound
+          # and the microphone from an app that needs neither
+          flatnix-vmtest-pulse-nosock = {
+            appId = pulseDbIds.pulse-nosock;
+            permissions = [ "--nosocket=pulseaudio" ];
+          };
           flatnix-vmtest-pw.permissions = [ "--filesystem=xdg-run/pipewire-0" ];
           # raw X11 next to Wayland needs the per-app policy key: under the
           # default x11 = "wayland-preferred" the grant becomes fallback-x11
@@ -187,6 +230,7 @@ in
 
       SW = "/run/current-system/sw/bin"
       PACTL = "${pkgs.pulseaudio}/bin/pactl"
+      PAPLAY = "${pkgs.pulseaudio}/bin/paplay"
       PW_DUMP = "${pkgs.pipewire}/bin/pw-dump"
       XWAYLAND = "${pkgs.xwayland}/bin/Xwayland"
       XAUTH = "${pkgs.xauth}/bin/xauth"
@@ -195,6 +239,7 @@ in
       SHARED_HOST = "env GI_TYPELIB_PATH=${typelibs} ${py}/bin/python3 -I ${./sharedconn.py}"
       TONE = "${apps.pulse}/share/flatnix-vmtest-pulse/tone.wav"
       SINK = "vmtest_null"
+      MIC = "vmtest_mic"
 
 
       def av(app: str) -> str:
@@ -230,7 +275,7 @@ in
       if not CFG["preconditionsOnly"]:
           prof = {
               a: read_json(wrapper_script(av(a))[1])
-              for a in ("pulse", "pw", "x11", "plain", "a11y", "pulse-ns-all", "pulse-ns-dri")
+              for a in ("pulse", "pw", "x11", "plain", "a11y", "pulse-ns-all", "pulse-ns-dri", "pulse-db", "pulse-nosock")
           }
           for a, p in prof.items():
               machine.log(f"{a}: {p['appId']} sockets={p['permissions']['context'].get('sockets')} "  # noqa: F821
@@ -259,6 +304,15 @@ in
                   as_alice(f"{PACTL} list short sinks | grep -q {SINK}"), timeout=30
               )
               sh(f"test -S {RUNTIME}/pulse/native && test -S {RUNTIME}/pipewire-0")
+              # a virtual source stands in for a microphone (PipeWire's
+              # recipe for a virtual microphone)
+              alice(
+                  f"{PACTL} load-module module-null-sink media.class=Audio/Source/Virtual "
+                  f"sink_name={MIC} channel_map=front-left,front-right"
+              )
+              machine.wait_until_succeeds(  # noqa: F821
+                  as_alice(f"{PACTL} list short sources | grep -qw {MIC}"), timeout=30
+              )
 
           with subtest("sockets=pulseaudio: pactl info and paplay into the null sink"):
               out = inside_ok(
@@ -366,6 +420,66 @@ in
               for k in ("PACTL_RC", "PACTL_HOST_RC"):
                   check(v.get(k) not in (None, "0"), f"{k}={v.get(k)}: server reachable without permission:\n{out}")
               check("on PipeWire" not in out and "PipeWire:Interface:Core" not in out, f"reached a server:\n{out}")
+
+          # docs/security-tradeoffs 6.7: audio is not isolated. An app
+          # whose Flathub-style profile declares sockets=pulseaudio gets the
+          # socket, records from a source (the virtual microphone) without
+          # any dialog and sees another app's stream; --nosocket=pulseaudio
+          # in apps.<name>.permissions takes the socket away again.
+          with subtest("Flathub-style sockets=pulseaudio: recording and other apps' streams; --nosocket removes it"):
+              for a in ("pulse-db", "pulse-nosock"):
+                  check(prof[a]["appId"] in ("${pulseDbIds.pulse-db}", "${pulseDbIds.pulse-nosock}"),
+                        f"{a}: app ID {prof[a]['appId']} is not the database entry")
+              check("pulseaudio" in sockets["pulse-db"], f"pulse-db sockets {sockets['pulse-db']}")
+              check("pulseaudio" not in sockets["pulse-nosock"], f"pulse-nosock sockets {sockets['pulse-nosock']}")
+              check("wayland" in sockets["pulse-nosock"], f"pulse-nosock lost other sockets: {sockets['pulse-nosock']}")
+
+              # another app's stream: a host player on the null sink
+              HOST_PLAYER = "vmtest-host-player"
+              machine.succeed(  # noqa: F821
+                  as_alice(
+                      # silence from /dev/zero: plays until killed below
+                      f"({PAPLAY} --raw --client-name={HOST_PLAYER} -d {SINK} /dev/zero "
+                      ">/tmp/av-host-paplay.log 2>&1 &)"
+                  )
+              )
+              machine.wait_until_succeeds(  # noqa: F821
+                  as_alice(f"{PACTL} list sink-inputs | grep -q {HOST_PLAYER}"), timeout=30
+              )
+              status, out = inside(
+                  "pulse-db",
+                  'test -S /run/flatpak/pulse/native && echo FP_SOCKET=yes; '
+                  f"timeout 3 parec -d {MIC} >\"$XDG_RUNTIME_DIR/rec.raw\"; "
+                  'echo REC_BYTES=$(stat -c %s "$XDG_RUNTIME_DIR/rec.raw"); '
+                  # no grep in the sandbox: the listing is checked below
+                  "timeout 20 pactl list sink-inputs; echo LIST_RC=$?",
+              )
+              sh(f"pkill -f '[p]aplay --raw --client-name={HOST_PLAYER} ' || true")
+              machine.wait_until_fails(  # noqa: F821
+                  as_alice(f"{PACTL} list sink-inputs | grep -q {HOST_PLAYER}"), timeout=30
+              )
+              check(status == 0, f"pulse-db failed to run ({status}):\n{out}")
+              v = kv(out)
+              check(v.get("FP_SOCKET") == "yes", f"pulse-db has no PulseAudio socket:\n{out}")
+              check(int(v.get("REC_BYTES") or 0) > 0, f"pulse-db recorded nothing from the virtual microphone:\n{out}")
+              check(v.get("LIST_RC") == "0" and HOST_PLAYER in out.split("--- stderr ---")[0],
+                    f"pulse-db does not see the host player's stream:\n{out}")
+
+              status, out = inside(
+                  "pulse-nosock",
+                  'echo "PULSE_SERVER=''${PULSE_SERVER-unset}"; '
+                  'for p in "$XDG_RUNTIME_DIR/pulse" /run/flatpak/pulse; do test -e "$p" && echo "VISIBLE=$p"; done; '
+                  "timeout 20 pactl info; echo PACTL_RC=$?; "
+                  'PULSE_SERVER=unix:$XDG_RUNTIME_DIR/pulse/native timeout 20 pactl info; echo PACTL_HOST_RC=$?; '
+                  f"timeout 5 parec -d {MIC} >/dev/null; echo PAREC_RC=$?",
+              )
+              check(status == 0, f"pulse-nosock failed to run ({status}):\n{out}")
+              v = kv(out)
+              check(v.get("PULSE_SERVER") == "unset", f"PULSE_SERVER inside pulse-nosock:\n{out}")
+              check("VISIBLE" not in v, f"PulseAudio socket visible after --nosocket:\n{out}")
+              for k in ("PACTL_RC", "PACTL_HOST_RC", "PAREC_RC"):
+                  check(v.get(k) not in (None, "0"), f"{k}={v.get(k)}: server reachable after --nosocket:\n{out}")
+              check("on PipeWire" not in out, f"pulse-nosock reached the server:\n{out}")
 
           # ------------------------------- PulseAudio socket and app identity
           # docs/security-tradeoffs.md 1.1, docs/apps.md "Firefox-based browsers":
