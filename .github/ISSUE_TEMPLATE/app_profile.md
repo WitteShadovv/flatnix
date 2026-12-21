@@ -16,7 +16,7 @@ labels: profile
 
 <!-- For example: "matched org.example.Foo but should be org.example.FooBar",
      "missing --socket=pulseaudio", "a terminal tool got wrapped".
-     `flatnix-run --show-permissions <appId>` prints the effective permissions.
+     `flatnix info <appId> --show-permissions` prints the effective permissions.
      `jq '.match, .permissions' <profile>` shows how the app was matched; the
      profile path is in the wrapped program: `cat $(command -v <app>)`. -->
 

@@ -83,6 +83,9 @@ in
   # Host theming for Qt: qt5ct/qt6ct and Kvantum plugins from the host
   # profiles, version check, portal dark mode (PyQt 5/6 pixels).
   vm-theming-qt = mk ./theming-qt.nix { };
+  # dconf defaults, locks and the one-time migrate-path copy
+  # (security.flatnix.dconf.enable, opt-in); see README.md.
+  vm-dconf = mk ./dconf.nix { };
   # architecture.md 4.6 names the VM check `nixos-basic`; the full session
   # test is the one that matches its description: the same derivation,
   # evaluated once.
@@ -93,6 +96,9 @@ in
   # Session-bus names an app asks for from its sandbox, answered as Flatpak
   # does (a tray item outside the app's grants, the grants that fix it).
   vm-dbus-names = mk ./dbusnames.nix { };
+  # Audit mode (FLATNIX_AUDIT=1): the permission lines for what the D-Bus
+  # proxy refused, host-escape names withheld, and the lines applied.
+  vm-audit = mk ./audit.nix { };
   # Electron apps (architecture.md 8, item 3) and the negative control without the
   # nix-electron rule; both need element-desktop and signal-desktop.
   vm-electron = mk ./electron.nix { };

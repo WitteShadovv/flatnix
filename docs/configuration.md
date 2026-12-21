@@ -78,6 +78,7 @@ security.flatnix.apps.myapp.appId = "org.example.MyApp";
 | `userLaunchers` | `[ ]` | Launcher packages your configuration wrote, trusted like the configuration. Home Manager's `xdg.desktopEntries` are recognised without this. |
 | `warnBroadGrants` | `false` | One informational warning that lists the apps that keep a broad Flathub filesystem grant, such as `home`, `host` or the whole `xdg-config`. |
 | `broadGrantsCheck` | `"off"` | `"error"` fails the build of every app that keeps a broad Flathub filesystem grant you have not acknowledged. See [Narrowing broad grants](#narrowing-broad-grants). |
+| `cves.enable` | `false` | Install `flatnix cves`, which lists known vulnerabilities in each app's package closure next to its broad grants (vulnix, on request only). `cves.package` picks vulnix. See [cves.md](cves.md). |
 | `strictness` | `"flathub"` | `"narrowed"` replaces broad Flathub filesystem grants by narrow ones, by the rules in `lib/data/narrowing.json`. See [Narrowing by rule](#narrowing-by-rule-strictness--narrowed). |
 | `permissionOrigins` | `false` | Record in each profile what every permission layer set, so that `flatnix permissions <appId>` shows where each permission comes from. Changes no permission. See [Where a permission comes from](#where-a-permission-comes-from). |
 | `databaseMaxAgeDays` | `90` | Warn when the Flathub database is this many days older than the nixpkgs you build with. Needs impure evaluation (the current time). `null` turns it off. See [Updates](updates.md). |
@@ -85,6 +86,7 @@ security.flatnix.apps.myapp.appId = "org.example.MyApp";
 | `permissionChanges.baseline` | `null` | A reviewed copy of `/etc/flatnix/permissions.json`. Evaluation warns when an app's Flathub permissions differ from it. |
 | `permissionChanges.baselineCheck` | `"warn"` | `warn`, or `error` (a failed assertion) for a difference from the baseline. |
 | `fhs.enable` | `true` | Sandbox `buildFHSEnv` packages in FHS mode. `false` passes them through unsandboxed. |
+| `fhs.x11` | `"policy"` | X11 for FHS-mode apps that declare Wayland and X11: `policy` (the `x11` policy decides, as for every app) or `declared` (under `wayland-preferred` they keep the X11 they declare). See [trade-off 2.4](security-tradeoffs/02-display.md#24-x11-for-fhs-apps-fhsx11). |
 | `imperativeRun.enable` | `false` | Enable `flatnix run <installable>`: build a flake's package with this configuration's settings and run it sandboxed. See [Running a package imperatively](#running-a-package-imperatively). |
 
 ### Sandbox
@@ -102,6 +104,7 @@ security.flatnix.apps.myapp.appId = "org.example.MyApp";
 | `hostClosureFallback` | `"nix-store"` | What the launcher does with a host store path that is missing from `host.json`: `nix-store` runs `nix-store -qR` once and caches the result, `none` binds the path alone. |
 | `runtimeOverrides` | `false` | Experimental: read `flatpak override`-style files from `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch. |
 | `notifyBlocked` | `false` | A desktop notification when the session bus proxy refuses an app a D-Bus name, with the Nix line that would grant it. Per app: `apps.<name>.notifyBlocked`. See [Notifications for refused D-Bus names](#notifications-for-refused-d-bus-names). |
+| `dconf.enable` | `false` | The host's dconf defaults and locks for each app's own settings path (and the `paths` of its `[X-DConf]` entry) at `/etc/glib-2.0/settings`, and on an app's first start a copy of the user's values under its `migrate-path`, as Flatpak does. See [trade-off 4.17](security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path). |
 
 The values of `x11`:
 
@@ -333,7 +336,7 @@ built:
 Restrictions you made with `flatpak override` or Flatseal for the same app
 ID, or globally, also apply to the flatnix app at launch. Grants in those
 files do not: each launch names them in one warning, and
-`flatnix-run --show-permissions <appId>` lists them after the permissions.
+`flatnix info <appId> --show-permissions` lists them after the permissions.
 Make the grants you want in `apps.<name>.permissions`; a grant you did not
 make may come from an app that can write the file.
 
@@ -564,7 +567,12 @@ throws it away when the app exits. It suits trying an app out, opening
 something once without leaving history or caches behind, or starting from
 a clean configuration without touching your real one.
 
+The launcher, `flatnix-run`, is not on `PATH`; take it from the app's
+wrapper first
+([Debugging commands](troubleshooting.md#debugging-commands) shows how):
+
 ```sh
+alias flatnix-run="$(awk '$1 == "exec" {print $2}' "$(command -v gnome-text-editor)")"
 flatnix-run --ephemeral org.gnome.TextEditor            # one run
 flatnix-run --ephemeral org.gnome.TextEditor notes.txt  # with arguments
 ```
@@ -621,8 +629,8 @@ toolkit configuration is mounted read-only over the ephemeral `config`
 directory. Nothing of the real `~/.var/app/<appId>` is looked at for it.
 
 The build report has a `NOTE: ephemeral` line under each app with
-`apps.<name>.ephemeral`, and `flatnix-run --show-permissions` ends with a
-`# Ephemeral:` comment for it. A one-off `flatnix-run --ephemeral` is not
+`apps.<name>.ephemeral`, and `flatnix info <appId> --show-permissions` ends
+with a `# Ephemeral:` comment for it. A one-off `flatnix-run --ephemeral` is not
 part of the app's profile and shows in neither.
 
 The data counts against the runtime directory's size limit (by default
@@ -686,6 +694,9 @@ What it does not do:
   launch are dropped. Each launch starts afresh.
 - Only the session bus is watched. While `FLATNIX_LOG_DBUS` is set, the
   proxy's log goes to the terminal as before and no notification is sent.
+  The same holds while `FLATNIX_AUDIT=1` is set: audit mode reads the log
+  and reports at exit instead
+  ([Audit mode](troubleshooting.md#audit-mode)).
 - Other blocks (files the sandbox does not show, Spawn calls refused by
   `spawn = "none"`, launches refused by policy) are not reported yet.
 
@@ -748,7 +759,7 @@ does not take such a grant (`org.freedesktop.systemd1` on the session bus)
 from Flathub, and the sandbox does not see systemd's private socket.
 
 The build report has a `NOTE: resource limits` line under each app with
-limits, and `flatnix-run --show-permissions` ends with a
+limits, and `flatnix info <appId> --show-permissions` ends with a
 `# Resource limits:` comment that lists them. To check a running instance:
 
 ```sh

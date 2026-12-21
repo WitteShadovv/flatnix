@@ -105,8 +105,22 @@ doc = false
 bench = false
 
 [[bin]]
+name = "audit_log"
+path = "fuzz_targets/audit_log.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "spawn_request"
 path = "fuzz_targets/spawn_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gvdb"
+path = "fuzz_targets/gvdb.rs"
 test = false
 doc = false
 bench = false
@@ -180,6 +194,14 @@ required-features = ["glib"]
 [[bin]]
 name = "gshell_glib"
 path = "fuzz_targets/gshell_glib.rs"
+test = false
+doc = false
+bench = false
+required-features = ["glib"]
+
+[[bin]]
+name = "gvariant_glib"
+path = "fuzz_targets/gvariant_glib.rs"
 test = false
 doc = false
 bench = false

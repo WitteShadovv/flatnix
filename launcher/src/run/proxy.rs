@@ -935,7 +935,7 @@ fn fds_to_close(open: &[RawFd], inherit: &[RawFd]) -> Vec<RawFd> {
 const PROXY_IGNORED: &[libc::c_int] = &[libc::SIGHUP, libc::SIGINT, libc::SIGTERM];
 
 /// A pipe with both ends close-on-exec.
-fn cloexec_pipe() -> Result<(OwnedFd, OwnedFd)> {
+pub(crate) fn cloexec_pipe() -> Result<(OwnedFd, OwnedFd)> {
     let mut p = [0 as RawFd; 2];
     // SAFETY: p is a valid 2-element array.
     if unsafe { libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC) } < 0 {
@@ -958,9 +958,9 @@ fn cloexec_pipe() -> Result<(OwnedFd, OwnedFd)> {
 /// of it, taken while the intermediate child still holds it unreaped).
 ///
 /// [+] `log_out`: the proxy's stdout, where `--log` writes (notify.rs,
-/// `notifyBlocked`); `None` keeps the launcher's stdout. With it the proxy
-/// keeps SIGPIPE ignored, so a launcher that is gone costs the log, not
-/// the app's buses.
+/// `notifyBlocked`, or audit.rs, `FLATNIX_AUDIT=1`); `None` keeps the
+/// launcher's stdout. With it the proxy keeps SIGPIPE ignored, so a
+/// launcher (or reader) that is gone costs the log, not the app's buses.
 #[allow(clippy::too_many_arguments)]
 pub fn start(
     pw: Bwrap,

@@ -1,0 +1,4 @@
+?C3: -> org.freedesktop.portal.Flatpak call org.freedesktop.portal.Flatpak.Spawn at /org/freedesktop/portal/Flatpak
+*DENIED* (ping)
+C-1: -> org.freedesktop.DBus fake ListNames
+*HIDDEN*

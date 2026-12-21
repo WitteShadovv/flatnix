@@ -272,6 +272,7 @@ let
         reportDir
         "/etc/flatnix"
       ];
+      vulnix = if cfg.cves.enable then cfg.cves.package else null;
       # the file's own store path, not the link in the (user-writable)
       # data directory
       imperativeRun = if imperativeRunOn then "${glue.imperativeRunFile}" else null;

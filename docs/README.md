@@ -64,6 +64,9 @@ and a quick start are in the [README](../README.md).
   untrusted input, how to build and test, and the known open items.
 - [`comparison.md`](comparison.md): flatnix next to nixpak, nix-bwrapper,
   jail.nix, firejail and Flatpak.
+- [`cves.md`](cves.md): `flatnix cves`, an opt-in command that lists
+  known vulnerabilities in each app's package closure next to its broad
+  grants, and what such a list can and cannot tell.
 
 ## Design and internals
 

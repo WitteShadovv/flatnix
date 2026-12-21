@@ -1,0 +1,1 @@
+- The README and configuration docs now show `flatnix info <appId> --show-permissions`, which is on `PATH`, instead of the launcher `flatnix-run`, which is not, and say how to reach `flatnix-run` for `--ephemeral`.

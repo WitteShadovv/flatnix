@@ -142,7 +142,7 @@ let
     inherit (cfg) useBuiltinExcludes;
     inherit extraPackagesToWrap hostClosures;
     knownWrappers = map outPathOf cliWrappers;
-    fhs = { inherit (cfg.fhs) enable; };
+    fhs = { inherit (cfg.fhs) enable x11; };
     options = {
       inherit (cfg.hardening) readOnlyRoot ioUring;
       waylandSecurityContext = cfg.wayland.securityContext;
@@ -156,6 +156,8 @@ let
         landlock
         ;
       spawn = cfg.spawn.defaultAccess;
+      # absent from the profiles unless on (lib/mkprofile wrap.py)
+      dconf = cfg.dconf.enable;
     }
     # opt-in, and absent when off so that no wrapper changes
     // lib.optionalAttrs cfg.notifyBlocked { notifyBlocked = true; };
@@ -190,6 +192,13 @@ let
     // lib.optionalAttrs (cfg.flatpakShim ? active) {
       flatpakShim = {
         inherit (cfg.flatpakShim) active;
+      };
+    }
+    # `flatnix cves` installed (docs/cves.md): the report only says so,
+    # its findings stay out of the report (they change with the feed)
+    // lib.optionalAttrs (cfg.cves.enable or false) {
+      cves = {
+        command = "flatnix cves";
       };
     }
     // {

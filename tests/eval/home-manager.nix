@@ -177,6 +177,13 @@ let
       true
     ]
     [
+      [
+        "dconf"
+        "enable"
+      ]
+      true
+    ]
+    [
       [ "hostTheming" ]
       false
     ]
@@ -194,6 +201,13 @@ let
         "enable"
       ]
       false
+    ]
+    [
+      [
+        "cves"
+        "enable"
+      ]
+      true
     ]
     [
       [

@@ -1,0 +1,108 @@
+{
+  "format": "NVD_CVE",
+  "version": "2.0",
+  "vulnerabilities": [
+    {
+      "cve": {
+        "id": "CVE-2099-0001",
+        "descriptions": [
+          { "lang": "en", "value": "Fixture: libcvefixture 1.2.3 is affected." }
+        ],
+        "metrics": {
+          "cvssMetricV31": [{ "cvssData": { "version": "3.1", "baseScore": 9.8 } }]
+        },
+        "configurations": [
+          {
+            "nodes": [
+              {
+                "cpeMatch": [
+                  {
+                    "vulnerable": true,
+                    "criteria": "cpe:2.3:a:flatnix-test:libcvefixture:1.2.3:*:*:*:*:*:*:*"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "cve": {
+        "id": "CVE-2099-0002",
+        "descriptions": [
+          { "lang": "en", "value": "Fixture: every libcvefixture before 2.0; the derivation carries a patch named after it." }
+        ],
+        "metrics": {
+          "cvssMetricV31": [{ "cvssData": { "version": "3.1", "baseScore": 7.5 } }]
+        },
+        "configurations": [
+          {
+            "nodes": [
+              {
+                "cpeMatch": [
+                  {
+                    "vulnerable": true,
+                    "criteria": "cpe:2.3:a:flatnix-test:libcvefixture:*:*:*:*:*:*:*:*",
+                    "versionEndExcluding": "2.0"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "cve": {
+        "id": "CVE-2099-0003",
+        "descriptions": [
+          { "lang": "en", "value": "Fixture: libcvefixture before 1.0 only." }
+        ],
+        "metrics": {
+          "cvssMetricV31": [{ "cvssData": { "version": "3.1", "baseScore": 5.0 } }]
+        },
+        "configurations": [
+          {
+            "nodes": [
+              {
+                "cpeMatch": [
+                  {
+                    "vulnerable": true,
+                    "criteria": "cpe:2.3:a:flatnix-test:libcvefixture:*:*:*:*:*:*:*:*",
+                    "versionEndExcluding": "1.0"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "cve": {
+        "id": "CVE-2099-0004",
+        "descriptions": [
+          { "lang": "en", "value": "Fixture: cleanfixture 1.0 only; the clean app has 2.0." }
+        ],
+        "metrics": {
+          "cvssMetricV31": [{ "cvssData": { "version": "3.1", "baseScore": 8.8 } }]
+        },
+        "configurations": [
+          {
+            "nodes": [
+              {
+                "cpeMatch": [
+                  {
+                    "vulnerable": true,
+                    "criteria": "cpe:2.3:a:flatnix-test:cleanfixture:1.0:*:*:*:*:*:*:*"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

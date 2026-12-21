@@ -621,6 +621,34 @@ engine.
 
 ### 6.2 Learning and audit mode (`FLATNIX_AUDIT=1`)
 
+- **Status.** A first version, for D-Bus only, is built.
+  `FLATNIX_AUDIT=1 <app>` passes `--log` to the session bus proxy, which
+  writes into a pipe that the launcher reads while the sandbox runs
+  (`launcher/src/run/audit.rs`). At exit the launcher prints on stderr the
+  `--talk-name` and `--own-name` lines that would have allowed what the
+  proxy refused, as a snippet for `apps.<name>.permissions`. Host-escape
+  names, portal names and portal backends are named with the reason and
+  never offered as a line; calls refused by a visible name's call rules
+  are listed without a line; the output says that it covers only what the
+  run did. The supervisor is part of the launcher, and the output is only
+  printed: no override or audit file is written. Lines and entries are
+  bounded, names are validated, and the parser has a fuzz target
+  (`audit_log`). Tests: `run::audit` unit tests, two launcher CLI tests
+  (the app's bwrap arguments are unchanged, only the session proxy gains
+  `--log`) and `vm-audit`, whose printed lines, applied to a second app,
+  let the same run pass. Documented in
+  [troubleshooting.md](troubleshooting.md#audit-mode) and in section 9 of
+  the trade-offs.
+
+  What remains of the design below: the system and accessibility buses
+  (the proxy writes one log for every bus without naming the bus, so this
+  needs one proxy per bus in audit mode, or a bus tag in xdg-dbus-proxy's
+  log); the file recorder (the seccomp user-notification supervisor, with
+  the listener passed from an in-sandbox helper or a bwrap change); the
+  network recorder; narrowing suggestions for broad grants; a mode-0600
+  record under `$XDG_STATE_HOME/flatnix/audit/<appId>/`; a
+  `flatnix audit <app>` command.
+
 - **Problem.** When an app misbehaves, finding the missing permission
   means reading `FLATNIX_LOG_DBUS` output and guessing at files. The
   reverse question, which part of a broad grant an app actually uses, has
@@ -977,9 +1005,45 @@ follows.
   dconf value under a test app's `migrate-path` that the sandboxed app
   reads once, and a lock that it cannot change.
 - **Size.** M.
+- **Status.** Built, behind `dconf.enable` (off). The launcher reads the
+  dconf profile and its databases with its own GVDB and GVariant readers
+  (`launcher/src/dconf.rs`, `gvdb.rs`, `gvariant.rs`), binds the defaults
+  and locks of the app's path and its `paths` at
+  `/etc/glib-2.0/settings/`, and on the first start writes the user's
+  values under a checked `migrate-path` to the app's keyfile. One
+  deviation from Flatpak: the user's value of a single key in `paths` is
+  copied only below that checked `migrate-path`. The reader takes values
+  in normal form only, counts each printed value against its output cap,
+  and stops at a fixed work budget (a count of operations, not a time
+  limit). A hostile database or profile can still delay the launch and
+  use a lot of memory for a moment; trade-off 4.17 lists what the limits
+  do not bound. As in Flatpak, defaults and locks come from the app ID's own
+  path and `paths`, not from the `migrate-path`. The tests listed above exist: unit tests against a
+  database `dconf compile` wrote, the fuzz targets `gvdb` and
+  `gvariant_glib` (the latter against GLib), and `vm-dconf`. What
+  remains: the decision to turn it on by default, and Spawn
+  sub-sandboxes (`flatpak-spawn --sandbox`), which do not get the files
+  yet. The entry is
+  [trade-off 4.17](security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path).
 
 ### 6.7 Steam and other FHS apps out of the box
 
+- **Status.** Partly built. The X11 rule exists as the third option
+  below: `fhs.x11 = "declared"`, off by default
+  ([2.4](security-tradeoffs/02-display.md#24-x11-for-fhs-apps-fhsx11)).
+  Under `wayland-preferred` an FHS-mode app then keeps the X11 it
+  declares; the default, non-FHS apps, per-app `x11` and a global `deny`
+  are unchanged, and Steam still needs its two per-app settings. Tested in
+  `lib/tests/test_mkprofile.py`, `lib-tests` (`fhs-x11-*`),
+  `eval-option-plumbing` and `vm-x11-policy` (an FHS app keeps X11 on a
+  Wayland session, one with `apps.<name>.x11 = "wayland-preferred"` and a
+  non-FHS app of the same shape do not). Not built: the notice for a
+  refused Spawn call, because under the default `spawn = "none"` the D-Bus
+  proxy refuses the call before flatnix sees it, so the notice needs the
+  proxy log of 6.2 and the notifications of 6.3; until then the
+  evaluation warning about multi-arch FHS environments with Spawn access
+  `none` names the missing setting. Not built either: the VM tests that
+  take the other launchers out of `excludes.json`.
 - **Problem.** Steam needs two settings that widen its sandbox,
   `spawn = "all"` and `x11 = "flatpak"`
   ([7.2](security-tradeoffs/07-fhs-mode-and-steam.md#72-steam)), and other
@@ -1043,6 +1107,36 @@ follows.
 - **Tests.** A check with a small fixture feed and a closure with a known
   matching name and version; unit tests for the per-app grouping.
 - **Size.** S.
+- **Status: built** ([cves.md](cves.md)). `flatnix cves [--json]
+  [--mirror URL] [appId...]` runs vulnix (`--closure`) once per package
+  over the app's own outputs, groups the findings per app and prints them
+  next to the broad filesystem grants, the network and all devices, with
+  a `NOTE` for an app that has both. The option is
+  `security.flatnix.cves.enable` (off), with `cves.package`, rather than
+  `tools.cves`: `tools` holds the internal tool paths written into every
+  profile. Decisions taken: vulnix as the matcher; the report only says
+  that the command exists (a `CVEs:` line and `report.json` `cves`), never
+  the findings. One thing the design did not foresee: vulnix's cache is a
+  database of Python pickles, so the command keeps it in
+  `$XDG_RUNTIME_DIR/.flatnix/vulnix`, which no sandbox can reach whatever
+  it is or was granted, and refuses a cache directory that is a link or
+  not the user's own 0700 (a check of which apps can write a cache in
+  `~/.cache` was tried first and dropped: it missed symbolic links, IDs
+  shared by two packages, IDs in two indexes and caches written earlier).
+  The cost, documented in section 9 of the security trade-offs, is tmpfs
+  memory and a new download in each login session. A plain-http mirror
+  gets a warning. Tests: unit
+  tests (`cves::tests`), the command with a fake vulnix
+  (`launcher/tests/cves_cli.rs`), and the flake check `cves-command`,
+  which runs the real vulnix offline against a fixture feed served on the
+  loopback and fixture derivations registered in a store database of the
+  build's own.
+- **Remaining.** Scans fail for apps whose derivations are not in the
+  local store (a system deployed from another machine); a mode that maps
+  outputs to derivations at build time would cover that. vulnix's
+  whitelist files are not passed through yet. A cache directory outside
+  the runtime directory that is still out of every sandbox's reach (for
+  machines with little memory) is not offered.
 
 ### 6.9 Provenance in the report
 
@@ -1213,6 +1307,25 @@ follows.
   test configurations and checks its summary and exit status; unit tests
   for the policy mode.
 - **Size.** M.
+- **Status.** Partly built. Built: the action
+  `.github/actions/permissions-diff` (job summary, `fail-on-widen`, a
+  `baseline` file read at the base commit for team baselines,
+  `upload-report`), the comment action
+  `.github/actions/permissions-diff-comment` for a separate `workflow_run`
+  job that validates the untrusted report and checks its pull request and
+  commit before it posts, the documentation
+  ([updates.md 2.4](updates.md#24-in-pull-requests-to-your-configuration-github-action-optional)),
+  the trade-off
+  ([4.16](security-tradeoffs/04-identity-permissions-and-data.md#416-permission-diffs-in-pull-requests-a-report-not-a-gate)),
+  unit tests of the action's scripts with a stub `nix` and `gh`, and a
+  workflow that runs the action on a two-commit fixture repository. The
+  action lives in this repository, so a user pins one commit for flatnix
+  and the action. Not built: the `flatnix-permissions-diff --policy` mode
+  and its policy file (grants never allowed, or allowed only with an
+  acknowledgement); a workflow that builds two real NixOS test
+  configurations through the action (the fixture's "configuration" is a
+  manifest file, and the `permission-changes` check covers building real
+  manifests); a release tag for the action.
 
 ### 6.13 aarch64 VM tests
 
@@ -1289,8 +1402,9 @@ follows.
 - **Design.** New targets, each with properties as the existing ones:
   - the launcher: Xauthority files and `DISPLAY` (`run/x11.rs`), X11 TCP
     addresses, `PULSE_SERVER`, Qt plugin metadata (`run/qttheme.rs`),
-    the permissions manifest (`permdiff.rs`), the
-    proxy log parser of 6.2 and the GVDB reader of 6.6;
+    the permissions manifest (`permdiff.rs`) and the
+    proxy log parser of 6.2 (the GVDB and GVariant readers of 6.6 have
+    the targets `gvdb` and `gvariant_glib`);
   - the Python side, with a Python fuzzer such as Atheris or property
     tests: mkprofile's readers of package files (ELF and metainfo), which
     read what a package ships, and `db/gvariant.py`, which reads data

@@ -24,7 +24,9 @@ const TARGETS: &[(&str, bool)] = &[
     ("dbus_message", false),
     ("dbus_roundtrip", false),
     ("dbus_address", false),
+    ("audit_log", false),
     ("spawn_request", false),
+    ("gvdb", false),
     ("x11", false),
     ("x11_tcp", false),
     ("pulse_server", false),
@@ -35,6 +37,7 @@ const TARGETS: &[(&str, bool)] = &[
     ("keyfile_write_glib", true),
     ("overrides_glib", true),
     ("gshell_glib", true),
+    ("gvariant_glib", true),
 ];
 
 /// What libfuzzer-sys's `fuzz_target!` does with a typed input.
@@ -58,11 +61,13 @@ fn run(target: &str, data: &[u8]) {
         "dbus_message" => f::dbus_message(data),
         "dbus_roundtrip" => typed(data).map_or((), f::dbus_roundtrip),
         "dbus_address" => f::dbus_address(data),
+        "audit_log" => f::audit_log(data),
         "spawn_request" => {
             if let Some((args, block)) = typed::<(Vec<Vec<u8>>, Vec<u8>)>(data) {
                 f::spawn_request(args, &block)
             }
         }
+        "gvdb" => f::gvdb(data),
         "x11" => f::x11(data),
         "x11_tcp" => f::x11_tcp(data),
         "pulse_server" => f::pulse_server(data),
@@ -77,6 +82,8 @@ fn run(target: &str, data: &[u8]) {
         "overrides_glib" => f::overrides_glib(data),
         #[cfg(feature = "glib")]
         "gshell_glib" => f::gshell_glib(data),
+        #[cfg(feature = "glib")]
+        "gvariant_glib" => f::gvariant_glib(data),
         _ => panic!("no target {}", target),
     }
 }

@@ -366,6 +366,11 @@ HELPER_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._+-]*\Z")
 X11_COOKIE_FILESYSTEMS = ("home", "host")
 # Library defaults of the global options (lib/wrapPackage.nix sets them too).
 DEFAULT_X11 = "wayland-preferred"
+# fhs.x11 (docs/security-tradeoffs.md 2.4): `declared` lets an FHS-mode app
+# keep the X11 it declares under wayland-preferred; absent from the spec
+# means `policy`
+FHS_X11_MODES = ("policy", "declared")
+FHS_X11_DEFAULT = "policy"
 DEFAULT_LANDLOCK = "auto"
 # apps.<name>.limits (docs/configuration.md, "Resource limits"): the bounds
 # the launcher checks again (launcher/src/profile.rs, Limits::validate)
@@ -1080,6 +1085,10 @@ class Plan:
         fe = spec.get("fhsEnv")
         self.fhs_env = fe if fe and not fe.get("disabled") else None
         self.fhs_disabled = bool(fe and fe.get("disabled"))
+        if self.fhs_env and self.fhs_env.get("x11", FHS_X11_DEFAULT) not in FHS_X11_MODES:
+            raise BuildError(
+                f"fhs.x11: {self.fhs_env['x11']!r} is not one of {', '.join(FHS_X11_MODES)}"
+            )
         self.fhs_launchers = set()  # store roots of the package's own FHS bwrap scripts
         self.fhs_inits = {}  # real path of a bwrap script -> the init script it becomes
         # desktop components (architecture.md 5.1.1)
@@ -3439,8 +3448,10 @@ class Plan:
         evidence (2.6): no program of it can open a Wayland window (a
         complete search) and one of them is an X11 client; its profile then
         gets `flatpak`. So does an app whose wrapper forces an X11 backend
-        (`SDL_VIDEODRIVER=x11`), whatever Wayland code it carries. Every
-        other case loses X11 as without the detection (fail-closed)."""
+        (`SDL_VIDEODRIVER=x11`), whatever Wayland code it carries. With
+        `fhs.x11 = "declared"` an FHS-mode group keeps its declared X11
+        without the detection (action `kept-fhs-declared`). Every other
+        case loses X11 as without the detection (fail-closed)."""
         mode = self.app_option(list(reversed(entries)), "x11", X11_MODES, DEFAULT_X11)
         g.landlock = self.app_option(
             list(reversed(entries)), "landlock", LANDLOCK_MODES, DEFAULT_LANDLOCK
@@ -3452,18 +3463,24 @@ class Plan:
                     "--socket-if=x11:"
                 ):
                     user_x11 = True
-        policy, client = mode, None
+        policy, client, kept = mode, None, None
         if (
             mode == "wayland-preferred"
             and not any(ent.get("x11") is not None for _k, ent in entries)
             and x11_fallback_applies(ctx)
         ):
-            client = self.wayland_client(g, ctx.env)
-            if client["x11"] is not None:
-                policy = "flatpak"  # X11 as declared, also at launch
+            if self.fhs_x11_declared(g):
+                # fhs.x11 = "declared" (security-tradeoffs.md 2.4): an FHS
+                # app keeps the X11 it declares, without the detection
+                policy, kept = "flatpak", "kept-fhs-declared"
+            else:
+                client = self.wayland_client(g, ctx.env)
+                if client["x11"] is not None:
+                    # X11 as declared, also at launch
+                    policy, kept = "flatpak", "kept-x11-client"
         action = apply_x11_policy(ctx, policy)
-        if policy != mode:
-            action = "kept-x11-client"
+        if kept is not None:
+            action = kept
         if action in ("fallback", "denied") or (mode == "deny" and action == "no-display"):
             layers.append(f"policy:x11={mode}")
         _wayland, x11, fallback = x11_grants(ctx)
@@ -3683,6 +3700,11 @@ class Plan:
 
     def is_fhs_group(self, g):
         return self.fhs_env is not None and SELF in g.owners
+
+    def fhs_x11_declared(self, g):
+        """fhs.x11 = "declared" applies to the group: it runs in FHS mode
+        (docs/security-tradeoffs.md 2.4)."""
+        return self.is_fhs_group(g) and self.fhs_env.get("x11", FHS_X11_DEFAULT) == "declared"
 
     def fhs_glibc_etc(self, rootfs, closure):
         """<loader store path>/etc of the dynamic loaders the FHS root's
@@ -3979,6 +4001,12 @@ class Plan:
             # the group's effective policies (per-app keys over the globals)
             opts["x11"] = g.x11["effective"]
             opts["landlock"] = g.landlock
+            # security.flatnix.dconf.enable (security-tradeoffs.md 4.17):
+            # opt-in only, absent when off
+            if self.dconf():
+                opts["dconf"] = True
+            else:
+                opts.pop("dconf", None)
             # architecture.md 6.7: the DynamicLauncher portal, opt-in only
             # (absent when off)
             if self.dynamic_launcher(g):
@@ -5315,6 +5343,15 @@ class Plan:
             if v not in (None, True, False):
                 raise BuildError(f"{self.option_name(key, 'dynamicLauncher')}: invalid value {v!r}")
             on = on or v
+        return bool(on)
+
+    def dconf(self):
+        """`options.dconf`: the global `security.flatnix.dconf.enable`, for
+        every app; off unless it is set (no per-app key)."""
+        defaults = (self.spec.get("profileDefaults") or {}).get("options") or {}
+        on = defaults.get("dconf")
+        if on not in (None, True, False):
+            raise BuildError(f"options.dconf: invalid value {on!r}")
         return bool(on)
 
     def group_host_theming(self, g):
