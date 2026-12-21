@@ -440,6 +440,8 @@ FHS_LD_SO_CONF = [
 FHS_INTERP_SCAN_MAX = 20000
 # most fhs.glibcEtc entries the launcher accepts (launcher/src/profile.rs)
 FHS_GLIBC_ETC_MAX = 8
+# most fhs.launcherInits entries the launcher accepts (launcher/src/profile.rs)
+FHS_LAUNCHER_INITS_MAX = 64
 FHS_MULTIARCH_ARGS = ["--allow=multiarch"]
 FHS_MULTIARCH_LAYER = "nix-fhs:multiarch"
 # apps.<name>.allowUserNamespaces (docs/apps.md, "Firefox-based browsers"): a
@@ -3803,9 +3805,33 @@ class Plan:
             "init": fe["init"],
             "ldSoConf": fhs_ld_so_conf(fe),
             "glibcEtc": glibc_etc,
+            "launcherInits": self.fhs_launcher_inits(g),
             "multiArch": bool(fe.get("multiArch")),
             "dropped": dropped,
         }
+
+    def fhs_launcher_inits(self, g):
+        """fhs.launcherInits: {path of a bubblewrap script of the package:
+        the init script that launcher becomes}. The bubblewrap scripts are
+        not in the sandbox; the launcher links each path to its init, so a
+        program that reaches a launcher by its path still runs it: a
+        makeWrapper or makeBinaryWrapper program around a launcher execs
+        `bin/.<name>-wrapped`, a link to the bubblewrap script, and other
+        scripts of the package may name it too. The link points at a script
+        that is already in the closure: nothing is added to the sandbox."""
+        closure = set(g.store_closure)
+        inits = {
+            script: init
+            for script, init in sorted(self.fhs_inits.items())
+            if store_root(script) not in closure and store_root(init) in closure
+        }
+        if len(inits) > FHS_LAUNCHER_INITS_MAX:
+            # the launcher refuses such a profile at run time: fail the build
+            raise BuildError(
+                f"FHS mode: {self.pkg['name']}: {len(inits)} bubblewrap scripts"
+                f" (at most {FHS_LAUNCHER_INITS_MAX})"
+            )
+        return inits
 
     # -- closure -----------------------------------------------------------
 

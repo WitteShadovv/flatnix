@@ -486,6 +486,14 @@ pub struct Fhs {
     /// ld.so.cache links (nixpkgs' FHS bwrap does the same).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub glibc_etc: Vec<String>,
+    /// FHS mode: {path of one of the package's bubblewrap scripts: the init
+    /// script that launcher runs instead}. The bubblewrap scripts are not in
+    /// the sandbox; each path becomes a link to its init (fhs::add_root_args)
+    /// so that a program reaching a launcher by its path (a makeWrapper
+    /// wrapper's `.<name>-wrapped`) runs that launcher's init. Keys are
+    /// store paths outside the closure, values store paths inside it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub launcher_inits: BTreeMap<String, String>,
     /// FHS mode: the root has 32-bit libraries (informational).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub multi_arch: bool,
@@ -497,6 +505,8 @@ pub struct Fhs {
 /// Most `fhs.ldSoConf` / `fhs.glibcEtc` entries a profile may carry.
 pub const FHS_LD_SO_CONF_MAX: usize = 64;
 pub const FHS_GLIBC_ETC_MAX: usize = 8;
+/// Most `fhs.launcherInits` entries a profile may carry.
+pub const FHS_LAUNCHER_INITS_MAX: usize = 64;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -886,8 +896,8 @@ impl Profile {
         let f = &self.fhs;
         match (&f.rootfs, &f.init) {
             (None, None) => {
-                if !f.ld_so_conf.is_empty() || !f.glibc_etc.is_empty() {
-                    return Err("fhs.ldSoConf/glibcEtc need fhs.rootfs".into());
+                if !f.ld_so_conf.is_empty() || !f.glibc_etc.is_empty() || !f.launcher_inits.is_empty() {
+                    return Err("fhs.ldSoConf/glibcEtc/launcherInits need fhs.rootfs".into());
                 }
             }
             (Some(r), Some(i)) => {
@@ -912,6 +922,23 @@ impl Profile {
             let ok = util::store_root(e).map(|r| *e == format!("{}/etc", r)).unwrap_or(false);
             if !ok || !is_store_path(e) {
                 return Err(format!("fhs.glibcEtc entry {:?} is not <store path>/etc", e));
+            }
+        }
+        if f.launcher_inits.len() > FHS_LAUNCHER_INITS_MAX {
+            return Err("fhs.launcherInits: too many entries".into());
+        }
+        for (script, init) in &f.launcher_inits {
+            if !is_store_path(script) || script.ends_with('/') || !is_store_path(init) {
+                return Err(format!(
+                    "fhs.launcherInits entry {:?}: {:?} is not a store path pair",
+                    script, init
+                ));
+            }
+            if util::store_root(script) == util::store_root(init) {
+                return Err(format!(
+                    "fhs.launcherInits entry {:?} links into its own store path",
+                    script
+                ));
             }
         }
         let fi = &self.flatpak_info;
