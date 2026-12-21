@@ -199,7 +199,7 @@ the fields of each entry.
   host's network it can talk to every local service that trusts
   connections from the loopback (databases, development servers,
   printer and admin interfaces, other apps' local APIs, an X server on
-  TCP), and to every device on the LAN. Abstract Unix sockets belong to
+  TCP), and to every device on the LAN (6.6). Abstract Unix sockets belong to
   the network namespace, so a private namespace also closes them on
   kernels without Landlock's abstract-socket scope
   ([1.2](01-kernel-surface.md#12-landlock-ipc-scoping-is-best-effort)).
@@ -302,3 +302,79 @@ the fields of each entry.
   internet-like address and DNS through a loopback resolver work, the
   app cannot delete or add routing rules, no port of the app is reachable
   from the host, no pasta outlives its sandbox).
+
+## 6.6 Apps with the network reach services on the host's loopback
+
+- **What.** An app with the network (`--share=network`) shares the host's
+  network namespace by default, as under Flatpak. Every TCP and UDP
+  service that listens on the host's loopback (`127.0.0.1`, `::1`) or on
+  all of its addresses is then as reachable from the app as from an
+  unsandboxed program of yours, without any other grant:
+  - CUPS on `localhost:631`, without `--socket=cups`: cupsd's usual
+    configuration accepts print jobs and queue queries from the loopback
+    without a password;
+  - a local database, cache or message broker (PostgreSQL, MySQL, Redis);
+  - a development server, a local language model server, a local proxy,
+    the web interface of a service you run;
+  - the debugging port of an unsandboxed program (a browser started with
+    remote debugging, a Node.js inspector), which runs code outside any
+    sandbox;
+  - an X server on TCP ([2.2](02-display.md#22-x11-over-tcp)).
+
+  The app can also listen on a port of the host's loopback, where your
+  unsandboxed programs connect to it as to any local service, and it
+  reaches the host's abstract Unix sockets where Landlock is not used
+  ([1.2](01-kernel-surface.md#12-landlock-ipc-scoping-is-best-effort)).
+  Landlock's scoping covers abstract sockets and signals, not TCP or UDP.
+  `apps.<name>.network = "no-loopback"` (6.5) takes all of this away from
+  an app.
+- **Why.** Flatpak behaves the same way, and Flathub's grants assume it.
+  A private namespace breaks things some apps rely on (logins that
+  redirect your browser to a port of the app, discovery and casting on
+  the LAN, a proxy on the host's loopback) and costs one pasta process
+  per instance (6.5). Nothing inside a sandbox that shares the host's
+  namespace can filter TCP by address or port (2.2 explains why), so the
+  choice is per app: the host's namespace or a private one.
+- **Risk.** A local service that trusts every connection from the
+  loopback (no password, or one stored nowhere else) trusts every app
+  with the network. The app can read and change what such a service
+  holds, print, or, through a debugging port, run code on the host. A
+  service that authenticates its clients is as safe from the app as from
+  any other local program. Services reachable only over a Unix socket in
+  a path the app cannot see (CUPS's `/run/cups/cups.sock`, PostgreSQL's
+  socket directory) are not reachable this way. CLI sandboxes with
+  `network` share the host's namespace the same way and have no option
+  to change it ([8.3](08-cli-sandboxes.md#83-other-cli-grants)).
+- **Default.** The host's network namespace for every app with the
+  network, as under Flatpak (`network = null`). An app without the
+  network has its own namespace with only a loopback and reaches none of
+  this.
+- **Who is affected.** Every app with `--share=network`: in the database
+  snapshot about 2,600 of the 4199 apps (about 60 %), and any app you
+  grant the network. `flatnix permissions <appId>` lists the grant. On the
+  host, `ss -ltnu` lists the listeners: those on `127.0.0.1`, `::1`,
+  `0.0.0.0`, `::` or `*` are reachable.
+- **How to decide.** Look at what listens on the host's loopback and ask,
+  for each listener, whether it lets in any local program without a
+  password. If none does, the default costs little. If one does, either
+  make the service authenticate or listen on a Unix socket only, or take
+  the loopback away from the apps that do not need it.
+- **Recommended.** Keep local services behind authentication or on Unix
+  sockets. Set `apps.<name>.network = "no-loopback"` for apps that need
+  the internet but nothing on the host (browsers you do not develop with,
+  chat clients, media players that stream), and `"no-lan"` for the apps
+  you trust least (6.5). Revoke the network with
+  `apps.<name>.permissions = [ "--unshare=network" ];` from apps that do
+  not need it at all.
+- **Evidence.** [Network control](../configuration.md#network-control).
+  Check: `vm-network`, subtest "net (host namespace): loopback, abstract
+  socket, LAN and internet": an app with the network and no other grant
+  connects to a TCP listener on the host's `127.0.0.1` and to the host's
+  abstract socket; under `"no-loopback"` and `"no-lan"` both give
+  `ECONNREFUSED` (subtests "nolo: no host loopback, no host abstract
+  socket" and the same for `nolan`). `vm-cli`, subtest "Landlock IPC
+  scoping", checks that a CLI sandbox with `network` and Landlock is kept
+  off the host's abstract socket but still reaches TCP on the host's
+  loopback. `vm-host-services` checks that
+  an app without `--socket=cups` gets no CUPS socket; no test connects to
+  CUPS over TCP.

@@ -772,7 +772,8 @@ systemctl --user show 'app-flatnix-<appId>-<instance>.scope' \
 
 An app with the network shares the host's network namespace, as under
 Flatpak: it can reach every service on the host's loopback (`127.0.0.1`,
-`::1`), every device on your LAN, and the host's abstract Unix sockets.
+`::1`), every device on your LAN, and the host's abstract Unix sockets
+([security-tradeoffs.md 6.6](security-tradeoffs/06-host-exposure.md#66-apps-with-the-network-reach-services-on-the-hosts-loopback)).
 `network` gives such an app its own network namespace instead, connected
 to the outside by [pasta](https://passt.top/) (passt), a user-mode
 network stack from nixpkgs:
