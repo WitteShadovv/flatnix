@@ -1,0 +1,114 @@
+[
+ {
+  "kind": "flatnix-permissions",
+  "schemaVersion": 1,
+  "dbGenerated": null,
+  "apps": {
+   "org.A": {
+    "appId": "x",
+    "package": "hello-1.0",
+    "source": "flathub",
+    "permissions": {
+     "context": {
+      "shared": [
+       "ipc"
+      ],
+      "sockets": [
+       "wayland"
+      ],
+      "filesystems": [
+       "xdg-download",
+       "!home"
+      ]
+     },
+     "sessionBus": {
+      "org.a": "talk",
+      "org.b": "own"
+     },
+     "environment": {
+      "A": "1"
+     },
+     "usb": {
+      "enumerable-devices": [
+       "vnd:1234"
+      ],
+      "hidden-devices": []
+     },
+     "policies": {
+      "a.b": [
+       "c"
+      ]
+     }
+    },
+    "options": {
+     "spawn": "none",
+     "x11": "deny"
+    }
+   },
+   "org.Gone": {
+    "appId": "x",
+    "package": "hello-1.0",
+    "source": "flathub",
+    "permissions": {},
+    "options": {}
+   }
+  }
+ },
+ {
+  "kind": "flatnix-permissions",
+  "schemaVersion": 1,
+  "dbGenerated": null,
+  "apps": {
+   "org.A": {
+    "appId": "x",
+    "package": "hello-1.0",
+    "source": "flathub",
+    "permissions": {
+     "context": {
+      "shared": [
+       "ipc",
+       "network"
+      ],
+      "sockets": [
+       "x11"
+      ],
+      "filesystems": [
+       "xdg-download",
+       "host-reset"
+      ]
+     },
+     "sessionBus": {
+      "org.a": "see",
+      "org.c": "talk"
+     },
+     "environment": {
+      "A": "2"
+     },
+     "usb": {
+      "enumerable-devices": [],
+      "hidden-devices": [
+       "vnd:1"
+      ]
+     },
+     "extraBinds": [
+      {
+       "src": "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-a/b"
+      }
+     ]
+    },
+    "options": {
+     "spawn": "all",
+     "x11": "flatpak",
+     "readOnlyRoot": false
+    }
+   },
+   "org.New": {
+    "appId": "x",
+    "package": "hello-1.0",
+    "source": "flathub",
+    "permissions": {},
+    "options": {}
+   }
+  }
+ }
+]
