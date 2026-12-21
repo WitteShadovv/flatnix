@@ -1145,6 +1145,19 @@ let
   fakeX11ForcedBin =
     x11BackendWrap "fake-x11forcedbin" "io.example.X11ForcedBin" pkgs.makeBinaryWrapper
       "--set QT_QPA_PLATFORM xcb";
+  # A buildFHSEnv package whose runScript is the FHS path of a program the
+  # root links to its package (`runScript = "/bin/<name>"`, as nixpkgs'
+  # vendor builds do), a binary wrapper that sets QT_QPA_PLATFORM=xcb: the
+  # detection follows the runScript into the root (wayland-only.md 2.6)
+  fakeFhsX11 = pkgs.buildFHSEnv {
+    name = "fake-fhs-x11";
+    targetPkgs = _: [ fakeX11ForcedBin ];
+    runScript = "/bin/fake-x11forcedbin";
+    extraInstallCommands = desktop {
+      id = "io.example.FakeFhsX11";
+      exec = "fake-fhs-x11";
+    };
+  };
   fakeX11DefaultOnly =
     x11BackendWrap "fake-x11default" "io.example.X11Default" pkgs.makeWrapper
       "--set-default GDK_BACKEND x11";
@@ -3204,6 +3217,26 @@ let
             };
           };
         };
+    # ... also behind an FHS launcher whose runScript names the wrapper by
+    # its path inside the FHS root
+    x11-detect-forced-fhs = check "x11-detect-forced-fhs" (wxWrap fakeFhsX11 { }) fakeFhsX11 {
+      decision = "wrapped";
+      groups."io.example.FakeFhsX11" = {
+        context.sockets = [
+          "wayland"
+          "x11"
+        ];
+        options.x11 = "flatpak";
+        x11 = {
+          action = "kept-x11-client";
+          detection.x11 = {
+            evidence = "fake-x11forcedbin-1.0/bin/fake-x11forcedbin -> fake-xdgwin-1.0/libexec/fake-xdgwin";
+            program = "fake-x11forcedbin-1.0/bin/fake-x11forcedbin";
+            setting = "QT_QPA_PLATFORM=xcb";
+          };
+        };
+      };
+    };
     # ... but not an X11 default (--set-default: the session's environment
     # decides) or a list that names Wayland as well
     x11-detect-forced-default =

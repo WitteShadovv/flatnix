@@ -1091,6 +1091,9 @@ class Plan:
             )
         self.fhs_launchers = set()  # store roots of the package's own FHS bwrap scripts
         self.fhs_inits = {}  # real path of a bwrap script -> the init script it becomes
+        # real path of a bwrap script -> the store programs its runScript
+        # runs (fhs.init_programs), for the build-time detections
+        self.fhs_programs = {}
         # desktop components (architecture.md 5.1.1)
         self.component_mode = spec.get("desktopComponents") or "unsandboxed"
         if self.component_mode not in ("unsandboxed", "report-only"):
@@ -1179,6 +1182,12 @@ class Plan:
             )
         self.fhs_inits = {ln["path"]: ln["init"] for ln in res["launchers"]}
         self.fhs_launchers = {store_root(p) for p in self.fhs_inits}
+        from . import fhs as fhs_mod
+
+        self.fhs_programs = {
+            ln["path"]: fhs_mod.init_programs(ln["packageInit"], self.fhs_env["rootfs"])
+            for ln in res["launchers"]
+        }
         self.self_roots |= self.fhs_launchers
 
     def scan(self):
@@ -3391,12 +3400,20 @@ class Plan:
             "x11": x11,
         }
 
-    @staticmethod
-    def group_programs(g):
+    def group_programs(self, g):
         """The programs a group starts: its bins and the Exec targets of its
-        entries, in that order, without duplicates."""
+        entries, in that order, without duplicates. In FHS mode, one of the
+        package's bubblewrap scripts (it never runs in the sandbox) is the
+        store programs its runScript runs inside the FHS root
+        (fhs.init_programs: `runScript = "/bin/<name>"` is the program the
+        root links there), or itself when none is found, so that the
+        build-time detections (wayland-only.md 2.6) search what the app
+        runs."""
         progs = [it.path for it in g.bins]
         progs += [it.exec_path for it in g.desktops + g.autostart if it.exec_path]
+        if self.is_fhs_group(g):
+            fhs = getattr(self, "fhs_programs", {})
+            progs = [q for p in progs for q in (fhs.get(os.path.realpath(p)) or [p])]
         return list(dict.fromkeys(progs))
 
     def program_name(self, p):
