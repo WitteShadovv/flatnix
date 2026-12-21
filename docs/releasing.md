@@ -44,7 +44,7 @@ the source tree. [`scripts/version.py`](../scripts/version.py) lists the
 copies; `just hygiene` fails when one differs from `VERSION`, and the
 flake check `eval-versions` fails when a package or `Cargo.toml` does.
 `flatnix-seccomp-gen` adds the pinned Flatpak commit it was ported from
-(`0.1.0-flatpak.7f83d9e`). Two versions are not the project's: zypak
+(`<version>-flatpak.<commit>`). Two versions are not the project's: zypak
 keeps its upstream version, and the fuzzing crate in `launcher/fuzz`,
 which is never released, stays at `0.0.0`.
 

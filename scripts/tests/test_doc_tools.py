@@ -440,6 +440,20 @@ class Notes(Tree):
             changelog.notes(self.root, "0.1.0"),
         )
 
+    def test_link_left_relative_fails(self):
+        # link forms the rewrite does not handle must stop the notes, not
+        # ship as dead relative links on the release page
+        for item in [
+            '[a](docs/a.md "title")',
+            "[a](<docs/x y.md>)",
+            "[a](docs/a_(b).md)",
+            "a stray ` backtick, then\n  [a](docs/a.md) and `code`",
+        ]:
+            with self.subTest(item=item):
+                self.put("CHANGELOG.md", f"# Changelog\n\n## [0.2.0]\n\n- {item}\n")
+                with self.assertRaises(SystemExit):
+                    changelog.notes(self.root, "0.2.0")
+
     def test_missing_or_empty_section(self):
         self.put("CHANGELOG.md", "# Changelog\n\n## [0.2.0] - 2027-01-01\n\n## [0.1.0]\n\n- old.\n")
         with self.assertRaises(SystemExit):

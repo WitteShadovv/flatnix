@@ -23,7 +23,8 @@
 #       GitHub release (`just release-notes <version>`, docs/releasing.md
 #       2): the heading left out, and every link into the repository made
 #       absolute, to the file at the tag v<version>, so that it resolves
-#       on the release page
+#       on the release page; fails on a link it cannot rewrite (one with a
+#       title, a <target> or parentheses in the target)
 #
 # Fragments go in file-name order: at the end of their subsection, or of the
 # type's section, before its first subsection if it has any and none is
@@ -45,6 +46,11 @@ REPO = "https://github.com/WitteShadovv/flatnix"
 LINK = re.compile(r"(`+).*?\1|\]\(([^()\s]+)\)", re.S)
 # a link reference definition: `[label]: target`
 REFDEF = re.compile(r"(?m)^( {0,3}\[[^\]\n]+\]:[ \t]*)(\S+)")
+# a code span within one line, and a link target that is still not absolute:
+# a form LINK does not rewrite (a title, <target>, parentheses, or a span an
+# unmatched backtick hid)
+SPAN = re.compile(r"(`+)[^\n]*?\1")
+RELATIVE = re.compile(r"\]\(\s*(?!<?(?:[A-Za-z][A-Za-z0-9+.-]*:|/))")
 
 
 def fragments(root):
@@ -210,6 +216,12 @@ def notes(root, version):
 
     body = LINK.sub(link, body)
     body = REFDEF.sub(lambda m: m.group(1) + absolute(m.group(2), version), body)
+    for line in body.split("\n"):
+        if RELATIVE.search(SPAN.sub("", line)):
+            raise SystemExit(
+                f"CHANGELOG.md, section {head}: a link left relative (write it as [text](path)"
+                f" without a title or <>, or as an absolute URL): {line.strip()}"
+            )
     return body + "\n"
 
 
