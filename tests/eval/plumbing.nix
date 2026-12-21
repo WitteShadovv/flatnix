@@ -147,6 +147,10 @@ let
       "off"
     ]
     [
+      [ "strictness" ]
+      "flathub"
+    ]
+    [
       [ "permissionOrigins" ]
       false
     ]
@@ -183,6 +187,7 @@ let
     dynamicLauncher = false;
     allowUserNamespaces = false;
     acknowledgedBroadGrants = [ ];
+    strictness = null;
     ephemeral = false;
     limits = { };
     notifyBlocked = null;

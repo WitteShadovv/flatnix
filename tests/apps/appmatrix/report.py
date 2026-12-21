@@ -187,6 +187,11 @@ def _header(doc: dict[str, Any]) -> list[str]:
         f"from {pop.get('source', '?')} on {pop.get('fetchedAt', '?')}.",
         f"Build gate `{run.get('allowBuild') or '?'}`, {run.get('shards', '?')} shard(s), "
         f"started {run.get('started') or '?'}, finished {run.get('finished') or '?'}.",
+        *(
+            [f"Strictness `{run['strictness']}` (docs/security-tradeoffs.md 4.14)."]
+            if run.get("strictness")
+            else []
+        ),
         "",
         "| PASS | WARN | FAIL | ERROR | SKIP |",
         "|---|---|---|---|---|",

@@ -5,7 +5,7 @@
 //! entry, flatnix's base and overrides, your `apps.<name>` entries, an
 //! override file at launch), and with `--nix` the Nix lines that change
 //! them. It only reads: it prints the lines and the user pastes them
-//! (docs/security-tradeoffs/04-identity-permissions-and-data.md 4.14).
+//! (docs/security-tradeoffs/04-identity-permissions-and-data.md 4.15).
 //!
 //! Where a grant comes from is recorded at build time only with
 //! `permissionOrigins` (the profile's `match.layerGrants`): each grant is
@@ -211,6 +211,8 @@ pub fn label(layer: &str) -> String {
         "empty base (replacePermissions)".into()
     } else if layer.starts_with("nix-overrides:") {
         "flatnix overrides".into()
+    } else if layer == "nix-narrowed" {
+        "flatnix narrowing (strictness = narrowed)".into()
     } else if let Some(k) = layer.strip_prefix("module:apps.") {
         format!("your config (apps.{})", nix_attr(k))
     } else if let Some(m) = layer.strip_prefix("policy:x11=") {

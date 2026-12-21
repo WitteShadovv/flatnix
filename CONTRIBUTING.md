@@ -131,7 +131,7 @@ Before pushing a change that cuts across components, run
 | `context-parity` | the builder's (Python) and the launcher's (Rust) ports of Flatpak's permission parser agree with each other and with `flatpak override` (in a temporary home) on every Flathub app's finish-args, `tests/fixtures/flatpak-vectors.json` and a mutated corpus, except for flatnix's documented refusals |
 | `override-precedence` | with `apps.<app ID>` and `apps.<pname>` both set, the pname-keyed value reaches the profile (`options.x11`, `options.spawn`) |
 | `flatnix-migrate`, `app-index` | `flatnix-migrate` and the app index it reads |
-| `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-broad-grants`, `eval-host-x11-tcp`, `eval-graphics-32bit`, `eval-host-userns`, `eval-landlock-kernel`, `eval-fhs-disabled` | module evaluation; with `enable = false` the system is unchanged; the `warnBroadGrants` warning; `fhs.enable = false` names the FHS packages it leaves unsandboxed; the warning for sshd `X11Forwarding` and Xorg `-listen tcp` that stays on, and none for `enableTCP` alone or an ssh client; a host without unprivileged user namespaces is refused; with `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` (x86_64 only); a 6.12 or later kernel whose last `lsm=` lacks `landlock` warns, (also for CLI sandboxes only, and for a quoted list), an older one sets the report's kernel line instead; none of it for `landlock = "off"` everywhere or without a kernel of its own |
+| `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-broad-grants`, `eval-narrowing`, `eval-host-x11-tcp`, `eval-graphics-32bit`, `eval-host-userns`, `eval-landlock-kernel`, `eval-fhs-disabled` | module evaluation; with `enable = false` the system is unchanged; the `warnBroadGrants` warning; the default `strictness` leaves every wrapper's spec unchanged and the option reaches it; `fhs.enable = false` names the FHS packages it leaves unsandboxed; the warning for sshd `X11Forwarding` and Xorg `-listen tcp` that stays on, and none for `enableTCP` alone or an ssh client; a host without unprivileged user namespaces is refused; with `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` (x86_64 only); a 6.12 or later kernel whose last `lsm=` lacks `landlock` warns, (also for CLI sandboxes only, and for a quoted list), an older one sets the report's kernel line instead; none of it for `landlock = "off"` everywhere or without a kernel of its own |
 | `eval-home-manager-nixos`, `eval-home-manager-standalone`, `home-manager-standalone` | the real Home Manager: as a NixOS module (`useUserPackages`) each package is wrapped on its own and `home-manager-path` passes the NixOS hook untouched; a standalone configuration evaluates without warnings and its `activationPackage` builds |
 | `eval-spawn-modes`, `eval-spawn-portal-version`, `eval-flatpak-shim`, `eval-cli`, `eval-chromium-sandbox`, `eval-allow-userns`, `eval-desktop-components`, `eval-finish-arg-type` | evaluation of the Spawn modes and the required flatpak-portal version, the `flatpak` shim, CLI sandboxes, the Chromium sandbox defaults, `allowUserNamespaces`, `desktopComponents`, and the type check of `apps.<name>.permissions` |
 | `spawn-host-portal-check`, `spawn-portal-conflict`, `spawn-report`, `report-user-home-grants`, `report-home-manager-nixos`, `report-runtime-overrides`, `report-stock-system`, `flatpak-shim-report`, `flatpak-shim-index` | built checks of the report, the Spawn portal set-up and the shim's app index |
@@ -313,6 +313,18 @@ adds the job's start-up time (about half a minute) to the critical path. In
 return it saves one duplicate build per VM job, and a broken launcher build
 fails once instead of on every runner. The other checks (`checks-x86_64`)
 do not gate the VM tests; they run next to them.
+
+### Fuzzing in pull requests
+
+A pull request that changes `launcher/` also runs the fuzz workflow's job
+`pr` ([`.github/workflows/fuzz.yml`](.github/workflows/fuzz.yml)): every
+fuzz target for 8 seconds, from the committed seeds and the corpus of the
+last weekly run. It takes about 5 minutes, about half of it building, and is
+not part of `ci-result`: a crash shows as a red check with the input in
+the log, but does not block a merge on its own. The seed replay in
+`just unit-launcher`, which `ci-result` covers, stays the required check
+of the targets' properties
+([`launcher/fuzz/README.md`](launcher/fuzz/README.md)).
 
 ### Running a VM test on GitHub
 

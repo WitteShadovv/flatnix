@@ -651,6 +651,16 @@ fn parse_filesystem_with(
                 msg: "--filesystem=/ is not available, use --filesystem=host for a similar result".into(),
             });
         }
+        // [+] `host-reset/` only becomes the reset marker here, after the
+        // token check in `parse_filesystem_flags`: the same rule applies.
+        // Flatpak grants nothing for it (`take_filesystem` returns on a
+        // non-hidden `host-reset`); taken as it was, it would grant `host`.
+        if fs == "host-reset" && !negated {
+            return Err(FsParseError {
+                invalid_data: false,
+                msg: "Filesystem token \"host-reset\" is only applicable for --nofilesystem".into(),
+            });
+        }
     }
 
     if SPECIAL_FILESYSTEMS.contains(&fs.as_str())
@@ -1003,6 +1013,10 @@ impl Context {
     /// `flatpak_context_take_filesystem`.
     pub fn take_filesystem(&mut self, fs: String, mode: FsMode) {
         if fs == "host-reset" {
+            // Flatpak: g_return_if_fail (mode == FLATPAK_FILESYSTEM_MODE_NONE)
+            if mode != FsMode::None {
+                return;
+            }
             self.fs_insert("host".into(), mode);
         }
         self.fs_insert(fs, mode);

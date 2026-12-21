@@ -415,3 +415,11 @@ fn hostile_values_stay_inert() {
     let nix = format_nix(&view(&p, None).unwrap());
     assert!(nix.contains("\"--env=Y=\\${x}\\\"\\u{1b}\""), "{}", nix);
 }
+
+#[test]
+fn layer_labels() {
+    // strictness = "narrowed" (security-tradeoffs.md 4.14) has its own label
+    assert_eq!(label("nix-narrowed"), "flatnix narrowing (strictness = narrowed)");
+    assert_eq!(label("flathub:org.example.App"), "Flathub");
+    assert_eq!(label("nix-electron:x"), "flatnix (nix-electron:x)");
+}

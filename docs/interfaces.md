@@ -404,7 +404,9 @@ zypak and FHS mode add.
       },
       "landlock": "auto",              // effective options.landlock
       "ioUring": "allow",              // effective options.ioUring (null for passthrough groups)
-      "dynamicLauncher": false         // options.dynamicLauncher (null for passthrough groups)
+      "dynamicLauncher": false,        // options.dynamicLauncher (null for passthrough groups)
+      "ephemeral": false,              // options.ephemeral (null for passthrough groups)
+      "limits": null                   // options.limits, memoryMax in bytes (null: none, or a passthrough group)
       // "passthrough": "<reason>"     // a group left alone inside a wrapped package (appId null for launcher entries)
   } ],
   "unwrappedBins": [],                // foreign bins of an aggregate that belong to no GUI group
@@ -458,6 +460,7 @@ zypak and FHS mode add.
     , dynamicLauncher ? false     # let this app reach the DynamicLauncher portal (architecture.md 6.7)
     , allowUserNamespaces ? false # profile options.userNamespaces (docs/apps.md, "Firefox-based browsers"); opt-in only
     , acknowledgedBroadGrants ? [ ]  # broad Flathub grants accepted under broadGrantsCheck (5.2)
+    , strictness ? null           # "flathub" | "narrowed" for this app (security-tradeoffs.md 4.14); opt-in only
     , ephemeral ? false           # profile options.ephemeral (configuration.md, "Ephemeral runs"); opt-in only
     , limits ? { }                # { memoryMax; cpuQuota; ioWeight; tasksMax; } -> options.limits (5.2)
     , policy ? "strict"           # "strict" | "unsandboxed": for unmatched apps
@@ -474,7 +477,7 @@ zypak and FHS mode add.
     , chromiumSandboxDefaults ? { }  # { browsers ? "unsandboxed-app"; electron ? "disabled"; } (6.5)
     , fhs ? { }                   # { enable ? true; }: FHS mode for buildFHSEnv packages (architecture.md 5.10)
     , broadGrantsCheck ? "off"    # "off" | "error" (5.1; security-tradeoffs.md 4.2)
-    , permissionOrigins ? false   # record each layer's grants in the profile (security-tradeoffs.md 4.14)
+    , permissionOrigins ? false   # record each layer's grants in the profile (security-tradeoffs.md 4.15)
     }: <derivation>;
 
   # What the modules use: a single-argument function suitable for `apply = map (mkWrapFn cfg)`.
@@ -568,10 +571,11 @@ reads:
     policy = "strict"; force = false; appIdOverride = null; useBuiltinExcludes = true; exclude = [ ];
     desktopComponents = "unsandboxed";   # or "report-only" (architecture.md 5.1.1)
     broadGrantsCheck = "error";          # only when not "off" (security-tradeoffs.md 4.2)
-    permissionOrigins = true;            # only when on: match.layerGrants (security-tradeoffs.md 4.14)
+    strictness = "narrowed";             # only when not "flathub" (security-tradeoffs.md 4.14)
+    permissionOrigins = true;            # only when on: match.layerGrants (security-tradeoffs.md 4.15)
     overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough;
                                          spawn; chromiumSandbox; hostTheming; x11; landlock; ioUring; dynamicLauncher; allowUserNamespaces;
-                                         acknowledgedBroadGrants; ephemeral; limits; /* these three only when set */ }; };
+                                         acknowledgedBroadGrants; strictness; ephemeral; limits; /* these only when set */ }; };
     # local-only packages and user launchers: the other packages' `apps.<pname>` entries,
     # for the targets of launcher entries (architecture.md 5.1.2); { } otherwise
     launcherOverrides = { "<pname>" = { ... }; };
@@ -661,8 +665,9 @@ Spawn and Chromium sandboxing are in §6.5.
 | `exclude` | listOf (either str package) | `[ ]` | never wrap (str = pname; a package is compared by `lib.getName`) |
 | `useBuiltinExcludes` | bool | `true` | apply `lib/data/excludes.json` |
 | `warnBroadGrants` | bool | `false` | one informational warning listing wrapped packages whose eval-time app ID (`apps.<pname>.appId` or a `byPname` alias) has a broad Flathub filesystem grant that no override revokes or `acknowledgedBroadGrants` lists: `home`, `host`, `host-os`, `host-root`, or the whole `xdg-config`, `xdg-data` or `~/.local` |
+| `strictness` | enum `"flathub"` `"narrowed"` | `"flathub"` | `"narrowed"`: the builder replaces the broad Flathub filesystem grants that a rule of `lib/data/narrowing.json` covers (`home`, `host`, `host-root` -> `xdg-documents`, `xdg-download` in the grant's mode) when the app carries the FileChooser portal's client code; never a grant of the overrides or one that `acknowledgedBroadGrants` lists (security-tradeoffs.md 4.14) |
 | `broadGrantsCheck` | enum `"off"` `"error"` | `"off"` | `"error"`: the builder fails for a broad Flathub filesystem grant that survives the overrides and that no `apps.*.acknowledgedBroadGrants` of the group lists, after build-time app ID resolution; passthrough groups are not checked (security-tradeoffs.md 4.2) |
-| `permissionOrigins` | bool | `false` | record in each profile what every permission layer set (`match.layerGrants`), for `flatnix permissions`; informational, the launcher never reads it; changing it rebuilds every wrapper (security-tradeoffs.md 4.14) |
+| `permissionOrigins` | bool | `false` | record in each profile what every permission layer set (`match.layerGrants`), for `flatnix permissions`; informational, the launcher never reads it; changing it rebuilds every wrapper (security-tradeoffs.md 4.15) |
 | `databaseMaxAgeDays` | nullOr positive int | `90` | warn when the Flathub database is more than this many days older than the nixpkgs date (`lib.trivial.versionSuffix`; in an impure evaluation, the current time when later); `null` turns it off (updates.md §1) |
 | `permissionChanges.onActivation` | bool | `true` | print the permission changes against the running generation on activation (updates.md §2.2) |
 | `permissionChanges.baseline` | nullOr path | `null` | a permission manifest; evaluation compares its `flathub` sections with the current database (updates.md §2.3) |
@@ -712,6 +717,7 @@ A wrapped multi-arch FHS package installed without
 | `ioUring` | nullOr (enum `"allow"` `"deny"`) | `null` | this app's `options.ioUring` (`null`: the global `hardening.ioUring`) |
 | `dynamicLauncher` | bool | `false` | profile `options.dynamicLauncher`: the app may call the DynamicLauncher portal (architecture.md §6.7); on when any entry of the app (pname or app ID key) sets it; the report marks it `CHECK` |
 | `allowUserNamespaces` | bool | `false` | profile `options.userNamespaces`: no `--disable-userns`, the `nsnomount` seccomp variant (namespaces and `chroot`, no mount syscalls; see [Firefox-based browsers](apps.md#firefox-based-browsers)); flatnix never sets it; a build error with `chromiumSandbox = "zypak"`; the report marks it `CHECK` |
+| `strictness` | null or enum `"flathub"` `"narrowed"` | `null` | this app's `strictness`; `null` uses the global one; the package-name entry wins (security-tradeoffs.md 4.14) |
 | `acknowledgedBroadGrants` | listOf (enum of the broad filesystems, each also with `:ro`) | `[ ]` | broad Flathub filesystem grants accepted under `broadGrantsCheck = "error"`: `"home"` covers `home` in any mode, `"home:ro"` only the read-only grant; the entries of every key that matches the app add up; also left out of `warnBroadGrants` |
 | `ephemeral` | bool | `false` | profile `options.ephemeral`: every instance gets a fresh `~/.var/app/<appId>` in its private instance directory, deleted at exit ([configuration.md, "Ephemeral runs"](configuration.md#ephemeral-runs)); on when any entry of the app sets it |
 | `limits` | submodule `{ memoryMax ? null (positive int or str `"<n>[KMGT]"`); cpuQuota ? null (positive int, percent of one CPU); ioWeight ? null (1-10000); tasksMax ? null (positive int); }` | `{ }` | profile `options.limits` (memoryMax in bytes): properties of the app's systemd scope; the fields of the app ID entry, then the pname entry, a later one wins; a build error with `systemdScope = false` ([configuration.md, "Resource limits"](configuration.md#resource-limits)) |
@@ -786,7 +792,7 @@ Top-level keys of `report.json`:
 | key | content | in `report.txt` |
 |---|---|---|
 | `schemaVersion` | `1` | |
-| `spawn` | `{ available, status }`: the module's Spawn availability (`spawn.available`, `spawn.status`; spawn.md §2.4) | the `Spawn:` line, `Spawn: <status>`, for example `Spawn: off (Flatpak enabled, see warning)` |
+| `spawn` | `{ available, status, defaultAccess, yielded }`: the module's Spawn availability (`spawn.available`, `spawn.status`, `spawn.yielded`; spawn.md §2.4) | the `Spawn:` line, `Spawn: <status>`, for example `Spawn: off (Flatpak enabled, see warning)` |
 | `host` | `{ landlockOldKernel }` from the NixOS module, or null: the configured kernel's version when it is older than 6.12 and some app or CLI sandbox, of the system or of a Home Manager user, uses Landlock (security-tradeoffs.md 1.2). Report only: no wrapper depends on it | first line `CHECK: configured kernel <version> is older than 6.12: ...`, before the `Spawn:` line |
 | `flatpakShim` | `{ active }`: whether the module's `flatpak` shim serves flatnix apps (`flatpakShim.active`), or null | the DynamicLauncher `CHECK` of a group says when the shim is off |
 | `database` | `{ generated, age }`; `age` is `{ generated, days, maxDays, reference, referenceSource, stale }` from the modules, or null | `Flathub database: generated ...` after the `Spawn:` line, then a `CHECK` line when the database is older than `databaseMaxAgeDays` (updates.md §1) |
@@ -1017,7 +1023,8 @@ NixOS and Home Manager, under `security.flatnix`:
 |---|---|---|---|
 | `spawn.enable` | bool | `true`; Home Manager inside NixOS inherits | Spawn for flatnix apps through flatnix's own `flatnix-flatpak-portal.service` (mode A, spawn.md §2.2). With `services.flatpak.enable` (standalone Home Manager: a host Flatpak's portal found at activation) and neither this nor `interceptFlatpakPortal` set, flatnix gives way: nothing is wired and a warning explains the effect (spawn.md §2.4). Set explicitly to `true` there, it is an evaluation error (Home Manager: activation error) |
 | `spawn.available` | bool, read-only | NixOS: computed; Home Manager inside NixOS: the NixOS value; standalone Home Manager: `enable && spawn.enable` | whether Spawn for flatnix apps is wired; Spawn-dependent features read this (spawn.md §2.4). `apps.<name>.spawn` (sub-sandboxes, relaunches such as Steam's `"all"`) takes effect only when it is `true` |
-| `spawn.status` | str, read-only | as `available` | the reason as one line, for example `off (Flatpak enabled, see warning)`; the report's `Spawn:` line |
+| `spawn.yielded` | bool, read-only | NixOS: computed; Home Manager inside NixOS: the NixOS value; standalone Home Manager: `false` | whether Spawn is off because flatnix gave way to `services.flatpak` (spawn.md §2.4); the report's `spawn.yielded`, which `flatnix doctor` reads |
+| `spawn.status` | str, read-only | as `available` | the reason as one line, for example `off (Flatpak enabled, see warning)`; the report's `Spawn:` line. For people: no tool parses it |
 | `spawn.interceptFlatpakPortal` | bool | `false`; Home Manager inside NixOS inherits | opt-in mode B. NixOS: a drop-in `FLATPAK=<flatnix-spawn>` on the system Flatpak's `flatpak-portal.service` (needs `services.flatpak.enable`; ignored with a warning without it). Standalone Home Manager: flatnix's portal also serves real Flatpak apps (needs `realFlatpak`; ignored with a warning without it) |
 | `spawn.defaultAccess` | enum `none` `sandbox` `all` | `none` | `options.spawn` for apps without `apps.<name>.spawn` (zypak apps get at least `sandbox`; relaunches need `all`, set per app, spawn.md §5.1) |
 | `spawn.maxInstances` | positive int | `256` | live sub-instances per top-level instance |

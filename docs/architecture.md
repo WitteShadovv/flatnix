@@ -394,7 +394,7 @@ The flake checks (`nix flake check`; how to run them is in
 | seccomp | `seccomp-filters`, `seccomp-behaviour` (every filter under `bwrap`), `seccomp-sanitizers` |
 | Flathub database | `flathub-db`, `db-units`, `db-consistency` |
 | profiles and wrapper builder | `profile-schema` (the examples validate against the JSON Schema), `lib-tests` (the wrapper-builder suite: real wrappers of several apps, each profile accepted by `flatnix-run --check-profile`), `report-user-home-grants`, `app-index`, `flatpak-shim-index` |
-| module evaluation | `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-home-manager-nixos`, `eval-home-manager-standalone`, `eval-graphics-32bit`, `eval-host-userns`, `eval-landlock-kernel`, `eval-allow-userns`, `eval-broad-grants`, `eval-host-x11-tcp`, `eval-chromium-sandbox`, `eval-cli`, `eval-desktop-components`, `eval-finish-arg-type`, `eval-flatpak-shim`, `eval-spawn-modes`, `eval-spawn-portal-version`, `eval-fhs-disabled` |
+| module evaluation | `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-home-manager-nixos`, `eval-home-manager-standalone`, `eval-graphics-32bit`, `eval-host-userns`, `eval-landlock-kernel`, `eval-allow-userns`, `eval-broad-grants`, `eval-narrowing`, `eval-host-x11-tcp`, `eval-chromium-sandbox`, `eval-cli`, `eval-desktop-components`, `eval-finish-arg-type`, `eval-flatpak-shim`, `eval-spawn-modes`, `eval-spawn-portal-version`, `eval-fhs-disabled` |
 | Spawn | `spawn-units` (the Spawn tests in the launcher's `cargo test`), `spawn-report`, `spawn-host-portal-check`, `spawn-portal-conflict` |
 | Home Manager | `home-manager-standalone` and `report-home-manager-nixos` (the real Home Manager, from the checks-only flake input `home-manager`) |
 | other modules, library, template | `eval-programs-modules`, `eval-home-manager-firefox`, `eval-library-without-module`, `template-default` |
@@ -416,8 +416,9 @@ PulseAudio, X11 under Xwayland, the a11y bus), `vm-theming` and
 `vm-userns`, `vm-compat`, `vm-compat-lib-disabled`,
 `vm-compat-lib-none`, `vm-spawn`, `vm-spawn-intercept`, `vm-fhs-env`,
 `vm-fhs-libs`, `vm-steam-fhs`, `vm-background`, `vm-background-flatpak`,
-`vm-cli`, `vm-cli-grants`, `vm-home-manager-nixos` and
-`vm-home-manager-standalone`.
+`vm-cli`, `vm-cli-grants`, `vm-host-services` (cups, pcsc,
+`per-app-dev-shm`, the USB portal), `vm-xorg` (X11 on Xorg),
+`vm-home-manager-nixos` and `vm-home-manager-standalone`.
 
 The differential test is not a flake check, because it needs a real
 Flatpak. For each reference app, this command must report no
@@ -1114,6 +1115,13 @@ reason.
   present only when on) the builder fails on each broad grant that no
   `acknowledgedBroadGrants` of the group's `apps.*` entries lists
   (security-tradeoffs.md 4.2).
+  With the opt-in `strictness = "narrowed"` (spec `strictness`, present
+  only when not `"flathub"`, or `apps.*.strictness`) a `nix-narrowed`
+  layer right after the Flathub layer revokes each broad grant that a rule
+  of `lib/data/narrowing.json` covers and adds the rule's replacements in
+  the grant's mode, when the group's programs carry the FileChooser
+  portal's client code; the `apps.*` layers come after it, so a grant
+  they add is never narrowed (security-tradeoffs.md 4.14).
 * **`[Environment]` layout filter.** Applies to layer 1 only; overrides are
   trusted. Drop a variable when its value, or any `:`-separated element of
   it, is an absolute path whose first component is `/app`, `/usr`, `/lib`,
@@ -3167,11 +3175,13 @@ the Nix options at build time), then the runtime overrides when
 override files, then the X11 policy. It runs the same function as a launch
 (`run/mod.rs` `apply_overrides`), so a broken override file fails here as
 it fails a launch, and the restrictions are reported on stderr. A profile
-with `[X-DConf]` keys prints that group too. The grants of Flatpak's
-override files that were not applied (§6.11) follow the permissions as
+with `[X-DConf]` keys prints that group too. A profile with
+`options.ephemeral` or `options.limits` gets a `# Ephemeral: ...` or
+`# Resource limits: ...` comment after the permissions. The grants of Flatpak's
+override files that were not applied (§6.11) follow as
 keyfile comments, under `# Not applied: grants in Flatpak override files
 (flatnix applies only their restrictions)`, one `#   <grant>` line each;
-the output is still a keyfile, and without such grants it is exactly
+the output is still a keyfile, and without such grants or options it is exactly
 `flatpak info --show-permissions`'s format.
 
 `flatnix-run --file-access <path>` answers like `flatpak info
