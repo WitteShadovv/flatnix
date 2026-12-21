@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The launcher tests that may skip in CI's unit-test step (`just unit`,
+# lint job), one per line with the reason; scripts/check-ci-skips.py fails
+# the step on any other skip and on an entry here that did not skip. An
+# entry with a leading `?` may skip and need not: the skip depends on the
+# runner (its mounts), not on what the step sets up.
+
+# needs FLATNIX_TEST_BWRAP and FLATNIX_TEST_PASTA, which `just unit` does not
+# set; vm-network runs apps in pasta's namespace end to end
+run::netns::tests::attach_connects_a_bwrap_sandbox
+
+# the read-only half needs a read-only mount that statvfs reports as one;
+# some runners have none (the read-write half runs everywhere)
+?spawn::sys::tests::readonly_mounts

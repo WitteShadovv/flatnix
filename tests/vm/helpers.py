@@ -242,8 +242,12 @@ def alice_launch_ok(cmd: str, tag: str, timeout: int = LAUNCH_TIMEOUT) -> tuple[
     """alice_launch that must succeed; return (stdout, stderr)."""
     status, out, err = alice_launch(cmd, tag, timeout)
     if status != 0:
+        # what runuser, the session wrapper and bounded.py itself wrote
+        # (the command's own output is in stdout and stderr)
+        wrapper = machine.execute(f"cat /tmp/{tag}.bounded")[1]
         raise AssertionError(
-            f"`{cmd}` exited {status}\nstdout:\n{out[-4000:]}\nstderr:\n{err[-4000:]}"
+            f"`{cmd}` exited {status}\nstdout:\n{out[-4000:]}\nstderr:\n{err[-4000:]}\n"
+            f"outside the command:\n{wrapper[-4000:]}"
         )
     return out, err
 

@@ -118,7 +118,12 @@ jobs:
     if: ${{ !cancelled() && github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # deleting cache entries
+    # Deleting cache entries needs actions: write, the narrowest scope that
+    # allows it; it also lets the token cancel runs and delete artifacts.
+    # It replaces the workflow's contents: read: this job never checks out
+    # the repository (a checkout added here would need contents: read
+    # back). It runs on schedule and dispatch only, never for a pull
+    # request, and never runs the corpus files.
     permissions:
       actions: write
     steps:
@@ -140,7 +145,10 @@ jobs:
           path: launcher/fuzz/corpus
           key: fuzz-corpus-all-${{ github.run_id }}
       # Keep the newest entry of each key (fuzz-corpus-<target>-* and
-      # fuzz-corpus-all-*) on this branch, never one of this run.
+      # fuzz-corpus-all-*) on this branch, never one of this run. A delete
+      # that fails (an entry GitHub evicted meanwhile, an API error) is a
+      # warning: the merged corpus is saved already, and the next run tries
+      # again.
       - name: Delete the older corpus entries
         env:
           GH_TOKEN: ${{ github.token }}
@@ -156,7 +164,7 @@ jobs:
               | .[] | "\(.id) \(.key)"' |
             while read -r id key; do
               echo "deleting $key"
-              gh cache delete "$id"
+              gh cache delete "$id" || echo "::warning::could not delete cache entry $key ($id)"
             done
 
   # A pull request that changes the launcher: every target for a few

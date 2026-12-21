@@ -2,6 +2,7 @@
 """bounded.py (the VM tests' time limit for one launch), on this machine:
 python3 -I -B tests/vm/test_bounded.py. No VM, no GUI."""
 
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -12,17 +13,28 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BOUNDED = os.path.join(HERE, "bounded.py")
+_spec = importlib.util.spec_from_file_location("bounded", BOUNDED)
+assert _spec is not None and _spec.loader is not None
+bounded_mod = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(bounded_mod)
 
 
 def bounded(seconds: float, report: str, *argv: str) -> tuple[int, float]:
     t = time.monotonic()
-    # stdout is a pipe, as for the test driver's shell: the call must return
-    # although descendants of the command had inherited a pipe of their own
-    r = subprocess.run(
-        [sys.executable, "-I", BOUNDED, str(seconds), report, "--", *argv],
-        stdout=subprocess.PIPE,
-        timeout=120,
-    )
+    # stdin is a pipe whose write end stays open until bounded.py returns: a
+    # command that inherited it would block on a read, whatever the stdin
+    # of this test run is. stdout is a pipe, as for the test driver's shell.
+    r_in, w_in = os.pipe()
+    try:
+        r = subprocess.run(
+            [sys.executable, "-I", BOUNDED, str(seconds), report, "--", *argv],
+            stdin=r_in,
+            stdout=subprocess.PIPE,
+            timeout=120,
+        )
+    finally:
+        os.close(r_in)
+        os.close(w_in)
     return r.returncode, time.monotonic() - t
 
 
@@ -53,13 +65,26 @@ class Bounded(unittest.TestCase):
         self.assertNotIn("bounded:", self.read())
 
     def test_stdin_is_dev_null(self) -> None:
-        rc, _ = bounded(30, self.report, "sh", "-c", "cat; echo done")
-        self.assertEqual(rc, 0)
+        # with the caller's stdin, cat waits on the open pipe until the limit
+        rc, _ = bounded(5, self.report, "sh", "-c", "cat; echo done")
+        self.assertEqual(rc, 0, self.read())
         self.assertEqual(self.read(), "done\n")
+
+    def test_command_does_not_hold_the_callers_pipes(self) -> None:
+        # stdin is /dev/null and stdout and stderr are the report, so no
+        # process of the command keeps the caller's pipes open
+        rc, _ = bounded(
+            30, self.report, "sh", "-c", "readlink /proc/$$/fd/0 /proc/$$/fd/1 /proc/$$/fd/2"
+        )
+        self.assertEqual(rc, 0, self.read())
+        report = os.path.realpath(self.report)
+        self.assertEqual(self.read().split(), ["/dev/null", report, report])
 
     def test_hang_is_killed_and_reported(self) -> None:
         # a child that ignores SIGTERM (runuser in the VM) and a grandchild
-        # in a session of its own (a sandbox), both holding a pipe open
+        # in a session of its own (a sandbox): both are killed. (Their
+        # output goes to the report, not to the caller's pipe:
+        # test_command_does_not_hold_the_callers_pipes.)
         pidfile = os.path.join(self.dir, "pids")
         script = (
             f"trap '' TERM; setsid sh -c 'echo $$ >> {pidfile}; exec sleep 600' & "
@@ -102,6 +127,16 @@ class Bounded(unittest.TestCase):
         for p in survivors:
             os.kill(p, 9)
         self.assertFalse(survivors, "processes of the command survived")
+
+    def test_kill_all_kills_what_was_forked_after_a_snapshot(self) -> None:
+        # 12 appears only after the first round (forked by 11 before its
+        # SIGKILL landed); 10 stays listed after its kill (stuck in the
+        # kernel) and is not killed again
+        snapshots = iter([[10, 11], [10, 11, 12], [10, 12]])
+        killed: list[int] = []
+        got = bounded_mod.kill_all(lambda: next(snapshots, [10]), killed.append)
+        self.assertEqual(killed, [11, 10, 12])
+        self.assertEqual(got, [10, 11, 12])
 
     def test_usage(self) -> None:
         r = subprocess.run([sys.executable, "-I", BOUNDED, "5"], capture_output=True)

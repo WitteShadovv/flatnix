@@ -37,9 +37,11 @@
 #     (usbbackend.py) for the consent step, which answers from a file the
 #     test writes: refused, the app gets a cancelled Response and no fd;
 #     approved, FinishAcquireDevices hands over a read-only fd on the
-#     device's usbfs node whose descriptor names the device; that approval
-#     is the app's alone, and a second app with the same list is asked
-#     again. Writable access
+#     device's usbfs node whose descriptor names the device, and the
+#     permission store records the approval under that app's id. Each app
+#     is asked and recorded under its own id: a second app with the same
+#     list (another app id) is asked for its own id, and a refusal leaves
+#     no entry for it in the store. Writable access
 #     to a node the user cannot write, a device outside the app's list
 #     (hidden, another vendor, no list at all, --device=usb only) and an
 #     unknown id are refused before the consent step is asked.
@@ -462,14 +464,17 @@ in
 
               perms = stored("0403", "6001")
               check(f"'{ids['usbvnd']}': ['yes']" in perms, f"permission store (serial): {perms}")
-              check(ids["usbdev"] not in perms and ids["usbvnd2"] not in perms, f"permission store (serial): {perms}")
+              check(ids["usbdev"] not in perms, f"permission store (serial): {perms}")
               perms = stored("0627", "0001")
               check(f"'{ids['usbdev']}': ['yes']" in perms, f"permission store (tablet): {perms}")
               check(ids["usbvnd"] not in perms, f"permission store (tablet): {perms}")
 
-          with subtest("USB portal: one app's approval is not another's"):
-              # usbvnd2 has the same list as usbvnd, so only the consent step
-              # stands between it and the device usbvnd was granted
+          with subtest("USB portal: each app is asked and recorded under its own id"):
+              # usbvnd2 has the same list as usbvnd but an app id of its own:
+              # the consent step is asked for that id, and the store records
+              # nothing for it when it is refused (xdg-desktop-portal writes
+              # an entry only for a granted device)
+              check(ids["usbvnd"] != ids["usbvnd2"], f"usbvnd and usbvnd2 share an app id: {ids}")
               sh(f"echo deny > {USB_CONSENT}")
               asked = len(consent_calls())
               r = acquire("usbvnd2", [serial])
@@ -479,7 +484,8 @@ in
               check(len(calls) == 1, f"usbvnd2: consent asked {len(calls)} times: {calls}")
               check(calls[0]["app_id"] == ids["usbvnd2"] and calls[0]["decision"] == "deny", f"consent call: {calls[0]}")
               perms = stored("0403", "6001")
-              check(f"'{ids['usbvnd2']}': ['yes']" not in perms, f"permission store (serial): {perms}")
+              check(f"'{ids['usbvnd']}': ['yes']" in perms, f"permission store (serial): {perms}")
+              check(ids["usbvnd2"] not in perms, f"permission store (serial): {perms}")
 
           with subtest("USB portal: refused before the consent step"):
               asked = len(consent_calls())
