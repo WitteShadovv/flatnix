@@ -36,6 +36,14 @@ PROFILE_RE = re.compile(r"^\s*(source|\.)\s+/etc/profile\s*\Z")
 # interpreters of an /init whose lines can run in the generated bash script
 SHELLS = ("bash", "sh")
 NO_WRAPPERS = "PATH=${PATH#/run/wrappers/bin:}"
+# The directories the root's /etc/profile puts on PATH (after the host's
+# setuid wrapper directory, which is not in the sandbox), in order: where a
+# bare program name of a launcher's /init is found.
+FHS_PATH = ("/usr/bin", "/usr/sbin")
+# a NAME=value word in front of a command
+ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# symbolic links followed per path (Linux's limit)
+MAX_LINKS = 40
 
 
 def _is_launcher(real, rootfs):
@@ -118,6 +126,102 @@ def read_init(path):
             " with a plain `source /etc/profile` line",
         )
     return lines, None
+
+
+def resolve_in_root(rootfs, path):
+    """The real store path of the file that `path` (absolute, as seen inside
+    the FHS root) names, or None. Symlinks are followed as inside the
+    sandbox: an absolute target outside the store (`bin -> /usr/bin`)
+    starts again at `rootfs`, `..` never leaves it, and a target in the
+    store is the store path itself (the root links its programs to their
+    packages). None for a file that is not in the store, not a regular
+    file, or more than MAX_LINKS links away."""
+    root = os.path.realpath(rootfs)
+    if store_root(root) is None:
+        return None
+    if store_root(path) is not None:
+        # the store is the same path inside the sandbox
+        return _store_file(path)
+    todo = [c for c in path.split("/") if c]
+    cur, hops = root, 0
+    while todo:
+        c = todo.pop(0)
+        if c == ".":
+            continue
+        if c == "..":
+            if cur != root:
+                cur = os.path.dirname(cur)
+            continue
+        nxt = os.path.join(cur, c)
+        if not os.path.islink(nxt):
+            cur = nxt
+            continue
+        hops += 1
+        if hops > MAX_LINKS:
+            return None
+        try:
+            target = os.readlink(nxt)
+        except OSError:
+            return None
+        if target.startswith("/") and store_root(target) is not None:
+            # a store path: the same file inside the sandbox and here
+            cur = os.path.realpath(os.path.join(target, *todo))
+            todo = []
+        elif target.startswith("/"):
+            cur = root
+            todo = [t for t in target.split("/") if t] + todo
+        else:
+            todo = [t for t in target.split("/") if t] + todo
+    return _store_file(cur)
+
+
+def _store_file(path):
+    """The real path of `path` when it is a regular file in the store."""
+    real = os.path.realpath(path)
+    if store_root(real) is None or not os.path.isfile(real):
+        return None
+    return real
+
+
+def init_programs(package_init, rootfs):
+    """The store programs a launcher's own /init runs: the program word of
+    each of its `exec` lines (buildFHSEnv writes `exec <runScript> "$@"`),
+    after optional NAME=value words, resolved inside the FHS root
+    (resolve_in_root): an absolute path as it is, a bare name on the PATH
+    of the root's /etc/profile (FHS_PATH). A store path is that path. Words
+    with shell expansions, relative paths and names the root does not have
+    are skipped: the build-time detections then see the launcher as before.
+    In order, without duplicates."""
+    lines, why = read_init(package_init)
+    if why:
+        return []
+    out = []
+    for ln in lines:
+        try:
+            words = shlex.split(ln, comments=True)
+        except ValueError:
+            continue
+        if words[:1] != ["exec"]:
+            continue
+        words = words[1:]
+        while words and ASSIGN_RE.match(words[0]):
+            words = words[1:]
+        if not words or any(ch in words[0] for ch in "$`"):
+            continue
+        prog = words[0]
+        if prog.startswith("/"):
+            cands = [prog]
+        elif "/" in prog:
+            continue
+        else:
+            cands = [f"{d}/{prog}" for d in FHS_PATH]
+        for c in cands:
+            real = resolve_in_root(rootfs, c)
+            if real is not None:
+                if real not in out:
+                    out.append(real)
+                break
+    return out
 
 
 def plan_launchers(outputs, rootfs, given_init=None):

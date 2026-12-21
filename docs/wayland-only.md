@@ -354,10 +354,34 @@ bounded like the desktop-component scan of architecture.md §5.1.1:
    superset that includes `--set-default` values. A program a wrapper only
    names, in an environment value (`export X=/nix/store/...`,
    `JAVA_HOME`) or an argument, is not followed as a program.
+   In FHS mode (architecture.md §5.10) a launcher is the package's
+   bubblewrap script, which never runs in the sandbox. Its place is taken
+   by the program its runScript runs: the program word of each `exec` line
+   of the launcher's own `/init` (`fhs.init_programs`), resolved as inside
+   the FHS root. An absolute path is followed through the root's links (an
+   absolute link outside the store starts again at the root, `..` stays in
+   it), a bare name is looked up in the root's `/usr/bin` and `/usr/sbin`,
+   and a store path is itself. `runScript = "/bin/<name>"`, as nixpkgs
+   writes it for vendor builds, then reaches the program the root links to
+   its package. A word with a shell expansion, a name the root does not
+   have, or a target outside the store leaves the launcher as it is, which
+   gives no evidence. The search for a FileChooser portal client
+   (security-tradeoffs.md 4.14) and for 32-bit programs (1.3) start from
+   the same programs.
 2. The `DT_NEEDED` closure of every ELF file reached, plus the libraries an
    ELF file names for `dlopen()` in its `.rodata` (`lib*.so[.N]`, also as a
    store path) that resolve in its own `RUNPATH` (sdl2-compat loads
    `libSDL3.so.0`).
+   In FHS mode a program finds most of its libraries through the FHS
+   root's `ld.so.cache`, not through a `RUNPATH`: a vendor build links
+   GTK 3 or Qt from `targetPkgs`, which the root holds under `/usr/lib`.
+   A name the `RUNPATH` does not resolve is looked up in the directories
+   of the root's `ld.so.conf` (`/lib`, `/usr/lib` and their 64-bit,
+   triplet and 32-bit variants), in its order, following the root's links
+   as in 1. A `DT_NEEDED` name that resolves there
+   neither cuts the search short: the search is then incomplete and X11
+   is not kept on X11-client evidence (a `dlopen()` name may be optional
+   and does not). Finding the marker in a root library only removes X11.
 3. Then, per package that a file of 1 or 2 belongs to, with their closures
    as in 2:
    * every ELF file of the package of a program of 1 (the app's own
@@ -482,7 +506,10 @@ environment as Flatpak does, so a value set in the session
 build cannot know the session. An assignment in a branch of a conditional
 counts as if it were unconditional; one in a comment does not count.
 
-Programs that select the backend in their own code
+In FHS mode the chain starts at the program the launcher's runScript runs
+in the FHS root (item 1), so a wrapper of that program counts as it does
+outside FHS mode; the launcher's own `/etc/profile` sets no backend
+variable. Programs that select the backend in their own code
 (`gdk_set_allowed_backends()`, `SDL_SetHint()`), from a file they read, or
 through `bwrap --setenv` inside a buildFHSEnv are not seen; such apps lose
 X11 as before and need `apps.<name>.x11 = "flatpak"`.

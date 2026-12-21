@@ -5,29 +5,29 @@
  ],
  "branch": "stable",
  "counts": {
-  "apps": 4199,
-  "apps_aarch64": 3614,
-  "apps_x86_64": 4199,
-  "eol": 749,
-  "extraData": 162,
+  "apps": 4224,
+  "apps_aarch64": 3633,
+  "apps_x86_64": 4224,
+  "eol": 750,
+  "extraData": 163,
   "runtimes": 71,
-  "verified": 2564,
-  "withArchOverrides": 52
+  "verified": 2585,
+  "withArchOverrides": 55
  },
  "desktopIndex": {
-  "apps": 3452,
-  "byBinary": 1032,
-  "byDesktopId": 3653,
-  "byMetainfoId": 3873,
+  "apps": 3476,
+  "byBinary": 1045,
+  "byDesktopId": 3677,
+  "byMetainfoId": 3897,
   "conflicts": 6,
-  "dbAppsWithoutAppstream": 755,
+  "dbAppsWithoutAppstream": 756,
   "refreshed": true
  },
  "download": {
-  "bytes": 18273438,
-  "requests": 10
+  "bytes": 18358242,
+  "requests": 11
  },
- "generated": "2026-12-14T23:18:11Z",
+ "generated": "2026-12-21T13:28:49Z",
  "missingFields": [],
  "missingRuntimes": [
   "org.gnome.Platform/i386/3.32"
@@ -35,14 +35,20 @@
  "mode": "summary.idx",
  "repo": "https://dl.flathub.org/repo/",
  "schemaVersion": 2,
+ "signature": {
+  "file": "summary.idx.sig",
+  "primaryKey": "6E5C05D979C76DAF93C081354184DD4D907A7CAE",
+  "signed": "2026-12-21T12:34:23Z",
+  "signingKey": "54A6CDDD8919FB204200D8AC562702E9E3ED7EE8"
+ },
  "sources": {
-  "appstream": "appstream2/x86_64@26f83b1d838cee0a02a289b5ce6b06674516f351da0bad90ac669c32627f9a01",
-  "subsummary:aarch64": "a21cbc376697772413350aa3bbbcf9d9c3ac66a8b6c83f0bb2dd55752ffc7cd5",
-  "subsummary:floss-aarch64": "52bce19848f545c02075fb37d1bb1c7376f3c136d1dc8cd16857f7901a1fd930",
-  "subsummary:floss-x86_64": "872fe1ba9704640add4bdc754cc02760495f61581d6ebe879b9b33c6543c77f4",
-  "subsummary:verified-aarch64": "370424e3f53ba3f381b9ffe908e00f469733e1d8b3e3e6fccecbb25a88a4ec9e",
-  "subsummary:verified-x86_64": "a62ce73204b37b33c431d4c540d5c1409054e33f3cef8edf72cf4b3f2c36b65d",
-  "subsummary:x86_64": "41d4fa328cfbb5a53008d8cff2fc5b699948b825c3f596915bdf631304fbba4c",
+  "appstream": "appstream2/x86_64@3bc7be78cd29b25a2dcdc86ca7b68f5313d37f292dd81f0dce1c951983e9d627",
+  "subsummary:aarch64": "e85ab84c82f81e1ffc7636d852851962aa194ccff5f91a12baf65576f8be6e97",
+  "subsummary:floss-aarch64": "4c0b76728bf6a279eb2a3cee64eb097c4d3cfa0f81d2865c0e39f06fc0fbf04a",
+  "subsummary:floss-x86_64": "38a6c0f6b80d7b4c191d01a891cf0a48bc428d63742e50e6346b7bb0a874f673",
+  "subsummary:verified-aarch64": "d9c3b770b460e1f930c7bce8d9f5259075c04c69c729103d2228b805a4af0a3f",
+  "subsummary:verified-x86_64": "29f13450e39531b85b45283eb3f68a568a92c5f3e6e8d46f19a6ea2edee97f46",
+  "subsummary:x86_64": "daaaebc3be99f8ce9ea1948d40557ccb5f01bdcd745d9d77658469052471c50f",
   "summary.idx": "https://dl.flathub.org/repo/summary.idx"
  }
 }
