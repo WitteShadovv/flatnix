@@ -663,6 +663,40 @@ engine.
 
 ### 6.3 Desktop notifications for blocked actions
 
+- **Status.** Built for D-Bus names, off by default:
+  `security.flatnix.notifyBlocked` and `apps.<name>.notifyBlocked`
+  (profile `options.notifyBlocked`;
+  [configuration.md](configuration.md#notifications-for-refused-d-bus-names),
+  `launcher/src/run/notify.rs`). With it, the session bus proxy runs with
+  `--log` into a pipe the launcher polls while it supervises the sandbox.
+  A refused `RequestName` (or another bus method with a name argument)
+  gives `--own-name` or `--talk-name`, a call hidden from a name the app
+  cannot see gives `--talk-name`; a call the call filter denied on a
+  visible name gives nothing, since no single grant allows it. The
+  notification shows the whole `apps."<appId>".permissions` line; it has
+  no action and never writes anything (the decision below). Host-escape
+  names, portal names withheld by `dynamicLauncher` and `spawn`, and
+  requests to own any portal name get an explanation without a line. Names are checked as D-Bus bus names before
+  use, escaped and shortened. Once per name and kind, at most five per
+  launch and at most one every five seconds. One wake of the supervisor
+  reads a bounded amount of the log, so a chatty app cannot delay its
+  signals. The proxy keeps SIGPIPE
+  ignored and the pipe is non-blocking, so a launcher that is gone or
+  slow costs log lines, never the app's bus. While `FLATNIX_LOG_DBUS` is
+  set the log goes to stdout as before and nothing is sent, since the log
+  does not name the bus of a line. The trade-off is a row in section 9.
+  Tests: `run::notify` unit tests, a proxy-start test of the log pipe, and
+  `vm-dbus-names` with a notification daemon stub.
+  Remaining: Spawn calls refused under `spawn = "none"` (they are seen by
+  `flatnix-spawn`, a separate process, not by the launcher); launches
+  refused by policy (the launcher exits before any app runs, so a
+  notification there would also need its own opt-in path); the system and
+  accessibility buses (they need a proxy log per bus); a per-session
+  rather than per-launch limit; offering a runtime override; a curated
+  table of host-service names (`org.freedesktop.Notifications`,
+  `org.freedesktop.secrets` and the like) whose `--own-name` line should
+  be replaced by an explanation, as the portal names are (documented as a
+  residual risk for now); a fuzz target for the log parser.
 - **Problem.** A blocked action fails silently or with an error inside
   the app. The user has to know to look at the report or run the app from
   a terminal.
@@ -690,7 +724,9 @@ engine.
   belongs in section 9.
 - **Decisions.** Whether a notification may offer to write a runtime
   override (only with `runtimeOverrides` on), or only show the Nix line;
-  which blocks are worth a notification at all.
+  which blocks are worth a notification at all. Taken for now: only the
+  Nix line, never an override or an action button; only refusals that
+  map to exactly one grant.
 - **Tests.** Unit tests for the message builder (escaping, length limits,
   no line for host-escape names, rate limit); a VM test with a
   notification daemon stub that records one notification for a refused
@@ -905,6 +941,25 @@ engine.
 
 ### 6.9 Provenance in the report
 
+- **Status.** Built. The report line of every app shows
+  `provenance=source`, `binary` or `unknown`; a binary app that keeps a
+  broad Flathub grant or a `host`/`host-root` grant from any layer gets
+  `NOTE: binary app (<types>) with broad grants: ...`. `report.json` has
+  `provenance` and `sourceProvenance` per group; the profile
+  (`match.sourceProvenance`) and the permissions manifest record the
+  values only when the package sets them, so other profiles and
+  permissions-manifest entries are unchanged. Only the four
+  `lib.sourceTypes` names are kept: any other value, which the package
+  controls, counts as `unknown` and is never shown as text.
+  `flatnix-permissions-diff` shows a recorded change as an other change,
+  never a widening; it ignores the field when the baseline lacks it and
+  shows `-> (unset)` when a package drops it. There is no build check,
+  and `unknown` is shown as it is
+  ([security-tradeoffs 4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-source-provenance-is-the-package-maintainers-claim)).
+  Not done: Flathub's `verified` and FLOSS flags in the same column; the
+  provenance of apps from another member package of an aggregate (they
+  show `unknown`); CLI sandboxes (`wrapCli`) do not record it yet; an
+  opt-in build check for binary apps with broad grants, if wanted later.
 - **Problem.** The report does not say whether an app was built from
   source or repackages a binary. A binary app with a broad grant runs code
   nobody in nixpkgs built, with wide access.
