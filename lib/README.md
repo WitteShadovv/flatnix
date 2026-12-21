@@ -11,7 +11,7 @@ flatnix.mkWrapFn { overrides = { ... }; exclude = [ ... ]; }   # for `apply = ma
 
 | Attribute | What it is |
 |---|---|
-| `wrapPackage { package, appId?, permissions?, replacePermissions?, extraBinds?, environment?, envPassthrough?, spawn?, chromiumSandbox?, hostTheming?, x11?, landlock?, dynamicLauncher?, allowUserNamespaces?, policy?, desktopComponents?, force?, userLauncher?, overrides?, options?, hostClosures?, tools?, chromiumSandboxDefaults?, fhs? }` | the wrapper derivation, without the evaluation-time identity rules |
+| `wrapPackage { package, appId?, permissions?, replacePermissions?, extraBinds?, environment?, envPassthrough?, spawn?, chromiumSandbox?, hostTheming?, x11?, landlock?, dynamicLauncher?, allowUserNamespaces?, strictness?, policy?, desktopComponents?, force?, userLauncher?, overrides?, options?, hostClosures?, tools?, chromiumSandboxDefaults?, fhs? }` | the wrapper derivation, without the evaluation-time identity rules |
 | `mkWrapFn cfg`, `wrapPackages cfg` | the evaluation-time identity rules (not a derivation, `flatnixSkip` unless in `extraPackagesToWrap`, a wrapper made with this `cfg` or listed in `cfg.knownWrappers`, Home Manager's environment: the exact name `home-manager-path`, or with `cfg.homeManagerPaths` a store path in that list; excludes, `apps.<pname>.enable = false`), then `wrapPackage`. Propagated user-environment packages are wrapped with the same function |
 | `mkProfile args` | profiles only: `$out/<appId>.profile.json`, `<appId>.closure` and `manifest.json`, at the top of `$out` |
 | `resolveAppId { package, appId?, overrides?, policy? }` | the classification as JSON: decision, groups, app IDs, match methods |
@@ -40,6 +40,7 @@ only python3.
 | `component.py` | desktop-component detection (architecture.md 5.1.1) |
 | `engine.py` | Chromium and Gecko engine detection from signatures in the programs a group runs (docs/spawn.md 6.5) |
 | `exports.py` | export sanitisation with Flatpak's export rules (architecture.md 5.4.1) |
+| `narrowing.py` | `strictness = "narrowed"`: the grant rules of `data/narrowing.json` and their validation (docs/security-tradeoffs.md 4.14) |
 | `fhs.py` | FHS mode: which program each launcher of a `buildFHSEnv` package runs (architecture.md 5.10, 6.14) |
 | `wrapcli.py` | the builder of a CLI sandbox wrapper (docs/cli-sandbox.md 6.4) |
 | `cli.py` | the subcommands `wrap`, `wrap-cli`, `classify`, `parse-finish-args`, `check-profile`, `report` and `fhs-launchers` |
@@ -58,6 +59,13 @@ only python3.
 - `data/excludes.json`: `{ schemaVersion, excludes: { <pname>: <reason> } }`.
 - `data/nix-overrides.json`: `{ <appId>: [ finish-args ] }`. It is
   currently empty.
+- `data/narrowing.json`: `{ schemaVersion, signals, rules, kept }`, the
+  grant rules of `strictness = "narrowed"`
+  ([security-tradeoffs.md 4.14](../docs/security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed)).
+  `rules.<grant>` names the replacements and the signal they need,
+  `kept.<grant>` why a broad grant has no rule. Keyed by grant, never by
+  app. The builder package installs it next to the module, and its build
+  fails when the table does not validate (`narrowing.validate`).
 
 The builder reads the Flathub database files at build time
 (`share/flatnix/{flathub-permissions,desktop-id-index,flathub-permissions.meta}.json`,

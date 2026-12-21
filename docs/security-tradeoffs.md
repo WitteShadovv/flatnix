@@ -66,6 +66,7 @@ Each numbered section is a page of its own.
   - [4.11 A Flathub ID the package ships: what corroborates it](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)
   - [4.12 Ephemeral runs keep portal documents and grants](security-tradeoffs/04-identity-permissions-and-data.md#412-ephemeral-runs-keep-portal-documents-and-grants)
   - [4.13 Source provenance is the package maintainers' claim](security-tradeoffs/04-identity-permissions-and-data.md#413-source-provenance-is-the-package-maintainers-claim)
+  - [4.14 Narrowed broad grants (`strictness = "narrowed"`)](security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed)
 - [5. What stays unsandboxed](security-tradeoffs/05-what-stays-unsandboxed.md#5-what-stays-unsandboxed)
   - [5.1 Desktop components, detected by package-controlled signals](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals)
   - [5.2 System components](security-tradeoffs/05-what-stays-unsandboxed.md#52-system-components)
@@ -108,6 +109,7 @@ Options are under `security.flatnix`.
 | Chromium's own sandbox | `zypak` with Spawn; without Spawn, browsers unwrapped and Electron `disabled` | `chromiumSandbox.{browsers,electron}`, `apps.<name>.chromiumSandbox` | [3.4](security-tradeoffs/03-portals-and-process-creation.md#34-chromium-and-electron-chromiumsandbox) |
 | the `flatpak` shim | on; off next to `services.flatpak.enable` | `flatpakShim.enable` | [3.5](security-tradeoffs/03-portals-and-process-creation.md#35-the-flatpak-shim) |
 | broad Flathub grants | applied as in Flatpak | `apps.<name>.permissions`, `warnBroadGrants`, `broadGrantsCheck`, `apps.<name>.acknowledgedBroadGrants` | [4.2](security-tradeoffs/04-identity-permissions-and-data.md#42-flathubs-broad-grants-and-warnbroadgrants) |
+| broad Flathub grants narrowed by rule | off (`strictness = "flathub"`) | `strictness`, `apps.<name>.strictness` | [4.14](security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed) |
 | host-escape grants from Flathub | dropped | `apps.<name>.permissions` | [4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub) |
 | grants of names on a desktop shell's connection | narrowed to the service's objects | grant the shell's own name | [4.9](security-tradeoffs/04-identity-permissions-and-data.md#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed) |
 | runtime override files | off | `runtimeOverrides` | [4.7](security-tradeoffs/04-identity-permissions-and-data.md#47-runtimeoverrides-experimental) |
