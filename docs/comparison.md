@@ -284,7 +284,7 @@ rows are the same.
 | What it sandboxes | nixpkgs packages | any program you name, on Linux and macOS | an interactive shell in the current project directory, and everything started from it | a whole NixOS system in a virtual machine |
 | Opt-in or automatic | automatic for every GUI package in the declarative package lists; per-app opt-out | opt-in per program | you type `sbox`; `direnv-sandbox` can enter it when you change into a project | one VM per definition |
 | Where permissions come from | the Flathub permission database, matched by app ID; a strict default profile for unknown apps | your configuration: feature flags, paths, four reusable modules | one configuration for every sandbox, plus command-line flags | the guest's NixOS configuration and the shares, volumes and interfaces you declare |
-| seccomp | Flatpak's filters, byte-identical | not found | not found | not applicable: the app runs on the guest's own kernel |
+| seccomp | Flatpak's filters, byte-identical on x86_64 | not found | not found | not applicable: the app runs on the guest's own kernel |
 | D-Bus filtering | `xdg-dbus-proxy`, Flatpak's rules | none; `features.dbus` grants the session bus socket with no filter | no bus socket is mounted | the guest has its own buses; nothing from the host |
 | Portal identity | Flatpak's full `/.flatpak-info` and instance directory; Wayland security context | not found | not found; the Wayland socket is passed directly | not applicable: the host's portals are not reachable |
 | `/nix/store` | only the app's closure | the whole `/nix` by default | the whole `/nix`, read-only | the guest's own store image, or the host's whole store shared read-only |
@@ -455,7 +455,7 @@ It puts the app on Flatpak's seccomp filter for those `--allow` flags.
   app's manifest yourself, and can then set any nix-bwrapper option on
   top, down to per-method D-Bus rules. flatnix decides from package
   metadata which packages are apps, and its per-app settings are Flatpak
-  override syntax ([Configuring apps](../README.md#configuring-apps)).
+  override syntax ([Per-app overrides](configuration.md#per-app-overrides)).
 - **No database.** Nothing large is vendored and nothing has to match a
   package to a Flathub entry: you name the manifest. flatnix's matching
   can go wrong, which is why a match from the app's own IDs is adopted
@@ -474,7 +474,7 @@ It puts the app on Flatpak's seccomp filter for those `--allow` flags.
 - **The Flathub database for every app.** Every app on Flathub gets its
   Flathub permissions without per-app configuration, and the permissions
   move with Flathub's: a refresh that widens an app's sandbox is reported
-  on activation ([Updates and permission changes](../README.md#updates-and-permission-changes)).
+  on activation ([Permission changes between generations](updates.md#2-permission-changes-between-generations)).
   A pinned manifest stays as it was until you update it, which is also an
   advantage when you want nothing to change.
 - **Flatpak's seccomp and portal identity.** flatnix generates Flatpak's
