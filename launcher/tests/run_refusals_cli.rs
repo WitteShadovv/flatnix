@@ -941,7 +941,7 @@ fn ephemeral_data_directory() {
     refused(&o, 125, "--ephemeral is for apps", "cli --ephemeral");
 }
 
-/// options.dconf (security-tradeoffs.md 4.16): off, no file under /etc/glib-2.0/settings; on, the defaults and
+/// options.dconf (security-tradeoffs.md 4.17): off, no file under /etc/glib-2.0/settings; on, the defaults and
 /// locks of the app's own path are bound there, and a dry run writes no
 /// keyfile into the app's data directory.
 #[test]

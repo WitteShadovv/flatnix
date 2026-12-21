@@ -219,7 +219,7 @@ are ordered by the highest priority they contain.
 - [ ] **dconf `[X-DConf]` binds on by default**: built behind
   `dconf.enable` (off); decide whether to turn it on for everyone once
   tested, as under Flatpak
-  ([trade-off 4.16](docs/security-tradeoffs/04-identity-permissions-and-data.md#416-dconf-defaults-locks-and-migrate-path);
+  ([trade-off 4.17](docs/security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path);
   [roadmap-v2.md §6.6](docs/roadmap-v2.md#66-dconf-binds-and-migrate-path)). (P2, S)
 - [ ] **Theme extensions**: Flatpak's `org.gtk.Gtk3theme.*` and Kvantum
   extensions have no equivalent, and Qt plugins from a nixpkgs other than

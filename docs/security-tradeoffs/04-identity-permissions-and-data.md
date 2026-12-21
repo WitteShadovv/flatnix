@@ -1022,7 +1022,71 @@ the fields of each entry.
   (`build_permissions`) with `PermissionOrigins` in
   `lib/tests/test_mkprofile.py`, and `eval-option-plumbing` (absent from
   every wrapper's spec by default).
-## 4.16 dconf defaults, locks and `migrate-path`
+
+## 4.16 Permission diffs in pull requests: a report, not a gate
+
+- **What.** The optional GitHub Action
+  `.github/actions/permissions-diff` builds the permissions manifest of a
+  configuration at a pull request's base and head and writes the
+  `flatnix-permissions-diff` result to the job summary; with
+  `fail-on-widen` it fails the job when an app is new or widened. A
+  `baseline` input compares with a reviewed manifest in the repository
+  instead, read at the base commit. The optional
+  `.github/actions/permissions-diff-comment` posts the report as a pull
+  request comment from a separate `workflow_run` job
+  ([updates.md 2.4](../updates.md#24-in-pull-requests-to-your-configuration-github-action-optional)).
+- **Why.** A configuration kept in a repository changes through pull
+  requests, often a flake bump that nobody reads line by line. The
+  activation notice (4.8) comes after the merge; the report shows the
+  change while it can still be discussed.
+- **Risk.** Building the manifest evaluates and builds the pull request's
+  Nix code on the runner, and on `pull_request` the pull request can also
+  change the workflow file. Its author therefore controls the job and can
+  make the report say anything, or nothing: the report helps review
+  honest changes and dependency updates, it does not stop a hostile one.
+  Run on `pull_request_target` instead, the same code would get a write
+  token and the repository's secrets; the documentation and the action's
+  own description say never to do that, but the action cannot prevent it.
+  The comment job does hold a write token. It reads a report that the
+  pull request's code wrote, so it treats the report as untrusted data:
+  it never checks out or runs the pull request's content, it validates the
+  report's structure and size, it posts only on an open pull request whose
+  head is the commit the first run tested, and it puts every string from
+  the report inside a code block, where Markdown, HTML and `@` mentions
+  are inert. A pull request author can still choose what that comment
+  says about their own pull request. With `baseline`, a pull request
+  cannot change what it is compared with, but anyone who can merge to the
+  base branch can, so the baseline file is only as reviewed as the branch
+  protection on it. A base that does not build fails the job: a broken
+  base branch blocks every pull request until it is fixed. A single
+  change longer than about 4000 characters (a long environment variable)
+  is cut in the report and marked; the app still counts as widened, and
+  `flatnix-permissions-diff` run locally shows the whole of it.
+- **Default.** Off: nothing runs unless a repository adds the action.
+  `fail-on-widen` is `false`, `upload-report` is `false`, no comment.
+- **Who is affected.** Only repositories that add the action, and most of
+  all those that accept pull requests from people they do not fully trust.
+- **How to decide.** If you review your own flake bumps, the job summary
+  is enough. Add the comment workflow if reviewers read pull requests
+  rather than job summaries. Use `fail-on-widen`, or a team baseline with
+  `CODEOWNERS` on the baseline file, when a widened sandbox must not be
+  merged without a second look. Never treat a green job as proof that a
+  pull request from someone else is harmless.
+- **Recommended.** The action on `pull_request` with `contents: read`,
+  `persist-credentials: false` on the checkout and every action of the
+  job pinned to a commit; the manifest attribute (`system.build.flatnixPermissions`) as
+  the configuration; the comment workflow only with the permissions it
+  lists.
+- **Evidence.** [updates.md 2.4](../updates.md#24-in-pull-requests-to-your-configuration-github-action-optional);
+  `scripts/tests/test_permissions_diff_action.py` (the action's script on
+  a throwaway repository, report validation, untrusted strings kept in
+  code blocks, over-long tool output cut rather than fatal, the comment
+  refused for a closed pull request, another
+  commit or a malformed report); the workflow
+  `.github/workflows/permissions-diff-action.yml` runs the action on a
+  two-commit fixture repository (`tests/permissions-diff-action`) on
+  GitHub's runner.
+## 4.17 dconf defaults, locks and `migrate-path`
 
 - **What.** With `dconf.enable = true` the launcher does what Flatpak's
   `flatpak_run_add_dconf_args` does at every launch of a GUI app. It

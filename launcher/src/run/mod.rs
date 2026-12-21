@@ -1978,7 +1978,7 @@ fn prepare_full(
 
     // ---- F: flatpak_run_add_dconf_args ----
     // [+] Only with options.dconf (security.flatnix.dconf.enable; dconf.rs,
-    // security-tradeoffs.md 4.16), and not for cli profiles (no app data
+    // security-tradeoffs.md 4.17), and not for cli profiles (no app data
     // directory).
     if opts_p.dconf && !is_cli {
         add_dconf_args(&mut bw, &ctx, &app_id, &h, app_dir_fd.as_ref().filter(|_| !dry));

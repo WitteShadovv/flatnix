@@ -459,7 +459,7 @@ Flathub apps in a VM ([latest results](docs/app-matrix-results.md)).
 - dconf defaults, locks and `migrate-path` (`[X-DConf]`) are applied only
   with `dconf.enable = true` (off by default): without it, apps that rely
   on `migrate-path` do not take over their settings
-  ([trade-off 4.16](docs/security-tradeoffs/04-identity-permissions-and-data.md#416-dconf-defaults-locks-and-migrate-path)).
+  ([trade-off 4.17](docs/security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path)).
 - Imperative installs (`nix profile install`, `nix-env -i`) cannot be
   seen at evaluation time. Their desktop entries, D-Bus services and
   programs come first and shadow the sandboxed ones; `flatnix check` lists

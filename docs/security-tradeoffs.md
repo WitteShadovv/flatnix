@@ -45,6 +45,7 @@ Each numbered section is a page of its own.
   - [2.1 X11 policy: Wayland preferred, X11 only on positive evidence](security-tradeoffs/02-display.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence)
   - [2.2 X11 over TCP](security-tradeoffs/02-display.md#22-x11-over-tcp)
   - [2.3 Wayland security context falls back to the raw socket](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)
+  - [2.4 X11 for FHS apps: `fhs.x11`](security-tradeoffs/02-display.md#24-x11-for-fhs-apps-fhsx11)
 - [3. Portals and process creation](security-tradeoffs/03-portals-and-process-creation.md#3-portals-and-process-creation)
   - [3.1 DynamicLauncher is opt-in](security-tradeoffs/03-portals-and-process-creation.md#31-dynamiclauncher-is-opt-in)
   - [3.2 Spawn: on by default, and what happens next to Flatpak](security-tradeoffs/03-portals-and-process-creation.md#32-spawn-on-by-default-and-what-happens-next-to-flatpak)
@@ -67,7 +68,8 @@ Each numbered section is a page of its own.
   - [4.13 Source provenance is the package maintainers' claim](security-tradeoffs/04-identity-permissions-and-data.md#413-source-provenance-is-the-package-maintainers-claim)
   - [4.14 Narrowed broad grants (`strictness = "narrowed"`)](security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed)
   - [4.15 The permissions viewer prints Nix, it changes nothing](security-tradeoffs/04-identity-permissions-and-data.md#415-the-permissions-viewer-prints-nix-it-changes-nothing)
-  - [4.16 dconf defaults, locks and `migrate-path`](security-tradeoffs/04-identity-permissions-and-data.md#416-dconf-defaults-locks-and-migrate-path)
+  - [4.16 Permission diffs in pull requests: a report, not a gate](security-tradeoffs/04-identity-permissions-and-data.md#416-permission-diffs-in-pull-requests-a-report-not-a-gate)
+  - [4.17 dconf defaults, locks and `migrate-path`](security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path)
 - [5. What stays unsandboxed](security-tradeoffs/05-what-stays-unsandboxed.md#5-what-stays-unsandboxed)
   - [5.1 Desktop components, detected by package-controlled signals](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals)
   - [5.2 System components](security-tradeoffs/05-what-stays-unsandboxed.md#52-system-components)
@@ -104,6 +106,7 @@ Options are under `security.flatnix`.
 | unprivileged user namespaces on the host | required; flatnix changes no host setting | a host sysctl or an AppArmor profile (Ubuntu) | [1.4](security-tradeoffs/01-kernel-surface.md#14-host-requirement-unprivileged-user-namespaces) |
 | io_uring in the sandbox | `allow` (as Flatpak) | `hardening.ioUring`, `apps.<name>.ioUring`, `cli.<name>.ioUring` | [1.5](security-tradeoffs/01-kernel-surface.md#15-io_uring-hardeningiouring) |
 | X11 next to Wayland | `wayland-preferred` | `x11`, `apps.<name>.x11` | [2.1](security-tradeoffs/02-display.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence) |
+| X11 for FHS apps that declare it | `policy` (the X11 policy decides) | `fhs.x11` | [2.4](security-tradeoffs/02-display.md#24-x11-for-fhs-apps-fhsx11) |
 | Wayland security context | `auto` (raw socket without it) | `wayland.securityContext` | [2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket) |
 | DynamicLauncher portal | off per app | `apps.<name>.dynamicLauncher` | [3.1](security-tradeoffs/03-portals-and-process-creation.md#31-dynamiclauncher-is-opt-in) |
 | Spawn for flatnix apps | on (flatnix's own portal); off next to `services.flatpak.enable` | `spawn.enable`, `spawn.interceptFlatpakPortal` | [3.2](security-tradeoffs/03-portals-and-process-creation.md#32-spawn-on-by-default-and-what-happens-next-to-flatpak) |
@@ -121,7 +124,8 @@ Options are under `security.flatnix`.
 | a Flathub ID the package ships | adopted when a program name or `meta.homepage` agrees | `apps.<name>.appId` | [4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it) |
 | ephemeral data directory | off | `flatnix-run --ephemeral`, `apps.<name>.ephemeral` | [4.12](security-tradeoffs/04-identity-permissions-and-data.md#412-ephemeral-runs-keep-portal-documents-and-grants) |
 | source provenance in the report | shown (`source`, `binary`, `unknown`), `NOTE` for binary apps with broad grants; no build check | none (report information) | [4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-source-provenance-is-the-package-maintainers-claim) |
-| dconf defaults, locks and `migrate-path` | off | `dconf.enable` | [4.16](security-tradeoffs/04-identity-permissions-and-data.md#416-dconf-defaults-locks-and-migrate-path) |
+| permission diffs in a configuration repository's pull requests | off (a GitHub Action you add) | `permissions-diff` action inputs `fail-on-widen`, `baseline`, `upload-report` | [4.16](security-tradeoffs/04-identity-permissions-and-data.md#416-permission-diffs-in-pull-requests-a-report-not-a-gate) |
+| dconf defaults, locks and `migrate-path` | off | `dconf.enable` | [4.17](security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path) |
 | resource limits of an app's scope | none | `apps.<name>.limits` | [9](security-tradeoffs/09-smaller-trade-offs.md#9-smaller-trade-offs) |
 | notifications for refused D-Bus names | off | `notifyBlocked`, `apps.<name>.notifyBlocked` | [9](security-tradeoffs/09-smaller-trade-offs.md#9-smaller-trade-offs) |
 | desktop components | unsandboxed | `desktopComponents`, `extraPackagesToWrap` | [5.1](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals) |
