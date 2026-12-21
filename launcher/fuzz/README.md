@@ -40,6 +40,21 @@ minutes, one job per target, and `seccomp-sanitizers`. Each target's corpus
 is cached from run to run. A crash fails the target's job; the log has the
 input, and the artifact `fuzz-crashes-<target>` has the file.
 
+A pull request that changes `launcher/` also runs every target for 8
+seconds (job `pr` of the same workflow; about 5 minutes, about half of it
+building). It starts from the seeds and from the corpus of
+the last weekly run, which that run merges into one cache entry; a pull
+request reads that entry and never writes it. The job is not a required
+check. A crash turns it red; the log has the input, and the artifact
+`fuzz-crashes-pr` has the file.
+
+The Python readers of what a package ships (mkprofile's ELF and AppStream
+metainfo readers, and the MIME rewriter) have property tests
+on seeded random mutations instead of a coverage-guided fuzzer:
+`PackageReaderProperties` in `lib/tests/test_mkprofile.py`, which runs
+with the other mkprofile tests. The database scraper's GVariant decoder
+is mutation-tested against GLib in `db/tests/test_units.py`.
+
 ## Targets
 
 | Target | Parser | Properties |
@@ -61,6 +76,12 @@ input, and the artifact `fuzz-crashes-<target>` has the file.
 | `spawn_request` | Spawn's `request::parse`, `envfd::parse_block`, `expose::parse_mountinfo` | no panic; the payload argv is kept verbatim |
 | `gvdb` | `gvdb::Gvdb` and `dconf::data_for_app` (a dconf database, any bytes) | no panic, within the reader's limits; every value read serialises back to itself |
 | `gvariant_glib` | `gvariant::Type::parse`, `from_data`, `print` (a type string, NUL, data), against libglib | the types GLib calls valid and definite; data reads exactly when GLib calls it normal form and serialises the value to the same bytes; printed as `g_variant_print(v, TRUE)`; the other byte order's encoding reads back |
+| `x11` | `run::x11::parse_xauthority`, `parse_display`, `should_propagate`; `x11tcp::local_tcp_display` (an Xauthority file and `DISPLAY`) | entries write back to the bytes they were read from; a display's number and host are those of the value; no cookie is passed on for another host or display |
+| `x11_tcp` | `run::x11tcp::listeners` (`/proc/net/tcp`, `tcp6`) | only X11 ports, at most one per row; a listener printed as the kernel prints it reads back as itself |
+| `pulse_server` | `run::sockets::parse_pulse_server` (`PULSE_SERVER`) | the first unix socket or TCP server decides, after a `{machine}` prefix, as in Flatpak |
+| `qt_plugin` | `run::qttheme::parse_plugin_meta`, `linked_qtbase`, `qtbase_version` (a Qt plugin binary) | no panic, bounded CBOR; Qt 5 to 7, lower-case keys; every qtbase path found is in the binary and has a version |
+| `qt_conf` | `run::qttheme::ini_values`, `rewrite_conf_paths` (a Qt plugin's INI file) | short one-line values; lines kept; a directory moved onto itself changes nothing; moving back restores the text |
+| `permdiff` | `permdiff::diff`, `format`, `to_json`, `normalize_store_paths` (two permissions manifests as JSON) | a manifest has no changes against itself; the other way round swaps added and removed apps, and widened and narrowed ones |
 
 `keyfile_glib`, `keyfile_write_glib`, `overrides_glib`, `gshell_glib`
 and `gvariant_glib` need the feature `glib` (libglib-2.0 through pkg-config), which `run.sh`
@@ -99,6 +120,11 @@ fixes it, marked with the target that covers it.
   sorted first and read back from `/.flatpak-info` as a real one
   (`\x0cx11` as `x11`). Entries with control characters are now dropped on
   load.
+- `host-reset` with a trailing `/` or `/.` (`--filesystem=host-reset/`) was
+  refused only when spelt exactly, before the slashes were removed, so the
+  launcher granted `host` read-write where Flatpak grants nothing, and the
+  Python builder failed an assertion. It is now refused unless hidden, in
+  both (`filesystem`).
 
 `overrides.rs`:
 
@@ -142,6 +168,26 @@ fixes it, marked with the target that covers it.
 - An array of empty structs never ended.
 - A multibyte character after `%` in a bus address panicked.
 - A signature over 255 bytes was written with a truncated length.
+
+`x11tcp.rs` (`x11_tcp`):
+
+- A non-ASCII character in a `/proc/net/tcp6` address panicked: the
+  address was cut into 8-digit words by byte offset before its digits were
+  checked.
+
+`permdiff.rs` (`permdiff`):
+
+- A `cli` setting whose old and new values mean the same (an absent
+  switch and its default, a `null` Nix daemon proxy and none) was reported
+  as narrowed, in both directions. It is now reported as neither.
+
+mkprofile (`PackageReaderProperties`, not a cargo-fuzz target):
+
+- An XML declaration naming an encoding expat cannot read (unknown, or
+  multi-byte such as UTF-32) raised `LookupError` or `ValueError` out of
+  the metainfo reader and the MIME rewriter, which failed the wrapper's
+  build. The metainfo is now read as having no IDs, and the MIME file is
+  refused like any invalid XML.
 
 Known limits that are not bugs: GLib's key-file format cannot carry a
 string that starts with a form feed (the reader drops leading blanks and

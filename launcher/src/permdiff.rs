@@ -636,7 +636,12 @@ fn diff_cli(old: Option<&Value>, new: Option<&Value>, out: &mut Vec<Change>) {
             }
             _ => match (cli_rank(&k, a), cli_rank(&k, b)) {
                 (Some(x), Some(y)) => {
-                    let d = if y > x { Dir::Widen } else { Dir::Narrow };
+                    // equal ranks: the same setting spelled two ways
+                    let d = match y.cmp(&x) {
+                        std::cmp::Ordering::Greater => Dir::Widen,
+                        std::cmp::Ordering::Less => Dir::Narrow,
+                        std::cmp::Ordering::Equal => Dir::Other,
+                    };
                     out.push(change(d, format!("~ cli {}: {} -> {}", k, show(a), show(b))));
                 }
                 _ => diff_leaves(&format!("cli.{}", k), a, b, None, out),
@@ -1013,6 +1018,33 @@ mod tests {
         i["nixDaemonTrust"] = json!("inherit");
         let c = diff_entry(&un, &json!({"permissions": {}, "options": {}, "cli": i}));
         assert!(c.iter().all(|x| x.dir == Dir::Widen) && c.len() == 2, "{:?}", c);
+    }
+
+    /// A cli setting whose old and new values mean the same (an absent
+    /// switch and its default, a `null` proxy and none) moves the sandbox
+    /// neither way; it was reported as narrowed in both directions (found
+    /// by fuzzing launcher/fuzz, target permdiff).
+    #[test]
+    fn cli_settings_of_equal_rank_are_other() {
+        for (k, a, b) in [
+            ("sessionBus", None, Some(json!(false))),
+            ("nixStore", None, Some(json!("closure"))),
+            ("nixDaemonTrust", Some(json!("inherit")), None),
+            ("nixDaemonProxy", None, Some(Value::Null)),
+        ] {
+            let cli = |v: &Option<Value>| {
+                let mut c = json!({"name": "tool"});
+                if let Some(v) = v {
+                    c[k] = v.clone();
+                }
+                json!({"permissions": {}, "options": {}, "cli": c})
+            };
+            for (old, new) in [(cli(&a), cli(&b)), (cli(&b), cli(&a))] {
+                let c = diff_entry(&old, &new);
+                assert_eq!(c.len(), 1, "{}: {:?}", k, c);
+                assert_eq!(c[0].dir, Dir::Other, "{}: {:?}", k, c);
+            }
+        }
     }
 
     #[test]

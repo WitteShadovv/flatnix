@@ -1067,3 +1067,255 @@ pub fn gvariant_glib(data: &[u8]) {
         assert_eq!(gvariant::from_data(&ty, &swapped, other), Some(v));
     }
 }
+
+// ---------------------------------------------------------------- x11
+
+/// An Xauthority file (any bytes) and `$DISPLAY` (the same bytes as text):
+/// no panic; the entries read write back to the bytes they were read from;
+/// a parsed display names its number and host as they appear in the value;
+/// and no cookie is passed on for another host than the display's.
+pub fn x11(data: &[u8]) {
+    use flatnix::run::x11::{self, FAMILY_INTERNET6, FAMILY_LOCAL, FAMILY_WILD};
+    use flatnix::run::x11tcp;
+
+    let entries = x11::parse_xauthority(data);
+    let mut out = Vec::new();
+    for e in &entries {
+        x11::write_xauth_entry(e, &mut out);
+    }
+    assert!(data.starts_with(&out), "entries do not write back to their bytes");
+    assert_eq!(x11::parse_xauthority(&out), entries);
+
+    let display = String::from_utf8_lossy(data);
+    let nodename = "host";
+    let _ = x11tcp::local_tcp_display(Some(&display), nodename);
+    let Ok(pd) = x11::parse_display(&display) else {
+        assert_eq!(x11tcp::local_tcp_display(Some(&display), nodename), None);
+        return;
+    };
+    assert!(
+        !pd.display_nr.is_empty() && pd.display_nr.bytes().all(|c| c.is_ascii_digit()),
+        "{:?}",
+        pd
+    );
+    assert!(display.contains(&format!(":{}", pd.display_nr)), "{:?}", pd);
+    match pd.family {
+        FAMILY_LOCAL => {
+            assert_eq!(pd.x11_socket, Some(format!("/tmp/.X11-unix/X{}", pd.display_nr)));
+            assert_eq!(pd.remote_host, None);
+            assert_eq!(x11tcp::local_tcp_display(Some(&display), nodename), None);
+        }
+        FAMILY_INTERNET6 => {
+            let h = pd.remote_host.as_deref().expect("an IPv6 display has a host");
+            assert!(display.starts_with(&format!("[{}]:{}", h, pd.display_nr)), "{:?}", pd);
+        }
+        FAMILY_WILD => {
+            let h = pd.remote_host.as_deref().expect("a TCP display has a host");
+            assert!(display.starts_with(&format!("{}:{}", h, pd.display_nr)), "{:?}", pd);
+        }
+        f => panic!("family {}", f),
+    }
+    if let Some(n) = x11tcp::local_tcp_display(Some(&display), nodename) {
+        assert!(n <= x11tcp::display_of(*x11tcp::X11_TCP_PORTS.end()));
+        assert_eq!(n.to_string().parse::<u64>(), pd.display_nr.parse::<u64>());
+    }
+
+    // flatpak_run_add_x11_args: which cookies go into the sandbox
+    let remote = pd.remote_host.as_deref();
+    for xa in &entries {
+        if !x11::should_propagate(xa, pd.family, remote, nodename, &pd.display_nr, None) {
+            continue;
+        }
+        if !xa.number.is_empty() {
+            assert_eq!(xa.number, pd.display_nr.as_bytes(), "a cookie for another display");
+        }
+        if xa.family == FAMILY_LOCAL {
+            assert_eq!(xa.address, nodename.as_bytes(), "a local cookie of another host");
+        } else if xa.family != FAMILY_WILD {
+            assert_eq!(
+                Some(xa.address.as_slice()),
+                remote.map(str::as_bytes),
+                "a cookie of another host"
+            );
+        }
+    }
+}
+
+/// A `/proc/net/tcp{,6}` row as the kernel prints it (`%08X` per host-order
+/// 32-bit word of the address, `%04X` for the port, then the state).
+pub fn proc_net_tcp_row(a: &std::net::SocketAddr) -> String {
+    let words: Vec<u8> = match a.ip() {
+        std::net::IpAddr::V4(v4) => v4.octets().to_vec(),
+        std::net::IpAddr::V6(v6) => v6.octets().to_vec(),
+    };
+    let ip: String = words
+        .chunks(4)
+        .map(|w| format!("{:08X}", u32::from_ne_bytes([w[0], w[1], w[2], w[3]])))
+        .collect();
+    format!(
+        "   0: {}:{:04X} 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000 0 1 1 0 100 0 0 10 0",
+        ip,
+        a.port()
+    )
+}
+
+/// A `/proc/net/tcp` or `tcp6` table (any text): every listener found is
+/// on an X11 port, at most one per row, and a listener printed back as a
+/// row reads back as itself.
+pub fn x11_tcp(data: &[u8]) {
+    use flatnix::run::x11tcp;
+    let Ok(table) = std::str::from_utf8(data) else { return };
+    let found = x11tcp::listeners(table);
+    assert!(found.len() <= table.lines().count().saturating_sub(1));
+    for a in &found {
+        assert!(x11tcp::X11_TCP_PORTS.contains(&a.port()), "{}", a);
+        let row = proc_net_tcp_row(a);
+        assert_eq!(x11tcp::listeners(&format!("header\n{}\n", row)), vec![*a], "{}", row);
+    }
+}
+
+// ---------------------------------------------------------------- pulse
+
+/// `PULSE_SERVER` (any text), as flatpak_run_parse_pulse_server reads it:
+/// the first space-separated server (after a `{machine}` prefix) that is a
+/// unix socket or a TCP address decides; nothing else does.
+pub fn pulse_server(data: &[u8]) {
+    let Ok(value) = std::str::from_utf8(data) else { return };
+    let got = flatnix::run::sockets::parse_pulse_server(value);
+    let mut want = (None, false);
+    for w in value.split(' ') {
+        let w = match w.strip_prefix('{') {
+            Some(r) => match r.split_once('}') {
+                Some((_, rest)) => rest,
+                None => continue,
+            },
+            None => w,
+        };
+        if let Some(p) = w.strip_prefix("unix:") {
+            want = (Some(p.to_string()), false);
+            break;
+        }
+        if w.starts_with('/') {
+            want = (Some(w.to_string()), false);
+            break;
+        }
+        if w.starts_with("tcp:") {
+            want = (None, true);
+            break;
+        }
+    }
+    assert_eq!(got, want, "{:?}", value);
+    if let Some(s) = &got.0 {
+        assert!(!s.contains(' '), "{:?}", s);
+    }
+}
+
+// ---------------------------------------------------------------- qt
+
+/// A Qt plugin binary (any bytes): no panic and bounded work; the metadata
+/// read is of a Qt major version host theming handles, with lower-case
+/// keys; every qtbase path found is in the bytes, and is a qtbase store
+/// path with a version.
+pub fn qt_plugin(data: &[u8]) {
+    use flatnix::run::qttheme;
+    if let Some(m) = qttheme::parse_plugin_meta(data) {
+        assert!((5..=7).contains(&m.major), "{:?}", m);
+        for k in &m.keys {
+            assert_eq!(*k, k.to_lowercase(), "{:?}", m);
+        }
+    }
+    let store = "/nix/store";
+    for p in qttheme::linked_qtbase(data, store) {
+        assert!(p.starts_with("/nix/store/"), "{}", p);
+        assert!(
+            data.windows(p.len()).any(|w| w == p.as_bytes()),
+            "{} is not in the binary",
+            p
+        );
+        assert!(qttheme::qtbase_version(&p).is_some(), "{}", p);
+    }
+    if let Ok(s) = std::str::from_utf8(data) {
+        let _ = qttheme::qtbase_version(s);
+    }
+}
+
+/// A Qt plugin's configuration file (any text): `ini_values` gives short,
+/// non-empty one-line values; `rewrite_conf_paths` keeps the lines, changes
+/// nothing when nothing moves, and moves only absolute paths below the
+/// host directory (and those `resolve` maps).
+pub fn qt_conf(data: &[u8]) {
+    use flatnix::run::qttheme;
+    let Ok(text) = std::str::from_utf8(data) else { return };
+    for v in qttheme::ini_values(text) {
+        assert!(!v.is_empty() && v.len() <= 256, "{:?}", v);
+        assert!(!v.contains('\n'), "{:?}", v);
+    }
+    // a directory onto itself and no resolver: nothing changes
+    let same = qttheme::rewrite_conf_paths(text, "/h", "/h", &mut |_| None);
+    assert!(same.is_none() || same.as_deref() == Some(text), "{:?}", same);
+    // below /h moves to /s; anything resolve is asked about stays
+    let mut asked = Vec::new();
+    let moved = qttheme::rewrite_conf_paths(text, "/h", "/s", &mut |p| {
+        asked.push(p.to_string());
+        None
+    });
+    for p in &asked {
+        assert!(p.starts_with('/'), "{:?}", p);
+    }
+    let Some(moved) = moved else { return };
+    assert_ne!(moved, text);
+    assert_eq!(moved.matches('\n').count(), text.matches('\n').count());
+    // moving back restores the text where /s was not there before
+    if !text.contains("/s") {
+        let back = qttheme::rewrite_conf_paths(&moved, "/s", "/h", &mut |_| None);
+        assert_eq!(back.as_deref(), Some(text), "{:?}", moved);
+    }
+}
+
+// ---------------------------------------------------------------- permdiff
+
+/// Two permissions manifests (`[old, new]` as JSON; anything else is
+/// compared with itself): a manifest has no changes against itself; the
+/// report and its JSON form do not panic; store-path normalisation is
+/// idempotent; and comparing the other way round swaps added and removed
+/// apps, and widened and narrowed ones.
+pub fn permdiff(data: &[u8]) {
+    use flatnix::permdiff as pd;
+    if let Ok(s) = std::str::from_utf8(data) {
+        let n = pd::normalize_store_paths(s);
+        assert_eq!(pd::normalize_store_paths(&n), n);
+    }
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(data) else {
+        return;
+    };
+    let (a, b) = match v.as_array().map(Vec::as_slice) {
+        Some([a, b]) => (a.clone(), b.clone()),
+        _ => (v.clone(), v.clone()),
+    };
+    for m in [&a, &b] {
+        assert!(pd::diff(m, m).is_empty(), "{} differs from itself", m);
+    }
+    let fwd = pd::diff(&a, &b);
+    let _ = pd::format(&fwd);
+    let _ = pd::to_json(&fwd);
+    if data.windows(b"eolRebasedFrom".len()).any(|w| w == b"eolRebasedFrom") {
+        return; // a rename is one-way
+    }
+    let back = pd::diff(&b, &a);
+    let by_key =
+        |d: &[pd::AppDiff]| -> BTreeMap<String, pd::AppDiff> { d.iter().map(|x| (x.key.clone(), x.clone())).collect() };
+    let (f, r) = (by_key(&fwd), by_key(&back));
+    assert_eq!(f.keys().collect::<Vec<_>>(), r.keys().collect::<Vec<_>>());
+    for (k, x) in &f {
+        let y = &r[k];
+        match x.kind {
+            pd::Kind::Added => assert_eq!(y.kind, pd::Kind::Removed, "{}", k),
+            pd::Kind::Removed => assert_eq!(y.kind, pd::Kind::Added, "{}", k),
+            pd::Kind::Changed => {
+                assert_eq!(y.kind, pd::Kind::Changed, "{}", k);
+                assert_eq!(x.widened(), y.narrowed(), "{}: {:?} / {:?}", k, x.changes, y.changes);
+                assert_eq!(x.narrowed(), y.widened(), "{}: {:?} / {:?}", k, x.changes, y.changes);
+            }
+        }
+    }
+}
