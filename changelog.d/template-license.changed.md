@@ -1,1 +1,0 @@
-- The NixOS template (`templates/default/`) is licensed MIT-0 instead of GPL-3.0-or-later, so configurations made from it carry no licence obligation.
