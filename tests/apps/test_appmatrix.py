@@ -33,6 +33,7 @@ import minischema  # noqa: E402
 from appmatrix import (  # noqa: E402
     cli,
     common,
+    confinement,
     diag,
     expected,
     flathub,
@@ -2479,6 +2480,393 @@ class UpdateTest(unittest.TestCase):
             # only the new IDs' candidates are looked up in nixpkgs
             self.assertIn("loupe", nx.asked)
             self.assertNotIn("gnome-calculator", nx.asked)
+
+
+# ------------------------------------------------------------- confinement
+
+CONF_ID = "org.example.Viewer"
+
+
+def conf_profile(app_id=CONF_ID, **ctx):
+    """A profile as a wrapper carries it (docs/profile-schema.md 3)."""
+    return {
+        "appId": app_id,
+        "match": {"source": "flathub", "method": "metainfo"},
+        "options": {"x11": "wayland-preferred"},
+        "permissions": {
+            "context": {
+                "shared": ["ipc"],
+                "sockets": ["wayland"],
+                "devices": [],
+                "filesystems": [],
+                **ctx,
+            },
+            "sessionBus": {},
+            "systemBus": {},
+        },
+    }
+
+
+def conf_row(app_id=CONF_ID, pname="viewer", **group):
+    """A report.json row of a wrapped package with one group."""
+    return {
+        "package": f"{pname}-1.0",
+        "pname": pname,
+        "decision": "wrapped",
+        "reason": None,
+        "groups": [
+            {
+                "appId": app_id,
+                "method": "metainfo",
+                "source": "flathub",
+                "x11": {"mode": "wayland-preferred", "effective": "wayland-preferred"},
+                **group,
+            }
+        ],
+    }
+
+
+def conf_figures(profile, row):
+    lines = confinement.report_lines(row, None, None)
+    group = confinement.report_group(row, profile["appId"])
+    return confinement.app_figures(profile["appId"], profile, group, lines)
+
+
+class ConfinementTest(unittest.TestCase):
+    def test_broad_app(self):
+        prof = conf_profile(
+            shared=["ipc", "network"],
+            sockets=["wayland", "x11", "pulseaudio", "ssh-auth", "if:pcsc:true"],
+            devices=["dri", "all"],
+            filesystems=[
+                "host",
+                "~/Games:ro",
+                "xdg-download:create",
+                "xdg-run/pipewire-0",
+                "xdg-run/gvfs",
+                "!~/.ssh",
+                "/media",
+            ],
+        )
+        prof["permissions"]["sessionBus"] = {
+            f"{CONF_ID}.Helper": "own",
+            "org.mpris.MediaPlayer2.viewer": "own",
+            "org.freedesktop.Notifications": "talk",
+            "org.example.Listed": "see",
+        }
+        prof["permissions"]["systemBus"] = {"org.freedesktop.UPower": "talk"}
+        row = conf_row(
+            hostGrants=["host"],
+            broadGrants=["host"],
+            escapeGrantsDropped=["org.freedesktop.Flatpak"],
+        )
+        f = conf_figures(prof, row)
+        self.assertTrue(f["network"])
+        self.assertEqual(
+            f["filesystems"],
+            {
+                "host": ["host"],
+                "home-part": ["xdg-download", "~/Games:ro"],
+                "runtime-dir": ["xdg-run/gvfs", "xdg-run/pipewire-0"],
+                "other": ["/media"],
+            },
+        )
+        # x11 without fallback-x11: X11 on a Wayland session too; the
+        # PipeWire socket is a filesystem grant; a conditional entry counts
+        self.assertEqual(f["sockets"], ["x11", "pulseaudio", "pipewire", "ssh-auth", "pcsc"])
+        self.assertEqual(f["devices"], ["all", "dri"])
+        # names under the app's own ID and `see` are not counted
+        self.assertEqual(
+            f["sessionBus"],
+            {"talk": ["org.freedesktop.Notifications"], "own": ["org.mpris.MediaPlayer2.viewer"]},
+        )
+        self.assertEqual(f["systemBus"], {"talk": ["org.freedesktop.UPower"], "own": []})
+        self.assertEqual(f["escapeGrantsWithheld"], ["org.freedesktop.Flatpak"])
+        self.assertTrue(f["notMeaningfullySandboxed"])
+        self.assertEqual(
+            sorted(confinement.check_kind(c) for c in f["checks"]),
+            ["host-escape grants not applied", "not meaningfully sandboxed"],
+        )
+
+    def test_confined_app(self):
+        prof = conf_profile(sockets=["wayland", "x11", "fallback-x11"], devices=["dri"])
+        f = conf_figures(prof, conf_row())
+        # fallback-x11 wins over x11: no X11 while Wayland is there
+        self.assertEqual(f["sockets"], ["fallback-x11"])
+        self.assertFalse(f["network"])
+        self.assertEqual(f["filesystems"], {})
+        self.assertEqual((f["checks"], f["notes"]), ([], []))
+        self.assertFalse(f["notMeaningfullySandboxed"])
+
+    def test_conditional_grants_are_evaluated(self):
+        # Flathub's ['all', 'if:all:!has-input-device', 'dri', 'input'] is
+        # the profile ['if:all:!has-input-device', 'dri', 'input']: the
+        # condition is false (has-input-device is true), so no `all`
+        prof = conf_profile(devices=["if:all:!has-input-device", "dri", "input"])
+        self.assertEqual(conf_figures(prof, conf_row())["devices"], ["dri", "input"])
+        # the backwards-compatible spelling of the same: the bare name
+        # before its condition is not a grant
+        prof = conf_profile(devices=["all", "if:all:!has-input-device", "dri"])
+        self.assertEqual(conf_figures(prof, conf_row())["devices"], ["dri"])
+        prof = conf_profile(devices=["if:input:has-input-device", "if:usb:false"])
+        self.assertEqual(conf_figures(prof, conf_row())["devices"], ["input"])
+        prof = conf_profile(sockets=["wayland", "if:pulseaudio:!has-wayland"])
+        self.assertEqual(conf_figures(prof, conf_row())["sockets"], [])
+
+    def test_fallback_x11_keeps_a_wayland_conditional_x11(self):
+        # effective_x11: fallback-x11 makes x11 `if:x11:!has-wayland` and
+        # keeps its own conditionals, so `if:x11:has-wayland` still grants
+        # X11 on a Wayland session
+        prof = conf_profile(sockets=["wayland", "fallback-x11", "if:x11:has-wayland"])
+        self.assertEqual(conf_figures(prof, conf_row())["sockets"], ["x11", "fallback-x11"])
+        prof = conf_profile(sockets=["wayland", "fallback-x11", "if:x11:!has-wayland"])
+        self.assertEqual(conf_figures(prof, conf_row())["sockets"], ["fallback-x11"])
+
+    def test_report_row_with_a_shared_pname(self):
+        # nixpkgs thunderbird and thunderbird-esr share the pname
+        rows = [
+            conf_row("org.mozilla.Thunderbird", "thunderbird"),
+            conf_row("org.mozilla.thunderbird_esr", "thunderbird"),
+        ]
+        for order in (rows, rows[::-1]):
+            report = {"packages": order}
+            for app_id in ("org.mozilla.Thunderbird", "org.mozilla.thunderbird_esr"):
+                row = confinement.report_row(report, "thunderbird", app_id)
+                self.assertEqual(row["groups"][0]["appId"], app_id)
+        # a pname alone decides only when it is unique
+        self.assertIsNone(confinement.report_row({"packages": rows}, "thunderbird", "x.y.Z"))
+        one = {"packages": [conf_row("org.example.Old", "viewer")]}
+        self.assertIs(confinement.report_row(one, "viewer", "x.y.Z"), one["packages"][0])
+
+    def test_marks_match_the_line_prefix(self):
+        lines = [
+            "viewer-1.0: wrapped",
+            "    NOTE: narrowed: the old CHECK: text",
+            "    CHECK: X11 app: can read input",
+            "    (CHECK: system component; x)",
+        ]
+        checks, notes = confinement.marks(lines)
+        self.assertEqual(checks, ["CHECK: X11 app: can read input", "(CHECK: system component; x)"])
+        self.assertEqual(notes, ["NOTE: narrowed: the old CHECK: text"])
+
+    def test_fs_kind_absolute_home(self):
+        k = confinement.fs_kind
+        for fs in ("/home", "/home/", "/var/home", "/home/alice"):
+            self.assertEqual(k(fs), "home", fs)
+        self.assertEqual(k("/home/alice/Music"), "home-part")
+        for fs in ("/media", "/homework"):
+            self.assertEqual(k(fs), "other", fs)
+
+    def test_check_kind(self):
+        k = confinement.check_kind
+        self.assertEqual(k("CHECK: X11 app: can read input"), "X11 app")
+        self.assertEqual(
+            k("CHECK: links gvfs-1.58.0, whose session D-Bus services its profile hides: x"),
+            "links a package, whose session D-Bus services its profile hides",
+        )
+        self.assertEqual(k("(CHECK: system component; desktop entries a"), "system component")
+        self.assertEqual(k("NOTE: narrowed: home -> xdg-download"), "narrowed")
+        self.assertEqual(
+            k("NOTE: may own its own ID org.kicad.kicad (declared)"), "may own its own ID <name>"
+        )
+
+    def test_build_failure(self):
+        err = (
+            "error: builder for '/nix/store/aaaa-dep.drv' failed\n"
+            "error: Cannot build '/nix/store/" + "a" * 32 + "-bambu-studio-02.08.drv'.\n"
+            "       Reason: 1 dependency failed."
+        )
+        self.assertEqual(cli.build_failure(err), "did not build (bambu-studio-02.08)")
+        self.assertEqual(
+            cli.build_failure("x\nerror: timed out\n"), "did not build: error: timed out"
+        )
+
+    def test_totals_render_and_doc(self):
+        broad = conf_figures(
+            conf_profile(shared=["network"], filesystems=["home"]), conf_row(broadGrants=["home"])
+        )
+        ro = conf_figures(conf_profile(filesystems=["host:ro"]), conf_row(hostGrants=["host:ro"]))
+        plain = conf_figures(conf_profile(devices=["dri"]), conf_row())
+        t = confinement.totals([broad, ro, plain])
+        self.assertEqual(t["apps"], 3)
+        self.assertEqual(t["network"], 1)
+        self.assertEqual((t["wholeHome"], t["wholeHomeWritable"]), (2, 1))
+        self.assertEqual(t["filesystems"]["host"], {"any": 1, "writable": 0})
+        self.assertEqual((t["noHomeOrHost"], t["noNetworkNoHome"]), (1, 1))
+        self.assertEqual((t["devices"]["dri"], t["noDevices"]), (1, 2))
+        self.assertEqual(t["notMeaningfullySandboxed"], 1)
+        self.assertEqual(t["withoutMarks"], 1)
+        runs = {
+            s: {
+                "strictness": s,
+                "counts": {"sandboxed": 3, "not-sandboxed": 1, "not-measured": 0},
+                "totals": t,
+                "apps": [
+                    {"appId": "a", "name": "Broad", "status": "sandboxed", "figures": broad},
+                    {"appId": "b", "name": "Excluded", "status": "not-sandboxed", "reason": "x"},
+                ],
+            }
+            for s in confinement.STRICTNESS
+        }
+        doc = {"flatnix": "f", "nixpkgs": "n", "flathubDb": "d", "popular": 4, "runs": runs}
+        md = confinement.render(doc)
+        self.assertIn(
+            "| the whole home directory or more (`home`, `host`) | 2 (67 %) | 2 (67 %) |", md
+        )
+        self.assertIn('| report: "not meaningfully sandboxed" | 1 (33 %) | 1 (33 %) |', md)
+        self.assertIn("| Broad | yes | `home` | - | - | - | - | 1 |", md)
+        self.assertIn("- Excluded (`b`): not sandboxed: x", md)
+        # the second setting lists only the apps whose row differs
+        self.assertIn(
+            '`strictness = "narrowed"`: the apps that differ from the table above\n\nNone.', md
+        )
+        runs["narrowed"]["apps"][0] = {**runs["narrowed"]["apps"][0], "figures": plain}
+        md2 = confinement.render(doc)
+        tail = md2.split('`strictness = "narrowed"`: the apps')[1]
+        self.assertIn("| Broad | no | - | - | `dri` | - | - | - |", tail)
+        self.assertNotIn("Not measured", tail)
+        text = f"# T\n\nprose\n\n{confinement.BEGIN}\nold\n{confinement.END}\n\nmore\n"
+        new = confinement.update_doc(text, md)
+        self.assertNotIn("old", new)
+        self.assertTrue(new.startswith("# T\n\nprose\n\n" + confinement.BEGIN))
+        self.assertTrue(new.endswith(confinement.END + "\n\nmore\n"))
+        self.assertEqual(confinement.update_doc(new, md), new)
+        with self.assertRaises(ValueError):
+            confinement.update_doc("no markers", md)
+
+
+class ConfinementNix(FakeNix):
+    """FakeNix with wrappers and reports written to a directory."""
+
+    def __init__(self, root, plan, wrappers, report_rows):
+        super().__init__(plan=plan)
+        self.root = root
+        self.wrappers = wrappers
+        self.report_rows = report_rows
+        self.reports: list[tuple[str, list[str]]] = []
+
+    def build(self, installables, out_link, timeout, max_jobs=None, fallback=False):
+        app = os.path.basename(out_link)
+        w = self.wrappers.get(app)
+        if w is None:
+            return 1, [], "error: builder failed", 1.0
+        return 0, [w], "", 1.0
+
+    def build_report(self, flake, ids, out_link, timeout):
+        self.reports.append((self.matrix, list(ids)))
+        out = os.path.join(self.root, f"report-{self.matrix}")
+        os.makedirs(out, exist_ok=True)
+        rows = [self.report_rows[i] for i in ids]
+        common.write_json(os.path.join(out, "report.json"), {"packages": rows, "spawn": None})
+        return 0, [out], "", 1.0
+
+
+class ConfinementCommandTest(unittest.TestCase):
+    def test_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ok = fake_wrapper(os.path.join(tmp, "ok"), "org.mozilla.Thunderbird", fs=["home"])
+            passed = os.path.join(tmp, "passthrough")
+            os.makedirs(passed)
+            nx = ConfinementNix(
+                tmp,
+                plan={
+                    "org.mozilla.Thunderbird": app_eval("thunderbird", wrapped=True),
+                    "com.bambulab.BambuStudio": app_eval("bambu-studio", wrapped=True),
+                    "com.spotify.Client": app_eval("spotify", wrapped=True),
+                    "com.example.Missing": {"error": "nixpkgs has no attribute missing-app"},
+                    "com.visualstudio.code": app_eval(
+                        "vscode", wrapped=False, excludedBecause="editor/IDE"
+                    ),
+                },
+                wrappers={"org.mozilla.Thunderbird": ok, "com.spotify.Client": passed},
+                report_rows={
+                    "org.mozilla.Thunderbird": conf_row(
+                        "org.mozilla.Thunderbird", RECORDED["thunderbird"], broadGrants=["home"]
+                    )
+                },
+            )
+            pop = os.path.join(tmp, "popular.json")
+            apps = os.path.join(tmp, "apps.json")
+            common.write_json(pop, PLAN_POPULAR)
+            common.write_json(apps, PLAN_APPS)
+            md = os.path.join(tmp, "confinement.md")
+            with open(md, "w") as f:
+                f.write(f"# C\n\n{confinement.BEGIN}\n{confinement.END}\n")
+            out = os.path.join(tmp, "out")
+            names = (
+                "org.mozilla.Thunderbird,com.bambulab.BambuStudio,com.spotify.Client,"
+                "org.vinegarhq.Sober,com.example.Missing,com.visualstudio.code"
+            )
+            argv = ["--popular", pop, "--apps-table", apps, "confinement", "--apps", names]
+            rc = quiet(cli.main, [*argv, "--out", out, "--doc", md], nx=nx)
+            self.assertEqual(rc, 0)
+            # both settings, each with a report over the sandboxed apps only
+            self.assertEqual(
+                nx.reports,
+                [
+                    ("appMatrix", ["org.mozilla.Thunderbird"]),
+                    ("appMatrixNarrowed", ["org.mozilla.Thunderbird"]),
+                ],
+            )
+            doc = common.load_json(os.path.join(out, "confinement.json"))
+            run = doc["runs"]["flathub"]
+            status = {a["appId"]: (a["status"], a.get("reason", "")) for a in run["apps"]}
+            self.assertEqual(status["org.mozilla.Thunderbird"], ("sandboxed", ""))
+            self.assertEqual(status["com.bambulab.BambuStudio"][0], "not-measured")
+            self.assertIn("did not build", status["com.bambulab.BambuStudio"][1])
+            self.assertEqual(
+                status["com.spotify.Client"],
+                ("not-sandboxed", "the wrapper build passed it through"),
+            )
+            self.assertEqual(status["org.vinegarhq.Sober"][0], "not-measured")
+            self.assertEqual(status["com.example.Missing"][0], "not-measured")
+            self.assertEqual(
+                status["com.visualstudio.code"], ("not-sandboxed", "builtin exclude: editor/IDE")
+            )
+            self.assertEqual(run["counts"], {"sandboxed": 1, "not-sandboxed": 2, "not-measured": 3})
+            self.assertEqual(run["totals"]["wholeHome"], 1)
+            self.assertEqual(run["totals"]["network"], 1)
+            with open(md) as f:
+                text = f.read()
+            self.assertIn("| sandboxed by flatnix, measured | 1 | 1 |", text)
+            self.assertTrue(text.rstrip().endswith(confinement.END))
+
+    def _setup(self, tmp, report_rows, fail_report=False):
+        ok = fake_wrapper(os.path.join(tmp, "ok"), "org.mozilla.Thunderbird")
+        nx = ConfinementNix(
+            tmp,
+            plan={"org.mozilla.Thunderbird": app_eval("thunderbird", wrapped=True)},
+            wrappers={"org.mozilla.Thunderbird": ok},
+            report_rows=report_rows,
+        )
+        if fail_report:
+            nx.build_report = lambda *a, **k: (1, [], "error: report failed", 1.0)
+        pop = os.path.join(tmp, "popular.json")
+        apps = os.path.join(tmp, "apps.json")
+        common.write_json(pop, PLAN_POPULAR)
+        common.write_json(apps, PLAN_APPS)
+        argv = ["--popular", pop, "--apps-table", apps, "confinement"]
+        return nx, [*argv, "--apps", "org.mozilla.Thunderbird", "--out", os.path.join(tmp, "o")]
+
+    def test_report_without_the_app(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            row = conf_row("org.mozilla.Thunderbird", RECORDED["thunderbird"])
+            row = {**row, "decision": "excluded", "classified": None}
+            nx, argv = self._setup(tmp, {"org.mozilla.Thunderbird": row})
+            self.assertEqual(quiet(cli.main, argv, nx=nx), 0)
+            doc = common.load_json(os.path.join(tmp, "o", "confinement.json"))
+            app = doc["runs"]["flathub"]["apps"][0]
+            self.assertEqual(
+                (app["status"], app["reason"]),
+                ("not-sandboxed", "the report does not list it as sandboxed"),
+            )
+
+    def test_report_build_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            nx, argv = self._setup(tmp, {}, fail_report=True)
+            with self.assertRaises(SystemExit) as cm:
+                quiet(cli.main, argv, nx=nx)
+            self.assertIn("the report did not build", str(cm.exception.code))
 
 
 if __name__ == "__main__":
