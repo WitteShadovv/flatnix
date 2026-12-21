@@ -139,7 +139,17 @@ hygiene:
     # fragments (scripts/changelog.py, CONTRIBUTING.md "Changelog")
     python3 -I scripts/check-md-links.py || rc=1
     python3 -I scripts/changelog.py check || rc=1
+    # every file under the core's directories is listed in
+    # docs/security-core.md as core or outside it, and the sizes the page
+    # gives are roughly the measured ones (scripts/security-core.py)
+    python3 -I scripts/security-core.py --self-test || rc=1
+    python3 -I scripts/security-core.py --check docs/security-core.md > /dev/null || rc=1
     exit $rc
+
+# The security-critical core (docs/security-core.md): each file with its
+# lines of code, per area and in total. `just hygiene` checks the list.
+security-core:
+    python3 -I scripts/security-core.py docs/security-core.md
 
 nix-lint:
     #!/usr/bin/env bash
@@ -245,11 +255,12 @@ flake-eval-all:
 # Unit tests that need neither a VM nor Flatpak.
 unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps unit-bench unit-vmtools unit-scripts
 
-# The link checker, the changelog fragment tool and the permissions-diff
-# GitHub Action (scripts/tests).
+# The link checker, the changelog fragment tool, the permissions-diff
+# GitHub Action and the security-core list's checker (scripts/tests).
 unit-scripts:
     python3 -I -B scripts/pyunit.py scripts/tests/test_doc_tools.py
     python3 -I -B scripts/pyunit.py scripts/tests/test_permissions_diff_action.py
+    python3 -I -B scripts/pyunit.py scripts/tests/test_security_core.py
 
 # The launcher's tests (the dry-run launches of
 # launcher/tests/run_refusals_cli.rs need real seccomp filters), and the fuzz
@@ -389,6 +400,14 @@ app-matrix shards="8":
     done && \
     scripts/app-matrix report --results "$out" --plan "$out/plan.json" --out "$out/report" \
         --fail-on never --summary /dev/null
+
+# How confined the matrix's apps are (docs/confinement.md): builds each
+# app's wrapper under both strictness settings and a report with only those
+# apps, counts what the profiles grant and rewrites the generated part of
+# docs/confinement.md. No app starts and no VM boots, but every app's
+# closure is realised (tens of GiB; a remote builder helps).
+confinement *args:
+    scripts/app-matrix confinement --out confinement-out --doc docs/confinement.md {{ args }}
 
 # Refresh tests/apps/popular.json from Flathub and propose rows for new apps
 # in tests/apps/apps.json (review them before committing).

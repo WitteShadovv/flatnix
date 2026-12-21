@@ -45,6 +45,10 @@ and a quick start are in the [README](../README.md).
 
 ## Security
 
+- [`confinement.md`](confinement.md): how much of the host the 100 most
+  installed Flathub apps reach under flatnix: network, home and host
+  files, sockets, devices, bus names and the report's marks, counted from
+  their generated profiles.
 - [`flatpak-comparison.md`](flatpak-comparison.md): the threat model, and
   flatnix compared with Flatpak feature by feature.
 - [`security-tradeoffs.md`](security-tradeoffs.md): every security
@@ -62,6 +66,8 @@ and a quick start are in the [README](../README.md).
 - [`security-audit-scope.md`](security-audit-scope.md): for an outside
   security auditor: the threat model, the scope, the entry points of
   untrusted input, how to build and test, and the known open items.
+- [`security-core.md`](security-core.md): the files that decide what a
+  sandboxed app can reach, their invariants and their size.
 - [`comparison.md`](comparison.md): flatnix next to nixpak, nix-bwrapper,
   jail.nix, firejail and Flatpak.
 - [`cves.md`](cves.md): `flatnix cves`, an opt-in command that lists
