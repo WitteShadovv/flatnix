@@ -271,7 +271,10 @@ the fields of each entry.
     launch would.
   - What breaks: LAN discovery (mDNS, SSDP, printers, casting) under
     either mode; logins that redirect to a port the app listens on at
-    `127.0.0.1` (the browser outside cannot reach it); X11 or PulseAudio
+    `127.0.0.1` (the browser outside cannot reach it), and, the other way
+  round, logins of host programs that open the app (a browser) on a
+  callback at `http://127.0.0.1:<port>` on the host (the app cannot
+  reach it); X11 or PulseAudio
     servers on TCP; anything on the host that the app is meant to reach
     over the loopback (a local proxy, a local language model server).
 - **Default.** Off (`null`): the host's network namespace, as in Flatpak.
@@ -332,9 +335,10 @@ the fields of each entry.
   A private namespace breaks things some apps rely on (logins that
   redirect your browser to a port of the app, discovery and casting on
   the LAN, a proxy on the host's loopback) and costs one pasta process
-  per instance (6.5). Nothing inside a sandbox that shares the host's
-  namespace can filter TCP by address or port (2.2 explains why), so the
-  choice is per app: the host's namespace or a private one.
+  per instance (6.5). Inside a sandbox that shares the host's namespace,
+  TCP cannot practically be filtered by port and cannot be filtered by
+  address at all (2.2 explains why), so the choice is per app: the
+  host's namespace or a private one.
 - **Risk.** A local service that trusts every connection from the
   loopback (no password, or one stored nowhere else) trusts every app
   with the network. The app can read and change what such a service
@@ -360,16 +364,19 @@ the fields of each entry.
   make the service authenticate or listen on a Unix socket only, or take
   the loopback away from the apps that do not need it.
 - **Recommended.** Keep local services behind authentication or on Unix
-  sockets. Set `apps.<name>.network = "no-loopback"` for apps that need
-  the internet but nothing on the host (browsers you do not develop with,
-  chat clients, media players that stream), and `"no-lan"` for the apps
-  you trust least (6.5). Revoke the network with
+  sockets. When a listener on the host's loopback lets in local programs
+  without a password, set `apps.<name>.network = "no-loopback"` for apps
+  that need the internet but nothing on the host (browsers you do not
+  develop with, chat clients, media players that stream); otherwise keep
+  the default, as 6.5 recommends. Use `"no-lan"` for the apps you trust
+  least (6.5). A browser under `"no-loopback"` cannot complete logins
+  that send it to a callback on the host's loopback (6.5). Revoke the network with
   `apps.<name>.permissions = [ "--unshare=network" ];` from apps that do
   not need it at all.
 - **Evidence.** [Network control](../configuration.md#network-control).
   Check: `vm-network`, subtest "net (host namespace): loopback, abstract
-  socket, LAN and internet": an app with the network and no other grant
-  connects to a TCP listener on the host's `127.0.0.1` and to the host's
+  socket, LAN and internet": an app with the network, Wayland and IPC and
+  with Landlock off connects to a TCP listener on the host's `127.0.0.1` and to the host's
   abstract socket; under `"no-loopback"` and `"no-lan"` both give
   `ECONNREFUSED` (subtests "nolo: no host loopback, no host abstract
   socket" and the same for `nolan`). `vm-cli`, subtest "Landlock IPC
