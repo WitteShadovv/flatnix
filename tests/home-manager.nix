@@ -278,9 +278,12 @@ in
         fp.config.home-manager.users.alice.security.flatnix.spawn.status
         == fp.config.security.flatnix.spawn.status
       && fp.config.security.flatnix.spawn.status == "off (Flatpak enabled, see warning)"
+      && fp.config.home-manager.users.alice.security.flatnix.spawn.yielded
+      && fp.config.security.flatnix.spawn.yielded
+      && !hm.security.flatnix.spawn.yielded
       && hm.security.flatnix.spawn.available
       && hm.security.flatnix.spawn.status == cfg.security.flatnix.spawn.status
-    ) "eval-home-manager-nixos: HM does not inherit spawn.available/status from NixOS";
+    ) "eval-home-manager-nixos: HM does not inherit spawn.available/status/yielded from NixOS";
     assert lib.assertMsg (
       let
         hmOnly = nixos.extendModules {

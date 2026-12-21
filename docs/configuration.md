@@ -78,6 +78,7 @@ security.flatnix.apps.myapp.appId = "org.example.MyApp";
 | `userLaunchers` | `[ ]` | Launcher packages your configuration wrote, trusted like the configuration. Home Manager's `xdg.desktopEntries` are recognised without this. |
 | `warnBroadGrants` | `false` | One informational warning that lists the apps that keep a broad Flathub filesystem grant, such as `home`, `host` or the whole `xdg-config`. |
 | `broadGrantsCheck` | `"off"` | `"error"` fails the build of every app that keeps a broad Flathub filesystem grant you have not acknowledged. See [Narrowing broad grants](#narrowing-broad-grants). |
+| `strictness` | `"flathub"` | `"narrowed"` replaces broad Flathub filesystem grants by narrow ones, by the rules in `lib/data/narrowing.json`. See [Narrowing by rule](#narrowing-by-rule-strictness--narrowed). |
 | `databaseMaxAgeDays` | `90` | Warn when the Flathub database is this many days older than the nixpkgs you build with. Needs impure evaluation (the current time). `null` turns it off. See [Updates](updates.md). |
 | `permissionChanges.onActivation` | `true` | Print the sandboxes a new generation widens, narrows, adds or removes when it is activated. |
 | `permissionChanges.baseline` | `null` | A reviewed copy of `/etc/flatnix/permissions.json`. Evaluation warns when an app's Flathub permissions differ from it. |
@@ -184,7 +185,7 @@ See [Theming](desktop-integration.md#theming).
 | `package`, `database`, `seccompFilters` | from this flake | The launcher, the Flathub database and the seccomp filters. |
 | `wrapPackage` | read-only | The configured wrap function, for packages set elsewhere. |
 | `flatpakShim.active` | read-only | Whether the shim serves flatnix apps. |
-| `spawn.available`, `spawn.status` | read-only | Whether Spawn is wired (`false` when flatnix gave way to Flatpak) and why, as the report prints it. `apps.<name>.spawn`, such as Steam's `"all"`, works only when `spawn.available` is `true`. |
+| `spawn.available`, `spawn.status`, `spawn.yielded` | read-only | Whether Spawn is wired (`false` when flatnix gave way to Flatpak), why, as the report prints it, and whether it is off because flatnix gave way to Flatpak (`flatnix doctor` warns then). `apps.<name>.spawn`, such as Steam's `"all"`, works only when `spawn.available` is `true`. |
 
 ## Per-app overrides
 
@@ -276,7 +277,8 @@ The per-app options:
 | `ioUring` | `null` | io_uring for this app and its Spawn sub-sandboxes: `allow` or `deny`. `null` uses `hardening.ioUring`. |
 | `dynamicLauncher` | `false` | Let the app reach the DynamicLauncher portal ([The DynamicLauncher portal is opt-in](desktop-integration.md#the-dynamiclauncher-portal-is-opt-in)). |
 | `allowUserNamespaces` | `false` | Let the app create user namespaces and `chroot` ([Firefox-based browsers](apps.md#firefox-based-browsers)). |
-| `acknowledgedBroadGrants` | `[ ]` | Broad Flathub filesystem grants you accept under `broadGrantsCheck = "error"`, such as `[ "home" ]` ([Narrowing broad grants](#narrowing-broad-grants)). |
+| `acknowledgedBroadGrants` | `[ ]` | Broad Flathub filesystem grants you accept under `broadGrantsCheck = "error"`, such as `[ "home" ]` ([Narrowing broad grants](#narrowing-broad-grants)). `strictness = "narrowed"` never narrows them. |
+| `strictness` | `null` | This app's `strictness`: `"narrowed"` or `"flathub"`; `null` uses the global option ([Narrowing by rule](#narrowing-by-rule-strictness--narrowed)). |
 | `ephemeral` | `false` | Every instance starts with a fresh, empty `~/.var/app/<appId>` that is deleted at exit ([Ephemeral runs](#ephemeral-runs)). |
 | `limits` | `{ }` | Memory, CPU, I/O and task limits of the app's systemd scope ([Resource limits](#resource-limits)). |
 
@@ -423,6 +425,54 @@ message and keeps the package's apps with their `NOTE` and `CHECK` lines,
 so one report build lists every failing package. See
 [security-tradeoffs.md 4.2](security-tradeoffs/04-identity-permissions-and-data.md#42-flathubs-broad-grants-and-warnbroadgrants).
 
+#### Narrowing by rule: `strictness = "narrowed"`
+
+Instead of narrowing each app by hand, you can let flatnix narrow the broad
+grants of every app, or of chosen apps, by a fixed set of rules. It is off
+by default.
+
+```nix
+security.flatnix.strictness = "narrowed";                  # every app
+security.flatnix.apps.gimp.strictness = "narrowed";        # one app
+security.flatnix.apps.someapp.strictness = "flathub";      # keep one app as Flathub has it
+```
+
+The rules are in `lib/data/narrowing.json` and are keyed by grant, never by
+app:
+
+| Flathub grant | Under `"narrowed"` |
+|---|---|
+| `home`, `host`, `host-root` | `xdg-documents` and `xdg-download`, in the grant's own mode (a read-only grant stays read-only); every other file through the file chooser and the document portal |
+| `host-os`, the whole `xdg-config`, `xdg-data`, `~/.config`, `~/.local`, `~/.local/share` | kept: no rule yet |
+
+A rule applies only when the app can use the FileChooser portal: one of its
+programs, or a library or plugin it loads, carries the portal's client code
+(GTK 3 and 4, Qt's portal platform theme, Chromium, Electron). Without that
+signal the app keeps its grant. A grant you add with `permissions`, or list
+in `acknowledgedBroadGrants`, is never narrowed, and `broadGrantsCheck`
+treats a narrowed grant as resolved. When your `permissions` set the
+grant's key themselves, granting it again or revoking it
+(`--nofilesystem=home`), the rule leaves it to them and adds no
+directories. The rules do little for an app that also keeps a writable
+`xdg-config` or `~/.config`: it can point `xdg-documents` and
+`xdg-download` elsewhere through `user-dirs.dirs`.
+
+The report marks each narrowed grant, and each broad grant that stays and
+why:
+
+```text
+NOTE: narrowed: host -> xdg-documents xdg-download, FileChooser portal (strictness = narrowed; evidence: ...)
+NOTE: not narrowed: xdg-config (no rule in lib/data/narrowing.json)
+```
+
+An app that opens files by path on its own loses the files it could reach
+before: a photo or music library that scans folders, an editor that opens
+a folder by path, a recent-files list. Give such an app the folders it
+needs with `permissions`, or set its `strictness = "flathub"`. The app
+matrix can run with the rules
+([app-matrix.md 9](app-matrix.md#9-local-use)). See
+[security-tradeoffs.md 4.14](security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed).
+
 ### Ephemeral runs
 
 An ephemeral run starts the app with a fresh, empty data directory and
@@ -481,6 +531,15 @@ permissions that portals store for the app ID (screenshots, background
 running, notifications), secrets it saves through the Secret portal or a
 keyring, and anything it sends over the network. See
 [security-tradeoffs.md 4.12](security-tradeoffs/04-identity-permissions-and-data.md#412-ephemeral-runs-keep-portal-documents-and-grants).
+
+Host theming (`hostTheming`) works as in a normal run: the host's
+toolkit configuration is mounted read-only over the ephemeral `config`
+directory. Nothing of the real `~/.var/app/<appId>` is looked at for it.
+
+The build report has a `NOTE: ephemeral` line under each app with
+`apps.<name>.ephemeral`, and `flatnix-run --show-permissions` ends with a
+`# Ephemeral:` comment for it. A one-off `flatnix-run --ephemeral` is not
+part of the app's profile and shows in neither.
 
 The data counts against the runtime directory's size limit (by default
 about a tenth of the RAM) and against the app's memory: a large cache can
@@ -604,7 +663,9 @@ an app that can talk to the systemd user manager could change them. flatnix
 does not take such a grant (`org.freedesktop.systemd1` on the session bus)
 from Flathub, and the sandbox does not see systemd's private socket.
 
-To check a running instance:
+The build report has a `NOTE: resource limits` line under each app with
+limits, and `flatnix-run --show-permissions` ends with a
+`# Resource limits:` comment that lists them. To check a running instance:
 
 ```sh
 systemctl --user list-units 'app-flatnix-*'
