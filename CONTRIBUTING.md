@@ -624,3 +624,31 @@ changelog.d/            changelog fragments, one per pull request (CONTRIBUTING.
   with its LGPL-2.1-or-later notice.
 - No personal data in commits: no user names, home paths, host names or
   machine IDs in code, tests or captured references.
+
+### Code derived from Flatpak
+
+Parts of flatnix are ported from Flatpak, which is LGPL-2.1-or-later.
+Section 3 of the LGPL-2.1 lets anyone who receives LGPL-2.1 code apply the
+GNU GPL version 2, or any later version, to it instead. flatnix uses that
+option and distributes its Flatpak-derived code under GPL-3.0-or-later.
+Each derived file says so in its header and keeps Flatpak's copyright
+notices:
+
+- `seccomp/src/flatnix-seccomp-gen.c` is a port of `setup_seccomp()` from
+  Flatpak's `common/flatpak-run.c`, and
+  `seccomp/src/flatpak-syscalls-private.h` is a verbatim copy of Flatpak's
+  header (pinned commit in [`seccomp/README.md`](seccomp/README.md)). That
+  header keeps its LGPL-2.1-or-later notice, and its licence text is in
+  `seccomp/COPYING.LGPL-2.1`. LGPL-2.1-or-later code can be part of a
+  GPL-3.0-or-later program;
+- the launcher's sandbox setup (`launcher/src/run/`, `launcher/src/context/`,
+  `launcher/src/util.rs`) ports parts of `flatpak run`; each ported file
+  names its upstream files and their copyright holders in its header;
+- `lib/mkprofile/flatnix_mkprofile/context.py` ports the permission
+  (context) parts of Flatpak's `common/flatpak-context.c`;
+- `launcher/src/context/tests.rs` and `lib/tests/test_mkprofile.py` port
+  Flatpak's `flatpak_permissions_test_*` cases.
+
+The NixOS template in `templates/default/` is under the MIT No Attribution
+licence (MIT-0, see `LICENSES/MIT-0.txt`), so a configuration made from it
+can be used under any licence without keeping a notice.

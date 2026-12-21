@@ -343,7 +343,7 @@ ci-vm target branch="":
 bench *args:
     scripts/bench {{ args }}
 
-# The demo output in docs/media (README): a report.txt excerpt and
+# The demo output in docs/media (docs/troubleshooting.md): a report.txt excerpt and
 # `flatnix-run --show-permissions` output. Starts no app.
 media:
     scripts/media

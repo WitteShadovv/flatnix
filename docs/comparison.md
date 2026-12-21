@@ -47,7 +47,7 @@ Each row is explained below, with sources.
   `users.users.<name>.packages` and Home Manager's `home.packages` once
   `security.flatnix.enable = true` is set ([README](../README.md)). One app is left
   out with `apps.<name>.enable = false`, `exclude` or
-  `passthru.flatnixSkip` ([Configuring apps](../README.md#configuring-apps)). Packages
+  `passthru.flatnixSkip` ([Common tasks](configuration.md#common-tasks)). Packages
   started by store path or installed imperatively are not wrapped ([Packages installed through other options](configuration.md#packages-installed-through-other-options)).
 - **nixpak**: one `mkNixPak` call per app. Its NixOS module,
   `security.nixpak.apps`, adds the wrapped apps to
@@ -250,7 +250,7 @@ read the input of every other X11 app on that server.
 - **flatnix**: version 0.1, young, one author, first release 0.1.0, no
   outside security review.
   The VM tests run on x86_64 only; aarch64 is built but has not been run
-  on hardware ([Status](../README.md#status); [Summary](flatpak-comparison.md#summary) in the Flatpak comparison).
+  on hardware ([Platforms and NixOS releases](compatibility.md#platforms-and-nixos-releases); [Summary](flatpak-comparison.md#summary) in the Flatpak comparison).
 - **nixpak**: GitHub organisation `nixpak`, first commit 2022-06, EUPL-1.2
   ([LICENSE][np-license]).
 - **nix-bwrapper**: first commit 2024-02, releases with semantic versions

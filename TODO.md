@@ -36,7 +36,7 @@ are ordered by the highest priority they contain.
 - [ ] **aarch64 VM tests and hardware runs**: today aarch64 is built only.
   GitHub's arm64 runners and arm64 cloud servers such as Hetzner's have no
   KVM, so this needs a self-hosted runner on arm64 hardware, and a byte
-  comparison of the aarch64 seccomp filters ([README, Status](README.md#status);
+  comparison of the aarch64 seccomp filters ([Platforms and NixOS releases](docs/compatibility.md#platforms-and-nixos-releases);
   `.github/workflows/ci.yml`). (P1, M)
 - [ ] **Fuzz targets for the parsers still to come**: the proxy log parser
   of the audit mode and the GVDB reader of the dconf binds, once they

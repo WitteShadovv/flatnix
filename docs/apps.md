@@ -494,7 +494,7 @@ How to read the `CHECK`:
 
 The lines are in `report.txt` of `system.build.flatnixReport` (Home
 Manager: `home.flatnixReport`); see
-[Checking what flatnix did](../README.md#checking-what-flatnix-did).
+[Reading the report](troubleshooting.md#reading-the-report).
 
 ### Evidence
 

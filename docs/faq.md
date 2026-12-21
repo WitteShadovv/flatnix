@@ -151,7 +151,7 @@ Firefox's own content sandbox and `allowUserNamespaces` are explained in
 
 ## How do I turn it off for one app?
 
-Any of these ([Configuring apps](../README.md#configuring-apps)):
+Any of these ([Common tasks](configuration.md#common-tasks)):
 
 ```nix
 security.flatnix.apps.gimp.enable = false;   # by package name
