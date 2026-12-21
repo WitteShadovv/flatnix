@@ -112,11 +112,17 @@ class Tmp(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
+WEEKLY = os.path.join(HERE, "..", "..", ".github", "workflows", "db-update.yml")
+
+
+# The flake's db-units check builds from db/ alone; `just unit` and
+# scripts/check-changed run this in the repository, where the workflow is.
+@unittest.skipUnless(os.path.exists(WEEKLY), "not in a repository checkout")
 class WeeklyWorkflowTest(unittest.TestCase):
     """The weekly database update checks the releases db/README names."""
 
     def test_checks_locked_stable_and_current_unstable(self):
-        path = os.path.join(HERE, "..", "..", ".github", "workflows", "db-update.yml")
+        path = WEEKLY
         with open(path, encoding="utf-8") as f:
             text = f.read().replace("\\\n", " ")
         runs = [ln for ln in text.splitlines() if "check-aliases" in ln and "nix run" in ln]
