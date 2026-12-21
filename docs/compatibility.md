@@ -34,6 +34,7 @@ or the bug report template, or a pull request that edits this page.
 | `steam-run-free` | none (`org.flatnix.steam-run`) | VM-tested | `vm-fhs-env` | FHS mode, offline. Its name, `steam-run`, is on the built-in exclude list; the test wraps it with `extraPackagesToWrap`. A 32-bit program runs in it. |
 | `gnome-text-editor` | `org.gnome.TextEditor` | VM-tested | `vm-basic` | Wrapper, profile, desktop entry and D-Bus service, and the bwrap command line are checked; the app is not started. |
 | `swayimg` | none (`org.flatnix.swayimg`, strict profile) | VM-tested | `vm-basic` | Installed through `users.users.<name>.packages`. Wrapper and bwrap command line only; not started. With the strict profile it has no network and no host files. |
+| `zoom-us` | `us.zoom.Zoom` (alias table) | known issue | app matrix | Unfree. Needs `apps."us.zoom.Zoom".x11 = "flatpak"` (or `fhs.x11 = "declared"`): its launcher picks Qt's `xcb` platform in its own code, and without X11 it exits with status 0 before a window ([Apps that need X11](apps.md#apps-that-need-x11)). With the setting it opens its window through Xwayland in the app matrix. |
 | `bitwarden-desktop` | `com.bitwarden.desktop` (alias table) | known issue | [`architecture.md`](architecture.md) §5.3 | Flathub's grants that install its browser integration (native-messaging manifests in browsers' directories) are not applied. Not tested in a VM. |
 | `hello` | none | excluded | `vm-basic` | A terminal program: not wrapped, it runs as installed. |
 

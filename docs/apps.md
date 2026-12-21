@@ -890,6 +890,25 @@ This applies to:
   buildFHSEnv, or they link a library whose package ships a Wayland window
   backend they do not use.
 
+Zoom (`zoom-us`, `us.zoom.Zoom`) is an example of the last kind. It ships
+Qt's Wayland platform plugin, but its launcher picks Qt's `xcb` platform
+in its own code, so on a Wayland session it runs only through Xwayland.
+Nothing the build can read shows that choice. Under the default policy
+Zoom gets no X11, its main process crashes, and the launcher exits with
+status 0 before any window appears. To run it, give it back the X11 it
+declares:
+
+```nix
+security.flatnix.apps."us.zoom.Zoom".x11 = "flatpak";
+```
+
+`fhs.x11 = "declared"` works as well, because the nixpkgs package is a
+`buildFHSEnv` package. Either way Zoom keeps X11 exactly as Flathub grants
+it, with the X11 risks of
+[Security trade-offs 2.1](security-tradeoffs/02-display.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence).
+The app matrix checks both: without the setting, Zoom exits before a
+window; with it, Zoom opens its window.
+
 The detection reads only what is in the Nix store when the wrapper is
 built. A toolkit or native library that an app downloads at run time (for
 example a game launcher that fetches LWJGL and its GLFW natives for each
