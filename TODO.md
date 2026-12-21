@@ -34,8 +34,9 @@ are ordered by the highest priority they contain.
   The scope is in
   [`docs/security-audit-scope.md`](docs/security-audit-scope.md). (P1, L)
 - [ ] **aarch64 VM tests and hardware runs**: today aarch64 is built only.
-  This needs a KVM-capable runner or real hardware, and a byte comparison
-  of the aarch64 seccomp filters ([README, Status](README.md#status);
+  GitHub's arm64 runners and arm64 cloud servers such as Hetzner's have no
+  KVM, so this needs a self-hosted runner on arm64 hardware, and a byte
+  comparison of the aarch64 seccomp filters ([README, Status](README.md#status);
   `.github/workflows/ci.yml`). (P1, M)
 - [ ] **Fuzz targets for the parsers still to come**: the proxy log parser
   of the audit mode and the GVDB reader of the dconf binds, once they
@@ -85,7 +86,7 @@ are ordered by the highest priority they contain.
 
 ## Project and security process
 
-- [ ] **Releases and support window**: tag v1.0, keep a changelog per
+- [ ] **Releases and support window**: tag v0.1.0, keep a changelog per
   release, and define which versions get security fixes
   ([`CHANGELOG.md`](CHANGELOG.md), [`SECURITY.md`](SECURITY.md)). (P1, S)
 - [ ] **Governance**: a second maintainer, a code of conduct and a public

@@ -1400,6 +1400,18 @@ in
             }
           ];
         };
+        # `since` is "unreleased" or a release version (docs/releasing.md,
+        # section 1): the deprecation window is counted from it
+        "a since that is not a version" = {
+          deprecated = [
+            {
+              option = oldOpt;
+              since = "v0.1";
+              message = "m";
+              testValue = 1;
+            }
+          ];
+        };
       };
       accepted = lib.attrNames (
         lib.filterAttrs (

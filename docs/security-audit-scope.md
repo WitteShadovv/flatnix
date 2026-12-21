@@ -312,10 +312,11 @@ on this list.
 
 ## 9. Version to audit, findings and the report
 
-- **Version.** No release has been tagged yet
-  ([releasing.md §1](releasing.md#1-branches-tags-and-versions)). Until
-  one is, an audit covers one commit of `main`, recorded in the report.
-  Once a release exists, the audit covers its tag. A fix for a
+- **Version.** No release has been tagged yet; the first will be
+  `v0.1.0` ([releasing.md §1.1](releasing.md#11-version-numbers)).
+  Until it is, an audit covers one commit of `main`, recorded in the report.
+  Once a release exists, the audit covers its tag. An outside review is
+  one of the conditions for version 1.0. A fix for a
   finding is developed in the private advisory first, then merged
   through `development` to `main` as described in
   [releasing.md](releasing.md).
