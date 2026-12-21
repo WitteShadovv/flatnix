@@ -24,6 +24,7 @@ pub mod info;
 pub mod instance;
 pub mod landlock;
 pub mod nixdaemon;
+pub mod notify;
 pub mod portal;
 pub mod proxy;
 pub mod qttheme;
@@ -1400,9 +1401,8 @@ fn prepare_full(
     // [+] Host theming (architecture.md 6.13): the toolkit configuration
     // and the Qt plugins the host selects; mounted below.
     if host_theming {
-        // [+] an ephemeral run's data directory exists only in the sandbox
-        let dir = eph_dir.as_ref().map_or(app_id_dir.as_str(), |e| e.dest.as_str());
-        let (config, roots) = plan_host_config(&h, &ctx, dir, &theming_plan.qt.keys, &data_dirs);
+        let base = host_config_base(&app_id_dir, eph_dir.as_ref(), &util::realpath);
+        let (config, roots) = plan_host_config(&h, &ctx, &base, &theming_plan.qt.keys, &data_dirs);
         theming_plan.config = config;
         theming_plan.store_roots = roots;
     }
@@ -2198,13 +2198,21 @@ fn prepare_full(
     // buses
     let log = std::env::var("FLATNIX_LOG_DBUS").unwrap_or_default();
     let log_bus = |b: &str| log.split(',').any(|x| x.trim() == b);
+    // [+] notifyBlocked (run/notify.rs): the session bus proxy logs into a
+    // pipe the launcher reads. The log does not name the bus of a line, so
+    // not while FLATNIX_LOG_DBUS sends the log of any bus to stdout.
+    let notify_blocked = opts_p.notify_blocked && session_bus && !is_cli;
+    if notify_blocked && !log.trim().is_empty() {
+        crate::debug("notifyBlocked: off for this launch (FLATNIX_LOG_DBUS is set)");
+    }
+    let notify_dbus = notify_blocked && log.trim().is_empty();
     let mut px = proxy::ProxyArgs::new(dry, &h.real_rt);
     px.portal_interface_dirs = portal_interface_dirs();
+    // [+] the same `options.spawn` the instance record carries
+    // (sub::app_record), so the proxy and flatnix-spawn agree
+    let portal_access = proxy::PortalAccess::of_profile(&profile);
     // [+] cli mode: no session bus unless granted (C2)
     if session_bus {
-        // [+] the same `options.spawn` the instance record carries
-        // (sub::app_record), so the proxy and flatnix-spawn agree
-        let portal_access = proxy::PortalAccess::of_profile(&profile);
         crate::debug(&format!(
             "DynamicLauncher portal: {}",
             if portal_access.dynamic_launcher {
@@ -2228,9 +2236,12 @@ fn prepare_full(
             &ctx,
             &app_id,
             portal_access,
-            log_bus("session"),
+            log_bus("session") || notify_dbus,
         )?;
     }
+    // no other bus gets --log here (see above), so every line of the log
+    // is the session bus's; no --log: the bus is not filtered
+    let notify_dbus = notify_dbus && px.args.iter().any(|a| a == "--log");
     proxy::add_system_dbus_args(&mut bw, &mut px, sockets, &ctx, log_bus("system"))?;
     if opts_p.a11y_bus && !is_cli {
         let addr = portal::a11y_address(&mut session);
@@ -2262,12 +2273,32 @@ fn prepare_full(
             let write = bw.take_sync_write().ok_or_else(|| Error::setup("no sync pipe"))?;
             let _ = sync;
             let read = bw.sync_read_fd().ok_or_else(|| Error::setup("no sync pipe"))?;
-            match proxy::start(pw, &bwrap_path, &profile.tools.xdg_dbus_proxy, &px, write, read) {
+            let (log_read, log_write) = if notify_dbus {
+                let (r, w) = notify::log_pipe()?;
+                (Some(r), Some(w))
+            } else {
+                (None, None)
+            };
+            match proxy::start(
+                pw,
+                &bwrap_path,
+                &profile.tools.xdg_dbus_proxy,
+                &px,
+                write,
+                read,
+                log_write,
+            ) {
                 Ok(pidfd) => {
                     bus_proxy = pidfd.map(|pidfd| {
                         Box::new(proxy::Watch {
                             pidfd,
                             sockets: px.created.clone(),
+                            // without a watch the read end closes here: the
+                            // proxy's log writes then fail, and nothing waits
+                            log: log_read.map(|r| {
+                                crate::debug("notifyBlocked: reading the session bus proxy's log");
+                                notify::LogWatch::new(r, &app_id, portal_access, notify::Desktop::default())
+                            }),
                         })
                     })
                 }
@@ -3364,6 +3395,26 @@ fn host_qt(h: &Host, mut sel: qttheme::Selection, closure: &BTreeSet<String>) ->
     }
 }
 
+/// [+] The sandbox path of the app's `$XDG_CONFIG_HOME`
+/// (`~/.var/app/<appId>/config`) that host theming mounts below: its
+/// realpath on the host, as Flatpak's binds resolve it. An ephemeral run's
+/// data directory is not the host's `~/.var/app/<appId>`, which must not
+/// be looked at (it may not exist, or be a link to anywhere): its
+/// destination already has the host's links of the parents resolved
+/// (`ephemeral::sandbox_dest`), and the fresh backing directory holds no
+/// link, so `config` is taken as it is.
+fn host_config_base(
+    app_id_dir: &str,
+    eph: Option<&ephemeral::Dir>,
+    realpath: &dyn Fn(&str) -> Option<String>,
+) -> String {
+    if let Some(e) = eph {
+        return format!("{}/config", e.dest);
+    }
+    let config = format!("{}/config", app_id_dir);
+    realpath(&config).unwrap_or(config)
+}
+
 /// [+] Host theming: the host's `$XDG_CONFIG_HOME/{gtk-3.0,gtk-4.0}` and
 /// the directories `$XDG_CONFIG_HOME/<key>` of the selected Qt plugins'
 /// keys (`qttheme::key_named_entries`) shown read-only at the app's
@@ -3375,7 +3426,7 @@ fn host_qt(h: &Host, mut sel: qttheme::Selection, closure: &BTreeSet<String>) ->
 fn plan_host_config(
     h: &Host,
     ctx: &Context,
-    app_id_dir: &str,
+    base: &str,
     keys: &BTreeSet<String>,
     data_dirs: &[String],
 ) -> (Vec<ConfigMount>, BTreeSet<String>) {
@@ -3389,8 +3440,6 @@ fn plan_host_config(
         .iter()
         .map(|(f, m)| (f.clone(), *m != FsMode::None))
         .collect();
-    let config = format!("{}/config", app_id_dir);
-    let base = util::realpath(&config).unwrap_or(config);
     let mut mounts = Vec::new();
     let mut store_roots = BTreeSet::new();
     let store_policy = LinkPolicy::new(Vec::new());
@@ -4291,6 +4340,29 @@ fn export_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Host theming's base in an ephemeral run is the launch's own
+    /// `config`, never the realpath of the host's `~/.var/app/<id>/config`.
+    #[test]
+    fn host_config_base_of_an_ephemeral_run_is_not_resolved() {
+        let rp =
+            |p: &str| -> Option<String> { (p == "/home/u/.var/app/a.b/config").then(|| "/home/u/elsewhere".into()) };
+        assert_eq!(host_config_base("/home/u/.var/app/a.b", None, &rp), "/home/u/elsewhere");
+        let e = ephemeral::Dir {
+            dest: "/var/home/u/.var/app/a.b".into(),
+            backing: "/run/user/1/.flatpak/1-private/app-data".into(),
+            app_id_dir: "/home/u/.var/app/a.b".into(),
+        };
+        assert_eq!(
+            host_config_base("/home/u/.var/app/a.b", Some(&e), &rp),
+            "/var/home/u/.var/app/a.b/config"
+        );
+        let none = |_: &str| -> Option<String> { None };
+        assert_eq!(
+            host_config_base("/home/u/.var/app/a.b", None, &none),
+            "/home/u/.var/app/a.b/config"
+        );
+    }
 
     /// `options.ioUring = "deny"` (docs/security-tradeoffs.md 1.5): the
     /// stacked filter's path, and the argv: Flatpak's filter alone through

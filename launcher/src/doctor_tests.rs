@@ -577,10 +577,14 @@ fn database_from_report_without_manifest() {
 
 // --- Spawn
 
-fn spawn_report(available: bool, status: &str) -> Vec<(String, String)> {
+fn spawn_report(available: bool, status: &str, yielded: Option<bool>) -> Vec<(String, String)> {
+    let mut s = serde_json::json!({"available": available, "status": status, "defaultAccess": "none"});
+    if let Some(y) = yielded {
+        s["yielded"] = serde_json::json!(y);
+    }
     vec![(
         "/etc/flatnix/report.json".into(),
-        serde_json::json!({"spawn": {"available": available, "status": status, "defaultAccess": "none"}}).to_string(),
+        serde_json::json!({ "spawn": s }).to_string(),
     )]
 }
 
@@ -588,13 +592,32 @@ fn spawn_report(available: bool, status: &str) -> Vec<(String, String)> {
 fn spawn_states() {
     let mut f = Fake::default();
     assert_eq!(spawn(&f).status, Status::Skip);
-    f.reports = spawn_report(true, "on (flatnix-flatpak-portal.service)");
+    f.reports = spawn_report(true, "on (flatnix-flatpak-portal.service)", Some(false));
     assert_eq!(spawn(&f).status, Status::Pass);
-    f.reports = spawn_report(false, "off (Flatpak enabled, see warning)");
+    f.reports = spawn_report(false, "off (Flatpak enabled, see warning)", Some(true));
     let i = spawn(&f);
     assert_eq!(i.status, Status::Warn);
     assert!(has_fix(&i, "interceptFlatpakPortal = true"));
-    f.reports = spawn_report(false, "off (security.flatnix.spawn.enable = false)");
+    f.reports = spawn_report(false, "off (security.flatnix.spawn.enable = false)", Some(false));
+    assert_eq!(spawn(&f).status, Status::Pass);
+}
+
+/// The warning follows the report's structured `spawn.yielded` field
+/// (modules/nixos.nix), not the wording of the status line: a reworded
+/// status still warns, and a status that happens to contain the old text
+/// without the field does not.
+#[test]
+fn spawn_yielded_is_read_from_the_field() {
+    let mut f = Fake::default();
+    f.reports = spawn_report(false, "off (given way to the system Flatpak)", Some(true));
+    assert_eq!(spawn(&f).status, Status::Warn);
+    f.reports = spawn_report(false, "off (Flatpak enabled, see warning)", Some(false));
+    assert_eq!(spawn(&f).status, Status::Pass);
+    // a report without the field (written before it existed) is not guessed at
+    f.reports = spawn_report(false, "off (Flatpak enabled, see warning)", None);
+    assert_eq!(spawn(&f).status, Status::Pass);
+    // Spawn on never warns, whatever the field says
+    f.reports = spawn_report(true, "on", Some(true));
     assert_eq!(spawn(&f).status, Status::Pass);
 }
 

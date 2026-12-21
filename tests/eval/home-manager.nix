@@ -95,6 +95,10 @@ let
       "error"
     ]
     [
+      [ "strictness" ]
+      "narrowed"
+    ]
+    [
       [ "databaseMaxAgeDays" ]
       30
     ]
@@ -171,6 +175,10 @@ let
     [
       [ "hostTheming" ]
       false
+    ]
+    [
+      [ "notifyBlocked" ]
+      true
     ]
     [
       [ "hostClosureFallback" ]

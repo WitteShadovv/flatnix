@@ -503,7 +503,8 @@ subcommand, and Flatpak-directory compatibility.
 
 ## 6. Further ideas (batch 2)
 
-This section collects design notes for features that are not implemented.
+This section collects design notes for features that are not implemented,
+and (6.17) the follow-ups of the first batch.
 None changes a default as proposed: each is opt-in, or only adds
 information to the report or a separate command. Options that would
 change a default later are listed as decisions. The established defaults stay as
@@ -533,6 +534,38 @@ engine.
 
 ### 6.1 Narrowing Flathub's broad grants (`strictness = "narrowed"`)
 
+- **Status.** Built, opt-in, with grant rules only
+  ([security-tradeoffs.md 4.14](security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed),
+  [Narrowing by rule](configuration.md#narrowing-by-rule-strictness--narrowed)).
+  `security.flatnix.strictness` and `apps.<name>.strictness` take
+  `"flathub"` (the default) and `"narrowed"`. `lib/data/narrowing.json`
+  narrows `home`, `host` and `host-root` to `xdg-documents` and
+  `xdg-download` in the grant's own mode, plus the FileChooser portal, and
+  names `host-os` and the `xdg-config`, `xdg-data` and `~/.local` family
+  as kept, each with its reason. The signal is the FileChooser portal's
+  interface name in the app's programs or the libraries and plugins they
+  load (`ExecScanner.file_chooser_portal`, the search the X11 policy uses).
+  The table holds no per-app exceptions. User and acknowledged grants are
+  never narrowed, a replacement never lowers a grant the entry already
+  has, `broadGrantsCheck` treats a narrowed grant as resolved, and the
+  report says `NOTE: narrowed: <grant> -> <replacement>, FileChooser
+  portal` or `NOTE: not narrowed: <grant> (<reason>)`. Tests: the
+  `Narrowing` and `FileChooserPortalDetection` unit tests, `lib-tests`
+  `narrowing` (GNOME Text Editor, GTK 4 as the evidence), `eval-narrowing`
+  (the default leaves every spec unchanged). The app matrix runs with the
+  rules through `scripts/app-matrix --strictness narrowed`
+  (`appMatrixNarrowed`); CI does not run that mode.
+- **What remains.** The signal misses apps that load their toolkit only
+  through GObject introspection (Python and JavaScript GTK apps keep their
+  grant; following the typelibs they load would find it). A full matrix
+  run under `"narrowed"` compared with the
+  default run, whose result decides whether the rules stay as they are
+  and whether rules for `host-os` and the `xdg-config` family are worth
+  having; a VM test in which a narrowed app opens a file through the
+  FileChooser portal (it depends on the portal end-to-end tests in
+  `TODO.md`); whether `"narrowed"` becomes a default later. The design
+  notes below are the original proposal; where they differ, the status
+  above is what was built.
 - **Problem.** About a quarter of the apps in the Flathub database have a
   broad filesystem grant: `home`, `host`, `host-os`, `host-root`, or the
   whole `xdg-config`, `xdg-data` or `~/.local`
@@ -662,6 +695,40 @@ engine.
 
 ### 6.3 Desktop notifications for blocked actions
 
+- **Status.** Built for D-Bus names, off by default:
+  `security.flatnix.notifyBlocked` and `apps.<name>.notifyBlocked`
+  (profile `options.notifyBlocked`;
+  [configuration.md](configuration.md#notifications-for-refused-d-bus-names),
+  `launcher/src/run/notify.rs`). With it, the session bus proxy runs with
+  `--log` into a pipe the launcher polls while it supervises the sandbox.
+  A refused `RequestName` (or another bus method with a name argument)
+  gives `--own-name` or `--talk-name`, a call hidden from a name the app
+  cannot see gives `--talk-name`; a call the call filter denied on a
+  visible name gives nothing, since no single grant allows it. The
+  notification shows the whole `apps."<appId>".permissions` line; it has
+  no action and never writes anything (the decision below). Host-escape
+  names, portal names withheld by `dynamicLauncher` and `spawn`, and
+  requests to own any portal name get an explanation without a line. Names are checked as D-Bus bus names before
+  use, escaped and shortened. Once per name and kind, at most five per
+  launch and at most one every five seconds. One wake of the supervisor
+  reads a bounded amount of the log, so a chatty app cannot delay its
+  signals. The proxy keeps SIGPIPE
+  ignored and the pipe is non-blocking, so a launcher that is gone or
+  slow costs log lines, never the app's bus. While `FLATNIX_LOG_DBUS` is
+  set the log goes to stdout as before and nothing is sent, since the log
+  does not name the bus of a line. The trade-off is a row in section 9.
+  Tests: `run::notify` unit tests, a proxy-start test of the log pipe, and
+  `vm-dbus-names` with a notification daemon stub.
+  Remaining: Spawn calls refused under `spawn = "none"` (they are seen by
+  `flatnix-spawn`, a separate process, not by the launcher); launches
+  refused by policy (the launcher exits before any app runs, so a
+  notification there would also need its own opt-in path); the system and
+  accessibility buses (they need a proxy log per bus); a per-session
+  rather than per-launch limit; offering a runtime override; a curated
+  table of host-service names (`org.freedesktop.Notifications`,
+  `org.freedesktop.secrets` and the like) whose `--own-name` line should
+  be replaced by an explanation, as the portal names are (documented as a
+  residual risk for now); a fuzz target for the log parser.
 - **Problem.** A blocked action fails silently or with an error inside
   the app. The user has to know to look at the report or run the app from
   a terminal.
@@ -689,7 +756,9 @@ engine.
   belongs in section 9.
 - **Decisions.** Whether a notification may offer to write a runtime
   override (only with `runtimeOverrides` on), or only show the Nix line;
-  which blocks are worth a notification at all.
+  which blocks are worth a notification at all. Taken for now: only the
+  Nix line, never an override or an action button; only refusals that
+  map to exactly one grant.
 - **Tests.** Unit tests for the message builder (escaping, length limits,
   no line for host-escape names, rate limit); a VM test with a
   notification daemon stub that records one notification for a refused
@@ -904,6 +973,25 @@ engine.
 
 ### 6.9 Provenance in the report
 
+- **Status.** Built. The report line of every app shows
+  `provenance=source`, `binary` or `unknown`; a binary app that keeps a
+  broad Flathub grant or a `host`/`host-root` grant from any layer gets
+  `NOTE: binary app (<types>) with broad grants: ...`. `report.json` has
+  `provenance` and `sourceProvenance` per group; the profile
+  (`match.sourceProvenance`) and the permissions manifest record the
+  values only when the package sets them, so other profiles and
+  permissions-manifest entries are unchanged. Only the four
+  `lib.sourceTypes` names are kept: any other value, which the package
+  controls, counts as `unknown` and is never shown as text.
+  `flatnix-permissions-diff` shows a recorded change as an other change,
+  never a widening; it ignores the field when the baseline lacks it and
+  shows `-> (unset)` when a package drops it. There is no build check,
+  and `unknown` is shown as it is
+  ([security-tradeoffs 4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-source-provenance-is-the-package-maintainers-claim)).
+  Not done: Flathub's `verified` and FLOSS flags in the same column; the
+  provenance of apps from another member package of an aggregate (they
+  show `unknown`); CLI sandboxes (`wrapCli`) do not record it yet; an
+  opt-in build check for binary apps with broad grants, if wanted later.
 - **Problem.** The report does not say whether an app was built from
   source or repackages a binary. A binary app with a broad grant runs code
   nobody in nixpkgs built, with wide access.
@@ -1069,8 +1157,8 @@ engine.
   - pcsc: `pcscd` with a virtual reader; the granted app lists the
     reader, an ungranted one cannot connect;
   - `per-app-dev-shm`: two instances of one app share `/dev/shm`, another
-    app and the host do not see it, and it is removed with the last
-    instance;
+    app and the host do not see it, it is kept while an instance runs,
+    and it is removed with the last instance;
   - real Xorg: a VM with an Xorg session instead of Xwayland; X11 apps,
     Xauthority filtering, and the abstract socket with and without
     Landlock;
@@ -1082,6 +1170,20 @@ engine.
 - **Decisions.** None beyond the CI time each test adds.
 - **Tests.** The point of the item.
 - **Size.** S each, M together.
+- **Status.** Built as two VM tests
+  ([`tests/vm/README.md`](../tests/vm/README.md)). `vm-host-services`
+  covers cups (a spool queue on a missing device), pcsc (vsmartcard's
+  virtual reader), `per-app-dev-shm` and the USB portal (a QEMU
+  `usb-serial` device). `vm-xorg` runs an Xorg session under lightdm and
+  checks X11 apps, the Xauthority filter and the abstract socket with and
+  without Landlock. Both run in existing CI groups (`spawn-cli` and
+  `display`). Two findings changed the design: the portal decides what it
+  enumerates from the `--usb`/`--nousb` lists alone, and `--device=usb`
+  only binds `/dev/bus/usb`, so the test checks the two separately; and
+  per-app `/dev/shm` is removed by the next launch after the last
+  instance, as in Flatpak, not when that instance exits. What remains:
+  the USB portal's device acquisition (`AcquireDevices` and its dialog),
+  real printers and card readers, and remote X11 displays.
 
 ### 6.15 Fuzzing the remaining parsers
 
@@ -1109,6 +1211,20 @@ engine.
 - **Tests.** The targets' properties, replayed over their seeds in
   `just unit-launcher`.
 - **Size.** S per target, M together.
+- **Status.** Built: the targets `x11`, `x11_tcp`, `pulse_server`,
+  `qt_plugin`, `qt_conf` and `permdiff`; property tests on seeded random
+  mutations for mkprofile's ELF and metainfo readers and the MIME
+  rewriter (`PackageReaderProperties` in
+  `lib/tests/test_mkprofile.py`); and a short run of every target in each
+  pull request that changes the launcher (8 seconds each, from the seeds
+  and the corpus the weekly run caches; not a required check). The Python
+  side uses property tests with the standard library instead of Atheris,
+  so it needs no new dependency and runs with the other unit tests.
+  `db/gvariant.py` already had mutation tests against GLib
+  (`db/tests/test_units.py`). The targets found four bugs, each fixed
+  with a regression test ([`launcher/fuzz/README.md`](../launcher/fuzz/README.md)).
+  Remaining: targets for the proxy log parser of 6.2 and the GVDB reader
+  of 6.6, which are not merged yet.
 
 ### 6.16 An outside security audit
 
@@ -1138,6 +1254,45 @@ engine.
   report is published in full.
 - **Tests.** Not applicable.
 - **Size.** L, most of it outside the project.
+
+### 6.17 Follow-ups of the first batch
+
+Small gaps left by ephemeral runs and resource limits, `flatnix doctor`,
+the `vm-electron` restart subtest and the app matrix's expected verdicts.
+
+- **Built.**
+  - Host theming in an ephemeral run mounts the host's toolkit
+    configuration over the run's own `config` directory and no longer
+    resolves the real `~/.var/app/<appId>/config` on the host
+    (`run_refusals_cli` `ephemeral_host_theming_ignores_the_real_data_directory`).
+  - The build report has a `NOTE` line for `apps.<name>.ephemeral` and
+    `apps.<name>.limits`, and `flatnix-run --show-permissions` ends with
+    `# Ephemeral:` and `# Resource limits:` comments (the output stays a
+    keyfile).
+  - `flatnix doctor` reads the report's `spawn.yielded` (the read-only
+    option `security.flatnix.spawn.yielded`, set by the NixOS module)
+    instead of matching the text of the `Spawn:` line.
+  - `vm-electron` fails when the window of the app restarted after
+    SIGKILL never appears. The wait for the killed instance's window to
+    go makes the restarted window appear reliably.
+  - The scheduled weekly app-matrix run compares with
+    `tests/apps/expected.json` too. The entries of the Epic Games
+    Launcher and Thunderbird ESR are WARN now, as the weekly run of
+    2026-12-20 showed.
+- **Default.** Unchanged. Nothing new is on: the report and
+  `--show-permissions` lines appear only for apps that set the options.
+- **Security trade-offs.** None. The theming change removes a case where
+  an ephemeral run looked at the real data directory.
+- **What remains.** ONLYOFFICE still fails in the weekly run at a later
+  step: its Qt connects only through xcb, and `wayland-preferred` gives it
+  no X11. Zoom exits before a window after two segfaults. ProtonUp-Qt
+  now gets its Flathub ID but fails at launch with status 127: its
+  `bin/protonup-qt` script cannot find `bin/.protonup-qt-wrapped`, which
+  looks like a fault in how flatnix wraps the package; not investigated
+  yet. All three are recorded with notes in `expected.json` and
+  [app-matrix-results.md](app-matrix-results.md#the-failures). PPSSPP and
+  OrcaSlicer do better than recorded; their entries are left to the
+  changes that fixed them.
 
 ## Open questions
 

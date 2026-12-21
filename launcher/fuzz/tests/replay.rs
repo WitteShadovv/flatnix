@@ -25,6 +25,12 @@ const TARGETS: &[(&str, bool)] = &[
     ("dbus_roundtrip", false),
     ("dbus_address", false),
     ("spawn_request", false),
+    ("x11", false),
+    ("x11_tcp", false),
+    ("pulse_server", false),
+    ("qt_plugin", false),
+    ("qt_conf", false),
+    ("permdiff", false),
     ("keyfile_glib", true),
     ("keyfile_write_glib", true),
     ("overrides_glib", true),
@@ -57,6 +63,12 @@ fn run(target: &str, data: &[u8]) {
                 f::spawn_request(args, &block)
             }
         }
+        "x11" => f::x11(data),
+        "x11_tcp" => f::x11_tcp(data),
+        "pulse_server" => f::pulse_server(data),
+        "qt_plugin" => f::qt_plugin(data),
+        "qt_conf" => f::qt_conf(data),
+        "permdiff" => f::permdiff(data),
         #[cfg(feature = "glib")]
         "keyfile_glib" => f::keyfile_glib(data),
         #[cfg(feature = "glib")]

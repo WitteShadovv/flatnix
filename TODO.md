@@ -36,10 +36,12 @@ are ordered by the highest priority they contain.
   This needs a KVM-capable runner or real hardware, and a byte comparison
   of the aarch64 seccomp filters ([README, Status](README.md#status);
   `.github/workflows/ci.yml`). (P1, M)
-- [ ] **Fuzz target for the shim's `gshell.rs`**: the `g_shell_parse_argv`
-  port that decides whether a line is a portal entry's line
-  ([architecture.md §6.15](docs/architecture.md#615-the-flatpak-shim-launchersrcshimrs-modulesflatpak-shimnix)).
-  (P2, S)
+- [ ] **Fuzz targets for the parsers still to come**: the proxy log parser
+  of the audit mode and the GVDB reader of the dconf binds, once they
+  exist; the other parsers have targets, and `gshell.rs` is covered by
+  `gshell_glib`
+  ([roadmap-v2.md §6.15](docs/roadmap-v2.md#615-fuzzing-the-remaining-parsers);
+  [`launcher/fuzz/README.md`](launcher/fuzz/README.md)). (P3, S)
 - [ ] **Real-hardware GPU tests**: Intel, AMD, NVIDIA, Mali and `/dev/kfd`.
   Only Mesa software rendering is tested
   ([`tests/vm/README.md`, Not covered](tests/vm/README.md#not-covered)).

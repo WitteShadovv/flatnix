@@ -1059,6 +1059,24 @@ let
             docs/security-tradeoffs.md.
           '';
         };
+        strictness = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "flathub"
+              "narrowed"
+            ]
+          );
+          default = null;
+          example = "narrowed";
+          description = ''
+            This app's `security.flatnix.strictness`; `null` (the default)
+            uses the global option. `"narrowed"` replaces the app's broad
+            Flathub filesystem grants by narrow ones (see the global
+            option); `"flathub"` keeps them for this app when the global
+            option narrows. The package-name entry wins over the app-ID one.
+            See docs/security-tradeoffs.md 4.14.
+          '';
+        };
         allowUserNamespaces = mkOption {
           type = types.bool;
           default = false;
@@ -1122,6 +1140,15 @@ let
             socket and are not withheld. The report marks the app with a
             `CHECK`. See docs/apps.md, "Firefox-based browsers", for the
             evidence, a decision table and how to read the `CHECK`.
+          '';
+        };
+        notifyBlocked = mkOption {
+          type = types.nullOr types.bool;
+          default = null;
+          example = true;
+          description = ''
+            Override `security.flatnix.notifyBlocked` for this app (`null` =
+            the global setting).
           '';
         };
         ephemeral = mkOption {
@@ -1504,6 +1531,46 @@ in
       // dflt [ "broadGrantsCheck" ] "off" null
     );
 
+    strictness = mkOption (
+      {
+        type = types.enum [
+          "flathub"
+          "narrowed"
+        ];
+        description = ''
+          `"flathub"` (the default) applies the broad filesystem grants of
+          an app's Flathub entry as Flatpak does. `"narrowed"` (opt-in)
+          replaces each of them by the narrow grants that the curated table
+          `lib/data/narrowing.json` gives for that grant, when the app can
+          use the FileChooser portal: `home`, `host` and `host-root` become
+          `xdg-documents` and `xdg-download` in the grant's own mode, and
+          the app opens every other file through the file chooser and the
+          document portal. The rules are keyed by grant, never by app; the
+          other broad grants (`host-os`, the whole `xdg-config`,
+          `xdg-data`, `~/.local`) have no rule yet and are kept. The signal
+          is generic: a program of the app, or a library or plugin it
+          loads, carries the portal's client code (GTK, Qt's portal
+          platform theme, Chromium, Electron). A grant your
+          `apps.<name>.permissions` add, or that an
+          `apps.<name>.acknowledgedBroadGrants` lists, is never narrowed,
+          and `broadGrantsCheck` treats a narrowed grant as resolved; a
+          grant whose key your `apps.<name>.permissions` grant again or
+          revoke is left to them, with no directories added.
+          Narrowing only removes access. It protects little for an app that
+          also keeps a writable `xdg-config` or `~/.config`, which can point
+          `xdg-documents` and `xdg-download` elsewhere through
+          `user-dirs.dirs`. The cost is breakage for apps
+          that open files by path on their own (photo and music libraries,
+          folders opened by path, recent-file lists). The report marks each
+          narrowed grant with `NOTE: narrowed`, and each broad grant it kept
+          with `NOTE: not narrowed` and the reason. Per app:
+          `apps.<name>.strictness`.
+          See docs/security-tradeoffs.md 4.14.
+        '';
+      }
+      // dflt [ "strictness" ] "flathub" null
+    );
+
     databaseMaxAgeDays = mkOption (
       {
         type = types.nullOr types.ints.positive;
@@ -1872,6 +1939,28 @@ in
       // dflt [ "runtimeOverrides" ] false null
     );
 
+    notifyBlocked = mkOption (
+      {
+        type = types.bool;
+        example = true;
+        description = ''
+          Send a desktop notification when the session bus proxy refuses an
+          app a D-Bus name: a call to a name it may not see, or a request to
+          own a name it may not own. The notification names the app and the
+          name and shows the line of Nix configuration that would grant it;
+          flatnix never adds that line for you. Names that run code or inject
+          input on the host (docs/security-tradeoffs.md 4.3) and portal names
+          that the `dynamicLauncher` and `spawn` settings withhold get an
+          explanation instead of a line. Each name is notified once per
+          launch, at most five times per launch and not more often than
+          every five seconds. Off while `FLATNIX_LOG_DBUS` is set. Per app:
+          `apps.<name>.notifyBlocked`. See docs/configuration.md,
+          "Notifications for refused D-Bus names".
+        '';
+      }
+      // dflt [ "notifyBlocked" ] false null
+    );
+
     flatpakShim.enable = mkOption (
       {
         type = types.nullOr types.bool;
@@ -2059,6 +2148,17 @@ in
                 activation turns Spawn off (with a warning) if it finds a
                 host portal.''
           }
+        '';
+      };
+      yielded = mkOption {
+        type = types.bool;
+        readOnly = true;
+        description = ''
+          Read-only: whether Spawn is off because the NixOS module gave way
+          to `services.flatpak` (neither `interceptFlatpakPortal` nor an
+          explicit `spawn.enable` set; "Mode A next to a system Flatpak" in
+          docs/spawn.md). The report carries it as `spawn.yielded`, which
+          `flatnix doctor` reads; `status` is the same for people.
         '';
       };
       status = mkOption {

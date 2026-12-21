@@ -428,6 +428,13 @@ def parse_filesystem(filesystem_and_mode, negated, strict=False):
             raise ContextError(
                 "--filesystem=/ is not available, use --filesystem=host for a similar result"
             )
+        # [+] "host-reset/" only becomes the reset marker here, after the
+        # token check in _parse_filesystem_flags: the same rule applies
+        # (Flatpak grants nothing for it; taken as it was, it would be host)
+        if fs == "host-reset" and not negated:
+            raise ContextError(
+                'Filesystem token "host-reset" is only applicable for --nofilesystem'
+            )
     if (
         fs in SPECIAL_FILESYSTEMS
         or _is_xdg_user_dir_string(fs)
@@ -581,7 +588,9 @@ class Context:
 
     def take_filesystem(self, fs, mode):
         if fs == "host-reset":
-            assert mode == MODE_NONE
+            # Flatpak: g_return_if_fail (mode == FLATPAK_FILESYSTEM_MODE_NONE)
+            if mode != MODE_NONE:
+                return
             self.filesystems.pop("host", None)
             self.filesystems["host"] = mode
         self.filesystems.pop(fs, None)

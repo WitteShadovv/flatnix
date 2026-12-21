@@ -47,13 +47,13 @@ Summary: sandboxed 13 (11 need a look), not sandboxed 24, skipped 79 (no GUI ent
 
 === Need a look ===
 gimp-3.2.8                               wrapped
-    org.gimp.GIMP                            method=metainfo    source=flathub
+    org.gimp.GIMP                            method=metainfo    source=flathub provenance=unknown
         CHECK: host-escape grants not applied: org.gnome.Shell.Screenshot=talk
           org.kde.kwin.Screenshot=talk; grant them with apps.<name>.permissions if intended
         CHECK: not meaningfully sandboxed: host reaches the raw session bus and the compositor,
           PipeWire and PulseAudio sockets in your runtime directory, even read-only; ...
 nixos-help                               wrapped
-    org.flatnix.nixos-help                   method=synthesized source=strict
+    org.flatnix.nixos-help                   method=synthesized source=strict provenance=unknown
         CHECK: unknown app sandboxed with the strict profile (no network, no bus names, no host
           files): grant permissions with apps.nixos-help.permissions or exclude it
 
@@ -469,11 +469,12 @@ Flathub apps in a VM ([latest results](docs/app-matrix-results.md)).
   names the 32-bit programs it finds in a package without the grant, but
   not 32-bit code that a launcher downloads at run time
   ([security-tradeoffs.md 1.3](docs/security-tradeoffs/01-kernel-surface.md#13-seccomp-the-multiarch-filter-and-i386)).
-- Some paths are not exercised in tests and may differ from Flatpak: pcsc,
-  cups, `per-app-dev-shm`, a real Xorg server, PulseAudio itself (the
-  tests use pipewire-pulse), real GPUs, systemd scope naming and aarch64
-  hardware. [`tests/vm/README.md`](tests/vm/README.md) lists what the VM
-  tests cover and what they do not.
+- Some paths are not exercised in tests and may differ from Flatpak:
+  PulseAudio itself (the tests use pipewire-pulse), real GPUs, real
+  printers and card readers (the tests use a spool queue and a virtual
+  reader), device acquisition through the USB portal, systemd scope
+  naming and aarch64 hardware. [`tests/vm/README.md`](tests/vm/README.md)
+  lists what the VM tests cover and what they do not.
 
 ## Documentation
 

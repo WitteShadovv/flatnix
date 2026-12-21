@@ -56,7 +56,7 @@ WARN  Wayland security context: the compositor has no wp_security_context_manage
 | `PipeWire socket`, `PulseAudio socket` | `$XDG_RUNTIME_DIR/pipewire-0` (or `$PIPEWIRE_REMOTE`) and `$XDG_RUNTIME_DIR/pulse/native` (or a `unix:` `$PULSE_SERVER`) are sockets. | `WARN`: no screen casting or camera through the portals, or no sound. |
 | `X server on TCP` | A listener on ports 6000 to 6063 in `/proc/net/tcp` and `tcp6`. | `WARN`: every app with the network can reach that X server, whatever its `x11` policy ([X11 over TCP](apps.md#x11-over-tcp)). |
 | `Flathub database` | The generation date of the database in the installed permission manifests (`/etc/flatnix/permissions.json`, the Home Manager generation's `flatnix-permissions.json`), else in the report. | `WARN`: older than `databaseMaxAgeDays` as the installed report records it, or 90 days (its default) without a report. `PASS` with no limit when it is `null`; `SKIP` for a custom database without a generation date ([Database age](updates.md#1-database-age)). |
-| `Spawn portal` | The `Spawn:` status of the installed report. | `WARN`: `services.flatpak.enable` is on next to flatnix and nothing was chosen, so Spawn is off for flatnix apps ([Next to a real Flatpak](configuration.md#next-to-a-real-flatpak)). Spawn turned off with `spawn.enable = false` passes. |
+| `Spawn portal` | The `spawn` field of the installed report (`yielded`: flatnix gave way to Flatpak). | `WARN`: `services.flatpak.enable` is on next to flatnix and nothing was chosen, so Spawn is off for flatnix apps ([Next to a real Flatpak](configuration.md#next-to-a-real-flatpak)). Spawn turned off with `spawn.enable = false` passes. |
 | `unsandboxed copies` | The same as `flatnix check`. | `FAIL`: an unsandboxed copy of a sandboxed app or cli tool comes first on `PATH`, in `XDG_DATA_DIRS` or among the session D-Bus services, for example from `nix profile install`. `flatnix check` lists every copy. |
 
 `SKIP` means the item does not apply here: no Wayland session, or no
@@ -88,7 +88,7 @@ Common symptoms and the grant that usually fixes them:
 | The app has no network, no sound and no host files, and the report says `CHECK: unknown app sandboxed with the strict profile` | flatnix did not find its Flathub entry. Set `apps.<name>.appId` to its Flathub ID if it has one, or grant what it needs with `apps.<name>.permissions`. |
 | No network | `--share=network` |
 | No sound | `--socket=pulseaudio` |
-| No tray icon, or a missing D-Bus service | Find the name with `FLATNIX_LOG_DBUS=session <app>`, then `--talk-name=<name>`. |
+| No tray icon, or a missing D-Bus service | Find the name with `FLATNIX_LOG_DBUS=session <app>`, then `--talk-name=<name>`. For an app you start from a menu, `apps.<name>.notifyBlocked = true` shows the refused name and the line to add as a desktop notification ([configuration.md](configuration.md#notifications-for-refused-d-bus-names)). |
 | Cannot save to `~/Downloads` | `--filesystem=xdg-download` |
 | `warning: a Wayland compositor is running (wayland-1) but WAYLAND_DISPLAY is not set in this launch environment, so the app gets X11 instead of Wayland` | The app was started from an environment (often the D-Bus or systemd activation environment) without the session's `WAYLAND_DISPLAY`. Run `systemctl --user import-environment WAYLAND_DISPLAY` and `dbus-update-activation-environment --systemd WAYLAND_DISPLAY` from the compositor's start-up. On an X11 session started with `startx` while a second Wayland compositor runs, set `XDG_SESSION_TYPE=x11` in that session instead ([trade-off 2.1](security-tradeoffs/02-display.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence)). |
 | `warning: allowUserNamespaces: the compositor has no Wayland security context; ...` | The app has `allowUserNamespaces` and runs on the raw Wayland socket. Use a compositor with `wp_security_context_v1`, set `wayland.securityContext = "require"` if every session you use supports it, or accept the risk ([trade-off 1.1](security-tradeoffs/01-kernel-surface.md#11-appsnameallowusernamespaces)). |
@@ -373,25 +373,27 @@ Legend:
     method=synthesized  no Flathub entry, alias or override matched: the app ID is made up
                         from the package name (own-id: the package's own ID, not on Flathub)
     source=strict       the strict profile: no network, no bus names, no host files
+    provenance=binary   meta.sourceProvenance: the package repackages binaries (source:
+                        built from source; unknown: not set); not verified
     CHECK        worth a decision (grant, exclude or override); NOTE: worth knowing
 
 === Need a look ===
 (packages with CHECK or NOTE lines, unsandboxed desktop components, and errors)
 gimp-3.0.4                               wrapped
-    org.gimp.GIMP                            method=alias       source=flathub
+    org.gimp.GIMP                            method=alias       source=flathub provenance=unknown
         CHECK: not meaningfully sandboxed: host reaches the raw session bus and the compositor,
           PipeWire and PulseAudio sockets in your runtime directory, even read-only; replace it with
           the directories the app needs: remove it from apps.<name>.permissions if you added it
           there, else add --nofilesystem=host there, and --filesystem=<dir>; see
           docs/security-tradeoffs.md 6.2
 swayimg-4.5                              wrapped
-    org.flatnix.swayimg                      method=synthesized source=strict
+    org.flatnix.swayimg                      method=synthesized source=strict provenance=unknown
         CHECK: unknown app sandboxed with the strict profile (no network, no bus names, no host
           files): grant permissions with apps.swayimg.permissions or exclude it
 
 === Sandboxed ===
 gnome-calculator-49.1                    wrapped
-    org.gnome.Calculator                     method=desktop-id  source=flathub
+    org.gnome.Calculator                     method=desktop-id  source=flathub provenance=unknown
 
 === Not sandboxed ===
 foot-1.24.0                              not-wrapped  builtin-exclude
@@ -501,6 +503,8 @@ list every line, grouped by topic, with what to do.
 | `CHECK: not meaningfully sandboxed: <grant> reaches the raw session bus and the compositor, PipeWire and PulseAudio sockets in your runtime directory, even read-only` | The app keeps a `host` or `host-root` grant, in any mode, from Flathub or from your configuration. It binds the host's `/` with your runtime directory at `/run/host/root` ([security-tradeoffs.md 6.2](security-tradeoffs/06-host-exposure.md#62-filesystemshost-and-host-root)). | Replace it with the directories the app needs. Remove a grant you added; revoke Flathub's: `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ]`. `host:ro` is no safer. |
 | `NOTE: write access to your home (<grants>): can run code outside the sandbox (as under Flatpak)` | The app keeps a writable `home`, `xdg-config` or `xdg-data` grant (or `~/.config`, `~/.local`, `~/.local/share`) of its Flathub entry. It can change shell start-up files, autostart entries and user units. | Narrow it with `apps.<name>.permissions = [ "--nofilesystem=<grant>" ]` (the grant the line names) and the directories the app needs. |
 | `NOTE: broad Flathub filesystem grant: <grants>` | The app keeps another broad grant of its Flathub entry: a read-only `home`, `xdg-config` or `xdg-data`, or `host-os`. flatnix applies these as Flatpak does. | If the app does not need it, revoke each grant listed, by name (`apps.<name>.permissions = [ "--nofilesystem=home" ]` for `home`), and add back the directories it needs. See [security-tradeoffs.md 4.2](security-tradeoffs/04-identity-permissions-and-data.md#42-flathubs-broad-grants-and-warnbroadgrants). |
+| `NOTE: narrowed: <grant> -> <replacement>, FileChooser portal (...)` | With `strictness = "narrowed"`, a rule of `lib/data/narrowing.json` replaced this broad Flathub grant; the evidence names the program and the library that carry the FileChooser portal's client code. | If the app no longer finds files it opens by path, add the folders it needs with `apps.<name>.permissions`, or set `apps.<name>.strictness = "flathub"`. See [Narrowing by rule](configuration.md#narrowing-by-rule-strictness--narrowed). |
+| `NOTE: not narrowed: <grant> (<reason>)` | With `strictness = "narrowed"`, this broad grant stays: no rule covers it, the app carries no FileChooser portal client code, you acknowledged it, or your `apps.<name>.permissions` grant it again or revoke it. | Nothing, or narrow it by hand as for `NOTE: broad Flathub filesystem grant`. |
 | `CHECK: writable home grant added by security.flatnix.apps.<name>...` | A writable grant into your home directory that your configuration added. | See [Sharing data with unsandboxed programs](configuration.md#sharing-data-with-unsandboxed-programs). |
 | `CHECK: runtime-directory grant added by security.flatnix.apps.<name>...` | A grant into `$XDG_RUNTIME_DIR` that your configuration added, read-only ones included. A `host` or `host-root` grant carries it too, and gets the `not meaningfully sandboxed` line instead. | The same. |
 | `CHECK: compositor IPC socket: runs programs outside any sandbox; added by security.flatnix.apps.<name>...` | Your configuration grants Hyprland's, sway's, niri's or i3's IPC socket. Flathub's own grants of them are dropped ([security-tradeoffs.md 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)). | Keep it only for a compositor tool you trust as much as an unsandboxed one. |
@@ -578,6 +582,8 @@ explains the signals.
 | Report line | Meaning | What to do |
 |---|---|---|
 | `NOTE: io_uring denied (hardening.ioUring = deny): ...` | `hardening.ioUring` or `apps.<name>.ioUring` is `deny`, so `io_uring_setup` returns `ENOSYS` in this app. | Nothing, unless the app fails because of it; then set `apps.<name>.ioUring = "allow"` ([trade-off 1.5](security-tradeoffs/01-kernel-surface.md#15-io_uring-hardeningiouring)). |
+| `NOTE: ephemeral (apps.<name>.ephemeral): ...` | The app starts with a fresh, memory-backed `~/.var/app/<appId>` that is deleted when it exits. | Nothing; remove `ephemeral` to keep the app's data ([Ephemeral runs](configuration.md#ephemeral-runs)). |
+| `NOTE: resource limits (apps.<name>.limits): ...` | The app's systemd scope, and each of its Spawn sub-sandboxes, have these limits. | Nothing, unless the app runs out of memory or processes; then raise the limit ([Resource limits](configuration.md#resource-limits)). |
 
 ### `buildFHSEnv` packages
 
