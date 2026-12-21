@@ -1297,6 +1297,13 @@ follows.
   report is published in full.
 - **Tests.** Not applicable.
 - **Size.** L, most of it outside the project.
+- **State.** Built: [security-audit-scope.md](security-audit-scope.md)
+  collects the threat model, the scope and what is out of it, the entry
+  points of untrusted input, how to build and run the tests, the test and
+  fuzzing coverage, the known weaknesses, and how findings and the report
+  are handled. Remaining: a tagged release to audit (until then a
+  recorded commit of `main`), funding, the choice of auditor, and the
+  audit itself.
 
 ### 6.17 Follow-ups of the first batch
 

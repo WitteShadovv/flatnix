@@ -31,7 +31,8 @@ are ordered by the highest priority they contain.
 
 - [ ] **Independent human security review**: a review of the launcher, the
   wrapper builder and the module guards by someone outside the project.
-  (P1, L)
+  The scope is in
+  [`docs/security-audit-scope.md`](docs/security-audit-scope.md). (P1, L)
 - [ ] **aarch64 VM tests and hardware runs**: today aarch64 is built only.
   This needs a KVM-capable runner or real hardware, and a byte comparison
   of the aarch64 seccomp filters ([README, Status](README.md#status);
