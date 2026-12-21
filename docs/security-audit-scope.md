@@ -279,8 +279,16 @@ on this list.
   5.1](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals),
   [5.2](security-tradeoffs/05-what-stays-unsandboxed.md#52-system-components),
   [5.6](security-tradeoffs/05-what-stays-unsandboxed.md#56-package-attributes-that-skip-wrapping)).
-  A malicious package can forge them to stay unsandboxed; the report
-  flags every such package, and `extraPackagesToWrap` overrides them.
+  A malicious package can forge them to stay unsandboxed.
+  `extraPackagesToWrap` overrides the desktop-component,
+  system-component, `flatnixSkip` and wrapper-shape signals. The report
+  flags a system component only when it also has launcher entries
+  (5.2). Engine detection leaves a package unwrapped only under
+  `chromiumSandbox.browsers = "unsandboxed-app"`, the default when Spawn
+  is not available; `extraPackagesToWrap` does not override it, and
+  `chromiumSandbox.browsers = "disabled"` (or the per-app
+  `apps.<name>.chromiumSandbox`) counters it ([security-tradeoffs.md
+  3.4](security-tradeoffs/03-portals-and-process-creation.md#34-chromium-and-electron-chromiumsandbox)).
 - **The host-escape grant filter is a denylist.** It names known host-side
   mechanisms, so it cannot be complete.
 - **Best-effort hardening.** Landlock IPC scoping depends on the kernel
