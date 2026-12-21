@@ -413,6 +413,9 @@ impl Pending {
             read_log(&log, echo, &r);
             let _ = tx.send(());
         });
+        // No reader: the proxy's writes to the pipe fail with EPIPE. It
+        // keeps SIGPIPE ignored with a log pipe (proxy::start), so this
+        // costs the report, not the app's session bus.
         if let Err(e) = spawned {
             crate::warn(&format!("audit: cannot read the D-Bus proxy's log: {}", e));
         }

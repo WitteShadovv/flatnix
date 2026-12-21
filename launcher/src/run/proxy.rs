@@ -959,8 +959,8 @@ pub(crate) fn cloexec_pipe() -> Result<(OwnedFd, OwnedFd)> {
 ///
 /// [+] `log_out`: the proxy's stdout, where `--log` writes (notify.rs,
 /// `notifyBlocked`, or audit.rs, `FLATNIX_AUDIT=1`); `None` keeps the
-/// launcher's stdout. With it the proxy keeps SIGPIPE ignored, so a launcher that is gone costs the log, not
-/// the app's buses.
+/// launcher's stdout. With it the proxy keeps SIGPIPE ignored, so a
+/// launcher (or reader) that is gone costs the log, not the app's buses.
 #[allow(clippy::too_many_arguments)]
 pub fn start(
     pw: Bwrap,

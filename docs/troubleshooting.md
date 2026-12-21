@@ -112,8 +112,8 @@ names its permissions grant with `--own-name`. The D-Bus proxy refuses a
 request for any other name, exactly as under Flatpak:
 
 - `org.freedesktop.DBus.Error.ServiceUnknown` if the app may not see the
-  name. The proxy hides the name and answers as if the bus had no such
-  service.
+  name (`NameHasNoOwner` for a call that may not start a service). The
+  proxy hides the name and answers as if the bus had no such service.
 - `org.freedesktop.DBus.Error.AccessDenied` if the app may see or talk to
   the name.
 
