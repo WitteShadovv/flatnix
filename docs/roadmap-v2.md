@@ -767,6 +767,49 @@ engine.
 
 ### 6.4 Per-app network control
 
+**Status: first version built** (`apps.<name>.network`;
+[configuration.md, "Network control"](configuration.md#network-control),
+[security-tradeoffs.md 6.5](security-tradeoffs/06-host-exposure.md#65-network-control-a-private-namespace-through-pasta)).
+What exists:
+
+- `network = "no-loopback"`: with the network, a private namespace that
+  `pasta` connects (decision: `pasta`, from nixpkgs), always with
+  `--map-host-loopback none` and `-t none -u none -T none -U none`, which
+  a unit test checks as an invariant. DNS to two link-local and
+  unique-local addresses is forwarded to the host's first resolver, also
+  on the host's loopback.
+- `network = "no-lan"`: in addition, policy-routing rules (not nftables)
+  that refuse private, shared-address, link-local, unique-local and
+  multicast destinations with `EACCES`, written by a helper in the
+  namespace's owning user namespace before the app starts. Policy
+  routing needs no nftables module in the namespace and no extra tool.
+  Both modes also refuse the host's own addresses at launch (pasta would
+  deliver them over the host's loopback, past its inbound firewall).
+- bwrap waits on `--block-fd` until pasta and the rules are in place; a
+  failure, or a launcher that dies during the set-up, kills the sandbox
+  before the app runs.
+- Spawn sub-sandboxes of such an app get no network (they cannot join its
+  namespace); relaunches get their own namespace. Landlock is decided for
+  the private namespace as for an app without the host network (the
+  abstract-socket scope applies), and the TCP X display warning is not
+  given (a TCP X server on all addresses is out of reach through the
+  host's addresses known at launch, not through ones added later).
+- Tests: unit tests (pasta's arguments, the rule messages, the rules in a
+  real namespace, the option in the profile and the builder),
+  `eval-option-plumbing`, and `vm-network` (two VMs: the host's loopback
+  listener and abstract socket refused, LAN reachable or `EACCES`, an
+  internet-like address and DNS through a loopback resolver, no inbound
+  port, no pasta left after the app).
+
+What remains of the design below: `"none"` as a value (today
+`--unshare=network` in `permissions`), name allowlists with a resolver
+and nftables sets, `dnsLog`, `forward` for loopback login callbacks,
+`lan = "only"`, routing through a SOCKS proxy, Tor or WireGuard, and the
+same base for the CLI sandboxes' `network = "isolated"`. Tor and VPN
+routing would come as a documented recipe first. The original design
+follows.
+
+
 - **Problem.** An app has the host's network or none, as under Flatpak.
   With the network it shares the host's network namespace: it reaches
   services on the host's loopback, the LAN, and every abstract Unix

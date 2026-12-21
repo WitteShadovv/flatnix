@@ -391,7 +391,8 @@
           "oneOf": [{ "const": "builtin" }, { "$ref": "#/$defs/absPath" }]
         },
         "nixStore": { "description": "nix-store for hostClosures.fallback = nix-store; null disables.", "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/absPath" }] },
-        "gpgconf": { "description": "gpgconf for the gpg-agent socket; null => gpg-agent socket unavailable.", "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/absPath" }] }
+        "gpgconf": { "description": "gpgconf for the gpg-agent socket; null => gpg-agent socket unavailable.", "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/absPath" }] },
+        "pasta": { "description": "pasta (passt) that connects the private network namespace of options.network (docs/configuration.md, Network control). Present only with options.network.", "$ref": "#/$defs/storePath" }
       }
     },
     "fhs": {
@@ -453,6 +454,7 @@
             "tasksMax": { "description": "TasksMax=.", "type": "integer", "minimum": 1 }
           }
         },
+        "network": { "enum": ["no-loopback", "no-lan"], "description": "apps.<name>.network (docs/configuration.md, Network control): with the network, the app gets its own network namespace connected to the internet through tools.pasta, without the host's loopback and abstract sockets (no-loopback), and also without private, link-local and multicast destinations (no-lan). Needs tools.pasta. Absent = the host's network namespace, as in Flatpak." },
         "extraEnvPassthrough": {
           "type": "array",
           "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }
