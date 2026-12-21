@@ -42,6 +42,7 @@ behaviour described in `docs/architecture.md`, `docs/interfaces.md` and
 | [`vm-userns`](#vm-userns) | `userns.nix` | `apps.<name>.allowUserNamespaces` with Firefox |
 | [`vm-compat`](#vm-compat) | `compat.nix` | `programs.firefox` and its policies, other bubblewrap wrappers |
 | [`vm-compat-lib-disabled`, `vm-compat-lib-none`](#vm-compat-lib-disabled-vm-compat-lib-none) | `compat-lib.nix` | `flatnix.lib.wrapPackage` without the module |
+| [`vm-flatnix-run`](#vm-flatnix-run) | `imperative-run.nix` | `flatnix run` of a local flake's package |
 | [`vm-bench`](#vm-bench) | `bench.nix` | launch latency and memory against unwrapped programs (`scripts/bench`), the file chooser screenshot |
 | [`vm-home-manager-nixos`](#vm-home-manager-nixos) | `home-manager.nix` | Home Manager as a NixOS module |
 | [`vm-home-manager-standalone`](#vm-home-manager-standalone) | `home-manager.nix` | standalone Home Manager, Spawn and the shim there |
@@ -1488,6 +1489,30 @@ checks of `vm-sandbox`), and the document portal grants a document to
 exactly its app ID. The host closures come from `nix-store` (there is no
 `/etc/flatnix/host.json`), there is no Spawn portal and no `flatpak` shim,
 and only the disabled module warns about what it leaves out.
+
+### `vm-flatnix-run`
+
+File: `imperative-run.nix` (package: `imperative-app.nix`).
+
+`flatnix run` with `imperativeRun.enable` and `x11 = "deny"`. A local
+flake (the system's nixpkgs as its input) holds a package that ships a
+Flathub app's desktop ID and program name. The test user runs it through
+`flatnix run`, which evaluates the store path of `/etc/flatnix/wrap.nix` and builds the
+wrapper in the VM without network (the wrapper's inputs are in the store).
+`--print-wrapper` prints the program without running it; the manifest has
+one sandboxed group with the ID `org.flatnix.run.flatnix-vmtest-imperative`
+(synthesized, not the claimed Flathub ID), the strict context and
+`options.x11 = "deny"`. Run, the program gets its arguments after `--`,
+sees `/.flatpak-info` with that ID, the host's live instance directory has
+the same info, and the home directory's files are hidden.
+`--app-id org.gnome.Calculator` gives that ID and the Flathub entry
+(`override`, source `flathub`). Every run happens with nixpkgs overlays
+and a `config.nix` planted in the test user's `~/.config/nixpkgs`, and
+with `NIXPKGS_CONFIG` and a `nixpkgs-overlays` entry in `NIX_PATH`, each
+replacing `bubblewrap` and `xdg-dbus-proxy`: the profile still names the
+configuration's tools. The evaluation is pure: a package that throws when
+it sees an environment variable builds, and one that reads
+`~/secret.txt` fails with Nix's pure-evaluation error.
 
 ### `vm-bench`
 

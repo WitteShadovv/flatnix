@@ -2614,7 +2614,20 @@ class Plan:
             raise BuildError(
                 "{}: appId override {!r} is not a valid app ID".format(self.pkg["name"], ov_id)
             )
-        if g.key == SYNTH and ov_id is None:
+        # `flatnix run` (lib/wrapPackage.nix wrapImperative)
+        if ov_id is None and self.spec.get("imperativeRun") is True:
+            # `flatnix run` (docs/security-tradeoffs 5.7): no identity from
+            # the package's own files (Flathub match, alias, own ID), which
+            # an arbitrary flake controls; the user names one with --app-id
+            g.res = {
+                "appId": appid_mod.imperative_run_id(pname),
+                "method": "synthesized",
+                "matched": False,
+                "eolRebasedFrom": None,
+                "eolRebaseNotFollowed": None,
+                "heuristicCandidates": [],
+            }
+        elif g.key == SYNTH and ov_id is None:
             g.res = {
                 "appId": appid_mod.sanitize_pname(pname),
                 "method": "synthesized",

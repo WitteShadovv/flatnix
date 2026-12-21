@@ -9613,6 +9613,98 @@ class ReportText(unittest.TestCase):
         self.assertIn("broken-1.0                               error        cannot tell", look)
 
 
+class ImperativeRun(unittest.TestCase):
+    """docs/security-tradeoffs/05-what-stays-unsandboxed.md 5.7: `flatnix run`
+    (spec imperativeRun) takes no identity from the package's own files,
+    which an arbitrary flake controls: not a corroborated Flathub ID, not
+    its own reverse-DNS ID; the app ID is org.flatnix.run.<pname>, which no
+    installed package's synthesized ID can equal or lie above. An explicit
+    appId (`--app-id`) is an override, as apps.<name>.appId."""
+
+    LAUNCHER = "/nix/store/" + "f" * 32 + "-flatnix-run-1.0/bin/flatnix-run"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = os.path.realpath(self._tmp.name) + "/store"
+        self._old_store = W.STORE
+        W.STORE = self.store
+
+    def tearDown(self):
+        W.STORE = self._old_store
+        self._tmp.cleanup()
+
+    def pkg(self, desktop_id, prog="good"):
+        r = self.store + "/" + "a" * 32 + "-good-1.0"
+        for rel, text, mode in (
+            ("bin/" + prog, "#!/bin/sh\n", 0o755),
+            (
+                f"share/applications/{desktop_id}.desktop",
+                f"[Desktop Entry]\nType=Application\nName=Good\nExec={prog} %f\n",
+                0o644,
+            ),
+        ):
+            p = os.path.join(r, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.chmod(p, mode)
+        return r
+
+    def classify(self, root, imperative, app_id=None):
+        from flatnix_mkprofile.cli import classify_spec
+
+        spec = {
+            "package": {
+                "name": W.store_name(root),
+                "pname": "good",
+                "homepage": "https://good.example.org/",
+                "outputs": {"out": root},
+            },
+            "launcher": self.LAUNCHER,
+            "db": {
+                "permissions": os.path.join(FIXDB, "flathub-permissions.json"),
+                "desktopIndex": os.path.join(FIXDB, "desktop-id-index.json"),
+            },
+            "data": {},
+            "force": imperative,
+            "profileDefaults": {},
+        }
+        if imperative:
+            spec["imperativeRun"] = True
+        if app_id:
+            spec["appIdOverride"] = app_id
+            spec["overrides"] = {"good": {"appId": app_id}}
+        with contextlib.redirect_stderr(io.StringIO()):
+            m = classify_spec(spec)
+        self.assertEqual(m["decision"], "wrapped", m)
+        return [(g["appId"], g["method"]) for g in m["groups"] if not g.get("passthrough")]
+
+    def test_ids(self):
+        self.assertEqual(A.sanitize_pname("run"), "org.flatnix._run")
+        self.assertEqual(A.sanitize_pname("cli"), "org.flatnix._cli")
+        self.assertEqual(A.imperative_run_id("good"), "org.flatnix.run.good")
+        self.assertEqual(A.imperative_run_id("7zip+gui"), "org.flatnix.run._7zip_gui")
+        self.assertEqual(A.imperative_run_id(""), "org.flatnix.run.app")
+        self.assertEqual(A.imperative_run_id("run"), "org.flatnix.run.run")
+
+    def test_no_flathub_identity_from_the_package(self):
+        root = self.pkg("org.example.Good")
+        # the control: installed, the corroborated Flathub ID is adopted
+        self.assertEqual(self.classify(root, False), [("org.example.Good", "desktop-id")])
+        self.assertEqual(self.classify(root, True), [("org.flatnix.run.good", "synthesized")])
+
+    def test_no_own_id_from_the_package(self):
+        root = self.pkg("io.example.Mine")
+        self.assertEqual(self.classify(root, False), [("io.example.Mine", "own-id")])
+        self.assertEqual(self.classify(root, True), [("org.flatnix.run.good", "synthesized")])
+
+    def test_explicit_app_id(self):
+        root = self.pkg("io.example.Mine")
+        self.assertEqual(
+            self.classify(root, True, "org.example.Good"), [("org.example.Good", "override")]
+        )
+
+
 def _elf64_dynamic(needed=(), runpath=()):
     """A minimal little-endian ELF64 image with a PT_LOAD over the whole
     file (vaddr = offset) and a PT_DYNAMIC: DT_NEEDED for each of `needed`,
