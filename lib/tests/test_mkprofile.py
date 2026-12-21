@@ -3686,6 +3686,26 @@ class DisplayPolicyLayer(unittest.TestCase):
             self.assertNotIn("policy:x11=wayland-preferred", layers)
             self.assertIsNone(C.x11_policy_conflict(perms["context"]["sockets"], "flatpak"))
 
+    def test_fhs_x11_unknown_value_rejected(self):
+        """A spec whose fhsEnv.x11 is neither `policy` nor `declared` (one
+        written by hand, past wrapPackage.nix's own check) fails the build
+        instead of falling back to either mode; a disabled fhsEnv is not
+        checked."""
+        base = {
+            "package": {"name": "app-1.0", "outputs": {"out": "/nix/store/x-app"}},
+            "launcher": "/run/flatnix-run",
+            "db": {},
+            "data": {},
+            "shell": "/bin/sh",
+        }
+        for bad in ("always", "flatpak", "", None):
+            with self.subTest(x11=bad), self.assertRaises(W.BuildError) as cm:
+                W.Plan(dict(base, fhsEnv={"rootfs": "/nix/store/r", "x11": bad}))
+            self.assertIn("fhs.x11", str(cm.exception))
+        for ok in W.FHS_X11_MODES:
+            W.Plan(dict(base, fhsEnv={"rootfs": "/nix/store/r", "x11": ok}))
+        W.Plan(dict(base, fhsEnv={"disabled": True, "x11": "always"}))
+
     def test_fhs_x11_default_unchanged(self):
         """Without fhs.x11 (the spec has no `x11` in fhsEnv, which means
         `policy`) or with `policy`, an FHS app follows the X11 policy as

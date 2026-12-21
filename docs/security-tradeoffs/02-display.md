@@ -15,6 +15,8 @@ the fields of each entry.
   (`SDL_VIDEODRIVER=x11`, `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`,
   `ELECTRON_OZONE_PLATFORM_HINT=x11`). Every unclear case loses X11. The
   policy never adds a grant, and apps that declare only X11 keep it.
+  The opt-in `fhs.x11 = "declared"` (2.4) lets FHS apps keep their
+  declared X11 without this evidence.
 - **Why.** X11 gives an app the input and windows of every other X11
   client on the same server, including every app that runs on Xwayland.
   It can log their keystrokes, read their windows and inject input.
@@ -489,6 +491,10 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   report line); `lib-tests` (`fhs-x11-declared`, `fhs-x11-policy`,
   `fhs-x11-declared-non-fhs`, `fhs-x11-spec`: the setting is in the
   wrapper spec only when it is `"declared"`); `eval-option-plumbing` (the
-  default and the setting reaching an FHS package's spec). No VM test
-  starts an FHS app with the option; `vm-x11-policy` covers the profile's
-  `x11 = "flatpak"` at launch, which is what the option writes.
+  default and the setting reaching an FHS package's spec); `vm-x11-policy`
+  (with the option set, an FHS app that declares Wayland and X11 gets
+  `x11 = "flatpak"` in its profile, reaches X11 on a Wayland session and
+  on one without Wayland, and its report line carries the `X11 kept
+  (fhs.x11 = declared)` CHECK; an FHS app with
+  `apps.<name>.x11 = "wayland-preferred"` and a non-FHS app of the same
+  shape still lose X11 on a Wayland session).
