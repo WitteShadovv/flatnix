@@ -451,10 +451,17 @@ and its `~/.var/app` directory. `check_aliases.py` checks every entry:
   (10.6 MB, SHA-256 checked), `store-paths.xz` (6 MB), the binary cache's
   `.ls` file lists of a few dozen store paths and `aliases.nix`, which
   explains removed and renamed attributes. `--nixpkgs nixos-26.11` adds
-  the stable release, and a key found in only one of them is a warning.
+  the stable release. A key that an older release has and a newer one
+  lacks is a warning: the package was removed or renamed. A key that only
+  newer releases have is info: the package was added after the older
+  release, and there the key matches nothing. When the release names do
+  not tell which is newer, a key missing from one of them is a warning.
 - **identity**: the packages with that pname, and the packages whose
   `mainProgram` is a `byBinary` key, are the Flathub app. The evidence is a
   homepage that shares a project name with the app's homepage or ID.
+  For a `byBinary` key, the other packages whose `mainProgram` is that
+  program are listed as a collision, with the release that has them,
+  unless their file list shows that they do not install it.
   Program names do not count: `zoom`, a Z-machine interpreter, and
   `zoom-us` both install `bin/zoom`. Neither do `kde`, `gnome`, `mozilla`
   and `freedesktop` alone, which every app of that project shares. A

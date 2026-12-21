@@ -33,6 +33,7 @@ with open(os.path.join(HERE, "fixtures", "aliascheck.json"), encoding="utf-8") a
 
 REV = "c" * 40
 RELEASE = "nixos-27.05pre100.cccccccccccc"
+STABLE = "nixos-26.11.50.dddddddddddd"
 INFO = {"spec": "locked", "channel": "nixos-unstable", "release": RELEASE, "rev": REV}
 
 
@@ -184,6 +185,20 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(ca.previous_series("27.05pre"), "26.11pre")
         self.assertEqual(ca.previous_series("26.11"), "26.05")
         self.assertEqual(ca.channel_path("nixos-26.11"), "nixos/26.11")
+        ordered = [
+            "nixos-26.05.900.aaaaaaaaaaaa",
+            "nixos-26.11pre5.aaaaaaaaaaaa",
+            "nixos-26.11beta1.aaaaaaaaaaaa",
+            "nixos-26.11.3.aaaaaaaaaaaa",
+            "nixos-26.11.3221.1fbe61b5b277",
+            "nixos-27.05pre1139489.a349d4b3ce42",
+            "nixos-27.05pre1143916.23bf3288d87f",
+        ]
+        keys = [ca.release_order(r) for r in ordered]
+        self.assertEqual(keys, sorted(keys))
+        self.assertEqual(len(set(keys)), len(keys))
+        for bad in (None, "", "nixos-26.11", "nixpkgs-26.11.3.aaaaaaaaaaaa"):
+            self.assertIsNone(ca.release_order(bad), bad)
         self.assertEqual(ca.channel_path("nixos-unstable"), "nixos/unstable")
         with self.assertRaises(ca.CheckFailed):
             ca.channel_path("nixpkgs-unstable; rm")
@@ -799,6 +814,9 @@ class RunTest(Tmp):
         self.assertEqual(status[("byDesktopId", "editor.desktop")], "error")
         self.assertEqual(status[("byDesktopId", "talk.desktop")], "skip")
         self.assertEqual(status[("byBinary", "talk")], "warn")  # collision with talk-cli
+        # the release that has the colliding package
+        col = self.entry(entries, "byBinary", "talk")["checks"]["collision"]
+        self.assertTrue(col["detail"].startswith("locked: also the mainProgram of talk-cli"), col)
         talk = self.entry(entries, "byDesktopId", "talk.desktop")
         self.assertEqual(talk["checks"]["consistency"]["status"], "info")
         self.assertEqual(ca.exit_code(entries), ca.EXIT_ERROR)
@@ -812,32 +830,58 @@ class RunTest(Tmp):
         self.assertTrue(any("run once online" in m for m in logs))
         self.assertTrue(all(e["checks"]["nixpkgs"]["status"] == "skip" for e in entries))
 
-    def test_two_releases_downgrade_to_warn(self):
-        nd1 = world_nixpkgs()
-        nd2 = world_nixpkgs()
-        nd2.info = dict(INFO, spec="nixos-26.11")
+    def two_releases(self, locked_release, stable_release, viewer_in="nixos-26.11"):
+        """viewer-qt is a pname in one release only (the fixture's world
+        has none): `viewer_in` names it."""
         pk = dict(WORLD["packages"])
         pk["viewer-qt"] = dict(pk["viewer-qt"], pname="viewer-qt")
-        nd2 = world_nixpkgs(packages=pk)
-        nd2.info = dict(INFO, spec="nixos-26.11")
-        al = WORLD["aliases"]
-        fh = ca.flathub_from_db(WORLD["permissions"])
-        ident = ca.Identity(WORLD["permissions"], WORLD["index"])
+        nd1 = world_nixpkgs(packages=pk if viewer_in == "locked" else None)
+        nd1.info = dict(INFO, release=locked_release)
+        nd2 = world_nixpkgs(packages=pk if viewer_in == "nixos-26.11" else None)
+        nd2.info = dict(INFO, spec="nixos-26.11", channel="nixos-26.11", release=stable_release)
         entries = ca.run_checks(
-            {"byPname": {"viewer-qt": al["byPname"]["viewer-qt"]}},
-            fh,
+            {"byPname": {"viewer-qt": WORLD["aliases"]["byPname"]["viewer-qt"]}},
+            ca.flathub_from_db(WORLD["permissions"]),
             "db",
             WORLD["permissions"],
             WORLD["index"],
             [nd1, nd2],
             None,
             False,
-            ident,
+            ca.Identity(WORLD["permissions"], WORLD["index"]),
         )
-        checks = entries[0]["checks"]
+        return entries[0]
+
+    def test_two_releases_downgrade_to_warn(self):
+        # gone from the newer release (locked): removed or renamed
+        checks = self.two_releases(RELEASE, STABLE)["checks"]
         self.assertEqual(checks["nixpkgs:locked"]["status"], "warn")
         self.assertIn("still in nixos-26.11", checks["nixpkgs:locked"]["detail"])
+        self.assertIn("suggestion", checks["nixpkgs:locked"])
         self.assertEqual(checks["nixpkgs:nixos-26.11"]["status"], "ok")
+
+    def test_added_after_the_older_release_is_info(self):
+        # only in the newer release: added after nixos-26.11, where the key
+        # matches nothing (bruno-bin)
+        entry = self.two_releases(RELEASE, STABLE, viewer_in="locked")
+        checks = entry["checks"]
+        self.assertEqual(checks["nixpkgs:locked"]["status"], "ok")
+        self.assertEqual(checks["nixpkgs:nixos-26.11"]["status"], "info")
+        self.assertIn("only in the newer locked", checks["nixpkgs:nixos-26.11"]["detail"])
+        self.assertNotIn("suggestion", checks["nixpkgs:nixos-26.11"])
+        self.assertNotIn(entry["status"], ("warn", "error"))
+
+    def test_release_order_unknown_stays_a_warning(self):
+        # the same release twice, or a name without an order: no "newer"
+        for locked, stable in ((RELEASE, RELEASE), (RELEASE, "nixos-26.11")):
+            checks = self.two_releases(locked, stable, viewer_in="locked")["checks"]
+            self.assertEqual(checks["nixpkgs:nixos-26.11"]["status"], "warn", stable)
+            self.assertIn("still in locked", checks["nixpkgs:nixos-26.11"]["detail"])
+
+    def test_gone_from_every_release_is_an_error(self):
+        checks = self.two_releases(RELEASE, STABLE, viewer_in=None)["checks"]
+        self.assertEqual(checks["nixpkgs:locked"]["status"], "error")
+        self.assertEqual(checks["nixpkgs:nixos-26.11"]["status"], "error")
 
     def test_fix_renames(self):
         with open(self.aliases) as f:

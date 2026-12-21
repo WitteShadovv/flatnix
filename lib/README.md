@@ -56,6 +56,9 @@ only python3.
   packages behind a key are the Flathub app. The weekly database update
   pull request includes its report. See
   [Checking the alias table](../db/README.md#checking-the-alias-table).
+  A `byBinary` key is the broadest: it matches every package that
+  installs that program, forks included. It belongs in the table only
+  when no pname, desktop file or metainfo ID resolves the package.
 - `data/excludes.json`: `{ schemaVersion, excludes: { <pname>: <reason> } }`.
 - `data/nix-overrides.json`: `{ <appId>: [ finish-args ] }`, merged
   after the Flathub layer of the nixpkgs build. Its entries withhold
