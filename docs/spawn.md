@@ -1536,6 +1536,7 @@ following in place of step A's `/bin/sh` and `/usr/bin/env` shims
 | `--symlink <realInit> /init`; `container-init` → `/init` → `source /etc/profile; exec runScript` | init script in the wrapper output: `<glibc ldconfig> -f /etc/ld.so.conf -C /run/flatnix/fhs/ld.so.cache 2>/dev/null; . /etc/profile; exec <runScript> "$@"` (the 32-bit `ldconfig` when `multiArch`, as nixpkgs does). No static helper is needed: the environment is allowlisted, so no `LD_PRELOAD` can break the first dynamic exec, which is why nixpkgs uses a static `container-init` |
 | `--tmpfs /tmp` (privateTmp) | flatnix's per-app `/tmp` (Flatpak semantics) |
 | `--chdir "$(pwd)"`, `--die-with-parent`, `unshare*` options | ignored; flatnix's namespaces and cwd rules apply |
+| the bubblewrap script itself, at its store path | not in the closure; each `fhs.launcherInits` path is a `--symlink` to its launcher's init, so a wrapper that execs the launcher by its path (`wrapProgram`'s `bin/.<name>-wrapped`) runs the init |
 | X11 socket and Xauthority guessing | flatnix's X11 handling (§6.9) |
 
 `PATH`, `XDG_DATA_DIRS` and similar variables come from the root's

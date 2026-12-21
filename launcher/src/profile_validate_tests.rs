@@ -208,10 +208,10 @@ fn fhs_refusals() {
     let both = "fhs.rootfs and fhs.init must be given together";
     refused(EX1, both, &|v| fhs(v, Some(&root), None));
     refused(EX1, both, &|v| fhs(v, None, Some(&init)));
-    refused(EX1, "fhs.ldSoConf/glibcEtc need fhs.rootfs", &|v| {
+    refused(EX1, "fhs.ldSoConf/glibcEtc/launcherInits need fhs.rootfs", &|v| {
         v["fhs"]["ldSoConf"] = json!(["/lib"])
     });
-    refused(EX1, "fhs.ldSoConf/glibcEtc need fhs.rootfs", &|v| {
+    refused(EX1, "fhs.ldSoConf/glibcEtc/launcherInits need fhs.rootfs", &|v| {
         v["fhs"]["glibcEtc"] = json!([etc])
     });
     refused(EX1, "fhs.ldSoConf/glibcEtc: too many entries", &|v| {
@@ -243,6 +243,50 @@ fn fhs_refusals() {
     refused(EX1, &format!("fhs.init {:?} is not a store path", up), &|v| {
         fhs(v, Some(&root), Some(&up))
     });
+}
+
+#[test]
+fn fhs_launcher_inits_refusals() {
+    let root = H.to_string();
+    let init = format!("{}/init", H);
+    let script = "/nix/store/0000000000000000000000000000000b-app-bwrap".to_string();
+    let launch = "/nix/store/0000000000000000000000000000000c-launchers/bin/app".to_string();
+    let set = |v: &mut Value, m: Value| {
+        v["fhs"]["rootfs"] = json!(root);
+        v["fhs"]["init"] = json!(init);
+        v["fhs"]["launcherInits"] = m;
+    };
+    accepted(EX1, &|v| set(v, json!({ &script: &launch })));
+    let many: serde_json::Map<String, Value> = (0..FHS_LAUNCHER_INITS_MAX)
+        .map(|i| (format!("{}-{}", script, i), json!(launch)))
+        .collect();
+    accepted(EX1, &|v| set(v, Value::Object(many.clone())));
+    let mut more = many.clone();
+    more.insert(format!("{}-x", script), json!(launch));
+    refused(EX1, "fhs.launcherInits: too many entries", &|v| {
+        set(v, Value::Object(more.clone()))
+    });
+    refused(EX1, "fhs.ldSoConf/glibcEtc/launcherInits need fhs.rootfs", &|v| {
+        v["fhs"]["launcherInits"] = json!({ &script: &launch })
+    });
+    for (k, val) in [
+        ("/usr/bin/app".to_string(), launch.clone()),
+        (script.clone(), "/usr/bin/app".to_string()),
+        (format!("{}/..", script), launch.clone()),
+        (format!("{}/", script), launch.clone()),
+    ] {
+        refused(
+            EX1,
+            &format!("fhs.launcherInits entry {:?}: {:?} is not a store path pair", k, val),
+            &|v| set(v, json!({ &k: &val })),
+        );
+    }
+    let own = format!("{}/bin/x", script);
+    refused(
+        EX1,
+        &format!("fhs.launcherInits entry {:?} links into its own store path", own),
+        &|v| set(v, json!({ &own: format!("{}/bin/y", script) })),
+    );
 }
 
 #[test]

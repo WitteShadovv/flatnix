@@ -552,12 +552,21 @@ def check_bwrap_argv(
     the profile's `fhs` section. In FHS mode (architecture.md 6.14) the root's
     top-level entries are bound read-only at /usr, /lib*, ... and each
     fhs.glibcEtc directory gets a read-only tmpfs with the two ld.so links:
-    the only mounts onto store subpaths. `io_uring`: the profile's
+    the only mounts onto store subpaths; each fhs.launcherInits path (a
+    bubblewrap script outside the closure) is a link to its launcher's init
+    (in the closure). `io_uring`: the profile's
     options.ioUring."""
     rootfs = (fhs or {}).get("rootfs")
     glibc_etc = set((fhs or {}).get("glibcEtc") or []) if rootfs else set()
     fhs_links = {f"{g}/ld.so.conf": "/etc/ld.so.conf" for g in glibc_etc} | {
         f"{g}/ld.so.cache": "/etc/ld.so.cache" for g in glibc_etc
+    }
+    # fhs.launcherInits: the path of a bubblewrap script of the package
+    # (outside the closure) as a link to its launcher's init (in it)
+    launcher_links = {
+        script: init
+        for script, init in ((fhs or {}).get("launcherInits") or {}).items()
+        if rootfs and store_root(script) not in allowed and store_root(init) in allowed
     }
     granted = {f"devices:{d}" for d in context.get("devices", [])} | {
         f"sockets:{x}" for x in context.get("sockets", [])
@@ -761,7 +770,11 @@ def check_bwrap_argv(
             check(
                 dst != "/.flatpak-info"
                 and not under(dst, "/run/flatpak/.flatpak")
-                and (not under(dst, "/nix") or fhs_links.get(dst) == target),
+                and (
+                    not under(dst, "/nix")
+                    or fhs_links.get(dst) == target
+                    or launcher_links.get(dst) == target
+                ),
                 f"--symlink {target} {dst}",
             )
             check(
@@ -1191,6 +1204,9 @@ def check_common_sandbox(
         f"profile roots visible in /nix/store (their farms list every installed package): {shown}",
     )
     allowed = {p.split("/")[3] for p in allowed_roots}
+    # FHS mode: the paths of the package's bubblewrap scripts are links to
+    # their launchers' inits (fhs.launcherInits), never the scripts
+    allowed |= {k.split("/")[3] for k in (profile.get("fhs") or {}).get("launcherInits") or {}}
     extra_paths = sorted(set(store) - allowed)
     check(
         not extra_paths,
