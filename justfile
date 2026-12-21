@@ -135,9 +135,12 @@ hygiene:
     # relative links and their anchors, repository paths with an anchor and
     # the section numbers cited from docs/security-tradeoffs.md resolve
     # (scripts/check-md-links.py); changelog.d/ holds only well-formed
-    # fragments (scripts/changelog.py, CONTRIBUTING.md "Changelog")
+    # fragments (scripts/changelog.py, CONTRIBUTING.md "Changelog"); every
+    # copy of the project version matches VERSION (scripts/version.py,
+    # docs/releasing.md 1.1)
     python3 -I scripts/check-md-links.py || rc=1
     python3 -I scripts/changelog.py check || rc=1
+    python3 -I scripts/version.py check || rc=1
     exit $rc
 
 nix-lint:
@@ -214,6 +217,14 @@ json-lint:
 changelog *args:
     python3 -I scripts/changelog.py assemble {{ args }}
 
+# e.g. `just version 0.2.0`. Before a release: set the project version in VERSION and in every copy of it (scripts/version.py, docs/releasing.md 2).
+version new:
+    python3 -I scripts/version.py set {{ new }}
+
+# e.g. `just release-notes 0.2.0`. Print the version's section of CHANGELOG.md as its GitHub release notes, with links to the files at the tag (docs/releasing.md 2).
+release-notes version:
+    python3 -I scripts/changelog.py notes {{ version }}
+
 # Build one wrapper again and compare it with the first build (`--inputs`:
 # its flatnix inputs too; docs/releasing.md, "Reproducibility").
 reproducible *args:
@@ -244,10 +255,11 @@ flake-eval-all:
 # Unit tests that need neither a VM nor Flatpak.
 unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps unit-bench unit-vmtools unit-scripts
 
-# The link checker, the changelog fragment tool and the permissions-diff
-# GitHub Action (scripts/tests).
+# The link checker, the changelog fragment tool, the version tool and the
+# permissions-diff GitHub Action (scripts/tests).
 unit-scripts:
     python3 -I -B scripts/tests/test_doc_tools.py
+    python3 -I -B scripts/tests/test_version.py
     python3 -I -B scripts/tests/test_permissions_diff_action.py
 
 # The launcher's tests (the dry-run launches of

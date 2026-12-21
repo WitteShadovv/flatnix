@@ -32,6 +32,27 @@ flatnix uses [Semantic Versioning](https://semver.org/):
 flatnix is at version 0.1: the project is young, has one author and has
 had no outside security review. The first release is `v0.1.0`.
 
+**The components have the project's version.** The launcher
+(`flatnix-run` and the `flatnix` command), `flatnix-mkprofile`,
+`flatnix-migrate` and `flatnix-seccomp-gen` are not versioned on their
+own: each has the version of the release it ships in. The one source is
+the file [`VERSION`](../VERSION) at the top of the repository. The Nix
+packages read it. The places that cannot read it keep a copy: the
+launcher's `Cargo.toml` and the two `Cargo.lock` files that record it,
+and the `VERSION` constant of the two Python tools, which also run from
+the source tree. [`scripts/version.py`](../scripts/version.py) lists the
+copies; `just hygiene` fails when one differs from `VERSION`, and the
+flake check `eval-versions` fails when a package or `Cargo.toml` does.
+`flatnix-seccomp-gen` adds the pinned Flatpak commit it was ported from
+(`0.1.0-flatpak.7f83d9e`). Two versions are not the project's: zypak
+keeps its upstream version, and the fuzzing crate in `launcher/fuzz`,
+which is never released, stays at `0.0.0`.
+
+Between releases, `VERSION` on `development` keeps the version of the
+last release made from it, not the next one: which number the next
+release gets depends on what it contains (minor or patch, below), and
+that is decided when it is cut.
+
 **While the version is 0.x**, options and defaults may still change
 between minor releases:
 
@@ -98,7 +119,15 @@ that pinned inputs keep resolving.
 
 ## 2. Cutting a release
 
-1. **Fold the changelog** on a branch off `development`:
+1. **Set the version and fold the changelog** on a branch off
+   `development`. `just version` writes the new version to `VERSION` and
+   to every copy of it (section 1.1):
+
+   ```sh
+   just version <version>     # e.g. 0.2.0, without the v
+   ```
+
+   Then fold the changelog:
 
    ```sh
    just changelog --dry-run   # look first
@@ -118,7 +147,8 @@ that pinned inputs keep resolving.
    Move the entry, do not copy it: an option listed twice fails
    evaluation.
 3. **Open the pull request** of steps 1 and 2 into `development`, and
-   merge it once CI is green.
+   merge it once CI is green. `just hygiene` and the check
+   `eval-versions` fail if a copy of the version was missed.
 4. **Open the release pull request** from `development` into `main`. Its
    CI is the full run (section 4).
 5. **Merge it** (a merge commit, as the branch rules require), then tag
@@ -130,8 +160,20 @@ that pinned inputs keep resolving.
    git push origin v<version>
    ```
 
-6. **Publish the release** on GitHub from the tag, with the version's
-   section of `CHANGELOG.md` as its notes.
+6. **Publish the release** on GitHub from the tag. Its notes are the
+   version's section of `CHANGELOG.md`, printed by:
+
+   ```sh
+   just release-notes <version> > notes.md
+   ```
+
+   The changelog links to the documentation with paths relative to the
+   repository (`docs/configuration.md`), which do not resolve on the
+   release page. The command leaves out the section's heading and turns
+   every such link into an absolute link to the file at the tag
+   (`https://github.com/WitteShadovv/flatnix/blob/v<version>/docs/configuration.md`),
+   so that the notes point to the documentation of that release. Links
+   to other sites are left as they are.
 7. **For the first release of a new line** (a `.0` patch number, such as
    `0.2.0`), create its branch from the tag and add its row to the table
    in section 1:
@@ -182,9 +224,11 @@ branches (section 4). Only when the fix does not apply to `development`
 (the code is gone there) does it go to the release branch alone; the
 pull request says why.
 
-To release the fixes, fold the release branch's fragments with
-`just changelog` on that branch, rename the section as in section 2, and
-tag the release branch's merge commit as `v<version>`.
+To release the fixes, set the patch version with `just version` and
+fold the release branch's fragments with `just changelog` on that
+branch, rename the section as in section 2, tag the release branch's
+merge commit as `v<version>`, and publish its notes as in section 2,
+step 6.
 
 The fix's changelog fragment also stays in `development`, where the next
 release from `main` would fold it a second time. After a patch release,

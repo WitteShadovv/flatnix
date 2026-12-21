@@ -86,7 +86,7 @@ If that branch does not exist it uses `origin/main`, and
 | `seccomp/` | `unit-seccomp` |
 | `migrate/` | `unit-migrate` |
 | `tests/apps/` | `unit-apps`, `json-lint` |
-| `scripts/changelog.py`, `scripts/check-md-links.py`, `scripts/tests/` | `unit-scripts` |
+| `scripts/changelog.py`, `scripts/check-md-links.py`, `scripts/version.py`, `scripts/tests/` | `unit-scripts` |
 | `*.py`, `ruff.toml` | `py-lint` |
 | `*.c`, `*.h`, `.clang-format` | `c-lint` |
 | `*.sh`, scripts with a shell shebang | `sh-lint` |
@@ -127,6 +127,7 @@ Before pushing a change that cuts across components, run
 | `seccomp-sanitizers` | the generator under ASan and UBSan, for every filter and its error paths (weekly, `.github/workflows/fuzz.yml`) |
 | `flathub-db`, `db-units`, `db-consistency` | the Flathub database package; the parser unit tests; cross-file consistency (alias and index targets exist) |
 | `profile-schema` | the example profiles validate against `launcher/profile.schema.json` |
+| `eval-versions` | every package (the launcher, `flatnix-mkprofile`, `flatnix-migrate`, `flatnix-seccomp-gen`) and the launcher's `Cargo.toml` have the version in `VERSION` ([releasing.md 1.1](docs/releasing.md#11-version-numbers)) |
 | `mkprofile`, `lib-tests` | the wrapper builder and its test suite: real wrappers of several apps, every profile accepted by `flatnix-run --check-profile` |
 | `context-parity` | the builder's (Python) and the launcher's (Rust) ports of Flatpak's permission parser agree with each other and with `flatpak override` (in a temporary home) on every Flathub app's finish-args, `tests/fixtures/flatpak-vectors.json` and a mutated corpus, except for flatnix's documented refusals |
 | `override-precedence` | with `apps.<app ID>` and `apps.<pname>` both set, the pname-keyed value reaches the profile (`options.x11`, `options.spawn`) |
@@ -597,11 +598,12 @@ zypak/                  zypak with flatnix's patches, for Chromium and Electron 
 tests/vm/               NixOS VM tests
 tests/probe/            sandbox probe and the flatnix-vs-Flatpak comparison
 tests/flake-checks.nix  the other integration checks
-scripts/                CI and pre-push helpers (check-changed, ci-build, ci-docs-only, ci-vm-group), the link checker, the changelog fragment tool, the reproducibility check
+scripts/                CI and pre-push helpers (check-changed, ci-build, ci-docs-only, ci-vm-group), the link checker, the changelog fragment tool, the version tool, the reproducibility check
 nix/devshell.nix        the development shell (linters, formatters, test runners, git hooks)
 nix/fuzzshell.nix       the fuzzing shell (nix develop .#fuzz: cargo-fuzz, GLib)
 docs/                   design documents, the profile schema, security trade-offs (docs/security-tradeoffs/)
 changelog.d/            changelog fragments, one per pull request (CONTRIBUTING.md, "Changelog")
+VERSION                 the project version, which every component has (docs/releasing.md 1.1)
 ```
 
 ## Code and licence

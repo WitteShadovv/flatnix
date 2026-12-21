@@ -22,6 +22,7 @@
 #   tests/vm/test_benchprobe.py          unit-bench py-lint
 #   scripts/changelog.py,
 #   scripts/check-md-links.py,
+#   scripts/version.py,
 #   scripts/tests/                       unit-scripts py-lint
 #   *.py, ruff.toml, python shebangs     py-lint
 #   *.c, *.h, .clang-format              c-lint
@@ -152,7 +153,7 @@ while IFS= read -r f; do
             add sh-lint flake-eval-all
             known=1
             ;;
-        scripts/changelog.py | scripts/check-md-links.py | scripts/tests/*)
+        scripts/changelog.py | scripts/check-md-links.py | scripts/version.py | scripts/tests/*)
             add unit-scripts
             known=1
             ;;
