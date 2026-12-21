@@ -1523,9 +1523,17 @@ the `vm-electron` restart subtest and the app matrix's expected verdicts.
   every source (microphones included), see other apps' streams and, by
   declaring itself a sound manager, control them
   ([trade-off 6.7](security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket)).
+  With the socket it also gets the sound cards' nodes (`/dev/snd`), as
+  under Flatpak, through which it reaches a card past the sound server.
   The only choice today is the whole socket or none. Nothing below is
   built; these are options, not plans with a date.
-- **Design.** Three options, which could be combined:
+- **Design.** Every option has to withhold `/dev/snd` from an app on the
+  restricted level, both the bind that comes with the socket and the one
+  in `devices=all`: as long as the app can open the card's capture and
+  mixer devices, no filter in front of the sound server isolates the
+  microphone. Apps that use ALSA directly would then need the ALSA
+  plugin for PulseAudio or PipeWire. Three options, which could be
+  combined:
   1. A filtering proxy for the PulseAudio native protocol, started per
      app like xdg-dbus-proxy. The app gets the proxy's socket in place of
      the server's. The proxy forwards playback and the commands a player
@@ -1542,9 +1550,10 @@ the `vm-electron` restart subtest and the app matrix's expected verdicts.
   2. Access control in the server. PipeWire keeps permissions per client
      and object, and WirePlumber decides them; `pipewire-pulse` already
      identifies a Flatpak client and its app ID. A WirePlumber policy
-     shipped by the NixOS module could deny Flatpak clients the source
-     nodes (microphones and monitors) and write access to other apps'
-     nodes, unless the app is allowed. This needs no proxy, but it works
+     shipped by the NixOS module could deny the clients of the app IDs
+     you put on the restricted level the source nodes (microphones and
+     monitors) and write access to other apps' nodes; every other client
+     keeps today's access. This needs no proxy, but it works
      only on PipeWire hosts with WirePlumber, depends on the server's
      identification (which `allowUserNamespaces` can defeat,
      [1.1](security-tradeoffs/01-kernel-surface.md#11-appsnameallowusernamespaces)),
@@ -1565,17 +1574,19 @@ the `vm-electron` restart subtest and the app matrix's expected verdicts.
 - **Security trade-offs.** Option 1 adds a process that parses untrusted
   input outside the app's sandbox, so it must run sandboxed itself, as
   the D-Bus proxy does. Option 2 changes the session's sound policy for
-  every Flatpak client, flatnix's and real Flatpak's alike. Each would
-  extend entry 6.7.
+  the app IDs on the restricted level, which includes a real Flatpak
+  install of the same app, and trusts the server's identification of the
+  client. Withholding `/dev/snd` breaks apps that use ALSA without a
+  plugin. Each would extend entry 6.7.
 - **Decisions.** Which option first; whether the restricted level hides
   other apps' streams or only refuses recording and control; how an app
   that records (a call, a recorder) is allowed; whether real PulseAudio
   hosts are supported.
 - **Tests.** In `vm-sockets`: an app under the restricted level plays
   into the null sink, gets no recording from the virtual microphone or a
-  monitor, cannot mute the sink even when it claims `Manager`, and does
-  not see a host player's stream; an app with the full socket behaves as
-  today. Fuzz targets for a proxy's parser.
+  monitor, cannot mute the sink even when it claims `Manager`, does not
+  see a host player's stream, and has no `/dev/snd`, also with
+  `devices=all`; an app with the full socket behaves as today. Fuzz targets for a proxy's parser.
 - **Size.** L for option 1 or 2; option 3 depends on upstream.
 
 ## Open questions

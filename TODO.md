@@ -215,7 +215,9 @@ are ordered by the highest priority they contain.
   (`seccomp/filters.nix`; [`seccomp/README.md`](seccomp/README.md)).
   (P2, M)
 - [ ] **Audio isolation**: an app with the PulseAudio socket can record
-  every source and control other apps' streams, as under Flatpak. Options:
+  every source and control other apps' streams, and reaches the sound
+  cards past the server through `/dev/snd`, as under Flatpak. Any option
+  must also withhold `/dev/snd`. Options:
   a filtering proxy for the PulseAudio protocol, a WirePlumber access
   policy per app, microphone access through a portal; none is built
   ([trade-off 6.7](docs/security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket);

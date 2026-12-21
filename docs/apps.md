@@ -142,7 +142,9 @@ measurable on this socket (see
 [Cost 2](#cost-2-app-identity-towards-services-that-read-flatpak-info)):
 any client of it can play, record and ask for full access, with or without
 the option, as under Flatpak. If the app needs neither sound nor the
-microphone, add `"--nosocket=pulseaudio"`
+microphone, add `"--nosocket=pulseaudio"`; the profile's `devices=all`
+still gives it the sound cards' nodes (`/dev/snd`), so the microphone
+goes only with that grant as well
 ([trade-off 6.7](security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket)).
 
 **Wayland.** With the security context, the compositor gets the app ID

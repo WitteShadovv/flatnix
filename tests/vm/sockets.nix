@@ -19,7 +19,11 @@
 #     sockets=pulseaudio records from a virtual source standing in for a
 #     microphone, without any dialog, and lists another app's stream. The
 #     same profile with --nosocket=pulseaudio in apps.<name>.permissions
-#     has no socket and reaches no server.
+#     has no socket and reaches no server. The sound card's device nodes
+#     (snd-dummy) come with the socket, as under Flatpak: the first app sees
+#     /dev/snd and opens the card's control device (the user's access stands
+#     in for a desktop seat's ACL), bypassing the sound server; the second
+#     has no /dev/snd.
 #   * X11 under a standalone Xwayland (:5, cookie authentication enforced:
 #     the host itself fails without the cookie). The host's Xauthority holds
 #     cookies for :5, :6, another host's :5 and a TCP :5. An app with
@@ -147,6 +151,9 @@ let
     ];
     context = {
       devices = [ "dri" ];
+      # a grant the strict profile lacks, so that the --nosocket app shows
+      # that its database profile applies, not the strict fallback
+      filesystems = [ "xdg-music:ro" ];
       shared = [ "ipc" ];
       sockets = [
         "wayland"
@@ -214,6 +221,8 @@ in
         };
       };
       environment.systemPackages = lib.attrValues apps;
+      # a sound card without hardware: /dev/snd for the device checks (6.7)
+      boot.kernelModules = [ "snd-dummy" ];
 
       services.pipewire = {
         enable = true;
@@ -313,6 +322,12 @@ in
               machine.wait_until_succeeds(  # noqa: F821
                   as_alice(f"{PACTL} list short sources | grep -qw {MIC}"), timeout=30
               )
+              # snd-dummy's card. On a desktop, logind's seat ACL lets the
+              # user open /dev/snd/*; alice has no seat, so the same ACL is
+              # set on the control device by hand (only there, so that
+              # PipeWire still cannot open the card's PCMs)
+              machine.wait_until_succeeds("test -c /dev/snd/controlC0", timeout=30)  # noqa: F821
+              sh(f"setfacl -m u:{CFG['user']}:rw /dev/snd/controlC0")
 
           with subtest("sockets=pulseaudio: pactl info and paplay into the null sink"):
               out = inside_ok(
@@ -427,9 +442,12 @@ in
           # any dialog and sees another app's stream; --nosocket=pulseaudio
           # in apps.<name>.permissions takes the socket away again.
           with subtest("Flathub-style sockets=pulseaudio: recording and other apps' streams; --nosocket removes it"):
-              for a in ("pulse-db", "pulse-nosock"):
-                  check(prof[a]["appId"] in ("${pulseDbIds.pulse-db}", "${pulseDbIds.pulse-nosock}"),
-                        f"{a}: app ID {prof[a]['appId']} is not the database entry")
+              for a, want in (("pulse-db", "${pulseDbIds.pulse-db}"), ("pulse-nosock", "${pulseDbIds.pulse-nosock}")):
+                  check(prof[a]["appId"] == want, f"{a}: app ID {prof[a]['appId']}, not the database entry {want}")
+                  # xdg-music is not in the strict profile: the database
+                  # entry applies, not the strict fallback
+                  fs = prof[a]["permissions"]["context"].get("filesystems", [])
+                  check(any(f.startswith("xdg-music") for f in fs), f"{a}: not the database profile: {fs}")
               check("pulseaudio" in sockets["pulse-db"], f"pulse-db sockets {sockets['pulse-db']}")
               check("pulseaudio" not in sockets["pulse-nosock"], f"pulse-nosock sockets {sockets['pulse-nosock']}")
               check("wayland" in sockets["pulse-nosock"], f"pulse-nosock lost other sockets: {sockets['pulse-nosock']}")
@@ -449,6 +467,9 @@ in
               status, out = inside(
                   "pulse-db",
                   'test -S /run/flatpak/pulse/native && echo FP_SOCKET=yes; '
+                  # the card's nodes, past the sound server
+                  "test -c /dev/snd/controlC0 && test -c /dev/snd/pcmC0D0c && echo SND_NODES=yes; "
+                  "(exec 3<>/dev/snd/controlC0) && echo SND_CTL=open; "
                   f"timeout 3 parec -d {MIC} >\"$XDG_RUNTIME_DIR/rec.raw\"; "
                   'echo REC_BYTES=$(stat -c %s "$XDG_RUNTIME_DIR/rec.raw"); '
                   # no grep in the sandbox: the listing is checked below
@@ -461,6 +482,8 @@ in
               check(status == 0, f"pulse-db failed to run ({status}):\n{out}")
               v = kv(out)
               check(v.get("FP_SOCKET") == "yes", f"pulse-db has no PulseAudio socket:\n{out}")
+              check(v.get("SND_NODES") == "yes", f"pulse-db has no /dev/snd:\n{out}")
+              check(v.get("SND_CTL") == "open", f"pulse-db cannot open the sound card's control device:\n{out}")
               check(int(v.get("REC_BYTES") or 0) > 0, f"pulse-db recorded nothing from the virtual microphone:\n{out}")
               check(v.get("LIST_RC") == "0" and HOST_PLAYER in out.split("--- stderr ---")[0],
                     f"pulse-db does not see the host player's stream:\n{out}")
@@ -468,7 +491,7 @@ in
               status, out = inside(
                   "pulse-nosock",
                   'echo "PULSE_SERVER=''${PULSE_SERVER-unset}"; '
-                  'for p in "$XDG_RUNTIME_DIR/pulse" /run/flatpak/pulse; do test -e "$p" && echo "VISIBLE=$p"; done; '
+                  'for p in "$XDG_RUNTIME_DIR/pulse" /run/flatpak/pulse /dev/snd; do test -e "$p" && echo "VISIBLE=$p"; done; '
                   "timeout 20 pactl info; echo PACTL_RC=$?; "
                   'PULSE_SERVER=unix:$XDG_RUNTIME_DIR/pulse/native timeout 20 pactl info; echo PACTL_HOST_RC=$?; '
                   f"timeout 5 parec -d {MIC} >/dev/null; echo PAREC_RC=$?",
@@ -476,7 +499,7 @@ in
               check(status == 0, f"pulse-nosock failed to run ({status}):\n{out}")
               v = kv(out)
               check(v.get("PULSE_SERVER") == "unset", f"PULSE_SERVER inside pulse-nosock:\n{out}")
-              check("VISIBLE" not in v, f"PulseAudio socket visible after --nosocket:\n{out}")
+              check("VISIBLE" not in v, f"PulseAudio socket or /dev/snd visible after --nosocket:\n{out}")
               for k in ("PACTL_RC", "PACTL_HOST_RC", "PAREC_RC"):
                   check(v.get(k) not in (None, "0"), f"{k}={v.get(k)}: server reachable after --nosocket:\n{out}")
               check("on PipeWire" not in out, f"pulse-nosock reached the server:\n{out}")

@@ -126,7 +126,6 @@ let
     echo icon > $out/share/icons/hicolor/48x48/apps/flatnix-vmtest-usericons.png
   '';
 
-  # A Home Manager-style dotfile: ~/hmlink -> this store file.
   # The flake's Flathub database with extra entries (app ID -> Flathub-style
   # profile), so that a test can give a package a profile from the database
   # without following Flathub's data. Use with `security.flatnix.database`
@@ -156,6 +155,7 @@ let
           > $out/share/flatnix/flathub-permissions.json
       '';
 
+  # A Home Manager-style dotfile: ~/hmlink -> this store file.
   hmFile = pkgs.writeText "flatnix-vmtest-hmfile" "hm-managed\n";
 
   envSh = pkgs.writeText "vmtest-session-env.sh" ''
