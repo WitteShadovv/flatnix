@@ -1967,6 +1967,32 @@ in
       // dflt [ "runtimeOverrides" ] false null
     );
 
+    imperativeRun.enable = mkOption (
+      {
+        type = types.bool;
+        description = ''
+          Enable `flatnix run <installable> [-- args]` (docs/configuration.md,
+          "Running a package imperatively"): build the flake output with
+          this configuration's builder and global settings and run it
+          sandboxed, where `nix run` would run it unsandboxed. The run gets
+          the strict profile and the app ID `org.flatnix.run.<pname>`; no
+          `apps.<name>` entry applies and no Flathub entry is taken from the
+          package's own files. `flatnix run --app-id <id>` names the app ID
+          (and with a Flathub entry, its permissions). Installs a small Nix
+          file (${
+            if isNixOS then
+              "`/etc/flatnix/wrap.nix`"
+            else
+              "`$XDG_DATA_HOME/flatnix/wrap.nix`, standalone only: inside NixOS the system's setting serves `flatnix run`"
+          }) that refers to the nixpkgs source this configuration is built
+          with, so the closure grows by that source. Evaluating the flake
+          runs its Nix code in pure mode, as `nix run` does
+          (docs/security-tradeoffs/05-what-stays-unsandboxed.md 5.7).
+        '';
+      }
+      // dflt [ "imperativeRun" "enable" ] false null
+    );
+
     notifyBlocked = mkOption (
       {
         type = types.bool;

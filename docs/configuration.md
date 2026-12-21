@@ -84,6 +84,7 @@ security.flatnix.apps.myapp.appId = "org.example.MyApp";
 | `permissionChanges.baseline` | `null` | A reviewed copy of `/etc/flatnix/permissions.json`. Evaluation warns when an app's Flathub permissions differ from it. |
 | `permissionChanges.baselineCheck` | `"warn"` | `warn`, or `error` (a failed assertion) for a difference from the baseline. |
 | `fhs.enable` | `true` | Sandbox `buildFHSEnv` packages in FHS mode. `false` passes them through unsandboxed. |
+| `imperativeRun.enable` | `false` | Enable `flatnix run <installable>`: build a flake's package with this configuration's settings and run it sandboxed. See [Running a package imperatively](#running-a-package-imperatively). |
 
 ### Sandbox
 
@@ -827,6 +828,115 @@ program firefox: /home/alice/.nix-profile/bin/firefox comes first on PATH and do
 It only reads files and exits with 1 when it finds such a copy. Desktop
 entries are named by their desktop file ID, D-Bus services by their
 `Name=` key.
+
+### Running a package imperatively
+
+`flatnix run` is the sandboxed counterpart of `nix run`. It is off by
+default; turn it on with
+
+```nix
+security.flatnix.imperativeRun.enable = true;
+```
+
+Then try an app without installing it:
+
+```console
+$ flatnix run nixpkgs#gnome-text-editor
+$ flatnix run .#my-app -- --some-argument
+$ flatnix run --app-id org.gnome.TextEditor nixpkgs#gnome-text-editor
+```
+
+It builds the flake's package with the builder and the global settings of
+your configuration (the X11 policy, Landlock, `hardening.*`, Spawn's
+default access, `chromiumSandbox`, host theming and the others), then
+starts the program that `nix run` would start (`meta.mainProgram`, else the
+package name) inside the sandbox. Arguments after `--` go to the program.
+
+What the run gets:
+
+- **The strict profile.** No `apps.<name>` entry applies, and every
+  program of the package is sandboxed, also one that the built-in
+  excludes or the desktop-component detection would otherwise leave
+  alone. If the wrapper still does not sandbox the program (a
+  `buildFHSEnv` package with `fhs.enable = false`, for example),
+  `flatnix run` refuses to run it.
+- **The app ID `org.flatnix.run.<pname>`.** It never takes a Flathub entry
+  or the package's own app ID from the package's files, because a flake
+  from anywhere can ship any desktop file or metainfo. Its data is in
+  `~/.var/app/org.flatnix.run.<pname>`, apart from an installed copy of the
+  same app.
+- **`--app-id <id>`** gives the run that app ID, as `apps.<name>.appId`
+  does for an installed app. With a Flathub entry for the ID, the run gets
+  that entry's permissions and shares the app's data in
+  `~/.var/app/<id>`. Use it only for a package you trust to be that app.
+
+Only flake installables work: a flake reference with an optional
+attribute path (`nixpkgs#hello`, `.#app`, `github:owner/repo#pkg`,
+`/path/to/flake`, `path:./dir`). The attribute path is looked up under
+`packages.<system>` and `legacyPackages.<system>`; without one,
+`packages.<system>.default` or `defaultPackage.<system>`. Flake `apps`
+outputs, raw store paths, Nix files and `^output` selections are refused.
+`--print-wrapper` builds and checks the wrapper and prints the program's
+path instead of running it. The wrapper is not kept as a garbage-collection
+root, as with `nix run`.
+
+The configuration installs a small Nix file (`/etc/flatnix/wrap.nix`, or
+`$XDG_DATA_HOME/flatnix/wrap.nix` with standalone Home Manager) and names
+its store path in the `flatnix` command's configuration; the command
+evaluates only that store path, never the link. The file refers to the
+nixpkgs source your configuration is built with, so the system closure
+grows by that source (a few hundred MB on disk; Nix may keep it anyway,
+for example for the flake registry). The sandbox's tools (`bwrap`,
+`xdg-dbus-proxy`, the shell and core utilities inside the sandbox) are the
+same store paths your installed wrappers use. With Home Manager inside
+NixOS the NixOS setting decides.
+
+**Evaluation is pure, but not sandboxed.** `flatnix run` evaluates the
+flake output with `nix eval` in Nix's pure mode, as `nix run` does, and
+writes no lock file into a local flake. Pure mode stops the flake's Nix
+code from reading your environment variables or a file by its absolute
+path, and nixpkgs overlays or a `config.nix` in your home directory (or
+named by `NIXPKGS_CONFIG` or `NIX_PATH`) are not read. It does not keep
+your files from the flake: a flake can name any file or directory you can
+read as an input (a `path:`, `git+file:` or `tarball+file:` URL, such as
+`path:/home/<you>/.ssh`). Nix copies the input into the Nix store, which
+every local user can read, and the flake's code can read it and send it
+out, for example through a fixed-output derivation. `nix run` behaves the
+same way. The flake's code also runs with your user's rights inside the
+evaluator: it can fetch from the network and, through
+import-from-derivation, build and run builders in Nix's build sandbox.
+Run only flakes whose Nix code you would also give to `nix run`, and check
+their `inputs` for local paths; what `flatnix run` adds is that the
+program itself runs sandboxed.
+[security-tradeoffs.md 5.7](security-tradeoffs/05-what-stays-unsandboxed.md#57-flatnix-run-sandboxes-the-program-not-the-evaluation)
+has the details.
+
+**`broadGrantsCheck = "error"`.** No `apps.<name>.acknowledgedBroadGrants`
+applies to a run, so with the check on, `flatnix run --app-id <id>` fails
+to build when the Flathub entry for `<id>` has a broad filesystem grant.
+Install such an app through your configuration and acknowledge the grant
+there.
+
+#### An optional shell alias
+
+flatnix does not change `nix run` for you. If you want your interactive
+shell to use `flatnix run` for `nix run`, define it yourself, for example
+in bash or zsh:
+
+```sh
+nix() {
+  if [ "$1" = run ]; then shift; command flatnix run "$@"; else command nix "$@"; fi
+}
+```
+
+This is a convenience, not a boundary. `command nix run`, scripts,
+non-interactive shells, other shells, `nix shell`, `nix profile install`
+and every program that starts `nix` itself bypass it and run the program
+unsandboxed. It also sends command-line tools through `flatnix run`,
+where they get the strict profile with no access to your files; call
+`command nix run` for those. `flatnix run` takes none of `nix run`'s
+options. `flatnix check` still finds what imperative
+installs put first on `PATH`.
 
 ### Built-in excludes
 

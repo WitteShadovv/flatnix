@@ -8,14 +8,17 @@
 //! ```
 //!
 //! Without a configuration it reads the system's: /etc/flatnix/apps.json and
-//! /etc/flatnix/report.txt. It only reads; it never starts an app (`check`
-//! reads the user's PATH and XDG directories as well; `doctor` the host's
-//! settings, doctor.rs).
+//! /etc/flatnix/report.txt. The inspection commands only read; they never
+//! start an app (`check` reads the user's PATH and XDG directories as well;
+//! `doctor` the host's settings, doctor.rs). `run` (imperative.rs, off unless
+//! the configuration enables it) builds a sandboxed wrapper of a flake's
+//! package with `nix` and runs it.
 
 use std::ffi::OsString;
 use std::io::IsTerminal;
 
 use flatnix::doctor;
+use flatnix::imperative;
 use flatnix::inspect::{self, CommandConfig};
 use flatnix::run;
 use flatnix::shim::{self, Lookup};
@@ -28,6 +31,7 @@ const USAGE: &str = "usage:
   flatnix report [--json]
   flatnix check
   flatnix doctor
+  flatnix run [--app-id ID] [--print-wrapper] <installable> [-- ARGS...]
   flatnix --version | --help
 ";
 
@@ -51,10 +55,20 @@ const HELP_EXTRA: &str = "
            server on TCP, the Flathub database's age, Spawn next to a
            system Flatpak, and `check`. One PASS, WARN, FAIL or SKIP line
            per item, with the fix. It changes nothing and starts no app.
+  run      builds a flake's package (nixpkgs#hello, .#app) with this
+           configuration's flatnix builder and global settings, and runs
+           it sandboxed where `nix run` would run it unsandboxed: the
+           strict profile, app ID org.flatnix.run.<pname>; --app-id names
+           the app ID (a Flathub entry's permissions with it). It refuses
+           to run a program the wrapper does not sandbox. Off unless
+           security.flatnix.imperativeRun.enable is set. Evaluating the
+           flake runs its Nix code in pure mode, as `nix run` does.
+           --print-wrapper: print the sandboxed program's path, do not run it
 
 exit status: 0 on success, 1 when an app or report is not found, `check`
 finds an unsandboxed copy or `doctor` a failed item, 125 on a bad command
-line or profile.
+line or profile; `run` exits with the program's status, 1 when it cannot
+build or will not run it.
 ";
 
 fn die(code: i32, msg: &str) -> ! {
@@ -114,6 +128,101 @@ fn find(cfg: &CommandConfig, app_id: &str) -> Result<(String, flatnix::profile::
         )));
     }
     Ok((path, p))
+}
+
+/// `nix` with `argv`, its stdout captured (stderr goes to the terminal:
+/// build logs and evaluation errors).
+fn nix(argv: &[String]) -> Result<String, Error> {
+    let out = std::process::Command::new("nix")
+        .args(argv)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .map_err(|e| Error {
+            code: 1,
+            msg: format!("flatnix run: cannot start nix: {}", e),
+        })?;
+    if !out.status.success() {
+        return Err(Error {
+            code: 1,
+            msg: format!(
+                "flatnix run: nix {} failed ({})",
+                argv.iter()
+                    .skip(2)
+                    .take_while(|a| !a.starts_with('-'))
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                out.status
+            ),
+        });
+    }
+    String::from_utf8(out.stdout).map_err(|_| Error {
+        code: 1,
+        msg: "flatnix run: nix printed invalid UTF-8".into(),
+    })
+}
+
+fn realpath(p: &str) -> Option<String> {
+    std::fs::canonicalize(p)
+        .ok()
+        .and_then(|r| r.to_str().map(str::to_string))
+}
+
+/// `flatnix run` (imperative.rs).
+fn run_imperative(cfg: &CommandConfig, rest: &[OsString]) -> ! {
+    let req = match imperative::parse(rest) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{}", e.msg);
+            std::process::exit(e.code);
+        }
+    };
+    let result = (|| -> Result<(String, String), Error> {
+        let file = imperative::wrap_file(cfg.imperative_run.as_deref(), &cfg.store_dir, &realpath)?;
+        let cwd = std::env::current_dir().map_err(|e| Error {
+            code: 1,
+            msg: format!("flatnix run: no current directory: {}", e),
+        })?;
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let target = imperative::split_installable(&req.installable, &cwd, home.as_deref())?;
+        eprintln!(
+            "flatnix run: evaluating {}{}{} with this configuration's settings",
+            target.flake_ref,
+            if target.attr_path.is_empty() { "" } else { "#" },
+            target.attr_path
+        );
+        let infos = nix(&imperative::path_info_argv(&file))?;
+        let hashes = imperative::nar_hashes(&infos, &file, &cfg.store_dir)?;
+        let request = imperative::request_json(&file, hashes, &target, req.app_id.as_deref());
+        let installable = imperative::installable_arg(&target, &cfg.store_dir);
+        let out = nix(&imperative::eval_argv(&request, &installable))?;
+        let ev = imperative::parse_evaluated(&out, &cfg.store_dir)?;
+        let built = nix(&imperative::build_argv(&ev.drv_path))?;
+        let outs = imperative::parse_out_paths(&built, &cfg.store_dir)?;
+        let read = |p: &str| {
+            realpath(p)
+                .filter(|r| shim::in_store_dir(&cfg.store_dir, r))
+                .and_then(|r| std::fs::read_to_string(r).ok())
+        };
+        imperative::find_program(&outs, &ev.program, &read, &realpath)
+    })();
+    let (bin, app_id) = match result {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{}", e.msg);
+            std::process::exit(e.code);
+        }
+    };
+    if req.print_only {
+        emit(&format!("{}\n", bin));
+        std::process::exit(0);
+    }
+    eprintln!("flatnix run: running {} sandboxed as {}", bin, app_id);
+    use std::os::unix::process::CommandExt;
+    let err = std::process::Command::new(&bin).args(&req.args).exec();
+    eprintln!("flatnix run: cannot run {}: {}", bin, err);
+    std::process::exit(1);
 }
 
 fn main() {
@@ -225,6 +334,7 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        "run" => run_imperative(&cfg, rest),
         s => usage_error(&format!("flatnix: unknown command {}", s)),
     }
 }
