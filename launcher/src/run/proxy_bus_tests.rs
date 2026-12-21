@@ -31,7 +31,7 @@ fn short_tmp(tag: &str) -> Option<Tmp> {
             return Some(t);
         }
     }
-    eprintln!("skipped: no temporary directory short enough for unix socket paths");
+    crate::test_skip("no temporary directory short enough for unix socket paths");
     None
 }
 

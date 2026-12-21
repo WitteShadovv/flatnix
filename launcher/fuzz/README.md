@@ -48,6 +48,15 @@ request reads that entry and never writes it. The job is not a required
 check. A crash turns it red; the log has the input, and the artifact
 `fuzz-crashes-pr` has the file.
 
+A cache entry cannot be overwritten, so every weekly run saves new ones:
+one per target (`fuzz-corpus-<target>-<run>`) and the merged one
+(`fuzz-corpus-all-<run>`). After saving, the run deletes the older entries
+of each of these on its branch and keeps only the newest (job `corpus`,
+the only job with `actions: write`). The corpora are small: a few hundred
+KiB per target and a few MiB for all of them, against the repository's
+cache limit of 10 GB; without the pruning, GitHub would still evict an
+entry left unused for a week.
+
 The Python readers of what a package ships (mkprofile's ELF and AppStream
 metainfo readers, and the MIME rewriter) have property tests
 on seeded random mutations instead of a coverage-guided fuzzer:

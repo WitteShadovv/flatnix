@@ -454,6 +454,7 @@ mod tests {
     fn etc_style_directory_is_recreated_with_store_links() {
         let stores = store_files();
         let Some((root, file)) = stores.first().cloned() else {
+            crate::test_skip("no file in /nix/store");
             return;
         };
         let t = tmpdir("etc");
@@ -556,6 +557,7 @@ mod tests {
     fn path_into_the_store_binds_its_closure() {
         let stores = store_files();
         let Some((root, file)) = stores.first().cloned() else {
+            crate::test_skip("no file in /nix/store");
             return;
         };
         let t = tmpdir("file");
@@ -602,6 +604,7 @@ mod tests {
     fn too_many_entries_keep_the_plain_bind() {
         let stores = store_files();
         let Some((_, file)) = stores.first().cloned() else {
+            crate::test_skip("no file in /nix/store");
             return;
         };
         let t = tmpdir("many");
@@ -617,10 +620,12 @@ mod tests {
     fn unreadable_subdirectory_is_bound_as_it_is() {
         // SAFETY: geteuid cannot fail.
         if unsafe { libc::geteuid() } == 0 {
-            return; // root reads a 0700 directory of another mode anyway
+            crate::test_skip("root reads a 0700 directory of another mode anyway");
+            return;
         }
         let stores = store_files();
         let Some((_, file)) = stores.first().cloned() else {
+            crate::test_skip("no file in /nix/store");
             return;
         };
         let t = tmpdir("unreadable");

@@ -9,6 +9,8 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Output, Stdio};
 
+mod common;
+
 const TOOL: &str = env!("CARGO_BIN_EXE_flatnix-profile-tool");
 const DIFF: &str = env!("CARGO_BIN_EXE_flatnix-permissions-diff");
 const SPAWN: &str = env!("CARGO_BIN_EXE_flatnix-spawn");
@@ -159,7 +161,7 @@ fn check_profile_needs_the_stacked_filter_for_io_uring_deny() {
     let e = check("allow", None);
     assert!(!e.contains("no-io-uring"), "{}", e);
     // the real filters have it (set by the flake's launcher build)
-    if let Ok(filters) = std::env::var("FLATNIX_TEST_SECCOMP_FILTERS") {
+    if let Some(filters) = common::seccomp_filters("the case with the real filters") {
         let e = check("deny", Some(&filters));
         assert!(!e.contains("no-io-uring") && !e.contains("seccomp filter"), "{}", e);
     }

@@ -198,7 +198,7 @@ fn kill_spares_unverified_processes() {
     let t = tmp("kill");
     let rt = t.0.to_str().unwrap();
     let Ok(mut child) = std::process::Command::new("sleep").arg("30").spawn() else {
-        eprintln!("skipped: no sleep(1) in this build environment");
+        crate::test_skip("no sleep(1) in this build environment");
         return;
     };
     let pid = child.id() as i32;

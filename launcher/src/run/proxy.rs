@@ -3060,8 +3060,8 @@ mod tests {
         let rt = base.canonicalize().unwrap().to_str().unwrap().to_string();
         let short = "s-XXXXXX";
         if rt.len() + "/.dbus-proxy/".len() + short.len() > util::UNIX_PATH_MAX {
-            // TMPDIR itself is too long for this test.
             let _ = std::fs::remove_dir_all(&base);
+            crate::test_skip("TMPDIR itself is too long for unix socket paths");
             return;
         }
         let long = format!("{}-XXXXXX", "l".repeat(util::UNIX_PATH_MAX));

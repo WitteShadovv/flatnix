@@ -10,6 +10,8 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
+mod common;
+
 const BIN: &str = env!("CARGO_BIN_EXE_flatnix-spawn");
 
 /// Tests run in parallel threads. A thread that forks while another thread
@@ -73,7 +75,7 @@ fn have_sh() -> bool {
 #[test]
 fn pass_through_is_unchanged() {
     if !have_sh() {
-        eprintln!("no /bin/sh; skipped");
+        common::skip("no /bin/sh");
         return;
     }
     let d = tmp("pt");

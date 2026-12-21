@@ -887,6 +887,7 @@ pub(crate) mod tests {
     #[ignore]
     fn proxy_parent_helper() {
         let Some(d) = std::env::var_os(HELPER_ENV) else {
+            // skip-ok: a helper process, run only by the test that spawns it
             return;
         };
         let d = PathBuf::from(d);

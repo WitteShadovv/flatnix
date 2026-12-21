@@ -635,26 +635,32 @@ mod tests {
     /// visible at the same path in the caller.
     /// Any store path of the test environment (the test binary's
     /// interpreter or libc lives in the store under Nix builds).
+    /// A store path that is a directory or a regular file itself: a store
+    /// path can also be a symlink (to another store path), which an expose
+    /// refuses, so the first entry of /nix/store will not do.
     fn any_store_path() -> Option<String> {
+        let plain = |p: &str| {
+            std::fs::symlink_metadata(p)
+                .map(|m| m.is_dir() || m.is_file())
+                .unwrap_or(false)
+        };
         ["/proc/self/exe"]
             .iter()
             .filter_map(|l| std::fs::read_link(l).ok())
             .map(|p| p.to_string_lossy().into_owned())
             .chain(std::env::var("NIX_STORE_TEST_PATH").ok())
-            .chain(
-                std::fs::read_dir("/nix/store")
-                    .ok()
-                    .and_then(|mut d| d.next())
-                    .and_then(|e| e.ok())
-                    .map(|e| e.path().to_string_lossy().into_owned()),
-            )
-            .find(|p| util::store_root(p).is_some() && util::exists(p))
+            .chain(std::fs::read_dir("/nix/store").ok().and_then(|d| {
+                d.flatten()
+                    .map(|e| e.path().to_string_lossy().into_owned())
+                    .find(|p| util::store_root(p).is_some() && plain(p))
+            }))
+            .find(|p| util::store_root(p).is_some() && plain(p))
     }
 
     #[test]
     fn store_exposes() {
         let Some(p) = any_store_path() else {
-            eprintln!("no store path available; skipped");
+            crate::test_skip("no store path available");
             return;
         };
         let root = util::open_fd("/", libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0).unwrap();
@@ -743,7 +749,7 @@ mod tests {
     #[test]
     fn same_object_rule_for_store_paths() {
         let Some(p) = any_store_path() else {
-            eprintln!("no store path available; skipped");
+            crate::test_skip("no store path available");
             return;
         };
         let fd = opath(&p);
@@ -763,7 +769,7 @@ mod tests {
                 if let Some(d) = other {
                     let _ = std::fs::remove_dir_all(d);
                 }
-                eprintln!("no writable directory on the store's filesystem; st_dev differs here");
+                crate::test_skip("no writable directory on the store's filesystem; the same-st_dev case");
                 tmpdir("storesame")
             }
         };
@@ -988,7 +994,7 @@ mod tests {
         assert!(libc::WIFEXITED(status), "{:#x}", status);
         match libc::WEXITSTATUS(status) {
             0 => {}
-            77 => eprintln!("no user namespaces here; skipped"),
+            77 => crate::test_skip("no user namespaces here"),
             n => panic!("read-only mount check failed in the child (step {})", n),
         }
         // the same expose on the (writable) host mount is accepted

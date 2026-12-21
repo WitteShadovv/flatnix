@@ -1019,7 +1019,7 @@ mod tests {
         let mut bw = Bwrap::new(true);
         assert!(add_usr_args(&mut bw, open(), Some(&fhs), &closure, &[]).is_err());
         let Some(g) = own_glibc_etc() else {
-            eprintln!("no Nix glibc in this process; <glibc>/etc mounts not checked");
+            crate::test_skip("no Nix glibc in this process; the <glibc>/etc mounts");
             let _ = std::fs::remove_dir_all(&base);
             return;
         };
