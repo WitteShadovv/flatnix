@@ -344,8 +344,10 @@ in
               # otherwise block the first try until the test's global timeout.
               # The tree is matched in a variable with `case`, not piped to
               # `grep -q`: on a tree larger than a pipe's buffer, grep
-              # stopping at the first match ends the writer with SIGPIPE,
-              # which pipefail makes a failure (and `!` before it a pass)
+              # stopping at the first match ends the writer with SIGPIPE.
+              # The alice shell does not set pipefail, so today the pipe
+              # takes grep's status; with pipefail the SIGPIPE would be a
+              # failure (and `!` before it a pass).
               tagged = """*'"sandbox_engine": "org.flatpak"'*"""
               machine.wait_until_succeeds(  # noqa: F821
                   as_alice(f't=$(timeout 20 {SWAYMSG} -t get_tree -r) && case "$t" in {tagged}) true ;; *) false ;; esac'), timeout=60

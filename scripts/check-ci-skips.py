@@ -13,10 +13,14 @@
 #
 # Flagged:
 #   - a SKIPPED line for a test the allow-list does not name;
+#   - a SKIPPED line not of the form `SKIPPED <test>: <reason>`: the
+#     test it hides cannot be matched against the allow-list;
 #   - an allow-list entry without `?` that did not skip: the test runs
 #     now, and the entry would hide it if it started skipping again;
-#   - a log without a libtest summary (`test result:`): the output of the
-#     tests was not captured.
+#   - a log without any libtest summary (`test result:`): no test output
+#     was captured at all. One summary is enough, so this does not show
+#     that every cargo run was captured; `set -o pipefail` in the CI step
+#     fails the step when a run fails.
 #
 #   scripts/check-ci-skips.py ALLOW-LIST LOG
 #   scripts/check-ci-skips.py --self-test
@@ -24,7 +28,8 @@
 import re
 import sys
 
-SKIPPED = re.compile(r"\bSKIPPED (\S+): ")
+SKIPPED_LINE = re.compile(r"\bSKIPPED (.*)")
+SKIPPED = re.compile(r"(\S+): ")
 LIBTEST_SUMMARY = re.compile(r"\btest result: ")
 
 
@@ -43,8 +48,15 @@ def allowed(text):
 def findings(allow_text, log_text):
     """The problems, one message each."""
     must, may = allowed(allow_text)
-    skipped = set(SKIPPED.findall(log_text))
+    skipped, unparsed = set(), set()
+    for rest in SKIPPED_LINE.findall(log_text):
+        m = SKIPPED.match(rest)
+        if m:
+            skipped.add(m.group(1))
+        else:
+            unparsed.add(rest.strip())
     out = [f"{t}: skipped, and not in the allow-list" for t in sorted(skipped - must - may)]
+    out += [f"`SKIPPED {r}`: not of the form `SKIPPED <test>: <reason>`" for r in sorted(unparsed)]
     out += [f"{t}: in the allow-list, but did not skip" for t in sorted(must - skipped)]
     if not LIBTEST_SUMMARY.search(log_text):
         out.append("no libtest summary (`test result:`) in the log")
@@ -70,6 +82,10 @@ def self_test():
         ("?a::b  # runner-dependent\n", ok + "SKIPPED a::b: x\n", 0),
         ("?a::b\n", ok, 0),
         ("?a::b\n", ok + "SKIPPED c::d: x\n", 1),
+        # a SKIPPED line not of the form `SKIPPED <test>: ` is flagged,
+        # not passed over
+        ("", ok + "SKIPPED replay of profile: needs feature glib\n", 1),
+        ("replay\n", ok + "SKIPPED replay of profile: needs feature glib\n", 2),
         # a test name that only mentions SKIPPED is no skip
         ("", ok + "test doctor::tests::SKIPPED_lines ... ok\n", 0),
     ]

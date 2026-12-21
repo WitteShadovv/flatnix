@@ -535,7 +535,8 @@ documentation to the new name.
   `// skip-ok: <reason>`. The check is a heuristic: it does not see a
   `return Ok(())`, a `continue`, or an `eprintln!` in a helper the test
   calls. CI's unit-test step fails on a `SKIPPED` line for a test that
-  `scripts/ci-allowed-skips` does not name, and on an entry there that
+  `scripts/ci-allowed-skips` does not name, on a `SKIPPED` line not of
+  the form `SKIPPED <test>: <reason>`, and on an entry there that
   did not skip, unless it is marked `?` (a skip that depends on the
   runner) (`scripts/check-ci-skips.py`).
 - Code that exists in both the launcher and the Python builder is tested

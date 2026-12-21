@@ -128,7 +128,7 @@ fn seeds() {
         if *glib && !cfg!(feature = "glib") {
             // on the stderr handle itself: libtest captures eprintln! of a
             // passing test (as launcher/tests/common does)
-            let line = format!("SKIPPED replay of {}: needs feature glib\n", target);
+            let line = format!("SKIPPED seeds: replay of {} needs feature glib\n", target);
             let _ = std::io::stderr().write_all(line.as_bytes());
             continue;
         }
