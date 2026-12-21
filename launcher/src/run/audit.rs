@@ -23,9 +23,11 @@
 //!   `*DENIED*`. `--own-name=<name>` allows it;
 //! * `StartServiceByName` of a name the app may not talk to: the same
 //!   lines. `--talk-name=<name>` allows it;
-//! * a message to a name the app can see that its call rules refuse
-//!   (`*DENIED*` without an arg0 line): recorded, but no single permission
-//!   line allows it, so none is printed.
+//! * a message to a name the app can see that is refused (`*DENIED*`
+//!   without an arg0 line): its call rules refused the method, or the app
+//!   has the name only at see level (`--see-name`), where every call is
+//!   refused. The log does not say which, so no line is printed: a
+//!   `--talk-name` would widen more than the call rules the app was given.
 //!
 //! A refused `NameHasOwner`/`GetNameOwner` is a lookup, not a use, and is
 //! not recorded. Only the session bus is logged: the proxy serves every
@@ -158,7 +160,8 @@ pub enum Refusal {
     Talk(String),
     /// `RequestName` refused: `--own-name`.
     Own(String),
-    /// A visible name whose call rules refused the method: no line.
+    /// A visible name that refused the method (its call rules, or a
+    /// see-only grant): no line.
     Filtered { name: String, method: String },
 }
 
@@ -301,6 +304,15 @@ pub fn report(app_id: &str, rec: &Recorder) -> String {
                 };
                 match withheld(n) {
                     Some(why) => held.push(format!("  {} ({}, refused {}): {}", n, arg, times(s.count), why)),
+                    None if matches!(r, Refusal::Own(_)) && !own_subtree(app_id, n) => lines.push(format!(
+                        "    \"{}={}\"  # {} refused {}; CHECK: not under {}, owning it lets the app answer \
+                         as that service to every program that calls it",
+                        arg,
+                        n,
+                        what,
+                        times(s.count),
+                        app_id
+                    )),
                     None => lines.push(format!("    \"{}={}\"  # {} refused {}", arg, n, what, times(s.count))),
                 }
             }
@@ -339,7 +351,8 @@ pub fn report(app_id: &str, rec: &Recorder) -> String {
     if !filtered.is_empty() {
         let _ = writeln!(
             out,
-            "Refused by the call rules of a name the app can see (no single permission line allows these):"
+            "Not suggested: the name is visible to the app, and its call rules or a see-only grant refused \
+             these (the log does not say which, so no line is printed):"
         );
         for l in &filtered {
             let _ = writeln!(out, "{}", l);
@@ -357,7 +370,18 @@ pub fn report(app_id: &str, rec: &Recorder) -> String {
         "This covers only what this run did: a feature you did not use is missing. Not recorded: the \
          system and accessibility buses, files, the network (docs/troubleshooting.md#audit-mode)."
     );
+    let _ = writeln!(
+        out,
+        "end of the flatnix audit of {} (printed after the sandbox exited; text the app printed is above it)",
+        app_id
+    );
     out
+}
+
+/// Whether `name` is the app ID or below it (`<app_id>.<more>`): a name
+/// the app owns as itself, not one other programs know as a service.
+fn own_subtree(app_id: &str, name: &str) -> bool {
+    name == app_id || name.strip_prefix(app_id).is_some_and(|r| r.starts_with('.'))
 }
 
 /// Audit mode as prepared for a launch: the read end of the proxy's log

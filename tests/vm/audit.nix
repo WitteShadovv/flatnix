@@ -132,6 +132,15 @@ in
               check("org.kde.KWin" not in "".join(got), f"host-escape name suggested: {got}")
               check(re.search(r"^  org\.kde\.KWin \(--talk-name", err, re.M) is not None, f"KWin not named:\n{err}")
               check("only what this run did" in err, f"no caveat:\n{err}")
+              # the proxy ends its log when the sandbox exits: the launcher
+              # must not have waited out its drain timeout
+              check("the D-Bus proxy was still running" not in err, f"log not drained in time:\n{err}")
+              check("end of the flatnix audit of " in err, f"no end marker:\n{err}")
+              # an own-name outside the app ID is marked for checking
+              check(
+                  re.search(r'^\s*"--own-name=org\.flatnix\.AuditOwn".*CHECK', err, re.M) is not None,
+                  f"own-name not marked:\n{err}",
+              )
 
           with subtest("the printed lines, applied, let the same run pass"):
               res = result(alice_run(f"FLATNIX_AUDIT=1 flatnix-vmtest-auditgrant {ACTIONS}", "/tmp/auditgrant.err"))
@@ -145,6 +154,7 @@ in
               check(res == want, f"replies {res}, want {want}")
               check(suggested(err) == set(), f"lines left to suggest:\n{err}")
               check("permissions = [" not in err, f"a snippet was printed:\n{err}")
+              check("the D-Bus proxy was still running" not in err, f"log not drained in time:\n{err}")
               check(re.search(r"^  org\.kde\.KWin \(--talk-name", err, re.M) is not None, f"KWin not named:\n{err}")
 
           with subtest("without FLATNIX_AUDIT nothing is printed"):

@@ -675,23 +675,32 @@ flatnix audit of org.example.App: what the session bus proxy refused in this run
 Permission lines that would have allowed it (apps.<name>.permissions, keyed by the package name or the app ID; read each one before you add it, the app chose what it asked for):
   security.flatnix.apps."org.example.App".permissions = [
     "--talk-name=org.example.Service"  # org.example.Service.Frob refused 2 times
-    "--own-name=org.example.App2"  # RequestName refused once
+    "--own-name=org.example.App.Helper"  # RequestName refused once
   ];
 Not suggested, on purpose:
   org.kde.KWin (--talk-name, refused once): host-escape name (...; docs/security-tradeoffs/04-identity-permissions-and-data.md, 4.3)
 This covers only what this run did: a feature you did not use is missing. Not recorded: the system and accessibility buses, files, the network (docs/troubleshooting.md#audit-mode).
+end of the flatnix audit of org.example.App (printed after the sandbox exited; text the app printed is above it)
 ```
 
 What it records:
 
-- A message to a name the app may not see, which the proxy hides
-  (`ServiceUnknown`): `--talk-name=<name>`.
-- A request to own a name the app may not own: `--own-name=<name>`.
+- A message to a name the app may not see, which the proxy hides (the
+  app gets `ServiceUnknown`, or `NameHasNoOwner` for a call that may not
+  start the service): `--talk-name=<name>`.
+- A request to own a name the app may not own: `--own-name=<name>`. A
+  name that is not the app ID or below it is marked `CHECK`: owning a
+  name lets the app answer as that service to every program on the host
+  that calls it, so a name such as `org.freedesktop.Notifications` or
+  `org.freedesktop.secrets` lets it read what other programs send there.
 - `StartServiceByName` of a name the app may not talk to:
   `--talk-name=<name>`.
-- A message to a name the app can see but whose call rules refuse the
-  method (the portal rules, for example): listed without a line, because
-  no single permission allows it.
+- A message to a name the app can see that was refused: its call rules
+  refused the method (the portal rules, for example), or the app has the
+  name only with `--see-name`, which refuses every call. The log does not
+  say which, so these are listed without a line. If the app has the name
+  with `--see-name`, `--talk-name=<name>` would allow the call; check
+  first why it was given only see access.
 
 Read each line before you add it. The app chooses which names it asks for,
 so a line is a record of what it tried, not a recommendation. Some names
@@ -704,6 +713,18 @@ are never offered as a line, only named with the reason:
   such as `apps.<name>.spawn`;
 - portal backends (`org.freedesktop.impl.portal.*`), which an app reaches
   only through the portal that asks the user.
+
+That is the whole withheld set. Other names that give power over the host
+are printed as lines: a settings service such as `ca.desrt.dconf` (an app
+that can write settings can, for example, set a custom keyboard shortcut
+command), a terminal's D-Bus interface, or any service that runs what it
+is told. Look up every name you do not know before you add it.
+
+The report goes to the same stderr as the app's own output, and the app
+can print text that looks like a report. The real report is the last
+block, printed after the sandbox has exited, and it ends with `end of the
+flatnix audit of <app ID>`. A line that offers a host-escape name is never
+real.
 
 Audit mode never grants anything and writes no file: the app runs with the
 same sandbox as without it, and the only change is `--log` on the session

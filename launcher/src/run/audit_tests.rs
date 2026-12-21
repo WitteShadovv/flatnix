@@ -75,7 +75,84 @@ fn a_denied_call_to_a_visible_name_is_filtered_not_granted() {
     );
     let rep = report("org.example.App", &r);
     assert!(!rep.contains("--talk-name"), "{}", rep);
-    assert!(rep.contains("no single permission line"), "{}", rep);
+    assert!(rep.contains("call rules or a see-only grant"), "{}", rep);
+}
+
+#[test]
+fn a_call_to_a_see_only_name_gets_no_line() {
+    // xdg-dbus-proxy 0.1.9 (get_dbus_method_handler): a call to a name the
+    // app has only at SEE level is DENIED without an arg0 line. The report
+    // must not claim no line could help; it prints none, and says the
+    // refusal may come from a see-only grant.
+    let r = record("C4: -> org.example.S call org.example.S.Frob at /x\n*DENIED* (ping)\n");
+    assert_eq!(
+        keys(&r),
+        vec![Refusal::Filtered {
+            name: "org.example.S".into(),
+            method: "org.example.S.Frob".into()
+        }]
+    );
+    let rep = report("org.example.App", &r);
+    assert!(!rep.contains("\"--"), "{}", rep);
+    assert!(!rep.contains("no single permission line"), "{}", rep);
+    assert!(rep.contains("see-only grant"), "{}", rep);
+}
+
+#[test]
+fn verdicts_without_ping_are_recorded() {
+    // a call with NO_REPLY_EXPECTED gets the verdict without "(ping)"
+    let r = record(
+        "C4: -> org.example.H call org.example.H.Frob at /x\n*HIDDEN*\n\
+         C5: -> org.example.S call org.example.S.Frob at /x\n*DENIED*\n",
+    );
+    assert_eq!(
+        keys(&r),
+        vec![
+            Refusal::Talk("org.example.H".into()),
+            Refusal::Filtered {
+                name: "org.example.S".into(),
+                method: "org.example.S.Frob".into()
+            }
+        ]
+    );
+}
+
+#[test]
+fn own_names_outside_the_app_id_are_marked() {
+    let own = |n: &str| OWN_REFUSED.replace("org.example.Name", n);
+    let log = format!(
+        "{}{}{}",
+        own("org.example.App.Helper"),
+        own("org.example.App"),
+        own("org.freedesktop.Notifications")
+    );
+    let rep = report("org.example.App", &record(&log));
+    let line = |n: &str| {
+        rep.lines()
+            .find(|l| l.contains(&format!("\"--own-name={}\"", n)))
+            .unwrap_or_else(|| panic!("{} missing:\n{}", n, rep))
+            .to_string()
+    };
+    assert!(!line("org.example.App.Helper").contains("CHECK"), "{}", rep);
+    assert!(!line("org.example.App").contains("CHECK"), "{}", rep);
+    assert!(line("org.freedesktop.Notifications").contains("CHECK"), "{}", rep);
+    // a name that only starts with the app ID's letters is outside it
+    let rep = report("org.example.App", &record(&own("org.example.AppX")));
+    assert!(rep.contains("CHECK"), "{}", rep);
+}
+
+#[test]
+fn the_report_ends_with_a_marker() {
+    let rep = report("org.example.App", &record(HIDDEN_CALL));
+    assert!(
+        rep.trim_end()
+            .lines()
+            .last()
+            .unwrap()
+            .starts_with("end of the flatnix audit of org.example.App"),
+        "{}",
+        rep
+    );
 }
 
 #[test]
