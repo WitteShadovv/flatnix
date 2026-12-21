@@ -207,6 +207,47 @@ def alice_run(cmd: str, err_file: str) -> str:
     return out
 
 
+# Time limit of one bounded launch (alice_launch), in seconds: far above a
+# launch on a busy CI runner (a few seconds), far below the test's global
+# timeout.
+LAUNCH_TIMEOUT = 120
+
+
+def alice_launch(cmd: str, tag: str, timeout: int = LAUNCH_TIMEOUT) -> tuple[int, str, str]:
+    """Run `cmd` as alice with a time limit; return (status, stdout, stderr).
+
+    stdout and stderr go to /tmp/<tag>.out and /tmp/<tag>.err, stdin is
+    /dev/null. A launch that hangs (a compositor or bus that never answers,
+    a lock that is never released) fails after `timeout` s with the state
+    and kernel stack of each of its processes, instead of blocking the test
+    until its global timeout: the driver's own command timeout cannot end
+    it (bounded.py)."""
+    out_f, err_f, rep_f = f"/tmp/{tag}.out", f"/tmp/{tag}.err", f"/tmp/{tag}.bounded"
+    inner = f"{{ {cmd}\n}} >{out_f} 2>{err_f}"
+    # no output of an earlier run with the same tag may pass for this one's
+    machine.execute(f"rm -f {out_f} {err_f} {rep_f}")
+    status, _ = machine.execute(f"{CFG['bounded']} {timeout} {rep_f} -- {as_alice(inner)}")
+    out = machine.execute(f"cat {out_f}")[1]
+    err = machine.execute(f"cat {err_f}")[1]
+    report = machine.execute(f"cat {rep_f}")[1] if status == 124 else ""
+    if "bounded: timed out" in report:
+        raise AssertionError(
+            f"`{cmd}` did not finish within {timeout} s and was killed\n"
+            f"stdout:\n{out[-2000:]}\nstderr:\n{err[-4000:]}\n{report[-8000:]}"
+        )
+    return status, out, err
+
+
+def alice_launch_ok(cmd: str, tag: str, timeout: int = LAUNCH_TIMEOUT) -> tuple[str, str]:
+    """alice_launch that must succeed; return (stdout, stderr)."""
+    status, out, err = alice_launch(cmd, tag, timeout)
+    if status != 0:
+        raise AssertionError(
+            f"`{cmd}` exited {status}\nstdout:\n{out[-4000:]}\nstderr:\n{err[-4000:]}"
+        )
+    return out, err
+
+
 def read_json(path: str) -> Any:
     return json.loads(sh(f"cat {shlex.quote(path)}"))
 
