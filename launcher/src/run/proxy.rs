@@ -956,6 +956,12 @@ fn cloexec_pipe() -> Result<(OwnedFd, OwnedFd)> {
 /// launch waiting forever. Here the launch also ends, with the same
 /// error, when the proxy's bwrap exits before the byte arrived (a pidfd
 /// of it, taken while the intermediate child still holds it unreaped).
+///
+/// [+] `log_out`: the proxy's stdout, where `--log` writes (notify.rs,
+/// `notifyBlocked`); `None` keeps the launcher's stdout. With it the proxy
+/// keeps SIGPIPE ignored, so a launcher that is gone costs the log, not
+/// the app's buses.
+#[allow(clippy::too_many_arguments)]
 pub fn start(
     pw: Bwrap,
     bwrap_path: &str,
@@ -963,6 +969,7 @@ pub fn start(
     px: &ProxyArgs,
     sync_write: OwnedFd,
     sync_read: RawFd,
+    log_out: Option<OwnedFd>,
 ) -> Result<Option<OwnedFd>> {
     let fin = pw.finish(bwrap_path)?;
     // xdg-dbus-proxy arguments: --fd=W, then the bus args, in a memfd.
@@ -992,6 +999,7 @@ pub fn start(
     // relaunch's proxy; they must not stay open in a host process.
     let devnull = util::open_fd("/dev/null", libc::O_RDONLY | libc::O_CLOEXEC, 0)
         .map_err(|e| Error::setup(format!("/dev/null: {}", e)))?;
+    let log_raw: RawFd = log_out.as_ref().map_or(-1, |f| f.as_raw_fd());
     // the intermediate child reports the proxy bwrap's pid on `report`,
     // then waits for `gate` to close (in `close`: the proxy gets neither)
     let (report_r, report_w) = cloexec_pipe()?;
@@ -1026,7 +1034,11 @@ pub fn start(
             libc::setpgid(0, 0);
             // The Rust runtime ignores SIGPIPE; an ignored disposition
             // survives execve, so restore the default (and an empty mask).
-            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+            // [+] Not with the log pipe: a write to it after the launcher
+            // is gone fails instead of killing the proxy.
+            if log_raw < 0 {
+                libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+            }
             // [+] The proxy lives exactly as long as its app: it exits when
             // the app's bwrap closes the sync fd. A stop of the whole
             // service or scope (systemd sends SIGTERM to every process in
@@ -1043,6 +1055,9 @@ pub fn start(
             libc::sigemptyset(&mut set);
             libc::sigprocmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
             if libc::dup2(devnull.as_raw_fd(), 0) < 0 {
+                libc::_exit(127);
+            }
+            if log_raw >= 0 && libc::dup2(log_raw, 1) < 0 {
                 libc::_exit(127);
             }
             for fd in &close {
@@ -1065,6 +1080,8 @@ pub fn start(
     // SAFETY: reap the intermediate child.
     unsafe { libc::waitpid(pid, &mut status, 0) };
     drop(devnull);
+    // the proxy holds the only write end: the reader sees EOF when it exits
+    drop(log_out);
     drop(fin);
     drop(args_fd);
     // Close our copy of the write end, otherwise the read below would hang
@@ -1096,6 +1113,8 @@ pub struct Watch {
     pub pidfd: OwnedFd,
     /// The proxy's listening sockets on the host.
     pub sockets: Vec<String>,
+    /// [+] The reader of the proxy's log (`notifyBlocked`, notify.rs).
+    pub log: Option<super::notify::LogWatch>,
 }
 
 impl Watch {
@@ -1205,6 +1224,12 @@ fn wait_readable_or_exit(sync_read: RawFd, pidfd: RawFd) -> bool {
 mod tests {
     use super::*;
 
+    /// `start` forks a child that waits for its gate pipe to close; a
+    /// second `start` in another test thread forks while the first child
+    /// runs and both children hold each other's gate open. The launcher
+    /// itself starts one proxy at a time; so do these tests.
+    static START: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// [+] A proxy that exits without writing the sync byte fails the
     /// launch also while another process (the Wayland compositor, which
     /// gets the write end as the security context's close_fd) keeps a copy
@@ -1224,16 +1249,75 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let fake_s = fake.to_string_lossy().into_owned();
         let read = r.as_raw_fd();
+        let guard = START.lock().unwrap_or_else(|e| e.into_inner());
         std::thread::spawn(move || {
-            let res = start(Bwrap::new(false), &fake_s, "/nonexistent/proxy", &px, w, read);
+            let res = start(Bwrap::new(false), &fake_s, "/nonexistent/proxy", &px, w, read, None);
             let _ = tx.send(res.map(|_| ()).map_err(|e| e.msg));
         });
         let res = rx
             .recv_timeout(std::time::Duration::from_secs(30))
             .expect("the launch waits forever for a proxy that is gone");
         assert_eq!(res, Err("Failed to sync with dbus proxy".to_string()));
+        drop(guard);
         drop(held);
         drop(r);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// [+] notifyBlocked: the proxy's stdout is the log pipe, and SIGPIPE
+    /// stays ignored in it, so a launcher that is gone cannot kill it
+    /// through a log write.
+    #[test]
+    fn proxy_log_goes_to_the_pipe_with_sigpipe_ignored() {
+        let dir = std::env::temp_dir().join(format!("flatnix-proxy-log-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("fake-bwrap");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\necho 'C1: -> org.example.A call a.B.C at /'\ngrep '^SigIgn:' /proc/self/status\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let (r, w) = cloexec_pipe().unwrap();
+        let (log_r, log_w) = crate::run::notify::log_pipe().unwrap();
+        let px = ProxyArgs::new(false, "/nonexistent");
+        let fake_s = fake.to_string_lossy().into_owned();
+        let _guard = START.lock().unwrap_or_else(|e| e.into_inner());
+        let res = start(
+            Bwrap::new(false),
+            &fake_s,
+            "/nonexistent/proxy",
+            &px,
+            w,
+            r.as_raw_fd(),
+            Some(log_w),
+        );
+        assert!(res.is_err());
+        // the fake has exited: everything it wrote is in the pipe, and the
+        // write end is closed
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            // SAFETY: valid buffer, our fd.
+            let n = unsafe { libc::read(log_r.as_raw_fd(), buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+            if n > 0 {
+                out.extend_from_slice(&buf[..n as usize]);
+                continue;
+            }
+            if n < 0 && util::errno() == libc::EAGAIN {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                continue;
+            }
+            break;
+        }
+        let out = String::from_utf8_lossy(&out);
+        assert!(out.starts_with("C1: -> org.example.A call a.B.C at /\n"), "{}", out);
+        let mask = out
+            .lines()
+            .find_map(|l| l.strip_prefix("SigIgn:"))
+            .map(|m| u64::from_str_radix(m.trim(), 16).unwrap())
+            .expect("SigIgn line");
+        assert_ne!(mask & (1 << (libc::SIGPIPE - 1)), 0, "SIGPIPE not ignored: {:x}", mask);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
