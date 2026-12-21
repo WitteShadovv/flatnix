@@ -74,7 +74,7 @@ confines more. Flatpak is stronger in these places:
 - **Maturity.** Flatpak has years of field use, a private security list, a
   CVE process with a supported-versions table, 35 CVEs handled in NEWS
   (most of them reported by outside researchers), and testing on many
-  architectures and much hardware. flatnix is v1 with one author. It has
+  architectures and much hardware. flatnix is at 0.1, young, with one author. It has
   no release tag and no outside security review, aarch64 is built but
   never run, and some paths have no test (real PulseAudio, real GPUs,
   a desktop's own USB consent dialog).
@@ -769,4 +769,4 @@ Abbreviations in the Evidence column:
 | what is sandboxed | everything installed as a Flatpak | declared packages only; imperative Nix installs bypass | Flatpak stronger |
 | parental controls | yes | no | Flatpak stronger |
 | update visibility | permission prompt | reviewed database pull request upstream; changes listed on activation and by `flatnix-permissions-diff`, no prompt | Flatpak stronger for users |
-| maturity and review | long history, external reports, CVE process | v1, one author, no external review | Flatpak stronger |
+| maturity and review | long history, external reports, CVE process | 0.1, young, one author, no external review | Flatpak stronger |

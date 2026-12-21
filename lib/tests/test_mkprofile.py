@@ -6,7 +6,8 @@
 #
 # Unit tests for flatnix-mkprofile (stdlib unittest).
 #   python3 -I -B lib/tests/test_mkprofile.py <path to lib/mkprofile> <fixture db dir> \
-#     [<db/flathub-permissions.json> [<lib/data/aliases.json>]]
+#     [<db/flathub-permissions.json> [<lib/data/aliases.json>
+#     [<launcher/profile.schema.json> [<lib/data/nix-overrides.json>]]]]
 # Permission tests are ports of Flatpak's own internal tests
 # (common/flatpak-context.c, flatpak_permissions_test_*).
 #   Copyright © 2014-2018 Red Hat, Inc
@@ -52,6 +53,13 @@ SCHEMA = (
     sys.argv.pop(1)
     if len(sys.argv) > 1
     else os.path.join(os.path.dirname(__file__), "..", "..", "launcher", "profile.schema.json")
+)
+
+# the curated per-app finish-args for nixpkgs builds
+NIX_OVERRIDES = (
+    sys.argv.pop(1)
+    if len(sys.argv) > 1
+    else os.path.join(os.path.dirname(__file__), "..", "data", "nix-overrides.json")
 )
 
 from flatnix_mkprofile import appid as A  # noqa: E402
@@ -1591,6 +1599,83 @@ class EolRebaseIdentity(unittest.TestCase):
         self.assertEqual(cands, [("metainfo", "org.example.New"), ("replaces", "org.example.Old")])
 
 
+class CuratedNixOverrides(unittest.TestCase):
+    """lib/data/nix-overrides.json against the real database: every key is
+    an app of the database, every entry parses, and every revocation
+    (--nofilesystem, --no-talk-name, --system-no-talk-name) still revokes a
+    grant the database entry makes, so that a stale entry shows up when the
+    weekly refresh drops the grant."""
+
+    REVOKE = {
+        "nofilesystem": "filesystems",
+        "no-talk-name": "session_bus",
+        "system-no-talk-name": "system_bus",
+    }
+
+    def setUp(self):
+        if not (os.path.exists(FULLDB) and os.path.exists(NIX_OVERRIDES)):
+            self.skipTest(f"no database at {FULLDB} or no {NIX_OVERRIDES}")
+        with open(FULLDB) as f:
+            self.db = json.load(f)
+        with open(NIX_OVERRIDES) as f:
+            self.overrides = {k: v for k, v in json.load(f).items() if not k.startswith("_")}
+
+    def effective(self, app):
+        """The Flathub layer and the nix-overrides layer of `app`, per
+        architecture, as wrap.py merges them."""
+        out = {}
+        for arch in self.db[app].get("arches") or ["x86_64"]:
+            base = C.flathub_base_context(C.entry_for_arch(self.db[app], arch), [])
+            merged = C.flathub_base_context(C.entry_for_arch(self.db[app], arch), [])
+            merged.merge(C.parse_finish_args(self.overrides.get(app, [])))
+            out[arch] = (base, merged)
+        return out
+
+    def test_entries_parse_and_name_database_apps(self):
+        for app, args in self.overrides.items():
+            with self.subTest(app=app):
+                self.assertIn(app, self.db)
+                self.assertIsInstance(args, list)
+                C.parse_finish_args(args)
+
+    def test_revocations_are_not_stale(self):
+        for app, args in self.overrides.items():
+            for arg in args:
+                opt, _, value = arg.lstrip("-").partition("=")
+                if opt not in self.REVOKE:
+                    continue
+                with self.subTest(app=app, arg=arg):
+                    if opt == "nofilesystem":
+                        value, _m = C.parse_filesystem(value, True)
+                    granted = False
+                    for base, _merged in self.effective(app).values():
+                        table = getattr(base, self.REVOKE[opt])
+                        if opt == "nofilesystem":
+                            granted |= table.get(value, C.MODE_NONE) != C.MODE_NONE
+                        else:
+                            granted |= table.get(value, "none") != "none"
+                    self.assertTrue(granted, f"{app}: {arg} revokes nothing the database grants")
+
+    def test_withheld_database_widenings(self):
+        # Grants a database refresh added to an aliased app that flatnix
+        # withholds for its nixpkgs build (lib/README.md, "nix-overrides").
+        withheld = {
+            "io.github.CyberTimon.RapidRAW": {
+                "filesystems": ["/var/lib/colord/icc", "xdg-data/icc"],
+                "system_bus": ["org.freedesktop.ColorManager"],
+            },
+        }
+        for app, grants in withheld.items():
+            if app not in self.db:
+                continue
+            for arch, (_base, ctx) in self.effective(app).items():
+                with self.subTest(app=app, arch=arch):
+                    for fs in grants.get("filesystems", []):
+                        self.assertEqual(ctx.filesystems.get(fs, C.MODE_NONE), C.MODE_NONE, fs)
+                    for name in grants.get("system_bus", []):
+                        self.assertIn(ctx.system_bus.get(name, "none"), ("none", None), name)
+
+
 class RealPackageIdentity(unittest.TestCase):
     """Packages whose Flathub identity the curated data or the package's
     own files must give, with the real database and lib/data/aliases.json.
@@ -3006,6 +3091,167 @@ class FhsMode(unittest.TestCase):
                     p.find_fhs_launchers()
                 self.assertIn("apps.p.enable = false", str(cm.exception))
                 self.assertNotIn("apps.p-1.0", str(cm.exception))
+            finally:
+                W.STORE = old
+
+    def test_init_programs(self):
+        # wayland-only.md 2.6: the build-time detections follow a
+        # launcher's runScript into the FHS root. An absolute FHS path
+        # (`runScript = "/bin/app"`) and a bare name are resolved as inside
+        # the sandbox: absolute links outside the store start again at the
+        # root, `..` never leaves it, a link into the store is that store
+        # path; expansions, relative words, non-exec lines and names the
+        # root does not have give nothing
+        import tempfile
+
+        from flatnix_mkprofile import fhs as F
+        from flatnix_mkprofile import wrap as W
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = os.path.realpath(tmp)
+            old = W.STORE
+            W.STORE = store
+            try:
+                pkg = store + "/p-pkg"
+                os.makedirs(pkg + "/bin")
+                for n in ("app", "tool", "run"):
+                    with open(f"{pkg}/bin/{n}", "w") as fh:
+                        fh.write("#!/bin/sh\n")
+                rootfs = store + "/r-root"
+                os.makedirs(rootfs + "/usr/bin")
+                os.makedirs(rootfs + "/usr/sbin")
+                os.makedirs(rootfs + "/etc")
+                os.symlink("/usr/bin", rootfs + "/bin")
+                os.symlink(pkg + "/bin/app", rootfs + "/usr/bin/app")
+                os.symlink(pkg + "/bin/tool", rootfs + "/usr/sbin/tool")
+                # resolved inside the root: /etc/tool is the root's, and the
+                # root has no /etc/secret
+                os.symlink(pkg + "/bin/tool", rootfs + "/etc/tool")
+                os.symlink("/etc/tool", rootfs + "/usr/bin/viaetc")
+                with open(tmp + "/secret", "w") as fh:
+                    fh.write("host\n")
+                os.symlink("/etc/secret", rootfs + "/usr/bin/hostlink")
+                os.symlink("../../../../../../../../" + tmp + "/secret", rootfs + "/usr/bin/up")
+                os.symlink("loop", rootfs + "/usr/bin/loop")
+
+                def progs(*lines):
+                    init = store + "/i-init"
+                    with open(init, "w") as fh:
+                        fh.write("#!/bin/bash\nsource /etc/profile\n" + "\n".join(lines) + "\n")
+                    return F.init_programs(init, rootfs)
+
+                app, tool = pkg + "/bin/app", pkg + "/bin/tool"
+                self.assertEqual(progs('exec /bin/app "$@"'), [app])
+                self.assertEqual(progs('exec /usr/bin/../bin/app "$@"'), [app])
+                self.assertEqual(progs("exec app"), [app])
+                self.assertEqual(progs("exec tool --x"), [tool])
+                self.assertEqual(progs("exec viaetc"), [tool])
+                self.assertEqual(progs("exec A=1 B= /bin/app"), [app])
+                # only the first word after exec is the program: `env` in
+                # front of it is looked up as a program (the root has none
+                # here), never the word after it; the detections then see
+                # no evidence and X11 stays a fallback (fails closed)
+                self.assertEqual(progs("exec env X=1 /bin/app"), [])
+                self.assertEqual(progs("exec -a name /bin/app"), [])
+                self.assertEqual(progs(f'exec {pkg}/bin/run "$@"'), [pkg + "/bin/run"])
+                self.assertEqual(
+                    progs("[ -n x ] && exec /bin/app", "exec /bin/app", "exec tool"), [app, tool]
+                )
+                for line in (
+                    "/bin/app",
+                    "exec $APP",
+                    'exec "${APP}/bin/app"',
+                    "exec `which app`",
+                    "exec ./app",
+                    "exec bin/app",
+                    "exec /bin/none",
+                    "exec none",
+                    "exec /bin/hostlink",
+                    "exec /bin/up",
+                    "exec /bin/loop",
+                    "exec /etc",
+                    "exec 'unclosed",
+                    "exec",
+                ):
+                    self.assertEqual(progs(line), [], line)
+                # an /init flatnix cannot read gives nothing
+                with open(store + "/py-init", "w") as fh:
+                    fh.write("#!/usr/bin/python3\nexec /bin/app\n")
+                self.assertEqual(F.init_programs(store + "/py-init", rootfs), [])
+                # a root outside the store gives nothing
+                self.assertIsNone(F.resolve_in_root(tmp + "/..", "/bin/app"))
+            finally:
+                W.STORE = old
+
+    def test_group_programs_follow_runscript(self):
+        # wayland-only.md 2.6: in FHS mode, the programs the X11, Wayland,
+        # portal and 32-bit detections search are what each launcher's
+        # runScript runs, not the bubblewrap script (which never runs in the
+        # sandbox); a launcher whose runScript cannot be resolved stays as
+        # it is; outside FHS mode nothing changes
+        from flatnix_mkprofile.wrap import SELF
+
+        class It:
+            def __init__(self, path, exec_path=None):
+                self.path = path
+                self.exec_path = exec_path
+
+        launch = "/nix/store/" + "l" * 32 + "-app-bwrap"
+        bare = "/nix/store/" + "b" * 32 + "-other-bwrap"
+        prog = "/nix/store/" + "p" * 32 + "-app/bin/app"
+
+        class G:
+            owners = {SELF}
+            bins = [It(launch), It(bare), It("/nix/store/x-plain/bin/plain")]
+            desktops = [It(None, launch)]
+            autostart = []
+
+        p = self.plan({"rootfs": "/r"})
+        p.fhs_programs = {launch: [prog], bare: []}
+        self.assertEqual(p.group_programs(G()), [prog, bare, "/nix/store/x-plain/bin/plain"])
+        q = self.plan(None)
+        q.fhs_programs = {launch: [prog]}
+        self.assertEqual(q.group_programs(G()), [launch, bare, "/nix/store/x-plain/bin/plain"])
+
+    def test_fhs_root_lib(self):
+        # wayland-only.md 2.6: in FHS mode a library name the RUNPATH does
+        # not resolve is looked up in the root's ld.so.conf directories,
+        # followed inside the root; outside FHS mode there is no lookup
+        import tempfile
+
+        from flatnix_mkprofile import wrap as W
+        from flatnix_mkprofile.wrap import SELF
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = os.path.realpath(tmp) + "/store"
+            old = W.STORE
+            W.STORE = store
+            try:
+                pkg = store + "/t-tk/lib"
+                os.makedirs(pkg)
+                for n in ("libtk.so.3", "libgl.so.1"):
+                    with open(f"{pkg}/{n}", "wb") as fh:
+                        fh.write(b"\x7fELF")
+                rootfs = store + "/r-root"
+                os.makedirs(rootfs + "/usr/lib/x86_64-linux-gnu")
+                os.symlink("/usr/lib", rootfs + "/lib64")
+                os.symlink(pkg + "/libtk.so.3", rootfs + "/usr/lib/libtk.so.3")
+                os.symlink(pkg + "/libgl.so.1", rootfs + "/usr/lib/x86_64-linux-gnu/libgl.so.1")
+                with open(tmp + "/libhost.so", "wb") as fh:
+                    fh.write(b"\x7fELF")
+                os.symlink(tmp + "/libhost.so", rootfs + "/usr/lib/libhost.so")
+
+                class G:
+                    owners = {SELF}
+
+                p = self.plan({"rootfs": rootfs, "triplet": "x86_64-linux-gnu"})
+                look = p.fhs_root_lib(G())
+                self.assertEqual(look("libtk.so.3"), pkg + "/libtk.so.3")
+                self.assertEqual(look("libgl.so.1"), pkg + "/libgl.so.1")
+                self.assertEqual(look("/lib64/libtk.so.3"), pkg + "/libtk.so.3")
+                for name in ("libnone.so", "libhost.so", "x/libtk.so.3"):
+                    self.assertIsNone(look(name), name)
+                self.assertIsNone(self.plan(None).fhs_root_lib(G()))
             finally:
                 W.STORE = old
 
@@ -6959,6 +7205,24 @@ class WaylandClientDetection(unittest.TestCase):
         # privileged or core protocol names are not the marker
         prog = self.put("c-app/bin/app", _elf64(rodata=b"\0wl_compositor\0wl_shell\0"))
         self.assertEqual(self.scan(prog), (None, True))
+
+    def test_fhs_root_libraries(self):
+        """FHS mode: a vendor program with no RUNPATH finds its toolkit in
+        the FHS root (its ld.so.cache). The search looks the name up there
+        (root_lib); a DT_NEEDED name it cannot resolve there either cuts
+        the search short, so X11 is not kept on an incomplete search."""
+        prog = self.put("v-app/opt/app/app", _elf64_dynamic(needed=["libtk.so.3"]))
+        lib = self.put("t-tk/lib/libtk.so.3", _elf64(rodata=b"\0xdg_wm_base\0"))
+        s = D.ExecScanner(store=self.store)
+        self.assertEqual(
+            s.wayland_window([prog], lambda n: lib if n == "libtk.so.3" else None),
+            ([prog, lib], True),
+        )
+        s = D.ExecScanner(store=self.store)
+        self.assertEqual(s.wayland_window([prog], lambda n: None), (None, False))
+        self.assertEqual(s.file_chooser_portal([prog], lambda n: None), (None, False))
+        # outside FHS mode an unresolved name is not looked up (as before)
+        self.assertEqual(D.ExecScanner(store=self.store).wayland_window([prog]), (None, True))
 
     def test_plugin_of_the_package(self):
         """A backend the program's package ships (a plugin it loads from

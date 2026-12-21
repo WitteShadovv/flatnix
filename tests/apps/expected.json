@@ -3,7 +3,7 @@
   "source": {
     "run": "https://github.com/WitteShadovv/flatnix/actions/runs/50369698157",
     "date": "2026-12-18",
-    "notes": "docs/app-matrix-results.md: the verdict per app of this run; update an entry in the pull request that changes it. ONLYOFFICE, Zoom, the Epic Games Launcher and Thunderbird ESR follow the weekly run of 2026-12-20 (actions/runs/50600799874)"
+    "notes": "docs/app-matrix-results.md: the verdict per app of this run; update an entry in the pull request that changes it. Zoom, the Epic Games Launcher and Thunderbird ESR follow the weekly run of 2026-12-20 (actions/runs/50600799874); ONLYOFFICE follows a targeted run of the change that keeps its X11 (FHS runScripts in the X11 detection)"
   },
   "apps": {
     "org.mozilla.firefox": {"verdict": "warn", "warnings": ["dbus-denials"]},
@@ -20,7 +20,7 @@
     "com.obsproject.Studio": {"verdict": "warn", "warnings": ["broad-grant", "dbus-denials"]},
     "org.telegram.desktop": {"verdict": "warn", "warnings": ["dbus-denials"]},
     "com.github.tchx84.Flatseal": {"verdict": "skip", "detail": "not-in-nixpkgs", "category": "not-flatnix", "why": "no nixpkgs package (a Flatpak permission editor)"},
-    "org.onlyoffice.desktopeditors": {"verdict": "fail", "detail": "launch", "category": "known-issue", "link": "docs/app-matrix-results.md#the-failures", "why": "the store-path launcher failure of this run is fixed (lib-test fhs-absolute-exec); the weekly run of 2026-12-20 fails at a later step: the default X11 policy (wayland-preferred) turns x11 into fallback-x11 and its Qt connects only through xcb (Could not connect to any X display)"},
+    "org.onlyoffice.desktopeditors": {"verdict": "warn", "warnings": ["broad-grant"]},
     "it.mijorus.gearlever": {"verdict": "warn", "warnings": ["broad-grant"]},
     "org.localsend.localsend_app": {"verdict": "warn", "warnings": ["gtk-critical"]},
     "com.mattjakeman.ExtensionManager": {"verdict": "pass"},
@@ -81,7 +81,7 @@
     "org.vinegarhq.Vinegar": {"verdict": "pass"},
     "fr.handbrake.ghb": {"verdict": "warn", "warnings": ["broad-grant"]},
     "net.nokyan.Resources": {"verdict": "skip", "detail": "not-sandboxed", "category": "known-issue", "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md", "why": "the wrapper build passed it through unsandboxed: system-component:share/polkit-1/actions"},
-    "us.zoom.Zoom": {"verdict": "fail", "detail": "launch", "category": "known-issue", "link": "docs/app-matrix-results.md#the-failures", "why": "the profile failure of this run is fixed (lib-test escape-tray-names); in the weekly run of 2026-12-20 the profile is accepted, but Zoom exits with status 0 before a window after two segfaults, while it opens its window without flatnix; not investigated yet"},
+    "us.zoom.Zoom": {"verdict": "fail", "detail": "launch", "category": "known-issue", "link": "docs/apps.md#apps-that-need-x11", "why": "its launcher picks Qt's xcb platform in its own code although the package ships Qt's Wayland platform plugin, so the build has no evidence for X11 and the default x11 = wayland-preferred withholds it; Zoom then exits with status 0 after its main process crashes. a targeted run with fhs.x11 = \"declared\" opened its window through Xwayland; the narrower fix is apps.zoom.x11 = \"flatpak\""},
     "org.gnome.Snapshot": {"verdict": "fail", "detail": "blank", "category": "environment", "why": "the test VM has no camera: a blank window with a spinner, without flatnix too"},
     "org.gnome.Calculator": {"verdict": "pass"},
     "org.mozilla.thunderbird_esr": {"verdict": "warn", "warnings": ["dbus-denials"]},
