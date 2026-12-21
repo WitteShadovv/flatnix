@@ -9,4 +9,7 @@
   for nixos-26.11. `check-aliases` reports a key that only newer nixpkgs
   releases have (`bruno-bin`, added after nixos-26.11) as info instead of
   a warning, still warns when a newer release lacks a key that an older
-  one has, and names the release of a program-name collision.
+  one has, and lists a program-name collision for every release that has
+  it, at the worst status. The weekly database update also checks the
+  alias table against current nixos-unstable, so a package that
+  disappears or is renamed there shows before a `flake.lock` update.

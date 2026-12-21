@@ -1524,6 +1524,12 @@ def file_hashes(nd, aliases):
     return hs
 
 
+def added_later(detail, names):
+    """The detail of a key that only the newer releases `names` have: their
+    packages do not ship the file yet, rather than "no longer"."""
+    return detail.replace(" no longer ship ", " do not ship ", 1) + f" (only in the newer {names})"
+
+
 def run_checks(aliases, fh, fh_kind, perms, index, specs, listings, files, ident):
     entries = []
     homes = homepages(index)
@@ -1531,6 +1537,7 @@ def run_checks(aliases, fh, fh_kind, perms, index, specs, listings, files, ident
         for key, target in (aliases.get(table) or {}).items():
             checks = {"flathub": check_flathub(target, fh, fh_kind, perms, index, homes)}
             ident_attrs = None
+            collisions = []
             for nd in specs:
                 name = f"nixpkgs:{nd.info['spec']}"
                 if table == "byPname":
@@ -1540,12 +1547,17 @@ def run_checks(aliases, fh, fh_kind, perms, index, specs, listings, files, ident
                         ident_attrs = (nd, attrs)
                 else:
                     res = check_file(nd, listings, table, key, target, aliases, files)
-                    if table == "byBinary" and "collision" not in checks:
+                    if table == "byBinary":
                         col = ident.collision(nd, key, target, aliases["byPname"], listings)
                         if col:
-                            col["detail"] = f"{nd.info['spec']}: {col['detail']}"
-                            checks["collision"] = col
+                            collisions.append((nd.info["spec"], col))
                 checks[name] = res
+            if collisions:
+                # every release's, at the worst status of any of them
+                checks["collision"] = {
+                    "status": worst({c["status"] for _s, c in collisions}),
+                    "detail": "; ".join(f"{s}: {c['detail']}" for s, c in collisions),
+                }
             # A key missing from one release but present in another: a
             # warning when an older release has it (it was removed or
             # renamed), info when only newer ones do (it was added after
@@ -1561,7 +1573,7 @@ def run_checks(aliases, fh, fh_kind, perms, index, specs, listings, files, ident
                 names = ", ".join(p[8:] for p in present)
                 if order[k] and all(order[p] and order[p] > order[k] for p in present):
                     checks[k]["status"] = "info"
-                    checks[k]["detail"] += f" (only in the newer {names})"
+                    checks[k]["detail"] = added_later(checks[k]["detail"], names)
                     checks[k].pop("suggestion", None)
                 else:
                     checks[k]["status"] = "warn"

@@ -112,6 +112,20 @@ class Tmp(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
+class WeeklyWorkflowTest(unittest.TestCase):
+    """The weekly database update checks the releases db/README names."""
+
+    def test_checks_locked_stable_and_current_unstable(self):
+        path = os.path.join(HERE, "..", "..", ".github", "workflows", "db-update.yml")
+        with open(path, encoding="utf-8") as f:
+            text = f.read().replace("\\\n", " ")
+        runs = [ln for ln in text.splitlines() if "check-aliases" in ln and "nix run" in ln]
+        self.assertEqual(len(runs), 1, runs)
+        args = runs[0].split()
+        specs = [args[i + 1] for i, a in enumerate(args) if a == "--nixpkgs"]
+        self.assertEqual(specs, ["locked", "nixos-26.11", "nixos-unstable"])
+
+
 class ParseTest(unittest.TestCase):
     def test_drv_pname(self):
         self.assertEqual(ca.drv_pname("firefox-146.0"), "firefox")
@@ -877,6 +891,91 @@ class RunTest(Tmp):
             checks = self.two_releases(locked, stable, viewer_in="locked")["checks"]
             self.assertEqual(checks["nixpkgs:nixos-26.11"]["status"], "warn", stable)
             self.assertIn("still in locked", checks["nixpkgs:nixos-26.11"]["detail"])
+
+    def releases(self, specs, viewer_in, aliases=None, packages=None):
+        """run_checks over several releases: `specs` is [(spec, release)],
+        `viewer_in` the specs whose package list has pname viewer-qt,
+        `packages` optional per-spec package lists."""
+        pk = dict(WORLD["packages"])
+        pk["viewer-qt"] = dict(pk["viewer-qt"], pname="viewer-qt")
+        nds = []
+        for spec, release in specs:
+            own = (packages or {}).get(spec)
+            nd = world_nixpkgs(packages=own or (pk if spec in viewer_in else None))
+            nd.info = dict(INFO, spec=spec, release=release)
+            nds.append(nd)
+        if aliases is None:
+            aliases = {"byPname": {"viewer-qt": WORLD["aliases"]["byPname"]["viewer-qt"]}}
+        return ca.run_checks(
+            aliases,
+            ca.flathub_from_db(WORLD["permissions"]),
+            "db",
+            WORLD["permissions"],
+            WORLD["index"],
+            nds,
+            None,
+            False,
+            ca.Identity(WORLD["permissions"], WORLD["index"]),
+        )
+
+    THREE = [
+        ("locked", RELEASE),
+        ("nixos-26.11", STABLE),
+        ("nixos-unstable", "nixos-27.05pre200.eeeeeeeeeeee"),
+    ]
+
+    def test_three_releases_added_in_unstable_is_info(self):
+        # the weekly run's three releases: a pname that only current
+        # unstable has (ppsspp after the merge of its variants) is info in
+        # the locked and the stable release, not an error
+        entry = self.releases(self.THREE, {"nixos-unstable"})[0]
+        checks = entry["checks"]
+        self.assertEqual(checks["nixpkgs:nixos-unstable"]["status"], "ok")
+        for spec in ("locked", "nixos-26.11"):
+            self.assertEqual(checks[f"nixpkgs:{spec}"]["status"], "info", spec)
+            self.assertIn("only in the newer nixos-unstable", checks[f"nixpkgs:{spec}"]["detail"])
+        self.assertEqual(entry["status"], "info")
+        # and a pname that current unstable dropped warns there
+        checks = self.releases(self.THREE, {"locked", "nixos-26.11"})[0]["checks"]
+        self.assertEqual(checks["nixpkgs:nixos-unstable"]["status"], "warn")
+        self.assertIn("still in locked, nixos-26.11", checks["nixpkgs:nixos-unstable"]["detail"])
+
+    def test_three_releases_missing_from_the_middle_one_warns(self):
+        # in the oldest and the newest release, not in the one between:
+        # not "added later" for the middle one, since an older release has it
+        checks = self.releases(self.THREE, {"nixos-26.11", "nixos-unstable"})[0]["checks"]
+        self.assertEqual(checks["nixpkgs:locked"]["status"], "warn")
+        self.assertIn("still in nixos-26.11, nixos-unstable", checks["nixpkgs:locked"]["detail"])
+
+    def test_a_present_release_of_unknown_order_keeps_the_warning(self):
+        specs = [("locked", RELEASE), ("other", "custom"), ("nixos-unstable", self.THREE[2][1])]
+        checks = self.releases(specs, {"other", "nixos-unstable"})[0]["checks"]
+        self.assertEqual(checks["nixpkgs:locked"]["status"], "warn")
+
+    def test_file_key_only_in_a_newer_release_does_not_read_as_removed(self):
+        detail = "viewer-qt (pname) no longer ship this file; they ship none"
+        self.assertEqual(
+            ca.added_later(detail, "nixos-unstable"),
+            "viewer-qt (pname) do not ship this file; they ship none"
+            " (only in the newer nixos-unstable)",
+        )
+
+    def test_collision_keeps_the_worst_release(self):
+        # locked: the colliding package is in a package set (info);
+        # nixos-26.11: it is top level (warn). The warning must not be
+        # hidden behind the first release's info.
+        pk1 = {k: v for k, v in WORLD["packages"].items() if k not in ("talk-cli", "talk-free")}
+        pk1["python3Packages.talk-cli"] = WORLD["packages"]["talk-cli"]
+        entries = self.releases(
+            [("locked", RELEASE), ("nixos-26.11", STABLE)],
+            set(),
+            aliases={"byPname": {}, "byBinary": {"talk": "org.example.Talk"}},
+            packages={"locked": pk1},
+        )
+        col = entries[0]["checks"]["collision"]
+        self.assertEqual(col["status"], "warn", col)
+        self.assertIn("nixos-26.11: also the mainProgram of talk-cli", col["detail"])
+        self.assertIn("locked: also the mainProgram of python3Packages.talk-cli", col["detail"])
 
     def test_gone_from_every_release_is_an_error(self):
         checks = self.two_releases(RELEASE, STABLE, viewer_in=None)["checks"]
