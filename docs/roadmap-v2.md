@@ -1158,8 +1158,8 @@ the `vm-electron` restart subtest and the app matrix's expected verdicts.
     option `security.flatnix.spawn.yielded`, set by the NixOS module)
     instead of matching the text of the `Spawn:` line.
   - `vm-electron` fails when the window of the app restarted after
-    SIGKILL never appears. The CI logs of the subtest since the wait for
-    the killed window was added (more than 100 runs) show no miss.
+    SIGKILL never appears. The wait for the killed instance's window to
+    go makes the restarted window appear reliably.
   - The scheduled weekly app-matrix run compares with
     `tests/apps/expected.json` too. The entries of the Epic Games
     Launcher and Thunderbird ESR are WARN now, as the weekly run of
@@ -1170,11 +1170,14 @@ the `vm-electron` restart subtest and the app matrix's expected verdicts.
   an ephemeral run looked at the real data directory.
 - **What remains.** ONLYOFFICE still fails in the weekly run at a later
   step: its Qt connects only through xcb, and `wayland-preferred` gives it
-  no X11. Zoom exits before a window after two segfaults. Both are
-  recorded with notes in `expected.json` and
+  no X11. Zoom exits before a window after two segfaults. ProtonUp-Qt
+  now gets its Flathub ID but fails at launch with status 127: its
+  `bin/protonup-qt` script cannot find `bin/.protonup-qt-wrapped`, which
+  looks like a fault in how flatnix wraps the package; not investigated
+  yet. All three are recorded with notes in `expected.json` and
   [app-matrix-results.md](app-matrix-results.md#the-failures). PPSSPP and
-  OrcaSlicer also do better than recorded, and ProtonUp-Qt fails at a
-  different step; their entries are left to the changes that fixed them.
+  OrcaSlicer do better than recorded; their entries are left to the
+  changes that fixed them.
 
 ## Open questions
 

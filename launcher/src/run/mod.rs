@@ -3363,14 +3363,6 @@ fn host_qt(h: &Host, mut sel: qttheme::Selection, closure: &BTreeSet<String>) ->
     }
 }
 
-/// [+] Host theming: the host's `$XDG_CONFIG_HOME/{gtk-3.0,gtk-4.0}` and
-/// the directories `$XDG_CONFIG_HOME/<key>` of the selected Qt plugins'
-/// keys (`qttheme::key_named_entries`) shown read-only at the app's
-/// `$XDG_CONFIG_HOME/<name>`, hiding the app's own copy for as long as host
-/// theming is on. A directory that an `xdg-config/<name>` grant already
-/// brings in is left to the grant. Absolute paths in the top-level files of
-/// a plugin's directory are rewritten to where the same files are in the
-/// sandbox (store targets resolved, nothing else).
 /// [+] The sandbox path of the app's `$XDG_CONFIG_HOME`
 /// (`~/.var/app/<appId>/config`) that host theming mounts below: its
 /// realpath on the host, as Flatpak's binds resolve it. An ephemeral run's
@@ -3391,6 +3383,14 @@ fn host_config_base(
     realpath(&config).unwrap_or(config)
 }
 
+/// [+] Host theming: the host's `$XDG_CONFIG_HOME/{gtk-3.0,gtk-4.0}` and
+/// the directories `$XDG_CONFIG_HOME/<key>` of the selected Qt plugins'
+/// keys (`qttheme::key_named_entries`) shown read-only at the app's
+/// `$XDG_CONFIG_HOME/<name>`, hiding the app's own copy for as long as host
+/// theming is on. A directory that an `xdg-config/<name>` grant already
+/// brings in is left to the grant. Absolute paths in the top-level files of
+/// a plugin's directory are rewritten to where the same files are in the
+/// sandbox (store targets resolved, nothing else).
 fn plan_host_config(
     h: &Host,
     ctx: &Context,

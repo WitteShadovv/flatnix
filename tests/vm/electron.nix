@@ -575,10 +575,10 @@ in
               shown = xe_logged(again_unit, "FLATNIX-VMTEST: shown", timeout=90)
               again = machine.execute(f"readlink {LOCK}")[1].strip()
               renewed = machine.execute(f"find {LOCK} -newer {killed} | grep -q .")[0] == 0
-              # the restarted window in sway's tree: before the wait for
+              # the restarted window in sway's tree: without the wait for
               # the killed instance's window to go (above), sway sometimes
-              # did not map it; with that wait it appeared in every CI run
-              # (more than 100), so a miss is a failure again
+              # did not map it; with that wait it is mapped reliably, so a
+              # miss is a failure
               mine = xe_window(timeout=30)
               log = xe_log(again_unit)
               machine.log(

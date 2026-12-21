@@ -32,7 +32,7 @@
     "com.visualstudio.code": {"verdict": "skip", "detail": "not-sandboxed", "category": "known-issue", "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md", "why": "a builtin exclude (lib/data/excludes.json): an editor used as a development tool, needs host toolchains and files"},
     "md.obsidian.Obsidian": {"verdict": "warn", "warnings": ["broad-grant", "dbus-denials"]},
     "org.qbittorrent.qBittorrent": {"verdict": "warn", "warnings": ["broad-grant"]},
-    "net.davidotek.pupgui2": {"verdict": "fail", "detail": "mapping", "category": "known-issue", "link": "lib/data/aliases.json", "why": "nothing in the package names its Flathub ID and the alias table has no entry: a strict profile with a synthesized ID"},
+    "net.davidotek.pupgui2": {"verdict": "fail", "detail": "launch", "category": "known-issue", "link": "docs/app-matrix-results.md#the-failures", "why": "the mapping failure of this run is fixed (the package ships its Flathub ID, corroborated by meta.homepage); the weekly run of 2026-12-20 fails at launch with status 127: the package's bin/protonup-qt cannot find its bin/.protonup-qt-wrapped; not investigated yet"},
     "org.gimp.GIMP": {"verdict": "warn", "warnings": ["broad-grant"]},
     "org.libretro.RetroArch": {"verdict": "warn", "warnings": ["broad-grant", "flaky"]},
     "net.lutris.Lutris": {"verdict": "skip", "detail": "not-sandboxed", "category": "known-issue", "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md", "why": "a builtin exclude (lib/data/excludes.json): a buildFHSEnv launcher, excluded until it has a profile check and a VM test"},
