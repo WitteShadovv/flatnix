@@ -86,7 +86,7 @@ If that branch does not exist it uses `origin/main`, and
 | `seccomp/` | `unit-seccomp` |
 | `migrate/` | `unit-migrate` |
 | `tests/apps/` | `unit-apps`, `json-lint` |
-| `scripts/changelog.py`, `scripts/check-md-links.py`, `scripts/version.py`, `scripts/tests/` | `unit-scripts` |
+| `scripts/changelog.py`, `scripts/check-md-links.py`, `scripts/security-core.py`, `scripts/version.py`, `scripts/tests/` | `unit-scripts` |
 | `*.py`, `ruff.toml` | `py-lint` |
 | `*.c`, `*.h`, `.clang-format` | `c-lint` |
 | `*.sh`, scripts with a shell shebang | `sh-lint` |
@@ -99,9 +99,12 @@ If that branch does not exist it uses `origin/main`, and
 | any other file, a file in a top-level directory without a rule (a new component), or no merge base | all of `just check` |
 
 `hygiene` always runs: file hygiene, the links between the files, the
-changelog fragments, and a check that every VM test is in exactly one CI
-group. A renamed file counts under both its old and its new
-path.
+changelog fragments, a check that every VM test is in exactly one CI
+group, and a check that every file under `launcher/src/`, `lib/`,
+`modules/`, `seccomp/` and `db/` (tests and Markdown aside) is listed in
+[docs/security-core.md](docs/security-core.md) as part of the
+security-critical core or outside it. A renamed file counts under both
+its old and its new path.
 
 This is a trade-off. A push that only touches `docs/` takes seconds instead
 of the 10 minutes or more of `just check`, and a launcher change does not

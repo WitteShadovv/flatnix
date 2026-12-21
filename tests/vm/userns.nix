@@ -108,7 +108,6 @@ let
       filesystems = [ "xdg-run/pipewire-0" ];
     };
   };
-  baseDb = pkgs.callPackage ../../db { };
   pwEntries = lib.mapAttrs' (
     _: a:
     lib.nameValuePair a.appId {
@@ -125,26 +124,7 @@ let
     }
   ) pwApps;
   # the flake's database with those entries added
-  testDb =
-    pkgs.runCommand "flatnix-vmtest-db-pipewire"
-      {
-        nativeBuildInputs = [ pkgs.jq ];
-        extra = builtins.toJSON pwEntries;
-        passAsFile = [ "extra" ];
-        passthru = {
-          inherit (baseDb) meta';
-          permissions = baseDb.permissions // pwEntries;
-        };
-      }
-      ''
-        mkdir -p $out/share/flatnix
-        for f in ${baseDb}/share/flatnix/*.json; do
-          [ "$(basename "$f")" = flathub-permissions.json ] || cp "$f" $out/share/flatnix/
-        done
-        jq --slurpfile extra "$extraPath" '. + $extra[0]' \
-          ${baseDb}/share/flatnix/flathub-permissions.json \
-          > $out/share/flatnix/flathub-permissions.json
-      '';
+  testDb = common.mkTestDb "flatnix-vmtest-db-pipewire" pwEntries;
 in
 {
   name = "flatnix-userns";
