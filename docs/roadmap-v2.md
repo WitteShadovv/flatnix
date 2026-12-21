@@ -1330,7 +1330,10 @@ follows.
 ### 6.13 aarch64 VM tests
 
 - **Problem.** aarch64 is built in CI but not tested: GitHub's arm64
-  runners have no `/dev/kvm`, so the VM tests do not run there.
+  runners have no `/dev/kvm`, so the VM tests do not run there. Cloud
+  servers such as Hetzner's arm64 ones are virtual machines without nested
+  KVM either, so a runner with arm64 KVM means self-hosted arm64 hardware:
+  a bare-metal server or a machine of a maintainer.
 - **Design.** Three options, not exclusive:
   - a small group (`vm-basic`, `vm-strict`, `vm-fhs-env`) under QEMU's
     software emulation on the arm64 runner, with longer timeouts. It is
@@ -1338,8 +1341,9 @@ follows.
     schedule;
   - adding the existing groups as soon as GitHub's arm64 runners offer
     `/dev/kvm`; the CI step already fails rather than skips without it;
-  - a runner with arm64 KVM elsewhere, used only for pushes to
-    `development` and `main`, never for pull requests from forks.
+  - a self-hosted runner on arm64 hardware with KVM, used only for
+    pushes to `development` and `main`, never for pull requests from
+    forks.
 
   The byte comparison of the aarch64 seccomp filters with Flatpak's
   (`seccomp/tests/compare-with-flatpak.sh`) needs a Flatpak with one app
@@ -1348,8 +1352,9 @@ follows.
 - **Security trade-offs.** A self-hosted runner that ran code from fork
   pull requests would give strangers a machine; hence pushes only, and
   ephemeral runners. No trade-off entry is needed.
-- **Decisions.** Which option, and whether the cost of an outside runner
-  is acceptable.
+- **Decisions.** The full VM tests need the self-hosted runner, so the
+  remaining decision is whether to run and pay for such hardware. Until
+  then, the QEMU smoke test is the only option that needs none.
 - **Tests.** The point of the item.
 - **Size.** M.
 

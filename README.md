@@ -32,8 +32,8 @@ terminals and editors:
 - **Every decision is reported.** The build writes a report of what it did
   with each package, and marks what needs a look.
 
-flatnix is at version 1, has one author and has had no outside security
-review ([Status](#status)).
+flatnix is at version 0.1: it is young, has one author and has had no
+outside security review ([Status](#status)).
 
 ## What it looks like
 
@@ -441,9 +441,11 @@ The design and every difference from Flatpak are in
 
 ## Status
 
-flatnix is at version 1 and supports `x86_64-linux` and `aarch64-linux`, on
-NixOS and with Home Manager. flatnix has one author and has had no outside
-security review.
+flatnix is at version 0.1 and supports `x86_64-linux` and `aarch64-linux`,
+on NixOS and with Home Manager. The project is young, has one author and
+has had no outside security review; until 1.0, a minor release may still
+change options and defaults
+([docs/releasing.md 1.1](docs/releasing.md#11-version-numbers)).
 
 CI tests nixos-unstable (this flake's `flake.lock`) and the NixOS release
 named by `BRANCH` in [`.github/workflows/ci.yml`](.github/workflows/ci.yml),
