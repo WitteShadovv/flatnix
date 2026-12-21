@@ -795,7 +795,72 @@ the fields of each entry.
   `~/.var/app/<appId>` or in the instance directory after exit, the mode
   refusals). The document portal is not exercised in an ephemeral run.
 
-## 4.13 Permission diffs in pull requests: a report, not a gate
+## 4.13 Source provenance is the package maintainers' claim
+
+- **What.** The report shows, for every app, `provenance=source`,
+  `binary` or `unknown`, taken from the package's `meta.sourceProvenance`
+  (the `lib.sourceTypes` `fromSource`, `binaryNativeCode`,
+  `binaryBytecode` and `binaryFirmware`). An app whose package lists a
+  binary type and that keeps a broad Flathub grant or a `host` or
+  `host-root` grant gets
+  `NOTE: binary app (<types>) with broad grants: <grants>`. `report.json`
+  has the same as `provenance` and `sourceProvenance` per group; the
+  profile (`match.sourceProvenance`) and the permissions manifest record
+  the package's values when it sets them.
+- **Why.** An app built from a binary that nixpkgs downloads (a vendor's
+  release, a `.deb`, an AppImage, a JAR) runs code that no one built from
+  source in nixpkgs. With a broad grant that code reaches your files.
+  Seeing which apps are in that position helps decide which grants to
+  narrow first.
+- **Risk.** `meta.sourceProvenance` is metadata that package maintainers
+  set by hand. flatnix does not verify it. `source` is a claim, not a
+  proof: a package can be marked `fromSource` and still fetch binaries
+  during its build or bundle prebuilt libraries. Most packages do not set
+  the attribute at all; they show `unknown`, which does not mean "from
+  source" and does not mean "binary". A package that lists several types,
+  one of them binary, shows `binary`. A value that is not a source type
+  makes the result `unknown`. The package controls the attribute, and
+  nixpkgs only checks its type when `config.checkMeta` is set, so the
+  builder keeps only the four `lib.sourceTypes` names and records any
+  other value as an empty string: the package's own text never reaches
+  the report, the profile or `flatnix-permissions-diff`, where it could
+  pose as a report line or a `CHECK`. Only the wrapped package's own `meta` is
+  read: an app of another package inside an aggregate (a `buildEnv`, a
+  `symlinkJoin`) shows `unknown`, because the builder does not see that
+  package's `meta`. The attribute changes nothing in the sandbox; it is
+  report information only.
+- **Default.** On as report information, since it only adds a column and
+  a `NOTE`. There is no build check for binary apps. `unknown` is shown as
+  it is, not hidden. `flatnix-permissions-diff` never counts a change of
+  the field as a widening, and it compares a baseline without the field
+  (written by an older flatnix) as before, so the first update after this
+  does not flag every app; a package that drops the attribute shows as
+  `-> (unset)`.
+- **Who is affected.** Everyone who reads the report: one more column on
+  each app line, and a `NOTE` for binary apps with broad grants.
+- **How to decide.** For an app with the `NOTE`, ask whether it needs the
+  grant. Narrow it with `apps.<name>.permissions`
+  ([Narrowing broad grants](../configuration.md#narrowing-broad-grants));
+  `broadGrantsCheck = "error"` (4.2) makes every unacknowledged broad
+  Flathub grant fail the build, binary or not. Do not read `source` or
+  `unknown` as a reason to trust an app with a broad grant.
+- **Recommended.** Read the `NOTE`s; narrow the grants of binary apps that
+  do not need them.
+- **Evidence.** `lib/mkprofile/flatnix_mkprofile/wrap.py`
+  `source_provenance` and `Plan.group_source_provenance`,
+  `lib/mkprofile/flatnix_mkprofile/cli.py` `binary_broad_note`;
+  `lib/tests/test_mkprofile.py` `SourceProvenance` (the mapping, the
+  column, the `NOTE` and when it is absent); the `lib-tests` check
+  `source-provenance` (a package marked `binaryNativeCode` with Flathub's
+  `host` grant gets the `NOTE`, the profile and the manifest record the
+  values, a `fromSource` package and one without the attribute do not get
+  it); `launcher/src/permdiff.rs`
+  `source_provenance_is_never_a_widening` (an old manifest without the
+  field compares cleanly) and `source_provenance_never_shows_package_text`;
+  the `lib-tests` check `source-provenance` and `SourceProvenance` in
+  `test_mkprofile.py` also feed in values with a newline, an escape
+  character and a bogus `shortName`.
+## 4.14 Permission diffs in pull requests: a report, not a gate
 
 - **What.** The optional GitHub Action
   `.github/actions/permissions-diff` builds the permissions manifest of a
@@ -830,7 +895,10 @@ the fields of each entry.
   cannot change what it is compared with, but anyone who can merge to the
   base branch can, so the baseline file is only as reviewed as the branch
   protection on it. A base that does not build fails the job: a broken
-  base branch blocks every pull request until it is fixed.
+  base branch blocks every pull request until it is fixed. A single
+  change longer than about 4000 characters (a long environment variable)
+  is cut in the report and marked; the app still counts as widened, and
+  `flatnix-permissions-diff` run locally shows the whole of it.
 - **Default.** Off: nothing runs unless a repository adds the action.
   `fail-on-widen` is `false`, `upload-report` is `false`, no comment.
 - **Who is affected.** Only repositories that add the action, and most of
@@ -842,14 +910,15 @@ the fields of each entry.
   merged without a second look. Never treat a green job as proof that a
   pull request from someone else is harmless.
 - **Recommended.** The action on `pull_request` with `contents: read`,
-  `persist-credentials: false` on the checkout and the action pinned to a
-  commit; the manifest attribute (`system.build.flatnixPermissions`) as
+  `persist-credentials: false` on the checkout and every action of the
+  job pinned to a commit; the manifest attribute (`system.build.flatnixPermissions`) as
   the configuration; the comment workflow only with the permissions it
   lists.
 - **Evidence.** [updates.md 2.4](../updates.md#24-in-pull-requests-to-your-configuration-github-action-optional);
   `scripts/tests/test_permissions_diff_action.py` (the action's script on
   a throwaway repository, report validation, untrusted strings kept in
-  code blocks, the comment refused for a closed pull request, another
+  code blocks, over-long tool output cut rather than fatal, the comment
+  refused for a closed pull request, another
   commit or a malformed report); the workflow
   `.github/workflows/permissions-diff-action.yml` runs the action on a
   two-commit fixture repository (`tests/permissions-diff-action`) on
