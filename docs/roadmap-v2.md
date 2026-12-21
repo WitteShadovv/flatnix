@@ -504,7 +504,8 @@ subcommand, and Flatpak-directory compatibility.
 ## 6. Further ideas (batch 2)
 
 This section collects design notes for features that are not implemented,
-and (6.17) the follow-ups of the first batch.
+and (6.17) the follow-ups of the first batch. 6.18 lists options for
+audio isolation.
 None changes a default as proposed: each is opt-in, or only adds
 information to the report or a separate command. Options that would
 change a default later are listed as decisions. The established defaults stay as
@@ -1515,6 +1516,78 @@ the `vm-electron` restart subtest and the app matrix's expected verdicts.
   [app-matrix-results.md](app-matrix-results.md#the-failures). PPSSPP and
   OrcaSlicer do better than recorded; their entries are left to the
   changes that fixed them.
+
+### 6.18 Audio isolation
+
+- **Problem.** An app with the PulseAudio socket can play, record from
+  every source (microphones included), see other apps' streams and, by
+  declaring itself a sound manager, control them
+  ([trade-off 6.7](security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket)).
+  With the socket it also gets the sound cards' nodes (`/dev/snd`), as
+  under Flatpak, through which it reaches a card past the sound server.
+  The only choice today is the whole socket or none. Nothing below is
+  built; these are options, not plans with a date.
+- **Design.** Every option has to withhold `/dev/snd` from an app on the
+  restricted level, both the bind that comes with the socket and the one
+  in `devices=all`: as long as the app can open the card's capture and
+  mixer devices, no filter in front of the sound server isolates the
+  microphone. Apps that use ALSA directly would then need the ALSA
+  plugin for PulseAudio or PipeWire. Three options, which could be
+  combined:
+  1. A filtering proxy for the PulseAudio native protocol, started per
+     app like xdg-dbus-proxy. The app gets the proxy's socket in place of
+     the server's. The proxy forwards playback and the commands a player
+     needs, and refuses, per app, record streams, changes to objects that
+     are not the app's own (volume, mute, moving streams, default
+     devices), module loading and the listing of other clients' streams.
+     It would work with any server, PipeWire or PulseAudio, and would not
+     depend on the server identifying the app. Costs: the protocol is
+     large and versioned, the proxy is a new parser of untrusted input
+     (it needs fuzzing like the launcher's other parsers), and each
+     instance adds a process and a hop for every audio packet. A proxy
+     for PipeWire's native protocol, for apps that use `pipewire-0`, would
+     be a second, larger piece of work.
+  2. Access control in the server. PipeWire keeps permissions per client
+     and object, and WirePlumber decides them; `pipewire-pulse` already
+     identifies a Flatpak client and its app ID. A WirePlumber policy
+     shipped by the NixOS module could deny the clients of the app IDs
+     you put on the restricted level the source nodes (microphones and
+     monitors) and write access to other apps' nodes; every other client
+     keeps today's access. This needs no proxy, but it works
+     only on PipeWire hosts with WirePlumber, depends on the server's
+     identification (which `allowUserNamespaces` can defeat,
+     [1.1](security-tradeoffs/01-kernel-surface.md#11-appsnameallowusernamespaces)),
+     and has to handle `media.category=Manager`, which any client can
+     claim today. PipeWire's security-context interface, through which a
+     sandbox can attach an app's identity to a socket, would make the
+     identification independent of `/.flatpak-info`; whether
+     `pipewire-pulse` honours it has to be checked.
+  3. Microphone access through a portal: the app plays through a
+     restricted socket and asks a portal for a recording stream, as the
+     Camera portal does for the camera, with a dialog and a stored
+     permission. xdg-desktop-portal has no such portal for audio today;
+     this depends on upstream work and on apps adopting it.
+- **Default.** Unchanged: the socket as the profile says, as under
+  Flatpak. A restricted mode would be opt-in per app (for example a
+  `playback` level next to the full socket), because Flathub's profiles
+  assume the full socket and recording apps would break.
+- **Security trade-offs.** Option 1 adds a process that parses untrusted
+  input outside the app's sandbox, so it must run sandboxed itself, as
+  the D-Bus proxy does. Option 2 changes the session's sound policy for
+  the app IDs on the restricted level, which includes a real Flatpak
+  install of the same app, and trusts the server's identification of the
+  client. Withholding `/dev/snd` breaks apps that use ALSA without a
+  plugin. Each would extend entry 6.7.
+- **Decisions.** Which option first; whether the restricted level hides
+  other apps' streams or only refuses recording and control; how an app
+  that records (a call, a recorder) is allowed; whether real PulseAudio
+  hosts are supported.
+- **Tests.** In `vm-sockets`: an app under the restricted level plays
+  into the null sink, gets no recording from the virtual microphone or a
+  monitor, cannot mute the sink even when it claims `Manager`, does not
+  see a host player's stream, and has no `/dev/snd`, also with
+  `devices=all`; an app with the full socket behaves as today. Fuzz targets for a proxy's parser.
+- **Size.** L for option 1 or 2; option 3 depends on upstream.
 
 ## Open questions
 
