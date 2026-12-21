@@ -101,6 +101,11 @@
         "dbGenerated": { "type": "string" },
         "eolRebasedFrom": { "type": "string" },
         "heuristicCandidates": { "type": "array", "items": { "type": "string" } },
+        "sourceProvenance": {
+          "description": "The package's meta.sourceProvenance (short names of lib.sourceTypes: fromSource, binaryNativeCode, binaryBytecode, binaryFirmware), when it sets it. Metadata of the package's maintainers, not verified (docs/security-tradeoffs.md 4.13); informational.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
         "package": {
           "type": "object",
           "additionalProperties": false,
@@ -435,6 +440,7 @@
         "dynamicLauncher": { "type": "boolean", "description": "Let the app call the DynamicLauncher portal (org.freedesktop.portal.DynamicLauncher; architecture.md 6.7). Absent = false: the session-bus proxy allows every other portal interface." },
         "userNamespaces": { "type": "boolean", "description": "Allow user namespaces (apps.<name>.allowUserNamespaces, opt-in): no --disable-userns, the flatnix-only nsnomount seccomp variant: namespaces and chroot, no mount syscalls (I4 exception; docs/apps.md, Firefox-based browsers). Absent = false." },
         "ioUring": { "enum": ["allow", "deny"], "description": "hardening.ioUring (docs/security-tradeoffs.md 1.5): deny stacks the flatnix-only <filtersDir>/stacked/no-io-uring.bpf on Flatpak's filter (io_uring_setup, io_uring_enter and io_uring_register return ENOSYS; both through bwrap --add-seccomp-fd), also in Spawn sub-sandboxes. Absent = allow." },
+        "notifyBlocked": { "type": "boolean", "description": "notifyBlocked, apps.<name>.notifyBlocked (docs/configuration.md, Notifications for refused D-Bus names): the session-bus proxy logs into a pipe the launcher reads, and the launcher sends a desktop notification for a bus name it refused, with the Nix line that grants it (none for host-escape and withheld portal names). It never grants anything. Absent = false." },
         "ephemeral": { "type": "boolean", "description": "apps.<name>.ephemeral (docs/configuration.md, Ephemeral runs): every instance gets a fresh ~/.var/app/<appId> in its private instance directory in $XDG_RUNTIME_DIR (a tmpfs), bound in place of the real one and deleted at exit. Absent = false (flatnix-run --ephemeral does the same for one launch)." },
         "limits": {
           "description": "apps.<name>.limits (docs/configuration.md, Resource limits): properties of the instance's transient systemd scope (and of each Spawn sub-sandbox's). Needs systemdScope; a launch whose scope cannot be created is refused. Absent = no limits.",

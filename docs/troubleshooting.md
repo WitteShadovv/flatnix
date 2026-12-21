@@ -88,7 +88,7 @@ Common symptoms and the grant that usually fixes them:
 | The app has no network, no sound and no host files, and the report says `CHECK: unknown app sandboxed with the strict profile` | flatnix did not find its Flathub entry. Set `apps.<name>.appId` to its Flathub ID if it has one, or grant what it needs with `apps.<name>.permissions`. |
 | No network | `--share=network` |
 | No sound | `--socket=pulseaudio` |
-| No tray icon, or a missing D-Bus service | Find the name with `FLATNIX_LOG_DBUS=session <app>`, then `--talk-name=<name>`. |
+| No tray icon, or a missing D-Bus service | Find the name with `FLATNIX_LOG_DBUS=session <app>`, then `--talk-name=<name>`. For an app you start from a menu, `apps.<name>.notifyBlocked = true` shows the refused name and the line to add as a desktop notification ([configuration.md](configuration.md#notifications-for-refused-d-bus-names)). |
 | Cannot save to `~/Downloads` | `--filesystem=xdg-download` |
 | `warning: a Wayland compositor is running (wayland-1) but WAYLAND_DISPLAY is not set in this launch environment, so the app gets X11 instead of Wayland` | The app was started from an environment (often the D-Bus or systemd activation environment) without the session's `WAYLAND_DISPLAY`. Run `systemctl --user import-environment WAYLAND_DISPLAY` and `dbus-update-activation-environment --systemd WAYLAND_DISPLAY` from the compositor's start-up. On an X11 session started with `startx` while a second Wayland compositor runs, set `XDG_SESSION_TYPE=x11` in that session instead ([trade-off 2.1](security-tradeoffs/02-display.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence)). |
 | `warning: allowUserNamespaces: the compositor has no Wayland security context; ...` | The app has `allowUserNamespaces` and runs on the raw Wayland socket. Use a compositor with `wp_security_context_v1`, set `wayland.securityContext = "require"` if every session you use supports it, or accept the risk ([trade-off 1.1](security-tradeoffs/01-kernel-surface.md#11-appsnameallowusernamespaces)). |
@@ -400,25 +400,27 @@ Legend:
     method=synthesized  no Flathub entry, alias or override matched: the app ID is made up
                         from the package name (own-id: the package's own ID, not on Flathub)
     source=strict       the strict profile: no network, no bus names, no host files
+    provenance=binary   meta.sourceProvenance: the package repackages binaries (source:
+                        built from source; unknown: not set); not verified
     CHECK        worth a decision (grant, exclude or override); NOTE: worth knowing
 
 === Need a look ===
 (packages with CHECK or NOTE lines, unsandboxed desktop components, and errors)
 gimp-3.0.4                               wrapped
-    org.gimp.GIMP                            method=alias       source=flathub
+    org.gimp.GIMP                            method=alias       source=flathub provenance=unknown
         CHECK: not meaningfully sandboxed: host reaches the raw session bus and the compositor,
           PipeWire and PulseAudio sockets in your runtime directory, even read-only; replace it with
           the directories the app needs: remove it from apps.<name>.permissions if you added it
           there, else add --nofilesystem=host there, and --filesystem=<dir>; see
           docs/security-tradeoffs.md 6.2
 swayimg-4.5                              wrapped
-    org.flatnix.swayimg                      method=synthesized source=strict
+    org.flatnix.swayimg                      method=synthesized source=strict provenance=unknown
         CHECK: unknown app sandboxed with the strict profile (no network, no bus names, no host
           files): grant permissions with apps.swayimg.permissions or exclude it
 
 === Sandboxed ===
 gnome-calculator-49.1                    wrapped
-    org.gnome.Calculator                     method=desktop-id  source=flathub
+    org.gnome.Calculator                     method=desktop-id  source=flathub provenance=unknown
 
 === Not sandboxed ===
 foot-1.24.0                              not-wrapped  builtin-exclude

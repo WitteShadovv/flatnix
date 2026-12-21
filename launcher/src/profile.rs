@@ -285,6 +285,11 @@ pub struct Match {
     pub eol_rebased_from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heuristic_candidates: Option<Vec<String>>,
+    /// The package's `meta.sourceProvenance` (short names of
+    /// `lib.sourceTypes`), when it sets it. Informational: the report and
+    /// the permissions manifest show it (security-tradeoffs.md 4.13).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_provenance: Option<Vec<String>>,
     pub package: MatchPackage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desktop_files: Option<Vec<String>>,
@@ -549,6 +554,11 @@ pub struct Options {
     /// namespace, as in Flatpak.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<String>,
+    /// [+] Desktop notifications for D-Bus names the session bus proxy
+    /// refused (`notifyBlocked`, docs/roadmap-v2.md 6.3, run/notify.rs).
+    /// Absent = false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notify_blocked: bool,
 }
 
 /// [+] `options.limits`: properties of the instance's transient systemd scope.

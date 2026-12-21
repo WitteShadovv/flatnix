@@ -73,6 +73,10 @@ let
       true
     ]
     [
+      [ "notifyBlocked" ]
+      false
+    ]
+    [
       [ "hostClosureFallback" ]
       "nix-store"
     ]
@@ -178,6 +182,7 @@ let
     ephemeral = false;
     limits = { };
     network = null;
+    notifyBlocked = null;
   };
   badAppDefaults = lib.filterAttrs (n: v: appOpts.${n}.default != v) appDefaults;
   bindOpts = appOpts.extraBinds.type.nestedTypes.elemType.getSubOptions [ ];
@@ -249,6 +254,12 @@ let
       false
       "hostTheming"
     ]
+    # absent from the default options (no wrapper changes); on only when set
+    [
+      [ "notifyBlocked" ]
+      true
+      "notifyBlocked"
+    ]
     [
       [ "x11" ]
       "deny"
@@ -314,6 +325,9 @@ let
   # apps.<name>.network (docs/configuration.md, "Network control"): neither
   # the entry nor pasta in a default spec; both once an entry sets it
   networkSpec = specFull (sysWith [ { apps.swayimg.network = "no-lan"; } ]);
+  # apps.<name>.notifyBlocked (docs/roadmap-v2.md 6.3): absent while null
+  notifySys = sysWith [ { apps.swayimg.notifyBlocked = true; } ];
+  notifyEntry = (specFull notifySys).overrides.swayimg;
 in
 {
   eval-option-plumbing =
@@ -375,5 +389,12 @@ in
       networkSpec.overrides.swayimg.network or null == "no-lan"
       && lib.hasSuffix "/bin/pasta" (networkSpec.pasta or "")
     ) "eval-option-plumbing: network does not reach the spec: ${json networkSpec.overrides.swayimg}";
+    assert lib.assertMsg (
+      !(defaultEntry ? notifyBlocked || otherEntry ? notifyBlocked || base ? notifyBlocked)
+    ) "eval-option-plumbing: notifyBlocked in a default spec: ${json otherEntry}";
+    assert lib.assertMsg (
+      notifyEntry.notifyBlocked or null == true
+      && (specFull notifySys).profileDefaults.options == (specFull enabled).profileDefaults.options
+    ) "eval-option-plumbing: apps.<name>.notifyBlocked does not reach the spec: ${json notifyEntry}";
     evalCheck "eval-option-plumbing" (json all.options);
 }
