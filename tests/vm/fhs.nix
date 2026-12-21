@@ -446,6 +446,18 @@ in
               # not in the sandbox: the profile maps that script's path to the
               # launcher's init (fhs.launcherInits) and the launcher links it
               for kind, (bin_path, pkg) in WRAPPED.items():
+                  # first the start itself (status 127 when the link is missing)
+                  st, out = machine.execute(as_alice(
+                      f"{bin_path} sh -c 'echo in-sandbox; grep -E \"^(Seccomp|NoNewPrivs):\" /proc/self/status;"
+                      f" test -x /usr/bin/flatnix-vmtest-fhsapp-check && echo fhs-root' 2>/tmp/fhs-{kind}.err"
+                  ))
+                  machine.log(f"{kind}: exit {st}\n{out}\n{sh(f'cat /tmp/fhs-{kind}.err')}")
+                  lines = out.splitlines()
+                  check(
+                      st == 0 and lines[:2] == [f"runscript=flatnix-vmtest-fhs-{kind} wrapped=yes", "in-sandbox"],
+                      f"{kind}: exit {st}: {out}\n{sh(f'cat /tmp/fhs-{kind}.err')}",
+                  )
+                  check("Seccomp:\t2" in out and "NoNewPrivs:\t1" in out and "fhs-root" in out, f"{kind}: {out}")
                   wrun, wprof_path, orig = wrapper_script(bin_path)
                   wprof = read_json(wprof_path)
                   check(orig == f"{pkg}/bin/flatnix-vmtest-fhs-{kind}", f"{kind}: runs {orig}")
@@ -460,18 +472,6 @@ in
                   sh(f"{wrun} --check-profile {wprof_path}")
                   ops = dry_run(wrun, wprof_path, wprof)
                   check(("--symlink", [inits[script], script]) in ops, f"{kind}: no link at {script}")
-                  out = alice_run(
-                      f"{bin_path} sh -c 'echo in-sandbox; grep -E \"^(Seccomp|NoNewPrivs):\" /proc/self/status;"
-                      " test -x /usr/bin/flatnix-vmtest-fhsapp-check && echo fhs-root'",
-                      f"/tmp/fhs-{kind}.err",
-                  )
-                  machine.log(f"{kind}: {out}")
-                  lines = out.splitlines()
-                  check(
-                      lines[:2] == [f"runscript=flatnix-vmtest-fhs-{kind} wrapped=yes", "in-sandbox"],
-                      f"{kind} ran: {out}\n{sh(f'cat /tmp/fhs-{kind}.err')}",
-                  )
-                  check("Seccomp:\t2" in out and "NoNewPrivs:\t1" in out and "fhs-root" in out, f"{kind}: {out}")
 
           with subtest("steam-run (nixpkgs) runs a 32-bit program from the app's data"):
               srun, sprof_path, sprof = fhs_profile(SRUN)
