@@ -388,7 +388,9 @@ def parse_metainfo(path):
     ('launchable', <desktop id>), ('provides', <id>) for app components."""
     try:
         tree = ET.parse(path)
-    except (ET.ParseError, OSError, UnicodeDecodeError):
+    # LookupError, ValueError: an encoding expat cannot read (unknown,
+    # multi-byte) in the XML declaration
+    except (ET.ParseError, OSError, UnicodeDecodeError, LookupError, ValueError):
         return [], []
     root = tree.getroot()
     comps = [root] if root.tag in ("component", "application") else list(root.findall("component"))

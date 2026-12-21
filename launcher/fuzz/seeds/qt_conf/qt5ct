@@ -1,0 +1,13 @@
+[Appearance]
+color_scheme_path=/h/colors/airy.conf
+custom_palette=false
+icon_theme=breeze
+style=Fusion
+
+[Fonts]
+fixed="DejaVu Sans Mono,10,-1,5,50,0,0,0,0,0"
+
+[Interface]
+stylesheets=/h/qss/a.qss, "/h/qss/b.qss" ,/nix/store/x/c.qss
+; comment=/h/no
+# comment=/h/no

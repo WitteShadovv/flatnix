@@ -112,6 +112,48 @@ doc = false
 bench = false
 
 [[bin]]
+name = "x11"
+path = "fuzz_targets/x11.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "x11_tcp"
+path = "fuzz_targets/x11_tcp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pulse_server"
+path = "fuzz_targets/pulse_server.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "qt_plugin"
+path = "fuzz_targets/qt_plugin.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "qt_conf"
+path = "fuzz_targets/qt_conf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "permdiff"
+path = "fuzz_targets/permdiff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "keyfile_glib"
 path = "fuzz_targets/keyfile_glib.rs"
 test = false

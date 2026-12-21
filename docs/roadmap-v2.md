@@ -1241,6 +1241,20 @@ engine.
 - **Tests.** The targets' properties, replayed over their seeds in
   `just unit-launcher`.
 - **Size.** S per target, M together.
+- **Status.** Built: the targets `x11`, `x11_tcp`, `pulse_server`,
+  `qt_plugin`, `qt_conf` and `permdiff`; property tests on seeded random
+  mutations for mkprofile's ELF and metainfo readers and the MIME
+  rewriter (`PackageReaderProperties` in
+  `lib/tests/test_mkprofile.py`); and a short run of every target in each
+  pull request that changes the launcher (8 seconds each, from the seeds
+  and the corpus the weekly run caches; not a required check). The Python
+  side uses property tests with the standard library instead of Atheris,
+  so it needs no new dependency and runs with the other unit tests.
+  `db/gvariant.py` already had mutation tests against GLib
+  (`db/tests/test_units.py`). The targets found four bugs, each fixed
+  with a regression test ([`launcher/fuzz/README.md`](../launcher/fuzz/README.md)).
+  Remaining: targets for the proxy log parser of 6.2 and the GVDB reader
+  of 6.6, which are not merged yet.
 
 ### 6.16 An outside security audit
 
@@ -1270,6 +1284,13 @@ engine.
   report is published in full.
 - **Tests.** Not applicable.
 - **Size.** L, most of it outside the project.
+- **State.** Built: [security-audit-scope.md](security-audit-scope.md)
+  collects the threat model, the scope and what is out of it, the entry
+  points of untrusted input, how to build and run the tests, the test and
+  fuzzing coverage, the known weaknesses, and how findings and the report
+  are handled. Remaining: a tagged release to audit (until then a
+  recorded commit of `main`), funding, the choice of auditor, and the
+  audit itself.
 
 ### 6.17 Follow-ups of the first batch
 
