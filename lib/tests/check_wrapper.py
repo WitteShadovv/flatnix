@@ -221,6 +221,13 @@ else:
                 err(f"{app_id}: binary {bname} ({prog}) resolves outside the closure")
             for b in unreachable_named_paths(prog, closure, links):
                 err(f"{app_id}: binary {bname} names {b}, which is not in the sandbox")
+        # the guard above is not a no-op: without the launcherInits links,
+        # a wrapped FHS launcher names a path outside the sandbox
+        if E["groups"][app_id].get("needsLauncherInits") and not any(
+            unreachable_named_paths(prog, closure, set())
+            for prog in prof["command"]["binaries"].values()
+        ):
+            err(f"{app_id}: no binary names a path that only fhs.launcherInits links")
         pkg = prof["match"]["package"]
         for p in pkg["outputs"].values():
             group_owner_roots.add(p)

@@ -3827,9 +3827,12 @@ class Plan:
         }
         if len(inits) > FHS_LAUNCHER_INITS_MAX:
             # the launcher refuses such a profile at run time: fail the build
+            pname = self.pkg.get("pname") or parse_drv_name(self.pkg["name"])[0]
             raise BuildError(
                 f"FHS mode: {self.pkg['name']}: {len(inits)} bubblewrap scripts"
-                f" (at most {FHS_LAUNCHER_INITS_MAX})"
+                f" (at most {FHS_LAUNCHER_INITS_MAX}); leave the package unsandboxed:"
+                f' apps.{nix_attr_name(pname)}.enable = false, exclude = [ "{pname}" ],'
+                " or fhs.enable = false (every FHS package)"
             )
         return inits
 

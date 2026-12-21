@@ -2899,8 +2899,12 @@ class FhsMode(unittest.TestCase):
         p.fhs_inits = {
             f"/nix/store/{i:032d}-s-bwrap": init for i in range(W.FHS_LAUNCHER_INITS_MAX + 1)
         }
-        with self.assertRaises(W.BuildError):
+        with self.assertRaises(W.BuildError) as cm:
             p.fhs_launcher_inits(G())
+        # the error says what to do, as the other FHS build errors do
+        self.assertIn("apps.app.enable = false", str(cm.exception))
+        self.assertIn('exclude = [ "app" ]', str(cm.exception))
+        self.assertIn("fhs.enable = false", str(cm.exception))
 
     def test_multiarch_filter_flag(self):
         # F2: the root's grant is flagged while it is in effect

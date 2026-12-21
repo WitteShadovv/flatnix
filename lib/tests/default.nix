@@ -2551,6 +2551,7 @@ let
       groups."io.example.FakeFhsWrapped" = {
         method = "own-id";
         closureExcludes = [ "${pkgs.bubblewrap}" ];
+        needsLauncherInits = true;
       };
     };
     fhs-wrapbin-contract = check "fhs-wrapbin-contract" (w fakeFhsWrapBin) fakeFhsWrapBin {
@@ -2558,6 +2559,7 @@ let
       groups."io.example.FakeFhsWrapped" = {
         method = "own-id";
         closureExcludes = [ "${pkgs.bubblewrap}" ];
+        needsLauncherInits = true;
       };
     };
 

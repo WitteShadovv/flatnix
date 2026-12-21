@@ -488,10 +488,11 @@ pub struct Fhs {
     pub glibc_etc: Vec<String>,
     /// FHS mode: {path of one of the package's bubblewrap scripts: the init
     /// script that launcher runs instead}. The bubblewrap scripts are not in
-    /// the sandbox; each path becomes a link to its init (fhs::add_root_args)
-    /// so that a program reaching a launcher by its path (a makeWrapper
-    /// wrapper's `.<name>-wrapped`) runs that launcher's init. Keys are
-    /// store paths outside the closure, values store paths inside it.
+    /// the sandbox; each path becomes a link to its init
+    /// (fhs::add_launcher_init_args) so that a program reaching a launcher
+    /// by its path (a makeWrapper wrapper's `.<name>-wrapped`) runs that
+    /// launcher's init. Keys are store paths outside the closure, values
+    /// store paths inside it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub launcher_inits: BTreeMap<String, String>,
     /// FHS mode: the root has 32-bit libraries (informational).

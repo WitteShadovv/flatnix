@@ -1763,8 +1763,9 @@ package's script.
   `appimageTools` packages that set or unset variables do. The wrapper is
   the package's own program and runs as it is, with its variables; the
   launcher links each path in `launcherInits` to its init (§6.14), so the
-  wrapper's exec reaches the init instead of a missing file. `glibcEtc` is found from the files, not from store names:
-  the `PT_INTERP` (dynamic loader) of every ELF file in the root's
+  wrapper's exec reaches the init instead of a missing file. `glibcEtc` is
+  found from the files, not from store names: the `PT_INTERP` (dynamic
+  loader) of every ELF file in the root's
   `ldSoConf` directories (glibc's `libc.so.6` names its own `ld.so`, 64- and
   32-bit) gives the loader's store path, whose `etc/` that loader reads
   `ld.so.cache` from (nixpkgs' glibc); each such path in the closure with a
@@ -3012,8 +3013,13 @@ binds and instead of the `/bin/sh` and `/usr/bin/env` symlinks:
 
 `fhs.rootfs`, `fhs.init`, every `fhs.glibcEtc` root and every
 `fhs.launcherInits` value must be in the store closure, and no
-`fhs.launcherInits` key may be, or the launch is refused. `PATH`, `XDG_DATA_DIRS` and the
-other search paths are extended by the root's `/etc/profile` (sourced by
+`fhs.launcherInits` key may be, or the launch is refused. A Spawn relaunch
+with a caller-supplied `/usr` (docs/spawn.md §5.3) gets the `glibcEtc`
+links but not the `launcherInits` links: that sandbox runs the caller's
+runtime (a game under pressure-vessel), not the package's launchers, and
+an init there would run against the wrong root. A program in it that execs
+a launcher by its path fails with status 127. `PATH`, `XDG_DATA_DIRS` and
+the other search paths are extended by the root's `/etc/profile` (sourced by
 the launcher's `/init`) on top of flatnix's values (§6.6). Read-only root, `$HOME`
 handling, the instance, proxy, Wayland, X11 and seccomp are unchanged.
 Steam's root sources nixpkgs' own `/etc/profile` addition `ln -sf
