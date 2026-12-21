@@ -300,7 +300,26 @@ pub struct Match {
     #[serde(default)]
     pub alias: Option<String>,
     pub layers: Vec<String>,
+    /// Only with `permissionOrigins`: what each layer itself set, in order.
+    /// Informational (`flatnix permissions`, permview.rs); the launcher
+    /// never applies it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_grants: Option<Vec<LayerGrant>>,
     pub dropped: Vec<Dropped>,
+}
+
+/// A `match.layerGrants` entry: one permission layer's own grants.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LayerGrant {
+    pub layer: String,
+    /// `module:apps.<name>` layers: the option that set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option: Option<String>,
+    /// `module:apps.<name>` layers: the entry's `permissions` as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
+    pub permissions: ProfilePermissions,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -20,6 +20,7 @@ use std::io::IsTerminal;
 use flatnix::doctor;
 use flatnix::imperative;
 use flatnix::inspect::{self, CommandConfig};
+use flatnix::permview;
 use flatnix::run;
 use flatnix::shim::{self, Lookup};
 use flatnix::util::{Error, EXIT_USAGE};
@@ -28,6 +29,7 @@ const USAGE: &str = "usage:
   flatnix list [--columns=COLUMN,...]
   flatnix info [--show-permissions] [--file-access PATH] [-r|--show-ref] [-l|--show-location]
                [--show-runtime] <appId>
+  flatnix permissions [--nix] <appId>
   flatnix report [--json]
   flatnix check
   flatnix doctor
@@ -42,6 +44,15 @@ const HELP_EXTRA: &str = "
            launch applies (as `flatpak info --show-permissions`), and
            --file-access PATH whether the app sees PATH: hidden, read-only
            or read-write (as `flatpak info --file-access`)
+  permissions
+           an app's effective permissions, one finish-arg per line, each
+           with where it comes from: Flathub, flatnix (its base, its
+           overrides, the X11 policy), your apps.<name> entries, or an
+           override file at launch. The sources are recorded at build
+           time with security.flatnix.permissionOrigins = true. --nix
+           prints the apps.<name>.permissions list to paste into your
+           configuration: your current entries, and commented out, the
+           line that revokes each other grant. It changes nothing.
   report   the flatnix report of the installed configuration (which
            packages are sandboxed, how and why); --json: report.json
   check    unsandboxed copies of sandboxed apps and cli tools that come
@@ -278,6 +289,30 @@ fn main() {
                 Ok(out) => emit(&out),
                 Err(e) => die(e.code, &e.msg),
             }
+        }
+        "permissions" => {
+            let req = match permview::parse_args(rest) {
+                Ok(r) => r,
+                Err(e) => usage_error(&e),
+            };
+            let (path, profile) = match find(&cfg, &req.app_id) {
+                Ok(f) => f,
+                Err(e) => die(e.code, &e.msg),
+            };
+            // what a launch applies: the profile after the override files
+            let launch = match run::info::launch_context(&path) {
+                Ok(c) => c,
+                Err(e) => die(e.code, &e.msg),
+            };
+            let v = match permview::view(&profile, Some(&launch)) {
+                Ok(v) => v,
+                Err(e) => die(EXIT_USAGE, &format!("{}: {}", path, e)),
+            };
+            emit(&if req.nix {
+                permview::format_nix(&v)
+            } else {
+                permview::format_text(&v)
+            });
         }
         "report" => {
             let json = match rest.iter().map(|a| a.to_str()).collect::<Vec<_>>().as_slice() {

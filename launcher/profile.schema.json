@@ -139,6 +139,28 @@
           "type": "array",
           "items": { "type": "string" }
         },
+        "layerGrants": {
+          "description": "Only with permissionOrigins: what each layer itself set, in order (the base layer, generated layers, module:apps.<name> entries, the X11 policy's additions). Informational: `flatnix permissions` attributes each effective grant to the last layer that set it; the launcher never reads it.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["layer", "permissions"],
+            "properties": {
+              "layer": { "type": "string" },
+              "option": {
+                "description": "module:apps.<name> layers: the option that set it (security.flatnix.apps.<name>.permissions, or how a flatnix.lib function names it).",
+                "type": "string"
+              },
+              "args": {
+                "description": "module:apps.<name> layers: the entry's permissions as written.",
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "permissions": { "$ref": "#/$defs/permissions" }
+            }
+          }
+        },
         "dropped": {
           "description": "Items removed by mkprofile filters, with reasons.",
           "type": "array",

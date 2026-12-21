@@ -1599,6 +1599,27 @@ in
       // dflt [ "strictness" ] "flathub" null
     );
 
+    permissionOrigins = mkOption (
+      {
+        type = types.bool;
+        description = ''
+          Record in each app's profile what every permission layer set: the
+          Flathub entry, flatnix's base and overrides, your
+          `apps.<name>` entries and the X11 policy. `flatnix permissions
+          <appId>` then shows where each of the app's permissions comes
+          from, and `flatnix permissions <appId> --nix` prints your
+          `apps.<name>.permissions` list with the line that revokes each
+          other grant. The record is informational: the launcher never
+          reads it and no permission changes. Turning it on or off rebuilds
+          every wrapper (the profiles change). Off (the default),
+          `flatnix permissions` still lists the permissions, without their
+          source when the app has more than one layer.
+          See docs/configuration.md, "Where a permission comes from".
+        '';
+      }
+      // dflt [ "permissionOrigins" ] false null
+    );
+
     databaseMaxAgeDays = mkOption (
       {
         type = types.nullOr types.ints.positive;

@@ -128,7 +128,12 @@ let
       else
         throw "security.flatnix: refused extraBinds:\n  ${lib.concatStringsSep "\n  " bindErrors}";
     policy = cfg.defaultPolicy;
-    inherit (cfg) desktopComponents broadGrantsCheck strictness;
+    inherit (cfg)
+      desktopComponents
+      broadGrantsCheck
+      strictness
+      permissionOrigins
+      ;
     userLaunchers = {
       paths = map (p: builtins.unsafeDiscardStringContext (toString p)) userLaunchers;
       inherit desktopEntries;
