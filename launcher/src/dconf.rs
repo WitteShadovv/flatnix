@@ -446,6 +446,10 @@ struct Walk<'a> {
     entries: usize,
     /// Bytes of the paths the walk built.
     path_bytes: u64,
+    /// Bytes of the key files' lines so far: values may share their bytes
+    /// in the database (gvdb.rs), so the output cap counts each value as
+    /// it is printed, not only at the end.
+    out_bytes: usize,
 }
 
 impl Walk<'_> {
@@ -466,16 +470,25 @@ impl Walk<'_> {
     /// leading slash, key = the last component, value = `g_variant_print`.
     fn key(&mut self, kf: &mut KeyFile, key: &str, flags: Read) -> Result<(), String> {
         self.count()?;
-        let Some((ty, v)) = self.engine.read(key, flags) else {
-            return Ok(());
-        };
         let cut = key.rfind('/').unwrap_or(0);
         let group = &key[1.min(cut)..cut];
         let name = &key[cut + 1..];
-        // `g_key_file_set_value` refuses these (a key directly below `/`)
-        if keyfile::is_group_name(group) && keyfile::is_key_name(name) {
-            kf.set_raw(group, name, gvariant::print(&ty, &v, true));
+        // `g_key_file_set_value` refuses these (a key directly below `/`);
+        // checked first, so their values are not read for nothing
+        if !keyfile::is_group_name(group) || !keyfile::is_key_name(name) {
+            return Ok(());
         }
+        let Some((ty, v)) = self.engine.read(key, flags) else {
+            return Ok(());
+        };
+        let printed = gvariant::print(&ty, &v, true);
+        self.out_bytes = self
+            .out_bytes
+            .saturating_add(group.len() + name.len() + printed.len() + 2);
+        if self.out_bytes > MAX_OUTPUT_BYTES {
+            return Err(too_much_output());
+        }
+        kf.set_raw(group, name, printed);
         Ok(())
     }
 
@@ -524,6 +537,7 @@ pub fn data_for_app(
         engine,
         entries: 0,
         path_bytes: 0,
+        out_bytes: 0,
     };
     let prefix = path_for_app_id(app_id);
     let mut own = None;
@@ -565,9 +579,13 @@ pub fn data_for_app(
         warnings,
     };
     if d.defaults.len() + d.values.len() + d.locks.len() > MAX_OUTPUT_BYTES {
-        return Err(format!("more than {} bytes of dconf settings", MAX_OUTPUT_BYTES));
+        return Err(too_much_output());
     }
     Ok(d)
+}
+
+fn too_much_output() -> String {
+    format!("more than {} bytes of dconf settings", MAX_OUTPUT_BYTES)
 }
 
 /// The `paths` list of an `[X-DConf]` value as `g_key_file_get_string_list`
@@ -898,5 +916,89 @@ mod tests {
         // an ordinary database stays well inside the budget
         let e = engine();
         data_for_app(&e, "org.example.App", &[], Some("/org/example/App/")).unwrap();
+    }
+
+    /// The root table's items of a database `dconf_db` wrote: (offset of
+    /// each item record).
+    fn root_items(d: &[u8]) -> Vec<usize> {
+        let u = |o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap()) as usize;
+        let (start, end) = (u(16), u(20));
+        let items = start + 8 + 4 * u(start) + 4 * u(start + 4);
+        (items..end).step_by(24).collect()
+    }
+
+    /// GVDB items may share their value bytes: a small database can name
+    /// one large value from many keys. The output cap counts each value
+    /// as the walk prints it, so the walk stops after a few of them
+    /// (here before it reaches the too-deep directory that sorts last),
+    /// instead of printing every one into memory first.
+    #[test]
+    fn shared_values_count_against_the_output_cap() {
+        let big = "x".repeat(1 << 20);
+        let mut keys: Vec<String> = (0..64).map(|i| format!("/org/example/App/a{:03}", i)).collect();
+        keys.push(format!("/org/example/App/z/{}k", "d/".repeat(MAX_DEPTH + 1)));
+        let mut vals: Vec<(&str, Type, Value)> = keys.iter().map(|k| (k.as_str(), st(), s("v"))).collect();
+        vals.push(("/org/example/App/big", st(), s(&big)));
+        let mut d = dconf_db(&vals, &[]);
+        let items = root_items(&d);
+        let u = |d: &[u8], o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
+        let big_at = *items
+            .iter()
+            .filter(|&&o| d[o + 14] == b'v')
+            .max_by_key(|&&o| u(&d, o + 20) - u(&d, o + 16))
+            .unwrap();
+        let (vs, ve) = (u(&d, big_at + 16), u(&d, big_at + 20));
+        assert!(ve - vs > 1 << 20);
+        let values: Vec<usize> = items.into_iter().filter(|&o| d[o + 14] == b'v').collect();
+        for o in values {
+            d[o + 16..o + 20].copy_from_slice(&vs.to_le_bytes());
+            d[o + 20..o + 24].copy_from_slice(&ve.to_le_bytes());
+        }
+        let e = Engine {
+            sources: vec![Source::new(true, Some(d))],
+        };
+        let r = data_for_app(&e, "org.example.App", &[], Some("/org/example/App/"));
+        assert!(
+            r.as_ref().is_err_and(|m| m.contains("bytes of dconf settings")),
+            "{:?}",
+            r.map(|d| d.values.len())
+        );
+    }
+
+    /// A directory's list may name one item with a long key many times:
+    /// the names a list makes are capped (gvdb.rs, `NAMES_MAX_BYTES`), so
+    /// such a list reads as missing instead of growing to gigabytes.
+    #[test]
+    fn lists_repeating_a_long_name_read_as_missing() {
+        let long = format!("/org/example/App/{}", "x".repeat(60_000));
+        let mut d = dconf_db(&[(long.as_str(), st(), s("v"))], &[]);
+        let items = root_items(&d);
+        let u = |d: &[u8], o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
+        let key_of = |d: &[u8], o: usize| {
+            let ks = u(d, o + 8) as usize;
+            let kl = u16::from_le_bytes([d[o + 12], d[o + 13]]) as usize;
+            d[ks..ks + kl].to_vec()
+        };
+        let idx = |name: &[u8]| items.iter().position(|&o| key_of(&d, o) == name).unwrap();
+        let long_no = idx("x".repeat(60_000).as_bytes()) as u32;
+        let app_at = items[idx(b"App/")];
+        // a new list for /org/example/App/ at the end of the file: the long
+        // key 1000 times (60 MB of names)
+        while d.len() % 4 != 0 {
+            d.push(0);
+        }
+        let start = d.len() as u32;
+        for _ in 0..1000 {
+            d.extend_from_slice(&long_no.to_le_bytes());
+        }
+        let end = d.len() as u32;
+        d[app_at + 16..app_at + 20].copy_from_slice(&start.to_le_bytes());
+        d[app_at + 20..app_at + 24].copy_from_slice(&end.to_le_bytes());
+        let e = Engine {
+            sources: vec![Source::new(true, Some(d))],
+        };
+        assert!(e.list("/org/example/App/").is_empty());
+        let r = data_for_app(&e, "org.example.App", &[], Some("/org/example/App/")).unwrap();
+        assert_eq!(r.values, "");
     }
 }

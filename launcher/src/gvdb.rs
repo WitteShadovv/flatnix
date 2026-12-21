@@ -10,8 +10,10 @@
 //! in normal form (gvariant.rs); a value in any other form reads as
 //! missing. Naming the items of a table (`names`) has a cost limit, since
 //! a corrupted file can chain its items so that the names grow with the
-//! square of their number. Lookups count their work (items scanned,
-//! parents followed, bytes hashed and compared; [`Gvdb::work`]): a file
+//! square of their number, and so does listing a directory, whose entries
+//! may name one item many times. Lookups count their work (items scanned,
+//! parents followed, bytes hashed, compared, listed and parsed;
+//! [`Gvdb::work`]): a file
 //! that puts all its items in one bucket or nests them thousands deep
 //! makes every lookup slow, and past [`WORK_MAX`] a file's lookups find
 //! nothing, so its reader can stop.
@@ -23,13 +25,16 @@ use crate::gvariant::{self, Type, Value};
 const HEADER: usize = 24;
 const ITEM: usize = 24;
 const ROOT_PARENT: u32 = u32::MAX;
-/// Most bytes `names` builds for one table.
+/// Most bytes `names` builds for one table, and `list` for one list.
 pub const NAMES_MAX_BYTES: usize = 16 << 20;
 /// Most work (in [`Gvdb::work`]'s units) the lookups in one file may do;
 /// an ordinary database needs a few per lookup.
 pub const WORK_MAX: u64 = 10_000_000;
 /// Bytes hashed or compared that count as one unit of work.
 const BYTES_PER_WORK: u64 = 64;
+/// Bytes of a value parsed that count as one unit of work (parsing costs
+/// more than comparing; an ordinary value is a few dozen bytes).
+const VALUE_BYTES_PER_WORK: u64 = 8;
 
 /// An open GVDB file.
 pub struct Gvdb {
@@ -248,18 +253,25 @@ impl Gvdb {
         if l.len() % 4 != 0 {
             return None;
         }
-        Some(
-            l.chunks(4)
-                .map(|c| {
-                    let n = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
-                    if n < t.n_items {
-                        self.key(&self.item(t, n)).map(<[u8]>::to_vec).unwrap_or_default()
-                    } else {
-                        Vec::new()
-                    }
-                })
-                .collect(),
-        )
+        // the entries may name one item with a long key many times: the
+        // names count as work, and past NAMES_MAX_BYTES the list reads
+        // as missing
+        let mut bytes = 0usize;
+        let mut out = Vec::with_capacity(l.len() / 4);
+        for c in l.chunks(4) {
+            let n = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+            let name = if n < t.n_items {
+                self.key(&self.item(t, n)).unwrap_or_default()
+            } else {
+                &[]
+            };
+            bytes += name.len();
+            if bytes > NAMES_MAX_BYTES || !self.spend(1 + name.len() as u64 / BYTES_PER_WORK) {
+                return None;
+            }
+            out.push(name.to_vec());
+        }
+        Some(out)
     }
 
     /// `gvdb_table_has_value`
@@ -274,6 +286,10 @@ impl Gvdb {
     pub fn get_value(&self, t: &Table, key: &[u8]) -> Option<(Type, Value)> {
         let it = self.lookup(t, key, b'v')?;
         let d = self.deref(it.start, it.end, 8)?;
+        // items may share their value bytes: the bytes parsed count as work
+        if !self.spend(d.len() as u64 / VALUE_BYTES_PER_WORK) {
+            return None;
+        }
         match gvariant::from_data(&Type::Variant, d, self.values_be)? {
             Value::Variant(ty, v) => Some((ty, *v)),
             _ => None,

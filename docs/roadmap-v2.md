@@ -879,9 +879,10 @@ engine.
   values under a checked `migrate-path` to the app's keyfile. One
   deviation from Flatpak: the user's value of a single key in `paths` is
   copied only below that checked `migrate-path`. The reader takes values
-  in normal form only, and stops at a fixed work budget, so a database
-  built to make lookups slow delays the launch by a fraction of a second
-  at most. As in Flatpak, defaults and locks come from the app ID's own
+  in normal form only, counts each printed value against its output cap,
+  and stops at a fixed work budget, so a database built to make lookups
+  slow, or to name one large value from many keys, delays the launch by
+  a fraction of a second at most. As in Flatpak, defaults and locks come from the app ID's own
   path and `paths`, not from the `migrate-path`. The tests listed above exist: unit tests against a
   database `dconf compile` wrote, the fuzz targets `gvdb` and
   `gvariant_glib` (the latter against GLib), and `vm-dconf`. What

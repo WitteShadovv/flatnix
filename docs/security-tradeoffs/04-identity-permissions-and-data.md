@@ -897,12 +897,15 @@ the fields of each entry.
     against the file, skips files over 32 MiB and values that are not
     in GVariant's normal form (the only form dconf writes), stops after
     about 100,000 keys or 8 MiB of output, and is fuzzed, also against
-    GLib itself. A database can also be built to make every lookup slow
-    (all items in one hash bucket, or directories nested thousands
+    GLib itself. The output cap counts each value as it is printed, so
+    many keys that share one large value in the file stop the reader
+    after a few of them, and a directory listing past 16 MiB of names
+    reads as empty. A database can also be built to make every lookup
+    slow (all items in one hash bucket, or directories nested thousands
     deep); the reader descends at most 256 directory levels, counts the
-    items it scans, the parents it follows and the bytes it hashes and
-    builds, and stops at a fixed work budget that an ordinary database
-    stays far below. A hostile database can
+    items it scans, the parents it follows, the bytes it hashes, lists
+    and builds and the bytes of the values it parses, and stops at a
+    fixed work budget that an ordinary database stays far below. A hostile database can
     make the launcher skip the files with a warning, give an app wrong
     defaults, or delay the launch by up to a fraction of a second; the
     launch goes on without the files.
