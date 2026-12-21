@@ -12,12 +12,13 @@
 #   For an option whose feature is gone, before it is removed.
 # - removed: lib.mkRemovedOptionModule. Setting the option fails evaluation
 #   with the entry's message. Only for an option that was `renamed` or
-#   `deprecated` for its whole deprecation window, and only in a major
-#   release (docs/releasing.md 5.1); a later minor release may drop the
+#   `deprecated` for its whole deprecation window, and only in a minor
+#   release while the version is 0.x or a major release from 1.0 on
+#   (docs/releasing.md 1.1 and 5.1); a later minor release may drop the
 #   entry.
 #
 # Every entry has `since` (the release that made the change, "unreleased"
-# until it is tagged, then its version without the `v`, such as "1.2.0";
+# until it is tagged, then its version without the `v`, such as "0.2.0";
 # the deprecation window of CONTRIBUTING.md is counted from it) and
 # `testValue`, a value the check
 # `eval-deprecated-options` (tests/flake-checks.nix) sets the old option to.
@@ -72,7 +73,7 @@ let
         )
       )
     then
-      throw "modules/deprecated-options.json: a ${kind} entry's since is neither \"unreleased\" nor a version such as \"1.2.0\": ${builtins.toJSON e}"
+      throw "modules/deprecated-options.json: a ${kind} entry's since is neither \"unreleased\" nor a version such as \"0.2.0\": ${builtins.toJSON e}"
     else
       e;
 

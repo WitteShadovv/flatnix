@@ -1406,7 +1406,7 @@ in
           deprecated = [
             {
               option = oldOpt;
-              since = "v1.0";
+              since = "v0.1";
               message = "m";
               testValue = 1;
             }

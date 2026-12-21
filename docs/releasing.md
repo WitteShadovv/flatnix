@@ -29,15 +29,31 @@ feature branch  ->  development  ->  main  ->  tag v<version>
 
 flatnix uses [Semantic Versioning](https://semver.org/):
 `<version>` is `<major>.<minor>.<patch>`, and its tag is `v<version>`.
-flatnix is at version 1, so the first tag is `v1.0.0`; no release has
-been tagged so far.
+flatnix is at version 0.1: the project is young, has one author and has
+had no outside security review. The first tag is `v0.1.0`; no release
+has been tagged so far.
 
-- **Major** (`2.0.0`): a breaking change. That is an option removed
-  (after its deprecation window, section 5.1), or a changed default that
-  narrows or widens what a sandbox may do. A default that narrows a
-  sandbox breaks apps that relied on the access; one that widens it
-  changes what users agreed to. Both need a new major version, whichever
-  way they go.
+**While the version is 0.x**, options and defaults may still change
+between minor releases:
+
+- **Minor** (`0.2.0`): new options and features (off by default if they
+  are opt-in), and breaking changes: an option renamed, deprecated or,
+  after its deprecation window (section 5.1), removed; a changed default,
+  also one that narrows or widens what a sandbox may do. Every such
+  change has a changelog entry under `Changed` or `Removed` that says
+  what changes for users and how to keep the old behaviour, and options
+  go through the deprecation mechanism (section 5.1), never away in one
+  step.
+- **Patch** (`0.1.1`): bug fixes, security fixes and database refreshes
+  only (section 3).
+
+**From 1.0 on**, a breaking change needs a new major version:
+
+- **Major** (`2.0.0`): an option removed (after its deprecation window,
+  section 5.1), or a changed default that narrows or widens what a
+  sandbox may do. A default that narrows a sandbox breaks apps that
+  relied on the access; one that widens it changes what users agreed to.
+  Both need a new major version, whichever way they go.
 - **Minor** (`1.1.0`): new options, new features (off by default if they
   are opt-in), options renamed or deprecated with a warning (section 5.1),
   and anything else that leaves a working configuration working with the
@@ -45,9 +61,8 @@ been tagged so far.
 - **Patch** (`1.0.1`): bug fixes, security fixes and database refreshes
   only (section 3).
 
-Two kinds of change may still narrow or widen a sandbox in a patch
-release (or a minor one), and they are the only exceptions to the major
-version rule above:
+In either case, two kinds of change may still narrow or widen a sandbox
+in a patch release, and they are the only exceptions to the rules above:
 
 - **A security fix that has to narrow a sandbox at once.** Its changelog
   entry goes under `Security` and says what stops working and how to get
@@ -58,8 +73,20 @@ version rule above:
   change, and the change is reported on activation
   ([updates.md 2.2](updates.md#22-on-activation-and-on-demand)).
 
+**The move to 1.0** happens when both of these hold, and not before:
+
+- **An outside security review** of a tagged 0.x release
+  ([security-audit-scope.md](security-audit-scope.md)) is done, its
+  report is published, and each finding is fixed or documented as a
+  trade-off in [security-tradeoffs.md](security-tradeoffs.md).
+- **The option set is stable**: no rename or removal is planned, every
+  entry in `modules/deprecated-options.json` has passed its deprecation
+  window, every option is documented, and the default of each opt-in
+  feature has been decided (section 5.2). Until then, a minor release may
+  still change options and defaults as described above.
+
 A **release line** is `<major>.<minor>`, so `<line>` is, for example,
-`1.0`, and its branch `release-1.0.x` takes the `1.0.<patch>` releases.
+`0.1`, and its branch `release-0.1.x` takes the `0.1.<patch>` releases.
 The table below lists the release lines that still receive fixes, with
 their branch:
 
@@ -84,12 +111,13 @@ that pinned inputs keep resolving.
    above it.
 2. **Date the deprecations.** In
    [`modules/deprecated-options.json`](../modules/deprecated-options.json),
-   replace `"since": "unreleased"` with the version (`"1.2.0"`, without
+   replace `"since": "unreleased"` with the version (`"0.2.0"`, without
    the `v`). Entries whose deprecation window has passed may now move on
    (section 5.1): a `renamed` or `deprecated` entry may move to `removed`
-   in a major release, and a `removed` entry may be dropped in a later
-   minor release. Move the entry, do not copy it: an option listed twice
-   fails evaluation.
+   in a minor release while the version is 0.x and in a major release from
+   1.0 on, and a `removed` entry may be dropped in a later minor release.
+   Move the entry, do not copy it: an option listed twice fails
+   evaluation.
 3. **Open the pull request** of steps 1 and 2 into `development`, and
    merge it once CI is green.
 4. **Open the release pull request** from `development` into `main`. Its
@@ -106,7 +134,7 @@ that pinned inputs keep resolving.
 6. **Publish the release** on GitHub from the tag, with the version's
    section of `CHANGELOG.md` as its notes.
 7. **For the first release of a new line** (a `.0` patch number, such as
-   `1.1.0`), create its branch from the tag and add its row to the table
+   `0.2.0`), create its branch from the tag and add its row to the table
    in section 1:
 
    ```sh
@@ -136,8 +164,10 @@ decided.
 
 It does not take new options, changed defaults, renamed or removed
 options, or new features: those wait for the next release from `main`.
-A security fix that has to narrow a sandbox at once is a bug fix here,
-not a changed default (section 1.1).
+This holds while the version is 0.x too: breaking changes go into the
+next minor release, never into a release branch. A security fix that has
+to narrow a sandbox at once is a bug fix here, not a changed default
+(section 1.1).
 
 A fix lands in `development` first, with its test and changelog fragment,
 and is then copied to each release branch that needs it:
@@ -193,19 +223,27 @@ before tagging.
 The policy is in [CONTRIBUTING.md, Deprecating
 options](../CONTRIBUTING.md#deprecating-options). A renamed option keeps
 working, with a warning, and an option whose feature is gone is still
-accepted, with a warning, for its deprecation window: at least two minor
-releases and at least three months after the release that first warns,
-whichever is longer. An option deprecated in `1.2.0` (released, say, on
-1 March) still works in `1.3` and `1.4`, and not before 1 June. Only
-after that may setting it become an error, and only in a major release
-(section 1.1).
+accepted, with a warning, for its deprecation window, counted from the
+release that first warns. The window depends on the version (section
+1.1):
 
-The two releases are counted after the one that first warns, and the
-option must still work in both. A major release counts when the option
+- **While the version is 0.x**: at least one minor release and at least
+  one month, whichever is longer. An option deprecated in `0.2.0`
+  (released, say, on 1 March) still works in `0.3`, and not before
+  1 April. After that, setting it may become an error in a later minor
+  release.
+- **From 1.0 on**: at least two minor releases and at least three months,
+  whichever is longer. An option deprecated in `1.2.0` (released, say, on
+  1 March) still works in `1.3` and `1.4`, and not before 1 June. After
+  that, setting it may become an error, and only in a major release.
+
+The releases are counted after the one that first warns, and the option
+must still work in each of them. A major release counts when the option
 still works in it: an option deprecated in `1.4.0` and followed by
 `2.0.0` and `2.1.0` has had its two releases once `2.1.0` is out. The
 release that makes the option an error never counts. Patch releases do
-not count.
+not count. An option deprecated while the version is 0.x keeps the 0.x
+window, also when the next release is `1.0.0`.
 
 The list is
 [`modules/deprecated-options.json`](../modules/deprecated-options.json).
@@ -231,9 +269,10 @@ all of these hold:
 - its entry in [security-tradeoffs.md](security-tradeoffs.md) exists and
   is updated for the new default: what changes for users who never set
   the option, and how to keep the old behaviour;
-- it ships in a new major release (section 1.1) if it narrows or widens a
-  sandbox, otherwise in a new minor release, with a changelog entry under
-  `Changed` that names the option and how to turn it off.
+- it ships in a new minor release, or, from 1.0 on, in a new major
+  release if it narrows or widens a sandbox (section 1.1), with a
+  changelog entry under `Changed` that names the option and how to turn
+  it off.
 
 No default may let anything the app controls widen its sandbox, or ask
 the user to widen it. Features that are opt-in because they widen access
