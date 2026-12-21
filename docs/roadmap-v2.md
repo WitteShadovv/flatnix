@@ -1504,7 +1504,9 @@ the `vm-electron` restart subtest and the app matrix's expected verdicts.
   an ephemeral run looked at the real data directory.
 - **What remains.** ONLYOFFICE still fails in the weekly run at a later
   step: its Qt connects only through xcb, and `wayland-preferred` gives it
-  no X11. Zoom exits before a window after two segfaults. ProtonUp-Qt
+  no X11 (fixed since in
+  [#178](https://github.com/WitteShadovv/flatnix/pull/178): the X11
+  detection follows the FHS runScript). Zoom exits before a window after two segfaults. ProtonUp-Qt
   now gets its Flathub ID but fails at launch with status 127: its
   `bin/protonup-qt` script cannot find `bin/.protonup-qt-wrapped`, which
   looks like a fault in how flatnix wraps the package; not investigated

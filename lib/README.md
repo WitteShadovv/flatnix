@@ -57,8 +57,16 @@ only python3.
   pull request includes its report. See
   [Checking the alias table](../db/README.md#checking-the-alias-table).
 - `data/excludes.json`: `{ schemaVersion, excludes: { <pname>: <reason> } }`.
-- `data/nix-overrides.json`: `{ <appId>: [ finish-args ] }`. It is
-  currently empty.
+- `data/nix-overrides.json`: `{ <appId>: [ finish-args ] }`, merged
+  after the Flathub layer of the nixpkgs build. Its entries withhold
+  grants that a database refresh added to an aliased app and that were
+  not accepted for the nixpkgs build:
+  `io.github.CyberTimon.RapidRAW` (RapidRAW) loses the read-only colour
+  profile directories (`/var/lib/colord/icc`, `xdg-data/icc`) and talk
+  access to `org.freedesktop.ColorManager` on the system bus, so the
+  editor falls back to its built-in colour profiles. Add them back in
+  `apps.<name>.permissions` to use system colour profiles. See
+  [Refresh](../db/README.md#refresh).
 - `data/narrowing.json`: `{ schemaVersion, signals, rules, kept }`, the
   grant rules of `strictness = "narrowed"`
   ([security-tradeoffs.md 4.14](../docs/security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed)).

@@ -335,6 +335,17 @@ removed and changed apps and says whether CI passed. A person still
 reviews and merges it: passing tests show that the sandboxes still work,
 not that an app's new permissions are ones it should get.
 
+When a refresh widens the permissions of an app that `lib/data/aliases.json`
+maps a nixpkgs package to, the reviewer either accepts the new grants or
+withholds them for the nixpkgs build with revocations
+(`--nofilesystem=`, `--no-talk-name=`, `--system-no-talk-name=`) in
+`lib/data/nix-overrides.json`. The unit tests (`CuratedNixOverrides` in
+`lib/tests/test_mkprofile.py`) check that every revocation there still
+revokes a grant the database makes, so an entry goes stale visibly when a
+later refresh drops the grant, and that the withheld grants stay out of
+the merged profile. A user who wants a withheld grant adds it back in
+`apps.<name>.permissions`, which comes after the nix-overrides layer.
+
 `nix run .#flathub-db-update -- db [--validate] [--check-glib] [-- scrape args]`
 must run from the root of a writable checkout. The first argument is the
 database directory; the rest goes to `update.sh`. A failed refresh leaves
