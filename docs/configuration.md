@@ -330,7 +330,7 @@ built:
 Restrictions you made with `flatpak override` or Flatseal for the same app
 ID, or globally, also apply to the flatnix app at launch. Grants in those
 files do not: each launch names them in one warning, and
-`flatnix-run --show-permissions <appId>` lists them after the permissions.
+`flatnix info <appId> --show-permissions` lists them after the permissions.
 Make the grants you want in `apps.<name>.permissions`; a grant you did not
 make may come from an app that can write the file.
 
@@ -479,7 +479,11 @@ throws it away when the app exits. It suits trying an app out, opening
 something once without leaving history or caches behind, or starting from
 a clean configuration without touching your real one.
 
+The launcher, `flatnix-run`, is not on `PATH`; take it from the app's
+wrapper first ([Debugging commands](troubleshooting.md#debugging-commands) shows how):
+
 ```sh
+alias flatnix-run="$(awk '$1 == "exec" {print $2}' "$(command -v gnome-text-editor)")"
 flatnix-run --ephemeral org.gnome.TextEditor            # one run
 flatnix-run --ephemeral org.gnome.TextEditor notes.txt  # with arguments
 ```
@@ -536,7 +540,7 @@ toolkit configuration is mounted read-only over the ephemeral `config`
 directory. Nothing of the real `~/.var/app/<appId>` is looked at for it.
 
 The build report has a `NOTE: ephemeral` line under each app with
-`apps.<name>.ephemeral`, and `flatnix-run --show-permissions` ends with a
+`apps.<name>.ephemeral`, and `flatnix info <appId> --show-permissions` ends with a
 `# Ephemeral:` comment for it. A one-off `flatnix-run --ephemeral` is not
 part of the app's profile and shows in neither.
 
@@ -663,7 +667,7 @@ does not take such a grant (`org.freedesktop.systemd1` on the session bus)
 from Flathub, and the sandbox does not see systemd's private socket.
 
 The build report has a `NOTE: resource limits` line under each app with
-limits, and `flatnix-run --show-permissions` ends with a
+limits, and `flatnix info <appId> --show-permissions` ends with a
 `# Resource limits:` comment that lists them. To check a running instance:
 
 ```sh
