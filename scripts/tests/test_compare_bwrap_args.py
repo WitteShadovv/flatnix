@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Unit tests for scripts/compare-bwrap-args.py: that it tells two
+programs apart when their output differs, and only then.
+
+  python3 -I -B scripts/tests/test_compare_bwrap_args.py
+
+The two "builds" are small shell scripts, not flatnix-run: the cases'
+profiles are written, but nothing reads them. The script needs two store
+paths with programs in $PATH; without them (outside Nix) the tests skip.
+"""
+
+import importlib.util
+import io
+import os
+import stat
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location(
+    "compare_bwrap_args", os.path.join(HERE, "..", "compare-bwrap-args.py")
+)
+cmp = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cmp)
+
+
+class Compare(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        # any directory will do: the fakes open no filter
+        self.old_env = os.environ.get(cmp.FILTERS_VAR)
+        os.environ[cmp.FILTERS_VAR] = self.dir
+        if cmp.store_paths(self.dir) is None:
+            self.skipTest("no two store paths with programs in $PATH")
+
+    def tearDown(self):
+        if self.old_env is None:
+            os.environ.pop(cmp.FILTERS_VAR, None)
+        else:
+            os.environ[cmp.FILTERS_VAR] = self.old_env
+        self.tmp.cleanup()
+
+    def fake(self, name, body):
+        p = os.path.join(self.dir, name)
+        with open(p, "w") as f:
+            f.write("#!/bin/sh\n" + body + "\n")
+        os.chmod(p, stat.S_IRWXU)
+        return p
+
+    def run_cmp(self, old, new):
+        out = io.StringIO()
+        rc = cmp.compare(old, new, out)
+        return rc, out.getvalue()
+
+    def test_same_output_matches(self):
+        a = self.fake("a", 'echo "$@"; echo "$HOME" >&2')
+        b = self.fake("b", 'echo "$@"; echo "$HOME" >&2')
+        rc, out = self.run_cmp(a, b)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out.count("same "), len(cmp.CASES), out)
+
+    def test_different_argv_is_reported(self):
+        a = self.fake("a", 'echo "$@"')
+        b = self.fake("b", 'echo "$@" --extra')
+        rc, out = self.run_cmp(a, b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("DIFFERENT gui-example", out)
+        self.assertIn("+", out)
+
+    def test_different_stderr_or_status_is_reported(self):
+        a = self.fake("a", "echo warning >&2")
+        b = self.fake("b", "echo other >&2")
+        rc, out = self.run_cmp(a, b)
+        self.assertEqual(rc, 1, out)
+        c = self.fake("c", "exit 0")
+        d = self.fake("d", 'case "$*" in *--bogus*) exit 3;; esac; exit 0')
+        rc, out = self.run_cmp(c, d)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("DIFFERENT usage-error", out)
+
+    def test_a_case_that_must_succeed_and_fails_is_broken(self):
+        a = self.fake("a", "exit 1")
+        rc, out = self.run_cmp(a, a)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("BROKEN gui-example", out)
+
+    def test_nondeterministic_output_is_reported(self):
+        a = self.fake("a", 'echo "$$"')
+        rc, out = self.run_cmp(a, a)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("NONDETERMINISTIC", out)
+
+    def test_debug_times_are_ignored(self):
+        self.assertEqual(
+            cmp.DEBUG_TIME.sub(
+                b"debug: [time]", b"x: debug: [   1.25ms] y\nx: debug: [12.5ms] z\n"
+            ),
+            b"x: debug: [time] y\nx: debug: [time] z\n",
+        )
+
+    def test_no_filters_is_an_error(self):
+        os.environ.pop(cmp.FILTERS_VAR, None)
+        rc, out = self.run_cmp("/bin/true", "/bin/true")
+        self.assertEqual(rc, 2, out)
+
+    def test_case_names_are_unique(self):
+        names = [c["name"] for c in cmp.CASES]
+        self.assertEqual(len(names), len(set(names)))
+
+
+if __name__ == "__main__":
+    unittest.main()

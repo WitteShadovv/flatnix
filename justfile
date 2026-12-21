@@ -150,6 +150,23 @@ hygiene:
 security-core:
     python3 -I scripts/security-core.py docs/security-core.md
 
+# What flatnix-run would launch, compared with the build of BASE (a git
+# ref) for a set of profiles: the dry-run bwrap and proxy argv, the
+# environment, --show-permissions, --file-access and refusals must be the
+# same byte for byte (scripts/compare-bwrap-args.py). For refactors that
+# must not change a sandbox, such as shrinking the core
+# (docs/security-core.md 6). Builds both in a throwaway directory.
+compare-bwrap-args base="origin/development":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export FLATNIX_TEST_SECCOMP_FILTERS="${FLATNIX_TEST_SECCOMP_FILTERS:-$(nix build --no-link --print-out-paths .#packages.{{ system }}.seccomp-filters)}"
+    tmp=$(mktemp -d)
+    trap 'git worktree remove --force "$tmp/base" 2>/dev/null; rm -rf "$tmp"' EXIT
+    git worktree add --quiet --detach "$tmp/base" "{{ base }}"
+    cargo build --quiet --manifest-path "$tmp/base/launcher/Cargo.toml" --bin flatnix-run --target-dir "$tmp/old"
+    cargo build --quiet --manifest-path launcher/Cargo.toml --bin flatnix-run --target-dir "$tmp/new"
+    python3 -I scripts/compare-bwrap-args.py "$tmp/old/debug/flatnix-run" "$tmp/new/debug/flatnix-run"
+
 nix-lint:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -255,11 +272,13 @@ flake-eval-all:
 unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps unit-bench unit-vmtools unit-scripts
 
 # The link checker, the changelog fragment tool, the permissions-diff
-# GitHub Action and the security-core list's checker (scripts/tests).
+# GitHub Action, the security-core list's checker and the dry-run
+# comparison (scripts/tests).
 unit-scripts:
     python3 -I -B scripts/tests/test_doc_tools.py
     python3 -I -B scripts/tests/test_permissions_diff_action.py
     python3 -I -B scripts/tests/test_security_core.py
+    python3 -I -B scripts/tests/test_compare_bwrap_args.py
 
 # The launcher's tests (the dry-run launches of
 # launcher/tests/run_refusals_cli.rs need real seccomp filters), and the fuzz
