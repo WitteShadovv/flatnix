@@ -816,17 +816,25 @@ the fields of each entry.
   toolkit only through GObject introspection (a Python or JavaScript GTK
   app) shows no such signal and keeps its grant. A grant that an
   `apps.<name>.permissions` adds, or that an
-  `apps.<name>.acknowledgedBroadGrants` lists, is never narrowed. The table
-  has no per-app exceptions.
+  `apps.<name>.acknowledgedBroadGrants` lists, is never narrowed. A grant
+  whose key an `apps.<name>.permissions` sets itself, whether it grants
+  the key again (`--filesystem=home:ro`) or revokes it
+  (`--nofilesystem=home`), is left to that setting: the rule adds no
+  replacement directories on top of it. The table has no per-app
+  exceptions.
 - **Why.** About a quarter of Flathub's apps have one of these grants, and
-  most use it only to open and save files the user picks, which the
-  FileChooser portal covers without the grant. Narrowing each app by hand
+  many use it mainly to open and save files the user picks, which the
+  FileChooser portal covers without the grant. The signal shows that the
+  app's toolkit can call the portal, not that the app does: every GTK 3
+  app carries the client code, but only GTK 3's native file chooser uses
+  the portal, and GTK 3 apps are the most likely to break. Narrowing each app by hand
   (4.2) takes a decision per app; the rules make one decision for all of
   them, which the user can undo per app.
 - **Risk.** Narrowing only removes access: the narrowed profile reaches no
-  path that the Flathub grant did not, a read-only grant stays read-only,
-  and a replacement that the entry already grants more widely is left as
-  it is. Nothing the app controls can widen its sandbox through it. The
+  path that the same configuration reaches without the option, a
+  read-only grant stays read-only, a replacement that the entry already
+  grants more widely is left as it is, and a broad key that
+  `apps.<name>.permissions` grants or revokes itself gets no replacements. Nothing the app controls can widen its sandbox through it. The
   signal is the app's own code, so an app can avoid narrowing by not
   carrying the portal's client code; it then keeps the grant it has
   without the option. The cost is breakage. Apps that find files on their
@@ -838,7 +846,13 @@ the fields of each entry.
   portal's shows only the files of its sandbox. The document portal can
   hand over folders too, but only when the app asks for one through it.
   `xdg-documents` and `xdg-download` are the directories your
-  `user-dirs.dirs` names, as under Flatpak. With
+  `user-dirs.dirs` names, as under Flatpak. An app that keeps a writable
+  `xdg-config` or `~/.config` (kept, no rule) can rewrite that file and
+  point either directory at any other path; from its next start, the
+  replacement reaches that path. Narrowing then protects little, as under
+  Flatpak, though the app gains nothing the original grant did not give.
+  The report still marks such a grant as narrowed; check the
+  `not narrowed` lines for a writable `xdg-config` or `~/.config`. With
   `documentPortal = false` the files the user picks do not reach the app.
 - **Default.** `"flathub"`: the grants are applied as Flatpak applies
   them, and the profiles, wrappers and report are as without the option.
@@ -868,7 +882,9 @@ the fields of each entry.
   `ExecScanner.file_chooser_portal` in `component.py`. Unit tests in
   `lib/tests/test_mkprofile.py`: `Narrowing` (each rule in each mode, the
   rules' signal, kept grants and their reasons, user and acknowledged
-  grants untouched, a replacement never lowering a grant, only removal,
+  grants untouched, no replacement on top of a key the user grants or
+  revokes, a replacement never lowering a grant, only removal compared
+  with the default mode under the same `apps.<name>.permissions`,
   global and per-app values, `broadGrantsCheck`, the report's lines) and
   `FileChooserPortalDetection`. Checks: `lib-tests` `narrowing` (a real
   build of GNOME Text Editor, whose Flathub `host` grant becomes

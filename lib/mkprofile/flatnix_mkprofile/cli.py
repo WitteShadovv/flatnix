@@ -917,6 +917,7 @@ NARROWING_KEPT = {
     "no-portal-signal-incomplete": "no FileChooser portal client code found in its programs;"
     " the search was cut short",
     "granted-again": "apps.<name>.permissions grants it again",
+    "revoked": "apps.<name>.permissions revokes it",
 }
 
 
@@ -928,7 +929,11 @@ def narrowing_notes(n):
     for x in (n or {}).get("narrowed") or []:
         out.append(
             "NOTE: narrowed: {} -> {}, FileChooser portal (strictness = narrowed;"
-            " evidence: {})".format(x["grant"], " ".join(x["replacement"]), x["evidence"])
+            " evidence: {})".format(
+                x["grant"],
+                " ".join(x["replacement"]) or "nothing new (already granted)",
+                x["evidence"],
+            )
         )
     for x in (n or {}).get("kept") or []:
         out.append(

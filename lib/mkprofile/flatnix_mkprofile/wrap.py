@@ -2965,9 +2965,6 @@ class Plan:
             if r:
                 del ctx.filesystems[fs]
                 dropped.append({"kind": "filesystem", "value": fs, "reason": "refused: " + r})
-        # a narrowed grant that an apps.<name>.permissions grants again is
-        # the user's (docs/security-tradeoffs.md 4.13)
-        self.settle_narrowing(g, ctx)
         # broad grants that come from the Flathub entry and survive the
         # overrides (an override that grants one itself is the user's choice)
         g.broad_grants = broad_filesystem_grants(ctx, flathub_broad)
@@ -3045,8 +3042,12 @@ class Plan:
         apps.<name>.acknowledgedBroadGrants lists is kept. Only removes
         access: the replacements lie inside the revoked grant, and one
         that the context already grants at least as widely is not added
-        (it would lower it). g.narrowing: None when off, else what was
-        narrowed and what was kept, and why (the report's NOTEs)."""
+        (it would lower it). A grant whose key an apps.<name>.permissions
+        sets itself, granting or revoking it, is the user's and is left
+        alone: a replacement here would sit under the user's setting and
+        add access their result does not have. g.narrowing: None when off,
+        else what was narrowed and what was kept, and why (the report's
+        NOTEs)."""
         g.narrowing = None
         if self.strictness(entries) != "narrowed":
             return
@@ -3054,6 +3055,7 @@ class Plan:
         acked = set()
         for _key, ent in entries:
             acked.update(ent.get("acknowledgedBroadGrants") or [])
+        user_set = self.user_filesystem_keys(entries)
         narrowed, kept, todo = [], [], []
         signal = False  # not searched yet
         for key in BROAD_FILESYSTEMS:
@@ -3061,6 +3063,10 @@ class Plan:
             if key not in flathub_broad or mode == MODE_NONE:
                 continue
             grant = unparse_filesystem_flags(key, mode)
+            if key in user_set:
+                reason = "revoked" if user_set[key] == MODE_NONE else "granted-again"
+                kept.append({"grant": grant, "reason": reason})
+                continue
             if key in acked or (grant.endswith(":ro") and grant in acked):
                 kept.append({"grant": grant, "reason": "acknowledged"})
                 continue
@@ -3082,8 +3088,10 @@ class Plan:
             for x in replace:
                 have = max(ctx.filesystems.get(x, MODE_NONE), added.get(x, MODE_NONE))
                 if mode > have:
+                    # only what this adds: one the context already grants
+                    # at least as widely stays as it is
                     added[x] = mode
-                reps.append(unparse_filesystem_flags(x, mode))
+                    reps.append(unparse_filesystem_flags(x, mode))
             narrowed.append(
                 {
                     "grant": unparse_filesystem_flags(key, mode),
@@ -3098,20 +3106,19 @@ class Plan:
             layers.append(narrowing_mod.LAYER)
         g.narrowing = {"narrowed": narrowed, "kept": kept}
 
-    def settle_narrowing(self, g, ctx):
-        """After the apps.<name> layers: a narrowed grant that one of them
-        grants again is no longer narrowed (the user's grant); it moves to
-        `kept`."""
-        n = getattr(g, "narrowing", None)
-        if not n:
-            return
-        still = []
-        for x in n["narrowed"]:
-            if ctx.filesystems.get(broad_grant_key(x["grant"]), MODE_NONE) == MODE_NONE:
-                still.append(x)
-            else:
-                n["kept"].append({"grant": x["grant"], "reason": "granted-again"})
-        n["narrowed"] = still
+    def user_filesystem_keys(self, entries):
+        """{filesystem key: mode} that the apps.<name>.permissions set, in
+        layer order (the last one wins), revocations included. An entry
+        that does not parse is left out here; the apps.<name> layer
+        reports it."""
+        out = {}
+        for _key, ent in entries:
+            try:
+                layer = parse_finish_args(list(ent.get("permissions") or []))
+            except ContextError:
+                continue
+            out.update(layer.filesystems)
+        return out
 
     def check_broad_grants(self, g, entries):
         """broadGrantsCheck = "error" (docs/security-tradeoffs.md 4.2): stop

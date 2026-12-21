@@ -1544,8 +1544,13 @@ in
           platform theme, Chromium, Electron). A grant your
           `apps.<name>.permissions` add, or that an
           `apps.<name>.acknowledgedBroadGrants` lists, is never narrowed,
-          and `broadGrantsCheck` treats a narrowed grant as resolved.
-          Narrowing only removes access; the cost is breakage for apps
+          and `broadGrantsCheck` treats a narrowed grant as resolved; a
+          grant whose key your `apps.<name>.permissions` grant again or
+          revoke is left to them, with no directories added.
+          Narrowing only removes access. It protects little for an app that
+          also keeps a writable `xdg-config` or `~/.config`, which can point
+          `xdg-documents` and `xdg-download` elsewhere through
+          `user-dirs.dirs`. The cost is breakage for apps
           that open files by path on their own (photo and music libraries,
           folders opened by path, recent-file lists). The report marks each
           narrowed grant with `NOTE: narrowed`, and each broad grant it kept

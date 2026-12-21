@@ -562,7 +562,7 @@ reads:
     strictness = "narrowed";             # only when not "flathub" (security-tradeoffs.md 4.13)
     overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough;
                                          spawn; chromiumSandbox; hostTheming; x11; landlock; ioUring; dynamicLauncher; allowUserNamespaces;
-                                         acknowledgedBroadGrants; strictness; ephemeral; limits; /* these four only when set */ }; };
+                                         acknowledgedBroadGrants; strictness; ephemeral; limits; /* these only when set */ }; };
     # local-only packages and user launchers: the other packages' `apps.<pname>` entries,
     # for the targets of launcher entries (architecture.md 5.1.2); { } otherwise
     launcherOverrides = { "<pname>" = { ... }; };

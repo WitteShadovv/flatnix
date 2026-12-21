@@ -448,7 +448,12 @@ programs, or a library or plugin it loads, carries the portal's client code
 (GTK 3 and 4, Qt's portal platform theme, Chromium, Electron). Without that
 signal the app keeps its grant. A grant you add with `permissions`, or list
 in `acknowledgedBroadGrants`, is never narrowed, and `broadGrantsCheck`
-treats a narrowed grant as resolved.
+treats a narrowed grant as resolved. When your `permissions` set the
+grant's key themselves, granting it again or revoking it
+(`--nofilesystem=home`), the rule leaves it to them and adds no
+directories. The rules do little for an app that also keeps a writable
+`xdg-config` or `~/.config`: it can point `xdg-documents` and
+`xdg-download` elsewhere through `user-dirs.dirs`.
 
 The report marks each narrowed grant, and each broad grant that stays and
 why:

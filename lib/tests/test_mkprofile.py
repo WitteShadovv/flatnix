@@ -4757,18 +4757,30 @@ class Narrowing(unittest.TestCase):
         self.assertEqual(fs, ["!home", "!host", "xdg-documents", "xdg-download"])
 
     def test_only_removes(self):
-        """Every path the narrowed profile grants was reachable before."""
-        for before in (["home"], ["host:ro"], ["home:ro", "xdg-music"], ["host-root"]):
-            _g, _l, fs = self.build("narrowed", filesystems=before)
-            granted = [x for x in fs if not x.startswith("!")]
-            for x in granted:
-                key = W.broad_grant_key(x)
-                if key in [W.broad_grant_key(b) for b in before]:
-                    continue
-                self.assertTrue(key.startswith("xdg-"), (before, x))
-                # never writable where the old grant was read-only
-                if all(b.endswith(":ro") for b in before):
-                    self.assertTrue(x.endswith(":ro"), (before, x))
+        """Every path the narrowed profile grants, the default-mode profile
+        with the same apps.<name>.permissions grants at least as widely."""
+        cases = [(b, []) for b in (["home"], ["host:ro"], ["home:ro", "xdg-music"], ["host-root"])]
+        cases += [(b, p) for b, p, _r in self.USER_SET_CASES]
+        for before, perms in cases:
+            with self.subTest(before=before, perms=perms):
+                _g, _l, fs = self.build(
+                    "narrowed", overrides={"fake": {"permissions": perms}}, filesystems=before
+                )
+                flathub = {}
+                for x in self.flathub_result(before, perms):
+                    if not x.startswith("!"):
+                        flathub[W.broad_grant_key(x)] = "ro" if x.endswith(":ro") else "rw"
+                for x in fs:
+                    if x.startswith("!"):
+                        continue
+                    key = W.broad_grant_key(x)
+                    need = "ro" if x.endswith(":ro") else "rw"
+                    have = [flathub.get(key)]
+                    if key.startswith("xdg-"):
+                        have += [flathub.get(k) for k in self.N.HOME_COVERING]
+                    self.assertTrue(
+                        "rw" in have or (need == "ro" and "ro" in have), (before, perms, x)
+                    )
 
     # -- the user's grants ----------------------------------------------
 
@@ -4801,6 +4813,58 @@ class Narrowing(unittest.TestCase):
         self.assertIn("home:ro", fs)
         self.assertEqual(g.narrowing["narrowed"], [])
         self.assertEqual(g.narrowing["kept"], [{"grant": "home", "reason": "granted-again"}])
+
+    # the user's own settings of a broad key: narrowing never adds a
+    # replacement on top of them (it would widen their result)
+    USER_SET_CASES = (
+        # (Flathub entry, apps.<name>.permissions, kept reason)
+        (["home"], ["--nofilesystem=home"], "revoked"),
+        (["home"], ["--nofilesystem=home", "--filesystem=xdg-documents:ro"], "revoked"),
+        (
+            ["home"],
+            ["--nofilesystem=host", "--nofilesystem=home", "--filesystem=xdg-documents"],
+            "revoked",
+        ),
+        (["home"], ["--filesystem=home:ro"], "granted-again"),
+        (["host:ro"], ["--nofilesystem=host"], "revoked"),
+        (["home", "host"], ["--nofilesystem=home"], None),
+    )
+
+    def flathub_result(self, filesystems, perms):
+        """The profile's filesystems in the default mode, with the same
+        apps.<name>.permissions."""
+        _g, _l, fs = self.build(overrides={"fake": {"permissions": perms}}, filesystems=filesystems)
+        return fs
+
+    def test_user_revocation_not_widened(self):
+        for before, perms, reason in self.USER_SET_CASES:
+            with self.subTest(before=before, perms=perms):
+                g, _l, fs = self.build(
+                    "narrowed", overrides={"fake": {"permissions": perms}}, filesystems=before
+                )
+                if reason is None:
+                    continue
+                self.assertEqual(fs, self.flathub_result(before, perms))
+                self.assertEqual(g.narrowing["narrowed"], [])
+                self.assertEqual([x["reason"] for x in g.narrowing["kept"]], [reason])
+
+    def test_user_revocation_other_key_still_narrowed(self):
+        # the user revokes home, Flathub's host is still narrowed
+        g, _l, fs = self.build(
+            "narrowed",
+            overrides={"fake": {"permissions": ["--nofilesystem=home"]}},
+            filesystems=["home", "host"],
+        )
+        self.assertEqual([x["grant"] for x in g.narrowing["narrowed"]], ["host"])
+        self.assertEqual(g.narrowing["kept"], [{"grant": "home", "reason": "revoked"}])
+        self.assertEqual(fs, ["!home", "!host", "xdg-documents", "xdg-download"])
+
+    def test_replacement_records_profile_mode(self):
+        """The record names only the replacements narrowing added, so the
+        report never shows a mode the profile does not have."""
+        g, _l, fs = self.build("narrowed", filesystems=["home:ro", "xdg-download"])
+        self.assertEqual(fs, ["!home", "xdg-documents:ro", "xdg-download"])
+        self.assertEqual(g.narrowing["narrowed"][0]["replacement"], ["xdg-documents:ro"])
 
     def test_acknowledged_kept(self):
         for ack, grant, kept in (
