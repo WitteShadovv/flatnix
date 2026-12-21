@@ -20,9 +20,11 @@
 #     writes, both ways), which is $XDG_RUNTIME_DIR/.flatpak/<app>/dev-shm ->
 #     /dev/shm/flatpak-<app>-XXXXXX on the host, with Flatpak's
 #     .flatpak-tmpdir marker. A second app with the same grant, plain and
-#     the host's /dev/shm do not see the file. After the last instance
-#     exits, the next launch (of any app, as in Flatpak's garbage
-#     collection) removes the directory and the link;
+#     the host's /dev/shm do not see the file. While an instance runs, a
+#     launch of another app past the 3 s grace leaves the directory and
+#     the link alone. After the last instance exits, the next launch (of
+#     any app, as in Flatpak's garbage collection) removes the directory
+#     and the link;
 #   * USB portal: a QEMU usb-serial device (vendor 0403, product 6001) next
 #     to QEMU's usb-tablet (0627:0001) and the root hub. The portal's
 #     EnumerateDevices answers from the [USB Devices] group of the caller's
@@ -265,11 +267,15 @@ in
 
           with subtest("per-app-dev-shm: instances of one app share /dev/shm"):
               A = ids["shm"]
-              # instance 1 writes, then waits until instance 2 answers
+              # instance 1 writes, waits until instance 2 answers, and then
+              # stays running (holding the per-app lock) until the test lets
+              # it go, so the checks below run while the directory is in use
               alice(
                   f"{app('shm')} bash -c 'echo FROM-1 > /dev/shm/vmtest-shm; "
                   "for i in $(seq 600); do test -e /dev/shm/vmtest-release && break; sleep 0.1; done; "
-                  "cat /dev/shm/vmtest-release' >/tmp/hs-shm1.log 2>&1 &"
+                  "cat /dev/shm/vmtest-release; "
+                  "for i in $(seq 3000); do test -e /dev/shm/vmtest-done && break; sleep 0.1; done; "
+                  "echo EXIT-1' >/tmp/hs-shm1.log 2>&1 &"
               )
               machine.wait_until_succeeds(f"ls /dev/shm/flatpak-{A}-*/vmtest-shm", timeout=60)
               out = inside_ok("shm", "cat /dev/shm/vmtest-shm; echo FROM-2 > /dev/shm/vmtest-release")
@@ -291,8 +297,20 @@ in
               # the second app got a directory of its own
               t2 = sh(f"readlink {RUNTIME}/.flatpak/{ids['shm2']}/dev-shm").strip()
               check(t2 != target and t2.startswith(f"/dev/shm/flatpak-{ids['shm2']}-"), f"shm2 dev-shm: {t2!r}")
+              check(machine.execute("grep -qx EXIT-1 /tmp/hs-shm1.log")[0] != 0, "shm instance 1 exited early")  # noqa: F821
+
+          with subtest("per-app-dev-shm: kept while an instance runs"):
+              # past the 3 s grace on the per-app lock file, a launch of
+              # another app must leave a running instance's directory alone
+              sh(f"sleep 4; test $(( $(date +%s) - $(stat -c %Y {RUNTIME}/.flatpak/{A}/.ref) )) -gt 3")
+              alice(f"{app('plain')} true")
+              sh(f"test -f {target}/vmtest-shm && test -f {target}/.flatpak-tmpdir")
+              check(sh(f"readlink {link}").strip() == target, f"dev-shm link of the running {A} changed")
+              check(machine.execute("grep -qx EXIT-1 /tmp/hs-shm1.log")[0] != 0, "shm instance 1 exited early")  # noqa: F821
 
           with subtest("per-app-dev-shm: removed after the last instance"):
+              alice(f"echo done > {target}/vmtest-done")
+              machine.wait_until_succeeds("grep -qx EXIT-1 /tmp/hs-shm1.log", timeout=60)  # noqa: F821
               # once instance 1 has exited, a launch 3 s after the per-app
               # lock file was made collects the directory
               machine.wait_until_succeeds(as_alice(f"{app('plain')} true && test ! -e {target} && test ! -L {link}"), timeout=60)  # noqa: F821

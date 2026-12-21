@@ -1069,8 +1069,8 @@ engine.
   - pcsc: `pcscd` with a virtual reader; the granted app lists the
     reader, an ungranted one cannot connect;
   - `per-app-dev-shm`: two instances of one app share `/dev/shm`, another
-    app and the host do not see it, and it is removed with the last
-    instance;
+    app and the host do not see it, it is kept while an instance runs,
+    and it is removed with the last instance;
   - real Xorg: a VM with an Xorg session instead of Xwayland; X11 apps,
     Xauthority filtering, and the abstract socket with and without
     Landlock;

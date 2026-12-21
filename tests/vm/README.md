@@ -1090,7 +1090,10 @@ the one of `vm-sandbox` (headless sway, portals).
   `/dev/shm/flatpak-<app>-XXXXXX` (alice, 0700, with Flatpak's
   `.flatpak-tmpdir`). A second app with the same grant gets a directory of
   its own and does not see the file, nor does `plain` or the host's
-  `/dev/shm`. After the last instance exits, the next launch (3 s after
+  `/dev/shm`. The first instance keeps running through these checks, and
+  a launch of another app past the 3 s grace on the per-app lock file
+  leaves its directory and link alone. After the last instance exits, the
+  next launch (3 s after
   the per-app lock file was made, as Flatpak's garbage collection does)
   removes the directory and the link.
 - USB portal: a QEMU `usb-serial` device (vendor 0403, on an xHCI bus of
