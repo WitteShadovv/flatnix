@@ -460,6 +460,12 @@ fn supervise(
                 if tty.foreground() == Some(pid) {
                     tty.set_foreground(own_pgrp);
                 }
+                // [+] notifyBlocked: the proxy logs a refusal before the app
+                // gets its reply, so what the app was refused is already in
+                // the pipe; read it before the launcher exits
+                if let Some(l) = bus_proxy.as_mut().and_then(|w| w.log.as_mut()) {
+                    l.on_readable();
+                }
                 return match outer {
                     Some(o) => (final_status(o, inner), forwarded),
                     None => {
@@ -493,7 +499,7 @@ fn supervise(
             }
         }
 
-        let sig = match (&bus_proxy, &sfd) {
+        let sig = match (&mut bus_proxy, &sfd) {
             (Some(w), Some(sfd)) => match wait_signal_or_proxy(sfd, w, proxy_exited) {
                 Wake::Signal(s) => s,
                 Wake::ProxyExited => {
@@ -554,8 +560,9 @@ enum Wake {
 }
 
 /// The next signal from `sfd`, or the proxy's exit (once: after that, only
-/// the grace period is waited for).
-fn wait_signal_or_proxy(sfd: &OwnedFd, w: &super::proxy::Watch, exited: Option<std::time::Instant>) -> Wake {
+/// the grace period is waited for). [+] Lines of the proxy's log
+/// (`notifyBlocked`) are handled on the way; the log ends with the proxy.
+fn wait_signal_or_proxy(sfd: &OwnedFd, w: &mut super::proxy::Watch, exited: Option<std::time::Instant>) -> Wake {
     let timeout = match exited {
         None => -1,
         Some(t) => PROXY_EXIT_GRACE.saturating_sub(t.elapsed()).as_millis() as libc::c_int,
@@ -572,14 +579,29 @@ fn wait_signal_or_proxy(sfd: &OwnedFd, w: &super::proxy::Watch, exited: Option<s
             events: libc::POLLIN,
             revents: 0,
         },
+        libc::pollfd {
+            fd: w.log.as_ref().map_or(-1, |l| l.raw_fd()),
+            events: libc::POLLIN,
+            revents: 0,
+        },
     ];
-    // SAFETY: valid array of two pollfds.
-    let r = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) };
+    // SAFETY: valid array of three pollfds.
+    let r = unsafe { libc::poll(fds.as_mut_ptr(), 3, timeout) };
     if r < 0 {
         return Wake::Again;
     }
     if r == 0 {
         return Wake::GraceOver;
+    }
+    if fds[2].revents != 0 {
+        if let Some(l) = w.log.as_mut() {
+            if !l.on_readable() {
+                w.log = None;
+            }
+        }
+        if fds[0].revents == 0 && fds[1].revents == 0 {
+            return Wake::Again;
+        }
     }
     if fds[0].revents & libc::POLLIN != 0 {
         // SAFETY: zeroed signalfd_siginfo is valid; read into it.
@@ -751,6 +773,7 @@ mod tests {
         let both = Watch {
             pidfd: pidfd(),
             sockets: vec![live.clone(), dead.clone()],
+            log: None,
         };
         assert!(!both.proxy_gone(), "a proxy with a listening socket is alive");
         both.remove_stale_sockets();
@@ -760,6 +783,7 @@ mod tests {
         let gone = Watch {
             pidfd: pidfd(),
             sockets: vec![live.clone()],
+            log: None,
         };
         assert!(gone.proxy_gone());
         gone.remove_stale_sockets();
@@ -767,7 +791,8 @@ mod tests {
         // no sockets: nothing to tell from
         assert!(!Watch {
             pidfd: pidfd(),
-            sockets: vec![]
+            sockets: vec![],
+            log: None,
         }
         .proxy_gone());
         let _ = std::fs::remove_dir_all(&d);
@@ -819,6 +844,7 @@ mod tests {
             let w = Watch {
                 pidfd: unsafe { OwnedFd::from_raw_fd(fd as RawFd) },
                 sockets: vec![p],
+                log: None,
             };
             let _ = tx.send((w.proxy_gone(), {
                 w.remove_stale_sockets();

@@ -336,6 +336,13 @@ zypak and FHS mode add.
                                        // after the overrides (informational, architecture.md 5.3)
       "hostGrants": ["host"],          // host and host-root grants of any layer, any mode, after the overrides
                                        // (report CHECK: not meaningfully sandboxed; security-tradeoffs.md 6.2)
+      "provenance": "unknown",         // meta.sourceProvenance as the report shows it: source (every value
+                                       // fromSource), binary (any binary type) or unknown (not set, or a group
+                                       // of another member package); report NOTE for a binary app with a
+                                       // broad or host grant (security-tradeoffs.md 4.13)
+      "sourceProvenance": null,        // the package's meta.sourceProvenance short names, e.g.
+                                       // ["binaryNativeCode"]; a value that is not a lib.sourceTypes
+                                       // name is recorded as ""; null: not set
       "multiarch": null,               // multiarch seccomp filter on: {"from": [layers that granted it]}, e.g.
                                        // ["flathub:com.valvesoftware.Steam", "nix-fhs:multiarch"]; no socket-family
                                        // filtering (report CHECK, docs/security-tradeoffs.md 1.3); null: off
@@ -762,8 +769,11 @@ and `=== Not sandboxed ===`. Packages without a GUI entry (`passthrough
 no-gui-entry`) are one count line there; `report.json` lists every package.
 Identical rows are shown once, so the summary counts can be lower than the
 number of entries in `report.json`'s `packages`. Each app of a package is one line (app ID,
-match method, permission source) with its `CHECK` and `NOTE` lines below
-it. Lines longer than 100 columns wrap onto continuation lines indented two
+match method, permission source and `provenance=source`, `binary` or
+`unknown` from the package's `meta.sourceProvenance`) with its `CHECK` and
+`NOTE` lines below it. A binary app that keeps a broad Flathub grant or a
+host grant gets `NOTE: binary app (<types>) with broad grants: ...`
+([security-tradeoffs 4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-source-provenance-is-the-package-maintainers-claim)). Lines longer than 100 columns wrap onto continuation lines indented two
 columns more. Every later section, appended reports included, has a
 `=== <title> ===` header.
 

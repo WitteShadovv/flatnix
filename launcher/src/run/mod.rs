@@ -25,6 +25,7 @@ pub mod info;
 pub mod instance;
 pub mod landlock;
 pub mod nixdaemon;
+pub mod notify;
 pub mod portal;
 pub mod proxy;
 pub mod qttheme;
@@ -2212,15 +2213,26 @@ fn prepare_full(
              and audit mode reads the session bus's)",
         );
     }
+    // [+] notifyBlocked (run/notify.rs): the session bus proxy logs into a
+    // pipe the launcher reads. The log does not name the bus of a line, so
+    // not while FLATNIX_LOG_DBUS sends the log of any bus to stdout, and not
+    // while audit mode reads the log.
+    let notify_blocked = opts_p.notify_blocked && session_bus && !is_cli;
+    if notify_blocked && !log.trim().is_empty() {
+        crate::debug("notifyBlocked: off for this launch (FLATNIX_LOG_DBUS is set)");
+    } else if notify_blocked && auditing {
+        crate::debug("notifyBlocked: off for this launch (FLATNIX_AUDIT is set)");
+    }
+    let notify_dbus = notify_blocked && log.trim().is_empty() && !auditing;
     let log_bus = |b: &str| if auditing { b == "session" } else { log_bus(b) };
     let mut audit_pending: Option<Box<audit::Pending>> = None;
     let mut px = proxy::ProxyArgs::new(dry, &h.real_rt);
     px.portal_interface_dirs = portal_interface_dirs();
+    // [+] the same `options.spawn` the instance record carries
+    // (sub::app_record), so the proxy and flatnix-spawn agree
+    let portal_access = proxy::PortalAccess::of_profile(&profile);
     // [+] cli mode: no session bus unless granted (C2)
     if session_bus {
-        // [+] the same `options.spawn` the instance record carries
-        // (sub::app_record), so the proxy and flatnix-spawn agree
-        let portal_access = proxy::PortalAccess::of_profile(&profile);
         crate::debug(&format!(
             "DynamicLauncher portal: {}",
             if portal_access.dynamic_launcher {
@@ -2244,10 +2256,12 @@ fn prepare_full(
             &ctx,
             &app_id,
             portal_access,
-            log_bus("session"),
+            log_bus("session") || notify_dbus,
         )?;
     }
     // the session bus is the first one added: its `--log` is the only one
+    // (no other bus gets --log here, see above, so every line of the log is
+    // the session bus's); no --log: the bus is not filtered
     let session_logged = px.args.iter().any(|a| a == "--log");
     if auditing && !session_logged {
         crate::warn(
@@ -2255,6 +2269,7 @@ fn prepare_full(
              nothing to audit",
         );
     }
+    let notify_dbus = notify_dbus && session_logged;
     proxy::add_system_dbus_args(&mut bw, &mut px, sockets, &ctx, log_bus("system"))?;
     if opts_p.a11y_bus && !is_cli {
         let addr = portal::a11y_address(&mut session);
@@ -2283,28 +2298,51 @@ fn prepare_full(
         if dry {
             proxy_dry = Some(proxy::render_dry(&pw, &bwrap_path, &profile.tools.xdg_dbus_proxy, &px));
         } else {
-            if auditing && session_logged {
-                let (r, w) = proxy::cloexec_pipe()?;
-                px.stdout = Some(w);
-                audit_pending = Some(Box::new(audit::Pending {
-                    app_id: app_id.clone(),
-                    log: r,
-                    echo: echo_session,
-                }));
-            }
             let write = bw.take_sync_write().ok_or_else(|| Error::setup("no sync pipe"))?;
             let _ = sync;
             let read = bw.sync_read_fd().ok_or_else(|| Error::setup("no sync pipe"))?;
-            let started = proxy::start(pw, &bwrap_path, &profile.tools.xdg_dbus_proxy, &px, write, read);
-            // only the proxy may hold the log's write end: its log ends
-            // when it exits
-            px.stdout = None;
-            match started {
+            let (log_read, log_write) = if notify_dbus {
+                let (r, w) = notify::log_pipe()?;
+                (Some(r), Some(w))
+            } else {
+                (None, None)
+            };
+            // audit mode: a blocking pipe, read by a thread from the start
+            // of the sandbox on (audit.rs); the proxy holds the only write
+            // end, so the log ends when it exits
+            let log_write = match log_write {
+                Some(w) => Some(w),
+                None if auditing && session_logged => {
+                    let (r, w) = proxy::cloexec_pipe()?;
+                    audit_pending = Some(Box::new(audit::Pending {
+                        app_id: app_id.clone(),
+                        log: r,
+                        echo: echo_session,
+                    }));
+                    Some(w)
+                }
+                None => None,
+            };
+            match proxy::start(
+                pw,
+                &bwrap_path,
+                &profile.tools.xdg_dbus_proxy,
+                &px,
+                write,
+                read,
+                log_write,
+            ) {
                 Ok(pidfd) => {
                     bus_proxy = pidfd.map(|pidfd| {
                         Box::new(proxy::Watch {
                             pidfd,
                             sockets: px.created.clone(),
+                            // without a watch the read end closes here: the
+                            // proxy's log writes then fail, and nothing waits
+                            log: log_read.map(|r| {
+                                crate::debug("notifyBlocked: reading the session bus proxy's log");
+                                notify::LogWatch::new(r, &app_id, portal_access, notify::Desktop::default())
+                            }),
                         })
                     })
                 }
