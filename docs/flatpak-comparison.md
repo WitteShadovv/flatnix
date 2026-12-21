@@ -137,7 +137,8 @@ until you narrow or acknowledge it, and the opt-in
 An app whose Flathub build grants the PulseAudio socket can play sound and
 also record from the microphone, as under Flatpak: any client of that
 socket can ask for full access
-([App guides](apps.md#cost-2-app-identity-towards-services-that-read-flatpak-info)).
+([App guides](apps.md#cost-2-app-identity-towards-services-that-read-flatpak-info);
+[trade-off 6.7](security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket)).
 `--nosocket=pulseaudio` takes it away from an app that needs neither.
 
 An app without a Flathub match gets the strict profile:

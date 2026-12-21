@@ -110,10 +110,12 @@ release; `aarch64-linux` is built but untested on hardware
   `host-root` with the Documents and Downloads folders and the file
   chooser, for apps that can use it
   ([Narrowing by rule](docs/configuration.md#narrowing-by-rule-strictness--narrowed)).
-- **Audio.** An app whose Flathub build grants the PulseAudio socket can
-  also record from the microphone, as under Flatpak;
-  `--nosocket=pulseaudio` takes the socket away
-  ([details](docs/apps.md#cost-2-app-identity-towards-services-that-read-flatpak-info)).
+- **Audio is not isolated.** An app whose Flathub build grants the
+  PulseAudio socket can also record from the microphone and control other
+  apps' sound, as under Flatpak; `--nosocket=pulseaudio` takes the socket
+  away
+  ([trade-off 6.7](docs/security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket);
+  [details](docs/apps.md#cost-2-app-identity-towards-services-that-read-flatpak-info)).
 - **Not everything is sandboxed.** Imperative installs (`nix profile`,
   `nix run`), raw store paths, desktop components and the built-in excludes
   run with your full rights
