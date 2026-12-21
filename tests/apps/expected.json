@@ -81,7 +81,7 @@
     "org.vinegarhq.Vinegar": {"verdict": "pass"},
     "fr.handbrake.ghb": {"verdict": "warn", "warnings": ["broad-grant"]},
     "net.nokyan.Resources": {"verdict": "skip", "detail": "not-sandboxed", "category": "known-issue", "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md", "why": "the wrapper build passed it through unsandboxed: system-component:share/polkit-1/actions"},
-    "us.zoom.Zoom": {"verdict": "fail", "detail": "launch", "category": "known-issue", "link": "docs/apps.md#apps-that-need-x11", "why": "its launcher picks Qt's xcb platform in its own code although the package ships Qt's Wayland platform plugin, so the build has no evidence for X11 and the default x11 = wayland-preferred withholds it; Zoom then exits with status 0 after its main process crashes. With apps.\"us.zoom.Zoom\".x11 = \"flatpak\" or fhs.x11 = \"declared\" it opens its window through Xwayland"},
+    "us.zoom.Zoom": {"verdict": "fail", "detail": "launch", "category": "known-issue", "link": "docs/apps.md#apps-that-need-x11", "why": "its launcher picks Qt's xcb platform in its own code although the package ships Qt's Wayland platform plugin, so the build has no evidence for X11 and the default x11 = wayland-preferred withholds it; Zoom then exits with status 0 after its main process crashes. a targeted run with fhs.x11 = \"declared\" opened its window through Xwayland; the narrower fix is apps.zoom.x11 = \"flatpak\""},
     "org.gnome.Snapshot": {"verdict": "fail", "detail": "blank", "category": "environment", "why": "the test VM has no camera: a blank window with a spinner, without flatnix too"},
     "org.gnome.Calculator": {"verdict": "pass"},
     "org.mozilla.thunderbird_esr": {"verdict": "warn", "warnings": ["dbus-denials"]},

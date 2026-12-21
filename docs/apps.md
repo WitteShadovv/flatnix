@@ -899,15 +899,26 @@ status 0 before any window appears. To run it, give it back the X11 it
 declares:
 
 ```nix
-security.flatnix.apps."us.zoom.Zoom".x11 = "flatpak";
+security.flatnix.apps.zoom.x11 = "flatpak";
 ```
 
-`fhs.x11 = "declared"` works as well, because the nixpkgs package is a
-`buildFHSEnv` package. Either way Zoom keeps X11 exactly as Flathub grants
-it, with the X11 risks of
+The key is the package name, `zoom` (`lib.getName` of `zoom-us`); a
+package-name key rebuilds only that wrapper, while an app-ID key such as
+`"us.zoom.Zoom"` works too but rebuilds every wrapper
+([Per-app overrides](configuration.md#per-app-overrides)). Zoom then keeps
+X11 exactly as Flathub grants it, with the X11 risks of
 [Security trade-offs 2.1](security-tradeoffs/02-display.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence).
-The app matrix checks both: without the setting, Zoom exits before a
-window; with it, Zoom opens its window.
+
+`fhs.x11 = "declared"` also gives Zoom its X11, because the nixpkgs
+package is a `buildFHSEnv` package, but it is the broader option: it gives
+the declared X11 back to every FHS-mode app, not only Zoom
+([Security trade-offs 2.4](security-tradeoffs/02-display.md#24-x11-for-fhs-apps-fhsx11)).
+
+The regular app matrix runs Zoom only with the defaults, where it exits
+before a window. A separate, targeted matrix run with
+`fhs.x11 = "declared"` opened its window through Xwayland (WARN). That
+option writes the same `x11 = "flatpak"` into the profile as the per-app
+setting, but the per-app setting itself has not been run with Zoom.
 
 The detection reads only what is in the Nix store when the wrapper is
 built. A toolkit or native library that an app downloads at run time (for
