@@ -6,7 +6,8 @@
 #
 # Unit tests for flatnix-mkprofile (stdlib unittest).
 #   python3 -I -B lib/tests/test_mkprofile.py <path to lib/mkprofile> <fixture db dir> \
-#     [<db/flathub-permissions.json> [<lib/data/aliases.json>]]
+#     [<db/flathub-permissions.json> [<lib/data/aliases.json>
+#     [<launcher/profile.schema.json> [<lib/data/nix-overrides.json>]]]]
 # Permission tests are ports of Flatpak's own internal tests
 # (common/flatpak-context.c, flatpak_permissions_test_*).
 #   Copyright © 2014-2018 Red Hat, Inc
@@ -52,6 +53,13 @@ SCHEMA = (
     sys.argv.pop(1)
     if len(sys.argv) > 1
     else os.path.join(os.path.dirname(__file__), "..", "..", "launcher", "profile.schema.json")
+)
+
+# the curated per-app finish-args for nixpkgs builds
+NIX_OVERRIDES = (
+    sys.argv.pop(1)
+    if len(sys.argv) > 1
+    else os.path.join(os.path.dirname(__file__), "..", "data", "nix-overrides.json")
 )
 
 from flatnix_mkprofile import appid as A  # noqa: E402
@@ -1589,6 +1597,83 @@ class EolRebaseIdentity(unittest.TestCase):
                 )
             cands, _ = A.parse_metainfo(p)
         self.assertEqual(cands, [("metainfo", "org.example.New"), ("replaces", "org.example.Old")])
+
+
+class CuratedNixOverrides(unittest.TestCase):
+    """lib/data/nix-overrides.json against the real database: every key is
+    an app of the database, every entry parses, and every revocation
+    (--nofilesystem, --no-talk-name, --system-no-talk-name) still revokes a
+    grant the database entry makes, so that a stale entry shows up when the
+    weekly refresh drops the grant."""
+
+    REVOKE = {
+        "nofilesystem": "filesystems",
+        "no-talk-name": "session_bus",
+        "system-no-talk-name": "system_bus",
+    }
+
+    def setUp(self):
+        if not (os.path.exists(FULLDB) and os.path.exists(NIX_OVERRIDES)):
+            self.skipTest(f"no database at {FULLDB} or no {NIX_OVERRIDES}")
+        with open(FULLDB) as f:
+            self.db = json.load(f)
+        with open(NIX_OVERRIDES) as f:
+            self.overrides = {k: v for k, v in json.load(f).items() if not k.startswith("_")}
+
+    def effective(self, app):
+        """The Flathub layer and the nix-overrides layer of `app`, per
+        architecture, as wrap.py merges them."""
+        out = {}
+        for arch in self.db[app].get("arches") or ["x86_64"]:
+            base = C.flathub_base_context(C.entry_for_arch(self.db[app], arch), [])
+            merged = C.flathub_base_context(C.entry_for_arch(self.db[app], arch), [])
+            merged.merge(C.parse_finish_args(self.overrides.get(app, [])))
+            out[arch] = (base, merged)
+        return out
+
+    def test_entries_parse_and_name_database_apps(self):
+        for app, args in self.overrides.items():
+            with self.subTest(app=app):
+                self.assertIn(app, self.db)
+                self.assertIsInstance(args, list)
+                C.parse_finish_args(args)
+
+    def test_revocations_are_not_stale(self):
+        for app, args in self.overrides.items():
+            for arg in args:
+                opt, _, value = arg.lstrip("-").partition("=")
+                if opt not in self.REVOKE:
+                    continue
+                with self.subTest(app=app, arg=arg):
+                    if opt == "nofilesystem":
+                        value, _m = C.parse_filesystem(value, True)
+                    granted = False
+                    for base, _merged in self.effective(app).values():
+                        table = getattr(base, self.REVOKE[opt])
+                        if opt == "nofilesystem":
+                            granted |= table.get(value, C.MODE_NONE) != C.MODE_NONE
+                        else:
+                            granted |= table.get(value, "none") != "none"
+                    self.assertTrue(granted, f"{app}: {arg} revokes nothing the database grants")
+
+    def test_withheld_database_widenings(self):
+        # Grants a database refresh added to an aliased app that flatnix
+        # withholds for its nixpkgs build (lib/README.md, "nix-overrides").
+        withheld = {
+            "io.github.CyberTimon.RapidRAW": {
+                "filesystems": ["/var/lib/colord/icc", "xdg-data/icc"],
+                "system_bus": ["org.freedesktop.ColorManager"],
+            },
+        }
+        for app, grants in withheld.items():
+            if app not in self.db:
+                continue
+            for arch, (_base, ctx) in self.effective(app).items():
+                with self.subTest(app=app, arch=arch):
+                    for fs in grants.get("filesystems", []):
+                        self.assertEqual(ctx.filesystems.get(fs, C.MODE_NONE), C.MODE_NONE, fs)
+                    for name in grants.get("system_bus", []):
+                        self.assertIn(ctx.system_bus.get(name, "none"), ("none", None), name)
 
 
 class RealPackageIdentity(unittest.TestCase):

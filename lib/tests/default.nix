@@ -1824,9 +1824,11 @@ let
         { nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.pygobject3 ])) ]; }
         ''
           # the real database directory (flathub-permissions.json and the
-          # desktop-ID index next to it) and the curated aliases
+          # desktop-ID index next to it), the curated aliases and the
+          # curated nix-overrides
           python3 -I -B ${./test_mkprofile.py} ${mkprofileLib} ${./fixtures/db} \
-            ${../../db}/flathub-permissions.json ${../data/aliases.json} ${schema} 2>&1 | tee $out
+            ${../../db}/flathub-permissions.json ${../data/aliases.json} ${schema} \
+            ${../data/nix-overrides.json} 2>&1 | tee $out
           # every code point against libglib's g_unichar_isgraph (PyGObject)
           python3 -I -B ${./test_pathchars.py} ${mkprofileLib} --require-glib 2>&1 | tee -a $out
         '';
