@@ -138,7 +138,7 @@ hygiene:
     # fragments (scripts/changelog.py, CONTRIBUTING.md "Changelog")
     python3 -I scripts/check-md-links.py || rc=1
     python3 -I scripts/changelog.py check || rc=1
-    # every code file under the core's directories is listed in
+    # every file under the core's directories is listed in
     # docs/security-core.md as core or outside it, and the sizes the page
     # gives are roughly the measured ones (scripts/security-core.py)
     python3 -I scripts/security-core.py --self-test || rc=1

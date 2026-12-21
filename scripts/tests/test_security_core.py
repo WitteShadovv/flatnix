@@ -54,7 +54,8 @@ MEASURED = {"launcher/src/a.rs": 600, "launcher/src/b.rs": 400}
 
 class Page(unittest.TestCase):
     def test_tables(self):
-        c, outside, sizes = core.parse_doc(PAGE)
+        c, outside, sizes, uncounted = core.parse_doc(PAGE)
+        self.assertEqual(uncounted, [])
         self.assertEqual(c, {"Launcher": ["launcher/src/a.rs", "launcher/src/b.rs"]})
         self.assertEqual(outside, ["launcher/src/c.rs"])
         self.assertEqual(sizes, {"Launcher": (2, 1000), "Total": (2, 1000)})
@@ -70,8 +71,8 @@ class Page(unittest.TestCase):
 
 class Check(unittest.TestCase):
     def run_check(self, page=PAGE, tree=TREE, measured=MEASURED):
-        c, outside, sizes = core.parse_doc(page)
-        return core.check(c, outside, sizes, measured, tree)
+        c, outside, sizes, uncounted = core.parse_doc(page)
+        return core.check(c, outside, sizes, measured, tree, uncounted)
 
     def test_agrees(self):
         self.assertEqual(self.run_check(), [])
@@ -110,7 +111,63 @@ class Check(unittest.TestCase):
         self.assertTrue(any("no row for `Total`" in e for e in self.run_check(page=page)))
 
 
+class Uncounted(unittest.TestCase):
+    PAGE = PAGE + textwrap.dedent(
+        """\
+        <!-- security-core: uncounted -->
+        | File | What it decides |
+        |---|---|
+        | `db/grants.json` | generated grants |
+        <!-- security-core: end -->
+        """
+    )
+    TREE = TREE + ["db/grants.json"]
+
+    def test_parsed_apart_from_the_core(self):
+        c, _outside, _sizes, uncounted = core.parse_doc(self.PAGE)
+        self.assertEqual(uncounted, ["db/grants.json"])
+        self.assertNotIn("db/grants.json", [p for ps in c.values() for p in ps])
+
+    def test_listed_and_not_counted(self):
+        c, outside, sizes, uncounted = core.parse_doc(self.PAGE)
+        # the sizes stay those of PAGE: an uncounted file adds no lines or files
+        self.assertEqual(core.check(c, outside, sizes, MEASURED, self.TREE, uncounted), [])
+
+    def test_unlisted_without_the_table(self):
+        c, outside, sizes, uncounted = core.parse_doc(PAGE)
+        errors = core.check(c, outside, sizes, MEASURED, self.TREE, uncounted)
+        self.assertTrue(any("db/grants.json: not listed" in e for e in errors), errors)
+
+    def test_missing(self):
+        c, outside, sizes, uncounted = core.parse_doc(self.PAGE)
+        errors = core.check(c, outside, sizes, MEASURED, TREE, uncounted)
+        self.assertTrue(any("db/grants.json: listed, but no such" in e for e in errors), errors)
+
+
 class Files(unittest.TestCase):
+    def test_watched(self):
+        # the Flathub database and its scraper decide grants: watched
+        for path in (
+            "db/scrape.py",
+            "db/default.nix",
+            "db/desktop-id-index.json",
+            "db/flathub.gpg",
+            "lib/data/x.toml",
+            "lib/x.awk",
+            "launcher/src/run/mod.rs",
+        ):
+            self.assertTrue(core.watched(path), path)
+        for path in (
+            "db/README.md",
+            "db/.gitignore",
+            "db/tests/test_units.py",
+            "seccomp/COPYING.LGPL-2.1",
+            "launcher/src/run/refusal_tests.rs",
+            "scripts/security-core.py",
+            "docs/security-core.md",
+        ):
+            self.assertFalse(core.watched(path), path)
+
     def test_tests_are_not_code(self):
         for path in (
             "launcher/src/run/refusal_tests.rs",
@@ -149,6 +206,20 @@ class Counters(unittest.TestCase):
 
     def test_rust_doc_comments(self):
         self.assertEqual(core.count_rust("//! m\n/// d\nfn a() {} // c\n"), 1)
+
+    def test_rust_multiline_string_counts(self):
+        src = 'fn a() {\n    let s = "one\n two\n three";\n}\n'
+        self.assertEqual(core.count_rust(src), 5)
+        self.assertEqual(core.count_rust('let r = r"a\nb";\n'), 2)
+
+    def test_rust_raw_byte_string(self):
+        # br"..." and br#"..."# are raw: a backslash does not escape the quote
+        self.assertEqual(core.count_rust('let a = br"\\";\nfn b() { "{" }\n'), 2)
+        self.assertEqual(core.count_rust('let a = br#"x"{"#;\nfn b() {}\n'), 2)
+
+    def test_rust_test_fn_with_array_type(self):
+        src = "#[cfg(test)]\nfn f(x: [u8; 4]) {\n    g();\n}\nfn b() {}\n"
+        self.assertEqual(core.count_rust(src), 1)
 
     def test_json(self):
         self.assertEqual(core.count_lines("lib/data/x.json", '{\n\n  "a": 1\n}\n'), 3)

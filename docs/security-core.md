@@ -2,15 +2,16 @@
 
 This page names the code that decides what a sandboxed app can reach,
 says what each file decides and which invariants it must keep, and gives
-its size. A bug in these files can widen a sandbox. A bug elsewhere can
-break an app, mislead a report or crash a tool, but it does not by itself
-give an app more access.
+its size. A bug in these files can widen a sandbox. A bug in the other
+files of the same directories can break an app, mislead a report or
+crash a tool, but it should not by itself give an app more access. Some
+build and packaging files outside these directories shape the sandbox
+too; [§5](#5-limits-of-this-list) names them.
 
 The list is meant for reviewers and auditors. It is narrower than the
 [audit scope](security-audit-scope.md#3-in-scope), which also covers
 code that is security-relevant without deciding access, such as the
-permission diff that runs as root and the Flathub database's signature
-check.
+permission diff that runs as root.
 
 ## Contents
 
@@ -29,22 +30,27 @@ check.
 - `just security-core` prints every core file with its lines of code,
   per area and in total.
 - `just hygiene`, which CI runs on every pull request, documentation-only
-  ones included, fails when a code file (`.rs`, `.py`, `.nix`, `.c`,
-  `.h`, `.json`, `.sh`) under `launcher/src/`, `lib/`, `modules/` or
-  `seccomp/` is in neither [the core](#3-the-core) nor [outside the
-  core](#4-outside-the-core), when a listed file does not exist, or when
-  a size in [§2](#2-size) is more than about a quarter off the measured
-  one.
+  ones included, fails when a file under `launcher/src/`, `lib/`,
+  `modules/`, `seccomp/` or `db/` is in neither [the core](#3-the-core)
+  nor [outside the core](#4-outside-the-core), when a listed file does
+  not exist, or when a size in [§2](#2-size) is more than about a quarter
+  off the measured one. Every file counts, whatever its extension, except
+  Markdown, dotfiles such as `.gitignore`, licence texts and tests.
 
 A new file under those directories therefore needs a decision: core or
 not, with one line saying why. Tests are not listed: files under a
 `tests` or `fuzz` directory, and the launcher's test modules next to the
-code (`*_tests.rs`, `tests.rs`, `tests_*.rs`).
+code (`*_tests.rs`, `tests.rs`, `tests_*.rs`). These names are reserved
+for tests: a file that is not a test must not be given one, or it leaves
+the list without a decision.
 
 A line of code here is a line that is neither blank nor only a comment.
 Rust `#[cfg(test)]` items and Python docstrings are not counted. String
-literals count, so the option descriptions in the modules count as code.
-The curated data files count their non-blank lines.
+literals count, every line of them, so the option descriptions in the
+modules count as code. The curated data files count their non-blank
+lines. The generated Flathub data and the pinned signing key
+([§3.9](#39-generated-data-and-keys)) are in the core but not in the
+sizes: they are data refreshed from Flathub, not code written here.
 
 ## 2. Size
 
@@ -58,14 +64,15 @@ numbers.
 | D-Bus proxy | 3 | about 1,700 |
 | Spawn and shim | 16 | about 4,200 |
 | Seccomp | 3 | about 900 |
-| Builder | 12 | about 10,000 |
+| Builder | 13 | about 10,100 |
 | Curated data | 5 | about 600 |
 | Module guards | 7 | about 5,300 |
-| **Total** | 74 | about 37,000 |
+| Flathub database | 3 | about 1,100 |
+| **Total** | 78 | about 38,000 |
 <!-- security-core: end -->
 
 That is about three quarters of the code under `launcher/src/`, `lib/`,
-`modules/` and `seccomp/`, tests left out. Part of it is large because
+`modules/`, `seccomp/` and `db/`, tests and generated data left out. Part of it is large because
 flatnix ports Flatpak's permission model twice, once for the builder
 (Python) and once for the launcher (Rust), and part because whole files
 are counted where only some of their functions decide access
@@ -213,6 +220,7 @@ starts nothing on the host except the app's own wrapper.
 | `lib/mkprofile/flatnix_mkprofile/wrapcli.py` | a CLI sandbox's profile and the build-time refusal of its binds |
 | `lib/wrapPackage.nix` | the attribute signals read before the build (`flatnixSkip`, Home Manager paths) and the builder's inputs |
 | `lib/wrapCli.nix` | a CLI sandbox's options turned into the builder's input |
+| `lib/imperative-run.nix` | the sandbox of `flatnix run <installable>`: its settings and app ID, and the `bwrap` and `xdg-dbus-proxy` it uses |
 | `lib/cli-host-executed.nix` | the default `protectHostExecuted` paths |
 <!-- security-core: end -->
 
@@ -254,6 +262,45 @@ package is unwrapped only for a reason recorded in the report.
 | `modules/flatpak-shim.nix` | the shim installed ahead of any real `flatpak` and the real one it passes others to |
 <!-- security-core: end -->
 
+### 3.8 Flathub database
+
+The scraper that turns Flathub's signed repository summary into the
+per-app grants of the Flathub layer and into the desktop and metainfo ID
+index that the builder matches packages against
+(`lib/mkprofile/flatnix_mkprofile/appid.py`). It runs when the database
+is refreshed, not at build or launch time; what it writes is checked in
+([§3.9](#39-generated-data-and-keys)).
+
+Invariants: nothing is written unless the summary is signed by Flathub's
+pinned key and is not older than the previous one; each app's entry
+holds what its `metadata` key file declares and nothing wider (a negated
+filesystem stays negated, a list splits as GLib splits it); an ID in the
+index that two apps claim maps to neither.
+
+<!-- security-core: core Flathub database -->
+| File | What it decides |
+|---|---|
+| `db/scrape.py` | the signature check of the summary, the parsing of each app's `metadata` key file into its entry, and the desktop and metainfo ID index |
+| `db/gvariant.py` | the decoding of the summary and its signature file, which carry every app's `metadata` key file |
+| `db/default.nix` | which data files the builder gets, and the lookup helpers it exposes |
+<!-- security-core: end -->
+
+### 3.9 Generated data and keys
+
+Core files that are not counted in [§2](#2-size). The JSON files are
+written by `db/scrape.py` and change with every refresh of the database;
+they are reviewed through the diff of the refresh pull request, which
+lists every app whose grants change, and checked against `flatpak
+remote-info` for a sample and for every changed app ([db/README.md](../db/README.md)).
+
+<!-- security-core: uncounted -->
+| File | What it decides |
+|---|---|
+| `db/flathub-permissions.json` | the Flathub layer of every app's grants |
+| `db/desktop-id-index.json` | which Flathub app a desktop file, metainfo ID or program name belongs to, and so which entry's grants a package gets |
+| `db/flathub.gpg` | the key a summary must be signed with |
+<!-- security-core: end -->
+
 ## 4. Outside the core
 
 Code files under the same directories that decide no access. Several are
@@ -284,8 +331,7 @@ them does not widen a sandbox by itself.
 | `launcher/src/run/audit.rs` | audit mode: reads the proxy's log; the proxy's rules are the same with or without it |
 | `launcher/src/run/info.rs` | `--show-permissions` and `--file-access`: prints what a launch would apply |
 | `launcher/src/run/notify.rs` | notifications of blocked actions, from the proxy's log |
-| `lib/default.nix` | the library's entry point; passes options to `wrapPackage.nix` and `wrapCli.nix` |
-| `lib/imperative-run.nix` | the expression behind `flatnix run <installable>` |
+| `lib/default.nix` | the library's entry point; passes options to `wrapPackage.nix` and `wrapCli.nix`. It also exports `strictContext`, the documented strict context (IPC, Wayland with fallback X11, DRI), as a plain value: nothing in flatnix applies it, but a configuration that passes it on grants what it lists |
 | `lib/mkprofile/package.nix` | packaging of the builder |
 | `lib/mkprofile/flatnix_mkprofile/__init__.py` | the version string |
 | `lib/mkprofile/flatnix_mkprofile/cli.py` | subcommand dispatch, the profile checks for the tests, and the report, which flags grants but changes none |
@@ -297,6 +343,11 @@ them does not widen a sandbox by itself.
 | `seccomp/default.nix` | package set glue |
 | `seccomp/package.nix` | builds the generator |
 | `seccomp/sanitizers.nix` | the generator under sanitizers, for tests |
+| `db/update.sh` | the refresh driver: it replaces the checked-in files only when `scrape.py` and the requested checks succeed; the signature check and the parsing are in `scrape.py` |
+| `db/changes.py` | the list of changed apps for the refresh pull request; reads only |
+| `db/check_aliases.py` | checks `lib/data/aliases.json` against Flathub and nixpkgs; reads only |
+| `db/flathub-permissions.meta.json` | when and from which summary the database was generated; the builder reads only its date, for the age warning |
+| `db/flathub-runtimes.json` | the runtimes' own metadata; neither the builder nor the launcher reads it |
 <!-- security-core: end -->
 
 ## 5. Limits of this list
@@ -313,6 +364,14 @@ them does not widen a sandbox by itself.
   file that nobody classified; it does not catch a file listed as outside
   that starts to decide access later, or a core function moved into a
   file outside.
+- **Only five directories are watched.** The check covers
+  `launcher/src/`, `lib/`, `modules/`, `seccomp/` and `db/`. Build and
+  packaging files elsewhere also shape the sandbox and are not listed:
+  `launcher/package.nix` and the features in `launcher/Cargo.toml` (the
+  `probe-hook` feature makes the launcher honour `FLATNIX_PROBE`; only
+  the test build enables it), `zypak/` (the helper that runs Chromium's
+  sandbox inside the app's, and its patches) and the wiring in
+  `flake.nix`.
 - **Dependencies are not counted.** `bwrap`, `xdg-dbus-proxy`,
   `libseccomp`, the Rust crates and Python's standard library are trusted
   as well and are much larger than flatnix.

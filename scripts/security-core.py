@@ -14,6 +14,8 @@
 # `just hygiene` pass it). Its tables are read between marker comments:
 #
 #   <!-- security-core: core AREA -->      rows `| `path` | ... |` of one area
+#   <!-- security-core: uncounted -->      rows of core files left out of the
+#                                          sizes: generated data and keys
 #   <!-- security-core: outside -->        rows of files under a watched root
 #                                          that are not in the core
 #   <!-- security-core: sizes -->          rows `| AREA | files | about N |`
@@ -21,8 +23,8 @@
 #
 # --check fails when:
 #
-# - a code file under a watched root (ROOTS), tracked or new, is in neither
-#   the core nor the outside list, so a new file cannot join the code that
+# - a file under a watched root (ROOTS, see watched()), tracked or new, is
+#   in neither the core nor the outside list, so a new file cannot join the code that
 #   decides what an app reaches without a decision on whether it is core;
 # - a listed file does not exist, or is listed twice;
 # - the page's size of an area, or of the whole core, is off from the
@@ -42,10 +44,14 @@ import sys
 import tokenize
 from pathlib import Path
 
-# The directories whose code files must each be listed, as core or as
-# outside the core.
-ROOTS = ("launcher/src/", "lib/", "modules/", "seccomp/")
-CODE = re.compile(r"\.(rs|py|nix|c|h|json|sh)\Z")
+# The directories whose files must each be listed, as core or as outside
+# the core. db/ holds the Flathub database, its scraper and its pinned key,
+# which decide the Flathub layer of every app's grants.
+ROOTS = ("launcher/src/", "lib/", "modules/", "seccomp/", "db/")
+# Files under ROOTS that need no listing: documentation, dotfiles such as
+# .gitignore, and licence texts. Every other file does, whatever its
+# extension, so that a new data table cannot escape the list.
+NOT_LISTED = re.compile(r"\.md\Z|(\A|/)\.[^/]*\Z|(\A|/)(COPYING|LICENSE)[^/]*\Z")
 # Tests and test data, never counted: a `tests` or `fuzz` directory, and the
 # launcher's test modules kept next to the code (`*_tests.rs`, `tests.rs`,
 # `tests_*.rs`).
@@ -53,16 +59,18 @@ TEST_FILE = re.compile(r"(\A|/)(tests|fuzz)/|(\A|/)(tests|tests_[^/]*|[^/]*_test
 TOLERANCE = 0.25
 SLACK = 150
 
-MARKER = re.compile(r"<!--\s*security-core:\s*(core|outside|sizes|end)\b\s*([^>]*?)\s*-->")
+MARKER = re.compile(
+    r"<!--\s*security-core:\s*(core|outside|uncounted|sizes|end)\b\s*([^>]*?)\s*-->"
+)
 ROW_PATH = re.compile(r"^\|\s*`([^`]+)`\s*\|")
 ROW_SIZE = re.compile(r"^\|\s*([^|]+?)\s*\|\s*(\d+)\s*\|\s*about\s+([\d,]+)\s*\|")
 
 
 def parse_doc(text):
-    """(core, outside, sizes): core maps area -> [paths], outside is a list
-    of paths, sizes maps area (or "Total") -> (files, lines). Raises
-    ValueError on a malformed page."""
-    core, outside, sizes = {}, [], {}
+    """(core, outside, sizes, uncounted): core maps area -> [paths],
+    outside and uncounted are lists of paths, sizes maps area (or "Total")
+    -> (files, lines). Raises ValueError on a malformed page."""
+    core, outside, sizes, uncounted = {}, [], {}, []
     mode, area = None, None
     for n, line in enumerate(text.splitlines(), 1):
         m = MARKER.search(line)
@@ -78,10 +86,11 @@ def parse_doc(text):
             else:
                 mode, area = kind, None
             continue
-        if mode in ("core", "outside"):
+        if mode in ("core", "outside", "uncounted"):
             m = ROW_PATH.match(line)
             if m:
-                (core[area] if mode == "core" else outside).append(m.group(1))
+                lists = {"outside": outside, "uncounted": uncounted}
+                (core[area] if mode == "core" else lists[mode]).append(m.group(1))
         elif mode == "sizes":
             m = ROW_SIZE.match(line)
             if m:
@@ -90,10 +99,16 @@ def parse_doc(text):
         raise ValueError(f"security-core marker `{mode}` without an `end`")
     if not core:
         raise ValueError("no `security-core: core AREA` table")
-    return core, outside, sizes
+    return core, outside, sizes, uncounted
 
 
 # --- line counters -----------------------------------------------------------
+
+
+def _string_lines(src, start, end):
+    """The placeholder of a string literal from `start` to `end`: one `""`
+    on each line it spans, so that its continuation lines count as code."""
+    return "\n".join(['""'] * (src.count("\n", start, end) + 1))
 
 
 def _rust_strip(src):
@@ -118,20 +133,21 @@ def _rust_strip(src):
                         out.append("\n")
                     i += 1
         elif (
-            c == "r"
-            and re.match(r'r#*"', src[i:])
+            c in "rb"
+            and re.match(r'(br|r)#*"', src[i:])
             and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_"))
         ):
-            hashes = re.match(r"r(#*)\"", src[i:]).group(1)
-            end = src.find('"' + hashes, i + 2 + len(hashes))
-            end = n if end < 0 else end + 1 + len(hashes)
-            out.append('""' + "\n" * src.count("\n", i, end))
+            m = re.match(r"(br|r)(#*)\"", src[i:])
+            start = i + len(m.group(0))
+            end = src.find('"' + m.group(2), start)
+            end = n if end < 0 else end + 1 + len(m.group(2))
+            out.append(_string_lines(src, i, end))
             i = end
         elif c == '"':
             j = i + 1
             while j < n and src[j] != '"':
                 j += 2 if src[j] == "\\" else 1
-            out.append('""' + "\n" * src.count("\n", i, j))
+            out.append(_string_lines(src, i, j))
             i = j + 1
         elif c == "'":
             m = re.match(r"'(\\u\{[0-9a-fA-F]+\}|\\x[0-9a-fA-F]{2}|\\.|[^\\'\n])'", src[i:])
@@ -163,7 +179,9 @@ def count_rust(src):
                 ):
                     i += 1
                 line = lines[i] if i < len(lines) else ""
-            depth, opened, done = 0, False, False
+            # `nest` counts ( and [ before the body, so that the `;` of
+            # `[u8; 4]` in a signature does not end the item
+            depth, nest, opened, done = 0, 0, False, False
             while True:
                 for ch in line:
                     if ch == "{":
@@ -173,7 +191,11 @@ def count_rust(src):
                         if depth == 0:
                             done = True
                             break
-                    elif ch == ";" and not opened:
+                    elif ch in "([" and not opened:
+                        nest += 1
+                    elif ch in ")]" and not opened:
+                        nest -= 1
+                    elif ch == ";" and not opened and nest == 0:
                         done = True
                         break
                 i += 1
@@ -273,6 +295,11 @@ def count_lines(path, src):
 # --- the tree ------------------------------------------------------------------
 
 
+def watched(path):
+    """Whether `path` (relative to the repository) must be listed."""
+    return path.startswith(ROOTS) and not TEST_FILE.search(path) and not NOT_LISTED.search(path)
+
+
 def tree_files(root):
     out = subprocess.run(
         ["git", "ls-files", "--cached", "--others", "--exclude-standard", "--", *ROOTS],
@@ -281,26 +308,20 @@ def tree_files(root):
         capture_output=True,
         text=True,
     ).stdout
-    return sorted(
-        f
-        for f in out.splitlines()
-        if CODE.search(f) and not TEST_FILE.search(f) and (root / f).is_file()
-    )
+    return sorted(f for f in out.splitlines() if watched(f) and (root / f).is_file())
 
 
-def check(core, outside, sizes, measured, tree):
+def check(core, outside, sizes, measured, tree, uncounted=()):
     """The problems, as lines; empty when the page and the tree agree."""
     errors = []
-    listed = [p for paths in core.values() for p in paths] + outside
+    listed = [p for paths in core.values() for p in paths] + list(uncounted) + outside
     seen = set()
     for p in listed:
         if p in seen:
             errors.append(f"{p}: listed twice")
         seen.add(p)
     for p in sorted(seen - set(tree)):
-        errors.append(
-            f"{p}: listed, but no such code file under {', '.join(ROOTS)} (or a test file)"
-        )
+        errors.append(f"{p}: listed, but no such file under {', '.join(ROOTS)} (or a test file)")
     for p in sorted(set(tree) - seen):
         errors.append(f"{p}: not listed: add it to a core table or to the outside table")
     totals = {area: sum(measured.get(p, 0) for p in paths) for area, paths in core.items()}
@@ -350,16 +371,20 @@ def main(argv):
     root = Path(__file__).resolve().parent.parent
     doc = Path(args[0])
     try:
-        core, outside, sizes = parse_doc(doc.read_text())
+        core, outside, sizes, uncounted = parse_doc(doc.read_text())
     except ValueError as e:
         print(f"{doc}: {e}", file=sys.stderr)
         return 1
     listed = {p for paths in core.values() for p in paths}
-    measured = {p: count_lines(p, (root / p).read_text()) for p in listed if (root / p).is_file()}
+    measured = {
+        p: count_lines(p, (root / p).read_text(errors="replace"))
+        for p in listed
+        if (root / p).is_file()
+    }
     report(core, measured)
     if not do_check:
         return 0
-    errors = check(core, outside, sizes, measured, tree_files(root))
+    errors = check(core, outside, sizes, measured, tree_files(root), uncounted)
     for e in errors:
         print(f"{doc}: {e}", file=sys.stderr)
     return 1 if errors else 0

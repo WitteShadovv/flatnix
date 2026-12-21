@@ -100,8 +100,8 @@ If that branch does not exist it uses `origin/main`, and
 
 `hygiene` always runs: file hygiene, the links between the files, the
 changelog fragments, a check that every VM test is in exactly one CI
-group, and a check that every code file under `launcher/src/`, `lib/`,
-`modules/` and `seccomp/` is listed in
+group, and a check that every file under `launcher/src/`, `lib/`,
+`modules/`, `seccomp/` and `db/` (tests and Markdown aside) is listed in
 [docs/security-core.md](docs/security-core.md) as part of the
 security-critical core or outside it. A renamed file counts under both
 its old and its new path.
