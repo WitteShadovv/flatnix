@@ -275,9 +275,12 @@ derivation, `multiArch`, and the package's bwrap options.
   (`wrap.multiarch_granted_by`; a `--disallow=multiarch` drops the layers
   before it). The report says `CHECK` once per group and names them.
 - The profile's `fhs` object gets `rootfs`, `init`, `ldSoConf`,
-  `glibcEtc`, `multiArch` and `dropped`. `dropped` holds the package's
-  bwrap options, which are never applied; any of them makes the report say
-  `CHECK`.
+  `glibcEtc`, `launcherInits`, `multiArch` and `dropped`. `dropped` holds
+  the package's bwrap options, which are never applied; any of them makes
+  the report say `CHECK`. `launcherInits` maps the path of each of the
+  package's bubblewrap scripts to the init script that launcher runs
+  instead (`wrap.fhs_launcher_inits`), for programs that exec a launcher
+  by its path, such as a `wrapProgram` wrapper around it.
 - A launcher whose `/init` cannot be found (none or several in its
   bubblewrap command) fails the build (`BuildError`).
 - `fhs.enable = false` gives the passthrough reason `fhs-disabled`.

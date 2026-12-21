@@ -1015,7 +1015,7 @@ All are optional; `schemaVersion` stays 1.
 |---|---|---|
 | `options.spawn` | `"none"` \| `"sandbox"` \| `"all"` (absent: `"none"`) | which Spawn requests from this app's instances are accepted (spawn.md §5.1). The builder writes `apps.<name>.spawn`, else `spawn.defaultAccess` (default `none`); apps in zypak mode get at least `sandbox`; there is no per-app-ID value |
 | `command.wrapper` | array of absolute closure paths (at most 4) | put in front of the command when the resolved command is one of `command.binaries` (zypak: `["<zypak>/bin/flatnix-zypak-launch"]`); the launcher refuses an entry outside `storeClosure` |
-| `fhs` | object or absent | FHS mode (spawn.md §7.3): `rootfs` (store path), `init` (store path of the init script; becomes `command.default[0]`), `ldSoConf` (array of directories), `glibcEtc` (array of `<glibc>/etc` store paths), `multiArch` (bool), `dropped` (array of strings, informational) |
+| `fhs` | object or absent | FHS mode (spawn.md §7.3): `rootfs` (store path), `init` (store path of the init script; becomes `command.default[0]`), `ldSoConf` (array of directories), `glibcEtc` (array of `<glibc>/etc` store paths), `launcherInits` (object: path of a bubblewrap script outside the closure → its launcher's init in the closure; each key becomes a symlink to its value), `multiArch` (bool), `dropped` (array of strings, informational) |
 
 `command.wrapper` entries and `fhs.rootfs`/`fhs.init` must be in
 `storeClosure`. `fhs.glibcEtc` entries must be `<closure path>/etc`.

@@ -140,7 +140,37 @@ pub fn add_root_args(bw: &mut Bwrap, fhs: &Fhs, closure: &BTreeSet<String>) -> R
     bw.add_data("fhs-ld-so-conf", conf.as_bytes(), "/etc/ld.so.conf");
     bw.add(&["--size", CACHE_DIR_SIZE, "--tmpfs", CACHE_DIR]);
     bw.add(&["--symlink", CACHE_FILE, "/etc/ld.so.cache"]);
-    add_glibc_etc_args(bw, fhs, closure)
+    add_glibc_etc_args(bw, fhs, closure)?;
+    add_launcher_init_args(bw, fhs, closure)
+}
+
+/// The paths of the package's bubblewrap scripts (`fhs.launcherInits`),
+/// which are not in the sandbox, as links to the init script each launcher
+/// runs instead: a wrapper around a launcher (makeWrapper's
+/// `bin/.<name>-wrapped`, a link to the bubblewrap script) or any other
+/// program that execs a launcher by its path reaches the launcher's init.
+/// A link only, to a script already in the closure: nothing new is exposed.
+/// A path inside the closure is refused (it would hide a real store file),
+/// and so is an init outside it. After the store binds.
+pub fn add_launcher_init_args(bw: &mut Bwrap, fhs: &Fhs, closure: &BTreeSet<String>) -> Result<()> {
+    for (script, init) in &fhs.launcher_inits {
+        let s_root = util::store_root(script).unwrap_or_default();
+        let i_root = util::store_root(init).unwrap_or_default();
+        if s_root.is_empty() || closure.contains(&s_root) {
+            return Err(Error::usage(format!(
+                "fhs.launcherInits {} is not a store path outside storeClosure",
+                script
+            )));
+        }
+        if !closure.contains(&i_root) {
+            return Err(Error::usage(format!(
+                "fhs.launcherInits {} is not in storeClosure",
+                init
+            )));
+        }
+        bw.add(&["--symlink", init, script]);
+    }
+    Ok(())
 }
 
 /// The `<glibc>/etc` links of every glibc of the FHS root (64- and 32-bit,
@@ -228,6 +258,7 @@ mod tests {
             init: Some(r.clone()),
             ld_so_conf: vec!["/usr/lib".into(), "/run/opengl-driver/lib".into()],
             glibc_etc: vec![],
+            launcher_inits: Default::default(),
             multi_arch: false,
             dropped: vec![],
         };
@@ -261,5 +292,49 @@ mod tests {
         let mut bw = Bwrap::new(true);
         assert!(add_root_args(&mut bw, &bad, &closure).is_err());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn launcher_init_links() {
+        // a wrapper around a launcher execs the bubblewrap script by its
+        // path: that path becomes a link to the launcher's init
+        let script = "/nix/store/0000000000000000000000000000000b-app-bwrap";
+        let nested = "/nix/store/0000000000000000000000000000000c-app/bin/app";
+        let init = "/nix/store/0000000000000000000000000000000d-app-launchers/bin/app";
+        let fhs = Fhs {
+            bin_sh: String::new(),
+            usr_bin_env: String::new(),
+            rootfs: Some("/nix/store/0000000000000000000000000000000a-r".into()),
+            init: Some("/nix/store/0000000000000000000000000000000a-r".into()),
+            ld_so_conf: vec![],
+            glibc_etc: vec![],
+            launcher_inits: [
+                (script.to_string(), init.to_string()),
+                (nested.to_string(), init.to_string()),
+            ]
+            .into(),
+            multi_arch: false,
+            dropped: vec![],
+        };
+        let closure: BTreeSet<String> =
+            ["/nix/store/0000000000000000000000000000000d-app-launchers".to_string()].into();
+        let mut bw = Bwrap::new(true);
+        add_launcher_init_args(&mut bw, &fhs, &closure).unwrap();
+        let a = bw.render_dry().join(" ");
+        assert!(a.contains(&format!("--symlink {} {}", init, script)), "{}", a);
+        assert!(a.contains(&format!("--symlink {} {}", init, nested)), "{}", a);
+        // the init must be in the closure
+        let mut bw = Bwrap::new(true);
+        assert!(add_launcher_init_args(&mut bw, &fhs, &BTreeSet::new()).is_err());
+        // a script path inside the closure would hide a real store file
+        let mut inside = closure.clone();
+        inside.insert("/nix/store/0000000000000000000000000000000b-app-bwrap".into());
+        let mut bw = Bwrap::new(true);
+        assert!(add_launcher_init_args(&mut bw, &fhs, &inside).is_err());
+        // not a store path
+        let mut bad = fhs.clone();
+        bad.launcher_inits = [("/usr/bin/app".to_string(), init.to_string())].into();
+        let mut bw = Bwrap::new(true);
+        assert!(add_launcher_init_args(&mut bw, &bad, &closure).is_err());
     }
 }
