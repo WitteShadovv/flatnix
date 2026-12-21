@@ -742,14 +742,21 @@ NixOS the NixOS setting decides.
 
 **Evaluation is pure, but not sandboxed.** `flatnix run` evaluates the
 flake output with `nix eval` in Nix's pure mode, as `nix run` does, and
-writes no lock file into a local flake: the flake's Nix code cannot read files outside
-the Nix store or your environment variables, and nixpkgs overlays or a
-`config.nix` in your home directory (or named by `NIXPKGS_CONFIG` or
-`NIX_PATH`) are not read. The flake's code still runs with your user's
-rights inside the evaluator: it can fetch from the network and, through
+writes no lock file into a local flake. Pure mode stops the flake's Nix
+code from reading your environment variables or a file by its absolute
+path, and nixpkgs overlays or a `config.nix` in your home directory (or
+named by `NIXPKGS_CONFIG` or `NIX_PATH`) are not read. It does not keep
+your files from the flake: a flake can name any file or directory you can
+read as an input (a `path:`, `git+file:` or `tarball+file:` URL, such as
+`path:/home/<you>/.ssh`). Nix copies the input into the Nix store, which
+every local user can read, and the flake's code can read it and send it
+out, for example through a fixed-output derivation. `nix run` behaves the
+same way. The flake's code also runs with your user's rights inside the
+evaluator: it can fetch from the network and, through
 import-from-derivation, build and run builders in Nix's build sandbox.
-Run only flakes whose Nix code you would also give to `nix run`; what
-`flatnix run` adds is that the program itself runs sandboxed.
+Run only flakes whose Nix code you would also give to `nix run`, and check
+their `inputs` for local paths; what `flatnix run` adds is that the
+program itself runs sandboxed.
 [security-tradeoffs.md 5.7](security-tradeoffs/05-what-stays-unsandboxed.md#57-flatnix-run-sandboxes-the-program-not-the-evaluation)
 has the details.
 

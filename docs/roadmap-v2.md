@@ -803,9 +803,10 @@ engine.
   the sandbox's tools) and global settings, and name its store path in the
   command's configuration. The command evaluates the flake output and
   applies the file to it in pure mode as `nix run` does
-  (values as JSON data in a fixed expression; no `--impure`, so the flake's code reads no home
-  files or environment variables and nixpkgs overlays in the home
-  directory do not reach the builder), builds the wrapper of
+  (values as JSON data in a fixed expression; no `--impure`, so the flake's code reads no
+  environment variables and no file by its absolute path, and nixpkgs
+  overlays in the home directory do not reach the builder; a flake input
+  can still name the user's files, as with `nix run`), builds the wrapper of
   `lib.wrapImperative` and runs the program only if the wrapper sandboxes
   it. Runs get the strict profile
   and the app ID `org.flatnix.run.<pname>` (no Flathub match, alias or own

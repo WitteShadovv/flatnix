@@ -20,9 +20,13 @@
 # `nix run`. The request (the file, the NAR hashes, flake reference,
 # attribute path and app ID) is JSON data in one escaped string literal,
 # never Nix code; the function around it is fixed. Pure evaluation keeps
-# the flake's Nix code from reading files outside the store and the
-# environment, and nothing from the user's home directory (nixpkgs
-# overlays or config.nix) reaches the builder.
+# the flake's Nix code from reading the environment and files by absolute
+# path, and nothing from the user's home directory (nixpkgs overlays or
+# config.nix) reaches the builder. It does not keep the user's files from
+# the flake: as with `nix run`, a flake can name any file the user can read
+# as an input (`path:`, `git+file:`, `tarball+file:`), which Nix copies into
+# the world-readable store and the flake's code can read and send out
+# (docs/security-tradeoffs/05-what-stays-unsandboxed.md 5.7).
 {
   settings,
   nixpkgs,

@@ -396,14 +396,20 @@ the fields of each entry.
   because your configuration chose the package.
 - **Risk.** What `flatnix run` does not cover:
   - evaluation. Evaluating the flake runs its Nix code in the evaluator
-    with your user's rights, as `nix run` does. Pure mode keeps it from
-    reading files outside the Nix store and environment variables, and
-    keeps nixpkgs overlays and `config.nix` in the home directory out of
-    the builder; the code can still fetch from the network, and
-    import-from-derivation can build and run builders (inside the Nix
-    build sandbox). An evaluation with `--impure` would let the flake read
-    the user's files and send them out through a fixed-output
-    derivation, so `flatnix run` never passes it;
+    with your user's rights, as `nix run` does. Pure mode stops the code
+    from reading environment variables and from reading a file by its
+    absolute path, and keeps nixpkgs overlays and `config.nix` in the home
+    directory out of the builder. It does not keep the user's files from
+    the flake: a flake can name any file or directory the user can read
+    as an input (for example `path:`, `git+file:` or `tarball+file:` URLs
+    under the home directory, such as `~/.ssh`). Nix copies that input
+    into the Nix store, which every local user can read, and the flake's
+    code can read it and send it out, for example through a fixed-output
+    derivation that fetches from the network. `nix run` does the same.
+    The code can also fetch from the network, and import-from-derivation
+    can build and run builders (inside the Nix build sandbox). An
+    evaluation with `--impure` would add environment variables and files
+    by absolute path to this, so `flatnix run` never passes it;
   - with `broadGrantsCheck = "error"`, `--app-id` with a Flathub ID whose
     entry has a broad filesystem grant fails to build: no
     `apps.<name>.acknowledgedBroadGrants` applies to a run (4.2);
@@ -425,8 +431,11 @@ the fields of each entry.
   `imperativeRun`.
 - **How to decide.** Enable it if you try GUI apps from flakes and want
   them sandboxed. It does not replace reading a flake you do not trust:
-  the evaluation has the same reach as `nix run`'s pure evaluation. Use `--app-id` only for a
-  package you trust to be the app with that ID.
+  the evaluation has the same reach as `nix run`'s pure evaluation, so a
+  flake can read any file you can read by naming it as an input, and can
+  send it out. Check a flake's `inputs` (and its `flake.lock`) for local
+  `path:`, `git+file:` or `file:` URLs before you run it. Use `--app-id`
+  only for a package you trust to be the app with that ID.
 - **Recommended.** `imperativeRun.enable = true` if you use `nix run` for
   GUI apps; `flatnix run` without `--app-id`; install apps you keep
   through the package lists; run `flatnix check` after imperative
@@ -441,7 +450,7 @@ the fields of each entry.
   overlays and `config.nix` planted in the home directory, `NIXPKGS_CONFIG`
   and a `nixpkgs-overlays` entry in `NIX_PATH` leave the configuration's
   `bwrap` and `xdg-dbus-proxy` in place; the flake's code reads neither an
-  environment variable nor a file in the home directory),
+  environment variable nor a home-directory file by its absolute path),
   `eval-imperative-run` (off by default, the file and the command's
   configuration when on, `wrapImperative` ignores `apps` entries,
   excludes and a policy), `eval-home-manager-standalone` (the same for
@@ -452,4 +461,5 @@ the fields of each entry.
   evaluated, a passed-through or missing program not run) and
   `unverified_app_ids_stay_out_of_reserved_namespaces` in
   `launcher/src/profile.rs`. Not covered: a test of the optional shell
-  alias, and builds with import-from-derivation.
+  alias, and builds with import-from-derivation. Nothing checks or blocks
+  flake inputs that name the user's files, because `nix run` allows them.

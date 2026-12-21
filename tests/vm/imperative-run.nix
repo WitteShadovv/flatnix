@@ -57,8 +57,9 @@ let
         {
           packages.${pkgs.stdenv.hostPlatform.system} = rec {
             default = nixpkgs.legacyPackages.${pkgs.stdenv.hostPlatform.system}.callPackage ./app.nix { };
-            # flake code that reads the environment or the home directory
-            # (an impure evaluation would let it)
+            # flake code that reads the environment or a home-directory file
+            # by its absolute path (an impure evaluation would let it; a
+            # flake input naming the file is not blocked, as with nix run)
             envProbe =
               if builtins.getEnv "VMTEST_LEAK" != "" then throw "VMTEST-ENV-READ" else default;
             homeProbe = builtins.seq (builtins.readFile "''${builtins.getEnv "HOME"}/secret.txt") default;
@@ -206,7 +207,7 @@ in
               prof = read_json(prog.rsplit("/bin/", 1)[0] + "/share/flatnix/org.gnome.Calculator.profile.json")
               check(prof["match"]["method"] == "override" and prof["match"]["source"] == "flathub", f"match {prof['match']}")
 
-          with subtest("the flake's code reads neither the environment nor the home directory"):
+          with subtest("the flake's code reads neither the environment nor a file by its absolute path"):
               # VMTEST_LEAK is set in RUN: envProbe throws if it can see it
               out = alice_run(f"{RUN} --print-wrapper {HOME}/flake#envProbe", "/tmp/vmtest-run-env.err")
               check(out.strip().splitlines()[-1].endswith("/bin/gnome-calculator"), f"envProbe {out!r}")

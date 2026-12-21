@@ -23,8 +23,12 @@
 //!    flake reference, attribute path and app ID) that is JSON data in one
 //!    escaped Nix string literal ([`nix_string`]), never Nix code, and to
 //!    the package. Pure evaluation keeps the flake's Nix code from reading
-//!    files outside the store and environment variables, and the user's
-//!    nixpkgs overlays and config.nix out of the builder. It returns the
+//!    environment variables and files by absolute path, and the user's
+//!    nixpkgs overlays and config.nix out of the builder. It does not keep
+//!    the user's files from the flake: as with `nix run`, a flake can name
+//!    any file the user can read as an input (`path:`, `git+file:`,
+//!    `tarball+file:`), which Nix copies into the world-readable store and
+//!    the flake's code can read and send out (docs 5.7). It returns the
 //!    wrapper's derivation and the program `nix run` would start;
 //! 4. builds the derivation with `nix build --no-link --print-out-paths`;
 //! 5. runs the program only if the wrapper sandboxes it: the manifest says
@@ -677,7 +681,7 @@ mod tests {
         assert_eq!(r["appId"], "org.example.App");
         let v = eval_argv(&req, "-x#y");
         // pure evaluation, as `nix run`: the flake's code cannot read the
-        // home directory or the environment
+        // environment or a file by its absolute path
         assert!(!v.iter().any(|s| s == "--impure" || s == "--file" || s == "--expr"));
         let i = v.iter().position(|s| s == "pure-eval").unwrap();
         assert_eq!((v[i - 1].as_str(), v[i + 1].as_str()), ("--option", "true"));
