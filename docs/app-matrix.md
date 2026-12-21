@@ -643,7 +643,7 @@ on:
       allow-build: {type: choice, options: [repack, none, all], default: repack}
       fail-on:     {type: choice, options: [regression, never], default: regression}
       nixpkgs:     {type: choice, options: [lock, nixos-unstable], default: lock}
-      expected:    {type: boolean, default: false}
+      expected:    {type: boolean, default: false}   # the scheduled run always compares
   workflow_call:                 # app-matrix-unstable.yml (7.6): shards, max-parallel, nixpkgs, expected, history
   pull_request:
     types: [labeled]             # adding the app-matrix label runs it once; add it again to rerun
@@ -797,9 +797,12 @@ three inputs:
   nixpkgs and the two never compare with each other. A manual run with
   `nixpkgs: nixos-unstable` takes the daily run as its baseline too.
 
-The weekly run keeps the locked nixpkgs and does not compare with
-`expected.json`, so its red and green mean what they meant before. A
-manual run can use both (Run workflow: `nixpkgs`, `expected`).
+The weekly run keeps the locked nixpkgs and compares with
+`expected.json` as well: on the lock, an app worse than its expected
+verdict is a change in flatnix (or in the lock file), so the weekly run
+turns red for it like for a regression against its baseline (7.4), and
+lists the apps that do better than recorded. A manual run compares only
+when asked (Run workflow: `nixpkgs`, `expected`).
 
 Concurrency: the daily workflow has a group of its own with
 `cancel-in-progress` (a newer daily run replaces one still running), and

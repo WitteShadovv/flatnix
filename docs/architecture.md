@@ -416,8 +416,9 @@ PulseAudio, X11 under Xwayland, the a11y bus), `vm-theming` and
 `vm-userns`, `vm-compat`, `vm-compat-lib-disabled`,
 `vm-compat-lib-none`, `vm-spawn`, `vm-spawn-intercept`, `vm-fhs-env`,
 `vm-fhs-libs`, `vm-steam-fhs`, `vm-background`, `vm-background-flatpak`,
-`vm-cli`, `vm-cli-grants`, `vm-home-manager-nixos` and
-`vm-home-manager-standalone`.
+`vm-cli`, `vm-cli-grants`, `vm-host-services` (cups, pcsc,
+`per-app-dev-shm`, the USB portal), `vm-xorg` (X11 on Xorg),
+`vm-home-manager-nixos` and `vm-home-manager-standalone`.
 
 The differential test is not a flake check, because it needs a real
 Flatpak. For each reference app, this command must report no
@@ -3167,11 +3168,13 @@ the Nix options at build time), then the runtime overrides when
 override files, then the X11 policy. It runs the same function as a launch
 (`run/mod.rs` `apply_overrides`), so a broken override file fails here as
 it fails a launch, and the restrictions are reported on stderr. A profile
-with `[X-DConf]` keys prints that group too. The grants of Flatpak's
-override files that were not applied (§6.11) follow the permissions as
+with `[X-DConf]` keys prints that group too. A profile with
+`options.ephemeral` or `options.limits` gets a `# Ephemeral: ...` or
+`# Resource limits: ...` comment after the permissions. The grants of Flatpak's
+override files that were not applied (§6.11) follow as
 keyfile comments, under `# Not applied: grants in Flatpak override files
 (flatnix applies only their restrictions)`, one `#   <grant>` line each;
-the output is still a keyfile, and without such grants it is exactly
+the output is still a keyfile, and without such grants or options it is exactly
 `flatpak info --show-permissions`'s format.
 
 `flatnix-run --file-access <path>` answers like `flatpak info

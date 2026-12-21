@@ -5223,6 +5223,10 @@ class Plan:
                 "ioUring": None if g.passthrough else self.io_uring(g),
                 # profile options.dynamicLauncher (architecture.md 6.7)
                 "dynamicLauncher": None if g.passthrough else self.dynamic_launcher(g),
+                # profile options.ephemeral and options.limits
+                # (docs/configuration.md, "Ephemeral runs", "Resource limits")
+                "ephemeral": None if g.passthrough else self.ephemeral(g),
+                "limits": None if g.passthrough else (self.limits(g) or None),
                 "layers": (g.profile or {}).get("match", {}).get("layers", []),
                 "launcher": g.launcher,
                 "launcherDefault": g.launcher_default,

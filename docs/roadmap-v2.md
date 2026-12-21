@@ -503,7 +503,8 @@ subcommand, and Flatpak-directory compatibility.
 
 ## 6. Further ideas (batch 2)
 
-This section collects design notes for features that are not implemented.
+This section collects design notes for features that are not implemented,
+and (6.17) the follow-ups of the first batch.
 None changes a default as proposed: each is opt-in, or only adds
 information to the report or a separate command. Options that would
 change a default later are listed as decisions. The established defaults stay as
@@ -1154,8 +1155,8 @@ engine.
   - pcsc: `pcscd` with a virtual reader; the granted app lists the
     reader, an ungranted one cannot connect;
   - `per-app-dev-shm`: two instances of one app share `/dev/shm`, another
-    app and the host do not see it, and it is removed with the last
-    instance;
+    app and the host do not see it, it is kept while an instance runs,
+    and it is removed with the last instance;
   - real Xorg: a VM with an Xorg session instead of Xwayland; X11 apps,
     Xauthority filtering, and the abstract socket with and without
     Landlock;
@@ -1167,6 +1168,20 @@ engine.
 - **Decisions.** None beyond the CI time each test adds.
 - **Tests.** The point of the item.
 - **Size.** S each, M together.
+- **Status.** Built as two VM tests
+  ([`tests/vm/README.md`](../tests/vm/README.md)). `vm-host-services`
+  covers cups (a spool queue on a missing device), pcsc (vsmartcard's
+  virtual reader), `per-app-dev-shm` and the USB portal (a QEMU
+  `usb-serial` device). `vm-xorg` runs an Xorg session under lightdm and
+  checks X11 apps, the Xauthority filter and the abstract socket with and
+  without Landlock. Both run in existing CI groups (`spawn-cli` and
+  `display`). Two findings changed the design: the portal decides what it
+  enumerates from the `--usb`/`--nousb` lists alone, and `--device=usb`
+  only binds `/dev/bus/usb`, so the test checks the two separately; and
+  per-app `/dev/shm` is removed by the next launch after the last
+  instance, as in Flatpak, not when that instance exits. What remains:
+  the USB portal's device acquisition (`AcquireDevices` and its dialog),
+  real printers and card readers, and remote X11 displays.
 
 ### 6.15 Fuzzing the remaining parsers
 
@@ -1223,6 +1238,45 @@ engine.
   report is published in full.
 - **Tests.** Not applicable.
 - **Size.** L, most of it outside the project.
+
+### 6.17 Follow-ups of the first batch
+
+Small gaps left by ephemeral runs and resource limits, `flatnix doctor`,
+the `vm-electron` restart subtest and the app matrix's expected verdicts.
+
+- **Built.**
+  - Host theming in an ephemeral run mounts the host's toolkit
+    configuration over the run's own `config` directory and no longer
+    resolves the real `~/.var/app/<appId>/config` on the host
+    (`run_refusals_cli` `ephemeral_host_theming_ignores_the_real_data_directory`).
+  - The build report has a `NOTE` line for `apps.<name>.ephemeral` and
+    `apps.<name>.limits`, and `flatnix-run --show-permissions` ends with
+    `# Ephemeral:` and `# Resource limits:` comments (the output stays a
+    keyfile).
+  - `flatnix doctor` reads the report's `spawn.yielded` (the read-only
+    option `security.flatnix.spawn.yielded`, set by the NixOS module)
+    instead of matching the text of the `Spawn:` line.
+  - `vm-electron` fails when the window of the app restarted after
+    SIGKILL never appears. The wait for the killed instance's window to
+    go makes the restarted window appear reliably.
+  - The scheduled weekly app-matrix run compares with
+    `tests/apps/expected.json` too. The entries of the Epic Games
+    Launcher and Thunderbird ESR are WARN now, as the weekly run of
+    2026-12-20 showed.
+- **Default.** Unchanged. Nothing new is on: the report and
+  `--show-permissions` lines appear only for apps that set the options.
+- **Security trade-offs.** None. The theming change removes a case where
+  an ephemeral run looked at the real data directory.
+- **What remains.** ONLYOFFICE still fails in the weekly run at a later
+  step: its Qt connects only through xcb, and `wayland-preferred` gives it
+  no X11. Zoom exits before a window after two segfaults. ProtonUp-Qt
+  now gets its Flathub ID but fails at launch with status 127: its
+  `bin/protonup-qt` script cannot find `bin/.protonup-qt-wrapped`, which
+  looks like a fault in how flatnix wraps the package; not investigated
+  yet. All three are recorded with notes in `expected.json` and
+  [app-matrix-results.md](app-matrix-results.md#the-failures). PPSSPP and
+  OrcaSlicer do better than recorded; their entries are left to the
+  changes that fixed them.
 
 ## Open questions
 

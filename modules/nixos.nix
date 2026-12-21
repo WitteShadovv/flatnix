@@ -953,6 +953,7 @@ in
     {
       security.flatnix.spawn = {
         available = spawnWired;
+        yielded = cfg.enable && spawnYields;
         status =
           if !cfg.enable then
             "off (security.flatnix.enable = false)"

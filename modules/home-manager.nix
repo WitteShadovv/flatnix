@@ -326,6 +326,7 @@ in
         if insideNixOS then
           {
             available = osCfg.spawn.available or false;
+            yielded = (osCfg.enable or false) && (osCfg.spawn.yielded or false);
             status =
               if !(osCfg.enable or false) then
                 "off (the NixOS module wires Spawn, and security.flatnix.enable is off in NixOS)"
@@ -335,6 +336,9 @@ in
         else
           {
             available = cfg.enable && cfg.spawn.enable;
+            # only the NixOS module gives way to a system Flatpak at
+            # evaluation time; activation's own check warns by itself
+            yielded = false;
             status =
               if !cfg.enable then
                 "off (security.flatnix.enable = false)"
