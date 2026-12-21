@@ -86,6 +86,7 @@
               packages = self.packages.${system};
             })
             appMatrix
+            appMatrixNarrowed
             ;
         }
       );

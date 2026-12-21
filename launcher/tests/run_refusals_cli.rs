@@ -1012,3 +1012,42 @@ fn audit_mode_without_a_session_bus_proxy_says_so() {
         stderr(&o)
     );
 }
+
+/// Host theming in an ephemeral run mounts the host's toolkit configuration
+/// over the launch's own data directory: the host's `~/.var/app/<appId>`
+/// (here its `config`, a link to a directory elsewhere) is never resolved,
+/// so nothing of it reaches the bind destinations.
+#[test]
+fn ephemeral_host_theming_ignores_the_real_data_directory() {
+    let Some(e) = Env::new("ephemeral-theming") else { return };
+    let own = format!("{}/.var/app/{}", e.home(), APP);
+    e.put(
+        "home/.config/gtk-3.0/settings.ini",
+        "[Settings]\ngtk-theme-name=Adwaita\n",
+    );
+    std::fs::create_dir_all(e.p("home/elsewhere")).unwrap();
+    std::fs::create_dir_all(&own).unwrap();
+    symlink(e.p("home/elsewhere"), format!("{}/config", own)).unwrap();
+    e.profile(|v| {
+        v["options"]["hostTheming"] = json!(true);
+        v["options"]["ephemeral"] = json!(true);
+    });
+    let a = e.args(&[]);
+    let dest = format!("{}/config/gtk-3.0", own);
+    assert!(
+        a.iter().any(|x| x == &dest || x.starts_with(&format!("{}/", dest))),
+        "no host theming mount at {}: {:?}",
+        dest,
+        a
+    );
+    assert!(
+        !a.iter().any(|x| x.contains("/elsewhere")),
+        "the host's ~/.var/app/{}/config was resolved: {:?}",
+        APP,
+        a
+    );
+    // a normal run still follows the link, as before
+    e.profile(|v| v["options"]["hostTheming"] = json!(true));
+    let a = e.args(&[]);
+    assert!(a.iter().any(|x| x.contains("/elsewhere/gtk-3.0")), "{:?}", a);
+}
