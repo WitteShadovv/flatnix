@@ -49,6 +49,7 @@ DEVICES = ("all", "dri", "input", "kvm", "shm", "usb")
 HOST_FS = ("host", "host-root")
 HOST_SYSTEM_FS = ("host-os", "host-etc")
 HOME_FS = ("home", "~")
+ABS_HOMES = ("/home", "/var/home")
 # the kinds of a filesystem grant, in the order of the tables
 FS_KINDS = ("host", "host-system", "home", "home-part", "runtime-dir", "other")
 FS_LABELS = {
@@ -79,11 +80,66 @@ def split_mode(grant: str) -> tuple[str, str]:
     return grant, "rw"
 
 
-def unconditional(perm: str) -> str:
-    """The permission of a conditional entry `if:<perm>:<cond>`, or `perm`."""
-    if perm.startswith("if:"):
-        return perm.split(":", 2)[1]
-    return perm
+# Flatpak's true conditions (flatpak_context_true_conditions, the launcher's
+# TRUE_CONDITIONS); `has-wayland` is taken as true, as the figures describe
+# a Wayland session. Any other condition (`false`, unknown names) is false,
+# except `has-usb-portal`, which depends on the host: a permission with it,
+# either way round, counts as granted (an upper bound).
+TRUE_CONDITIONS = ("true", "has-input-device", "has-usb-device", "has-wayland")
+HOST_CONDITIONS = ("has-usb-portal",)
+
+
+def _condition(cond: str) -> bool:
+    name, negated = (cond[1:], True) if cond.startswith("!") else (cond, False)
+    if name in HOST_CONDITIONS:
+        return True
+    return (name in TRUE_CONDITIONS) != negated
+
+
+def permissions(entries: list[str]) -> dict[str, tuple[bool, list[str]]]:
+    """{name: (allowed, conditionals)} of a Flatpak permission list, read
+    as Flatpak deserialises it (the launcher's Permission::deserialize): a
+    bare name directly before its `if:` entries is the backwards-compatible
+    spelling of a conditional, not an unconditional grant."""
+    out: dict[str, tuple[bool, list[str]]] = {}
+    compat: dict[str, list[str]] = {}  # name -> the conditionals the bare name replaced
+    for e in entries:
+        if e.startswith("if:"):
+            parts = e.split(":", 2)
+            if len(parts) != 3:
+                continue
+            _, name, cond = parts
+            allowed, conds = out.get(name, (False, []))
+            if name in compat:
+                allowed, conds = False, compat.pop(name)
+            out[name] = (allowed, sorted({*conds, cond}))
+        elif e.startswith("!"):
+            out[e[1:]] = (False, out.get(e[1:], (False, []))[1])
+        else:
+            compat[e] = out.get(e, (False, []))[1]
+            out[e] = (True, [])
+    return out
+
+
+def granted(perms: dict[str, tuple[bool, list[str]]], name: str) -> bool:
+    """compute_allowed of one permission on a Wayland session."""
+    allowed, conds = perms.get(name, (False, []))
+    return allowed or any(_condition(c) for c in conds)
+
+
+def granted_names(entries: list[str]) -> set[str]:
+    perms = permissions(entries)
+    return {n for n in perms if granted(perms, n)}
+
+
+def x11_on_wayland(sockets: dict[str, tuple[bool, list[str]]]) -> bool:
+    """X11 on a Wayland session (the launcher's effective_x11): an allowed
+    `fallback-x11` turns `x11` into `if:x11:!has-wayland` and keeps its
+    other conditionals, so `if:x11:has-wayland` still grants it."""
+    allowed, conds = sockets.get("x11", (False, []))
+    if sockets.get("fallback-x11", (False, []))[0]:
+        allowed, conds = False, [*conds, "!has-wayland"]
+    return allowed or any(_condition(c) for c in conds)
 
 
 def fs_kind(fs: str) -> str:
@@ -94,9 +150,12 @@ def fs_kind(fs: str) -> str:
         return "host-system"
     if fs in HOME_FS or fs == "~/":
         return "home"
+    # the home directories by absolute path: all of them, or one user's
+    if fs.rstrip("/") in ABS_HOMES or re.fullmatch(r"(/var)?/home/[^/]+/?", fs):
+        return "home"
     if fs == "xdg-run" or fs.startswith("xdg-run/"):
         return "runtime-dir"
-    if fs.startswith(("~/", "xdg-")):
+    if fs.startswith(("~/", "xdg-")) or re.match(r"(/var)?/home/[^/]+/.", fs):
         return "home-part"
     return "other"
 
@@ -148,17 +207,20 @@ def report_lines(row: dict[str, Any], spawn: Any, shim: Any) -> list[str]:
     return mkcli._row_lines(row, spawn, shim)
 
 
+MARK = re.compile(r"^\(?\s*(CHECK|NOTE):")
+
+
 def marks(lines: list[str]) -> tuple[list[str], list[str]]:
-    """(CHECK lines, NOTE lines) of a package's report lines, joined where
-    the report wraps them."""
+    """(CHECK lines, NOTE lines) of a package's report lines: the lines that
+    start with the mark (after an opening parenthesis), so that a NOTE that
+    quotes "CHECK:" stays a NOTE."""
     checks: list[str] = []
     notes: list[str] = []
     for ln in lines[1:]:
         s = ln.strip()
-        if "CHECK:" in s:
-            checks.append(s)
-        elif "NOTE:" in s:
-            notes.append(s)
+        m = MARK.match(s)
+        if m:
+            (checks if m.group(1) == "CHECK" else notes).append(s)
     return checks, notes
 
 
@@ -171,9 +233,10 @@ def app_figures(
     perms = profile.get("permissions") or {}
     ctx = perms.get("context") or {}
     sandbox_id = profile.get("appId") or app_id
-    shared = {unconditional(x) for x in ctx.get("shared") or []}
-    sockets = {unconditional(x) for x in ctx.get("sockets") or []}
-    devices = sorted({unconditional(x) for x in ctx.get("devices") or []})
+    shared = granted_names(ctx.get("shared") or [])
+    socket_perms = permissions(ctx.get("sockets") or [])
+    sockets = {n for n in socket_perms if granted(socket_perms, n)}
+    devices = sorted(granted_names(ctx.get("devices") or []))
     fs: dict[str, list[str]] = {k: [] for k in FS_KINDS}
     for g in ctx.get("filesystems") or []:
         if g.startswith("!"):
@@ -187,10 +250,11 @@ def app_figures(
         if name.startswith("$XDG_RUNTIME_DIR"):
             name = "xdg-run" + name[len("$XDG_RUNTIME_DIR") :]
         fs[fs_kind(name)].append(name + (":ro" if b.get("mode") == "ro" else ""))
-    # `fallback-x11` wins over `x11` (Flatpak's compute_allowed): X11 only
-    # on a session without Wayland. "x11" here is X11 on a Wayland session.
-    if "fallback-x11" in sockets:
-        sockets.discard("x11")
+    # "x11" here is X11 on a Wayland session: `fallback-x11` wins over a
+    # bare `x11` (Flatpak's compute_allowed), not over `if:x11:has-wayland`
+    sockets.discard("x11")
+    if x11_on_wayland(socket_perms):
+        sockets.add("x11")
     checks, notes = marks(lines)
     narrowing = group.get("narrowing") or {}
     return {
@@ -235,16 +299,20 @@ def wrapper_profile(wrapper: str, app_id: str) -> dict[str, Any] | None:
 
 
 def report_row(report: dict[str, Any], pname: str | None, app_id: str) -> dict[str, Any] | None:
-    """The report.json row of the app: the package with this pname, else
-    one with a group of this app ID."""
+    """The report.json row of the app: the one with a group of this app ID
+    (or of the ID Flathub renamed to it), else the only package with this
+    pname. A pname alone is not enough when packages share it (nixpkgs
+    thunderbird and thunderbird-esr)."""
     rows = report.get("packages") or []
-    for r in rows:
-        if pname and r.get("pname") == pname:
-            return r
-    for r in rows:
-        if any(g.get("appId") == app_id for g in r.get("groups") or []):
-            return r
-    return None
+    for test in (
+        lambda g: g.get("appId") == app_id,
+        lambda g: profilecheck.renamed_to_app(g, app_id),
+    ):
+        for r in rows:
+            if any(test(g) for g in r.get("groups") or []):
+                return r
+    same = [r for r in rows if pname and r.get("pname") == pname]
+    return same[0] if len(same) == 1 else None
 
 
 def wraps_row(row: dict[str, Any]) -> bool:
@@ -312,7 +380,6 @@ def totals(apps: list[dict[str, Any]]) -> dict[str, Any]:
             "talk": count(lambda a: bool(a["systemBus"]["talk"])),
             "own": count(lambda a: bool(a["systemBus"]["own"])),
         },
-        "x11": dict(sorted(Counter(str(a["x11"]) for a in apps).items())),
         "escapeGrantsWithheld": count(lambda a: bool(a["escapeGrantsWithheld"])),
         "escapeNames": dict(escape.most_common()),
         "narrowedApps": count(lambda a: bool(a["narrowed"])),

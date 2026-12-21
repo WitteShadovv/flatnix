@@ -84,8 +84,15 @@ group with its Flathub ID).
   (`home`), part of it (`xdg-*` other than `xdg-run`, `~/...`), the
   runtime directory (`xdg-run/...`) and other paths (`/media`, `/tmp`,
   ...). Hidden paths (`!path`) are not grants. A grant without `:ro` is
-  writable. The app's own `~/.var/app/<id>` is not a grant and is never
-  counted.
+  writable. The app's own data directory `~/.var/app/<id>`, which every
+  app gets, is not counted; an explicit grant of it in the app's Flathub
+  entry is. Absolute paths of home directories (`/home`, `/var/home`,
+  `/home/<user>`) count as the whole home directory, paths below them as
+  part of it.
+- **Conditional grants** (`if:<perm>:<condition>`) are evaluated as the
+  launcher evaluates them on a Wayland session: `has-input-device`,
+  `has-usb-device` and `has-wayland` are true, `false` is false, and a
+  grant that depends on `has-usb-portal` is counted as granted.
 - **Sockets**: `pulseaudio`, `ssh-auth`, `gpg-agent`, `cups`, `pcsc`,
   `session-bus` and `system-bus` as the profile grants them, and PipeWire
   when an `xdg-run/pipewire-0` grant is there. `x11` counts an app that
@@ -108,6 +115,11 @@ group with its Flathub ID).
   app with `home` may open only the files the user picks. The figures
   cannot tell these apart. What an app reaches through the portals (files
   the user picks, the camera after a prompt) is not counted either.
+- **"Part of the home directory" is not always small.** It holds narrow
+  grants such as `xdg-download` next to wide ones: a writable
+  `~/.var/app` reaches every other Flatpak-style app's data, and
+  `xdg-config` or `xdg-data` reach other programs' settings and data.
+  The per-app tables list each grant.
 - **Not every name is a risk.** Talking to the notification service or
   the tray is routine. The bus figures count names, not what the services
   behind them allow.

@@ -2598,6 +2598,65 @@ class ConfinementTest(unittest.TestCase):
         self.assertEqual((f["checks"], f["notes"]), ([], []))
         self.assertFalse(f["notMeaningfullySandboxed"])
 
+    def test_conditional_grants_are_evaluated(self):
+        # Flathub's ['all', 'if:all:!has-input-device', 'dri', 'input'] is
+        # the profile ['if:all:!has-input-device', 'dri', 'input']: the
+        # condition is false (has-input-device is true), so no `all`
+        prof = conf_profile(devices=["if:all:!has-input-device", "dri", "input"])
+        self.assertEqual(conf_figures(prof, conf_row())["devices"], ["dri", "input"])
+        # the backwards-compatible spelling of the same: the bare name
+        # before its condition is not a grant
+        prof = conf_profile(devices=["all", "if:all:!has-input-device", "dri"])
+        self.assertEqual(conf_figures(prof, conf_row())["devices"], ["dri"])
+        prof = conf_profile(devices=["if:input:has-input-device", "if:usb:false"])
+        self.assertEqual(conf_figures(prof, conf_row())["devices"], ["input"])
+        prof = conf_profile(sockets=["wayland", "if:pulseaudio:!has-wayland"])
+        self.assertEqual(conf_figures(prof, conf_row())["sockets"], [])
+
+    def test_fallback_x11_keeps_a_wayland_conditional_x11(self):
+        # effective_x11: fallback-x11 makes x11 `if:x11:!has-wayland` and
+        # keeps its own conditionals, so `if:x11:has-wayland` still grants
+        # X11 on a Wayland session
+        prof = conf_profile(sockets=["wayland", "fallback-x11", "if:x11:has-wayland"])
+        self.assertEqual(conf_figures(prof, conf_row())["sockets"], ["x11", "fallback-x11"])
+        prof = conf_profile(sockets=["wayland", "fallback-x11", "if:x11:!has-wayland"])
+        self.assertEqual(conf_figures(prof, conf_row())["sockets"], ["fallback-x11"])
+
+    def test_report_row_with_a_shared_pname(self):
+        # nixpkgs thunderbird and thunderbird-esr share the pname
+        rows = [
+            conf_row("org.mozilla.Thunderbird", "thunderbird"),
+            conf_row("org.mozilla.thunderbird_esr", "thunderbird"),
+        ]
+        for order in (rows, rows[::-1]):
+            report = {"packages": order}
+            for app_id in ("org.mozilla.Thunderbird", "org.mozilla.thunderbird_esr"):
+                row = confinement.report_row(report, "thunderbird", app_id)
+                self.assertEqual(row["groups"][0]["appId"], app_id)
+        # a pname alone decides only when it is unique
+        self.assertIsNone(confinement.report_row({"packages": rows}, "thunderbird", "x.y.Z"))
+        one = {"packages": [conf_row("org.example.Old", "viewer")]}
+        self.assertIs(confinement.report_row(one, "viewer", "x.y.Z"), one["packages"][0])
+
+    def test_marks_match_the_line_prefix(self):
+        lines = [
+            "viewer-1.0: wrapped",
+            "    NOTE: narrowed: the old CHECK: text",
+            "    CHECK: X11 app: can read input",
+            "    (CHECK: system component; x)",
+        ]
+        checks, notes = confinement.marks(lines)
+        self.assertEqual(checks, ["CHECK: X11 app: can read input", "(CHECK: system component; x)"])
+        self.assertEqual(notes, ["NOTE: narrowed: the old CHECK: text"])
+
+    def test_fs_kind_absolute_home(self):
+        k = confinement.fs_kind
+        for fs in ("/home", "/home/", "/var/home", "/home/alice"):
+            self.assertEqual(k(fs), "home", fs)
+        self.assertEqual(k("/home/alice/Music"), "home-part")
+        for fs in ("/media", "/homework"):
+            self.assertEqual(k(fs), "other", fs)
+
     def test_check_kind(self):
         k = confinement.check_kind
         self.assertEqual(k("CHECK: X11 app: can read input"), "X11 app")
@@ -2771,6 +2830,43 @@ class ConfinementCommandTest(unittest.TestCase):
                 text = f.read()
             self.assertIn("| sandboxed by flatnix, measured | 1 | 1 |", text)
             self.assertTrue(text.rstrip().endswith(confinement.END))
+
+    def _setup(self, tmp, report_rows, fail_report=False):
+        ok = fake_wrapper(os.path.join(tmp, "ok"), "org.mozilla.Thunderbird")
+        nx = ConfinementNix(
+            tmp,
+            plan={"org.mozilla.Thunderbird": app_eval("thunderbird", wrapped=True)},
+            wrappers={"org.mozilla.Thunderbird": ok},
+            report_rows=report_rows,
+        )
+        if fail_report:
+            nx.build_report = lambda *a, **k: (1, [], "error: report failed", 1.0)
+        pop = os.path.join(tmp, "popular.json")
+        apps = os.path.join(tmp, "apps.json")
+        common.write_json(pop, PLAN_POPULAR)
+        common.write_json(apps, PLAN_APPS)
+        argv = ["--popular", pop, "--apps-table", apps, "confinement"]
+        return nx, [*argv, "--apps", "org.mozilla.Thunderbird", "--out", os.path.join(tmp, "o")]
+
+    def test_report_without_the_app(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            row = conf_row("org.mozilla.Thunderbird", RECORDED["thunderbird"])
+            row = {**row, "decision": "excluded", "classified": None}
+            nx, argv = self._setup(tmp, {"org.mozilla.Thunderbird": row})
+            self.assertEqual(quiet(cli.main, argv, nx=nx), 0)
+            doc = common.load_json(os.path.join(tmp, "o", "confinement.json"))
+            app = doc["runs"]["flathub"]["apps"][0]
+            self.assertEqual(
+                (app["status"], app["reason"]),
+                ("not-sandboxed", "the report does not list it as sandboxed"),
+            )
+
+    def test_report_build_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            nx, argv = self._setup(tmp, {}, fail_report=True)
+            with self.assertRaises(SystemExit) as cm:
+                quiet(cli.main, argv, nx=nx)
+            self.assertIn("the report did not build", str(cm.exception.code))
 
 
 if __name__ == "__main__":
