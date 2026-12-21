@@ -7,12 +7,15 @@
 # `seccompFilters` (the flake passes its seccomp-filters): a filters
 # directory for the tests that run whole dry-run launches
 # (launcher/tests/run_refusals_cli.rs); without it they print SKIPPED
-# and pass (CONTRIBUTING.md, "Tests").
+# and pass (CONTRIBUTING.md, "Tests"). `requireSeccompFilters = true` (the
+# flake sets it) makes them fail instead when `seccompFilters` is missing,
+# so that a build which stopped passing the filters does not skip them.
 {
   lib,
   rustPlatform,
   withProbeHook ? false,
   seccompFilters ? null,
+  requireSeccompFilters ? false,
 }:
 
 let
@@ -50,9 +53,13 @@ rustPlatform.buildRustPackage {
   checkFeatures = lib.optional withProbeHook "probe-hook";
 
   doCheck = true;
-  preCheck = lib.optionalString (seccompFilters != null) ''
-    export FLATNIX_TEST_SECCOMP_FILTERS=${seccompFilters}
-  '';
+  preCheck =
+    lib.optionalString (seccompFilters != null) ''
+      export FLATNIX_TEST_SECCOMP_FILTERS=${seccompFilters}
+    ''
+    + lib.optionalString requireSeccompFilters ''
+      export FLATNIX_TEST_REQUIRE_SECCOMP_FILTERS=1
+    '';
 
   passthru = {
     inherit withProbeHook;

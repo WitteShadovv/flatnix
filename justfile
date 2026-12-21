@@ -44,6 +44,8 @@ lint: nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene
 # title: `"D-Bus proxy" in docs/architecture.md`) names an existing heading.
 # And the links between the files, and the changelog fragments. And no
 # unexplained fixed sleep in a VM test script (scripts/check-vm-sleeps.py).
+# And no launcher test that skips its checks without saying so
+# (scripts/check-test-skips.py).
 hygiene:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -56,6 +58,9 @@ hygiene:
     # (scripts/check-vm-sleeps.py, tests/vm/README.md "Waits, not sleeps")
     python3 -I scripts/check-vm-sleeps.py --self-test || rc=1
     {{ files }} 'tests/vm/*.nix' 'tests/vm/helpers.py' 'tests/apps/vm.nix' | xargs -r python3 -I scripts/check-vm-sleeps.py || rc=1
+    # no test that skips without a SKIPPED line (CONTRIBUTING.md, "Tests")
+    python3 -I scripts/check-test-skips.py --self-test || rc=1
+    {{ files }} 'launcher/*.rs' | xargs -r python3 -I scripts/check-test-skips.py || rc=1
     while IFS= read -r f; do
         [ -f "$f" ] && [ ! -L "$f" ] || continue
         grep -qI . "$f" || continue # binary or empty

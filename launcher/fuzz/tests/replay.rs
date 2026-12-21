@@ -148,6 +148,7 @@ fn seeds() {
         }
     }
     assert!(failed.is_empty(), "properties failed on: {:#?}", failed);
+    // skip-ok: a count of the seeds, shown with --nocapture
     eprintln!("{} seeds replayed", n);
 }
 

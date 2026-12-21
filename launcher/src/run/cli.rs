@@ -1570,7 +1570,8 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         // SAFETY: geteuid has no preconditions.
         if unsafe { libc::geteuid() } == 0 {
-            return; // root searches any directory
+            crate::test_skip("root searches any directory");
+            return;
         }
         let d = tmp("eacces");
         std::fs::create_dir_all(format!("{}/.git/hooks", d)).unwrap();
@@ -1939,7 +1940,8 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         // SAFETY: geteuid has no preconditions.
         if unsafe { libc::geteuid() } == 0 {
-            return; // root reads any directory
+            crate::test_skip("root reads any directory");
+            return;
         }
         let d = tmp("unlisted");
         std::fs::create_dir_all(format!("{}/sub/.git/hooks", d)).unwrap();
@@ -1978,6 +1980,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         // SAFETY: geteuid has no preconditions.
         if unsafe { libc::geteuid() } == 0 {
+            crate::test_skip("root reads any directory");
             return;
         }
         let e = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();

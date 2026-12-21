@@ -7,6 +7,8 @@
 // nothing. The configurations search no directory besides PATH (empty),
 // so a flatpak installed on the machine running the tests is never run.
 
+mod common;
+
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -160,8 +162,13 @@ fn lines(p: &Path) -> Option<Vec<String>> {
         .map(|s| s.lines().map(str::to_string).collect())
 }
 
+/// Whether /bin/sh exists; reports the skip (common::skip) when not.
 fn have_sh() -> bool {
-    Path::new("/bin/sh").exists()
+    let ok = Path::new("/bin/sh").exists();
+    if !ok {
+        common::skip("no /bin/sh");
+    }
+    ok
 }
 
 #[test]
@@ -471,6 +478,7 @@ fn pass_through_keeps_argv0_and_sigpipe() {
     }
     let d = tmp("fidelity");
     let Some(real) = sh_as_real_flatpak(&d.0) else {
+        common::skip("no bash on PATH to stand in for the real flatpak");
         return;
     };
     let (cfg, _) = setup(&d.0, Some(&real), "dispatch");

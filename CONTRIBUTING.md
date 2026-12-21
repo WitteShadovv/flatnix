@@ -505,8 +505,12 @@ documentation to the new name.
   shows too, and passes. The launcher's dry-run launch tests need the
   flake's seccomp filters in `FLATNIX_TEST_SECCOMP_FILTERS`; `just
   unit-launcher` and the flake's build set it. Under CI (`CI` set) or with
-  `FLATNIX_TEST_REQUIRE_SECCOMP_FILTERS` set, a missing variable fails
-  those tests instead of skipping them.
+  `FLATNIX_TEST_REQUIRE_SECCOMP_FILTERS` set (to anything but empty, `0`
+  or `false`), and in the flake's launcher build, a missing variable fails
+  those tests instead of skipping them. `just hygiene` flags a `#[test]`
+  that returns early without such a line, and any `eprintln!` in a test,
+  which libtest hides (`scripts/check-test-skips.py`); a return that is no
+  skip says why with `// skip-ok: <reason>`.
 - Code that exists in both the launcher and the Python builder is tested
   against one shared fixture under `tests/fixtures/` that both test suites
   read (`flatpak-vectors.json`, `size-format.json`).

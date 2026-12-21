@@ -769,7 +769,7 @@ mod tests {
                 if let Some(d) = other {
                     let _ = std::fs::remove_dir_all(d);
                 }
-                eprintln!("no writable directory on the store's filesystem; st_dev differs here");
+                crate::test_skip("no writable directory on the store's filesystem; the same-st_dev case");
                 tmpdir("storesame")
             }
         };

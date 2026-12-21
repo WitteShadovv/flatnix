@@ -26,10 +26,16 @@ pub fn skip(reason: &str) {
 /// `seccomp.filtersDir` must be a store path, so a test cannot make one up.
 pub const FILTERS_VAR: &str = "FLATNIX_TEST_SECCOMP_FILTERS";
 
+/// Whether a flag variable is set: not empty, `0` or `false` (as `CI=false`).
+fn set(v: &std::ffi::OsStr) -> bool {
+    !(v.is_empty() || v == "0" || v.eq_ignore_ascii_case("false"))
+}
+
 /// The filters directory, or None (reported with `skip`) when
 /// $FLATNIX_TEST_SECCOMP_FILTERS is not set. Where the tests must run, a
 /// missing variable is a failure instead: under CI (`CI` set, as GitHub
-/// Actions does) or with FLATNIX_TEST_REQUIRE_SECCOMP_FILTERS set. The
+/// Actions does) or with FLATNIX_TEST_REQUIRE_SECCOMP_FILTERS set (a value
+/// other than empty, `0` or `false`). The
 /// flake's launcher build and `just unit-launcher` set the directory.
 pub fn seccomp_filters(what: &str) -> Option<String> {
     if let Some(d) = std::env::var_os(FILTERS_VAR) {
@@ -37,7 +43,7 @@ pub fn seccomp_filters(what: &str) -> Option<String> {
     }
     let required = ["CI", "FLATNIX_TEST_REQUIRE_SECCOMP_FILTERS"]
         .iter()
-        .find(|v| std::env::var_os(v).is_some_and(|x| !x.is_empty()));
+        .find(|v| std::env::var_os(v).is_some_and(|x| set(&x)));
     if let Some(v) = required {
         panic!(
             "{} is not set, and ${} requires it: point it at the flake's seccomp-filters \

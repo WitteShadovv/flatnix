@@ -1,8 +1,10 @@
 - A test that cannot run in the current environment now says so: it prints
   `SKIPPED <test>: <reason>` even in a plain `cargo test`, instead of passing
-  silently. The dry-run launch tests that need
+  silently, and `just hygiene` flags a test that returns early without
+  that line (`scripts/check-test-skips.py`). The dry-run launch tests that need
   `FLATNIX_TEST_SECCOMP_FILTERS` fail instead of skipping under CI (`CI`
-  set) or with `FLATNIX_TEST_REQUIRE_SECCOMP_FILTERS` set.
+  set), with `FLATNIX_TEST_REQUIRE_SECCOMP_FILTERS` set, and in the flake's
+  launcher build.
 - The launcher's and the builder's size formatters (`memoryMax` as 2G,
   1536M) are tested against one shared list of cases
   (`tests/fixtures/size-format.json`).

@@ -47,7 +47,10 @@
           seccomp-gen = pkgs.callPackage ./seccomp/package.nix { };
           seccomp-filters = pkgs.callPackage ./seccomp/filters.nix { flatnix-seccomp-gen = seccomp-gen; };
           # the filters only feed the dry-run launches of its tests
-          flatnix-run = pkgs.callPackage ./launcher/package.nix { seccompFilters = seccomp-filters; };
+          flatnix-run = pkgs.callPackage ./launcher/package.nix {
+            seccompFilters = seccomp-filters;
+            requireSeccompFilters = true;
+          };
         in
         {
           inherit flatnix-run seccomp-gen seccomp-filters;

@@ -1,6 +1,10 @@
 {
   "description": "Byte counts and how flatnix writes them: in the largest of T, G, M, K (powers of 1024) that divides them, else in bytes. Shared by the two implementations, launcher/src/run/info.rs size() (flatnix-run --info) and lib/mkprofile/flatnix_mkprofile/cli.py _size() (the builder's NOTE lines), whose tests both read this file so that they cannot drift apart.",
   "cases": [
+    [0, "0T"],
+    [1, "1"],
+    [512, "512"],
+    [1024, "1K"],
     [1048576, "1M"],
     [1048577, "1048577"],
     [1049600, "1025K"],

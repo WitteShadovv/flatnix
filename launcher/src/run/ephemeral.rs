@@ -185,8 +185,8 @@ mod tests {
     fn create_refuses_a_disk() {
         let d = tmp("disk");
         if on_tmpfs(&d) {
-            // the test's temporary directory is a tmpfs: nothing to refuse
             let _ = std::fs::remove_dir_all(&d);
+            crate::test_skip("the temporary directory is a tmpfs: nothing to refuse");
             return;
         }
         let e = create(&d, true).err().unwrap();
