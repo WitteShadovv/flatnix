@@ -1,0 +1,4 @@
+C2: -> org.example.Service call org.example.Service.Frob at /org/example
+*HIDDEN* (ping)
+B3: <- (no sender) return from C2
+*REWRITTEN*

@@ -171,6 +171,7 @@ for paths no permission can expose (`/usr`, `/etc`, the Nix store).
 |---|---|
 | `FLATNIX_DEBUG=1` | log every decision and the final argv to stderr, each line with the milliseconds since start-up. Any value other than empty, `0`, `false`, `no` or `off` turns it on |
 | `FLATNIX_LOG_DBUS=session,system,a11y` | add `--log` for those buses on the proxy (as `flatpak run --log-*-bus`) |
+| `FLATNIX_AUDIT=1` | audit mode: the session bus proxy logs into a pipe the launcher reads, and at exit the launcher prints on stderr the permission lines that would have allowed what the proxy refused. It grants nothing and writes nothing; with it, `FLATNIX_LOG_DBUS` logs only the session bus ([troubleshooting.md](troubleshooting.md#audit-mode)) |
 | `FLATNIX_PROBE`, `FLATNIX_PROBE_DIR` | probe hook, only in `withProbeHook` builds (§2.4) |
 
 No other `FLATNIX_*` variable changes behaviour. No environment variable

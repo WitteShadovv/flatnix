@@ -941,6 +941,78 @@ fn ephemeral_data_directory() {
     refused(&o, 125, "--ephemeral is for apps", "cli --ephemeral");
 }
 
+/// [+] Audit mode (`FLATNIX_AUDIT=1`, launcher/src/run/audit.rs) changes
+/// only the proxy's arguments: `--log` for the session bus, nothing in the
+/// app's bwrap arguments. A dry run shows both.
+#[test]
+fn audit_mode_adds_only_the_session_log_to_the_proxy() {
+    let Some(e) = Env::new("audit") else { return };
+    e.profile(|_| {});
+    let prof = e.p("profile.json");
+    let rt = ShortDir::new(&e.rt());
+    let bus = format!("unix:path={}/bus", rt.0.display());
+    let dry = |env: &[(&str, &str)]| {
+        let mut c = e.cmd(&["--profile", &prof, "--print-bwrap-args=json", "--with-proxy"]);
+        c.env("XDG_RUNTIME_DIR", &rt.0).env("DBUS_SESSION_BUS_ADDRESS", &bus);
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        let o = c.output().unwrap();
+        assert!(o.status.success(), "{:?}: {}", o.status, stderr(&o));
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        (v["bwrap"].clone(), v["proxy"].clone(), stderr(&o))
+    };
+    let (bw, px, _) = dry(&[]);
+    let (bw_a, px_a, err_a) = dry(&[("FLATNIX_AUDIT", "1")]);
+    assert_eq!(bw, bw_a, "audit mode changed the app's bwrap arguments");
+    let logs = |p: &Value| p.as_array().unwrap().iter().filter(|a| *a == "--log").count();
+    assert_eq!(logs(&px), 0, "{:?}", px);
+    assert_eq!(logs(&px_a), 1, "{:?}", px_a);
+    // the rest of the proxy's arguments are the same
+    let without = |p: &Value| -> Vec<Value> {
+        p.as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| *a != "--log")
+            .cloned()
+            .collect()
+    };
+    assert_eq!(without(&px), without(&px_a));
+    assert!(!err_a.contains("FLATNIX_AUDIT"), "{}", err_a);
+    // any value but 1 is off
+    let (_, px_0, _) = dry(&[("FLATNIX_AUDIT", "0")]);
+    assert_eq!(logs(&px_0), 0, "{:?}", px_0);
+    // the proxy writes one log for every bus: audit mode reads the session
+    // bus's, so another bus's log request is dropped with a warning
+    let (_, px_s, err_s) = dry(&[("FLATNIX_AUDIT", "1"), ("FLATNIX_LOG_DBUS", "session,system,a11y")]);
+    assert_eq!(logs(&px_s), 1, "{:?}", px_s);
+    assert!(err_s.contains("FLATNIX_LOG_DBUS=system/a11y ignored"), "{}", err_s);
+}
+
+/// [+] Without a filtered session bus there is nothing to audit; the launch
+/// says so and goes on unchanged.
+#[test]
+fn audit_mode_without_a_session_bus_proxy_says_so() {
+    let Some(e) = Env::new("audit-nobus") else { return };
+    e.profile(|v| {
+        v["permissions"]["context"]["sockets"] = json!(["session-bus"]);
+    });
+    let prof = e.p("profile.json");
+    let rt = ShortDir::new(&e.rt());
+    let o = e
+        .cmd(&["--profile", &prof, "--print-bwrap-args=json"])
+        .env("XDG_RUNTIME_DIR", &rt.0)
+        .env("FLATNIX_AUDIT", "1")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{:?}: {}", o.status, stderr(&o));
+    assert!(
+        stderr(&o).contains("FLATNIX_AUDIT: the app has no filtered session bus"),
+        "{}",
+        stderr(&o)
+    );
+}
+
 /// [+] `options.network` (docs/configuration.md, "Network control"): with
 /// the network, a private namespace that bwrap holds (`--block-fd`) until
 /// pasta has connected it, and the synthesised resolv.conf; pasta's argv

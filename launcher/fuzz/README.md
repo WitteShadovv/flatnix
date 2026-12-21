@@ -73,6 +73,7 @@ is mutation-tested against GLib in `db/tests/test_units.py`.
 | `dbus_message` | `dbus::parse_message` (bytes from the bus) | no panic, bounded recursion; the body matches its signature |
 | `dbus_roundtrip` | `dbus::marshal_call`, then `parse_message` | typed values of every D-Bus type (nested, variants) read back |
 | `dbus_address` | `dbus::parse_address` | no panic; a fully %-escaped `unix:path=` gives its bytes back |
+| `audit_log` | audit mode's reader of the D-Bus proxy's log (`run::audit`: `Lines`, `Recorder`, `report`), in chunks of any size | no panic; lines and entries stay within their caps; every recorded name is a valid bus name; a withheld name (host-escape, portal) is never printed as a permission line; the report carries no control characters |
 | `spawn_request` | Spawn's `request::parse`, `envfd::parse_block`, `expose::parse_mountinfo` | no panic; the payload argv is kept verbatim |
 | `x11` | `run::x11::parse_xauthority`, `parse_display`, `should_propagate`; `x11tcp::local_tcp_display` (an Xauthority file and `DISPLAY`) | entries write back to the bytes they were read from; a display's number and host are those of the value; no cookie is passed on for another host or display |
 | `x11_tcp` | `run::x11tcp::listeners` (`/proc/net/tcp`, `tcp6`) | only X11 ports, at most one per row; a listener printed as the kernel prints it reads back as itself |

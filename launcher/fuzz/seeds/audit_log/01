@@ -1,0 +1,3 @@
+C2: -> org.freedesktop.DBus call org.freedesktop.DBus.RequestName at /org/freedesktop/DBus
+Filtering message due to arg0 org.example.Name, policy: 0 (required 3)
+*HIDDEN* (ping)

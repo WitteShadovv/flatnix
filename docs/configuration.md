@@ -691,6 +691,9 @@ What it does not do:
   launch are dropped. Each launch starts afresh.
 - Only the session bus is watched. While `FLATNIX_LOG_DBUS` is set, the
   proxy's log goes to the terminal as before and no notification is sent.
+  The same holds while `FLATNIX_AUDIT=1` is set: audit mode reads the log
+  and reports at exit instead
+  ([Audit mode](troubleshooting.md#audit-mode)).
 - Other blocks (files the sandbox does not show, Spawn calls refused by
   `spawn = "none"`, launches refused by policy) are not reported yet.
 
