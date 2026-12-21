@@ -683,6 +683,71 @@ in
     # default false: no such warning (eval-nixos checks warnings == [ ])
     evalCheck "eval-broad-grants" (builtins.head on);
 
+  # strictness = "narrowed" (docs/security-tradeoffs.md 4.14; the builder
+  # side is the Narrowing unit tests): the default adds nothing to a
+  # wrapper's spec and rebuilds nothing; the global option, the per-app one
+  # and the library's function arguments reach the spec.
+  eval-narrowing =
+    let
+      base = broad { };
+      specOf = sys: n: (byName sys n).flatnixSpec;
+      explicit = broad { security.flatnix.strictness = "flathub"; };
+      global = broad { security.flatnix.strictness = "narrowed"; };
+      perApp = broad {
+        security.flatnix.apps = {
+          gimp.strictness = "narrowed";
+          "org.example.Other".strictness = "flathub";
+        };
+      };
+      fl = self.lib.${system};
+      fnSpecs = {
+        wrapPackage =
+          (fl.wrapPackage {
+            package = pkgs.gimp;
+            strictness = "narrowed";
+          }).flatnixSpec;
+        mkProfile =
+          (fl.mkProfile {
+            package = pkgs.gimp;
+            strictness = "narrowed";
+          }).flatnix;
+      };
+      fnDefaults = {
+        wrapPackage = (fl.wrapPackage { package = pkgs.gimp; }).flatnixSpec;
+        mkProfile = (fl.mkProfile { package = pkgs.gimp; }).flatnix;
+      };
+      hasStrictness =
+        spec: spec ? strictness || lib.any (e: e ? strictness) (lib.attrValues (spec.overrides or { }));
+      fnWrong = lib.attrNames (
+        lib.filterAttrs (_: spec: spec.overrides.gimp.strictness or null != "narrowed") fnSpecs
+      );
+      fnDefaultWrong = lib.attrNames (lib.filterAttrs (_: hasStrictness) fnDefaults);
+    in
+    assert lib.assertMsg (
+      !(hasStrictness (specOf base "gimp")) && !(hasStrictness (specOf base "swayimg"))
+    ) "eval-narrowing: the default changes the wrapper spec";
+    assert lib.assertMsg (
+      (byName explicit "gimp").drvPath == (byName base "gimp").drvPath
+    ) "eval-narrowing: strictness = \"flathub\" rebuilds the wrapper";
+    assert lib.assertMsg (
+      (specOf global "gimp").strictness or null == "narrowed"
+      && (specOf global "swayimg").strictness or null == "narrowed"
+    ) "eval-narrowing: the global strictness does not reach the spec";
+    assert lib.assertMsg (
+      (specOf perApp "gimp").overrides.gimp.strictness or null == "narrowed"
+      && !((specOf perApp "gimp") ? strictness)
+    ) "eval-narrowing: apps.<name>.strictness does not reach the spec";
+    assert lib.assertMsg (
+      (specOf perApp "swayimg").overrides."org.example.Other".strictness or null == "flathub"
+    ) "eval-narrowing: an app-ID-keyed strictness does not reach every spec";
+    assert lib.assertMsg (
+      fnWrong == [ ]
+    ) "eval-narrowing: strictness does not reach the spec of ${toString fnWrong}";
+    assert lib.assertMsg (
+      fnDefaultWrong == [ ]
+    ) "eval-narrowing: the default changes the spec of ${toString fnDefaultWrong}";
+    evalCheck "eval-narrowing" "ok";
+
   # Host options that make X11 reachable over TCP warn
   # (docs/security-tradeoffs.md 2.2); the ones that open no listener on this
   # host do not. The default configuration has no warnings (eval-nixos).
@@ -4002,6 +4067,14 @@ in
 }
 // import ./eval/systemd-packages.nix { inherit pkgs mkSystem evalCheck; }
 // import ./eval/plumbing.nix {
+  inherit
+    pkgs
+    mkSystem
+    enabled
+    evalCheck
+    ;
+}
+// import ./eval/imperative-run.nix {
   inherit
     pkgs
     mkSystem

@@ -44,6 +44,10 @@ fn parse_addr(s: &str) -> Option<SocketAddr> {
         return None;
     }
     let port = u16::from_str_radix(port, 16).ok()?;
+    // hex digits only, before the words are sliced by byte offset
+    if !ip.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
     let word = |w: &str| -> Option<[u8; 4]> {
         if !w.bytes().all(|c| c.is_ascii_hexdigit()) {
             return None;
@@ -232,6 +236,19 @@ mod tests {
 
     fn strs(v: &[SocketAddr]) -> Vec<String> {
         v.iter().map(|a| a.to_string()).collect()
+    }
+
+    /// A non-ASCII character in a 32-byte IPv6 address split by the word
+    /// slicing panicked (found by fuzzing launcher/fuzz, target x11_tcp).
+    #[test]
+    fn non_ascii_address_is_skipped() {
+        let t = [
+            HDR.to_string(),
+            row("000000000000000\u{4b9}FFF00000100007F:17AF", "0A"),
+            row("0000000000000000FFFF00000100007F:17AF", "0A"),
+        ]
+        .concat();
+        assert_eq!(strs(&listeners(&t)), ["[::ffff:127.0.0.1]:6063"]);
     }
 
     #[test]

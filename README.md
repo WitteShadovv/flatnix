@@ -392,7 +392,10 @@ configuration.
   report lists each one with its evidence.
 - Apps installed or started imperatively: `nix profile install`,
   `nix-env -i`, `nix run`, `nix shell`. `flatnix check` lists the copies
-  that shadow a sandboxed app or cli tool for your user.
+  that shadow a sandboxed app or cli tool for your user. With
+  `imperativeRun.enable`, `flatnix run` runs a flake's package sandboxed
+  instead of `nix run`
+  ([Running a package imperatively](docs/configuration.md#running-a-package-imperatively)).
 - Programs started by their raw store path, such as
   `ExecStart=${pkgs.foo}/bin/foo` or a compositor key binding
   `exec ${pkgs.foo}/bin/foo`. flatnix warns about the ones it can see.

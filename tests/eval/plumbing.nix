@@ -147,6 +147,14 @@ let
       "off"
     ]
     [
+      [ "strictness" ]
+      "flathub"
+    ]
+    [
+      [ "permissionOrigins" ]
+      false
+    ]
+    [
       [ "exclude" ]
       [ ]
     ]
@@ -179,8 +187,10 @@ let
     dynamicLauncher = false;
     allowUserNamespaces = false;
     acknowledgedBroadGrants = [ ];
+    strictness = null;
     ephemeral = false;
     limits = { };
+    network = null;
     notifyBlocked = null;
   };
   badAppDefaults = lib.filterAttrs (n: v: appOpts.${n}.default != v) appDefaults;
@@ -321,6 +331,12 @@ let
   limitedEntry = (specFull limitedSys).overrides.swayimg;
   # an entry that sets something else does not carry them either
   otherEntry = (specFull (sysWith [ { apps.swayimg.x11 = "deny"; } ])).overrides.swayimg;
+  # apps.<name>.network (docs/configuration.md, "Network control"): neither
+  # the entry nor pasta in a default spec; both once an entry sets it
+  networkSpec = specFull (sysWith [ { apps.swayimg.network = "no-lan"; } ]);
+  # permissionOrigins (docs/configuration.md, "Where a permission comes
+  # from"): absent from the spec by default (no wrapper is rebuilt)
+  originsSpec = specFull (sysWith [ { permissionOrigins = true; } ]);
   # apps.<name>.notifyBlocked (docs/roadmap-v2.md 6.3): absent while null
   notifySys = sysWith [ { apps.swayimg.notifyBlocked = true; } ];
   notifyEntry = (specFull notifySys).overrides.swayimg;
@@ -376,6 +392,18 @@ in
     assert lib.assertMsg (
       (specFull enabled).profileDefaults.options == (specFull limitedSys).profileDefaults.options
     ) "eval-option-plumbing: per-app ephemeral or limits changed the global options";
+    assert lib.assertMsg (
+      !(defaultEntry ? network || otherEntry ? network)
+      && !((specFull enabled) ? pasta)
+      && !((specFull limitedSys) ? pasta)
+    ) "eval-option-plumbing: network or pasta in a default spec: ${json otherEntry}";
+    assert lib.assertMsg (
+      networkSpec.overrides.swayimg.network or null == "no-lan"
+      && lib.hasSuffix "/bin/pasta" (networkSpec.pasta or "")
+    ) "eval-option-plumbing: network does not reach the spec: ${json networkSpec.overrides.swayimg}";
+    assert lib.assertMsg (
+      !((specFull enabled) ? permissionOrigins) && originsSpec.permissionOrigins or null == true
+    ) "eval-option-plumbing: permissionOrigins is in the default spec or does not reach it";
     assert lib.assertMsg (
       !(defaultEntry ? notifyBlocked || otherEntry ? notifyBlocked || base ? notifyBlocked)
     ) "eval-option-plumbing: notifyBlocked in a default spec: ${json otherEntry}";

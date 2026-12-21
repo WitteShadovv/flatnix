@@ -181,6 +181,7 @@ the fields of each entry.
   curated alias). If you review your updates, set
   `broadGrantsCheck = "error"` and narrow or acknowledge each app it
   names, for example `apps.gimp.acknowledgedBroadGrants = [ "host" ];`.
+  To narrow by rule instead of app by app, see 4.14.
 - **Evidence.** [Threat model](../flatpak-comparison.md#threat-model);
   [Reading the report](../troubleshooting.md#reading-the-report). Checks:
   `eval-broad-grants` (the warning, revocation, acknowledgement, and the
@@ -860,3 +861,164 @@ the fields of each entry.
   the `lib-tests` check `source-provenance` and `SourceProvenance` in
   `test_mkprofile.py` also feed in values with a newline, an escape
   character and a bogus `shortName`.
+
+## 4.14 Narrowed broad grants (`strictness = "narrowed"`)
+
+- **What.** `security.flatnix.strictness = "narrowed"`, or
+  `apps.<name>.strictness = "narrowed"` for one app, replaces broad
+  filesystem grants of an app's Flathub entry (4.2) by narrow ones. The
+  rules are a curated table, `lib/data/narrowing.json`, keyed by grant and
+  never by app. `home`, `host` and `host-root` become `xdg-documents` and
+  `xdg-download` in the grant's own mode, and the app opens every other
+  file through the FileChooser portal, which hands it the file through the
+  document portal. `host-os` and the whole `xdg-config`, `xdg-data`,
+  `~/.config`, `~/.local` and `~/.local/share` have no rule and are kept:
+  apps read programs, settings and shared data there that the FileChooser
+  portal does not replace. A rule applies only when one of the app's
+  programs, or a library or plugin it loads, carries the client code of
+  `org.freedesktop.portal.FileChooser` (GTK 3 and 4, Qt's
+  `xdgdesktopportal` platform theme, Chromium, Electron), found by the same
+  search the X11 policy uses for Wayland support. An app that loads its
+  toolkit only through GObject introspection (a Python or JavaScript GTK
+  app) shows no such signal and keeps its grant. A grant that an
+  `apps.<name>.permissions` adds, or that an
+  `apps.<name>.acknowledgedBroadGrants` lists, is never narrowed. A grant
+  whose key an `apps.<name>.permissions` sets itself, whether it grants
+  the key again (`--filesystem=home:ro`) or revokes it
+  (`--nofilesystem=home`), is left to that setting: the rule adds no
+  replacement directories on top of it. The table has no per-app
+  exceptions.
+- **Why.** About a quarter of Flathub's apps have one of these grants, and
+  many use it mainly to open and save files the user picks, which the
+  FileChooser portal covers without the grant. The signal shows that the
+  app's toolkit can call the portal, not that the app does: every GTK 3
+  app carries the client code, but only GTK 3's native file chooser uses
+  the portal, and GTK 3 apps are the most likely to break. Narrowing each app by hand
+  (4.2) takes a decision per app; the rules make one decision for all of
+  them, which the user can undo per app.
+- **Risk.** Narrowing only removes access: the narrowed profile reaches no
+  path that the same configuration reaches without the option, a
+  read-only grant stays read-only, a replacement that the entry already
+  grants more widely is left as it is, and a broad key that
+  `apps.<name>.permissions` grants or revokes itself gets no replacements. Nothing the app controls can widen its sandbox through it. The
+  signal is the app's own code, so an app can avoid narrowing by not
+  carrying the portal's client code; it then keeps the grant it has
+  without the option. The cost is breakage. Apps that find files on their
+  own lose the files they could reach before: photo and music libraries
+  that scan folders, editors and IDEs that open a folder by path,
+  recent-file lists and command-line arguments that name host paths. The
+  signal shows that the app can call the portal, not that every dialog of
+  it does: a GTK 3 app that uses its own file dialog instead of the
+  portal's shows only the files of its sandbox. The document portal can
+  hand over folders too, but only when the app asks for one through it.
+  `xdg-documents` and `xdg-download` are the directories your
+  `user-dirs.dirs` names, as under Flatpak. An app that keeps a writable
+  `xdg-config` or `~/.config` (kept, no rule) can rewrite that file and
+  point either directory at any other path; from its next start, the
+  replacement reaches that path. Narrowing then protects little, as under
+  Flatpak, though the app gains nothing the original grant did not give.
+  The report still marks such a grant as narrowed; check the
+  `not narrowed` lines for a writable `xdg-config` or `~/.config`. With
+  `documentPortal = false` the files the user picks do not reach the app.
+- **Default.** `"flathub"`: the grants are applied as Flatpak applies
+  them, and the profiles, wrappers and report are as without the option.
+  Turning it on changes only the apps with a broad grant that a rule
+  covers and that show the signal.
+- **Who is affected.** Only users who turn it on, and of their apps those
+  with a narrowed grant. `broadGrantsCheck = "error"` treats a narrowed
+  grant as resolved, so an app the rules narrow no longer stops the build.
+- **How to decide.** Turn it on if you want broad grants gone by default
+  and prefer fixing an app that breaks over reviewing every app. Read the
+  report: each narrowed grant is marked
+  `NOTE: narrowed: <grant> -> <replacement>, FileChooser portal`, with the
+  program and library that carry the signal, and each broad grant the
+  option keeps is marked `NOTE: not narrowed: <grant> (<reason>)`. For an
+  app that needs more, add the folders it needs with
+  `apps.<name>.permissions`, or set `apps.<name>.strictness = "flathub"`,
+  or list the grant in `apps.<name>.acknowledgedBroadGrants`.
+- **Recommended.** Off for a system you do not watch, on for one where you
+  read the report after updates. The app matrix can run with the rules
+  (`scripts/app-matrix --strictness narrowed`,
+  [app-matrix.md 9](../app-matrix.md#9-local-use)); compare its result
+  with a run without them to see which apps they break.
+- **Evidence.** [Narrowing by rule](../configuration.md#narrowing-by-rule-strictness--narrowed);
+  `lib/mkprofile/flatnix_mkprofile/narrowing.py` (the table's validation:
+  every broad grant named, only user directories as replacements, only
+  grants that cover them replaced), `Plan.apply_narrowing` in `wrap.py`,
+  `ExecScanner.file_chooser_portal` in `component.py`. Unit tests in
+  `lib/tests/test_mkprofile.py`: `Narrowing` (each rule in each mode, the
+  rules' signal, kept grants and their reasons, user and acknowledged
+  grants untouched, no replacement on top of a key the user grants or
+  revokes, a replacement never lowering a grant, only removal compared
+  with the default mode under the same `apps.<name>.permissions`,
+  global and per-app values, `broadGrantsCheck`, the report's lines) and
+  `FileChooserPortalDetection`. Checks: `lib-tests` `narrowing` (a real
+  build of GNOME Text Editor, whose Flathub `host` grant becomes
+  `xdg-documents` and `xdg-download` with GTK 4 as the evidence; a grant
+  the configuration adds stays; the default profile keeps `host`) and
+  `eval-narrowing` (the default leaves every wrapper's spec unchanged; the
+  options reach it). No VM test opens a file through the portal under the
+  option yet.
+
+## 4.15 The permissions viewer prints Nix, it changes nothing
+
+- **What.** `flatnix permissions <appId>` lists an app's effective
+  permissions with the layer each one comes from, and `--nix` prints the
+  `apps.<name>.permissions` list that would change them: the user's
+  current entries and, commented out, the finish-arg that revokes each
+  other grant. Where each permission comes from is recorded at build time
+  in the profile (`match.layerGrants`) only with
+  `security.flatnix.permissionOrigins = true`.
+- **Why.** Flatseal cannot list flatnix apps, and the grants it writes are
+  ignored ([4.6](#46-flatpak-override-files-restrictions-only-fail-closed)).
+  The keyfile that `flatnix info --show-permissions` prints says what an
+  app may do but not why, so narrowing an app meant reading the Flathub
+  database, the curated overrides and one's own configuration side by
+  side.
+- **Risk.** The command reads and prints; it writes no file and changes no
+  permission, so it cannot widen a sandbox. Every change goes through the
+  configuration and a rebuild, which the user makes. The snippet only
+  offers revoking lines: it never suggests a grant. What it prints comes
+  from the profile and the override files, which an app can influence
+  only as far as it already can. Flatpak's own override files can only
+  take grants away ([4.6](#46-flatpak-override-files-restrictions-only-fail-closed)).
+  Grants come from an override file only from flatnix's runtimeOverrides
+  directory, and only while runtimeOverrides is on: they are shown as
+  rows marked `override file (at launch)`, with no revoking line, and an
+  app whose own permissions reach that directory is flagged in the report
+  ([4.7](#47-runtimeoverrides-experimental)). The values are printed with
+  control characters escaped, and in the snippet as Nix strings in which
+  `${` is escaped, so a pasted line interpolates nothing. The record of
+  the layers is informational: the launcher never applies it, and a
+  record that is missing or cannot be read only makes the sources
+  unknown. Attribution is to the last layer that set a permission as it
+  is; a permission no layer set as it is (a build-time adjustment) is
+  shown as such. A grant that the user's entry repeats from an earlier
+  layer is shown as the user's and gets no revoking line, so deleting it
+  from the list does not take it away; the configuration guide says to
+  write the revoking finish-arg instead. The record makes each profile larger by roughly the size
+  of its permissions once per layer.
+- **Default.** The command is installed with the other `flatnix`
+  commands and runs only when called. `permissionOrigins` is off: the
+  profiles are unchanged, and the command shows the sources only of apps
+  with a single layer.
+- **Who is affected.** Users who run the command; with the option on,
+  every wrapper is rebuilt once.
+- **How to decide.** Turn `permissionOrigins` on when you narrow apps and
+  want to see which grants are Flathub's, flatnix's or your own. Leave it
+  off to keep the profiles as small as before.
+- **Recommended.** Off by default; on while you review your apps'
+  permissions. A later version may let the viewer write runtime override
+  files ([4.7](#47-runtimeoverrides-experimental)); it would then have to
+  refuse host-escape grants as the override loader does and run outside
+  every sandbox. This version does not.
+- **Evidence.** [Where a permission comes from](../configuration.md#where-a-permission-comes-from);
+  `launcher/src/permview.rs` and its unit tests in
+  `launcher/src/permview_tests.rs` (`snippet_applies`: every revoking line,
+  applied after the profile, takes away exactly its grant;
+  `hostile_values_stay_inert`), `launcher/tests/permissions_cli.rs` (the
+  command against a fake store and throwaway home, with an override file),
+  the builder's record in `lib/mkprofile/flatnix_mkprofile/wrap.py`
+  (`build_permissions`) with `PermissionOrigins` in
+  `lib/tests/test_mkprofile.py`, and `eval-option-plumbing` (absent from
+  every wrapper's spec by default).

@@ -46,6 +46,10 @@ pub struct CommandConfig {
     /// (`security.flatnix.cves.enable`).
     #[serde(default)]
     pub vulnix: Option<String>,
+    /// The file `flatnix run` evaluates (security.flatnix.imperativeRun,
+    /// imperative.rs); absent: `flatnix run` is off.
+    #[serde(default)]
+    pub imperative_run: Option<String>,
 }
 
 fn default_store() -> String {
@@ -60,6 +64,7 @@ impl Default for CommandConfig {
             store_dir: default_store(),
             report_dirs: vec!["/etc/flatnix".into()],
             vulnix: None,
+            imperative_run: None,
         }
     }
 }
@@ -80,6 +85,9 @@ impl CommandConfig {
         }
         if c.vulnix.as_deref().is_some_and(|v| !v.starts_with('/')) {
             return Err(format!("{}: vulnix must be absolute", path));
+        }
+        if c.imperative_run.as_ref().is_some_and(|p| !p.starts_with('/')) {
+            return Err(format!("{}: imperativeRun must be absolute", path));
         }
         Ok(c)
     }

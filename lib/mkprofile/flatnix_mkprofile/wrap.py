@@ -17,6 +17,7 @@ from . import appid as appid_mod
 from . import component as comp_mod
 from . import engine as engine_mod
 from . import exports as exports_mod
+from . import narrowing as narrowing_mod
 from .context import (
     BROAD_FILESYSTEMS,
     ENV_NAME_RE,
@@ -392,6 +393,9 @@ def parse_limit(field, v, where):
     return v
 
 
+# apps.<name>.network (docs/configuration.md, "Network control"): the first
+# is the default (the host's network namespace, no `options.network`)
+NETWORK_MODES = ("host", "no-loopback", "no-lan")
 # hardening.ioUring (docs/security-tradeoffs.md 1.5): the first is the default
 IO_URING_MODES = ("allow", "deny")
 # Launcher-only packages (architecture.md 5.1.2): nothing but desktop
@@ -507,8 +511,12 @@ NIX_KEYWORDS = frozenset(
 
 
 def nix_attr_name(key):
-    """`key` as an attribute name in a Nix attribute path."""
-    return key if NIX_IDENT_RE.fullmatch(key) and key not in NIX_KEYWORDS else f'"{key}"'
+    """`key` as an attribute name in a Nix attribute path: bare when it is
+    an identifier, else a string (`\\`, `"` and `${` escaped)."""
+    if NIX_IDENT_RE.fullmatch(key) and key not in NIX_KEYWORDS:
+        return key
+    quoted = key.replace("\\", "\\\\").replace('"', '\\"').replace("${", "\\${")
+    return f'"{quoted}"'
 
 
 def broad_grant_key(grant):
@@ -958,6 +966,9 @@ class Group:
         self.primary = None
         self.dropped = []
         self.broad_grants = []
+        # strictness = "narrowed": {"narrowed": [...], "kept": [...]}, or
+        # None when off (docs/security-tradeoffs.md 4.14)
+        self.narrowing = None
         # host/host-root grants that survive every layer (report CHECK)
         self.host_grants = []
         # layers that turned the multiarch seccomp filter on (report CHECK)
@@ -2512,7 +2523,9 @@ class Plan:
         a flatnix.lib function's own argument (wrapPackage argument <sub>),
         or its `overrides.<key>.<sub>`; `apps.<key>.<sub>` without an origin."""
         origin = self.spec.get("origin") or {}
-        name = "{}.{}".format(origin.get("apps") or "apps", key)
+        # the key quoted when it is not a bare identifier (an app ID):
+        # the name is a Nix attribute path (`flatnix permissions --nix`)
+        name = "{}.{}".format(origin.get("apps") or "apps", nix_attr_name(key))
         if sub:
             name += "." + sub
         direct = origin.get("direct")
@@ -2601,7 +2614,20 @@ class Plan:
             raise BuildError(
                 "{}: appId override {!r} is not a valid app ID".format(self.pkg["name"], ov_id)
             )
-        if g.key == SYNTH and ov_id is None:
+        # `flatnix run` (lib/wrapPackage.nix wrapImperative)
+        if ov_id is None and self.spec.get("imperativeRun") is True:
+            # `flatnix run` (docs/security-tradeoffs 5.7): no identity from
+            # the package's own files (Flathub match, alias, own ID), which
+            # an arbitrary flake controls; the user names one with --app-id
+            g.res = {
+                "appId": appid_mod.imperative_run_id(pname),
+                "method": "synthesized",
+                "matched": False,
+                "eolRebasedFrom": None,
+                "eolRebaseNotFollowed": None,
+                "heuristicCandidates": [],
+            }
+        elif g.key == SYNTH and ov_id is None:
             g.res = {
                 "appId": appid_mod.sanitize_pname(pname),
                 "method": "synthesized",
@@ -2739,6 +2765,14 @@ class Plan:
             list(reversed(self.override_entries(g))), "ioUring", IO_URING_MODES, IO_URING_MODES[0]
         )
 
+    def network(self, g):
+        """`apps.<name>.network`: the last entry that sets it (app ID, then
+        package name entry), else "host". Opt-in only: there is no global
+        option."""
+        return self.app_option(
+            list(reversed(self.override_entries(g))), "network", NETWORK_MODES, NETWORK_MODES[0]
+        )
+
     def ephemeral(self, g):
         """`apps.<name>.ephemeral`: true when an entry that applies to the
         group (app ID or package name key) sets it. Opt-in only."""
@@ -2871,6 +2905,15 @@ class Plan:
         # (layer, its own multiarch setting): who turned the multiarch
         # seccomp filter on, for the report (multiarch_granted_by)
         multiarch = []
+        # what each layer itself set (permissionOrigins: the profile's
+        # match.layerGrants, read by `flatnix permissions`)
+        g.layer_grants = []
+
+        def record(name, layer_ctx, **extra):
+            g.layer_grants.append(
+                {"layer": name, "permissions": layer_ctx.profile_permissions(), **extra}
+            )
+
         if replace:
             ctx = Context()
             source, layers = "empty", ["empty"]
@@ -2885,6 +2928,7 @@ class Plan:
         else:
             ctx = strict_context()
             source, layers = "strict", ["strict"]
+        record(layers[0], ctx)
         if g.res["matched"]:
             entry = entry_for_arch(self.db.entry(g.app_id), self.db.arch)
             dconf = {k: v for k, v in (entry.get("dconf") or {}).items() if isinstance(v, str)}
@@ -2896,19 +2940,30 @@ class Plan:
             except ContextError as e:
                 raise BuildError(f"lib/data/nix-overrides.json[{g.app_id}]: {e}") from e
             layers.append("nix-overrides:" + g.app_id)
+            record(layers[-1], layer)
             multiarch.append(("nix-overrides:" + g.app_id, multiarch_layer(layer)))
         for v in (g.res or {}).get("ownIdVariants") or []:
             # the package's own ID in another case (appid.own_id_variants):
             # part of the app's identity, like the implicit --own=<appId>.*
-            ctx.merge(parse_finish_args([f"--own-name={v}.*"]))
+            layer = parse_finish_args([f"--own-name={v}.*"])
+            ctx.merge(layer)
             layers.append("nix-own-id:" + v)
+            record(layers[-1], layer)
         if self.is_fhs_group(g) and self.fhs_env.get("multiArch"):
             # i386 programs of the FHS root (and its 32-bit ldconfig) need
             # the multiarch seccomp filter (seccomp/README.md)
             layer = parse_finish_args(FHS_MULTIARCH_ARGS)
             ctx.merge(layer)
             layers.append(FHS_MULTIARCH_LAYER)
+            record(layers[-1], layer)
             multiarch.append((FHS_MULTIARCH_LAYER, multiarch_layer(layer)))
+        # strictness = "narrowed" (docs/security-tradeoffs.md 4.14): after
+        # the generated layers that widen, before the user's apps.<name>
+        # layers, so that a grant the user adds is never narrowed
+        if source == "flathub":
+            layer = self.apply_narrowing(g, ctx, entries, layers, flathub_broad)
+            if layer is not None:
+                record(layers[-1], layer)
         g.extra_args = []
         g.wrapper = []
         kind, why, helper, mode = g.inner or (None, None, None, None)
@@ -2916,12 +2971,17 @@ class Plan:
             # docs/spawn.md 6.2: zypak in front of the group's own programs;
             # no ELECTRON_DISABLE_SANDBOX / --no-sandbox
             g.wrapper = [self.zypak()["launch"]]
+            layer = Context()
             if helper and helper != ZYPAK_DEFAULT_HELPER and HELPER_NAME_RE.match(helper):
-                ctx.merge(parse_finish_args([f"--env=ZYPAK_SANDBOX_FILENAME={helper}"]))
+                layer = parse_finish_args([f"--env=ZYPAK_SANDBOX_FILENAME={helper}"])
+                ctx.merge(layer)
             layers.append("nix-zypak:" + why)
+            record(layers[-1], layer)
         elif kind == "electron":
-            ctx.merge(parse_finish_args(ELECTRON_NO_SANDBOX_ARGS))
+            layer = parse_finish_args(ELECTRON_NO_SANDBOX_ARGS)
+            ctx.merge(layer)
             layers.append("nix-electron:" + why)
+            record(layers[-1], layer)
         elif kind == "chromium":
             g.extra_args = list(CHROMIUM_NO_SANDBOX_ARGS)
             layers.append("nix-chromium:" + why)
@@ -2937,8 +2997,10 @@ class Plan:
                 if m != MODE_NONE and USERNS_PIPEWIRE_SOCKET_RE.fullmatch(fs)
             )
             if withheld:
-                ctx.merge(parse_finish_args(["--nofilesystem=" + fs for fs in withheld]))
+                layer = parse_finish_args(["--nofilesystem=" + fs for fs in withheld])
+                ctx.merge(layer)
                 layers.append(USERNS_PIPEWIRE_LAYER)
+                record(layers[-1], layer)
         extra_binds = []
         passthrough_env = []
         # writable home grants the apps.<name> entries add: filesystem ->
@@ -2952,6 +3014,8 @@ class Plan:
         for key, ent in entries:
             perms = ent.get("permissions") or []
             env = ent.get("environment") or {}
+            binds_before = len(extra_binds)
+            user_layer = None
             if perms or env:
                 for a in perms:
                     try:
@@ -2972,6 +3036,7 @@ class Plan:
                 except ContextError as e:
                     raise BuildError(f"{self.option_name(key)} ({self.pkg['name']}): {e}") from e
                 layers.append("module:apps." + key)
+                user_layer = layer
                 multiarch.append((self.option_name(key, "permissions"), multiarch_layer(layer)))
                 for fs in writable_home_grants(layer):
                     user_home.setdefault(fs, self.option_name(key, "permissions"))
@@ -2995,9 +3060,32 @@ class Plan:
                     )
                 if n not in passthrough_env:
                     passthrough_env.append(n)
+            if user_layer is not None or len(extra_binds) > binds_before:
+                # the entry as written (`args`: its `permissions`), so that
+                # `flatnix permissions --nix` can repeat it
+                rec = (user_layer or Context()).profile_permissions(
+                    extra_binds=extra_binds[binds_before:]
+                )
+                g.layer_grants.append(
+                    {
+                        "layer": "module:apps." + key,
+                        "option": self.option_name(key, "permissions"),
+                        "args": list(perms),
+                        "permissions": rec,
+                    }
+                )
         # X11 policy: last layer, over the user's (the profile, the report
         # and /.flatpak-info all come from this context)
+        sockets_before = set(ctx.sockets.profile_list())
         self.apply_display_policy(g, ctx, entries, layers)
+        if layers[-1].startswith("policy:x11="):
+            # only what the policy added (fallback-x11): the grants it kept
+            # stay with the layers that set them
+            layer = Context()
+            for s in ctx.sockets.profile_list():
+                if s not in sockets_before:
+                    layer.sockets.from_strv([s])
+            record(layers[-1], layer)
         # report only: 32-bit programs that seccomp kills without multiarch
         g.compat_programs = self.compat_programs(g, ctx)
         # post-merge sanity (DB refusals were dropped, overrides refused at parse)
@@ -3046,6 +3134,124 @@ class Plan:
             ctx, [b["src"] for b in extra_binds if b["mode"] == "rw"]
         )
         return source, layers, ctx.profile_permissions(dconf, extra_binds), passthrough_env, ctx
+
+    def strictness(self, entries):
+        """apps.<name>.strictness (the package-name entry winning over the
+        app-ID one), else the global `strictness` of the spec, else
+        "flathub"."""
+        val = self.spec.get("strictness") or narrowing_mod.DEFAULT_STRICTNESS
+        where = "strictness"
+        for name, ent in reversed(entries):
+            if ent.get("strictness") is not None:
+                val = ent["strictness"]
+                where = self.option_name(name, "strictness")
+                break
+        if val not in narrowing_mod.STRICTNESS_MODES:
+            raise BuildError(
+                f"{where}: {val!r} is not one of {', '.join(narrowing_mod.STRICTNESS_MODES)}"
+            )
+        return val
+
+    def file_chooser_portal(self, g):
+        """(evidence, complete) for strictness = "narrowed": the chain from a
+        program of the group to the first file that carries the
+        FileChooser portal's client code (ExecScanner.file_chooser_portal),
+        None if none does; `complete` is False when a bound cut the search
+        short."""
+        chain, complete = self.scanner.file_chooser_portal(self.group_programs(g))
+        if chain is None:
+            return None, complete
+        return " -> ".join(comp_mod.short(p) for p in chain), complete
+
+    def apply_narrowing(self, g, ctx, entries, layers, flathub_broad):
+        """strictness = "narrowed" (docs/security-tradeoffs.md 4.14): replace
+        each broad grant of the Flathub entry (`flathub_broad`) by the
+        replacement the curated table (lib/data/narrowing.json) gives for
+        that grant, when the app shows the rule's signal. A grant that an
+        apps.<name>.acknowledgedBroadGrants lists is kept. Only removes
+        access: the replacements lie inside the revoked grant, and one
+        that the context already grants at least as widely is not added
+        (it would lower it). A grant whose key an apps.<name>.permissions
+        sets itself, granting or revoking it, is the user's and is left
+        alone: a replacement here would sit under the user's setting and
+        add access their result does not have. g.narrowing: None when off,
+        else what was narrowed and what was kept, and why (the report's
+        NOTEs). Returns the layer it merged, or None."""
+        g.narrowing = None
+        if self.strictness(entries) != "narrowed":
+            return
+        rules, kept_why = narrowing_mod.load()
+        acked = set()
+        for _key, ent in entries:
+            acked.update(ent.get("acknowledgedBroadGrants") or [])
+        user_set = self.user_filesystem_keys(entries)
+        narrowed, kept, todo = [], [], []
+        signal = False  # not searched yet
+        for key in BROAD_FILESYSTEMS:
+            mode = ctx.filesystems.get(key, MODE_NONE)
+            if key not in flathub_broad or mode == MODE_NONE:
+                continue
+            grant = unparse_filesystem_flags(key, mode)
+            if key in user_set:
+                reason = "revoked" if user_set[key] == MODE_NONE else "granted-again"
+                kept.append({"grant": grant, "reason": reason})
+                continue
+            if key in acked or (grant.endswith(":ro") and grant in acked):
+                kept.append({"grant": grant, "reason": "acknowledged"})
+                continue
+            if key not in rules:
+                kept.append({"grant": grant, "reason": "no-rule", "detail": kept_why.get(key, "")})
+                continue
+            replace, _sig = rules[key]
+            if signal is False:
+                signal = self.file_chooser_portal(g)
+            evidence, complete = signal
+            if evidence is None:
+                why = "no-portal-signal" if complete else "no-portal-signal-incomplete"
+                kept.append({"grant": grant, "reason": why})
+                continue
+            todo.append((key, mode, replace, evidence))
+        added = {}
+        for key, mode, replace, evidence in todo:
+            reps = []
+            for x in replace:
+                have = max(ctx.filesystems.get(x, MODE_NONE), added.get(x, MODE_NONE))
+                if mode > have:
+                    # only what this adds: one the context already grants
+                    # at least as widely stays as it is
+                    added[x] = mode
+                    reps.append(unparse_filesystem_flags(x, mode))
+            narrowed.append(
+                {
+                    "grant": unparse_filesystem_flags(key, mode),
+                    "replacement": reps,
+                    "evidence": evidence,
+                }
+            )
+        if todo:
+            args = [f"--nofilesystem={k}" for k, _m, _r, _e in todo]
+            args += ["--filesystem=" + unparse_filesystem_flags(x, m) for x, m in added.items()]
+            layer = parse_finish_args(args)
+            ctx.merge(layer)
+            layers.append(narrowing_mod.LAYER)
+        else:
+            layer = None
+        g.narrowing = {"narrowed": narrowed, "kept": kept}
+        return layer
+
+    def user_filesystem_keys(self, entries):
+        """{filesystem key: mode} that the apps.<name>.permissions set, in
+        layer order (the last one wins), revocations included. An entry
+        that does not parse is left out here; the apps.<name> layer
+        reports it."""
+        out = {}
+        for _key, ent in entries:
+            try:
+                layer = parse_finish_args(list(ent.get("permissions") or []))
+            except ContextError:
+                continue
+            out.update(layer.filesystems)
+        return out
 
     def check_broad_grants(self, g, entries):
         """broadGrantsCheck = "error" (docs/security-tradeoffs.md 4.2): stop
@@ -3753,6 +3959,10 @@ class Plan:
             match["desktopFiles"] = [it.desktop_id for it in g.desktops]
             match["alias"] = g.alias
             match["layers"] = layers
+            if spec.get("permissionOrigins"):
+                # opt-in (docs/configuration.md, "Where a permission comes
+                # from"): absent, the profile stays as it was
+                match["layerGrants"] = g.layer_grants
             match["dropped"] = g.dropped  # filled further below (services/units/propagated)
 
             opts = dict(defaults.get("options") or {})
@@ -3808,6 +4018,17 @@ class Plan:
                 opts["limits"] = limits
             else:
                 opts.pop("limits", None)
+            # [+] opt-in only, absent for the host's namespace (docs/configuration.md,
+            # "Network control"); pasta then joins the profile's tools
+            tools = defaults["tools"]
+            network = self.network(g)
+            if network != "host":
+                if not spec.get("pasta"):
+                    raise BuildError(f"{g.app_id}: apps.<name>.network needs pasta in the spec")
+                opts["network"] = network
+                tools = dict(tools, pasta=spec["pasta"])
+            else:
+                opts.pop("network", None)
             opts["extraEnvPassthrough"] = list(
                 dict.fromkeys(list(opts.get("extraEnvPassthrough") or []) + env_pass)
             )
@@ -3842,7 +4063,7 @@ class Plan:
                 "storeClosure": closure_path,
                 "hostClosures": defaults["hostClosures"],
                 "seccomp": defaults["seccomp"],
-                "tools": defaults["tools"],
+                "tools": tools,
                 "fhs": dict(spec["fhs"], **(self.fhs_profile(g) if fhs_group else {})),
                 "flatpakInfo": defaults["flatpakInfo"],
                 "options": opts,
@@ -5243,6 +5464,10 @@ class Plan:
                     g.owners and not g.passthrough and self.spawn_access_per_app(g)
                 ),
             }
+            if g.narrowing is not None and not g.passthrough:
+                # strictness = "narrowed" (docs/security-tradeoffs.md 4.14);
+                # absent when off, so that the default manifest is unchanged
+                d["narrowing"] = g.narrowing
             if g.inner and not g.passthrough:
                 d["innerSandbox"] = "zypak" if g.inner[3] == "zypak" else "disabled"
             if g.inner:

@@ -322,6 +322,33 @@ replaces the file; a start that works leaves it alone.
 Failures before the sandbox starts (a refused profile, a setup error) are
 not logged this way; their message on stderr names the reason.
 
+### Network control
+
+An app with `apps.<name>.network` ([Network control](configuration.md#network-control))
+does not start when its private network namespace cannot be connected.
+The launcher then exits with 126 and a message that starts with
+`Unable to start app: options.network:`, followed by the step that
+failed:
+
+| Message | Likely cause | What to try |
+|---|---|---|
+| `pasta could not connect the sandbox's network namespace` | pasta printed the reason just above: often `/dev/net/tun` missing or not usable, or no default route on the host | Check `ls -l /dev/net/tun` (it should be `crw-rw-rw-`) and that the host is online |
+| `adding the routing rules failed: Address family not supported` or `Operation not supported` | The kernel lacks policy routing (`CONFIG_IP_MULTIPLE_TABLES`), which both modes need | Use a kernel with it, or keep the app on the host's namespace |
+| `adding the routing rules failed: Operation not permitted` | A security module (for example AppArmor's `restrict_unprivileged_userns`) leaves the sandbox's user namespace without capabilities | Allow unprivileged user namespaces for bubblewrap, or keep the app on the host's namespace |
+| `NS_GET_USERNS ...` or `joining the sandbox's user namespace failed` | A kernel before 4.9, or a security module that forbids joining namespaces | Report it with `FLATNIX_DEBUG=1` output |
+| `bwrap exited before it reported the sandbox's pid` | bubblewrap failed; its own message is above | As for any bubblewrap error |
+
+When the app starts but cannot resolve names, check the host's
+`/etc/resolv.conf`: pasta forwards to its first `nameserver`, and the
+sandbox keeps its `search`, `domain` and `options` lines. When the app has
+no IPv6, the kernel likely has IPv6 but no IPv6 policy routing
+(`CONFIG_IPV6_MULTIPLE_TABLES`); the launcher then connects IPv4 only
+(`FLATNIX_DEBUG=1` shows `Ipv4Only`). When the app cannot reach a service
+on one of the host's own addresses, that is intended: those addresses are
+refused in both modes. When the app
+cannot reach something on your LAN or on the host, that is what the option
+does; set `network = "host"` (or remove it) for that app.
+
 ## Reading the report
 
 The report says what flatnix did with each package: sandboxed or not, the
@@ -503,6 +530,8 @@ list every line, grouped by topic, with what to do.
 | `CHECK: not meaningfully sandboxed: <grant> reaches the raw session bus and the compositor, PipeWire and PulseAudio sockets in your runtime directory, even read-only` | The app keeps a `host` or `host-root` grant, in any mode, from Flathub or from your configuration. It binds the host's `/` with your runtime directory at `/run/host/root` ([security-tradeoffs.md 6.2](security-tradeoffs/06-host-exposure.md#62-filesystemshost-and-host-root)). | Replace it with the directories the app needs. Remove a grant you added; revoke Flathub's: `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ]`. `host:ro` is no safer. |
 | `NOTE: write access to your home (<grants>): can run code outside the sandbox (as under Flatpak)` | The app keeps a writable `home`, `xdg-config` or `xdg-data` grant (or `~/.config`, `~/.local`, `~/.local/share`) of its Flathub entry. It can change shell start-up files, autostart entries and user units. | Narrow it with `apps.<name>.permissions = [ "--nofilesystem=<grant>" ]` (the grant the line names) and the directories the app needs. |
 | `NOTE: broad Flathub filesystem grant: <grants>` | The app keeps another broad grant of its Flathub entry: a read-only `home`, `xdg-config` or `xdg-data`, or `host-os`. flatnix applies these as Flatpak does. | If the app does not need it, revoke each grant listed, by name (`apps.<name>.permissions = [ "--nofilesystem=home" ]` for `home`), and add back the directories it needs. See [security-tradeoffs.md 4.2](security-tradeoffs/04-identity-permissions-and-data.md#42-flathubs-broad-grants-and-warnbroadgrants). |
+| `NOTE: narrowed: <grant> -> <replacement>, FileChooser portal (...)` | With `strictness = "narrowed"`, a rule of `lib/data/narrowing.json` replaced this broad Flathub grant; the evidence names the program and the library that carry the FileChooser portal's client code. | If the app no longer finds files it opens by path, add the folders it needs with `apps.<name>.permissions`, or set `apps.<name>.strictness = "flathub"`. See [Narrowing by rule](configuration.md#narrowing-by-rule-strictness--narrowed). |
+| `NOTE: not narrowed: <grant> (<reason>)` | With `strictness = "narrowed"`, this broad grant stays: no rule covers it, the app carries no FileChooser portal client code, you acknowledged it, or your `apps.<name>.permissions` grant it again or revoke it. | Nothing, or narrow it by hand as for `NOTE: broad Flathub filesystem grant`. |
 | `CHECK: writable home grant added by security.flatnix.apps.<name>...` | A writable grant into your home directory that your configuration added. | See [Sharing data with unsandboxed programs](configuration.md#sharing-data-with-unsandboxed-programs). |
 | `CHECK: runtime-directory grant added by security.flatnix.apps.<name>...` | A grant into `$XDG_RUNTIME_DIR` that your configuration added, read-only ones included. A `host` or `host-root` grant carries it too, and gets the `not meaningfully sandboxed` line instead. | The same. |
 | `CHECK: compositor IPC socket: runs programs outside any sandbox; added by security.flatnix.apps.<name>...` | Your configuration grants Hyprland's, sway's, niri's or i3's IPC socket. Flathub's own grants of them are dropped ([security-tradeoffs.md 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)). | Keep it only for a compositor tool you trust as much as an unsandboxed one. |
@@ -623,6 +652,8 @@ flatnix list                                         # the flatnix apps installe
 flatnix info org.gnome.TextEditor                    # ref, package, profile path
 flatnix info org.gnome.TextEditor --show-permissions # as flatpak info --show-permissions prints them
 flatnix info org.gnome.TextEditor --file-access ~/Documents  # hidden, read-only or read-write
+flatnix permissions org.gnome.TextEditor             # each permission and where it comes from
+flatnix permissions org.gnome.TextEditor --nix       # the apps.<name>.permissions lines that change them
 flatnix report                                       # the report of the installed configuration
 flatnix check                                        # unsandboxed copies that come first for you
 flatnix doctor                                       # the host: user namespaces, portals, Landlock, ...

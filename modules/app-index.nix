@@ -55,12 +55,17 @@ in
   # of the configuration's packages: the command is one of those packages.
   # `vulnix`: the package `flatnix cves` runs (security.flatnix.cves,
   # docs/cves.md), or null: `flatnix cves` is off.
+  # `imperativeRun`: the store path of the file `flatnix run` evaluates
+  # (modules/wrap.nix imperativeRunFile), or null: `flatnix run` is off.
+  # It depends on the global settings only, never on the packages, so the
+  # command may refer to it.
   command =
     {
       launcher,
       indexes,
       reportDirs,
       vulnix ? null,
+      imperativeRun ? null,
     }:
     pkgs.runCommand "flatnix-command-${launcher.version}"
       {
@@ -71,6 +76,7 @@ in
             inherit indexes reportDirs storeDir;
           }
           // lib.optionalAttrs (vulnix != null) { vulnix = lib.getExe vulnix; }
+          // lib.optionalAttrs (imperativeRun != null) { inherit imperativeRun; }
         );
         passAsFile = [ "config" ];
         preferLocalBuild = true;

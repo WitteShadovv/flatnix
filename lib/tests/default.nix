@@ -4272,6 +4272,90 @@ let
         touch $out
       '';
 
+    # strictness = "narrowed" (docs/security-tradeoffs.md 4.14), end to
+    # end: Flathub's org.gnome.TextEditor has filesystems=host, and GTK 4
+    # carries the FileChooser portal's client code. Narrowed, its host
+    # grant becomes xdg-documents and xdg-download, broadGrantsCheck
+    # passes, and the report says NOTE: narrowed with the evidence. A
+    # grant the configuration adds stays; the default leaves the profile
+    # as it was.
+    narrowing =
+      let
+        te = pkgs.gnome-text-editor;
+        cfg = {
+          strictness = "narrowed";
+          broadGrantsCheck = "error";
+        };
+        narrowed = fl.mkWrapFn cfg te;
+        userHost = fl.mkWrapFn {
+          strictness = "narrowed";
+          overrides.gnome-text-editor.permissions = [ "--filesystem=host:ro" ];
+        } te;
+        perApp = fl.mkWrapFn { overrides."org.gnome.TextEditor".strictness = "narrowed"; } te;
+        plain = fl.mkWrapFn { } te;
+        r = fl.report cfg [ te ];
+        profileOf = w: "${w}/share/flatnix/org.gnome.TextEditor.profile.json";
+      in
+      pkgs.runCommand "flatnix-lib-narrowing" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        m=${narrowed}/nix-support/flatnix-manifest.json
+        jq . "$m" | head -c 20000
+        jq -e '.groups[0].appId == "org.gnome.TextEditor" and .groups[0].broadGrants == []' "$m"
+        jq -e '.groups[0].narrowing.narrowed | length == 1' "$m"
+        jq -e '.groups[0].narrowing.narrowed[0] | .grant == "host" and .replacement == ["xdg-documents", "xdg-download"] and (.evidence | length > 0)' "$m"
+        jq -e '.groups[0].layers[0:2] == ["flathub:org.gnome.TextEditor", "nix-narrowed"]' "$m"
+        p=${profileOf narrowed}
+        jq -e '.permissions.context.filesystems as $f | ($f | index("!host")) != null and ($f | index("xdg-documents")) != null and ($f | index("xdg-download")) != null and ($f | index("host")) == null' "$p"
+        # the per-app option does the same
+        jq -e '.groups[0].narrowing.narrowed[0].grant == "host"' ${perApp}/nix-support/flatnix-manifest.json
+        # a grant the configuration adds is never narrowed
+        jq -e '.permissions.context.filesystems | index("host:ro") != null' ${profileOf userHost}
+        jq -e '.groups[0].narrowing.kept == [{"grant": "host", "reason": "granted-again"}]' ${userHost}/nix-support/flatnix-manifest.json
+        # the default: no narrowing, the Flathub grant as before
+        jq -e '(.groups[0] | has("narrowing") | not) and .groups[0].broadGrants == ["host"]' ${plain}/nix-support/flatnix-manifest.json
+        jq -e '.permissions.context.filesystems | index("host") != null' ${profileOf plain}
+        # the report
+        jq -e '.packages[0].decision == "wrapped" and .packages[0].groups[0].narrowing.narrowed[0].grant == "host"' ${r}/report.json
+        grep -q "org.gnome.TextEditor .*NOTE: narrowed: host -> xdg-documents xdg-download, FileChooser portal" ${entries r}
+        touch $out
+      '';
+
+    # permissionOrigins (docs/configuration.md, "Where a permission comes
+    # from"), end to end: with it the profile records what each layer set
+    # (match.layerGrants, valid against the schema: check_wrapper.py),
+    # without it the profile has no record, and the effective permissions
+    # are the same either way.
+    permission-origins =
+      let
+        te = pkgs.gnome-text-editor;
+        overrides.gnome-text-editor.permissions = [
+          "--nofilesystem=host"
+          "--filesystem=xdg-documents"
+        ];
+        on = fl.mkWrapFn {
+          inherit overrides;
+          permissionOrigins = true;
+        } te;
+        off = fl.mkWrapFn { inherit overrides; } te;
+        prof = w: "${w}/share/flatnix/org.gnome.TextEditor.profile.json";
+        valid = check "permission-origins" on te {
+          decision = "wrapped";
+          groups."org.gnome.TextEditor".layers = [
+            "flathub:org.gnome.TextEditor"
+            "module:apps.gnome-text-editor"
+          ];
+        };
+      in
+      pkgs.runCommand "flatnix-lib-permission-origins" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        test -e ${valid}
+        jq -e '.match | has("layerGrants") | not' ${prof off}
+        jq -e '[.match.layerGrants[].layer] == ["flathub:org.gnome.TextEditor", "module:apps.gnome-text-editor"]' ${prof on}
+        jq -e '.match.layerGrants[0].permissions.context.filesystems | index("host") != null' ${prof on}
+        jq -e '.match.layerGrants[1].args == ["--nofilesystem=host", "--filesystem=xdg-documents"]' ${prof on}
+        jq -e '.match.layerGrants[1].option == "overrides.gnome-text-editor.permissions"' ${prof on}
+        test "$(jq -S .permissions ${prof on})" = "$(jq -S .permissions ${prof off})"
+        touch $out
+      '';
+
     # meta.sourceProvenance (docs/security-tradeoffs.md 4.13): Flathub's
     # org.gnome.TextEditor has filesystems=host. Marked binaryNativeCode
     # (meta only: the same package build), its report line says

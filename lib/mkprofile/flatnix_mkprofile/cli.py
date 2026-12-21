@@ -487,6 +487,7 @@ GROUP_KEYS = (
     "escapeGrantsDropped",
     "escapeTrayNamesKept",
     "broadGrants",
+    "narrowing",
     "hostGrants",
     "provenance",
     "sourceProvenance",
@@ -927,6 +928,41 @@ def broad_grant_notes(grants):
     return out
 
 
+# why strictness = "narrowed" kept a broad grant (wrap.Plan.apply_narrowing)
+NARROWING_KEPT = {
+    "acknowledged": "apps.<name>.acknowledgedBroadGrants lists it",
+    "no-rule": "no rule in lib/data/narrowing.json",
+    "no-portal-signal": "no FileChooser portal client code found in its programs",
+    "no-portal-signal-incomplete": "no FileChooser portal client code found in its programs;"
+    " the search was cut short",
+    "granted-again": "apps.<name>.permissions grants it again",
+    "revoked": "apps.<name>.permissions revokes it",
+}
+
+
+def narrowing_notes(n):
+    """The NOTEs of strictness = "narrowed" (docs/security-tradeoffs.md
+    4.14): each grant it narrowed, with its replacement, and each broad
+    grant it kept, with the reason."""
+    out = []
+    for x in (n or {}).get("narrowed") or []:
+        out.append(
+            "NOTE: narrowed: {} -> {}, FileChooser portal (strictness = narrowed;"
+            " evidence: {})".format(
+                x["grant"],
+                " ".join(x["replacement"]) or "nothing new (already granted)",
+                x["evidence"],
+            )
+        )
+    for x in (n or {}).get("kept") or []:
+        out.append(
+            "NOTE: not narrowed: {} ({})".format(
+                x["grant"], NARROWING_KEPT.get(x["reason"], x["reason"])
+            )
+        )
+    return out
+
+
 def binary_broad_note(g, host_grants):
     """The NOTE of a group whose package says it repackages binaries
     (meta.sourceProvenance, provenance = binary) and that keeps a broad
@@ -1160,7 +1196,8 @@ def _row_lines(r, spawn=None, shim=None):
             # security-tradeoffs.md 7.3: detected from the package's files,
             # never passed through on that alone; the package's own name:
             # its apps.<name>.enable = false leaves the whole package alone
-            key = r.get("pname") or g.get("pname") or "<name>"
+            pname = r.get("pname") or g.get("pname")
+            key = nix_attr_name(pname) if pname else "<name>"
             flags.append(
                 "CHECK: starts another tool's bubblewrap sandbox ({}); sandboxed by flatnix,"
                 " where that bubblewrap cannot start: install the plain package, or"
@@ -1238,6 +1275,7 @@ def _row_lines(r, spawn=None, shim=None):
             if host:
                 flags.append(host)
             flags += broad_grant_notes(g.get("broadGrants"))
+            flags += narrowing_notes(g.get("narrowing"))
             note = binary_broad_note(g, host_grants)
             if note:
                 flags.append(note)

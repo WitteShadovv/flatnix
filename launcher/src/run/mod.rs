@@ -23,6 +23,7 @@ pub mod host;
 pub mod info;
 pub mod instance;
 pub mod landlock;
+pub mod netns;
 pub mod nixdaemon;
 pub mod notify;
 pub mod portal;
@@ -839,6 +840,9 @@ pub struct Launch {
     pub spare_outer: bool,
     /// Landlock ruleset the child applies before it execs bwrap.
     pub landlock: Option<landlock::Ruleset>,
+    /// [+] `options.network`: connect the sandbox's network namespace
+    /// before bwrap starts the app (netns.rs).
+    pub network: Option<Box<netns::Pending>>,
     /// The untrusted Nix daemon proxy (`allowNixDaemon`): killed when the
     /// launcher exits.
     pub nix_proxy: Option<Box<nixdaemon::Proxy>>,
@@ -859,6 +863,9 @@ pub struct DryRun {
     pub env: BTreeMap<String, String>,
     /// What a real launch would apply (None: no Landlock).
     pub landlock: Option<landlock::Plan>,
+    /// [+] pasta's argv for `options.network` (None: no private network
+    /// namespace through pasta).
+    pub network: Option<Vec<String>>,
 }
 
 pub enum Outcome {
@@ -1079,7 +1086,12 @@ fn prepare_full(
     // anything is set up so that `require` refuses cleanly.
     let display_local = landlock::display_local(std::env::var("DISPLAY").ok().as_deref());
     let x11_allowed = sockets & SOCKET_X11 != 0;
-    let network = shares & SHARED_NETWORK != 0;
+    // [+] options.network (netns.rs): an app with the network gets its own
+    // network namespace through pasta; only `network` (the host's
+    // namespace, with its abstract sockets and loopback) matters below
+    let private_net = shares & SHARED_NETWORK != 0 && profile.private_network();
+    let network = shares & SHARED_NETWORK != 0 && !private_net;
+    let mut net_dry: Option<Vec<String>> = None;
     let release = landlock::kernel_release();
     let landlock_facts = landlock::Facts {
         mode: &profile.options.landlock,
@@ -1673,6 +1685,9 @@ fn prepare_full(
             if let Some(mp) = &sd.monitor_path {
                 bw.add(&["--ro-bind", mp, "/run/host/monitor"]);
                 for f in ["resolv.conf", "host.conf", "hosts", "gai.conf"] {
+                    if f == "resolv.conf" && private_net {
+                        continue;
+                    }
                     bw.add(&["--symlink", &format!("/run/host/monitor/{}", f), &format!("/etc/{}", f)]);
                 }
             }
@@ -1689,11 +1704,22 @@ fn prepare_full(
         }
         None => {
             for f in ["/etc/resolv.conf", "/etc/host.conf", "/etc/hosts", "/etc/gai.conf"] {
+                if f == "/etc/resolv.conf" && private_net {
+                    continue;
+                }
                 if util::exists(f) {
                     bw.add(&["--ro-bind", f, f]);
                 }
             }
         }
+    }
+    // [+] options.network: the resolvers pasta forwards (netns.rs)
+    if private_net {
+        bw.add_data(
+            "resolv-conf",
+            netns::resolv_conf(&std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default()).as_bytes(),
+            "/etc/resolv.conf",
+        );
     }
 
     // ---- D: flatpak_run_add_app_info_args ----
@@ -1847,9 +1873,52 @@ fn prepare_full(
     if shares & SHARED_IPC == 0 {
         bw.add(&["--unshare-ipc"]);
     }
-    if shares & SHARED_NETWORK == 0 {
+    if shares & SHARED_NETWORK == 0 || private_net {
         bw.add(&["--unshare-net"]);
     }
+    // [+] options.network (netns.rs): bwrap waits on --block-fd until the
+    // launcher has connected its namespace (supervise.rs), and reports its
+    // child's pid on --json-status-fd
+    let net_pending = if private_net {
+        let mode = profile
+            .options
+            .network
+            .as_deref()
+            .and_then(netns::Mode::parse)
+            .ok_or_else(|| Error::usage("invalid options.network"))?;
+        let pasta = profile
+            .tools
+            .pasta
+            .clone()
+            .ok_or_else(|| Error::usage("options.network needs tools.pasta"))?;
+        // the namespace must belong to the sandbox's own user namespace,
+        // which a setuid bwrap does not create
+        if !bwrap_unprivileged {
+            return Err(Error::setup("options.network needs a bwrap that is not setuid"));
+        }
+        if !dry && !util::is_regular(&pasta) {
+            return Err(Error::setup(format!("pasta {} not found (options.network)", pasta)));
+        }
+        if dry {
+            bw.add_fd_arg("--block-fd", "net-block", FdSource::Dry, None);
+            bw.add_fd_arg("--json-status-fd", "net-status", FdSource::Dry, None);
+            net_dry = Some(netns::dry_argv(&pasta));
+            None
+        } else {
+            let (block_r, block_w) = util::pipe_cloexec().map_err(|e| Error::setup(format!("pipe: {}", e)))?;
+            let (status_r, status_w) = util::pipe_cloexec().map_err(|e| Error::setup(format!("pipe: {}", e)))?;
+            bw.add_fd_arg("--block-fd", "net-block", FdSource::Owned(block_r), None);
+            bw.add_fd_arg("--json-status-fd", "net-status", FdSource::Owned(status_w), None);
+            Some(Box::new(netns::Pending {
+                mode,
+                pasta,
+                block: block_w,
+                status: status_r,
+            }))
+        }
+    } else {
+        None
+    };
     let per_app_dev_shm = |bw: &mut Bwrap, dest: &str| -> Result<()> {
         let p = match &per_app {
             Some(pa) => instance::ensure_per_app_dev_shm(pa, &app_id)?,
@@ -2764,6 +2833,7 @@ fn prepare_full(
                 proxy: proxy_dry,
                 env: env_snapshot,
                 landlock: landlock_plan,
+                network: net_dry,
             }),
             None,
         ));
@@ -2819,12 +2889,16 @@ fn prepare_full(
     let profile_path = util::realpath(&opts.profile).unwrap_or_else(|| opts.profile.clone());
     let mut entries = ex.entries();
     entries.extend(expose_entries);
+    // [+] options.network: Spawn sub-sandboxes would get the host's
+    // network namespace; the record withholds the network from them
+    // (sub.rs refuses it as well)
+    let rec_shares = if private_net { shares & !SHARED_NETWORK } else { shares };
     let mut rec = sub::app_record(
         &instance_id,
         &app_id,
         &profile_path,
         &profile,
-        (shares, sockets, devices, features),
+        (rec_shares, sockets, devices, features),
         &entries,
         &h.home,
     );
@@ -2853,6 +2927,7 @@ fn prepare_full(
                 // the relaunch gets the profile's own decision, as a normal
                 // launch of it would (sub.rs does the same)
                 landlock,
+                network: net_pending,
                 nix_proxy,
                 bus_proxy,
                 // a relaunched cli profile is checked at exit as well
@@ -2888,6 +2963,7 @@ fn prepare_full(
             cleanup,
             spare_outer: false,
             landlock,
+            network: net_pending,
             nix_proxy,
             bus_proxy,
             watch: cli_st.as_mut().and_then(|c| c.watch.take()),

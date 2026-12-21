@@ -75,6 +75,15 @@ fn effective(path: &str) -> Result<(Profile, Context, Host, Vec<String>)> {
     Ok((profile, ctx, h, ignored))
 }
 
+/// The permissions a launch of the profile at `path` applies: the
+/// profile's, after the runtime overrides and the restrictions of
+/// Flatpak's override files (`flatnix permissions`, permview.rs).
+pub fn launch_context(path: &str) -> Result<Context> {
+    let (profile, ctx, h, _ignored) = effective(path)?;
+    warn_same_id_flatpak(&profile, &h);
+    Ok(ctx)
+}
+
 /// What `flatpak info --show-permissions [--file-access=<target>]` prints,
 /// for the profile at `path`: the permissions when `show`, then the
 /// file-access answer when a target is given.

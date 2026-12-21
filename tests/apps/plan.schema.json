@@ -14,6 +14,7 @@
     "nixpkgs": {"type": "string"},
     "flathubDb": {"type": ["string", "null"]},
     "allowBuild": {"enum": ["none", "repack", "all"]},
+    "strictness": {"enum": ["narrowed"], "description": "security.flatnix.strictness of the wrappers (scripts/app-matrix --strictness); absent: flathub, the default"},
     "popular": {
       "type": "object",
       "properties": {
