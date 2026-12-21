@@ -312,6 +312,21 @@ class FinishArgs(unittest.TestCase):
         self.assertEqual(C.unparse_filesystem_flags("/a-reset", C.MODE_NONE), "!/a-reset")
         self.assertEqual(C.unparse_filesystem_flags("host-reset", C.MODE_NONE), "!host:reset")
 
+    def test_host_reset_with_trailing_slashes(self):
+        # found by fuzzing (launcher/fuzz, target filesystem): "host-reset/"
+        # is the reset marker only once the slashes are cleaned up, and
+        # then it must still be refused unless hidden (an assert used to
+        # fail the build, and under python -O granted host read-write)
+        for token in ("host-reset/", "host-reset///", "host-reset/.", "host-reset/:ro"):
+            with self.assertRaises(C.ContextError, msg=token):
+                C.parse_filesystem(token, False)
+            with self.assertRaises(C.ContextError, msg=token):
+                C.parse_finish_args([f"--filesystem={token}"])
+        self.assertEqual(C.parse_filesystem("host-reset/", True), ("host-reset", C.MODE_NONE))
+        ctx = C.parse_finish_args([])
+        ctx.take_filesystem("host-reset", C.MODE_RW)
+        self.assertEqual(ctx.filesystems, {})
+
     def test_host_reset_merge(self):
         base = C.parse_finish_args(["--filesystem=host", "--filesystem=~/x"])
         base.merge(C.parse_finish_args(["--nofilesystem=host:reset", "--filesystem=xdg-music"]))
