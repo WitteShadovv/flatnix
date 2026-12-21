@@ -372,6 +372,16 @@ bounded like the desktop-component scan of architecture.md §5.1.1:
    ELF file names for `dlopen()` in its `.rodata` (`lib*.so[.N]`, also as a
    store path) that resolve in its own `RUNPATH` (sdl2-compat loads
    `libSDL3.so.0`).
+   In FHS mode a program finds most of its libraries through the FHS
+   root's `ld.so.cache`, not through a `RUNPATH`: a vendor build links
+   GTK 3 or Qt from `targetPkgs`, which the root holds under `/usr/lib`.
+   A name the `RUNPATH` does not resolve is looked up in the directories
+   of the root's `ld.so.conf` (`/lib`, `/usr/lib` and their 64-bit,
+   triplet and 32-bit variants), in its order, following the root's links
+   as in 1. A `DT_NEEDED` name that resolves there
+   neither cuts the search short: the search is then incomplete and X11
+   is not kept on X11-client evidence (a `dlopen()` name may be optional
+   and does not). Finding the marker in a root library only removes X11.
 3. Then, per package that a file of 1 or 2 belongs to, with their closures
    as in 2:
    * every ELF file of the package of a program of 1 (the app's own

@@ -1158,6 +1158,45 @@ let
       exec = "fake-fhs-x11";
     };
   };
+  # A vendor program in an FHS root: no RUNPATH, an X11 client
+  # (XOpenDisplay), and its Wayland window code in a library it finds
+  # through the root's ld.so.cache (/usr/lib), as a vendor build finds a
+  # toolkit from targetPkgs. The search looks the library up in the root:
+  # X11 is not kept (wayland-only.md 2.6).
+  fakeFhsVendorProg = smallProg {
+    pname = "fake-fhsvendor";
+    id = "io.example.FhsVendorProg";
+    src = ''
+      #include <X11/Xlib.h>
+      void fake_ifaces(void);
+      int main(void) {
+        Display *d = XOpenDisplay(0);
+        if (d) XCloseDisplay(d);
+        fake_ifaces();
+        return 0;
+      }
+    '';
+    ccArgs = "-Wl,--no-as-needed -L${fakeXdgWin}/lib -lfake-xdgwin -lX11";
+    install = "patchelf --remove-rpath $out/bin/fake-fhsvendor";
+    extra = {
+      buildInputs = [ pkgs.libx11 ];
+      nativeBuildInputs = [ pkgs.patchelf ];
+      dontPatchELF = true;
+    };
+  };
+  fakeFhsVendor = pkgs.buildFHSEnv {
+    name = "fake-fhs-vendor";
+    targetPkgs = _: [
+      fakeFhsVendorProg
+      fakeXdgWin
+      pkgs.libx11
+    ];
+    runScript = "/bin/fake-fhsvendor";
+    extraInstallCommands = desktop {
+      id = "io.example.FakeFhsVendor";
+      exec = "fake-fhs-vendor";
+    };
+  };
   fakeX11DefaultOnly =
     x11BackendWrap "fake-x11default" "io.example.X11Default" pkgs.makeWrapper
       "--set-default GDK_BACKEND x11";
@@ -3233,6 +3272,26 @@ let
             evidence = "fake-x11forcedbin-1.0/bin/fake-x11forcedbin -> fake-xdgwin-1.0/libexec/fake-xdgwin";
             program = "fake-x11forcedbin-1.0/bin/fake-x11forcedbin";
             setting = "QT_QPA_PLATFORM=xcb";
+          };
+        };
+      };
+    };
+    # ... and a vendor program in an FHS root that imports XOpenDisplay
+    # but finds Wayland window code in a library of the root (its
+    # ld.so.cache, not a RUNPATH) does not keep X11
+    x11-detect-fhs-root-lib = check "x11-detect-fhs-root-lib" (wxWrap fakeFhsVendor { }) fakeFhsVendor {
+      decision = "wrapped";
+      groups."io.example.FakeFhsVendor" = {
+        context.sockets = [
+          "fallback-x11"
+          "wayland"
+        ];
+        options.x11 = "wayland-preferred";
+        x11 = {
+          action = "fallback";
+          detection = {
+            found = true;
+            evidence = "fake-fhsvendor-1.0/bin/fake-fhsvendor -> fake-xdgwin-1.0/lib/libfake-xdgwin.so";
           };
         };
       };

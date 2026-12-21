@@ -8,3 +8,9 @@
   its window on a Wayland session; before, the search saw only the
   bubblewrap script, found nothing, and the app lost X11
   (wayland-only.md 2.6).
+- In FHS mode the Wayland window search also resolves a program's
+  libraries in the FHS root's library directories, as the root's
+  `ld.so.cache` does. A `DT_NEEDED` library it cannot find there makes the
+  search incomplete, so an FHS program that imports `XOpenDisplay` keeps
+  X11 only when no library it loads from the root carries Wayland window
+  code.

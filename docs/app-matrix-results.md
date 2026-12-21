@@ -22,7 +22,8 @@ The [weekly run of 2026-12-20](https://github.com/WitteShadovv/flatnix/actions/r
 ESR (both WARN, `dbus-denials`; `tests/apps/expected.json` records that
 now). ONLYOFFICE, Zoom and ProtonUp-Qt get past the step that failed here but
 still fail later; their rows say how. ONLYOFFICE's later failure is fixed
-too, and a targeted run gives it WARN.
+too ([#178](https://github.com/WitteShadovv/flatnix/pull/178)), and a
+targeted run gives it WARN; the next weekly run will confirm it.
 
 Earlier full runs, for comparison:
 [50285436696](https://github.com/WitteShadovv/flatnix/actions/runs/50285436696)

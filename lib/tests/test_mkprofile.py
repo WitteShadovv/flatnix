@@ -3062,6 +3062,12 @@ class FhsMode(unittest.TestCase):
                 self.assertEqual(progs("exec tool --x"), [tool])
                 self.assertEqual(progs("exec viaetc"), [tool])
                 self.assertEqual(progs("exec A=1 B= /bin/app"), [app])
+                # only the first word after exec is the program: `env` in
+                # front of it is looked up as a program (the root has none
+                # here), never the word after it; the detections then see
+                # no evidence and X11 stays a fallback (fails closed)
+                self.assertEqual(progs("exec env X=1 /bin/app"), [])
+                self.assertEqual(progs("exec -a name /bin/app"), [])
                 self.assertEqual(progs(f'exec {pkg}/bin/run "$@"'), [pkg + "/bin/run"])
                 self.assertEqual(
                     progs("[ -n x ] && exec /bin/app", "exec /bin/app", "exec tool"), [app, tool]
@@ -3121,6 +3127,48 @@ class FhsMode(unittest.TestCase):
         q = self.plan(None)
         q.fhs_programs = {launch: [prog]}
         self.assertEqual(q.group_programs(G()), [launch, bare, "/nix/store/x-plain/bin/plain"])
+
+    def test_fhs_root_lib(self):
+        # wayland-only.md 2.6: in FHS mode a library name the RUNPATH does
+        # not resolve is looked up in the root's ld.so.conf directories,
+        # followed inside the root; outside FHS mode there is no lookup
+        import tempfile
+
+        from flatnix_mkprofile import wrap as W
+        from flatnix_mkprofile.wrap import SELF
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = os.path.realpath(tmp) + "/store"
+            old = W.STORE
+            W.STORE = store
+            try:
+                pkg = store + "/t-tk/lib"
+                os.makedirs(pkg)
+                for n in ("libtk.so.3", "libgl.so.1"):
+                    with open(f"{pkg}/{n}", "wb") as fh:
+                        fh.write(b"\x7fELF")
+                rootfs = store + "/r-root"
+                os.makedirs(rootfs + "/usr/lib/x86_64-linux-gnu")
+                os.symlink("/usr/lib", rootfs + "/lib64")
+                os.symlink(pkg + "/libtk.so.3", rootfs + "/usr/lib/libtk.so.3")
+                os.symlink(pkg + "/libgl.so.1", rootfs + "/usr/lib/x86_64-linux-gnu/libgl.so.1")
+                with open(tmp + "/libhost.so", "wb") as fh:
+                    fh.write(b"\x7fELF")
+                os.symlink(tmp + "/libhost.so", rootfs + "/usr/lib/libhost.so")
+
+                class G:
+                    owners = {SELF}
+
+                p = self.plan({"rootfs": rootfs, "triplet": "x86_64-linux-gnu"})
+                look = p.fhs_root_lib(G())
+                self.assertEqual(look("libtk.so.3"), pkg + "/libtk.so.3")
+                self.assertEqual(look("libgl.so.1"), pkg + "/libgl.so.1")
+                self.assertEqual(look("/lib64/libtk.so.3"), pkg + "/libtk.so.3")
+                for name in ("libnone.so", "libhost.so", "x/libtk.so.3"):
+                    self.assertIsNone(look(name), name)
+                self.assertIsNone(self.plan(None).fhs_root_lib(G()))
+            finally:
+                W.STORE = old
 
     def test_fhs_init_not_understood(self):
         # an /init flatnix cannot copy into a bash script fails the build
@@ -7072,6 +7120,24 @@ class WaylandClientDetection(unittest.TestCase):
         # privileged or core protocol names are not the marker
         prog = self.put("c-app/bin/app", _elf64(rodata=b"\0wl_compositor\0wl_shell\0"))
         self.assertEqual(self.scan(prog), (None, True))
+
+    def test_fhs_root_libraries(self):
+        """FHS mode: a vendor program with no RUNPATH finds its toolkit in
+        the FHS root (its ld.so.cache). The search looks the name up there
+        (root_lib); a DT_NEEDED name it cannot resolve there either cuts
+        the search short, so X11 is not kept on an incomplete search."""
+        prog = self.put("v-app/opt/app/app", _elf64_dynamic(needed=["libtk.so.3"]))
+        lib = self.put("t-tk/lib/libtk.so.3", _elf64(rodata=b"\0xdg_wm_base\0"))
+        s = D.ExecScanner(store=self.store)
+        self.assertEqual(
+            s.wayland_window([prog], lambda n: lib if n == "libtk.so.3" else None),
+            ([prog, lib], True),
+        )
+        s = D.ExecScanner(store=self.store)
+        self.assertEqual(s.wayland_window([prog], lambda n: None), (None, False))
+        self.assertEqual(s.file_chooser_portal([prog], lambda n: None), (None, False))
+        # outside FHS mode an unresolved name is not looked up (as before)
+        self.assertEqual(D.ExecScanner(store=self.store).wayland_window([prog]), (None, True))
 
     def test_plugin_of_the_package(self):
         """A backend the program's package ships (a plugin it loads from
