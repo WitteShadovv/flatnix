@@ -195,13 +195,17 @@ It prints the app's bwrap argv: `bwrap` (argv[0]) first, then every element
 that would go into the `--args` memfd, in order, then `--` and the command.
 Format `lines` (the default) prints one argument per line, the way a
 captured `flatpak run` argv is usually listed. Format `json` prints
-`{"bwrap": [...], "proxy": [...]|null, "env": {...}}`.
+`{"bwrap": [...], "proxy": [...]|null, "env": {...}, "landlock": {...}|null, "network": [...]|null}`.
+`network` is pasta's argv for an app with `options.network`
+([configuration.md, "Network control"](configuration.md#network-control)),
+with `{userns-of-netns}` and `/proc/{child-pid}/ns/net` for the namespaces
+it joins.
 
 Values that change between runs are replaced by stable tokens:
 
 | token | stands for |
 |---|---|
-| `{fd:<role>}` | an fd number, named by what it carries, for example `seccomp`, `sync`, `info`, `flatpak-info-file`, `flatpak-info-data`, `flatpak-info-proxy`, `passwd`, `group`, `hostname`, `nsswitch`, `timezone`, `container-manager`, `pkcs11-conf`, `p11-kit-trust`, `xauthority`, `pulse-config`, `font-dirs`, `fonts-conf`, `user-dirs`, `persist:<path>`, `var-cache`, `var-data`, `var-config`, `var-tmp`, `bind-<n>`, `project-ro-<n>`, `theme:<path>`, `host-theming:<name>`, `fhs-ld-so-conf`, `fhs-ld-cache` |
+| `{fd:<role>}` | an fd number, named by what it carries, for example `seccomp`, `sync`, `info`, `flatpak-info-file`, `flatpak-info-data`, `flatpak-info-proxy`, `passwd`, `group`, `hostname`, `nsswitch`, `timezone`, `container-manager`, `pkcs11-conf`, `p11-kit-trust`, `xauthority`, `pulse-config`, `font-dirs`, `fonts-conf`, `user-dirs`, `persist:<path>`, `var-cache`, `var-data`, `var-config`, `var-tmp`, `bind-<n>`, `project-ro-<n>`, `theme:<path>`, `host-theming:<name>`, `fhs-ld-so-conf`, `fhs-ld-cache`, `net-block`, `net-status`, `resolv-conf` |
 | `{instance-id}` | the allocated numeric instance ID |
 | `{wayland-socket}` | `$XDG_RUNTIME_DIR/.flatpak/wl/wayland-XXXXXX` |
 | `{proxy:session}`, `{proxy:system}`, `{proxy:a11y}` | proxy socket paths |

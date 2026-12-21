@@ -79,6 +79,7 @@ Each numbered section is a page of its own.
   - [6.2 `filesystems=host` and `host-root`](security-tradeoffs/06-host-exposure.md#62-filesystemshost-and-host-root)
   - [6.3 Grants you add: writable home and runtime-directory grants](security-tradeoffs/06-host-exposure.md#63-grants-you-add-writable-home-and-runtime-directory-grants)
   - [6.4 The document portal asks the installed Flatpak](security-tradeoffs/06-host-exposure.md#64-the-document-portal-asks-the-installed-flatpak)
+  - [6.5 Network control: a private namespace through pasta](security-tradeoffs/06-host-exposure.md#65-network-control-a-private-namespace-through-pasta)
 - [7. FHS mode and Steam](security-tradeoffs/07-fhs-mode-and-steam.md#7-fhs-mode-and-steam)
   - [7.1 FHS packages: their own sandbox options are not applied](security-tradeoffs/07-fhs-mode-and-steam.md#71-fhs-packages-their-own-sandbox-options-are-not-applied)
   - [7.2 Steam](security-tradeoffs/07-fhs-mode-and-steam.md#72-steam)
@@ -126,6 +127,7 @@ Options are under `security.flatnix`.
 | packages that opt out (`passthru.flatnixSkip`) | honoured, with a warning | `exclude` (acknowledge), `extraPackagesToWrap` (sandbox) | [5.6](security-tradeoffs/05-what-stays-unsandboxed.md#56-package-attributes-that-skip-wrapping) |
 | packages with the shape of a flatnix wrapper that this configuration did not make | passed through, with a `CHECK` | `exclude` (acknowledge), `extraPackagesToWrap` (wrap) | [5.6](security-tradeoffs/05-what-stays-unsandboxed.md#56-package-attributes-that-skip-wrapping) |
 | host theming | on | `hostTheming`, `apps.<name>.hostTheming` | [6.1](security-tradeoffs/06-host-exposure.md#61-host-theming) |
+| network control (private namespace through pasta) | off: the host's network namespace | `apps.<name>.network` | [6.5](security-tradeoffs/06-host-exposure.md#65-network-control-a-private-namespace-through-pasta) |
 | FHS mode | on | `exclude` per package (`fhs.enable = false` unsandboxes every FHS package) | [7.1](security-tradeoffs/07-fhs-mode-and-steam.md#71-fhs-packages-their-own-sandbox-options-are-not-applied) |
 | apps that start their own bubblewrap (nixpak and similar) | wrapped, report `CHECK` (the app fails to start) | install the plain package, or `apps.<name>.enable = false` (other sandbox only) | [7.3](security-tradeoffs/07-fhs-mode-and-steam.md#73-apps-already-sandboxed-by-another-bubblewrap-wrapper) |
 | CLI sandbox: protected project paths | `.git/config`, `.git/config.worktree`, `.git/hooks`, `.envrc`, `.direnv` | `cli.<name>.protectHostExecuted`, `projectReadOnly` | [8.1](security-tradeoffs/08-cli-sandboxes.md#81-the-project-is-writable-protecthostexecuted) |

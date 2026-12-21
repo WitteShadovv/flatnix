@@ -1207,6 +1207,34 @@ let
             "Resource limits".
           '';
         };
+        network = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "host"
+              "no-loopback"
+              "no-lan"
+            ]
+          );
+          default = null;
+          example = "no-lan";
+          description = ''
+            Network control for an app that has the network
+            (`--share=network`). `null` or `"host"`: the host's network
+            namespace, as in Flatpak. `"no-loopback"`: a private network
+            namespace connected to the outside through `pasta` (passt):
+            the internet and the LAN, but not the host's loopback
+            (`127.0.0.1`, `::1`) nor its abstract Unix sockets, and no port
+            of the app is reachable from outside. `"no-lan"`: as
+            `"no-loopback"`, and no private, link-local, shared-address or
+            multicast destination either (`10/8`, `172.16/12`, `192.168/16`,
+            `100.64/10`, `169.254/16`, `fc00::/7`, `fe80::/10`, multicast).
+            DNS goes to the host's resolver. Off by default. LAN discovery
+            (mDNS, printers, casting) and login callbacks to `127.0.0.1`
+            break; Spawn sub-sandboxes of the app get no network. See
+            docs/configuration.md, "Network control", and
+            docs/security-tradeoffs.md 6.5.
+          '';
+        };
       };
     }
   );

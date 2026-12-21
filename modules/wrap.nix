@@ -81,6 +81,7 @@ let
       strictness
       ephemeral
       limits
+      network
       notifyBlocked
       ;
     extraBinds = map (b: {

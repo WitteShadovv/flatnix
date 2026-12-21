@@ -271,6 +271,7 @@ The launcher does not check this; the modules and the library use matching
 | `waylandSecurityContext` | `"builtin"` |
 | `nixStore` | used only for `hostClosures.fallback = "nix-store"`; may be null |
 | `gpgconf` | used for the `gpg-agent` socket; may be null |
+| `pasta` | [+] a store path of `pasta` (passt); present only with `options.network`, which needs it |
 
 A tool path that does not exist is treated like null. The launcher never
 looks up a tool in `$PATH`.
@@ -309,6 +310,7 @@ Options marked [+] are flatnix additions with no Flatpak equivalent.
 | `ephemeral` | `false` (absent when false) | [+] a fresh `~/.var/app/<appId>` per instance, in `<instance>-private/app-data` (a tmpfs), deleted at exit; see [configuration.md, "Ephemeral runs"](configuration.md#ephemeral-runs) |
 | `notifyBlocked` | `false` (absent when false) | [+] the session bus proxy runs with `--log` into a pipe the launcher reads, and the launcher sends a desktop notification for a name it refused, with the Nix line that grants it (none for host-escape names and withheld portal names); off while `FLATNIX_LOG_DBUS` is set; see [configuration.md, "Notifications for refused D-Bus names"](configuration.md#notifications-for-refused-d-bus-names) |
 | `limits` | absent (no limits) | [+] `{ memoryMax?, cpuQuota?, ioWeight?, tasksMax? }`, integers (bytes; percent of one CPU; 1-10000; tasks), at least one: `MemoryMax`, `CPUQuotaPerSecUSec` (`cpuQuota` × 10000), `IOWeight` and `TasksMax` of the scope. Needs `systemdScope`; the scope is then created inside `.service` cgroups too, also for Spawn sub-sandboxes, and a launch whose scope cannot be created exits with 126; see [configuration.md, "Resource limits"](configuration.md#resource-limits) |
+| `network` | absent (the host's network namespace) | [+] `"no-loopback"` or `"no-lan"`: with `shared=network`, a private network namespace (`--unshare-net`) that the launcher connects through `tools.pasta` before the app starts (bwrap `--block-fd`, `--json-status-fd`), without the host's loopback or port forwarding, with a synthesised `/etc/resolv.conf`; `no-lan` adds routing rules that refuse private, link-local, shared-address and multicast destinations. Spawn sub-sandboxes get no network. Needs `tools.pasta`; refused in cli profiles; see [configuration.md, "Network control"](configuration.md#network-control) |
 
 ### Host theming
 

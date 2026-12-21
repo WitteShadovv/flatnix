@@ -490,6 +490,23 @@ pub fn is_dir(path: &str) -> bool {
     stat(path).map(|s| is_type(&s, libc::S_IFDIR)).unwrap_or(false)
 }
 
+/// A pipe, both ends O_CLOEXEC: (read, write).
+pub fn pipe_cloexec() -> std::io::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
+    use std::os::fd::FromRawFd;
+    let mut p = [0 as libc::c_int; 2];
+    // SAFETY: p is a valid 2-element array.
+    if unsafe { libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: fresh fds from pipe2.
+    Ok(unsafe {
+        (
+            std::os::fd::OwnedFd::from_raw_fd(p[0]),
+            std::os::fd::OwnedFd::from_raw_fd(p[1]),
+        )
+    })
+}
+
 pub fn is_regular(path: &str) -> bool {
     stat(path).map(|s| is_type(&s, libc::S_IFREG)).unwrap_or(false)
 }

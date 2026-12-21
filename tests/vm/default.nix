@@ -107,6 +107,9 @@ in
   vm-x11-policy = mk ./x11policy.nix { };
   vm-landlock = mk ./landlock.nix { };
   vm-landlock-unavailable = mk ./landlock.nix { withLandlock = false; };
+  # Per-app network control (apps.<name>.network): pasta's private
+  # namespace without the host's loopback, and without the LAN, on two VMs.
+  vm-network = mk ./network.nix { };
 
   # Paths without other coverage (docs/roadmap-v2.md 6.14): cups, pcsc,
   # per-app-dev-shm and the USB portal with real host services and a QEMU
