@@ -348,6 +348,14 @@ def x11_flags(g):
                     x11.get("program") or "a program", x11.get("symbol") or "?", mode
                 )
             )
+    elif action == "kept-fhs-declared":
+        # security-tradeoffs.md 2.4: the user's global fhs.x11 = "declared"
+        out.append(
+            "CHECK: X11 kept (fhs.x11 = declared): an FHS-mode app that declared"
+            ' X11 next to Wayland keeps X11 (its profile gets x11 = "flatpak"'
+            f" instead of {mode}), which can read input of other X11 apps; if it"
+            ' works on Wayland, set apps.<name>.x11 = "wayland-preferred"'
+        )
     elif action == "fallback":
         # The app declared X11 next to Wayland, which in Flatpak terms means
         # it needs X11 even on Wayland; a toolkit without a Wayland backend

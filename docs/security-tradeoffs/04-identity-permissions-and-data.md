@@ -435,8 +435,8 @@ the fields of each entry.
   of the launch already gives is not named: `home` and `~/` paths under
   `host`, `~/` paths under `home`, each at the broader grant's mode. An
   `xdg-*` grant is named even then, because where it points is only known
-  at launch. `flatnix-run --show-permissions` lists them all after the
-  permissions, as keyfile comments under
+  at launch. `flatnix info <appId> --show-permissions` lists them all after
+  the permissions, as keyfile comments under
   `# Not applied: grants in Flatpak override files`, so that its output
   stays a keyfile.
 - **Who is affected.** Users with Flatpak override files. Users with
@@ -446,7 +446,7 @@ the fields of each entry.
   A grant that the warning names and that you did not make came from an
   app that can write the file; do not copy it into Nix.
 - **Recommended.** Check a restriction with
-  `flatnix-run --show-permissions <appId>`, and make grants in
+  `flatnix info <appId> --show-permissions`, and make grants in
   `apps.<name>.permissions`. To silence the warning for a grant you want
   in Flatpak only, make it app-specific in Flatseal rather than global.
   That helps only when the Flatpak app has a different app ID from the
@@ -495,7 +495,7 @@ the fields of each entry.
 - **Default.** Off. When it is on, the report starts with
   `NOTE: runtimeOverrides is on: ...`: the files can grant at launch,
   including grants flatnix never takes from Flathub, the report shows the
-  build-time permissions, and `flatnix-run --show-permissions <appId>`
+  build-time permissions, and `flatnix info <appId> --show-permissions`
   shows what a launch gets. Below the NOTE, a `CHECK` lists the wrapped
   apps whose read-write grants reach `$XDG_DATA_HOME/flatnix/overrides`
   (`home`, `host`, `host-root`, `~/.local`, `xdg-data`, `~/.local/share`,
@@ -521,7 +521,7 @@ the fields of each entry.
   `--nofilesystem=host-root` for an app with `host-root`, or a narrower
   grant), do not give CLI sandboxes read-write binds of these
   directories, and check an app's effective permissions with
-  `flatnix-run --show-permissions <appId>`.
+  `flatnix info <appId> --show-permissions`.
 - **Evidence.** [roadmap-v2.md §5](../roadmap-v2.md) ("Limit of the mask").
   Check: `vm-strict` ("runtime overrides: user files apply, bad ones abort",
   "runtime overrides: a home app cannot see or write the directory");
@@ -1022,3 +1022,67 @@ the fields of each entry.
   (`build_permissions`) with `PermissionOrigins` in
   `lib/tests/test_mkprofile.py`, and `eval-option-plumbing` (absent from
   every wrapper's spec by default).
+
+## 4.16 Permission diffs in pull requests: a report, not a gate
+
+- **What.** The optional GitHub Action
+  `.github/actions/permissions-diff` builds the permissions manifest of a
+  configuration at a pull request's base and head and writes the
+  `flatnix-permissions-diff` result to the job summary; with
+  `fail-on-widen` it fails the job when an app is new or widened. A
+  `baseline` input compares with a reviewed manifest in the repository
+  instead, read at the base commit. The optional
+  `.github/actions/permissions-diff-comment` posts the report as a pull
+  request comment from a separate `workflow_run` job
+  ([updates.md 2.4](../updates.md#24-in-pull-requests-to-your-configuration-github-action-optional)).
+- **Why.** A configuration kept in a repository changes through pull
+  requests, often a flake bump that nobody reads line by line. The
+  activation notice (4.8) comes after the merge; the report shows the
+  change while it can still be discussed.
+- **Risk.** Building the manifest evaluates and builds the pull request's
+  Nix code on the runner, and on `pull_request` the pull request can also
+  change the workflow file. Its author therefore controls the job and can
+  make the report say anything, or nothing: the report helps review
+  honest changes and dependency updates, it does not stop a hostile one.
+  Run on `pull_request_target` instead, the same code would get a write
+  token and the repository's secrets; the documentation and the action's
+  own description say never to do that, but the action cannot prevent it.
+  The comment job does hold a write token. It reads a report that the
+  pull request's code wrote, so it treats the report as untrusted data:
+  it never checks out or runs the pull request's content, it validates the
+  report's structure and size, it posts only on an open pull request whose
+  head is the commit the first run tested, and it puts every string from
+  the report inside a code block, where Markdown, HTML and `@` mentions
+  are inert. A pull request author can still choose what that comment
+  says about their own pull request. With `baseline`, a pull request
+  cannot change what it is compared with, but anyone who can merge to the
+  base branch can, so the baseline file is only as reviewed as the branch
+  protection on it. A base that does not build fails the job: a broken
+  base branch blocks every pull request until it is fixed. A single
+  change longer than about 4000 characters (a long environment variable)
+  is cut in the report and marked; the app still counts as widened, and
+  `flatnix-permissions-diff` run locally shows the whole of it.
+- **Default.** Off: nothing runs unless a repository adds the action.
+  `fail-on-widen` is `false`, `upload-report` is `false`, no comment.
+- **Who is affected.** Only repositories that add the action, and most of
+  all those that accept pull requests from people they do not fully trust.
+- **How to decide.** If you review your own flake bumps, the job summary
+  is enough. Add the comment workflow if reviewers read pull requests
+  rather than job summaries. Use `fail-on-widen`, or a team baseline with
+  `CODEOWNERS` on the baseline file, when a widened sandbox must not be
+  merged without a second look. Never treat a green job as proof that a
+  pull request from someone else is harmless.
+- **Recommended.** The action on `pull_request` with `contents: read`,
+  `persist-credentials: false` on the checkout and every action of the
+  job pinned to a commit; the manifest attribute (`system.build.flatnixPermissions`) as
+  the configuration; the comment workflow only with the permissions it
+  lists.
+- **Evidence.** [updates.md 2.4](../updates.md#24-in-pull-requests-to-your-configuration-github-action-optional);
+  `scripts/tests/test_permissions_diff_action.py` (the action's script on
+  a throwaway repository, report validation, untrusted strings kept in
+  code blocks, over-long tool output cut rather than fatal, the comment
+  refused for a closed pull request, another
+  commit or a malformed report); the workflow
+  `.github/workflows/permissions-diff-action.yml` runs the action on a
+  two-commit fixture repository (`tests/permissions-diff-action`) on
+  GitHub's runner.

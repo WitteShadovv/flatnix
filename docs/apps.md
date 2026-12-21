@@ -655,6 +655,10 @@ security.flatnix.apps.steam = {
   session, which must provide the DISPLAY environment variable". The report
   marks Steam with `CHECK: X11 removed (wayland-preferred): no Wayland
   window code found, but no X11-only evidence either`.
+  The global `fhs.x11 = "declared"` gives Steam its declared X11 as well,
+  together with every other FHS app that declares X11
+  ([`buildFHSEnv` packages](#buildfhsenv-packages)); the per-app setting
+  keeps the change to Steam.
 
 `apps.steam.spawn = "all"` needs Spawn to be available
 (`security.flatnix.spawn.available`, shown as `Spawn:` at the top of the
@@ -791,6 +795,17 @@ inside its own sandbox.
   its absolute path (`$out/bin/<name>`); both run the launcher's
   `runScript` inside the sandbox.
 
+- Under the default X11 policy (`wayland-preferred`), an FHS app that
+  declares Wayland and X11 keeps X11 only when the build shows that it is
+  an X11-only client. Much of what an FHS app runs is downloaded at run
+  time, so that proof is often impossible, and such an app may show no
+  window on a Wayland session. `apps.<name>.x11 = "flatpak"` gives one app
+  its X11 back. `fhs.x11 = "declared"` (off by default) does the same for
+  every FHS app that declares X11; it never adds X11 to an app that did not
+  declare it, and the report marks each such app with
+  `CHECK: X11 kept (fhs.x11 = declared)`
+  ([Security trade-offs 2.4](security-tradeoffs/02-display.md#24-x11-for-fhs-apps-fhsx11)).
+
 The other game launchers stay in the built-in excludes until each has its
 own VM test; `extraPackagesToWrap` sandboxes one anyway.
 
@@ -880,7 +895,10 @@ built. A toolkit or native library that an app downloads at run time (for
 example a game launcher that fetches LWJGL and its GLFW natives for each
 game version, or a client that updates itself) is invisible to it. Such an
 app is judged by what it ships and usually loses X11. If the downloaded part
-needs X11, set `apps.<name>.x11 = "flatpak"`.
+needs X11, set `apps.<name>.x11 = "flatpak"`. For apps in FHS mode, which
+are mostly of this kind, `fhs.x11 = "declared"` keeps the declared X11 of
+all of them at once
+([Security trade-offs 2.4](security-tradeoffs/02-display.md#24-x11-for-fhs-apps-fhsx11)).
 
 The report marks each rewritten app with a `CHECK`: `x11 -> fallback-x11`,
 or `X11 removed` when the build found neither Wayland window code nor

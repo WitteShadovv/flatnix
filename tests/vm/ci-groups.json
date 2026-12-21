@@ -94,7 +94,8 @@
         "vm-home-manager-standalone",
         "vm-dbus-precedence-broker",
         "vm-dbus-precedence-dbus-daemon",
-        "vm-dbus-names"
+        "vm-dbus-names",
+        "vm-audit"
       ]
     }
   ]

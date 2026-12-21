@@ -950,6 +950,11 @@ mod tests {
             (r.file_access.as_deref(), r.arch.as_deref()),
             (Some("x"), Some("x86_64"))
         );
+        // options after the app ID, the order the README shows
+        let r = p(&["org.example.App", "--show-permissions"]).unwrap();
+        assert!(r.show_permissions && r.app_id == "org.example.App");
+        let r = p(&["org.example.App", "--file-access", "/tmp"]).unwrap();
+        assert_eq!(r.file_access.as_deref(), Some("/tmp"));
         assert!(p(&["--show-metadata", "org.example.App"])
             .unwrap_err()
             .contains("not supported"));

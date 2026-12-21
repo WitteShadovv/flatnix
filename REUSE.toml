@@ -70,6 +70,7 @@ path = [
   "launcher/profile.schema.json",
   "docs/examples/*.json",
   "tests/fixtures/*.json",
+  "tests/permissions-diff-action/*.json",
   "tests/vm/ci-groups.json",
   "modules/deprecated-options.json",
   "tests/probe/reference/**",

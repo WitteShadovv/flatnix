@@ -1005,6 +1005,45 @@ pub fn spawn_request(args: Vec<Vec<u8>>, block: &[u8]) {
     let _ = flatnix::spawn::expose::parse_mountinfo(block);
 }
 
+// ---------------------------------------------------------------- audit
+
+/// The D-Bus proxy's log as audit mode reads it (any bytes, in any
+/// chunks): no panic; every recorded name is a valid bus name and the
+/// entries stay within their cap; a name withheld from the report is
+/// never printed as a permission line.
+pub fn audit_log(data: &[u8]) {
+    use flatnix::run::audit::{report, withheld, Lines, Recorder, Refusal, MAX_ENTRIES};
+    let mut rec = Recorder::default();
+    let mut lines = Lines::default();
+    // the first byte picks the chunk size, as reads split the pipe
+    let (step, rest) = match data.split_first() {
+        Some((b, r)) => (usize::from(*b % 64) + 1, r),
+        None => return,
+    };
+    for c in rest.chunks(step) {
+        lines.feed(c, &mut |l| {
+            assert!(l.len() <= flatnix::run::audit::MAX_LINE);
+            rec.line(l)
+        });
+    }
+    assert!(rec.entries().len() <= MAX_ENTRIES);
+    let rep = report("org.example.App", &rec);
+    for r in rec.entries().keys() {
+        let name = match r {
+            Refusal::Talk(n) | Refusal::Own(n) => n,
+            Refusal::Filtered { name, .. } => name,
+        };
+        assert!(flatnix::context::verify_dbus_name(name), "{:?}", name);
+        assert!(!name.ends_with(".*"));
+        if withheld(name).is_some() {
+            assert!(!rep.contains(&format!("-name={}\"", name)), "{}", rep);
+        }
+    }
+    // nothing from the log reaches the report but validated names and
+    // methods: no control characters
+    assert!(!rep.bytes().any(|b| b < 0x20 && b != b'\n'), "{:?}", rep);
+}
+
 // ---------------------------------------------------------------- x11
 
 /// An Xauthority file (any bytes) and `$DISPLAY` (the same bytes as text):

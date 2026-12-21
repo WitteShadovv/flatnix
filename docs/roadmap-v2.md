@@ -621,6 +621,34 @@ engine.
 
 ### 6.2 Learning and audit mode (`FLATNIX_AUDIT=1`)
 
+- **Status.** A first version, for D-Bus only, is built.
+  `FLATNIX_AUDIT=1 <app>` passes `--log` to the session bus proxy, which
+  writes into a pipe that the launcher reads while the sandbox runs
+  (`launcher/src/run/audit.rs`). At exit the launcher prints on stderr the
+  `--talk-name` and `--own-name` lines that would have allowed what the
+  proxy refused, as a snippet for `apps.<name>.permissions`. Host-escape
+  names, portal names and portal backends are named with the reason and
+  never offered as a line; calls refused by a visible name's call rules
+  are listed without a line; the output says that it covers only what the
+  run did. The supervisor is part of the launcher, and the output is only
+  printed: no override or audit file is written. Lines and entries are
+  bounded, names are validated, and the parser has a fuzz target
+  (`audit_log`). Tests: `run::audit` unit tests, two launcher CLI tests
+  (the app's bwrap arguments are unchanged, only the session proxy gains
+  `--log`) and `vm-audit`, whose printed lines, applied to a second app,
+  let the same run pass. Documented in
+  [troubleshooting.md](troubleshooting.md#audit-mode) and in section 9 of
+  the trade-offs.
+
+  What remains of the design below: the system and accessibility buses
+  (the proxy writes one log for every bus without naming the bus, so this
+  needs one proxy per bus in audit mode, or a bus tag in xdg-dbus-proxy's
+  log); the file recorder (the seccomp user-notification supervisor, with
+  the listener passed from an in-sandbox helper or a bwrap change); the
+  network recorder; narrowing suggestions for broad grants; a mode-0600
+  record under `$XDG_STATE_HOME/flatnix/audit/<appId>/`; a
+  `flatnix audit <app>` command.
+
 - **Problem.** When an app misbehaves, finding the missing permission
   means reading `FLATNIX_LOG_DBUS` output and guessing at files. The
   reverse question, which part of a broad grant an app actually uses, has
@@ -980,6 +1008,22 @@ follows.
 
 ### 6.7 Steam and other FHS apps out of the box
 
+- **Status.** Partly built. The X11 rule exists as the third option
+  below: `fhs.x11 = "declared"`, off by default
+  ([2.4](security-tradeoffs/02-display.md#24-x11-for-fhs-apps-fhsx11)).
+  Under `wayland-preferred` an FHS-mode app then keeps the X11 it
+  declares; the default, non-FHS apps, per-app `x11` and a global `deny`
+  are unchanged, and Steam still needs its two per-app settings. Tested in
+  `lib/tests/test_mkprofile.py`, `lib-tests` (`fhs-x11-*`),
+  `eval-option-plumbing` and `vm-x11-policy` (an FHS app keeps X11 on a
+  Wayland session, one with `apps.<name>.x11 = "wayland-preferred"` and a
+  non-FHS app of the same shape do not). Not built: the notice for a
+  refused Spawn call, because under the default `spawn = "none"` the D-Bus
+  proxy refuses the call before flatnix sees it, so the notice needs the
+  proxy log of 6.2 and the notifications of 6.3; until then the
+  evaluation warning about multi-arch FHS environments with Spawn access
+  `none` names the missing setting. Not built either: the VM tests that
+  take the other launchers out of `excludes.json`.
 - **Problem.** Steam needs two settings that widen its sandbox,
   `spawn = "all"` and `x11 = "flatpak"`
   ([7.2](security-tradeoffs/07-fhs-mode-and-steam.md#72-steam)), and other
@@ -1243,6 +1287,25 @@ follows.
   test configurations and checks its summary and exit status; unit tests
   for the policy mode.
 - **Size.** M.
+- **Status.** Partly built. Built: the action
+  `.github/actions/permissions-diff` (job summary, `fail-on-widen`, a
+  `baseline` file read at the base commit for team baselines,
+  `upload-report`), the comment action
+  `.github/actions/permissions-diff-comment` for a separate `workflow_run`
+  job that validates the untrusted report and checks its pull request and
+  commit before it posts, the documentation
+  ([updates.md 2.4](updates.md#24-in-pull-requests-to-your-configuration-github-action-optional)),
+  the trade-off
+  ([4.16](security-tradeoffs/04-identity-permissions-and-data.md#416-permission-diffs-in-pull-requests-a-report-not-a-gate)),
+  unit tests of the action's scripts with a stub `nix` and `gh`, and a
+  workflow that runs the action on a two-commit fixture repository. The
+  action lives in this repository, so a user pins one commit for flatnix
+  and the action. Not built: the `flatnix-permissions-diff --policy` mode
+  and its policy file (grants never allowed, or allowed only with an
+  acknowledgement); a workflow that builds two real NixOS test
+  configurations through the action (the fixture's "configuration" is a
+  manifest file, and the `permission-changes` check covers building real
+  manifests); a release tag for the action.
 
 ### 6.13 aarch64 VM tests
 

@@ -142,7 +142,7 @@ let
     inherit (cfg) useBuiltinExcludes;
     inherit extraPackagesToWrap hostClosures;
     knownWrappers = map outPathOf cliWrappers;
-    fhs = { inherit (cfg.fhs) enable; };
+    fhs = { inherit (cfg.fhs) enable x11; };
     options = {
       inherit (cfg.hardening) readOnlyRoot ioUring;
       waylandSecurityContext = cfg.wayland.securityContext;

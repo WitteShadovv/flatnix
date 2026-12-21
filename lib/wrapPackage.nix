@@ -484,7 +484,25 @@ let
             pl = pkgs.stdenv.hostPlatform.parsed;
           in
           "${pl.cpu.name}-${pl.kernel.name}-${pl.abi.name}";
-      };
+      }
+      # fhs.x11 (docs/security-tradeoffs.md 2.4): in the spec only when it
+      # is not the default, so that no wrapper is rebuilt without it
+      // lib.optionalAttrs (fhsX11 cfg != "policy") { x11 = fhsX11 cfg; };
+
+  fhsX11 =
+    cfg:
+    let
+      v = cfg.fhs.x11 or "policy";
+    in
+    if
+      builtins.elem v [
+        "policy"
+        "declared"
+      ]
+    then
+      v
+    else
+      throw "flatnix: fhs.x11 = ${builtins.toJSON v} is not one of \"policy\", \"declared\"";
 
   # Extra exportReferencesGraph roots of an FHS package: the root, the init
   # and the launchers' init scripts (and through them each launcher's /init

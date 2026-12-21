@@ -105,6 +105,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "audit_log"
+path = "fuzz_targets/audit_log.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "spawn_request"
 path = "fuzz_targets/spawn_request.rs"
 test = false

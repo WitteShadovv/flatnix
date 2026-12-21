@@ -88,7 +88,7 @@ Common symptoms and the grant that usually fixes them:
 | The app has no network, no sound and no host files, and the report says `CHECK: unknown app sandboxed with the strict profile` | flatnix did not find its Flathub entry. Set `apps.<name>.appId` to its Flathub ID if it has one, or grant what it needs with `apps.<name>.permissions`. |
 | No network | `--share=network` |
 | No sound | `--socket=pulseaudio` |
-| No tray icon, or a missing D-Bus service | Find the name with `FLATNIX_LOG_DBUS=session <app>`, then `--talk-name=<name>`. For an app you start from a menu, `apps.<name>.notifyBlocked = true` shows the refused name and the line to add as a desktop notification ([configuration.md](configuration.md#notifications-for-refused-d-bus-names)). |
+| No tray icon, or a missing D-Bus service | Run the app with `FLATNIX_AUDIT=1` ([Audit mode](#audit-mode)), or find the name with `FLATNIX_LOG_DBUS=session <app>`, then `--talk-name=<name>`. For an app you start from a menu, `apps.<name>.notifyBlocked = true` shows the refused name and the line to add as a desktop notification ([configuration.md](configuration.md#notifications-for-refused-d-bus-names)). |
 | Cannot save to `~/Downloads` | `--filesystem=xdg-download` |
 | `warning: a Wayland compositor is running (wayland-1) but WAYLAND_DISPLAY is not set in this launch environment, so the app gets X11 instead of Wayland` | The app was started from an environment (often the D-Bus or systemd activation environment) without the session's `WAYLAND_DISPLAY`. Run `systemctl --user import-environment WAYLAND_DISPLAY` and `dbus-update-activation-environment --systemd WAYLAND_DISPLAY` from the compositor's start-up. On an X11 session started with `startx` while a second Wayland compositor runs, set `XDG_SESSION_TYPE=x11` in that session instead ([trade-off 2.1](security-tradeoffs/02-display.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence)). |
 | `warning: allowUserNamespaces: the compositor has no Wayland security context; ...` | The app has `allowUserNamespaces` and runs on the raw Wayland socket. Use a compositor with `wp_security_context_v1`, set `wayland.securityContext = "require"` if every session you use supports it, or accept the risk ([trade-off 1.1](security-tradeoffs/01-kernel-surface.md#11-appsnameallowusernamespaces)). |
@@ -112,8 +112,8 @@ names its permissions grant with `--own-name`. The D-Bus proxy refuses a
 request for any other name, exactly as under Flatpak:
 
 - `org.freedesktop.DBus.Error.ServiceUnknown` if the app may not see the
-  name. The proxy hides the name and answers as if the bus had no such
-  service.
+  name (`NameHasNoOwner` for a call that may not start a service). The
+  proxy hides the name and answers as if the bus had no such service.
 - `org.freedesktop.DBus.Error.AccessDenied` if the app may see or talk to
   the name.
 
@@ -681,6 +681,9 @@ FLATNIX_DEBUG=1 gnome-text-editor
 # log the D-Bus traffic the proxy filters (like flatpak run --log-session-bus)
 FLATNIX_LOG_DBUS=session,system,a11y gnome-text-editor
 
+# at exit, the permission lines for what the session bus proxy refused
+FLATNIX_AUDIT=1 gnome-text-editor
+
 # validate a profile
 flatnix-run --check-profile "$P"
 
@@ -695,9 +698,89 @@ flatpak ps
 FLATNIX_DEBUG=1 flatpak run --command=gnome-text-editor org.gnome.TextEditor
 ```
 
+### Audit mode
+
+`FLATNIX_AUDIT=1` runs the app with its normal sandbox and records what
+the session bus proxy refused. When the app exits, the launcher prints on
+stderr the permission lines that would have allowed it:
+
+```console
+$ FLATNIX_AUDIT=1 some-app
+...
+flatnix audit of org.example.App: what the session bus proxy refused in this run
+Permission lines that would have allowed it (apps.<name>.permissions, keyed by the package name or the app ID; read each one before you add it, the app chose what it asked for):
+  security.flatnix.apps."org.example.App".permissions = [
+    "--talk-name=org.example.Service"  # org.example.Service.Frob refused 2 times
+    "--own-name=org.example.App.Helper"  # RequestName refused once
+  ];
+Not suggested, on purpose:
+  org.kde.KWin (--talk-name, refused once): host-escape name (...; docs/security-tradeoffs/04-identity-permissions-and-data.md, 4.3)
+This covers only what this run did: a feature you did not use is missing. Not recorded: the system and accessibility buses, files, the network (docs/troubleshooting.md#audit-mode).
+end of the flatnix audit of org.example.App (printed after the sandbox exited; text the app printed is above it)
+```
+
+What it records:
+
+- A message to a name the app may not see, which the proxy hides (the
+  app gets `ServiceUnknown`, or `NameHasNoOwner` for a call that may not
+  start the service): `--talk-name=<name>`.
+- A request to own a name the app may not own: `--own-name=<name>`. A
+  name that is not the app ID or below it is marked `CHECK`: owning a
+  name lets the app answer as that service to every program on the host
+  that calls it, so a name such as `org.freedesktop.Notifications` or
+  `org.freedesktop.secrets` lets it read what other programs send there.
+- `StartServiceByName` of a name the app may not talk to:
+  `--talk-name=<name>`.
+- A message to a name the app can see that was refused: its call rules
+  refused the method (the portal rules, for example), or the app has the
+  name only with `--see-name`, which refuses every call. The log does not
+  say which, so these are listed without a line. If the app has the name
+  with `--see-name`, `--talk-name=<name>` would allow the call; check
+  first why it was given only see access.
+
+Read each line before you add it. The app chooses which names it asks for,
+so a line is a record of what it tried, not a recommendation. Some names
+are never offered as a line, only named with the reason:
+
+- host-escape names, whose services run code or inject input on the host
+  ([trade-off 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub));
+- portal names (`org.freedesktop.portal.*`), which every app reaches
+  already; which portal calls it may make comes from the portal options,
+  such as `apps.<name>.spawn`;
+- portal backends (`org.freedesktop.impl.portal.*`), which an app reaches
+  only through the portal that asks the user.
+
+That is the whole withheld set. Other names that give power over the host
+are printed as lines: a settings service such as `ca.desrt.dconf` (an app
+that can write settings can, for example, set a custom keyboard shortcut
+command), a terminal's D-Bus interface, or any service that runs what it
+is told. Look up every name you do not know before you add it.
+
+The report goes to the same stderr as the app's own output, and the app
+can print text that looks like a report. The real report is the last
+block, printed after the sandbox has exited, and it ends with `end of the
+flatnix audit of <app ID>`. A line that offers a host-escape name is never
+real.
+
+Audit mode never grants anything and writes no file: the app runs with the
+same sandbox as without it, and the only change is `--log` on the session
+bus proxy. It covers only what the run did. Use the features you need
+while it runs; a feature you did not try is missing from the output.
+
+Not covered in this version: the system bus and the accessibility bus (the
+proxy writes one log for all buses and does not say which bus a line
+belongs to, so audit mode logs the session bus only and ignores
+`FLATNIX_LOG_DBUS=system` and `a11y` while it runs), files the app could
+not find, and network use. An app with the whole session bus
+(`--socket=session-bus`) or without one has nothing to audit; the launcher
+says so at start. `FLATNIX_LOG_DBUS=session` still prints the proxy's log
+on stdout. While audit mode runs, `notifyBlocked` sends no notifications
+for that launch.
+
 ## Inspecting the effective permissions
 
-`flatnix-run --show-permissions <appId>` prints the permissions a launch of
+`flatnix info <appId> --show-permissions` (or
+`flatnix-run --show-permissions <appId>`) prints the permissions a launch of
 the app applies, in the format of `flatpak info --show-permissions`. They
 are built in this order:
 
@@ -714,7 +797,8 @@ them after the permissions, as comments under `# Not applied: grants in
 Flatpak override files`, and a launch names them in one warning
 ([security-tradeoffs.md 4.6](security-tradeoffs/04-identity-permissions-and-data.md#46-flatpak-override-files-restrictions-only-fail-closed)).
 
-`flatnix-run --file-access <path> <appId>` answers like
+`flatnix info <appId> --file-access <path>` (or
+`flatnix-run --file-access <path> <appId>`) answers like
 `flatpak info --file-access`: `hidden`, `read-only` or `read-write` for a
 host path. It takes the answer from those permissions, the app's own
 `~/.var/app/<appId>` and your `extraBinds`. For an app that Flathub

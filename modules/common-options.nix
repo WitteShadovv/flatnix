@@ -1823,6 +1823,37 @@ in
       // dflt [ "fhs" "enable" ] true null
     );
 
+    fhs.x11 = mkOption (
+      {
+        type = types.enum [
+          "policy"
+          "declared"
+        ];
+        example = "declared";
+        description = ''
+          X11 for apps in FHS mode (`buildFHSEnv` packages) that declare
+          both Wayland and X11 (docs/security-tradeoffs.md 2.4).
+
+          - `"policy"` (default): the global `x11` policy applies to them
+            as to every other app. Under `wayland-preferred` such an app
+            keeps X11 only when the build shows that it is an X11-only
+            client, which for an FHS app is often impossible: much of what
+            it runs is downloaded at run time.
+          - `"declared"`: under `wayland-preferred`, an FHS app keeps the
+            X11 it declares, as with `apps.<name>.x11 = "flatpak"` for each
+            of them. It never adds an X11 grant the app did not declare. It
+            changes nothing for non-FHS apps, for `x11 = "flatpak"` or
+            `"deny"`, or for an app whose `apps.<name>.x11` is set.
+
+          X11 gives an app the input and windows of every other X11
+          client, and together with the network it turns Landlock's
+          abstract-socket scope off. The report marks each app that keeps
+          X11 this way with `CHECK: X11 kept (fhs.x11 = declared)`.
+        '';
+      }
+      // dflt [ "fhs" "x11" ] "policy" null
+    );
+
     hardening.readOnlyRoot = mkOption (
       {
         type = types.bool;
