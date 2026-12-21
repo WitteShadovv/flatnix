@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Unit tests for scripts/security-core.py: the page's tables, the check
+of the list against the tree, and the line counters.
+
+  python3 -I -B scripts/tests/test_security_core.py
+
+Nothing reads the repository's own files: each case gives its page as a
+string and its tree as a list.
+"""
+
+import importlib.util
+import os
+import textwrap
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location(
+    "security_core", os.path.join(HERE, "..", "security-core.py")
+)
+core = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(core)
+
+PAGE = textwrap.dedent(
+    """\
+    # Core
+
+    <!-- security-core: sizes -->
+    | Area | Files | Lines of code |
+    |---|---|---|
+    | Launcher | 2 | about 1,000 |
+    | **Total** | 2 | about 1,000 |
+    <!-- security-core: end -->
+
+    <!-- security-core: core Launcher -->
+    | File | What it decides |
+    |---|---|
+    | `launcher/src/a.rs` | a |
+    | `launcher/src/b.rs` | b |
+    <!-- security-core: end -->
+
+    | `launcher/src/ignored.rs` | not between markers |
+
+    <!-- security-core: outside -->
+    | File | Why |
+    |---|---|
+    | `launcher/src/c.rs` | c |
+    <!-- security-core: end -->
+    """
+)
+TREE = ["launcher/src/a.rs", "launcher/src/b.rs", "launcher/src/c.rs"]
+MEASURED = {"launcher/src/a.rs": 600, "launcher/src/b.rs": 400}
+
+
+class Page(unittest.TestCase):
+    def test_tables(self):
+        c, outside, sizes = core.parse_doc(PAGE)
+        self.assertEqual(c, {"Launcher": ["launcher/src/a.rs", "launcher/src/b.rs"]})
+        self.assertEqual(outside, ["launcher/src/c.rs"])
+        self.assertEqual(sizes, {"Launcher": (2, 1000), "Total": (2, 1000)})
+
+    def test_unclosed_marker(self):
+        with self.assertRaises(ValueError):
+            core.parse_doc("<!-- security-core: core X -->\n| `a` | b |\n")
+
+    def test_no_core(self):
+        with self.assertRaises(ValueError):
+            core.parse_doc("<!-- security-core: outside -->\n<!-- security-core: end -->\n")
+
+
+class Check(unittest.TestCase):
+    def run_check(self, page=PAGE, tree=TREE, measured=MEASURED):
+        c, outside, sizes = core.parse_doc(page)
+        return core.check(c, outside, sizes, measured, tree)
+
+    def test_agrees(self):
+        self.assertEqual(self.run_check(), [])
+
+    def test_new_file_not_listed(self):
+        errors = self.run_check(tree=TREE + ["launcher/src/new.rs"])
+        self.assertEqual(len(errors), 1)
+        self.assertIn("launcher/src/new.rs: not listed", errors[0])
+
+    def test_listed_file_missing(self):
+        errors = self.run_check(tree=TREE[1:])
+        self.assertTrue(any("launcher/src/a.rs: listed, but no such" in e for e in errors), errors)
+
+    def test_listed_twice(self):
+        page = PAGE.replace(
+            "| `launcher/src/c.rs` | c |",
+            "| `launcher/src/c.rs` | c |\n| `launcher/src/a.rs` | again |",
+        )
+        self.assertTrue(any("listed twice" in e for e in self.run_check(page=page)))
+
+    def test_size_drift(self):
+        # within the tolerance: no error; far off: one per area and total
+        self.assertEqual(
+            self.run_check(measured={"launcher/src/a.rs": 700, "launcher/src/b.rs": 400}), []
+        )
+        errors = self.run_check(measured={"launcher/src/a.rs": 3000, "launcher/src/b.rs": 400})
+        self.assertEqual(len(errors), 2, errors)
+        self.assertTrue(all("update the page" in e for e in errors))
+
+    def test_file_count(self):
+        page = PAGE.replace("| Launcher | 2 |", "| Launcher | 3 |")
+        self.assertTrue(any("says 3 files" in e for e in self.run_check(page=page)))
+
+    def test_missing_size_row(self):
+        page = PAGE.replace("| **Total** | 2 | about 1,000 |\n", "")
+        self.assertTrue(any("no row for `Total`" in e for e in self.run_check(page=page)))
+
+
+class Files(unittest.TestCase):
+    def test_tests_are_not_code(self):
+        for path in (
+            "launcher/src/run/refusal_tests.rs",
+            "launcher/src/context/tests.rs",
+            "launcher/src/context/tests_limits.rs",
+            "lib/tests/test_mkprofile.py",
+            "seccomp/tests/golden.nix",
+            "launcher/fuzz/fuzz_targets/x.rs",
+        ):
+            self.assertTrue(core.TEST_FILE.search(path), path)
+        for path in (
+            "launcher/src/run/mod.rs",
+            "lib/mkprofile/flatnix_mkprofile/context.py",
+            "lib/data/x.json",
+        ):
+            self.assertFalse(core.TEST_FILE.search(path), path)
+
+
+class Counters(unittest.TestCase):
+    def test_self_test(self):
+        self.assertEqual(core.self_test(), 0)
+
+    def test_rust_test_module_at_end(self):
+        src = (
+            "fn a() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n"
+            '    fn t() {\n        let s = "}}";\n    }\n}\n'
+        )
+        self.assertEqual(core.count_rust(src), 1)
+
+    def test_rust_test_item_in_impl(self):
+        src = (
+            "impl X {\n    #[cfg(test)]\n    pub fn sink(&self) -> &S {\n"
+            "        &self.sink\n    }\n    fn b() {}\n}\n"
+        )
+        self.assertEqual(core.count_rust(src), 3)
+
+    def test_rust_doc_comments(self):
+        self.assertEqual(core.count_rust("//! m\n/// d\nfn a() {} // c\n"), 1)
+
+    def test_json(self):
+        self.assertEqual(core.count_lines("lib/data/x.json", '{\n\n  "a": 1\n}\n'), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -95,6 +95,10 @@ audit should try to break.
 `SECURITY.md` lists the kinds of bug that count:
 [In scope](../SECURITY.md#in-scope).
 
+Within this scope, [security-core.md](security-core.md) names the files
+that decide what a sandboxed app can reach, with their invariants and
+size: the place to start reading.
+
 ## 4. Out of scope
 
 - **Upstream components**, except where flatnix uses them: `bwrap`,

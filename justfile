@@ -138,7 +138,17 @@ hygiene:
     # fragments (scripts/changelog.py, CONTRIBUTING.md "Changelog")
     python3 -I scripts/check-md-links.py || rc=1
     python3 -I scripts/changelog.py check || rc=1
+    # every code file under the core's directories is listed in
+    # docs/security-core.md as core or outside it, and the sizes the page
+    # gives are roughly the measured ones (scripts/security-core.py)
+    python3 -I scripts/security-core.py --self-test || rc=1
+    python3 -I scripts/security-core.py --check docs/security-core.md > /dev/null || rc=1
     exit $rc
+
+# The security-critical core (docs/security-core.md): each file with its
+# lines of code, per area and in total. `just hygiene` checks the list.
+security-core:
+    python3 -I scripts/security-core.py docs/security-core.md
 
 nix-lint:
     #!/usr/bin/env bash
@@ -244,11 +254,12 @@ flake-eval-all:
 # Unit tests that need neither a VM nor Flatpak.
 unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps unit-bench unit-vmtools unit-scripts
 
-# The link checker, the changelog fragment tool and the permissions-diff
-# GitHub Action (scripts/tests).
+# The link checker, the changelog fragment tool, the permissions-diff
+# GitHub Action and the security-core list's checker (scripts/tests).
 unit-scripts:
     python3 -I -B scripts/tests/test_doc_tools.py
     python3 -I -B scripts/tests/test_permissions_diff_action.py
+    python3 -I -B scripts/tests/test_security_core.py
 
 # The launcher's tests (the dry-run launches of
 # launcher/tests/run_refusals_cli.rs need real seccomp filters), and the fuzz
