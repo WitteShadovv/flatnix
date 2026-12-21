@@ -635,7 +635,7 @@ in
               machine.wait_until_succeeds("test -s /tmp/vmcli-w.rc", timeout=30)
               soft("GOT SIGINT" in sh("cat /tmp/vmcli-w.out") and sh("cat /tmp/vmcli-w.rc").strip() == "102",
                    f"SIGINT: {sh('cat /tmp/vmcli-w.out /tmp/vmcli-w.rc')!r}")
-              machine.wait_until_succeeds("! pgrep -f 'vmcli-mar[k]'", timeout=15)
+              machine.wait_until_succeeds(no_process("-f 'vmcli-mar[k]'"), timeout=15)
               (t,) = ops("agent", P, [["term"]], env="TERM=flatnix-vmterm")
               soft(t == "OK", f"terminfo entry of the system profile: {t}")
 

@@ -2,19 +2,25 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Fails the CI unit-test step when a test skipped that the allow-list does
-# not name (.github/workflows/ci.yml, lint job). A launcher test that
-# cannot run where it is run passes with a line `SKIPPED <test>: <reason>`
-# (CONTRIBUTING.md, "Tests"); a skip that starts happening on the runner
-# for good (no user namespaces, no store path) would otherwise hide the
-# test for good. The allow-list (scripts/ci-allowed-skips) names one test
-# per line, `<test>  # <why it skips under CI>`; `#` starts a comment. A
-# test that skips on some runners and not on others (it depends on the
-# runner's mounts, say) is `?<test>`: it may skip, and need not.
+# not name (.github/workflows/ci.yml, lint job). A test that cannot run
+# where it is run passes with a line `SKIPPED <test>: <reason>`
+# (CONTRIBUTING.md, "Tests"): a launcher test prints it itself, a Python
+# unittest file run through scripts/pyunit.py gets one per skip. A skip
+# that starts happening on the runner for good (no user namespaces, no
+# store path) would otherwise hide the test for good. The allow-list
+# (scripts/ci-allowed-skips) names one test per line,
+# `<test>  # <why it skips under CI>`; `#` starts a comment. A test that
+# skips on some runners and not on others (it depends on the runner's
+# mounts, say) is `?<test>`: it may skip, and need not.
 #
 # Flagged:
 #   - a SKIPPED line for a test the allow-list does not name;
 #   - a SKIPPED line not of the form `SKIPPED <test>: <reason>`: the
 #     test it hides cannot be matched against the allow-list;
+#   - a unittest summary (`OK (skipped=N)`, `FAILED (..., skipped=N)`)
+#     with fewer SKIPPED lines since the summary before it (unittest's or
+#     libtest's) than the N skips it counts: a Python test file that does
+#     not run through scripts/pyunit.py, whose skips nothing names;
 #   - an allow-list entry without `?` that did not skip: the test runs
 #     now, and the entry would hide it if it started skipping again;
 #   - a log without any libtest summary (`test result:`): no test output
@@ -31,6 +37,23 @@ import sys
 SKIPPED_LINE = re.compile(r"\bSKIPPED (.*)")
 SKIPPED = re.compile(r"(\S+): ")
 LIBTEST_SUMMARY = re.compile(r"\btest result: ")
+UNITTEST_SUMMARY = re.compile(r"\b(?:OK|FAILED) \((?:[^)]*, )?skipped=(\d+)[,)]")
+
+
+def unnamed_skips(log_text):
+    """(skips counted, SKIPPED lines seen) of each unittest summary that
+    counts more skips than SKIPPED lines came since the summary before it."""
+    out, seen = [], 0
+    for line in log_text.splitlines():
+        if SKIPPED_LINE.search(line):
+            seen += 1
+        elif m := UNITTEST_SUMMARY.search(line):
+            if int(m.group(1)) > seen:
+                out.append((int(m.group(1)), seen))
+            seen = 0
+        elif LIBTEST_SUMMARY.search(line):
+            seen = 0
+    return out
 
 
 def allowed(text):
@@ -58,6 +81,11 @@ def findings(allow_text, log_text):
     out = [f"{t}: skipped, and not in the allow-list" for t in sorted(skipped - must - may)]
     out += [f"`SKIPPED {r}`: not of the form `SKIPPED <test>: <reason>`" for r in sorted(unparsed)]
     out += [f"{t}: in the allow-list, but did not skip" for t in sorted(must - skipped)]
+    out += [
+        f"a unittest run skipped {n} tests with {k} SKIPPED lines: "
+        "run its file through scripts/pyunit.py"
+        for n, k in unnamed_skips(log_text)
+    ]
     if not LIBTEST_SUMMARY.search(log_text):
         out.append("no libtest summary (`test result:`) in the log")
     return out
@@ -88,6 +116,25 @@ def self_test():
         ("replay\n", ok + "SKIPPED replay of profile: needs feature glib\n", 2),
         # a test name that only mentions SKIPPED is no skip
         ("", ok + "test doctor::tests::SKIPPED_lines ... ok\n", 0),
+        # Python unittest through scripts/pyunit.py: one SKIPPED line per skip
+        (
+            "x.py::A.test_a\n",
+            ok + "s\nSKIPPED x.py::A.test_a: no glib\n.\nRan 2 tests in 0.1s\n\nOK (skipped=1)\n",
+            0,
+        ),
+        ("", ok + "Ran 2 tests in 0.1s\n\nOK\n", 0),
+        # a unittest run whose skips print no SKIPPED line
+        ("", ok + "s.\nRan 2 tests in 0.1s\n\nOK (skipped=1)\n", 1),
+        ("", ok + "Ran 3 tests in 0.1s\n\nFAILED (failures=1, skipped=2)\n", 1),
+        # the launcher's SKIPPED lines (before its libtest summary) do not
+        # count for the unittest run after it
+        (allow, "SKIPPED a::b: x\n" + ok + "s\nOK (skipped=1)\n", 1),
+        # nor those of the unittest run before
+        (
+            "x.py::A.t\n",
+            ok + "SKIPPED x.py::A.t: y\nOK (skipped=1)\nOK (skipped=1)\n",
+            1,
+        ),
     ]
     bad = [(a, log, n) for a, log, n in cases if len(findings(a, log)) != n]
     for a, log, n in bad:

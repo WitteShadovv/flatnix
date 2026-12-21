@@ -1669,7 +1669,11 @@ needs instead:
 
 - a shell condition: `machine.wait_until_succeeds(cmd, timeout=...)` or
   `machine.wait_until_fails(...)` (a file, a socket, a process, a journal
-  line, a unit state);
+  line, a unit state). A condition that something is gone must not pass
+  when the command that looks fails: `! cmd | grep -q x` and `! pgrep ...`
+  are true on any error of `cmd` or `pgrep`. Match the answer that says
+  "gone" instead (`unlocked(path)` and `no_process(args)` in `helpers.py`,
+  `test "$state" = inactive`);
 - a condition read in the test script (a parsed `swaymsg -t get_tree`, a
   process list): `wait_for(fn, timeout, interval)` in `helpers.py` returns
   the first truthy value of `fn()`, or the last value on a timeout, so the

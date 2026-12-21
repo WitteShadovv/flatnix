@@ -510,7 +510,9 @@ in
           # Steam's unit is in the sandbox (checked above).
           machine.wait_until_succeeds(
               f"grep -qE 'needs to be online|Download failed' {DATA}/data/Steam/logs/console-linux.txt || "
-              f"! {CFG['asAlice']} 'systemctl --user is-active -q vmtest-steam'", timeout=90)
+              # the unit's state, not a failed systemctl call
+              + as_alice('s=$(systemctl --user is-active vmtest-steam); test "$s" = inactive || test "$s" = failed'),
+              timeout=90)
           console = sh(f"cat {DATA}/data/Steam/logs/console-linux.txt")
           client = [k for k in inside_steam if re.search(r"ubuntu12_32/steam(\s|$)", k)]
           i386 = [k for k, v in seen.items() if v["name"] == APP and v["elfclass"] == "01"]

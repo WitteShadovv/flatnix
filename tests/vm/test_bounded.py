@@ -3,6 +3,7 @@
 python3 -I -B tests/vm/test_bounded.py. No VM, no GUI."""
 
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -137,6 +138,79 @@ class Bounded(unittest.TestCase):
         got = bounded_mod.kill_all(lambda: next(snapshots, [10]), killed.append)
         self.assertEqual(killed, [11, 10, 12])
         self.assertEqual(got, [10, 11, 12])
+
+    def test_kill_all_kills_a_real_late_fork(self) -> None:
+        # The same with real processes: a process in a session of its own
+        # forks a child after kill_all's first snapshot and before its own
+        # SIGKILL. The driver is a child subreaper as bounded.py is, so the
+        # orphaned child stays in its tree; the first snapshot waits until
+        # the fork has happened, so the child is in no snapshot but a later
+        # one.
+        driver = os.path.join(self.dir, "driver.py")
+        forker = os.path.join(self.dir, "forker.py")
+        ready, late = os.path.join(self.dir, "ready"), os.path.join(self.dir, "late")
+        with open(forker, "w") as f:
+            f.write(
+                "import os, signal, subprocess, sys\n"
+                "def fork(*_):\n"
+                "    p = subprocess.Popen(['sleep', '607'], stdin=subprocess.DEVNULL,\n"
+                "                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+                "    with open(sys.argv[2], 'w') as f:\n"
+                "        f.write(str(p.pid))\n"
+                "signal.signal(signal.SIGUSR1, fork)\n"
+                "open(sys.argv[1], 'w').close()\n"
+                "while True:\n"
+                "    signal.pause()\n"
+            )
+        with open(driver, "w") as f:
+            f.write(
+                "import importlib.util, json, os, signal, subprocess, sys, time\n"
+                "spec = importlib.util.spec_from_file_location('bounded', sys.argv[1])\n"
+                "b = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(b)\n"
+                "b._subreaper()\n"
+                "ready, late = sys.argv[3], sys.argv[4]\n"
+                "p = subprocess.Popen([sys.executable, '-I', sys.argv[2], ready, late],\n"
+                "                     stdout=subprocess.DEVNULL, start_new_session=True)\n"
+                "def wait_file(path, nonempty):\n"
+                "    deadline = time.monotonic() + 30\n"
+                "    while not os.path.exists(path) or (nonempty and not open(path).read()):\n"
+                "        assert time.monotonic() < deadline, path\n"
+                "        time.sleep(0.01)  # sleep-ok: poll interval\n"
+                "wait_file(ready, False)\n"
+                "snaps = []\n"
+                "def snapshot():\n"
+                "    pids = [q for q in b.tree(os.getpid())[1:] if b._alive(q)]\n"
+                "    if not snaps:\n"
+                "        os.kill(p.pid, signal.SIGUSR1)\n"
+                "        wait_file(late, True)\n"
+                "    snaps.append(pids)\n"
+                "    return pids\n"
+                "killed = b.kill_all(snapshot, b._sigkill)\n"
+                "print(json.dumps({'killed': killed, 'snaps': snaps,\n"
+                "                  'late': int(open(late).read())}))\n"
+            )
+        r = subprocess.run(
+            [sys.executable, "-I", driver, BOUNDED, forker, ready, late],
+            stdout=subprocess.PIPE,
+            timeout=60,
+        )
+        late_pid = None
+        try:
+            self.assertEqual(r.returncode, 0)
+            got = json.loads(r.stdout)
+            late_pid = got["late"]
+            self.assertNotIn(late_pid, got["snaps"][0])
+            self.assertIn(late_pid, got["killed"])
+            deadline = time.monotonic() + 10
+            while alive(late_pid) and time.monotonic() < deadline:
+                time.sleep(0.1)  # sleep-ok: poll interval
+            self.assertFalse(
+                alive(late_pid), "the process forked after the first snapshot survived"
+            )
+        finally:
+            if late_pid is not None and alive(late_pid):
+                os.kill(late_pid, 9)
 
     def test_usage(self) -> None:
         r = subprocess.run([sys.executable, "-I", BOUNDED, "5"], capture_output=True)

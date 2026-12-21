@@ -247,8 +247,8 @@ unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps unit-be
 # The link checker, the changelog fragment tool and the permissions-diff
 # GitHub Action (scripts/tests).
 unit-scripts:
-    python3 -I -B scripts/tests/test_doc_tools.py
-    python3 -I -B scripts/tests/test_permissions_diff_action.py
+    python3 -I -B scripts/pyunit.py scripts/tests/test_doc_tools.py
+    python3 -I -B scripts/pyunit.py scripts/tests/test_permissions_diff_action.py
 
 # The launcher's tests (the dry-run launches of
 # launcher/tests/run_refusals_cli.rs need real seccomp filters), and the fuzz
@@ -265,36 +265,36 @@ unit-launcher:
 # flatnix-mkprofile's unit tests (ports of Flatpak's permission tests), and
 # its path character check against libglib (PyGObject).
 unit-lib:
-    python3 -I -B lib/tests/test_mkprofile.py lib/mkprofile lib/tests/fixtures/db db/flathub-permissions.json
-    python3 -I -B lib/tests/test_pathchars.py lib/mkprofile --require-glib
-    python3 -I -B lib/tests/test_builder_negatives.py lib/mkprofile tests/fixtures/flatpak-vectors.json
+    python3 -I -B scripts/pyunit.py lib/tests/test_mkprofile.py lib/mkprofile lib/tests/fixtures/db db/flathub-permissions.json
+    python3 -I -B scripts/pyunit.py lib/tests/test_pathchars.py lib/mkprofile --require-glib
+    python3 -I -B scripts/pyunit.py lib/tests/test_builder_negatives.py lib/mkprofile tests/fixtures/flatpak-vectors.json
 
 # The app matrix's planner, parsers, verdicts and comparison, on recorded
 # inputs (tests/apps/README.md; no network, no Nix, no VM).
 unit-apps:
-    python3 -I -B tests/apps/test_appmatrix.py
+    python3 -I -B scripts/pyunit.py tests/apps/test_appmatrix.py
 
 # vm-bench's parser of the launcher's debug output (vm-bench itself runs
 # only on demand; tests/vm/README.md).
 unit-bench:
-    python3 -I -B tests/vm/test_benchprobe.py
+    python3 -I -B scripts/pyunit.py tests/vm/test_benchprobe.py
 
 # The VM tests' time limit for one launch (tests/vm/bounded.py; no VM).
 unit-vmtools:
-    python3 -I -B tests/vm/test_bounded.py
+    python3 -I -B scripts/pyunit.py tests/vm/test_bounded.py
 
 # flatnix-migrate (a fake home and store in a temporary directory).
 unit-migrate:
-    python3 -I -B migrate/tests/test_migrate.py migrate
+    python3 -I -B scripts/pyunit.py migrate/tests/test_migrate.py migrate
 
 # The scraper's GKeyFile handling and the GVariant decoder, against GLib
 # (PyGObject), offline: generated metadata and the fixtures in db/tests;
 # the alias checker (offline, with fixtures); the summary signature check,
 # the change set and update.sh --validate (offline; needs GnuPG).
 unit-db:
-    python3 -I -B db/tests/test_units.py --require-glib
-    python3 -I -B db/tests/test_check_aliases.py
-    python3 -I -B db/tests/test_provenance.py
+    python3 -I -B scripts/pyunit.py db/tests/test_units.py --require-glib
+    python3 -I -B scripts/pyunit.py db/tests/test_check_aliases.py
+    python3 -I -B scripts/pyunit.py db/tests/test_provenance.py
 
 # The seccomp generator's CLI and the filters' behaviour under bwrap (needs
 # unprivileged user namespaces; on Ubuntu 24.04:

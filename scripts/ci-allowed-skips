@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# The launcher tests that may skip in CI's unit-test step (`just unit`,
+# The tests that may skip in CI's unit-test step (`just unit`,
 # lint job), one per line with the reason; scripts/check-ci-skips.py fails
 # the step on any other skip and on an entry here that did not skip. An
 # entry with a leading `?` may skip and need not: the skip depends on the
