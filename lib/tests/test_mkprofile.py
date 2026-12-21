@@ -19,6 +19,7 @@ import os
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from unittest import mock
 
 sys.path.insert(
@@ -311,6 +312,21 @@ class FinishArgs(unittest.TestCase):
         # "!/a:reset", which the launcher refuses to parse
         self.assertEqual(C.unparse_filesystem_flags("/a-reset", C.MODE_NONE), "!/a-reset")
         self.assertEqual(C.unparse_filesystem_flags("host-reset", C.MODE_NONE), "!host:reset")
+
+    def test_host_reset_with_trailing_slashes(self):
+        # found by fuzzing (launcher/fuzz, target filesystem): "host-reset/"
+        # is the reset marker only once the slashes are cleaned up, and
+        # then it must still be refused unless hidden (an assert used to
+        # fail the build, and under python -O granted host read-write)
+        for token in ("host-reset/", "host-reset///", "host-reset/.", "host-reset/:ro"):
+            with self.assertRaises(C.ContextError, msg=token):
+                C.parse_filesystem(token, False)
+            with self.assertRaises(C.ContextError, msg=token):
+                C.parse_finish_args([f"--filesystem={token}"])
+        self.assertEqual(C.parse_filesystem("host-reset/", True), ("host-reset", C.MODE_NONE))
+        ctx = C.parse_finish_args([])
+        ctx.take_filesystem("host-reset", C.MODE_RW)
+        self.assertEqual(ctx.filesystems, {})
 
     def test_host_reset_merge(self):
         base = C.parse_finish_args(["--filesystem=host", "--filesystem=~/x"])
@@ -2108,6 +2124,36 @@ class EnvAndPaths(unittest.TestCase):
         self.assertIn("NOTE: io_uring denied (hardening.ioUring = deny)", text)
         for off in (g, g | {"ioUring": "allow"}, g | {"ioUring": None}):
             self.assertNotIn("io_uring", "\n".join(_row_lines(row | {"groups": [off]})))
+
+    def test_report_ephemeral_and_limits(self):
+        # docs/configuration.md, "Ephemeral runs" and "Resource limits":
+        # a NOTE under the group when either is set; nothing otherwise
+        from flatnix_mkprofile.cli import GROUP_KEYS, _row_lines
+
+        self.assertIn("ephemeral", GROUP_KEYS)
+        self.assertIn("limits", GROUP_KEYS)
+        g = {"appId": "org.x.A", "method": "flathub", "source": "flathub"}
+        row = {"package": "a-1", "decision": "wrapped", "reason": None}
+        text = "\n".join(_row_lines(row | {"groups": [g | {"ephemeral": True}]}))
+        self.assertIn("NOTE: ephemeral (apps.<name>.ephemeral): ~/.var/app/org.x.A", text)
+        limits = {"memoryMax": 2 << 30, "cpuQuota": 150, "ioWeight": 20, "tasksMax": 512}
+        text = "\n".join(_row_lines(row | {"groups": [g | {"limits": limits}]}))
+        self.assertIn(
+            "NOTE: resource limits (apps.<name>.limits): memoryMax=2G cpuQuota=150%"
+            " ioWeight=20 tasksMax=512",
+            text,
+        )
+        text = "\n".join(_row_lines(row | {"groups": [g | {"limits": {"memoryMax": 1536 << 20}}]}))
+        self.assertIn("memoryMax=1536M", text)
+        for off in (
+            g,
+            g | {"ephemeral": False, "limits": None},
+            g | {"limits": {}},
+            g | {"ephemeral": True, "limits": limits, "passthrough": "excluded"},
+        ):
+            text = "\n".join(_row_lines(row | {"groups": [off]}))
+            self.assertNotIn("ephemeral", text)
+            self.assertNotIn("resource limits", text)
 
     def test_report_dynamic_launcher(self):
         from flatnix_mkprofile.cli import _row_lines
@@ -4603,6 +4649,418 @@ class BroadGrantsCheck(unittest.TestCase):
         msg = self.fails(overrides={"fake": {"acknowledgedBroadGrants": ["xdg-documents"]}})
         self.assertIn("apps.fake.acknowledgedBroadGrants", msg)
         self.fails(overrides={"fake": {"acknowledgedBroadGrants": ["home:create"]}})
+
+
+class Narrowing(unittest.TestCase):
+    """strictness = "narrowed" (docs/security-tradeoffs.md 4.14): the
+    curated grant rules of lib/data/narrowing.json replace broad grants of
+    the Flathub entry when the app shows the FileChooser portal signal.
+    Never a grant the user adds or acknowledges; off by default."""
+
+    from flatnix_mkprofile import narrowing as N
+
+    class DB:
+        arch = "x86_64"
+
+        def __init__(self, filesystems):
+            self.filesystems = filesystems
+
+        def entry(self, app_id):
+            return {"context": {"filesystems": self.filesystems, "sockets": ["wayland"]}}
+
+    PORTAL = "bin/fake -> gtk/lib/libgtk-3.so.0"
+
+    def plan(self, strictness=None, overrides=None, filesystems=None, portal=PORTAL):
+        p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
+        if strictness is not None:
+            p.spec["strictness"] = strictness
+        p.db = self.DB(filesystems if filesystems is not None else ["home", "xdg-config"])
+        g.res = {"matched": True, "method": "metainfo", "eolRebasedFrom": None}
+        p.searched = []
+
+        def file_chooser_portal(grp):
+            p.searched.append(grp)
+            if portal == "incomplete":
+                return None, False
+            return portal, True
+
+        p.file_chooser_portal = file_chooser_portal
+        return p, g
+
+    def build(self, *a, **kw):
+        p, g = self.plan(*a, **kw)
+        _source, layers, perms, _env, _ctx = p.build_permissions(g)
+        self.searched = p.searched
+        return g, layers, sorted(perms["context"].get("filesystems") or [])
+
+    # -- the table -------------------------------------------------------
+
+    def test_table_names_every_broad_grant(self):
+        rules, kept = self.N.load()
+        self.assertEqual(sorted(set(rules) | set(kept)), sorted(C.BROAD_FILESYSTEMS))
+        self.assertFalse(set(rules) & set(kept))
+        # the rules the documentation describes (docs/security-tradeoffs.md 4.14)
+        for k in ("home", "host", "host-root"):
+            self.assertEqual(rules[k], (("xdg-documents", "xdg-download"), "file-chooser-portal"))
+        for k, why in kept.items():
+            self.assertTrue(why, k)
+
+    def test_table_replacements_are_narrow(self):
+        """Every replacement parses, is no broad grant, and lies in the home
+        directory, which every grant a rule may replace covers."""
+        rules, _kept = self.N.load()
+        for k, (rep, _sig) in rules.items():
+            self.assertIn(k, self.N.HOME_COVERING)
+            for x in rep:
+                self.assertNotIn(x, C.BROAD_FILESYSTEMS)
+                ctx = C.parse_finish_args([f"--filesystem={x}"])
+                self.assertEqual(list(ctx.filesystems), [x])
+                self.assertTrue(x.startswith("xdg-"), x)
+                self.assertFalse(C.writable_home_grants(ctx) and x in ("xdg-config", "xdg-data"), x)
+
+    def test_table_validation(self):
+        import copy
+
+        with open(self.N.table_file(), encoding="utf-8") as f:
+            good = json.load(f)
+        self.N.validate(good)
+
+        def bad(change, text):
+            t = copy.deepcopy(good)
+            change(t)
+            with self.assertRaises(self.N.TableError) as e:
+                self.N.validate(t)
+            self.assertIn(text, str(e.exception))
+
+        bad(lambda t: t.update(schemaVersion=2), "schemaVersion")
+        bad(lambda t: t["kept"].update({"xdg-documents": "x"}), "not a broad filesystem grant")
+        bad(lambda t: t["kept"].pop("host-os"), "no rule and no kept entry for host-os")
+        bad(lambda t: t["kept"].update(home="x"), "in both rules and kept: home")
+        bad(lambda t: t["kept"].update({"host-os": ""}), "needs a reason")
+        bad(lambda t: t["rules"]["home"].update(requires="magic"), "unknown signal")
+        bad(lambda t: t["signals"].update(magic="x"), "unknown signal 'magic'")
+        for wide in ("xdg-config", "home", "host", "xdg-data", "~/.ssh", "/etc"):
+            bad(lambda t, w=wide: t["rules"]["home"].update(replace=[w]), "is not one of")
+        bad(
+            lambda t: t["rules"]["home"].update(replace=["xdg-download", "xdg-download"]),
+            "without repeats",
+        )
+        bad(lambda t: t["rules"]["home"].pop("why"), "needs a reason")
+
+        def host_os_rule(t):
+            t["kept"].pop("host-os")
+            t["rules"]["host-os"] = dict(t["rules"]["home"])
+
+        bad(host_os_rule, "cover the replacement directories")
+
+    # -- the default -----------------------------------------------------
+
+    def test_default_unchanged(self):
+        """No strictness, or "flathub": the profile as before, no search."""
+        g0, l0, fs0 = self.build()
+        self.assertIsNone(g0.narrowing)
+        self.assertEqual(self.searched, [])
+        g1, l1, fs1 = self.build("flathub")
+        self.assertIsNone(g1.narrowing)
+        self.assertEqual((l0, fs0), (l1, fs1))
+        self.assertEqual(fs0, ["home", "xdg-config"])
+        self.assertNotIn(self.N.LAYER, l0)
+        self.assertEqual(g0.broad_grants, ["home", "xdg-config"])
+
+    # -- one test per rule ----------------------------------------------
+
+    def test_rules(self):
+        for grant in ("home", "host", "host-root"):
+            for mode in ("", ":ro", ":create"):
+                with self.subTest(grant=grant + mode):
+                    g, layers, fs = self.build("narrowed", filesystems=[grant + mode])
+                    self.assertIn(f"!{grant}", fs)
+                    self.assertNotIn(grant + mode, fs)
+                    self.assertIn("xdg-documents" + mode, fs)
+                    self.assertIn("xdg-download" + mode, fs)
+                    # right after the Flathub layer
+                    self.assertEqual(layers[:2], ["flathub:org.example.Fake", self.N.LAYER])
+                    self.assertEqual(
+                        g.narrowing["narrowed"],
+                        [
+                            {
+                                "grant": grant + mode,
+                                "replacement": ["xdg-documents" + mode, "xdg-download" + mode],
+                                "evidence": self.PORTAL,
+                            }
+                        ],
+                    )
+                    # resolved: no broad grant left
+                    self.assertEqual(g.broad_grants, [])
+
+    def test_kept_without_rule(self):
+        kept = ("host-os", "xdg-config", "xdg-data", "~/.config", "~/.local", "~/.local/share")
+        for grant in kept:
+            with self.subTest(grant=grant):
+                g, layers, fs = self.build("narrowed", filesystems=[grant])
+                self.assertEqual(fs, [grant])
+                self.assertNotIn(self.N.LAYER, layers)
+                self.assertEqual(g.narrowing["narrowed"], [])
+                self.assertEqual(g.narrowing["kept"][0]["grant"], grant)
+                self.assertEqual(g.narrowing["kept"][0]["reason"], "no-rule")
+                self.assertTrue(g.narrowing["kept"][0]["detail"])
+                self.assertEqual(g.broad_grants, [grant])
+                # no rule applies: the programs are not searched
+                self.assertEqual(self.searched, [])
+
+    def test_kept_without_portal_signal(self):
+        g, layers, fs = self.build("narrowed", filesystems=["home"], portal=None)
+        self.assertEqual(fs, ["home"])
+        self.assertNotIn(self.N.LAYER, layers)
+        self.assertEqual(g.narrowing["kept"], [{"grant": "home", "reason": "no-portal-signal"}])
+        self.assertEqual(g.broad_grants, ["home"])
+        g, _l, fs = self.build("narrowed", filesystems=["home"], portal="incomplete")
+        self.assertEqual(fs, ["home"])
+        self.assertEqual(g.narrowing["kept"][0]["reason"], "no-portal-signal-incomplete")
+
+    def test_searched_once(self):
+        g, _l, fs = self.build("narrowed", filesystems=["home", "host"])
+        self.assertEqual(len(self.searched), 1)
+        self.assertEqual(fs, ["!home", "!host", "xdg-documents", "xdg-download"])
+        self.assertEqual([x["grant"] for x in g.narrowing["narrowed"]], ["host", "home"])
+
+    def test_never_lowers_a_grant(self):
+        """A replacement the entry already grants at least as widely is not
+        added: a read-only home never makes a writable xdg-download
+        read-only."""
+        _g, _l, fs = self.build("narrowed", filesystems=["home:ro", "xdg-download"])
+        self.assertEqual(fs, ["!home", "xdg-documents:ro", "xdg-download"])
+        # and a read-only replacement never lowers a writable one of the
+        # same layer: host:ro next to home
+        _g, _l, fs = self.build("narrowed", filesystems=["host:ro", "home"])
+        self.assertEqual(fs, ["!home", "!host", "xdg-documents", "xdg-download"])
+
+    def test_only_removes(self):
+        """Every path the narrowed profile grants, the default-mode profile
+        with the same apps.<name>.permissions grants at least as widely."""
+        cases = [(b, []) for b in (["home"], ["host:ro"], ["home:ro", "xdg-music"], ["host-root"])]
+        cases += [(b, p) for b, p, _r in self.USER_SET_CASES]
+        for before, perms in cases:
+            with self.subTest(before=before, perms=perms):
+                _g, _l, fs = self.build(
+                    "narrowed", overrides={"fake": {"permissions": perms}}, filesystems=before
+                )
+                flathub = {}
+                for x in self.flathub_result(before, perms):
+                    if not x.startswith("!"):
+                        flathub[W.broad_grant_key(x)] = "ro" if x.endswith(":ro") else "rw"
+                for x in fs:
+                    if x.startswith("!"):
+                        continue
+                    key = W.broad_grant_key(x)
+                    need = "ro" if x.endswith(":ro") else "rw"
+                    have = [flathub.get(key)]
+                    if key.startswith("xdg-"):
+                        have += [flathub.get(k) for k in self.N.HOME_COVERING]
+                    self.assertTrue(
+                        "rw" in have or (need == "ro" and "ro" in have), (before, perms, x)
+                    )
+
+    # -- the user's grants ----------------------------------------------
+
+    def test_user_grant_never_narrowed(self):
+        # a broad grant of the user's own on the strict profile
+        p, g = DisplayPolicyLayer.plan(
+            self, overrides={"fake": {"permissions": ["--filesystem=home"]}}
+        )
+        p.spec["strictness"] = "narrowed"
+        _s, layers, perms, _e, _c = p.build_permissions(g)
+        self.assertIn("home", perms["context"]["filesystems"])
+        self.assertNotIn(self.N.LAYER, layers)
+        # on top of a Flathub grant: the user's host stays, Flathub's home
+        # is narrowed
+        g, layers, fs = self.build(
+            "narrowed",
+            overrides={"fake": {"permissions": ["--filesystem=host"]}},
+            filesystems=["home"],
+        )
+        self.assertIn("host", fs)
+        self.assertEqual([x["grant"] for x in g.narrowing["narrowed"]], ["home"])
+        self.assertLess(layers.index(self.N.LAYER), layers.index("module:apps.fake"))
+
+    def test_user_grants_back(self):
+        g, _l, fs = self.build(
+            "narrowed",
+            overrides={"fake": {"permissions": ["--filesystem=home:ro"]}},
+            filesystems=["home"],
+        )
+        self.assertIn("home:ro", fs)
+        self.assertEqual(g.narrowing["narrowed"], [])
+        self.assertEqual(g.narrowing["kept"], [{"grant": "home", "reason": "granted-again"}])
+
+    # the user's own settings of a broad key: narrowing never adds a
+    # replacement on top of them (it would widen their result)
+    USER_SET_CASES = (
+        # (Flathub entry, apps.<name>.permissions, kept reason)
+        (["home"], ["--nofilesystem=home"], "revoked"),
+        (["home"], ["--nofilesystem=home", "--filesystem=xdg-documents:ro"], "revoked"),
+        (
+            ["home"],
+            ["--nofilesystem=host", "--nofilesystem=home", "--filesystem=xdg-documents"],
+            "revoked",
+        ),
+        (["home"], ["--filesystem=home:ro"], "granted-again"),
+        (["host:ro"], ["--nofilesystem=host"], "revoked"),
+        (["home", "host"], ["--nofilesystem=home"], None),
+    )
+
+    def flathub_result(self, filesystems, perms):
+        """The profile's filesystems in the default mode, with the same
+        apps.<name>.permissions."""
+        _g, _l, fs = self.build(overrides={"fake": {"permissions": perms}}, filesystems=filesystems)
+        return fs
+
+    def test_user_revocation_not_widened(self):
+        for before, perms, reason in self.USER_SET_CASES:
+            with self.subTest(before=before, perms=perms):
+                g, _l, fs = self.build(
+                    "narrowed", overrides={"fake": {"permissions": perms}}, filesystems=before
+                )
+                if reason is None:
+                    continue
+                self.assertEqual(fs, self.flathub_result(before, perms))
+                self.assertEqual(g.narrowing["narrowed"], [])
+                self.assertEqual([x["reason"] for x in g.narrowing["kept"]], [reason])
+
+    def test_user_revocation_other_key_still_narrowed(self):
+        # the user revokes home, Flathub's host is still narrowed
+        g, _l, fs = self.build(
+            "narrowed",
+            overrides={"fake": {"permissions": ["--nofilesystem=home"]}},
+            filesystems=["home", "host"],
+        )
+        self.assertEqual([x["grant"] for x in g.narrowing["narrowed"]], ["host"])
+        self.assertEqual(g.narrowing["kept"], [{"grant": "home", "reason": "revoked"}])
+        self.assertEqual(fs, ["!home", "!host", "xdg-documents", "xdg-download"])
+
+    def test_replacement_records_profile_mode(self):
+        """The record names only the replacements narrowing added, so the
+        report never shows a mode the profile does not have."""
+        g, _l, fs = self.build("narrowed", filesystems=["home:ro", "xdg-download"])
+        self.assertEqual(fs, ["!home", "xdg-documents:ro", "xdg-download"])
+        self.assertEqual(g.narrowing["narrowed"][0]["replacement"], ["xdg-documents:ro"])
+
+    def test_acknowledged_kept(self):
+        for ack, grant, kept in (
+            ("home", "home", True),
+            ("home", "home:ro", True),
+            ("home:ro", "home:ro", True),
+            # a read-only acknowledgement does not cover a writable grant
+            ("home:ro", "home", False),
+        ):
+            with self.subTest(ack=ack, grant=grant):
+                g, _l, fs = self.build(
+                    "narrowed",
+                    overrides={"org.example.Fake": {"acknowledgedBroadGrants": [ack]}},
+                    filesystems=[grant],
+                )
+                self.assertEqual(grant in fs, kept)
+                if kept:
+                    self.assertEqual(
+                        g.narrowing["kept"], [{"grant": grant, "reason": "acknowledged"}]
+                    )
+
+    def test_broad_grants_check_resolved(self):
+        p, g = self.plan("narrowed", filesystems=["home"])
+        p.spec["broadGrantsCheck"] = "error"
+        p.build_permissions(g)
+        self.assertEqual(g.broad_grants, [])
+        # what it keeps still stops the build
+        p, g = self.plan("narrowed", filesystems=["home", "xdg-config"])
+        p.spec["broadGrantsCheck"] = "error"
+        with self.assertRaises(W.BroadGrantsError) as e:
+            p.build_permissions(g)
+        self.assertIn("grant xdg-config,", str(e.exception))
+
+    def test_replace_permissions_and_strict(self):
+        g, layers, _fs = self.build(
+            "narrowed", overrides={"fake": {"replacePermissions": True}}, filesystems=["home"]
+        )
+        self.assertIsNone(g.narrowing)
+        self.assertNotIn(self.N.LAYER, layers)
+
+    # -- global and per app ---------------------------------------------
+
+    def test_per_app(self):
+        # per app on, global off
+        g, _l, fs = self.build(overrides={"fake": {"strictness": "narrowed"}}, filesystems=["home"])
+        self.assertIn("!home", fs)
+        g, _l, fs = self.build(
+            overrides={"org.example.Fake": {"strictness": "narrowed"}}, filesystems=["home"]
+        )
+        self.assertIn("!home", fs)
+        # global on, per app off
+        g, _l, fs = self.build(
+            "narrowed", overrides={"fake": {"strictness": "flathub"}}, filesystems=["home"]
+        )
+        self.assertEqual(fs, ["home"])
+        self.assertIsNone(g.narrowing)
+        # the package-name entry wins over the app-ID one
+        both = {
+            "org.example.Fake": {"strictness": "narrowed"},
+            "fake": {"strictness": "flathub"},
+        }
+        g, _l, fs = self.build(overrides=both, filesystems=["home"])
+        self.assertEqual(fs, ["home"])
+
+    def test_invalid(self):
+        p, g = self.plan("strict")
+        with self.assertRaises(W.BuildError) as e:
+            p.build_permissions(g)
+        self.assertIn("strictness: 'strict' is not one of flathub, narrowed", str(e.exception))
+        p, g = self.plan(overrides={"fake": {"strictness": "on"}})
+        with self.assertRaises(W.BuildError) as e:
+            p.build_permissions(g)
+        self.assertIn("apps.fake.strictness", str(e.exception))
+
+    # -- the report ------------------------------------------------------
+
+    def test_report_notes(self):
+        from flatnix_mkprofile import cli
+
+        g, _l, _fs = self.build("narrowed", filesystems=["home", "host-os"])
+        lines = cli.narrowing_notes(g.narrowing)
+        self.assertEqual(
+            lines[0],
+            "NOTE: narrowed: home -> xdg-documents xdg-download, FileChooser portal"
+            f" (strictness = narrowed; evidence: {self.PORTAL})",
+        )
+        self.assertEqual(
+            lines[1], "NOTE: not narrowed: host-os (no rule in lib/data/narrowing.json)"
+        )
+        self.assertEqual(cli.narrowing_notes(None), [])
+        for reason in cli.NARROWING_KEPT:
+            if reason == "no-rule":
+                continue
+            line = cli.narrowing_notes({"kept": [{"grant": "home", "reason": reason}]})[0]
+            self.assertIn(cli.NARROWING_KEPT[reason], line)
+        # the report row: next to the other NOTEs
+        row = {
+            "package": "fake-1.0",
+            "pname": "fake",
+            "decision": "wrapped",
+            "reason": "gui",
+            "groups": [
+                {
+                    "appId": "org.example.Fake",
+                    "method": "metainfo",
+                    "source": "flathub",
+                    "broadGrants": list(g.broad_grants),
+                    "narrowing": g.narrowing,
+                }
+            ],
+        }
+        text = "\n".join(cli._row_lines(row))
+        self.assertIn("NOTE: narrowed: home -> xdg-documents xdg-download", text)
+        self.assertIn("NOTE: not narrowed: host-os", text)
+        # off: no NOTE
+        row["groups"][0]["narrowing"] = None
+        self.assertNotIn("narrowed", "\n".join(cli._row_lines(row)))
 
 
 class RuntimeDirGrants(unittest.TestCase):
@@ -9002,6 +9460,282 @@ class ReportText(unittest.TestCase):
         look = text.split("=== Need a look ===", 1)[1].split("=== Sandboxed ===", 1)[0]
         self.assertIn("systemd-1", look)
         self.assertIn("broken-1.0                               error        cannot tell", look)
+
+
+def _elf64_dynamic(needed=(), runpath=()):
+    """A minimal little-endian ELF64 image with a PT_LOAD over the whole
+    file (vaddr = offset) and a PT_DYNAMIC: DT_NEEDED for each of `needed`,
+    one DT_RUNPATH of `runpath` joined with ':', DT_STRTAB."""
+    import struct
+
+    strtab = b"\0"
+    dyn = []
+    for n in needed:
+        dyn.append((1, len(strtab)))
+        strtab += n.encode() + b"\0"
+    if runpath:
+        dyn.append((29, len(strtab)))
+        strtab += ":".join(runpath).encode() + b"\0"
+    phoff, phentsize = 64, 56
+    off_str = phoff + 2 * phentsize
+    off_dyn = off_str + len(strtab)
+    dyn += [(5, off_str), (0, 0)]
+    dynb = b"".join(struct.pack("<qQ", t, v) for t, v in dyn)
+    size = off_dyn + len(dynb)
+    hdr = b"\x7fELF" + bytes([2, 1, 1]) + b"\0" * 9
+    hdr += struct.pack("<HHIQQQIHHHHHH", 3, 62, 1, 0, phoff, 0, 0, 64, phentsize, 2, 64, 0, 0)
+    ph = struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, size, size, 0x1000)
+    ph += struct.pack("<IIQQQQQQ", 2, 6, off_dyn, off_dyn, off_dyn, len(dynb), len(dynb), 8)
+    return hdr + ph + strtab + dynb
+
+
+def _mutate(rng, data, n=None):
+    """`data` with a few random byte-level changes: flips, interesting
+    values, insertions, deletions, truncation (what a fuzzer's mutator
+    does, deterministic for a seeded `rng`)."""
+    b = bytearray(data)
+    interesting = (0, 1, 0x7F, 0x80, 0xFF)
+    for _ in range(n or rng.randint(1, 8)):
+        op = rng.randrange(6)
+        i = rng.randrange(len(b) + 1)
+        if op == 0 and b:
+            b[i % len(b)] ^= 1 << rng.randrange(8)
+        elif op == 1 and b:
+            b[i % len(b)] = rng.choice(interesting)
+        elif op == 2:
+            b[i:i] = bytes(rng.randrange(256) for _ in range(rng.randint(1, 8)))
+        elif op == 3:
+            del b[i : i + rng.randint(1, 8)]
+        elif op == 4 and len(b) >= 8:
+            j = rng.randrange(0, len(b) - 7)
+            b[j : j + 8] = rng.choice((0, 2**31, 2**63, 2**64 - 1)).to_bytes(8, "little")
+        elif op == 5:
+            del b[i:]
+    return bytes(b)
+
+
+class PackageReaderProperties(unittest.TestCase):
+    """Property tests of the readers of what a package ships (ELF files,
+    AppStream metainfo) on deterministic random mutations of valid inputs
+    (launcher/fuzz/README.md, Python): no exception escapes, the results
+    keep their bounds, and nothing outside the input is reported."""
+
+    ROUNDS = 5000
+
+    def elf_images(self):
+        W = D.X11_CONNECT_SYMBOLS
+        return [
+            _elf64(rodata=b"\0zwlr_layer_shell_v1\0xdg_wm_base\0", other=b"data"),
+            _elf64(
+                dynsym=[("XOpenDisplay", False, 1), ("xcb_connect", True, 2), (W[-1], False, 1)]
+            ),
+            _elf64_dynamic(["libc.so.6", "libX11.so.6"], ["/nix/store/x/lib", "$ORIGIN"]),
+            _elf_with_interp(2, "/lib64/ld-linux-x86-64.so.2"),
+            _elf_with_interp(1, LD32),
+            _elf32(),
+        ]
+
+    def check_elf(self, img):
+        W = D.X11_CONNECT_SYMBOLS
+        r = D.parse_elf(img)
+        if r is not None:
+            needed, runpath, ranges = r
+            self.assertTrue(all(isinstance(n, str) and n for n in needed), needed)
+            self.assertLessEqual(len(needed), D.MAX_NEEDED)
+            self.assertLessEqual(len(runpath), D.MAX_RUNPATH)
+            self.assertEqual(len(set(runpath)), len(runpath))
+            self.assertTrue(all(d and ":" not in d for d in runpath), runpath)
+            for off, size in ranges or ():
+                self.assertTrue(0 <= off and size > 0 and off + size <= len(img), ranges)
+        else:
+            self.assertFalse(len(img) >= 64 and img[:4] == b"\x7fELF" and img[4] in (1, 2))
+        got = D.elf_imports(img, W)
+        self.assertEqual(got, sorted(set(got)))
+        self.assertTrue(set(got) <= set(W), got)
+        with tempfile.NamedTemporaryFile() as f:
+            f.write(img)
+            f.flush()
+            interp = D.elf_interp(f.name)
+        self.assertTrue(interp is None or isinstance(interp, str), interp)
+
+    def test_elf_readers(self):
+        import random
+
+        rng = random.Random(615)
+        images = self.elf_images()
+        for img in images:
+            self.check_elf(img)
+        self.assertEqual(
+            D.parse_elf(images[2])[:2],
+            (["libc.so.6", "libX11.so.6"], ["/nix/store/x/lib", "$ORIGIN"]),
+        )
+        for i in range(self.ROUNDS):
+            img = _mutate(rng, rng.choice(images))
+            with self.subTest(i=i, img=img.hex()):
+                self.check_elf(img)
+
+    METAINFO = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<component type="desktop-application">\n'
+        "  <id>org.example.App.desktop</id>\n"
+        '  <launchable type="desktop-id">org.example.App.desktop</launchable>\n'
+        '  <launchable type="desktop-id">org.example.Other</launchable>\n'
+        "  <provides><id>org.example.Old</id></provides>\n"
+        "  <replaces><id>org.example.Older.desktop</id></replaces>\n"
+        "</component>\n"
+    )
+    COMPONENTS = (
+        '<components><component type="desktop"><id> a.b </id></component>'
+        "<application><id>c.d</id></application>"
+        '<component type="addon"><id>e.f</id></component></components>'
+    )
+
+    def check_metainfo(self, data):
+        with tempfile.NamedTemporaryFile(suffix=".metainfo.xml") as f:
+            f.write(data)
+            f.flush()
+            cands, launchables = A.parse_metainfo(f.name)
+        for kind, value in cands:
+            self.assertIn(kind, ("metainfo", "launchable", "provides", "replaces"))
+            self.assertTrue(value and value == value.strip(), cands)
+        for la in launchables:
+            self.assertTrue(la.endswith(".desktop"), launchables)
+        self.assertEqual(len(launchables), sum(k == "launchable" for k, _ in cands))
+
+    def test_xml_with_an_encoding_expat_cannot_read(self):
+        """An XML declaration naming an unknown or multi-byte encoding made
+        ElementTree raise LookupError or ValueError, which escaped the
+        metainfo reader and the MIME rewriter and failed the build (found by
+        this class's mutations)."""
+        for enc in (b"UTF-0", b"utf-32", b"cp932"):
+            decl = b'<?xml version="1.0" encoding="' + enc + b'"?>'
+            with self.subTest(enc=enc):
+                body = self.METAINFO.encode().split(b"?>", 1)[1]
+                self.assertEqual(A.parse_metainfo(io.BytesIO(decl + body)), ([], []))
+                with self.assertRaises(X.ExportError):
+                    X.rewrite_mime_xml(decl + b'<mime-info xmlns="' + X.MIME_NS.encode() + b'"/>')
+
+    MIME = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">\n'
+        '  <mime-type type="application/x-example">\n'
+        "    <comment>Example</comment>\n"
+        '    <glob pattern="*.example" weight="90"/>\n'
+        '    <magic priority="80"><match type="string" offset="0" value="EX"/></magic>\n'
+        "    <glob-deleteall/>\n"
+        "  </mime-type>\n"
+        "</mime-info>\n"
+    )
+
+    def check_mime(self, data):
+        try:
+            text, notes = X.rewrite_mime_xml(data)
+        except X.ExportError:
+            return
+        root = ET.fromstring(text.encode())
+        self.assertEqual(root.tag, f"{{{X.MIME_NS}}}mime-info")
+        for el in root.iter():
+            ns, local = el.tag[1:].split("}", 1)
+            self.assertEqual(ns, X.MIME_NS, text)
+            self.assertNotIn(local, X.MIME_DROPPED, text)
+        for mt in root:
+            for g in mt.iter(f"{{{X.MIME_NS}}}glob"):
+                self.assertEqual(g.get("weight"), X.MIME_GLOB_WEIGHT, text)
+        self.assertTrue(all(isinstance(n, str) for n in notes), notes)
+
+    def test_mime_rewriter(self):
+        """rewrite_mime_xml on mutations of a valid <mime-info> document:
+        an ExportError or a rewritten document with no content matching
+        left and every glob at the fixed weight; nothing else escapes."""
+        import random
+
+        rng = random.Random(615)
+        base = self.MIME.encode()
+        text, notes = X.rewrite_mime_xml(base)
+        self.assertNotIn("magic", text)
+        self.assertIn(f'weight="{X.MIME_GLOB_WEIGHT}"', text)
+        self.assertEqual(notes, ["removed 1 <glob-deleteall>", "removed 1 <magic>"])
+        for i in range(self.ROUNDS // 3):
+            data = _mutate(rng, base, rng.randint(1, 3))
+            with self.subTest(i=i, data=data):
+                self.check_mime(data)
+
+    def test_metainfo_reader(self):
+        import random
+
+        rng = random.Random(615)
+        bases = [self.METAINFO.encode(), self.COMPONENTS.encode()]
+        cands, launchables = A.parse_metainfo(io.BytesIO(bases[0]))
+        self.assertEqual(
+            cands,
+            [
+                ("metainfo", "org.example.App"),
+                ("launchable", "org.example.App"),
+                ("launchable", "org.example.Other"),
+                ("provides", "org.example.Old"),
+                ("replaces", "org.example.Older"),
+            ],
+        )
+        self.assertEqual(launchables, ["org.example.App.desktop", "org.example.Other.desktop"])
+        for i in range(self.ROUNDS // 3):
+            data = _mutate(rng, rng.choice(bases), rng.randint(1, 3))
+            with self.subTest(i=i, data=data):
+                self.check_metainfo(data)
+
+
+class FileChooserPortalDetection(unittest.TestCase):
+    """ExecScanner.file_chooser_portal (strictness = "narrowed",
+    docs/security-tradeoffs.md 4.14): the same search as wayland_window,
+    with the FileChooser portal's interface name as the marker."""
+
+    setUp = WaylandClientDetection.setUp
+    tearDown = WaylandClientDetection.tearDown
+    put = WaylandClientDetection.put
+
+    MARK = b"\0org.freedesktop.portal.FileChooser\0"
+
+    def fc(self, *progs, s=None):
+        return (s or D.ExecScanner(store=self.store)).file_chooser_portal(list(progs))
+
+    def test_marker_in_program(self):
+        prog = self.put("a-app/bin/app", _elf64(rodata=self.MARK))
+        self.assertEqual(self.fc(prog), ([prog], True))
+        prog = self.put("b-app/bin/app", _elf64(other=self.MARK))
+        self.assertEqual(self.fc(prog), (None, True))
+        # another portal's name is not the marker
+        prog = self.put("c-app/bin/app", _elf64(rodata=b"\0org.freedesktop.portal.OpenURI\0"))
+        self.assertEqual(self.fc(prog), (None, True))
+
+    def test_plugin_on_plugin_path(self):
+        """Qt's portal platform theme: a plugin under lib/ of another
+        package that the app's wrapper names (QT_PLUGIN_PATH)."""
+        h = "a" * 16 + "b" * 16  # a store hash
+        plug = self.put(
+            h + "-qtbase/lib/qt/plugins/platformthemes/libqxdgdesktopportal.so",
+            _elf64(rodata=self.MARK),
+            0o644,
+        )
+        plugdir = self.store + h + "-qtbase/lib/qt/plugins"
+        prog = self.put(h[::-1] + "-app/bin/.app-wrapped", _elf64(rodata=b"\0"))
+        script = self.put(
+            h[::-1] + "-app/bin/app",
+            f"#!/bin/sh\nexport QT_PLUGIN_PATH={plugdir}\nexec {prog}\n".encode(),
+        )
+        self.assertEqual(self.fc(script), ([script, plug], True))
+        # without it on the path: no signal
+        script = self.put(h[::-1] + "-app/bin/app", f"#!/bin/sh\nexec {prog}\n".encode())
+        self.assertEqual(self.fc(script), (None, True))
+
+    def test_markers_cached_apart(self):
+        """One scanner, both searches: the Wayland result does not answer
+        the portal one, nor the other way round."""
+        s = D.ExecScanner(store=self.store)
+        prog = self.put("a-app/bin/app", _elf64(rodata=b"\0xdg_wm_base\0"))
+        self.assertEqual(s.wayland_window([prog]), ([prog], True))
+        self.assertEqual(self.fc(prog, s=s), (None, True))
+        prog = self.put("b-app/bin/app", _elf64(rodata=self.MARK))
+        self.assertEqual(self.fc(prog, s=s), ([prog], True))
+        self.assertEqual(s.wayland_window([prog]), (None, True))
 
 
 if __name__ == "__main__":
