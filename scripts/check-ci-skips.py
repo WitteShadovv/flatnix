@@ -7,12 +7,14 @@
 # (CONTRIBUTING.md, "Tests"); a skip that starts happening on the runner
 # for good (no user namespaces, no store path) would otherwise hide the
 # test for good. The allow-list (scripts/ci-allowed-skips) names one test
-# per line, `<test>  # <why it skips under CI>`; `#` starts a comment.
+# per line, `<test>  # <why it skips under CI>`; `#` starts a comment. A
+# test that skips on some runners and not on others (it depends on the
+# runner's mounts, say) is `?<test>`: it may skip, and need not.
 #
 # Flagged:
 #   - a SKIPPED line for a test the allow-list does not name;
-#   - an allow-list entry that did not skip: the test runs now, and the
-#     entry would hide it if it started skipping again;
+#   - an allow-list entry without `?` that did not skip: the test runs
+#     now, and the entry would hide it if it started skipping again;
 #   - a log without a libtest summary (`test result:`): the output of the
 #     tests was not captured.
 #
@@ -27,21 +29,23 @@ LIBTEST_SUMMARY = re.compile(r"\btest result: ")
 
 
 def allowed(text):
-    """The test names of an allow-list."""
-    out = set()
+    """(the tests that must skip, the tests that may skip) of an allow-list."""
+    must, may = set(), set()
     for line in text.splitlines():
         name = line.split("#", 1)[0].strip()
-        if name:
-            out.add(name)
-    return out
+        if name.startswith("?"):
+            may.add(name[1:])
+        elif name:
+            must.add(name)
+    return must, may
 
 
 def findings(allow_text, log_text):
     """The problems, one message each."""
-    allow = allowed(allow_text)
+    must, may = allowed(allow_text)
     skipped = set(SKIPPED.findall(log_text))
-    out = [f"{t}: skipped, and not in the allow-list" for t in sorted(skipped - allow)]
-    out += [f"{t}: in the allow-list, but did not skip" for t in sorted(allow - skipped)]
+    out = [f"{t}: skipped, and not in the allow-list" for t in sorted(skipped - must - may)]
+    out += [f"{t}: in the allow-list, but did not skip" for t in sorted(must - skipped)]
     if not LIBTEST_SUMMARY.search(log_text):
         out.append("no libtest summary (`test result:`) in the log")
     return out
@@ -62,6 +66,10 @@ def self_test():
         (allow, "SKIPPED a::b: x\n", 1),
         ("", ok + "SKIPPED a::b: x\n", 1),
         ("", ok, 0),
+        # `?`: may skip, need not
+        ("?a::b  # runner-dependent\n", ok + "SKIPPED a::b: x\n", 0),
+        ("?a::b\n", ok, 0),
+        ("?a::b\n", ok + "SKIPPED c::d: x\n", 1),
         # a test name that only mentions SKIPPED is no skip
         ("", ok + "test doctor::tests::SKIPPED_lines ... ok\n", 0),
     ]
