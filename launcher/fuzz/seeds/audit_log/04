@@ -1,0 +1,4 @@
+C1: -> org.gnome.Shell.Extensions call x.Y at /
+*HIDDEN*
+C1: -> :1.2 call a.B at /
+*HIDDEN*

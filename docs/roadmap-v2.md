@@ -621,6 +621,34 @@ engine.
 
 ### 6.2 Learning and audit mode (`FLATNIX_AUDIT=1`)
 
+- **Status.** A first version, for D-Bus only, is built.
+  `FLATNIX_AUDIT=1 <app>` passes `--log` to the session bus proxy, which
+  writes into a pipe that the launcher reads while the sandbox runs
+  (`launcher/src/run/audit.rs`). At exit the launcher prints on stderr the
+  `--talk-name` and `--own-name` lines that would have allowed what the
+  proxy refused, as a snippet for `apps.<name>.permissions`. Host-escape
+  names, portal names and portal backends are named with the reason and
+  never offered as a line; calls refused by a visible name's call rules
+  are listed without a line; the output says that it covers only what the
+  run did. The supervisor is part of the launcher, and the output is only
+  printed: no override or audit file is written. Lines and entries are
+  bounded, names are validated, and the parser has a fuzz target
+  (`audit_log`). Tests: `run::audit` unit tests, two launcher CLI tests
+  (the app's bwrap arguments are unchanged, only the session proxy gains
+  `--log`) and `vm-audit`, whose printed lines, applied to a second app,
+  let the same run pass. Documented in
+  [troubleshooting.md](troubleshooting.md#audit-mode) and in section 9 of
+  the trade-offs.
+
+  What remains of the design below: the system and accessibility buses
+  (the proxy writes one log for every bus without naming the bus, so this
+  needs one proxy per bus in audit mode, or a bus tag in xdg-dbus-proxy's
+  log); the file recorder (the seccomp user-notification supervisor, with
+  the listener passed from an in-sandbox helper or a bwrap change); the
+  network recorder; narrowing suggestions for broad grants; a mode-0600
+  record under `$XDG_STATE_HOME/flatnix/audit/<appId>/`; a
+  `flatnix audit <app>` command.
+
 - **Problem.** When an app misbehaves, finding the missing permission
   means reading `FLATNIX_LOG_DBUS` output and guessing at files. The
   reverse question, which part of a broad grant an app actually uses, has
@@ -767,6 +795,49 @@ engine.
 
 ### 6.4 Per-app network control
 
+**Status: first version built** (`apps.<name>.network`;
+[configuration.md, "Network control"](configuration.md#network-control),
+[security-tradeoffs.md 6.5](security-tradeoffs/06-host-exposure.md#65-network-control-a-private-namespace-through-pasta)).
+What exists:
+
+- `network = "no-loopback"`: with the network, a private namespace that
+  `pasta` connects (decision: `pasta`, from nixpkgs), always with
+  `--map-host-loopback none` and `-t none -u none -T none -U none`, which
+  a unit test checks as an invariant. DNS to two link-local and
+  unique-local addresses is forwarded to the host's first resolver, also
+  on the host's loopback.
+- `network = "no-lan"`: in addition, policy-routing rules (not nftables)
+  that refuse private, shared-address, link-local, unique-local and
+  multicast destinations with `EACCES`, written by a helper in the
+  namespace's owning user namespace before the app starts. Policy
+  routing needs no nftables module in the namespace and no extra tool.
+  Both modes also refuse the host's own addresses at launch (pasta would
+  deliver them over the host's loopback, past its inbound firewall).
+- bwrap waits on `--block-fd` until pasta and the rules are in place; a
+  failure, or a launcher that dies during the set-up, kills the sandbox
+  before the app runs.
+- Spawn sub-sandboxes of such an app get no network (they cannot join its
+  namespace); relaunches get their own namespace. Landlock is decided for
+  the private namespace as for an app without the host network (the
+  abstract-socket scope applies), and the TCP X display warning is not
+  given (a TCP X server on all addresses is out of reach through the
+  host's addresses known at launch, not through ones added later).
+- Tests: unit tests (pasta's arguments, the rule messages, the rules in a
+  real namespace, the option in the profile and the builder),
+  `eval-option-plumbing`, and `vm-network` (two VMs: the host's loopback
+  listener and abstract socket refused, LAN reachable or `EACCES`, an
+  internet-like address and DNS through a loopback resolver, no inbound
+  port, no pasta left after the app).
+
+What remains of the design below: `"none"` as a value (today
+`--unshare=network` in `permissions`), name allowlists with a resolver
+and nftables sets, `dnsLog`, `forward` for loopback login callbacks,
+`lan = "only"`, routing through a SOCKS proxy, Tor or WireGuard, and the
+same base for the CLI sandboxes' `network = "isolated"`. Tor and VPN
+routing would come as a documented recipe first. The original design
+follows.
+
+
 - **Problem.** An app has the host's network or none, as under Flatpak.
   With the network it shares the host's network namespace: it reaches
   services on the host's loopback, the LAN, and every abstract Unix
@@ -825,6 +896,35 @@ engine.
 
 ### 6.5 Sandboxing imperative runs (`flatnix run`)
 
+- **Status.** Built, behind `security.flatnix.imperativeRun.enable`
+  (default `false`):
+  `flatnix run [--app-id ID] [--print-wrapper] <installable> [-- args]`
+  ([configuration.md](configuration.md#running-a-package-imperatively),
+  [trade-off 5.7](security-tradeoffs/05-what-stays-unsandboxed.md#57-flatnix-run-sandboxes-the-program-not-the-evaluation)).
+  The modules install `/etc/flatnix/wrap.nix` (standalone Home Manager:
+  `$XDG_DATA_HOME/flatnix/wrap.nix`), which applies
+  `lib/imperative-run.nix` to the configuration's store paths (including
+  the sandbox's tools) and global settings, and name its store path in the
+  command's configuration. The command evaluates the flake output and
+  applies the file to it in pure mode as `nix run` does
+  (values as JSON data in a fixed expression; no `--impure`, so the flake's code reads no
+  environment variables and no file by its absolute path, and nixpkgs
+  overlays in the home directory do not reach the builder; a flake input
+  can still name the user's files, as with `nix run`), builds the wrapper of
+  `lib.wrapImperative` and runs the program only if the wrapper sandboxes
+  it. Runs get the strict profile
+  and the app ID `org.flatnix.run.<pname>` (no Flathub match, alias or own
+  ID from the package, no `apps` entries, every program wrapped);
+  `--app-id` is an override with the Flathub entry's permissions. Tests:
+  `vm-flatnix-run`, `eval-imperative-run`, `ImperativeRun` in
+  `lib/tests/test_mkprofile.py`, `launcher/tests/flatnix_run_cli.rs`.
+  Decisions taken: Flathub matching only with an explicit `--app-id`; no
+  shell integration (the configuration guide shows an optional alias and
+  its bypass); the `wrap` helper of `TODO.md` stays a separate item.
+  What remains: `nix shell` and `nix-shell -p`, flake `apps` outputs,
+  raw store paths and Nix files as installables, `apps.<name>` entries
+  for a run named with `--app-id`, a GC root for the wrapper, and the
+  `programs.flatnix.shellShim` below if the alias proves too weak.
 - **Problem.** `nix run`, `nix shell` and `nix profile install` bypass
   flatnix ([5.5](security-tradeoffs/05-what-stays-unsandboxed.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)).
   Trying an app means running it unsandboxed.
@@ -834,7 +934,7 @@ engine.
   file (for example `/etc/flatnix/wrap.nix`) that holds the system's
   `wrapPackage` with its settings, so the command does not need to know
   the configuration; it calls
-  `nix build --impure --expr` with that function and the installable. An
+  `nix build` with that function and the installable. An
   optional shell integration (`programs.flatnix.shellShim`) defines
   `nix run`, `nix shell` and `nix-shell -p` wrappers for interactive shells
   that route a package with GUI signals (a desktop entry, the same signals
@@ -845,8 +945,9 @@ engine.
   profile with a synthesised ID by default; it uses a Flathub entry only
   when the user names it with `--app-id`.
 - **Default.** The command is installed with `security.flatnix.enable`;
-  the shell integration is off; runs get the strict profile unless
-  `--app-id` names a Flathub entry.
+  `flatnix run` is off until `imperativeRun.enable` is set; the shell
+  integration is off; runs get the strict
+  profile unless `--app-id` names a Flathub entry.
 - **Security trade-offs.** Evaluating a flake runs its Nix code, as
   `nix run` does, and flatnix does not sandbox evaluation. The shell
   integration is a convenience, not a boundary: `command nix run`,
@@ -915,7 +1016,7 @@ engine.
   in normal form only, counts each printed value against its output cap,
   and stops at a fixed work budget (a count of operations, not a time
   limit). A hostile database or profile can still delay the launch and
-  use a lot of memory for a moment; trade-off 4.15 lists what the limits
+  use a lot of memory for a moment; trade-off 4.16 lists what the limits
   do not bound. As in Flatpak, defaults and locks come from the app ID's own
   path and `paths`, not from the `migrate-path`. The tests listed above exist: unit tests against a
   database `dconf compile` wrote, the fuzz targets `gvdb` and
@@ -923,7 +1024,7 @@ engine.
   remains: the decision to turn it on by default, and Spawn
   sub-sandboxes (`flatpak-spawn --sandbox`), which do not get the files
   yet. The entry is
-  [trade-off 4.15](security-tradeoffs/04-identity-permissions-and-data.md#415-dconf-defaults-locks-and-migrate-path).
+  [trade-off 4.16](security-tradeoffs/04-identity-permissions-and-data.md#416-dconf-defaults-locks-and-migrate-path).
 
 ### 6.7 Steam and other FHS apps out of the box
 
@@ -1080,6 +1181,26 @@ engine.
 
 ### 6.11 Permissions viewer that writes Nix
 
+- **Built (command line).** `flatnix permissions <appId>` lists an app's
+  effective permissions as finish-args, each with the layer it comes
+  from (Flathub entry, strict or empty base, curated overrides, generated
+  layers such as the X11 policy, `apps.<name>` entries, an override file
+  read at launch), and the grants an override file takes away at launch.
+  `--nix` prints the `apps.<name>.permissions` list: the current entries
+  and, commented out, the finish-arg that revokes each other grant. It
+  only prints. The sources come from `match.layerGrants`, which the
+  builder writes into each profile only with
+  `security.flatnix.permissionOrigins = true` (off by default; without
+  it, only apps with a single layer have a known source). See
+  [configuration.md](configuration.md#where-a-permission-comes-from) and
+  [security-tradeoffs.md 4.15](security-tradeoffs/04-identity-permissions-and-data.md#415-the-permissions-viewer-prints-nix-it-changes-nothing).
+- **Remaining.** The interactive terminal UI over every app of the
+  indexes and a GUI (design only); writing runtime override files
+  (not built: it would have to refuse host-escape grants and run outside
+  every sandbox); sources for CLI sandboxes (their builder does not
+  record layers yet); a VM test that applies a printed snippet,
+  rebuilds and compares `--show-permissions` before and after (the unit
+  test `snippet_applies` checks this on the merged context).
 - **Problem.** Flatseal cannot list flatnix apps, and its grants are
   ignored ([Interoperating with Flatpak tooling](#interoperating-with-flatpak-tooling)).
   Reading `--show-permissions` output is not a substitute for a view of

@@ -62,13 +62,14 @@ vim-9.2.1252                             not-wrapped  builtin-exclude
 systemd-262.2                            passthrough  system-component:share/polkit-1/actions
 ```
 
-`flatnix-run --show-permissions` prints what an app actually gets, in
-Flatpak's format. GNOME Calculator gets a window, the GPU and the network, but
-no host files and no bus names (the `[X-DConf]` entry is applied only with
-`dconf.enable`, see [Known gaps](#known-gaps)):
+`flatnix info <appId> --show-permissions` prints what an app actually gets,
+in Flatpak's format (`flatnix list` shows the app IDs). GNOME Calculator
+gets a window, the GPU and the network, but no host files and no bus names
+(the `[X-DConf]` entry is applied only with `dconf.enable`, see
+[Known gaps](#known-gaps)):
 
 ```console
-$ flatnix-run --show-permissions org.gnome.Calculator
+$ flatnix info org.gnome.Calculator --show-permissions
 [Context]
 shared=ipc;network;
 sockets=fallback-x11;wayland;
@@ -392,7 +393,10 @@ configuration.
   report lists each one with its evidence.
 - Apps installed or started imperatively: `nix profile install`,
   `nix-env -i`, `nix run`, `nix shell`. `flatnix check` lists the copies
-  that shadow a sandboxed app or cli tool for your user.
+  that shadow a sandboxed app or cli tool for your user. With
+  `imperativeRun.enable`, `flatnix run` runs a flake's package sandboxed
+  instead of `nix run`
+  ([Running a package imperatively](docs/configuration.md#running-a-package-imperatively)).
 - Programs started by their raw store path, such as
   `ExecStart=${pkgs.foo}/bin/foo` or a compositor key binding
   `exec ${pkgs.foo}/bin/foo`. flatnix warns about the ones it can see.
@@ -455,7 +459,7 @@ Flathub apps in a VM ([latest results](docs/app-matrix-results.md)).
 - dconf defaults, locks and `migrate-path` (`[X-DConf]`) are applied only
   with `dconf.enable = true` (off by default): without it, apps that rely
   on `migrate-path` do not take over their settings
-  ([trade-off 4.15](docs/security-tradeoffs/04-identity-permissions-and-data.md#415-dconf-defaults-locks-and-migrate-path)).
+  ([trade-off 4.16](docs/security-tradeoffs/04-identity-permissions-and-data.md#416-dconf-defaults-locks-and-migrate-path)).
 - Imperative installs (`nix profile install`, `nix-env -i`) cannot be
   seen at evaluation time. Their desktop entries, D-Bus services and
   programs come first and shadow the sandboxed ones; `flatnix check` lists

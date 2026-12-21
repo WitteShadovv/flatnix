@@ -1995,7 +1995,7 @@ class EnvAndPaths(unittest.TestCase):
             P([], "yes").dynamic_launcher(g)
 
     def test_dconf_opt_in(self):
-        # security-tradeoffs.md 4.15: off unless
+        # security-tradeoffs.md 4.16: off unless
         # security.flatnix.dconf.enable sets it
         from flatnix_mkprofile.wrap import BuildError, Plan
 
@@ -2129,6 +2129,38 @@ class EnvAndPaths(unittest.TestCase):
         ):
             with self.assertRaises(BuildError, msg=repr(bad)):
                 P([("a", {"limits": bad})]).limits(g)
+
+    def test_network_option(self):
+        # docs/configuration.md, "Network control": opt-in only, no global
+        # option; the last entry that sets it wins (app ID, then package
+        # name); bad values are refused
+        from types import SimpleNamespace
+
+        from flatnix_mkprofile.wrap import NETWORK_MODES, BuildError, Plan
+
+        class P(Plan):
+            def __init__(self, entries):
+                self.entries = entries
+                self.spec = {"profileDefaults": {"options": {}}}
+
+            def override_entries(self, g):
+                return self.entries
+
+        g = SimpleNamespace(app_id="org.x.A")
+        self.assertEqual(NETWORK_MODES[0], "host")
+        self.assertEqual(P([]).network(g), "host")
+        self.assertEqual(P([("a", {"network": None})]).network(g), "host")
+        for m in NETWORK_MODES:
+            self.assertEqual(P([("org.x.A", {"network": m})]).network(g), m)
+        self.assertEqual(
+            P([("org.x.A", {"network": "no-lan"}), ("a", {"network": "host"})]).network(g), "host"
+        )
+        self.assertEqual(
+            P([("org.x.A", {"network": "no-lan"}), ("a", {"network": None})]).network(g), "no-lan"
+        )
+        for bad in ("private", "none", "", True):
+            with self.assertRaises(BuildError, msg=repr(bad)):
+                P([("a", {"network": bad})]).network(g)
 
     def test_report_io_uring(self):
         from flatnix_mkprofile.cli import GROUP_KEYS, _row_lines
@@ -4167,6 +4199,94 @@ class DisplayPolicyLayer(unittest.TestCase):
             self.assertTrue(lines[0].startswith("CHECK: X11 withheld, but landlock = off"), mode)
 
 
+class PermissionOrigins(unittest.TestCase):
+    """build_permissions records what each layer itself set (g.layer_grants),
+    which the profile carries as match.layerGrants only with
+    permissionOrigins (`flatnix permissions`, docs/configuration.md)."""
+
+    class DB:
+        arch = "x86_64"
+
+        def entry(self, app_id):
+            return {
+                "context": {"filesystems": ["home", "xdg-download"], "sockets": ["wayland", "x11"]}
+            }
+
+    def build(self, overrides=None, matched=True):
+        p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
+        p.db = self.DB()
+        p.nix_overrides = {"org.example.Fake": ["--env=FAKE_PORTAL=1"]}
+        g.res = {"matched": matched, "method": "metainfo", "eolRebasedFrom": None}
+        _source, layers, perms, _env, _ctx = p.build_permissions(g)
+        return g, layers, perms
+
+    def test_layers_in_order(self):
+        user = ["--nofilesystem=home", "--filesystem=xdg-pictures:ro"]
+        g, layers, perms = self.build({"fake": {"permissions": user, "environment": {"FOO": "1"}}})
+        names = [r["layer"] for r in g.layer_grants]
+        self.assertEqual(
+            names,
+            [
+                "flathub:org.example.Fake",
+                "nix-overrides:org.example.Fake",
+                "module:apps.fake",
+                "policy:x11=wayland-preferred",
+            ],
+        )
+        # every applied layer that sets something is recorded
+        self.assertEqual([n for n in layers if n in names], names)
+        flathub, nixov, mine, x11 = g.layer_grants
+        self.assertEqual(flathub["permissions"]["context"]["filesystems"], ["home", "xdg-download"])
+        self.assertEqual(sorted(flathub["permissions"]["context"]["sockets"]), ["wayland", "x11"])
+        self.assertEqual(nixov["permissions"]["environment"], {"FAKE_PORTAL": "1"})
+        self.assertNotIn("args", flathub)
+        # the user's entry as written, and what it set
+        self.assertEqual(mine["args"], user)
+        self.assertEqual(mine["option"], "apps.fake.permissions")
+        self.assertEqual(
+            mine["permissions"]["context"]["filesystems"], ["!home", "xdg-pictures:ro"]
+        )
+        self.assertEqual(mine["permissions"]["environment"], {"FOO": "1"})
+        # the X11 policy: only what it added, not the wayland it kept
+        self.assertEqual(x11["permissions"]["context"]["sockets"], ["fallback-x11"])
+        # the effective profile is unchanged by the recording
+        self.assertEqual(sorted(perms["context"]["sockets"]), ["fallback-x11", "wayland"])
+
+    def test_app_id_key_option_is_a_nix_path(self):
+        # an entry keyed by app ID: the recorded option quotes the key, so
+        # `flatnix permissions --nix` prints a path that evaluates
+        user = ["--nofilesystem=home"]
+        p, g = DisplayPolicyLayer.plan(self, overrides={"org.example.Fake": {"permissions": user}})
+        p.spec["origin"] = {"apps": "security.flatnix.apps"}
+        p.db = self.DB()
+        g.res = {"matched": True, "method": "metainfo", "eolRebasedFrom": None}
+        p.build_permissions(g)
+        mine = [r for r in g.layer_grants if r["layer"] == "module:apps.org.example.Fake"]
+        self.assertEqual(len(mine), 1, g.layer_grants)
+        self.assertEqual(mine[0]["option"], 'security.flatnix.apps."org.example.Fake".permissions')
+
+    def test_strict_base(self):
+        g, _layers, _perms = self.build(matched=False)
+        self.assertEqual(g.layer_grants[0]["layer"], "strict")
+        self.assertEqual(
+            g.layer_grants[0]["permissions"],
+            C.strict_context().profile_permissions(),
+        )
+
+    def test_records_fit_the_profile_schema(self):
+        # a closed object, as the launcher's deny_unknown_fields
+        with open(SCHEMA) as f:
+            schema = json.load(f)
+        item = schema["$defs"]["match"]["properties"]["layerGrants"]["items"]
+        self.assertIs(item.get("additionalProperties"), False)
+        perm_keys = set(schema["$defs"]["permissions"]["required"])
+        g, _layers, _perms = self.build({"fake": {"permissions": ["--share=network"]}})
+        for r in g.layer_grants:
+            self.assertLessEqual(set(r), set(item["properties"]), r["layer"])
+            self.assertLessEqual(set(item["required"]), set(r), r["layer"])
+            self.assertEqual(set(r["permissions"]), perm_keys, r["layer"])
+
+
 class UserHomeGrants(unittest.TestCase):
     """build_permissions: the writable home grants that apps.<name> entries
     add are listed (userHomeGrants) and the report marks them CHECK
@@ -4220,7 +4340,7 @@ class UserHomeGrants(unittest.TestCase):
                 "fake": {"permissions": ["--filesystem=~/a:ro"]},
             }
         )
-        self.assertEqual(got, [{"grant": "~/b", "option": "apps.org.example.Fake.permissions"}])
+        self.assertEqual(got, [{"grant": "~/b", "option": 'apps."org.example.Fake".permissions'}])
 
     def test_extra_binds(self):
         binds = [
@@ -4708,6 +4828,24 @@ class Narrowing(unittest.TestCase):
         _source, layers, perms, _env, _ctx = p.build_permissions(g)
         self.searched = p.searched
         return g, layers, sorted(perms["context"].get("filesystems") or [])
+
+    def test_layer_recorded_for_permission_origins(self):
+        """The narrowing layer is recorded in g.layer_grants like every other
+        layer, so `flatnix permissions` attributes the revoked grant and
+        its replacements to it rather than to a build-time adjustment."""
+        g, layers, _fs = self.build("narrowed", filesystems=["home"])
+        names = [r["layer"] for r in g.layer_grants]
+        self.assertIn(self.N.LAYER, layers)
+        self.assertEqual([n for n in layers if n in names], names)
+        self.assertIn(self.N.LAYER, names)
+        rec = next(r for r in g.layer_grants if r["layer"] == self.N.LAYER)
+        self.assertEqual(
+            sorted(rec["permissions"]["context"]["filesystems"]),
+            ["!home", "xdg-documents", "xdg-download"],
+        )
+        # off: no narrowing layer recorded
+        g, _layers, _fs = self.build(None, filesystems=["home"])
+        self.assertNotIn(self.N.LAYER, [r["layer"] for r in g.layer_grants])
 
     # -- the table -------------------------------------------------------
 
@@ -9124,6 +9262,10 @@ class OtherBubblewrap(unittest.TestCase):
         # (the nsnomount seccomp variant): not a way to run it
         self.assertNotIn("allowUserNamespaces", text)
         self.assertNotIn("the other tool's policy applies", text)
+        # a package name that is not a bare Nix identifier is quoted
+        row["pname"] = g["pname"] = "other+1.0"
+        text = "\n".join(_row_lines(row))
+        self.assertIn('apps."other+1.0".enable = false', text)
 
 
 def report_entries(text):
@@ -9238,8 +9380,17 @@ class OptionNames(unittest.TestCase):
         self.assertEqual(p.option_name("fake"), "flatnix.lib.wrapPackage arguments")
         # another key: the function's `overrides`
         self.assertEqual(
-            p.option_name("org.example.Fake", "spawn"), "overrides.org.example.Fake.spawn"
+            p.option_name("org.example.Fake", "spawn"), 'overrides."org.example.Fake".spawn'
         )
+        # a key that is not a bare Nix identifier is quoted (and escaped),
+        # so the name is an attribute path Nix reads back as written
+        p, _g = self.plan({"apps": "security.flatnix.apps"}, {})
+        self.assertEqual(
+            p.option_name("org.example.Fake", "permissions"),
+            'security.flatnix.apps."org.example.Fake".permissions',
+        )
+        self.assertEqual(p.option_name("in"), 'security.flatnix.apps."in"')
+        self.assertEqual(p.option_name('a"b${c}\\d'), 'security.flatnix.apps."a\\"b\\${c}\\\\d"')
         p, _g = self.plan({"apps": "overrides", "direct": direct | {"alsoOverride": True}}, {})
         self.assertEqual(
             p.option_name("fake", "permissions"),
@@ -9476,6 +9627,98 @@ class ReportText(unittest.TestCase):
         look = text.split("=== Need a look ===", 1)[1].split("=== Sandboxed ===", 1)[0]
         self.assertIn("systemd-1", look)
         self.assertIn("broken-1.0                               error        cannot tell", look)
+
+
+class ImperativeRun(unittest.TestCase):
+    """docs/security-tradeoffs/05-what-stays-unsandboxed.md 5.7: `flatnix run`
+    (spec imperativeRun) takes no identity from the package's own files,
+    which an arbitrary flake controls: not a corroborated Flathub ID, not
+    its own reverse-DNS ID; the app ID is org.flatnix.run.<pname>, which no
+    installed package's synthesized ID can equal or lie above. An explicit
+    appId (`--app-id`) is an override, as apps.<name>.appId."""
+
+    LAUNCHER = "/nix/store/" + "f" * 32 + "-flatnix-run-1.0/bin/flatnix-run"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = os.path.realpath(self._tmp.name) + "/store"
+        self._old_store = W.STORE
+        W.STORE = self.store
+
+    def tearDown(self):
+        W.STORE = self._old_store
+        self._tmp.cleanup()
+
+    def pkg(self, desktop_id, prog="good"):
+        r = self.store + "/" + "a" * 32 + "-good-1.0"
+        for rel, text, mode in (
+            ("bin/" + prog, "#!/bin/sh\n", 0o755),
+            (
+                f"share/applications/{desktop_id}.desktop",
+                f"[Desktop Entry]\nType=Application\nName=Good\nExec={prog} %f\n",
+                0o644,
+            ),
+        ):
+            p = os.path.join(r, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.chmod(p, mode)
+        return r
+
+    def classify(self, root, imperative, app_id=None):
+        from flatnix_mkprofile.cli import classify_spec
+
+        spec = {
+            "package": {
+                "name": W.store_name(root),
+                "pname": "good",
+                "homepage": "https://good.example.org/",
+                "outputs": {"out": root},
+            },
+            "launcher": self.LAUNCHER,
+            "db": {
+                "permissions": os.path.join(FIXDB, "flathub-permissions.json"),
+                "desktopIndex": os.path.join(FIXDB, "desktop-id-index.json"),
+            },
+            "data": {},
+            "force": imperative,
+            "profileDefaults": {},
+        }
+        if imperative:
+            spec["imperativeRun"] = True
+        if app_id:
+            spec["appIdOverride"] = app_id
+            spec["overrides"] = {"good": {"appId": app_id}}
+        with contextlib.redirect_stderr(io.StringIO()):
+            m = classify_spec(spec)
+        self.assertEqual(m["decision"], "wrapped", m)
+        return [(g["appId"], g["method"]) for g in m["groups"] if not g.get("passthrough")]
+
+    def test_ids(self):
+        self.assertEqual(A.sanitize_pname("run"), "org.flatnix._run")
+        self.assertEqual(A.sanitize_pname("cli"), "org.flatnix._cli")
+        self.assertEqual(A.imperative_run_id("good"), "org.flatnix.run.good")
+        self.assertEqual(A.imperative_run_id("7zip+gui"), "org.flatnix.run._7zip_gui")
+        self.assertEqual(A.imperative_run_id(""), "org.flatnix.run.app")
+        self.assertEqual(A.imperative_run_id("run"), "org.flatnix.run.run")
+
+    def test_no_flathub_identity_from_the_package(self):
+        root = self.pkg("org.example.Good")
+        # the control: installed, the corroborated Flathub ID is adopted
+        self.assertEqual(self.classify(root, False), [("org.example.Good", "desktop-id")])
+        self.assertEqual(self.classify(root, True), [("org.flatnix.run.good", "synthesized")])
+
+    def test_no_own_id_from_the_package(self):
+        root = self.pkg("io.example.Mine")
+        self.assertEqual(self.classify(root, False), [("io.example.Mine", "own-id")])
+        self.assertEqual(self.classify(root, True), [("org.flatnix.run.good", "synthesized")])
+
+    def test_explicit_app_id(self):
+        root = self.pkg("io.example.Mine")
+        self.assertEqual(
+            self.classify(root, True, "org.example.Good"), [("org.example.Good", "override")]
+        )
 
 
 def _elf64_dynamic(needed=(), runpath=()):

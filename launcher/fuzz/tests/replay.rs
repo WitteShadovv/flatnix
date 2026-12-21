@@ -24,6 +24,7 @@ const TARGETS: &[(&str, bool)] = &[
     ("dbus_message", false),
     ("dbus_roundtrip", false),
     ("dbus_address", false),
+    ("audit_log", false),
     ("spawn_request", false),
     ("gvdb", false),
     ("x11", false),
@@ -60,6 +61,7 @@ fn run(target: &str, data: &[u8]) {
         "dbus_message" => f::dbus_message(data),
         "dbus_roundtrip" => typed(data).map_or((), f::dbus_roundtrip),
         "dbus_address" => f::dbus_address(data),
+        "audit_log" => f::audit_log(data),
         "spawn_request" => {
             if let Some((args, block)) = typed::<(Vec<Vec<u8>>, Vec<u8>)>(data) {
                 f::spawn_request(args, &block)

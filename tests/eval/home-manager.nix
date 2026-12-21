@@ -99,6 +99,10 @@ let
       "narrowed"
     ]
     [
+      [ "permissionOrigins" ]
+      true
+    ]
+    [
       [ "databaseMaxAgeDays" ]
       30
     ]

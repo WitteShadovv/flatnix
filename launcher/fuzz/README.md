@@ -73,6 +73,7 @@ is mutation-tested against GLib in `db/tests/test_units.py`.
 | `dbus_message` | `dbus::parse_message` (bytes from the bus) | no panic, bounded recursion; the body matches its signature |
 | `dbus_roundtrip` | `dbus::marshal_call`, then `parse_message` | typed values of every D-Bus type (nested, variants) read back |
 | `dbus_address` | `dbus::parse_address` | no panic; a fully %-escaped `unix:path=` gives its bytes back |
+| `audit_log` | audit mode's reader of the D-Bus proxy's log (`run::audit`: `Lines`, `Recorder`, `report`), in chunks of any size | no panic; lines and entries stay within their caps; every recorded name is a valid bus name; a withheld name (host-escape, portal) is never printed as a permission line; the report carries no control characters |
 | `spawn_request` | Spawn's `request::parse`, `envfd::parse_block`, `expose::parse_mountinfo` | no panic; the payload argv is kept verbatim |
 | `gvdb` | `gvdb::Gvdb` and `dconf::data_for_app` (a dconf database, any bytes) | no panic, within the reader's limits; every value read serialises back to itself |
 | `gvariant_glib` | `gvariant::Type::parse`, `from_data`, `print` (a type string, NUL, data), against libglib | the types GLib calls valid and definite; data reads exactly when GLib calls it normal form and serialises the value to the same bytes; printed as `g_variant_print(v, TRUE)`; the other byte order's encoding reads back |

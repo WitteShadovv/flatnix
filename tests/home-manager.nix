@@ -128,6 +128,32 @@ let
     ];
   };
 
+  # `flatnix run` under standalone Home Manager (security.flatnix.imperativeRun)
+  standaloneRun = home-manager.lib.homeManagerConfiguration {
+    inherit pkgs;
+    modules = [
+      self.homeManagerModules.default
+      hmUser
+      {
+        home.username = "alice";
+        home.homeDirectory = "/home/alice";
+        security.flatnix = {
+          enable = true;
+          imperativeRun.enable = true;
+        };
+      }
+    ];
+  };
+  # the command's configuration names store paths (the app index)
+  commandConfigOf =
+    c:
+    builtins.fromJSON (
+      builtins.unsafeDiscardStringContext
+        (lib.findFirst (
+          p: lib.hasPrefix "flatnix-command-" (p.name or "")
+        ) (throw "no flatnix command") c.home.packages).config
+    );
+
   # Home Manager's programs.firefox (home.packages gets its finalPackage)
   firefoxHm = home-manager.lib.homeManagerConfiguration {
     inherit pkgs;
@@ -333,7 +359,22 @@ in
         "cli sandboxes (security.flatnix.cli)"
       ]
     ) "eval-home-manager-standalone: home.flatnixReport has no cli section";
-    evalCheck "eval-home-manager-standalone" standalone.activationPackage.drvPath;
+    # `flatnix run`: off by default; on, the file in the data directory and
+    # its store path (not the user-writable link) in the command's
+    # configuration
+    assert lib.assertMsg (
+      !(cfg.xdg.dataFile ? "flatnix/wrap.nix") && !((commandConfigOf cfg) ? imperativeRun)
+    ) "eval-home-manager-standalone: flatnix run is set up by default";
+    assert lib.assertMsg (
+      standaloneRun.config.xdg.dataFile ? "flatnix/wrap.nix"
+      &&
+        (commandConfigOf standaloneRun.config).imperativeRun or null
+        == builtins.unsafeDiscardStringContext "${standaloneRun.config.xdg.dataFile."flatnix/wrap.nix".source
+        }"
+    ) "eval-home-manager-standalone: imperativeRun does not install the file or name its store path";
+    evalCheck "eval-home-manager-standalone" (
+      standalone.activationPackage.drvPath + standaloneRun.activationPackage.drvPath
+    );
 
   eval-home-manager-firefox =
     let

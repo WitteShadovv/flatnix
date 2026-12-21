@@ -1207,6 +1207,34 @@ let
             "Resource limits".
           '';
         };
+        network = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "host"
+              "no-loopback"
+              "no-lan"
+            ]
+          );
+          default = null;
+          example = "no-lan";
+          description = ''
+            Network control for an app that has the network
+            (`--share=network`). `null` or `"host"`: the host's network
+            namespace, as in Flatpak. `"no-loopback"`: a private network
+            namespace connected to the outside through `pasta` (passt):
+            the internet and the LAN, but not the host's loopback
+            (`127.0.0.1`, `::1`) nor its abstract Unix sockets, and no port
+            of the app is reachable from outside. `"no-lan"`: as
+            `"no-loopback"`, and no private, link-local, shared-address or
+            multicast destination either (`10/8`, `172.16/12`, `192.168/16`,
+            `100.64/10`, `169.254/16`, `fc00::/7`, `fe80::/10`, multicast).
+            DNS goes to the host's resolver. Off by default. LAN discovery
+            (mDNS, printers, casting) and login callbacks to `127.0.0.1`
+            break; Spawn sub-sandboxes of the app get no network. See
+            docs/configuration.md, "Network control", and
+            docs/security-tradeoffs.md 6.5.
+          '';
+        };
       };
     }
   );
@@ -1569,6 +1597,27 @@ in
         '';
       }
       // dflt [ "strictness" ] "flathub" null
+    );
+
+    permissionOrigins = mkOption (
+      {
+        type = types.bool;
+        description = ''
+          Record in each app's profile what every permission layer set: the
+          Flathub entry, flatnix's base and overrides, your
+          `apps.<name>` entries and the X11 policy. `flatnix permissions
+          <appId>` then shows where each of the app's permissions comes
+          from, and `flatnix permissions <appId> --nix` prints your
+          `apps.<name>.permissions` list with the line that revokes each
+          other grant. The record is informational: the launcher never
+          reads it and no permission changes. Turning it on or off rebuilds
+          every wrapper (the profiles change). Off (the default),
+          `flatnix permissions` still lists the permissions, without their
+          source when the app has more than one layer.
+          See docs/configuration.md, "Where a permission comes from".
+        '';
+      }
+      // dflt [ "permissionOrigins" ] false null
     );
 
     databaseMaxAgeDays = mkOption (
@@ -1937,6 +1986,32 @@ in
         '';
       }
       // dflt [ "runtimeOverrides" ] false null
+    );
+
+    imperativeRun.enable = mkOption (
+      {
+        type = types.bool;
+        description = ''
+          Enable `flatnix run <installable> [-- args]` (docs/configuration.md,
+          "Running a package imperatively"): build the flake output with
+          this configuration's builder and global settings and run it
+          sandboxed, where `nix run` would run it unsandboxed. The run gets
+          the strict profile and the app ID `org.flatnix.run.<pname>`; no
+          `apps.<name>` entry applies and no Flathub entry is taken from the
+          package's own files. `flatnix run --app-id <id>` names the app ID
+          (and with a Flathub entry, its permissions). Installs a small Nix
+          file (${
+            if isNixOS then
+              "`/etc/flatnix/wrap.nix`"
+            else
+              "`$XDG_DATA_HOME/flatnix/wrap.nix`, standalone only: inside NixOS the system's setting serves `flatnix run`"
+          }) that refers to the nixpkgs source this configuration is built
+          with, so the closure grows by that source. Evaluating the flake
+          runs its Nix code in pure mode, as `nix run` does
+          (docs/security-tradeoffs/05-what-stays-unsandboxed.md 5.7).
+        '';
+      }
+      // dflt [ "imperativeRun" "enable" ] false null
     );
 
     notifyBlocked = mkOption (

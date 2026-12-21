@@ -941,7 +941,7 @@ fn ephemeral_data_directory() {
     refused(&o, 125, "--ephemeral is for apps", "cli --ephemeral");
 }
 
-/// options.dconf (security-tradeoffs.md 4.15): off, no file under /etc/glib-2.0/settings; on, the defaults and
+/// options.dconf (security-tradeoffs.md 4.16): off, no file under /etc/glib-2.0/settings; on, the defaults and
 /// locks of the app's own path are bound there, and a dry run writes no
 /// keyfile into the app's data directory.
 #[test]
@@ -989,6 +989,162 @@ fn dconf_defaults_and_locks_only_when_enabled() {
     assert!(find(&a, &locks).is_some(), "{:?}", a);
     let kf = format!("{}/.var/app/{}/config/glib-2.0/settings/keyfile", e.home(), APP);
     assert!(!std::path::Path::new(&kf).exists(), "a dry run wrote {}", kf);
+}
+
+/// [+] Audit mode (`FLATNIX_AUDIT=1`, launcher/src/run/audit.rs) changes
+/// only the proxy's arguments: `--log` for the session bus, nothing in the
+/// app's bwrap arguments. A dry run shows both.
+#[test]
+fn audit_mode_adds_only_the_session_log_to_the_proxy() {
+    let Some(e) = Env::new("audit") else { return };
+    e.profile(|_| {});
+    let prof = e.p("profile.json");
+    let rt = ShortDir::new(&e.rt());
+    let bus = format!("unix:path={}/bus", rt.0.display());
+    let dry = |env: &[(&str, &str)]| {
+        let mut c = e.cmd(&["--profile", &prof, "--print-bwrap-args=json", "--with-proxy"]);
+        c.env("XDG_RUNTIME_DIR", &rt.0).env("DBUS_SESSION_BUS_ADDRESS", &bus);
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        let o = c.output().unwrap();
+        assert!(o.status.success(), "{:?}: {}", o.status, stderr(&o));
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        (v["bwrap"].clone(), v["proxy"].clone(), stderr(&o))
+    };
+    let (bw, px, _) = dry(&[]);
+    let (bw_a, px_a, err_a) = dry(&[("FLATNIX_AUDIT", "1")]);
+    assert_eq!(bw, bw_a, "audit mode changed the app's bwrap arguments");
+    let logs = |p: &Value| p.as_array().unwrap().iter().filter(|a| *a == "--log").count();
+    assert_eq!(logs(&px), 0, "{:?}", px);
+    assert_eq!(logs(&px_a), 1, "{:?}", px_a);
+    // the rest of the proxy's arguments are the same
+    let without = |p: &Value| -> Vec<Value> {
+        p.as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| *a != "--log")
+            .cloned()
+            .collect()
+    };
+    assert_eq!(without(&px), without(&px_a));
+    assert!(!err_a.contains("FLATNIX_AUDIT"), "{}", err_a);
+    // any value but 1 is off
+    let (_, px_0, _) = dry(&[("FLATNIX_AUDIT", "0")]);
+    assert_eq!(logs(&px_0), 0, "{:?}", px_0);
+    // the proxy writes one log for every bus: audit mode reads the session
+    // bus's, so another bus's log request is dropped with a warning
+    let (_, px_s, err_s) = dry(&[("FLATNIX_AUDIT", "1"), ("FLATNIX_LOG_DBUS", "session,system,a11y")]);
+    assert_eq!(logs(&px_s), 1, "{:?}", px_s);
+    assert!(err_s.contains("FLATNIX_LOG_DBUS=system/a11y ignored"), "{}", err_s);
+}
+
+/// [+] Without a filtered session bus there is nothing to audit; the launch
+/// says so and goes on unchanged.
+#[test]
+fn audit_mode_without_a_session_bus_proxy_says_so() {
+    let Some(e) = Env::new("audit-nobus") else { return };
+    e.profile(|v| {
+        v["permissions"]["context"]["sockets"] = json!(["session-bus"]);
+    });
+    let prof = e.p("profile.json");
+    let rt = ShortDir::new(&e.rt());
+    let o = e
+        .cmd(&["--profile", &prof, "--print-bwrap-args=json"])
+        .env("XDG_RUNTIME_DIR", &rt.0)
+        .env("FLATNIX_AUDIT", "1")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{:?}: {}", o.status, stderr(&o));
+    assert!(
+        stderr(&o).contains("FLATNIX_AUDIT: the app has no filtered session bus"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+/// [+] `options.network` (docs/configuration.md, "Network control"): with
+/// the network, a private namespace that bwrap holds (`--block-fd`) until
+/// pasta has connected it, and the synthesised resolv.conf; pasta's argv
+/// in the dry run's `network`. Without the network, or without the option,
+/// the launch is as before: no pasta, no extra bwrap options.
+#[test]
+fn network_option_private_namespace() {
+    let Some(e) = Env::new("network") else { return };
+    let pasta = e.s.b_exe.clone();
+    let run = |shared: Value, network: Option<&str>| -> Value {
+        let pasta = pasta.clone();
+        let network = network.map(str::to_string);
+        e.profile(move |v| {
+            v["permissions"]["context"]["shared"] = shared;
+            if let Some(n) = network {
+                v["options"]["network"] = json!(n);
+                v["tools"]["pasta"] = json!(pasta);
+            }
+        });
+        let o = e.dry(&[]);
+        assert!(o.status.success(), "{:?}: {}", o.status, stderr(&o));
+        serde_json::from_slice(&o.stdout).unwrap()
+    };
+    let strs = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .map(|a| a.iter().map(|x| x.as_str().unwrap().to_string()).collect())
+            .unwrap_or_default()
+    };
+    // the default: the host's namespace
+    let host = run(json!(["network"]), None);
+    let a = strs(&host["bwrap"]);
+    assert!(host["network"].is_null());
+    for opt in ["--unshare-net", "--block-fd", "--json-status-fd"] {
+        assert!(!a.contains(&opt.to_string()), "default: {}", opt);
+    }
+    for mode in ["no-loopback", "no-lan"] {
+        let d = run(json!(["network"]), Some(mode));
+        let a = strs(&d["bwrap"]);
+        assert!(a.contains(&"--unshare-net".to_string()), "{}", mode);
+        assert!(
+            find(&a, &["--block-fd", "{fd:net-block}"]).is_some(),
+            "{}: {:?}",
+            mode,
+            a
+        );
+        assert!(find(&a, &["--json-status-fd", "{fd:net-status}"]).is_some(), "{}", mode);
+        assert!(
+            find(&a, &["--ro-bind-data", "{fd:resolv-conf}", "/etc/resolv.conf"]).is_some(),
+            "{}: {:?}",
+            mode,
+            a
+        );
+        assert!(find(&a, &["--ro-bind", "/etc/resolv.conf", "/etc/resolv.conf"]).is_none());
+        let p = strs(&d["network"]);
+        assert_eq!(p.first(), Some(&pasta), "{}", mode);
+        assert!(
+            find(&p, &["--map-host-loopback", "none"]).is_some(),
+            "{}: {:?}",
+            mode,
+            p
+        );
+        for k in ["--tcp-ports", "--udp-ports", "--tcp-ns", "--udp-ns"] {
+            assert!(find(&p, &[k, "none"]).is_some(), "{}: {}", mode, k);
+        }
+        // the host's abstract sockets are not in the namespace: Landlock
+        // decides as for an app without the host network
+        let ll = &d["landlock"];
+        if !ll.is_null() {
+            assert!(
+                strs(&ll["scoped"]).contains(&"abstract-unix-socket".to_string()),
+                "{}: {}",
+                mode,
+                ll
+            );
+        }
+    }
+    // the option without the network: an empty namespace as before, no pasta
+    let d = run(json!([]), Some("no-lan"));
+    let a = strs(&d["bwrap"]);
+    assert!(d["network"].is_null());
+    assert!(a.contains(&"--unshare-net".to_string()));
+    assert!(!a.contains(&"--block-fd".to_string()));
 }
 
 /// Host theming in an ephemeral run mounts the host's toolkit configuration

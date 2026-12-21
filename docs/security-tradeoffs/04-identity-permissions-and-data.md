@@ -435,8 +435,8 @@ the fields of each entry.
   of the launch already gives is not named: `home` and `~/` paths under
   `host`, `~/` paths under `home`, each at the broader grant's mode. An
   `xdg-*` grant is named even then, because where it points is only known
-  at launch. `flatnix-run --show-permissions` lists them all after the
-  permissions, as keyfile comments under
+  at launch. `flatnix info <appId> --show-permissions` lists them all after
+  the permissions, as keyfile comments under
   `# Not applied: grants in Flatpak override files`, so that its output
   stays a keyfile.
 - **Who is affected.** Users with Flatpak override files. Users with
@@ -446,7 +446,7 @@ the fields of each entry.
   A grant that the warning names and that you did not make came from an
   app that can write the file; do not copy it into Nix.
 - **Recommended.** Check a restriction with
-  `flatnix-run --show-permissions <appId>`, and make grants in
+  `flatnix info <appId> --show-permissions`, and make grants in
   `apps.<name>.permissions`. To silence the warning for a grant you want
   in Flatpak only, make it app-specific in Flatseal rather than global.
   That helps only when the Flatpak app has a different app ID from the
@@ -495,7 +495,7 @@ the fields of each entry.
 - **Default.** Off. When it is on, the report starts with
   `NOTE: runtimeOverrides is on: ...`: the files can grant at launch,
   including grants flatnix never takes from Flathub, the report shows the
-  build-time permissions, and `flatnix-run --show-permissions <appId>`
+  build-time permissions, and `flatnix info <appId> --show-permissions`
   shows what a launch gets. Below the NOTE, a `CHECK` lists the wrapped
   apps whose read-write grants reach `$XDG_DATA_HOME/flatnix/overrides`
   (`home`, `host`, `host-root`, `~/.local`, `xdg-data`, `~/.local/share`,
@@ -521,7 +521,7 @@ the fields of each entry.
   `--nofilesystem=host-root` for an app with `host-root`, or a narrower
   grant), do not give CLI sandboxes read-write binds of these
   directories, and check an app's effective permissions with
-  `flatnix-run --show-permissions <appId>`.
+  `flatnix info <appId> --show-permissions`.
 - **Evidence.** [roadmap-v2.md §5](../roadmap-v2.md) ("Limit of the mask").
   Check: `vm-strict` ("runtime overrides: user files apply, bad ones abort",
   "runtime overrides: a home app cannot see or write the directory");
@@ -960,7 +960,69 @@ the fields of each entry.
   options reach it). No VM test opens a file through the portal under the
   option yet.
 
-## 4.15 dconf defaults, locks and `migrate-path`
+## 4.15 The permissions viewer prints Nix, it changes nothing
+
+- **What.** `flatnix permissions <appId>` lists an app's effective
+  permissions with the layer each one comes from, and `--nix` prints the
+  `apps.<name>.permissions` list that would change them: the user's
+  current entries and, commented out, the finish-arg that revokes each
+  other grant. Where each permission comes from is recorded at build time
+  in the profile (`match.layerGrants`) only with
+  `security.flatnix.permissionOrigins = true`.
+- **Why.** Flatseal cannot list flatnix apps, and the grants it writes are
+  ignored ([4.6](#46-flatpak-override-files-restrictions-only-fail-closed)).
+  The keyfile that `flatnix info --show-permissions` prints says what an
+  app may do but not why, so narrowing an app meant reading the Flathub
+  database, the curated overrides and one's own configuration side by
+  side.
+- **Risk.** The command reads and prints; it writes no file and changes no
+  permission, so it cannot widen a sandbox. Every change goes through the
+  configuration and a rebuild, which the user makes. The snippet only
+  offers revoking lines: it never suggests a grant. What it prints comes
+  from the profile and the override files, which an app can influence
+  only as far as it already can. Flatpak's own override files can only
+  take grants away ([4.6](#46-flatpak-override-files-restrictions-only-fail-closed)).
+  Grants come from an override file only from flatnix's runtimeOverrides
+  directory, and only while runtimeOverrides is on: they are shown as
+  rows marked `override file (at launch)`, with no revoking line, and an
+  app whose own permissions reach that directory is flagged in the report
+  ([4.7](#47-runtimeoverrides-experimental)). The values are printed with
+  control characters escaped, and in the snippet as Nix strings in which
+  `${` is escaped, so a pasted line interpolates nothing. The record of
+  the layers is informational: the launcher never applies it, and a
+  record that is missing or cannot be read only makes the sources
+  unknown. Attribution is to the last layer that set a permission as it
+  is; a permission no layer set as it is (a build-time adjustment) is
+  shown as such. A grant that the user's entry repeats from an earlier
+  layer is shown as the user's and gets no revoking line, so deleting it
+  from the list does not take it away; the configuration guide says to
+  write the revoking finish-arg instead. The record makes each profile larger by roughly the size
+  of its permissions once per layer.
+- **Default.** The command is installed with the other `flatnix`
+  commands and runs only when called. `permissionOrigins` is off: the
+  profiles are unchanged, and the command shows the sources only of apps
+  with a single layer.
+- **Who is affected.** Users who run the command; with the option on,
+  every wrapper is rebuilt once.
+- **How to decide.** Turn `permissionOrigins` on when you narrow apps and
+  want to see which grants are Flathub's, flatnix's or your own. Leave it
+  off to keep the profiles as small as before.
+- **Recommended.** Off by default; on while you review your apps'
+  permissions. A later version may let the viewer write runtime override
+  files ([4.7](#47-runtimeoverrides-experimental)); it would then have to
+  refuse host-escape grants as the override loader does and run outside
+  every sandbox. This version does not.
+- **Evidence.** [Where a permission comes from](../configuration.md#where-a-permission-comes-from);
+  `launcher/src/permview.rs` and its unit tests in
+  `launcher/src/permview_tests.rs` (`snippet_applies`: every revoking line,
+  applied after the profile, takes away exactly its grant;
+  `hostile_values_stay_inert`), `launcher/tests/permissions_cli.rs` (the
+  command against a fake store and throwaway home, with an override file),
+  the builder's record in `lib/mkprofile/flatnix_mkprofile/wrap.py`
+  (`build_permissions`) with `PermissionOrigins` in
+  `lib/tests/test_mkprofile.py`, and `eval-option-plumbing` (absent from
+  every wrapper's spec by default).
+## 4.16 dconf defaults, locks and `migrate-path`
 
 - **What.** With `dconf.enable = true` the launcher does what Flatpak's
   `flatpak_run_add_dconf_args` does at every launch of a GUI app. It

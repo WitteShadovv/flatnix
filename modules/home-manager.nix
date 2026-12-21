@@ -272,7 +272,13 @@ let
         reportDir
         "/etc/flatnix"
       ];
+      # the file's own store path, not the link in the (user-writable)
+      # data directory
+      imperativeRun = if imperativeRunOn then "${glue.imperativeRunFile}" else null;
     };
+  # `flatnix run` (security.flatnix.imperativeRun.enable), standalone only:
+  # inside NixOS the system's command and settings serve it
+  imperativeRunOn = cfg.enable && !insideNixOS && cfg.imperativeRun.enable;
   # flatnix's own packages for a list of wrapped packages
   ownFor =
     wrapped:
@@ -413,6 +419,7 @@ in
           xdg.dataFile = lib.mkIf (!insideNixOS) {
             "flatnix/report.txt".source = "${config.home.flatnixReport}/report.txt";
             "flatnix/report.json".source = "${config.home.flatnixReport}/report.json";
+            "flatnix/wrap.nix" = lib.mkIf imperativeRunOn { source = glue.imperativeRunFile; };
           };
 
           home = {
