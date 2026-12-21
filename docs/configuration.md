@@ -549,7 +549,7 @@ network stack from nixpkgs:
 ```nix
 security.flatnix.apps = {
   # the internet and the LAN, but nothing on the host's loopback
-  signal-desktop.network = "no-loopback";
+  somechatclient.network = "no-loopback";
   # the internet only: no private, link-local or multicast addresses
   someproprietaryapp.network = "no-lan";
 };
@@ -558,30 +558,44 @@ security.flatnix.apps = {
 | Value | The app reaches | It does not reach |
 |---|---|---|
 | `null`, `"host"` (default) | everything the host reaches, as under Flatpak | |
-| `"no-loopback"` | the internet, the LAN, DNS through the host's resolver | services on the host's loopback, the host's abstract Unix sockets |
+| `"no-loopback"` | the internet, the LAN, DNS through the host's resolver | services on the host's loopback, the host's abstract Unix sockets, the host's own addresses |
 | `"no-lan"` | the internet, DNS through the host's resolver | the above, and `10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `169.254/16`, `fc00::/7`, `fe80::/10`, `fec0::/10`, multicast |
 
 How it works:
 
 - bubblewrap creates the namespace (`--unshare-net`) and waits. The
   launcher starts pasta for it with the host's loopback unmapped and
-  without port forwarding in either direction, adds the `no-lan` rules,
-  and only then lets the app start. If any step fails, the app does not
-  start; the launcher says why.
-- pasta copies the host's addresses and routes into the namespace, so the
-  app sees the same addresses as the host. Connections leave through
-  ordinary sockets of the host, so the host's firewall and VPN apply as
-  for any other program.
+  without port forwarding in either direction, adds the routing rules,
+  and only then lets the app start. If any step fails, or the launcher
+  dies on the way, the sandbox is killed before the app starts; the
+  launcher says why.
+- pasta copies the host's address and routes into the namespace, so the
+  app sees the same address as the host. Connections leave through
+  ordinary sockets of the host, so the host's outbound firewall and VPN
+  apply as for any other program. The host's inbound firewall does not:
+  a connection to one of the host's own addresses would arrive over the
+  host's loopback. Both modes therefore refuse, with `EACCES`, every
+  address the host's interfaces have when the app starts. Addresses the
+  host gets later are not covered until the app restarts
+  ([6.5](security-tradeoffs/06-host-exposure.md#65-network-control-a-private-namespace-through-pasta)).
 - The sandbox's `/etc/resolv.conf` names two link-local addresses that
   pasta forwards to the host's first resolver (port 53 only), also when
   that resolver listens on the host's loopback (systemd-resolved, a local
-  dnsmasq).
+  dnsmasq). The host's `search`, `domain` and `options` lines are kept,
+  so short names resolve as on the host.
 - `no-lan` refuses the ranges above with `EACCES` (`Permission denied`)
-  through routing rules in the namespace. The app has no capability there
-  and cannot remove them.
+  through routing rules in the namespace, except port 53 on the two
+  resolver addresses. The app has no capability there and cannot remove
+  them. The rules need policy routing in the kernel, which common
+  distribution kernels have; with IPv6 but no IPv6 policy routing, the
+  app gets IPv4 only.
+- Host services the app may use (D-Bus names such as GVfs or Avahi,
+  printing, systemd-resolved) still reach the LAN on its behalf: the
+  option covers only the app's own sockets.
 - No port the app listens on is reachable from the host or the LAN.
-- pasta runs as your user in the app's systemd scope, one process per
-  instance, and exits within about a second after the sandbox.
+- pasta runs as your user, one process per instance (in the app's
+  systemd scope with `systemdScope` on), and exits within about a second
+  after the sandbox.
 
 The option applies only when the app has the network. An app without it
 already has a namespace of its own with only a loopback; if a runtime

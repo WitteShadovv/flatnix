@@ -366,11 +366,10 @@ pub fn run(l: Launch) -> Error {
         // our copies of what bwrap inherited: its status pipe must reach EOF
         // if bwrap exits before it reports the sandbox's pid
         drop(std::mem::take(&mut l.inherit));
-        match super::netns::attach(*net) {
+        match super::netns::attach(*net, pid) {
             Ok(fd) => _net_status = Some(fd),
             Err(e) => {
-                // SAFETY: plain syscall on the sandbox's process group.
-                unsafe { libc::kill(-pid, libc::SIGKILL) };
+                // attach killed the sandbox before it closed --block-fd
                 loop {
                     // SAFETY: plain syscall.
                     let r = unsafe { libc::waitpid(-pid, std::ptr::null_mut(), 0) };

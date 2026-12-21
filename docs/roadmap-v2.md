@@ -714,13 +714,17 @@ What exists:
   multicast destinations with `EACCES`, written by a helper in the
   namespace's owning user namespace before the app starts. Policy
   routing needs no nftables module in the namespace and no extra tool.
+  Both modes also refuse the host's own addresses at launch (pasta would
+  deliver them over the host's loopback, past its inbound firewall).
 - bwrap waits on `--block-fd` until pasta and the rules are in place; a
-  failure ends the launch before the app runs.
+  failure, or a launcher that dies during the set-up, kills the sandbox
+  before the app runs.
 - Spawn sub-sandboxes of such an app get no network (they cannot join its
   namespace); relaunches get their own namespace. Landlock is decided for
   the private namespace as for an app without the host network (the
   abstract-socket scope applies), and the TCP X display warning is not
-  given.
+  given (a TCP X server on all addresses is out of reach through the
+  host's addresses known at launch, not through ones added later).
 - Tests: unit tests (pasta's arguments, the rule messages, the rules in a
   real namespace, the option in the profile and the builder),
   `eval-option-plumbing`, and `vm-network` (two VMs: the host's loopback

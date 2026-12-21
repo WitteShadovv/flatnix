@@ -1715,7 +1715,11 @@ fn prepare_full(
     }
     // [+] options.network: the resolvers pasta forwards (netns.rs)
     if private_net {
-        bw.add_data("resolv-conf", netns::resolv_conf().as_bytes(), "/etc/resolv.conf");
+        bw.add_data(
+            "resolv-conf",
+            netns::resolv_conf(&std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default()).as_bytes(),
+            "/etc/resolv.conf",
+        );
     }
 
     // ---- D: flatpak_run_add_app_info_args ----

@@ -1052,9 +1052,16 @@ host listener (TCP on `127.0.0.1` and an abstract socket).
   out); the LAN and the internet address work, `inet.test` resolves
   through the loopback resolver; a port it listens on is not reachable
   from the host (`ss` shows no host socket on it) nor from `server`.
+- `nolo` and `nolan`: a listener on all addresses of `machine` is not
+  reached through `machine`'s own addresses (`EACCES` from a rule, or
+  `ECONNREFUSED` for the address pasta copied into the namespace); the
+  app cannot delete the `no-lan` rule for `10/8` or add a rule of its own
+  (`EPERM` for both).
 - `nolan` (`network = "no-lan"`): as `nolo`, and the LAN address,
-  `lan.test`, `169.254.1.1` and `10.0.2.2` give `EACCES`; its dry run
-  scopes abstract sockets with Landlock.
+  `lan.test`, `169.254.1.1`, `10.0.2.2`, `fd12::1` and `fec0::1` give
+  `EACCES`, as does port 80 on the two resolver addresses (the DNS
+  exemption is port 53 only); its dry run scopes abstract sockets with
+  Landlock.
 - `nonet` (`network = "no-lan"` without `shared=network`): no pasta;
   nothing outside its namespace is reachable.
 - The dry runs of `nolo` and `nolan` show pasta with

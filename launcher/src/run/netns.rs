@@ -23,24 +23,32 @@
 //!   addresses.
 //!
 //! `pasta_args` builds that argv, and a test checks these arguments as an
-//! invariant. `no-lan` adds policy-routing rules in the namespace that
-//! refuse (EACCES) every private, link-local, shared-address and multicast
-//! destination (`LAN4`, `LAN6`) before any route is looked up, except the
-//! DNS addresses. The rules are written by a short-lived child of the
-//! launcher that joins the namespace's owning user namespace (where it
+//! invariant. Both modes add policy-routing rules in the namespace that
+//! refuse (EACCES) every address the host's interfaces have at launch: pasta
+//! connects from the host, so a connection to one of them would reach the
+//! host over its loopback, past its inbound firewall. `no-lan` also refuses
+//! every private, link-local, shared-address and multicast destination
+//! (`LAN4`, `LAN6`) before any route is looked up, except DNS (port 53) to
+//! the resolver addresses. The rules are written by a short-lived child of
+//! the launcher that joins the namespace's owning user namespace (where it
 //! holds every capability, as that namespace's creator); the app holds no
 //! capability there, so it cannot remove them.
 //!
 //! Sequence (supervise.rs): bwrap gets `--block-fd` and `--json-status-fd`.
-//! Once bwrap reports its child's pid, the launcher opens that process's
-//! network namespace, finds the user namespace that owns it
+//! Once bwrap reports its child's pid, the launcher starts a guard that
+//! kills the sandbox should the launcher die during the set-up, opens the
+//! child's network namespace, finds the user namespace that owns it
 //! (`NS_GET_USERNS`; with `--disable-userns` the sandbox runs in a nested
-//! one by the time the app starts), runs pasta, which configures the
-//! interface and stays in the background, adds the `no-lan` rules, and
-//! only then lets bwrap go on to start the app. Any failure kills the
-//! sandbox before the app has run: an app that was asked to be kept off the
-//! LAN never starts with it. pasta exits by itself within about a second
-//! of the sandbox's pid 1.
+//! one by the time the app starts), adds the DNS rules (which change
+//! nothing on their own and show whether the kernel takes IPv6 rules: if it
+//! has IPv6 but refuses them, pasta leaves IPv6 unconnected), runs pasta,
+//! which configures the interface and stays in the background, adds the
+//! prohibit rules, and only then lets bwrap go on to start the app. Any
+//! failure kills the sandbox before bwrap's block pipe closes, so the app
+//! never runs: an app that was asked to be kept off the LAN never starts
+//! with it. pasta exits by itself within about a second of the sandbox's
+//! pid 1 (it follows `/proc/<pid>/ns/net`; a pid reused within that second
+//! would keep it until the next check, connected to nothing).
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
@@ -103,8 +111,8 @@ pub const LAN6: &[([u8; 16], u8)] = &[
     ([0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 8),
 ];
 
-/// Priorities of the `no-lan` rules: below the `local` table's rule (0),
-/// so the namespace's own addresses stay local, and above `main` (32766).
+/// Priorities of the rules: below the `local` table's rule (0), so the
+/// namespace's own addresses stay local, and above `main` (32766).
 pub const RULE_PREF_DNS: u32 = 100;
 pub const RULE_PREF_LAN: u32 = 101;
 
@@ -116,48 +124,66 @@ fn ip6(a: &[u8; 16]) -> String {
     std::net::Ipv6Addr::from(*a).to_string()
 }
 
-/// The sandbox's `/etc/resolv.conf`.
-pub fn resolv_conf() -> String {
-    format!(
+/// The sandbox's `/etc/resolv.conf`: the two forwarded resolvers, and the
+/// host's search list and resolver options (`search`, `domain`,
+/// `options` lines of `host`, the host's own file), so that short names
+/// resolve as they do on the host.
+pub fn resolv_conf(host: &str) -> String {
+    let mut s = format!(
         "# flatnix: private network namespace; pasta forwards these to the host's resolver\n\
          nameserver {}\nnameserver {}\n",
         ip4(&DNS4),
         ip6(&DNS6)
-    )
+    );
+    for l in host.lines() {
+        let l = l.trim();
+        if matches!(l.split_whitespace().next(), Some("search" | "domain" | "options")) {
+            s.push_str(l);
+            s.push('\n');
+        }
+    }
+    s
 }
 
 /// pasta's argv (after the program). `userns` and `netns` are paths of the
-/// namespaces to join.
-pub fn pasta_args(userns: &str, netns: &str) -> Vec<String> {
-    let mut v: Vec<String> = [
-        "--quiet",
-        "--config-net",
-        "--userns",
-        userns,
-        "--netns",
-        netns,
-        // the host's loopback stays out of reach (pasta maps the gateway
-        // address to it by default)
-        "--map-host-loopback",
-        "none",
-        // no port forwarding in either direction (pasta's default `auto`
-        // exposes the ports bound in the namespace on the host and the
-        // host's loopback ports in the namespace)
-        "--tcp-ports",
-        "none",
-        "--udp-ports",
-        "none",
-        "--tcp-ns",
-        "none",
-        "--udp-ns",
-        "none",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    for d in [ip4(&DNS4), ip6(&DNS6)] {
+/// namespaces to join. `ipv4_only`: IPv6 is left unconnected (V6::Ipv4Only).
+pub fn pasta_args(userns: &str, netns: &str, ipv4_only: bool) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    if ipv4_only {
+        v.push("--ipv4-only".into());
+    }
+    v.extend(
+        [
+            "--quiet",
+            "--config-net",
+            "--userns",
+            userns,
+            "--netns",
+            netns,
+            // the host's loopback stays out of reach (pasta maps the gateway
+            // address to it by default)
+            "--map-host-loopback",
+            "none",
+            // no port forwarding in either direction (pasta's default `auto`
+            // exposes the ports bound in the namespace on the host and the
+            // host's loopback ports in the namespace)
+            "--tcp-ports",
+            "none",
+            "--udp-ports",
+            "none",
+            "--tcp-ns",
+            "none",
+            "--udp-ns",
+            "none",
+        ]
+        .iter()
+        .map(|s| s.to_string()),
+    );
+    v.push("--dns-forward".into());
+    v.push(ip4(&DNS4));
+    if !ipv4_only {
         v.push("--dns-forward".into());
-        v.push(d);
+        v.push(ip6(&DNS6));
     }
     v
 }
@@ -175,7 +201,7 @@ pub struct Pending {
 /// pasta's argv for a dry run (namespace paths as placeholders).
 pub fn dry_argv(pasta: &str) -> Vec<String> {
     let mut v = vec![pasta.to_string()];
-    v.extend(pasta_args("{userns-of-netns}", "/proc/{child-pid}/ns/net"));
+    v.extend(pasta_args("{userns-of-netns}", "/proc/{child-pid}/ns/net", false));
     v
 }
 
@@ -239,48 +265,133 @@ fn owning_userns(netns: &OwnedFd) -> Result<OwnedFd, String> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-fn ns_ino(fd: RawFd) -> Option<u64> {
+/// A namespace's identity: (st_dev, st_ino) of its nsfs file.
+fn ns_id(fd: RawFd) -> Option<(u64, u64)> {
     // SAFETY: zeroed stat is valid; plain fstat.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    (unsafe { libc::fstat(fd, &mut st) } == 0).then_some(st.st_ino)
+    (unsafe { libc::fstat(fd, &mut st) } == 0).then_some((st.st_dev, st.st_ino))
+}
+
+/// The host's IPv4 and IPv6 addresses.
+pub type HostAddrs = (Vec<[u8; 4]>, Vec<[u8; 16]>);
+
+/// Every address of the host's interfaces at launch, loopback aside. The
+/// app reaches a host address that is not its own through pasta, which
+/// connects from the host: the host delivers that connection over its
+/// loopback, past an inbound firewall. Both modes refuse them (`host_rules`).
+pub fn host_addrs() -> Result<HostAddrs, String> {
+    let (mut v4, mut v6): (Vec<[u8; 4]>, Vec<[u8; 16]>) = (Vec::new(), Vec::new());
+    let mut ifa: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills a list we walk read-only and free once.
+    unsafe {
+        if libc::getifaddrs(&mut ifa) != 0 {
+            return Err(format!("getifaddrs: {}", std::io::Error::last_os_error()));
+        }
+        let mut p = ifa;
+        while !p.is_null() {
+            let a = (*p).ifa_addr;
+            if !a.is_null() {
+                match (*a).sa_family as i32 {
+                    libc::AF_INET => {
+                        let o = (*(a as *const libc::sockaddr_in)).sin_addr.s_addr.to_ne_bytes();
+                        if o[0] != 127 && !v4.contains(&o) {
+                            v4.push(o);
+                        }
+                    }
+                    libc::AF_INET6 => {
+                        let o = (*(a as *const libc::sockaddr_in6)).sin6_addr.s6_addr;
+                        if o != std::net::Ipv6Addr::LOCALHOST.octets() && !v6.contains(&o) {
+                            v6.push(o);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            p = (*p).ifa_next;
+        }
+        libc::freeifaddrs(ifa);
+    }
+    Ok((v4, v6))
 }
 
 /// Connect the sandbox to the outside, then let bwrap start the app.
-/// Called by the supervisor after it started bwrap; on an error the caller
-/// kills the sandbox (the app has not run). Returns the status pipe, which
-/// the caller keeps open while the sandbox runs: bwrap writes its exit
-/// status there as well, and a closed pipe would kill it with SIGPIPE.
-pub fn attach(p: Pending) -> Result<OwnedFd, String> {
+/// Called by the supervisor right after it started bwrap in process group
+/// `pgid`. Returns the status pipe, which the caller keeps open while the
+/// sandbox runs: bwrap writes its exit status there as well, and a closed
+/// pipe would kill it with SIGPIPE.
+///
+/// On an error the sandbox is killed before the `--block-fd` pipe closes:
+/// bwrap reads that pipe right before it execs the app and goes on at EOF,
+/// so closing it first would release the app without its network set-up.
+/// A launcher that dies during the set-up closes the pipe as well; a guard
+/// process kills the sandbox first then (`Guard`).
+pub fn attach(p: Pending, pgid: libc::pid_t) -> Result<OwnedFd, String> {
+    let mut child = None;
+    match connect(&p, pgid, &mut child) {
+        Ok(()) => {
+            let Pending { status, block, .. } = p;
+            drop(block);
+            Ok(status)
+        }
+        Err(e) => {
+            // SAFETY: plain syscalls; SIGKILL cannot be caught, so no process
+            // of the sandbox returns to user space (and to execve) after this.
+            unsafe {
+                if let Some(c) = child {
+                    libc::kill(c, libc::SIGKILL);
+                }
+                libc::kill(-pgid, libc::SIGKILL);
+            }
+            drop(p);
+            Err(e)
+        }
+    }
+}
+
+fn connect(p: &Pending, pgid: libc::pid_t, child_out: &mut Option<libc::pid_t>) -> Result<(), String> {
     let line = read_status_line(p.status.as_raw_fd())?;
     let child = parse_child_pid(&line)
         .ok_or_else(|| format!("bwrap's status has no child pid: {}", String::from_utf8_lossy(&line)))?;
+    *child_out = Some(child);
+    // stopped (dropped) once the set-up is over, either way
+    let _guard = Guard::start(pgid, child)?;
     let netns_path = format!("/proc/{}/ns/net", child);
     let netns = open_ro(&netns_path)?;
     // bwrap made a new one (--unshare-net); never configure our own
     let own = open_ro("/proc/self/ns/net")?;
-    if ns_ino(netns.as_raw_fd()).is_none() || ns_ino(netns.as_raw_fd()) == ns_ino(own.as_raw_fd()) {
+    if ns_id(netns.as_raw_fd()).is_none() || ns_id(netns.as_raw_fd()) == ns_id(own.as_raw_fd()) {
         return Err("the sandbox has no network namespace of its own".into());
     }
     drop(own);
     let userns = owning_userns(&netns)?;
     // ... owned by the sandbox's user namespace, not ours
     let own_user = open_ro("/proc/self/ns/user")?;
-    if ns_ino(userns.as_raw_fd()) == ns_ino(own_user.as_raw_fd()) {
+    if ns_id(userns.as_raw_fd()).is_none() || ns_id(userns.as_raw_fd()) == ns_id(own_user.as_raw_fd()) {
         return Err("the sandbox's network namespace belongs to the launcher's user namespace".into());
     }
     drop(own_user);
+    // the rules that change nothing first: they show whether the kernel
+    // has policy routing and takes IPv6 rules before anything is connected.
+    // The prohibit rules can only follow pasta: the kernel checks the
+    // gateway of each route pasta adds with a lookup that they would refuse.
+    let (h4, h6) = host_addrs()?;
+    let (before, after) = rule_messages(p.mode, &h4, &h6);
+    let v6 = add_rules(&userns, &netns, &before)?;
     // pasta closes inherited fds before it opens the paths, so the user
     // namespace is named through this process, which keeps the fd open
     // until pasta has finished its set-up and gone to the background
     // SAFETY: getpid has no preconditions.
     let userns_path = format!("/proc/{}/fd/{}", unsafe { libc::getpid() }, userns.as_raw_fd());
-    let args = pasta_args(&userns_path, &netns_path);
+    let args = pasta_args(&userns_path, &netns_path, v6 == V6::Ipv4Only);
     crate::debug(&format!(
-        "network {}: {} {}",
+        "network {} ({:?}): {} {}",
         p.mode.name(),
+        v6,
         p.pasta,
         args.iter().map(|a| util::quote(a)).collect::<Vec<_>>().join(" ")
     ));
+    // pasta forks into the background; the launcher (a subreaper) inherits
+    // it and leaves it a zombie once it quits, until the launcher exits
     let st = std::process::Command::new(&p.pasta)
         .args(&args)
         .stdin(std::process::Stdio::null())
@@ -293,8 +404,11 @@ pub fn attach(p: Pending) -> Result<OwnedFd, String> {
             st
         ));
     }
-    if p.mode == Mode::NoLan {
-        add_lan_rules(&userns, &netns)?;
+    if !after.is_empty() {
+        let v6_after = add_rules(&userns, &netns, &after)?;
+        if v6 == V6::Ruled && v6_after != V6::Ruled {
+            return Err("adding the routing rules failed: the kernel refused the IPv6 ones".into());
+        }
     }
     drop(userns);
     drop(netns);
@@ -303,7 +417,7 @@ pub fn attach(p: Pending) -> Result<OwnedFd, String> {
     if n != 1 {
         return Err(format!("releasing bwrap: {}", std::io::Error::last_os_error()));
     }
-    Ok(p.status)
+    Ok(())
 }
 
 // ---- netlink: FIB rules (linux/fib_rules.h, linux/netlink.h) ----
@@ -317,6 +431,8 @@ const NLMSG_ERROR: u16 = 2;
 const FRA_DST: u16 = 1;
 const FRA_PRIORITY: u16 = 6;
 const FRA_TABLE: u16 = 15;
+const FRA_IP_PROTO: u16 = 22;
+const FRA_DPORT_RANGE: u16 = 24;
 const FR_ACT_TO_TBL: u8 = 1;
 const FR_ACT_PROHIBIT: u8 = 8;
 const RT_TABLE_MAIN: u8 = 254;
@@ -332,8 +448,17 @@ fn attr(out: &mut Vec<u8>, kind: u16, payload: &[u8]) {
 }
 
 /// One RTM_NEWRULE request: `to <dst>/<len>` with `action` (lookup main or
-/// prohibit) at priority `pref`.
-pub fn rule_message(seq: u32, family: u8, dst: &[u8], dst_len: u8, action: u8, pref: u32) -> Vec<u8> {
+/// prohibit) at priority `pref`; with `port`, only for that IP protocol and
+/// destination port (`ipproto`, `dport`).
+pub fn rule_message(
+    seq: u32,
+    family: u8,
+    dst: &[u8],
+    dst_len: u8,
+    action: u8,
+    pref: u32,
+    port: Option<(u8, u16)>,
+) -> Vec<u8> {
     let mut m = vec![0u8; 16];
     // struct fib_rule_hdr
     let table = if action == FR_ACT_TO_TBL { RT_TABLE_MAIN } else { 0 };
@@ -344,6 +469,13 @@ pub fn rule_message(seq: u32, family: u8, dst: &[u8], dst_len: u8, action: u8, p
     if action == FR_ACT_TO_TBL {
         attr(&mut m, FRA_TABLE, &(RT_TABLE_MAIN as u32).to_ne_bytes());
     }
+    if let Some((proto, p)) = port {
+        attr(&mut m, FRA_IP_PROTO, &[proto]);
+        // struct fib_rule_port_range { __u16 start, end; }
+        let mut r = p.to_ne_bytes().to_vec();
+        r.extend_from_slice(&p.to_ne_bytes());
+        attr(&mut m, FRA_DPORT_RANGE, &r);
+    }
     let len = m.len() as u32;
     m[0..4].copy_from_slice(&len.to_ne_bytes());
     m[4..6].copy_from_slice(&RTM_NEWRULE.to_ne_bytes());
@@ -352,32 +484,137 @@ pub fn rule_message(seq: u32, family: u8, dst: &[u8], dst_len: u8, action: u8, p
     m
 }
 
-/// The `no-lan` requests: the DNS exemptions, then one prohibit rule per
-/// range. Each with its address family (IPv6 ones may fail with
-/// EAFNOSUPPORT on a kernel without IPv6, which then needs no rule).
-pub fn lan_rule_messages() -> Vec<(i32, Vec<u8>)> {
+/// The rules of a private namespace, each with its address family:
+/// (added before pasta, added after it). Before: the DNS exemptions (port
+/// 53 over UDP and TCP only, `lookup main`, which changes nothing on its
+/// own). After: under `no-lan` one prohibit rule per range; in both modes
+/// one per host address (`host_addrs`).
+pub fn rule_messages(mode: Mode, host4: &[[u8; 4]], host6: &[[u8; 16]]) -> (RuleSet, RuleSet) {
+    let mut before = Vec::new();
     let mut v = Vec::new();
     let mut seq = 1;
-    let mut push = |fam: i32, dst: &[u8], len: u8, action: u8, pref: u32| {
-        v.push((fam, rule_message(seq, fam as u8, dst, len, action, pref)));
+    let mut push = |v: &mut RuleSet, fam: i32, dst: &[u8], len: u8, action: u8, pref: u32, port: Option<(u8, u16)>| {
+        v.push((fam, rule_message(seq, fam as u8, dst, len, action, pref, port)));
         seq += 1;
     };
-    push(libc::AF_INET, &DNS4, 32, FR_ACT_TO_TBL, RULE_PREF_DNS);
-    push(libc::AF_INET6, &DNS6, 128, FR_ACT_TO_TBL, RULE_PREF_DNS);
-    for (a, l) in LAN4 {
-        push(libc::AF_INET, a, *l, FR_ACT_PROHIBIT, RULE_PREF_LAN);
+    for proto in [libc::IPPROTO_UDP as u8, libc::IPPROTO_TCP as u8] {
+        push(
+            &mut before,
+            libc::AF_INET,
+            &DNS4,
+            32,
+            FR_ACT_TO_TBL,
+            RULE_PREF_DNS,
+            Some((proto, 53)),
+        );
+        push(
+            &mut before,
+            libc::AF_INET6,
+            &DNS6,
+            128,
+            FR_ACT_TO_TBL,
+            RULE_PREF_DNS,
+            Some((proto, 53)),
+        );
     }
-    for (a, l) in LAN6 {
-        push(libc::AF_INET6, a, *l, FR_ACT_PROHIBIT, RULE_PREF_LAN);
+    if mode == Mode::NoLan {
+        for (a, l) in LAN4 {
+            push(&mut v, libc::AF_INET, a, *l, FR_ACT_PROHIBIT, RULE_PREF_LAN, None);
+        }
+        for (a, l) in LAN6 {
+            push(&mut v, libc::AF_INET6, a, *l, FR_ACT_PROHIBIT, RULE_PREF_LAN, None);
+        }
     }
-    v
+    for a in host4 {
+        push(&mut v, libc::AF_INET, a, 32, FR_ACT_PROHIBIT, RULE_PREF_LAN, None);
+    }
+    for a in host6 {
+        push(&mut v, libc::AF_INET6, a, 128, FR_ACT_PROHIBIT, RULE_PREF_LAN, None);
+    }
+    (before, v)
+}
+
+/// Netlink requests, each with its address family.
+pub type RuleSet = Vec<(i32, Vec<u8>)>;
+
+/// Kills the sandbox if the launcher dies during the set-up: a child of the
+/// launcher that holds copies of its fds (bwrap's --block-fd among them, so
+/// the pipe does not reach EOF before the kill) and gets a signal when the
+/// launcher dies (PR_SET_PDEATHSIG). Dropping it ends it without a kill.
+pub struct Guard(libc::pid_t);
+
+impl Guard {
+    /// Only syscalls between fork and _exit (async-signal-safe).
+    pub fn start(pgid: libc::pid_t, child: libc::pid_t) -> Result<Guard, String> {
+        // SAFETY: plain syscalls on a sigset prepared before the fork.
+        unsafe {
+            let parent = libc::getpid();
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGTERM);
+            libc::sigaddset(&mut set, libc::SIGUSR1);
+            let pid = libc::fork();
+            if pid < 0 {
+                return Err(format!("fork: {}", std::io::Error::last_os_error()));
+            }
+            if pid == 0 {
+                libc::sigprocmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGUSR1 as libc::c_ulong, 0, 0, 0);
+                let mut sig = if libc::getppid() != parent { libc::SIGUSR1 } else { 0 };
+                while sig != libc::SIGUSR1 && sig != libc::SIGTERM {
+                    sig = libc::sigwaitinfo(&set, std::ptr::null_mut());
+                }
+                if sig == libc::SIGUSR1 {
+                    libc::kill(child, libc::SIGKILL);
+                    libc::kill(-pgid, libc::SIGKILL);
+                }
+                libc::_exit(0);
+            }
+            Ok(Guard(pid))
+        }
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        // SAFETY: plain syscalls on our child.
+        unsafe {
+            libc::kill(self.0, libc::SIGTERM);
+            while libc::waitpid(self.0, std::ptr::null_mut(), 0) < 0 && util::errno() == libc::EINTR {}
+        }
+    }
+}
+
+/// What becomes of IPv6 in the namespace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V6 {
+    /// The IPv6 rules are in place.
+    Ruled,
+    /// The kernel has no IPv6: nothing to rule.
+    Absent,
+    /// The kernel has IPv6 but refused IPv6 rules (EAFNOSUPPORT: no
+    /// CONFIG_IPV6_MULTIPLE_TABLES): pasta leaves IPv6 unconnected.
+    Ipv4Only,
+}
+
+/// The decision for IPv6: `v6_refused`, the kernel answered EAFNOSUPPORT
+/// to the IPv6 rules; `has_ipv6`, an IPv6 socket can be made in the
+/// namespace. EAFNOSUPPORT alone does not mean "no IPv6".
+pub fn v6_plan(v6_refused: bool, has_ipv6: bool) -> V6 {
+    match (v6_refused, has_ipv6) {
+        (false, _) => V6::Ruled,
+        (true, false) => V6::Absent,
+        (true, true) => V6::Ipv4Only,
+    }
 }
 
 /// Send the requests on a NETLINK_ROUTE socket of the current network
 /// namespace and check each acknowledgement. Only syscalls on memory
 /// prepared by the caller: safe in a child forked from a threaded process.
-/// Returns 0 or the errno of the first failure.
-fn send_rules(msgs: &[(i32, Vec<u8>)], buf: &mut [u8]) -> i32 {
+/// Ok(true): the kernel refused the IPv6 rules with EAFNOSUPPORT (see
+/// v6_plan); Err: the errno of the first other failure.
+fn send_rules(msgs: &[(i32, Vec<u8>)], buf: &mut [u8]) -> Result<bool, i32> {
+    let mut v6_refused = false;
     // SAFETY: plain syscalls on valid buffers.
     unsafe {
         let s = libc::socket(
@@ -386,39 +623,53 @@ fn send_rules(msgs: &[(i32, Vec<u8>)], buf: &mut [u8]) -> i32 {
             libc::NETLINK_ROUTE,
         );
         if s < 0 {
-            return *libc::__errno_location();
+            return Err(*libc::__errno_location());
         }
         for (fam, m) in msgs {
             if libc::send(s, m.as_ptr() as *const libc::c_void, m.len(), 0) != m.len() as isize {
                 let e = *libc::__errno_location();
                 libc::close(s);
-                return e;
+                return Err(e);
             }
             let n = libc::recv(s, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0);
             if n < 20 {
                 libc::close(s);
-                return libc::EPROTO;
+                return Err(libc::EPROTO);
             }
             let kind = u16::from_ne_bytes([buf[4], buf[5]]);
             if kind != NLMSG_ERROR {
                 libc::close(s);
-                return libc::EPROTO;
+                return Err(libc::EPROTO);
             }
             let err = -i32::from_ne_bytes([buf[16], buf[17], buf[18], buf[19]]);
-            if err != 0 && !(err == libc::EAFNOSUPPORT && *fam == libc::AF_INET6) {
+            if err == libc::EAFNOSUPPORT && *fam == libc::AF_INET6 {
+                v6_refused = true;
+            } else if err != 0 {
                 libc::close(s);
-                return err;
+                return Err(err);
             }
         }
         libc::close(s);
     }
-    0
+    Ok(v6_refused)
 }
 
-/// Add the `no-lan` rules in the sandbox's namespace, from a child that
-/// joins its owning user namespace and then the network namespace.
-fn add_lan_rules(userns: &OwnedFd, netns: &OwnedFd) -> Result<(), String> {
-    let msgs = lan_rule_messages();
+/// Whether an IPv6 socket can be made in the current network namespace.
+fn has_ipv6() -> bool {
+    // SAFETY: plain syscalls.
+    unsafe {
+        let s = libc::socket(libc::AF_INET6, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0);
+        if s < 0 {
+            return false;
+        }
+        libc::close(s);
+    }
+    true
+}
+
+/// Add the rules in the sandbox's namespace, from a child that joins its
+/// owning user namespace and then the network namespace.
+fn add_rules(userns: &OwnedFd, netns: &OwnedFd, msgs: &[(i32, Vec<u8>)]) -> Result<V6, String> {
     let mut buf = vec![0u8; 8192];
     let (u, n) = (userns.as_raw_fd(), netns.as_raw_fd());
     // SAFETY: the child only makes syscalls on memory prepared above, then
@@ -436,8 +687,14 @@ fn add_lan_rules(userns: &OwnedFd, netns: &OwnedFd) -> Result<(), String> {
             if libc::setns(n, libc::CLONE_NEWNET) != 0 {
                 libc::_exit(101);
             }
-            let e = send_rules(&msgs, &mut buf);
-            libc::_exit(if e == 0 { 0 } else { e.clamp(1, 99) });
+            libc::_exit(match send_rules(msgs, &mut buf) {
+                Ok(refused) => match v6_plan(refused, refused && has_ipv6()) {
+                    V6::Ruled => 0,
+                    V6::Absent => 102,
+                    V6::Ipv4Only => 103,
+                },
+                Err(e) => e.clamp(1, 99),
+            });
         }
     }
     let mut st = 0;
@@ -449,16 +706,16 @@ fn add_lan_rules(userns: &OwnedFd, netns: &OwnedFd) -> Result<(), String> {
         }
         break;
     }
-    if libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0 {
-        return Ok(());
-    }
     let why = match (libc::WIFEXITED(st), libc::WEXITSTATUS(st)) {
+        (true, 0) => return Ok(V6::Ruled),
+        (true, 102) => return Ok(V6::Absent),
+        (true, 103) => return Ok(V6::Ipv4Only),
         (true, 100) => "joining the sandbox's user namespace failed".to_string(),
         (true, 101) => "joining the sandbox's network namespace failed".to_string(),
         (true, e) => std::io::Error::from_raw_os_error(e).to_string(),
         _ => format!("status {:#x}", st),
     };
-    Err(format!("no-lan: adding the routing rules failed: {}", why))
+    Err(format!("adding the routing rules failed: {}", why))
 }
 
 #[cfg(test)]
@@ -474,7 +731,7 @@ mod tests {
     /// two resolver addresses.
     #[test]
     fn pasta_never_maps_the_host_loopback_nor_forwards_ports() {
-        let a = pasta_args("/proc/1/fd/3", "/proc/2/ns/net");
+        let a = pasta_args("/proc/1/fd/3", "/proc/2/ns/net", false);
         assert_eq!(pair(&a, "--map-host-loopback"), ["none"]);
         for k in ["--tcp-ports", "--udp-ports", "--tcp-ns", "--udp-ns"] {
             assert_eq!(pair(&a, k), ["none"], "{}", k);
@@ -497,16 +754,46 @@ mod tests {
         ] {
             assert!(!a.iter().any(|x| x == bad), "{}", bad);
         }
+        assert!(!a.iter().any(|x| x == "--ipv4-only" || x == "-4"));
         let d = dry_argv("/nix/store/x-passt/bin/pasta");
         assert_eq!(d[0], "/nix/store/x-passt/bin/pasta");
         assert_eq!(pair(&d, "--map-host-loopback"), ["none"]);
+        // IPv4 only: the same invariant, no IPv6 resolver
+        let f = pasta_args("/proc/1/fd/3", "/proc/2/ns/net", true);
+        assert_eq!(f[0], "--ipv4-only");
+        assert_eq!(&f[1..], &a[..a.len() - 2]);
+        assert_eq!(pair(&f, "--dns-forward"), ["169.254.0.53"]);
+    }
+
+    /// IPv6 is ruled or left unconnected, never connected without its
+    /// rules: EAFNOSUPPORT on the IPv6 rules means "no IPv6" only where no
+    /// IPv6 socket can be made (a kernel with IPv6 but without
+    /// CONFIG_IPV6_MULTIPLE_TABLES answers EAFNOSUPPORT as well).
+    #[test]
+    fn ipv6_without_rules_is_never_connected() {
+        assert_eq!(v6_plan(false, false), V6::Ruled);
+        assert_eq!(v6_plan(false, true), V6::Ruled);
+        assert_eq!(v6_plan(true, false), V6::Absent);
+        assert_eq!(v6_plan(true, true), V6::Ipv4Only);
     }
 
     #[test]
     fn resolv_conf_names_the_forwarded_addresses() {
-        let r = resolv_conf();
+        let host = "# generated\nnameserver 127.0.0.53\nnameserver 192.168.1.1\n\
+                    search lan example.org\n  options edns0 trust-ad ndots:2\ndomain lan\nsortlist 10.0.0.0\n";
+        let r = resolv_conf(host);
         let ns: Vec<&str> = r.lines().filter_map(|l| l.strip_prefix("nameserver ")).collect();
         assert_eq!(ns, ["169.254.0.53", "fd00:f1a7::53"]);
+        // the host's search list and options are kept, nothing else
+        let rest: Vec<&str> = r
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.starts_with("nameserver "))
+            .collect();
+        assert_eq!(
+            rest,
+            ["search lan example.org", "options edns0 trust-ad ndots:2", "domain lan"]
+        );
+        assert_eq!(resolv_conf("").lines().count(), 3);
     }
 
     #[test]
@@ -596,6 +883,7 @@ mod tests {
             8,
             FR_ACT_PROHIBIT,
             RULE_PREF_LAN,
+            None,
         );
         assert_eq!(u32::from_ne_bytes(m[0..4].try_into().unwrap()) as usize, m.len());
         assert_eq!(u16::from_ne_bytes([m[4], m[5]]), RTM_NEWRULE);
@@ -609,17 +897,56 @@ mod tests {
         assert_eq!(u16::from_ne_bytes([m[38], m[39]]), FRA_PRIORITY);
         assert_eq!(u32::from_ne_bytes(m[40..44].try_into().unwrap()), RULE_PREF_LAN);
         assert_eq!(m.len(), 44);
-        let t = rule_message(1, libc::AF_INET6 as u8, &DNS6, 128, FR_ACT_TO_TBL, RULE_PREF_DNS);
+        let t = rule_message(
+            1,
+            libc::AF_INET6 as u8,
+            &DNS6,
+            128,
+            FR_ACT_TO_TBL,
+            RULE_PREF_DNS,
+            Some((libc::IPPROTO_UDP as u8, 53)),
+        );
         assert_eq!(
             &t[16..24],
             &[libc::AF_INET6 as u8, 128, 0, 0, RT_TABLE_MAIN, 0, 0, FR_ACT_TO_TBL]
         );
         assert_eq!(t.len() % 4, 0);
-        // every range and both exemptions, exemptions first
-        let all = lan_rule_messages();
-        assert_eq!(all.len(), 2 + LAN4.len() + LAN6.len());
-        assert!(all[..2].iter().all(|(_, m)| m[23] == FR_ACT_TO_TBL));
-        assert!(all[2..].iter().all(|(_, m)| m[23] == FR_ACT_PROHIBIT));
+        // ... FRA_TABLE, then FRA_IP_PROTO udp and FRA_DPORT_RANGE 53-53
+        let tail = &t[t.len() - 16..];
+        assert_eq!(u16::from_ne_bytes([tail[2], tail[3]]), FRA_IP_PROTO);
+        assert_eq!(tail[4], libc::IPPROTO_UDP as u8);
+        assert_eq!(u16::from_ne_bytes([tail[10], tail[11]]), FRA_DPORT_RANGE);
+        assert_eq!(&tail[12..16], &[53u16.to_ne_bytes(), 53u16.to_ne_bytes()].concat()[..]);
+        // before pasta, in both modes: only the DNS exemptions over UDP and
+        // TCP, which change nothing on their own (lookup main) and so cannot
+        // open anything
+        let h4 = [[203, 0, 113, 7]];
+        let h6 = ["2001:db8::7".parse::<std::net::Ipv6Addr>().unwrap().octets()];
+        for mode in [Mode::NoLan, Mode::NoLoopback] {
+            let (before, _) = rule_messages(mode, &h4, &h6);
+            assert_eq!(before.len(), 4);
+            assert!(before
+                .iter()
+                .all(|(_, m)| m[23] == FR_ACT_TO_TBL && m[20] == RT_TABLE_MAIN));
+            assert_eq!(before.iter().filter(|(f, _)| *f == libc::AF_INET6).count(), 2);
+        }
+        // after it, no-lan: every range, then the host's addresses
+        let (_, after) = rule_messages(Mode::NoLan, &h4, &h6);
+        assert_eq!(after.len(), LAN4.len() + LAN6.len() + 2);
+        assert!(after.iter().all(|(_, m)| m[23] == FR_ACT_PROHIBIT));
+        // no-loopback: only the host's addresses
+        let (_, nl) = rule_messages(Mode::NoLoopback, &h4, &h6);
+        assert_eq!(nl.len(), 2);
+        assert_eq!(
+            (nl[0].0, nl[0].1[17], &nl[0].1[32..36]),
+            (libc::AF_INET, 32, &h4[0][..])
+        );
+        assert_eq!((nl[1].0, nl[1].1[17]), (libc::AF_INET6, 128));
+        assert!(rule_messages(Mode::NoLoopback, &[], &[]).1.is_empty());
+        // the host's addresses never include its loopback
+        let (a4, a6) = host_addrs().unwrap();
+        assert!(a4.iter().all(|a| a[0] != 127));
+        assert!(!a6.contains(&std::net::Ipv6Addr::LOCALHOST.octets()));
     }
 
     /// The rules in a real network namespace: a private destination is
@@ -640,7 +967,9 @@ mod tests {
         route[4..6].copy_from_slice(&24u16.to_ne_bytes());
         route[6..8].copy_from_slice(&(NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL).to_ne_bytes());
         let mut msgs = vec![(libc::AF_INET, route)];
-        msgs.extend(lan_rule_messages());
+        let (before, after) = rule_messages(Mode::NoLan, &[[203, 0, 113, 7]], &[]);
+        msgs.extend(before);
+        msgs.extend(after);
         let mut buf = vec![0u8; 8192];
         // SAFETY: the child only makes syscalls and _exits.
         let pid = unsafe { libc::fork() };
@@ -650,15 +979,19 @@ mod tests {
                 if libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) != 0 {
                     libc::_exit(77);
                 }
-                if send_rules(&msgs, &mut buf) != 0 {
-                    libc::_exit(2);
+                match send_rules(&msgs, &mut buf) {
+                    Ok(_) => {}
+                    // a user namespace without capabilities (some CI
+                    // runners restrict unprivileged ones)
+                    Err(libc::EPERM | libc::EACCES) => libc::_exit(78),
+                    Err(_) => libc::_exit(2),
                 }
                 // connect() on a UDP socket only does the route lookup
-                let probe = |a: [u8; 4]| -> i32 {
+                let probe_port = |a: [u8; 4], port: u16| -> i32 {
                     let s = libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
                     let sa = libc::sockaddr_in {
                         sin_family: libc::AF_INET as u16,
-                        sin_port: 53u16.to_be(),
+                        sin_port: port.to_be(),
                         sin_addr: libc::in_addr {
                             s_addr: u32::from_ne_bytes(a),
                         },
@@ -673,6 +1006,7 @@ mod tests {
                     libc::close(s);
                     e
                 };
+                let probe = |a: [u8; 4]| probe_port(a, 53);
                 // private ranges are refused by a rule before main is
                 // looked up; public and the DNS address reach main's route
                 if probe([192, 168, 1, 1]) != libc::EACCES || probe([10, 0, 0, 1]) != libc::EACCES {
@@ -680,6 +1014,10 @@ mod tests {
                 }
                 if probe([1, 1, 1, 1]) != libc::EHOSTUNREACH || probe(DNS4) != libc::EHOSTUNREACH {
                     libc::_exit(4);
+                }
+                // the DNS exemption is port 53 only; a host address is refused
+                if probe_port(DNS4, 80) != libc::EACCES || probe([203, 0, 113, 7]) != libc::EACCES {
+                    libc::_exit(5);
                 }
                 libc::_exit(0);
             }
@@ -690,7 +1028,135 @@ mod tests {
         match libc::WEXITSTATUS(st) {
             0 => {}
             77 => eprintln!("skipped: no unprivileged user namespaces"),
+            78 => eprintln!("skipped: netlink refused in an unprivileged user namespace"),
             c => panic!("child failed at step {}", c),
+        }
+    }
+
+    /// A launcher that dies during the set-up never lets the sandbox run
+    /// its payload: the guard kills the sandbox before the --block-fd pipe
+    /// reaches EOF. A forked stand-in for the launcher starts a stand-in
+    /// sandbox (waits on the block pipe, then "runs" by writing to a pipe)
+    /// and the guard, then dies without releasing it.
+    #[test]
+    fn a_dying_launcher_never_releases_the_sandbox() {
+        let (block_r, block_w) = util::pipe_cloexec().unwrap();
+        let (ran_r, ran_w) = util::pipe_cloexec().unwrap();
+        let (br, bw, rw) = (block_r.as_raw_fd(), block_w.as_raw_fd(), ran_w.as_raw_fd());
+        // SAFETY: the children only make syscalls, then _exit.
+        let launcher = unsafe { libc::fork() };
+        assert!(launcher >= 0);
+        if launcher == 0 {
+            unsafe {
+                let sandbox = libc::fork();
+                if sandbox == 0 {
+                    // as bwrap's child: no copy of the block pipe's write end
+                    libc::close(bw);
+                    libc::setpgid(0, 0);
+                    let mut b = [0u8; 1];
+                    libc::read(br, b.as_mut_ptr() as *mut libc::c_void, 1);
+                    libc::write(rw, b"R".as_ptr() as *const libc::c_void, 1);
+                    libc::_exit(0);
+                }
+                libc::setpgid(sandbox, sandbox);
+                match Guard::start(sandbox, sandbox) {
+                    // the launcher dies mid-set-up, the guard still running
+                    Ok(g) => {
+                        std::mem::forget(g);
+                        libc::_exit(0)
+                    }
+                    Err(_) => libc::_exit(1),
+                }
+            }
+        }
+        drop((block_r, block_w, ran_w));
+        let mut st = 0;
+        unsafe { libc::waitpid(launcher, &mut st, 0) };
+        assert!(libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0, "{:#x}", st);
+        // EOF once the sandbox, the launcher and the guard are gone
+        let mut b = [0u8; 1];
+        let n = unsafe { libc::read(ran_r.as_raw_fd(), b.as_mut_ptr() as *mut libc::c_void, 1) };
+        assert_eq!(n, 0, "the sandbox ran after its launcher died");
+    }
+
+    /// A failed set-up never lets the sandbox run its payload: the sandbox
+    /// is killed before bwrap's --block-fd closes (bwrap goes on at EOF).
+    /// A stand-in for bwrap's child: it makes its own user and network
+    /// namespaces, waits on the block pipe as bwrap does, then would "run"
+    /// by writing to a pipe. pasta is missing or fails, or (on a runner
+    /// that refuses netlink there) the rules step fails.
+    #[test]
+    fn a_failed_attach_never_releases_the_sandbox() {
+        for (mode, pasta) in [
+            (Mode::NoLoopback, "/nonexistent/flatnix-test-pasta"),
+            (Mode::NoLan, "/nonexistent/flatnix-test-pasta"),
+            (Mode::NoLoopback, "false"),
+            (Mode::NoLan, "false"),
+        ] {
+            let (block_r, block_w) = util::pipe_cloexec().unwrap();
+            let (status_r, status_w) = util::pipe_cloexec().unwrap();
+            let (sync_r, sync_w) = util::pipe_cloexec().unwrap();
+            let (ran_r, ran_w) = util::pipe_cloexec().unwrap();
+            let (br, bw, sw, rw) = (
+                block_r.as_raw_fd(),
+                block_w.as_raw_fd(),
+                sync_w.as_raw_fd(),
+                ran_w.as_raw_fd(),
+            );
+            // SAFETY: the child only makes syscalls, then _exits.
+            let pid = unsafe { libc::fork() };
+            assert!(pid >= 0);
+            if pid == 0 {
+                unsafe {
+                    libc::close(bw);
+                    libc::setpgid(0, 0);
+                    if libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) != 0 {
+                        libc::write(sw, b"x".as_ptr() as *const libc::c_void, 1);
+                        libc::_exit(77);
+                    }
+                    libc::write(sw, b"k".as_ptr() as *const libc::c_void, 1);
+                    let mut b = [0u8; 1];
+                    libc::read(br, b.as_mut_ptr() as *mut libc::c_void, 1);
+                    libc::write(rw, b"R".as_ptr() as *const libc::c_void, 1);
+                    libc::_exit(0);
+                }
+            }
+            unsafe { libc::setpgid(pid, pid) };
+            drop((block_r, sync_w, ran_w));
+            let mut b = [0u8; 1];
+            let n = unsafe { libc::read(sync_r.as_raw_fd(), b.as_mut_ptr() as *mut libc::c_void, 1) };
+            if n != 1 || b[0] != b'k' {
+                unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+                eprintln!("skipped: no unprivileged user namespaces");
+                return;
+            }
+            util::write_all(
+                status_w.as_raw_fd(),
+                format!("{{ \"child-pid\": {} }}\n", pid).as_bytes(),
+            )
+            .unwrap();
+            let r = attach(
+                Pending {
+                    mode,
+                    pasta: pasta.into(),
+                    block: block_w,
+                    status: status_r,
+                },
+                pid,
+            );
+            assert!(r.is_err(), "{} {}: attach succeeded", mode.name(), pasta);
+            let mut st = 0;
+            unsafe { libc::waitpid(pid, &mut st, 0) };
+            let n = unsafe { libc::read(ran_r.as_raw_fd(), b.as_mut_ptr() as *mut libc::c_void, 1) };
+            assert_eq!(n, 0, "{} {}: the sandbox ran after a failed set-up", mode.name(), pasta);
+            assert!(
+                libc::WIFSIGNALED(st) && libc::WTERMSIG(st) == libc::SIGKILL,
+                "{} {}: {:#x}",
+                mode.name(),
+                pasta,
+                st
+            );
+            drop(status_w);
         }
     }
 
@@ -712,7 +1178,8 @@ mod tests {
             let (br, sw) = (block_r.as_raw_fd(), status_w.as_raw_fd());
             let script = "cat /proc/net/dev; command -v ip >/dev/null && ip rule";
             let mut cmd = std::process::Command::new(&bwrap);
-            cmd.args(["--unshare-user", "--disable-userns", "--unshare-net", "--unshare-pid"])
+            cmd.process_group(0)
+                .args(["--unshare-user", "--disable-userns", "--unshare-net", "--unshare-pid"])
                 .args([
                     "--ro-bind",
                     "/",
@@ -738,12 +1205,15 @@ mod tests {
             let child = cmd.spawn().expect("bwrap");
             drop(block_r);
             drop(status_w);
-            let keep = attach(Pending {
-                mode,
-                pasta: pasta.clone(),
-                block: block_w,
-                status: status_r,
-            })
+            let keep = attach(
+                Pending {
+                    mode,
+                    pasta: pasta.clone(),
+                    block: block_w,
+                    status: status_r,
+                },
+                child.id() as libc::pid_t,
+            )
             .unwrap_or_else(|e| panic!("{}: {}", mode.name(), e));
             let out = child.wait_with_output().unwrap();
             drop(keep);
@@ -756,8 +1226,10 @@ mod tests {
                 .collect();
             assert!(!ifaces.is_empty(), "{}: no interface but lo:\n{}", mode.name(), text);
             if text.contains("lookup local") {
+                // the host's addresses are refused in both modes, the LAN
+                // ranges only under no-lan
                 assert_eq!(
-                    text.contains("prohibit"),
+                    text.contains("to 10.0.0.0/8 prohibit"),
                     mode == Mode::NoLan,
                     "{}: rules:\n{}",
                     mode.name(),

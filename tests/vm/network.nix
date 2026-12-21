@@ -19,8 +19,14 @@
 #     the internet work, names resolve through the host's loopback
 #     resolver; a port it listens on is not reachable from the host; the
 #     dry run has pasta with --map-host-loopback none and no forwarding;
+#   * nolo and nolan: a listener on all addresses of the host is not
+#     reached through the host's addresses (pasta would deliver it over the
+#     host's loopback, past its firewall); the app cannot delete or add
+#     routing rules (EPERM);
 #   * nolan (network = "no-lan", landlock auto): as nolo, and the LAN
-#     address gives EACCES while the internet one works; the dry run scopes
+#     address and IPv6 unique-local and site-local ones give
+#     EACCES, as does a port other than 53 on the resolver addresses,
+#     while the internet one works; the dry run scopes
 #     abstract sockets (the host's abstract sockets are not in its
 #     namespace anyway);
 #   * nonet (network = "no-lan" without shared=network): nothing is
@@ -250,10 +256,33 @@ in
           with subtest("nolo: the LAN"):
               check(inside("nolo", "tcp", LAN, str(PORT))["result"] == "OK", "nolo: LAN")
 
+          with subtest("nolo, nolan: no host address, past the host's firewall"):
+              # a listener on all addresses of the host, which its firewall
+              # closes to the LAN; pasta would reach it over the host's
+              # loopback through any host address the namespace does not have
+              machine.execute(f"{PY} -I {NETCHECK} listen 47901 120 >/tmp/net-wild.out 2>&1 &")  # noqa: F821
+              machine.wait_until_succeeds("grep -q listening /tmp/net-wild.out", timeout=60)  # noqa: F821
+              check(host("tcp", MACHINE, "47901")["result"] == "OK", "no host wildcard listener")
+              for n in ("nolo", "nolan"):
+                  for h in (MACHINE, "203.0.113.1"):
+                      r = inside(n, "tcp", h, "47901")["result"]
+                      # EACCES: a rule refuses it; ECONNREFUSED: pasta copied
+                      # that address into the namespace, where it is the app's
+                      check(r in ("EACCES", "ECONNREFUSED"), f"{n}: host address {h}: {r}")
+
+          for n in ("nolo", "nolan"):
+              with subtest(f"{n}: the app cannot change its routing rules"):
+                  r = inside(n, "rules")
+                  check(r["delete"] == "EPERM" and r["add"] == "EPERM", f"{n}: rules: {r}")
+
           with subtest("nolan: no LAN"):
-              for h in (LAN, "lan.test", "169.254.1.1", "10.0.2.2"):
+              for h in (LAN, "lan.test", "169.254.1.1", "10.0.2.2", "fd12::1", "fec0::1"):
                   r = inside("nolan", "tcp", h, str(PORT))["result"]
                   check(r == "EACCES", f"nolan: {h}: {r}")
+              # the DNS exemption is port 53 only
+              for h in ("169.254.0.53", "fd00:f1a7::53"):
+                  r = inside("nolan", "tcp", h, "80")["result"]
+                  check(r == "EACCES", f"nolan: {h} port 80: {r}")
 
           with subtest("nolo: no inbound port forwarding"):
               machine.execute(as_alice(f"{app('nolo')} netcheck listen 47900 20 >/tmp/net-listen.out 2>&1 &"))  # noqa: F821
