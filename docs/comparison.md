@@ -285,10 +285,10 @@ rows are the same.
 | Opt-in or automatic | automatic for every GUI package in the declarative package lists; per-app opt-out | opt-in per program | you type `sbox`; `direnv-sandbox` can enter it when you change into a project | one VM per definition |
 | Where permissions come from | the Flathub permission database, matched by app ID; a strict default profile for unknown apps | your configuration: feature flags, paths, four reusable modules | one configuration for every sandbox, plus command-line flags | the guest's NixOS configuration and the shares, volumes and interfaces you declare |
 | seccomp | Flatpak's filters, byte-identical | not found | not found | not applicable: the app runs on the guest's own kernel |
-| D-Bus filtering | `xdg-dbus-proxy`, Flatpak's rules | none; `features.dbus` grants the whole session bus | no bus socket is mounted | the guest has its own buses; nothing from the host |
+| D-Bus filtering | `xdg-dbus-proxy`, Flatpak's rules | none; `features.dbus` grants the session bus socket with no filter | no bus socket is mounted | the guest has its own buses; nothing from the host |
 | Portal identity | Flatpak's full `/.flatpak-info` and instance directory; Wayland security context | not found | not found; the Wayland socket is passed directly | not applicable: the host's portals are not reachable |
 | `/nix/store` | only the app's closure | the whole `/nix` by default | the whole `/nix`, read-only | the guest's own store image, or the host's whole store shared read-only |
-| X11 | the host's X server, withheld by default from apps that declare Wayland; Landlock keeps network apps from the abstract X socket | no display handling; Landlock blocks abstract sockets on Linux 6.12 and later | no X11 socket is mounted | a virtual GPU; the host's X server is not shared |
+| X11 | the host's X server, withheld by default from apps that declare Wayland; Landlock keeps network apps from the abstract X socket | no display handling; Landlock blocks abstract sockets on Linux 6.12 and later, but before Landlock ABI 9 the socket in `/tmp/.X11-unix` stays reachable | no X11 socket is mounted; with `network = "host"` the abstract X socket is reachable if the server listens on it | a virtual GPU; the host's X server is not shared |
 | Network | the host's network namespace, or none | the host's network; without `features.network`, Landlock denies TCP (Linux 6.7 and later) and UDP (Landlock ABI 10) | its own network stack through `pasta` by default; `blocked` or `host`; port forwards; a per-sandbox WireGuard tunnel | none, tap interfaces, or user networking |
 | setuid | no setuid helper; refuses a setuid bwrap; nothing inside gains privileges | no setuid helper; Landlock needs `no_new_privs` | unprivileged bwrap | a hypervisor process on the host; KVM on Linux, except QEMU's slow CPU emulation |
 | NixOS `programs.*` modules | packages those modules add to `environment.systemPackages` are wrapped | none; a flake-parts module that builds wrapped programs | `programs.sbox` installs the command | every NixOS module works inside the guest |
@@ -311,9 +311,12 @@ PID, mount and network namespaces and is only denied access.
   takes extra landrun arguments at run time.
 - **Store**: `features.nix`, on by default, grants read and execute on the
   whole `/nix` ([common/features.nix][sn-features]).
-- **D-Bus**: `features.dbus` grants the session bus socket and
+- **D-Bus**: `features.dbus` grants the session bus socket's path and
   `~/.local/share/keyrings` read-write, with no filter
-  ([linux/features.nix][sn-linux-features]).
+  ([linux/features.nix][sn-linux-features]). It passes the socket with
+  `--rw`; on Landlock ABI 9 and later, landrun 0.2.0 allows connecting to
+  a socket only for `--unix` paths, so there the grant may not let the
+  program reach the bus.
 - **Host sockets**: landrun restricts connecting to the host's Unix sockets
   by path only on kernels with Landlock ABI 9 or later
   ([landrun README][ln-readme]). On older kernels a sandnix program can
@@ -400,8 +403,9 @@ tool on this page, flatnix included:
 - **Configuration**: one NixOS configuration per VM. Every NixOS module
   works inside, but nothing is automatic: you decide which apps go in which
   VM.
-- **Requirements**: KVM on Linux, or vfkit on macOS. Only QEMU can emulate
-  the CPU without them, much more slowly.
+- **Requirements**: KVM on Linux; on macOS, vfkit or QEMU with
+  Hypervisor.framework. Only QEMU can emulate the CPU without them, much
+  more slowly.
 
 The two can be combined: flatnix inside a microvm.nix guest sandboxes that
 guest's apps from each other. That combination has not been tested.
@@ -420,8 +424,8 @@ options from them:
 - `--share=network` and `--share=ipc` (and their `--unshare` forms);
 - the `pulseaudio`, `pipewire` and `cups` sockets;
 - `--filesystem` entries that end in `:ro`, `:rw` or `:create`, with the
-  `home/` and `xdg-*` prefixes resolved; `host`, `host-os` and `host-etc`
-  are skipped;
+  `home/` and `xdg-*` prefixes resolved; entries under `host/`,
+  `host-os/` and `host-etc/` are skipped;
 - `--persist`, `--env`, `--talk-name`, `--own-name`, `--call-name`,
   `--system-talk-name` and `--system-call-name`.
 
@@ -438,10 +442,12 @@ Manifests can be templated, have their `finish-args` rewritten, or inherit
 from base apps, so the metadata is what Flatpak itself applies. The
 database is vendored, refreshed by a weekly pull request, and holds about
 4,000 apps. flatnix matches each installed GUI package to an entry by its
-desktop and metainfo IDs, applies all of it with Flatpak's semantics
-(devices, sockets, filesystems including unsuffixed entries, bus policies,
-`--allow`, environment), and puts the app on Flatpak's seccomp filter for
-those `--allow` flags.
+desktop and metainfo IDs and a curated alias table. It applies the entry
+with Flatpak's semantics (devices, sockets, filesystems including
+unsuffixed entries, bus policies, `--allow`, environment), except for
+host-escape grants, which it drops
+([trade-off 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)).
+It puts the app on Flatpak's seccomp filter for those `--allow` flags.
 
 **Where nix-bwrapper is better.**
 
@@ -452,8 +458,8 @@ those `--allow` flags.
   override syntax ([Configuring apps](../README.md#configuring-apps)).
 - **No database.** Nothing large is vendored and nothing has to match a
   package to a Flathub entry: you name the manifest. flatnix's matching
-  can go wrong, which is why a match is adopted only when the package's
-  program names agree with it, and a refresh lists every changed mapping
+  can go wrong, which is why a match from the app's own IDs is adopted
+  only when the package's program names or homepage corroborate it, and a refresh lists every changed mapping
   for review ([`db/README.md`](../db/README.md#what-is-verified-and-what-is-not)).
 - **Separate X11 server.** nix-bwrapper's `xwayland-satellite` per
   sandbox, described [above](#x11-isolation), applies to imported apps
@@ -477,6 +483,15 @@ those `--allow` flags.
   the app as a Flatpak ([Portal identity](#portal-identity)). nix-bwrapper
   uses one ported filter for every app and writes a minimal
   `/.flatpak-info`.
+- **Host-escape grants are dropped.** flatnix does not apply grants that
+  amount to running code on the host, even when Flathub's entry has them:
+  talking to `org.freedesktop.Flatpak` or `org.freedesktop.systemd1`,
+  desktop-shell services, the unfiltered `session-bus` and `system-bus`
+  sockets, container and compositor IPC sockets, and write access to
+  autostart and other places host programs run code from
+  ([trade-off 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)).
+  nix-bwrapper's import copies the manifest's bus names as they are, so a
+  manifest with `--talk-name=org.freedesktop.Flatpak` keeps that name.
 
 Both share one weakness: Flathub's permissions were written for Flathub's
 build of the app, not for the nixpkgs one
@@ -525,7 +540,8 @@ build of the app, not for the nixpkgs one
   ([nix-bwrapper's Flatpak manifest import and flatnix](#nix-bwrappers-flatpak-manifest-import-and-flatnix)).
 - It mounts only the app's store closure. jail.nix does too by default,
   and a microvm.nix guest with its own store image holds only the guest's
-  closure; the others mount the whole store.
+  closure. nixpak, nix-bwrapper, sandnix and sbox mount the whole store by
+  default.
 
 ## Sources
 
