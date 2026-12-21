@@ -52,6 +52,9 @@ ALIASES = REPO / "lib" / "data" / "aliases.json"
 GIB = 1 << 30
 # the report's Markdown matrix (written here, never documentation read)
 MATRIX_MD = "matrix.md"
+# `confinement`'s Markdown in --out (written here; --doc names the file it
+# also replaces a part of)
+CONFINEMENT_MD = "confinement.md"
 # the VM's memory (tests/apps/vm.nix)
 VM_MEMORY_GIB = 4
 # B1: realising an app's closure; B2: building its wrapper
@@ -828,14 +831,14 @@ def cmd_confinement(a: argparse.Namespace, nx: Any) -> int:
     if a.json:
         write_json(a.json, doc)
     md = C.render(doc)
-    with open(os.path.join(out, "confinement.md"), "w", encoding="utf-8") as f:
+    with open(os.path.join(out, CONFINEMENT_MD), "w", encoding="utf-8") as f:
         f.write(md)
     if a.doc:
         with open(a.doc, encoding="utf-8") as f:
             text = f.read()
         with open(a.doc, "w", encoding="utf-8") as f:
             f.write(C.update_doc(text, md))
-    log(f"{out}/confinement.json, {out}/confinement.md")
+    log(f"{out}/confinement.json, {out}/{CONFINEMENT_MD}")
     return 0
 
 
