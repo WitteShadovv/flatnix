@@ -67,6 +67,7 @@ Each numbered section is a page of its own.
   - [4.13 Source provenance is the package maintainers' claim](security-tradeoffs/04-identity-permissions-and-data.md#413-source-provenance-is-the-package-maintainers-claim)
   - [4.14 Narrowed broad grants (`strictness = "narrowed"`)](security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed)
   - [4.15 The permissions viewer prints Nix, it changes nothing](security-tradeoffs/04-identity-permissions-and-data.md#415-the-permissions-viewer-prints-nix-it-changes-nothing)
+  - [4.16 Permission diffs in pull requests: a report, not a gate](security-tradeoffs/04-identity-permissions-and-data.md#416-permission-diffs-in-pull-requests-a-report-not-a-gate)
 - [5. What stays unsandboxed](security-tradeoffs/05-what-stays-unsandboxed.md#5-what-stays-unsandboxed)
   - [5.1 Desktop components, detected by package-controlled signals](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals)
   - [5.2 System components](security-tradeoffs/05-what-stays-unsandboxed.md#52-system-components)
@@ -120,6 +121,7 @@ Options are under `security.flatnix`.
 | a Flathub ID the package ships | adopted when a program name or `meta.homepage` agrees | `apps.<name>.appId` | [4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it) |
 | ephemeral data directory | off | `flatnix-run --ephemeral`, `apps.<name>.ephemeral` | [4.12](security-tradeoffs/04-identity-permissions-and-data.md#412-ephemeral-runs-keep-portal-documents-and-grants) |
 | source provenance in the report | shown (`source`, `binary`, `unknown`), `NOTE` for binary apps with broad grants; no build check | none (report information) | [4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-source-provenance-is-the-package-maintainers-claim) |
+| permission diffs in a configuration repository's pull requests | off (a GitHub Action you add) | `permissions-diff` action inputs `fail-on-widen`, `baseline`, `upload-report` | [4.16](security-tradeoffs/04-identity-permissions-and-data.md#416-permission-diffs-in-pull-requests-a-report-not-a-gate) |
 | resource limits of an app's scope | none | `apps.<name>.limits` | [9](security-tradeoffs/09-smaller-trade-offs.md#9-smaller-trade-offs) |
 | notifications for refused D-Bus names | off | `notifyBlocked`, `apps.<name>.notifyBlocked` | [9](security-tradeoffs/09-smaller-trade-offs.md#9-smaller-trade-offs) |
 | desktop components | unsandboxed | `desktopComponents`, `extraPackagesToWrap` | [5.1](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals) |

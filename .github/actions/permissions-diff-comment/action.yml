@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Posts the report of the permissions-diff action as a pull request comment
+# (docs/updates.md 2.4). For a `workflow_run` workflow that runs after the
+# pull request's workflow: it has a token that can write comments, so it
+# never checks out or runs anything of the pull request. The report it
+# downloads was written by the pull request's code; it is validated, its
+# pull request number must name an open pull request whose head is the
+# commit that run tested, and every string of it is posted inside a code
+# block.
+name: flatnix permissions diff comment
+description: >-
+  Post or update one pull request comment with the report that the
+  permissions-diff action uploaded in a pull request's workflow run.
+inputs:
+  github-token:
+    description: A token with pull-requests write (github.token).
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - name: Check the event
+      shell: bash
+      env:
+        EVENT: ${{ github.event_name }}
+        RUN_EVENT: ${{ github.event.workflow_run.event }}
+      run: |
+        if [ "$EVENT" != workflow_run ] || [ "$RUN_EVENT" != pull_request ]; then
+          echo "::error title=permissions-diff-comment::run this on workflow_run of a pull_request workflow"
+          exit 1
+        fi
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: flatnix-permissions-diff
+        run-id: ${{ github.event.workflow_run.id }}
+        github-token: ${{ inputs.github-token }}
+        path: ${{ runner.temp }}/flatnix-permissions-diff-comment
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ github.repository }}
+        HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        REPORT: ${{ runner.temp }}/flatnix-permissions-diff-comment/report.json
+        ACTION_PATH: ${{ github.action_path }}
+      run: exec "$ACTION_PATH/comment.sh"
