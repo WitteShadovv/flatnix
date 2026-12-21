@@ -1,8 +1,9 @@
 - Rolling back an update: the whole generation, the flatnix input, or one
   app ([docs/updates.md](docs/updates.md#4-rolling-back)).
 - An option deprecation policy: a renamed option keeps working with a
-  warning for at least one release, and an option whose feature is gone is
-  still accepted with a warning before it becomes an error. The list is
+  warning, and an option whose feature is gone is still accepted with a
+  warning, for at least two minor releases and at least three months,
+  whichever is longer, before it becomes an error in a major release. The list is
   `modules/deprecated-options.json`, checked by `eval-deprecated-options`
   ([CONTRIBUTING.md](CONTRIBUTING.md#deprecating-options)).
 - `scripts/check-reproducible` (`just reproducible`) builds a wrapper and

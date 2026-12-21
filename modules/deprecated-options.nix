@@ -15,7 +15,9 @@
 #   `deprecated` in at least one release.
 #
 # Every entry has `since` (the release that made the change, "unreleased"
-# until it is tagged) and `testValue`, a value the check
+# until it is tagged, then its version without the `v`, such as "1.2.0";
+# the deprecation window of CONTRIBUTING.md is counted from it) and
+# `testValue`, a value the check
 # `eval-deprecated-options` (tests/flake-checks.nix) sets the old option to.
 # `modules` (default both) limits an entry to "nixos" or "home-manager".
 # Option paths are lists of attribute names. Entries name top-level options
@@ -59,6 +61,16 @@ let
       throw "modules/deprecated-options.json: a ${kind} entry lacks ${lib.concatStringsSep ", " missing}: ${builtins.toJSON e}"
     else if badModules != [ ] then
       throw "modules/deprecated-options.json: a ${kind} entry names unknown modules ${toString badModules} (${toString variants}): ${builtins.toJSON e}"
+    else if
+      !(
+        builtins.isString e.since
+        && (
+          e.since == "unreleased"
+          || builtins.match "(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)" e.since != null
+        )
+      )
+    then
+      throw "modules/deprecated-options.json: a ${kind} entry's since is neither \"unreleased\" nor a version such as \"1.2.0\": ${builtins.toJSON e}"
     else
       e;
 

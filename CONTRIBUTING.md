@@ -431,18 +431,26 @@ without changing anything. The section is then renamed for the release.
 Users set flatnix's options in configurations they update without reading
 every changelog, so an option is never renamed or removed in one step:
 
-- **A renamed option** keeps working for at least one release. Its old
+- **The deprecation window** is at least two minor releases and at least
+  three months after the release that first warns, whichever is longer
+  ([docs/releasing.md 5.1](docs/releasing.md#51-the-deprecation-window)).
+- **A renamed option** keeps working for its deprecation window. Its old
   name is an alias that warns and passes the value on to the new option
   (`lib.mkRenamedOptionModule`).
-- **An option whose feature is gone** is still accepted for at least one
-  release: setting it has no effect and warns, with a message that says
-  what to use instead.
-- **After that release**, either kind may become an error that names the
-  replacement (`lib.mkRemovedOptionModule`), and the release after that
-  may drop it.
+- **An option whose feature is gone** is still accepted for its
+  deprecation window: setting it has no effect and warns, with a message
+  that says what to use instead.
+- **After the window**, either kind may become an error that names the
+  replacement (`lib.mkRemovedOptionModule`), in a major release (versions:
+  [docs/releasing.md 1.1](docs/releasing.md#11-version-numbers)), and a
+  later minor release may drop it.
 - A changed default is not a rename: it needs a changelog entry under
-  `Changed`, and, if it widens a sandbox, an entry in
-  [`docs/security-tradeoffs.md`](docs/security-tradeoffs.md).
+  `Changed`, a major release if it narrows or widens a sandbox, and, if
+  it widens one, an entry in
+  [`docs/security-tradeoffs.md`](docs/security-tradeoffs.md). An opt-in
+  feature becomes a default only as
+  [docs/releasing.md 5.2](docs/releasing.md#52-promoting-an-opt-in-feature-to-a-default)
+  describes.
 
 Every such option has an entry in
 [`modules/deprecated-options.json`](modules/deprecated-options.json), which
@@ -464,7 +472,9 @@ both modules read through
 ```
 
 - `since` is `"unreleased"` until the release that ships the change; the
-  release sets it to its version ([docs/releasing.md](docs/releasing.md)).
+  release sets it to its version, such as `"1.2.0"`
+  ([docs/releasing.md](docs/releasing.md)). The window is counted from it,
+  and the check refuses any other value.
 - `testValue` is a value of the option's type. The check
   `eval-deprecated-options` sets the old option to it in NixOS and in Home
   Manager, and fails unless a renamed option warns and passes the value
