@@ -302,8 +302,8 @@ on this list.
   compositor lacks it ([2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
 - **Prototypes.** `runtimeOverrides` is experimental and off by default.
 - **Untested paths.** The paths in [Not
-  covered](../tests/vm/README.md#not-covered), notably the USB portal's
-  device acquisition, real printers and card readers, real GPU hardware
+  covered](../tests/vm/README.md#not-covered), notably a desktop's own
+  USB consent dialog, real printers and card readers, real GPU hardware
   and aarch64 hardware.
 - **Open risks** recorded in [architecture.md
   §8](architecture.md#8-open-risks-and-verification-items).

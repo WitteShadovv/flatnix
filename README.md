@@ -476,7 +476,8 @@ Flathub apps in a VM ([latest results](docs/app-matrix-results.md)).
 - Some paths are not exercised in tests and may differ from Flatpak:
   PulseAudio itself (the tests use pipewire-pulse), real GPUs, real
   printers and card readers (the tests use a spool queue and a virtual
-  reader), device acquisition through the USB portal, systemd scope
+  reader), a desktop's own USB consent dialog (the tests answer the
+  consent step with a stand-in), systemd scope
   naming and aarch64 hardware. [`tests/vm/README.md`](tests/vm/README.md)
   lists what the VM tests cover and what they do not.
 
