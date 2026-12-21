@@ -266,7 +266,7 @@ completeness.
 - `[X-DConf] migrate-path` appears in flatnix's `/.flatpak-info`, copied
   from the Flathub metadata. Flatpak 1.18 does not write it. The file has
   no effect: flatnix applies `migrate-path` only with `dconf.enable`
-  (docs/security-tradeoffs/04-identity-permissions-and-data.md 4.14).
+  (docs/security-tradeoffs/04-identity-permissions-and-data.md 4.15).
 - The cgroup is `app-flatnix-<id>-N.scope` (Flatpak:
   `app-flatpak-<id>-N.scope`).
 

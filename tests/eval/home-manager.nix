@@ -95,6 +95,10 @@ let
       "error"
     ]
     [
+      [ "strictness" ]
+      "narrowed"
+    ]
+    [
       [ "databaseMaxAgeDays" ]
       30
     ]

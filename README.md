@@ -455,7 +455,7 @@ Flathub apps in a VM ([latest results](docs/app-matrix-results.md)).
 - dconf defaults, locks and `migrate-path` (`[X-DConf]`) are applied only
   with `dconf.enable = true` (off by default): without it, apps that rely
   on `migrate-path` do not take over their settings
-  ([trade-off 4.14](docs/security-tradeoffs/04-identity-permissions-and-data.md#414-dconf-defaults-locks-and-migrate-path)).
+  ([trade-off 4.15](docs/security-tradeoffs/04-identity-permissions-and-data.md#415-dconf-defaults-locks-and-migrate-path)).
 - Imperative installs (`nix profile install`, `nix-env -i`) cannot be
   seen at evaluation time. Their desktop entries, D-Bus services and
   programs come first and shadow the sandboxed ones; `flatnix check` lists
@@ -469,11 +469,12 @@ Flathub apps in a VM ([latest results](docs/app-matrix-results.md)).
   names the 32-bit programs it finds in a package without the grant, but
   not 32-bit code that a launcher downloads at run time
   ([security-tradeoffs.md 1.3](docs/security-tradeoffs/01-kernel-surface.md#13-seccomp-the-multiarch-filter-and-i386)).
-- Some paths are not exercised in tests and may differ from Flatpak: pcsc,
-  cups, `per-app-dev-shm`, a real Xorg server, PulseAudio itself (the
-  tests use pipewire-pulse), real GPUs, systemd scope naming and aarch64
-  hardware. [`tests/vm/README.md`](tests/vm/README.md) lists what the VM
-  tests cover and what they do not.
+- Some paths are not exercised in tests and may differ from Flatpak:
+  PulseAudio itself (the tests use pipewire-pulse), real GPUs, real
+  printers and card readers (the tests use a spool queue and a virtual
+  reader), device acquisition through the USB portal, systemd scope
+  naming and aarch64 hardware. [`tests/vm/README.md`](tests/vm/README.md)
+  lists what the VM tests cover and what they do not.
 
 ## Documentation
 

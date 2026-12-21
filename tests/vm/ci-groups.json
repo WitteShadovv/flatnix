@@ -35,7 +35,13 @@
     {
       "name": "spawn-cli",
       "parallel": 2,
-      "tests": ["vm-spawn", "vm-spawn-intercept", "vm-cli", "vm-cli-grants"]
+      "tests": [
+        "vm-spawn",
+        "vm-spawn-intercept",
+        "vm-cli",
+        "vm-cli-grants",
+        "vm-host-services"
+      ]
     },
     {
       "name": "fhs-gpu",
@@ -51,7 +57,8 @@
         "vm-dconf",
         "vm-wayland",
         "vm-sockets",
-        "vm-x11-policy"
+        "vm-x11-policy",
+        "vm-xorg"
       ]
     },
     {

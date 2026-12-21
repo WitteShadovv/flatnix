@@ -78,6 +78,7 @@ let
       dynamicLauncher
       allowUserNamespaces
       acknowledgedBroadGrants
+      strictness
       ephemeral
       limits
       notifyBlocked
@@ -126,7 +127,7 @@ let
       else
         throw "security.flatnix: refused extraBinds:\n  ${lib.concatStringsSep "\n  " bindErrors}";
     policy = cfg.defaultPolicy;
-    inherit (cfg) desktopComponents broadGrantsCheck;
+    inherit (cfg) desktopComponents broadGrantsCheck strictness;
     userLaunchers = {
       paths = map (p: builtins.unsafeDiscardStringContext (toString p)) userLaunchers;
       inherit desktopEntries;
@@ -174,6 +175,9 @@ let
     // lib.optionalAttrs (cfg.spawn ? available) {
       spawn = {
         inherit (cfg.spawn) available status defaultAccess;
+        # structured for `flatnix doctor`: Spawn given way to a system
+        # Flatpak (modules/nixos.nix); never parsed from `status`
+        yielded = cfg.spawn.yielded or false;
       };
     }
     // lib.optionalAttrs (reportHost != null) {

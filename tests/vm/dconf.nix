@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# vm-dconf: security.flatnix.dconf.enable (security-tradeoffs.md 4.14).
+# vm-dconf: security.flatnix.dconf.enable (security-tradeoffs.md 4.15).
 # The test app takes the app ID
 # org.gnome.Calculator, whose Flathub entry has [X-DConf]
 # migrate-path=/org/gnome/calculator/, and ships two GSettings schemas: one

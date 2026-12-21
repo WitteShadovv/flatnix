@@ -900,8 +900,10 @@ pub fn spawn(h: &dyn Host) -> Item {
         return item(Status::Pass, SPAWN, format!("Spawn: {}", status), None);
     }
     // the module turned Spawn off itself because services.flatpak is on
-    // and nothing was chosen (modules/nixos.nix `spawnYields`)
-    if status.contains("Flatpak enabled") {
+    // and nothing was chosen: the report's `spawn.yielded`
+    // (`security.flatnix.spawn.yielded`, modules/nixos.nix `spawnYields`).
+    // The status line is for people and is never parsed.
+    if s.get("yielded").and_then(Value::as_bool) == Some(true) {
         return item(
             Status::Warn,
             SPAWN,

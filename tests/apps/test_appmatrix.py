@@ -816,6 +816,42 @@ class ProfileCheckTest(unittest.TestCase):
         self.assertEqual(res["warnings"][0]["kind"], "wider-than-flathub")
         self.assertEqual(res["warnings"][0]["sample"], "+ filesystems=home")
 
+    def test_narrowed_replacements_are_not_wider(self):
+        """strictness = "narrowed": the replacements of a revoked broad
+        grant (the group's `narrowing`) are inside it, not wider; another
+        added filesystem still warns."""
+        w = fake_wrapper(self.tmp.name, "org.example.App", fs=["!host", "xdg-documents"])
+        man = os.path.join(w, "nix-support", "flatnix-manifest.json")
+        with open(man) as f:
+            m = json.load(f)
+        m["groups"][0]["narrowing"] = {
+            "narrowed": [
+                {"grant": "host", "replacement": ["xdg-documents", "xdg-download"], "evidence": "x"}
+            ],
+            "kept": [],
+        }
+        with open(man, "w") as f:
+            json.dump(m, f)
+        diff = [
+            {
+                "app": "org.example.App",
+                "changes": [
+                    {"direction": "widen", "change": "+ filesystems=xdg-documents"},
+                    {"direction": "widen", "change": "+ filesystems=xdg-download"},
+                    {"direction": "narrow", "change": "- filesystems=host"},
+                ],
+            }
+        ]
+        _, res, _ = self.job(w, tools=FakeTools(diff=diff))
+        d = res["profile"]["diffVsFlathub"]
+        self.assertEqual(d["wider"], [])
+        self.assertIn("+ filesystems=xdg-documents (narrowed from host)", d["narrower"])
+        self.assertEqual(res["warnings"], [])
+        diff[0]["changes"].append({"direction": "widen", "change": "+ filesystems=xdg-music"})
+        _, res, _ = self.job(w, tools=FakeTools(diff=diff))
+        self.assertEqual(res["profile"]["diffVsFlathub"]["wider"], ["+ filesystems=xdg-music"])
+        self.assertEqual(res["warnings"][0]["kind"], "wider-than-flathub")
+
     def test_mapping_failure(self):
         w = fake_wrapper(self.tmp.name, "org.example.Other", source="synthesized")
         job, res, _ = self.job(w)
@@ -1937,6 +1973,36 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(sorted(i for s in p["shards"] for i in s["apps"]), tested)
         self.assertEqual([s["index"] for s in p["shards"]], [1, 2])
         self.assertEqual((p["flatnix"], p["nixpkgs"], p["allowBuild"]), ("f00", "n00", "repack"))
+
+    def test_strictness(self):
+        """--strictness narrowed (docs/app-matrix.md 9): plans and wrappers
+        from appMatrixNarrowed, recorded in the plan; the default plan has
+        no strictness key and uses appMatrix."""
+        p, _ = self.plan()
+        self.assertNotIn("strictness", p)
+        nx = plan_nix()
+        nx.info = {**nx.info, "strictness": "narrowed"}
+        p, _ = self.plan(nx=nx)
+        self.assertEqual(p["strictness"], "narrowed")
+        self.assertEqual(
+            cli.N.matrix_attr(".", "info"), ".#legacyPackages.x86_64-linux.appMatrix.info"
+        )
+        self.assertEqual(
+            cli.N.matrix_attr(".", "info", cli.N.MATRICES["narrowed"]),
+            ".#legacyPackages.x86_64-linux.appMatrixNarrowed.info",
+        )
+        self.assertEqual(cli.N.Nix().matrix, "appMatrix")
+        # the command line sets the attribute the evaluation uses
+        a = cli.parser().parse_args(["--strictness", "narrowed", "plan", "--check"])
+        self.assertEqual(cli.N.MATRICES[a.strictness], "appMatrixNarrowed")
+        self.assertEqual(cli.parser().parse_args(["plan"]).strictness, "flathub")
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            cli.parser().parse_args(["--strictness", "strict", "plan"])
+        # the report's header names it; the default header does not
+        counts = {k: 0 for k in ("pass", "warn", "fail", "error", "skip")}
+        head = "\n".join(report._header({"run": {"counts": counts, "strictness": "narrowed"}}))
+        self.assertIn("Strictness `narrowed`", head)
+        self.assertNotIn("Strictness", "\n".join(report._header({"run": {"counts": counts}})))
 
     def test_allow_build_none_and_all(self):
         p, _ = self.plan(allow="none")

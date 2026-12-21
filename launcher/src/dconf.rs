@@ -6,7 +6,7 @@
 //! libdconf: the profile (`dconf-engine-profile.c`), its sources
 //! (`dconf-engine-source-*.c`) and the engine's read, list and lock rules
 //! (`dconf-engine.c`). Off unless the profile's `options.dconf` is set
-//! (security-tradeoffs.md 4.14).
+//! (security-tradeoffs.md 4.15).
 //!
 //! What it makes, for an app ID and its `[X-DConf]` keys:
 //!

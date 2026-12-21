@@ -65,7 +65,8 @@ Each numbered section is a page of its own.
   - [4.11 A Flathub ID the package ships: what corroborates it](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)
   - [4.12 Ephemeral runs keep portal documents and grants](security-tradeoffs/04-identity-permissions-and-data.md#412-ephemeral-runs-keep-portal-documents-and-grants)
   - [4.13 Source provenance is the package maintainers' claim](security-tradeoffs/04-identity-permissions-and-data.md#413-source-provenance-is-the-package-maintainers-claim)
-  - [4.14 dconf defaults, locks and `migrate-path`](security-tradeoffs/04-identity-permissions-and-data.md#414-dconf-defaults-locks-and-migrate-path)
+  - [4.14 Narrowed broad grants (`strictness = "narrowed"`)](security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed)
+  - [4.15 dconf defaults, locks and `migrate-path`](security-tradeoffs/04-identity-permissions-and-data.md#415-dconf-defaults-locks-and-migrate-path)
 - [5. What stays unsandboxed](security-tradeoffs/05-what-stays-unsandboxed.md#5-what-stays-unsandboxed)
   - [5.1 Desktop components, detected by package-controlled signals](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals)
   - [5.2 System components](security-tradeoffs/05-what-stays-unsandboxed.md#52-system-components)
@@ -107,6 +108,7 @@ Options are under `security.flatnix`.
 | Chromium's own sandbox | `zypak` with Spawn; without Spawn, browsers unwrapped and Electron `disabled` | `chromiumSandbox.{browsers,electron}`, `apps.<name>.chromiumSandbox` | [3.4](security-tradeoffs/03-portals-and-process-creation.md#34-chromium-and-electron-chromiumsandbox) |
 | the `flatpak` shim | on; off next to `services.flatpak.enable` | `flatpakShim.enable` | [3.5](security-tradeoffs/03-portals-and-process-creation.md#35-the-flatpak-shim) |
 | broad Flathub grants | applied as in Flatpak | `apps.<name>.permissions`, `warnBroadGrants`, `broadGrantsCheck`, `apps.<name>.acknowledgedBroadGrants` | [4.2](security-tradeoffs/04-identity-permissions-and-data.md#42-flathubs-broad-grants-and-warnbroadgrants) |
+| broad Flathub grants narrowed by rule | off (`strictness = "flathub"`) | `strictness`, `apps.<name>.strictness` | [4.14](security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed) |
 | host-escape grants from Flathub | dropped | `apps.<name>.permissions` | [4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub) |
 | grants of names on a desktop shell's connection | narrowed to the service's objects | grant the shell's own name | [4.9](security-tradeoffs/04-identity-permissions-and-data.md#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed) |
 | runtime override files | off | `runtimeOverrides` | [4.7](security-tradeoffs/04-identity-permissions-and-data.md#47-runtimeoverrides-experimental) |
@@ -116,7 +118,7 @@ Options are under `security.flatnix`.
 | a Flathub ID the package ships | adopted when a program name or `meta.homepage` agrees | `apps.<name>.appId` | [4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it) |
 | ephemeral data directory | off | `flatnix-run --ephemeral`, `apps.<name>.ephemeral` | [4.12](security-tradeoffs/04-identity-permissions-and-data.md#412-ephemeral-runs-keep-portal-documents-and-grants) |
 | source provenance in the report | shown (`source`, `binary`, `unknown`), `NOTE` for binary apps with broad grants; no build check | none (report information) | [4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-source-provenance-is-the-package-maintainers-claim) |
-| dconf defaults, locks and `migrate-path` | off | `dconf.enable` | [4.14](security-tradeoffs/04-identity-permissions-and-data.md#414-dconf-defaults-locks-and-migrate-path) |
+| dconf defaults, locks and `migrate-path` | off | `dconf.enable` | [4.15](security-tradeoffs/04-identity-permissions-and-data.md#415-dconf-defaults-locks-and-migrate-path) |
 | resource limits of an app's scope | none | `apps.<name>.limits` | [9](security-tradeoffs/09-smaller-trade-offs.md#9-smaller-trade-offs) |
 | notifications for refused D-Bus names | off | `notifyBlocked`, `apps.<name>.notifyBlocked` | [9](security-tradeoffs/09-smaller-trade-offs.md#9-smaller-trade-offs) |
 | desktop components | unsandboxed | `desktopComponents`, `extraPackagesToWrap` | [5.1](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals) |

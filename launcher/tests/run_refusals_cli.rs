@@ -941,7 +941,7 @@ fn ephemeral_data_directory() {
     refused(&o, 125, "--ephemeral is for apps", "cli --ephemeral");
 }
 
-/// options.dconf (security-tradeoffs.md 4.14): off, no file under /etc/glib-2.0/settings; on, the defaults and
+/// options.dconf (security-tradeoffs.md 4.15): off, no file under /etc/glib-2.0/settings; on, the defaults and
 /// locks of the app's own path are bound there, and a dry run writes no
 /// keyfile into the app's data directory.
 #[test]
@@ -989,4 +989,43 @@ fn dconf_defaults_and_locks_only_when_enabled() {
     assert!(find(&a, &locks).is_some(), "{:?}", a);
     let kf = format!("{}/.var/app/{}/config/glib-2.0/settings/keyfile", e.home(), APP);
     assert!(!std::path::Path::new(&kf).exists(), "a dry run wrote {}", kf);
+}
+
+/// Host theming in an ephemeral run mounts the host's toolkit configuration
+/// over the launch's own data directory: the host's `~/.var/app/<appId>`
+/// (here its `config`, a link to a directory elsewhere) is never resolved,
+/// so nothing of it reaches the bind destinations.
+#[test]
+fn ephemeral_host_theming_ignores_the_real_data_directory() {
+    let Some(e) = Env::new("ephemeral-theming") else { return };
+    let own = format!("{}/.var/app/{}", e.home(), APP);
+    e.put(
+        "home/.config/gtk-3.0/settings.ini",
+        "[Settings]\ngtk-theme-name=Adwaita\n",
+    );
+    std::fs::create_dir_all(e.p("home/elsewhere")).unwrap();
+    std::fs::create_dir_all(&own).unwrap();
+    symlink(e.p("home/elsewhere"), format!("{}/config", own)).unwrap();
+    e.profile(|v| {
+        v["options"]["hostTheming"] = json!(true);
+        v["options"]["ephemeral"] = json!(true);
+    });
+    let a = e.args(&[]);
+    let dest = format!("{}/config/gtk-3.0", own);
+    assert!(
+        a.iter().any(|x| x == &dest || x.starts_with(&format!("{}/", dest))),
+        "no host theming mount at {}: {:?}",
+        dest,
+        a
+    );
+    assert!(
+        !a.iter().any(|x| x.contains("/elsewhere")),
+        "the host's ~/.var/app/{}/config was resolved: {:?}",
+        APP,
+        a
+    );
+    // a normal run still follows the link, as before
+    e.profile(|v| v["options"]["hostTheming"] = json!(true));
+    let a = e.args(&[]);
+    assert!(a.iter().any(|x| x.contains("/elsewhere/gtk-3.0")), "{:?}", a);
 }

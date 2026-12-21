@@ -550,7 +550,7 @@ pub struct Options {
     /// one-time copy of the user's settings under the app's `migrate-path`
     /// (`security.flatnix.dconf.enable`, Flatpak's
     /// `flatpak_run_add_dconf_args`; dconf.rs, security-tradeoffs.md
-    /// 4.14). Absent = false.
+    /// 4.15). Absent = false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dconf: bool,
 }
