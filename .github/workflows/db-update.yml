@@ -90,9 +90,10 @@ jobs:
             -m "Proposed by the weekly database update."
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       # No token in this step either: it parses data downloaded from Flathub
-      # (the database just written) and nixpkgs (the locked revision's and
-      # nixos-26.11's package lists and file lists). Report only: the pull
-      # request shows what to fix in lib/data/aliases.json.
+      # (the database just written) and nixpkgs (the package lists and file
+      # lists of the locked revision, nixos-26.11 and current
+      # nixos-unstable). Report only: the pull request shows what to fix in
+      # lib/data/aliases.json.
       - name: Check the alias table against the new database and nixpkgs
         id: aliases
         if: steps.update.outputs.sha != ''
@@ -100,6 +101,7 @@ jobs:
           set -euo pipefail
           rc=0
           nix run .#check-aliases -- --flathub db --nixpkgs locked --nixpkgs nixos-26.11 \
+            --nixpkgs nixos-unstable \
             --format markdown > "$RUNNER_TEMP/aliases.md" || rc=$?
           if [ "$rc" -ge 3 ]; then
             printf '### Alias check\n\nThe check could not run (exit %s): see the workflow run.\n' \

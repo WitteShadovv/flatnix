@@ -50,6 +50,10 @@ and a quick start are in the [README](../README.md).
 
 ## Security
 
+- [`confinement.md`](confinement.md): how much of the host the 100 most
+  installed Flathub apps reach under flatnix: network, home and host
+  files, sockets, devices, bus names and the report's marks, counted from
+  their generated profiles.
 - [`flatpak-comparison.md`](flatpak-comparison.md): the threat model,
   what stays unsandboxed, the known gaps, and flatnix compared with
   Flatpak feature by feature.

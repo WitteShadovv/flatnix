@@ -140,6 +140,9 @@ release; `aarch64-linux` is built but untested on hardware
   the age of the Flathub database.
 - [flatnix and Flatpak](docs/flatpak-comparison.md): the threat model and
   every difference from Flatpak.
+- [How confined the apps are](docs/confinement.md): network, home and host
+  files, sockets, devices and bus names of the 100 most installed Flathub
+  apps, from their generated profiles.
 - [Security trade-offs](docs/security-tradeoffs.md): every trade-off, its
   default and a recommended configuration.
 - [FAQ](docs/faq.md), [Migrating](docs/migrating.md),
