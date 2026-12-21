@@ -210,6 +210,93 @@ class Render(unittest.TestCase):
             self.assertTrue(fences_balanced(md), md[-500:])
             self.assertIn("artifact", md)
 
+    def test_the_disclaimer_is_never_cut(self):
+        # a report of any length keeps the closing paragraph, also when a
+        # configuration is left out or cut inside its block
+        for n in range(0, 400):
+            lines = [{"direction": "widen", "change": "+ " + "y" * 60} for _ in range(n)]
+            for confs in (
+                [{"name": "one", "diff": [dict(CANNED[0], changes=lines)]}],
+                [
+                    {"name": "one", "diff": [dict(CANNED[0], changes=lines)]},
+                    {"name": "two", "diff": [dict(CANNED[0], changes=lines)]},
+                ],
+            ):
+                md = render.markdown(render.validate(report(confs)), limit=20000)
+                with self.subTest(n=n, confs=len(confs)):
+                    self.assertLessEqual(len(md), 20000)
+                    self.assertTrue(fences_balanced(md), md[-500:])
+                    self.assertTrue("it does not prove anything" in md, md[-300:])
+
+    def collect(self, t, *confs):
+        """render.py collect with the given (name, diff or --error) pairs."""
+        args = [str(t / "report.json"), "7", "a" * 40]
+        for i, (name, diff) in enumerate(confs):
+            if isinstance(diff, str):
+                args += [name, "--error", diff]
+            else:
+                p = t / f"{i}.json"
+                p.write_text(json.dumps(diff))
+                args += [name, str(p)]
+        return subprocess.run(
+            ["python3", "-I", ACTION / "render.py", "collect", *args],
+            capture_output=True,
+            text=True,
+        )
+
+    def test_collect_cuts_over_long_strings_of_the_tool(self):
+        # the tool's own output is trusted: a long change (an environment
+        # variable of a few thousand characters) is cut, not refused
+        long = dict(
+            CANNED[0],
+            app="org.a." + "A" * 600,
+            changes=[{"direction": "widen", "change": "+ env XDG_DATA_DIRS=" + "/x" * 3000}],
+        )
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            r = self.collect(t, ("n" * 300, [long]), ("bad", "e" * 9000))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            rep = render.load(t / "report.json")
+            c0, c1 = rep["configurations"]
+            self.assertLessEqual(len(c0["name"]), render.MAX_NAME)
+            d = c0["diff"][0]
+            self.assertTrue(d["app"].startswith("org.a.AAA"))
+            self.assertIn("(cut)", d["app"])
+            self.assertTrue(d["changes"][0]["change"].startswith("+ env XDG_DATA_DIRS=/x"))
+            self.assertIn("(cut)", d["changes"][0]["change"])
+            self.assertEqual(d["status"], "widened")
+            self.assertIn("(cut)", c1["error"])
+            self.assertTrue(render.widens(c0["diff"]))
+
+    def test_collect_records_an_error_for_output_it_does_not_understand(self):
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            r = self.collect(
+                t, ("odd", [dict(CANNED[0], status="safe")]), ("good", CANNED), ("obj", {})
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            c = render.load(t / "report.json")["configurations"]
+            self.assertIn("not understood", c[0]["error"])
+            self.assertEqual(c[1]["diff"][0]["app"], "org.a.A")
+            self.assertIn("not understood", c[2]["error"])
+
+    def test_collect_keeps_the_report_within_its_size_limit(self):
+        huge = [
+            dict(
+                CANNED[0], app=f"org.a.A{i}", changes=[{"direction": "widen", "change": "x" * 4000}]
+            )
+            for i in range(400)
+        ]
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            r = self.collect(t, *[(f"c{i}", huge) for i in range(4)], ("small", CANNED))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertLessEqual((t / "report.json").stat().st_size, render.MAX_REPORT_BYTES)
+            c = render.load(t / "report.json")["configurations"]
+            self.assertEqual(len(c), 5)
+            self.assertTrue(any("too large" in x.get("error", "") for x in c))
+            self.assertEqual(c[4]["diff"][0]["app"], "org.a.A")
+
     def test_check_cli(self):
         with tempfile.TemporaryDirectory() as t:
             p = Path(t) / "r.json"
@@ -383,6 +470,55 @@ class Run(unittest.TestCase):
         r = self.run_action(CONFIGURATIONS="sys", BASE="")
         self.assertEqual(r.returncode, 2)
         self.assertIn("no base commit", r.stderr)
+
+    def test_a_long_change_is_reported_not_fatal(self):
+        long = [
+            dict(
+                CANNED[0],
+                changes=[{"direction": "widen", "change": "+ env XDG_DATA_DIRS=" + "/x" * 3000}],
+            )
+        ]
+        (self.t / "canned.json").write_text(json.dumps(long))
+        tool = self.t / "stubtool" / "bin"
+        tool.mkdir(parents=True)
+        (tool / "flatnix-permissions-diff").write_text(STUB_TOOL)
+        (tool / "flatnix-permissions-diff").chmod(0o755)
+        r = self.run_action(CONFIGURATIONS="sys", STUB_TOOL_DIR=str(tool.parent))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.outputs()["widened"], "true")
+        self.assertIn("XDG_DATA_DIRS", (self.t / "summary").read_text())
+
+    def test_too_many_configurations_are_refused_before_building(self):
+        confs = "\n".join(f"c{i}" for i in range(101))
+        r = self.run_action(CONFIGURATIONS=confs)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("at most 100", r.stderr)
+        self.assertFalse((self.t / "nix.log").exists())
+
+    def test_the_base_of_a_merge_checkout_is_its_first_parent(self):
+        # actions/checkout builds refs/pull/N/merge: the pull request's head
+        # merged into the base branch as it is now. Here the base branch moved
+        # on after the event's base commit (self.head widened org.a.A); the
+        # report must not blame the pull request, which changes no app, for it.
+        self.git("checkout", "-q", "-b", "pr", self.base)
+        pr_head = self.commit({"other.json": {}})
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "merge", "pr")
+        r = self.run_action(
+            CONFIGURATIONS="sys",
+            BASE="",
+            DEFAULT_BASE=self.base,
+            REPORT_SHA=pr_head,
+            FAIL_ON_WIDEN="true",
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.outputs()["widened"], "false")
+        self.assertEqual(self.report()["headSha"], pr_head)
+        # a checkout that is not that merge is compared with the event's base
+        r = self.run_action(
+            CONFIGURATIONS="sys", BASE="", DEFAULT_BASE=self.base, FAIL_ON_WIDEN="true"
+        )
+        self.assertEqual(r.returncode, 1, r.stderr)
 
     @unittest.skipUnless(real_tool(), "flatnix-permissions-diff is not built")
     def test_real_tool_narrowing_only(self):

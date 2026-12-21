@@ -28,6 +28,10 @@ REPORT_VERSION = 1
 MAX_MARKDOWN = 60000
 MAX_REPORT_BYTES = 4 * 1024 * 1024
 MAX_NAME = 200
+MAX_TEXT = 4096
+MAX_APP = 512
+MAX_CONFIGURATIONS = 100
+CUT = " ... (cut)"
 STATUSES = ("added", "removed", "widened", "widened-and-narrowed", "narrowed", "changed")
 DIRECTIONS = ("widen", "narrow", "other")
 LABELS = {
@@ -45,7 +49,7 @@ class Invalid(Exception):
     pass
 
 
-def _str(v, what, limit=4096):
+def _str(v, what, limit=MAX_TEXT):
     if not isinstance(v, str):
         raise Invalid(f"{what}: not a string")
     if len(v) > limit:
@@ -81,7 +85,7 @@ def validate_diff(diff, what):
             )
         out.append(
             {
-                "app": _str(d.get("app"), f"{w}.app", 512),
+                "app": _str(d.get("app"), f"{w}.app", MAX_APP),
                 "status": status,
                 "oldPackage": _opt_str(d.get("oldPackage"), f"{w}.oldPackage"),
                 "newPackage": _opt_str(d.get("newPackage"), f"{w}.newPackage"),
@@ -102,8 +106,8 @@ def validate(report):
     if head is not None and not (isinstance(head, str) and SHA.fullmatch(head)):
         raise Invalid("headSha: not a commit hash")
     confs = report.get("configurations")
-    if not isinstance(confs, list) or len(confs) > 100:
-        raise Invalid("configurations: not a list of at most 100")
+    if not isinstance(confs, list) or len(confs) > MAX_CONFIGURATIONS:
+        raise Invalid(f"configurations: not a list of at most {MAX_CONFIGURATIONS}")
     out = []
     for i, c in enumerate(confs):
         if not isinstance(c, dict):
@@ -195,13 +199,17 @@ def markdown(report, limit=MAX_MARKDOWN):
                 f"| {k['added']} | {k['removed']} |"
             )
     body = [*head, *rows, ""]
-    tail = [
-        "Widened means a grant was added, a restriction removed, a bus name raised "
-        "or an option relaxed (flatnix docs/updates.md, section 2.2). This report "
-        "is built from the pull request's own code: it helps review, it does not "
-        "prove anything about a pull request whose author wants to hide a change.",
-        "",
-    ]
+    tail = "\n".join(
+        [
+            "Widened means a grant was added, a restriction removed, a bus name raised "
+            "or an option relaxed (flatnix docs/updates.md, section 2.2). This report "
+            "is built from the pull request's own code: it helps review, it does not "
+            "prove anything about a pull request whose author wants to hide a change.",
+            "",
+        ]
+    )
+    # room for the tail, the line that says what is left out and the joins
+    budget = limit - len(tail) - 200
     for i, c in enumerate(confs, 1):
         section = [f"#### {i}", "", fence([clean(c["name"])]), ""]
         if "error" in c:
@@ -211,7 +219,7 @@ def markdown(report, limit=MAX_MARKDOWN):
         else:
             section += [fence(text_lines(c["diff"])), ""]
         text = "\n".join(section)
-        if len("\n".join(body)) + len(text) + 200 > limit:
+        if i > 1 and len("\n".join(body)) + 1 + len(text) > budget:
             body += [
                 f"The report is too long; configurations {i} to {len(confs)} are left out. "
                 "The job's artifact has all of it.",
@@ -219,37 +227,86 @@ def markdown(report, limit=MAX_MARKDOWN):
             ]
             break
         body.append(text)
-    body += tail
     out = "\n".join(body)
-    if len(out) > limit:
+    if len(out) > budget:
         # The first configuration alone is too long: cut inside its block.
         # The cut may leave a fence open; a fence longer than any in the text
         # closes it (an unopened one would only add an empty block).
-        cut = out[: limit - 400]
+        cut = out[: budget - 100]
         cut = cut[: cut.rfind("\n")]
         longest = max((len(m) for m in re.findall(r"`{3,}", cut)), default=3)
         out = "\n".join(
             [cut, "`" * (longest + 1), "", "(cut: the job's artifact has the whole report)", ""]
         )
-    return out
+    return out + "\n" + tail
 
 
 # ---------------------------------------------------------------------------
 # CLI
 
 
+def cut(s, limit, keep_end=False):
+    """`s` within `limit` characters, marked where it was cut."""
+    if len(s) <= limit:
+        return s
+    n = limit - len(CUT)
+    return "(cut) ... " + s[-n:] if keep_end else s[:n] + CUT
+
+
+def trusted_diff(diff):
+    """The tool's own output, with over-long strings cut: a long change (an
+    environment variable of some thousand characters) must not stop the
+    report. Anything else that `validate_diff` refuses raises Invalid."""
+    if not isinstance(diff, list):
+        raise Invalid("not a list")
+    out = []
+    for d in diff:
+        if isinstance(d, dict):
+            d = dict(d)
+            if isinstance(d.get("app"), str):
+                d["app"] = cut(d["app"], MAX_APP)
+            for k in ("oldPackage", "newPackage", "renamedFrom"):
+                if isinstance(d.get(k), str):
+                    d[k] = cut(d[k], MAX_TEXT)
+            if isinstance(d.get("changes"), list):
+                d["changes"] = [
+                    dict(c, change=cut(c["change"], MAX_TEXT))
+                    if isinstance(c, dict) and isinstance(c.get("change"), str)
+                    else c
+                    for c in d["changes"]
+                ]
+        out.append(d)
+    return validate_diff(out, "diff")
+
+
+def serialize(report):
+    return json.dumps(report, indent=1) + "\n"
+
+
 def collect(argv):
-    """collect OUT PR HEAD-SHA NAME (DIFF.json | --error MSG) ..."""
+    """collect OUT PR HEAD-SHA NAME (DIFF.json | --error MSG) ...
+
+    The writer's side: what it collects is the action's own output, so it
+    does not give up on it. Over-long strings are cut, output it does not
+    understand and diffs too large for the report become an error of their
+    configuration; the reader (`check`, `markdown`) stays strict."""
     out, pr, head, rest = argv[0], argv[1], argv[2], argv[3:]
     confs = []
     while rest:
-        name = rest.pop(0)
+        name = cut(rest.pop(0), MAX_NAME)
         if rest and rest[0] == "--error":
-            confs.append({"name": name, "error": rest[1]})
+            confs.append({"name": name, "error": cut(rest[1], MAX_TEXT, keep_end=True)})
             del rest[:2]
-        else:
-            with open(rest.pop(0), encoding="utf-8") as f:
-                confs.append({"name": name, "diff": json.load(f)})
+            continue
+        path = rest.pop(0)
+        try:
+            with open(path, encoding="utf-8") as f:
+                confs.append({"name": name, "diff": trusted_diff(json.load(f))})
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, Invalid) as e:
+            msg = f"the output of flatnix-permissions-diff is not understood: {e}"
+            confs.append({"name": name, "error": cut(msg, MAX_TEXT)})
+    if len(confs) > MAX_CONFIGURATIONS:
+        raise Invalid(f"more than {MAX_CONFIGURATIONS} configurations")
     report = {
         "version": REPORT_VERSION,
         "pullRequest": int(pr) if pr else None,
@@ -257,9 +314,21 @@ def collect(argv):
         "configurations": confs,
     }
     report = validate(report)
+    confs = report["configurations"]
+    # the reader refuses a report over MAX_REPORT_BYTES: replace the largest
+    # diffs by an error until it fits
+    text = serialize(report)
+    while len(text.encode("utf-8")) > MAX_REPORT_BYTES:
+        sizes = [(len(serialize(c["diff"])), i) for i, c in enumerate(confs) if "diff" in c]
+        size, i = max(sizes)
+        confs[i] = {
+            "name": confs[i]["name"],
+            "error": f"the diff is too large for the report ({size} bytes); "
+            "run flatnix-permissions-diff on it locally",
+        }
+        text = serialize(report)
     with open(out, "w", encoding="utf-8") as f:
-        json.dump(report, f, indent=1)
-        f.write("\n")
+        f.write(text)
     return 0
 
 

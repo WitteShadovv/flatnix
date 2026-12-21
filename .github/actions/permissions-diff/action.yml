@@ -25,8 +25,9 @@ inputs:
     default: "."
   base-ref:
     description: >-
-      The commit to compare with. Default: the pull request's base, or the
-      commit before a push.
+      The commit to compare with. Default: the pull request's base (the
+      first parent of GitHub's merge commit when that is what is checked
+      out), or the commit before a push.
     default: ""
   baseline:
     description: >-
@@ -64,7 +65,8 @@ runs:
         CONFIGURATIONS: ${{ inputs.configurations }}
         FLAKE: ${{ inputs.flake }}
         REPO: ${{ inputs.path }}
-        BASE: ${{ inputs.base-ref || github.event.pull_request.base.sha || github.event.before }}
+        BASE: ${{ inputs.base-ref }}
+        DEFAULT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         BASELINE: ${{ inputs.baseline }}
         # the report names the pull request's head commit, which the comment
         # workflow checks; what is built is the checkout (by default the

@@ -15,6 +15,10 @@ on:
       - tests/permissions-diff-action/**
       - launcher/src/permdiff.rs
       - launcher/src/bin/flatnix-permissions-diff.rs
+      # the default tool is flatnix-run, built through these
+      - flake.nix
+      - flake.lock
+      - launcher/package.nix
   workflow_dispatch:
 
 permissions:
@@ -69,7 +73,9 @@ jobs:
           test "$WIDENED" = true
           jq -e '.configurations[0].name == "sys"' "$REPORT"
           jq -e '.configurations[0].diff | map({(.app): .status}) | add == {"org.a.A": "widened", "org.b.B": "narrowed"}' "$REPORT"
-          grep -F 'org.a.A (a-1 -> a-2): WIDENED' "$GITHUB_STEP_SUMMARY"
+          # GITHUB_STEP_SUMMARY is a new file in every step: read the
+          # summary the action wrote next to its report
+          grep -F 'org.a.A (a-1 -> a-2): WIDENED' "$(dirname "$REPORT")/summary.md"
       - uses: ./.github/actions/permissions-diff # zizmor: ignore[self-repository] actionlint lacks $/
         id: fail
         continue-on-error: true

@@ -10,7 +10,13 @@
 #   CONFIGURATIONS  flake attributes, one per line, relative to FLAKE
 #   FLAKE           the flake's directory inside the repository ("." by default)
 #   REPO            the checked-out repository
-#   BASE            the base commit; BASELINE instead compares with a file
+#   BASE            the base commit (the base-ref input); BASELINE instead
+#                   compares with a file
+#   DEFAULT_BASE    the base when BASE is empty: the pull request's base, or
+#                   the commit before a push. When the checkout is GitHub's
+#                   merge of the pull request (REPORT_SHA) into its base
+#                   branch, that merge's first parent is used instead: the
+#                   base branch may have moved on since the event's base.
 #   BASELINE        a manifest file in the repository, read at BASE
 #   HEAD_REF        the commit to build as the head (HEAD by default)
 #   REPORT_SHA      the commit the report names (the pull request's head;
@@ -38,6 +44,11 @@ OUT=${OUT:?}
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ACTION_ROOT=${ACTION_ROOT:-$here/../../..}
 
+# the report holds at most 100 (render.py MAX_CONFIGURATIONS); say so before
+# building anything
+count=$(grep -c '[^[:space:]]' <<<"$CONFIGURATIONS" || true)
+[ "$count" -le 100 ] || die "$count configurations given; at most 100 per run"
+
 case "$FLAKE" in
   /* | *..*) die "flake must be a relative path inside the repository: $FLAKE" ;;
 esac
@@ -52,7 +63,17 @@ render() { "${python[@]}" -I "$here/render.py" "$@"; }
 cd "$REPO"
 git rev-parse --git-dir >/dev/null 2>&1 || die "$REPO is not a git checkout (actions/checkout first)"
 
-if [ -z "${BASE:-}" ]; then
+# the merge commit's parents, read from the commit object itself (in a
+# checkout of depth 1 `HEAD^1` is not there)
+parents() { git cat-file commit "$1" | sed -n '/^$/q; s/^parent //p'; }
+if [ -z "${BASE:-}" ] && [ -n "${REPORT_SHA:-}" ]; then
+  mapfile -t p < <(parents "$(git rev-parse "$HEAD_REF^{commit}")")
+  if [ "${#p[@]}" -eq 2 ] && [ "${p[1]}" = "$REPORT_SHA" ]; then
+    BASE=${p[0]}
+  fi
+fi
+BASE=${BASE:-${DEFAULT_BASE:-}}
+if [ -z "$BASE" ]; then
   die "no base commit: run on pull_request, or set base-ref"
 fi
 # actions/checkout fetches one commit by default

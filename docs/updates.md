@@ -255,10 +255,10 @@ jobs:
   diff:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@<commit>
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@<commit>
       - uses: WitteShadovv/flatnix/.github/actions/permissions-diff@<commit>
         with:
           configurations: |
@@ -269,14 +269,15 @@ jobs:
           # fail-on-widen: "true"   # fail when an app is new or widened
 ```
 
-Pin the action to a commit, as for any action. The inputs:
+Pin every action in the job to a commit, this one and the third-party
+ones alike: a tag can be moved. The inputs:
 
 | Input | Default | Meaning |
 |---|---|---|
 | `configurations` | (required) | flake attributes, one per line: a manifest (`system.build.flatnixPermissions`, the cheapest), a NixOS system (`config.system.build.toplevel`) or a Home Manager generation (`activationPackage`) |
 | `flake` | `.` | the flake's directory in the repository |
 | `path` | `.` | where the repository is checked out |
-| `base-ref` | the pull request's base | the commit to compare with (on `push`, the commit before) |
+| `base-ref` | the pull request's base | the commit to compare with (on `push`, the commit before); when the checkout is GitHub's merge commit of the pull request (the default of `actions/checkout`), its first parent, the base branch as it is now |
 | `baseline` | none | compare with this manifest file instead of building the base (below) |
 | `fail-on-widen` | `false` | fail the job when an app is new or widened, as `--exit-code` |
 | `tool` | flatnix-run, built from the action's own source | a flake attribute whose output has `bin/flatnix-permissions-diff` |
@@ -287,7 +288,16 @@ the JSON report. A configuration that does not build at the base or at the
 head, for example one the pull request adds, is reported as not compared
 and fails the job. Base and head are built from the committed files of
 each commit (`git archive`), so untracked files and submodules do not
-count.
+count. They are built as `path:` flakes, so `self.rev`, `self.shortRev`
+and `self.lastModified` are not those of a git flake: a configuration that
+reads `self.rev` needs a fallback (`self.rev or "dirty"`), or it is
+reported as not compared.
+
+Use the action once per job. Its report has a fixed place in the job's
+temporary directory and `upload-report` a fixed artifact name, so a second
+use in the same job overwrites the first report and a second upload in
+the same run is refused. Name all configurations in one use instead (up
+to 100); the report lists each of them.
 
 Building a manifest builds the configuration's wrappers and their
 profiles. Without a binary cache that holds them, that takes about as long
