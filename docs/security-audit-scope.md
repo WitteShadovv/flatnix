@@ -64,13 +64,14 @@ command-line sandboxes' own model in [cli-sandbox.md
   4.1](security-tradeoffs/04-identity-permissions-and-data.md#41-the-flathub-database-trust-model),
   [4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)).
 - **Goal:** an app gets about the confinement it would have as the
-  Flathub Flatpak of the same app, never more. A package must not get
+  Flathub Flatpak of the same app, and never more access than that
+  unless the user grants it. A package must not get
   code run outside the sandbox through the files it ships, and must not
   pick its own identity or permissions beyond the rules in
   [What a package can claim](flatpak-comparison.md#what-a-package-can-claim).
 
 The security invariants I1 to I8 in [architecture.md
-§1](architecture.md#1-goal-and-threat-model), I9 and I10 in
+§1](architecture.md#1-goal-and-threat-model), I9 to I14 in
 [spawn.md §9.2](spawn.md#92-goals-and-invariants), and C1 to C5 in
 [cli-sandbox.md §4.5](cli-sandbox.md#45-invariants) are the properties an
 audit should try to break.
@@ -88,6 +89,7 @@ audit should try to break.
 | The wrapper builder: classification, app ID resolution, grant merging and the host-escape grant filter, export sanitisation of desktop files, D-Bus services, units and other launch points, engine detection | `lib/mkprofile/flatnix_mkprofile/`, `lib/wrapPackage.nix`, `lib/default.nix`, `lib/data/` | [architecture.md §5](architecture.md#5-build-time-decisions-wrapper-classification-app-id) |
 | The modules' guards: assertions, which packages are wrapped, the setuid-`bwrap` refusal, `extraBinds` validation, permission-change checks | `modules/` | [interfaces.md §5](interfaces.md#5-module-options), [architecture.md §4.4](architecture.md#44-nixos-module) |
 | The Flathub database pipeline and its signature check | `db/scrape.py`, `db/gvariant.py`, `db/update.sh`, `db/flathub.gpg` | [db/README.md](../db/README.md) |
+| The `flatnix` command and the permission diff: reading app indexes, profiles and manifests that packages and apps influence (`inspect.rs` also answers the shim's `flatpak list` and `flatpak info`); `flatnix-permissions-diff` runs as root at NixOS activation | `launcher/src/bin/flatnix.rs`, `launcher/src/doctor.rs`, `launcher/src/inspect.rs`, `launcher/src/permdiff.rs`, `launcher/src/bin/flatnix-permissions-diff.rs` | [updates.md §2](updates.md#2-permission-changes-between-generations) |
 | The CLI sandboxes | `lib/wrapCli.nix`, `lib/cli-host-executed.nix`, `lib/mkprofile/flatnix_mkprofile/wrapcli.py`, `modules/cli.nix` | [cli-sandbox.md](cli-sandbox.md) |
 
 `SECURITY.md` lists the kinds of bug that count:
@@ -139,7 +141,7 @@ audit should try to break.
   `flatnix-spawn` parses as data, together with the caller's
   `run-environ` and file descriptors.
 - **Portal requests that write command lines** (Background, autostart,
-  DynamicLauncher), which reach the host later through the `flatpak`
+  and DynamicLauncher, which is blocked by default), which reach the host later through the `flatpak`
   shim.
 - **Files the app can write** and the launcher, the shim or host programs
   read later: `~/.var/app/<appId>`, `persist=` directories, caches,
@@ -166,6 +168,11 @@ builder's decisions on these are in [architecture.md
   filtered.
 - Flatpak override files, read by the launcher at every launch
   (restrictions only, fail closed).
+- The permissions manifest (`permissions.json`) of a generation, built
+  from the wrappers' profiles and so holding package-derived strings
+  such as app IDs and Flathub entries. `flatnix-permissions-diff` parses
+  it as root at every NixOS activation (and `dry-activate`), and as the
+  user at Home Manager activation and on demand.
 - The curated tables in `lib/data/`, which are part of the source and are
   validated by the unit tests.
 
@@ -183,12 +190,15 @@ that residual risk and `protectHostExecuted`.
 | `flatnix-run` | the user, on the host | the wrappers, desktop files, D-Bus activation, the shim |
 | `flatnix-spawn` | the user, on the host | `flatpak-portal`, on a Spawn call from a sandbox |
 | `flatpak` (the shim) | the user, on the host | portals and autostart entries that run `flatpak run` |
-| `flatnix` (`doctor`, `info`) | the user, on the host | the user |
-| `flatnix-permissions-diff` | the Nix build, or the user | the modules' permission-change checks, the user |
+| `flatnix` (`list`, `info`, `report`, `check`, `doctor`) | the user, on the host | the user; `check` reads the user's `PATH` and XDG directories, which an app with an `xdg-*` filesystem grant can write |
+| `flatnix-permissions-diff` | root, at NixOS activation; the user, at Home Manager activation and on demand; the Nix build (`--write-manifest`) | the modules' activation scripts (`permissionChanges.onActivation`, on by default), the user, the wrapper build |
+| `flatpak-portal` (flatnix's own instance, `flatnix-flatpak-portal.service`) | the user, on the host | D-Bus activation, in Spawn mode A (the default, [spawn.md §2](spawn.md#2-architecture)), with `FLATPAK` pointing at `flatnix-spawn` |
 | `flatnix-profile-tool` | the user | a debugging aid and the tests |
 | `flatnix-mkprofile` | the Nix build sandbox | `nix build` of a wrapper |
 
 None of them is setuid. The module refuses a setuid `bwrap`.
+`flatnix-permissions-diff` at NixOS activation is the only one that runs
+as root, and it reads data that packages influence.
 
 ## 6. Building and running the tests
 
@@ -208,7 +218,7 @@ just fuzz 60                # each launcher fuzz target for 60 s
 just seccomp-sanitizers     # the seccomp generator under ASan and UBSan
 ```
 
-A full evaluation of the flake, VM tests included, needs about 12 GiB of
+A full evaluation of the flake, VM tests included, needs about 11 GiB of
 memory ([Evaluation cost](../CONTRIBUTING.md#evaluation-cost)). One check
 builds on its own with `nix build .#checks.x86_64-linux.<name> -L`. The
 seccomp unit tests run `bwrap` and need unprivileged user namespaces.
@@ -247,8 +257,8 @@ what it checks. A VM test is also the most useful form for a finding
   from inside and outside ([tests/vm/README.md](../tests/vm/README.md)).
   [Not covered](../tests/vm/README.md#not-covered) lists the paths no VM
   test exercises.
-- **Past security fixes:** the `Security` sections of
-  [CHANGELOG.md](../CHANGELOG.md) list the hardening against hostile
+- **Past security fixes:** the `Security` section of
+  [CHANGELOG.md](../CHANGELOG.md) lists the hardening against hostile
   packages and the fixes so far.
 
 ## 8. Known weaknesses and open items
@@ -259,14 +269,18 @@ on this list.
 
 - **Every entry of [security-tradeoffs.md](security-tradeoffs.md)** is an
   accepted risk with its default and its evidence.
-- **Package-controlled signals.** Three decisions rest on what a package
-  declares: system components, desktop components and Chromium-family
-  engine detection ([architecture.md
+- **Package-controlled signals.** Five decisions rest on what a package
+  declares: system components, desktop components, Chromium-family
+  engine detection, `passthru.flatnixSkip = true`, and files with the
+  shape of a flatnix wrapper (`already-wrapped`, recorded as
+  `foreignWrappers`) ([architecture.md
   §1](architecture.md#1-goal-and-threat-model),
   [security-tradeoffs.md
-  5.1](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals)).
-  A malicious package can forge them; the report flags every such
-  package.
+  5.1](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals),
+  [5.2](security-tradeoffs/05-what-stays-unsandboxed.md#52-system-components),
+  [5.6](security-tradeoffs/05-what-stays-unsandboxed.md#56-package-attributes-that-skip-wrapping)).
+  A malicious package can forge them to stay unsandboxed; the report
+  flags every such package, and `extraPackagesToWrap` overrides them.
 - **The host-escape grant filter is a denylist.** It names known host-side
   mechanisms, so it cannot be complete.
 - **Best-effort hardening.** Landlock IPC scoping depends on the kernel
@@ -289,8 +303,9 @@ on this list.
 - **Version.** No release has been tagged yet
   ([releasing.md §1](releasing.md#1-branches-tags-and-versions)). Until
   one is, an audit covers one commit of `main`, recorded in the report.
-  Once a release exists, the audit covers its tag. Fixes land on
-  `development` and reach `main` as described in
+  Once a release exists, the audit covers its tag. A fix for a
+  finding is developed in the private advisory first, then merged
+  through `development` to `main` as described in
   [releasing.md](releasing.md).
 - **Findings.** A finding is reported privately as described in
   [SECURITY.md](../SECURITY.md#reporting-a-vulnerability). Each one is
