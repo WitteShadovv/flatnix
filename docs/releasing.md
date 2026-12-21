@@ -25,9 +25,70 @@ feature branch  ->  development  ->  main  ->  tag v<version>
   release line. A release branch is cut from the first tag of its line and
   takes fixes only (section 3).
 
-`<version>` and `<line>` stand for the version scheme, which is not fixed
-yet; no release has been tagged so far. The table below lists the release
-lines that still receive fixes, with their branch:
+### 1.1 Version numbers
+
+flatnix uses [Semantic Versioning](https://semver.org/):
+`<version>` is `<major>.<minor>.<patch>`, and its tag is `v<version>`.
+flatnix is at version 0.1: the project is young, has one author and has
+had no outside security review. The first tag is `v0.1.0`; no release
+has been tagged so far.
+
+**While the version is 0.x**, options and defaults may still change
+between minor releases:
+
+- **Minor** (`0.2.0`): new options and features (off by default if they
+  are opt-in), and breaking changes: an option renamed, deprecated or,
+  after its deprecation window (section 5.1), removed; a changed default,
+  also one that narrows or widens what a sandbox may do. Every such
+  change has a changelog entry under `Changed` or `Removed` that says
+  what changes for users and how to keep the old behaviour, and options
+  go through the deprecation mechanism (section 5.1), never away in one
+  step.
+- **Patch** (`0.1.1`): bug fixes, security fixes and database refreshes
+  only (section 3).
+
+**From 1.0 on**, a breaking change needs a new major version:
+
+- **Major** (`2.0.0`): an option removed (after its deprecation window,
+  section 5.1), or a changed default that narrows or widens what a
+  sandbox may do. A default that narrows a sandbox breaks apps that
+  relied on the access; one that widens it changes what users agreed to.
+  Both need a new major version, whichever way they go.
+- **Minor** (`1.1.0`): new options, new features (off by default if they
+  are opt-in), options renamed or deprecated with a warning (section 5.1),
+  and anything else that leaves a working configuration working with the
+  same sandboxes.
+- **Patch** (`1.0.1`): bug fixes, security fixes and database refreshes
+  only (section 3).
+
+In either case, two kinds of change may still narrow or widen a sandbox
+in a patch release, and they are the only exceptions to the rules above:
+
+- **A security fix that has to narrow a sandbox at once.** Its changelog
+  entry goes under `Security` and says what stops working and how to get
+  it back.
+- **A Flathub database refresh** (`db/`). An app's permissions come from
+  its Flathub manifest, so when Flathub changes the manifest a refresh
+  narrows or widens that app's sandbox. flatnix's own defaults do not
+  change, and the change is reported on activation
+  ([updates.md 2.2](updates.md#22-on-activation-and-on-demand)).
+
+**The move to 1.0** happens when both of these hold, and not before:
+
+- **An outside security review** of a tagged 0.x release
+  ([security-audit-scope.md](security-audit-scope.md)) is done, its
+  report is published, and each finding is fixed or documented as a
+  trade-off in [security-tradeoffs.md](security-tradeoffs.md).
+- **The option set is stable**: no rename or removal is planned, every
+  entry in `modules/deprecated-options.json` has passed its deprecation
+  window, every option is documented, and the default of each opt-in
+  feature has been decided (section 5.2). Until then, a minor release may
+  still change options and defaults as described above.
+
+A **release line** is `<major>.<minor>`, so `<line>` is, for example,
+`0.1`, and its branch `release-0.1.x` takes the `0.1.<patch>` releases.
+The table below lists the release lines that still receive fixes, with
+their branch:
 
 | Release line | Branch | Receives |
 |---|---|---|
@@ -50,10 +111,12 @@ that pinned inputs keep resolving.
    above it.
 2. **Date the deprecations.** In
    [`modules/deprecated-options.json`](../modules/deprecated-options.json),
-   replace `"since": "unreleased"` with the version. Entries whose `since`
-   is at least one release old may now move on (section 5): a `renamed`
-   or `deprecated` entry may move to `removed`, and a `removed` entry may be
-   dropped. Move the entry, do not copy it: an option listed twice fails
+   replace `"since": "unreleased"` with the version (`"0.2.0"`, without
+   the `v`). Entries whose deprecation window has passed may now move on
+   (section 5.1): a `renamed` or `deprecated` entry may move to `removed`
+   in a minor release while the version is 0.x and in a major release from
+   1.0 on, and a `removed` entry may be dropped in a later minor release.
+   Move the entry, do not copy it: an option listed twice fails
    evaluation.
 3. **Open the pull request** of steps 1 and 2 into `development`, and
    merge it once CI is green.
@@ -70,8 +133,9 @@ that pinned inputs keep resolving.
 
 6. **Publish the release** on GitHub from the tag, with the version's
    section of `CHANGELOG.md` as its notes.
-7. **For the first release of a new line**, create its branch from the
-   tag and add its row to the table in section 1:
+7. **For the first release of a new line** (a `.0` patch number, such as
+   `0.2.0`), create its branch from the tag and add its row to the table
+   in section 1:
 
    ```sh
    git push origin "v<version>^{commit}:refs/heads/release-<line>.x"
@@ -100,6 +164,10 @@ decided.
 
 It does not take new options, changed defaults, renamed or removed
 options, or new features: those wait for the next release from `main`.
+This holds while the version is 0.x too: breaking changes go into the
+next minor release, never into a release branch. A security fix that has
+to narrow a sandbox at once is a bug fix here, not a changed default
+(section 1.1).
 
 A fix lands in `development` first, with its test and changelog fragment,
 and is then copied to each release branch that needs it:
@@ -148,16 +216,67 @@ locked nixpkgs and daily against nixos-unstable, and is not part of
 those of the previous release; a new failure is a regression to look at
 before tagging.
 
-## 5. Option deprecations
+## 5. Deprecations and changed defaults
+
+### 5.1 The deprecation window
 
 The policy is in [CONTRIBUTING.md, Deprecating
-options](../CONTRIBUTING.md#deprecating-options): a renamed option keeps
-working, with a warning, for at least one release, and an option whose
-feature is gone is still accepted, with a warning, for at least one
-release before setting it becomes an error. The list is
-[`modules/deprecated-options.json`](../modules/deprecated-options.json),
-and the check `eval-deprecated-options` evaluates every entry in NixOS and
-in Home Manager. A release is when entries move on (section 2, step 2).
+options](../CONTRIBUTING.md#deprecating-options). A renamed option keeps
+working, with a warning, and an option whose feature is gone is still
+accepted, with a warning, for its deprecation window, counted from the
+release that first warns. The window depends on the version (section
+1.1):
+
+- **While the version is 0.x**: at least one minor release and at least
+  one month, whichever is longer. An option deprecated in `0.2.0`
+  (released, say, on 1 March) still works in `0.3`, and not before
+  1 April. After that, setting it may become an error in a later minor
+  release.
+- **From 1.0 on**: at least two minor releases and at least three months,
+  whichever is longer. An option deprecated in `1.2.0` (released, say, on
+  1 March) still works in `1.3` and `1.4`, and not before 1 June. After
+  that, setting it may become an error, and only in a major release.
+
+The releases are counted after the one that first warns, and the option
+must still work in each of them. A major release counts when the option
+still works in it: an option deprecated in `1.4.0` and followed by
+`2.0.0` and `2.1.0` has had its two releases once `2.1.0` is out. The
+release that makes the option an error never counts. Patch releases do
+not count. An option deprecated while the version is 0.x keeps the 0.x
+window, also when the next release is `1.0.0`.
+
+The list is
+[`modules/deprecated-options.json`](../modules/deprecated-options.json).
+Each entry's `since` is `"unreleased"` until a release ships it, then that
+release's version; the window is counted from it, and the release's date
+is in `CHANGELOG.md`. The check `eval-deprecated-options` evaluates every
+entry in NixOS and in Home Manager, and refuses a `since` that is neither
+`"unreleased"` nor a version. It cannot know dates, so whether the window
+has passed is checked by hand when a release is cut (section 2, step 2).
+
+### 5.2 Promoting an opt-in feature to a default
+
+Opt-in features stay off by default. One may become a default only when
+all of these hold:
+
+- it has been in at least one full release line as an opt-in: released
+  in a minor release, and still opt-in when the next minor release is
+  cut, with no open bug report against it that the change would spread;
+- VM tests cover it, both on and off, and CI runs them;
+- an app matrix run ([app-matrix.md](app-matrix.md)) with the feature on
+  for every app shows no new failures compared with the run without it,
+  and the results are recorded;
+- its entry in [security-tradeoffs.md](security-tradeoffs.md) exists and
+  is updated for the new default: what changes for users who never set
+  the option, and how to keep the old behaviour;
+- it ships in a new minor release, or, from 1.0 on, in a new major
+  release if it narrows or widens a sandbox (section 1.1), with a
+  changelog entry under `Changed` that names the option and how to turn
+  it off.
+
+No default may let anything the app controls widen its sandbox, or ask
+the user to widen it. Features that are opt-in because they widen access
+for an app stay opt-in.
 
 ## 6. Reproducibility
 
