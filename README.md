@@ -63,9 +63,10 @@ systemd-262.2                            passthrough  system-component:share/pol
 ```
 
 `flatnix info <appId> --show-permissions` prints what an app actually gets,
-in Flatpak's format (`flatnix list` shows the app IDs). GNOME Calculator gets a window, the GPU and the network, but
-no host files and no bus names (the `[X-DConf]` entry is recorded but not
-yet applied, see [Known gaps](#known-gaps)):
+in Flatpak's format (`flatnix list` shows the app IDs). GNOME Calculator
+gets a window, the GPU and the network, but no host files and no bus names
+(the `[X-DConf]` entry is recorded but not yet applied, see
+[Known gaps](#known-gaps)):
 
 ```console
 $ flatnix info org.gnome.Calculator --show-permissions

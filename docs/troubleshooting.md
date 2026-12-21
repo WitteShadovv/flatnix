@@ -667,7 +667,8 @@ FLATNIX_DEBUG=1 flatpak run --command=gnome-text-editor org.gnome.TextEditor
 
 ## Inspecting the effective permissions
 
-`flatnix-run --show-permissions <appId>` prints the permissions a launch of
+`flatnix info <appId> --show-permissions` (or
+`flatnix-run --show-permissions <appId>`) prints the permissions a launch of
 the app applies, in the format of `flatpak info --show-permissions`. They
 are built in this order:
 
@@ -684,7 +685,8 @@ them after the permissions, as comments under `# Not applied: grants in
 Flatpak override files`, and a launch names them in one warning
 ([security-tradeoffs.md 4.6](security-tradeoffs/04-identity-permissions-and-data.md#46-flatpak-override-files-restrictions-only-fail-closed)).
 
-`flatnix-run --file-access <path> <appId>` answers like
+`flatnix info <appId> --file-access <path>` (or
+`flatnix-run --file-access <path> <appId>`) answers like
 `flatpak info --file-access`: `hidden`, `read-only` or `read-write` for a
 host path. It takes the answer from those permissions, the app's own
 `~/.var/app/<appId>` and your `extraBinds`. For an app that Flathub

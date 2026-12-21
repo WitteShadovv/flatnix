@@ -480,7 +480,8 @@ something once without leaving history or caches behind, or starting from
 a clean configuration without touching your real one.
 
 The launcher, `flatnix-run`, is not on `PATH`; take it from the app's
-wrapper first ([Debugging commands](troubleshooting.md#debugging-commands) shows how):
+wrapper first
+([Debugging commands](troubleshooting.md#debugging-commands) shows how):
 
 ```sh
 alias flatnix-run="$(awk '$1 == "exec" {print $2}' "$(command -v gnome-text-editor)")"
@@ -540,8 +541,8 @@ toolkit configuration is mounted read-only over the ephemeral `config`
 directory. Nothing of the real `~/.var/app/<appId>` is looked at for it.
 
 The build report has a `NOTE: ephemeral` line under each app with
-`apps.<name>.ephemeral`, and `flatnix info <appId> --show-permissions` ends with a
-`# Ephemeral:` comment for it. A one-off `flatnix-run --ephemeral` is not
+`apps.<name>.ephemeral`, and `flatnix info <appId> --show-permissions` ends
+with a `# Ephemeral:` comment for it. A one-off `flatnix-run --ephemeral` is not
 part of the app's profile and shows in neither.
 
 The data counts against the runtime directory's size limit (by default
