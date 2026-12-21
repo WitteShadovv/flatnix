@@ -569,6 +569,50 @@ def matrix_main() -> None:
     run_matrix(job["apps"], job.get("deadline"), job.get("retry", True))
 
 
+def desktop_environment() -> list[str]:
+    """What a desktop provides and the image must too (docs/app-matrix.md
+    3.1); the missing pieces, as messages. Apps without these fail or open
+    other programs' windows with and without flatnix."""
+    missing = []
+    # the Secret Service has an unlocked default collection, so storing a
+    # secret does not open the keyring's create-a-keyring prompt
+    secrets = (
+        f"{CFG['gdbus']} call --session --dest org.freedesktop.secrets "
+        "--object-path /org/freedesktop/secrets"
+    )
+    st, out = ax(f"{secrets} --method org.freedesktop.Secret.Service.ReadAlias default", 60)
+    path = out.strip().strip("(),").strip().removeprefix("objectpath ").strip("'")
+    if st != 0 or not path.startswith("/org/freedesktop/secrets/collection/"):
+        missing.append(f"no default keyring collection: {out.strip()}")
+    else:
+        st, out = ax(
+            f"{CFG['gdbus']} call --session --dest org.freedesktop.secrets --object-path {path} "
+            "--method org.freedesktop.DBus.Properties.Get "
+            "org.freedesktop.Secret.Collection Locked",
+            60,
+        )
+        if st != 0 or "false" not in out:
+            missing.append(f"the default keyring collection {path} is locked: {out.strip()}")
+    # NetworkManager answers on the system bus
+    st, out = ax(
+        f"{CFG['gdbus']} call --system --dest org.freedesktop.NetworkManager "
+        "--object-path /org/freedesktop/NetworkManager "
+        "--method org.freedesktop.DBus.Properties.Get org.freedesktop.NetworkManager Version",
+        60,
+    )
+    if st != 0:
+        missing.append(f"no NetworkManager on the system bus: {out.strip()}")
+    # a camera: a V4L2 capture device the user can open, which PipeWire
+    # offers as a video source (what the Camera portal hands out)
+    st, out = ax("test -r /dev/video0 && test -w /dev/video0", 30)
+    if st != 0:
+        missing.append("no /dev/video0 the user can open")
+    video = 'grep -q \'"media.class": "Video/Source"\''
+    if not wait_for(lambda: ax(f"{CFG['pwDump']} | {video}", 30)[0] == 0, timeout=60):
+        missing.append("PipeWire has no Video/Source node")
+    return missing
+
+
 def selftest(fixtures: list[dict[str, Any]]) -> None:
     """Each fixture app gets the verdict it was built for (vm.nix)."""
     apps, got = [], {}
@@ -616,4 +660,9 @@ def selftest(fixtures: list[dict[str, Any]]) -> None:
                 ok = ok and (r["window"] or {}).get("shell") == exp["shell"]
             if not ok:
                 failures.append(f"{fx['name']}: expected {exp}, got {summary}")
+    with subtest("the image provides a desktop's keyring, NetworkManager and camera"):
+        missing = desktop_environment()
+        for m in missing:
+            machine.log(f"environment: {m}")
+        failures += missing
     check(not failures, "fixtures with the wrong verdict:\n" + "\n".join(failures))

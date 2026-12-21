@@ -216,6 +216,7 @@ let
   extraCfg = {
     swaymsg = "${pkgs.sway}/bin/swaymsg";
     grim = "${pkgs.grim}/bin/grim";
+    pwDump = "${pkgs.pipewire}/bin/pw-dump";
     signatures = "${./signatures.json}";
     appcheck = "${./appcheck.py}";
     flathubDb = database;
