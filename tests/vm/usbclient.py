@@ -5,7 +5,9 @@
 
 Runs inside a flatnix sandbox. Calls EnumerateDevices, then (when device
 ids are given) AcquireDevices for them, waits for the Response of its
-Request and calls FinishAcquireDevices until it reports finished. Each fd
+Request and calls FinishAcquireDevices until it reports finished (at most
+FINISH_CALLS times; a portal that never does is recorded in finish_error,
+as is a call that fails). Each fd
 the portal hands over is checked: its access mode, the major number of the
 device it refers to, and the vendor and product in the USB device
 descriptor read from it. Prints one JSON report:
@@ -33,6 +35,9 @@ PATH = "/org/freedesktop/portal/desktop"
 IFACE = "org.freedesktop.portal.Usb"
 TOKEN = "flatnix_vmtest_usb"
 TIMEOUT_MS = 60_000
+# FinishAcquireDevices may hand over the devices in several batches; the
+# tests acquire one device at a time
+FINISH_CALLS = 4
 
 
 def call(bus, method, args, reply_type, fds=False):
@@ -141,7 +146,14 @@ def main() -> None:
                 loop.run()
             report["response"] = responses.get(handle)
             finished = False
+            calls = 0
             while not finished:
+                if calls == FINISH_CALLS:
+                    report["finish_error"] = (
+                        f"not finished after {FINISH_CALLS} FinishAcquireDevices calls"
+                    )
+                    break
+                calls += 1
                 try:
                     (results, finished), fdlist = call(
                         bus,

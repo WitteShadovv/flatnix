@@ -1186,15 +1186,18 @@ the one of `vm-sandbox` (headless sway, portals).
   node (major 189), and the descriptor read from it names the device
   (0403:6001, 0627:0001); the request path is the one derived from the
   app's `handle_token`. The permission store's `usb` table then records
-  each approval for that app alone (the serial device for the
-  `--usb=vnd:0403` app, the tablet for the other). A second app with the
-  same `--usb=vnd:0403` list does not inherit the first app's approval:
-  the consent step is asked again, for the second app's id, and when it
-  refuses the app gets response 1 and no fd. Refused before the consent step is
+  each approval under that app's id (the serial device for the
+  `--usb=vnd:0403` app, the tablet for the other). Each app is asked and
+  recorded under its own id: a second app with the same `--usb=vnd:0403`
+  list has an app id of its own, the consent step is asked for that id,
+  and when it refuses the app gets response 1 and no fd, and the store's
+  entry for the serial device still names the first app and not the
+  second. Refused before the consent step is
   asked (`NotAllowed`, no request, no fd): writable access to a node the
   user cannot write, and a device outside the app's lists (`plain`,
   `--device=usb` alone, `--nousb` hiding it, another vendor or product),
-  also after another app's approval; an unknown id is `InvalidArgument`.
+  also with another app's approval of it in the store; an unknown id is
+  `InvalidArgument`.
 
 ### `vm-spawn`
 
@@ -1688,12 +1691,17 @@ tag)` in `helpers.py` runs `cmd` as the test user under `bounded.py`, with
 stdout and stderr to `/tmp/<tag>.out` and `/tmp/<tag>.err` and a time
 limit (`LAUNCH_TIMEOUT`, 2 minutes); past it, the test fails with the
 state, kernel wait channel and kernel stack of each process of the launch,
-then kills them all (also a sandbox in a session of its own, and orphans
-of a double fork, which `bounded.py` reaps as a child subreaper). Each run
+then kills them all (also a sandbox in a session of its own, orphans
+of a double fork, which `bounded.py` reaps as a child subreaper, and
+processes they fork while they are killed). Each run
 first removes the output files of an earlier run with the same tag.
-`alice_launch_ok` is the variant that must exit 0. vm-wayland runs every
-launch and Wayland client this way, and puts `timeout 20` on each try
-of its sway IPC waits; `python3 -I -B
+`alice_launch_ok` is the variant that must exit 0; its failure message
+also shows what runuser, the session wrapper and `bounded.py` wrote.
+vm-wayland runs every launch and Wayland client it waits for this way,
+and puts `timeout 20` on each try of its sway IPC waits. The two it
+starts in the background (the sandboxed window and the cage compositor)
+are not bounded: the command returns at once, and the test then waits,
+bounded, for what they show. `python3 -I -B
 tests/vm/test_bounded.py` (`just unit-vmtools`) tests `bounded.py`
 without a VM.
 
