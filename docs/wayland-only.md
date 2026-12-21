@@ -209,8 +209,10 @@ uses neither. The `ELECTRON_DISABLE_SANDBOX`/`--no-sandbox` rule
 
 The manifest has `x11: {mode, effective, action, …}`. `action` is one of
 `none`, `fallback` (rewritten), `kept-x11-only`, `kept-x11-client` (§2.6),
-`denied` or `no-display`. `effective` is the policy the profile carries
-(`options.x11`), and `detection` holds the result of §2.6 where it ran.
+`kept-fhs-declared` (an FHS-mode app under `fhs.x11 = "declared"`, which
+skips §2.6; security-tradeoffs.md 2.4), `denied` or `no-display`.
+`effective` is the policy the profile carries (`options.x11`), and
+`detection` holds the result of §2.6 where it ran.
 `cli.py` prints:
 
 * `CHECK: X11 app: can read input of other X11 apps; consider a
@@ -258,6 +260,8 @@ wrapper or their own environment selects the toolkit's X11 backend
 positive evidence: the build checks, per app, whether what the app runs is
 an X11-only client or is forced to X11, and keeps its X11 only then. In every
 unclear case the app loses X11 as without the detection (§2.2).
+Under the opt-in `fhs.x11 = "declared"`, FHS-mode apps skip the detection
+and keep their declared X11 (security-tradeoffs.md 2.4).
 
 The detection fails closed where it can: a search it cannot finish and a
 program it cannot read remove X11. A toolkit it cannot see removes X11

@@ -26,6 +26,13 @@
 #     helpers in environment values, which does not count (only code the
 #     app runs: exec targets and its own packages);
 #   * flatpak (wx + apps.<n>.x11 = "flatpak"): raw X11 next to Wayland;
+#   * fhs, fhs-wp (buildFHSEnv packages in FHS mode, wayland + x11, a
+#     script only), with the global fhs.x11 = "declared"
+#     (docs/security-tradeoffs.md 2.4): fhs keeps X11 as declared (profile
+#     x11 = "flatpak", the report's "X11 kept (fhs.x11 = declared)" CHECK),
+#     fhs-wp loses it through apps.<n>.x11 = "wayland-preferred" (the
+#     per-app key wins); wxnc, the same shape outside FHS mode, still loses
+#     X11, so the option changes nothing for non-FHS apps;
 #   * deny-wx, deny-xo (apps.<n>.x11 = "deny"): no X11 on any session; the
 #     X11-only one has no display at all and its report line says so;
 #   * the launcher refuses a hand-edited profile that contradicts its
@@ -133,6 +140,22 @@ let
           .${n} or "wayland"
         )
       );
+  # an FHS-mode app (buildFHSEnv): a script only, like wxnc
+  mkFhsApp =
+    name:
+    pkgs.buildFHSEnv {
+      inherit name;
+      runScript = pkgs.writeShellScript "${name}-run" ''
+        export PATH=${toolPath}
+        exec "$@"
+      '';
+      extraInstallCommands = ''
+        mkdir -p $out/share/applications
+        printf '[Desktop Entry]\nType=Application\nName=${name}\nExec=${name} %%F\n' \
+          > $out/share/applications/${name}.desktop
+      '';
+    };
+  fhsApps = lib.genAttrs [ "fhs" "fhs-wp" ] (n: mkFhsApp "flatnix-vmtest-xp-${n}");
   wx = {
     replacePermissions = true;
     permissions = [
@@ -188,9 +211,15 @@ in
           };
           flatnix-vmtest-xp-wxx = wx;
           flatnix-vmtest-xp-wxnc = wx;
+          flatnix-vmtest-xp-fhs = wx;
+          flatnix-vmtest-xp-fhs-wp = wx // {
+            x11 = "wayland-preferred";
+          };
         };
+        # docs/security-tradeoffs.md 2.4 (off by default)
+        fhs.x11 = "declared";
       };
-      environment.systemPackages = lib.attrValues apps;
+      environment.systemPackages = lib.attrValues apps ++ lib.attrValues fhsApps;
     };
 
   testScript =
@@ -246,7 +275,7 @@ in
           start_session()
 
       if not CFG["preconditionsOnly"]:
-          ALL = ("wx", "xo", "flatpak", "deny-wx", "deny-xo", "condwl", "deny-condwl", "wxx", "wxnc")
+          ALL = ("wx", "xo", "flatpak", "deny-wx", "deny-xo", "condwl", "deny-condwl", "wxx", "wxnc", "fhs", "fhs-wp")
           prof = {n: read_json(wrapper_script(app(n))[1]) for n in ALL}
 
           with subtest("profiles"):
@@ -263,6 +292,10 @@ in
                   "wxx": (["wayland", "x11"], "flatpak", False),
                   # neither Wayland window code nor X11-only evidence: fail-closed
                   "wxnc": (["fallback-x11", "wayland"], "wayland-preferred", True),
+                  # fhs.x11 = "declared": X11 as declared in FHS mode (2.4) ...
+                  "fhs": (["wayland", "x11"], "flatpak", False),
+                  # ... unless the per-app key says otherwise
+                  "fhs-wp": (["fallback-x11", "wayland"], "wayland-preferred", True),
               }
               for n, (socks, mode, layer) in want.items():
                   p = prof[n]
@@ -271,6 +304,8 @@ in
                   check(p["options"]["x11"] == mode, f"{n}: options.x11 {p['options']}")
                   layers = p["match"]["layers"]
                   check((f"policy:x11={mode}" in layers) == layer, f"{n}: layers {layers}")
+              for n, fhs_mode in (("fhs", True), ("fhs-wp", True), ("wxnc", False)):
+                  check(("rootfs" in prof[n]["fhs"]) == fhs_mode, f"{n}: fhs {prof[n]['fhs']}")
 
           with subtest("host: Xwayland :5"):
               sh("mkdir -p -m 1777 /tmp/.X11-unix")
@@ -289,6 +324,8 @@ in
                   ("deny-condwl", False),
                   ("wxx", True),
                   ("wxnc", False),
+                  ("fhs", True),
+                  ("fhs-wp", False),
               ):
                   v, err = inside(n)
                   check(x11_ok(v) if ok else no_x11(v), f"{n}: X11 {'missing' if ok else 'present'}: {v}\n{err}")
@@ -298,7 +335,7 @@ in
                   socks = prof[n]["permissions"]["context"]["sockets"]
                   want = sorted(socks + [x.split(":")[1] for x in socks if x.startswith("if:")])
                   check(fi == want, f"{n}: /.flatpak-info sockets {fi}, expected {want}")
-              for n in ("condwl", "deny-condwl", "wxx", "wxnc"):
+              for n in ("condwl", "deny-condwl", "wxx", "wxnc", "fhs", "fhs-wp"):
                   v, err = inside(n)
                   check(v.get("WL") == "yes", f"{n}: no Wayland socket inside: {v}\n{err}")
 
@@ -312,6 +349,8 @@ in
                   ("deny-condwl", False),
                   ("wxx", True),
                   ("wxnc", True),
+                  ("fhs", True),
+                  ("fhs-wp", True),
               ):
                   v, err = inside(n, NO_WL)
                   check(x11_ok(v) if ok else no_x11(v), f"{n} (no wayland): {v}\n{err}")
@@ -421,6 +460,9 @@ in
                   f"wxnc: {lines['wxnc']}",
               )
               check("X11 kept" not in lines["wxnc"], f"wxnc: {lines['wxnc']}")
+              check("CHECK: X11 kept (fhs.x11 = declared)" in lines["fhs"], f"fhs: {lines['fhs']}")
+              check("fallback-x11" not in lines["fhs"], f"fhs: {lines['fhs']}")
+              check("X11 kept" not in lines["fhs-wp"], f"fhs-wp: {lines['fhs-wp']}")
               # found in its own package, not through the environment value
               check(
                   "Wayland client support: flatnix-vmtest-xp-wx-1/libexec/wlwindow" in lines["wx"],

@@ -273,6 +273,13 @@ derivation, `multiArch`, and the package's bwrap options.
 - A launcher whose `/init` cannot be found (none or several in its
   bubblewrap command) fails the build (`BuildError`).
 - `fhs.enable = false` gives the passthrough reason `fhs-disabled`.
+- `fhs.x11 = "declared"` adds `x11 = "declared"` to `fhsEnv` (absent for
+  the default `"policy"`, so no wrapper changes without it). Under
+  `wayland-preferred` and without an `apps.<name>.x11`, the FHS-mode group
+  then keeps the `x11` it declares next to `wayland` without the X11
+  client detection: manifest action `kept-fhs-declared`, profile
+  `options.x11 = "flatpak"`, report `CHECK: X11 kept (fhs.x11 = declared)`
+  (docs/security-tradeoffs.md 2.4).
 
 ### Apps with user namespaces
 

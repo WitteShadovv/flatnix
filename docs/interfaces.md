@@ -384,8 +384,8 @@ zypak and FHS mode add.
       },
       "x11": {                         // the X11 policy of this group (wayland-only.md 2.5)
         "mode": "wayland-preferred",   // the configured policy (apps.<name>.x11, else the global x11)
-        "effective": "wayland-preferred", // options.x11 of the profile: "flatpak" when 2.6 kept X11
-        "action": "fallback",          // none | fallback | kept-x11-only | kept-x11-client | denied | no-display
+        "effective": "wayland-preferred", // options.x11 of the profile: "flatpak" when 2.6 or fhs.x11 kept X11
+        "action": "fallback",          // none | fallback | kept-x11-only | kept-x11-client | kept-fhs-declared | denied | no-display
         "detection": {                 // only when the X11 client detection ran (wayland-only.md 2.6)
           "found": true,               // Wayland window code (xdg_wm_base) in what the app runs
           "evidence": "gnome-text-editor-51.0/bin/.gnome-text-editor-wrapped -> gtk4-4.24.1/lib/libgtk-4.so.1.2400.1",
@@ -483,7 +483,8 @@ zypak and FHS mode add.
     , hostClosures ? { index = [ "/etc/flatnix/host.json" ]; fallback = "nix-store"; }
     , tools ? { }                 # { nixStore ? "/run/current-system/sw/bin/nix-store"; gpgconf ? "/run/current-system/sw/bin/gpgconf"; bwrap ? ...; xdgDbusProxy ? ...; }
     , chromiumSandboxDefaults ? { }  # { browsers ? "unsandboxed-app"; electron ? "disabled"; } (6.5)
-    , fhs ? { }                   # { enable ? true; }: FHS mode for buildFHSEnv packages (architecture.md 5.10)
+    , fhs ? { }                   # { enable ? true; x11 ? "policy"; }: FHS mode for buildFHSEnv packages (architecture.md 5.10);
+                                  #   x11 = "declared": FHS apps keep their declared X11 (security-tradeoffs.md 2.4)
     , broadGrantsCheck ? "off"    # "off" | "error" (5.1; security-tradeoffs.md 4.2)
     , permissionOrigins ? false   # record each layer's grants in the profile (security-tradeoffs.md 4.15)
     }: <derivation>;
