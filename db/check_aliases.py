@@ -362,6 +362,19 @@ def release_series(release):
     return m.group(1) if m else None
 
 
+def release_order(release):
+    """A sort key of a release name, or None: 'nixos-26.11.3221.1fbe61b5b277'
+    < 'nixos-27.05pre1139489.a349d4b3ce42' < 'nixos-27.05pre1143916.23bf3288d87f'
+    < 'nixos-27.05beta2.0123456789ab' < 'nixos-27.05.1.0123456789ab'."""
+    m = re.fullmatch(
+        r"nixos-([0-9][0-9])\.([0-9][0-9])(pre|beta|\.)([0-9]+)\.[0-9a-f]+", release or ""
+    )
+    if not m:
+        return None
+    stage = {"pre": 0, "beta": 1, ".": 2}[m.group(3)]
+    return (int(m.group(1)), int(m.group(2)), stage, int(m.group(4)))
+
+
 def previous_series(series):
     """'27.05pre' -> '26.11pre', '26.11' -> '26.05'."""
     m = re.fullmatch(r"([0-9][0-9])\.([0-9][0-9])(.*)", series)
@@ -1511,6 +1524,12 @@ def file_hashes(nd, aliases):
     return hs
 
 
+def added_later(detail, names):
+    """The detail of a key that only the newer releases `names` have: their
+    packages do not ship the file yet, rather than "no longer"."""
+    return detail.replace(" no longer ship ", " do not ship ", 1) + f" (only in the newer {names})"
+
+
 def run_checks(aliases, fh, fh_kind, perms, index, specs, listings, files, ident):
     entries = []
     homes = homepages(index)
@@ -1518,6 +1537,7 @@ def run_checks(aliases, fh, fh_kind, perms, index, specs, listings, files, ident
         for key, target in (aliases.get(table) or {}).items():
             checks = {"flathub": check_flathub(target, fh, fh_kind, perms, index, homes)}
             ident_attrs = None
+            collisions = []
             for nd in specs:
                 name = f"nixpkgs:{nd.info['spec']}"
                 if table == "byPname":
@@ -1527,18 +1547,37 @@ def run_checks(aliases, fh, fh_kind, perms, index, specs, listings, files, ident
                         ident_attrs = (nd, attrs)
                 else:
                     res = check_file(nd, listings, table, key, target, aliases, files)
-                    if table == "byBinary" and "collision" not in checks:
+                    if table == "byBinary":
                         col = ident.collision(nd, key, target, aliases["byPname"], listings)
                         if col:
-                            checks["collision"] = col
+                            collisions.append((nd.info["spec"], col))
                 checks[name] = res
-            # a key missing from one release but present in another is a warning
+            if collisions:
+                # every release's, at the worst status of any of them
+                checks["collision"] = {
+                    "status": worst({c["status"] for _s, c in collisions}),
+                    "detail": "; ".join(f"{s}: {c['detail']}" for s, c in collisions),
+                }
+            # A key missing from one release but present in another: a
+            # warning when an older release has it (it was removed or
+            # renamed), info when only newer ones do (it was added after
+            # that release and matches nothing there)
             nk = [k for k in checks if k.startswith("nixpkgs:")]
             present = [k for k in nk if checks[k]["status"] in ("ok", "info")]
+            order = {
+                f"nixpkgs:{nd.info['spec']}": release_order(nd.info.get("release")) for nd in specs
+            }
             for k in nk:
-                if checks[k].get("missing") and present:
+                if not (checks[k].get("missing") and present):
+                    continue
+                names = ", ".join(p[8:] for p in present)
+                if order[k] and all(order[p] and order[p] > order[k] for p in present):
+                    checks[k]["status"] = "info"
+                    checks[k]["detail"] = added_later(checks[k]["detail"], names)
+                    checks[k].pop("suggestion", None)
+                else:
                     checks[k]["status"] = "warn"
-                    checks[k]["detail"] += f" (still in {', '.join(p[8:] for p in present)})"
+                    checks[k]["detail"] += f" (still in {names})"
             if ident_attrs:
                 checks["identity"] = ident.check(ident_attrs[0], ident_attrs[1], key, target)
             cons = check_consistency(table, key, target, perms, index)

@@ -1777,6 +1777,62 @@ class RealPackageIdentity(unittest.TestCase):
         res = self.r("thunderbird-bin", "161.0", ["thunderbird"], **tb)
         self.assertApp(res, "org.mozilla.thunderbird")
 
+    def test_fork_with_the_apps_program_name(self):
+        # 64gram 1.2.11 (nixos-26.11), a Telegram Desktop fork that is not
+        # on Flathub, installs bin/Telegram. A program-name alias gave it
+        # Telegram's ID, permissions and ~/.var/app directory.
+        res = self.r(
+            "64gram",
+            "1.2.11",
+            ["Telegram", ".Telegram-wrapped"],
+            desktop_ids=["io.github.tdesktop_x64.TDesktop.desktop"],
+            metainfo=["io.github.tdesktop_x64.TDesktop"],
+            homepage="https://github.com/TDesktop-x64/tdesktop",
+        )
+        self.assertNotEqual(res["appId"], "org.telegram.desktop", res)
+        # Telegram itself resolves through its pname, and under another
+        # pname (an override) through the Flathub ID it ships
+        tg = dict(
+            desktop_ids=["org.telegram.desktop.desktop"],
+            metainfo=["org.telegram.desktop"],
+            homepage="https://desktop.telegram.org/",
+        )
+        for pname in ("telegram-desktop", "telegram-desktop-custom"):
+            res = self.r(pname, "7.4.4", ["Telegram", ".Telegram-wrapped"], **tg)
+            self.assertApp(res, "org.telegram.desktop")
+
+    def test_wrapper_that_links_the_apps_files(self):
+        # spotifywm links spotify's files (spotify.desktop) and wraps
+        # bin/spotify: it is the Spotify client and resolves without a
+        # program-name alias
+        sp = dict(desktop_ids=["spotify.desktop"], homepage="https://www.spotify.com/")
+        res = self.r("spotify", "1.2.95.453", ["spotify"], **sp)
+        self.assertApp(res, "com.spotify.Client")
+        res = self.r(
+            "spotifywm",
+            "0-unstable-2022-10-25",
+            ["spotify", ".spotify-wrapped"],
+            desktop_ids=["spotify.desktop"],
+            homepage="https://github.com/dasJ/spotifywm",
+        )
+        self.assertApp(res, "com.spotify.Client")
+
+    def test_package_of_one_channel(self):
+        # bruno-bin is in nixos-unstable only (added after nixos-26.11)
+        res = self.r(
+            "bruno-bin",
+            "4.4.0",
+            ["bruno"],
+            desktop_ids=["bruno.desktop"],
+            homepage="https://www.usebruno.com",
+        )
+        self.assertApp(res, "com.usebruno.Bruno")
+        # nixos-unstable merged ppsspp-qt, -sdl and -sdl-wayland into
+        # ppsspp; nixos-26.11 still has the old pnames
+        for pname in ("ppsspp", "ppsspp-qt", "ppsspp-sdl", "ppsspp-sdl-wayland"):
+            res = self.r(pname, "1.20", ["PPSSPPSDL"], homepage="https://www.ppsspp.org/")
+            self.assertApp(res, "org.ppsspp.PPSSPP")
+
 
 class UpdateTrust(unittest.TestCase):
     """docs/updates.md: the report's Flathub database lines and EOL notes."""

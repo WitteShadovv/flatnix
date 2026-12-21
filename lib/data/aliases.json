@@ -116,6 +116,7 @@
     "plex-desktop": "tv.plex.PlexDesktop",
     "podman-desktop": "io.podman_desktop.PodmanDesktop",
     "postman": "com.getpostman.Postman",
+    "ppsspp": "org.ppsspp.PPSSPP",
     "ppsspp-qt": "org.ppsspp.PPSSPP",
     "ppsspp-sdl": "org.ppsspp.PPSSPP",
     "ppsspp-sdl-wayland": "org.ppsspp.PPSSPP",
@@ -221,7 +222,6 @@
   },
   "byBinary": {
     "Discord": "com.discordapp.Discord",
-    "Telegram": "org.telegram.desktop",
     "brave": "com.brave.Browser",
     "chromium": "org.chromium.Chromium",
     "discord": "com.discordapp.Discord",
@@ -234,7 +234,6 @@
     "obsidian": "md.obsidian.Obsidian",
     "signal-desktop": "org.signal.Signal",
     "soffice": "org.libreoffice.LibreOffice",
-    "spotify": "com.spotify.Client",
     "thunderbird": "org.mozilla.thunderbird",
     "vlc": "org.videolan.VLC"
   }
