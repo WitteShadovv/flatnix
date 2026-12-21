@@ -125,6 +125,7 @@ Options are under `security.flatnix`.
 | source provenance in the report | shown (`source`, `binary`, `unknown`), `NOTE` for binary apps with broad grants; no build check | none (report information) | [4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-source-provenance-is-the-package-maintainers-claim) |
 | permission diffs in a configuration repository's pull requests | off (a GitHub Action you add) | `permissions-diff` action inputs `fail-on-widen`, `baseline`, `upload-report` | [4.16](security-tradeoffs/04-identity-permissions-and-data.md#416-permission-diffs-in-pull-requests-a-report-not-a-gate) |
 | resource limits of an app's scope | none | `apps.<name>.limits` | [9](security-tradeoffs/09-smaller-trade-offs.md#9-smaller-trade-offs) |
+| `flatnix cves` (vulnix runs unsandboxed; its cache is kept out of every app's reach) | off | `cves.enable` | [9](security-tradeoffs/09-smaller-trade-offs.md#9-smaller-trade-offs) |
 | notifications for refused D-Bus names | off | `notifyBlocked`, `apps.<name>.notifyBlocked` | [9](security-tradeoffs/09-smaller-trade-offs.md#9-smaller-trade-offs) |
 | desktop components | unsandboxed | `desktopComponents`, `extraPackagesToWrap` | [5.1](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals) |
 | unknown apps | strict profile | `defaultPolicy` | [5.4](security-tradeoffs/05-what-stays-unsandboxed.md#54-built-in-excludes-and-defaultpolicy) |

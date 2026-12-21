@@ -1087,6 +1087,36 @@ follows.
 - **Tests.** A check with a small fixture feed and a closure with a known
   matching name and version; unit tests for the per-app grouping.
 - **Size.** S.
+- **Status: built** ([cves.md](cves.md)). `flatnix cves [--json]
+  [--mirror URL] [appId...]` runs vulnix (`--closure`) once per package
+  over the app's own outputs, groups the findings per app and prints them
+  next to the broad filesystem grants, the network and all devices, with
+  a `NOTE` for an app that has both. The option is
+  `security.flatnix.cves.enable` (off), with `cves.package`, rather than
+  `tools.cves`: `tools` holds the internal tool paths written into every
+  profile. Decisions taken: vulnix as the matcher; the report only says
+  that the command exists (a `CVEs:` line and `report.json` `cves`), never
+  the findings. One thing the design did not foresee: vulnix's cache is a
+  database of Python pickles, so the command keeps it in
+  `$XDG_RUNTIME_DIR/.flatnix/vulnix`, which no sandbox can reach whatever
+  it is or was granted, and refuses a cache directory that is a link or
+  not the user's own 0700 (a check of which apps can write a cache in
+  `~/.cache` was tried first and dropped: it missed symbolic links, IDs
+  shared by two packages, IDs in two indexes and caches written earlier).
+  The cost, documented in section 9 of the security trade-offs, is tmpfs
+  memory and a new download in each login session. A plain-http mirror
+  gets a warning. Tests: unit
+  tests (`cves::tests`), the command with a fake vulnix
+  (`launcher/tests/cves_cli.rs`), and the flake check `cves-command`,
+  which runs the real vulnix offline against a fixture feed served on the
+  loopback and fixture derivations registered in a store database of the
+  build's own.
+- **Remaining.** Scans fail for apps whose derivations are not in the
+  local store (a system deployed from another machine); a mode that maps
+  outputs to derivations at build time would cover that. vulnix's
+  whitelist files are not passed through yet. A cache directory outside
+  the runtime directory that is still out of every sandbox's reach (for
+  machines with little memory) is not offered.
 
 ### 6.9 Provenance in the report
 

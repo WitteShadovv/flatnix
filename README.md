@@ -504,6 +504,8 @@ Using flatnix:
   commands, exit codes, effective permissions.
 - [Updates](docs/updates.md): the database's age, permission changes
   between generations, end-of-life and renamed apps.
+- [Known vulnerabilities](docs/cves.md): `flatnix cves`, opt-in, lists
+  known CVEs in each app's package closure next to its broad grants.
 - [Compatibility](docs/compatibility.md): apps known to work, with known
   issues and the evidence.
 - [FAQ](docs/faq.md): GPUs, Home Manager, browsers, start-up time.

@@ -28,6 +28,7 @@ launcher/                         Cargo package, crate "flatnix"
   src/inspect.rs  src/bin/flatnix.rs  `flatnix list/info/report/check`, and the shim's `flatpak list/info`
   src/imperative.rs               `flatnix run`: the installable, the nix calls, the check that the program is sandboxed
   src/doctor.rs                   `flatnix doctor`: the host checks, each against a faked host in doctor_tests.rs
+  src/cves.rs                     `flatnix cves`: vulnix per app closure, grouping and output (docs/cves.md)
   src/permview.rs                 `flatnix permissions`: each permission's layer, the revoking finish-args, the --nix list
   src/bin/flatnix-profile-tool.rs debugging: parse-finish-args and check-profile through the Rust code
   tests/spawn_cli.rs              flatnix-spawn pass-through and refusals, run as a program
@@ -35,6 +36,7 @@ launcher/                         Cargo package, crate "flatnix"
   tests/run_info_cli.rs           --show-permissions and --file-access, run as a program
   tests/flatnix_check_cli.rs      `flatnix check` with a fake store, PATH and XDG_DATA_DIRS
   tests/doctor_cli.rs             `flatnix doctor`'s arguments, output and exit status, without a session
+  tests/cves_cli.rs               `flatnix cves` with a fake store and a fake vulnix
   tests/flatnix_run_cli.rs        `flatnix run` with a fake nix and a fake store
   tests/permissions_cli.rs        `flatnix permissions`: an indexed profile in a fake store, override files at launch
   fuzz/                           cargo-fuzz targets for the parsers (launcher/fuzz/README.md)
@@ -241,6 +243,9 @@ Elsewhere:
   (not in an ephemeral run)
 - the host-closure cache `$XDG_RUNTIME_DIR/.flatnix/cache/v2/{closures,farms}/*`
   (architecture.md §6.4; directories 0700, files 0600)
+
+`flatnix cves`, when turned on and run, has vulnix keep its cache in
+`realpath($XDG_RUNTIME_DIR)/.flatnix/vulnix/` (0700; docs/cves.md).
 
 Nothing else. The launcher never writes inside `~/.local/share/flatpak` or
 any Flatpak installation, and never writes override files.
@@ -700,6 +705,8 @@ Spawn and Chromium sandboxing are in §6.5.
 | `wrapPackage` | function, read-only | the configured wrap function | for packages installed through other options, such as `services.foo.package = config.security.flatnix.wrapPackage pkgs.foo;` |
 | `documentPortal` | bool | `true` | profile option: document portal mount and file forwarding |
 | `a11yBus` | bool | `true` | profile option: proxy the accessibility bus (`false` = Flatpak's `no-a11y-bus`) |
+| `cves.enable` | bool | `false` | put vulnix into the `flatnix` command's configuration, which turns on `flatnix cves` (docs/cves.md); its cache is `$XDG_RUNTIME_DIR/.flatnix/vulnix`. Home Manager inside NixOS follows the NixOS setting |
+| `cves.package` | package | `pkgs.vulnix` | the vulnix `flatnix cves` runs |
 | `runtimeOverrides` | bool | `false` | profile option, experimental: merge `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch ([roadmap-v2.md section 5](roadmap-v2.md#5-per-user-permission-overrides-flatpak-override-flatseal)) |
 | `hostTheming` | bool | `true` | profile option: show the host's GTK themes, `~/.themes`, `~/.icons` and toolkit configuration read-only (architecture.md 6.13) |
 | `hardening.readOnlyRoot` | bool | `true` | profile `options.readOnlyRoot` |
@@ -784,7 +791,7 @@ Manager) are derivations with `report.json` and `report.txt`. They list
 every candidate package with its decision, reason, app ID, match method
 and source.
 
-`report.txt` starts with the host, `Spawn:`, Flathub database and
+`report.txt` starts with the host, `Spawn:`, Flathub database, `CVEs:` and
 `runtimeOverrides` lines below (a blank line follows them when there are
 any), then a summary line (`Summary: sandboxed <n>, not sandboxed <n>,
 skipped <n> (no GUI entry)`, with how many need a look and the errors) and
@@ -812,6 +819,7 @@ Top-level keys of `report.json`:
 | `host` | `{ landlockOldKernel }` from the NixOS module, or null: the configured kernel's version when it is older than 6.12 and some app or CLI sandbox, of the system or of a Home Manager user, uses Landlock (security-tradeoffs.md 1.2). Report only: no wrapper depends on it | first line `CHECK: configured kernel <version> is older than 6.12: ...`, before the `Spawn:` line |
 | `flatpakShim` | `{ active }`: whether the module's `flatpak` shim serves flatnix apps (`flatpakShim.active`), or null | the DynamicLauncher `CHECK` of a group says when the shim is off |
 | `database` | `{ generated, age }`; `age` is `{ generated, days, maxDays, reference, referenceSource, stale }` from the modules, or null | `Flathub database: generated ...` after the `Spawn:` line, then a `CHECK` line when the database is older than `databaseMaxAgeDays` (updates.md §1) |
+| `cves` | `{ command }` when `security.flatnix.cves.enable` is set, or null. Only says that `flatnix cves` is installed; its findings are never part of the report (docs/cves.md) | a line starting `CVEs:` after the database lines |
 | `runtimeOverrides` | `options.runtimeOverrides` of the configuration (security-tradeoffs.md 4.7) | when true: `NOTE: runtimeOverrides is on: ...` after the `Spawn:` and database lines, then a `CHECK` listing the wrapped apps whose manifest `overrideDirGrants` is not empty |
 | `packages` | one entry per candidate package, with its decision, reason and groups. A package whose build fails has `decision: "error"`, the error as `reason` and no groups, except when `broadGrantsCheck` stops it: then it keeps its groups and `classified` holds the decision without the check (`"wrapped"`), and it stays in the lists below | one block per package, in the sections above |
 | `broadGrants` | `[{ package, pname, appId, filesystems }]`: groups of wrapped packages whose manifest `broadGrants` is not empty | `host` and `host-root` are marked `CHECK: not meaningfully sandboxed` (from the group's `hostGrants`, which also has those from other layers), writable whole-home grants `NOTE: write access to your home`, the others `NOTE`; the list is repeated at the end |

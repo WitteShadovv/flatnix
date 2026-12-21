@@ -53,6 +53,8 @@ in
   # `flatpak` shim) and the reports in `reportDirs` (directories with
   # report.txt and report.json). All are fixed paths, never store paths
   # of the configuration's packages: the command is one of those packages.
+  # `vulnix`: the package `flatnix cves` runs (security.flatnix.cves,
+  # docs/cves.md), or null: `flatnix cves` is off.
   # `imperativeRun`: the store path of the file `flatnix run` evaluates
   # (modules/wrap.nix imperativeRunFile), or null: `flatnix run` is off.
   # It depends on the global settings only, never on the packages, so the
@@ -62,6 +64,7 @@ in
       launcher,
       indexes,
       reportDirs,
+      vulnix ? null,
       imperativeRun ? null,
     }:
     pkgs.runCommand "flatnix-command-${launcher.version}"
@@ -72,12 +75,13 @@ in
             schemaVersion = 1;
             inherit indexes reportDirs storeDir;
           }
+          // lib.optionalAttrs (vulnix != null) { vulnix = lib.getExe vulnix; }
           // lib.optionalAttrs (imperativeRun != null) { inherit imperativeRun; }
         );
         passAsFile = [ "config" ];
         preferLocalBuild = true;
         passthru = {
-          inherit indexes reportDirs;
+          inherit indexes reportDirs vulnix;
           # never wrapped by the flatnix package hooks (no desktop entry anyway)
           flatnixSkip = true;
         };

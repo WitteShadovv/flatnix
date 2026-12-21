@@ -2344,6 +2344,23 @@ class EnvAndPaths(unittest.TestCase):
         self.assertEqual(spawn_header({"available": False}), "Spawn: off")
         self.assertEqual(spawn_header({"available": True}), "Spawn: on")
 
+    def test_report_cves_line(self):
+        # docs/cves.md: with security.flatnix.cves.enable the report says
+        # that `flatnix cves` exists, in the header; never any finding.
+        # Without it the report is unchanged.
+        from flatnix_mkprofile.cli import cves_lines, report_text
+
+        self.assertEqual(cves_lines(None), [])
+        self.assertEqual(cves_lines({}), [])
+        (line,) = cves_lines({"command": "flatnix cves"})
+        self.assertTrue(line.startswith("CVEs: `flatnix cves` lists "), line)
+        self.assertIn("docs/cves.md", line)
+        off = report_text([])
+        on = report_text([], cves={"command": "flatnix cves"})
+        self.assertNotIn("flatnix cves", off)
+        self.assertEqual(on.splitlines()[:2], [line, ""])
+        self.assertEqual(on.splitlines()[2:], off.splitlines())
+
     def test_landlock_kernel_report(self):
         """security-tradeoffs.md 1.2: the NixOS module passes a configured
         kernel older than 6.12 (no Landlock ABI 6) to the report only; the

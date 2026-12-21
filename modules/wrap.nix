@@ -192,6 +192,13 @@ let
         inherit (cfg.flatpakShim) active;
       };
     }
+    # `flatnix cves` installed (docs/cves.md): the report only says so,
+    # its findings stay out of the report (they change with the feed)
+    // lib.optionalAttrs (cfg.cves.enable or false) {
+      cves = {
+        command = "flatnix cves";
+      };
+    }
     // {
       # docs/updates.md 1 (reproducible: no current time)
       databaseAge = databaseAgeWith false;

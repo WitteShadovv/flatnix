@@ -197,6 +197,13 @@ let
     ]
     [
       [
+        "cves"
+        "enable"
+      ]
+      true
+    ]
+    [
+      [
         "spawn"
         "enable"
       ]

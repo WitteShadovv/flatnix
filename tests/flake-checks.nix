@@ -2379,6 +2379,209 @@ in
         true
       '';
 
+  # `flatnix cves` (docs/cves.md): off by default (the command's
+  # configuration has no vulnix, the report no CVE line); with
+  # cves.enable the configuration names vulnix and the report says the
+  # command exists. Then the real vulnix runs through the real `flatnix`
+  # command on two fixture apps, offline, with its cache in the runtime
+  # directory's .flatnix: the fixture NVD feed
+  # (tests/fixtures/cves-nvd-feed.json) is served on the loopback and the
+  # fixture derivations are registered in a store database of the build's
+  # own. The vulnerable app's closure has libcvefixture-1.2.3: one CVE
+  # matches by version, one is left out because the derivation's patch is
+  # named after it, one is for older versions; the clean app's package
+  # has a newer version than its CVE.
+  cves-command =
+    let
+      commandOf = lib.findFirst (x: lib.getName x == "flatnix-command") null;
+      on = enabled.extendModules { modules = [ { security.flatnix.cves.enable = true; } ]; };
+      cmdOff = commandOf enabled.config.environment.systemPackages;
+      cmdOn = commandOf on.config.environment.systemPackages;
+      hmOn = hmStub.extendModules { modules = [ { security.flatnix.cves.enable = true; } ]; };
+      hmCmdOn = commandOf hmOn.config.home.packages;
+      launcher = enabled.config.security.flatnix.package;
+      # fixture packages: no stdenv, so the whole derivation closure is a
+      # few files that can be registered in the build's own store database
+      fixtureDrv =
+        name: script: extra:
+        builtins.derivation (
+          {
+            inherit name system;
+            builder = "/bin/sh";
+            args = [
+              "-c"
+              script
+            ];
+          }
+          // extra
+        );
+      lib' = fixtureDrv "libcvefixture-1.2.3" "echo lib > $out" {
+        patches = [ (builtins.toFile "CVE-2099-0002.patch" "fixture\n") ];
+      };
+      vulnApp = fixtureDrv "cvefixture-app-1.0" "echo ${lib'} > $out" { };
+      cleanApp = fixtureDrv "cleanfixture-2.0" "echo clean > $out" { };
+      fixtures = [
+        lib'
+        vulnApp
+        cleanApp
+      ];
+      drvOf = d: builtins.unsafeDiscardOutputDependency d.drvPath;
+      registration = pkgs.closureInfo { rootPaths = fixtures ++ map drvOf fixtures; };
+      # the index and profiles of the two fixture apps: the gnome-calculator
+      # profile of `enabled` with the app ID, package and grants replaced
+      apps =
+        pkgs.runCommand "flatnix-cves-fixture-apps"
+          {
+            nativeBuildInputs = [ pkgs.python3 ];
+            index = enabled.config.environment.etc."flatnix/apps.json".source;
+            vuln = "${vulnApp}";
+            clean = "${cleanApp}";
+          }
+          ''
+            python3 -I - <<'PY'
+            import json, os
+            out = os.environ["out"]
+            idx = json.load(open(os.environ["index"]))
+            base = json.load(open(idx["apps"]["org.gnome.Calculator"]))
+            apps = {}
+            for app_id, name, path, fs in (
+                ("org.flatnix.CveFixture", "cvefixture-app-1.0", os.environ["vuln"], ["home", "xdg-download"]),
+                ("org.flatnix.CleanFixture", "cleanfixture-2.0", os.environ["clean"], []),
+            ):
+                p = json.loads(json.dumps(base))
+                p["appId"] = app_id
+                p["match"]["package"] = {"name": name, "outputs": {"out": path}}
+                p["permissions"]["context"]["filesystems"] = fs
+                p["permissions"]["context"]["shared"] = ["ipc"]
+                apps[app_id] = f"{out}/{app_id}.profile.json"
+                os.makedirs(out, exist_ok=True)
+                json.dump(p, open(apps[app_id], "w"))
+            json.dump({"schemaVersion": 1, "apps": apps}, open(f"{out}/apps.json", "w"))
+            PY
+          '';
+    in
+    assert lib.assertMsg (
+      cmdOff != null && cmdOff.vulnix == null && !enabled.config.security.flatnix.cves.enable
+    ) "cves-command: flatnix cves is on by default";
+    assert lib.assertMsg (
+      cmdOn != null && cmdOn.vulnix != null && cmdOn.vulnix.drvPath == pkgs.vulnix.drvPath
+    ) "cves-command: cves.enable does not put vulnix into the flatnix command's configuration";
+    assert lib.assertMsg (
+      hmCmdOn != null && hmCmdOn.vulnix != null && (commandOf hmPkgs).vulnix == null
+    ) "cves-command: standalone Home Manager's flatnix command does not follow cves.enable";
+    pkgs.runCommand "flatnix-cves-command-test"
+      {
+        nativeBuildInputs = [
+          pkgs.python3
+          pkgs.nix
+        ];
+        cfg = builtins.toJSON {
+          schemaVersion = 1;
+          indexes = [ "${apps}/apps.json" ];
+          reportDirs = [ ];
+          inherit (builtins) storeDir;
+          vulnix = lib.getExe pkgs.vulnix;
+        };
+        passAsFile = [ "cfg" ];
+        feed = ../tests/fixtures/cves-nvd-feed.json;
+        cmdOff = "${cmdOff}";
+        cmdOn = "${cmdOn}";
+        reportOff = "${enabled.config.system.build.flatnixReport}";
+        reportOn = "${on.config.system.build.flatnixReport}";
+        broad = builtins.toFile "broad.py" ''
+          import ast, re, sys
+          py = open(sys.argv[1]).read()
+          want = ast.literal_eval(re.search(r"^BROAD_FILESYSTEMS = (\([^)]*\))", py, re.M).group(1))
+          rs = open(sys.argv[2]).read()
+          body = re.search(r"pub const BROAD_FILESYSTEMS: &\[&str\] = &\[(.*?)\];", rs, re.S).group(1)
+          got = tuple(re.findall(r'"([^"]*)"', body))
+          assert got == want, (got, want)
+        '';
+      }
+      ''
+        export HOME=$TMPDIR/home XDG_RUNTIME_DIR=$TMPDIR/rt
+        mkdir -p $HOME $XDG_RUNTIME_DIR
+        # cves.rs mirrors context.py's broad filesystems
+        python3 -I $broad ${../lib/mkprofile/flatnix_mkprofile/context.py} ${../launcher/src/cves.rs}
+        # off: the command says how to turn it on; the report has no line
+        if $cmdOff/bin/flatnix cves > off.txt 2> off.err; then exit 1; fi
+        grep -F 'security.flatnix.cves.enable = true' off.err
+        ! grep -F 'flatnix cves' $reportOff/report.txt
+        python3 -I -c 'import json, sys; assert json.load(open(sys.argv[1]))["cves"] is None' $reportOff/report.json
+        # on: one report line, no findings in the report
+        grep -E '^CVEs: `flatnix cves` lists known vulnerabilities per app' $reportOn/report.txt
+        python3 -I -c 'import json, sys; assert json.load(open(sys.argv[1]))["cves"] == {"command": "flatnix cves"}' $reportOn/report.json
+        grep -F '"vulnix":' $cmdOn/share/flatnix-command/config.json
+
+        # the fixture feed, as every yearly and the modified archive
+        mkdir feed
+        python3 -I - "$feed" feed <<'PY'
+        import datetime, gzip, sys
+        data = open(sys.argv[1], "rb").read()
+        y = datetime.date.today().year
+        for name in [str(n) for n in range(y - 7, y + 2)] + ["modified"]:
+            with gzip.open(f"{sys.argv[2]}/nvdcve-2.0-{name}.json.gz", "wb") as f:
+                f.write(data)
+        PY
+        python3 -I - feed > port <<'PY' &
+        import functools, http.server, sys
+        h = functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[1])
+        s = http.server.HTTPServer(("127.0.0.1", 0), h)
+        print(s.server_address[1], flush=True)
+        s.serve_forever()
+        PY
+        server=$!
+        for _ in $(seq 100); do [ -s port ] && break; sleep 0.1; done
+        mirror="http://127.0.0.1:$(cat port)/"
+
+        # a store database of the build's own, with the fixture outputs
+        # and their derivations (vulnix --closure asks Nix for both)
+        export NIX_REMOTE="local?store=${builtins.storeDir}&state=$TMPDIR/state&log=$TMPDIR/log"
+        nix-store --load-db < ${registration}/registration
+
+        raw() { ${launcher}/bin/flatnix --flatnix-config="$cfgPath" -- "$@"; }
+        set +e
+        raw cves --mirror "$mirror" > cves.txt 2> cves.err
+        code=$?
+        raw cves --json --mirror "$mirror" org.flatnix.CleanFixture > clean.json 2> clean.err
+        clean=$?
+        set -e
+        kill $server
+        cat cves.txt cves.err clean.json clean.err
+        [ "$code" = 2 ]
+        [ "$clean" = 0 ]
+        # vulnix's cache is in the runtime directory's .flatnix (out of every
+        # sandbox's reach; the fixture app with `home` could write ~/.cache),
+        # 0700, kept for the next run; nothing is put below the home
+        [ "$(stat -c %a $XDG_RUNTIME_DIR/.flatnix/vulnix)" = 700 ]
+        [ -n "$(ls -A $XDG_RUNTIME_DIR/.flatnix/vulnix)" ]
+        [ ! -e $HOME/.cache ]
+        ! grep -F warning cves.err clean.err
+        python3 -I - cves.txt clean.json <<'PY'
+        import json, sys
+        text = open(sys.argv[1]).read()
+        want = (
+            "org.flatnix.CveFixture  cvefixture-app-1.0\n"
+            "    grants: filesystem=home\n"
+            "    1 known CVE in 1 package:\n"
+            "      libcvefixture-1.2.3  CVE-2099-0001 (9.8)\n"
+            "    NOTE: known CVEs and broad grants\n"
+            "org.flatnix.CleanFixture  cleanfixture-2.0\n"
+            "    grants: no broad grants\n"
+            "    no known CVEs\n"
+            "\n"
+            "2 apps scanned: 1 with known CVEs (1 of them with broad grants), 0 failed\n"
+        )
+        assert text.startswith(want), text
+        for cve in ("CVE-2099-0002", "CVE-2099-0003", "CVE-2099-0004"):
+            assert cve not in text, (cve, text)
+        j = json.load(open(sys.argv[2]))
+        assert [a["appId"] for a in j["apps"]] == ["org.flatnix.CleanFixture"], j
+        assert j["apps"][0]["findings"] == [] and j["apps"][0]["error"] is None, j
+        PY
+        cp cves.txt $out
+      '';
+
   # Unmatched `exclude` strings (typos, app IDs) are warned about, with
   # hints, as unmatched `apps.<name>` keys are; matching entries and
   # packages are not.
