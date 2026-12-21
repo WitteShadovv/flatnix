@@ -319,7 +319,7 @@ do not gate the VM tests; they run next to them.
 A pull request that changes `launcher/` also runs the fuzz workflow's job
 `pr` ([`.github/workflows/fuzz.yml`](.github/workflows/fuzz.yml)): every
 fuzz target for 8 seconds, from the committed seeds and the corpus of the
-last weekly run. It takes about 10 minutes, most of it building, and is
+last weekly run. It takes about 5 minutes, about half of it building, and is
 not part of `ci-result`: a crash shows as a red check with the input in
 the log, but does not block a merge on its own. The seed replay in
 `just unit-launcher`, which `ci-result` covers, stays the required check

@@ -41,15 +41,15 @@ is cached from run to run. A crash fails the target's job; the log has the
 input, and the artifact `fuzz-crashes-<target>` has the file.
 
 A pull request that changes `launcher/` also runs every target for 8
-seconds (job `pr` of the same workflow; about 3 minutes of fuzzing and a
-few minutes of building). It starts from the seeds and from the corpus of
+seconds (job `pr` of the same workflow; about 5 minutes, about half of it
+building). It starts from the seeds and from the corpus of
 the last weekly run, which that run merges into one cache entry; a pull
 request reads that entry and never writes it. The job is not a required
 check. A crash turns it red; the log has the input, and the artifact
 `fuzz-crashes-pr` has the file.
 
 The Python readers of what a package ships (mkprofile's ELF and AppStream
-metainfo readers, and the MIME rewriter's XML check) have property tests
+metainfo readers, and the MIME rewriter) have property tests
 on seeded random mutations instead of a coverage-guided fuzzer:
 `PackageReaderProperties` in `lib/tests/test_mkprofile.py`, which runs
 with the other mkprofile tests. The database scraper's GVariant decoder
@@ -118,6 +118,11 @@ fixes it, marked with the target that covers it.
   sorted first and read back from `/.flatpak-info` as a real one
   (`\x0cx11` as `x11`). Entries with control characters are now dropped on
   load.
+- `host-reset` with a trailing `/` or `/.` (`--filesystem=host-reset/`) was
+  refused only when spelt exactly, before the slashes were removed, so the
+  launcher granted `host` read-write where Flatpak grants nothing, and the
+  Python builder failed an assertion. It is now refused unless hidden, in
+  both (`filesystem`).
 
 `overrides.rs`:
 

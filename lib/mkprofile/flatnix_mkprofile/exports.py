@@ -608,7 +608,8 @@ def rewrite_mime_xml(data):
     try:
         root = ET.fromstring(data)
     # LookupError, ValueError: an encoding expat cannot read (unknown,
-    # multi-byte) in the XML declaration
+    # multi-byte) in the XML declaration. _reject_dtd refuses those first
+    # today; this stays so that the rewriter does not depend on it.
     except (ET.ParseError, LookupError, ValueError) as e:
         raise ExportError(f"invalid XML: {e}") from e
     if _ns_local(root.tag) != (MIME_NS, "mime-info"):

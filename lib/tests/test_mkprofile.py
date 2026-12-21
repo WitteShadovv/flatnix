@@ -19,6 +19,7 @@ import os
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from unittest import mock
 
 sys.path.insert(
@@ -9023,6 +9024,51 @@ class PackageReaderProperties(unittest.TestCase):
                 self.assertEqual(A.parse_metainfo(io.BytesIO(decl + body)), ([], []))
                 with self.assertRaises(X.ExportError):
                     X.rewrite_mime_xml(decl + b'<mime-info xmlns="' + X.MIME_NS.encode() + b'"/>')
+
+    MIME = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">\n'
+        '  <mime-type type="application/x-example">\n'
+        "    <comment>Example</comment>\n"
+        '    <glob pattern="*.example" weight="90"/>\n'
+        '    <magic priority="80"><match type="string" offset="0" value="EX"/></magic>\n'
+        "    <glob-deleteall/>\n"
+        "  </mime-type>\n"
+        "</mime-info>\n"
+    )
+
+    def check_mime(self, data):
+        try:
+            text, notes = X.rewrite_mime_xml(data)
+        except X.ExportError:
+            return
+        root = ET.fromstring(text.encode())
+        self.assertEqual(root.tag, f"{{{X.MIME_NS}}}mime-info")
+        for el in root.iter():
+            ns, local = el.tag[1:].split("}", 1)
+            self.assertEqual(ns, X.MIME_NS, text)
+            self.assertNotIn(local, X.MIME_DROPPED, text)
+        for mt in root:
+            for g in mt.iter(f"{{{X.MIME_NS}}}glob"):
+                self.assertEqual(g.get("weight"), X.MIME_GLOB_WEIGHT, text)
+        self.assertTrue(all(isinstance(n, str) for n in notes), notes)
+
+    def test_mime_rewriter(self):
+        """rewrite_mime_xml on mutations of a valid <mime-info> document:
+        an ExportError or a rewritten document with no content matching
+        left and every glob at the fixed weight; nothing else escapes."""
+        import random
+
+        rng = random.Random(615)
+        base = self.MIME.encode()
+        text, notes = X.rewrite_mime_xml(base)
+        self.assertNotIn("magic", text)
+        self.assertIn(f'weight="{X.MIME_GLOB_WEIGHT}"', text)
+        self.assertEqual(notes, ["removed 1 <glob-deleteall>", "removed 1 <magic>"])
+        for i in range(self.ROUNDS // 3):
+            data = _mutate(rng, base, rng.randint(1, 3))
+            with self.subTest(i=i, data=data):
+                self.check_mime(data)
 
     def test_metainfo_reader(self):
         import random

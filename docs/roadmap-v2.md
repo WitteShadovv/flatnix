@@ -1112,14 +1112,14 @@ engine.
 - **Status.** Built: the targets `x11`, `x11_tcp`, `pulse_server`,
   `qt_plugin`, `qt_conf` and `permdiff`; property tests on seeded random
   mutations for mkprofile's ELF and metainfo readers and the MIME
-  rewriter's XML check (`PackageReaderProperties` in
+  rewriter (`PackageReaderProperties` in
   `lib/tests/test_mkprofile.py`); and a short run of every target in each
   pull request that changes the launcher (8 seconds each, from the seeds
   and the corpus the weekly run caches; not a required check). The Python
   side uses property tests with the standard library instead of Atheris,
   so it needs no new dependency and runs with the other unit tests.
   `db/gvariant.py` already had mutation tests against GLib
-  (`db/tests/test_units.py`). The targets found three bugs, each fixed
+  (`db/tests/test_units.py`). The targets found four bugs, each fixed
   with a regression test ([`launcher/fuzz/README.md`](../launcher/fuzz/README.md)).
   Remaining: targets for the proxy log parser of 6.2 and the GVDB reader
   of 6.6, which are not merged yet.
