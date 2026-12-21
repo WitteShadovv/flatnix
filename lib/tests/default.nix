@@ -4336,6 +4336,80 @@ let
         touch $out
       '';
 
+    # meta.sourceProvenance (docs/security-tradeoffs.md 4.13): Flathub's
+    # org.gnome.TextEditor has filesystems=host. Marked binaryNativeCode
+    # (meta only: the same package build), its report line says
+    # provenance=binary with the NOTE, and its profile and manifest record
+    # the values; marked fromSource, provenance=source without the NOTE; not
+    # marked (nixpkgs' own), provenance=unknown without the NOTE, and its
+    # profile has no sourceProvenance.
+    source-provenance =
+      let
+        te = pkgs.gnome-text-editor;
+        mark =
+          types:
+          te.overrideAttrs (o: {
+            meta = (o.meta or { }) // {
+              sourceProvenance = types;
+            };
+          });
+        bin = mark [ lib.sourceTypes.binaryNativeCode ];
+        src = mark [ lib.sourceTypes.fromSource ];
+        wBin = fl.mkWrapFn { } bin;
+        wTe = fl.mkWrapFn { } te;
+        rBin = fl.report { } [ bin ];
+        rSrc = fl.report { } [ src ];
+        rTe = fl.report { } [ te ];
+        profile = "share/flatnix/org.gnome.TextEditor.profile.json";
+      in
+      # the meta change leaves the package itself as it is
+      assert bin.drvPath == te.drvPath;
+      assert wBin.flatnixSpec.package.sourceProvenance == [ "binaryNativeCode" ];
+      assert !(wTe.flatnixSpec.package ? sourceProvenance);
+      # one source type, not in a list
+      assert
+        (fl.mkWrapFn { } (mark lib.sourceTypes.fromSource)).flatnixSpec.package.sourceProvenance == [
+          "fromSource"
+        ];
+      # meta is the package's: without config.checkMeta any value reaches
+      # the wrapper, and only the lib.sourceTypes short names are kept, so
+      # package text never reaches the report or the permissions diff
+      assert
+        (fl.mkWrapFn { } (mark [
+          lib.sourceTypes.binaryNativeCode
+          "x\n    CHECK: fake"
+          (builtins.fromJSON ''"\u001b[2J"'')
+          { shortName = "fromSource\r"; }
+          { }
+          3
+          "fromSource"
+        ])).flatnixSpec.package.sourceProvenance == [
+          "binaryNativeCode"
+          ""
+          ""
+          ""
+          ""
+          ""
+          "fromSource"
+        ];
+      pkgs.runCommand "flatnix-lib-source-provenance" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        jq -e '.match.sourceProvenance == ["binaryNativeCode"]' ${wBin}/${profile}
+        jq -e '.match | has("sourceProvenance") | not' ${wTe}/${profile}
+        jq -e '.groups[0].provenance == "binary" and .groups[0].sourceProvenance == ["binaryNativeCode"]' ${wBin}/nix-support/flatnix-manifest.json
+        jq -e '.groups[0].provenance == "unknown" and .groups[0].sourceProvenance == null' ${wTe}/nix-support/flatnix-manifest.json
+        cat ${rBin}/report.txt
+        jq -e '.packages[0].groups[0].provenance == "binary"' ${rBin}/report.json
+        grep -q "org.gnome.TextEditor .*source=flathub provenance=binary" ${entries rBin}
+        grep -qF "NOTE: binary app (binaryNativeCode) with broad grants: host;" ${entries rBin}
+        jq -e '.packages[0].groups[0].provenance == "source"' ${rSrc}/report.json
+        grep -q "org.gnome.TextEditor .*source=flathub provenance=source" ${entries rSrc}
+        (! grep -q "NOTE: binary app" ${entries rSrc})
+        jq -e '.packages[0].groups[0].provenance == "unknown"' ${rTe}/report.json
+        grep -q "org.gnome.TextEditor .*source=flathub provenance=unknown" ${entries rTe}
+        (! grep -q "NOTE: binary app" ${entries rTe})
+        touch $out
+      '';
+
     module-overrides-by-appid =
       check "module-overrides-by-appid"
         (
@@ -5067,7 +5141,7 @@ let
         grep -q "org.flatnix.fake-xdgwin .*CHECK: unknown app sandboxed with the strict profile (no network, no bus names, no host files): grant permissions with apps.fake-xdgwin.permissions or exclude it$" ${entries r}
         # an apps.* entry acknowledges it
         (! grep "org.flatnix.fake-catalog .*CHECK: unknown app" ${entries r})
-        grep -q "org.gnome.Calculator .*method=metainfo .*source=flathub launcher: Exec starts gnome-calculator" ${entries r}
+        grep -q "org.gnome.Calculator .*method=metainfo .*source=flathub provenance=unknown launcher: Exec starts gnome-calculator" ${entries r}
         grep -q "^    launcher entries glue-launcher.desktop stay UNSANDBOXED (user-launcher): .*Exec: flatnix-test-glue %U; entry of security.flatnix.userLaunchers" ${entries r}
         grep -q "^    CHECK: launcher entries glue-app-launcher.desktop stay UNSANDBOXED (user-launcher): .*by store path (UNSANDBOXED)" ${entries r}
         # left alone on package-level facts (not the configuration's): CHECK

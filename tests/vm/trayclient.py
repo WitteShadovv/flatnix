@@ -6,7 +6,8 @@ tray_icon.py and tray_indicator.py): checks that a StatusNotifierWatcher
 runs, then asks for its item's bus name with dbus.service.BusName. Prints
 one JSON object: the PID in the sandbox, whether the watcher is visible, and
 for every NAME (`{pid}` is replaced by the PID) "granted" or the D-Bus error
-name.
+name. A NAME of the form `call:NAME` calls org.freedesktop.DBus.Peer.Ping on
+NAME instead of asking for it ("granted" when the call succeeds).
 
     trayclient NAME...
 """
@@ -31,7 +32,12 @@ out = {
 for template in sys.argv[1:]:
     name = template.replace("{pid}", str(pid))
     try:
-        dbus.service.BusName(name, bus)
+        if name.startswith("call:"):
+            bus.call_blocking(
+                name[len("call:") :], "/", "org.freedesktop.DBus.Peer", "Ping", "", (), timeout=10
+            )
+        else:
+            dbus.service.BusName(name, bus)
         out["names"][name] = "granted"
     except dbus.exceptions.DBusException as e:
         out["names"][name] = e.get_dbus_name()
