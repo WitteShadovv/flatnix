@@ -989,25 +989,55 @@ the fields of each entry.
   Without it these apps start with the defaults of their schemas.
 - **Risk.**
   - The launcher runs unsandboxed and parses files that other programs
-    write: the user's database, which any program of the user can
-    replace, including a sandboxed app with read-write access to
-    `~/.config` (`home`, `xdg-config`). The reader is new code (GVDB and
-    GVariant, a port of GLib's and dconf's). It checks every offset
-    against the file, skips files over 32 MiB and values that are not
-    in GVariant's normal form (the only form dconf writes), stops after
-    about 100,000 keys or 8 MiB of output, and is fuzzed, also against
-    GLib itself. The output cap counts each value as it is printed, so
-    many keys that share one large value in the file stop the reader
-    after a few of them, and a directory listing past 16 MiB of names
-    reads as empty. A database can also be built to make every lookup
-    slow (all items in one hash bucket, or directories nested thousands
-    deep); the reader descends at most 256 directory levels, counts the
-    items it scans, the parents it follows, the bytes it hashes, lists
-    and builds and the bytes of the values it parses, and stops at a
-    fixed work budget that an ordinary database stays far below. A hostile database can
-    make the launcher skip the files with a warning, give an app wrong
-    defaults, or delay the launch by up to a fraction of a second; the
-    launch goes on without the files.
+    write. The user's database can be replaced by any program of the
+    user, including a sandboxed app with read-write access to
+    `~/.config` (`home`, `xdg-config`). The dconf profile, which names
+    the databases, can come from `DCONF_PROFILE` or from
+    `$XDG_RUNTIME_DIR/dconf/profile`, which an app granted
+    `xdg-run/dconf` can write, and it can name any file as a database
+    (`file-db:`). The reader is new code (GVDB and GVariant, a port of
+    GLib's and dconf's). It opens only regular files, skips files over
+    32 MiB, checks every offset against the file, skips values that are
+    not in GVariant's normal form (the only form dconf writes), and is
+    fuzzed, also against GLib itself. It gives up, with a warning, past
+    100,000 keys and directories, past 256 directory levels below a
+    path, past 8 MiB of output, or past a fixed work budget; the app then
+    starts without the files.
+  - These limits bound less than they may seem to:
+    - The work budget counts operations, not time: the items each
+      lookup scans, the parents it follows, the bytes it hashes,
+      compares and lists, the bytes of the values it parses, and the
+      bytes of the paths the walk builds. A database built to make
+      every lookup slow (all items in one hash bucket, or directories
+      nested deep) uses it up in well under a second. The walk checks
+      the total of all databases once per key or directory; a database
+      whose own lookups pass the budget answers nothing more. One read
+      that consults many databases is counted only after it ends, so a
+      profile naming many such databases takes longer.
+    - The output cap counts each value as it is printed, so many keys
+      that share one large value in the file stop the reader after a few
+      of them. It does not limit a single value: one value as large as
+      the file is parsed and printed whole before the cap stops the
+      walk, which takes a few seconds and, for a moment, memory many
+      times the file's size (gigabytes near the 32 MiB file limit).
+    - A directory listing whose names pass 16 MiB reads as empty in
+      that database; a lock table whose names pass 16 MiB stops the
+      reader.
+    - Reading the files is not counted. Every database the profile
+      names is read whole into memory at each launch, up to 32 MiB each,
+      and the number of databases a profile names has no limit; a
+      profile that names one large file many times can exhaust memory
+      and get the launcher killed, so the app does not start.
+    - A lookup that runs out of budget at the very end of the walk reads
+      as an unset key, not as an error.
+
+    So a hostile database or profile can make the launcher skip the
+    files with a warning, give an app wrong defaults or locks, delay the
+    launch, or use a lot of memory for a moment, up to stopping the
+    launch. It cannot widen the sandbox: what it controls are defaults
+    and locks inside it, which are advice to GLib (below). A program
+    that can write these files can already stall or mislead the host's
+    own dconf clients, which read the same files.
   - The app gets the system's defaults and locks of the paths its entry
     names, which can be any path: an administrator's settings for other
     programs are visible to it. They are defaults, not the user's
