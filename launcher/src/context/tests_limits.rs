@@ -508,3 +508,58 @@ fn restricted_contexts_add_nothing() {
         }
     }
 }
+
+/// `host-reset` spelt with trailing `/` or `/.`: the location is only known
+/// after the slashes are cleaned up, so the "only for --nofilesystem" rule
+/// has to hold for the cleaned-up name too. Flatpak grants nothing here
+/// (its `take_filesystem` returns on a non-hidden `host-reset`); before the
+/// fix the launcher granted `host` read-write. Found by fuzzing
+/// (launcher/fuzz, target filesystem).
+#[test]
+fn host_reset_with_trailing_slashes() {
+    for token in [
+        "host-reset/",
+        "host-reset///",
+        "host-reset/.",
+        "host-reset/:ro",
+        "host-reset//./",
+    ] {
+        let e = parse_filesystem(token, false).unwrap_err();
+        assert_eq!(
+            e.msg, "Filesystem token \"host-reset\" is only applicable for --nofilesystem",
+            "{}",
+            token
+        );
+        assert!(parse_filesystem_strict(token, false).is_err(), "{}", token);
+        assert!(
+            parse_finish_args(&[&format!("--filesystem={}", token)]).is_err(),
+            "{}",
+            token
+        );
+    }
+    // hidden, it is the reset marker as before
+    assert_eq!(
+        parse_filesystem("host-reset/", true).unwrap(),
+        ("host-reset".into(), FsMode::None)
+    );
+    // app metadata: dropped, never `host`
+    let mut ctx = Context::new();
+    let mut dropped = Vec::new();
+    ctx.load_metadata(
+        &crate::keyfile::KeyFile::parse("[Context]\nfilesystems=host-reset/;host-reset/.;xdg-music;\n"),
+        &mut dropped,
+    )
+    .unwrap();
+    assert_eq!(ctx.filesystem_mode("host"), None);
+    assert_eq!(ctx.filesystem_mode("host-reset"), None);
+    assert_eq!(ctx.filesystem_mode("xdg-music"), Some(FsMode::ReadWrite));
+    assert_eq!(dropped.len(), 2, "{:?}", dropped);
+    // a profile is read with the same parser
+    assert!(Context::from_profile(&perms(serde_json::json!({"context": {"filesystems": ["host-reset/"]}}))).is_err());
+    // and a non-hidden reset marker that reaches take_filesystem anyway
+    // grants nothing (Flatpak's g_return_if_fail)
+    let mut ctx = Context::new();
+    ctx.take_filesystem("host-reset".into(), FsMode::ReadWrite);
+    assert_eq!(ctx.filesystem_mode("host"), None);
+    assert_eq!(ctx.filesystem_mode("host-reset"), None);
+}
