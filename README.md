@@ -62,13 +62,14 @@ vim-9.2.1252                             not-wrapped  builtin-exclude
 systemd-262.2                            passthrough  system-component:share/polkit-1/actions
 ```
 
-`flatnix-run --show-permissions` prints what an app actually gets, in
-Flatpak's format. GNOME Calculator gets a window, the GPU and the network, but
-no host files and no bus names (the `[X-DConf]` entry is recorded but not
-yet applied, see [Known gaps](#known-gaps)):
+`flatnix info <appId> --show-permissions` prints what an app actually gets,
+in Flatpak's format (`flatnix list` shows the app IDs). GNOME Calculator
+gets a window, the GPU and the network, but no host files and no bus names
+(the `[X-DConf]` entry is recorded but not yet applied, see
+[Known gaps](#known-gaps)):
 
 ```console
-$ flatnix-run --show-permissions org.gnome.Calculator
+$ flatnix info org.gnome.Calculator --show-permissions
 [Context]
 shared=ipc;network;
 sockets=fallback-x11;wayland;

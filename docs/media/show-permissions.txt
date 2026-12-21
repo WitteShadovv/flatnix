@@ -1,4 +1,4 @@
-$ flatnix-run --show-permissions org.gnome.Calculator
+$ flatnix info org.gnome.Calculator --show-permissions
 [Context]
 shared=ipc;network;
 sockets=fallback-x11;wayland;

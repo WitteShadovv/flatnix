@@ -435,8 +435,8 @@ the fields of each entry.
   of the launch already gives is not named: `home` and `~/` paths under
   `host`, `~/` paths under `home`, each at the broader grant's mode. An
   `xdg-*` grant is named even then, because where it points is only known
-  at launch. `flatnix-run --show-permissions` lists them all after the
-  permissions, as keyfile comments under
+  at launch. `flatnix info <appId> --show-permissions` lists them all after
+  the permissions, as keyfile comments under
   `# Not applied: grants in Flatpak override files`, so that its output
   stays a keyfile.
 - **Who is affected.** Users with Flatpak override files. Users with
@@ -446,7 +446,7 @@ the fields of each entry.
   A grant that the warning names and that you did not make came from an
   app that can write the file; do not copy it into Nix.
 - **Recommended.** Check a restriction with
-  `flatnix-run --show-permissions <appId>`, and make grants in
+  `flatnix info <appId> --show-permissions`, and make grants in
   `apps.<name>.permissions`. To silence the warning for a grant you want
   in Flatpak only, make it app-specific in Flatseal rather than global.
   That helps only when the Flatpak app has a different app ID from the
@@ -495,7 +495,7 @@ the fields of each entry.
 - **Default.** Off. When it is on, the report starts with
   `NOTE: runtimeOverrides is on: ...`: the files can grant at launch,
   including grants flatnix never takes from Flathub, the report shows the
-  build-time permissions, and `flatnix-run --show-permissions <appId>`
+  build-time permissions, and `flatnix info <appId> --show-permissions`
   shows what a launch gets. Below the NOTE, a `CHECK` lists the wrapped
   apps whose read-write grants reach `$XDG_DATA_HOME/flatnix/overrides`
   (`home`, `host`, `host-root`, `~/.local`, `xdg-data`, `~/.local/share`,
@@ -521,7 +521,7 @@ the fields of each entry.
   `--nofilesystem=host-root` for an app with `host-root`, or a narrower
   grant), do not give CLI sandboxes read-write binds of these
   directories, and check an app's effective permissions with
-  `flatnix-run --show-permissions <appId>`.
+  `flatnix info <appId> --show-permissions`.
 - **Evidence.** [roadmap-v2.md §5](../roadmap-v2.md) ("Limit of the mask").
   Check: `vm-strict` ("runtime overrides: user files apply, bad ones abort",
   "runtime overrides: a home app cannot see or write the directory");
