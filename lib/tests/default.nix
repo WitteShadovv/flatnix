@@ -720,6 +720,25 @@ let
     '';
   };
   fakeFhsTwoSpec = (w fakeFhsTwo).flatnixSpec.fhsEnv;
+  # A launcher wrapped again with wrapProgram (makeWrapper's shell wrapper
+  # or makeBinaryWrapper's ELF), as appimageTools packages that set or
+  # unset variables do: bin/<name> execs bin/.<name>-wrapped, a link to the
+  # bubblewrap script, which is not in the sandbox.
+  fakeFhsWrapped =
+    name: wrapper:
+    pkgs.buildFHSEnv {
+      inherit name;
+      runScript = pkgs.writeShellScript "${name}-run" ''echo "${name} $FAKE_WRAPPED"'';
+      nativeBuildInputs = [ wrapper ];
+      extraInstallCommands = ''
+        wrapProgram $out/bin/${name} --set FAKE_WRAPPED yes
+        mkdir -p $out/share/applications
+        printf '[Desktop Entry]\nType=Application\nName=w\nExec=${name} %%U\n' \
+          > $out/share/applications/io.example.FakeFhsWrapped.desktop
+      '';
+    };
+  fakeFhsWrapProg = fakeFhsWrapped "fake-fhs-wrapprog" pkgs.makeWrapper;
+  fakeFhsWrapBin = fakeFhsWrapped "fake-fhs-wrapbin" pkgs.makeBinaryWrapper;
   # A second launcher of the root whose program cannot be found (its
   # bubblewrap command mounts no /init): wrapping must fail the build.
   fakeFhsAmbiguous = pkgs.symlinkJoin {
@@ -2546,6 +2565,57 @@ let
           "share/systemd/user/io.example.FakeFhsAbs.service" = own;
         };
       };
+
+    # A launcher wrapped again (wrapProgram, shell or binary wrapper): the
+    # wrapper is the package's own program and runs as it is; the path of
+    # the bubblewrap script it execs (through bin/.<name>-wrapped) maps to
+    # the launcher's init in fhs.launcherInits, which the launcher links.
+    # Without the map the wrapper execs a missing file (status 127).
+    fhs-wrapped-launcher =
+      let
+        one = pkg: name: ''
+          wr=${w pkg}
+          prof=$wr/share/flatnix/io.example.FakeFhsWrapped.profile.json
+          closure=$wr/share/flatnix/io.example.FakeFhsWrapped.closure
+          l=${(w pkg).flatnixSpec.fhsEnv.launchers}
+          script=$(readlink -f ${pkg}/bin/.${name}-wrapped)
+          case "$script" in */nix/store/*-${name}-bwrap) ;; *) echo "${name}: $script" >&2; exit 1 ;; esac
+          if grep -qx "$script" "$closure"; then echo "${name}: bubblewrap script in the closure" >&2; exit 1; fi
+          jq -e --arg s "$script" --arg i "$l/bin/.${name}-wrapped" \
+            '.fhs.launcherInits == {($s): $i}' "$prof"
+          grep -qx "$l" "$closure"
+          # the wrapper runs as it is (its variables), the hidden entry is the init
+          jq -e --arg p ${pkg}/bin/${name} --arg i "$l/bin/.${name}-wrapped" \
+            '.command.binaries["${name}"] == $p and .command.binaries[".${name}-wrapped"] == $i' "$prof"
+          # the init runs the launcher's own runScript
+          got=$("$l/bin/.${name}-wrapped" 2>/dev/null)
+          [ "$got" = "${name} " ] || { echo "${name}: init printed '$got'" >&2; exit 1; }
+        '';
+      in
+      pkgs.runCommand "flatnix-lib-fhs-wrapped-launcher" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        ${one fakeFhsWrapProg "fake-fhs-wrapprog"}
+        ${one fakeFhsWrapBin "fake-fhs-wrapbin"}
+        touch $out
+      '';
+
+    # the same through check_wrapper.py, whose invariant fails on a program
+    # that names a store path missing from the sandbox
+    fhs-wrapprog-contract = check "fhs-wrapprog-contract" (w fakeFhsWrapProg) fakeFhsWrapProg {
+      decision = "wrapped";
+      groups."io.example.FakeFhsWrapped" = {
+        method = "own-id";
+        closureExcludes = [ "${pkgs.bubblewrap}" ];
+        needsLauncherInits = true;
+      };
+    };
+    fhs-wrapbin-contract = check "fhs-wrapbin-contract" (w fakeFhsWrapBin) fakeFhsWrapBin {
+      decision = "wrapped";
+      groups."io.example.FakeFhsWrapped" = {
+        method = "own-id";
+        closureExcludes = [ "${pkgs.bubblewrap}" ];
+        needsLauncherInits = true;
+      };
+    };
 
     # F4: a launcher whose program cannot be found fails the build, naming
     # the package, the launcher and what to do

@@ -1392,9 +1392,10 @@ follows.
   enumerates from the `--usb`/`--nousb` lists alone, and `--device=usb`
   only binds `/dev/bus/usb`, so the test checks the two separately; and
   per-app `/dev/shm` is removed by the next launch after the last
-  instance, as in Flatpak, not when that instance exits. What remains:
-  the USB portal's device acquisition (`AcquireDevices` and its dialog),
-  real printers and card readers, and remote X11 displays.
+  instance, as in Flatpak, not when that instance exits. The USB portal's
+  device acquisition (`AcquireDevices`) is tested as well, with a stand-in
+  backend for the consent step. What remains: a desktop's own consent
+  dialog, real printers and card readers, and remote X11 displays.
 
 ### 6.15 Fuzzing the remaining parsers
 

@@ -2915,6 +2915,7 @@ class FhsMode(unittest.TestCase):
 
         p = Plan.__new__(Plan)
         p.fhs_env = fhs_env
+        p.fhs_inits = {}
         return p
 
     def test_no_bwrap_option_is_known(self):
@@ -2981,6 +2982,39 @@ class FhsMode(unittest.TestCase):
             self.assertEqual(q.own_exec_line(g, f"{own} --x"), f"{own} --x")
             self.assertEqual(q.own_program(g, own), own)
             self.assertEqual(q.own_program(g, "app"), init)
+
+    def test_launcher_inits(self):
+        # A wrapper around a launcher (wrapProgram: bin/<name> execs
+        # bin/.<name>-wrapped, a link to the bubblewrap script) reaches the
+        # bubblewrap script by its path, which is not in the sandbox: the
+        # profile maps each script to its launcher's init, for the launcher
+        # to link. Only scripts outside the closure and inits inside it.
+        from flatnix_mkprofile import wrap as W
+
+        script = "/nix/store/" + "b" * 32 + "-app-bwrap"
+        other = "/nix/store/" + "c" * 32 + "-other-bwrap"
+        launchers = "/nix/store/" + "d" * 32 + "-app-flatnix-fhs-launchers"
+        init = launchers + "/bin/.app-wrapped"
+
+        class G:
+            store_closure = [launchers, "/nix/store/" + "e" * 32 + "-app"]
+
+        p = self.plan({"rootfs": "/r"})
+        p.pkg = {"name": "app-1.0"}
+        p.fhs_inits = {script: init, other: "/nix/store/" + "f" * 32 + "-x/bin/y"}
+        self.assertEqual(p.fhs_launcher_inits(G()), {script: init})
+        G.store_closure = G.store_closure + [script]
+        self.assertEqual(p.fhs_launcher_inits(G()), {})
+        G.store_closure = [launchers]
+        p.fhs_inits = {
+            f"/nix/store/{i:032d}-s-bwrap": init for i in range(W.FHS_LAUNCHER_INITS_MAX + 1)
+        }
+        with self.assertRaises(W.BuildError) as cm:
+            p.fhs_launcher_inits(G())
+        # the error says what to do, as the other FHS build errors do
+        self.assertIn("apps.app.enable = false", str(cm.exception))
+        self.assertIn('exclude = [ "app" ]', str(cm.exception))
+        self.assertIn("fhs.enable = false", str(cm.exception))
 
     def test_multiarch_filter_flag(self):
         # F2: the root's grant is flagged while it is in effect

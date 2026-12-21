@@ -1065,6 +1065,7 @@ mod tests {
             init: Some(r.clone()),
             ld_so_conf: vec!["/usr/lib".into()],
             glibc_etc: vec![],
+            launcher_inits: Default::default(),
             multi_arch: false,
             dropped: vec![],
         };

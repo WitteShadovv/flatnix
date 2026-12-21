@@ -470,10 +470,12 @@ launcher mounts the FHS root instead of the two symlinks.
 | `init` | store path | the init script, which runs ldconfig into `/run/flatnix/fhs/ld.so.cache`; requires `rootfs`. Each of the package's bubblewrap-script bins runs a script that sources it first and then runs that launcher's own `/init` (`/etc/profile`, `exec <runScript>`; architecture.md §5.10) |
 | `ldSoConf` | array of absolute paths (at most 64) | content of `/etc/ld.so.conf` |
 | `glibcEtc` | array of `<store path>/etc` (at most 8) | glibc directories that get a read-only tmpfs with `ld.so.conf` and `ld.so.cache` links (to the running container's `/etc`, also in a relaunch with a caller-supplied `/usr`) and their own `rpc` |
+| `launcherInits` | object (at most 64 entries) | `{path of one of the package's bubblewrap scripts: the init script that launcher runs instead}`. The bubblewrap scripts are not in the sandbox; each path becomes a symlink to its init, so a program that execs a launcher by its path (a `makeWrapper` or `makeBinaryWrapper` wrapper's `bin/.<name>-wrapped`) runs that launcher's init. Keys are store paths outside `storeClosure`, values store paths inside it, never in the key's own store path |
 | `multiArch` | bool | the root has 32-bit libraries (informational; the seccomp variant follows `permissions`) |
 | `dropped` | array of strings | the package's own bubblewrap options, never applied, with the reason (informational) |
 
-`rootfs`, `init` and the roots of `glibcEtc` must be in `storeClosure`.
+`rootfs`, `init`, the roots of `glibcEtc` and the values of `launcherInits`
+must be in `storeClosure`; the keys of `launcherInits` must not be.
 
 ## Example 1: gnome-text-editor matched to `org.gnome.TextEditor`
 
