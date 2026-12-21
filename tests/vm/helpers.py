@@ -224,11 +224,13 @@ def alice_launch(cmd: str, tag: str, timeout: int = LAUNCH_TIMEOUT) -> tuple[int
     it (bounded.py)."""
     out_f, err_f, rep_f = f"/tmp/{tag}.out", f"/tmp/{tag}.err", f"/tmp/{tag}.bounded"
     inner = f"{{ {cmd}\n}} >{out_f} 2>{err_f}"
+    # no output of an earlier run with the same tag may pass for this one's
+    machine.execute(f"rm -f {out_f} {err_f} {rep_f}")
     status, _ = machine.execute(f"{CFG['bounded']} {timeout} {rep_f} -- {as_alice(inner)}")
     out = machine.execute(f"cat {out_f}")[1]
     err = machine.execute(f"cat {err_f}")[1]
-    if status == 124 and "bounded: timed out" in machine.execute(f"cat {rep_f}")[1]:
-        report = machine.execute(f"cat {rep_f}")[1]
+    report = machine.execute(f"cat {rep_f}")[1] if status == 124 else ""
+    if "bounded: timed out" in report:
         raise AssertionError(
             f"`{cmd}` did not finish within {timeout} s and was killed\n"
             f"stdout:\n{out[-2000:]}\nstderr:\n{err[-4000:]}\n{report[-8000:]}"

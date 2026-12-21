@@ -1659,14 +1659,18 @@ needs instead:
 A launch is bounded too. A wait on a condition ends at its timeout, but a
 command that never returns (a launcher that waits for a compositor or a
 bus that does not answer) blocks the test until its global timeout, with
-no hint of where: the driver's own command timeout signals only the
-command's first process (`runuser`, which waits for its session), and the
-processes below it keep the driver's output pipe open. `alice_launch(cmd,
+no hint of where: the driver's own command timeout sends SIGTERM once to
+the command's shell and then waits for it without a SIGKILL, so a process
+that catches or never acts on the signal (`runuser` waiting for its
+session, a process stuck in the kernel) keeps it waiting, as would
+descendants holding the driver's output pipe. `alice_launch(cmd,
 tag)` in `helpers.py` runs `cmd` as the test user under `bounded.py`, with
 stdout and stderr to `/tmp/<tag>.out` and `/tmp/<tag>.err` and a time
 limit (`LAUNCH_TIMEOUT`, 2 minutes); past it, the test fails with the
 state, kernel wait channel and kernel stack of each process of the launch,
-then kills them all (also a sandbox in a session of its own).
+then kills them all (also a sandbox in a session of its own, and orphans
+of a double fork, which `bounded.py` reaps as a child subreaper). Each run
+first removes the output files of an earlier run with the same tag.
 `alice_launch_ok` is the variant that must exit 0. vm-wayland runs every
 launch and Wayland client this way, and puts `timeout 20` on each try
 of its sway IPC waits; `python3 -I -B

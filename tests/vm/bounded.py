@@ -9,20 +9,34 @@ to REPORT, and exits with its status. If ARGV has not exited after SECONDS,
 REPORT gets a line "bounded: timed out after N s" and, for each process of
 the command's tree, its state, kernel wait channel, kernel stack and command
 line; then every one of those processes is killed (SIGKILL, also those that
-left the session, such as a sandbox in a session of its own) and the exit
+left the session, such as a sandbox in a session of its own, and orphans of
+a double fork, which this process reaps as a child subreaper) and the exit
 status is 124, as with timeout(1).
 
-The test driver's own command timeout cannot end such a hang: it signals
-only its direct child (here runuser, which catches SIGTERM and waits for
-the session), while the command's descendants keep the output pipe open.
+The test driver's own command timeout does not reliably end such a hang:
+timeout(1) sends SIGTERM once and then waits for its child without a
+SIGKILL, and a child that catches or never acts on it (runuser waiting for
+its session, a process stuck in the kernel) keeps it waiting; descendants
+that inherited the driver's output pipe would keep it open as well.
 """
 
+import ctypes
 import os
 import signal
 import subprocess
 import sys
 
 TIMED_OUT = 124
+PR_SET_CHILD_SUBREAPER = 36
+
+
+def _subreaper() -> None:
+    """Become the reaper of the command's orphans: a process that leaves the
+    session and loses its parent (a double fork) is then re-parented here,
+    not to pid 1, so it stays in the tree that is reported and killed."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "prctl(PR_SET_CHILD_SUBREAPER)")
 
 
 def _read(path: str) -> str:
@@ -78,6 +92,7 @@ def describe(pid: int, proc: str = "/proc") -> str:
 
 
 def run(seconds: float, report: str, argv: list[str]) -> int:
+    _subreaper()
     open(report, "wb").close()
     # O_APPEND: the command and the report below never overwrite each other
     with open(report, "ab") as log:
@@ -88,7 +103,9 @@ def run(seconds: float, report: str, argv: list[str]) -> int:
         return p.wait(timeout=seconds)
     except subprocess.TimeoutExpired:
         pass
-    pids = tree(p.pid)
+    # below this process, not below p: orphans of the command are re-parented
+    # here (_subreaper)
+    pids = tree(os.getpid())[1:]
     with open(report, "a") as log:
         log.write(f"\nbounded: timed out after {seconds:g} s: {' '.join(argv)}\n")
         log.write("bounded: the command's processes (parents first):\n")

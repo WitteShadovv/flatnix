@@ -80,6 +80,29 @@ class Bounded(unittest.TestCase):
             time.sleep(0.1)  # sleep-ok: poll interval
         self.assertFalse([p for p in pids if alive(p)], "processes of the command survived")
 
+    def test_orphan_in_own_session_is_killed_and_reported(self) -> None:
+        # a double fork: the grandchild leaves the session (setsid) and its
+        # parent exits, so it is neither in the command's process group nor
+        # below the command's first process in the tree
+        pidfile = os.path.join(self.dir, "pids")
+        script = (
+            f"(setsid sh -c 'echo $$ >> {pidfile}; exec sleep 601' &); "
+            f"echo $$ >> {pidfile}; while :; do sleep 1; done"
+        )
+        rc, _ = bounded(2, self.report, "sh", "-c", script)
+        self.assertEqual(rc, 124)
+        self.assertIn("cmdline: sleep 601", self.read())
+        with open(pidfile) as f:
+            pids = [int(x) for x in f.read().split()]
+        self.assertEqual(len(pids), 2, pids)
+        deadline = time.monotonic() + 10
+        while any(alive(p) for p in pids) and time.monotonic() < deadline:
+            time.sleep(0.1)  # sleep-ok: poll interval
+        survivors = [p for p in pids if alive(p)]
+        for p in survivors:
+            os.kill(p, 9)
+        self.assertFalse(survivors, "processes of the command survived")
+
     def test_usage(self) -> None:
         r = subprocess.run([sys.executable, "-I", BOUNDED, "5"], capture_output=True)
         self.assertEqual(r.returncode, 2)
