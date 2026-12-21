@@ -358,9 +358,9 @@ the fields of each entry.
   unsandboxed (5.5). It evaluates a file the configuration installs
   (`/etc/flatnix/wrap.nix`, or `$XDG_DATA_HOME/flatnix/wrap.nix` with
   standalone Home Manager; the command's configuration names the file's
-  store path). It locks the flake reference with `nix flake prefetch` and
-  evaluates the file in pure mode, as `nix run` evaluates a flake. The
-  flake reference, the locked reference, attribute path and app ID reach
+  store path). It evaluates the flake output in pure mode, as `nix run`
+  does, and applies the file to it. The
+  flake reference, attribute path and app ID reach
   the evaluation as JSON data in one string, never as Nix code. Pure mode
   reads a store path only by its content hash, so the command looks up the
   hashes of the file and the paths it refers to with `nix path-info`

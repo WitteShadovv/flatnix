@@ -7,33 +7,34 @@
 # applies this function to the configuration's settings (store paths and
 # the global options, as JSON) and to its nixpkgs source, both read by
 # their NAR hash (pure evaluation reads a store path no other way).
-# `flatnix run` locks the flake reference with `nix flake prefetch --json`,
-# looks up the NAR hashes of the file and its references with
-# `nix path-info`, and evaluates, in pure mode,
+# `flatnix run` looks up the NAR hashes of the file and its references
+# with `nix path-info` and evaluates the flake output as `nix run` does,
+# in pure mode:
 #
-#   nix eval --json --option pure-eval true --expr \
-#     'let a = builtins.fromJSON "<request>"; in import (<the file, fetched
-#      by its NAR hash>) a'
+#   nix eval --json --option pure-eval true --no-write-lock-file \
+#     --apply 'package: let r = builtins.fromJSON "<request>"; in
+#       import (<the file, fetched by its NAR hash>) r package' \
+#     -- <installable>
 #
-# The request (flake reference, the prefetch result, attribute path, app
-# ID, the file and the NAR hashes) is JSON data in one escaped string
-# literal, never Nix code; the expression around it is fixed. `--file`
-# would turn pure evaluation off, and pure evaluation reads a store path
-# only through a fetcher with its hash. Evaluating the flake runs its Nix
-# code as `nix run` does, in the same pure mode: it cannot read files
-# outside the store or the environment, and nothing from the user's home
-# directory (nixpkgs overlays or config.nix) reaches the builder.
+# Nix looks up the attribute and locks the flake's inputs in memory, as for
+# `nix run`. The request (the file, the NAR hashes, flake reference,
+# attribute path and app ID) is JSON data in one escaped string literal,
+# never Nix code; the function around it is fixed. Pure evaluation keeps
+# the flake's Nix code from reading files outside the store and the
+# environment, and nothing from the user's home directory (nixpkgs
+# overlays or config.nix) reaches the builder.
 {
   settings,
   nixpkgs,
 }:
 {
   flakeRef,
-  locked,
   attrPath ? "",
   appId ? "",
   ...
 }:
+# the flake output `nix eval` found for the installable
+package:
 let
   # A store path that is only referred to, not read: a string with its
   # context, so that the wrapper refers to it (it is in the closure of the
@@ -98,70 +99,12 @@ let
     zypak = sp settings.packages.zypak;
   };
 
-  # The reference `nix flake prefetch` locked: the same source, by its
-  # hash, so pure evaluation accepts it (a dirty Git tree included).
-  prefetched = locked;
-  lockedRef = builtins.flakeRefToString (
-    builtins.removeAttrs prefetched.locked [
-      "__final"
-      "dirtyRev"
-      "dirtyShortRev"
-    ]
-    // {
-      narHash = prefetched.hash;
-    }
-  );
-  flake = builtins.getFlake lockedRef;
-  # The attribute paths `nix run` tries for a package (no `apps` outputs:
-  # an app is a program path, not a package flatnix can wrap). Attribute
-  # names are split at dots; quoted names with dots are not supported.
-  path = lib.splitString "." attrPath;
-  candidates =
-    if attrPath == "" then
-      [
-        [
-          "packages"
-          system
-          "default"
-        ]
-        [
-          "defaultPackage"
-          system
-        ]
-      ]
-    else
-      [
-        (
-          [
-            "packages"
-            system
-          ]
-          ++ path
-        )
-        (
-          [
-            "legacyPackages"
-            system
-          ]
-          ++ path
-        )
-      ];
-  found = lib.findFirst (p: lib.hasAttrByPath p flake) null candidates;
-  shown = lib.concatMapStringsSep ", " (lib.concatStringsSep ".") candidates;
-  package =
-    if found == null then
-      throw "flatnix run: ${flakeRef} provides none of ${shown}"
-    else
-      let
-        p = lib.getAttrFromPath found flake;
-      in
-      if lib.isDerivation p then
-        p
-      else
-        throw "flatnix run: ${flakeRef}#${lib.concatStringsSep "." found} is not a package";
+  shown = "${flakeRef}${lib.optionalString (attrPath != "") "#${attrPath}"}";
+  checked =
+    if lib.isDerivation package then package else throw "flatnix run: ${shown} is not a package";
 
   wrapped = flatnix.wrapImperative {
-    inherit package;
+    package = checked;
     appId = if appId == "" then null else appId;
     settings = settings.wrap // {
       tools = builtins.mapAttrs (_: withContext) (settings.wrap.tools or { });
@@ -171,6 +114,6 @@ in
 {
   inherit (wrapped) drvPath;
   # what `nix run` starts: meta.mainProgram, else the name without version
-  program = package.meta.mainProgram or (lib.getName package);
-  attribute = lib.concatStringsSep "." found;
+  program = checked.meta.mainProgram or (lib.getName checked);
+  inherit (checked) name;
 }

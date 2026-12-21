@@ -740,9 +740,9 @@ for example for the flake registry). The sandbox's tools (`bwrap`,
 same store paths your installed wrappers use. With Home Manager inside
 NixOS the NixOS setting decides.
 
-**Evaluation is pure, but not sandboxed.** `flatnix run` first locks the
-flake reference with `nix flake prefetch`, then evaluates in Nix's pure
-mode, as `nix run` does: the flake's Nix code cannot read files outside
+**Evaluation is pure, but not sandboxed.** `flatnix run` evaluates the
+flake output with `nix eval` in Nix's pure mode, as `nix run` does, and
+writes no lock file into a local flake: the flake's Nix code cannot read files outside
 the Nix store or your environment variables, and nixpkgs overlays or a
 `config.nix` in your home directory (or named by `NIXPKGS_CONFIG` or
 `NIX_PATH`) are not read. The flake's code still runs with your user's

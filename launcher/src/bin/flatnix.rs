@@ -192,12 +192,11 @@ fn run_imperative(cfg: &CommandConfig, rest: &[OsString]) -> ! {
             if target.attr_path.is_empty() { "" } else { "#" },
             target.attr_path
         );
-        let prefetched = nix(&imperative::prefetch_argv(&target.flake_ref))?;
-        let locked = imperative::parse_prefetched(&prefetched, &cfg.store_dir)?;
         let infos = nix(&imperative::path_info_argv(&file))?;
         let hashes = imperative::nar_hashes(&infos, &file, &cfg.store_dir)?;
-        let request = imperative::request_json(&file, hashes, &target, &locked, req.app_id.as_deref())?;
-        let out = nix(&imperative::eval_argv(&request))?;
+        let request = imperative::request_json(&file, hashes, &target, req.app_id.as_deref());
+        let installable = imperative::installable_arg(&target, &cfg.store_dir);
+        let out = nix(&imperative::eval_argv(&request, &installable))?;
         let ev = imperative::parse_evaluated(&out, &cfg.store_dir)?;
         let built = nix(&imperative::build_argv(&ev.drv_path))?;
         let outs = imperative::parse_out_paths(&built, &cfg.store_dir)?;
