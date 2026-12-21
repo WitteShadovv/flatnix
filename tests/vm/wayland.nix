@@ -35,6 +35,9 @@
 #     the store paths behind them; the same profile with sockets=pulseaudio, or with xdg-run/pipewire-0,
 #     binds all of them;
 #   * the launch time (time to exec inside the sandbox) is logged.
+# Every launch and Wayland client runs with a time limit (helpers.py
+# alice_launch): a launch that hangs fails within minutes, naming the state
+# and kernel stack of each of its processes.
 {
   pkgs,
   flatnixModule,
@@ -154,7 +157,7 @@ in
           check("wayland" in prof["permissions"]["context"].get("sockets", []), "profile has no wayland socket")
 
           with subtest("host client sees the privileged globals"):
-              host = wl_globals(alice(CFG["waylandInfo"]))
+              host = wl_globals(alice_launch_ok(CFG["waylandInfo"], "wl-host")[0])
               missing = MUST_HIDE - host
               check(not missing, f"sway does not offer {sorted(missing)} to the host; the test would prove nothing")
               machine.log(f"host globals: {len(host)}, privileged: {sorted(host & PRIVILEGED)}")
@@ -177,8 +180,7 @@ in
 
           with subtest("sandboxed client: security context, privileged globals hidden"):
               before = flatpak_wl_sockets()
-              out = alice_run(f"FLATNIX_DEBUG=1 {INFO_BIN}", "/tmp/wl-info.err")
-              err = sh("cat /tmp/wl-info.err")
+              out, err = alice_launch_ok(f"FLATNIX_DEBUG=1 {INFO_BIN}", "wl-info")
               check("Created Wayland socket with security context" in err, f"no security context in debug log:\n{err[-3000:]}")
               check(RAW_WARNING not in err, f"require: raw-socket warning with a security context:\n{err[-3000:]}")
               new = flatpak_wl_sockets() - before
@@ -197,8 +199,7 @@ in
                   f"{prof_path} /tmp/wl-off.profile.json && chmod 0644 /tmp/wl-off.profile.json"
               )
               before = flatpak_wl_sockets()
-              out = alice_run(f"FLATNIX_DEBUG=1 {run} --profile /tmp/wl-off.profile.json -- {orig}", "/tmp/wl-off.err")
-              err = sh("cat /tmp/wl-off.err")
+              out, err = alice_launch_ok(f"FLATNIX_DEBUG=1 {run} --profile /tmp/wl-off.profile.json -- {orig}", "wl-off")
               check("Using ordinary Wayland socket, without security context" in err, f"control did not use the raw socket:\n{err[-3000:]}")
               check(flatpak_wl_sockets() == before, "control created a security-context socket")
               raw = wl_globals(out)
@@ -209,8 +210,7 @@ in
           with subtest("auto under sway: security context, no raw-socket warning"):
               auto = with_mode("auto")
               before = flatpak_wl_sockets()
-              out = alice_run(f"FLATNIX_DEBUG=1 {run} --profile {auto} -- {orig}", "/tmp/wl-auto.err")
-              err = sh("cat /tmp/wl-auto.err")
+              out, err = alice_launch_ok(f"FLATNIX_DEBUG=1 {run} --profile {auto} -- {orig}", "wl-auto")
               check("Created Wayland socket with security context" in err, f"auto: no security context:\n{err[-3000:]}")
               check(len(flatpak_wl_sockets() - before) == 1, "auto: no new security-context socket")
               check(RAW_WARNING not in err, f"auto: raw-socket warning under sway:\n{err[-3000:]}")
@@ -229,7 +229,7 @@ in
               )
               CAGE_WL = sh("cat /tmp/cage-display").strip()
               check(CAGE_WL != alice("echo $WAYLAND_DISPLAY").strip(), f"cage took sway's socket {CAGE_WL}")
-              cage_host = wl_globals(alice(f"WAYLAND_DISPLAY={CAGE_WL} {CFG['waylandInfo']}"))
+              cage_host = wl_globals(alice_launch_ok(f"WAYLAND_DISPLAY={CAGE_WL} {CFG['waylandInfo']}", "wl-cage-host")[0])
               check(
                   "wp_security_context_manager_v1" not in cage_host,
                   "cage offers wp_security_context_manager_v1; this subtest needs a compositor without it",
@@ -240,10 +240,7 @@ in
 
               # auto: raw socket, and a warning that names exactly what the app sees
               before = flatpak_wl_sockets()
-              out = alice_run(
-                  f"WAYLAND_DISPLAY={CAGE_WL} FLATNIX_DEBUG=1 {run} --profile {auto} -- {orig}", "/tmp/wl-cage-auto.err"
-              )
-              err = sh("cat /tmp/wl-cage-auto.err")
+              out, err = alice_launch_ok(f"WAYLAND_DISPLAY={CAGE_WL} FLATNIX_DEBUG=1 {run} --profile {auto} -- {orig}", "wl-cage-auto")
               check("does not support security_context_manager_v1" in err, f"cage auto: not the Unavailable path:\n{err[-3000:]}")
               check(flatpak_wl_sockets() == before, "cage auto: created a security-context socket")
               inside = wl_globals(out)
@@ -255,24 +252,18 @@ in
               check(err.count(RAW_WARNING) == 1, f"cage auto: warned more than once:\n{err[-3000:]}")
 
               # the warning is also in a dry run (--print-bwrap-args), for inspection
-              status, _ = machine.execute(  # noqa: F821
-                  as_alice(f"WAYLAND_DISPLAY={CAGE_WL} {run} --profile {auto} --print-bwrap-args >/dev/null 2>/tmp/wl-cage-dry.err")
-              )
-              check(status == 0, f"cage dry run exited {status}")
-              check(warned_globals(sh("cat /tmp/wl-cage-dry.err")) == exposed, "cage dry run: no or a different warning")
+              _, err = alice_launch_ok(f"WAYLAND_DISPLAY={CAGE_WL} {run} --profile {auto} --print-bwrap-args", "wl-cage-dry")
+              check(warned_globals(err) == exposed, "cage dry run: no or a different warning")
 
               # require: refuses to start, and does not warn about a socket it never binds
-              status, _ = machine.execute(  # noqa: F821
-                  as_alice(f"WAYLAND_DISPLAY={CAGE_WL} {INFO_BIN} >/dev/null 2>/tmp/wl-cage-req.err")
-              )
-              err = sh("cat /tmp/wl-cage-req.err")
+              status, _, err = alice_launch(f"WAYLAND_DISPLAY={CAGE_WL} {INFO_BIN}", "wl-cage-req")
               check(status != 0, "cage require: the app started without a security context")
               check("does not support wp_security_context_manager_v1" in err, f"cage require: wrong error:\n{err[-3000:]}")
               check(RAW_WARNING not in err, f"cage require: raw-socket warning:\n{err[-3000:]}")
 
               # off: the user's explicit choice, no warning
-              alice_run(f"WAYLAND_DISPLAY={CAGE_WL} {run} --profile /tmp/wl-off.profile.json -- {orig}", "/tmp/wl-cage-off.err")
-              check(RAW_WARNING not in sh("cat /tmp/wl-cage-off.err"), "cage off: raw-socket warning")
+              _, err = alice_launch_ok(f"WAYLAND_DISPLAY={CAGE_WL} {run} --profile /tmp/wl-off.profile.json -- {orig}", "wl-cage-off")
+              check(RAW_WARNING not in err, "cage off: raw-socket warning")
 
           with subtest("allowUserNamespaces on a compositor without wp_security_context_v1 (cage): auto warns"):
               # With user namespaces the app can chroot and so hide or forge
@@ -293,12 +284,10 @@ in
 
               def cage_launch(tag: str, profile: str, debug: bool = True) -> tuple[int, str, str]:
                   env = f"WAYLAND_DISPLAY={CAGE_WL} " + ("FLATNIX_DEBUG=1 " if debug else "")
-                  status, out = machine.execute(as_alice(f"{env}{run} --profile {profile} -- {orig} 2>/tmp/wl-{tag}.err"))  # noqa: F821
-                  return status, out, sh(f"cat /tmp/wl-{tag}.err")
+                  return alice_launch(f"{env}{run} --profile {profile} -- {orig}", f"wl-{tag}")
 
               ns_auto = ns_variant("ns-auto", "auto", True)
-              alice_run(f"FLATNIX_DEBUG=1 {run} --profile {ns_auto} --print-bwrap-args >/dev/null", "/tmp/wl-ns-dry.err")
-              dry = sh("cat /tmp/wl-ns-dry.err")
+              _, dry = alice_launch_ok(f"FLATNIX_DEBUG=1 {run} --profile {ns_auto} --print-bwrap-args", "wl-ns-dry")
               check(re.search(r"seccomp filter \S*nsnomount\.bpf", dry) is not None, f"the opted-in profile has no nsnomount filter:\n{dry[-3000:]}")
 
               # opted in, auto: raw socket, the app works, exactly one warning
@@ -329,8 +318,7 @@ in
               check("does not support wp_security_context_manager_v1" in err, f"userns + require: wrong error:\n{err[-3000:]}")
               check(USERNS_WARNING not in err, f"userns + require: userns warning:\n{err[-3000:]}")
               # sway has the protocol: the context is created, no warning
-              out = alice_run(f"FLATNIX_DEBUG=1 {run} --profile {ns_auto} -- {orig}", "/tmp/wl-ns-auto-sway.err")
-              err = sh("cat /tmp/wl-ns-auto-sway.err")
+              out, err = alice_launch_ok(f"FLATNIX_DEBUG=1 {run} --profile {ns_auto} -- {orig}", "wl-ns-auto-sway")
               check("Created Wayland socket with security context" in err, f"userns + auto on sway: no security context:\n{err[-3000:]}")
               check(USERNS_WARNING not in err, f"userns + auto on sway: userns warning:\n{err[-3000:]}")
               check(not (wl_globals(out) & PRIVILEGED), "userns + auto on sway: privileged globals visible")
@@ -341,7 +329,7 @@ in
               machine.succeed(as_alice(f"{WIN_BIN} >/tmp/wl-window.log 2>&1 &"))  # noqa: F821
 
               def sandboxed_views() -> list[dict[str, Any]]:
-                  tree = json.loads(alice(f"{SWAYMSG} -t get_tree -r"))
+                  tree = json.loads(alice_launch_ok(f"{SWAYMSG} -t get_tree -r", "wl-swaymsg")[0])
                   views: list[dict[str, Any]] = []
                   stack = [tree]
                   while stack:
@@ -351,8 +339,10 @@ in
                       stack.extend(n.get("nodes", []) + n.get("floating_nodes", []))
                   return views
 
+              # each try bounded too: a sway that does not answer would
+              # otherwise block the first try until the test's global timeout
               machine.wait_until_succeeds(  # noqa: F821
-                  as_alice(f"{SWAYMSG} -t get_tree -r | grep -q '\"sandbox_engine\": \"org.flatpak\"'"), timeout=60
+                  as_alice(f"timeout 20 {SWAYMSG} -t get_tree -r | grep -q '\"sandbox_engine\": \"org.flatpak\"'"), timeout=60
               )
               views = sandboxed_views()
               check(len(views) == 1, f"expected one sandboxed view, got {views}")
@@ -366,13 +356,16 @@ in
               check(info["Instance"]["instance-id"] == inst, f"instance-id {info['Instance'].get('instance-id')}")
               machine.log(f"sandboxed view: app_id={v.get('app_id')} sandbox={v['sandbox_engine']}/{v['sandbox_app_id']}/{inst}")
               sh("pkill -f weston-flower")
-              machine.wait_until_fails(as_alice(f"{SWAYMSG} -t get_tree -r | grep -q '\"sandbox_engine\": \"org.flatpak\"'"), timeout=30)  # noqa: F821
+              # gone: sway answered (within 20 s) and lists no sandboxed view
+              machine.wait_until_succeeds(  # noqa: F821
+                  as_alice(f"t=$(timeout 20 {SWAYMSG} -t get_tree -r) && ! printf '%s' \"$t\" | grep -q '\"sandbox_engine\": \"org.flatpak\"'"), timeout=30
+              )
 
           with subtest("ALSA configuration only with sound access (§6.4)"):
               alsa_roots = {"${alsaConf}", "${asoundConf}"}
 
               def alsa_binds(profile: str) -> tuple[set[str], set[str]]:
-                  argv = alice(f"{run} --profile {profile} --print-bwrap-args").splitlines()[1:]
+                  argv = alice_launch_ok(f"{run} --profile {profile} --print-bwrap-args", "wl-alsa-dry")[0].splitlines()[1:]
                   ops, _ = parse_bwrap_argv(argv)
                   dests = {a[-1] for o, a in ops if o in ("--bind", "--ro-bind", "--symlink")}
                   return {d for d in dests if under(d, "/etc/alsa") or d == "/etc/asound.conf"}, dests & alsa_roots
@@ -400,7 +393,7 @@ in
           with subtest("launch time (time to exec inside the sandbox)"):
               # first launch after the boot fills the host-closure cache
               cmd = f"s=$(date +%s%N); e=$({DATE_BIN} +%s%N); echo $(( (e - s) / 1000 ))"
-              runs = [int(alice(cmd).strip()) for _ in range(6)]
+              runs = [int(alice_launch_ok(cmd, "wl-launch-time")[0].strip()) for _ in range(6)]
               direct = [int(alice("s=$(date +%s%N); e=$(date +%s%N); echo $(( (e - s) / 1000 ))").strip()) for _ in range(3)]
               nbinds = len(sh(f"cat {prof['storeClosure']}").split())
               machine.log(

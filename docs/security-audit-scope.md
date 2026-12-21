@@ -302,8 +302,8 @@ on this list.
   compositor lacks it ([2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
 - **Prototypes.** `runtimeOverrides` is experimental and off by default.
 - **Untested paths.** The paths in [Not
-  covered](../tests/vm/README.md#not-covered), notably the USB portal's
-  device acquisition, real printers and card readers, real GPU hardware
+  covered](../tests/vm/README.md#not-covered), notably a desktop's own
+  USB consent dialog, real printers and card readers, real GPU hardware
   and aarch64 hardware.
 - **Open risks** recorded in [architecture.md
   §8](architecture.md#8-open-risks-and-verification-items).
@@ -312,10 +312,10 @@ on this list.
 
 ## 9. Version to audit, findings and the report
 
-- **Version.** No release has been tagged yet
-  ([releasing.md §1](releasing.md#1-branches-tags-and-versions)). Until
-  one is, an audit covers one commit of `main`, recorded in the report.
-  Once a release exists, the audit covers its tag. A fix for a
+- **Version.** The first release is `v0.1.0`
+  ([releasing.md §1.1](releasing.md#11-version-numbers)). An audit
+  covers a release tag, recorded in the report. An outside review is
+  one of the conditions for version 1.0. A fix for a
   finding is developed in the private advisory first, then merged
   through `development` to `main` as described in
   [releasing.md](releasing.md).

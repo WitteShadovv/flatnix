@@ -10,8 +10,12 @@
 //
 // A dry run opens the profile's seccomp filter, so these tests need a real
 // filters directory in the store: $FLATNIX_TEST_SECCOMP_FILTERS (set by the
-// flake's launcher build and by `just unit-launcher`). Without it they are
-// skipped; with it, a missing fixture is a failure.
+// flake's launcher build and by `just unit-launcher`). Without it each test
+// prints `SKIPPED <test>: ...` and passes, except under CI or with
+// FLATNIX_TEST_REQUIRE_SECCOMP_FILTERS set, where it fails (tests/common);
+// with it, a missing fixture is a failure.
+
+mod common;
 
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::PathBuf;
@@ -58,10 +62,7 @@ fn exe_in(root: &str) -> Option<String> {
 }
 
 fn store() -> Option<Store> {
-    let Ok(filters) = std::env::var("FLATNIX_TEST_SECCOMP_FILTERS") else {
-        eprintln!("FLATNIX_TEST_SECCOMP_FILTERS is not set; skipped (see the header of this file)");
-        return None;
-    };
+    let filters = common::seccomp_filters("a whole dry-run launch")?;
     assert!(
         PathBuf::from(&filters).join("base.bpf").is_file(),
         "{}: no base.bpf",
@@ -691,7 +692,7 @@ fn io_uring_deny_stacks_the_seccomp_filters() {
 fn nix_daemon_socket_is_the_proxy_s_when_there_is_one() {
     const SOCK: &str = "/nix/var/nix/daemon-socket";
     if !std::path::Path::new(SOCK).is_dir() {
-        eprintln!("skipped: no {}", SOCK);
+        common::skip(&format!("no {} on this host", SOCK));
         return;
     }
     let Some(e) = Env::new("nixdaemon") else { return };

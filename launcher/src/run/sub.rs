@@ -846,7 +846,7 @@ mod tests {
             .filter_map(|f| std::fs::canonicalize(f).ok()?.to_str().map(String::from))
             .find(|f| util::store_root(f).is_some() && util::is_regular(f));
         let Some(exe) = exe else {
-            eprintln!("no sh or env in the Nix store on PATH; skipped");
+            crate::test_skip("no sh or env in the Nix store on PATH");
             return;
         };
         let base = std::env::temp_dir().join(format!("flatnix-sub-io-uring-{}", std::process::id()));
@@ -957,7 +957,7 @@ mod tests {
             .filter_map(|f| std::fs::canonicalize(f).ok()?.to_str().map(String::from))
             .find(|f| util::store_root(f).is_some() && util::is_regular(f));
         let Some(exe) = exe else {
-            eprintln!("no sh or env in the Nix store on PATH; skipped");
+            crate::test_skip("no sh or env in the Nix store on PATH");
             return;
         };
         let base = std::env::temp_dir().join(format!("flatnix-sub-network-{}", std::process::id()));
@@ -1065,6 +1065,7 @@ mod tests {
             init: Some(r.clone()),
             ld_so_conf: vec!["/usr/lib".into()],
             glibc_etc: vec![],
+            launcher_inits: Default::default(),
             multi_arch: false,
             dropped: vec![],
         };

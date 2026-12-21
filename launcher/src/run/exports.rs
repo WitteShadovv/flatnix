@@ -671,7 +671,10 @@ mod tests {
 
     #[test]
     fn symlink_into_store_binds_its_root() {
-        let Some(root) = some_store_dir() else { return };
+        let Some(root) = some_store_dir() else {
+            crate::test_skip("no directory in /nix/store");
+            return;
+        };
         let d = tmpdir("storelink");
         std::os::unix::fs::symlink(&root, format!("{}/hm", d)).unwrap();
         let mut e = Exports::new(vec![]);

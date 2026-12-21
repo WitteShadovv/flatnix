@@ -2326,7 +2326,8 @@ mod tests {
         // a live process that is not a sandbox
         let mut child = std::process::Command::new("sleep").arg("30").spawn();
         let Ok(ref mut child) = child else {
-            return; // no sleep(1) in this build environment
+            crate::test_skip("no sleep(1) in this build environment");
+            return;
         };
         let pid = child.id() as i32;
         let inst = |id: &str, app: &str, flatnix: bool| {

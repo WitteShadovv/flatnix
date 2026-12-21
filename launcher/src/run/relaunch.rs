@@ -479,6 +479,8 @@ pub fn copy_caller_runtime_subdir(
 /// links, `<usr>/etc` entries at /etc (through a read-only bind at
 /// /run/flatnix/usr-etc), the caller's own root at /run/parent and, for an
 /// FHS caller, the `<glibc>/etc` links to this /etc (fhs::add_glibc_etc_args).
+/// Not the `fhs.launcherInits` links: this sandbox runs the caller's
+/// runtime, not the package's launchers (architecture.md 6.14).
 pub fn add_usr_args(
     bw: &mut Bwrap,
     usr: Exposed,
@@ -1006,6 +1008,7 @@ mod tests {
             init: Some(r.clone()),
             ld_so_conf: vec!["/usr/lib64".into()],
             glibc_etc: vec![],
+            launcher_inits: Default::default(),
             multi_arch: true,
             dropped: vec![],
         };
@@ -1016,7 +1019,7 @@ mod tests {
         let mut bw = Bwrap::new(true);
         assert!(add_usr_args(&mut bw, open(), Some(&fhs), &closure, &[]).is_err());
         let Some(g) = own_glibc_etc() else {
-            eprintln!("no Nix glibc in this process; <glibc>/etc mounts not checked");
+            crate::test_skip("no Nix glibc in this process; the <glibc>/etc mounts");
             let _ = std::fs::remove_dir_all(&base);
             return;
         };

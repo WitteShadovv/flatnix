@@ -57,8 +57,16 @@ only python3.
   pull request includes its report. See
   [Checking the alias table](../db/README.md#checking-the-alias-table).
 - `data/excludes.json`: `{ schemaVersion, excludes: { <pname>: <reason> } }`.
-- `data/nix-overrides.json`: `{ <appId>: [ finish-args ] }`. It is
-  currently empty.
+- `data/nix-overrides.json`: `{ <appId>: [ finish-args ] }`, merged
+  after the Flathub layer of the nixpkgs build. Its entries withhold
+  grants that a database refresh added to an aliased app and that were
+  not accepted for the nixpkgs build:
+  `io.github.CyberTimon.RapidRAW` (RapidRAW) loses the read-only colour
+  profile directories (`/var/lib/colord/icc`, `xdg-data/icc`) and talk
+  access to `org.freedesktop.ColorManager` on the system bus, so the
+  editor falls back to its built-in colour profiles. Add them back in
+  `apps.<name>.permissions` to use system colour profiles. See
+  [Refresh](../db/README.md#refresh).
 - `data/narrowing.json`: `{ schemaVersion, signals, rules, kept }`, the
   grant rules of `strictness = "narrowed"`
   ([security-tradeoffs.md 4.14](../docs/security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed)).
@@ -267,9 +275,12 @@ derivation, `multiArch`, and the package's bwrap options.
   (`wrap.multiarch_granted_by`; a `--disallow=multiarch` drops the layers
   before it). The report says `CHECK` once per group and names them.
 - The profile's `fhs` object gets `rootfs`, `init`, `ldSoConf`,
-  `glibcEtc`, `multiArch` and `dropped`. `dropped` holds the package's
-  bwrap options, which are never applied; any of them makes the report say
-  `CHECK`.
+  `glibcEtc`, `launcherInits`, `multiArch` and `dropped`. `dropped` holds
+  the package's bwrap options, which are never applied; any of them makes
+  the report say `CHECK`. `launcherInits` maps the path of each of the
+  package's bubblewrap scripts to the init script that launcher runs
+  instead (`wrap.fhs_launcher_inits`), for programs that exec a launcher
+  by its path, such as a `wrapProgram` wrapper around it.
 - A launcher whose `/init` cannot be found (none or several in its
   bubblewrap command) fails the build (`BuildError`).
 - `fhs.enable = false` gives the passthrough reason `fhs-disabled`.

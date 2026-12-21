@@ -288,6 +288,20 @@ pub mod out {
     }
 }
 
+/// Reports that the running unit test skipped (all or part of) its checks,
+/// as a line `SKIPPED <test>: <reason>`. libtest captures `eprintln!` of a
+/// passing test, so a plain `cargo test` would show nothing: this writes to
+/// the stderr handle itself, which libtest does not capture (the
+/// integration tests have the same in tests/common).
+#[cfg(test)]
+pub(crate) fn test_skip(reason: &str) {
+    use std::io::Write;
+    let t = std::thread::current();
+    // one write, so that the line is not split by libtest's own output
+    let line = format!("SKIPPED {}: {}\n", t.name().unwrap_or("?"), reason);
+    let _ = std::io::stderr().write_all(line.as_bytes());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

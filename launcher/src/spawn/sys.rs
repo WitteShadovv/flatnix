@@ -387,7 +387,7 @@ mod tests {
             seen |= ro;
         }
         if !seen {
-            eprintln!("no read-only mount here; the read-only half is skipped");
+            crate::test_skip("no read-only mount here; the read-only half");
         }
         let _ = std::fs::remove_dir_all(&d);
     }

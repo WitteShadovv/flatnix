@@ -33,6 +33,16 @@
 #     --nousb=vnd:0403 everything but the serial device, and an app without
 #     a list nothing. --device=usb gives raw access to /dev/bus/usb (plain
 #     has none) and does not change what the portal lists.
+#     AcquireDevices goes through xdg-desktop-portal to a stand-in backend
+#     (usbbackend.py) for the consent step, which answers from a file the
+#     test writes: refused, the app gets a cancelled Response and no fd;
+#     approved, FinishAcquireDevices hands over a read-only fd on the
+#     device's usbfs node whose descriptor names the device; that approval
+#     is the app's alone, and a second app with the same list is asked
+#     again. Writable access
+#     to a node the user cannot write, a device outside the app's list
+#     (hidden, another vendor, no list at all, --device=usb only) and an
+#     unknown id are refused before the consent step is asked.
 {
   pkgs,
   flatnixModule,
@@ -51,7 +61,18 @@ let
     pkgs.pcsc-tools
     (lib.getBin pkgs.glib)
     pkgs.python3
+    usbClient
   ];
+  py = pkgs.python3.withPackages (ps: [ ps.pygobject3 ]);
+  typelibs = lib.concatStringsSep ":" [
+    "${lib.getLib pkgs.glib}/lib/girepository-1.0"
+    "${lib.getLib pkgs.gobject-introspection}/lib/girepository-1.0"
+  ];
+  # the app's side of the USB portal (usbclient.py)
+  usbClient = pkgs.writeShellScriptBin "vmtest-usbclient" ''
+    export GI_TYPELIB_PATH=${typelibs}
+    exec ${py}/bin/python3 -I ${./usbclient.py} "$@"
+  '';
   # A GUI app whose bin/ entry runs its arguments.
   mkApp =
     pname:
@@ -83,6 +104,7 @@ let
     shm = [ "--allow=per-app-dev-shm" ];
     shm2 = [ "--allow=per-app-dev-shm" ];
     usbvnd = [ "--usb=vnd:0403" ];
+    usbvnd2 = [ "--usb=vnd:0403" ];
     usbdev = [ "--usb=vnd:0627+dev:0001" ];
     usbhide = [
       "--usb=all"
@@ -95,9 +117,16 @@ let
   # backend implements org.freedesktop.impl.portal.Usb (GNOME's and KDE's
   # do, the gtk one of the test session does not). Enumeration happens in
   # the frontend, from the caller's /.flatpak-info; the backend is asked
-  # only when an app acquires a device, which the test does not do. So a
-  # stand-in that answers every call with an empty reply is enough.
+  # only when an app acquires a device: the consent step. The stand-in
+  # (usbbackend.py) answers it from usbConsent ("allow" or anything else)
+  # and records each call in usbLog.
   usbBackendName = "org.freedesktop.impl.portal.desktop.vmtestusb";
+  usbConsent = "/tmp/vmtest-usb-consent";
+  usbLog = "/tmp/vmtest-usb-backend.log";
+  usbBackendExec = pkgs.writeShellScript "vmtest-usb-portal-backend" ''
+    export GI_TYPELIB_PATH=${typelibs}
+    exec ${py}/bin/python3 -I ${./usbbackend.py} ${usbConsent} ${usbLog}
+  '';
   usbBackend = pkgs.runCommand "vmtest-usb-portal-backend" { } ''
     mkdir -p $out/share/xdg-desktop-portal/portals $out/share/dbus-1/services
     cat > $out/share/xdg-desktop-portal/portals/vmtestusb.portal <<EOF
@@ -108,7 +137,7 @@ let
     cat > $out/share/dbus-1/services/${usbBackendName}.service <<EOF
     [D-BUS Service]
     Name=${usbBackendName}
-    Exec=${pkgs.dbus}/bin/dbus-test-tool echo --name=${usbBackendName}
+    Exec=${usbBackendExec}
     EOF
   '';
 in
@@ -207,7 +236,7 @@ in
           return next((argv[i + 1] for i in range(len(argv) - 2) if argv[i] == "--ro-bind" and argv[i + 2] == dest), None)
 
 
-      ids = {n: read_json(wrapper_script(app(n))[1])["appId"] for n in ("plain", "cups", "pcsc", "shm", "shm2", "usbvnd", "usbdev", "usbhide", "devusb")}
+      ids = {n: read_json(wrapper_script(app(n))[1])["appId"] for n in ("plain", "cups", "pcsc", "shm", "shm2", "usbvnd", "usbvnd2", "usbdev", "usbhide", "devusb")}
 
       with subtest("session preconditions (sway, portal, host services)"):
           start_session(control=False)
@@ -363,5 +392,107 @@ in
               for n in ("plain", "usbvnd"):
                   out = inside_ok(n, "test -e /dev/bus/usb && echo PRESENT || echo ABSENT")
                   check(out.strip() == "ABSENT", f"{n}: /dev/bus/usb is there")
+
+          USB_CONSENT = "${usbConsent}"
+          USB_LOG = "${usbLog}"
+
+
+          def acquire(n: str, devs: list[str], writable: bool = False) -> dict:
+              """usbclient.py's report for AcquireDevices of devs from app n."""
+              args = " ".join(["--writable"] * writable + [shlex.quote(d) for d in devs])
+              out = inside_ok(n, f"vmtest-usbclient {args}")
+              return json.loads(out.strip().splitlines()[-1])
+
+
+          def consent_calls() -> list[dict]:
+              status, out = machine.execute(f"cat {USB_LOG}")  # noqa: F821
+              return [json.loads(line) for line in out.splitlines() if line.strip()] if status == 0 else []
+
+
+          def no_fd(r: dict) -> bool:
+              return not any(x.get("success") for x in r["results"])
+
+          with subtest("USB portal: AcquireDevices refused at the consent step"):
+              enum = acquire("usbvnd", [])["enumerated"]
+              check([d["vendor"] for d in enum.values()] == ["0403"], f"usbvnd: {enum}")
+              ((serial, serial_dev),) = enum.items()
+              ((tablet, tablet_dev),) = acquire("usbdev", [])["enumerated"].items()
+              check(tablet_dev["vendor"] == "0627", f"usbdev: {tablet_dev}")
+              # the node is the user's to read, not to write (no seat ACL in the test session)
+              node = serial_dev["device_file"]
+              alice(f"test -r {node}")
+              check(machine.execute(as_alice(f"test -w {node}"))[0] != 0, f"{node} is writable by alice")  # noqa: F821
+              sh(f"echo deny > {USB_CONSENT}")
+              r = acquire("usbvnd", [serial])
+              check(r["acquire_error"] is None and r["handle"] is not None, f"usbvnd (refused): {r}")
+              check(r["handle_expected"], f"usbvnd (refused): request path not derived from handle_token: {r}")
+              check(r["response"] == 1, f"usbvnd (refused): response {r['response']}: {r}")
+              check(r["finish_error"] is not None and no_fd(r), f"usbvnd (refused) got a device: {r}")
+              calls = consent_calls()
+              check(len(calls) == 1, f"consent asked {len(calls)} times: {calls}")
+              c = calls[-1]
+              check(c["app_id"] == ids["usbvnd"] and c["decision"] == "deny", f"consent call: {c}")
+              check([(d["id"], d["vendor"]) for d in c["devices"]] == [(serial, "0403")], f"consent call: {c}")
+
+          with subtest("USB portal: AcquireDevices approved hands over a read-only fd on the device"):
+              sh(f"echo allow > {USB_CONSENT}")
+              for n, dev, vendor, product in (("usbvnd", serial, "0403", "6001"), ("usbdev", tablet, "0627", "0001")):
+                  r = acquire(n, [dev])
+                  check(r["acquire_error"] is None and r["response"] == 0 and r["finish_error"] is None, f"{n} (approved): {r}")
+                  check(r["handle_expected"], f"{n} (approved): request path not derived from handle_token: {r}")
+                  check(len(r["results"]) == 1 and r["results"][0]["id"] == dev and r["results"][0]["success"], f"{n} (approved): {r}")
+                  got = r["results"][0]
+                  # 189: usb_device; the descriptor read from the fd names the device
+                  check(got.get("fd_major") == 189 and got.get("fd_mode") == "r", f"{n}: fd {got}")
+                  check((got.get("fd_vendor"), got.get("fd_product")) == (vendor, product), f"{n}: descriptor {got}")
+                  c = consent_calls()[-1]
+                  check(c["app_id"] == ids[n] and c["decision"] == "allow" and [d["id"] for d in c["devices"]] == [dev], f"consent call: {c}")
+              # the approval is the app's own, in the permission store's usb table
+              store = (
+                  f"{CFG['gdbus']} call --session --dest org.freedesktop.impl.portal.PermissionStore "
+                  "--object-path /org/freedesktop/impl/portal/PermissionStore "
+                  "--method org.freedesktop.impl.portal.PermissionStore."
+              )
+              table = alice(f"{store}List usb")
+
+              def stored(vendor: str, product: str) -> str:
+                  keys = re.findall(rf"'(usb:{vendor}/{product}/[^']*)'", table)
+                  check(len(keys) == 1, f"permission store usb table ({vendor}:{product}): {table}")
+                  return alice(f"{store}Lookup usb {shlex.quote(keys[0])}")
+
+              perms = stored("0403", "6001")
+              check(f"'{ids['usbvnd']}': ['yes']" in perms, f"permission store (serial): {perms}")
+              check(ids["usbdev"] not in perms and ids["usbvnd2"] not in perms, f"permission store (serial): {perms}")
+              perms = stored("0627", "0001")
+              check(f"'{ids['usbdev']}': ['yes']" in perms, f"permission store (tablet): {perms}")
+              check(ids["usbvnd"] not in perms, f"permission store (tablet): {perms}")
+
+          with subtest("USB portal: one app's approval is not another's"):
+              # usbvnd2 has the same list as usbvnd, so only the consent step
+              # stands between it and the device usbvnd was granted
+              sh(f"echo deny > {USB_CONSENT}")
+              asked = len(consent_calls())
+              r = acquire("usbvnd2", [serial])
+              check(r["acquire_error"] is None and r["handle_expected"], f"usbvnd2: {r}")
+              check(r["response"] == 1 and no_fd(r), f"usbvnd2 got usbvnd's device: {r}")
+              calls = consent_calls()[asked:]
+              check(len(calls) == 1, f"usbvnd2: consent asked {len(calls)} times: {calls}")
+              check(calls[0]["app_id"] == ids["usbvnd2"] and calls[0]["decision"] == "deny", f"consent call: {calls[0]}")
+              perms = stored("0403", "6001")
+              check(f"'{ids['usbvnd2']}': ['yes']" not in perms, f"permission store (serial): {perms}")
+
+          with subtest("USB portal: refused before the consent step"):
+              asked = len(consent_calls())
+              # writable access to a node the user cannot write
+              r = acquire("usbvnd", [serial], writable=True)
+              check(r["acquire_error"] is not None and "NotAllowed" in r["acquire_error"] and no_fd(r), f"usbvnd (writable): {r}")
+              # devices outside the app's list, even with an approval of another app on record
+              for n, dev in (("plain", serial), ("devusb", serial), ("usbhide", serial), ("usbdev", serial), ("usbvnd", tablet)):
+                  r = acquire(n, [dev])
+                  check(r["acquire_error"] is not None and "NotAllowed" in r["acquire_error"], f"{n} ({dev}): {r}")
+                  check(r["handle"] is None and no_fd(r), f"{n} ({dev}) got a device: {r}")
+              r = acquire("usbvnd", ["no-such-device"])
+              check(r["acquire_error"] is not None and "InvalidArgument" in r["acquire_error"], f"usbvnd (unknown id): {r}")
+              check(len(consent_calls()) == asked, f"consent asked for a refused call: {consent_calls()[asked:]}")
     '';
 }

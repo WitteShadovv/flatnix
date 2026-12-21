@@ -632,7 +632,7 @@
    "desktopIds": [
     "app.rufin.rufin.desktop"
    ],
-   "homepage": "https://github.com/rufin-app/rufin",
+   "homepage": "https://rufin.app",
    "inFlathubPermissions": true,
    "license": "GPL-3.0-or-later",
    "metainfoId": "app.rufin.rufin",
@@ -2005,6 +2005,22 @@
    "summary": "Lightweight and fast in all conditions",
    "type": "desktop-application"
   },
+  "com._2ksbox._2ksbox": {
+   "binaries": [
+    "2ksbox",
+    "2ksbox-player"
+   ],
+   "desktopIds": [
+    "com._2ksbox._2ksbox.desktop"
+   ],
+   "homepage": "https://2ksbox.com",
+   "inFlathubPermissions": true,
+   "license": "GPL-2.0-only AND GPL-2.0-or-later",
+   "metainfoId": "com._2ksbox._2ksbox",
+   "name": "2ksbox",
+   "summary": "Run Windows 98, XP and DOS machines",
+   "type": "desktop-application"
+  },
   "com.a_chacon.chaski": {
    "binaries": [
     "chaski"
@@ -2362,7 +2378,7 @@
    ],
    "homepage": "https://www.anydesk.com",
    "inFlathubPermissions": true,
-   "license": "LicenseRef-proprietary",
+   "license": "LicenseRef-proprietary=https://anydesk.com/en/terms",
    "metainfoId": "com.anydesk.Anydesk.desktop",
    "name": "AnyDesk",
    "summary": "Connect to a computer remotely",
@@ -2489,6 +2505,18 @@
    "metainfoId": "com.bambulab.BambuStudio",
    "name": "Bambu Studio",
    "summary": "Get perfect 3D prints!",
+   "type": "desktop-application"
+  },
+  "com.bandbinder.BandBinder": {
+   "desktopIds": [
+    "com.bandbinder.BandBinder.desktop"
+   ],
+   "homepage": "https://bandbinder.com/",
+   "inFlathubPermissions": true,
+   "license": "LicenseRef-proprietary=https://bandbinder.com/terms/",
+   "metainfoId": "com.bandbinder.BandBinder",
+   "name": "BandBinder",
+   "summary": "Charts and setlists for bands",
    "type": "desktop-application"
   },
   "com.bandpassrecords.dpm": {
@@ -3197,6 +3225,18 @@
    "metainfoId": "com.collaboraoffice.Office",
    "name": "Collabora Office",
    "summary": "The Collabora Office productivity suite",
+   "type": "desktop-application"
+  },
+  "com.commandprompt.audax_data_manager": {
+   "desktopIds": [
+    "com.commandprompt.audax_data_manager.desktop"
+   ],
+   "homepage": "https://www.commandprompt.com/products/audax-data-manager/",
+   "inFlathubPermissions": true,
+   "license": "MIT",
+   "metainfoId": "com.commandprompt.audax_data_manager",
+   "name": "Audax Data Manager",
+   "summary": "Query and manage SQL databases",
    "type": "desktop-application"
   },
   "com.connorcode.mslicer": {
@@ -4043,6 +4083,18 @@
    "metainfoId": "com.geekbench.Geekbench6",
    "name": "Geekbench 6",
    "summary": "Cross-platform system benchmark",
+   "type": "console-application"
+  },
+  "com.geekbench.Geekbench7": {
+   "binaries": [
+    "geekbench7"
+   ],
+   "homepage": "https://www.geekbench.com",
+   "inFlathubPermissions": true,
+   "license": "LicenseRef-proprietary=https://www.primatelabs.com/legal/terms-of-use.html",
+   "metainfoId": "com.geekbench.Geekbench7",
+   "name": "Geekbench 7",
+   "summary": "Complete system benchmark",
    "type": "console-application"
   },
   "com.geeks3d.furmark": {
@@ -6298,6 +6350,18 @@
    "summary": "A modern download manager",
    "type": "desktop-application"
   },
+  "com.gtask_for_desktop.GTaskForDesktop": {
+   "desktopIds": [
+    "com.gtask_for_desktop.GTaskForDesktop.desktop"
+   ],
+   "homepage": "https://gtask-for-desktop.com",
+   "inFlathubPermissions": true,
+   "license": "LicenseRef-proprietary=https://gtask-for-desktop.com/flathub-license.txt",
+   "metainfoId": "com.gtask_for_desktop.GTaskForDesktop",
+   "name": "GTask for Desktop",
+   "summary": "Desktop application for Google Tasks",
+   "type": "desktop-application"
+  },
   "com.hamrick.VueScan": {
    "desktopIds": [
     "com.hamrick.VueScan.desktop"
@@ -7263,15 +7327,18 @@
    "type": "desktop-application"
   },
   "com.ktechpit.orion": {
+   "binaries": [
+    "orion"
+   ],
    "desktopIds": [
     "com.ktechpit.orion.desktop"
    ],
-   "homepage": "https://github.com/keshavbhatt/orion-issue-tracker",
+   "homepage": "https://github.com/keshavbhatt/orion-packaging",
    "inFlathubPermissions": true,
-   "license": "LicenseRef-proprietary=https://raw.githubusercontent.com/keshavbhatt/orion-issue-tracker/master/LICENSE",
+   "license": "LicenseRef-proprietary=https://raw.githubusercontent.com/keshavbhatt/orion-packaging/main/LICENSE",
    "metainfoId": "com.ktechpit.orion",
-   "name": "Orion Torrent Client",
-   "summary": "Modern, feature-rich BitTorrent client and streaming platform for Linux",
+   "name": "Orion Torrent",
+   "summary": "BitTorrent client and video player",
    "type": "desktop-application"
   },
   "com.ktechpit.pixelbatch": {
@@ -7394,7 +7461,7 @@
    "license": "LicenseRef-proprietary",
    "metainfoId": "com.ktechpit.wonderwall",
    "name": "WonderWall",
-   "summary": "Browse, download, and set high quality wallpapers",
+   "summary": "Download and change 4K wallpapers",
    "type": "desktop-application"
   },
   "com.kymorphia.Daphne": {
@@ -7934,6 +8001,18 @@
    "summary": "Scan documents to PDF and more",
    "type": "desktop-application"
   },
+  "com.narroria.Narroria": {
+   "desktopIds": [
+    "com.narroria.Narroria.desktop"
+   ],
+   "homepage": "https://narroria.com",
+   "inFlathubPermissions": true,
+   "license": "LicenseRef-proprietary=https://narroria.com/terms.html",
+   "metainfoId": "com.narroria.Narroria",
+   "name": "Narroria IWE",
+   "summary": "Local-first Integrated Writing Environment for novelists and authors",
+   "type": "desktop-application"
+  },
   "com.neatdecisions.Detwinner": {
    "binaries": [
     "detwinner"
@@ -8378,7 +8457,7 @@
    ],
    "homepage": "https://www.opera.com/",
    "inFlathubPermissions": true,
-   "license": "LicenseRef-proprietary",
+   "license": "LicenseRef-proprietary=https://www.opera.com/legal/eula-computers",
    "metainfoId": "com.opera.Opera",
    "name": "Opera",
    "summary": "Your personal browser",
@@ -8954,7 +9033,7 @@
    "license": "LicenseRef-proprietary",
    "metainfoId": "com.recisio.karafun-premium",
    "name": "Karafun",
-   "summary": "Sing, Play & Enjoy",
+   "summary": "Sing, Play and Enjoy",
    "type": "desktop-application"
   },
   "com.redis.RedisInsight": {
@@ -9494,7 +9573,7 @@
    "license": "AGPL-3.0-or-later",
    "metainfoId": "com.soulfiremc.soulfire",
    "name": "SoulFire",
-   "summary": "Advanced Minecraft Bot Tool",
+   "summary": "Minecraft bots that run the real game client",
    "type": "desktop-application"
   },
   "com.spacestation14.Launcher": {
@@ -10964,7 +11043,7 @@
    ],
    "homepage": "https://wireframesketcher.com",
    "inFlathubPermissions": true,
-   "license": "LicenseRef-proprietary",
+   "license": "LicenseRef-proprietary=https://wireframesketcher.com/license.html",
    "metainfoId": "com.wireframesketcher.WireframeSketcher",
    "name": "WireframeSketcher",
    "providesIds": [
@@ -11186,7 +11265,7 @@
    "license": "GPL-3.0-only",
    "metainfoId": "com.yutovo.yutovo",
    "name": "Yutovo",
-   "summary": "Visual calculator inside a text editor",
+   "summary": "Visual math notebook",
    "type": "desktop-application"
   },
   "com.zandronum.Zandronum": {
@@ -11410,6 +11489,36 @@
    "metainfoId": "de.akaflieg_freiburg.enroute",
    "name": "Enroute Flight Navigation",
    "summary": "Navigation app for VFR pilots",
+   "type": "desktop-application"
+  },
+  "de.atomlogik.MitchellGravitySet": {
+   "binaries": [
+    "mgs"
+   ],
+   "desktopIds": [
+    "de.atomlogik.MitchellGravitySet.desktop"
+   ],
+   "homepage": "https://github.com/flajann2/mitchell-gravity-set-hs#readme",
+   "inFlathubPermissions": true,
+   "license": "MIT",
+   "metainfoId": "de.atomlogik.MitchellGravitySet",
+   "name": "Mitchell Gravity Set",
+   "summary": "Explore a 3D fractal of Newtonian gravity",
+   "type": "desktop-application"
+  },
+  "de.atomlogik.SlitScan": {
+   "binaries": [
+    "slitscan"
+   ],
+   "desktopIds": [
+    "de.atomlogik.SlitScan.desktop"
+   ],
+   "homepage": "https://github.com/flajann2/slit-scan-cpp",
+   "inFlathubPermissions": true,
+   "license": "MIT",
+   "metainfoId": "de.atomlogik.SlitScan",
+   "name": "Slit Scan",
+   "summary": "Make streaming tunnels of light",
    "type": "desktop-application"
   },
   "de.berny23.virtual_surround_manager": {
@@ -13230,6 +13339,18 @@
    "summary": "Old-school minimalist FPS",
    "type": "desktop-application"
   },
+  "dev.skeditor.SkEditor": {
+   "desktopIds": [
+    "dev.skeditor.SkEditor.desktop"
+   ],
+   "homepage": "https://skeditor.dev",
+   "inFlathubPermissions": true,
+   "license": "MIT",
+   "metainfoId": "dev.skeditor.SkEditor",
+   "name": "SkEditor",
+   "summary": "An app for editing Skript files",
+   "type": "desktop-application"
+  },
   "dev.skynomads.Seabird": {
    "desktopIds": [
     "dev.skynomads.Seabird.desktop"
@@ -13504,6 +13625,21 @@
    "metainfoId": "ee.ria.qdigidoc4",
    "name": "DigiDoc4 Client",
    "summary": "Estonian ID-card desktop application",
+   "type": "desktop-application"
+  },
+  "email.talanoa.Talanoa": {
+   "binaries": [
+    "talanoa"
+   ],
+   "desktopIds": [
+    "email.talanoa.Talanoa.desktop"
+   ],
+   "homepage": "https://talanoa.email",
+   "inFlathubPermissions": true,
+   "license": "LicenseRef-proprietary=https://talanoa.email/terms",
+   "metainfoId": "email.talanoa.Talanoa",
+   "name": "Talanoa",
+   "summary": "Email, organized by sender",
    "type": "desktop-application"
   },
   "engineer.atlas.Nyxt": {
@@ -14344,6 +14480,21 @@
    "summary": "Immersive touch experiences for the games you love",
    "type": "desktop-application"
   },
+  "gg.gleem.Crossfade": {
+   "binaries": [
+    "gleem-crossfade"
+   ],
+   "desktopIds": [
+    "gg.gleem.Crossfade.desktop"
+   ],
+   "homepage": "https://gleem.gg/crossfade",
+   "inFlathubPermissions": true,
+   "license": "Apache-2.0",
+   "metainfoId": "gg.gleem.Crossfade",
+   "name": "Gleem Crossfade",
+   "summary": "Multi-mix audio mixer for streaming",
+   "type": "desktop-application"
+  },
   "gg.minion.Minion": {
    "desktopIds": [
     "gg.minion.Minion.desktop"
@@ -14408,7 +14559,7 @@
    "desktopIds": [
     "hu.irl.sysex-controls.desktop"
    ],
-   "homepage": "https://github.com/soyersoyer/sysex-controls",
+   "homepage": "https://codeberg.org/soyer/sysex-controls",
    "inFlathubPermissions": true,
    "license": "GPL-3.0-or-later",
    "metainfoId": "hu.irl.sysex-controls",
@@ -15678,6 +15829,21 @@
    "summary": "Serial port tool",
    "type": "desktop-application"
   },
+  "io.github.Lambdasz.Aerial-Analytics-Platform": {
+   "binaries": [
+    "aerial-analytics-platform"
+   ],
+   "desktopIds": [
+    "io.github.Lambdasz.Aerial-Analytics-Platform.desktop"
+   ],
+   "homepage": "https://lambdasz.github.io/Aerial-Analytics-Platform/",
+   "inFlathubPermissions": true,
+   "license": "GPL-3.0-or-later",
+   "metainfoId": "io.github.Lambdasz.Aerial-Analytics-Platform",
+   "name": "Aerial Analytics Platform",
+   "summary": "An desktop app to analyze photos from drones",
+   "type": "desktop-application"
+  },
   "io.github.Lluciocc.Shapebound": {
    "desktopIds": [
     "io.github.Lluciocc.Shapebound.desktop"
@@ -15796,6 +15962,21 @@
    "metainfoId": "io.github.N3kosempai.klia-store",
    "name": "Klia Store",
    "summary": "Browse, install and manage your Flatpak applications",
+   "type": "desktop-application"
+  },
+  "io.github.N3kosempai.klia-transcribe": {
+   "binaries": [
+    "klia-transcribe"
+   ],
+   "desktopIds": [
+    "io.github.N3kosempai.klia-transcribe.desktop"
+   ],
+   "homepage": "https://kliahub.xyz",
+   "inFlathubPermissions": true,
+   "license": "LicenseRef-proprietary=https://github.com/N3koSempai/klia-transcribe/blob/main/LICENSE_EULA.md",
+   "metainfoId": "io.github.N3kosempai.klia-transcribe",
+   "name": "klia transcription",
+   "summary": "Local call transcription with diarization and AI summarization",
    "type": "desktop-application"
   },
   "io.github.NickKarpowicz.LightwaveExplorer": {
@@ -16278,7 +16459,7 @@
    "license": "GPL-3.0",
    "metainfoId": "io.github.aandrew_me.ytdn",
    "name": "ytDownloader",
-   "summary": "Download videos and audios from hundreds of sites",
+   "summary": "Save videos and audio",
    "type": "desktop-application"
   },
   "io.github.accessory.minus_games_gui": {
@@ -16869,7 +17050,7 @@
    ],
    "homepage": "https://github.com/bardiakz/qrypt",
    "inFlathubPermissions": true,
-   "license": "MIT",
+   "license": "MPL-2.0",
    "metainfoId": "io.github.bardiakz.Qrypt",
    "name": "Qrypt",
    "summary": "Privacy-first text encryption, compression, and obfuscation",
@@ -17441,7 +17622,7 @@
    "desktopIds": [
     "io.github.cosmic_utils.Examine.desktop"
    ],
-   "homepage": "https://github.com/cosmic-utils/examine",
+   "homepage": "https://cosmic-orbit.edfloreshz.dev/sungsphinx/cosmic-ext-examine",
    "inFlathubPermissions": true,
    "license": "GPL-3.0-only",
    "metainfoId": "io.github.cosmic_utils.Examine",
@@ -18773,6 +18954,21 @@
    "metainfoId": "io.github.gerryferdinandus.bittorrent-tracker-editor",
    "name": "bittorrent-tracker-editor",
    "summary": "Add or remove tracker from torrent files.",
+   "type": "desktop-application"
+  },
+  "io.github.gessendarien.petra-clipboard": {
+   "binaries": [
+    "petra"
+   ],
+   "desktopIds": [
+    "io.github.gessendarien.petra-clipboard.desktop"
+   ],
+   "homepage": "https://gessendarien.github.io/petra-clipboard/",
+   "inFlathubPermissions": true,
+   "license": "GPL-3.0-or-later",
+   "metainfoId": "io.github.gessendarien.petra-clipboard",
+   "name": "Petra",
+   "summary": "A different clipboard for Linux",
    "type": "desktop-application"
   },
   "io.github.getnf.embellish": {
@@ -20526,6 +20722,18 @@
    "metainfoId": "io.github.marco_calautti.DeltaPatcher",
    "name": "Delta Patcher",
    "summary": "Applies and creates patches in xdelta format",
+   "type": "desktop-application"
+  },
+  "io.github.marcopcabrera.HiFiDvdMaker": {
+   "desktopIds": [
+    "io.github.marcopcabrera.HiFiDvdMaker.desktop"
+   ],
+   "homepage": "https://github.com/marcopcabrera/HiFiDvdMaker",
+   "inFlathubPermissions": true,
+   "license": "GPL-3.0-or-later",
+   "metainfoId": "io.github.marcopcabrera.HiFiDvdMaker",
+   "name": "HiFi DVD Maker",
+   "summary": "Create high-fidelity audio DVDs",
    "type": "desktop-application"
   },
   "io.github.martchus.syncthingtray": {
@@ -22904,18 +23112,6 @@
    "summary": "A relaxing match 3 puzzle game with a twist",
    "type": "desktop-application"
   },
-  "io.github.shiftey.Desktop": {
-   "desktopIds": [
-    "io.github.shiftey.Desktop.desktop"
-   ],
-   "homepage": "https://github.com/shiftkey/desktop#readme",
-   "inFlathubPermissions": true,
-   "license": "MIT",
-   "metainfoId": "io.github.shiftey.Desktop",
-   "name": "GitHub Desktop",
-   "summary": "Simple collaboration from your desktop",
-   "type": "desktop-application"
-  },
   "io.github.shiiion.primehack": {
    "binaries": [
     "dolphin-emu"
@@ -23254,6 +23450,18 @@
    "metainfoId": "io.github.sofusa.qobine",
    "name": "Qobine",
    "summary": "Unofficial client for Qobuz",
+   "type": "desktop-application"
+  },
+  "io.github.sopaco.CLV3000-Plus": {
+   "desktopIds": [
+    "io.github.sopaco.CLV3000-Plus.desktop"
+   ],
+   "homepage": "https://github.com/sopaco/CLV3000-Plus",
+   "inFlathubPermissions": true,
+   "license": "MIT",
+   "metainfoId": "io.github.sopaco.CLV3000-Plus",
+   "name": "CLV3000 Plus",
+   "summary": "Clean up leftover caches",
    "type": "desktop-application"
   },
   "io.github.soumyak4.SWHub": {
@@ -23909,7 +24117,7 @@
    ],
    "homepage": "https://github.com/totoshko88/RustConn",
    "inFlathubPermissions": true,
-   "license": "GPL-3.0-or-later",
+   "license": "GPL-3.0-or-later AND CC-BY-4.0",
    "metainfoId": "io.github.totoshko88.RustConn",
    "name": "RustConn",
    "summary": "Manage remote connections",
@@ -24252,6 +24460,18 @@
    "metainfoId": "io.github.voidforce.qsprawl",
    "name": "SPRAWL 96",
    "summary": "A Quake mod based on the retro shooter SPRAWL",
+   "type": "desktop-application"
+  },
+  "io.github.voidworks_interactive.DronefallGame": {
+   "desktopIds": [
+    "io.github.voidworks_interactive.DronefallGame.desktop"
+   ],
+   "homepage": "https://voidworksinteractive.itch.io/dronefall",
+   "inFlathubPermissions": true,
+   "license": "MIT",
+   "metainfoId": "io.github.voidworks_interactive.DronefallGame",
+   "name": "Dronefall",
+   "summary": "First-person shooter action game",
    "type": "desktop-application"
   },
   "io.github.voxelcubes.deepqt": {
@@ -24625,6 +24845,30 @@
    "metainfoId": "io.github.yamanqd.antware",
    "name": "AntWare",
    "summary": "An FPS game.",
+   "type": "desktop-application"
+  },
+  "io.github.ychsue.nonblockinglife": {
+   "desktopIds": [
+    "io.github.ychsue.nonblockinglife.desktop"
+   ],
+   "homepage": "https://github.com/ychsue/NonBlockingLife",
+   "inFlathubPermissions": true,
+   "license": "MIT",
+   "metainfoId": "io.github.ychsue.nonblockinglife",
+   "name": "NonBlockingLife",
+   "summary": "During tasks, a countdown timer helps you stay focused. In a task? Keep focusing",
+   "type": "desktop-application"
+  },
+  "io.github.yesser_studios.BDGM": {
+   "desktopIds": [
+    "io.github.yesser_studios.BDGM.desktop"
+   ],
+   "homepage": "https://github.com/yesser-studios/bdgm",
+   "inFlathubPermissions": true,
+   "license": "MIT",
+   "metainfoId": "io.github.yesser_studios.BDGM",
+   "name": "BDGM Player",
+   "summary": "Play BDGM discs and images",
    "type": "desktop-application"
   },
   "io.github.yesser_studios.Pong": {
@@ -25879,6 +26123,18 @@
    "summary": "Vim-fork focused on extensibility and usability",
    "type": "desktop-application"
   },
+  "io.onlykey.OnlyKey-App": {
+   "desktopIds": [
+    "io.onlykey.OnlyKey-App.desktop"
+   ],
+   "homepage": "https://onlykey.io",
+   "inFlathubPermissions": true,
+   "license": "Apache-2.0",
+   "metainfoId": "io.onlykey.OnlyKey-App",
+   "name": "OnlyKey App",
+   "summary": "Set up and configure your OnlyKey",
+   "type": "desktop-application"
+  },
   "io.openrct2.OpenRCT2": {
    "desktopIds": [
     "io.openrct2.OpenRCT2.desktop"
@@ -26533,7 +26789,7 @@
    "license": "MIT",
    "metainfoId": "it.fabiodistasio.AntaresSQL",
    "name": "Antares SQL",
-   "summary": "A modern, fast and productivity driven SQL client with a focus in UX",
+   "summary": "Modern, open source SQL client",
    "type": "desktop-application"
   },
   "it.mijorus.collector": {
@@ -26792,7 +27048,7 @@
    "desktopIds": [
     "me.anirudhsevugan.SimpliPlay.desktop"
    ],
-   "homepage": "https://simpliplay.netlify.app/",
+   "homepage": "https://simpliplay.anirudhsevugan.me/",
    "inFlathubPermissions": true,
    "license": "MIT",
    "metainfoId": "me.anirudhsevugan.SimpliPlay",
@@ -27364,6 +27620,18 @@
    "summary": "Update your anime lists automatically",
    "type": "desktop-application"
   },
+  "ms.air.Air": {
+   "desktopIds": [
+    "ms.air.Air.desktop"
+   ],
+   "homepage": "https://air.ms",
+   "inFlathubPermissions": true,
+   "license": "AGPL-3.0-or-later",
+   "metainfoId": "ms.air.Air",
+   "name": "Air",
+   "summary": "Secure messaging for everyone",
+   "type": "desktop-application"
+  },
   "mx.pwmc.Svgvi": {
    "desktopIds": [
     "mx.pwmc.Svgvi.desktop"
@@ -27578,6 +27846,21 @@
     "net.blockout.BlockOutII.desktop"
    ],
    "summary": "A free adaptation of the original BlockOut game",
+   "type": "desktop-application"
+  },
+  "net.blumia.pineapple-notepad": {
+   "binaries": [
+    "pnotepad"
+   ],
+   "desktopIds": [
+    "net.blumia.pineapple-notepad.desktop"
+   ],
+   "homepage": "https://github.com/BLumia/pineapple-notepad",
+   "inFlathubPermissions": true,
+   "license": "GPL-3.0",
+   "metainfoId": "net.blumia.pineapple-notepad",
+   "name": "Pineapple Notepad",
+   "summary": "Scintilla-based Cross-platform Text Editor",
    "type": "desktop-application"
   },
   "net.blumia.pineapple-pictures": {
@@ -29025,12 +29308,12 @@
    "desktopIds": [
     "net.ptilouk.nokta.desktop"
    ],
-   "homepage": "https://nokta.ptilouk.net",
+   "homepage": "https://nokta.ptilouk.net/en",
    "inFlathubPermissions": true,
    "license": "CC-BY-SA-4.0",
    "metainfoId": "net.ptilouk.nokta",
    "name": "Nokta",
-   "summary": "The adventures of a small bat (French only)",
+   "summary": "The adventures of a small bat",
    "type": "desktop-application"
   },
   "net.ptilouk.superfluous": {
@@ -30104,6 +30387,18 @@
    "metainfoId": "net.trowell.kotoba",
    "name": "Kotoba",
    "summary": "Japanese–English dictionary",
+   "type": "desktop-application"
+  },
+  "net.trowell.mojitori": {
+   "desktopIds": [
+    "net.trowell.mojitori.desktop"
+   ],
+   "homepage": "https://gitlab.gnome.org/haydn/mojitori",
+   "inFlathubPermissions": true,
+   "license": "GPL-3.0-or-later",
+   "metainfoId": "net.trowell.mojitori",
+   "name": "Mojitori",
+   "summary": "Extract text from images",
    "type": "desktop-application"
   },
   "net.trowell.typesetter": {
@@ -38298,7 +38593,7 @@
    "license": "GPL-2.0+",
    "metainfoId": "org.kde.minuet.desktop",
    "name": "Minuet",
-   "summary": "Music Education Software",
+   "summary": "Music education software",
    "type": "desktop-application"
   },
   "org.kde.neochat": {
@@ -41843,7 +42138,19 @@
    "license": "GPL-3.0-or-later",
    "metainfoId": "org.tabos.saldo.desktop",
    "name": "Saldo",
-   "summary": "Provjeri svoje bankovne račune",
+   "summary": "Check your bank accounts",
+   "type": "desktop-application"
+  },
+  "org.tabos.stamp": {
+   "desktopIds": [
+    "org.tabos.stamp.desktop"
+   ],
+   "homepage": "https://www.tabos.org/",
+   "inFlathubPermissions": true,
+   "license": "GPL-3.0-or-later",
+   "metainfoId": "org.tabos.stamp",
+   "name": "Stamp",
+   "summary": "Mails and more",
    "type": "desktop-application"
   },
   "org.tabos.twofun": {
@@ -42493,7 +42800,7 @@
    "desktopIds": [
     "org.waywallen.waywallen.desktop"
    ],
-   "homepage": "https://github.com/waywallen",
+   "homepage": "https://github.com/waywallen/waywallen",
    "inFlathubPermissions": true,
    "license": "GPL-3.0-or-later",
    "metainfoId": "org.waywallen.waywallen",
@@ -43851,6 +44158,21 @@
    "name": "kel-agent",
    "summary": "An amateur radio web agent",
    "type": "console-application"
+  },
+  "re.fossplant.hammerfest": {
+   "binaries": [
+    "hammerfest-loader"
+   ],
+   "desktopIds": [
+    "re.fossplant.hammerfest.desktop"
+   ],
+   "homepage": "https://codeberg.org/marin-m/hammerfest-loader",
+   "inFlathubPermissions": true,
+   "license": "CC-BY-NC-SA-4.0",
+   "metainfoId": "re.fossplant.hammerfest",
+   "name": "The Caverns of Hammerfest",
+   "summary": "Free and entertaining platform game",
+   "type": "desktop-application"
   },
   "re.fossplant.pbtk": {
    "binaries": [
@@ -45487,6 +45809,12 @@
   }
  },
  "byBinary": {
+  "2ksbox": [
+   "com._2ksbox._2ksbox"
+  ],
+  "2ksbox-player": [
+   "com._2ksbox._2ksbox"
+  ],
   "4diac-ide": [
    "org.eclipse.iot.fourdiac.Ide"
   ],
@@ -45667,6 +45995,9 @@
   ],
   "aegisub": [
    "org.aegisub.Aegisub"
+  ],
+  "aerial-analytics-platform": [
+   "io.github.Lambdasz.Aerial-Analytics-Platform"
   ],
   "aerion": [
    "io.github.hkdb.Aerion"
@@ -46456,6 +46787,9 @@
   "geekbench6": [
    "com.geekbench.Geekbench6"
   ],
+  "geekbench7": [
+   "com.geekbench.Geekbench7"
+  ],
   "gelly": [
    "io.m51.Gelly"
   ],
@@ -46494,6 +46828,9 @@
   ],
   "glaxnimate": [
    "org.kde.glaxnimate"
+  ],
+  "gleem-crossfade": [
+   "gg.gleem.Crossfade"
   ],
   "glxinfo": [
    "org.freedesktop.Platform.GlxInfo"
@@ -46580,6 +46917,9 @@
   ],
   "gwenview": [
    "org.kde.gwenview"
+  ],
+  "hammerfest-loader": [
+   "re.fossplant.hammerfest"
   ],
   "handtex": [
    "io.github.voxelcubes.hand-tex"
@@ -47016,6 +47356,9 @@
   "klia-store": [
    "io.github.N3kosempai.klia-store"
   ],
+  "klia-transcribe": [
+   "io.github.N3kosempai.klia-transcribe"
+  ],
   "klickety": [
    "org.kde.klickety"
   ],
@@ -47343,6 +47686,9 @@
   "metadata-cleaner": [
    "io.gitlab.metadatacleaner.metadatacleaner"
   ],
+  "mgs": [
+   "de.atomlogik.MitchellGravitySet"
+  ],
   "mhabit": [
    "io.github.friesi23.mhabit"
   ],
@@ -47592,6 +47938,9 @@
   "org.nickvision.tubeconverter": [
    "org.nickvision.tubeconverter"
   ],
+  "orion": [
+   "com.ktechpit.orion"
+  ],
   "osmscout-server": [
    "io.github.rinigus.OSMScoutServer"
   ],
@@ -47679,6 +48028,9 @@
   "peruse": [
    "org.kde.peruse"
   ],
+  "petra": [
+   "io.github.gessendarien.petra-clipboard"
+  ],
   "photoflare": [
    "io.photoflare.photoflare"
   ],
@@ -47732,6 +48084,9 @@
   ],
   "plv": [
    "it.cuteworks.pacmanlogviewer"
+  ],
+  "pnotepad": [
+   "net.blumia.pineapple-notepad"
   ],
   "poedit": [
    "net.poedit.Poedit"
@@ -48077,6 +48432,9 @@
   "slimevr": [
    "dev.slimevr.SlimeVR"
   ],
+  "slitscan": [
+   "de.atomlogik.SlitScan"
+  ],
   "snapshot": [
    "org.gnome.Snapshot"
   ],
@@ -48218,6 +48576,9 @@
   ],
   "taisei": [
    "org.taisei_project.Taisei"
+  ],
+  "talanoa": [
+   "email.talanoa.Talanoa"
   ],
   "tanglet": [
    "org.gottcode.Tanglet"
@@ -48777,6 +49138,7 @@
   "codes.merritt.adventurelist.desktop": "codes.merritt.adventurelist",
   "codes.merritt.bargain.desktop": "codes.merritt.bargain",
   "com.VK.Messenger.desktop": "com.VK.Messenger",
+  "com._2ksbox._2ksbox.desktop": "com._2ksbox._2ksbox",
   "com.a_chacon.chaski.desktop": "com.a_chacon.chaski",
   "com.abagames.noiz2sa.desktop": "com.abagames.noiz2sa",
   "com.abagames.rRootage.desktop": "com.abagames.rRootage",
@@ -48816,6 +49178,7 @@
   "com.axosoft.GitKraken.desktop": "com.axosoft.GitKraken",
   "com.baidu.NetDisk.desktop": "com.baidu.NetDisk",
   "com.bambulab.BambuStudio.desktop": "com.bambulab.BambuStudio",
+  "com.bandbinder.BandBinder.desktop": "com.bandbinder.BandBinder",
   "com.bandpassrecords.dpm.desktop": "com.bandpassrecords.dpm",
   "com.basemark.BasemarkGPU.desktop": "com.basemark.BasemarkGPU",
   "com.beavernotes.beavernotes.desktop": "com.beavernotes.beavernotes",
@@ -48870,6 +49233,7 @@
   "com.codedead.deadhash.desktop": "com.codedead.deadhash",
   "com.coeck_studios.Dinonuggys-Journey.desktop": "com.coeck_studios.Dinonuggys-Journey",
   "com.collaboraoffice.Office.desktop": "com.collaboraoffice.Office",
+  "com.commandprompt.audax_data_manager.desktop": "com.commandprompt.audax_data_manager",
   "com.connorcode.mslicer.desktop": "com.connorcode.mslicer",
   "com.core447.StreamController.desktop": "com.core447.StreamController",
   "com.corsixth.corsixth.desktop": "com.corsixth.corsixth",
@@ -48938,6 +49302,7 @@
   "com.frogatto.Frogatto.desktop": "com.frogatto.Frogatto",
   "com.gamestarmechanic.gamestarmechanic.desktop": "com.gamestarmechanic.gamestarmechanic",
   "com.geekbench.Geekbench6.desktop": "com.geekbench.Geekbench6",
+  "com.geekbench.Geekbench7.desktop": "com.geekbench.Geekbench7",
   "com.geeks3d.furmark.desktop": "com.geeks3d.furmark",
   "com.georgefb.mangareader.desktop": "com.georgefb.mangareader",
   "com.georgefb.quickaccess.desktop": "com.georgefb.quickaccess",
@@ -49112,6 +49477,7 @@
   "com.google.EarthPro.desktop": "com.google.EarthPro",
   "com.gooseberrydevelopment.pinepods.desktop": "com.gooseberrydevelopment.pinepods",
   "com.gopeed.Gopeed.desktop": "com.gopeed.Gopeed",
+  "com.gtask_for_desktop.GTaskForDesktop.desktop": "com.gtask_for_desktop.GTaskForDesktop",
   "com.hamrick.VueScan.desktop": "com.hamrick.VueScan",
   "com.hannes_campidell.MelodicMix.desktop": "com.hannes_campidell.MelodicMix",
   "com.helix_editor.Helix.desktop": "com.helix_editor.Helix",
@@ -49237,6 +49603,7 @@
   "com.mtkennerly.madamiru.desktop": "com.mtkennerly.madamiru",
   "com.musixmatch.Musixmatch.desktop": "com.musixmatch.Musixmatch",
   "com.naps2.Naps2.desktop": "com.naps2.Naps2",
+  "com.narroria.Narroria.desktop": "com.narroria.Narroria",
   "com.neatdecisions.Detwinner.desktop": "com.neatdecisions.Detwinner",
   "com.nedrichards.octopusagile.desktop": "com.nedrichards.octopusagile",
   "com.neosubhamoy.neodlp.desktop": "com.neosubhamoy.neodlp",
@@ -49515,6 +49882,8 @@
   "de._0x539.gobby.desktop": "de._0x539.gobby",
   "de.akaflieg_freiburg.cavok.add_hours_and_minutes.desktop": "de.akaflieg_freiburg.cavok.add_hours_and_minutes",
   "de.akaflieg_freiburg.enroute.desktop": "de.akaflieg_freiburg.enroute",
+  "de.atomlogik.MitchellGravitySet.desktop": "de.atomlogik.MitchellGravitySet",
+  "de.atomlogik.SlitScan.desktop": "de.atomlogik.SlitScan",
   "de.berny23.virtual_surround_manager.desktop": "de.berny23.virtual_surround_manager",
   "de.bforartists.Bforartists.desktop": "de.bforartists.Bforartists",
   "de.billance.billance.desktop": "de.billance.billance",
@@ -49657,6 +50026,7 @@
   "dev.serebit.Waycheck.desktop": "dev.serebit.Waycheck",
   "dev.serwin.AbeRE.desktop": "dev.serwin.AbeRE",
   "dev.serwin.AnarchRE.desktop": "dev.serwin.AnarchRE",
+  "dev.skeditor.SkEditor.desktop": "dev.skeditor.SkEditor",
   "dev.skynomads.Seabird.desktop": "dev.skynomads.Seabird",
   "dev.slimevr.SlimeVR.desktop": "dev.slimevr.SlimeVR",
   "dev.stewlab.PortaWar.desktop": "dev.stewlab.PortaWar",
@@ -49684,6 +50054,7 @@
   "edu.mit.Scratch.desktop": "edu.mit.Scratch",
   "edu.stanford.protege.desktop": "edu.stanford.protege",
   "ee.ria.qdigidoc4.desktop": "ee.ria.qdigidoc4",
+  "email.talanoa.Talanoa.desktop": "email.talanoa.Talanoa",
   "engineer.atlas.Nyxt.desktop": "engineer.atlas.Nyxt",
   "enteauth.desktop": "io.ente.auth",
   "es.danirod.Cartero.desktop": "es.danirod.Cartero",
@@ -49762,6 +50133,7 @@
   "gay.brie.CheesePaper.desktop": "gay.brie.CheesePaper",
   "geobug.desktop": "page.codeberg.tpikonen.geobug",
   "gg.gameglass.hub.desktop": "gg.gameglass.hub",
+  "gg.gleem.Crossfade.desktop": "gg.gleem.Crossfade",
   "gg.minion.Minion.desktop": "gg.minion.Minion",
   "gg.norisk.NoRiskClientLauncherV3.desktop": "gg.norisk.NoRiskClientLauncherV3",
   "gg.tesseract.Tesseract.desktop": "gg.tesseract.Tesseract",
@@ -49891,6 +50263,7 @@
   "io.github.JakubMelka.Pdf4qt.desktop": "io.github.JakubMelka.Pdf4qt",
   "io.github.KangLin.RabbitRemoteControl.desktop": "io.github.KangLin.RabbitRemoteControl",
   "io.github.KangLin.SerialPortAssistant.desktop": "io.github.KangLin.SerialPortAssistant",
+  "io.github.Lambdasz.Aerial-Analytics-Platform.desktop": "io.github.Lambdasz.Aerial-Analytics-Platform",
   "io.github.Lluciocc.Shapebound.desktop": "io.github.Lluciocc.Shapebound",
   "io.github.Loganavter.Improve-ImgSLI.desktop": "io.github.Loganavter.Improve-ImgSLI",
   "io.github.MakovWait.Godots.desktop": "io.github.MakovWait.Godots",
@@ -49900,6 +50273,7 @@
   "io.github.N3kosempai.klia-kompress.desktop": "io.github.N3kosempai.klia-kompress",
   "io.github.N3kosempai.klia-scaler-player.desktop": "io.github.N3kosempai.klia-scaler-player",
   "io.github.N3kosempai.klia-store.desktop": "io.github.N3kosempai.klia-store",
+  "io.github.N3kosempai.klia-transcribe.desktop": "io.github.N3kosempai.klia-transcribe",
   "io.github.NickKarpowicz.LightwaveExplorer.desktop": "io.github.NickKarpowicz.LightwaveExplorer",
   "io.github.NikolausB.WorkoutTimer.desktop": "io.github.NikolausB.WorkoutTimer",
   "io.github.OkuBrowser.oku.desktop": "io.github.OkuBrowser.oku",
@@ -50129,6 +50503,7 @@
   "io.github.gen2brain.cbconvert.desktop": "io.github.gen2brain.cbconvert",
   "io.github.georgewoodall82.jsymphonic.desktop": "io.github.georgewoodall82.jsymphonic",
   "io.github.gerryferdinandus.bittorrent-tracker-editor.desktop": "io.github.gerryferdinandus.bittorrent-tracker-editor",
+  "io.github.gessendarien.petra-clipboard.desktop": "io.github.gessendarien.petra-clipboard",
   "io.github.getnf.embellish.desktop": "io.github.getnf.embellish",
   "io.github.giantpinkrobots.bootqt.desktop": "io.github.giantpinkrobots.bootqt",
   "io.github.giantpinkrobots.flatsweep.desktop": "io.github.giantpinkrobots.flatsweep",
@@ -50266,6 +50641,7 @@
   "io.github.maniacx.BudsLink.desktop": "io.github.maniacx.BudsLink",
   "io.github.manisandro.gImageReader.desktop": "io.github.manisandro.gImageReader",
   "io.github.marco_calautti.DeltaPatcher.desktop": "io.github.marco_calautti.DeltaPatcher",
+  "io.github.marcopcabrera.HiFiDvdMaker.desktop": "io.github.marcopcabrera.HiFiDvdMaker",
   "io.github.martchus.syncthingtray.desktop": "io.github.martchus.syncthingtray",
   "io.github.martinrotter.rssguard.desktop": "io.github.martinrotter.rssguard",
   "io.github.martinrotter.rssguardlite.desktop": "io.github.martinrotter.rssguardlite",
@@ -50447,7 +50823,6 @@
   "io.github.sgsaenger.vipster.desktop": "io.github.sgsaenger.vipster",
   "io.github.sharkwouter.Minigalaxy.desktop": "io.github.sharkwouter.Minigalaxy",
   "io.github.sharkwouter.oceanpop.desktop": "io.github.sharkwouter.oceanpop",
-  "io.github.shiftey.Desktop.desktop": "io.github.shiftey.Desktop",
   "io.github.shiiion.primehack.desktop": "io.github.shiiion.primehack",
   "io.github.shmmodbus.shm-modbus.desktop": "io.github.shmmodbus.shm-modbus",
   "io.github.shonebinu.Brief.desktop": "io.github.shonebinu.Brief",
@@ -50473,6 +50848,7 @@
   "io.github.snesrev.Zelda3.desktop": "io.github.snesrev.Zelda3",
   "io.github.sniper1720.khushu.desktop": "io.github.sniper1720.khushu",
   "io.github.sofusa.qobine.desktop": "io.github.sofusa.qobine",
+  "io.github.sopaco.CLV3000-Plus.desktop": "io.github.sopaco.CLV3000-Plus",
   "io.github.soumyak4.SWHub.desktop": "io.github.soumyak4.SWHub",
   "io.github.spacingbat3.webcord.desktop": "io.github.spacingbat3.webcord",
   "io.github.srb2.rphys.desktop": "io.github.srb2.rphys",
@@ -50550,6 +50926,7 @@
   "io.github.vmkspv.lenspect.desktop": "io.github.vmkspv.lenspect",
   "io.github.vmkspv.netsleuth.desktop": "io.github.vmkspv.netsleuth",
   "io.github.voidforce.qsprawl.desktop": "io.github.voidforce.qsprawl",
+  "io.github.voidworks_interactive.DronefallGame.desktop": "io.github.voidworks_interactive.DronefallGame",
   "io.github.voxelcubes.deepqt.desktop": "io.github.voxelcubes.deepqt",
   "io.github.voxelcubes.hand-tex.desktop": "io.github.voxelcubes.hand-tex",
   "io.github.voxelcubes.panelcleaner.desktop": "io.github.voxelcubes.panelcleaner",
@@ -50579,6 +50956,8 @@
   "io.github.xyproto.zsnes.desktop": "io.github.xyproto.zsnes",
   "io.github.yairm210.unciv.desktop": "io.github.yairm210.unciv",
   "io.github.yamanqd.antware.desktop": "io.github.yamanqd.antware",
+  "io.github.ychsue.nonblockinglife.desktop": "io.github.ychsue.nonblockinglife",
+  "io.github.yesser_studios.BDGM.desktop": "io.github.yesser_studios.BDGM",
   "io.github.yesser_studios.Pong.desktop": "io.github.yesser_studios.Pong",
   "io.github.yesser_studios.Yesser-Calculator.desktop": "io.github.yesser_studios.Yesser-Calculator",
   "io.github.yshurik.ynotbit.desktop": "io.github.yshurik.ynotbit",
@@ -50679,6 +51058,7 @@
   "io.mrarm.mcpelauncher.desktop": "io.mrarm.mcpelauncher",
   "io.naox.InnerBreeze.desktop": "io.naox.InnerBreeze",
   "io.neovim.nvim.desktop": "io.neovim.nvim",
+  "io.onlykey.OnlyKey-App.desktop": "io.onlykey.OnlyKey-App",
   "io.openrct2.OpenRCT2.desktop": "io.openrct2.OpenRCT2",
   "io.osdn.simplesok.desktop": "io.osdn.simplesok",
   "io.ossia.score.desktop": "io.ossia.score",
@@ -50809,6 +51189,7 @@
   "moe.sable.client.desktop": "moe.sable.client",
   "moe.tsuna.tsukimi.desktop": "moe.tsuna.tsukimi",
   "moe.tundra.Tundra.desktop": "moe.tundra.Tundra",
+  "ms.air.Air.desktop": "ms.air.Air",
   "mx.pwmc.Svgvi.desktop": "mx.pwmc.Svgvi",
   "nest-desktop.desktop": "io.github.nest_desktop.nest-desktop",
   "net._86box._86Box.desktop": "net._86box._86Box",
@@ -50826,6 +51207,7 @@
   "net.blockattack.game.desktop": "net.blockattack.game",
   "net.blockbench.Blockbench.desktop": "net.blockbench.Blockbench",
   "net.blockout.BlockOutII.desktop": "net.blockout.BlockOutII",
+  "net.blumia.pineapple-notepad.desktop": "net.blumia.pineapple-notepad",
   "net.blumia.pineapple-pictures.desktop": "net.blumia.pineapple-pictures",
   "net.blumia.pineapple-steam-recording-exporter.desktop": "net.blumia.pineapple-steam-recording-exporter",
   "net.bontal.Catalyst.desktop": "net.bontal.Catalyst",
@@ -51020,6 +51402,7 @@
   "net.tedomum.CapBattleship.desktop": "net.tedomum.CapBattleship",
   "net.tidycustoms.Publii.desktop": "net.tidycustoms.Publii",
   "net.trowell.kotoba.desktop": "net.trowell.kotoba",
+  "net.trowell.mojitori.desktop": "net.trowell.mojitori",
   "net.trowell.typesetter.desktop": "net.trowell.typesetter",
   "net.unvanquished.Unvanquished.desktop": "net.unvanquished.Unvanquished",
   "net.veloren.airshipper.desktop": "net.veloren.airshipper",
@@ -51906,6 +52289,7 @@
   "org.tabos.maxcontrol.desktop": "org.tabos.maxcontrol",
   "org.tabos.roger.desktop": "org.tabos.roger",
   "org.tabos.saldo.desktop": "org.tabos.saldo",
+  "org.tabos.stamp.desktop": "org.tabos.stamp",
   "org.tabos.twofun.desktop": "org.tabos.twofun",
   "org.taisei_project.Taisei.desktop": "org.taisei_project.Taisei",
   "org.telegram.desktop.desktop": "org.telegram.desktop",
@@ -52070,6 +52454,7 @@
   "qsstv.desktop": "net.qsl.QSSTV",
   "quodlibet.desktop": "io.github.quodlibet.QuodLibet",
   "radio.k0swe.Kel_Agent.desktop": "radio.k0swe.Kel_Agent",
+  "re.fossplant.hammerfest.desktop": "re.fossplant.hammerfest",
   "re.fossplant.pbtk.desktop": "re.fossplant.pbtk",
   "re.fossplant.songrec.desktop": "re.fossplant.songrec",
   "re.fossplant.vmlinux-to-elf.desktop": "re.fossplant.vmlinux-to-elf",
@@ -52439,6 +52824,7 @@
   "codes.merritt.adventurelist": "codes.merritt.adventurelist",
   "codes.merritt.bargain": "codes.merritt.bargain",
   "com.VK.Messenger": "com.VK.Messenger",
+  "com._2ksbox._2ksbox": "com._2ksbox._2ksbox",
   "com.a_chacon.chaski": "com.a_chacon.chaski",
   "com.abagames.noiz2sa": "com.abagames.noiz2sa",
   "com.abagames.rRootage": "com.abagames.rRootage",
@@ -52479,6 +52865,7 @@
   "com.axosoft.GitKraken": "com.axosoft.GitKraken",
   "com.baidu.NetDisk": "com.baidu.NetDisk",
   "com.bambulab.BambuStudio": "com.bambulab.BambuStudio",
+  "com.bandbinder.BandBinder": "com.bandbinder.BandBinder",
   "com.bandpassrecords.dpm": "com.bandpassrecords.dpm",
   "com.basemark.BasemarkGPU": "com.basemark.BasemarkGPU",
   "com.beavernotes.beavernotes": "com.beavernotes.beavernotes",
@@ -52537,6 +52924,7 @@
   "com.codedead.deadhash": "com.codedead.deadhash",
   "com.coeck_studios.Dinonuggys-Journey": "com.coeck_studios.Dinonuggys-Journey",
   "com.collaboraoffice.Office": "com.collaboraoffice.Office",
+  "com.commandprompt.audax_data_manager": "com.commandprompt.audax_data_manager",
   "com.connorcode.mslicer": "com.connorcode.mslicer",
   "com.core447.StreamController": "com.core447.StreamController",
   "com.corsixth.CorsixTH": "com.corsixth.corsixth",
@@ -52604,6 +52992,7 @@
   "com.frogatto.Frogatto": "com.frogatto.Frogatto",
   "com.gamestarmechanic.gamestarmechanic": "com.gamestarmechanic.gamestarmechanic",
   "com.geekbench.Geekbench6": "com.geekbench.Geekbench6",
+  "com.geekbench.Geekbench7": "com.geekbench.Geekbench7",
   "com.geeks3d.furmark": "com.geeks3d.furmark",
   "com.georgefb.mangareader": "com.georgefb.mangareader",
   "com.georgefb.quickaccess": "com.georgefb.quickaccess",
@@ -52795,6 +53184,7 @@
   "com.google.EarthPro": "com.google.EarthPro",
   "com.gooseberrydevelopment.pinepods": "com.gooseberrydevelopment.pinepods",
   "com.gopeed.Gopeed": "com.gopeed.Gopeed",
+  "com.gtask_for_desktop.GTaskForDesktop": "com.gtask_for_desktop.GTaskForDesktop",
   "com.hamrick.VueScan": "com.hamrick.VueScan",
   "com.hannes_campidell.MelodicMix": "com.hannes_campidell.MelodicMix",
   "com.helix_editor.Helix": "com.helix_editor.Helix",
@@ -52925,6 +53315,7 @@
   "com.mudeprolinux.whakarere": "io.github.tobagin.karere",
   "com.musixmatch.Musixmatch": "com.musixmatch.Musixmatch",
   "com.naps2.Naps2": "com.naps2.Naps2",
+  "com.narroria.Narroria": "com.narroria.Narroria",
   "com.neatdecisions.Detwinner": "com.neatdecisions.Detwinner",
   "com.nedrichards.octopusagile": "com.nedrichards.octopusagile",
   "com.neosubhamoy.neodlp": "com.neosubhamoy.neodlp",
@@ -53217,6 +53608,8 @@
   "de._0x539.gobby": "de._0x539.gobby",
   "de.akaflieg_freiburg.cavok.add_hours_and_minutes": "de.akaflieg_freiburg.cavok.add_hours_and_minutes",
   "de.akaflieg_freiburg.enroute": "de.akaflieg_freiburg.enroute",
+  "de.atomlogik.MitchellGravitySet": "de.atomlogik.MitchellGravitySet",
+  "de.atomlogik.SlitScan": "de.atomlogik.SlitScan",
   "de.berny23.virtual_surround_manager": "de.berny23.virtual_surround_manager",
   "de.bforartists.Bforartists": "de.bforartists.Bforartists",
   "de.billance.billance": "de.billance.billance",
@@ -53362,6 +53755,7 @@
   "dev.serebit.Waycheck": "dev.serebit.Waycheck",
   "dev.serwin.AbeRE": "dev.serwin.AbeRE",
   "dev.serwin.AnarchRE": "dev.serwin.AnarchRE",
+  "dev.skeditor.SkEditor": "dev.skeditor.SkEditor",
   "dev.skynomads.Seabird": "dev.skynomads.Seabird",
   "dev.slimevr.SlimeVR": "dev.slimevr.SlimeVR",
   "dev.stewlab.PortaWar": "dev.stewlab.PortaWar",
@@ -53390,6 +53784,7 @@
   "edu.mit.Scratch": "edu.mit.Scratch",
   "edu.stanford.protege": "edu.stanford.protege",
   "ee.ria.qdigidoc4": "ee.ria.qdigidoc4",
+  "email.talanoa.Talanoa": "email.talanoa.Talanoa",
   "engineer.atlas.Nyxt": "engineer.atlas.Nyxt",
   "enteauth": "io.ente.auth",
   "enteauth.desktop": "io.ente.auth",
@@ -53473,6 +53868,7 @@
   "gay.brie.CheesePaper": "gay.brie.CheesePaper",
   "geobug.desktop": "page.codeberg.tpikonen.geobug",
   "gg.gameglass.hub": "gg.gameglass.hub",
+  "gg.gleem.Crossfade": "gg.gleem.Crossfade",
   "gg.minion.Minion": "gg.minion.Minion",
   "gg.norisk.NoRiskClientLauncherV3": "gg.norisk.NoRiskClientLauncherV3",
   "gg.tesseract.Tesseract": "gg.tesseract.Tesseract",
@@ -53606,6 +54002,7 @@
   "io.github.JakubMelka.Pdf4qt": "io.github.JakubMelka.Pdf4qt",
   "io.github.KangLin.RabbitRemoteControl": "io.github.KangLin.RabbitRemoteControl",
   "io.github.KangLin.SerialPortAssistant": "io.github.KangLin.SerialPortAssistant",
+  "io.github.Lambdasz.Aerial-Analytics-Platform": "io.github.Lambdasz.Aerial-Analytics-Platform",
   "io.github.Lluciocc.Shapebound": "io.github.Lluciocc.Shapebound",
   "io.github.Loganavter.Improve-ImgSLI": "io.github.Loganavter.Improve-ImgSLI",
   "io.github.MakovWait.Godots": "io.github.MakovWait.Godots",
@@ -53615,6 +54012,7 @@
   "io.github.N3kosempai.klia-kompress": "io.github.N3kosempai.klia-kompress",
   "io.github.N3kosempai.klia-scaler-player": "io.github.N3kosempai.klia-scaler-player",
   "io.github.N3kosempai.klia-store": "io.github.N3kosempai.klia-store",
+  "io.github.N3kosempai.klia-transcribe": "io.github.N3kosempai.klia-transcribe",
   "io.github.NickKarpowicz.LightwaveExplorer": "io.github.NickKarpowicz.LightwaveExplorer",
   "io.github.NikolausB.WorkoutTimer": "io.github.NikolausB.WorkoutTimer",
   "io.github.OkuBrowser.oku": "io.github.OkuBrowser.oku",
@@ -53861,6 +54259,7 @@
   "io.github.gen2brain.cbconvert": "io.github.gen2brain.cbconvert",
   "io.github.georgewoodall82.jsymphonic": "io.github.georgewoodall82.jsymphonic",
   "io.github.gerryferdinandus.bittorrent-tracker-editor": "io.github.gerryferdinandus.bittorrent-tracker-editor",
+  "io.github.gessendarien.petra-clipboard": "io.github.gessendarien.petra-clipboard",
   "io.github.getnf.embellish": "io.github.getnf.embellish",
   "io.github.giantpinkrobots.bootqt": "io.github.giantpinkrobots.bootqt",
   "io.github.giantpinkrobots.flatsweep": "io.github.giantpinkrobots.flatsweep",
@@ -54002,6 +54401,7 @@
   "io.github.maniacx.BudsLink": "io.github.maniacx.BudsLink",
   "io.github.manisandro.gImageReader": "io.github.manisandro.gImageReader",
   "io.github.marco_calautti.DeltaPatcher": "io.github.marco_calautti.DeltaPatcher",
+  "io.github.marcopcabrera.HiFiDvdMaker": "io.github.marcopcabrera.HiFiDvdMaker",
   "io.github.martchus.syncthingtray": "io.github.martchus.syncthingtray",
   "io.github.martinrotter.rssguard": "io.github.martinrotter.rssguard",
   "io.github.martinrotter.rssguardlite": "io.github.martinrotter.rssguardlite",
@@ -54193,7 +54593,6 @@
   "io.github.sgsaenger.vipster": "io.github.sgsaenger.vipster",
   "io.github.sharkwouter.Minigalaxy": "io.github.sharkwouter.Minigalaxy",
   "io.github.sharkwouter.oceanpop": "io.github.sharkwouter.oceanpop",
-  "io.github.shiftey.Desktop": "io.github.shiftey.Desktop",
   "io.github.shiiion.primehack": "io.github.shiiion.primehack",
   "io.github.shiiion.primehack.desktop": "io.github.shiiion.primehack",
   "io.github.shmmodbus.shm-modbus": "io.github.shmmodbus.shm-modbus",
@@ -54221,6 +54620,7 @@
   "io.github.snesrev.Zelda3": "io.github.snesrev.Zelda3",
   "io.github.sniper1720.khushu": "io.github.sniper1720.khushu",
   "io.github.sofusa.qobine": "io.github.sofusa.qobine",
+  "io.github.sopaco.CLV3000-Plus": "io.github.sopaco.CLV3000-Plus",
   "io.github.soumyak4.SWHub": "io.github.soumyak4.SWHub",
   "io.github.spacingbat3.webcord": "io.github.spacingbat3.webcord",
   "io.github.srb2.rphys": "io.github.srb2.rphys",
@@ -54298,6 +54698,7 @@
   "io.github.vmkspv.lenspect": "io.github.vmkspv.lenspect",
   "io.github.vmkspv.netsleuth": "io.github.vmkspv.netsleuth",
   "io.github.voidforce.qsprawl": "io.github.voidforce.qsprawl",
+  "io.github.voidworks_interactive.DronefallGame": "io.github.voidworks_interactive.DronefallGame",
   "io.github.voxelcubes.deepqt": "io.github.voxelcubes.deepqt",
   "io.github.voxelcubes.hand-tex": "io.github.voxelcubes.hand-tex",
   "io.github.voxelcubes.panelcleaner": "io.github.voxelcubes.panelcleaner",
@@ -54326,6 +54727,8 @@
   "io.github.xyproto.zsnes": "io.github.xyproto.zsnes",
   "io.github.yairm210.unciv": "io.github.yairm210.unciv",
   "io.github.yamanqd.antware": "io.github.yamanqd.antware",
+  "io.github.ychsue.nonblockinglife": "io.github.ychsue.nonblockinglife",
+  "io.github.yesser_studios.BDGM": "io.github.yesser_studios.BDGM",
   "io.github.yesser_studios.Pong": "io.github.yesser_studios.Pong",
   "io.github.yesser_studios.Yesser-Calculator": "io.github.yesser_studios.Yesser-Calculator",
   "io.github.yshurik.ynotbit": "io.github.yshurik.ynotbit",
@@ -54432,6 +54835,7 @@
   "io.mrarm.mcpelauncher": "io.mrarm.mcpelauncher",
   "io.naox.InnerBreeze": "io.naox.InnerBreeze",
   "io.neovim.nvim": "io.neovim.nvim",
+  "io.onlykey.OnlyKey-App": "io.onlykey.OnlyKey-App",
   "io.openrct2.OpenRCT2": "io.openrct2.OpenRCT2",
   "io.openrct2.openrct2": "io.openrct2.OpenRCT2",
   "io.osdn.simplesok": "io.osdn.simplesok",
@@ -54571,6 +54975,7 @@
   "moe.sable.client": "moe.sable.client",
   "moe.tsuna.tsukimi": "moe.tsuna.tsukimi",
   "moe.tundra.Tundra": "moe.tundra.Tundra",
+  "ms.air.Air": "ms.air.Air",
   "mx.pwmc.Svgvi": "mx.pwmc.Svgvi",
   "mx.pwmc.Svgvi.desktop": "mx.pwmc.Svgvi",
   "nest-desktop.desktop": "io.github.nest_desktop.nest-desktop",
@@ -54593,6 +54998,7 @@
   "net.blockbench.Blockbench": "net.blockbench.Blockbench",
   "net.blockout.BlockOutII": "net.blockout.BlockOutII",
   "net.blockout.BlockOutII.desktop": "net.blockout.BlockOutII",
+  "net.blumia.pineapple-notepad": "net.blumia.pineapple-notepad",
   "net.blumia.pineapple-pictures": "net.blumia.pineapple-pictures",
   "net.blumia.pineapple-steam-recording-exporter": "net.blumia.pineapple-steam-recording-exporter",
   "net.bontal.Catalyst": "net.bontal.Catalyst",
@@ -54812,6 +55218,7 @@
   "net.tedomum.CapBattleship": "net.tedomum.CapBattleship",
   "net.tidycustoms.Publii": "net.tidycustoms.Publii",
   "net.trowell.kotoba": "net.trowell.kotoba",
+  "net.trowell.mojitori": "net.trowell.mojitori",
   "net.trowell.typesetter": "net.trowell.typesetter",
   "net.unvanquished.Unvanquished": "net.unvanquished.Unvanquished",
   "net.veloren.airshipper": "net.veloren.airshipper",
@@ -55760,6 +56167,7 @@
   "org.tabos.maxcontrol.desktop": "org.tabos.maxcontrol",
   "org.tabos.roger": "org.tabos.roger",
   "org.tabos.saldo.desktop": "org.tabos.saldo",
+  "org.tabos.stamp": "org.tabos.stamp",
   "org.tabos.twofun": "org.tabos.twofun",
   "org.taisei_project.Taisei": "org.taisei_project.Taisei",
   "org.telegram.desktop": "org.telegram.desktop",
@@ -55935,6 +56343,7 @@
   "qsstv.desktop": "net.qsl.QSSTV",
   "quodlibet.desktop": "io.github.quodlibet.QuodLibet",
   "radio.k0swe.Kel_Agent": "radio.k0swe.Kel_Agent",
+  "re.fossplant.hammerfest": "re.fossplant.hammerfest",
   "re.fossplant.pbtk": "re.fossplant.pbtk",
   "re.fossplant.songrec": "re.fossplant.songrec",
   "re.fossplant.vmlinux-to-elf": "re.fossplant.vmlinux-to-elf",

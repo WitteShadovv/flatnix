@@ -1027,8 +1027,8 @@ mod tests {
         assert!(libc::WIFEXITED(st), "{:#x}", st);
         match libc::WEXITSTATUS(st) {
             0 => {}
-            77 => eprintln!("skipped: no unprivileged user namespaces"),
-            78 => eprintln!("skipped: netlink refused in an unprivileged user namespace"),
+            77 => crate::test_skip("no unprivileged user namespaces"),
+            78 => crate::test_skip("netlink refused in an unprivileged user namespace"),
             c => panic!("child failed at step {}", c),
         }
     }
@@ -1127,7 +1127,7 @@ mod tests {
             let n = unsafe { libc::read(sync_r.as_raw_fd(), b.as_mut_ptr() as *mut libc::c_void, 1) };
             if n != 1 || b[0] != b'k' {
                 unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
-                eprintln!("skipped: no unprivileged user namespaces");
+                crate::test_skip("no unprivileged user namespaces");
                 return;
             }
             util::write_all(
@@ -1169,7 +1169,7 @@ mod tests {
     fn attach_connects_a_bwrap_sandbox() {
         use std::os::unix::process::CommandExt;
         let (Ok(bwrap), Ok(pasta)) = (std::env::var("FLATNIX_TEST_BWRAP"), std::env::var("FLATNIX_TEST_PASTA")) else {
-            eprintln!("skipped: FLATNIX_TEST_BWRAP / FLATNIX_TEST_PASTA not set");
+            crate::test_skip("FLATNIX_TEST_BWRAP / FLATNIX_TEST_PASTA not set");
             return;
         };
         for mode in [Mode::NoLoopback, Mode::NoLan] {

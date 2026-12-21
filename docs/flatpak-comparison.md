@@ -74,10 +74,10 @@ confines more. Flatpak is stronger in these places:
 - **Maturity.** Flatpak has years of field use, a private security list, a
   CVE process with a supported-versions table, 35 CVEs handled in NEWS
   (most of them reported by outside researchers), and testing on many
-  architectures and much hardware. flatnix is v1 with one author. It has
-  no release tag and no outside security review, aarch64 is built but
+  architectures and much hardware. flatnix is at 0.1, young, with one author. Its first
+  release is 0.1.0, it has had no outside security review, aarch64 is built but
   never run, and some paths have no test (real PulseAudio, real GPUs,
-  the USB portal's device acquisition).
+  a desktop's own USB consent dialog).
 
 "Identical" on this page means identical by code reading and by the probe
 and VM tests cited, not by long field exposure.
@@ -663,7 +663,7 @@ Abbreviations in the Evidence column:
 | app identity | bound to a GPG-signed remote | PARTIAL (compensating control) | Heuristics plus a corroborated Flathub match. A package-only ID is never in a reserved bus-name namespace (`org.freedesktop` and others) or above a Flathub ID. It is refused at launch while a Flatpak with that ID is installed, another program owns a bus name below it, or the bus would start a host program for one (arch §5.2). | `run/mod.rs:459-473`; `vm-strict` ("an app ID of an installed Flatpak is refused"); `FP:common/flatpak-dir.c:4667-4690` |
 | effective-permission view | `flatpak info --show-permissions`, `--file-access` | HAVE | `flatnix-run --show-permissions` and `--file-access <path>` (by app ID or `--profile`), in Flatpak's output format, with runtime and Flatpak overrides applied by the launch's own code. The same through `flatnix info <appId>` and the shim's `flatpak info`. At build time: `flatnixReport`. | `run/info.rs`; `inspect.rs`; `launcher/tests/run_info_cli.rs`, `shim_cli.rs`; arch §6.16 |
 | document portal file-access check | XDP asks `flatpak info --file-access` | PARTIAL | It asks the installed Flatpak of the same ID; without one, the shim answers from the profile. It never grants more than the profile mounts. | [The document portal asks the installed Flatpak](#the-document-portal-asks-the-installed-flatpak) |
-| USB (`--usb`, `--nousb`, USB portal) | `[USB Devices]`, `check_usb_portal` | HAVE | Parsed and written to `.flatpak-info`; the portal enumerates by these lists (`vm-host-services`). Device acquisition through the portal is not tested. | `ctx/mod.rs:1153-1159`; `run/portal.rs:43-55` |
+| USB (`--usb`, `--nousb`, USB portal) | `[USB Devices]`, `check_usb_portal` | HAVE | Parsed and written to `.flatpak-info`; the portal enumerates by these lists, and `AcquireDevices` hands a granted app a read-only fd on an emulated device once the consent step approves, and nothing when it refuses or the device is outside the lists (`vm-host-services`, with a stand-in backend for the consent step). A desktop's own consent dialog is not tested. | `ctx/mod.rs:1153-1159`; `run/portal.rs:43-55` |
 
 ### 3. Desktop integration and runtime UX
 
@@ -769,4 +769,4 @@ Abbreviations in the Evidence column:
 | what is sandboxed | everything installed as a Flatpak | declared packages only; imperative Nix installs bypass | Flatpak stronger |
 | parental controls | yes | no | Flatpak stronger |
 | update visibility | permission prompt | reviewed database pull request upstream; changes listed on activation and by `flatnix-permissions-diff`, no prompt | Flatpak stronger for users |
-| maturity and review | long history, external reports, CVE process | v1, one author, no external review | Flatpak stronger |
+| maturity and review | long history, external reports, CVE process | 0.1, young, one author, no external review | Flatpak stronger |

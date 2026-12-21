@@ -768,6 +768,7 @@ mod tests {
     fn session_helper_reply_is_checked() {
         // a unix socket path must fit in sun_path: a short directory, or none
         let Some(d) = super::decision_tests::short_tmp("fsh") else {
+            // skip-ok: short_tmp reports the skip
             return;
         };
         let rt = format!("{}/rt", d.0);

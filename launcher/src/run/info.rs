@@ -369,6 +369,20 @@ pub fn file_argument_hint_text(h: &HiddenArg) -> String {
 mod tests {
     use super::*;
 
+    /// The cases shared with the builder's `_size` (lib/tests/test_mkprofile.py
+    /// reads the same file): the two formatters must agree.
+    #[test]
+    fn size_matches_the_shared_cases() {
+        let f: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/size-format.json")).unwrap();
+        let cases = f["cases"].as_array().unwrap();
+        assert!(!cases.is_empty());
+        for c in cases {
+            let n = c[0].as_u64().unwrap_or_else(|| panic!("{} is not a u64", c[0]));
+            assert_eq!(size(n), c[1].as_str().unwrap(), "size({})", n);
+        }
+    }
+
     #[test]
     fn profile_dirs_absolute_and_system() {
         assert_eq!(

@@ -51,10 +51,18 @@ fn check_profile(files: &[String]) -> i32 {
                 need.extend(p.fhs.rootfs.as_deref().map(|r| ("fhs.rootfs", r)));
                 need.extend(p.fhs.init.as_deref().map(|i| ("fhs.init", i)));
                 need.extend(p.fhs.glibc_etc.iter().map(|g| ("fhs.glibcEtc", g.as_str())));
+                need.extend(p.fhs.launcher_inits.values().map(|i| ("fhs.launcherInits", i.as_str())));
                 for (what, path) in need {
                     let r = flatnix::util::store_root(path).unwrap_or_default();
                     if !roots.contains(r.as_str()) {
                         errs.push(format!("{} {} is not in storeClosure", what, path));
+                    }
+                }
+                // the bubblewrap scripts the launcher links are never in the sandbox
+                for script in p.fhs.launcher_inits.keys() {
+                    let r = flatnix::util::store_root(script).unwrap_or_default();
+                    if roots.contains(r.as_str()) {
+                        errs.push(format!("fhs.launcherInits {} is in storeClosure", script));
                     }
                 }
             }

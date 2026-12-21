@@ -719,7 +719,7 @@ mod tests {
         match abi_version() {
             Ok(a) if a >= MIN_ABI => {}
             other => {
-                eprintln!("skipping: Landlock ABI {:?}", other);
+                crate::test_skip(&format!("Landlock ABI {:?}", other));
                 return;
             }
         }

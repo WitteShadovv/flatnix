@@ -207,6 +207,47 @@ def alice_run(cmd: str, err_file: str) -> str:
     return out
 
 
+# Time limit of one bounded launch (alice_launch), in seconds: far above a
+# launch on a busy CI runner (a few seconds), far below the test's global
+# timeout.
+LAUNCH_TIMEOUT = 120
+
+
+def alice_launch(cmd: str, tag: str, timeout: int = LAUNCH_TIMEOUT) -> tuple[int, str, str]:
+    """Run `cmd` as alice with a time limit; return (status, stdout, stderr).
+
+    stdout and stderr go to /tmp/<tag>.out and /tmp/<tag>.err, stdin is
+    /dev/null. A launch that hangs (a compositor or bus that never answers,
+    a lock that is never released) fails after `timeout` s with the state
+    and kernel stack of each of its processes, instead of blocking the test
+    until its global timeout: the driver's own command timeout cannot end
+    it (bounded.py)."""
+    out_f, err_f, rep_f = f"/tmp/{tag}.out", f"/tmp/{tag}.err", f"/tmp/{tag}.bounded"
+    inner = f"{{ {cmd}\n}} >{out_f} 2>{err_f}"
+    # no output of an earlier run with the same tag may pass for this one's
+    machine.execute(f"rm -f {out_f} {err_f} {rep_f}")
+    status, _ = machine.execute(f"{CFG['bounded']} {timeout} {rep_f} -- {as_alice(inner)}")
+    out = machine.execute(f"cat {out_f}")[1]
+    err = machine.execute(f"cat {err_f}")[1]
+    report = machine.execute(f"cat {rep_f}")[1] if status == 124 else ""
+    if "bounded: timed out" in report:
+        raise AssertionError(
+            f"`{cmd}` did not finish within {timeout} s and was killed\n"
+            f"stdout:\n{out[-2000:]}\nstderr:\n{err[-4000:]}\n{report[-8000:]}"
+        )
+    return status, out, err
+
+
+def alice_launch_ok(cmd: str, tag: str, timeout: int = LAUNCH_TIMEOUT) -> tuple[str, str]:
+    """alice_launch that must succeed; return (stdout, stderr)."""
+    status, out, err = alice_launch(cmd, tag, timeout)
+    if status != 0:
+        raise AssertionError(
+            f"`{cmd}` exited {status}\nstdout:\n{out[-4000:]}\nstderr:\n{err[-4000:]}"
+        )
+    return out, err
+
+
 def read_json(path: str) -> Any:
     return json.loads(sh(f"cat {shlex.quote(path)}"))
 
@@ -511,12 +552,21 @@ def check_bwrap_argv(
     the profile's `fhs` section. In FHS mode (architecture.md 6.14) the root's
     top-level entries are bound read-only at /usr, /lib*, ... and each
     fhs.glibcEtc directory gets a read-only tmpfs with the two ld.so links:
-    the only mounts onto store subpaths. `io_uring`: the profile's
+    the only mounts onto store subpaths; each fhs.launcherInits path (a
+    bubblewrap script outside the closure) is a link to its launcher's init
+    (in the closure). `io_uring`: the profile's
     options.ioUring."""
     rootfs = (fhs or {}).get("rootfs")
     glibc_etc = set((fhs or {}).get("glibcEtc") or []) if rootfs else set()
     fhs_links = {f"{g}/ld.so.conf": "/etc/ld.so.conf" for g in glibc_etc} | {
         f"{g}/ld.so.cache": "/etc/ld.so.cache" for g in glibc_etc
+    }
+    # fhs.launcherInits: the path of a bubblewrap script of the package
+    # (outside the closure) as a link to its launcher's init (in it)
+    launcher_links = {
+        script: init
+        for script, init in ((fhs or {}).get("launcherInits") or {}).items()
+        if rootfs and store_root(script) not in allowed and store_root(init) in allowed
     }
     granted = {f"devices:{d}" for d in context.get("devices", [])} | {
         f"sockets:{x}" for x in context.get("sockets", [])
@@ -720,7 +770,11 @@ def check_bwrap_argv(
             check(
                 dst != "/.flatpak-info"
                 and not under(dst, "/run/flatpak/.flatpak")
-                and (not under(dst, "/nix") or fhs_links.get(dst) == target),
+                and (
+                    not under(dst, "/nix")
+                    or fhs_links.get(dst) == target
+                    or launcher_links.get(dst) == target
+                ),
                 f"--symlink {target} {dst}",
             )
             check(
@@ -1150,6 +1204,9 @@ def check_common_sandbox(
         f"profile roots visible in /nix/store (their farms list every installed package): {shown}",
     )
     allowed = {p.split("/")[3] for p in allowed_roots}
+    # FHS mode: the paths of the package's bubblewrap scripts are links to
+    # their launchers' inits (fhs.launcherInits), never the scripts
+    allowed |= {k.split("/")[3] for k in (profile.get("fhs") or {}).get("launcherInits") or {}}
     extra_paths = sorted(set(store) - allowed)
     check(
         not extra_paths,

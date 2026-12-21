@@ -431,18 +431,34 @@ without changing anything. The section is then renamed for the release.
 Users set flatnix's options in configurations they update without reading
 every changelog, so an option is never renamed or removed in one step:
 
-- **A renamed option** keeps working for at least one release. Its old
+- **The deprecation window** is counted from the release that first
+  warns. While flatnix's version is 0.x, it is at least one minor release
+  and at least one month, whichever is longer. From 1.0 on, it is at
+  least two minor releases and at least three months, whichever is
+  longer, and a major release in which the option still works counts as
+  one of the two
+  ([docs/releasing.md 5.1](docs/releasing.md#51-the-deprecation-window)).
+- **A renamed option** keeps working for its deprecation window. Its old
   name is an alias that warns and passes the value on to the new option
   (`lib.mkRenamedOptionModule`).
-- **An option whose feature is gone** is still accepted for at least one
-  release: setting it has no effect and warns, with a message that says
-  what to use instead.
-- **After that release**, either kind may become an error that names the
-  replacement (`lib.mkRemovedOptionModule`), and the release after that
-  may drop it.
+- **An option whose feature is gone** is still accepted for its
+  deprecation window: setting it has no effect and warns, with a message
+  that says what to use instead.
+- **After the window**, either kind may become an error that names the
+  replacement (`lib.mkRemovedOptionModule`), in a minor release while the
+  version is 0.x and in a major release from 1.0 on (versions:
+  [docs/releasing.md 1.1](docs/releasing.md#11-version-numbers)), and a
+  later minor release may drop its `removed` entry.
 - A changed default is not a rename: it needs a changelog entry under
-  `Changed`, and, if it widens a sandbox, an entry in
-  [`docs/security-tradeoffs.md`](docs/security-tradeoffs.md).
+  `Changed`, a minor release while the version is 0.x, and from 1.0 on a
+  major release if it narrows or widens a sandbox (except an urgent
+  security fix that narrows one, and Flathub database refreshes:
+  [docs/releasing.md 1.1](docs/releasing.md#11-version-numbers)), and, if
+  it widens one, an entry in
+  [`docs/security-tradeoffs.md`](docs/security-tradeoffs.md). An opt-in
+  feature becomes a default only as
+  [docs/releasing.md 5.2](docs/releasing.md#52-promoting-an-opt-in-feature-to-a-default)
+  describes.
 
 Every such option has an entry in
 [`modules/deprecated-options.json`](modules/deprecated-options.json), which
@@ -464,7 +480,9 @@ both modules read through
 ```
 
 - `since` is `"unreleased"` until the release that ships the change; the
-  release sets it to its version ([docs/releasing.md](docs/releasing.md)).
+  release sets it to its version, such as `"0.2.0"`
+  ([docs/releasing.md](docs/releasing.md)). The window is counted from it,
+  and the check refuses any other value.
 - `testValue` is a value of the option's type. The check
   `eval-deprecated-options` sets the old option to it in NixOS and in Home
   Manager, and fails unless a renamed option warns and passes the value
@@ -498,6 +516,22 @@ documentation to the new name.
   argv of the shim and of Spawn) should keep `just fuzz` quiet. A bug that
   fuzzing finds gets a unit test next to the code that fixes it
   ([`launcher/fuzz/README.md`](launcher/fuzz/README.md)).
+- A test that cannot run where it is run (no user namespaces, no Nix
+  store path, no seccomp filters) says so with a line
+  `SKIPPED <test>: <reason>` (`test_skip` in `launcher/src/lib.rs`,
+  `skip` in `launcher/tests/common/mod.rs`), which a plain `cargo test`
+  shows too, and passes. The launcher's dry-run launch tests need the
+  flake's seccomp filters in `FLATNIX_TEST_SECCOMP_FILTERS`; `just
+  unit-launcher` and the flake's build set it. Under CI (`CI` set) or with
+  `FLATNIX_TEST_REQUIRE_SECCOMP_FILTERS` set (to anything but empty, `0`
+  or `false`), and in the flake's launcher build, a missing variable fails
+  those tests instead of skipping them. `just hygiene` flags a `#[test]`
+  that returns early without such a line, and any `eprintln!` in a test,
+  which libtest hides (`scripts/check-test-skips.py`); a return that is no
+  skip says why with `// skip-ok: <reason>`.
+- Code that exists in both the launcher and the Python builder is tested
+  against one shared fixture under `tests/fixtures/` that both test suites
+  read (`flatpak-vectors.json`, `size-format.json`).
 - The differential probe ([`tests/probe/README.md`](tests/probe/README.md))
   compares a flatnix sandbox with real Flatpak. Its reference captures are
   scrubbed of personal and host-specific data; check a recapture's diff

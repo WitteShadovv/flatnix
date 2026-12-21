@@ -1,2 +1,0 @@
-- `flatnix-run --ephemeral <appId>` and `apps.<name>.ephemeral`: the app starts with a fresh, memory-backed `~/.var/app/<appId>` that is deleted when it exits. Off by default; documents opened through the portal and filesystem grants stay real (docs/configuration.md, "Ephemeral runs"; security-tradeoffs.md 4.12).
-- `apps.<name>.limits` (`memoryMax`, `cpuQuota`, `ioWeight`, `tasksMax`): resource limits of the app's systemd scope and of each of its Spawn sub-sandboxes. No limits by default (docs/configuration.md, "Resource limits").

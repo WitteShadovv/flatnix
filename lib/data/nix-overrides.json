@@ -1,1 +1,7 @@
-{}
+{
+  "io.github.CyberTimon.RapidRAW": [
+    "--nofilesystem=/var/lib/colord/icc",
+    "--nofilesystem=xdg-data/icc",
+    "--system-no-talk-name=org.freedesktop.ColorManager"
+  ]
+}

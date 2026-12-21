@@ -1753,9 +1753,19 @@ package's script.
   only. The profile's `fhs`
   object gains `rootfs`, `init`, `ldSoConf` (nixpkgs' `container-init` list,
   with the host's multiarch triplet, for example `aarch64-linux-gnu`, where
-  `container-init` always writes `x86_64-linux-gnu`), `glibcEtc` and
-  `multiArch`. `glibcEtc` is found from the files, not from store names:
-  the `PT_INTERP` (dynamic loader) of every ELF file in the root's
+  `container-init` always writes `x86_64-linux-gnu`), `glibcEtc`,
+  `launcherInits` and `multiArch`. `launcherInits` maps the path of each
+  bubblewrap script of the package to the init script its launcher runs
+  instead. A package can reach a launcher by its path rather than through
+  its own `bin/` entry: `wrapProgram` (makeWrapper or makeBinaryWrapper)
+  around a launcher moves the launcher's link to `bin/.<name>-wrapped`
+  and puts a wrapper that execs that path at `bin/<name>`, as
+  `appimageTools` packages that set or unset variables do. The wrapper is
+  the package's own program and runs as it is, with its variables; the
+  launcher links each path in `launcherInits` to its init (§6.14), so the
+  wrapper's exec reaches the init instead of a missing file. `glibcEtc` is
+  found from the files, not from store names: the `PT_INTERP` (dynamic
+  loader) of every ELF file in the root's
   `ldSoConf` directories (glibc's `libc.so.6` names its own `ld.so`, 64- and
   32-bit) gives the loader's store path, whose `etc/` that loader reads
   `ld.so.cache` from (nixpkgs' glibc); each such path in the closure with a
@@ -2998,11 +3008,18 @@ binds and instead of the `/bin/sh` and `/usr/bin/env` symlinks:
 | `--tmpfs <glibc>/etc`, `ld.so.conf`/`ld.so.cache` links, `--ro-bind <glibc>/etc/rpc`, `--remount-ro <glibc>/etc` (64- and 32-bit glibc) | the same for each `fhs.glibcEtc` entry (must be `<closure path>/etc`), also in a Spawn relaunch with a caller-supplied `/usr` (docs/spawn.md §5.3), where the links lead to that container's `/etc`. Links, never copies: the glibc reads whatever `/etc/ld.so.cache` the running container has. The only mounts onto store subpaths: read-only, nothing from the host; the VM invariant checker allows exactly these |
 | the package's `extraBwrapArgs` (any, e.g. a zone database bind onto `/usr/share/zoneinfo`) | never applied (§5.10). Step B binds the host zone database at `/etc/zoneinfo` (the root's `/etc/profile` sets `TZDIR=/etc/zoneinfo`) and links `/etc/localtime` → `zoneinfo/<TZ>`; `/etc` is read-only, and nothing is mounted onto the root's `/usr`, so a program that reads the host database from `/usr/share/zoneinfo` needs `apps.<name>.extraBinds` |
 | `--tmpfs /tmp` (privateTmp), `--chdir`, `--die-with-parent`, `--unshare-*` | flatnix's per-app `/tmp`, namespaces and cwd rules |
+| the bubblewrap script itself, at its store path | not in the closure; `--symlink <init> <script>` for each `fhs.launcherInits` entry, so a program that execs a launcher by its path (a `wrapProgram` wrapper's `bin/.<name>-wrapped`) runs the launcher's init. The link target is already in the closure, the link path is refused if it lies in the closure, and nothing else is exposed; the sandbox's `/nix/store` lists the script's name (the package's own) as that link |
 | X11 socket guessing | flatnix's X11 handling (§6.9) |
 
-`fhs.rootfs`, `fhs.init` and every `fhs.glibcEtc` root must be in the
-store closure, or the launch is refused. `PATH`, `XDG_DATA_DIRS` and the
-other search paths are extended by the root's `/etc/profile` (sourced by
+`fhs.rootfs`, `fhs.init`, every `fhs.glibcEtc` root and every
+`fhs.launcherInits` value must be in the store closure, and no
+`fhs.launcherInits` key may be, or the launch is refused. A Spawn relaunch
+with a caller-supplied `/usr` (docs/spawn.md §5.3) gets the `glibcEtc`
+links but not the `launcherInits` links: that sandbox runs the caller's
+runtime (a game under pressure-vessel), not the package's launchers, and
+an init there would run against the wrong root. A program in it that execs
+a launcher by its path fails with status 127. `PATH`, `XDG_DATA_DIRS` and
+the other search paths are extended by the root's `/etc/profile` (sourced by
 the launcher's `/init`) on top of flatnix's values (§6.6). Read-only root, `$HOME`
 handling, the instance, proxy, Wayland, X11 and seccomp are unchanged.
 Steam's root sources nixpkgs' own `/etc/profile` addition `ln -sf

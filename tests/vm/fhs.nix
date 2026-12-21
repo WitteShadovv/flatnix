@@ -16,6 +16,11 @@
 #   * flatnix-vmtest-fhs-two: two launchers (bubblewrap scripts) that share
 #     one FHS root but have different runScripts; its desktop entry names
 #     the first by its absolute path ($out/bin/<name>);
+#   * flatnix-vmtest-fhs-wrapprog and flatnix-vmtest-fhs-wrapbin: a
+#     buildFHSEnv whose launcher is wrapped again with wrapProgram (the
+#     shell wrapper of makeWrapper, as appimageTools packages that set or
+#     unset variables do) or makeBinaryWrapper: bin/<name> execs
+#     bin/.<name>-wrapped, a link to the bubblewrap script;
 #   * steam-run (nixpkgs' steam-run-free, the FHS root of Steam without
 #     Steam), forced with extraPackagesToWrap since it has no desktop entry.
 #
@@ -32,7 +37,9 @@
 # and the launcher names the multiarch grant and keeps its log of that start;
 # steam-run runs the 32-bit program from the app's data directory; each of
 # the two launchers runs its own runScript inside the sandbox, also when the
-# desktop entry names it by its absolute path.
+# desktop entry names it by its absolute path; a wrapper (shell or binary)
+# around a launcher reaches that launcher's init through the path of the
+# bubblewrap script, with the wrapper's variables set.
 #
 # Not covered (needs the network or real hardware): Steam itself (its
 # bootstrapper downloads the client), see tests/vm/README.md.
@@ -117,6 +124,28 @@ let
     printf '[Desktop Entry]\nType=Application\nName=two\nExec=%s %%F\n' \
       "$out/bin/flatnix-vmtest-fhs-two-a" > $out/share/applications/flatnix-vmtest-fhs-two.desktop
   '';
+
+  # wrapProgram over the launcher: bin/<name> (the wrapper) execs
+  # bin/.<name>-wrapped, the link to the bubblewrap script
+  mkWrapped =
+    name: wrapper:
+    pkgs.buildFHSEnv {
+      inherit name;
+      targetPkgs = _: [ fhsApp ];
+      runScript = pkgs.writeShellScript "${name}-run" ''
+        echo "runscript=${name} wrapped=''${FLATNIX_VMTEST_WRAPPED-unset}"
+        exec "$@"
+      '';
+      nativeBuildInputs = [ wrapper ];
+      extraInstallCommands = ''
+        wrapProgram $out/bin/${name} --set FLATNIX_VMTEST_WRAPPED yes
+        mkdir -p $out/share/applications
+        printf '[Desktop Entry]\nType=Application\nName=${name}\nExec=${name} %%F\n' \
+          > $out/share/applications/${name}.desktop
+      '';
+    };
+  wrapProg = mkWrapped "flatnix-vmtest-fhs-wrapprog" pkgs.makeWrapper;
+  wrapBin = mkWrapped "flatnix-vmtest-fhs-wrapbin" pkgs.makeBinaryWrapper;
 in
 {
   name = "flatnix-fhs-env";
@@ -139,6 +168,8 @@ in
         fhsEnv
         noMultiEnv
         twoEnv
+        wrapProg
+        wrapBin
       ];
     };
 
@@ -160,6 +191,10 @@ in
       NOMULTI = "/run/current-system/sw/bin/flatnix-vmtest-fhs-nomulti"
       SRUN = "/run/current-system/sw/bin/steam-run"
       TWO = "/run/current-system/sw/bin/flatnix-vmtest-fhs-two-"
+      WRAPPED = {
+          "wrapprog": ("/run/current-system/sw/bin/flatnix-vmtest-fhs-wrapprog", "${wrapProg}"),
+          "wrapbin": ("/run/current-system/sw/bin/flatnix-vmtest-fhs-wrapbin", "${wrapBin}"),
+      }
       HELLO32 = "${hello32}/bin/flatnix-vmtest-hello32"
       SIGSYS = 31
 
@@ -403,6 +438,40 @@ in
               check(out.splitlines()[:1] == ["runscript=a"], f"desktop Exec ran: {out}")
               out = alice_run(f"{trun} --profile {tprof_path}", "/tmp/fhs-two-default.err")
               check(out.splitlines()[:1] == ["runscript=a"], f"default command ran: {out}")
+
+          with subtest("a wrapper around a launcher reaches the launcher's init"):
+              # bin/<name> is the package's makeWrapper (shell) or
+              # makeBinaryWrapper (ELF) program; it execs
+              # bin/.<name>-wrapped, a link to the bubblewrap script, which is
+              # not in the sandbox: the profile maps that script's path to the
+              # launcher's init (fhs.launcherInits) and the launcher links it
+              for kind, (bin_path, pkg) in WRAPPED.items():
+                  # first the start itself (status 127 when the link is missing)
+                  st, out = machine.execute(as_alice(
+                      f"{bin_path} sh -c 'echo in-sandbox; grep -E \"^(Seccomp|NoNewPrivs):\" /proc/self/status;"
+                      f" test -x /usr/bin/flatnix-vmtest-fhsapp-check && echo fhs-root' 2>/tmp/fhs-{kind}.err"
+                  ))
+                  machine.log(f"{kind}: exit {st}\n{out}\n{sh(f'cat /tmp/fhs-{kind}.err')}")
+                  lines = out.splitlines()
+                  check(
+                      st == 0 and lines[:2] == [f"runscript=flatnix-vmtest-fhs-{kind} wrapped=yes", "in-sandbox"],
+                      f"{kind}: exit {st}: {out}\n{sh(f'cat /tmp/fhs-{kind}.err')}",
+                  )
+                  check("Seccomp:\t2" in out and "NoNewPrivs:\t1" in out and "fhs-root" in out, f"{kind}: {out}")
+                  wrun, wprof_path, orig = wrapper_script(bin_path)
+                  wprof = read_json(wprof_path)
+                  check(orig == f"{pkg}/bin/flatnix-vmtest-fhs-{kind}", f"{kind}: runs {orig}")
+                  closure = sh(f"cat {wprof['storeClosure']}").split()
+                  inits = wprof["fhs"].get("launcherInits", {})
+                  machine.log(f"{kind}: launcherInits {json.dumps(inits, indent=1)}")
+                  script = sh(f"readlink -f {pkg}/bin/.flatnix-vmtest-fhs-{kind}-wrapped").strip()
+                  check(script.endswith("-bwrap") and store_root(script) not in closure, f"{kind}: {script}")
+                  check(list(inits) == [script], f"{kind}: launcherInits {inits}")
+                  launcher_init(inits[script], wprof["fhs"], closure)
+                  check(inits[script] in wprof["command"]["binaries"].values(), f"{kind}: binaries")
+                  sh(f"{wrun} --check-profile {wprof_path}")
+                  ops = dry_run(wrun, wprof_path, wprof)
+                  check(("--symlink", [inits[script], script]) in ops, f"{kind}: no link at {script}")
 
           with subtest("steam-run (nixpkgs) runs a 32-bit program from the app's data"):
               srun, sprof_path, sprof = fhs_profile(SRUN)

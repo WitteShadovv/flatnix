@@ -35,7 +35,7 @@ The comparison with Flatpak alone, feature by feature, is in
 | NixOS `programs.*` modules | packages those modules add to `environment.systemPackages` are wrapped | none; use the wrapped package yourself | none; use the wrapped package yourself | none | `wrappedBinaries` | `services.flatpak` |
 | CLI and TUI tools | opt-in, `security.flatnix.cli.<name>` | yes | yes (devshell preset) | yes | yes | Flatpak apps only |
 | Licence | GPL-3.0-or-later | EUPL-1.2 | GPL-3.0 | GPL-3.0 | GPL-2.0 | LGPL-2.1-or-later (nix-flatpak: Apache-2.0) |
-| Maturity | v1, one author, no release tag, no outside security review | since 2022 | since 2024, semantic-version releases | since 2025 | first release 2014 | years of field use |
+| Maturity | 0.1, young, one author, first release 0.1.0, no outside security review | since 2022 | since 2024, semantic-version releases | since 2025 | first release 2014 | years of field use |
 
 Each row is explained below, with sources.
 
@@ -247,7 +247,8 @@ read the input of every other X11 app on that server.
 
 ### Maintainers, licence, maturity
 
-- **flatnix**: one author, v1, no release tag, no outside security review.
+- **flatnix**: version 0.1, young, one author, first release 0.1.0, no
+  outside security review.
   The VM tests run on x86_64 only; aarch64 is built but has not been run
   on hardware ([Status](../README.md#status); [Summary](flatpak-comparison.md#summary) in the Flatpak comparison).
 - **nixpak**: GitHub organisation `nixpak`, first commit 2022-06, EUPL-1.2

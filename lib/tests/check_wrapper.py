@@ -9,6 +9,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -58,6 +59,37 @@ def store_root(p):
     if not p.startswith("/nix/store/"):
         return None
     return "/nix/store/" + p[len("/nix/store/") :].split("/", 1)[0]
+
+
+# a store path as a program names it (a makeWrapper script's exec target,
+# the string a makeBinaryWrapper ELF carries)
+STORE_PATH_IN = re.compile(rb"/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=/-]*")
+# wrappers are small; larger programs are not scanned
+NAMED_PATHS_SCAN_MAX = 1 << 20
+
+
+def unreachable_named_paths(prog, closure, links):
+    """Store paths `prog` names whose target is not in the sandbox: the
+    realpath is outside `closure` and is not one of the paths the launcher
+    links (fhs.launcherInits). A wrapper whose exec target is such a path
+    fails with status 127 (`bin/.<name>-wrapped` of a wrapped FHS
+    launcher)."""
+    try:
+        if os.path.getsize(prog) > NAMED_PATHS_SCAN_MAX:
+            return []
+        with open(prog, "rb") as f:
+            data = f.read()
+    except OSError:
+        return []
+    bad = []
+    for m in sorted(set(STORE_PATH_IN.findall(data))):
+        p = m.decode().rstrip("/")
+        if not os.path.lexists(p):
+            continue
+        real = os.path.realpath(p)
+        if real not in links and store_root(real) not in closure:
+            bad.append(f"{p} -> {real}")
+    return bad
 
 
 name = CASE["name"]
@@ -182,6 +214,20 @@ else:
         for p in prof["command"]["path"]:
             if store_root(p) not in closure:
                 err(f"path entry {p} not in closure")
+        # every program the sandbox runs reaches what it names
+        links = set((prof["fhs"].get("launcherInits") or {}).keys())
+        for bname, prog in sorted(prof["command"]["binaries"].items()):
+            if store_root(os.path.realpath(prog)) not in closure and prog not in links:
+                err(f"{app_id}: binary {bname} ({prog}) resolves outside the closure")
+            for b in unreachable_named_paths(prog, closure, links):
+                err(f"{app_id}: binary {bname} names {b}, which is not in the sandbox")
+        # the guard above is not a no-op: without the launcherInits links,
+        # a wrapped FHS launcher names a path outside the sandbox
+        if E["groups"][app_id].get("needsLauncherInits") and not any(
+            unreachable_named_paths(prog, closure, set())
+            for prog in prof["command"]["binaries"].values()
+        ):
+            err(f"{app_id}: no binary names a path that only fhs.launcherInits links")
         pkg = prof["match"]["package"]
         for p in pkg["outputs"].values():
             group_owner_roots.add(p)
