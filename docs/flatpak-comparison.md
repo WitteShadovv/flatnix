@@ -109,10 +109,9 @@ It does not protect against:
 - X11 apps reading each other's input and windows;
 - malicious code in nixpkgs itself: flatnix sandboxes what nixpkgs builds,
   it does not review it;
-- apps installed or started imperatively, and the other programs in
+- apps installed or started imperatively, desktop components such as
+  bars, shells and portal backends, and the other programs in
   [What stays unsandboxed](#what-stays-unsandboxed);
-- desktop components that stay unsandboxed, such as bars, shells and
-  portal backends;
 - an app you opt in with `allowUserNamespaces` hiding or forging its app ID
   towards a compositor without the Wayland security context, which may
   read `/.flatpak-info` instead. Under the default
@@ -637,7 +636,8 @@ below has the details.
 ## Known gaps
 
 Gaps that are not a choice, apart from the features above that are not
-implemented:
+implemented (among them dconf defaults, locks and `migrate-path`, which
+need the opt-in `dconf.enable`; see [Not implemented](#not-implemented)):
 
 - Imperative installs (`nix profile install`, `nix-env -i`) cannot be
   seen at evaluation time. Their desktop entries, D-Bus services and

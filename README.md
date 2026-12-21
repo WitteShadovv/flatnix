@@ -33,7 +33,8 @@ with each package
 |---|---|---|---|---|
 | Sandboxes | every GUI package in the package lists, automatically | each package you wrap | each binary you list | Flatpak builds |
 | Permissions from | Flathub's database; strict for unknown apps | your configuration | firejail's profiles | the app's manifest |
-| seccomp | Flatpak's filters, byte-identical | varies | optional | yes |
+| seccomp | Flatpak's filters, byte-identical on x86_64 | varies (nix-bwrapper: ported from Flatpak's) | optional | yes |
+| X11 | the host's X server, withheld by default from apps that declare Wayland | the host's X server, or `xwayland-satellite` (nix-bwrapper, jail.nix) | Xephyr, Xpra, Xvfb or untrusted Xorg | the host's X server |
 | Portal identity | Flatpak's `/.flatpak-info` and instance directory | partial or not found | not found | native |
 | Maturity | 0.1, one author, no outside review | started 2022, 2024, 2025 | since 2014 | years of field use |
 
@@ -120,7 +121,8 @@ release; `aarch64-linux` is built but untested on hardware
 - **Out of scope** ([threat model](docs/flatpak-comparison.md#threat-model)):
   kernel exploits, X11 apps reading each other's input, malicious code in
   nixpkgs itself.
-- **Known gaps** ([list](docs/flatpak-comparison.md#known-gaps)): dconf
+- **Known gaps** ([list](docs/flatpak-comparison.md#known-gaps),
+  [not implemented](docs/flatpak-comparison.md#not-implemented)): dconf
   `migrate-path` needs the opt-in `dconf.enable`; no i386 seccomp filters;
   real PulseAudio, real GPUs and aarch64 hardware are untested.
 

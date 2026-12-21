@@ -433,7 +433,9 @@ foot-1.24.0                              not-wrapped  builtin-exclude
 
 [`media/report-excerpt.txt`](media/report-excerpt.txt) is a longer
 excerpt, from the report of the sample desktop in
-`scripts/bench-desktop.nix` (`just media` regenerates it). On a fresh desktop most `CHECK`
+`scripts/bench-desktop.nix` (`just media` regenerates it). It was taken
+before the report gained the `provenance=` column, so its lines are shorter
+than the ones above. On a fresh desktop most `CHECK`
 lines are Flathub's broad grants or host-escape grants that flatnix
 withheld.
 
