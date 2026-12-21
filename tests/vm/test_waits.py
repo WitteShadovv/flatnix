@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The shell conditions of helpers.py that wait for something to be gone
-(absent, no_process, unit_stopped, unlocked), run by bash on this machine
+(no_match, no_process, unit_stopped, unlocked), run by bash on this machine
 against stand-in commands: python3 -I -B tests/vm/test_waits.py. No VM.
 
 Each condition must hold only on the answer that says "gone", never when
@@ -15,7 +15,7 @@ import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-NAMES = ("absent", "no_process", "unit_stopped", "unlocked")
+NAMES = ("no_match", "no_process", "unit_stopped", "unlocked")
 
 
 def load_helpers(fake_bin: str) -> dict:
@@ -59,8 +59,8 @@ class Waits(unittest.TestCase):
         self.assertEqual(r[0] == 0, r[1] == 0, f"options change the verdict of {cond!r}: {r}")
         return r[0] == 0
 
-    def test_absent(self) -> None:
-        cond = self.h["absent"]("ss -Hltn", ".")
+    def test_no_match(self) -> None:
+        cond = self.h["no_match"]("ss -Hltn", ".")
         self.fake("ss", "", 0)
         self.assertTrue(self.holds(cond), "nothing listed")
         self.fake("ss", "LISTEN 0 5 127.0.0.1:6040", 0)
@@ -68,8 +68,8 @@ class Waits(unittest.TestCase):
         self.fake("ss", "", 1)
         self.assertFalse(self.holds(cond), "ss failed")
 
-    def test_absent_fixed_string(self) -> None:
-        cond = self.h["absent"]("lister", "a.b", fixed=True)
+    def test_no_match_fixed_string(self) -> None:
+        cond = self.h["no_match"]("lister", "a.b", fixed=True)
         self.fake("lister", "axb", 0)
         self.assertTrue(self.holds(cond), "a.b is a fixed string")
         self.fake("lister", "x a.b y", 0)
@@ -77,11 +77,11 @@ class Waits(unittest.TestCase):
         self.fake("lister", "", 3)
         self.assertFalse(self.holds(cond), "the lister failed")
 
-    def test_absent_long_output(self) -> None:
+    def test_no_match_long_output(self) -> None:
         # a match early in a long output: grep stops reading, and a writer
         # in a pipe would die of SIGPIPE (a pipeline status, under
         # pipefail, that `!` would turn into a pass)
-        cond = self.h["absent"]("lister", "here")
+        cond = self.h["no_match"]("lister", "here")
         p = os.path.join(self.bin, "lister")
         with open(p, "w") as f:
             f.write("#!/bin/sh\necho here\nseq 1 200000\n")

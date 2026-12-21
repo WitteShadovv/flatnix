@@ -18,7 +18,7 @@
 # command, so a wait for something to be gone (`ss ... | grep -q .`,
 # `pgrep ...`, `systemctl is-active U`) passes when the command that looks
 # errors. Wait with wait_until_succeeds on the answer that says "gone"
-# instead (helpers.py `absent`, `no_process`, `unit_stopped`, `unlocked`),
+# instead (helpers.py `no_match`, `no_process`, `unit_stopped`, `unlocked`),
 # or say why any failure is the expected result with
 # `wait-fails-ok: <reason>`, as for a sleep.
 #
@@ -120,7 +120,7 @@ def main(argv):
     if rc & 2:
         print(
             "wait_until_fails also ends on an error of the command that looks: wait with "
-            "wait_until_succeeds on the answer that says gone (helpers.py absent, no_process, "
+            "wait_until_succeeds on the answer that says gone (helpers.py no_match, no_process, "
             "unit_stopped, unlocked), or say why any failure is the answer with "
             '`# wait-fails-ok: <reason>` (tests/vm/README.md, "Waits, not sleeps")'
         )

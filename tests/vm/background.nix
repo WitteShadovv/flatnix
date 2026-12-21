@@ -386,11 +386,11 @@ in
                      "org.freedesktop.DBus.Properties.Get org.freedesktop.background.Monitor BackgroundApps")
               machine.wait_until_succeeds(as_alice(f"{mon} | grep -F {APP} | grep -F 'flatnix bg1'"), timeout=60)
               alice(f"flatpak kill {APP}")
-              machine.wait_until_succeeds(as_alice(absent(PS, APP, fixed=True)), timeout=30)
+              machine.wait_until_succeeds(as_alice(no_match(PS, APP, fixed=True)), timeout=30)
               # the portal kills a background app without the permission
               set_bg_permission("no")
               hold("bg2")
-              machine.wait_until_succeeds(as_alice(absent(PS, APP, fixed=True)), timeout=90)
+              machine.wait_until_succeeds(as_alice(no_match(PS, APP, fixed=True)), timeout=90)
               set_bg_permission("yes")
               sh(f"touch {DATA}/release-bg1 {DATA}/release-bg2")
 

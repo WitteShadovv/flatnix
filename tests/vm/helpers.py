@@ -331,7 +331,7 @@ def no_process(pgrep_args: str) -> str:
     return f"rc=0; pgrep {pgrep_args} >/dev/null || rc=$?; test $rc -eq 1"
 
 
-def absent(cmd: str, pattern: str, fixed: bool = False) -> str:
+def no_match(cmd: str, pattern: str, fixed: bool = False) -> str:
     """Shell condition: `cmd` succeeds and no line of its output matches the
     grep pattern `pattern` (a fixed string with `fixed`). A negated `cmd |
     grep -q x` is true on any error of `cmd`; and under the driver's

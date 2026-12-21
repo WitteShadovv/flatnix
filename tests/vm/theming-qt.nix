@@ -322,7 +322,7 @@ in
           machine.copy_from_machine(shot, "")  # noqa: F821
           sh("pkill -f '[q]tthemeapp[.]py' || true")
           machine.wait_until_succeeds(  # noqa: F821
-              as_alice(absent(f"{CFG['swaymsg']} -t get_tree -r", f'"name": "{title}"', fixed=True)), timeout=30
+              as_alice(no_match(f"{CFG['swaymsg']} -t get_tree -r", f'"name": "{title}"', fixed=True)), timeout=30
           )
           a = res["app"]
           machine.log(  # noqa: F821

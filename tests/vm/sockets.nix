@@ -477,7 +477,7 @@ in
               )
               sh(f"pkill -f '[p]aplay --raw --client-name={HOST_PLAYER} ' || true")
               machine.wait_until_succeeds(  # noqa: F821
-                  as_alice(absent(f"{PACTL} list sink-inputs", HOST_PLAYER)), timeout=30
+                  as_alice(no_match(f"{PACTL} list sink-inputs", HOST_PLAYER)), timeout=30
               )
               check(status == 0, f"pulse-db failed to run ({status}):\n{out}")
               v = kv(out)

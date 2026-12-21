@@ -172,7 +172,7 @@ in
                   break
               machine.sleep(2)  # sleep-ok: the retry interval of the Marionette query
           alice(f"systemctl --user stop {unit}")
-          machine.wait_until_succeeds(absent(f"ss -Hltn 'sport = :{PORT}'", "."), timeout=60)
+          machine.wait_until_succeeds(no_match(f"ss -Hltn 'sport = :{PORT}'", "."), timeout=60)
           check(st == 0, f"{unit}: Marionette failed: {out}")
           res = json.loads(out.strip().splitlines()[-1])
           machine.log(f"{unit}: {res}")

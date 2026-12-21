@@ -1687,7 +1687,7 @@ needs instead:
   `machine.wait_until_fails(cmd)` are true on any error of `cmd` or
   `pgrep` (no bus, no IPC socket, a bad pattern). Match the answer that
   says "gone" instead, with the shell conditions of `helpers.py`:
-  `absent(cmd, pattern)` (`cmd` succeeds and prints no matching line),
+  `no_match(cmd, pattern)` (`cmd` succeeds and prints no matching line),
   `no_process(args)`, `unit_stopped(unit)` (inactive or failed) and
   `unlocked(path)`; `tests/vm/test_waits.py` runs each against stand-in
   commands that fail. `just hygiene` flags `wait_until_fails` unless a
