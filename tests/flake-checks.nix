@@ -683,7 +683,7 @@ in
     # default false: no such warning (eval-nixos checks warnings == [ ])
     evalCheck "eval-broad-grants" (builtins.head on);
 
-  # strictness = "narrowed" (docs/security-tradeoffs.md 4.13; the builder
+  # strictness = "narrowed" (docs/security-tradeoffs.md 4.14; the builder
   # side is the Narrowing unit tests): the default adds nothing to a
   # wrapper's spec and rebuilds nothing; the global option, the per-app one
   # and the library's function arguments reach the spec.

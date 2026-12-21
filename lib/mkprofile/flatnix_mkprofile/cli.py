@@ -30,6 +30,7 @@ from .context import (
     x11_policy_conflict,
 )
 from .wrap import (
+    BINARY_SOURCE_TYPES,
     FHS_GLIBC_ETC_MAX,
     FHS_MULTIARCH_LAYER,
     STORE_PATH_RE,
@@ -38,6 +39,7 @@ from .wrap import (
     BuildError,
     Plan,
     nix_attr_name,
+    source_types,
     store_root,
     write_outputs,
     write_profile_only,
@@ -487,6 +489,8 @@ GROUP_KEYS = (
     "broadGrants",
     "narrowing",
     "hostGrants",
+    "provenance",
+    "sourceProvenance",
     "multiarch",
     "eol",
     "userHomeGrants",
@@ -923,7 +927,7 @@ NARROWING_KEPT = {
 
 def narrowing_notes(n):
     """The NOTEs of strictness = "narrowed" (docs/security-tradeoffs.md
-    4.13): each grant it narrowed, with its replacement, and each broad
+    4.14): each grant it narrowed, with its replacement, and each broad
     grant it kept, with the reason."""
     out = []
     for x in (n or {}).get("narrowed") or []:
@@ -942,6 +946,41 @@ def narrowing_notes(n):
             )
         )
     return out
+
+
+def binary_broad_note(g, host_grants):
+    """The NOTE of a group whose package says it repackages binaries
+    (meta.sourceProvenance, provenance = binary) and that keeps a broad
+    Flathub grant or a host grant (docs/security-tradeoffs.md 4.13), or
+    None. The values are the package maintainers' metadata, not verified."""
+    if g.get("provenance") != "binary" or g.get("passthrough"):
+        return None
+    grants = list(dict.fromkeys(list(g.get("broadGrants") or []) + list(host_grants or [])))
+    if not grants:
+        return None
+    # only the binary short names: an older manifest may hold package text
+    src = g.get("sourceProvenance")
+    kinds = list(dict.fromkeys(x for x in source_types(src) or [] if x in BINARY_SOURCE_TYPES))
+    return (
+        "NOTE: binary app ({}) with broad grants: {}; code nixpkgs did not build from"
+        " source runs with this access (meta.sourceProvenance, set by the package's"
+        " maintainers and not verified)".format(" ".join(kinds) or "binary", " ".join(grants))
+    )
+
+
+def group_line(g):
+    """A group's line in report.txt: app ID, match method, base layer and,
+    for a manifest that records it (not an older one), the provenance of
+    its package (source, binary or unknown; security-tradeoffs.md 4.13)."""
+    line = "    {!s:<40} method={!s:<11} source={}".format(g["appId"], g["method"], g["source"])
+    if g.get("provenance"):
+        # one of three words; anything else (an older or hand-made
+        # manifest) is shown as unknown, never as text
+        prov = g["provenance"]
+        line += " provenance={}".format(
+            prov if prov in ("source", "binary", "unknown") else "unknown"
+        )
+    return line
 
 
 def runtime_dir_check(grants):
@@ -1187,6 +1226,9 @@ def _row_lines(r, spawn=None, shim=None):
                 flags.append(host)
             flags += broad_grant_notes(g.get("broadGrants"))
             flags += narrowing_notes(g.get("narrowing"))
+            note = binary_broad_note(g, host_grants)
+            if note:
+                flags.append(note)
             # a host grant the configuration added is a writable home and a
             # runtime-directory grant as well: the CHECK above covers it
             covered = {x.partition(":")[0] for x in host_grants}
@@ -1284,9 +1326,7 @@ def _row_lines(r, spawn=None, shim=None):
                 "CHECK: D-Bus services removed: {}; exclude the package if it is a"
                 " desktop service".format(",".join(g["removedServices"]))
             )
-        out.append(
-            "    {!s:<40} method={!s:<11} source={}".format(g["appId"], g["method"], g["source"])
-        )
+        out.append(group_line(g))
         # one line per flag below its group (report_text wraps long ones)
         out += ["        " + x for x in flags]
     return out
@@ -1468,6 +1508,8 @@ REPORT_LEGEND = (
     "    method=synthesized  no Flathub entry, alias or override matched: the app ID is made up",
     "                        from the package name (own-id: the package's own ID, not on Flathub)",
     "    source=strict       the strict profile: no network, no bus names, no host files",
+    "    provenance=binary   meta.sourceProvenance: the package repackages binaries (source:",
+    "                        built from source; unknown: not set); not verified",
     "    CHECK        worth a decision (grant, exclude or override); NOTE: worth knowing",
 )
 

@@ -22,7 +22,7 @@
 #                info     revisions, database date, flatnix's own packages
 #   appMatrixNarrowed  legacyPackages.<system>.appMatrixNarrowed: the same,
 #              with the apps wrapped under security.flatnix.strictness =
-#              "narrowed" (docs/security-tradeoffs.md 4.13); the driver,
+#              "narrowed" (docs/security-tradeoffs.md 4.14); the driver,
 #              its script and the image are appMatrix's
 {
   pkgs,

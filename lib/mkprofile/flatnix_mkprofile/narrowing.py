@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# strictness = "narrowed" (docs/security-tradeoffs.md 4.13): the curated
+# strictness = "narrowed" (docs/security-tradeoffs.md 4.14): the curated
 # grant rules of lib/data/narrowing.json. A rule is keyed by a broad
 # Flathub filesystem grant, never by an app: it revokes the grant and adds
 # narrow directories in its place when the app shows a generic signal

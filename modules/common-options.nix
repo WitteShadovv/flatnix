@@ -1074,7 +1074,7 @@ let
             Flathub filesystem grants by narrow ones (see the global
             option); `"flathub"` keeps them for this app when the global
             option narrows. The package-name entry wins over the app-ID one.
-            See docs/security-tradeoffs.md 4.13.
+            See docs/security-tradeoffs.md 4.14.
           '';
         };
         allowUserNamespaces = mkOption {
@@ -1140,6 +1140,15 @@ let
             socket and are not withheld. The report marks the app with a
             `CHECK`. See docs/apps.md, "Firefox-based browsers", for the
             evidence, a decision table and how to read the `CHECK`.
+          '';
+        };
+        notifyBlocked = mkOption {
+          type = types.nullOr types.bool;
+          default = null;
+          example = true;
+          description = ''
+            Override `security.flatnix.notifyBlocked` for this app (`null` =
+            the global setting).
           '';
         };
         ephemeral = mkOption {
@@ -1556,7 +1565,7 @@ in
           narrowed grant with `NOTE: narrowed`, and each broad grant it kept
           with `NOTE: not narrowed` and the reason. Per app:
           `apps.<name>.strictness`.
-          See docs/security-tradeoffs.md 4.13.
+          See docs/security-tradeoffs.md 4.14.
         '';
       }
       // dflt [ "strictness" ] "flathub" null
@@ -1928,6 +1937,28 @@ in
         '';
       }
       // dflt [ "runtimeOverrides" ] false null
+    );
+
+    notifyBlocked = mkOption (
+      {
+        type = types.bool;
+        example = true;
+        description = ''
+          Send a desktop notification when the session bus proxy refuses an
+          app a D-Bus name: a call to a name it may not see, or a request to
+          own a name it may not own. The notification names the app and the
+          name and shows the line of Nix configuration that would grant it;
+          flatnix never adds that line for you. Names that run code or inject
+          input on the host (docs/security-tradeoffs.md 4.3) and portal names
+          that the `dynamicLauncher` and `spawn` settings withhold get an
+          explanation instead of a line. Each name is notified once per
+          launch, at most five times per launch and not more often than
+          every five seconds. Off while `FLATNIX_LOG_DBUS` is set. Per app:
+          `apps.<name>.notifyBlocked`. See docs/configuration.md,
+          "Notifications for refused D-Bus names".
+        '';
+      }
+      // dflt [ "notifyBlocked" ] false null
     );
 
     flatpakShim.enable = mkOption (

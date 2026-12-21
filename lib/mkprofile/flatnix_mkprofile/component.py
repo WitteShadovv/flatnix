@@ -136,7 +136,7 @@ PATH_RE = re.compile(
 # libraries also do for buffers, EGL or the clipboard (libva-wayland,
 # libEGL backends, KDE's KGuiAddons) without ever opening a window.
 WAYLAND_WINDOW_MARKER = b"xdg_wm_base"
-# FileChooser portal client support (docs/security-tradeoffs.md 4.13,
+# FileChooser portal client support (docs/security-tradeoffs.md 4.14,
 # strictness = "narrowed"): the D-Bus interface name is in the .rodata of
 # every toolkit or engine that can open files through the portal (GTK 3
 # and 4, Qt's xdgdesktopportal platform theme plugin, Chromium and
@@ -785,7 +785,7 @@ class ExecScanner:
         removes X11, and a toolkit it cannot see is the fail-open case
         (docs/wayland-only.md 2.6); for strictness = "narrowed", finding it
         only removes broad filesystem grants (docs/security-tradeoffs.md
-        4.13)."""
+        4.14)."""
         seen, roots, queued = set(), [], set()
         budget = MAX_SCAN_BYTES
         cut = False

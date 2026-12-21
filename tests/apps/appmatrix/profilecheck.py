@@ -252,7 +252,7 @@ def check_wrapper(
 
 
 def narrowed_replacements(d: dict[str, list[str]], group: dict[str, Any]) -> None:
-    """strictness = "narrowed" (docs/security-tradeoffs.md 4.13): the
+    """strictness = "narrowed" (docs/security-tradeoffs.md 4.14): the
     filesystems that replaced a revoked broad grant lie inside it, so the
     build's own record of them (the group's `narrowing`) moves them from
     `wider` to `narrower`. Other added filesystems stay wider."""

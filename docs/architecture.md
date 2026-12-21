@@ -1120,7 +1120,7 @@ reason.
   of `lib/data/narrowing.json` covers and adds the rule's replacements in
   the grant's mode, when the group's programs carry the FileChooser
   portal's client code; the `apps.*` layers come after it, so a grant
-  they add is never narrowed (security-tradeoffs.md 4.13).
+  they add is never narrowed (security-tradeoffs.md 4.14).
 * **`[Environment]` layout filter.** Applies to layer 1 only; overrides are
   trusted. Drop a variable when its value, or any `:`-separated element of
   it, is an absolute path whose first component is `/app`, `/usr`, `/lib`,

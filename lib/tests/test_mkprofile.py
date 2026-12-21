@@ -2009,6 +2009,39 @@ class EnvAndPaths(unittest.TestCase):
         with self.assertRaises(BuildError):
             P([], "yes").io_uring(g)
 
+    def test_notify_blocked_option(self):
+        # docs/roadmap-v2.md 6.3: off unless the global option or an
+        # apps.<key>.notifyBlocked says so; the last entry that is set wins
+        # (app ID, then package name), null keeps the global value
+        from types import SimpleNamespace
+
+        from flatnix_mkprofile.wrap import BuildError, Plan
+
+        class P(Plan):
+            def __init__(self, entries, default=None):
+                self.entries = entries
+                opts = {} if default is None else {"notifyBlocked": default}
+                self.spec = {"profileDefaults": {"options": opts}}
+
+            def override_entries(self, g):
+                return self.entries
+
+        g = SimpleNamespace(app_id="org.x.A")
+        self.assertFalse(P([]).notify_blocked(g))
+        self.assertTrue(P([], True).notify_blocked(g))
+        self.assertTrue(P([("org.x.A", {"notifyBlocked": True})]).notify_blocked(g))
+        self.assertFalse(P([("org.x.A", {"notifyBlocked": False})], True).notify_blocked(g))
+        self.assertTrue(P([("org.x.A", {"notifyBlocked": None})], True).notify_blocked(g))
+        self.assertFalse(
+            P(
+                [("org.x.A", {"notifyBlocked": True}), ("a", {"notifyBlocked": False})]
+            ).notify_blocked(g)
+        )
+        with self.assertRaises(BuildError):
+            P([("a", {"notifyBlocked": "yes"})]).notify_blocked(g)
+        with self.assertRaises(BuildError):
+            P([], "yes").notify_blocked(g)
+
     def test_ephemeral_and_limits_options(self):
         # docs/configuration.md, "Ephemeral runs" and "Resource limits":
         # opt-in only; limits merge field by field (app ID entry, then
@@ -4573,7 +4606,7 @@ class BroadGrantsCheck(unittest.TestCase):
 
 
 class Narrowing(unittest.TestCase):
-    """strictness = "narrowed" (docs/security-tradeoffs.md 4.13): the
+    """strictness = "narrowed" (docs/security-tradeoffs.md 4.14): the
     curated grant rules of lib/data/narrowing.json replace broad grants of
     the Flathub entry when the app shows the FileChooser portal signal.
     Never a grant the user adds or acknowledges; off by default."""
@@ -4620,7 +4653,7 @@ class Narrowing(unittest.TestCase):
         rules, kept = self.N.load()
         self.assertEqual(sorted(set(rules) | set(kept)), sorted(C.BROAD_FILESYSTEMS))
         self.assertFalse(set(rules) & set(kept))
-        # the rules the documentation describes (docs/security-tradeoffs.md 4.13)
+        # the rules the documentation describes (docs/security-tradeoffs.md 4.14)
         for k in ("home", "host", "host-root"):
             self.assertEqual(rules[k], (("xdg-documents", "xdg-download"), "file-chooser-portal"))
         for k, why in kept.items():
@@ -5143,6 +5176,121 @@ class RuntimeDirGrants(unittest.TestCase):
         self.assertIn(line, "\n".join(_row_lines(r)))
         r["groups"] = [g | {"passthrough": "excluded"}]
         self.assertNotIn("runtime-directory grant", "\n".join(_row_lines(r)))
+
+
+class SourceProvenance(unittest.TestCase):
+    """meta.sourceProvenance in the manifest, the profile and the report
+    (docs/security-tradeoffs.md 4.13): source, binary or unknown, and a
+    NOTE for a binary app that keeps a broad or host grant."""
+
+    def test_mapping(self):
+        from flatnix_mkprofile.wrap import source_provenance
+
+        self.assertEqual(source_provenance(None), "unknown")
+        self.assertEqual(source_provenance([]), "unknown")
+        self.assertEqual(source_provenance(["fromSource"]), "source")
+        for t in ("binaryNativeCode", "binaryBytecode", "binaryFirmware"):
+            self.assertEqual(source_provenance([t]), "binary", t)
+        # partly binary is binary: some code was not built from source
+        self.assertEqual(source_provenance(["fromSource", "binaryNativeCode"]), "binary")
+        # a value that is not a source type is not a claim of "source"
+        self.assertEqual(source_provenance(["fromSource", ""]), "unknown")
+        self.assertEqual(source_provenance(["somethingElse"]), "unknown")
+        self.assertEqual(source_provenance(["fromSource", 1]), "unknown")
+
+    def test_group_of_the_package_only(self):
+        p, g = DisplayPolicyLayer.plan(self)
+        self.assertIsNone(p.group_source_provenance(g))
+        p.pkg["sourceProvenance"] = ["binaryNativeCode"]
+        self.assertEqual(p.group_source_provenance(g), ["binaryNativeCode"])
+        # an app of another member package: its meta is not the package's
+        g.owners = {"/nix/store/0000000000000000000000000000000-other-1.0"}
+        self.assertIsNone(p.group_source_provenance(g))
+
+    def lines(self, **g):
+        from flatnix_mkprofile.cli import _row_lines
+
+        g = {"appId": "org.example.Fake", "method": "metainfo", "source": "flathub"} | g
+        r = {"package": "fake-1.0", "decision": "wrapped", "reason": None, "groups": [g]}
+        return "\n".join(_row_lines(r))
+
+    NOTE = "NOTE: binary app (binaryNativeCode) with broad grants: home;"
+
+    def test_report_column(self):
+        for kind in ("source", "binary", "unknown"):
+            out = self.lines(provenance=kind)
+            self.assertIn("source=flathub provenance=" + kind, out)
+        # a manifest without the field (an older one): no column
+        self.assertNotIn("provenance=", self.lines())
+
+    def test_binary_broad_note(self):
+        binary = {"provenance": "binary", "sourceProvenance": ["binaryNativeCode"]}
+        out = self.lines(broadGrants=["home"], hostGrants=[], **binary)
+        self.assertIn(self.NOTE, out)
+        self.assertIn("not verified", out)
+        # the plain broad-grant NOTE stays
+        self.assertIn("NOTE: write access to your home (home)", out)
+        # a host grant from any layer counts, once
+        out = self.lines(broadGrants=["host"], hostGrants=["host", "host-root:ro"], **binary)
+        self.assertIn("with broad grants: host host-root:ro;", out)
+        # mixed values name the binary ones
+        out = self.lines(
+            broadGrants=["home"],
+            provenance="binary",
+            sourceProvenance=["fromSource", "binaryBytecode"],
+        )
+        self.assertIn("NOTE: binary app (binaryBytecode) with broad grants: home;", out)
+
+    def test_no_note(self):
+        binary = {"provenance": "binary", "sourceProvenance": ["binaryNativeCode"]}
+        # no broad grant
+        self.assertNotIn("binary app", self.lines(broadGrants=[], hostGrants=[], **binary))
+        # built from source, or unknown: no NOTE, whatever it is granted
+        for kind in ("source", "unknown"):
+            out = self.lines(broadGrants=["home"], hostGrants=["host"], provenance=kind)
+            self.assertNotIn("binary app", out)
+        # not sandboxed by flatnix: no sandbox to speak of
+        out = self.lines(broadGrants=["home"], passthrough="excluded", **binary)
+        self.assertNotIn("binary app", out)
+
+    def test_legend(self):
+        from flatnix_mkprofile.cli import REPORT_LEGEND
+
+        self.assertTrue(any("provenance=binary" in x for x in REPORT_LEGEND))
+
+    # Package metadata the package controls: nixpkgs only checks the type of
+    # meta.sourceProvenance with config.checkMeta, so any string can reach
+    # the spec, or an older manifest. Only the lib.sourceTypes short names
+    # are kept; text that is not one never reaches the report (a forged
+    # app line or CHECK, terminal control characters).
+    EVIL = ["binaryNativeCode", "x\n    CHECK: fake", "\x1b[2J\rfromSource", 3]
+
+    def test_spec_values_filtered(self):
+        p, g = DisplayPolicyLayer.plan(self)
+        p.pkg["sourceProvenance"] = list(self.EVIL)
+        self.assertEqual(p.group_source_provenance(g), ["binaryNativeCode", "", "", ""])
+        p.pkg["sourceProvenance"] = ["fromSource", "fromSource\n"]
+        self.assertEqual(p.group_source_provenance(g), ["fromSource", ""])
+        from flatnix_mkprofile.wrap import source_provenance
+
+        self.assertEqual(source_provenance(p.group_source_provenance(g)), "unknown")
+
+    def test_report_never_prints_package_text(self):
+        # an older or hand-made manifest with unfiltered values
+        out = self.lines(
+            broadGrants=["home"],
+            provenance="binary\n    CHECK: grant --filesystem=host",
+            sourceProvenance=self.EVIL,
+        )
+        self.assertNotIn("CHECK: fake", out)
+        self.assertNotIn("CHECK: grant", out)
+        self.assertNotIn("\x1b", out)
+        self.assertNotIn("\r", out)
+        self.assertIn("provenance=unknown", out)
+        out = self.lines(broadGrants=["home"], provenance="binary", sourceProvenance=self.EVIL)
+        self.assertIn(self.NOTE, out)
+        self.assertNotIn("CHECK: fake", out)
+        self.assertNotIn("\x1b", out)
 
 
 class HostGrants(unittest.TestCase):
@@ -9270,7 +9418,7 @@ class ReportText(unittest.TestCase):
 
 class FileChooserPortalDetection(unittest.TestCase):
     """ExecScanner.file_chooser_portal (strictness = "narrowed",
-    docs/security-tradeoffs.md 4.13): the same search as wayland_window,
+    docs/security-tradeoffs.md 4.14): the same search as wayland_window,
     with the FileChooser portal's interface name as the marker."""
 
     setUp = WaylandClientDetection.setUp

@@ -181,7 +181,7 @@ the fields of each entry.
   curated alias). If you review your updates, set
   `broadGrantsCheck = "error"` and narrow or acknowledge each app it
   names, for example `apps.gimp.acknowledgedBroadGrants = [ "host" ];`.
-  To narrow by rule instead of app by app, see 4.13.
+  To narrow by rule instead of app by app, see 4.14.
 - **Evidence.** [Threat model](../flatpak-comparison.md#threat-model);
   [Reading the report](../troubleshooting.md#reading-the-report). Checks:
   `eval-broad-grants` (the warning, revocation, acknowledgement, and the
@@ -796,7 +796,73 @@ the fields of each entry.
   `~/.var/app/<appId>` or in the instance directory after exit, the mode
   refusals). The document portal is not exercised in an ephemeral run.
 
-## 4.13 Narrowed broad grants (`strictness = "narrowed"`)
+## 4.13 Source provenance is the package maintainers' claim
+
+- **What.** The report shows, for every app, `provenance=source`,
+  `binary` or `unknown`, taken from the package's `meta.sourceProvenance`
+  (the `lib.sourceTypes` `fromSource`, `binaryNativeCode`,
+  `binaryBytecode` and `binaryFirmware`). An app whose package lists a
+  binary type and that keeps a broad Flathub grant or a `host` or
+  `host-root` grant gets
+  `NOTE: binary app (<types>) with broad grants: <grants>`. `report.json`
+  has the same as `provenance` and `sourceProvenance` per group; the
+  profile (`match.sourceProvenance`) and the permissions manifest record
+  the package's values when it sets them.
+- **Why.** An app built from a binary that nixpkgs downloads (a vendor's
+  release, a `.deb`, an AppImage, a JAR) runs code that no one built from
+  source in nixpkgs. With a broad grant that code reaches your files.
+  Seeing which apps are in that position helps decide which grants to
+  narrow first.
+- **Risk.** `meta.sourceProvenance` is metadata that package maintainers
+  set by hand. flatnix does not verify it. `source` is a claim, not a
+  proof: a package can be marked `fromSource` and still fetch binaries
+  during its build or bundle prebuilt libraries. Most packages do not set
+  the attribute at all; they show `unknown`, which does not mean "from
+  source" and does not mean "binary". A package that lists several types,
+  one of them binary, shows `binary`. A value that is not a source type
+  makes the result `unknown`. The package controls the attribute, and
+  nixpkgs only checks its type when `config.checkMeta` is set, so the
+  builder keeps only the four `lib.sourceTypes` names and records any
+  other value as an empty string: the package's own text never reaches
+  the report, the profile or `flatnix-permissions-diff`, where it could
+  pose as a report line or a `CHECK`. Only the wrapped package's own `meta` is
+  read: an app of another package inside an aggregate (a `buildEnv`, a
+  `symlinkJoin`) shows `unknown`, because the builder does not see that
+  package's `meta`. The attribute changes nothing in the sandbox; it is
+  report information only.
+- **Default.** On as report information, since it only adds a column and
+  a `NOTE`. There is no build check for binary apps. `unknown` is shown as
+  it is, not hidden. `flatnix-permissions-diff` never counts a change of
+  the field as a widening, and it compares a baseline without the field
+  (written by an older flatnix) as before, so the first update after this
+  does not flag every app; a package that drops the attribute shows as
+  `-> (unset)`.
+- **Who is affected.** Everyone who reads the report: one more column on
+  each app line, and a `NOTE` for binary apps with broad grants.
+- **How to decide.** For an app with the `NOTE`, ask whether it needs the
+  grant. Narrow it with `apps.<name>.permissions`
+  ([Narrowing broad grants](../configuration.md#narrowing-broad-grants));
+  `broadGrantsCheck = "error"` (4.2) makes every unacknowledged broad
+  Flathub grant fail the build, binary or not. Do not read `source` or
+  `unknown` as a reason to trust an app with a broad grant.
+- **Recommended.** Read the `NOTE`s; narrow the grants of binary apps that
+  do not need them.
+- **Evidence.** `lib/mkprofile/flatnix_mkprofile/wrap.py`
+  `source_provenance` and `Plan.group_source_provenance`,
+  `lib/mkprofile/flatnix_mkprofile/cli.py` `binary_broad_note`;
+  `lib/tests/test_mkprofile.py` `SourceProvenance` (the mapping, the
+  column, the `NOTE` and when it is absent); the `lib-tests` check
+  `source-provenance` (a package marked `binaryNativeCode` with Flathub's
+  `host` grant gets the `NOTE`, the profile and the manifest record the
+  values, a `fromSource` package and one without the attribute do not get
+  it); `launcher/src/permdiff.rs`
+  `source_provenance_is_never_a_widening` (an old manifest without the
+  field compares cleanly) and `source_provenance_never_shows_package_text`;
+  the `lib-tests` check `source-provenance` and `SourceProvenance` in
+  `test_mkprofile.py` also feed in values with a newline, an escape
+  character and a bogus `shortName`.
+
+## 4.14 Narrowed broad grants (`strictness = "narrowed"`)
 
 - **What.** `security.flatnix.strictness = "narrowed"`, or
   `apps.<name>.strictness = "narrowed"` for one app, replaces broad

@@ -126,7 +126,7 @@ popular.json (generated) + apps.json (curated)
   contains nothing unfree and no module or library code changes.
 - `legacyPackages.<system>.appMatrixNarrowed` is the same with the apps
   wrapped under `security.flatnix.strictness = "narrowed"`
-  ([security-tradeoffs.md 4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-narrowed-broad-grants-strictness--narrowed)):
+  ([security-tradeoffs.md 4.14](security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed)):
   its `wrap`, `plan` and `info` (with `strictness = "narrowed"`) differ,
   the driver, its script and the image are those of `appMatrix`.
 
@@ -917,7 +917,7 @@ The comparison is in `matrix.md`, the job summary and
   takes hours on a laptop.
 - `scripts/app-matrix --strictness narrowed run --apps <names> ...` runs
   the same apps with the narrowing rules of `strictness = "narrowed"`
-  (security-tradeoffs.md 4.13). Give the report the result of a run
+  (security-tradeoffs.md 4.14). Give the report the result of a run
   without them as `--baseline`, and its regressions are the apps the
   rules break. CI does not run this mode; the matrix's default and its
   expected verdicts are for `flathub`.

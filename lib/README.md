@@ -40,7 +40,7 @@ only python3.
 | `component.py` | desktop-component detection (architecture.md 5.1.1) |
 | `engine.py` | Chromium and Gecko engine detection from signatures in the programs a group runs (docs/spawn.md 6.5) |
 | `exports.py` | export sanitisation with Flatpak's export rules (architecture.md 5.4.1) |
-| `narrowing.py` | `strictness = "narrowed"`: the grant rules of `data/narrowing.json` and their validation (docs/security-tradeoffs.md 4.13) |
+| `narrowing.py` | `strictness = "narrowed"`: the grant rules of `data/narrowing.json` and their validation (docs/security-tradeoffs.md 4.14) |
 | `fhs.py` | FHS mode: which program each launcher of a `buildFHSEnv` package runs (architecture.md 5.10, 6.14) |
 | `wrapcli.py` | the builder of a CLI sandbox wrapper (docs/cli-sandbox.md 6.4) |
 | `cli.py` | the subcommands `wrap`, `wrap-cli`, `classify`, `parse-finish-args`, `check-profile`, `report` and `fhs-launchers` |
@@ -61,7 +61,7 @@ only python3.
   currently empty.
 - `data/narrowing.json`: `{ schemaVersion, signals, rules, kept }`, the
   grant rules of `strictness = "narrowed"`
-  ([security-tradeoffs.md 4.13](../docs/security-tradeoffs/04-identity-permissions-and-data.md#413-narrowed-broad-grants-strictness--narrowed)).
+  ([security-tradeoffs.md 4.14](../docs/security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed)).
   `rules.<grant>` names the replacements and the signal they need,
   `kept.<grant>` why a broad grant has no rule. Keyed by grant, never by
   app. The builder package installs it next to the module, and its build

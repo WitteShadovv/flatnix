@@ -99,13 +99,16 @@ let
     # docs/security-tradeoffs.md 4.2 (in the spec only when not empty,
     # see specEntry)
     acknowledgedBroadGrants = [ ];
-    # docs/security-tradeoffs.md 4.13: null is the global strictness (in
+    # docs/security-tradeoffs.md 4.14: null is the global strictness (in
     # the spec only when set, see specEntry)
     strictness = null;
     # docs/configuration.md, "Ephemeral runs" and "Resource limits": opt-in
     # only, in the spec only when set (see specEntry)
     ephemeral = false;
     limits = { };
+    # null: the global options.notifyBlocked (in the spec only when set,
+    # see specEntry)
+    notifyBlocked = null;
   };
 
   # docs/spawn.md 6.4: what happens to Chromium's own sandbox. Defaults for
@@ -156,11 +159,13 @@ let
     strictness = if b.strictness != null then b.strictness else a.strictness;
     ephemeral = a.ephemeral || b.ephemeral;
     limits = a.limits // b.limits;
+    notifyBlocked = if b.notifyBlocked != null then b.notifyBlocked else a.notifyBlocked;
   };
 
   # An entry as the spec carries it: without an empty
-  # acknowledgedBroadGrants, a null strictness, ephemeral = false or empty
-  # limits, so that the defaults leave every wrapper's spec as it was.
+  # acknowledgedBroadGrants, a null strictness, ephemeral = false, empty
+  # limits or notifyBlocked = null, so that the defaults leave every
+  # wrapper's spec as it was.
   specEntry =
     e:
     builtins.removeAttrs e (
@@ -168,6 +173,7 @@ let
       ++ lib.optional (e.strictness or null == null) "strictness"
       ++ lib.optional (!(e.ephemeral or false)) "ephemeral"
       ++ lib.optional (e.limits or { } == { }) "limits"
+      ++ lib.optional ((e.notifyBlocked or null) == null) "notifyBlocked"
     );
 
   nameOf = p: if builtins.isString p then p else lib.getName p;
@@ -360,6 +366,24 @@ let
   # the result are the original package's (see mkResult).
   builtOutputsOf = p: lib.unique ([ (builtins.head (outputsOf p)) ] ++ outputsToInstallOf p);
 
+  # The short names of meta.sourceProvenance (lib.sourceTypes: fromSource,
+  # binaryNativeCode, binaryBytecode, binaryFirmware), or null when the
+  # package does not set it. Metadata of the package's maintainers, not
+  # verified (docs/security-tradeoffs.md 4.13). The package controls this
+  # text and nixpkgs only checks its type with config.checkMeta, so only
+  # the names of lib.sourceTypes are kept: anything else becomes an empty
+  # string, which the report counts as unknown, and never reaches the
+  # report or the permissions diff as text.
+  sourceProvenanceOf =
+    p:
+    let
+      v = p.meta.sourceProvenance or null;
+      known = builtins.attrNames lib.sourceTypes;
+      raw = t: if builtins.isAttrs t then t.shortName or null else t;
+      name = t: if builtins.elem (raw t) known then raw t else "";
+    in
+    if v == null then null else map name (lib.toList v);
+
   homepageOf =
     p:
     let
@@ -527,6 +551,12 @@ let
         # Icon, Path); the name and the local-only attributes alone are the
         # package's own and vouch for nothing.
         userLauncher = userLauncherOf cfg package;
+      }
+      # meta.sourceProvenance (docs/security-tradeoffs.md 4.13), only when
+      # the package sets it, so that the spec of every other package stays
+      # as it was
+      // lib.optionalAttrs (sourceProvenanceOf package != null) {
+        sourceProvenance = sourceProvenanceOf package;
       };
       # `apps.<pname>` entries of other packages: a launcher-only package
       # takes the identity of the app its entries start, and that app's
@@ -559,7 +589,7 @@ let
     // lib.optionalAttrs ((cfg.broadGrantsCheck or "off") != "off") {
       inherit (cfg) broadGrantsCheck;
     }
-    # docs/security-tradeoffs.md 4.13: likewise only when not the default
+    # docs/security-tradeoffs.md 4.14: likewise only when not the default
     // lib.optionalAttrs ((cfg.strictness or "flathub") != "flathub") {
       inherit (cfg) strictness;
     }
@@ -809,6 +839,7 @@ let
       strictness ? null,
       ephemeral ? false,
       limits ? { },
+      notifyBlocked ? null,
       policy ? "strict",
       desktopComponents ? "unsandboxed",
       force ? false,
@@ -859,6 +890,7 @@ let
           strictness
           ephemeral
           limits
+          notifyBlocked
           ;
         enable = true;
       };
@@ -901,6 +933,7 @@ let
         strictness = args.strictness or null;
         ephemeral = args.ephemeral or false;
         limits = args.limits or { };
+        notifyBlocked = args.notifyBlocked or null;
         enable = true;
       };
       spec = mkSpec cfg {
