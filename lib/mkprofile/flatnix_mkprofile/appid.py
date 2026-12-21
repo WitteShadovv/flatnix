@@ -57,15 +57,38 @@ def escape_bus_name(app_id):
     return None
 
 
-def sanitize_pname(pname):
-    """architecture.md 5.2 step 6b. Never org.flatnix.cli, whose subtree
-    holds the cli sandboxes' IDs."""
+# Components of org.flatnix.* whose subtrees hold IDs flatnix makes for
+# other purposes: the cli sandboxes (org.flatnix.cli.<name>) and the
+# imperative runs of `flatnix run` (org.flatnix.run.<pname>). A
+# synthesized ID is never one of them, so no app can own the bus names of
+# that subtree (the proxy lets an app own `<appId>.*`).
+RESERVED_SYNTH_COMPONENTS = ("cli", "run")
+
+
+def _pname_component(pname):
     s = re.sub(r"[^A-Za-z0-9_-]", "_", pname or "")
     if s == "":
         s = "app"
-    if s[0].isdigit() or s == "cli":
+    if s[0].isdigit():
+        s = "_" + s
+    return s
+
+
+def sanitize_pname(pname):
+    """architecture.md 5.2 step 6b. Never org.flatnix.cli or
+    org.flatnix.run (RESERVED_SYNTH_COMPONENTS)."""
+    s = _pname_component(pname)
+    if s in RESERVED_SYNTH_COMPONENTS:
         s = "_" + s
     return ("org.flatnix." + s)[:255]
+
+
+def imperative_run_id(pname):
+    """The app ID of an imperative run (`flatnix run`, docs/security-tradeoffs
+    5.7) without --app-id: org.flatnix.run.<pname>. Never the ID of an
+    installed package (sanitize_pname gives one component below
+    org.flatnix, never `run`), whatever the package ships."""
+    return ("org.flatnix.run." + _pname_component(pname))[:255]
 
 
 _PROG_SUFFIXES = ("-wrapper", "-wrapped", "-launcher", "-bin", ".sh", ".py", ".wrapper")
@@ -365,7 +388,9 @@ def parse_metainfo(path):
     ('launchable', <desktop id>), ('provides', <id>) for app components."""
     try:
         tree = ET.parse(path)
-    except (ET.ParseError, OSError, UnicodeDecodeError):
+    # LookupError, ValueError: an encoding expat cannot read (unknown,
+    # multi-byte) in the XML declaration
+    except (ET.ParseError, OSError, UnicodeDecodeError, LookupError, ValueError):
         return [], []
     root = tree.getroot()
     comps = [root] if root.tag in ("component", "application") else list(root.findall("component"))

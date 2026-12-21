@@ -322,6 +322,33 @@ replaces the file; a start that works leaves it alone.
 Failures before the sandbox starts (a refused profile, a setup error) are
 not logged this way; their message on stderr names the reason.
 
+### Network control
+
+An app with `apps.<name>.network` ([Network control](configuration.md#network-control))
+does not start when its private network namespace cannot be connected.
+The launcher then exits with 126 and a message that starts with
+`Unable to start app: options.network:`, followed by the step that
+failed:
+
+| Message | Likely cause | What to try |
+|---|---|---|
+| `pasta could not connect the sandbox's network namespace` | pasta printed the reason just above: often `/dev/net/tun` missing or not usable, or no default route on the host | Check `ls -l /dev/net/tun` (it should be `crw-rw-rw-`) and that the host is online |
+| `adding the routing rules failed: Address family not supported` or `Operation not supported` | The kernel lacks policy routing (`CONFIG_IP_MULTIPLE_TABLES`), which both modes need | Use a kernel with it, or keep the app on the host's namespace |
+| `adding the routing rules failed: Operation not permitted` | A security module (for example AppArmor's `restrict_unprivileged_userns`) leaves the sandbox's user namespace without capabilities | Allow unprivileged user namespaces for bubblewrap, or keep the app on the host's namespace |
+| `NS_GET_USERNS ...` or `joining the sandbox's user namespace failed` | A kernel before 4.9, or a security module that forbids joining namespaces | Report it with `FLATNIX_DEBUG=1` output |
+| `bwrap exited before it reported the sandbox's pid` | bubblewrap failed; its own message is above | As for any bubblewrap error |
+
+When the app starts but cannot resolve names, check the host's
+`/etc/resolv.conf`: pasta forwards to its first `nameserver`, and the
+sandbox keeps its `search`, `domain` and `options` lines. When the app has
+no IPv6, the kernel likely has IPv6 but no IPv6 policy routing
+(`CONFIG_IPV6_MULTIPLE_TABLES`); the launcher then connects IPv4 only
+(`FLATNIX_DEBUG=1` shows `Ipv4Only`). When the app cannot reach a service
+on one of the host's own addresses, that is intended: those addresses are
+refused in both modes. When the app
+cannot reach something on your LAN or on the host, that is what the option
+does; set `network = "host"` (or remove it) for that app.
+
 ## Reading the report
 
 The report says what flatnix did with each package: sandboxed or not, the
@@ -625,6 +652,8 @@ flatnix list                                         # the flatnix apps installe
 flatnix info org.gnome.TextEditor                    # ref, package, profile path
 flatnix info org.gnome.TextEditor --show-permissions # as flatpak info --show-permissions prints them
 flatnix info org.gnome.TextEditor --file-access ~/Documents  # hidden, read-only or read-write
+flatnix permissions org.gnome.TextEditor             # each permission and where it comes from
+flatnix permissions org.gnome.TextEditor --nix       # the apps.<name>.permissions lines that change them
 flatnix report                                       # the report of the installed configuration
 flatnix check                                        # unsandboxed copies that come first for you
 flatnix doctor                                       # the host: user namespaces, portals, Landlock, ...

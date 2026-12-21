@@ -76,7 +76,12 @@
     {
       "name": "background",
       "parallel": 2,
-      "tests": ["vm-background", "vm-background-flatpak", "vm-app-matrix"]
+      "tests": [
+        "vm-background",
+        "vm-background-flatpak",
+        "vm-app-matrix",
+        "vm-flatnix-run"
+      ]
     },
     {
       "name": "dbus-landlock-hm",
@@ -84,6 +89,7 @@
       "tests": [
         "vm-landlock",
         "vm-landlock-unavailable",
+        "vm-network",
         "vm-home-manager-nixos",
         "vm-home-manager-standalone",
         "vm-dbus-precedence-broker",

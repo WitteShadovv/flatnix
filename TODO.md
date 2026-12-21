@@ -31,15 +31,18 @@ are ordered by the highest priority they contain.
 
 - [ ] **Independent human security review**: a review of the launcher, the
   wrapper builder and the module guards by someone outside the project.
-  (P1, L)
+  The scope is in
+  [`docs/security-audit-scope.md`](docs/security-audit-scope.md). (P1, L)
 - [ ] **aarch64 VM tests and hardware runs**: today aarch64 is built only.
   This needs a KVM-capable runner or real hardware, and a byte comparison
   of the aarch64 seccomp filters ([README, Status](README.md#status);
   `.github/workflows/ci.yml`). (P1, M)
-- [ ] **Fuzz target for the shim's `gshell.rs`**: the `g_shell_parse_argv`
-  port that decides whether a line is a portal entry's line
-  ([architecture.md §6.15](docs/architecture.md#615-the-flatpak-shim-launchersrcshimrs-modulesflatpak-shimnix)).
-  (P2, S)
+- [ ] **Fuzz targets for the parsers still to come**: the proxy log parser
+  of the audit mode and the GVDB reader of the dconf binds, once they
+  exist; the other parsers have targets, and `gshell.rs` is covered by
+  `gshell_glib`
+  ([roadmap-v2.md §6.15](docs/roadmap-v2.md#615-fuzzing-the-remaining-parsers);
+  [`launcher/fuzz/README.md`](launcher/fuzz/README.md)). (P3, S)
 - [ ] **Real-hardware GPU tests**: Intel, AMD, NVIDIA, Mali and `/dev/kfd`.
   Only Mesa software rendering is tested
   ([`tests/vm/README.md`, Not covered](tests/vm/README.md#not-covered)).
@@ -122,6 +125,12 @@ are ordered by the highest priority they contain.
   `nix run flatnix#wrap -- <installable>` helper. Imperative installs are
   not wrapped today
   ([security-tradeoffs.md 5.5](docs/security-tradeoffs/05-what-stays-unsandboxed.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)).
+  `flatnix run` (`imperativeRun.enable`,
+  [roadmap-v2.md 6.5](docs/roadmap-v2.md#65-sandboxing-imperative-runs-flatnix-run))
+  covers trying a package with an installed configuration's settings. This
+  helper is the other half: it would work without a flatnix configuration
+  (the library's defaults, from the flatnix flake) and could also print a
+  wrapper for `nix profile install`; it can reuse `lib.wrapImperative`.
   (P3, S)
 - [ ] **App identity binding**: a stronger binding than heuristics plus a
   corroborated Flathub match

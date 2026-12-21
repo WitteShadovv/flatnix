@@ -4383,6 +4383,43 @@ let
         touch $out
       '';
 
+    # permissionOrigins (docs/configuration.md, "Where a permission comes
+    # from"), end to end: with it the profile records what each layer set
+    # (match.layerGrants, valid against the schema: check_wrapper.py),
+    # without it the profile has no record, and the effective permissions
+    # are the same either way.
+    permission-origins =
+      let
+        te = pkgs.gnome-text-editor;
+        overrides.gnome-text-editor.permissions = [
+          "--nofilesystem=host"
+          "--filesystem=xdg-documents"
+        ];
+        on = fl.mkWrapFn {
+          inherit overrides;
+          permissionOrigins = true;
+        } te;
+        off = fl.mkWrapFn { inherit overrides; } te;
+        prof = w: "${w}/share/flatnix/org.gnome.TextEditor.profile.json";
+        valid = check "permission-origins" on te {
+          decision = "wrapped";
+          groups."org.gnome.TextEditor".layers = [
+            "flathub:org.gnome.TextEditor"
+            "module:apps.gnome-text-editor"
+          ];
+        };
+      in
+      pkgs.runCommand "flatnix-lib-permission-origins" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        test -e ${valid}
+        jq -e '.match | has("layerGrants") | not' ${prof off}
+        jq -e '[.match.layerGrants[].layer] == ["flathub:org.gnome.TextEditor", "module:apps.gnome-text-editor"]' ${prof on}
+        jq -e '.match.layerGrants[0].permissions.context.filesystems | index("host") != null' ${prof on}
+        jq -e '.match.layerGrants[1].args == ["--nofilesystem=host", "--filesystem=xdg-documents"]' ${prof on}
+        jq -e '.match.layerGrants[1].option == "overrides.gnome-text-editor.permissions"' ${prof on}
+        test "$(jq -S .permissions ${prof on})" = "$(jq -S .permissions ${prof off})"
+        touch $out
+      '';
+
     # meta.sourceProvenance (docs/security-tradeoffs.md 4.13): Flathub's
     # org.gnome.TextEditor has filesystems=host. Marked binaryNativeCode
     # (meta only: the same package build), its report line says

@@ -1191,7 +1191,8 @@ def _row_lines(r, spawn=None, shim=None):
             # security-tradeoffs.md 7.3: detected from the package's files,
             # never passed through on that alone; the package's own name:
             # its apps.<name>.enable = false leaves the whole package alone
-            key = r.get("pname") or g.get("pname") or "<name>"
+            pname = r.get("pname") or g.get("pname")
+            key = nix_attr_name(pname) if pname else "<name>"
             flags.append(
                 "CHECK: starts another tool's bubblewrap sandbox ({}); sandboxed by flatnix,"
                 " where that bubblewrap cannot start: install the plain package, or"
