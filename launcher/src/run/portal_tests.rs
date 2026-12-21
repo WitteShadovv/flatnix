@@ -39,7 +39,7 @@ pub(super) fn short_tmp(tag: &str) -> Option<Tmp> {
             return Some(t);
         }
     }
-    eprintln!("skipped: no temporary directory short enough for unix socket paths");
+    crate::test_skip("no temporary directory short enough for unix socket paths");
     None
 }
 
@@ -328,7 +328,7 @@ fn service_file_precedence() {
     assert_eq!(decide(&[&third, &first]), None);
     // SAFETY: geteuid has no preconditions.
     if unsafe { libc::geteuid() } == 0 {
-        eprintln!("skipped the unreadable-file case: root reads every file");
+        crate::test_skip("the unreadable-file case: root reads every file");
         return;
     }
     let locked = format!("{}/locked.service", third);

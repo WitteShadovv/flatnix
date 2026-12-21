@@ -766,7 +766,7 @@ mod tests {
     fn privileged_table_covers_vm_wayland_must_hide() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/vm/wayland.nix");
         let Ok(nix) = std::fs::read_to_string(path) else {
-            eprintln!("{} not in this source tree; skipped", path);
+            crate::test_skip(&format!("{} is not in this source tree", path));
             return;
         };
         let start = nix.find("MUST_HIDE = {").expect("MUST_HIDE in tests/vm/wayland.nix");

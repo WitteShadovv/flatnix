@@ -10,6 +10,7 @@
 //   cargo test --manifest-path launcher/fuzz/Cargo.toml --features glib
 
 use arbitrary::{Arbitrary, Unstructured};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Every target of fuzz_targets/, and whether it needs feature `glib`.
@@ -125,7 +126,10 @@ fn seeds() {
     let mut n = 0;
     for (target, glib) in TARGETS {
         if *glib && !cfg!(feature = "glib") {
-            eprintln!("{}: needs feature glib, skipped", target);
+            // on the stderr handle itself: libtest captures eprintln! of a
+            // passing test (as launcher/tests/common does)
+            let line = format!("SKIPPED replay of {}: needs feature glib\n", target);
+            let _ = std::io::stderr().write_all(line.as_bytes());
             continue;
         }
         let mut seeds = files(&here().join("seeds").join(target));

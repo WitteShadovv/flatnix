@@ -6,7 +6,8 @@
 # tests only, never the module default).
 # `seccompFilters` (the flake passes its seccomp-filters): a filters
 # directory for the tests that run whole dry-run launches
-# (launcher/tests/run_refusals_cli.rs); without it they are skipped.
+# (launcher/tests/run_refusals_cli.rs); without it they print SKIPPED
+# and pass (CONTRIBUTING.md, "Tests").
 {
   lib,
   rustPlatform,
@@ -17,7 +18,9 @@
 let
   # The unit tests read ../docs/examples/*.profile.json (the normative
   # example profiles) and ../tests/fixtures/flatpak-vectors.json (the
-  # parser vectors shared with the Python builder), and the crate embeds
+  # parser vectors shared with the Python builder) and
+  # ../tests/fixtures/size-format.json (the size formatter's cases, shared
+  # likewise), and the crate embeds
   # ../lib/data/escape-bus-names.json (shared with lib/mkprofile), so the
   # source is the repository root restricted to what the crate needs.
   src = lib.fileset.toSource {
@@ -29,6 +32,7 @@ let
       ./tests
       ../docs/examples
       ../tests/fixtures/flatpak-vectors.json
+      ../tests/fixtures/size-format.json
       ../lib/data/escape-bus-names.json
     ];
   };

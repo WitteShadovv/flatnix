@@ -6,7 +6,8 @@
 #
 # Unit tests for flatnix-mkprofile (stdlib unittest).
 #   python3 -I -B lib/tests/test_mkprofile.py <path to lib/mkprofile> <fixture db dir> \
-#     [<db/flathub-permissions.json> [<lib/data/aliases.json>]]
+#     [<db/flathub-permissions.json> [<lib/data/aliases.json> \
+#     [<launcher/profile.schema.json> [<tests/fixtures/size-format.json>]]]]
 # Permission tests are ports of Flatpak's own internal tests
 # (common/flatpak-context.c, flatpak_permissions_test_*).
 #   Copyright © 2014-2018 Red Hat, Inc
@@ -54,6 +55,16 @@ SCHEMA = (
     else os.path.join(os.path.dirname(__file__), "..", "..", "launcher", "profile.schema.json")
 )
 
+# the size formatter's cases (tests/fixtures/size-format.json), shared with
+# the launcher's size() (launcher/src/run/info.rs)
+SIZE_CASES = (
+    sys.argv.pop(1)
+    if len(sys.argv) > 1
+    else os.path.join(
+        os.path.dirname(__file__), "..", "..", "tests", "fixtures", "size-format.json"
+    )
+)
+
 from flatnix_mkprofile import appid as A  # noqa: E402
 from flatnix_mkprofile import component as D  # noqa: E402
 from flatnix_mkprofile import context as C  # noqa: E402
@@ -62,6 +73,20 @@ from flatnix_mkprofile import exports as X  # noqa: E402
 from flatnix_mkprofile import keyfile as K  # noqa: E402
 from flatnix_mkprofile import wrap as W  # noqa: E402
 from flatnix_mkprofile import wrapcli as WC  # noqa: E402
+
+
+class SizeFormat(unittest.TestCase):
+    def test_shared_cases(self):
+        # the same cases as the launcher's size() (launcher/src/run/info.rs,
+        # size_matches_the_shared_cases): the two must agree
+        from flatnix_mkprofile.cli import _size
+
+        with open(SIZE_CASES) as f:
+            cases = json.load(f)["cases"]
+        self.assertTrue(cases)
+        for n, want in cases:
+            with self.subTest(n=n):
+                self.assertEqual(_size(n), want)
 
 
 class PermissionsFlatpakVectors(unittest.TestCase):

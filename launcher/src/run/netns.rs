@@ -1027,8 +1027,8 @@ mod tests {
         assert!(libc::WIFEXITED(st), "{:#x}", st);
         match libc::WEXITSTATUS(st) {
             0 => {}
-            77 => eprintln!("skipped: no unprivileged user namespaces"),
-            78 => eprintln!("skipped: netlink refused in an unprivileged user namespace"),
+            77 => crate::test_skip("no unprivileged user namespaces"),
+            78 => crate::test_skip("netlink refused in an unprivileged user namespace"),
             c => panic!("child failed at step {}", c),
         }
     }

@@ -498,6 +498,18 @@ documentation to the new name.
   argv of the shim and of Spawn) should keep `just fuzz` quiet. A bug that
   fuzzing finds gets a unit test next to the code that fixes it
   ([`launcher/fuzz/README.md`](launcher/fuzz/README.md)).
+- A test that cannot run where it is run (no user namespaces, no Nix
+  store path, no seccomp filters) says so with a line
+  `SKIPPED <test>: <reason>` (`test_skip` in `launcher/src/lib.rs`,
+  `skip` in `launcher/tests/common/mod.rs`), which a plain `cargo test`
+  shows too, and passes. The launcher's dry-run launch tests need the
+  flake's seccomp filters in `FLATNIX_TEST_SECCOMP_FILTERS`; `just
+  unit-launcher` and the flake's build set it. Under CI (`CI` set) or with
+  `FLATNIX_TEST_REQUIRE_SECCOMP_FILTERS` set, a missing variable fails
+  those tests instead of skipping them.
+- Code that exists in both the launcher and the Python builder is tested
+  against one shared fixture under `tests/fixtures/` that both test suites
+  read (`flatpak-vectors.json`, `size-format.json`).
 - The differential probe ([`tests/probe/README.md`](tests/probe/README.md))
   compares a flatnix sandbox with real Flatpak. Its reference captures are
   scrubbed of personal and host-specific data; check a recapture's diff
