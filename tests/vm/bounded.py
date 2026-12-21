@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Run a command with a time limit, and report what hung before killing it
+(run as root on the VM; helpers.py `alice_launch`).
+
+bounded.py SECONDS REPORT -- ARGV...
+
+Runs ARGV in a new session with stdin from /dev/null and stdout and stderr
+to REPORT, and exits with its status. If ARGV has not exited after SECONDS,
+REPORT gets a line "bounded: timed out after N s" and, for each process of
+the command's tree, its state, kernel wait channel, kernel stack and command
+line; then every one of those processes is killed (SIGKILL, also those that
+left the session, such as a sandbox in a session of its own) and the exit
+status is 124, as with timeout(1).
+
+The test driver's own command timeout cannot end such a hang: it signals
+only its direct child (here runuser, which catches SIGTERM and waits for
+the session), while the command's descendants keep the output pipe open.
+"""
+
+import os
+import signal
+import subprocess
+import sys
+
+TIMED_OUT = 124
+
+
+def _read(path: str) -> str:
+    try:
+        with open(path, "rb") as f:
+            return f.read().decode(errors="replace")
+    except OSError as e:
+        return f"<{e.strerror}>"
+
+
+def children(proc: str = "/proc") -> dict[int, list[int]]:
+    """Parent pid -> child pids, from /proc/<pid>/stat."""
+    kids: dict[int, list[int]] = {}
+    for ent in os.listdir(proc):
+        if not ent.isdigit():
+            continue
+        stat = _read(f"{proc}/{ent}/stat")
+        # "pid (comm) state ppid ...": comm may contain spaces and parentheses
+        # (a process that exited meanwhile has no stat)
+        rest = stat[stat.rfind(")") + 2 :].split()
+        if ")" not in stat or len(rest) < 2 or not rest[1].isdigit():
+            continue
+        kids.setdefault(int(rest[1]), []).append(int(ent))
+    return kids
+
+
+def tree(root: int, proc: str = "/proc") -> list[int]:
+    """`root` and all its descendants, parents first."""
+    kids = children(proc)
+    out, todo = [], [root]
+    while todo:
+        pid = todo.pop(0)
+        out.append(pid)
+        todo.extend(sorted(kids.get(pid, [])))
+    return out
+
+
+def describe(pid: int, proc: str = "/proc") -> str:
+    d = f"{proc}/{pid}"
+    status = {}
+    for line in _read(f"{d}/status").splitlines():
+        k, _, v = line.partition(":")
+        status[k] = v.strip()
+    cmd = _read(f"{d}/cmdline").replace("\0", " ").strip()
+    stack = _read(f"{d}/stack").rstrip()
+    uid = (status.get("Uid") or "?").split()[0]
+    return (
+        f"pid {pid} ppid {status.get('PPid', '?')} uid {uid} state {status.get('State', '?')} "
+        f"wchan {_read(f'{d}/wchan').strip() or '-'}\n"
+        f"  cmdline: {cmd[:500]}\n"
+        "  kernel stack:\n" + "\n".join(f"    {s}" for s in stack.splitlines())
+    )
+
+
+def run(seconds: float, report: str, argv: list[str]) -> int:
+    open(report, "wb").close()
+    # O_APPEND: the command and the report below never overwrite each other
+    with open(report, "ab") as log:
+        p = subprocess.Popen(
+            argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True
+        )
+    try:
+        return p.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        pass
+    pids = tree(p.pid)
+    with open(report, "a") as log:
+        log.write(f"\nbounded: timed out after {seconds:g} s: {' '.join(argv)}\n")
+        log.write("bounded: the command's processes (parents first):\n")
+        for pid in pids:
+            log.write(describe(pid) + "\n")
+    # Every process of the tree, not only the session: a sandbox may have
+    # its own session. A process stuck in the kernel (state D) may outlive
+    # SIGKILL; its pipe is not the caller's, so this returns all the same.
+    for pid in reversed(pids):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        p.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        with open(report, "a") as log:
+            log.write(f"bounded: pid {p.pid} still there 30 s after SIGKILL\n")
+    return TIMED_OUT
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if len(args) < 4 or args[2] != "--":
+        print(__doc__, file=sys.stderr)
+        return 2
+    return run(float(args[0]), args[1], args[3:])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

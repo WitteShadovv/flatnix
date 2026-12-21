@@ -149,6 +149,13 @@ let
     exec ${pkgs.python3}/bin/python3 -I ${./hostcheck.py} "$@"
   '';
 
+  # bounded SECONDS REPORT -- ARGV...: run ARGV with a time limit; on a
+  # timeout, write the state and kernel stacks of its processes to REPORT
+  # and kill them (helpers.py alice_launch).
+  bounded = pkgs.writeShellScript "bounded" ''
+    exec ${pkgs.python3}/bin/python3 -I ${./bounded.py} "$@"
+  '';
+
   # BASH_ENV / ENV target (helpers.py LEAK_ENV): proves on the host that the
   # hook fires, so its absence inside the sandbox means something.
   bashEnv = pkgs.writeText "vmtest-bash-env" ''
@@ -260,6 +267,7 @@ let
       ;
     asAlice = "${asAlice}";
     hostcheck = "${hostcheck}";
+    bounded = "${bounded}";
     gdbus = "${pkgs.glib.bin}/bin/gdbus";
     python = "${pkgs.python3}/bin/python3";
     waylandInfo = "${pkgs.wayland-utils}/bin/wayland-info";

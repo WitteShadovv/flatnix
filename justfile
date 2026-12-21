@@ -234,7 +234,7 @@ flake-eval-all:
     scripts/flake-eval --all
 
 # Unit tests that need neither a VM nor Flatpak.
-unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps unit-bench unit-scripts
+unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps unit-bench unit-vmtools unit-scripts
 
 # The link checker, the changelog fragment tool and the permissions-diff
 # GitHub Action (scripts/tests).
@@ -270,6 +270,10 @@ unit-apps:
 # only on demand; tests/vm/README.md).
 unit-bench:
     python3 -I -B tests/vm/test_benchprobe.py
+
+# The VM tests' time limit for one launch (tests/vm/bounded.py; no VM).
+unit-vmtools:
+    python3 -I -B tests/vm/test_bounded.py
 
 # flatnix-migrate (a fake home and store in a temporary directory).
 unit-migrate:
