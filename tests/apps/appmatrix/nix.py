@@ -134,6 +134,21 @@ class Nix:
             out.update(d.get("derivations", d))
         return {"derivations": out}
 
+    def build_report(
+        self, flake: str, ids: list[str], out_link: str, timeout: float | None
+    ) -> tuple[int, list[str], str, float]:
+        """The report of the image's configuration with only these apps
+        (`reportFor`, tests/apps/vm.nix): (status, out paths, the log's
+        tail, seconds)."""
+        expr = (
+            f'(builtins.getFlake "{flake_url(flake)}").legacyPackages.{SYSTEM}'
+            f".{self.matrix}.reportFor {nix_list(ids)}"
+        )
+        os.makedirs(os.path.dirname(out_link), exist_ok=True)
+        argv = nix("build", "--print-out-paths", "--impure", "--out-link", out_link, "--expr", expr)
+        st, out, err, secs = run(argv, timeout)
+        return st, out.split(), err.strip()[-4000:], secs
+
     def build(
         self,
         installables: list[str],

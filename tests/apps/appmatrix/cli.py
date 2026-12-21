@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""scripts/app-matrix: update | plan | run | report (docs/app-matrix.md 3.2).
+"""scripts/app-matrix: update | plan | run | report | confinement
+(docs/app-matrix.md 3.2).
 
 update   refresh tests/apps/popular.json from Flathub and propose rows for
          new apps in tests/apps/apps.json (reviewed in a pull request)
@@ -10,6 +11,9 @@ run      one shard of a plan (or the apps named) in a VM: realise and wrap
 report   merge the results, compare them with a baseline run and the
          expected verdicts, write results.json, diff.json,
          expected-diff.json, matrix.md and matrix.html
+confinement  build the apps' wrappers and a report with only them, under
+         both strictness settings, and count what their profiles grant
+         (docs/confinement.md); no app is started
 """
 
 import argparse
@@ -24,10 +28,12 @@ import shutil
 import subprocess
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from . import confinement as C
 from . import expected as X
 from . import flathub, gate, mapping, prepare, profilecheck, report, shards
 from . import nix as N
@@ -708,6 +714,131 @@ def cmd_report(a: argparse.Namespace, fetch: Callable[[str], Any] | None) -> int
     return 1 if why else 0
 
 
+# ------------------------------------------------------------- confinement
+
+# a wrapper with its app's closure; an unfree app may build from the
+# vendor's download
+CONFINEMENT_BUILD_TIMEOUT_S = 3600
+
+
+def build_failure(err: str) -> str:
+    """One line for a failed build: the first derivation Nix could not
+    build, by name."""
+    m = re.search(r"Cannot build '/nix/store/[a-z0-9]{32}-([^']+)\.drv'", err)
+    if m:
+        return f"did not build ({m.group(1)})"
+    last = [ln.strip() for ln in err.splitlines() if ln.strip()]
+    return f"did not build: {last[-1][:200] if last else 'no output'}"
+
+
+def confinement_run(
+    a: argparse.Namespace, nx: Any, entries: list[dict[str, Any]], strictness: str, roots: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(info, the run's figures) of one strictness setting: every app's
+    status (sandboxed, not-sandboxed, not-measured), and for a sandboxed
+    one its figures (confinement.app_figures)."""
+    nx.matrix = N.MATRICES[strictness]
+    ids = [e["appId"] for e in entries if e.get("attr") and not e.get("skip")]
+    info, plan = nx.eval_plan(a.flake, ids)
+    apps: list[dict[str, Any]] = []
+    todo: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for e in entries:
+        x = {"appId": e["appId"], "name": e.get("name") or e["appId"], "attr": e.get("attr")}
+        apps.append(x)
+        p = plan.get(e["appId"]) or {}
+        if e.get("skip") or not e.get("attr"):
+            x.update(status="not-measured", reason=f"{e.get('skip')}: {e.get('why') or ''}")
+        elif p.get("error"):
+            x.update(status="not-measured", reason=p["error"])
+        elif not p.get("wrapped"):
+            why = p.get("excludedBecause") or "the wrap function returns it unchanged"
+            x.update(status="not-sandboxed", reason=f"builtin exclude: {why}")
+        else:
+            todo.append((x, p))
+
+    def build(item: tuple[dict[str, Any], dict[str, Any]]) -> None:
+        x, p = item
+        link = os.path.join(roots, strictness, x["appId"])
+        st, paths, err, _ = nx.build(
+            [f"{p['wrapperDrv']}^out"], link, CONFINEMENT_BUILD_TIMEOUT_S, a.max_jobs, True
+        )
+        if st != 0 or not paths:
+            x.update(status="not-measured", reason=build_failure(err))
+            return
+        x["wrapper"] = paths[0]
+        x["pname"] = p.get("pname")
+
+    with ThreadPoolExecutor(max(1, a.parallel)) as ex:
+        list(ex.map(build, todo))
+    built = [x for x, _ in todo if x.get("wrapper")]
+    for x in built:
+        prof = C.wrapper_profile(x["wrapper"], x["appId"])
+        if prof is None:
+            x.update(status="not-sandboxed", reason="the wrapper build passed it through")
+        else:
+            x["profile"] = prof
+    built = [x for x in built if "profile" in x]
+    report_doc: dict[str, Any] = {}
+    if built:
+        link = os.path.join(roots, strictness, "report")
+        st, paths, err, _ = nx.build_report(
+            a.flake, [x["appId"] for x in built], link, CONFINEMENT_BUILD_TIMEOUT_S
+        )
+        if st != 0 or not paths:
+            raise SystemExit(f"app-matrix: the report did not build:\n{err}")
+        report_doc = load_json(os.path.join(paths[0], "report.json"))
+    for x in built:
+        prof = x.pop("profile")
+        row = C.report_row(report_doc, x.pop("pname", None), x["appId"])
+        if row is None or not C.wraps_row(row):
+            x.update(status="not-sandboxed", reason="the report does not list it as sandboxed")
+            continue
+        lines = C.report_lines(row, report_doc.get("spawn"), report_doc.get("flatpakShim"))
+        group = C.report_group(row, x["appId"])
+        x.update(status="sandboxed", figures=C.app_figures(x["appId"], prof, group, lines))
+    for x in apps:
+        x.pop("wrapper", None)
+        x.pop("pname", None)
+    measured = [x["figures"] for x in apps if x["status"] == "sandboxed"]
+    counts = Counter(x["status"] for x in apps)
+    return info, {
+        "strictness": strictness,
+        "counts": {k: counts.get(k, 0) for k in ("sandboxed", "not-sandboxed", "not-measured")},
+        "totals": C.totals(measured),
+        "apps": apps,
+    }
+
+
+def cmd_confinement(a: argparse.Namespace, nx: Any) -> int:
+    entries = select(load_json(a.popular), load_json(a.apps_table), names_of(a.apps) or None)
+    out = os.path.abspath(a.out)
+    roots = os.path.join(out, ".roots")
+    doc: dict[str, Any] = {"schemaVersion": SCHEMA_VERSION, "popular": len(entries), "runs": {}}
+    for strictness in C.STRICTNESS:
+        log(f"confinement: strictness = {strictness}")
+        info, run = confinement_run(a, nx, entries, strictness, roots)
+        doc.update(
+            flatnix=str(info.get("flatnix"))[:12],
+            nixpkgs=str(info.get("nixpkgs"))[:12],
+            flathubDb=str(info.get("flathubDb") or "unknown")[:10],
+        )
+        doc["runs"][strictness] = run
+        log(f"confinement: {strictness}: {run['counts']}")
+    write_json(os.path.join(out, "confinement.json"), doc)
+    if a.json:
+        write_json(a.json, doc)
+    md = C.render(doc)
+    with open(os.path.join(out, "confinement.md"), "w", encoding="utf-8") as f:
+        f.write(md)
+    if a.doc:
+        with open(a.doc, encoding="utf-8") as f:
+            text = f.read()
+        with open(a.doc, "w", encoding="utf-8") as f:
+            f.write(C.update_doc(text, md))
+    log(f"{out}/confinement.json, {out}/confinement.md")
+    return 0
+
+
 # -------------------------------------------------------------------- main
 
 
@@ -791,6 +922,17 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--strict-warn", action="store_true", help="with --expected: PASS to WARN is worse too"
     )
+
+    p = sub.add_parser(
+        "confinement",
+        help="what the apps' profiles grant, under both strictness settings (no VM)",
+    )
+    p.add_argument("--apps", help="Flathub IDs or attributes, comma- or space-separated")
+    p.add_argument("--out", default="confinement-out")
+    p.add_argument("--json", help="also write the figures here")
+    p.add_argument("--doc", help="replace the generated part of this Markdown file")
+    p.add_argument("--parallel", type=int, default=4, help="wrappers built at once")
+    p.add_argument("--max-jobs", type=int, default=None)
     return ap
 
 
@@ -808,4 +950,6 @@ def main(
         return cmd_plan(a, nx)
     if a.cmd == "run":
         return cmd_run(a, nx)
+    if a.cmd == "confinement":
+        return cmd_confinement(a, nx)
     return cmd_report(a, fetch)

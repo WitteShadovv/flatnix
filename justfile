@@ -387,6 +387,14 @@ app-matrix shards="8":
     scripts/app-matrix report --results "$out" --plan "$out/plan.json" --out "$out/report" \
         --fail-on never --summary /dev/null
 
+# How confined the matrix's apps are (docs/confinement.md): builds each
+# app's wrapper under both strictness settings and a report with only those
+# apps, counts what the profiles grant and rewrites the generated part of
+# docs/confinement.md. No app starts and no VM boots, but every app's
+# closure is realised (tens of GiB; a remote builder helps).
+confinement *args:
+    scripts/app-matrix confinement --out confinement-out --doc docs/confinement.md {{ args }}
+
 # Refresh tests/apps/popular.json from Flathub and propose rows for new apps
 # in tests/apps/apps.json (review them before committing).
 app-matrix-update count="100":
