@@ -103,6 +103,9 @@ let
     # only, in the spec only when set (see specEntry)
     ephemeral = false;
     limits = { };
+    # null: the global options.notifyBlocked (in the spec only when set,
+    # see specEntry)
+    notifyBlocked = null;
   };
 
   # docs/spawn.md 6.4: what happens to Chromium's own sandbox. Defaults for
@@ -152,17 +155,20 @@ let
     acknowledgedBroadGrants = lib.unique (a.acknowledgedBroadGrants ++ b.acknowledgedBroadGrants);
     ephemeral = a.ephemeral || b.ephemeral;
     limits = a.limits // b.limits;
+    notifyBlocked = if b.notifyBlocked != null then b.notifyBlocked else a.notifyBlocked;
   };
 
   # An entry as the spec carries it: without an empty
-  # acknowledgedBroadGrants, ephemeral = false or empty limits, so that the
-  # defaults leave every wrapper's spec as it was.
+  # acknowledgedBroadGrants, ephemeral = false, empty limits or
+  # notifyBlocked = null, so that the defaults leave every wrapper's spec as
+  # it was.
   specEntry =
     e:
     builtins.removeAttrs e (
       lib.optional (e.acknowledgedBroadGrants or [ ] == [ ]) "acknowledgedBroadGrants"
       ++ lib.optional (!(e.ephemeral or false)) "ephemeral"
       ++ lib.optional (e.limits or { } == { }) "limits"
+      ++ lib.optional ((e.notifyBlocked or null) == null) "notifyBlocked"
     );
 
   nameOf = p: if builtins.isString p then p else lib.getName p;
@@ -828,6 +834,7 @@ let
       acknowledgedBroadGrants ? [ ],
       ephemeral ? false,
       limits ? { },
+      notifyBlocked ? null,
       policy ? "strict",
       desktopComponents ? "unsandboxed",
       force ? false,
@@ -877,6 +884,7 @@ let
           acknowledgedBroadGrants
           ephemeral
           limits
+          notifyBlocked
           ;
         enable = true;
       };
@@ -963,6 +971,7 @@ let
         acknowledgedBroadGrants = args.acknowledgedBroadGrants or [ ];
         ephemeral = args.ephemeral or false;
         limits = args.limits or { };
+        notifyBlocked = args.notifyBlocked or null;
         enable = true;
       };
       spec = mkSpec cfg {
