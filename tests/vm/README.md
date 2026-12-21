@@ -555,7 +555,7 @@ keeps Kvantum, still without that directory.
 
 File: `dconf.nix`.
 
-`dconf.enable` (security-tradeoffs 4.13). The test app takes the app ID
+`dconf.enable` (security-tradeoffs 4.14). The test app takes the app ID
 `org.gnome.Calculator`, whose Flathub entry has
 `[X-DConf] migrate-path=/org/gnome/calculator/`, and ships two GSettings
 schemas: one at that path and one at the app ID's own path

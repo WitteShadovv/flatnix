@@ -47,13 +47,13 @@ Summary: sandboxed 13 (11 need a look), not sandboxed 24, skipped 79 (no GUI ent
 
 === Need a look ===
 gimp-3.2.8                               wrapped
-    org.gimp.GIMP                            method=metainfo    source=flathub
+    org.gimp.GIMP                            method=metainfo    source=flathub provenance=unknown
         CHECK: host-escape grants not applied: org.gnome.Shell.Screenshot=talk
           org.kde.kwin.Screenshot=talk; grant them with apps.<name>.permissions if intended
         CHECK: not meaningfully sandboxed: host reaches the raw session bus and the compositor,
           PipeWire and PulseAudio sockets in your runtime directory, even read-only; ...
 nixos-help                               wrapped
-    org.flatnix.nixos-help                   method=synthesized source=strict
+    org.flatnix.nixos-help                   method=synthesized source=strict provenance=unknown
         CHECK: unknown app sandboxed with the strict profile (no network, no bus names, no host
           files): grant permissions with apps.nixos-help.permissions or exclude it
 
@@ -455,7 +455,7 @@ Flathub apps in a VM ([latest results](docs/app-matrix-results.md)).
 - dconf defaults, locks and `migrate-path` (`[X-DConf]`) are applied only
   with `dconf.enable = true` (off by default): without it, apps that rely
   on `migrate-path` do not take over their settings
-  ([trade-off 4.13](docs/security-tradeoffs/04-identity-permissions-and-data.md#413-dconf-defaults-locks-and-migrate-path)).
+  ([trade-off 4.14](docs/security-tradeoffs/04-identity-permissions-and-data.md#414-dconf-defaults-locks-and-migrate-path)).
 - Imperative installs (`nix profile install`, `nix-env -i`) cannot be
   seen at evaluation time. Their desktop entries, D-Bus services and
   programs come first and shadow the sandboxed ones; `flatnix check` lists

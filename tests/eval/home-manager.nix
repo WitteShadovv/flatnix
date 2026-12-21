@@ -180,6 +180,10 @@ let
       false
     ]
     [
+      [ "notifyBlocked" ]
+      true
+    ]
+    [
       [ "hostClosureFallback" ]
       "none"
     ]

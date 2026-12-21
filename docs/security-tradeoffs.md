@@ -64,7 +64,8 @@ Each numbered section is a page of its own.
   - [4.10 Apps that Flathub rebased: the package's ID wins](security-tradeoffs/04-identity-permissions-and-data.md#410-apps-that-flathub-rebased-the-packages-id-wins)
   - [4.11 A Flathub ID the package ships: what corroborates it](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)
   - [4.12 Ephemeral runs keep portal documents and grants](security-tradeoffs/04-identity-permissions-and-data.md#412-ephemeral-runs-keep-portal-documents-and-grants)
-  - [4.13 dconf defaults, locks and `migrate-path`](security-tradeoffs/04-identity-permissions-and-data.md#413-dconf-defaults-locks-and-migrate-path)
+  - [4.13 Source provenance is the package maintainers' claim](security-tradeoffs/04-identity-permissions-and-data.md#413-source-provenance-is-the-package-maintainers-claim)
+  - [4.14 dconf defaults, locks and `migrate-path`](security-tradeoffs/04-identity-permissions-and-data.md#414-dconf-defaults-locks-and-migrate-path)
 - [5. What stays unsandboxed](security-tradeoffs/05-what-stays-unsandboxed.md#5-what-stays-unsandboxed)
   - [5.1 Desktop components, detected by package-controlled signals](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals)
   - [5.2 System components](security-tradeoffs/05-what-stays-unsandboxed.md#52-system-components)
@@ -114,8 +115,10 @@ Options are under `security.flatnix`.
 | app ID of an app that Flathub rebased | the ID the package ships | `apps.<name>.appId` | [4.10](security-tradeoffs/04-identity-permissions-and-data.md#410-apps-that-flathub-rebased-the-packages-id-wins) |
 | a Flathub ID the package ships | adopted when a program name or `meta.homepage` agrees | `apps.<name>.appId` | [4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it) |
 | ephemeral data directory | off | `flatnix-run --ephemeral`, `apps.<name>.ephemeral` | [4.12](security-tradeoffs/04-identity-permissions-and-data.md#412-ephemeral-runs-keep-portal-documents-and-grants) |
-| dconf defaults, locks and `migrate-path` | off | `dconf.enable` | [4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-dconf-defaults-locks-and-migrate-path) |
+| source provenance in the report | shown (`source`, `binary`, `unknown`), `NOTE` for binary apps with broad grants; no build check | none (report information) | [4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-source-provenance-is-the-package-maintainers-claim) |
+| dconf defaults, locks and `migrate-path` | off | `dconf.enable` | [4.14](security-tradeoffs/04-identity-permissions-and-data.md#414-dconf-defaults-locks-and-migrate-path) |
 | resource limits of an app's scope | none | `apps.<name>.limits` | [9](security-tradeoffs/09-smaller-trade-offs.md#9-smaller-trade-offs) |
+| notifications for refused D-Bus names | off | `notifyBlocked`, `apps.<name>.notifyBlocked` | [9](security-tradeoffs/09-smaller-trade-offs.md#9-smaller-trade-offs) |
 | desktop components | unsandboxed | `desktopComponents`, `extraPackagesToWrap` | [5.1](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals) |
 | unknown apps | strict profile | `defaultPolicy` | [5.4](security-tradeoffs/05-what-stays-unsandboxed.md#54-built-in-excludes-and-defaultpolicy) |
 | built-in excludes | applied | `useBuiltinExcludes`, `extraPackagesToWrap` | [5.4](security-tradeoffs/05-what-stays-unsandboxed.md#54-built-in-excludes-and-defaultpolicy) |

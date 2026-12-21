@@ -335,6 +335,13 @@ zypak and FHS mode add.
                                        // after the overrides (informational, architecture.md 5.3)
       "hostGrants": ["host"],          // host and host-root grants of any layer, any mode, after the overrides
                                        // (report CHECK: not meaningfully sandboxed; security-tradeoffs.md 6.2)
+      "provenance": "unknown",         // meta.sourceProvenance as the report shows it: source (every value
+                                       // fromSource), binary (any binary type) or unknown (not set, or a group
+                                       // of another member package); report NOTE for a binary app with a
+                                       // broad or host grant (security-tradeoffs.md 4.13)
+      "sourceProvenance": null,        // the package's meta.sourceProvenance short names, e.g.
+                                       // ["binaryNativeCode"]; a value that is not a lib.sourceTypes
+                                       // name is recorded as ""; null: not set
       "multiarch": null,               // multiarch seccomp filter on: {"from": [layers that granted it]}, e.g.
                                        // ["flathub:com.valvesoftware.Steam", "nix-fhs:multiarch"]; no socket-family
                                        // filtering (report CHECK, docs/security-tradeoffs.md 1.3); null: off
@@ -668,7 +675,7 @@ Spawn and Chromium sandboxing are in §6.5.
 | `documentPortal` | bool | `true` | profile option: document portal mount and file forwarding |
 | `a11yBus` | bool | `true` | profile option: proxy the accessibility bus (`false` = Flatpak's `no-a11y-bus`) |
 | `runtimeOverrides` | bool | `false` | profile option, experimental: merge `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch ([roadmap-v2.md section 5](roadmap-v2.md#5-per-user-permission-overrides-flatpak-override-flatseal)) |
-| `dconf.enable` | bool | `false` | profile `options.dconf` (absent when false): the host's dconf defaults and locks at `/etc/glib-2.0/settings` and the one-time `migrate-path` copy ([security-tradeoffs.md 4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-dconf-defaults-locks-and-migrate-path)) |
+| `dconf.enable` | bool | `false` | profile `options.dconf` (absent when false): the host's dconf defaults and locks at `/etc/glib-2.0/settings` and the one-time `migrate-path` copy ([security-tradeoffs.md 4.14](security-tradeoffs/04-identity-permissions-and-data.md#414-dconf-defaults-locks-and-migrate-path)) |
 | `hostTheming` | bool | `true` | profile option: show the host's GTK themes, `~/.themes`, `~/.icons` and toolkit configuration read-only (architecture.md 6.13) |
 | `hardening.readOnlyRoot` | bool | `true` | profile `options.readOnlyRoot` |
 | `hardening.ioUring` | enum `"allow"` `"deny"` | `"allow"` | profile `options.ioUring` (absent for `allow`): `deny` stacks `stacked/no-io-uring.bpf` on Flatpak's filter ([security-tradeoffs.md 1.5](security-tradeoffs/01-kernel-surface.md#15-io_uring-hardeningiouring)); the report says `NOTE` |
@@ -762,8 +769,11 @@ and `=== Not sandboxed ===`. Packages without a GUI entry (`passthrough
 no-gui-entry`) are one count line there; `report.json` lists every package.
 Identical rows are shown once, so the summary counts can be lower than the
 number of entries in `report.json`'s `packages`. Each app of a package is one line (app ID,
-match method, permission source) with its `CHECK` and `NOTE` lines below
-it. Lines longer than 100 columns wrap onto continuation lines indented two
+match method, permission source and `provenance=source`, `binary` or
+`unknown` from the package's `meta.sourceProvenance`) with its `CHECK` and
+`NOTE` lines below it. A binary app that keeps a broad Flathub grant or a
+host grant gets `NOTE: binary app (<types>) with broad grants: ...`
+([security-tradeoffs 4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-source-provenance-is-the-package-maintainers-claim)). Lines longer than 100 columns wrap onto continuation lines indented two
 columns more. Every later section, appended reports included, has a
 `=== <title> ===` header.
 

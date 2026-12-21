@@ -98,7 +98,8 @@ security.flatnix.apps.myapp.appId = "org.example.MyApp";
 | `a11yBus` | `true` | Proxy the accessibility bus. |
 | `hostClosureFallback` | `"nix-store"` | What the launcher does with a host store path that is missing from `host.json`: `nix-store` runs `nix-store -qR` once and caches the result, `none` binds the path alone. |
 | `runtimeOverrides` | `false` | Experimental: read `flatpak override`-style files from `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch. |
-| `dconf.enable` | `false` | The host's dconf defaults and locks for each app's own settings path (and the `paths` of its `[X-DConf]` entry) at `/etc/glib-2.0/settings`, and on an app's first start a copy of the user's values under its `migrate-path`, as Flatpak does. See [trade-off 4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-dconf-defaults-locks-and-migrate-path). |
+| `notifyBlocked` | `false` | A desktop notification when the session bus proxy refuses an app a D-Bus name, with the Nix line that would grant it. Per app: `apps.<name>.notifyBlocked`. See [Notifications for refused D-Bus names](#notifications-for-refused-d-bus-names). |
+| `dconf.enable` | `false` | The host's dconf defaults and locks for each app's own settings path (and the `paths` of its `[X-DConf]` entry) at `/etc/glib-2.0/settings`, and on an app's first start a copy of the user's values under its `migrate-path`, as Flatpak does. See [trade-off 4.14](security-tradeoffs/04-identity-permissions-and-data.md#414-dconf-defaults-locks-and-migrate-path). |
 
 The values of `x11`:
 
@@ -486,6 +487,80 @@ about a tenth of the RAM) and against the app's memory: a large cache can
 fill the runtime directory for the whole session. `limits.memoryMax`
 ([Resource limits](#resource-limits)) bounds it too, since memory in a
 tmpfs is charged to the app that wrote it.
+
+### Notifications for refused D-Bus names
+
+An app that the sandbox refuses a D-Bus name often fails quietly: a tray
+icon that does not appear, a feature that does nothing. With
+`notifyBlocked`, flatnix tells you when that happens:
+
+```nix
+# every app
+security.flatnix.notifyBlocked = true;
+# or one app (null, the default, follows the global setting)
+security.flatnix.apps.gnome-text-editor.notifyBlocked = true;
+```
+
+The session bus proxy then logs what it filters into a pipe that the
+launcher reads while the app runs. The launcher sends a desktop
+notification (`org.freedesktop.Notifications` on your session bus) for
+two kinds of refusal it can attribute to one grant:
+
+- the app asked to own a name it may not own (`RequestName`): the
+  notification shows `"--own-name=<name>"`;
+- the app called a name it may not even see: the notification shows
+  `"--talk-name=<name>"`.
+
+The notification shows the whole line to add, for example:
+
+```nix
+security.flatnix.apps."org.example.App".permissions = [ "--own-name=org.kde.StatusNotifierItem-2-2" ];
+```
+
+It never adds the line for you, and it offers no button that would: you
+decide, in your configuration, and the next build applies it. The line
+uses the app ID as the key, which always matches; a key by app ID rebuilds
+every wrapper, so you may prefer to put the same permission under the
+package name ([Per-app overrides](#per-app-overrides)).
+
+What it does not do:
+
+- A refused call to a name the app can see (the portal call rules, the
+  narrowed grants of names on a desktop shell's connection) has no single
+  grant that allows it and gets no notification.
+- Names that run code or inject input on the host (the desktop shells,
+  `org.freedesktop.systemd1`, `org.freedesktop.Flatpak`;
+  [security-tradeoffs.md 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub))
+  and the portal names that `dynamicLauncher` and `spawn` withhold get a
+  notification that explains why no line is offered. So does a request to
+  own a portal's name, whatever those settings are: owning it would let
+  the app stand in for the portal.
+- CLI sandboxes (`cli.<name>`) never notify, even with the global option
+  on. Neither does an app with `--socket=session-bus`: its bus is not
+  filtered, so nothing is refused.
+- Each name is notified once per launch, at most five notifications per
+  launch and at most one every five seconds; further refusals of that
+  launch are dropped. Each launch starts afresh.
+- Only the session bus is watched. While `FLATNIX_LOG_DBUS` is set, the
+  proxy's log goes to the terminal as before and no notification is sent.
+- Other blocks (files the sandbox does not show, Spawn calls refused by
+  `spawn = "none"`, launches refused by policy) are not reported yet.
+
+The app chooses which names it asks for, so a notification can suggest a
+grant the app wants rather than one it needs. Read the name before you
+add it. Three cases need care:
+
+- An `--own-name` line for a name that a service of your desktop holds
+  (`org.freedesktop.Notifications` or `org.freedesktop.secrets`, for
+  example) lets the app take that name over when the service restarts,
+  and answer other apps in its place. Only portal names are screened for
+  this; add an own grant only for a name that belongs to the app.
+- A refusal of a call that needed only to see a name (asking who owns it,
+  for example) gets a `--talk-name` line, which grants more than that call
+  needed: flatnix permissions have no grant that only shows a name.
+- When the pipe drops log lines, a refusal can be put down to the name of
+  the message before it. The line then names the wrong name, or a grant
+  the app already has; check that the app does not already have it. See [security-tradeoffs.md, section 9](security-tradeoffs/09-smaller-trade-offs.md#9-smaller-trade-offs).
 
 ### Resource limits
 

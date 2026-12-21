@@ -80,6 +80,7 @@ let
       acknowledgedBroadGrants
       ephemeral
       limits
+      notifyBlocked
       ;
     extraBinds = map (b: {
       inherit (b)
@@ -150,7 +151,9 @@ let
       spawn = cfg.spawn.defaultAccess;
       # absent from the profiles unless on (lib/mkprofile wrap.py)
       dconf = cfg.dconf.enable;
-    };
+    }
+    # opt-in, and absent when off so that no wrapper changes
+    // lib.optionalAttrs cfg.notifyBlocked { notifyBlocked = true; };
     tools = checkedTools;
   }
   // lib.optionalAttrs (homeManagerPaths != null) { inherit homeManagerPaths; };

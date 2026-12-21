@@ -285,6 +285,11 @@ pub struct Match {
     pub eol_rebased_from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heuristic_candidates: Option<Vec<String>>,
+    /// The package's `meta.sourceProvenance` (short names of
+    /// `lib.sourceTypes`), when it sets it. Informational: the report and
+    /// the permissions manifest show it (security-tradeoffs.md 4.13).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_provenance: Option<Vec<String>>,
     pub package: MatchPackage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desktop_files: Option<Vec<String>>,
@@ -536,11 +541,16 @@ pub struct Options {
     /// docs/configuration.md, "Resource limits"). Absent = no limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<Limits>,
+    /// [+] Desktop notifications for D-Bus names the session bus proxy
+    /// refused (`notifyBlocked`, docs/roadmap-v2.md 6.3, run/notify.rs).
+    /// Absent = false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notify_blocked: bool,
     /// [+] dconf defaults and locks at `/etc/glib-2.0/settings` and the
     /// one-time copy of the user's settings under the app's `migrate-path`
     /// (`security.flatnix.dconf.enable`, Flatpak's
     /// `flatpak_run_add_dconf_args`; dconf.rs, security-tradeoffs.md
-    /// 4.13). Absent = false.
+    /// 4.14). Absent = false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dconf: bool,
 }
