@@ -1184,8 +1184,13 @@ the one of `vm-sandbox` (headless sway, portals).
   `--usb=vnd:0403` app gets one fd for the serial device and the
   `--usb=vnd:0627+dev:0001` app one for the tablet: read-only, a USB device
   node (major 189), and the descriptor read from it names the device
-  (0403:6001, 0627:0001). The permission store's `usb` table then records
-  the approval for that app alone. Refused before the consent step is
+  (0403:6001, 0627:0001); the request path is the one derived from the
+  app's `handle_token`. The permission store's `usb` table then records
+  each approval for that app alone (the serial device for the
+  `--usb=vnd:0403` app, the tablet for the other). A second app with the
+  same `--usb=vnd:0403` list does not inherit the first app's approval:
+  the consent step is asked again, for the second app's id, and when it
+  refuses the app gets response 1 and no fd. Refused before the consent step is
   asked (`NotAllowed`, no request, no fd): writable access to a node the
   user cannot write, and a device outside the app's lists (`plain`,
   `--device=usb` alone, `--nousb` hiding it, another vendor or product),
@@ -1874,7 +1879,9 @@ No VM test exercises:
 - PulseAudio itself (sound is tested with PipeWire's pulse server);
 - a desktop's own USB consent dialog (GNOME's or KDE's backend;
   `vm-host-services` drives `AcquireDevices` with a stand-in backend for
-  the consent step), real USB hardware, and real printers and
+  the consent step), an approved writable acquisition (the test session
+  gives the user no write access to the device node), real USB hardware,
+  and real printers and
   card readers (`vm-host-services` uses a spool queue and a virtual
   reader);
 - eavesdropping match rules (dbus-broker has none; the proxy filters every
