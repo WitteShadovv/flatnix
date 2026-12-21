@@ -442,7 +442,7 @@ in
                       st, out, err = inside(n, "true", X11ENV)
                       check(st == 0 and TCPWARN not in err, f"{n}: spurious TCP warning:\n{err}")
                   sh("pkill -f '[X]wayland :6' || true")
-                  machine.wait_until_fails("ss -Hltn 'sport = :6006' | grep -q .", timeout=30)  # noqa: F821
+                  machine.wait_until_succeeds(absent("ss -Hltn 'sport = :6006'", "."), timeout=30)  # noqa: F821
 
               with subtest("a bare listener on an X11 port: the softer warning"):
                   # no X40 or X41 socket: only the port matches (TensorBoard
@@ -471,8 +471,8 @@ in
                       f"denynet: DISPLAY=localhost:40 not graded as an X server:\n{err}",
                   )
                   sh("pkill -f '[s]ocket.*6040' || true")
-                  machine.wait_until_fails("ss -Hltn 'sport = :6040' | grep -q .", timeout=30)  # noqa: F821
-                  machine.wait_until_fails("ss -Hltn 'sport = :6041' | grep -q .", timeout=30)  # noqa: F821
+                  machine.wait_until_succeeds(absent("ss -Hltn 'sport = :6040'", "."), timeout=30)  # noqa: F821
+                  machine.wait_until_succeeds(absent("ss -Hltn 'sport = :6041'", "."), timeout=30)  # noqa: F821
                   # the listener is gone: no warning
                   st, out, err = inside("denynet", "true", X11ENV)
                   check(st == 0 and TCPWARN not in err, f"denynet: TCP warning after the listener stopped:\n{err}")

@@ -689,7 +689,7 @@ in
               off = sh("cat /tmp/vmcli-x11tcp-off.err")
               soft("listens on TCP" not in off, f"cli without network: TCP X display warning:\n{off}")
               sh("pkill -f '[s]ocket.*6040' || true")
-              machine.wait_until_fails("ss -Hltn 'sport = :6040' | grep -q .", timeout=30)
+              machine.wait_until_succeeds(absent("ss -Hltn 'sport = :6040'", "."), timeout=30)
 
           with subtest("portals = true: the portals as org.flatnix.cli.pt, nothing else"):
               CID = "org.flatnix.cli.pt"

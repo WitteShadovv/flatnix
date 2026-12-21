@@ -37,15 +37,19 @@ import sys
 SKIPPED_LINE = re.compile(r"\bSKIPPED (.*)")
 SKIPPED = re.compile(r"(\S+): ")
 LIBTEST_SUMMARY = re.compile(r"\btest result: ")
+# a SKIPPED line of scripts/pyunit.py (`SKIPPED <file>.py::<test>: `): only
+# these count for a unittest summary, not any output that says SKIPPED
+PY_SKIPPED = re.compile(r"\bSKIPPED \S+\.py::\S+: ")
 UNITTEST_SUMMARY = re.compile(r"\b(?:OK|FAILED) \((?:[^)]*, )?skipped=(\d+)[,)]")
 
 
 def unnamed_skips(log_text):
     """(skips counted, SKIPPED lines seen) of each unittest summary that
-    counts more skips than SKIPPED lines came since the summary before it."""
+    counts more skips than pyunit's SKIPPED lines came since the summary
+    before it."""
     out, seen = [], 0
     for line in log_text.splitlines():
-        if SKIPPED_LINE.search(line):
+        if PY_SKIPPED.search(line):
             seen += 1
         elif m := UNITTEST_SUMMARY.search(line):
             if int(m.group(1)) > seen:
@@ -129,6 +133,8 @@ def self_test():
         # the launcher's SKIPPED lines (before its libtest summary) do not
         # count for the unittest run after it
         (allow, "SKIPPED a::b: x\n" + ok + "s\nOK (skipped=1)\n", 1),
+        # nor a SKIPPED line that is not pyunit's (`<file>.py::<test>`)
+        (allow, ok + "SKIPPED a::b: x\ns\nOK (skipped=1)\n", 1),
         # nor those of the unittest run before
         (
             "x.py::A.t\n",

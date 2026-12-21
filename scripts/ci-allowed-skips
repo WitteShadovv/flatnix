@@ -5,6 +5,11 @@
 # the step on any other skip and on an entry here that did not skip. An
 # entry with a leading `?` may skip and need not: the skip depends on the
 # runner (its mounts), not on what the step sets up.
+#
+# A test is named as its SKIPPED line names it: a launcher test by its
+# Rust path (`run::netns::tests::...`), a Python test by
+# `<file>::<Class>.<test>` (scripts/pyunit.py), and a skip in a class's
+# setUpClass, which skips the whole class, by `<file>::<Class>.setUpClass`.
 
 # needs FLATNIX_TEST_BWRAP and FLATNIX_TEST_PASTA, which `just unit` does not
 # set; vm-network runs apps in pasta's namespace end to end

@@ -255,8 +255,8 @@ in
           res["log"] = sh(f"cat /tmp/{label}.log")[-2000:]
           machine.copy_from_machine(shot, "")  # noqa: F821
           sh("pkill -f 'themeapp.py (gtk3|adw)' || true")
-          machine.wait_until_fails(  # noqa: F821
-              as_alice(f"{CFG['swaymsg']} -t get_tree -r | grep -q '\"name\": \"{title}\"'"), timeout=30
+          machine.wait_until_succeeds(  # noqa: F821
+              as_alice(absent(f"{CFG['swaymsg']} -t get_tree -r", f'"name": "{title}"', fixed=True)), timeout=30
           )
           machine.log(f"{label}: header {res['hex']} ({res['share']:.0%} of the band), top {res['top']}; {res['view']}")  # noqa: F821
           return res

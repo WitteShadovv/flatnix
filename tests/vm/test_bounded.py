@@ -158,7 +158,8 @@ class Bounded(unittest.TestCase):
                 "    with open(sys.argv[2], 'w') as f:\n"
                 "        f.write(str(p.pid))\n"
                 "signal.signal(signal.SIGUSR1, fork)\n"
-                "open(sys.argv[1], 'w').close()\n"
+                "with open(sys.argv[1], 'w') as f:\n"
+                "    f.write(str(os.getpid()))\n"
                 "while True:\n"
                 "    signal.pause()\n"
             )
@@ -177,7 +178,7 @@ class Bounded(unittest.TestCase):
                 "    while not os.path.exists(path) or (nonempty and not open(path).read()):\n"
                 "        assert time.monotonic() < deadline, path\n"
                 "        time.sleep(0.01)  # sleep-ok: poll interval\n"
-                "wait_file(ready, False)\n"
+                "wait_file(ready, True)\n"
                 "snaps = []\n"
                 "def snapshot():\n"
                 "    pids = [q for q in b.tree(os.getpid())[1:] if b._alive(q)]\n"
@@ -190,13 +191,12 @@ class Bounded(unittest.TestCase):
                 "print(json.dumps({'killed': killed, 'snaps': snaps,\n"
                 "                  'late': int(open(late).read())}))\n"
             )
-        r = subprocess.run(
-            [sys.executable, "-I", driver, BOUNDED, forker, ready, late],
-            stdout=subprocess.PIPE,
-            timeout=60,
-        )
-        late_pid = None
         try:
+            r = subprocess.run(
+                [sys.executable, "-I", driver, BOUNDED, forker, ready, late],
+                stdout=subprocess.PIPE,
+                timeout=60,
+            )
             self.assertEqual(r.returncode, 0)
             got = json.loads(r.stdout)
             late_pid = got["late"]
@@ -209,8 +209,20 @@ class Bounded(unittest.TestCase):
                 alive(late_pid), "the process forked after the first snapshot survived"
             )
         finally:
-            if late_pid is not None and alive(late_pid):
-                os.kill(late_pid, 9)
+            # a driver that died before kill_all leaves the forker (the
+            # leader of its own session and process group) and its child
+            for path in (ready, late):
+                try:
+                    with open(path) as f:
+                        pid = int(f.read())
+                except (OSError, ValueError):
+                    continue
+                try:
+                    os.killpg(pid, 9)  # the forker's group: the forker and its child
+                except OSError:
+                    pass
+                if alive(pid):
+                    os.kill(pid, 9)
 
     def test_usage(self) -> None:
         r = subprocess.run([sys.executable, "-I", BOUNDED, "5"], capture_output=True)

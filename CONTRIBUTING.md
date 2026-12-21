@@ -542,7 +542,9 @@ documentation to the new name.
 - A Python unit test skips with unittest's `skipTest` or `skipUnless`.
   `just unit` runs each Python test file through `scripts/pyunit.py`,
   which prints every skip as `SKIPPED <file>::<Class>.<test>: <reason>`,
-  so the same allow-list covers it. The CI check also fails on a unittest
+  so the same allow-list covers it. A skip in `setUpClass` skips the
+  whole class and prints one line, `<file>::<Class>.setUpClass`; an
+  allow-list entry for it uses that name. The CI check also fails on a unittest
   summary (`OK (skipped=N)`) that counts more skips than `SKIPPED` lines
   came before it: a Python test file added to `just unit` without the
   wrapper.

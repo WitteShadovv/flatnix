@@ -331,6 +331,28 @@ def no_process(pgrep_args: str) -> str:
     return f"rc=0; pgrep {pgrep_args} >/dev/null || rc=$?; test $rc -eq 1"
 
 
+def absent(cmd: str, pattern: str, fixed: bool = False) -> str:
+    """Shell condition: `cmd` succeeds and no line of its output matches the
+    grep pattern `pattern` (a fixed string with `fixed`). A negated `cmd |
+    grep -q x` is true on any error of `cmd`; and under the driver's
+    pipefail, a match early in a long output would make `cmd` die of
+    SIGPIPE, a pipeline failure that `!` turns into a pass. So the output is
+    read whole first, then searched."""
+    flags = "-qF" if fixed else "-q"
+    return f'out=$({cmd}) && ! grep {flags} -e {shlex.quote(pattern)} <<<"$out"'
+
+
+def unit_stopped(unit: str) -> str:
+    """Shell condition (to run as the user, through as_alice): the user unit
+    `unit` is inactive or failed. A negated `systemctl --user is-active U`
+    is also true when systemctl cannot reach the manager, and is-active
+    exits non-zero for a stopped unit, so the state it prints decides."""
+    return (
+        f"s=$(systemctl --user is-active {shlex.quote(unit)}) || :; "
+        'test "$s" = inactive || test "$s" = failed'
+    )
+
+
 def report_entries(text: str) -> list[str]:
     """report.txt with each logical line on one line: a line indented by 2,
     6 or 8+ columns (a wrapped continuation, or a group's CHECK/NOTE line)

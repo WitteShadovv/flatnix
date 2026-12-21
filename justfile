@@ -43,7 +43,8 @@ lint: nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene
 # citation of the documentation in the code (`architecture.md 6.4`, or a
 # title: `"D-Bus proxy" in docs/architecture.md`) names an existing heading.
 # And the links between the files, and the changelog fragments. And no
-# unexplained fixed sleep in a VM test script (scripts/check-vm-sleeps.py).
+# unexplained fixed sleep or wait_until_fails in a VM test script
+# (scripts/check-vm-sleeps.py).
 # And no launcher test that skips its checks without saying so
 # (scripts/check-test-skips.py), and the self-test of CI's check of its
 # skips against an allow-list (scripts/check-ci-skips.py).
@@ -55,8 +56,8 @@ hygiene:
     reuse lint --lines || rc=1
     python3 -I scripts/check-doc-citations.py --self-test || rc=1
     {{ files }} '*.nix' '*.rs' '*.py' ':!scripts/check-doc-citations.py' | xargs -r python3 -I scripts/check-doc-citations.py || rc=1
-    # no fixed sleeps as synchronisation in the VM test scripts
-    # (scripts/check-vm-sleeps.py, tests/vm/README.md "Waits, not sleeps")
+    # no fixed sleeps as synchronisation, and no wait_until_fails, in the VM
+    # test scripts (scripts/check-vm-sleeps.py, tests/vm/README.md "Waits, not sleeps")
     python3 -I scripts/check-vm-sleeps.py --self-test || rc=1
     {{ files }} 'tests/vm/*.nix' 'tests/vm/helpers.py' 'tests/apps/vm.nix' | xargs -r python3 -I scripts/check-vm-sleeps.py || rc=1
     # no test that skips without a SKIPPED line (CONTRIBUTING.md, "Tests")
@@ -279,9 +280,11 @@ unit-apps:
 unit-bench:
     python3 -I -B scripts/pyunit.py tests/vm/test_benchprobe.py
 
-# The VM tests' time limit for one launch (tests/vm/bounded.py; no VM).
+# The VM tests' time limit for one launch (tests/vm/bounded.py) and their
+# shell conditions for "gone" (tests/vm/helpers.py); no VM.
 unit-vmtools:
     python3 -I -B scripts/pyunit.py tests/vm/test_bounded.py
+    python3 -I -B scripts/pyunit.py tests/vm/test_waits.py
 
 # flatnix-migrate (a fake home and store in a temporary directory).
 unit-migrate:

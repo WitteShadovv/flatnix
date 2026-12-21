@@ -511,7 +511,7 @@ in
           machine.wait_until_succeeds(
               f"grep -qE 'needs to be online|Download failed' {DATA}/data/Steam/logs/console-linux.txt || "
               # the unit's state, not a failed systemctl call
-              + as_alice('s=$(systemctl --user is-active vmtest-steam); test "$s" = inactive || test "$s" = failed'),
+              + as_alice(unit_stopped("vmtest-steam")),
               timeout=90)
           console = sh(f"cat {DATA}/data/Steam/logs/console-linux.txt")
           client = [k for k in inside_steam if re.search(r"ubuntu12_32/steam(\s|$)", k)]
