@@ -99,6 +99,10 @@ let
       "narrowed"
     ]
     [
+      [ "permissionOrigins" ]
+      true
+    ]
+    [
       [ "databaseMaxAgeDays" ]
       30
     ]
@@ -173,6 +177,13 @@ let
       true
     ]
     [
+      [
+        "dconf"
+        "enable"
+      ]
+      true
+    ]
+    [
       [ "hostTheming" ]
       false
     ]
@@ -190,6 +201,13 @@ let
         "enable"
       ]
       false
+    ]
+    [
+      [
+        "cves"
+        "enable"
+      ]
+      true
     ]
     [
       [

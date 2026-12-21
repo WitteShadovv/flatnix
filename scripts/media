@@ -6,7 +6,8 @@
 #   report-excerpt.txt    lines of system.build.flatnixReport of
 #                         scripts/bench-desktop.nix: the header, a few rows
 #                         of each decision, and the CHECK and NOTE lines
-#   show-permissions.txt  `flatnix-run --show-permissions` for one app of
+#   show-permissions.txt  `flatnix info <appId> --show-permissions` (run
+#                         through the wrapper's flatnix-run) for one app of
 #                         that system ($MEDIA_APP, default gnome-calculator),
 #                         run with an empty environment and a throwaway HOME
 #                         (no user override files are read); it refuses to
@@ -108,7 +109,7 @@ for f in /etc/flatnix/overrides/global "/etc/flatnix/overrides/$app_id"; do
     fi
 done
 {
-    echo "\$ flatnix-run --show-permissions $app_id"
+    echo "\$ flatnix info $app_id --show-permissions"
     env -i HOME="$home" XDG_RUNTIME_DIR="$home/run" PATH=/var/empty \
         "$run" --show-permissions --profile "$profile"
 } | sed -E 's/[[:blank:]]+$//' > "$out/show-permissions.txt"

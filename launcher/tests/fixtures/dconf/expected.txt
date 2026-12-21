@@ -1,0 +1,38 @@
+/org/example/App/bool=true
+/org/example/App/byte=byte 0x0a
+/org/example/App/bytes=b'abc'
+/org/example/App/dbl-big=1.5000000000000001e+300
+/org/example/App/dbl-int=2.0
+/org/example/App/dbl-small=1.0000000000000001e-05
+/org/example/App/dict={'k': <uint32 1>, 'l': <'x'>}
+/org/example/App/double=0.10000000000000001
+/org/example/App/empty=@as []
+/org/example/App/emptydict=@a{sv} {}
+/org/example/App/entry={'k', <1>}
+/org/example/App/escapes='tab\there\nnew\u0001\u200b😀'
+/org/example/App/handle=handle 1
+/org/example/App/int=-3
+/org/example/App/int16=int16 -2
+/org/example/App/int64=int64 -9000000000
+/org/example/App/justnothing=@mmi just nothing
+/org/example/App/maybe=@mi 4
+/org/example/App/nested=[[1, 2], [3]]
+/org/example/App/nothing=@ms nothing
+/org/example/App/path=objectpath '/org/example'
+/org/example/App/quote="it's"
+/org/example/App/raw-bytes=b'a'
+/org/example/App/sig=signature 'a{sv}'
+/org/example/App/single=(uint32 1,)
+/org/example/App/str='plain'
+/org/example/App/strv=['a', 'b']
+/org/example/App/tuple=(1, 'x', true)
+/org/example/App/uint16=uint16 2
+/org/example/App/uint32=uint32 7
+/org/example/App/uint64=uint64 18446744073709551615
+/org/example/App/unit=()
+/org/example/App/variant=<<int64 5>>
+/org/example/App/sub/deep='down'
+/org/example/Other/secret='not the app'
+locks:
+/org/example/App/int
+/org/example/Other/secret

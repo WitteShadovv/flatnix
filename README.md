@@ -62,13 +62,14 @@ vim-9.2.1252                             not-wrapped  builtin-exclude
 systemd-262.2                            passthrough  system-component:share/polkit-1/actions
 ```
 
-`flatnix-run --show-permissions` prints what an app actually gets, in
-Flatpak's format. GNOME Calculator gets a window, the GPU and the network, but
-no host files and no bus names (the `[X-DConf]` entry is recorded but not
-yet applied, see [Known gaps](#known-gaps)):
+`flatnix info <appId> --show-permissions` prints what an app actually gets,
+in Flatpak's format (`flatnix list` shows the app IDs). GNOME Calculator
+gets a window, the GPU and the network, but no host files and no bus names
+(the `[X-DConf]` entry is applied only with `dconf.enable`, see
+[Known gaps](#known-gaps)):
 
 ```console
-$ flatnix-run --show-permissions org.gnome.Calculator
+$ flatnix info org.gnome.Calculator --show-permissions
 [Context]
 shared=ipc;network;
 sockets=fallback-x11;wayland;
@@ -392,7 +393,10 @@ configuration.
   report lists each one with its evidence.
 - Apps installed or started imperatively: `nix profile install`,
   `nix-env -i`, `nix run`, `nix shell`. `flatnix check` lists the copies
-  that shadow a sandboxed app or cli tool for your user.
+  that shadow a sandboxed app or cli tool for your user. With
+  `imperativeRun.enable`, `flatnix run` runs a flake's package sandboxed
+  instead of `nix run`
+  ([Running a package imperatively](docs/configuration.md#running-a-package-imperatively)).
 - Programs started by their raw store path, such as
   `ExecStart=${pkgs.foo}/bin/foo` or a compositor key binding
   `exec ${pkgs.foo}/bin/foo`. flatnix warns about the ones it can see.
@@ -452,10 +456,10 @@ Flathub apps in a VM ([latest results](docs/app-matrix-results.md)).
 
 ### Known gaps
 
-- dconf defaults and locks (`[X-DConf]`) are written to `/.flatpak-info`,
-  but the dconf binds are not implemented: apps that rely on
-  `migrate-path` do not migrate their settings
-  ([Not implemented](docs/flatpak-comparison.md#not-implemented)).
+- dconf defaults, locks and `migrate-path` (`[X-DConf]`) are applied only
+  with `dconf.enable = true` (off by default): without it, apps that rely
+  on `migrate-path` do not take over their settings
+  ([trade-off 4.17](docs/security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path)).
 - Imperative installs (`nix profile install`, `nix-env -i`) cannot be
   seen at evaluation time. Their desktop entries, D-Bus services and
   programs come first and shadow the sandboxed ones; `flatnix check` lists
@@ -500,6 +504,8 @@ Using flatnix:
   commands, exit codes, effective permissions.
 - [Updates](docs/updates.md): the database's age, permission changes
   between generations, end-of-life and renamed apps.
+- [Known vulnerabilities](docs/cves.md): `flatnix cves`, opt-in, lists
+  known CVEs in each app's package closure next to its broad grants.
 - [Compatibility](docs/compatibility.md): apps known to work, with known
   issues and the evidence.
 - [FAQ](docs/faq.md): GPUs, Home Manager, browsers, start-up time.

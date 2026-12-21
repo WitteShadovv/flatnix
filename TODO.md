@@ -31,7 +31,8 @@ are ordered by the highest priority they contain.
 
 - [ ] **Independent human security review**: a review of the launcher, the
   wrapper builder and the module guards by someone outside the project.
-  (P1, L)
+  The scope is in
+  [`docs/security-audit-scope.md`](docs/security-audit-scope.md). (P1, L)
 - [ ] **aarch64 VM tests and hardware runs**: today aarch64 is built only.
   This needs a KVM-capable runner or real hardware, and a byte comparison
   of the aarch64 seccomp filters ([README, Status](README.md#status);
@@ -124,6 +125,12 @@ are ordered by the highest priority they contain.
   `nix run flatnix#wrap -- <installable>` helper. Imperative installs are
   not wrapped today
   ([security-tradeoffs.md 5.5](docs/security-tradeoffs/05-what-stays-unsandboxed.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)).
+  `flatnix run` (`imperativeRun.enable`,
+  [roadmap-v2.md 6.5](docs/roadmap-v2.md#65-sandboxing-imperative-runs-flatnix-run))
+  covers trying a package with an installed configuration's settings. This
+  helper is the other half: it would work without a flatnix configuration
+  (the library's defaults, from the flatnix flake) and could also print a
+  wrapper for `nix profile install`; it can reuse `lib.wrapImperative`.
   (P3, S)
 - [ ] **App identity binding**: a stronger binding than heuristics plus a
   corroborated Flathub match
@@ -209,9 +216,11 @@ are ordered by the highest priority they contain.
 - [ ] **Run-time devel and debug mode**: an opt-in variant with gdb,
   strace, debug outputs and the devel filter. Map the shim's `--devel` to
   it and document the workflow (architecture.md §6.5). (P2, M)
-- [ ] **dconf `[X-DConf]` binds**
-  ([architecture.md §7](docs/architecture.md#7-parity-table-what-is-exact-and-what-is-different);
-  [Not implemented](docs/flatpak-comparison.md#not-implemented)). (P2, M)
+- [ ] **dconf `[X-DConf]` binds on by default**: built behind
+  `dconf.enable` (off); decide whether to turn it on for everyone once
+  tested, as under Flatpak
+  ([trade-off 4.17](docs/security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path);
+  [roadmap-v2.md §6.6](docs/roadmap-v2.md#66-dconf-binds-and-migrate-path)). (P2, S)
 - [ ] **Theme extensions**: Flatpak's `org.gtk.Gtk3theme.*` and Kvantum
   extensions have no equivalent, and Qt plugins from a nixpkgs other than
   the app's are skipped

@@ -1,0 +1,1 @@
+- The synthesized app ID of a package whose pname is exactly `run` is now `org.flatnix._run` (as `cli` already was), so that no installed app can own the bus names of `org.flatnix.run.*`.

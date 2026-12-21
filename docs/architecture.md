@@ -741,7 +741,13 @@ corroboration (below).
 | 4 | alias table `lib/data/aliases.json`: `{ "byPname": {...}, "byDesktopId": {...}, "byBinary": {...} }` (curated; e.g. `firefox → org.mozilla.firefox`, `element-desktop → im.riot.Riot`, `chromium-browser.desktop → org.chromium.Chromium`). Lookup order: `<pname>@<release line>`, the pname, the desktop IDs, the programs (`appid.alias_keys`) | the release line is the letters a version ends with (`153.9.0esr` → `esr`): `thunderbird@esr → org.mozilla.thunderbird_esr` tells thunderbird-esr from thunderbird, which share the pname. No derivation name contains `@` |
 | 5 | heuristic: lowercase desktop basename or bin name == lowercase last ID component; == database `command`; ∈ `desktopIndex.byBinary`; normalised `meta.homepage` == `apps.*.homepage` | never adopted (see *Heuristic matches* below). Candidates are recorded in `match.heuristicCandidates`, and the report marks the group `CHECK` |
 | 6a | unmatched, own ID: the first valid reverse-DNS ID from step 2 or 3 (≥3 elements, valid per `xdp_is_valid_app_id`) that is not a Flathub app's ID (not a database key, not in the desktop-ID index), not in a reserved bus-name namespace, not above a Flathub ID and clear of the desktop shells' bus names (see "Own IDs and the session bus" below) | strict profile. Rationale: this keeps `DBusActivatable=true` and GApplication single-instance working (the app owns `<its id>`, which `--own=<appId>.*` and the implicit own of `<appId>` allow), and the portal finds `<id>.desktop` without an alias. At launch, `flatnix-run` refuses such an ID (exit 126) while a real Flatpak with that ID is installed in a Flatpak installation (user, system, `installations.d`): it would share that app's `~/.var/app/<id>`, `$XDG_RUNTIME_DIR/app/<id>` and permission-store entries. A Flathub match (steps 2 to 4) or an explicit `appId` with the ID of an installed Flatpak shares them by design; the launch, `flatnix-run --show-permissions` and `flatnix info` then print one warning that says so ([trade-off 4.5](security-tradeoffs/04-identity-permissions-and-data.md#45-sharing-varappid-with-a-real-flatpak-of-the-same-id)) |
-| 6b | unmatched, synthesised: `org.flatnix.<sanitized pname>` | strict profile. Sanitise: replace every char outside `[A-Za-z0-9_-]` with `_`; prefix `_` if it starts with a digit or is `cli` (`org.flatnix.cli.*` holds the cli sandboxes); empty → `app`; truncate to 255 |
+| 6b | unmatched, synthesised: `org.flatnix.<sanitized pname>` | strict profile. Sanitise: replace every char outside `[A-Za-z0-9_-]` with `_`; prefix `_` if it starts with a digit or is `cli` or `run` (`org.flatnix.cli.*` holds the cli sandboxes, `org.flatnix.run.*` the runs of `flatnix run`); empty → `app`; truncate to 255 |
+
+`flatnix run` (spec `imperativeRun`, `lib/wrapPackage.nix` `wrapImperative`)
+skips steps 2 to 6b: without an explicit `appId` (`--app-id`, step 1) every
+group gets `org.flatnix.run.<sanitized pname>` and the strict profile,
+because the package comes from an arbitrary flake
+([trade-off 5.7](security-tradeoffs/05-what-stays-unsandboxed.md#57-flatnix-run-sandboxes-the-program-not-the-evaluation)).
 
 **Own IDs and the session bus (security).** The session-bus proxy lets
 every app own, and therefore talk to, `<appId>.*` and
@@ -761,8 +767,9 @@ lies below the chosen ID. So flatnix checks an own ID in five ways:
   namespaces, not app names: no app is listed. `flatnix-run` refuses a
   profile whose unverified ID (match source not `flathub`, method not
   `override`) lies in one, so an older or hand-written profile cannot do it
-  either; the only exceptions are flatnix's own `org.flatnix.<name>`
-  (synthesised) and `org.flatnix.cli.<name>` (cli) IDs.
+  either; the only exceptions are flatnix's own `org.flatnix.<name>` and
+  `org.flatnix.run.<name>` (synthesised) and `org.flatnix.cli.<name>`
+  (cli) IDs.
 * **Above a Flathub ID.** Step 6a never adopts an ID that is a dotted
   prefix of a Flathub app's ID (`io.github.user` above
   `io.github.user.App`): owning `<id>.*` would take that app's
@@ -1150,8 +1157,9 @@ reason.
 * **`[X-DConf]` and `[Policy *]`** are copied verbatim into the profile
   (`dconf`, `policies`) and from there into `/.flatpak-info`. Portals read
   `[Policy entitlement]` and `[Policy Usb*]`, and GLib reads X-DConf
-  migration hints. The dconf defaults/locks binds
-  (`flatpak_run_add_dconf_args`) are not implemented (§7).
+  migration hints. The dconf defaults/locks binds and the `migrate-path`
+  copy (`flatpak_run_add_dconf_args`) follow `options.dconf`
+  (`dconf.enable`, off by default; step F below).
 * **`[USB Devices]`** is copied (`usb`) and written to `.flatpak-info` for
   the USB portal.
 
@@ -1898,7 +1906,10 @@ D  --ro-bind <base>/<id> /run/flatpak/.flatpak/<id> --lock-file /run/flatpak/.fl
    --perms 0600 --file <fd1> /.flatpak-info --ro-bind-data <fd2> /.flatpak-info             [=]
    --setenv container flatpak --ro-bind-data <fd> /run/host/container-manager ("flatpak\n") --info-fd <fd>   [=]
 E  --bind <base>/<appId>/xdg-run /run/user/<uid>                                           [=]
-F  dconf defaults/locks                                                                    [−] not implemented
+F  options.dconf only (dconf.enable, off): --ro-bind-data <fd> /etc/glib-2.0/settings/defaults,  [≈]
+   --ro-bind-data <fd> /etc/glib-2.0/settings/locks (each if not empty); the user's values under
+   the checked migrate-path to ~/.var/app/<id>/config/glib-2.0/settings/keyfile if absent
+   (no symlink followed; a paths key's user value only below that migrate-path) [+]
 G  --bind <doc mount>/by-app/<appId> /run/flatpak/doc   (if Documents.GetMountPoint works) [=]
 H  flatpak_run_add_environment_args port, same internal order:                             [=]
      ipc/net unshare; devices; exports incl. /tmp → --bind <base>/<appId>/tmp /tmp;
@@ -3247,7 +3258,7 @@ wrapper's `exec` line names it) for such an app.
 | host environment | stricter | allowlist instead of a leak |
 | `XDG_SESSION_TYPE` | different | names the only display in the sandbox (`x11` or `wayland`) when there is exactly one; Flatpak passes the host's value, on which Chromium up to 156 picks a display it cannot reach (§6.6 step 6) |
 | writable root | stricter | `--remount-ro /`, `$HOME` as a tmpfs |
-| dconf defaults/locks (`[X-DConf]` effects) | not implemented | the group is still written to .flatpak-info |
+| dconf defaults/locks (`[X-DConf]` effects) | exact with `options.dconf` (`dconf.enable`, off by default); without it not applied | stricter: a `paths` key's user value only below the checked `migrate-path`; values not in GVariant normal form are skipped (security-tradeoffs 4.17) |
 | p11-kit forwarding | exact if flatpak-session-helper is available, else omitted | |
 | `org.freedesktop.portal.Flatpak` Spawn with `SANDBOX` (sub-sandboxes, `flatpak-spawn --sandbox`) | supported for apps with `options.spawn` `sandbox`/`all` (default `none`; zypak apps get at least `sandbox`) when Spawn is available (`spawn.available`: `spawn.enable`, on by default on NixOS and Home Manager, and not given way to a system Flatpak, `docs/spawn.md` §2.4) | §9.1, `docs/spawn.md`; relaunches (Spawn without `SANDBOX`, including pressure-vessel's `usr-fd`) need `options.spawn = all` (`apps.<name>.spawn`, never derived from the app) |
 | Background portal autostart, background monitor, dynamic-launcher portal | exact through the `flatpak` shim (§6.15); the dynamic-launcher portal only for apps that opt in (`options.dynamicLauncher`, §6.7) | next to a system Flatpak only with `flatpakShim.enable = true` (else a warning: the `flatpak run` lines reach the real Flatpak). No `TryExec` in DynamicLauncher entries (flatnix has no `exports/bin`). Stricter: a line runs only for the app whose entry it is; without a launcher signal, only if it is that entry's line |

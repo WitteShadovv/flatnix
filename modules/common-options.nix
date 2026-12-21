@@ -1207,6 +1207,34 @@ let
             "Resource limits".
           '';
         };
+        network = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "host"
+              "no-loopback"
+              "no-lan"
+            ]
+          );
+          default = null;
+          example = "no-lan";
+          description = ''
+            Network control for an app that has the network
+            (`--share=network`). `null` or `"host"`: the host's network
+            namespace, as in Flatpak. `"no-loopback"`: a private network
+            namespace connected to the outside through `pasta` (passt):
+            the internet and the LAN, but not the host's loopback
+            (`127.0.0.1`, `::1`) nor its abstract Unix sockets, and no port
+            of the app is reachable from outside. `"no-lan"`: as
+            `"no-loopback"`, and no private, link-local, shared-address or
+            multicast destination either (`10/8`, `172.16/12`, `192.168/16`,
+            `100.64/10`, `169.254/16`, `fc00::/7`, `fe80::/10`, multicast).
+            DNS goes to the host's resolver. Off by default. LAN discovery
+            (mDNS, printers, casting) and login callbacks to `127.0.0.1`
+            break; Spawn sub-sandboxes of the app get no network. See
+            docs/configuration.md, "Network control", and
+            docs/security-tradeoffs.md 6.5.
+          '';
+        };
       };
     }
   );
@@ -1531,6 +1559,35 @@ in
       // dflt [ "broadGrantsCheck" ] "off" null
     );
 
+    cves = {
+      enable = mkOption (
+        {
+          type = types.bool;
+          description = ''
+            Turn on `flatnix cves [appId...]`, which lists known
+            vulnerabilities (CVEs) in the package closure of each installed
+            flatnix app next to the app's broad grants. It runs `vulnix`
+            (`cves.package`) on request only, never during a build: vulnix
+            downloads the NVD feed into `$XDG_RUNTIME_DIR/.flatnix/vulnix`
+            (out of every sandbox's reach; a large download on the first
+            run of each login session) and matches package names and versions
+            locally, so the list of installed software is not sent
+            anywhere. Matching by name and version gives false positives
+            and misses code an app bundles. No sandbox changes. See
+            docs/cves.md.
+          '';
+        }
+        // dflt [ "cves" "enable" ] false null
+      );
+      package = mkOption (
+        {
+          type = types.package;
+          description = "The vulnix package `flatnix cves` runs.";
+        }
+        // dflt [ "cves" "package" ] pkgs.vulnix "pkgs.vulnix"
+      );
+    };
+
     strictness = mkOption (
       {
         type = types.enum [
@@ -1569,6 +1626,27 @@ in
         '';
       }
       // dflt [ "strictness" ] "flathub" null
+    );
+
+    permissionOrigins = mkOption (
+      {
+        type = types.bool;
+        description = ''
+          Record in each app's profile what every permission layer set: the
+          Flathub entry, flatnix's base and overrides, your
+          `apps.<name>` entries and the X11 policy. `flatnix permissions
+          <appId>` then shows where each of the app's permissions comes
+          from, and `flatnix permissions <appId> --nix` prints your
+          `apps.<name>.permissions` list with the line that revokes each
+          other grant. The record is informational: the launcher never
+          reads it and no permission changes. Turning it on or off rebuilds
+          every wrapper (the profiles change). Off (the default),
+          `flatnix permissions` still lists the permissions, without their
+          source when the app has more than one layer.
+          See docs/configuration.md, "Where a permission comes from".
+        '';
+      }
+      // dflt [ "permissionOrigins" ] false null
     );
 
     databaseMaxAgeDays = mkOption (
@@ -1743,6 +1821,37 @@ in
         '';
       }
       // dflt [ "fhs" "enable" ] true null
+    );
+
+    fhs.x11 = mkOption (
+      {
+        type = types.enum [
+          "policy"
+          "declared"
+        ];
+        example = "declared";
+        description = ''
+          X11 for apps in FHS mode (`buildFHSEnv` packages) that declare
+          both Wayland and X11 (docs/security-tradeoffs.md 2.4).
+
+          - `"policy"` (default): the global `x11` policy applies to them
+            as to every other app. Under `wayland-preferred` such an app
+            keeps X11 only when the build shows that it is an X11-only
+            client, which for an FHS app is often impossible: much of what
+            it runs is downloaded at run time.
+          - `"declared"`: under `wayland-preferred`, an FHS app keeps the
+            X11 it declares, as with `apps.<name>.x11 = "flatpak"` for each
+            of them. It never adds an X11 grant the app did not declare. It
+            changes nothing for non-FHS apps, for `x11 = "flatpak"` or
+            `"deny"`, or for an app whose `apps.<name>.x11` is set.
+
+          X11 gives an app the input and windows of every other X11
+          client, and together with the network it turns Landlock's
+          abstract-socket scope off. The report marks each app that keeps
+          X11 this way with `CHECK: X11 kept (fhs.x11 = declared)`.
+        '';
+      }
+      // dflt [ "fhs" "x11" ] "policy" null
     );
 
     hardening.readOnlyRoot = mkOption (
@@ -1939,6 +2048,32 @@ in
       // dflt [ "runtimeOverrides" ] false null
     );
 
+    imperativeRun.enable = mkOption (
+      {
+        type = types.bool;
+        description = ''
+          Enable `flatnix run <installable> [-- args]` (docs/configuration.md,
+          "Running a package imperatively"): build the flake output with
+          this configuration's builder and global settings and run it
+          sandboxed, where `nix run` would run it unsandboxed. The run gets
+          the strict profile and the app ID `org.flatnix.run.<pname>`; no
+          `apps.<name>` entry applies and no Flathub entry is taken from the
+          package's own files. `flatnix run --app-id <id>` names the app ID
+          (and with a Flathub entry, its permissions). Installs a small Nix
+          file (${
+            if isNixOS then
+              "`/etc/flatnix/wrap.nix`"
+            else
+              "`$XDG_DATA_HOME/flatnix/wrap.nix`, standalone only: inside NixOS the system's setting serves `flatnix run`"
+          }) that refers to the nixpkgs source this configuration is built
+          with, so the closure grows by that source. Evaluating the flake
+          runs its Nix code in pure mode, as `nix run` does
+          (docs/security-tradeoffs/05-what-stays-unsandboxed.md 5.7).
+        '';
+      }
+      // dflt [ "imperativeRun" "enable" ] false null
+    );
+
     notifyBlocked = mkOption (
       {
         type = types.bool;
@@ -1959,6 +2094,26 @@ in
         '';
       }
       // dflt [ "notifyBlocked" ] false null
+    );
+
+    dconf.enable = mkOption (
+      {
+        type = types.bool;
+        description = ''
+          Give each GUI app the host's dconf defaults and locks for its own
+          settings path (its app ID with `.` as `/`) and the `paths` of its
+          `[X-DConf]` entry, at `/etc/glib-2.0/settings/{defaults,locks}`,
+          and on its first start copy the user's dconf values under its
+          `migrate-path` into `~/.var/app/<appId>/config/glib-2.0/settings/keyfile`,
+          as Flatpak does (`flatpak_run_add_dconf_args`). GLib's keyfile
+          settings backend, which apps without access to dconf use in a
+          sandbox, reads these files. The launcher reads the user's whole
+          dconf database to do this; the app gets only values under its own
+          path. Off by default; see "dconf defaults, locks and
+          `migrate-path`" in docs/security-tradeoffs/04-identity-permissions-and-data.md.
+        '';
+      }
+      // dflt [ "dconf" "enable" ] false null
     );
 
     flatpakShim.enable = mkOption (

@@ -356,9 +356,43 @@ pub fn run(l: Launch) -> Error {
             _ => format!("Unable to start app: landlock_restrict_self: {}", err),
         });
     }
+    let mut l = l;
+    // [+] options.network (netns.rs): bwrap waits on its --block-fd until
+    // the sandbox's network namespace is connected. A failure ends the
+    // sandbox before the app has run.
+    // held until the launcher exits (netns::attach)
+    let mut _net_status: Option<OwnedFd> = None;
+    if let Some(net) = l.network.take() {
+        // our copies of what bwrap inherited: its status pipe must reach EOF
+        // if bwrap exits before it reports the sandbox's pid
+        drop(std::mem::take(&mut l.inherit));
+        match super::netns::attach(*net, pid) {
+            Ok(fd) => _net_status = Some(fd),
+            Err(e) => {
+                // attach killed the sandbox before it closed --block-fd
+                loop {
+                    // SAFETY: plain syscall.
+                    let r = unsafe { libc::waitpid(-pid, std::ptr::null_mut(), 0) };
+                    if r < 0 && util::errno() != libc::EINTR {
+                        break;
+                    }
+                }
+                for p in &l.cleanup {
+                    remove_path(p);
+                }
+                if fg {
+                    // SAFETY: plain syscall.
+                    tty.set_foreground(unsafe { libc::getpgrp() });
+                }
+                return Error::setup(format!(
+                    "Unable to start app: options.network: {} (docs/troubleshooting.md, \"Network control\")",
+                    e
+                ));
+            }
+        }
+    }
     // [+] NOTIFY_START (docs/spawn.md 5.9): the instance id after the pid
     // file, then close the fd (finalize_instance_dir).
-    let mut l = l;
     let spare_outer = l.spare_outer;
     let bus_proxy = l.bus_proxy.take();
     if let Some((fd, id)) = l.notify.take() {
@@ -377,6 +411,9 @@ pub fn run(l: Launch) -> Error {
         *w = l.watch.take();
     }
     let advice = l.advice.take();
+    // [+] audit mode: read the proxy's log from now on (after the fork:
+    // no fork happens while the reader thread runs)
+    let audit = l.audit.take().map(|a| a.start());
     // bwrap runs: drop our copies of everything passed to it (the proxy's
     // sync fd must close when the sandbox exits) and the per-app lock.
     drop(l);
@@ -388,6 +425,9 @@ pub fn run(l: Launch) -> Error {
     // (advice.rs)
     if let Some(f) = &advice {
         super::advice::after_exit(f, end, started.elapsed(), forwarded);
+    }
+    if let Some(a) = audit {
+        a.finish();
     }
     match end {
         End::Exited(code) => {

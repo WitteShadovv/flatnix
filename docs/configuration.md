@@ -78,12 +78,16 @@ security.flatnix.apps.myapp.appId = "org.example.MyApp";
 | `userLaunchers` | `[ ]` | Launcher packages your configuration wrote, trusted like the configuration. Home Manager's `xdg.desktopEntries` are recognised without this. |
 | `warnBroadGrants` | `false` | One informational warning that lists the apps that keep a broad Flathub filesystem grant, such as `home`, `host` or the whole `xdg-config`. |
 | `broadGrantsCheck` | `"off"` | `"error"` fails the build of every app that keeps a broad Flathub filesystem grant you have not acknowledged. See [Narrowing broad grants](#narrowing-broad-grants). |
+| `cves.enable` | `false` | Install `flatnix cves`, which lists known vulnerabilities in each app's package closure next to its broad grants (vulnix, on request only). `cves.package` picks vulnix. See [cves.md](cves.md). |
 | `strictness` | `"flathub"` | `"narrowed"` replaces broad Flathub filesystem grants by narrow ones, by the rules in `lib/data/narrowing.json`. See [Narrowing by rule](#narrowing-by-rule-strictness--narrowed). |
+| `permissionOrigins` | `false` | Record in each profile what every permission layer set, so that `flatnix permissions <appId>` shows where each permission comes from. Changes no permission. See [Where a permission comes from](#where-a-permission-comes-from). |
 | `databaseMaxAgeDays` | `90` | Warn when the Flathub database is this many days older than the nixpkgs you build with. Needs impure evaluation (the current time). `null` turns it off. See [Updates](updates.md). |
 | `permissionChanges.onActivation` | `true` | Print the sandboxes a new generation widens, narrows, adds or removes when it is activated. |
 | `permissionChanges.baseline` | `null` | A reviewed copy of `/etc/flatnix/permissions.json`. Evaluation warns when an app's Flathub permissions differ from it. |
 | `permissionChanges.baselineCheck` | `"warn"` | `warn`, or `error` (a failed assertion) for a difference from the baseline. |
 | `fhs.enable` | `true` | Sandbox `buildFHSEnv` packages in FHS mode. `false` passes them through unsandboxed. |
+| `fhs.x11` | `"policy"` | X11 for FHS-mode apps that declare Wayland and X11: `policy` (the `x11` policy decides, as for every app) or `declared` (under `wayland-preferred` they keep the X11 they declare). See [trade-off 2.4](security-tradeoffs/02-display.md#24-x11-for-fhs-apps-fhsx11). |
+| `imperativeRun.enable` | `false` | Enable `flatnix run <installable>`: build a flake's package with this configuration's settings and run it sandboxed. See [Running a package imperatively](#running-a-package-imperatively). |
 
 ### Sandbox
 
@@ -100,6 +104,7 @@ security.flatnix.apps.myapp.appId = "org.example.MyApp";
 | `hostClosureFallback` | `"nix-store"` | What the launcher does with a host store path that is missing from `host.json`: `nix-store` runs `nix-store -qR` once and caches the result, `none` binds the path alone. |
 | `runtimeOverrides` | `false` | Experimental: read `flatpak override`-style files from `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch. |
 | `notifyBlocked` | `false` | A desktop notification when the session bus proxy refuses an app a D-Bus name, with the Nix line that would grant it. Per app: `apps.<name>.notifyBlocked`. See [Notifications for refused D-Bus names](#notifications-for-refused-d-bus-names). |
+| `dconf.enable` | `false` | The host's dconf defaults and locks for each app's own settings path (and the `paths` of its `[X-DConf]` entry) at `/etc/glib-2.0/settings`, and on an app's first start a copy of the user's values under its `migrate-path`, as Flatpak does. See [trade-off 4.17](security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path). |
 
 The values of `x11`:
 
@@ -280,6 +285,7 @@ The per-app options:
 | `strictness` | `null` | This app's `strictness`: `"narrowed"` or `"flathub"`; `null` uses the global option ([Narrowing by rule](#narrowing-by-rule-strictness--narrowed)). |
 | `ephemeral` | `false` | Every instance starts with a fresh, empty `~/.var/app/<appId>` that is deleted at exit ([Ephemeral runs](#ephemeral-runs)). |
 | `limits` | `{ }` | Memory, CPU, I/O and task limits of the app's systemd scope ([Resource limits](#resource-limits)). |
+| `network` | `null` | `"no-loopback"` or `"no-lan"`: a private network namespace through pasta, without the host's loopback (and LAN) ([Network control](#network-control)). `null` or `"host"`: the host's namespace. |
 
 In Home Manager inside NixOS, these entries are merged over the NixOS
 `security.flatnix.apps`; a Home Manager entry replaces a NixOS entry of the
@@ -330,7 +336,7 @@ built:
 Restrictions you made with `flatpak override` or Flatseal for the same app
 ID, or globally, also apply to the flatnix app at launch. Grants in those
 files do not: each launch names them in one warning, and
-`flatnix-run --show-permissions <appId>` lists them after the permissions.
+`flatnix info <appId> --show-permissions` lists them after the permissions.
 Make the grants you want in `apps.<name>.permissions`; a grant you did not
 make may come from an app that can write the file.
 
@@ -472,6 +478,88 @@ matrix can run with the rules
 ([app-matrix.md 9](app-matrix.md#9-local-use)). See
 [security-tradeoffs.md 4.14](security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed).
 
+### Where a permission comes from
+
+`flatnix permissions <appId>` lists an app's permissions as finish-args,
+one per line, each with where it comes from:
+
+```console
+$ flatnix permissions org.gnome.TextEditor
+org.gnome.TextEditor (gnome-text-editor-51.0)
+layers: flathub:org.gnome.TextEditor, module:apps.gnome-text-editor, policy:x11=wayland-preferred
+
+  --share=ipc                               Flathub
+  --socket=fallback-x11                     flatnix X11 policy (wayland-preferred)
+  --socket=wayland                          Flathub
+  --device=dri                              Flathub
+  --filesystem=xdg-run/gvfsd                Flathub
+  --nofilesystem=host                       your config (apps.gnome-text-editor)
+  --filesystem=xdg-run/gvfs                 Flathub
+  --filesystem=xdg-documents                your config (apps.gnome-text-editor)
+  --talk-name=org.freedesktop.FileManager1  Flathub
+  --talk-name=org.gtk.vfs.*                 Flathub
+```
+
+The sources are the app's Flathub entry, flatnix's strict base (apps
+without a Flathub entry), the curated overrides in
+`lib/data/nix-overrides.json` (`flatnix overrides`), layers flatnix
+generates (the X11 policy, the Electron and Chromium settings, the FHS
+mode, [narrowing by rule](#narrowing-by-rule-strictness--narrowed)), your `apps.<name>` entries, and an override file read at launch
+([`flatpak override` and Flatseal files](#flatpak-override-and-flatseal-files)).
+A permission that several layers set is shown with the last one, which is
+the one that decides it. So a grant that your entry repeats from an
+earlier layer is shown as yours, and `--nix` offers no line to revoke it:
+deleting it from your list leaves the earlier layer's grant in place. To
+take such a grant away, write its revoking finish-arg (`--nofilesystem=home`
+for `--filesystem=home`) instead of deleting it. The list is what a launch applies: grants that
+an override file takes away are listed below it.
+
+`--nix` prints the list to paste into your configuration:
+
+```console
+$ flatnix permissions org.gnome.TextEditor --nix
+# flatnix permissions org.gnome.TextEditor --nix
+# Paste into your configuration and rebuild. A line that is commented out
+# revokes a grant the app has now: uncomment the ones you do not want.
+security.flatnix.apps.gnome-text-editor.permissions = [
+  "--nofilesystem=host"
+  "--filesystem=xdg-documents"
+  # from Flathub
+  # "--unshare=ipc"
+  # "--nosocket=wayland"
+  ...
+  # from flatnix X11 policy (wayland-preferred)
+  # "--nosocket=x11"
+  ...
+];
+```
+
+Your current entries come first, then, commented out, the line that
+revokes each other grant. Uncomment the lines you want, add the
+directories the app needs, replace the option in your configuration and
+rebuild. The command only prints: it changes no file and no permission.
+Grants that no finish-arg takes back (`--persist`, `extraBinds`, a
+restriction) have no line.
+
+Where each permission comes from is recorded at build time, and only
+with
+
+```nix
+security.flatnix.permissionOrigins = true;
+```
+
+The record is part of each app's profile; the launcher never reads it.
+Turning the option on or off rebuilds every wrapper. Without it,
+`flatnix permissions` still lists the permissions and their revoking
+lines; an app with a single layer (its Flathub entry, or the strict base,
+and nothing else) is still shown with that source, the others with `?`,
+and `--nix` cannot show your current entries, so keep them when you paste.
+Without the record, `--nix` names the option by the package name; if your
+entries for the app sit under another key (its app ID), merge the lines
+into that entry instead of adding a second one.
+See
+[security-tradeoffs.md 4.15](security-tradeoffs/04-identity-permissions-and-data.md#415-the-permissions-viewer-prints-nix-it-changes-nothing).
+
 ### Ephemeral runs
 
 An ephemeral run starts the app with a fresh, empty data directory and
@@ -479,7 +567,12 @@ throws it away when the app exits. It suits trying an app out, opening
 something once without leaving history or caches behind, or starting from
 a clean configuration without touching your real one.
 
+The launcher, `flatnix-run`, is not on `PATH`; take it from the app's
+wrapper first
+([Debugging commands](troubleshooting.md#debugging-commands) shows how):
+
 ```sh
+alias flatnix-run="$(awk '$1 == "exec" {print $2}' "$(command -v gnome-text-editor)")"
 flatnix-run --ephemeral org.gnome.TextEditor            # one run
 flatnix-run --ephemeral org.gnome.TextEditor notes.txt  # with arguments
 ```
@@ -536,8 +629,8 @@ toolkit configuration is mounted read-only over the ephemeral `config`
 directory. Nothing of the real `~/.var/app/<appId>` is looked at for it.
 
 The build report has a `NOTE: ephemeral` line under each app with
-`apps.<name>.ephemeral`, and `flatnix-run --show-permissions` ends with a
-`# Ephemeral:` comment for it. A one-off `flatnix-run --ephemeral` is not
+`apps.<name>.ephemeral`, and `flatnix info <appId> --show-permissions` ends
+with a `# Ephemeral:` comment for it. A one-off `flatnix-run --ephemeral` is not
 part of the app's profile and shows in neither.
 
 The data counts against the runtime directory's size limit (by default
@@ -601,6 +694,9 @@ What it does not do:
   launch are dropped. Each launch starts afresh.
 - Only the session bus is watched. While `FLATNIX_LOG_DBUS` is set, the
   proxy's log goes to the terminal as before and no notification is sent.
+  The same holds while `FLATNIX_AUDIT=1` is set: audit mode reads the log
+  and reports at exit instead
+  ([Audit mode](troubleshooting.md#audit-mode)).
 - Other blocks (files the sandbox does not show, Spawn calls refused by
   `spawn = "none"`, launches refused by policy) are not reported yet.
 
@@ -663,7 +759,7 @@ does not take such a grant (`org.freedesktop.systemd1` on the session bus)
 from Flathub, and the sandbox does not see systemd's private socket.
 
 The build report has a `NOTE: resource limits` line under each app with
-limits, and `flatnix-run --show-permissions` ends with a
+limits, and `flatnix info <appId> --show-permissions` ends with a
 `# Resource limits:` comment that lists them. To check a running instance:
 
 ```sh
@@ -671,6 +767,95 @@ systemctl --user list-units 'app-flatnix-*'
 systemctl --user show 'app-flatnix-<appId>-<instance>.scope' \
   -p MemoryMax -p CPUQuotaPerSecUSec -p IOWeight -p TasksMax
 ```
+
+### Network control
+
+An app with the network shares the host's network namespace, as under
+Flatpak: it can reach every service on the host's loopback (`127.0.0.1`,
+`::1`), every device on your LAN, and the host's abstract Unix sockets.
+`network` gives such an app its own network namespace instead, connected
+to the outside by [pasta](https://passt.top/) (passt), a user-mode
+network stack from nixpkgs:
+
+```nix
+security.flatnix.apps = {
+  # the internet and the LAN, but nothing on the host's loopback
+  somechatclient.network = "no-loopback";
+  # the internet only: no private, link-local or multicast addresses
+  someproprietaryapp.network = "no-lan";
+};
+```
+
+| Value | The app reaches | It does not reach |
+|---|---|---|
+| `null`, `"host"` (default) | everything the host reaches, as under Flatpak | |
+| `"no-loopback"` | the internet, the LAN, DNS through the host's resolver | services on the host's loopback, the host's abstract Unix sockets, the host's own addresses |
+| `"no-lan"` | the internet, DNS through the host's resolver | the above, and `10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `169.254/16`, `fc00::/7`, `fe80::/10`, `fec0::/10`, multicast |
+
+How it works:
+
+- bubblewrap creates the namespace (`--unshare-net`) and waits. The
+  launcher starts pasta for it with the host's loopback unmapped and
+  without port forwarding in either direction, adds the routing rules,
+  and only then lets the app start. If any step fails, or the launcher
+  dies on the way, the sandbox is killed before the app starts; the
+  launcher says why.
+- pasta copies the host's address and routes into the namespace, so the
+  app sees the same address as the host. Connections leave through
+  ordinary sockets of the host, so the host's outbound firewall and VPN
+  apply as for any other program. The host's inbound firewall does not:
+  a connection to one of the host's own addresses would arrive over the
+  host's loopback. Both modes therefore refuse, with `EACCES`, every
+  address the host's interfaces have when the app starts. Addresses the
+  host gets later are not covered until the app restarts
+  ([6.5](security-tradeoffs/06-host-exposure.md#65-network-control-a-private-namespace-through-pasta)).
+- The sandbox's `/etc/resolv.conf` names two link-local addresses that
+  pasta forwards to the host's first resolver (port 53 only), also when
+  that resolver listens on the host's loopback (systemd-resolved, a local
+  dnsmasq). The host's `search`, `domain` and `options` lines are kept,
+  so short names resolve as on the host.
+- `no-lan` refuses the ranges above with `EACCES` (`Permission denied`)
+  through routing rules in the namespace, except port 53 on the two
+  resolver addresses. The app has no capability there and cannot remove
+  them. The rules need policy routing in the kernel, which common
+  distribution kernels have; with IPv6 but no IPv6 policy routing, the
+  app gets IPv4 only.
+- Host services the app may use (D-Bus names such as GVfs or Avahi,
+  printing, systemd-resolved) still reach the LAN on its behalf: the
+  option covers only the app's own sockets.
+- No port the app listens on is reachable from the host or the LAN.
+- pasta runs as your user, one process per instance (in the app's
+  systemd scope with `systemdScope` on), and exits within about a second
+  after the sandbox.
+
+The option applies only when the app has the network. An app without it
+already has a namespace of its own with only a loopback; if a runtime
+override later grants the network, the option applies then. Spawn
+sub-sandboxes of the app get no network, and a relaunch through Spawn
+gets its own private namespace. CLI sandboxes do not have this option.
+
+What stops working:
+
+- discovery on the LAN (mDNS, SSDP, network printers, casting), under
+  both modes, since multicast does not cross pasta;
+- logins that redirect your browser to `http://127.0.0.1:<port>` of the
+  app: the browser outside cannot reach that port;
+- X11 or PulseAudio servers on TCP, and anything else the app is meant to
+  reach on the host's loopback (a local proxy, a local model server);
+- under `no-lan`, everything on the LAN: a NAS, a local media or sync
+  server, a router's web interface.
+
+Not part of this version: allowlists of host names, per-port rules, and
+routing one app through a VPN or Tor. To send one app's traffic through
+a proxy, set its proxy variables with `environment` (for example
+`ALL_PROXY = "socks5h://proxy.example:1080"`) to a proxy that is not on
+the host's loopback, or keep the app on the host's namespace for a proxy
+there.
+
+The trade-offs are in
+[security-tradeoffs.md 6.5](security-tradeoffs/06-host-exposure.md#65-network-control-a-private-namespace-through-pasta).
+To see what a launch would run: `flatnix-run --profile <profile>
+--print-bwrap-args=json -- true` lists pasta's arguments under `network`.
 
 ## Packages installed through other options
 
@@ -737,6 +922,115 @@ program firefox: /home/alice/.nix-profile/bin/firefox comes first on PATH and do
 It only reads files and exits with 1 when it finds such a copy. Desktop
 entries are named by their desktop file ID, D-Bus services by their
 `Name=` key.
+
+### Running a package imperatively
+
+`flatnix run` is the sandboxed counterpart of `nix run`. It is off by
+default; turn it on with
+
+```nix
+security.flatnix.imperativeRun.enable = true;
+```
+
+Then try an app without installing it:
+
+```console
+$ flatnix run nixpkgs#gnome-text-editor
+$ flatnix run .#my-app -- --some-argument
+$ flatnix run --app-id org.gnome.TextEditor nixpkgs#gnome-text-editor
+```
+
+It builds the flake's package with the builder and the global settings of
+your configuration (the X11 policy, Landlock, `hardening.*`, Spawn's
+default access, `chromiumSandbox`, host theming and the others), then
+starts the program that `nix run` would start (`meta.mainProgram`, else the
+package name) inside the sandbox. Arguments after `--` go to the program.
+
+What the run gets:
+
+- **The strict profile.** No `apps.<name>` entry applies, and every
+  program of the package is sandboxed, also one that the built-in
+  excludes or the desktop-component detection would otherwise leave
+  alone. If the wrapper still does not sandbox the program (a
+  `buildFHSEnv` package with `fhs.enable = false`, for example),
+  `flatnix run` refuses to run it.
+- **The app ID `org.flatnix.run.<pname>`.** It never takes a Flathub entry
+  or the package's own app ID from the package's files, because a flake
+  from anywhere can ship any desktop file or metainfo. Its data is in
+  `~/.var/app/org.flatnix.run.<pname>`, apart from an installed copy of the
+  same app.
+- **`--app-id <id>`** gives the run that app ID, as `apps.<name>.appId`
+  does for an installed app. With a Flathub entry for the ID, the run gets
+  that entry's permissions and shares the app's data in
+  `~/.var/app/<id>`. Use it only for a package you trust to be that app.
+
+Only flake installables work: a flake reference with an optional
+attribute path (`nixpkgs#hello`, `.#app`, `github:owner/repo#pkg`,
+`/path/to/flake`, `path:./dir`). The attribute path is looked up under
+`packages.<system>` and `legacyPackages.<system>`; without one,
+`packages.<system>.default` or `defaultPackage.<system>`. Flake `apps`
+outputs, raw store paths, Nix files and `^output` selections are refused.
+`--print-wrapper` builds and checks the wrapper and prints the program's
+path instead of running it. The wrapper is not kept as a garbage-collection
+root, as with `nix run`.
+
+The configuration installs a small Nix file (`/etc/flatnix/wrap.nix`, or
+`$XDG_DATA_HOME/flatnix/wrap.nix` with standalone Home Manager) and names
+its store path in the `flatnix` command's configuration; the command
+evaluates only that store path, never the link. The file refers to the
+nixpkgs source your configuration is built with, so the system closure
+grows by that source (a few hundred MB on disk; Nix may keep it anyway,
+for example for the flake registry). The sandbox's tools (`bwrap`,
+`xdg-dbus-proxy`, the shell and core utilities inside the sandbox) are the
+same store paths your installed wrappers use. With Home Manager inside
+NixOS the NixOS setting decides.
+
+**Evaluation is pure, but not sandboxed.** `flatnix run` evaluates the
+flake output with `nix eval` in Nix's pure mode, as `nix run` does, and
+writes no lock file into a local flake. Pure mode stops the flake's Nix
+code from reading your environment variables or a file by its absolute
+path, and nixpkgs overlays or a `config.nix` in your home directory (or
+named by `NIXPKGS_CONFIG` or `NIX_PATH`) are not read. It does not keep
+your files from the flake: a flake can name any file or directory you can
+read as an input (a `path:`, `git+file:` or `tarball+file:` URL, such as
+`path:/home/<you>/.ssh`). Nix copies the input into the Nix store, which
+every local user can read, and the flake's code can read it and send it
+out, for example through a fixed-output derivation. `nix run` behaves the
+same way. The flake's code also runs with your user's rights inside the
+evaluator: it can fetch from the network and, through
+import-from-derivation, build and run builders in Nix's build sandbox.
+Run only flakes whose Nix code you would also give to `nix run`, and check
+their `inputs` for local paths; what `flatnix run` adds is that the
+program itself runs sandboxed.
+[security-tradeoffs.md 5.7](security-tradeoffs/05-what-stays-unsandboxed.md#57-flatnix-run-sandboxes-the-program-not-the-evaluation)
+has the details.
+
+**`broadGrantsCheck = "error"`.** No `apps.<name>.acknowledgedBroadGrants`
+applies to a run, so with the check on, `flatnix run --app-id <id>` fails
+to build when the Flathub entry for `<id>` has a broad filesystem grant.
+Install such an app through your configuration and acknowledge the grant
+there.
+
+#### An optional shell alias
+
+flatnix does not change `nix run` for you. If you want your interactive
+shell to use `flatnix run` for `nix run`, define it yourself, for example
+in bash or zsh:
+
+```sh
+nix() {
+  if [ "$1" = run ]; then shift; command flatnix run "$@"; else command nix "$@"; fi
+}
+```
+
+This is a convenience, not a boundary. `command nix run`, scripts,
+non-interactive shells, other shells, `nix shell`, `nix profile install`
+and every program that starts `nix` itself bypass it and run the program
+unsandboxed. It also sends command-line tools through `flatnix run`,
+where they get the strict profile with no access to your files; call
+`command nix run` for those. `flatnix run` takes none of `nix run`'s
+options. `flatnix check` still finds what imperative
+installs put first on `PATH`.
 
 ### Built-in excludes
 

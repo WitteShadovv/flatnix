@@ -39,6 +39,8 @@ environment:
   FLATNIX_DEBUG=1                         log every launcher decision to stderr
                                           (any value but empty, 0, false, no or off)
   FLATNIX_LOG_DBUS=session,system,a11y    log the D-Bus traffic the proxy filters
+  FLATNIX_AUDIT=1                         at exit, print the permission lines for what
+                                          the session bus proxy refused (grants nothing)
 
 exit status:
   125  bad profile, bad command line or refused command
@@ -223,6 +225,7 @@ fn render_dry(d: &run::DryRun, format: Option<PrintFormat>, with_proxy: bool) ->
                 "proxy": d.proxy.as_ref().map(|p| json_str(p)).unwrap_or(serde_json::Value::Null),
                 "env": env,
                 "landlock": landlock,
+                "network": d.network.as_ref().map(|p| json_str(p)).unwrap_or(serde_json::Value::Null),
             });
             serde_json::to_string_pretty(&j).unwrap_or_default() + "\n"
         }

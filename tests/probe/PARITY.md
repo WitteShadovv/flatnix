@@ -264,8 +264,9 @@ completeness.
 - `[Application] runtime` is `runtime/org.flatnix.Platform/x86_64/27.05`
   instead of the Flathub runtime.
 - `[X-DConf] migrate-path` appears in flatnix's `/.flatpak-info`, copied
-  from the Flathub metadata. Flatpak 1.18 does not write it. flatnix does
-  not implement dconf, so this has no effect.
+  from the Flathub metadata. Flatpak 1.18 does not write it. The file has
+  no effect: flatnix applies `migrate-path` only with `dconf.enable`
+  (docs/security-tradeoffs/04-identity-permissions-and-data.md 4.17).
 - The cgroup is `app-flatnix-<id>-N.scope` (Flatpak:
   `app-flatpak-<id>-N.scope`).
 

@@ -348,6 +348,14 @@ def x11_flags(g):
                     x11.get("program") or "a program", x11.get("symbol") or "?", mode
                 )
             )
+    elif action == "kept-fhs-declared":
+        # security-tradeoffs.md 2.4: the user's global fhs.x11 = "declared"
+        out.append(
+            "CHECK: X11 kept (fhs.x11 = declared): an FHS-mode app that declared"
+            ' X11 next to Wayland keeps X11 (its profile gets x11 = "flatpak"'
+            f" instead of {mode}), which can read input of other X11 apps; if it"
+            ' works on Wayland, set apps.<name>.x11 = "wayland-preferred"'
+        )
     elif action == "fallback":
         # The app declared X11 next to Wayland, which in Flatpak terms means
         # it needs X11 even on Wayland; a toolkit without a Wayland backend
@@ -684,6 +692,19 @@ def runtime_override_lines(on, rows):
         )
         lines += ["    {!s:<40} {!s:<40} {}".format(p, a, " ".join(gr)) for p, a, gr in planters]
     return lines
+
+
+def cves_lines(cves):
+    """The report's line for `flatnix cves` (docs/cves.md): it says the
+    command is installed and nothing else; the findings depend on the NVD
+    feed at the time of the run, so they are never part of the report.
+    `cves`: {command} when security.flatnix.cves.enable, or None: no line."""
+    if not cves:
+        return []
+    return [
+        "CVEs: `{}` lists known vulnerabilities per app (vulnix, matched locally;"
+        " docs/cves.md)".format(cves.get("command") or "flatnix cves")
+    ]
 
 
 def spawn_header(spawn):
@@ -1183,7 +1204,8 @@ def _row_lines(r, spawn=None, shim=None):
             # security-tradeoffs.md 7.3: detected from the package's files,
             # never passed through on that alone; the package's own name:
             # its apps.<name>.enable = false leaves the whole package alone
-            key = r.get("pname") or g.get("pname") or "<name>"
+            pname = r.get("pname") or g.get("pname")
+            key = nix_attr_name(pname) if pname else "<name>"
             flags.append(
                 "CHECK: starts another tool's bubblewrap sandbox ({}); sandboxed by flatnix,"
                 " where that bubblewrap cannot start: install the plain package, or"
@@ -1382,6 +1404,8 @@ def cmd_report(argv):
     # the module's `flatpak` shim ({active}; docs/security-tradeoffs.md
     # 3.1), or None
     shim = attrs["flatnix"].get("flatpakShim")
+    # `flatnix cves` installed ({command}; docs/cves.md), or None
+    cves = attrs["flatnix"].get("cves")
     # the Flathub DB's generation and age (docs/updates.md 1), or None
     database = attrs["flatnix"].get("database")
     # options.runtimeOverrides of the configuration (security-tradeoffs.md 4.7)
@@ -1495,6 +1519,7 @@ def cmd_report(argv):
                 "spawn": spawn,
                 "host": host,
                 "flatpakShim": shim,
+                "cves": cves,
                 "database": database_json(database),
                 "runtimeOverrides": runtime_overrides,
                 "packages": rows,
@@ -1516,6 +1541,7 @@ def cmd_report(argv):
                 host=host,
                 spawn=spawn,
                 shim=shim,
+                cves=cves,
                 database=database,
                 runtime_overrides=runtime_overrides,
                 shared=shared,
@@ -1585,6 +1611,7 @@ def report_text(
     host=None,
     spawn=None,
     shim=None,
+    cves=None,
     database=None,
     runtime_overrides=False,
     shared=None,
@@ -1595,9 +1622,9 @@ def report_text(
     launchers=(),
     included=(),
 ):
-    """report.txt: the host, Spawn, Flathub database and runtimeOverrides
-    lines (host_lines, spawn_header, database_lines,
-    runtime_override_lines) and a blank line when there are any, a summary
+    """report.txt: the host, Spawn, Flathub database, `flatnix cves` and
+    runtimeOverrides lines (host_lines, spawn_header, database_lines,
+    cves_lines, runtime_override_lines) and a blank line when there are any, a summary
     line, a legend, the packages (those with CHECK or NOTE lines, an
     unsandboxed desktop component or an error first,
     then the other sandboxed ones, then the unsandboxed ones with their
@@ -1634,6 +1661,7 @@ def report_text(
     if spawn is not None:
         head.append(spawn_header(spawn))
     head += database_lines(database)
+    head += cves_lines(cves)
     head += runtime_override_lines(runtime_overrides, rows)
     if head:
         head.append("")

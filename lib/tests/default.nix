@@ -2059,6 +2059,70 @@ let
       };
     };
 
+    # fhs.x11 (security-tradeoffs.md 2.4): an FHS app that declares wayland
+    # and x11 keeps its X11 with "declared" and no X11-only evidence
+    # (the init script runs nothing that opens a window either way) ...
+    fhs-x11-declared =
+      check "fhs-x11-declared" (wxWrap fakeFhsPlain { fhs.x11 = "declared"; }) fakeFhsPlain
+        {
+          decision = "wrapped";
+          groups."io.example.FakeFhsPlain" = {
+            context.sockets = [
+              "wayland"
+              "x11"
+            ];
+            options.x11 = "flatpak";
+            x11 = {
+              mode = "wayland-preferred";
+              effective = "flatpak";
+              action = "kept-fhs-declared";
+            };
+          };
+        };
+    # ... and by default follows the X11 policy as before
+    fhs-x11-policy = check "fhs-x11-policy" (wxWrap fakeFhsPlain { }) fakeFhsPlain {
+      decision = "wrapped";
+      groups."io.example.FakeFhsPlain" = {
+        context.sockets = [
+          "fallback-x11"
+          "wayland"
+        ];
+        options.x11 = "wayland-preferred";
+        x11 = {
+          mode = "wayland-preferred";
+          effective = "wayland-preferred";
+          action = "fallback";
+        };
+      };
+    };
+    # ... and "declared" changes nothing for a package outside FHS mode
+    fhs-x11-declared-non-fhs =
+      check "fhs-x11-declared-non-fhs" (wxWrap fakeDlopenWin { fhs.x11 = "declared"; }) fakeDlopenWin
+        {
+          decision = "wrapped";
+          groups."io.example.DlopenWin" = {
+            context.sockets = [
+              "fallback-x11"
+              "wayland"
+            ];
+            x11.action = "fallback";
+          };
+        };
+    # the spec carries fhs.x11 only when set: no wrapper changes without it
+    fhs-x11-spec =
+      let
+        spec = x: (wxWrap fakeFhsPlain x).flatnixSpec.fhsEnv;
+      in
+      assert !((spec { }) ? x11);
+      assert !((spec { fhs.x11 = "policy"; }) ? x11);
+      assert (spec { fhs.x11 = "declared"; }).x11 == "declared";
+      assert
+        !((wxWrap fakeDlopenWin { fhs.x11 = "declared"; }).flatnixSpec ? fhsEnv)
+        || (wxWrap fakeDlopenWin { fhs.x11 = "declared"; }).flatnixSpec.fhsEnv == null;
+      assert
+        (builtins.tryEval (builtins.deepSeq (spec { fhs.x11 = "always"; }).x11 true)).success == false;
+      pkgs.runCommand "flatnix-lib-check-fhs-x11-spec" { } "touch $out";
+
     # Two unmatched packages with the same pname get the same synthesized app ID
     # (and so share its data); the report says so.
     shared-app-id-report =
@@ -4316,6 +4380,43 @@ let
         # the report
         jq -e '.packages[0].decision == "wrapped" and .packages[0].groups[0].narrowing.narrowed[0].grant == "host"' ${r}/report.json
         grep -q "org.gnome.TextEditor .*NOTE: narrowed: host -> xdg-documents xdg-download, FileChooser portal" ${entries r}
+        touch $out
+      '';
+
+    # permissionOrigins (docs/configuration.md, "Where a permission comes
+    # from"), end to end: with it the profile records what each layer set
+    # (match.layerGrants, valid against the schema: check_wrapper.py),
+    # without it the profile has no record, and the effective permissions
+    # are the same either way.
+    permission-origins =
+      let
+        te = pkgs.gnome-text-editor;
+        overrides.gnome-text-editor.permissions = [
+          "--nofilesystem=host"
+          "--filesystem=xdg-documents"
+        ];
+        on = fl.mkWrapFn {
+          inherit overrides;
+          permissionOrigins = true;
+        } te;
+        off = fl.mkWrapFn { inherit overrides; } te;
+        prof = w: "${w}/share/flatnix/org.gnome.TextEditor.profile.json";
+        valid = check "permission-origins" on te {
+          decision = "wrapped";
+          groups."org.gnome.TextEditor".layers = [
+            "flathub:org.gnome.TextEditor"
+            "module:apps.gnome-text-editor"
+          ];
+        };
+      in
+      pkgs.runCommand "flatnix-lib-permission-origins" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        test -e ${valid}
+        jq -e '.match | has("layerGrants") | not' ${prof off}
+        jq -e '[.match.layerGrants[].layer] == ["flathub:org.gnome.TextEditor", "module:apps.gnome-text-editor"]' ${prof on}
+        jq -e '.match.layerGrants[0].permissions.context.filesystems | index("host") != null' ${prof on}
+        jq -e '.match.layerGrants[1].args == ["--nofilesystem=host", "--filesystem=xdg-documents"]' ${prof on}
+        jq -e '.match.layerGrants[1].option == "overrides.gnome-text-editor.permissions"' ${prof on}
+        test "$(jq -S .permissions ${prof on})" = "$(jq -S .permissions ${prof off})"
         touch $out
       '';
 

@@ -59,8 +59,14 @@ and a quick start are in the [README](../README.md).
   [FHS mode and Steam](security-tradeoffs/07-fhs-mode-and-steam.md),
   [CLI sandboxes](security-tradeoffs/08-cli-sandboxes.md) and
   [smaller trade-offs](security-tradeoffs/09-smaller-trade-offs.md).
+- [`security-audit-scope.md`](security-audit-scope.md): for an outside
+  security auditor: the threat model, the scope, the entry points of
+  untrusted input, how to build and test, and the known open items.
 - [`comparison.md`](comparison.md): flatnix next to nixpak, nix-bwrapper,
   jail.nix, firejail and Flatpak.
+- [`cves.md`](cves.md): `flatnix cves`, an opt-in command that lists
+  known vulnerabilities in each app's package closure next to its broad
+  grants, and what such a list can and cannot tell.
 
 ## Design and internals
 

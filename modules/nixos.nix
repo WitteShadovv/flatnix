@@ -93,7 +93,12 @@ let
     launcher = cfg.package;
     indexes = [ "/etc/flatnix/apps.json" ];
     reportDirs = [ "/etc/flatnix" ];
+    vulnix = if cfg.cves.enable then cfg.cves.package else null;
+    # the file's own store path, not the /etc link: no indirection
+    imperativeRun = if imperativeRunOn then "${glue.imperativeRunFile}" else null;
   };
+  # `flatnix run` (security.flatnix.imperativeRun.enable)
+  imperativeRunOn = cfg.enable && cfg.imperativeRun.enable;
 
   # ---------------------------------------------------------------------
   # Landlock and the configured kernel (docs/security-tradeoffs.md 1.2).
@@ -654,6 +659,7 @@ in
     # text only) that `flatnix report` prints.
     (mkIf (cfg.enable || hmEnabled) {
       environment.etc = {
+        "flatnix/wrap.nix" = lib.mkIf imperativeRunOn { source = glue.imperativeRunFile; };
         "flatnix/apps.json".source = appIndexFile;
         "flatnix/report.txt".source = "${config.system.build.flatnixReport}/report.txt";
         "flatnix/report.json".source = "${config.system.build.flatnixReport}/report.json";

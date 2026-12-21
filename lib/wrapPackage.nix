@@ -106,6 +106,9 @@ let
     # only, in the spec only when set (see specEntry)
     ephemeral = false;
     limits = { };
+    # docs/configuration.md, "Network control": null (the host's network
+    # namespace) or a mode; in the spec only when set (see specEntry)
+    network = null;
     # null: the global options.notifyBlocked (in the spec only when set,
     # see specEntry)
     notifyBlocked = null;
@@ -159,13 +162,14 @@ let
     strictness = if b.strictness != null then b.strictness else a.strictness;
     ephemeral = a.ephemeral || b.ephemeral;
     limits = a.limits // b.limits;
+    network = if b.network != null then b.network else a.network;
     notifyBlocked = if b.notifyBlocked != null then b.notifyBlocked else a.notifyBlocked;
   };
 
   # An entry as the spec carries it: without an empty
   # acknowledgedBroadGrants, a null strictness, ephemeral = false, empty
-  # limits or notifyBlocked = null, so that the defaults leave every
-  # wrapper's spec as it was.
+  # limits, network = null or notifyBlocked = null, so that the defaults
+  # leave every wrapper's spec as it was.
   specEntry =
     e:
     builtins.removeAttrs e (
@@ -173,6 +177,7 @@ let
       ++ lib.optional (e.strictness or null == null) "strictness"
       ++ lib.optional (!(e.ephemeral or false)) "ephemeral"
       ++ lib.optional (e.limits or { } == { }) "limits"
+      ++ lib.optional ((e.network or null) == null) "network"
       ++ lib.optional ((e.notifyBlocked or null) == null) "notifyBlocked"
     );
 
@@ -479,7 +484,25 @@ let
             pl = pkgs.stdenv.hostPlatform.parsed;
           in
           "${pl.cpu.name}-${pl.kernel.name}-${pl.abi.name}";
-      };
+      }
+      # fhs.x11 (docs/security-tradeoffs.md 2.4): in the spec only when it
+      # is not the default, so that no wrapper is rebuilt without it
+      // lib.optionalAttrs (fhsX11 cfg != "policy") { x11 = fhsX11 cfg; };
+
+  fhsX11 =
+    cfg:
+    let
+      v = cfg.fhs.x11 or "policy";
+    in
+    if
+      builtins.elem v [
+        "policy"
+        "declared"
+      ]
+    then
+      v
+    else
+      throw "flatnix: fhs.x11 = ${builtins.toJSON v} is not one of \"policy\", \"declared\"";
 
   # Extra exportReferencesGraph roots of an FHS package: the root, the init
   # and the launchers' init scripts (and through them each launcher's /init
@@ -526,6 +549,15 @@ let
         builtins.elem "zypak" (builtins.attrValues chromiumSandbox)
         || lib.any (e: (e.chromiumSandbox or null) == "zypak") (builtins.attrValues overrides);
       zypakPkg = cfg.zypak or zypak;
+      # pasta (passt) is an input only when an entry sets `network`
+      # (docs/configuration.md, "Network control")
+      # (also an entry a launcher-only package takes, see launcherOverrides)
+      usesNetwork = lib.any (e: (e.network or null) != null) (
+        builtins.attrValues overrides
+        ++ lib.optionals (isLocalOnly package || userLauncherOf cfg package != null) (
+          builtins.attrValues (cfg.overrides or { })
+        )
+      );
     in
     {
       specVersion = 1;
@@ -584,14 +616,30 @@ let
       };
       policy = cfg.policy or "strict";
     }
+    # docs/configuration.md, "Network control": only when an entry sets
+    # `network`, so that the default leaves every wrapper's spec as it was
+    // lib.optionalAttrs usesNetwork {
+      pasta = "${pkgs.passt}/bin/pasta";
+    }
     # docs/security-tradeoffs.md 4.2: only when on, so that the default
     # leaves every wrapper's spec as it was
     // lib.optionalAttrs ((cfg.broadGrantsCheck or "off") != "off") {
       inherit (cfg) broadGrantsCheck;
     }
+    # `flatnix run` (wrapImperative): only there, so that every other
+    # wrapper's spec stays as it was
+    // lib.optionalAttrs (cfg.imperativeRun or false) {
+      imperativeRun = true;
+    }
     # docs/security-tradeoffs.md 4.14: likewise only when not the default
     // lib.optionalAttrs ((cfg.strictness or "flathub") != "flathub") {
       inherit (cfg) strictness;
+    }
+    # `flatnix permissions` (docs/configuration.md, "Where a permission
+    # comes from"): only when on, so that the default leaves every
+    # wrapper's spec as it was
+    // lib.optionalAttrs (cfg.permissionOrigins or false) {
+      permissionOrigins = true;
     }
     // {
       # architecture.md 5.1.1: "unsandboxed" or "report-only"
@@ -839,6 +887,7 @@ let
       strictness ? null,
       ephemeral ? false,
       limits ? { },
+      network ? null,
       notifyBlocked ? null,
       policy ? "strict",
       desktopComponents ? "unsandboxed",
@@ -851,6 +900,7 @@ let
       chromiumSandboxDefaults ? { },
       fhs ? { },
       broadGrantsCheck ? "off",
+      permissionOrigins ? false,
     }:
     let
       cfg = {
@@ -863,6 +913,7 @@ let
           tools
           fhs
           broadGrantsCheck
+          permissionOrigins
           ;
         chromiumSandbox = chromiumSandboxDefaults;
       }
@@ -890,9 +941,55 @@ let
           strictness
           ephemeral
           limits
+          network
           notifyBlocked
           ;
         enable = true;
+      };
+    };
+
+  # `flatnix run <installable>` (docs/security-tradeoffs/05, 5.7): a package
+  # that a user runs imperatively, wrapped with the configuration's global
+  # `settings` (lib/imperative-run.nix passes them) and nothing the package
+  # controls:
+  #   * every program is sandboxed (force): no exclude, desktop-component
+  #     or system-component pass-through, the strict profile for what has
+  #     no entry;
+  #   * no `apps.<name>` entry applies (it would be chosen by the package's
+  #     own pname);
+  #   * the app ID is org.flatnix.run.<pname> (wrap.py imperative_run):
+  #     never a Flathub match, alias or own ID from the package's files.
+  #     `appId` (the user's --app-id) is an override, as apps.<name>.appId:
+  #     with a Flathub entry its permissions apply.
+  wrapImperative =
+    {
+      package,
+      appId ? null,
+      settings ? { },
+    }:
+    let
+      cfg =
+        builtins.intersectAttrs {
+          chromiumSandbox = null;
+          options = null;
+          tools = null;
+          hostClosures = null;
+          fhs = null;
+          broadGrantsCheck = null;
+        } settings
+        // {
+          policy = "strict";
+          overrides = { };
+          useBuiltinExcludes = false;
+          imperativeRun = true;
+          origin.direct = "flatnix run --app-id";
+        };
+    in
+    mkWrapper cfg (mkWrapFn cfg) {
+      inherit package;
+      force = true;
+      direct = emptyEntry // {
+        inherit appId;
       };
     };
 
@@ -910,6 +1007,7 @@ let
         chromiumSandbox = args.chromiumSandboxDefaults or { };
         fhs = args.fhs or { };
         broadGrantsCheck = args.broadGrantsCheck or "off";
+        permissionOrigins = args.permissionOrigins or false;
         origin.direct = "flatnix.lib.mkProfile";
       }
       // userLauncherCfg args;
@@ -933,6 +1031,7 @@ let
         strictness = args.strictness or null;
         ephemeral = args.ephemeral or false;
         limits = args.limits or { };
+        network = args.network or null;
         notifyBlocked = args.notifyBlocked or null;
         enable = true;
       };
@@ -1049,6 +1148,9 @@ let
         # { active; } of the module's `flatpak` shim
         # (docs/security-tradeoffs.md 3.1), or null
         flatpakShim = cfg.flatpakShim or null;
+        # { command; } when `flatnix cves` is installed (docs/cves.md), or
+        # null: one report line, never the findings
+        cves = cfg.cves or null;
         # options.runtimeOverrides (security-tradeoffs.md 4.7): a report NOTE
         inherit (defaultOptions // (cfg.options or { })) runtimeOverrides;
         # docs/updates.md 1: when the DB was generated; with the modules,
@@ -1068,6 +1170,7 @@ in
 {
   inherit
     wrapPackage
+    wrapImperative
     mkWrapFn
     mkProfile
     resolveAppId

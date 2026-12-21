@@ -218,15 +218,18 @@ pub const RESERVED_ID_NAMESPACES: &[&str] = &["org.freedesktop", "org.a11y", "or
 
 /// The reserved namespace an unverified app ID lies in, if any. flatnix's
 /// own IDs are allowed: `org.flatnix.<name>` synthesized from a package
-/// name (one component, never `cli`) and `org.flatnix.cli.<name>` of cli
-/// sandboxes.
+/// name (one component, never `cli` or `run`), `org.flatnix.run.<name>`
+/// synthesized for `flatnix run` (one component below `run`) and
+/// `org.flatnix.cli.<name>` of cli sandboxes.
 pub fn reserved_app_id_namespace(app_id: &str, method: &str) -> Option<&'static str> {
     let ns = RESERVED_ID_NAMESPACES
         .iter()
         .find(|ns| app_id == **ns || app_id.strip_prefix(**ns).is_some_and(|r| r.starts_with('.')))?;
     if *ns == "org.flatnix" {
         let rest = &app_id["org.flatnix.".len().min(app_id.len())..];
-        let synthesized = method == "synthesized" && !rest.contains('.') && rest != "cli";
+        let one = |c: &str| !c.is_empty() && !c.contains('.');
+        let synthesized = method == "synthesized"
+            && ((one(rest) && rest != "cli" && rest != "run") || rest.strip_prefix("run.").is_some_and(one));
         let cli = method == "cli" && rest.starts_with("cli.");
         if synthesized || cli {
             return None;
@@ -297,7 +300,26 @@ pub struct Match {
     #[serde(default)]
     pub alias: Option<String>,
     pub layers: Vec<String>,
+    /// Only with `permissionOrigins`: what each layer itself set, in order.
+    /// Informational (`flatnix permissions`, permview.rs); the launcher
+    /// never applies it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_grants: Option<Vec<LayerGrant>>,
     pub dropped: Vec<Dropped>,
+}
+
+/// A `match.layerGrants` entry: one permission layer's own grants.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LayerGrant {
+    pub layer: String,
+    /// `module:apps.<name>` layers: the option that set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option: Option<String>,
+    /// `module:apps.<name>` layers: the entry's `permissions` as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
+    pub permissions: ProfilePermissions,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -438,6 +460,10 @@ pub struct Tools {
     pub wayland_security_context: String,
     pub nix_store: Option<String>,
     pub gpgconf: Option<String>,
+    /// [+] `pasta` (passt) for `options.network` (run/netns.rs): a store
+    /// path, present only in profiles that set `options.network`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pasta: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -541,11 +567,27 @@ pub struct Options {
     /// docs/configuration.md, "Resource limits"). Absent = no limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<Limits>,
+    /// [+] Per-app network control (`apps.<name>.network`,
+    /// docs/configuration.md, "Network control"; run/netns.rs): a private
+    /// network namespace connected through `tools.pasta` instead of the
+    /// host's, when the app has the network. `no-loopback` (no host
+    /// loopback, no host abstract sockets) or `no-lan` (also no private,
+    /// link-local or multicast destinations). Absent = the host's network
+    /// namespace, as in Flatpak.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
     /// [+] Desktop notifications for D-Bus names the session bus proxy
     /// refused (`notifyBlocked`, docs/roadmap-v2.md 6.3, run/notify.rs).
     /// Absent = false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub notify_blocked: bool,
+    /// [+] dconf defaults and locks at `/etc/glib-2.0/settings` and the
+    /// one-time copy of the user's settings under the app's `migrate-path`
+    /// (`security.flatnix.dconf.enable`, Flatpak's
+    /// `flatpak_run_add_dconf_args`; dconf.rs, security-tradeoffs.md
+    /// 4.17). Absent = false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dconf: bool,
 }
 
 /// [+] `options.limits`: properties of the instance's transient systemd scope.
@@ -608,6 +650,10 @@ impl Limits {
         Ok(())
     }
 }
+
+/// [+] `options.network` values (run/netns.rs); absent means the host's
+/// network namespace.
+pub const NETWORK_MODES: [&str; 2] = ["no-loopback", "no-lan"];
 
 /// `options.ioUring` values (the first is the default).
 pub const IO_URING_MODES: [&str; 2] = ["allow", "deny"];
@@ -736,6 +782,12 @@ impl Profile {
         }
     }
 
+    /// [+] Whether the app gets a private network namespace through pasta
+    /// (`options.network`, run/netns.rs) when it has the network.
+    pub fn private_network(&self) -> bool {
+        self.options.network.is_some()
+    }
+
     /// [+] Whether io_uring is denied (`options.ioUring = "deny"`): the
     /// launch, and every Spawn sub-sandbox of it, stacks
     /// `stacked/no-io-uring.bpf` on top of Flatpak's filter.
@@ -818,6 +870,11 @@ impl Profile {
         if t.wayland_security_context != "builtin" && !is_abs(&t.wayland_security_context) {
             return Err("tools.waylandSecurityContext must be \"builtin\" or a path".into());
         }
+        if let Some(pa) = &t.pasta {
+            if !is_store_path(pa) {
+                return Err("tools.pasta must be a store path".into());
+            }
+        }
         for x in [&t.nix_store, &t.gpgconf].into_iter().flatten() {
             if !is_abs(x) {
                 return Err(format!("tools: {:?} is not absolute", x));
@@ -895,6 +952,17 @@ impl Profile {
         }
         if self.cli.is_some() && (o.ephemeral || o.limits.is_some()) {
             return Err("options.ephemeral and options.limits are for apps, not cli profiles".into());
+        }
+        if let Some(n) = &o.network {
+            if !NETWORK_MODES.contains(&n.as_str()) {
+                return Err(format!("invalid options.network {:?} (no-loopback or no-lan)", n));
+            }
+            if self.cli.is_some() {
+                return Err("options.network is for apps, not cli profiles".into());
+            }
+            if t.pasta.is_none() {
+                return Err("options.network needs tools.pasta".into());
+            }
         }
         if let Some(why) = context::x11_policy_conflict(&self.permissions.context.sockets, &o.x11) {
             return Err(format!(
@@ -997,12 +1065,16 @@ mod tests {
             ("org.flatnix.victim", "own-id"),
             ("org.flatnix.cli.git", "own-id"),
             ("org.flatnix.cli", "synthesized"),
+            ("org.flatnix.run", "synthesized"),
+            ("org.flatnix.run.a.b", "synthesized"),
+            ("org.flatnix.run.a", "own-id"),
             ("org.flatnix.a.b", "synthesized"),
         ] {
             assert!(reserved_app_id_namespace(id, method).is_some(), "{} {}", id, method);
         }
         for (id, method) in [
             ("org.flatnix.swayimg", "synthesized"),
+            ("org.flatnix.run.swayimg", "synthesized"),
             ("org.flatnix.cli.git", "cli"),
             ("org.freedesktopx.App", "own-id"),
             ("io.example.App", "own-id"),
@@ -1126,6 +1198,37 @@ mod tests {
         assert!(!Profile::from_json(&v.to_string()).unwrap().options.runtime_overrides);
         v["options"]["runtimeOverrides"] = serde_json::json!(true);
         assert!(Profile::from_json(&v.to_string()).unwrap().options.runtime_overrides);
+    }
+
+    #[test]
+    fn network_mode_round_trip() {
+        // absent (the default): the host's network namespace, not written back
+        let p = Profile::from_json(EX1).unwrap();
+        assert!(!p.private_network());
+        assert_eq!(p.tools.pasta, None);
+        let back = serde_json::to_string(&p).unwrap();
+        assert!(!back.contains("\"network\"") && !back.contains("pasta"), "{}", back);
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        let pasta = "/nix/store/00000000000000000000000000000000-passt-1/bin/pasta";
+        for mode in NETWORK_MODES {
+            v["options"]["network"] = serde_json::json!(mode);
+            // a mode needs pasta
+            v["tools"].as_object_mut().unwrap().remove("pasta");
+            assert!(Profile::from_json(&v.to_string()).is_err(), "{} without pasta", mode);
+            v["tools"]["pasta"] = serde_json::json!(pasta);
+            let p = Profile::from_json(&v.to_string()).unwrap();
+            assert!(p.private_network());
+            assert_eq!(p.options.network.as_deref(), Some(mode));
+            assert_eq!(Profile::from_json(&serde_json::to_string(&p).unwrap()).unwrap(), p);
+        }
+        for bad in ["host", "private", "", "none"] {
+            v["options"]["network"] = serde_json::json!(bad);
+            assert!(Profile::from_json(&v.to_string()).is_err(), "{:?}", bad);
+        }
+        // pasta must be a store path
+        v["options"]["network"] = serde_json::json!("no-lan");
+        v["tools"]["pasta"] = serde_json::json!("/usr/bin/pasta");
+        assert!(Profile::from_json(&v.to_string()).is_err());
     }
 
     #[test]
@@ -1263,6 +1366,21 @@ mod tests {
         assert!(p.options.dynamic_launcher);
         assert_eq!(serde_json::to_value(&p).unwrap()["options"]["dynamicLauncher"], true);
         v["options"]["dynamicLauncher"] = serde_json::json!("yes");
+        assert!(Profile::from_json(&v.to_string()).is_err());
+    }
+
+    #[test]
+    fn dconf_default_off() {
+        let p = Profile::from_json(EX1).unwrap();
+        assert!(!p.options.dconf);
+        // absent when off, so older launchers still read the profile
+        assert!(serde_json::to_value(&p).unwrap()["options"].get("dconf").is_none());
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        v["options"]["dconf"] = serde_json::json!(true);
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        assert!(p.options.dconf);
+        assert_eq!(serde_json::to_value(&p).unwrap()["options"]["dconf"], true);
+        v["options"]["dconf"] = serde_json::json!("yes");
         assert!(Profile::from_json(&v.to_string()).is_err());
     }
 

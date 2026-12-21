@@ -11,6 +11,7 @@
 
 pub mod advice;
 pub mod appdata;
+pub mod audit;
 pub mod busconf;
 pub mod bwrap;
 pub mod cli;
@@ -23,6 +24,7 @@ pub mod host;
 pub mod info;
 pub mod instance;
 pub mod landlock;
+pub mod netns;
 pub mod nixdaemon;
 pub mod notify;
 pub mod portal;
@@ -277,6 +279,119 @@ fn open_beneath(dirfd: i32, rel: &str, want_dir: bool) -> std::result::Result<Ow
         cur = Some(fd);
     }
     cur.ok_or_else(|| "empty path".to_string())
+}
+
+/// `flatpak_run_add_dconf_args` (dconf.rs): the host's dconf defaults and
+/// locks for the app at `/etc/glib-2.0/settings`, and on the first start
+/// the user's values under its `migrate-path` into its keyfile. `app_dir`:
+/// the app's data directory (`~/.var/app/<appId>`, or the ephemeral one),
+/// `None` in a dry run. Nothing here fails the launch: a problem is a
+/// warning, and the app starts without the files.
+fn add_dconf_args(bw: &mut Bwrap, ctx: &Context, app_id: &str, h: &Host, app_dir: Option<&OwnedFd>) {
+    let paths = ctx
+        .dconf
+        .get("paths")
+        .map(|p| crate::dconf::paths_list(p))
+        .unwrap_or_default();
+    let migrate = ctx.dconf.get("migrate-path").map(String::as_str);
+    let env = crate::dconf::Env::from_env(h.uid, &h.config_home, &h.runtime_dir);
+    let mut warnings = Vec::new();
+    let engine = crate::dconf::Engine::open(&env, &mut warnings);
+    let data = crate::dconf::data_for_app(&engine, app_id, &paths, migrate);
+    for w in &warnings {
+        crate::warn(w);
+    }
+    let d = match data {
+        Ok(d) => d,
+        Err(e) => {
+            crate::warn(&format!(
+                "dconf: {}; the app gets no dconf defaults, locks or settings",
+                e
+            ));
+            return;
+        }
+    };
+    // the entry's own oddities (a migrate-path of another app, a path that
+    // is neither a key nor a directory): nothing the user can fix
+    for w in &d.warnings {
+        crate::debug(w);
+    }
+    if !d.defaults.is_empty() {
+        bw.add_data(
+            "dconf-defaults",
+            d.defaults.as_bytes(),
+            "/etc/glib-2.0/settings/defaults",
+        );
+    }
+    if !d.locks.is_empty() {
+        bw.add_data("dconf-locks", d.locks.as_bytes(), "/etc/glib-2.0/settings/locks");
+    }
+    if let (Some(_), Some(dir), false) = (migrate, app_dir, d.values.is_empty()) {
+        match write_dconf_keyfile(dir.as_raw_fd(), d.values.as_bytes()) {
+            Ok(true) => crate::debug("dconf: wrote the user's settings to config/glib-2.0/settings/keyfile"),
+            Ok(false) => {}
+            Err(e) => crate::warn(&format!("dconf: not writing the app's settings keyfile: {}", e)),
+        }
+    }
+}
+
+/// Write `config/glib-2.0/settings/keyfile` below the app's data directory
+/// unless something (a file, a link, anything) is there already:
+/// `Ok(false)`. Without following a symlink the app could have planted:
+/// each directory is opened with O_NOFOLLOW, and the file is created
+/// under a temporary name and renamed into place without replacing.
+fn write_dconf_keyfile(app_dir: i32, data: &[u8]) -> std::result::Result<bool, String> {
+    const REL: &str = "config/glib-2.0/settings";
+    let dir = mkdir_open_beneath(app_dir, REL, 0o700)?;
+    let dfd = dir.as_raw_fd();
+    let name = CString::new("keyfile").map_err(|e| e.to_string())?;
+    // SAFETY: zeroed stat is a valid out-parameter; dfd and name are valid.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatat(dfd, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } == 0 {
+        return Ok(false);
+    }
+    if util::errno() != libc::ENOENT {
+        return Err(format!("{}/keyfile: {}", REL, std::io::Error::last_os_error()));
+    }
+    let tmp_name = format!(".keyfile.flatnix-{}-{:08x}", std::process::id(), util::random_u32());
+    let tmp = CString::new(tmp_name.as_str()).map_err(|e| e.to_string())?;
+    let fd = util::openat_fd(
+        dfd,
+        &tmp_name,
+        libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        0o600,
+    )
+    .map_err(|e| format!("{}/{}: {}", REL, tmp_name, e))?;
+    let unlink_tmp = || {
+        // SAFETY: valid dirfd and C string.
+        unsafe { libc::unlinkat(dfd, tmp.as_ptr(), 0) };
+    };
+    if let Err(e) = util::write_all(fd.as_raw_fd(), data) {
+        unlink_tmp();
+        return Err(format!("{}/{}: {}", REL, tmp_name, e));
+    }
+    drop(fd);
+    // SAFETY: valid dirfds and C strings; renameat2 with RENAME_NOREPLACE.
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            dfd,
+            tmp.as_ptr(),
+            dfd,
+            name.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if r != 0 {
+        let e = util::errno();
+        unlink_tmp();
+        return if e == libc::EEXIST {
+            Ok(false)
+        } else {
+            Err(format!("{}/keyfile: {}", REL, util::strerror(e)))
+        };
+    }
+    Ok(true)
 }
 
 /// `flatpak_get_timezone`.
@@ -839,12 +954,18 @@ pub struct Launch {
     pub spare_outer: bool,
     /// Landlock ruleset the child applies before it execs bwrap.
     pub landlock: Option<landlock::Ruleset>,
+    /// [+] `options.network`: connect the sandbox's network namespace
+    /// before bwrap starts the app (netns.rs).
+    pub network: Option<Box<netns::Pending>>,
     /// The untrusted Nix daemon proxy (`allowNixDaemon`): killed when the
     /// launcher exits.
     pub nix_proxy: Option<Box<nixdaemon::Proxy>>,
     /// The D-Bus proxy, watched while the sandbox runs (architecture.md 6.7,
     /// 6.12).
     pub bus_proxy: Option<Box<proxy::Watch>>,
+    /// [+] Audit mode (`FLATNIX_AUDIT=1`): the proxy's log, read while the
+    /// sandbox runs and reported when it has exited (audit.rs).
+    pub audit: Option<Box<audit::Pending>>,
     /// cli mode: what to check when the sandbox has exited.
     pub watch: Option<cli::SessionWatch>,
     /// [+] What a failed start is checked against (advice.rs); None for
@@ -859,6 +980,9 @@ pub struct DryRun {
     pub env: BTreeMap<String, String>,
     /// What a real launch would apply (None: no Landlock).
     pub landlock: Option<landlock::Plan>,
+    /// [+] pasta's argv for `options.network` (None: no private network
+    /// namespace through pasta).
+    pub network: Option<Vec<String>>,
 }
 
 pub enum Outcome {
@@ -1079,7 +1203,12 @@ fn prepare_full(
     // anything is set up so that `require` refuses cleanly.
     let display_local = landlock::display_local(std::env::var("DISPLAY").ok().as_deref());
     let x11_allowed = sockets & SOCKET_X11 != 0;
-    let network = shares & SHARED_NETWORK != 0;
+    // [+] options.network (netns.rs): an app with the network gets its own
+    // network namespace through pasta; only `network` (the host's
+    // namespace, with its abstract sockets and loopback) matters below
+    let private_net = shares & SHARED_NETWORK != 0 && profile.private_network();
+    let network = shares & SHARED_NETWORK != 0 && !private_net;
+    let mut net_dry: Option<Vec<String>> = None;
     let release = landlock::kernel_release();
     let landlock_facts = landlock::Facts {
         mode: &profile.options.landlock,
@@ -1673,6 +1802,9 @@ fn prepare_full(
             if let Some(mp) = &sd.monitor_path {
                 bw.add(&["--ro-bind", mp, "/run/host/monitor"]);
                 for f in ["resolv.conf", "host.conf", "hosts", "gai.conf"] {
+                    if f == "resolv.conf" && private_net {
+                        continue;
+                    }
                     bw.add(&["--symlink", &format!("/run/host/monitor/{}", f), &format!("/etc/{}", f)]);
                 }
             }
@@ -1689,11 +1821,22 @@ fn prepare_full(
         }
         None => {
             for f in ["/etc/resolv.conf", "/etc/host.conf", "/etc/hosts", "/etc/gai.conf"] {
+                if f == "/etc/resolv.conf" && private_net {
+                    continue;
+                }
                 if util::exists(f) {
                     bw.add(&["--ro-bind", f, f]);
                 }
             }
         }
+    }
+    // [+] options.network: the resolvers pasta forwards (netns.rs)
+    if private_net {
+        bw.add_data(
+            "resolv-conf",
+            netns::resolv_conf(&std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default()).as_bytes(),
+            "/etc/resolv.conf",
+        );
     }
 
     // ---- D: flatpak_run_add_app_info_args ----
@@ -1833,6 +1976,14 @@ fn prepare_full(
         }
     }
 
+    // ---- F: flatpak_run_add_dconf_args ----
+    // [+] Only with options.dconf (security.flatnix.dconf.enable; dconf.rs,
+    // security-tradeoffs.md 4.17), and not for cli profiles (no app data
+    // directory).
+    if opts_p.dconf && !is_cli {
+        add_dconf_args(&mut bw, &ctx, &app_id, &h, app_dir_fd.as_ref().filter(|_| !dry));
+    }
+
     // ---- G: document portal ----
     let mut doc_portal_available = false;
     if opts_p.document_portal {
@@ -1847,9 +1998,52 @@ fn prepare_full(
     if shares & SHARED_IPC == 0 {
         bw.add(&["--unshare-ipc"]);
     }
-    if shares & SHARED_NETWORK == 0 {
+    if shares & SHARED_NETWORK == 0 || private_net {
         bw.add(&["--unshare-net"]);
     }
+    // [+] options.network (netns.rs): bwrap waits on --block-fd until the
+    // launcher has connected its namespace (supervise.rs), and reports its
+    // child's pid on --json-status-fd
+    let net_pending = if private_net {
+        let mode = profile
+            .options
+            .network
+            .as_deref()
+            .and_then(netns::Mode::parse)
+            .ok_or_else(|| Error::usage("invalid options.network"))?;
+        let pasta = profile
+            .tools
+            .pasta
+            .clone()
+            .ok_or_else(|| Error::usage("options.network needs tools.pasta"))?;
+        // the namespace must belong to the sandbox's own user namespace,
+        // which a setuid bwrap does not create
+        if !bwrap_unprivileged {
+            return Err(Error::setup("options.network needs a bwrap that is not setuid"));
+        }
+        if !dry && !util::is_regular(&pasta) {
+            return Err(Error::setup(format!("pasta {} not found (options.network)", pasta)));
+        }
+        if dry {
+            bw.add_fd_arg("--block-fd", "net-block", FdSource::Dry, None);
+            bw.add_fd_arg("--json-status-fd", "net-status", FdSource::Dry, None);
+            net_dry = Some(netns::dry_argv(&pasta));
+            None
+        } else {
+            let (block_r, block_w) = util::pipe_cloexec().map_err(|e| Error::setup(format!("pipe: {}", e)))?;
+            let (status_r, status_w) = util::pipe_cloexec().map_err(|e| Error::setup(format!("pipe: {}", e)))?;
+            bw.add_fd_arg("--block-fd", "net-block", FdSource::Owned(block_r), None);
+            bw.add_fd_arg("--json-status-fd", "net-status", FdSource::Owned(status_w), None);
+            Some(Box::new(netns::Pending {
+                mode,
+                pasta,
+                block: block_w,
+                status: status_r,
+            }))
+        }
+    } else {
+        None
+    };
     let per_app_dev_shm = |bw: &mut Bwrap, dest: &str| -> Result<()> {
         let p = match &per_app {
             Some(pa) => instance::ensure_per_app_dev_shm(pa, &app_id)?,
@@ -2198,14 +2392,29 @@ fn prepare_full(
     // buses
     let log = std::env::var("FLATNIX_LOG_DBUS").unwrap_or_default();
     let log_bus = |b: &str| log.split(',').any(|x| x.trim() == b);
+    // [+] audit mode (audit.rs): the session bus proxy logs into a pipe the
+    // launcher reads; not for a relaunch (flatnix-spawn starts it)
+    let auditing = audit::requested() && rl.is_none();
+    let echo_session = log_bus("session");
+    if auditing && (log_bus("system") || log_bus("a11y")) {
+        crate::warn(
+            "FLATNIX_AUDIT: FLATNIX_LOG_DBUS=system/a11y ignored (the proxy writes one log for every bus, \
+             and audit mode reads the session bus's)",
+        );
+    }
     // [+] notifyBlocked (run/notify.rs): the session bus proxy logs into a
     // pipe the launcher reads. The log does not name the bus of a line, so
-    // not while FLATNIX_LOG_DBUS sends the log of any bus to stdout.
+    // not while FLATNIX_LOG_DBUS sends the log of any bus to stdout, and not
+    // while audit mode reads the log.
     let notify_blocked = opts_p.notify_blocked && session_bus && !is_cli;
     if notify_blocked && !log.trim().is_empty() {
         crate::debug("notifyBlocked: off for this launch (FLATNIX_LOG_DBUS is set)");
+    } else if notify_blocked && auditing {
+        crate::debug("notifyBlocked: off for this launch (FLATNIX_AUDIT is set)");
     }
-    let notify_dbus = notify_blocked && log.trim().is_empty();
+    let notify_dbus = notify_blocked && log.trim().is_empty() && !auditing;
+    let log_bus = |b: &str| if auditing { b == "session" } else { log_bus(b) };
+    let mut audit_pending: Option<Box<audit::Pending>> = None;
     let mut px = proxy::ProxyArgs::new(dry, &h.real_rt);
     px.portal_interface_dirs = portal_interface_dirs();
     // [+] the same `options.spawn` the instance record carries
@@ -2239,9 +2448,17 @@ fn prepare_full(
             log_bus("session") || notify_dbus,
         )?;
     }
-    // no other bus gets --log here (see above), so every line of the log
-    // is the session bus's; no --log: the bus is not filtered
-    let notify_dbus = notify_dbus && px.args.iter().any(|a| a == "--log");
+    // the session bus is the first one added: its `--log` is the only one
+    // (no other bus gets --log here, see above, so every line of the log is
+    // the session bus's); no --log: the bus is not filtered
+    let session_logged = px.args.iter().any(|a| a == "--log");
+    if auditing && !session_logged {
+        crate::warn(
+            "FLATNIX_AUDIT: the app has no filtered session bus (none, or the whole bus is granted); \
+             nothing to audit",
+        );
+    }
+    let notify_dbus = notify_dbus && session_logged;
     proxy::add_system_dbus_args(&mut bw, &mut px, sockets, &ctx, log_bus("system"))?;
     if opts_p.a11y_bus && !is_cli {
         let addr = portal::a11y_address(&mut session);
@@ -2278,6 +2495,22 @@ fn prepare_full(
                 (Some(r), Some(w))
             } else {
                 (None, None)
+            };
+            // audit mode: a blocking pipe, read by a thread from the start
+            // of the sandbox on (audit.rs); the proxy holds the only write
+            // end, so the log ends when it exits
+            let log_write = match log_write {
+                Some(w) => Some(w),
+                None if auditing && session_logged => {
+                    let (r, w) = proxy::cloexec_pipe()?;
+                    audit_pending = Some(Box::new(audit::Pending {
+                        app_id: app_id.clone(),
+                        log: r,
+                        echo: echo_session,
+                    }));
+                    Some(w)
+                }
+                None => None,
             };
             match proxy::start(
                 pw,
@@ -2764,6 +2997,7 @@ fn prepare_full(
                 proxy: proxy_dry,
                 env: env_snapshot,
                 landlock: landlock_plan,
+                network: net_dry,
             }),
             None,
         ));
@@ -2819,12 +3053,16 @@ fn prepare_full(
     let profile_path = util::realpath(&opts.profile).unwrap_or_else(|| opts.profile.clone());
     let mut entries = ex.entries();
     entries.extend(expose_entries);
+    // [+] options.network: Spawn sub-sandboxes would get the host's
+    // network namespace; the record withholds the network from them
+    // (sub.rs refuses it as well)
+    let rec_shares = if private_net { shares & !SHARED_NETWORK } else { shares };
     let mut rec = sub::app_record(
         &instance_id,
         &app_id,
         &profile_path,
         &profile,
-        (shares, sockets, devices, features),
+        (rec_shares, sockets, devices, features),
         &entries,
         &h.home,
     );
@@ -2853,8 +3091,10 @@ fn prepare_full(
                 // the relaunch gets the profile's own decision, as a normal
                 // launch of it would (sub.rs does the same)
                 landlock,
+                network: net_pending,
                 nix_proxy,
                 bus_proxy,
+                audit: None,
                 // a relaunched cli profile is checked at exit as well
                 watch: cli_st.as_mut().and_then(|c| c.watch.take()),
                 advice: None,
@@ -2888,8 +3128,10 @@ fn prepare_full(
             cleanup,
             spare_outer: false,
             landlock,
+            network: net_pending,
             nix_proxy,
             bus_proxy,
+            audit: audit_pending,
             watch: cli_st.as_mut().and_then(|c| c.watch.take()),
             advice: Some(Box::new(advice_facts)),
         }),
@@ -4340,6 +4582,57 @@ fn export_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The migrated keyfile (dconf.rs): written once, below the app's data
+    /// directory, never through a symlink the app could have planted, and
+    /// never over anything already there.
+    #[test]
+    fn dconf_keyfile_is_written_once_and_never_through_a_link() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let d = std::env::temp_dir().join(format!("flatnix-dconf-kf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let app = d.join("app");
+        let outside = d.join("outside");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let open = |p: &std::path::Path| {
+            util::open_fd(
+                p.to_str().unwrap(),
+                libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+                0,
+            )
+            .unwrap()
+        };
+        let kf = app.join("config/glib-2.0/settings/keyfile");
+        let fd = open(&app);
+        assert_eq!(write_dconf_keyfile(fd.as_raw_fd(), b"[a]\nk=1\n"), Ok(true));
+        assert_eq!(std::fs::read(&kf).unwrap(), b"[a]\nk=1\n");
+        assert_eq!(std::fs::metadata(&kf).unwrap().permissions().mode() & 0o777, 0o600);
+        // the second start: the app's own file stays
+        std::fs::write(&kf, "mine").unwrap();
+        assert_eq!(write_dconf_keyfile(fd.as_raw_fd(), b"new"), Ok(false));
+        assert_eq!(std::fs::read_to_string(&kf).unwrap(), "mine");
+        // a link at the file's name, even a dangling one, is left alone
+        std::fs::remove_file(&kf).unwrap();
+        symlink(outside.join("planted"), &kf).unwrap();
+        assert_eq!(write_dconf_keyfile(fd.as_raw_fd(), b"new"), Ok(false));
+        assert!(!outside.join("planted").exists());
+        // a link in place of a directory: refused
+        let app2 = d.join("app2");
+        std::fs::create_dir_all(app2.join("config/glib-2.0")).unwrap();
+        symlink(&outside, app2.join("config/glib-2.0/settings")).unwrap();
+        let fd2 = open(&app2);
+        assert!(write_dconf_keyfile(fd2.as_raw_fd(), b"x").is_err());
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        // no temporary file is left behind
+        let names: Vec<_> = std::fs::read_dir(kf.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("keyfile")]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     /// Host theming's base in an ephemeral run is the launch's own
     /// `config`, never the realpath of the host's `~/.var/app/<id>/config`.

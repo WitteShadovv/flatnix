@@ -236,9 +236,11 @@ flake-eval-all:
 # Unit tests that need neither a VM nor Flatpak.
 unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps unit-bench unit-scripts
 
-# The link checker and the changelog fragment tool (scripts/tests).
+# The link checker, the changelog fragment tool and the permissions-diff
+# GitHub Action (scripts/tests).
 unit-scripts:
     python3 -I -B scripts/tests/test_doc_tools.py
+    python3 -I -B scripts/tests/test_permissions_diff_action.py
 
 # The launcher's tests (the dry-run launches of
 # launcher/tests/run_refusals_cli.rs need real seccomp filters), and the fuzz

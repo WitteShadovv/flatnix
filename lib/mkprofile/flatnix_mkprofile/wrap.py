@@ -366,6 +366,11 @@ HELPER_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._+-]*\Z")
 X11_COOKIE_FILESYSTEMS = ("home", "host")
 # Library defaults of the global options (lib/wrapPackage.nix sets them too).
 DEFAULT_X11 = "wayland-preferred"
+# fhs.x11 (docs/security-tradeoffs.md 2.4): `declared` lets an FHS-mode app
+# keep the X11 it declares under wayland-preferred; absent from the spec
+# means `policy`
+FHS_X11_MODES = ("policy", "declared")
+FHS_X11_DEFAULT = "policy"
 DEFAULT_LANDLOCK = "auto"
 # apps.<name>.limits (docs/configuration.md, "Resource limits"): the bounds
 # the launcher checks again (launcher/src/profile.rs, Limits::validate)
@@ -393,6 +398,9 @@ def parse_limit(field, v, where):
     return v
 
 
+# apps.<name>.network (docs/configuration.md, "Network control"): the first
+# is the default (the host's network namespace, no `options.network`)
+NETWORK_MODES = ("host", "no-loopback", "no-lan")
 # hardening.ioUring (docs/security-tradeoffs.md 1.5): the first is the default
 IO_URING_MODES = ("allow", "deny")
 # Launcher-only packages (architecture.md 5.1.2): nothing but desktop
@@ -508,8 +516,12 @@ NIX_KEYWORDS = frozenset(
 
 
 def nix_attr_name(key):
-    """`key` as an attribute name in a Nix attribute path."""
-    return key if NIX_IDENT_RE.fullmatch(key) and key not in NIX_KEYWORDS else f'"{key}"'
+    """`key` as an attribute name in a Nix attribute path: bare when it is
+    an identifier, else a string (`\\`, `"` and `${` escaped)."""
+    if NIX_IDENT_RE.fullmatch(key) and key not in NIX_KEYWORDS:
+        return key
+    quoted = key.replace("\\", "\\\\").replace('"', '\\"').replace("${", "\\${")
+    return f'"{quoted}"'
 
 
 def broad_grant_key(grant):
@@ -1073,6 +1085,10 @@ class Plan:
         fe = spec.get("fhsEnv")
         self.fhs_env = fe if fe and not fe.get("disabled") else None
         self.fhs_disabled = bool(fe and fe.get("disabled"))
+        if self.fhs_env and self.fhs_env.get("x11", FHS_X11_DEFAULT) not in FHS_X11_MODES:
+            raise BuildError(
+                f"fhs.x11: {self.fhs_env['x11']!r} is not one of {', '.join(FHS_X11_MODES)}"
+            )
         self.fhs_launchers = set()  # store roots of the package's own FHS bwrap scripts
         self.fhs_inits = {}  # real path of a bwrap script -> the init script it becomes
         # desktop components (architecture.md 5.1.1)
@@ -2516,7 +2532,9 @@ class Plan:
         a flatnix.lib function's own argument (wrapPackage argument <sub>),
         or its `overrides.<key>.<sub>`; `apps.<key>.<sub>` without an origin."""
         origin = self.spec.get("origin") or {}
-        name = "{}.{}".format(origin.get("apps") or "apps", key)
+        # the key quoted when it is not a bare identifier (an app ID):
+        # the name is a Nix attribute path (`flatnix permissions --nix`)
+        name = "{}.{}".format(origin.get("apps") or "apps", nix_attr_name(key))
         if sub:
             name += "." + sub
         direct = origin.get("direct")
@@ -2605,7 +2623,20 @@ class Plan:
             raise BuildError(
                 "{}: appId override {!r} is not a valid app ID".format(self.pkg["name"], ov_id)
             )
-        if g.key == SYNTH and ov_id is None:
+        # `flatnix run` (lib/wrapPackage.nix wrapImperative)
+        if ov_id is None and self.spec.get("imperativeRun") is True:
+            # `flatnix run` (docs/security-tradeoffs 5.7): no identity from
+            # the package's own files (Flathub match, alias, own ID), which
+            # an arbitrary flake controls; the user names one with --app-id
+            g.res = {
+                "appId": appid_mod.imperative_run_id(pname),
+                "method": "synthesized",
+                "matched": False,
+                "eolRebasedFrom": None,
+                "eolRebaseNotFollowed": None,
+                "heuristicCandidates": [],
+            }
+        elif g.key == SYNTH and ov_id is None:
             g.res = {
                 "appId": appid_mod.sanitize_pname(pname),
                 "method": "synthesized",
@@ -2743,6 +2774,14 @@ class Plan:
             list(reversed(self.override_entries(g))), "ioUring", IO_URING_MODES, IO_URING_MODES[0]
         )
 
+    def network(self, g):
+        """`apps.<name>.network`: the last entry that sets it (app ID, then
+        package name entry), else "host". Opt-in only: there is no global
+        option."""
+        return self.app_option(
+            list(reversed(self.override_entries(g))), "network", NETWORK_MODES, NETWORK_MODES[0]
+        )
+
     def ephemeral(self, g):
         """`apps.<name>.ephemeral`: true when an entry that applies to the
         group (app ID or package name key) sets it. Opt-in only."""
@@ -2875,6 +2914,15 @@ class Plan:
         # (layer, its own multiarch setting): who turned the multiarch
         # seccomp filter on, for the report (multiarch_granted_by)
         multiarch = []
+        # what each layer itself set (permissionOrigins: the profile's
+        # match.layerGrants, read by `flatnix permissions`)
+        g.layer_grants = []
+
+        def record(name, layer_ctx, **extra):
+            g.layer_grants.append(
+                {"layer": name, "permissions": layer_ctx.profile_permissions(), **extra}
+            )
+
         if replace:
             ctx = Context()
             source, layers = "empty", ["empty"]
@@ -2889,6 +2937,7 @@ class Plan:
         else:
             ctx = strict_context()
             source, layers = "strict", ["strict"]
+        record(layers[0], ctx)
         if g.res["matched"]:
             entry = entry_for_arch(self.db.entry(g.app_id), self.db.arch)
             dconf = {k: v for k, v in (entry.get("dconf") or {}).items() if isinstance(v, str)}
@@ -2900,24 +2949,30 @@ class Plan:
             except ContextError as e:
                 raise BuildError(f"lib/data/nix-overrides.json[{g.app_id}]: {e}") from e
             layers.append("nix-overrides:" + g.app_id)
+            record(layers[-1], layer)
             multiarch.append(("nix-overrides:" + g.app_id, multiarch_layer(layer)))
         for v in (g.res or {}).get("ownIdVariants") or []:
             # the package's own ID in another case (appid.own_id_variants):
             # part of the app's identity, like the implicit --own=<appId>.*
-            ctx.merge(parse_finish_args([f"--own-name={v}.*"]))
+            layer = parse_finish_args([f"--own-name={v}.*"])
+            ctx.merge(layer)
             layers.append("nix-own-id:" + v)
+            record(layers[-1], layer)
         if self.is_fhs_group(g) and self.fhs_env.get("multiArch"):
             # i386 programs of the FHS root (and its 32-bit ldconfig) need
             # the multiarch seccomp filter (seccomp/README.md)
             layer = parse_finish_args(FHS_MULTIARCH_ARGS)
             ctx.merge(layer)
             layers.append(FHS_MULTIARCH_LAYER)
+            record(layers[-1], layer)
             multiarch.append((FHS_MULTIARCH_LAYER, multiarch_layer(layer)))
         # strictness = "narrowed" (docs/security-tradeoffs.md 4.14): after
         # the generated layers that widen, before the user's apps.<name>
         # layers, so that a grant the user adds is never narrowed
         if source == "flathub":
-            self.apply_narrowing(g, ctx, entries, layers, flathub_broad)
+            layer = self.apply_narrowing(g, ctx, entries, layers, flathub_broad)
+            if layer is not None:
+                record(layers[-1], layer)
         g.extra_args = []
         g.wrapper = []
         kind, why, helper, mode = g.inner or (None, None, None, None)
@@ -2925,12 +2980,17 @@ class Plan:
             # docs/spawn.md 6.2: zypak in front of the group's own programs;
             # no ELECTRON_DISABLE_SANDBOX / --no-sandbox
             g.wrapper = [self.zypak()["launch"]]
+            layer = Context()
             if helper and helper != ZYPAK_DEFAULT_HELPER and HELPER_NAME_RE.match(helper):
-                ctx.merge(parse_finish_args([f"--env=ZYPAK_SANDBOX_FILENAME={helper}"]))
+                layer = parse_finish_args([f"--env=ZYPAK_SANDBOX_FILENAME={helper}"])
+                ctx.merge(layer)
             layers.append("nix-zypak:" + why)
+            record(layers[-1], layer)
         elif kind == "electron":
-            ctx.merge(parse_finish_args(ELECTRON_NO_SANDBOX_ARGS))
+            layer = parse_finish_args(ELECTRON_NO_SANDBOX_ARGS)
+            ctx.merge(layer)
             layers.append("nix-electron:" + why)
+            record(layers[-1], layer)
         elif kind == "chromium":
             g.extra_args = list(CHROMIUM_NO_SANDBOX_ARGS)
             layers.append("nix-chromium:" + why)
@@ -2946,8 +3006,10 @@ class Plan:
                 if m != MODE_NONE and USERNS_PIPEWIRE_SOCKET_RE.fullmatch(fs)
             )
             if withheld:
-                ctx.merge(parse_finish_args(["--nofilesystem=" + fs for fs in withheld]))
+                layer = parse_finish_args(["--nofilesystem=" + fs for fs in withheld])
+                ctx.merge(layer)
                 layers.append(USERNS_PIPEWIRE_LAYER)
+                record(layers[-1], layer)
         extra_binds = []
         passthrough_env = []
         # writable home grants the apps.<name> entries add: filesystem ->
@@ -2961,6 +3023,8 @@ class Plan:
         for key, ent in entries:
             perms = ent.get("permissions") or []
             env = ent.get("environment") or {}
+            binds_before = len(extra_binds)
+            user_layer = None
             if perms or env:
                 for a in perms:
                     try:
@@ -2981,6 +3045,7 @@ class Plan:
                 except ContextError as e:
                     raise BuildError(f"{self.option_name(key)} ({self.pkg['name']}): {e}") from e
                 layers.append("module:apps." + key)
+                user_layer = layer
                 multiarch.append((self.option_name(key, "permissions"), multiarch_layer(layer)))
                 for fs in writable_home_grants(layer):
                     user_home.setdefault(fs, self.option_name(key, "permissions"))
@@ -3004,9 +3069,32 @@ class Plan:
                     )
                 if n not in passthrough_env:
                     passthrough_env.append(n)
+            if user_layer is not None or len(extra_binds) > binds_before:
+                # the entry as written (`args`: its `permissions`), so that
+                # `flatnix permissions --nix` can repeat it
+                rec = (user_layer or Context()).profile_permissions(
+                    extra_binds=extra_binds[binds_before:]
+                )
+                g.layer_grants.append(
+                    {
+                        "layer": "module:apps." + key,
+                        "option": self.option_name(key, "permissions"),
+                        "args": list(perms),
+                        "permissions": rec,
+                    }
+                )
         # X11 policy: last layer, over the user's (the profile, the report
         # and /.flatpak-info all come from this context)
+        sockets_before = set(ctx.sockets.profile_list())
         self.apply_display_policy(g, ctx, entries, layers)
+        if layers[-1].startswith("policy:x11="):
+            # only what the policy added (fallback-x11): the grants it kept
+            # stay with the layers that set them
+            layer = Context()
+            for s in ctx.sockets.profile_list():
+                if s not in sockets_before:
+                    layer.sockets.from_strv([s])
+            record(layers[-1], layer)
         # report only: 32-bit programs that seccomp kills without multiarch
         g.compat_programs = self.compat_programs(g, ctx)
         # post-merge sanity (DB refusals were dropped, overrides refused at parse)
@@ -3097,7 +3185,7 @@ class Plan:
         alone: a replacement here would sit under the user's setting and
         add access their result does not have. g.narrowing: None when off,
         else what was narrowed and what was kept, and why (the report's
-        NOTEs)."""
+        NOTEs). Returns the layer it merged, or None."""
         g.narrowing = None
         if self.strictness(entries) != "narrowed":
             return
@@ -3152,9 +3240,13 @@ class Plan:
         if todo:
             args = [f"--nofilesystem={k}" for k, _m, _r, _e in todo]
             args += ["--filesystem=" + unparse_filesystem_flags(x, m) for x, m in added.items()]
-            ctx.merge(parse_finish_args(args))
+            layer = parse_finish_args(args)
+            ctx.merge(layer)
             layers.append(narrowing_mod.LAYER)
+        else:
+            layer = None
         g.narrowing = {"narrowed": narrowed, "kept": kept}
+        return layer
 
     def user_filesystem_keys(self, entries):
         """{filesystem key: mode} that the apps.<name>.permissions set, in
@@ -3356,8 +3448,10 @@ class Plan:
         evidence (2.6): no program of it can open a Wayland window (a
         complete search) and one of them is an X11 client; its profile then
         gets `flatpak`. So does an app whose wrapper forces an X11 backend
-        (`SDL_VIDEODRIVER=x11`), whatever Wayland code it carries. Every
-        other case loses X11 as without the detection (fail-closed)."""
+        (`SDL_VIDEODRIVER=x11`), whatever Wayland code it carries. With
+        `fhs.x11 = "declared"` an FHS-mode group keeps its declared X11
+        without the detection (action `kept-fhs-declared`). Every other
+        case loses X11 as without the detection (fail-closed)."""
         mode = self.app_option(list(reversed(entries)), "x11", X11_MODES, DEFAULT_X11)
         g.landlock = self.app_option(
             list(reversed(entries)), "landlock", LANDLOCK_MODES, DEFAULT_LANDLOCK
@@ -3369,18 +3463,24 @@ class Plan:
                     "--socket-if=x11:"
                 ):
                     user_x11 = True
-        policy, client = mode, None
+        policy, client, kept = mode, None, None
         if (
             mode == "wayland-preferred"
             and not any(ent.get("x11") is not None for _k, ent in entries)
             and x11_fallback_applies(ctx)
         ):
-            client = self.wayland_client(g, ctx.env)
-            if client["x11"] is not None:
-                policy = "flatpak"  # X11 as declared, also at launch
+            if self.fhs_x11_declared(g):
+                # fhs.x11 = "declared" (security-tradeoffs.md 2.4): an FHS
+                # app keeps the X11 it declares, without the detection
+                policy, kept = "flatpak", "kept-fhs-declared"
+            else:
+                client = self.wayland_client(g, ctx.env)
+                if client["x11"] is not None:
+                    # X11 as declared, also at launch
+                    policy, kept = "flatpak", "kept-x11-client"
         action = apply_x11_policy(ctx, policy)
-        if policy != mode:
-            action = "kept-x11-client"
+        if kept is not None:
+            action = kept
         if action in ("fallback", "denied") or (mode == "deny" and action == "no-display"):
             layers.append(f"policy:x11={mode}")
         _wayland, x11, fallback = x11_grants(ctx)
@@ -3600,6 +3700,11 @@ class Plan:
 
     def is_fhs_group(self, g):
         return self.fhs_env is not None and SELF in g.owners
+
+    def fhs_x11_declared(self, g):
+        """fhs.x11 = "declared" applies to the group: it runs in FHS mode
+        (docs/security-tradeoffs.md 2.4)."""
+        return self.is_fhs_group(g) and self.fhs_env.get("x11", FHS_X11_DEFAULT) == "declared"
 
     def fhs_glibc_etc(self, rootfs, closure):
         """<loader store path>/etc of the dynamic loaders the FHS root's
@@ -3876,6 +3981,10 @@ class Plan:
             match["desktopFiles"] = [it.desktop_id for it in g.desktops]
             match["alias"] = g.alias
             match["layers"] = layers
+            if spec.get("permissionOrigins"):
+                # opt-in (docs/configuration.md, "Where a permission comes
+                # from"): absent, the profile stays as it was
+                match["layerGrants"] = g.layer_grants
             match["dropped"] = g.dropped  # filled further below (services/units/propagated)
 
             opts = dict(defaults.get("options") or {})
@@ -3892,6 +4001,12 @@ class Plan:
             # the group's effective policies (per-app keys over the globals)
             opts["x11"] = g.x11["effective"]
             opts["landlock"] = g.landlock
+            # security.flatnix.dconf.enable (security-tradeoffs.md 4.17):
+            # opt-in only, absent when off
+            if self.dconf():
+                opts["dconf"] = True
+            else:
+                opts.pop("dconf", None)
             # architecture.md 6.7: the DynamicLauncher portal, opt-in only
             # (absent when off)
             if self.dynamic_launcher(g):
@@ -3931,6 +4046,17 @@ class Plan:
                 opts["limits"] = limits
             else:
                 opts.pop("limits", None)
+            # [+] opt-in only, absent for the host's namespace (docs/configuration.md,
+            # "Network control"); pasta then joins the profile's tools
+            tools = defaults["tools"]
+            network = self.network(g)
+            if network != "host":
+                if not spec.get("pasta"):
+                    raise BuildError(f"{g.app_id}: apps.<name>.network needs pasta in the spec")
+                opts["network"] = network
+                tools = dict(tools, pasta=spec["pasta"])
+            else:
+                opts.pop("network", None)
             opts["extraEnvPassthrough"] = list(
                 dict.fromkeys(list(opts.get("extraEnvPassthrough") or []) + env_pass)
             )
@@ -3965,7 +4091,7 @@ class Plan:
                 "storeClosure": closure_path,
                 "hostClosures": defaults["hostClosures"],
                 "seccomp": defaults["seccomp"],
-                "tools": defaults["tools"],
+                "tools": tools,
                 "fhs": dict(spec["fhs"], **(self.fhs_profile(g) if fhs_group else {})),
                 "flatpakInfo": defaults["flatpakInfo"],
                 "options": opts,
@@ -5217,6 +5343,15 @@ class Plan:
             if v not in (None, True, False):
                 raise BuildError(f"{self.option_name(key, 'dynamicLauncher')}: invalid value {v!r}")
             on = on or v
+        return bool(on)
+
+    def dconf(self):
+        """`options.dconf`: the global `security.flatnix.dconf.enable`, for
+        every app; off unless it is set (no per-app key)."""
+        defaults = (self.spec.get("profileDefaults") or {}).get("options") or {}
+        on = defaults.get("dconf")
+        if on not in (None, True, False):
+            raise BuildError(f"options.dconf: invalid value {on!r}")
         return bool(on)
 
     def group_host_theming(self, g):
