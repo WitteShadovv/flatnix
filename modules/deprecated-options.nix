@@ -12,7 +12,9 @@
 #   For an option whose feature is gone, before it is removed.
 # - removed: lib.mkRemovedOptionModule. Setting the option fails evaluation
 #   with the entry's message. Only for an option that was `renamed` or
-#   `deprecated` in at least one release.
+#   `deprecated` for its whole deprecation window, and only in a major
+#   release (docs/releasing.md 5.1); a later minor release may drop the
+#   entry.
 #
 # Every entry has `since` (the release that made the change, "unreleased"
 # until it is tagged, then its version without the `v`, such as "1.2.0";

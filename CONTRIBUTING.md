@@ -432,8 +432,9 @@ Users set flatnix's options in configurations they update without reading
 every changelog, so an option is never renamed or removed in one step:
 
 - **The deprecation window** is at least two minor releases and at least
-  three months after the release that first warns, whichever is longer
-  ([docs/releasing.md 5.1](docs/releasing.md#51-the-deprecation-window)).
+  three months after the release that first warns, whichever is longer;
+  a major release in which the option still works counts as one of the
+  two ([docs/releasing.md 5.1](docs/releasing.md#51-the-deprecation-window)).
 - **A renamed option** keeps working for its deprecation window. Its old
   name is an alias that warns and passes the value on to the new option
   (`lib.mkRenamedOptionModule`).
@@ -443,9 +444,12 @@ every changelog, so an option is never renamed or removed in one step:
 - **After the window**, either kind may become an error that names the
   replacement (`lib.mkRemovedOptionModule`), in a major release (versions:
   [docs/releasing.md 1.1](docs/releasing.md#11-version-numbers)), and a
-  later minor release may drop it.
+  later minor release may drop its `removed` entry.
 - A changed default is not a rename: it needs a changelog entry under
-  `Changed`, a major release if it narrows or widens a sandbox, and, if
+  `Changed`, a major release if it narrows or widens a sandbox (except
+  an urgent security fix that narrows one, and Flathub database
+  refreshes:
+  [docs/releasing.md 1.1](docs/releasing.md#11-version-numbers)), and, if
   it widens one, an entry in
   [`docs/security-tradeoffs.md`](docs/security-tradeoffs.md). An opt-in
   feature becomes a default only as

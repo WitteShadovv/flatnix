@@ -45,9 +45,18 @@ been tagged so far.
 - **Patch** (`1.0.1`): bug fixes, security fixes and database refreshes
   only (section 3).
 
-A security fix that has to narrow a sandbox at once is the one exception:
-it may ship in a patch release, with its changelog entry under `Security`
-saying what stops working and how to get it back.
+Two kinds of change may still narrow or widen a sandbox in a patch
+release (or a minor one), and they are the only exceptions to the major
+version rule above:
+
+- **A security fix that has to narrow a sandbox at once.** Its changelog
+  entry goes under `Security` and says what stops working and how to get
+  it back.
+- **A Flathub database refresh** (`db/`). An app's permissions come from
+  its Flathub manifest, so when Flathub changes the manifest a refresh
+  narrows or widens that app's sandbox. flatnix's own defaults do not
+  change, and the change is reported on activation
+  ([updates.md 2.2](updates.md#22-on-activation-and-on-demand)).
 
 A **release line** is `<major>.<minor>`, so `<line>` is, for example,
 `1.0`, and its branch `release-1.0.x` takes the `1.0.<patch>` releases.
@@ -78,8 +87,8 @@ that pinned inputs keep resolving.
    replace `"since": "unreleased"` with the version (`"1.2.0"`, without
    the `v`). Entries whose deprecation window has passed may now move on
    (section 5.1): a `renamed` or `deprecated` entry may move to `removed`
-   in a major release, and a `removed` entry may be dropped one minor
-   release later. Move the entry, do not copy it: an option listed twice
+   in a major release, and a `removed` entry may be dropped in a later
+   minor release. Move the entry, do not copy it: an option listed twice
    fails evaluation.
 3. **Open the pull request** of steps 1 and 2 into `development`, and
    merge it once CI is green.
@@ -127,6 +136,8 @@ decided.
 
 It does not take new options, changed defaults, renamed or removed
 options, or new features: those wait for the next release from `main`.
+A security fix that has to narrow a sandbox at once is a bug fix here,
+not a changed default (section 1.1).
 
 A fix lands in `development` first, with its test and changelog fragment,
 and is then copied to each release branch that needs it:
@@ -188,6 +199,13 @@ whichever is longer. An option deprecated in `1.2.0` (released, say, on
 1 March) still works in `1.3` and `1.4`, and not before 1 June. Only
 after that may setting it become an error, and only in a major release
 (section 1.1).
+
+The two releases are counted after the one that first warns, and the
+option must still work in both. A major release counts when the option
+still works in it: an option deprecated in `1.4.0` and followed by
+`2.0.0` and `2.1.0` has had its two releases once `2.1.0` is out. The
+release that makes the option an error never counts. Patch releases do
+not count.
 
 The list is
 [`modules/deprecated-options.json`](../modules/deprecated-options.json).
