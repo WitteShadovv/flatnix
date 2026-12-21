@@ -15,6 +15,14 @@
 #   * the grants docs/troubleshooting.md recommends, through
 #     apps.<name>.permissions: --own-name=<item name's parent>.* and KDE's
 #     org.kde.StatusNotifierItem-2-1 work; nothing else under org.kde does.
+#   * notifyBlocked (docs/configuration.md, "Notifications for refused
+#     D-Bus names"), with a notification daemon stub (notifyd.py) on the
+#     host: the app with the option gets one notification for a refused
+#     name, with the --own-name line, rate-limited within a launch; a
+#     host-escape name (org.kde.KWin) gets one without a line; a call to a
+#     name the app cannot see gets one with the --talk-name line; with
+#     FLATNIX_LOG_DBUS set, a refusal gets none; the app without the option
+#     gets none.
 {
   flatnixModule,
   common,
@@ -39,6 +47,17 @@ let
   trayApp = mkTrayApp "flatnix-vmtest-tray";
   # strict, plus the grants an owner adds for a tray item
   grantApp = mkTrayApp "flatnix-vmtest-traygrant";
+  # the host's notification daemon: records every Notify call
+  notifyd = pkgs.writeShellScript "flatnix-vmtest-notifyd" ''
+    export GI_TYPELIB_PATH=${
+      lib.concatStringsSep ":" [
+        "${lib.getLib pkgs.glib}/lib/girepository-1.0"
+        "${lib.getLib pkgs.gobject-introspection}/lib/girepository-1.0"
+      ]
+    }
+    exec ${pkgs.python3.withPackages (ps: [ ps.pygobject3 ])}/bin/python3 -I ${./notifyd.py} "$@"
+  '';
+  inherit (pkgs) lib;
 in
 {
   name = "flatnix-dbus-names";
@@ -53,11 +72,14 @@ in
       security.flatnix = {
         enable = true;
         apps.flatnix-vmtest-tray.appId = "com.protonvpn.www";
-        apps.flatnix-vmtest-traygrant.permissions = [
-          "--talk-name=org.kde.StatusNotifierWatcher"
-          "--own-name=org.kde.StatusNotifierItem-proton.vpn.app.*"
-          "--own-name=org.kde.StatusNotifierItem-2-1"
-        ];
+        apps.flatnix-vmtest-traygrant = {
+          permissions = [
+            "--talk-name=org.kde.StatusNotifierWatcher"
+            "--own-name=org.kde.StatusNotifierItem-proton.vpn.app.*"
+            "--own-name=org.kde.StatusNotifierItem-2-1"
+          ];
+          notifyBlocked = true;
+        };
       };
       users.users.${common.user}.packages = [
         trayApp
@@ -72,6 +94,14 @@ in
             Type = "dbus";
             BusName = "org.kde.StatusNotifierWatcher";
             ExecStart = "${common.matchedApp}/bin/flatnix-vmtest-app-service org.kde.StatusNotifierWatcher --forever";
+          };
+        };
+        vmtest-notifyd = {
+          description = "org.freedesktop.Notifications stub (flatnix VM tests)";
+          serviceConfig = {
+            Type = "dbus";
+            BusName = "org.freedesktop.Notifications";
+            ExecStart = "${notifyd} /tmp/vmtest-notifications.jsonl";
           };
         };
         vmtest-kwin = {
@@ -99,7 +129,15 @@ in
       DENIED = "org.freedesktop.DBus.Error.AccessDenied"
       with subtest("session preconditions"):
           start_session()
-          alice("systemctl --user start vmtest-sni-watcher.service vmtest-kwin.service")
+          alice(
+              "systemctl --user start vmtest-sni-watcher.service vmtest-kwin.service"
+              " vmtest-notifyd.service"
+          )
+          NOTES = "/tmp/vmtest-notifications.jsonl"
+
+          def notifications():
+              out = sh(f"cat {NOTES} 2>/dev/null || true")
+              return [json.loads(x) for x in out.splitlines() if x.strip()]
 
       if not CFG["preconditionsOnly"]:
           with subtest("a tray item name outside the Flathub grants is refused, as in Flatpak"):
@@ -141,6 +179,9 @@ in
                   "org.kde.KWin": UNKNOWN,
               }
               check(res["names"] == want, f"replies {res['names']}, want {want}")
+              # notifyBlocked is off by default: refused names, no notification
+              check("notifyBlocked" not in prof["options"], f"options {prof['options']}")
+              check(notifications() == [], f"notifications without notifyBlocked: {notifications()}")
 
           with subtest("FLATNIX_LOG_DBUS names the refused RequestName"):
               alice_run(
@@ -177,5 +218,60 @@ in
                   "org.kde.KWin": UNKNOWN,
               }
               check(res["names"] == want, f"replies {res['names']}, want {want}")
+
+          with subtest("notifyBlocked: one notification with the Nix line, rate-limited"):
+              _, gprof_path, _ = wrapper_script(f"/etc/profiles/per-user/{CFG['user']}/bin/flatnix-vmtest-traygrant")
+              gprof = read_json(gprof_path)
+              app_id = gprof["appId"]
+              check(gprof["options"].get("notifyBlocked") is True, f"options {gprof['options']}")
+              # the launch above was refused three names within moments:
+              # the first gets the notification, the others fall under the
+              # five-second spacing
+              notes = wait_for(lambda: notifications() or None, timeout=30)
+              machine.log(f"notifications: {notes}")
+              check(len(notes) == 1, f"want one notification, got {notes}")
+              n = notes[0]
+              check(n["app"] == "flatnix" and n["actions"] == [], f"notification {n}")
+              check(n["summary"] == f"{app_id}: D-Bus access refused", f"summary {n['summary']!r}")
+              line = (
+                  f'security.flatnix.apps."{app_id}".permissions ='
+                  ' [ "--own-name=org.kde.StatusNotifierItem-2-2" ];'
+              )
+              check(line in n["body"], f"no Nix line in {n['body']!r}")
+
+          with subtest("notifyBlocked: a host-escape name gets no line"):
+              res = json.loads(alice_run("flatnix-vmtest-traygrant org.kde.KWin", "/tmp/traygrant2.err"))
+              check(res["names"] == {"org.kde.KWin": UNKNOWN}, f"replies {res['names']}")
+              notes = wait_for(lambda: notifications()[1:] or None, timeout=30)
+              machine.log(f"notifications: {notes}")
+              check(len(notes) == 1, f"want one more notification, got {notes}")
+              body = notes[0]["body"]
+              check("org.kde.KWin" in body, f"body {body!r}")
+              check("permissions =" not in body and "--own-name" not in body, f"a line in {body!r}")
+              check("4.3" in body, f"no link to the trade-off in {body!r}")
+
+          with subtest("notifyBlocked: a call to a name the app cannot see gets the --talk-name line"):
+              hidden = "org.flatnix.vmtest.Hidden"
+              res = json.loads(alice_run(f"flatnix-vmtest-traygrant call:{hidden}", "/tmp/traygrant3.err"))
+              check(res["names"].get(f"call:{hidden}") != "granted", f"replies {res['names']}")
+              notes = wait_for(lambda: notifications()[2:] or None, timeout=30)
+              machine.log(f"notifications: {notes}")
+              check(len(notes) == 1, f"want one more notification, got {notes}")
+              line = f'security.flatnix.apps."{app_id}".permissions = [ "--talk-name={hidden}" ];'
+              check(line in notes[0]["body"], f"no Nix line in {notes[0]['body']!r}")
+
+          with subtest("notifyBlocked: nothing is sent while FLATNIX_LOG_DBUS is set"):
+              alice_run(
+                  "FLATNIX_LOG_DBUS=session flatnix-vmtest-traygrant"
+                  " 'org.kde.StatusNotifierItem-other-{pid}' > /tmp/traygrant4.log",
+                  "/tmp/traygrant4.err",
+              )
+              refused = "Filtering message due to arg0 org.kde.StatusNotifierItem-other-2"
+              wait = f"until grep -qF {shlex.quote(refused)} /tmp/traygrant4.log /tmp/traygrant4.err; do sleep 1; done"
+              status, _ = machine.execute(f"timeout 30 sh -c {shlex.quote(wait)}")
+              check(status == 0, "no refused RequestName in the proxy log")
+              # the launcher would have sent it by now; give it a few seconds
+              machine.sleep(5)  # sleep-ok: an absence check, nothing to wait on
+              check(len(notifications()) == 3, f"notifications with FLATNIX_LOG_DBUS: {notifications()[3:]}")
     '';
 }
