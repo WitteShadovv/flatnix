@@ -30,8 +30,7 @@ feature branch  ->  development  ->  main  ->  tag v<version>
 flatnix uses [Semantic Versioning](https://semver.org/):
 `<version>` is `<major>.<minor>.<patch>`, and its tag is `v<version>`.
 flatnix is at version 0.1: the project is young, has one author and has
-had no outside security review. The first tag is `v0.1.0`; no release
-has been tagged so far.
+had no outside security review. The first release is `v0.1.0`.
 
 **While the version is 0.x**, options and defaults may still change
 between minor releases:
@@ -92,7 +91,7 @@ their branch:
 
 | Release line | Branch | Receives |
 |---|---|---|
-| (none yet) | | |
+| 0.1 | `release-0.1.x` | bug fixes, security fixes and database refreshes (section 3) |
 
 When a line stops receiving fixes, its row goes and the branch stays, so
 that pinned inputs keep resolving.

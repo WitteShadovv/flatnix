@@ -7,9 +7,143 @@ git history has the details.
 
 ## [Unreleased]
 
-The first release (v1). Everything below is new.
+## [0.1.0] - 2026-12-21
+
+The first release. Everything below is new.
 
 ### Added
+
+- App matrix: `tests/apps/expected.json` records the expected verdict of
+  each app, with a reason category (not flatnix, the test environment, or
+  a known issue with a link) for every FAIL and SKIP;
+  `scripts/app-matrix report --expected` fails on a worse verdict (always
+  on a new security FAIL) and lists the better ones. A new daily workflow
+  runs the matrix against the head of nixos-unstable and compares it with
+  the file; the weekly run stays on the locked nixpkgs.
+- Audit mode, first version: `FLATNIX_AUDIT=1 <app>` records what the
+  session bus proxy refused and, when the app exits, prints the
+  `--talk-name` and `--own-name` lines that would have allowed it, as a
+  snippet for `apps.<name>.permissions`. Host-escape names, portal names
+  and portal backends are named with the reason and never offered as a
+  line; an `--own-name` line for a name outside the app ID is marked
+  `CHECK`; the report ends with a marker line, and the output says that it
+  covers only what the run did. The app
+  runs with the same sandbox; nothing is granted or written. Off by
+  default. Files, the network and the system and accessibility buses are
+  not recorded yet (docs/roadmap-v2.md 6.2).
+- [docs/security-audit-scope.md](docs/security-audit-scope.md): what an
+  outside security auditor needs in one place: the threat model, what is
+  in and out of scope, where untrusted input enters, how to build and run
+  the tests, the existing coverage and the known open items.
+- `flatnix cves [appId...]` lists known vulnerabilities (CVEs) in each
+  app's package closure next to the app's broad grants, with a `NOTE` for
+  an app that has both. It runs vulnix on request, never during a build,
+  and matches the downloaded NVD feed locally; `--json` and `--mirror URL`
+  are supported. Off by default: turn it on with
+  `security.flatnix.cves.enable = true`. The report then only says that
+  the command exists. vulnix's cache is kept in `$XDG_RUNTIME_DIR/.flatnix`,
+  out of every sandbox's reach. See [docs/cves.md](docs/cves.md).
+- `dconf.enable`: each GUI app gets the host's dconf defaults and locks for its own settings path (and the `paths` of its `[X-DConf]` entry) at `/etc/glib-2.0/settings`, and on its first start a copy of the user's values under its `migrate-path`, as Flatpak's `flatpak_run_add_dconf_args` does. Off by default; the launcher reads dconf's databases with its own GVDB and GVariant readers, fuzzed against GLib (security-tradeoffs.md 4.17).
+- Security trade-offs 6.6: an app with the network shares the host's network namespace by default, as under Flatpak, and so reaches services on the host's loopback (CUPS on `localhost:631` without `--socket=cups`, local databases, development servers, debugging ports); how to find them and when to set `apps.<name>.network = "no-loopback"`. Linked from the CLI sandbox entry (8.3) and from "Network control" in docs/configuration.md.
+- `flatnix-run --ephemeral <appId>` and `apps.<name>.ephemeral`: the app starts with a fresh, memory-backed `~/.var/app/<appId>` that is deleted when it exits. Off by default; documents opened through the portal and filesystem grants stay real (docs/configuration.md, "Ephemeral runs"; security-tradeoffs.md 4.12).
+- `apps.<name>.limits` (`memoryMax`, `cpuQuota`, `ioWeight`, `tasksMax`): resource limits of the app's systemd scope and of each of its Spawn sub-sandboxes. No limits by default (docs/configuration.md, "Resource limits").
+- `security.flatnix.fhs.x11`, off by default (`"policy"`): with
+  `"declared"`, apps in FHS mode (`buildFHSEnv` packages) that declare
+  Wayland and X11 keep their X11 under `x11 = "wayland-preferred"`, as with
+  `apps.<name>.x11 = "flatpak"` for each of them. It never adds X11, and
+  per-app `x11`, a global `deny` and non-FHS apps are unaffected. The
+  report marks each such app with `CHECK: X11 kept (fhs.x11 = declared)`.
+  See [security trade-off 2.4](docs/security-tradeoffs/02-display.md#24-x11-for-fhs-apps-fhsx11).
+- `flatnix doctor` checks the host for what flatnix needs and prints one `PASS`, `WARN`, `FAIL` or `SKIP` line per item with its fix: unprivileged user namespaces (with the AppArmor restriction of Ubuntu 23.10 and later), Landlock and the LSM list, xdg-desktop-portal and a backend for the desktop, the compositor's Wayland security context, the PipeWire and PulseAudio sockets, an X server on TCP, the Flathub database's age, Spawn turned off next to a system Flatpak, and the unsandboxed copies `flatnix check` finds. It only reads and exits 1 when an item fails. See [Run flatnix doctor first](docs/troubleshooting.md#run-flatnix-doctor-first).
+- `flatnix run [--app-id ID] <installable> [-- args]`, off unless `security.flatnix.imperativeRun.enable` is set: builds a flake's package with the configuration's builder and global settings and runs it sandboxed where `nix run` would run it unsandboxed. Runs get the strict profile and the app ID `org.flatnix.run.<pname>`: no Flathub match, alias or own ID from the package's files and no `apps.<name>` entry; `--app-id` names the app ID (and with a Flathub entry its permissions). It refuses to run a program the wrapper does not sandbox, and evaluates only the store path of the file the configuration installs. It evaluates in pure mode, as `nix run` does, so the flake's code reads no environment variables and no file by its absolute path, and nixpkgs overlays in the home directory do not reach the builder, which uses the configuration's own sandbox tools. Evaluation itself is not sandboxed, as with `nix run`: a flake can still name any file the user can read as an input, which Nix copies into the store for the flake's code to read. See [Running a package imperatively](docs/configuration.md#running-a-package-imperatively) and [security-tradeoffs.md 5.7](docs/security-tradeoffs/05-what-stays-unsandboxed.md#57-flatnix-run-sandboxes-the-program-not-the-evaluation).
+- Fuzz targets for the X11 (Xauthority, `DISPLAY`, `/proc/net/tcp`),
+  `PULSE_SERVER`, Qt plugin metadata and configuration, and permissions
+  manifest parsers, and property tests on random mutations for
+  mkprofile's ELF and metainfo readers. A pull request that changes the
+  launcher runs every fuzz target for a few seconds
+  (`launcher/fuzz/README.md`).
+- When an app fails within 10 seconds of its start (a non-zero status or a
+  crash signal), the launcher names the likely cause and the setting to try
+  where generic signals point to one (SIGSYS without the multiarch filter,
+  status 126 or 127, a prebuilt program's loader or `#!` interpreter outside
+  the store, no X11 display), and keeps its own messages of that start, debug
+  lines included, in `$XDG_RUNTIME_DIR/.flatnix/last-failure/<appId>.log`
+  (mode 0600, at most 256 KiB) for bug reports. See
+  [troubleshooting.md](docs/troubleshooting.md#when-an-app-fails-at-start).
+- `security.flatnix.strictness = "narrowed"` and `apps.<name>.strictness`: replace an app's broad Flathub filesystem grants by narrow ones, by grant rules in `lib/data/narrowing.json` (`home`, `host` and `host-root` become `xdg-documents` and `xdg-download` in the grant's mode, plus the FileChooser portal), when the app carries the FileChooser portal's client code. Grants you add or acknowledge are never narrowed; the report marks each narrowed and each kept grant. Off by default (docs/configuration.md, "Narrowing by rule"; security-tradeoffs.md 4.14).
+- `scripts/app-matrix --strictness narrowed` runs the app matrix with those rules (`legacyPackages.<system>.appMatrixNarrowed`; docs/app-matrix.md 9).
+- `apps.<name>.network = "no-loopback"` or `"no-lan"`: an app with the network gets a private network namespace connected through pasta, without the host's loopback services and abstract sockets, and with `"no-lan"` without private, link-local and multicast destinations; DNS goes to the host's resolver. Off by default; Spawn sub-sandboxes of such an app get no network (docs/configuration.md, "Network control"; security-tradeoffs.md 6.5).
+- `notifyBlocked` and `apps.<name>.notifyBlocked` (off by default): a
+  desktop notification when the session bus proxy refuses an app a D-Bus
+  name it may not own or may not see, with the Nix line that would grant
+  it. flatnix never adds the line itself; host-escape names and portal
+  names withheld by `dynamicLauncher` and `spawn`, and requests to own
+  any portal name, get an explanation instead of a line. Once per name,
+  at most five per launch and one every five seconds; off while
+  `FLATNIX_LOG_DBUS` is set. See docs/configuration.md, "Notifications
+  for refused D-Bus names".
+- `flatnix permissions <appId>` lists an app's effective permissions, each with where it comes from (the Flathub entry, flatnix's base, its curated overrides and generated layers such as the X11 policy, your `apps.<name>` entries, or an override file at launch); `--nix` prints the `apps.<name>.permissions` list with your current entries and, commented out, the line that revokes each other grant. It only prints. The sources are recorded at build time with the new option `security.flatnix.permissionOrigins` (off by default; the profiles are unchanged without it). See [Where a permission comes from](docs/configuration.md#where-a-permission-comes-from).
+- An optional GitHub Action, `.github/actions/permissions-diff`, for
+  repositories that hold a NixOS or Home Manager configuration: it builds
+  the permissions manifest at a pull request's base and head and writes
+  the `flatnix-permissions-diff` result to the job summary, can fail on a
+  new or widened app (`fail-on-widen`) and can compare with a reviewed team
+  baseline file instead (`baseline`). A companion action,
+  `.github/actions/permissions-diff-comment`, posts the report as a pull
+  request comment from a separate `workflow_run` job that treats the
+  report as untrusted data. Nothing runs unless a repository adds them. See
+  [updates.md 2.4](docs/updates.md#24-in-pull-requests-to-your-configuration-github-action-optional)
+  and [security trade-off 4.16](docs/security-tradeoffs/04-identity-permissions-and-data.md#416-permission-diffs-in-pull-requests-a-report-not-a-gate).
+- When the D-Bus proxy of a running app dies, the launcher now reports it
+  on stderr and in the journal and removes the proxy's stale sockets. The
+  app keeps running without bus access, as before and as under Flatpak; it
+  never reaches the host's bus. `vm-process` kills the proxy of a running
+  app and stress-tests 20 concurrent launches and 20 restarts for leaked
+  proxies, sockets, instance records and directories.
+- A release policy in [docs/releasing.md](docs/releasing.md): versions
+  follow Semantic Versioning, starting at `v0.1.0`; a release line is
+  `<major>.<minor>` with a `release-<major>.<minor>.x` branch. While the
+  version is 0.x, a minor release may change options and defaults, with a
+  changelog note and the deprecation mechanism, and the deprecation window
+  is at least one minor release and at least one month. From 1.0 on,
+  removed options and defaults that narrow or widen a sandbox need a new
+  major version, and the window is at least two minor releases and at
+  least three months. The move to 1.0 needs an outside security review
+  and a stable option set. An opt-in feature becomes a default only after
+  a release line as opt-in, VM tests, an app matrix run with it on, an
+  updated trade-off entry, and a changelog note. An urgent security fix
+  that narrows a sandbox, and Flathub database refreshes, may still ship
+  in a patch release.
+- `modules/deprecated-options.nix` refuses a `since` that is neither
+  `"unreleased"` nor a version such as `"0.2.0"`
+  (`eval-deprecated-options`).
+- Rolling back an update: the whole generation, the flatnix input, or one
+  app ([docs/updates.md](docs/updates.md#4-rolling-back)).
+- An option deprecation policy: a renamed option keeps working with a
+  warning, and an option whose feature is gone is still accepted with a
+  warning, for its deprecation window (while the version is 0.x at least
+  one minor release and at least one month; from 1.0 on at least two
+  minor releases and at least three months, whichever is longer) before
+  it becomes an error. The list is
+  `modules/deprecated-options.json`, checked by `eval-deprecated-options`
+  ([CONTRIBUTING.md](CONTRIBUTING.md#deprecating-options)).
+- `scripts/check-reproducible` (`just reproducible`) builds a wrapper and
+  its flatnix inputs a second time and fails if an output differs; CI runs
+  it ([docs/releasing.md](docs/releasing.md)), which also describes release
+  branches, tags and what a release must pass.
+- Design notes for further features in `docs/roadmap-v2.md` §6: narrowing Flathub's broad grants with a curated table, an audit mode that prints minimal permissions, notifications for blocked actions, per-app network control, `flatnix run` for imperative runs, dconf binds and `migrate-path`, Steam and FHS apps, CVE and provenance reports, per-app seccomp allowlists, a permissions viewer, permission diffs in CI, aarch64 VM tests, tests for untested paths, more fuzz targets and an outside audit. Each note gives the problem, design, default, trade-offs, decisions, tests and size. Nothing is implemented and no default changes.
+- The report shows where each app's code comes from, as `provenance=source`, `binary` or `unknown`, taken from the package's `meta.sourceProvenance`. A binary app that keeps a broad Flathub grant or a `host` grant gets a `NOTE`. `report.json` has `provenance` and `sourceProvenance` per group, and the profile (`match.sourceProvenance`) and the permissions manifest record the package's values. The field is the package maintainers' metadata and is not verified. `flatnix-permissions-diff` never counts a change of it as a widening and compares older manifests without it as before (security-tradeoffs.md 4.13).
+- Tests: `vm-host-services` drives the USB portal's `AcquireDevices`
+  end to end through xdg-desktop-portal, with a stand-in backend for the
+  consent step. An approved app gets a read-only fd on the emulated
+  device; a refused one, one asking for writable access the user does not
+  have, and apps whose `--usb` lists do not cover the device get none. A second
+  app with the same list does not inherit another app's approval.
+- VM tests for paths that had none: `vm-host-services` (cups and pcsc with
+  real daemons, `per-app-dev-shm`, and what the USB portal enumerates for
+  `--usb`/`--nousb`, next to `--device=usb`) and `vm-xorg` (X11 apps, the
+  Xauthority filter and the abstract X socket with and without Landlock on
+  a real Xorg server). Both run in existing CI groups.
 
 #### Sandboxing
 
@@ -971,6 +1105,104 @@ The first release (v1). Everything below is new.
   documentation section they point to by its title instead of its number.
   `just hygiene` checks that every citation of the documentation in the
   code resolves, by number or by title.
+- Docs: Zoom (`zoom-us`) is documented as an app that needs X11 under the
+  default X11 policy. Its launcher picks Qt's `xcb` platform in its own
+  code, so without X11 it exits before a window. The fix is
+  `apps.zoom.x11 = "flatpak"`; the broader `fhs.x11 = "declared"` covers
+  every FHS-mode app ([Apps that need X11](docs/apps.md#apps-that-need-x11)).
+  `tests/apps/expected.json` records the reason.
+- The build report has a `NOTE` line for apps with `apps.<name>.ephemeral`
+  or `apps.<name>.limits`, and `flatnix-run --show-permissions` ends with
+  `# Ephemeral:` and `# Resource limits:` comments for them (the output
+  stays a keyfile).
+- The `vm-electron` subtest "a stale SingletonLock does not block the next
+  start" fails again when the restarted app's window never appears in
+  sway, now that the wait for the killed instance's window makes it
+  stable.
+- The scheduled weekly app-matrix run compares with
+  `tests/apps/expected.json` too (a worse verdict turns it red). The
+  Epic Games Launcher and Thunderbird ESR are expected to WARN now, as the
+  weekly run of 2026-12-20 showed; ONLYOFFICE and Zoom keep their FAIL
+  with a note on how they fail now.
+- Flathub permission database refreshed. The refresh added read-only colour-profile directories and system bus talk access to `org.freedesktop.ColorManager` to RapidRAW (`io.github.CyberTimon.RapidRAW`); `lib/data/nix-overrides.json` withholds them from the nixpkgs `rapidraw` build, and `apps.<name>.permissions` can add them back (lib/README.md; db/README.md, "Refresh"). Unit tests check that every revocation in `nix-overrides.json` still revokes a database grant.
+- The user documentation: `docs/README.md` is a map in reading order (start here, configure, troubleshoot, security, internals); `docs/troubleshooting.md` describes the report as it is printed now (the top lines, the summary line, the `Need a look` group, wrapped lines, the appended sections) with an example, and lists the report lines it was missing (another tool's bubblewrap, `flatnixSkip`, wrappers made elsewhere, io_uring, end-of-life notices); `docs/configuration.md` starts with common tasks; `docs/apps.md` covers apps already sandboxed by another tool; `docs/faq.md` covers the NixOS template; `docs/app-matrix-results.md` marks the failures fixed since its run (Zoom, PPSSPP, ONLYOFFICE, the app-ID mapping gaps).
+- The synthesized app ID of a package whose pname is exactly `run` is now `org.flatnix._run` (as `cli` already was), so that no installed app can own the bus names of `org.flatnix.run.*`.
+- README: real report and `--show-permissions` output instead of the file chooser screenshot, a short statement of the problem flatnix solves, and the quick start earlier. `just media` no longer takes a screenshot.
+- docs/performance.md and the FAQ give rounded figures instead of single-run measurements and no details of the machine they ran on; `just bench` writes no host details into bench.md.
+- The NixOS template (`templates/default/`) is licensed MIT-0 instead of GPL-3.0-or-later, so configurations made from it carry no licence obligation.
+- A test that cannot run in the current environment now says so: it prints
+  `SKIPPED <test>: <reason>` even in a plain `cargo test`, instead of passing
+  silently, and `just hygiene` flags a test that returns early without
+  that line (`scripts/check-test-skips.py`). The dry-run launch tests that need
+  `FLATNIX_TEST_SECCOMP_FILTERS` fail instead of skipping under CI (`CI`
+  set), with `FLATNIX_TEST_REQUIRE_SECCOMP_FILTERS` set, and in the flake's
+  launcher build.
+- The launcher's and the builder's size formatters (`memoryMax` as 2G,
+  1536M) are tested against one shared list of cases
+  (`tests/fixtures/size-format.json`).
+- The weekly fuzz run deletes its older corpus cache entries and keeps the
+  newest of each target and of the merged corpus.
+
+### Fixed
+
+- Host theming in an ephemeral run no longer resolves the real
+  `~/.var/app/<appId>/config` on the host: the toolkit configuration is
+  mounted over the run's own, fresh `config` directory. Before, a real
+  `config` that was a link sent the read-only mounts to wherever it
+  pointed.
+- `flatnix doctor` reads whether Spawn gave way to a system Flatpak from a
+  structured field of the report (`spawn.yielded`, the new read-only
+  option `security.flatnix.spawn.yielded`) instead of matching the text of
+  the `Spawn:` line.
+- In FHS mode the build-time detections (X11 client and forced X11
+  backend, Wayland window code, FileChooser portal client, 32-bit
+  programs) search the program each launcher's runScript runs inside the
+  FHS root instead of the package's bubblewrap script, which never runs in
+  the sandbox. A `buildFHSEnv` package with `runScript = "/bin/<name>"`
+  whose program's wrapper sets `QT_QPA_PLATFORM=xcb` (ONLYOFFICE) now
+  keeps the X11 it declares under `x11 = "wayland-preferred"` and opens
+  its window on a Wayland session; before, the search saw only the
+  bubblewrap script, found nothing, and the app lost X11
+  (wayland-only.md 2.6).
+- In FHS mode the Wayland window search also resolves a program's
+  libraries in the FHS root's library directories, as the root's
+  `ld.so.cache` does. A `DT_NEEDED` library it cannot find there makes the
+  search incomplete, so an FHS program that imports `XOpenDisplay` keeps
+  X11 only when no library it loads from the root carries Wayland window
+  code.
+- FHS mode: a `buildFHSEnv` launcher wrapped again with `wrapProgram`
+  (makeWrapper or makeBinaryWrapper, as `appimageTools` packages that set
+  or unset variables do, ProtonUp-Qt among them) no longer fails with
+  status 127. The wrapper execs `bin/.<name>-wrapped`, a link to the
+  package's bubblewrap script, which is not in the sandbox. The profile's
+  new `fhs.launcherInits` maps each bubblewrap script to the init script
+  its launcher runs instead, and the launcher puts a link to that init at
+  the script's path. The link target is already in the closure; nothing
+  else is exposed.
+- A non-ASCII character in a `/proc/net/tcp6` address no longer makes the
+  launcher's X11 TCP check panic.
+- `flatnix-permissions-diff` reports a `cli` setting whose old and new
+  values mean the same (an absent switch and its default) as neither
+  widened nor narrowed.
+- An AppStream metainfo or MIME file whose XML declaration names an
+  encoding Python's XML parser cannot read no longer fails the wrapper's
+  build: the metainfo gives no IDs and the MIME file is refused.
+- `host-reset/` (or `host-reset/.`) as a filesystem in app metadata, an
+  override or finish-args is refused like `host-reset` instead of
+  granting `host` read-write; Flatpak grants nothing for it. The wrapper's
+  build no longer fails on it.
+- The README and configuration docs now show `flatnix info <appId> --show-permissions`, which is on `PATH`, instead of the launcher `flatnix-run`, which is not, and say how to reach `flatnix-run` for `--ephemeral`.
+- The launcher's store expose tests no longer fail on a machine whose first
+  `/nix/store` entry is a symlink: they pick a store path that is a
+  directory or a regular file.
+- The `vm-electron` subtest "a stale SingletonLock does not block the next start" no longer fails now and then: it starts the app again only once sway has dropped the killed instance's window, and it checks the restart by what the app itself reports (the lock, a new lock link, its window shown) instead of requiring sway to map the new X11 window.
+- The VM test scripts wait on conditions instead of fixed sleeps where one exists (the sway window polls use the new `wait_for` helper; the instance garbage-collection check waits until the instance's `.ref` is older than the 3 s grace instead of sleeping 3 s), and `just hygiene` flags a new fixed sleep in a VM test unless it carries a `# sleep-ok: <reason>` comment (`scripts/check-vm-sleeps.py`, tests/vm/README.md "Waits, not sleeps").
+- vm-wayland no longer hangs until the test's global timeout when a launch
+  does not return: every launch and Wayland client in the test runs with a
+  time limit of 2 minutes (`alice_launch` in `tests/vm/helpers.py`, built on
+  the new `tests/vm/bounded.py`), and a launch that exceeds it fails the
+  test with the state and kernel stack of each of its processes before
+  they are killed. Each try of the sway IPC waits has a time limit too.
 
 ### Security
 
