@@ -281,6 +281,119 @@ fn open_beneath(dirfd: i32, rel: &str, want_dir: bool) -> std::result::Result<Ow
     cur.ok_or_else(|| "empty path".to_string())
 }
 
+/// `flatpak_run_add_dconf_args` (dconf.rs): the host's dconf defaults and
+/// locks for the app at `/etc/glib-2.0/settings`, and on the first start
+/// the user's values under its `migrate-path` into its keyfile. `app_dir`:
+/// the app's data directory (`~/.var/app/<appId>`, or the ephemeral one),
+/// `None` in a dry run. Nothing here fails the launch: a problem is a
+/// warning, and the app starts without the files.
+fn add_dconf_args(bw: &mut Bwrap, ctx: &Context, app_id: &str, h: &Host, app_dir: Option<&OwnedFd>) {
+    let paths = ctx
+        .dconf
+        .get("paths")
+        .map(|p| crate::dconf::paths_list(p))
+        .unwrap_or_default();
+    let migrate = ctx.dconf.get("migrate-path").map(String::as_str);
+    let env = crate::dconf::Env::from_env(h.uid, &h.config_home, &h.runtime_dir);
+    let mut warnings = Vec::new();
+    let engine = crate::dconf::Engine::open(&env, &mut warnings);
+    let data = crate::dconf::data_for_app(&engine, app_id, &paths, migrate);
+    for w in &warnings {
+        crate::warn(w);
+    }
+    let d = match data {
+        Ok(d) => d,
+        Err(e) => {
+            crate::warn(&format!(
+                "dconf: {}; the app gets no dconf defaults, locks or settings",
+                e
+            ));
+            return;
+        }
+    };
+    // the entry's own oddities (a migrate-path of another app, a path that
+    // is neither a key nor a directory): nothing the user can fix
+    for w in &d.warnings {
+        crate::debug(w);
+    }
+    if !d.defaults.is_empty() {
+        bw.add_data(
+            "dconf-defaults",
+            d.defaults.as_bytes(),
+            "/etc/glib-2.0/settings/defaults",
+        );
+    }
+    if !d.locks.is_empty() {
+        bw.add_data("dconf-locks", d.locks.as_bytes(), "/etc/glib-2.0/settings/locks");
+    }
+    if let (Some(_), Some(dir), false) = (migrate, app_dir, d.values.is_empty()) {
+        match write_dconf_keyfile(dir.as_raw_fd(), d.values.as_bytes()) {
+            Ok(true) => crate::debug("dconf: wrote the user's settings to config/glib-2.0/settings/keyfile"),
+            Ok(false) => {}
+            Err(e) => crate::warn(&format!("dconf: not writing the app's settings keyfile: {}", e)),
+        }
+    }
+}
+
+/// Write `config/glib-2.0/settings/keyfile` below the app's data directory
+/// unless something (a file, a link, anything) is there already:
+/// `Ok(false)`. Without following a symlink the app could have planted:
+/// each directory is opened with O_NOFOLLOW, and the file is created
+/// under a temporary name and renamed into place without replacing.
+fn write_dconf_keyfile(app_dir: i32, data: &[u8]) -> std::result::Result<bool, String> {
+    const REL: &str = "config/glib-2.0/settings";
+    let dir = mkdir_open_beneath(app_dir, REL, 0o700)?;
+    let dfd = dir.as_raw_fd();
+    let name = CString::new("keyfile").map_err(|e| e.to_string())?;
+    // SAFETY: zeroed stat is a valid out-parameter; dfd and name are valid.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatat(dfd, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } == 0 {
+        return Ok(false);
+    }
+    if util::errno() != libc::ENOENT {
+        return Err(format!("{}/keyfile: {}", REL, std::io::Error::last_os_error()));
+    }
+    let tmp_name = format!(".keyfile.flatnix-{}-{:08x}", std::process::id(), util::random_u32());
+    let tmp = CString::new(tmp_name.as_str()).map_err(|e| e.to_string())?;
+    let fd = util::openat_fd(
+        dfd,
+        &tmp_name,
+        libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        0o600,
+    )
+    .map_err(|e| format!("{}/{}: {}", REL, tmp_name, e))?;
+    let unlink_tmp = || {
+        // SAFETY: valid dirfd and C string.
+        unsafe { libc::unlinkat(dfd, tmp.as_ptr(), 0) };
+    };
+    if let Err(e) = util::write_all(fd.as_raw_fd(), data) {
+        unlink_tmp();
+        return Err(format!("{}/{}: {}", REL, tmp_name, e));
+    }
+    drop(fd);
+    // SAFETY: valid dirfds and C strings; renameat2 with RENAME_NOREPLACE.
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            dfd,
+            tmp.as_ptr(),
+            dfd,
+            name.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if r != 0 {
+        let e = util::errno();
+        unlink_tmp();
+        return if e == libc::EEXIST {
+            Ok(false)
+        } else {
+            Err(format!("{}/keyfile: {}", REL, util::strerror(e)))
+        };
+    }
+    Ok(true)
+}
+
 /// `flatpak_get_timezone`.
 fn host_timezone() -> String {
     if let Some(link) = util::resolve_link("/etc/localtime") {
@@ -1861,6 +1974,14 @@ fn prepare_full(
                 bw.add(&["--bind", &src, &dest]);
             }
         }
+    }
+
+    // ---- F: flatpak_run_add_dconf_args ----
+    // [+] Only with options.dconf (security.flatnix.dconf.enable; dconf.rs,
+    // security-tradeoffs.md 4.17), and not for cli profiles (no app data
+    // directory).
+    if opts_p.dconf && !is_cli {
+        add_dconf_args(&mut bw, &ctx, &app_id, &h, app_dir_fd.as_ref().filter(|_| !dry));
     }
 
     // ---- G: document portal ----
@@ -4461,6 +4582,57 @@ fn export_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The migrated keyfile (dconf.rs): written once, below the app's data
+    /// directory, never through a symlink the app could have planted, and
+    /// never over anything already there.
+    #[test]
+    fn dconf_keyfile_is_written_once_and_never_through_a_link() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let d = std::env::temp_dir().join(format!("flatnix-dconf-kf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let app = d.join("app");
+        let outside = d.join("outside");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let open = |p: &std::path::Path| {
+            util::open_fd(
+                p.to_str().unwrap(),
+                libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+                0,
+            )
+            .unwrap()
+        };
+        let kf = app.join("config/glib-2.0/settings/keyfile");
+        let fd = open(&app);
+        assert_eq!(write_dconf_keyfile(fd.as_raw_fd(), b"[a]\nk=1\n"), Ok(true));
+        assert_eq!(std::fs::read(&kf).unwrap(), b"[a]\nk=1\n");
+        assert_eq!(std::fs::metadata(&kf).unwrap().permissions().mode() & 0o777, 0o600);
+        // the second start: the app's own file stays
+        std::fs::write(&kf, "mine").unwrap();
+        assert_eq!(write_dconf_keyfile(fd.as_raw_fd(), b"new"), Ok(false));
+        assert_eq!(std::fs::read_to_string(&kf).unwrap(), "mine");
+        // a link at the file's name, even a dangling one, is left alone
+        std::fs::remove_file(&kf).unwrap();
+        symlink(outside.join("planted"), &kf).unwrap();
+        assert_eq!(write_dconf_keyfile(fd.as_raw_fd(), b"new"), Ok(false));
+        assert!(!outside.join("planted").exists());
+        // a link in place of a directory: refused
+        let app2 = d.join("app2");
+        std::fs::create_dir_all(app2.join("config/glib-2.0")).unwrap();
+        symlink(&outside, app2.join("config/glib-2.0/settings")).unwrap();
+        let fd2 = open(&app2);
+        assert!(write_dconf_keyfile(fd2.as_raw_fd(), b"x").is_err());
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        // no temporary file is left behind
+        let names: Vec<_> = std::fs::read_dir(kf.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("keyfile")]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     /// Host theming's base in an ephemeral run is the launch's own
     /// `config`, never the realpath of the host's `~/.var/app/<id>/config`.

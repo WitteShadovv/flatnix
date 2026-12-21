@@ -54,6 +54,7 @@
       "tests": [
         "vm-theming-qt",
         "vm-theming",
+        "vm-dconf",
         "vm-wayland",
         "vm-sockets",
         "vm-x11-policy",

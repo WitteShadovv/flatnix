@@ -32,7 +32,7 @@ It also compares the launcher's path character check with libglib's
 `g_unichar_isgraph()` for every code point. `just rs-lint` builds every
 target. A seed is a target's raw input: text for the parsers of text,
 bytes for the others (`shim_argv` and `gshell_glib` take NUL-separated
-words), and `arbitrary`'s encoding for the typed targets. A crash's input
+words, `gvariant_glib` a type string, a NUL and the data), and `arbitrary`'s encoding for the typed targets. A crash's input
 belongs in `seeds/<target>` once it is fixed.
 
 The weekly workflow `.github/workflows/fuzz.yml` runs every target for 3
@@ -75,6 +75,8 @@ is mutation-tested against GLib in `db/tests/test_units.py`.
 | `dbus_address` | `dbus::parse_address` | no panic; a fully %-escaped `unix:path=` gives its bytes back |
 | `audit_log` | audit mode's reader of the D-Bus proxy's log (`run::audit`: `Lines`, `Recorder`, `report`), in chunks of any size | no panic; lines and entries stay within their caps; every recorded name is a valid bus name; a withheld name (host-escape, portal) is never printed as a permission line; the report carries no control characters |
 | `spawn_request` | Spawn's `request::parse`, `envfd::parse_block`, `expose::parse_mountinfo` | no panic; the payload argv is kept verbatim |
+| `gvdb` | `gvdb::Gvdb` and `dconf::data_for_app` (a dconf database, any bytes) | no panic, within the reader's limits; every value read serialises back to itself |
+| `gvariant_glib` | `gvariant::Type::parse`, `from_data`, `print` (a type string, NUL, data), against libglib | the types GLib calls valid and definite; data reads exactly when GLib calls it normal form and serialises the value to the same bytes; printed as `g_variant_print(v, TRUE)`; the other byte order's encoding reads back |
 | `x11` | `run::x11::parse_xauthority`, `parse_display`, `should_propagate`; `x11tcp::local_tcp_display` (an Xauthority file and `DISPLAY`) | entries write back to the bytes they were read from; a display's number and host are those of the value; no cookie is passed on for another host or display |
 | `x11_tcp` | `run::x11tcp::listeners` (`/proc/net/tcp`, `tcp6`) | only X11 ports, at most one per row; a listener printed as the kernel prints it reads back as itself |
 | `pulse_server` | `run::sockets::parse_pulse_server` (`PULSE_SERVER`) | the first unix socket or TCP server decides, after a `{machine}` prefix, as in Flatpak |
@@ -82,8 +84,8 @@ is mutation-tested against GLib in `db/tests/test_units.py`.
 | `qt_conf` | `run::qttheme::ini_values`, `rewrite_conf_paths` (a Qt plugin's INI file) | short one-line values; lines kept; a directory moved onto itself changes nothing; moving back restores the text |
 | `permdiff` | `permdiff::diff`, `format`, `to_json`, `normalize_store_paths` (two permissions manifests as JSON) | a manifest has no changes against itself; the other way round swaps added and removed apps, and widened and narrowed ones |
 
-`keyfile_glib`, `keyfile_write_glib`, `overrides_glib` and `gshell_glib`
-need the feature `glib` (libglib-2.0 through pkg-config), which `run.sh`
+`keyfile_glib`, `keyfile_write_glib`, `overrides_glib`, `gshell_glib`
+and `gvariant_glib` need the feature `glib` (libglib-2.0 through pkg-config), which `run.sh`
 and `just unit-launcher` turn on. The other targets build anywhere.
 
 ## Bugs the targets found
@@ -141,6 +143,19 @@ fixes it, marked with the target that covers it.
   controls), other space separators (no-break, ideographic) and unassigned
   code points. The check now uses a table generated from GLib
   (`scripts/gen-unichar-graph`), as does the Python builder's.
+
+`gvariant.rs` (`gvariant_glib`):
+
+- GLib's normal-form check passes a few byte strings that its serialiser
+  never writes, such as an array of tuples `((aq)aq)` whose empty
+  elements lack their framing offset. The reader refuses them: it takes
+  only the bytes GLib would write for the value
+  (`seeds/gvariant_glib/empty-tuple-without-offset`).
+- A variant whose child type is nested 129 levels deep (the type
+  scanner's limit) passes GLib's depth test, which subtracts without
+  sign; the reader first refused it, and now tests as GLib does. The
+  value's own nesting still stops at 128 levels
+  (`seeds/gvariant_glib/variant-of-deepest-maybe`).
 
 `gshell.rs` (`gshell_glib`):
 

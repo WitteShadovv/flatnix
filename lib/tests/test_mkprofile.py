@@ -1994,6 +1994,22 @@ class EnvAndPaths(unittest.TestCase):
         with self.assertRaises(BuildError):
             P([], "yes").dynamic_launcher(g)
 
+    def test_dconf_opt_in(self):
+        # security-tradeoffs.md 4.17: off unless
+        # security.flatnix.dconf.enable sets it
+        from flatnix_mkprofile.wrap import BuildError, Plan
+
+        class P(Plan):
+            def __init__(self, options):
+                self.spec = {"profileDefaults": {"options": options}}
+
+        self.assertFalse(P({}).dconf())
+        self.assertFalse(P({"dconf": None}).dconf())
+        self.assertFalse(P({"dconf": False}).dconf())
+        self.assertTrue(P({"dconf": True}).dconf())
+        with self.assertRaises(BuildError):
+            P({"dconf": "yes"}).dconf()
+
     def test_io_uring_option(self):
         # docs/security-tradeoffs.md 1.5: options.ioUring is the last
         # apps.<key>.ioUring that is set (app ID, then package name), else

@@ -156,6 +156,8 @@ let
         landlock
         ;
       spawn = cfg.spawn.defaultAccess;
+      # absent from the profiles unless on (lib/mkprofile wrap.py)
+      dconf = cfg.dconf.enable;
     }
     # opt-in, and absent when off so that no wrapper changes
     // lib.optionalAttrs cfg.notifyBlocked { notifyBlocked = true; };

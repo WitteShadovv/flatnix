@@ -2096,6 +2096,26 @@ in
       // dflt [ "notifyBlocked" ] false null
     );
 
+    dconf.enable = mkOption (
+      {
+        type = types.bool;
+        description = ''
+          Give each GUI app the host's dconf defaults and locks for its own
+          settings path (its app ID with `.` as `/`) and the `paths` of its
+          `[X-DConf]` entry, at `/etc/glib-2.0/settings/{defaults,locks}`,
+          and on its first start copy the user's dconf values under its
+          `migrate-path` into `~/.var/app/<appId>/config/glib-2.0/settings/keyfile`,
+          as Flatpak does (`flatpak_run_add_dconf_args`). GLib's keyfile
+          settings backend, which apps without access to dconf use in a
+          sandbox, reads these files. The launcher reads the user's whole
+          dconf database to do this; the app gets only values under its own
+          path. Off by default; see "dconf defaults, locks and
+          `migrate-path`" in docs/security-tradeoffs/04-identity-permissions-and-data.md.
+        '';
+      }
+      // dflt [ "dconf" "enable" ] false null
+    );
+
     flatpakShim.enable = mkOption (
       {
         type = types.nullOr types.bool;

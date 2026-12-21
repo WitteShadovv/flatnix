@@ -1005,6 +1005,69 @@ pub fn spawn_request(args: Vec<Vec<u8>>, block: &[u8]) {
     let _ = flatnix::spawn::expose::parse_mountinfo(block);
 }
 
+// ---------------------------------------------------------------- dconf
+
+/// A dconf database (GVDB file, any bytes) as the user's and as a system
+/// database: walking every directory, value and lock of it neither
+/// panics nor exceeds the reader's limits, and every value read
+/// serialises back to a value equal to it (normal form).
+pub fn gvdb(data: &[u8]) {
+    use flatnix::dconf::{self, Engine, Read, Source};
+    use flatnix::gvariant;
+    if let Some(db) = flatnix::gvdb::Gvdb::new(data.to_vec()) {
+        let root = db.root();
+        for name in db.names(&root).unwrap_or_default() {
+            if let Some((ty, v)) = db.get_value(&root, &name) {
+                let bytes = gvariant::serialise(&ty, &v, false);
+                assert_eq!(gvariant::from_data(&ty, &bytes, false).as_ref(), Some(&v), "{:?}", name);
+                let _ = gvariant::print(&ty, &v, true);
+            }
+        }
+    }
+    let e = Engine {
+        sources: vec![
+            Source::new(true, Some(data.to_vec())),
+            Source::new(false, Some(data.to_vec())),
+        ],
+    };
+    let _ = e.read("/a/b", Read::Default);
+    let _ = dconf::data_for_app(&e, "a", &["/".to_string(), "/a/b".to_string()], Some("/a/"));
+}
+
+/// [feature glib] A type string (up to the first NUL) and data: the type
+/// parser accepts exactly GLib's valid definite types, and the data reads
+/// here exactly when GLib calls it normal form and serialises the value to
+/// the same bytes, printed as `g_variant_print(v, TRUE)` prints it, in
+/// both byte orders' encodings.
+#[cfg(feature = "glib")]
+pub fn gvariant_glib(data: &[u8]) {
+    use flatnix::gvariant::{self, Type};
+    let Some(nul) = data.iter().position(|&b| b == 0) else {
+        return;
+    };
+    let Ok(t) = std::str::from_utf8(&data[..nul]) else {
+        return;
+    };
+    let body = &data[nul + 1..];
+    let ty = Type::parse(t);
+    assert_eq!(ty.is_some(), glib_ffi::variant_type_is_definite(t), "type {:?}", t);
+    let Some(ty) = ty else { return };
+    assert_eq!(ty.type_string(), t);
+    let mine = gvariant::from_data(&ty, body, cfg!(target_endian = "big"));
+    let (normal, canonical, printed) = glib_ffi::variant_normal_print(t, body);
+    // GLib's check also passes a few byte strings its serialiser never
+    // writes (an empty tuple whose framing offset is missing): this reader
+    // refuses those
+    assert_eq!(mine.is_some(), normal && canonical, "normal form of {} {:?}", t, body);
+    if let Some(v) = mine {
+        assert_eq!(gvariant::print(&ty, &v, true), printed, "print of {} {:?}", t, body);
+        // the other byte order's encoding of the same value reads back to it
+        let other = !cfg!(target_endian = "big");
+        let swapped = gvariant::serialise(&ty, &v, other);
+        assert_eq!(gvariant::from_data(&ty, &swapped, other), Some(v));
+    }
+}
+
 // ---------------------------------------------------------------- audit
 
 /// The D-Bus proxy's log as audit mode reads it (any bytes, in any

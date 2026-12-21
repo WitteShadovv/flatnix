@@ -4001,6 +4001,12 @@ class Plan:
             # the group's effective policies (per-app keys over the globals)
             opts["x11"] = g.x11["effective"]
             opts["landlock"] = g.landlock
+            # security.flatnix.dconf.enable (security-tradeoffs.md 4.17):
+            # opt-in only, absent when off
+            if self.dconf():
+                opts["dconf"] = True
+            else:
+                opts.pop("dconf", None)
             # architecture.md 6.7: the DynamicLauncher portal, opt-in only
             # (absent when off)
             if self.dynamic_launcher(g):
@@ -5337,6 +5343,15 @@ class Plan:
             if v not in (None, True, False):
                 raise BuildError(f"{self.option_name(key, 'dynamicLauncher')}: invalid value {v!r}")
             on = on or v
+        return bool(on)
+
+    def dconf(self):
+        """`options.dconf`: the global `security.flatnix.dconf.enable`, for
+        every app; off unless it is set (no per-app key)."""
+        defaults = (self.spec.get("profileDefaults") or {}).get("options") or {}
+        on = defaults.get("dconf")
+        if on not in (None, True, False):
+            raise BuildError(f"options.dconf: invalid value {on!r}")
         return bool(on)
 
     def group_host_theming(self, g):

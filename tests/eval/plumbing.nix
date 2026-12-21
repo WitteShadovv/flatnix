@@ -69,6 +69,13 @@ let
       false
     ]
     [
+      [
+        "dconf"
+        "enable"
+      ]
+      false
+    ]
+    [
       [ "hostTheming" ]
       true
     ]
@@ -225,6 +232,7 @@ let
     landlock = "auto";
     ioUring = "allow";
     spawn = "none";
+    dconf = false;
     extraEnvPassthrough = [ ];
   };
   # [ option path, non-default value, field of profileDefaults.options ]
@@ -264,6 +272,14 @@ let
       [ "runtimeOverrides" ]
       true
       "runtimeOverrides"
+    ]
+    [
+      [
+        "dconf"
+        "enable"
+      ]
+      true
+      "dconf"
     ]
     [
       [ "hostTheming" ]

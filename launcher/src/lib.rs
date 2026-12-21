@@ -6,8 +6,11 @@
 pub mod context;
 pub mod cves;
 pub mod dbus;
+pub mod dconf;
 pub mod doctor;
 pub mod gshell;
+pub mod gvariant;
+pub mod gvdb;
 pub mod imperative;
 pub mod inspect;
 pub mod keyfile;

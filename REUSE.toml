@@ -91,6 +91,14 @@ precedence = "closest"
 SPDX-FileCopyrightText = "flatnix contributors"
 SPDX-License-Identifier = "GPL-3.0-or-later"
 
+# The dconf reader's fixtures (launcher/tests/fixtures/dconf, regen.sh): a
+# database `dconf compile` wrote and the values dconf read from it.
+[[annotations]]
+path = ["launcher/tests/fixtures/dconf/site.gvdb", "launcher/tests/fixtures/dconf/expected.txt"]
+precedence = "closest"
+SPDX-FileCopyrightText = "flatnix contributors"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
 # The fuzz targets' seed inputs (launcher/fuzz/seeds): test inputs, byte for
 # byte, with no room for a header.
 [[annotations]]
