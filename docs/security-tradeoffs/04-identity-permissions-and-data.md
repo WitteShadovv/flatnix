@@ -815,16 +815,23 @@ the fields of each entry.
   configuration and a rebuild, which the user makes. The snippet only
   offers revoking lines: it never suggests a grant. What it prints comes
   from the profile and the override files, which an app can influence
-  only as far as it already can (an app whose permissions reach the
-  override directory is flagged in the report,
-  [4.7](#47-runtimeoverrides-experimental)); the values are printed with
+  only as far as it already can. Flatpak's own override files can only
+  take grants away ([4.6](#46-flatpak-override-files-restrictions-only-fail-closed)).
+  Grants come from an override file only from flatnix's runtimeOverrides
+  directory, and only while runtimeOverrides is on: they are shown as
+  rows marked `override file (at launch)`, with no revoking line, and an
+  app whose own permissions reach that directory is flagged in the report
+  ([4.7](#47-runtimeoverrides-experimental)). The values are printed with
   control characters escaped, and in the snippet as Nix strings in which
   `${` is escaped, so a pasted line interpolates nothing. The record of
   the layers is informational: the launcher never applies it, and a
   record that is missing or cannot be read only makes the sources
   unknown. Attribution is to the last layer that set a permission as it
   is; a permission no layer set as it is (a build-time adjustment) is
-  shown as such. The record makes each profile larger by roughly the size
+  shown as such. A grant that the user's entry repeats from an earlier
+  layer is shown as the user's and gets no revoking line, so deleting it
+  from the list does not take it away; the configuration guide says to
+  write the revoking finish-arg instead. The record makes each profile larger by roughly the size
   of its permissions once per layer.
 - **Default.** The command is installed with the other `flatnix`
   commands and runs only when called. `permissionOrigins` is off: the

@@ -451,7 +451,11 @@ generates (the X11 policy, the Electron and Chromium settings, the FHS
 mode), your `apps.<name>` entries, and an override file read at launch
 ([`flatpak override` and Flatseal files](#flatpak-override-and-flatseal-files)).
 A permission that several layers set is shown with the last one, which is
-the one that decides it. The list is what a launch applies: grants that
+the one that decides it. So a grant that your entry repeats from an
+earlier layer is shown as yours, and `--nix` offers no line to revoke it:
+deleting it from your list leaves the earlier layer's grant in place. To
+take such a grant away, write its revoking finish-arg (`--nofilesystem=home`
+for `--filesystem=home`) instead of deleting it. The list is what a launch applies: grants that
 an override file takes away are listed below it.
 
 `--nix` prints the list to paste into your configuration:
@@ -464,11 +468,12 @@ $ flatnix permissions org.gnome.TextEditor --nix
 security.flatnix.apps.gnome-text-editor.permissions = [
   "--nofilesystem=host"
   "--filesystem=xdg-documents"
-  # from flatnix X11 policy (wayland-preferred)
-  # "--nosocket=x11"
   # from Flathub
   # "--unshare=ipc"
   # "--nosocket=wayland"
+  ...
+  # from flatnix X11 policy (wayland-preferred)
+  # "--nosocket=x11"
   ...
 ];
 ```
@@ -493,6 +498,9 @@ Turning the option on or off rebuilds every wrapper. Without it,
 lines; an app with a single layer (its Flathub entry, or the strict base,
 and nothing else) is still shown with that source, the others with `?`,
 and `--nix` cannot show your current entries, so keep them when you paste.
+Without the record, `--nix` names the option by the package name; if your
+entries for the app sit under another key (its app ID), merge the lines
+into that entry instead of adding a second one.
 See
 [security-tradeoffs.md 4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-the-permissions-viewer-prints-nix-it-changes-nothing).
 

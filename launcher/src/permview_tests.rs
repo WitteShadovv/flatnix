@@ -25,7 +25,9 @@ fn layer(name: &str, args: &[&str]) -> LayerGrant {
 
 fn user(key: &str, args: &[&str]) -> LayerGrant {
     let mut l = layer(&format!("module:apps.{}", key), args);
-    l.option = Some(format!("security.flatnix.apps.{}.permissions", key));
+    // as the builder records it (Plan.option_name): the key quoted where
+    // Nix needs it
+    l.option = Some(format!("security.flatnix.apps.{}.permissions", nix_attr(key)));
     l.args = Some(args.iter().map(|s| s.to_string()).collect());
     l
 }
@@ -339,7 +341,6 @@ fn other_keys_and_quoting() {
     let mut p = recorded();
     let ls = p.match_.layer_grants.as_mut().unwrap();
     ls.insert(1, user("org.gnome.TextEditor", &["--filesystem=xdg-download"]));
-    ls[1].option = Some("security.flatnix.apps.\"org.gnome.TextEditor\".permissions".into());
     let v = view(&p, None).unwrap();
     // the last entry is the one the snippet replaces
     assert_eq!(v.option, "security.flatnix.apps.gnome-text-editor.permissions");
@@ -355,6 +356,44 @@ fn other_keys_and_quoting() {
     assert_eq!(nix_attr("org.gimp.GIMP"), "\"org.gimp.GIMP\"");
     assert_eq!(nix_attr("in"), "\"in\"");
     assert_eq!(nix_string("a\"b\\c${d}$e"), "\"a\\\"b\\\\c\\${d}$e\"");
+}
+
+#[test]
+fn attr_paths() {
+    assert!(is_attr_path("security.flatnix.apps.gimp.permissions"));
+    assert!(is_attr_path("apps.\"org.gimp.GIMP\".permissions"));
+    assert!(is_attr_path("apps.\"my app\".permissions"));
+    assert!(is_attr_path("apps.\"a\\\"b\\${c}\".permissions"));
+    assert!(!is_attr_path("flatnix.lib.wrapPackage argument permissions"));
+    assert!(!is_attr_path(
+        "flatnix.lib.wrapPackage argument permissions or overrides.fake.permissions"
+    ));
+    assert!(!is_attr_path("apps.org.\"x"));
+    assert!(!is_attr_path("apps.\"${x}\".permissions"));
+    assert!(!is_attr_path("apps..x"));
+    assert!(!is_attr_path("apps.1x"));
+    assert!(!is_attr_path(""));
+}
+
+#[test]
+fn app_id_key_wins() {
+    // the winning entry keyed by app ID (or any name that is not a bare
+    // identifier, a space included): the snippet sets that attribute path,
+    // quoted as Nix reads it, not a flatnix.lib argument
+    for key in ["org.gnome.TextEditor", "my editor"] {
+        let mut p = recorded();
+        let ls = p.match_.layer_grants.as_mut().unwrap();
+        ls[1] = user(key, &["--nofilesystem=host", "--filesystem=xdg-documents"]);
+        p.match_.layers[1] = format!("module:apps.{}", key);
+        let v = view(&p, None).unwrap();
+        let nix = format_nix(&v);
+        let want = format!(
+            "\nsecurity.flatnix.apps.\"{}\".permissions = [\n  \"--nofilesystem=host\"\n",
+            key
+        );
+        assert!(nix.contains(&want), "{}", nix);
+        assert!(!nix.contains("# Set by:"), "{}", nix);
+    }
 }
 
 #[test]

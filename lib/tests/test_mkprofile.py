@@ -4125,6 +4125,19 @@ class PermissionOrigins(unittest.TestCase):
         # the effective profile is unchanged by the recording
         self.assertEqual(sorted(perms["context"]["sockets"]), ["fallback-x11", "wayland"])
 
+    def test_app_id_key_option_is_a_nix_path(self):
+        # an entry keyed by app ID: the recorded option quotes the key, so
+        # `flatnix permissions --nix` prints a path that evaluates
+        user = ["--nofilesystem=home"]
+        p, g = DisplayPolicyLayer.plan(self, overrides={"org.example.Fake": {"permissions": user}})
+        p.spec["origin"] = {"apps": "security.flatnix.apps"}
+        p.db = self.DB()
+        g.res = {"matched": True, "method": "metainfo", "eolRebasedFrom": None}
+        p.build_permissions(g)
+        mine = [r for r in g.layer_grants if r["layer"] == "module:apps.org.example.Fake"]
+        self.assertEqual(len(mine), 1, g.layer_grants)
+        self.assertEqual(mine[0]["option"], 'security.flatnix.apps."org.example.Fake".permissions')
+
     def test_strict_base(self):
         g, _layers, _perms = self.build(matched=False)
         self.assertEqual(g.layer_grants[0]["layer"], "strict")
@@ -4200,7 +4213,7 @@ class UserHomeGrants(unittest.TestCase):
                 "fake": {"permissions": ["--filesystem=~/a:ro"]},
             }
         )
-        self.assertEqual(got, [{"grant": "~/b", "option": "apps.org.example.Fake.permissions"}])
+        self.assertEqual(got, [{"grant": "~/b", "option": 'apps."org.example.Fake".permissions'}])
 
     def test_extra_binds(self):
         binds = [
@@ -8577,6 +8590,10 @@ class OtherBubblewrap(unittest.TestCase):
         # (the nsnomount seccomp variant): not a way to run it
         self.assertNotIn("allowUserNamespaces", text)
         self.assertNotIn("the other tool's policy applies", text)
+        # a package name that is not a bare Nix identifier is quoted
+        row["pname"] = g["pname"] = "other+1.0"
+        text = "\n".join(_row_lines(row))
+        self.assertIn('apps."other+1.0".enable = false', text)
 
 
 def report_entries(text):
@@ -8691,8 +8708,17 @@ class OptionNames(unittest.TestCase):
         self.assertEqual(p.option_name("fake"), "flatnix.lib.wrapPackage arguments")
         # another key: the function's `overrides`
         self.assertEqual(
-            p.option_name("org.example.Fake", "spawn"), "overrides.org.example.Fake.spawn"
+            p.option_name("org.example.Fake", "spawn"), 'overrides."org.example.Fake".spawn'
         )
+        # a key that is not a bare Nix identifier is quoted (and escaped),
+        # so the name is an attribute path Nix reads back as written
+        p, _g = self.plan({"apps": "security.flatnix.apps"}, {})
+        self.assertEqual(
+            p.option_name("org.example.Fake", "permissions"),
+            'security.flatnix.apps."org.example.Fake".permissions',
+        )
+        self.assertEqual(p.option_name("in"), 'security.flatnix.apps."in"')
+        self.assertEqual(p.option_name('a"b${c}\\d'), 'security.flatnix.apps."a\\"b\\${c}\\\\d"')
         p, _g = self.plan({"apps": "overrides", "direct": direct | {"alsoOverride": True}}, {})
         self.assertEqual(
             p.option_name("fake", "permissions"),

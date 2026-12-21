@@ -165,6 +165,35 @@ fn nix_snippet() {
 }
 
 #[test]
+fn nix_snippet_app_id_key() {
+    // the user's entry keyed by app ID, recorded as the builder writes it
+    // (Plan.option_name quotes the key): the snippet's path evaluates
+    let d = tmp("nix-appid");
+    let cfg = setup(&d.0, |v| {
+        with_origins(v);
+        v["match"]["layers"][1] = "module:apps.org.gnome.TextEditor".into();
+        let l = &mut v["match"]["layerGrants"][1];
+        l["layer"] = "module:apps.org.gnome.TextEditor".into();
+        l["option"] = "security.flatnix.apps.\"org.gnome.TextEditor\".permissions".into();
+    });
+    let o = run(&d.0, &cfg, &["permissions", "--nix", APP]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert!(
+        out.contains("\nsecurity.flatnix.apps.\"org.gnome.TextEditor\".permissions = [\n  \"--nofilesystem=host\"\n"),
+        "{}",
+        out
+    );
+    assert!(!out.contains("# Set by:"), "{}", out);
+    let o = run(&d.0, &cfg, &["permissions", APP]);
+    assert!(
+        stdout(&o).contains("your config (apps.\"org.gnome.TextEditor\")"),
+        "{}",
+        stdout(&o)
+    );
+}
+
+#[test]
 fn override_file_at_launch() {
     let d = tmp("launch");
     let cfg = setup(&d.0, with_origins);

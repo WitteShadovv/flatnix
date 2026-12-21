@@ -5,7 +5,7 @@
 //! entry, flatnix's base and overrides, your `apps.<name>` entries, an
 //! override file at launch), and with `--nix` the Nix lines that change
 //! them. It only reads: it prints the lines and the user pastes them
-//! (docs/security-tradeoffs/04-identity-permissions-and-data.md 4.11).
+//! (docs/security-tradeoffs/04-identity-permissions-and-data.md 4.13).
 //!
 //! Where a grant comes from is recorded at build time only with
 //! `permissionOrigins` (the profile's `match.layerGrants`): each grant is
@@ -212,7 +212,7 @@ pub fn label(layer: &str) -> String {
     } else if layer.starts_with("nix-overrides:") {
         "flatnix overrides".into()
     } else if let Some(k) = layer.strip_prefix("module:apps.") {
-        format!("your config (apps.{})", k)
+        format!("your config (apps.{})", nix_attr(k))
     } else if let Some(m) = layer.strip_prefix("policy:x11=") {
         format!("flatnix X11 policy ({})", m)
     } else {
@@ -265,6 +265,46 @@ pub fn nix_attr(name: &str) -> String {
         name.to_string()
     } else {
         nix_string(name)
+    }
+}
+
+/// Whether `s` is a Nix attribute path (`a.b."c d".e`: identifiers and
+/// string literals without interpolation, joined by dots), as the builder
+/// records an option; else it names a flatnix.lib function's argument
+/// ("flatnix.lib.wrapPackage argument permissions").
+pub fn is_attr_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0;
+    loop {
+        if b.get(i) == Some(&b'"') {
+            i += 1;
+            loop {
+                match b.get(i) {
+                    None => return false,
+                    Some(b'"') => break,
+                    Some(b'\\') => i += 2,
+                    Some(b'$') if b.get(i + 1) == Some(&b'{') => return false,
+                    Some(_) => i += 1,
+                }
+            }
+            i += 1;
+        } else {
+            let start = i;
+            while b
+                .get(i)
+                .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'\'' | b'-'))
+            {
+                i += 1;
+            }
+            if i == start || !(b[start].is_ascii_alphabetic() || b[start] == b'_') {
+                return false;
+            }
+        }
+        match b.get(i) {
+            None => return true,
+            Some(b'.') => i += 1,
+            Some(_) => return false,
+        }
     }
 }
 
@@ -452,7 +492,8 @@ pub fn format_nix(v: &View) -> String {
         "# Paste into your configuration and rebuild. A line that is commented out\n\
          # revokes a grant the app has now: uncomment the ones you do not want.\n",
     );
-    if v.option.contains(' ') {
+    let path = is_attr_path(&v.option);
+    if !path {
         // a flatnix.lib function's own argument: no attribute path
         out.push_str(&format!("# Set by: {}\n", t(&v.option)));
     }
@@ -465,15 +506,11 @@ pub fn format_nix(v: &View) -> String {
     }
     if v.current.is_none() {
         out.push_str(&format!(
-            "# Your current entries of this option are not shown: {}.\n# Keep them in the list.\n",
+            "# Your current entries of this option are not shown: {}.\n# Keep them in the list; if they sit under another key (the app ID),\n# merge these lines into that entry instead.\n",
             NOT_RECORDED
         ));
     }
-    let attr = if v.option.contains(' ') {
-        "permissions".to_string()
-    } else {
-        t(&v.option)
-    };
+    let attr = if path { t(&v.option) } else { "permissions".to_string() };
     out.push_str(&format!("{} = [\n", attr));
     for a in v.current.iter().flatten() {
         out.push_str(&format!("  {}\n", ns(a)));

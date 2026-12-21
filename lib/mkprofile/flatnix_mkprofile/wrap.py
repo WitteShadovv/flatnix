@@ -507,8 +507,12 @@ NIX_KEYWORDS = frozenset(
 
 
 def nix_attr_name(key):
-    """`key` as an attribute name in a Nix attribute path."""
-    return key if NIX_IDENT_RE.fullmatch(key) and key not in NIX_KEYWORDS else f'"{key}"'
+    """`key` as an attribute name in a Nix attribute path: bare when it is
+    an identifier, else a string (`\\`, `"` and `${` escaped)."""
+    if NIX_IDENT_RE.fullmatch(key) and key not in NIX_KEYWORDS:
+        return key
+    quoted = key.replace("\\", "\\\\").replace('"', '\\"').replace("${", "\\${")
+    return f'"{quoted}"'
 
 
 def broad_grant_key(grant):
@@ -2478,7 +2482,9 @@ class Plan:
         a flatnix.lib function's own argument (wrapPackage argument <sub>),
         or its `overrides.<key>.<sub>`; `apps.<key>.<sub>` without an origin."""
         origin = self.spec.get("origin") or {}
-        name = "{}.{}".format(origin.get("apps") or "apps", key)
+        # the key quoted when it is not a bare identifier (an app ID):
+        # the name is a Nix attribute path (`flatnix permissions --nix`)
+        name = "{}.{}".format(origin.get("apps") or "apps", nix_attr_name(key))
         if sub:
             name += "." + sub
         direct = origin.get("direct")
