@@ -57,13 +57,13 @@ Rules that hold for every profile:
 | `package` | the original `name`, `pname`, `version`, `outputs` and `owner` (the group owner's store path, which differs from `outputs.out` for aggregates) |
 | `desktopFiles` | the desktop files that share the profile, primary first |
 | `alias` | the name of the generated `<appId>.desktop`, or null |
-| `layers` | the permission layers in the order they were applied, for example `flathub:<id>`, `strict`, `nix-overrides:<id>`, generated layers such as `nix-fhs:multiarch` and `nix-userns:pipewire` (apps with `allowUserNamespaces`: the PipeWire sockets withheld, [apps.md](apps.md#the-pipewire-socket-is-withheld)), `module:apps.<name>` |
+| `layers` | the permission layers in the order they were applied, for example `flathub:<id>`, `strict`, `nix-overrides:<id>`, generated layers such as `nix-fhs:multiarch`, `nix-unconfirmed-id` (the broad grants of a Flathub match whose app ID is not confirmed withheld, [security-tradeoffs.md 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)) and `nix-userns:pipewire` (apps with `allowUserNamespaces`: the PipeWire sockets withheld, [apps.md](apps.md#the-pipewire-socket-is-withheld)), `module:apps.<name>` |
 | `layerGrants` | only with `permissionOrigins` ([configuration.md](configuration.md#where-a-permission-comes-from)): one entry per layer that set something, in order, each with `layer` (a `layers` name), `permissions` (what the layer itself set, in the form of the profile's `permissions`) and, for `module:apps.<name>` layers, `option` (the option that set it) and `args` (its `permissions` as written). Informational: `flatnix permissions` attributes each effective permission to the last layer that set it; the launcher never applies it |
 | `dropped` | everything the filters removed, as `{kind, value, reason}`; the entry of a dropped bus-name wildcard adds `kept`, the tray names it covered that stay granted, as `name=policy` |
 
 The builder never produces the method `heuristic`; the value is reserved.
-Heuristic and prefix matches, and desktop or metainfo ID hits that the
-package's program names and homepage do not corroborate, are only listed in
+Heuristic and prefix matches, and desktop ID, metainfo ID and alias hits
+that no second signal of the package corroborates, are only listed in
 `heuristicCandidates` (architecture.md §5.2).
 
 Examples of `dropped` entries: an `[Environment]` value pointing into
@@ -269,8 +269,8 @@ The launcher does not check this; the modules and the library use matching
 | `bwrap` | the bwrap executable. If it is setuid, `--unshare-user --disable-userns` is left out (Flatpak's `flatpak_bwrap_is_unprivileged`) |
 | `xdgDbusProxy` | the xdg-dbus-proxy executable |
 | `waylandSecurityContext` | `"builtin"` |
-| `nixStore` | used only for `hostClosures.fallback = "nix-store"`; may be null |
-| `gpgconf` | used for the `gpg-agent` socket; may be null |
+| `nixStore` | used only for `hostClosures.fallback = "nix-store"`; may be null. NixOS: `/run/current-system/sw/bin/nix-store`; otherwise a store path |
+| `gpgconf` | used for the `gpg-agent` socket; may be null. NixOS: `/run/current-system/sw/bin/gpgconf`; otherwise a store path |
 | `pasta` | [+] a store path of `pasta` (passt); present only with `options.network`, which needs it |
 
 A tool path that does not exist is treated like null. The launcher never
