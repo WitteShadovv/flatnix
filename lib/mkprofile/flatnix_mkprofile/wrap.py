@@ -988,6 +988,58 @@ def bwrap_launcher(path):
     return None
 
 
+# A program that only hands a link or a file to the desktop's URL opener,
+# such as NixOS's `nixos-help` (a script that opens the manual in a
+# browser): a shell script that names `xdg-open` (xdg-utils; inside the
+# sandbox flatpak-xdg-utils' one, which asks the OpenURI portal) or the
+# `$BROWSER` convention. Generic signals only, never a package name.
+URL_OPENER_RE = re.compile(r"(?<![\w./-])xdg-open(?![\w.-])|\$\{?BROWSER\b")
+SHELLS = frozenset(("sh", "bash", "dash", "zsh", "ksh", "mksh"))
+
+
+def _shell_script(text):
+    """Whether `text` starts with a shebang line that runs a shell, by
+    path or through `env`."""
+    if not text.startswith("#!"):
+        return False
+    words = text[2:].split("\n", 1)[0].split()
+    if words and os.path.basename(words[0]) == "env":
+        words = [w for w in words[1:] if not w.startswith("-")]
+    return bool(words) and os.path.basename(words[0]) in SHELLS
+
+
+def url_opener(programs, own_roots, name=_short):
+    """docs/troubleshooting.md, "What the report looks like": evidence
+    ([str], one per program) that every program in `programs` is a small
+    shell script that hands its target to a URL opener (URL_OPENER_RE) and
+    runs no other program of its own package (a path under one of
+    `own_roots`: a wrapper that starts the real app), else None. A
+    compiled program, any other script or a file that cannot be read
+    means an app of its own: None. The report then says NOTE, not CHECK,
+    for the strict profile of such a package: nothing of its own runs in
+    the sandbox, and the opener reaches the host's apps through the
+    OpenURI portal, which the strict profile allows."""
+    out = []
+    for p in programs:
+        real = os.path.realpath(p)
+        text = _small_text(real)
+        if text is None or not _shell_script(text):
+            return None
+        found = list(
+            dict.fromkeys(m.group(0).replace("{", "") for m in URL_OPENER_RE.finditer(text))
+        )
+        if not found:
+            return None
+        if any(r + "/" in text for r in own_roots):
+            return None
+        out.append(
+            "{} is a shell script that hands its target to a URL opener ({})".format(
+                name(p), ", ".join(found)
+            )
+        )
+    return out or None
+
+
 # ---------------------------------------------------------------------------
 
 
@@ -2066,6 +2118,10 @@ class Plan:
         bin_names = {fn for fn, _p in bins}
         progs = [p for _fn, p in bins if is_executable_file(p)]
         progs += [it.exec_path for it in entries if it.exec_path]
+        if owner == SELF and getattr(self, "fhs_env", None) is not None:
+            # FHS mode: the package's bubblewrap scripts never run in the
+            # sandbox; what their runScripts run does (group_programs)
+            progs = list(dict.fromkeys(self.fhs_followed(progs)[0]))
         hits = self.scanner.scan(progs)
         fams, used = comp_mod.wayland_signal(hits, own)
         if len(fams) >= comp_mod.MIN_FAMILIES:
@@ -3558,9 +3614,23 @@ class Plan:
         progs = [it.path for it in g.bins]
         progs += [it.exec_path for it in g.desktops + g.autostart if it.exec_path]
         if self.is_fhs_group(g):
-            fhs = getattr(self, "fhs_programs", {})
-            progs = [q for p in progs for q in (fhs.get(os.path.realpath(p)) or [p])]
+            progs = self.fhs_followed(progs)[0]
         return list(dict.fromkeys(progs))
+
+    def fhs_followed(self, progs):
+        """FHS mode (architecture.md 5.10): `progs` with each of the
+        package's bubblewrap scripts replaced by the store programs its
+        runScript runs inside the FHS root (fhs.init_programs), or kept
+        when none is found; and the store roots of the programs put in
+        their place. Callers apply it to the package's own programs in FHS
+        mode only (group_programs, group_engine, component_signals)."""
+        fhs = getattr(self, "fhs_programs", {})
+        out, roots = [], []
+        for p in progs:
+            ran = fhs.get(os.path.realpath(p))
+            out += ran or [p]
+            roots += [store_root(q) for q in ran or ()]
+        return out, [r for r in dict.fromkeys(roots) if r]
 
     def program_name(self, p):
         """A store path for the report: relative to the package when it is
@@ -3681,11 +3751,22 @@ class Plan:
     def group_engine(self, g):
         """The browser engine the group's programs run (engine.py, cached):
         its executables and the Exec targets of its entries, through their
-        wrapper chains, then the large programs of its own outputs."""
+        wrapper chains, then the large programs of its own outputs. In FHS
+        mode a bubblewrap script (it never runs in the sandbox) is the
+        programs its runScript runs, as in group_programs, and the packages
+        those programs are in count as the group's own outputs for the
+        large-program fallback (docs/spawn.md 6.5): `runScript =
+        "/bin/<name>"` of a vendor build is a script of the vendor package
+        that starts its host by a relative path."""
         if g.engine is False:
             progs = [it.real for it in g.bins]
             progs += [it.exec_path for it in g.desktops if it.exec_path]
-            g.engine = engine_mod.detect(progs, self.owner_paths(g), self.scanner)
+            roots = self.owner_paths(g)
+            if self.is_fhs_group(g):
+                progs, ran = self.fhs_followed(progs)
+                roots = roots + [r for r in ran if r not in roots]
+            progs = list(dict.fromkeys(progs))
+            g.engine = engine_mod.detect(progs, roots, self.scanner)
         return g.engine
 
     def engine_evidence(self, g):
@@ -5838,6 +5919,13 @@ class Plan:
                 "launcherTargets": list(g.launcher_targets),
                 "evidence": list(g.evidence),
                 "otherBubblewrap": [] if g.passthrough else list(g.other_bwrap),
+                # programs that only hand a link to a URL opener (report
+                # NOTE instead of the unknown app's CHECK), or None
+                "urlOpener": (
+                    None
+                    if g.passthrough or not g.owners
+                    else url_opener(self.group_programs(g), self.group_roots(g), self.program_name)
+                ),
                 # the `apps.<pname>` key that applies to the group
                 "pname": self.group_pname(g) if g.owners else None,
                 # profile options.spawn (docs/spawn.md 5.1); null: none
