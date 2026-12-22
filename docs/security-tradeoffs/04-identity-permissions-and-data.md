@@ -196,8 +196,8 @@ the fields of each entry.
 
 ## 4.3 Host-escape grants are not taken from Flathub
 
-- **What.** flatnix drops grants in the database that amount to running
-  code on the host:
+- **What.** flatnix drops a finite list of grants in the database that
+  run code on the host; other grants that do so stay applied (see Risk):
   - talking to `org.freedesktop.Flatpak` (`flatpak-spawn --host`) or
     `org.freedesktop.systemd1`;
   - desktop-shell and compositor services;
@@ -235,7 +235,8 @@ the fields of each entry.
   program after the entry's command (4.4), so whatever the database grants
   that identity would run on the host.
 - **Risk.** Security: grants of other locations that a particular host
-  program loads code from stay applied (4.2, 6.3). Breakage: apps lose
+  program loads code from stay applied (4.2, 6.3), and so do `host` and
+  `host-root`, which reach the raw session and system buses (6.2). Breakage: apps lose
   features the Flathub build has, for example browser integration of
   password managers and GNOME extension managers. An app that granted its
   tray with `org.kde.*` keeps it only when the tray item comes from the

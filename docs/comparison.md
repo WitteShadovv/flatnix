@@ -76,8 +76,8 @@ Each row is explained below, with sources.
   a Flathub app ID through its metainfo, desktop file IDs and the alias
   table `lib/data/aliases.json`. A Flathub ID the package ships is adopted
   only when the package's program names or homepage agree with it; both
-  come from the package itself, and an alias matched by package name needs
-  no such check. Unknown wrapped apps get the strict
+  come from the package itself, and an alias matched by package name,
+  desktop file ID or program name needs no such check. Unknown wrapped apps get the strict
   profile: a window and the GPU, no network, no host files, no bus names
   ([Different from Flatpak](flatpak-comparison.md#different-from-flatpak)). A finite list of Flathub grants that run code on the
   host is not taken ([What a package can claim](flatpak-comparison.md#what-a-package-can-claim)). The weak point: Flathub's

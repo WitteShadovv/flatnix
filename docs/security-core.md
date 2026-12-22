@@ -198,8 +198,10 @@ The builder decides, per package, whether it is sandboxed, which app ID
 it gets, which permissions its profile holds, and what its exported
 desktop files, D-Bus services and units may run on the host.
 
-Invariants: I8; grants that run code on the host are never taken from
-the Flathub layer ([security-tradeoffs.md
+Invariants: I8; a finite list of grants that run code on the host is
+never taken from the Flathub layer, while others (`host`, `host-root`,
+write grants to locations a particular program loads code from) are
+applied as Flathub declares them ([security-tradeoffs.md
 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub));
 narrowing only removes access; a package cannot pick an app ID that
 another app's grants belong to, beyond the rules in [What a package can

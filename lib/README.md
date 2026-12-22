@@ -151,7 +151,9 @@ This deviates from architecture.md 5.2:
   of the group's program names must equal the database's `command`, a
   binary the index lists for the app, or the ID's last component (word
   separators aside: `orca-slicer` is `OrcaSlicer`), or the package's
-  `meta.homepage` must be the app's homepage (`Database.corroborated`). An
+  `meta.homepage` must be the app's homepage (`Database.corroborated`).
+  These signals come from the same package as the ID: they stop
+  accidental matches, not a package built to look like another app. An
   uncorroborated hit is only a candidate, and a Flathub ID is never taken
   as the package's own ID (step 6a).
 - Alias lookups (step 4, `appid.alias_keys`) try `<pname>@<release line>`

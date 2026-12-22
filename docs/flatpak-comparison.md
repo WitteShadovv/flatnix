@@ -47,7 +47,9 @@ What goes into that sandbox is not the same:
 
 - The app ID comes from strings the package itself ships (metainfo and
   desktop IDs, program names, `meta.homepage`), or from an alias table
-  matched by package name ([App identity](#app-identity)).
+  matched by package name, desktop file ID or program name
+  ([App identity](#app-identity)). All three are strings the package
+  ships too.
 - The permissions were written for Flathub's build of the app. A
   different binary, the nixpkgs build, runs with them.
 - Some classes of program run unsandboxed by default: desktop components,
@@ -62,7 +64,7 @@ confines more. Flatpak is stronger in these places:
   app's own metadata. flatnix derives it from the package and applies
   Flathub's permissions to a different (nixpkgs) build. The signals that
   corroborate a match are written by the same package, and an alias
-  matched by package name needs none
+  matched by package name, desktop file ID or program name needs none
   ([What a package can claim](#what-a-package-can-claim)).
 - **Coverage.** Every app installed as a Flatpak is sandboxed. flatnix
   misses imperative Nix installs, packages that modules reference
@@ -405,7 +407,7 @@ that listen on TCP, which neither mechanism blocks.
 | GPU, fonts, icons | the host's `/run/opengl-driver` and NixOS fontconfig; the icon themes from your profiles | GL extensions, runtime fonts |
 | themes | the host's GTK themes, `~/.themes`, `~/.icons`, toolkit configuration and the selected Qt theme plugins from your Nix profiles, read-only (`hostTheming`, [trade-off 6.1](security-tradeoffs/06-host-exposure.md#61-host-theming)) | theme extensions; your files only with a `--filesystem` grant |
 | runtime-directory guard | an extra refusal of `.flatpak`, `.flatpak-helper`, `.dbus-proxy` and `.flatnix` paths, even under `host` | none |
-| app ID | from metainfo and desktop IDs (corroborated by the package's program names or homepage, both written by the package) and an alias table matched by package name, never guessed; unknown wrapped apps get the strict profile | the manifest, bound to the signed remote |
+| app ID | from metainfo and desktop IDs (corroborated by the package's program names or homepage, both written by the package) and an alias table matched by package name, desktop file ID or program name, never guessed; unknown wrapped apps get the strict profile | the manifest, bound to the signed remote |
 | Flathub grants of well-known host-run locations (the Flatpak and systemd bus names, container sockets, writes to autostart, systemd user units, shell start-up files) | not applied unless you grant them per app; Flathub's other grants are applied, including ones a host program may load code from ([Sharing data with unsandboxed programs](configuration.md#sharing-data-with-unsandboxed-programs)) | applied |
 | `flatpak override` and Flatseal files | their restrictions apply, their grants do not; a broken or unreadable file stops the launch | both apply; a broken file stops the launch, an unreadable one is ignored |
 | systemd scope | `app-flatnix-<appId>-<id>.scope`, and none inside a `.service` | `app-flatpak-...` |
@@ -453,8 +455,9 @@ flatnix limits what a package can get by declaring it:
   ([trade-off 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)).
   The ID and the signals that corroborate it come from the same package,
   so this stops accidental matches, not a package built to look like
-  another app. An entry of the alias table `lib/data/aliases.json` matched
-  by the package's name needs no corroboration. flatnix never takes a
+  another app. An entry of the alias table `lib/data/aliases.json`
+  matched by the package's name, a desktop file ID or a program name
+  needs no corroboration. flatnix never takes a
   Flathub app's ID as a package's own ID, and at launch it refuses an ID
   that only the package claims while a real Flatpak with that ID is
   installed ([App identity](#app-identity)).

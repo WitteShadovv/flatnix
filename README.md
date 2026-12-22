@@ -26,8 +26,8 @@ desktop components such as bars and shells, and apps installed or started
 outside those lists
 ([what stays unsandboxed](docs/flatpak-comparison.md#what-stays-unsandboxed)).
 The permissions were written for Flathub's build of each app; the nixpkgs
-build runs with them. An app Flathub does not know gets the strict profile: a window and the GPU,
-no network, no host files. Portals and `flatpak ps` see each app as a
+build runs with them. An app Flathub does not know gets the strict
+profile: a window and the GPU, no network, no host files. Portals and `flatpak ps` see each app as a
 Flatpak, nothing is rebuilt, and the build writes a report of what it did
 with each package
 ([what the report looks like](docs/troubleshooting.md#what-the-report-looks-like)).

@@ -1367,7 +1367,7 @@ Off by default. When on:
   [security trade-offs](security-tradeoffs.md) 8.3), and io_uring
   (`ENOSYS`, also with `multiarch`), whose requests seccomp does not see.
   A nested bubblewrap starts with these rules (§3.3), also with
-  `--unshare-net`. The 16 Flatpak variants stay byte-identical; the 16
+  `--unshare-net`. The 16 Flatpak variants stay as they are (byte-identical to Flatpak's with libseccomp 2.6.1); the 16
   `userns` variants are documented as flatnix-only;
 * the report marks the entry `CHECK: user namespaces`.
 

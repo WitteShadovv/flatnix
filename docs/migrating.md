@@ -19,10 +19,11 @@ lines.
 
 ## From unsandboxed apps
 
-Once `security.flatnix.enable = true` is set, every GUI app in the
-declarative package lists runs sandboxed, and it keeps its settings and
-data in `~/.var/app/<appId>`. Each app therefore starts empty the first
-time: what it wrote to `~/.config/<x>` before is still there, but the app
+Once `security.flatnix.enable = true` is set, the GUI apps in the
+declarative package lists run sandboxed, except the
+[built-in excludes and desktop components](flatpak-comparison.md#what-stays-unsandboxed).
+Each sandboxed app keeps its settings and data in `~/.var/app/<appId>`.
+It therefore starts empty the first time: what it wrote to `~/.config/<x>` before is still there, but the app
 no longer sees it.
 
 `flatnix-migrate`, installed with the module, copies the parts you choose

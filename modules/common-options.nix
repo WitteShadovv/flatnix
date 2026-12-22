@@ -1430,7 +1430,7 @@ in
           What to do with a desktop component: a package that is part of
           the session itself (bar, shell, launcher, notification daemon,
           lock screen, display tool and others) and cannot work in a
-          Flatpak-equivalent sandbox. `unsandboxed` leaves it unwrapped;
+          Flatpak-style sandbox. `unsandboxed` leaves it unwrapped;
           `report-only` sandboxes it anyway. Either way the report lists it
           with the evidence.
 
