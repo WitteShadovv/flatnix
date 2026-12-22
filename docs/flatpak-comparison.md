@@ -81,7 +81,7 @@ confines more. Flatpak is stronger in these places:
 - **Maturity.** Flatpak has years of field use, a private security list, a
   CVE process with a supported-versions table, 35 CVEs handled in NEWS
   (most of them reported by outside researchers), and testing on many
-  architectures and much hardware. flatnix is at 0.1, young, with one author. Its first
+  architectures and much hardware. flatnix is at 0.2, young, with one author. Its first
   release is 0.1.0, it has had no outside security review, aarch64 is built but
   never run, and some paths have no test (real PulseAudio, real GPUs,
   a desktop's own USB consent dialog).
