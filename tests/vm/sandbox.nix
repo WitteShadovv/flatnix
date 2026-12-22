@@ -425,7 +425,7 @@ in
                   before = set(sh(f"ls -A {HOME}/.ssh").split())
                   st, out = machine.execute(as_alice(checker_cmd(PBIN, "--quick") + " 2>/tmp/vmtest-pad.err"))
                   err = machine.execute("cat /tmp/vmtest-pad.err")[1][-800:]
-                  machine.wait_until_succeeds(f"! {CFG['hostcheck']} locked {HOME}/.ssh/.ref 2>/dev/null | grep -qx locked", timeout=60)
+                  machine.wait_until_succeeds(unlocked(f"{HOME}/.ssh/.ref", missing_ok=True), timeout=60)
                   after = set(sh(f"ls -A {HOME}/.ssh").split())
                   new = sorted(after - before)
                   machine.log(f"planted {case} symlink -> ~/.ssh: exit {st}, new entries in ~/.ssh {new}; stderr: {err}")

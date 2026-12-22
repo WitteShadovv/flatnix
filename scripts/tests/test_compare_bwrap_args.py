@@ -6,8 +6,8 @@ programs apart when their output differs, and only then.
   python3 -I -B scripts/tests/test_compare_bwrap_args.py
 
 The two "builds" are small shell scripts, not flatnix-run: the cases'
-profiles are written, but nothing reads them. The script needs two store
-paths with programs in $PATH; without them (outside Nix) the tests skip.
+profiles are written, but nothing reads them. The script needs a store
+path with programs in $PATH; without one (outside Nix) the tests skip.
 """
 
 import importlib.util
@@ -33,7 +33,7 @@ class Compare(unittest.TestCase):
         self.old_env = os.environ.get(cmp.FILTERS_VAR)
         os.environ[cmp.FILTERS_VAR] = self.dir
         if cmp.store_paths(self.dir) is None:
-            self.skipTest("no two store paths with programs in $PATH")
+            self.skipTest("no store path with programs in $PATH")
 
     def tearDown(self):
         if self.old_env is None:
@@ -104,6 +104,9 @@ class Compare(unittest.TestCase):
         os.environ.pop(cmp.FILTERS_VAR, None)
         rc, out = self.run_cmp("/bin/true", "/bin/true")
         self.assertEqual(rc, 2, out)
+
+    def test_landlock_abi_is_a_version(self):
+        self.assertGreaterEqual(cmp.landlock_abi(), 0)
 
     def test_case_names_are_unique(self):
         names = [c["name"] for c in cmp.CASES]

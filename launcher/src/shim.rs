@@ -1106,17 +1106,14 @@ mod limits_tests;
 mod tests {
     use super::*;
 
-    /// The app a desktop entry is for (`X-Flatpak`, `X-XDP-Autostart`) must
-    /// be `app_id`; an entry that names no app binds nothing. An entry that
-    /// cannot be read is refused. As `check_launch` decides for `run`.
+    /// What `check_launch` decides for `flatpak run <app_id>` started from
+    /// the one desktop entry `entry`: the app it is for (`X-Flatpak`,
+    /// `X-XDP-Autostart`) must be `app_id`; an entry that names no app
+    /// binds nothing; an entry that cannot be read is refused.
     fn check_origin(entry: &str, app_id: &str) -> Result<(), String> {
-        match origin_app(entry)? {
-            Some((a, key)) if a != app_id => Err(format!(
-                "started from the desktop entry {} of {} ({}), not of {}: its command line names another app; refused",
-                entry, a, key, app_id
-            )),
-            _ => Ok(()),
-        }
+        let inv = classify(&os(&["run", app_id]));
+        assert!(matches!(inv, Invocation::Run(_)), "not a run: {}", app_id);
+        check_launch(&[entry.to_string()], &inv).map(|_| ())
     }
 
     fn os(a: &[&str]) -> Vec<OsString> {

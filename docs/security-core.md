@@ -411,7 +411,12 @@ the arguments name store paths, the user's IDs and host files that
 differ from one machine to the next, so a stored copy would either be
 rewritten on every machine or hide those parts. The comparison sees
 only what it runs: a code path that no case reaches is not checked by
-it.
+it. Both builds run on the same kernel, so some paths depend on the
+machine: on a kernel without Landlock ABI 6 (Linux 6.12) the launcher
+refuses `x11 = "deny"` with the host network, and that case then
+compares the two refusals instead of the two launches. A path that
+needs a listener on the host, such as the warning about an X server on
+a TCP port, runs only where one exists.
 
 ### 6.2 Done
 

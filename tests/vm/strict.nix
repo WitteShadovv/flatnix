@@ -402,6 +402,10 @@ in
               def owned(n: str) -> str:
                   return as_alice(f"{GD}.NameHasOwner {n} | grep -q true")
 
+              # an answer "(false,)": a failed call (no bus) is not "no owner"
+              def unowned(n: str) -> str:
+                  return as_alice(f"{GD}.NameHasOwner {n} | grep -qF '(false,)'")
+
               def ownid_launch(prof: str | None = None, env: str = "") -> tuple[int, str]:
                   cmd = OBIN if prof is None else f"{orun} --profile {prof} -- {oorig}"
                   sh(f"rm -f {omarker}")
@@ -453,7 +457,7 @@ in
               check("DBUS_SESSION_BUS_ADDRESS" not in nb["env"] and "session-bus-proxy" not in (nb["flatpak_info"] or ""),
                     f"no bus to ask, yet the sandbox got a session bus: {nb['env'].get('DBUS_SESSION_BUS_ADDRESS')!r}")
               alice("systemctl --user stop vmtest-squat.service")
-              machine.wait_until_succeeds(f"! {owned(SQ)}", timeout=30)
+              machine.wait_until_succeeds(unowned(SQ), timeout=30)
               st, err = ownid_launch()
               check(st == 0, f"refused after the owner left: exit {st}:\n{err[-2000:]}")
 
@@ -504,7 +508,7 @@ in
               st, err = ownid_launch()
               check(st == 0, f"a second instance refused for its first instance's {SQ}: exit {st}:\n{err[-2000:]}")
               alice(f"touch {rel}")
-              machine.wait_until_succeeds(f"! {owned(SQ)}", timeout=60)
+              machine.wait_until_succeeds(unowned(SQ), timeout=60)
 
               # (f) a name the bus starts from a service directory that only
               # its configuration names (services.dbus.packages): the
@@ -595,7 +599,7 @@ in
               check(records != [], f"no instance record on the host while {APP} runs")
               g = json.loads(sh("cat /tmp/vmtest-guard.json").strip().splitlines()[-1])
               alice(f"touch {rel}")
-              machine.wait_until_succeeds(f"! pgrep -u {UID} -f 'vmtest-release-guar[d]'", timeout=60)
+              machine.wait_until_succeeds(no_process(f"-u {UID} -f 'vmtest-release-guar[d]'"), timeout=60)
               check("is reserved by flatnix" in sh("cat /tmp/vmtest-guard.err"), "launch: grant of xdg-run/.flatnix not refused")
               for q in (f"{RUNTIME}/.flatnix", INST):
                   v = g["paths"][q]

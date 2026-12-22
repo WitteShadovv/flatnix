@@ -22,7 +22,7 @@
 # every run, so that one run cannot leave state for the next.
 #
 # Exit status: 0 when every case matched, 1 when one differed, 2 when the
-# comparison could not run (no filters, no store paths, or a case that
+# comparison could not run (no filters, no store path, or a case that
 # should succeed failed under NEW: its profile no longer fits the launcher,
 # and comparing two refusals would prove little).
 #
@@ -32,6 +32,7 @@
 # deterministic instead of compared.
 
 import copy
+import ctypes
 import difflib
 import json
 import os
@@ -78,9 +79,22 @@ def exe_in(root):
     return None
 
 
+def landlock_abi():
+    """The kernel's Landlock ABI version, or 0 without Landlock (the
+    launcher's run/landlock.rs asks the same way)."""
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        # landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION):
+        # 444 on every architecture with the generic syscall table
+        r = libc.syscall(444, None, ctypes.c_size_t(0), ctypes.c_uint(1))
+    except (OSError, AttributeError):
+        return 0
+    return r if r > 0 else 0
+
+
 def store_paths(filters):
-    """Two store roots with programs, from the programs in $PATH: `a` is
-    in the profiles' closure, `b` is not."""
+    """A store root with programs, from the programs in $PATH: the
+    profiles' closure."""
     cands = []
     for p in ["/bin/sh"] + os.environ.get("PATH", "").split(":"):
         try:
@@ -91,9 +105,9 @@ def store_paths(filters):
         if r and r not in cands and r != filters:
             cands.append(r)
     roots = [(r, e) for r in cands for e in [exe_in(r)] if e]
-    if len(roots) < 2:
+    if not roots:
         return None
-    return {"a": roots[0][0], "a_exe": roots[0][1], "b": roots[1][0], "b_exe": roots[1][1]}
+    return {"a": roots[0][0], "a_exe": roots[0][1]}
 
 
 class Env:
@@ -243,7 +257,8 @@ def ctx(**kw):
 
 # Each case: a name, the example it starts from, changes to it ("set": a key
 # path and a value, or a function of the Env), the arguments, and whether
-# the run must succeed under NEW.
+# the run must succeed under NEW ("ok": a bool, or a function of nothing
+# for a case whose outcome depends on the kernel).
 CASES = [
     {"name": "gui-example", "example": GUI, "args": DRY, "ok": True},
     {
@@ -326,7 +341,10 @@ CASES = [
         ],
         "args": DRY,
         "wayland": True,
-        "ok": True,
+        # x11 = "deny" with the host network needs Landlock's IPC scopes
+        # (ABI 6); below that the launcher refuses it, and the two
+        # refusals are compared instead
+        "ok": lambda: landlock_abi() >= 6,
     },
     {
         "name": "gui-fallback-x11-without-wayland-display",
@@ -403,6 +421,8 @@ CASES = [
         "set": [(CTX, ctx(shared=["network"]))],
         "args": DRY,
         "cwd": "home/project",
+        # the debug line of the TCP X listener check
+        "env": {"FLATNIX_DEBUG": "1"},
         "ok": True,
     },
     {
@@ -447,7 +467,7 @@ def compare(old, new, out=sys.stdout):
         return 2
     s = store_paths(filters)
     if s is None:
-        print("compare-bwrap-args: fewer than two store paths with programs in $PATH", file=out)
+        print("compare-bwrap-args: no store path with programs in $PATH", file=out)
         return 2
     rc = 0
     tmp = tempfile.mkdtemp(prefix="flatnix-compare-bwrap-args-")
@@ -456,7 +476,8 @@ def compare(old, new, out=sys.stdout):
         for case in CASES:
             a = env.run(old, case)
             b = env.run(new, case)
-            if case["ok"] and b[0] != 0:
+            ok = case["ok"]() if callable(case["ok"]) else case["ok"]
+            if ok and b[0] != 0:
                 print(
                     "BROKEN {}: fails under NEW, so it compares nothing\n{}".format(
                         case["name"], show(b)

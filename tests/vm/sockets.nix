@@ -476,8 +476,8 @@ in
                   "timeout 20 pactl list sink-inputs; echo LIST_RC=$?",
               )
               sh(f"pkill -f '[p]aplay --raw --client-name={HOST_PLAYER} ' || true")
-              machine.wait_until_fails(  # noqa: F821
-                  as_alice(f"{PACTL} list sink-inputs | grep -q {HOST_PLAYER}"), timeout=30
+              machine.wait_until_succeeds(  # noqa: F821
+                  as_alice(no_match(f"{PACTL} list sink-inputs", HOST_PLAYER)), timeout=30
               )
               check(status == 0, f"pulse-db failed to run ({status}):\n{out}")
               v = kv(out)

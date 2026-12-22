@@ -43,7 +43,8 @@ lint: nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene
 # citation of the documentation in the code (`architecture.md 6.4`, or a
 # title: `"D-Bus proxy" in docs/architecture.md`) names an existing heading.
 # And the links between the files, and the changelog fragments. And no
-# unexplained fixed sleep in a VM test script (scripts/check-vm-sleeps.py).
+# unexplained fixed sleep or wait_until_fails in a VM test script
+# (scripts/check-vm-sleeps.py).
 # And no launcher test that skips its checks without saying so
 # (scripts/check-test-skips.py), and the self-test of CI's check of its
 # skips against an allow-list (scripts/check-ci-skips.py).
@@ -55,8 +56,8 @@ hygiene:
     reuse lint --lines || rc=1
     python3 -I scripts/check-doc-citations.py --self-test || rc=1
     {{ files }} '*.nix' '*.rs' '*.py' ':!scripts/check-doc-citations.py' | xargs -r python3 -I scripts/check-doc-citations.py || rc=1
-    # no fixed sleeps as synchronisation in the VM test scripts
-    # (scripts/check-vm-sleeps.py, tests/vm/README.md "Waits, not sleeps")
+    # no fixed sleeps as synchronisation, and no wait_until_fails, in the VM
+    # test scripts (scripts/check-vm-sleeps.py, tests/vm/README.md "Waits, not sleeps")
     python3 -I scripts/check-vm-sleeps.py --self-test || rc=1
     {{ files }} 'tests/vm/*.nix' 'tests/vm/helpers.py' 'tests/apps/vm.nix' | xargs -r python3 -I scripts/check-vm-sleeps.py || rc=1
     # no test that skips without a SKIPPED line (CONTRIBUTING.md, "Tests")
@@ -286,11 +287,11 @@ unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps unit-be
 # permissions-diff GitHub Action, the security-core list's checker and
 # the dry-run comparison (scripts/tests).
 unit-scripts:
-    python3 -I -B scripts/tests/test_doc_tools.py
-    python3 -I -B scripts/tests/test_version.py
-    python3 -I -B scripts/tests/test_permissions_diff_action.py
-    python3 -I -B scripts/tests/test_security_core.py
-    python3 -I -B scripts/tests/test_compare_bwrap_args.py
+    python3 -I -B scripts/pyunit.py scripts/tests/test_doc_tools.py
+    python3 -I -B scripts/pyunit.py scripts/tests/test_version.py
+    python3 -I -B scripts/pyunit.py scripts/tests/test_permissions_diff_action.py
+    python3 -I -B scripts/pyunit.py scripts/tests/test_security_core.py
+    python3 -I -B scripts/pyunit.py scripts/tests/test_compare_bwrap_args.py
 
 # The launcher's tests (the dry-run launches of
 # launcher/tests/run_refusals_cli.rs need real seccomp filters), and the fuzz
@@ -307,36 +308,38 @@ unit-launcher:
 # flatnix-mkprofile's unit tests (ports of Flatpak's permission tests), and
 # its path character check against libglib (PyGObject).
 unit-lib:
-    python3 -I -B lib/tests/test_mkprofile.py lib/mkprofile lib/tests/fixtures/db db/flathub-permissions.json
-    python3 -I -B lib/tests/test_pathchars.py lib/mkprofile --require-glib
-    python3 -I -B lib/tests/test_builder_negatives.py lib/mkprofile tests/fixtures/flatpak-vectors.json
+    python3 -I -B scripts/pyunit.py lib/tests/test_mkprofile.py lib/mkprofile lib/tests/fixtures/db db/flathub-permissions.json
+    python3 -I -B scripts/pyunit.py lib/tests/test_pathchars.py lib/mkprofile --require-glib
+    python3 -I -B scripts/pyunit.py lib/tests/test_builder_negatives.py lib/mkprofile tests/fixtures/flatpak-vectors.json
 
 # The app matrix's planner, parsers, verdicts and comparison, on recorded
 # inputs (tests/apps/README.md; no network, no Nix, no VM).
 unit-apps:
-    python3 -I -B tests/apps/test_appmatrix.py
+    python3 -I -B scripts/pyunit.py tests/apps/test_appmatrix.py
 
 # vm-bench's parser of the launcher's debug output (vm-bench itself runs
 # only on demand; tests/vm/README.md).
 unit-bench:
-    python3 -I -B tests/vm/test_benchprobe.py
+    python3 -I -B scripts/pyunit.py tests/vm/test_benchprobe.py
 
-# The VM tests' time limit for one launch (tests/vm/bounded.py; no VM).
+# The VM tests' time limit for one launch (tests/vm/bounded.py) and their
+# shell conditions for "gone" (tests/vm/helpers.py); no VM.
 unit-vmtools:
-    python3 -I -B tests/vm/test_bounded.py
+    python3 -I -B scripts/pyunit.py tests/vm/test_bounded.py
+    python3 -I -B scripts/pyunit.py tests/vm/test_waits.py
 
 # flatnix-migrate (a fake home and store in a temporary directory).
 unit-migrate:
-    python3 -I -B migrate/tests/test_migrate.py migrate
+    python3 -I -B scripts/pyunit.py migrate/tests/test_migrate.py migrate
 
 # The scraper's GKeyFile handling and the GVariant decoder, against GLib
 # (PyGObject), offline: generated metadata and the fixtures in db/tests;
 # the alias checker (offline, with fixtures); the summary signature check,
 # the change set and update.sh --validate (offline; needs GnuPG).
 unit-db:
-    python3 -I -B db/tests/test_units.py --require-glib
-    python3 -I -B db/tests/test_check_aliases.py
-    python3 -I -B db/tests/test_provenance.py
+    python3 -I -B scripts/pyunit.py db/tests/test_units.py --require-glib
+    python3 -I -B scripts/pyunit.py db/tests/test_check_aliases.py
+    python3 -I -B scripts/pyunit.py db/tests/test_provenance.py
 
 # The seccomp generator's CLI and the filters' behaviour under bwrap (needs
 # unprivileged user namespaces; on Ubuntu 24.04:
