@@ -8,7 +8,9 @@
   and grants that reach the session's sound server another way are a
   build error. New NixOS option
   `security.flatnix.audio.playbackOnlyServer.enable`, on when an app uses
-  the level. Off by default; the full socket stays as under Flatpak.
+  the level. Its user unit sees the system and the home directory
+  read-only and can use Unix sockets only. Off by default; the full
+  socket stays as under Flatpak.
 - Docs: `docs/roadmap-v2.md` §6.18 is the audio-isolation design
   (threats, what PipeWire and WirePlumber can enforce, the options), and
   trade-off 6.7 describes what playback-only enforces and leaves open.

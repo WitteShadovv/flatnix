@@ -29,6 +29,14 @@ sandbox's own root, claims every property that could widen its access
 the commands pactl has no verb for: KILL_SINK_INPUT on another app's
 stream SINK_INPUT, and SET_DEFAULT_SINK to SINK. It prints one line
 `PROBE <json>` with each answer.
+
+`pulseprobe.py remote NAME PATH [HOLD]` (the same server) listens on the
+socket file PATH and on PATH-manager, connects from the sandbox's own root
+and names PATH as the PipeWire server in its client properties, with the
+manager intention. It prints one line `PROBE <json>` with how many
+connections arrived on either socket within a few seconds (the server must
+connect to PipeWire's own socket, never to one the client names) and keeps
+its client for HOLD seconds, so that the host can inspect it.
 """
 
 import errno
@@ -259,8 +267,50 @@ def control(name: str, sink: str, sink_input: int) -> dict:
     return facts
 
 
+def remote(name: str, path: str, hold: float) -> None:
+    facts: dict = {"mode": "remote", "connections": 0}
+    listeners = []
+    sock = None
+    try:
+        for p in (path, f"{path}-manager"):
+            if os.path.exists(p):
+                os.unlink(p)
+            lst = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            lst.bind(p)
+            lst.listen(4)
+            lst.setblocking(False)
+            listeners.append(lst)
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.connect(f"{PULSE_DIR}/native")
+        pa = Pulse(sock)
+        facts["auth"] = answer(*pa.request(CMD_AUTH, u32(VERSION) + arbitrary(bytes(256))))
+        props = {"application.name": name, "remote.name": path, "remote.intention": "manager"}
+        try:
+            facts["client_name"] = answer(
+                *pa.request(CMD_SET_CLIENT_NAME, proplist(props), timeout=8.0)
+            )
+        except TimeoutError:
+            facts["client_name"] = "timeout"
+        deadline = time.monotonic() + 3.0
+        while (left := deadline - time.monotonic()) > 0:
+            ready = select.select(listeners, [], [], left)[0]
+            for lst in ready:
+                conn, _ = lst.accept()
+                facts["connections"] += 1
+                conn.close()
+        facts["stage"] = "done"
+    except Exception as e:  # reported to the host, which decides
+        facts["exception"] = f"{type(e).__name__}: {e}"
+    print("PROBE " + json.dumps(facts, sort_keys=True), flush=True)
+    if sock is not None and facts.get("stage") == "done":
+        time.sleep(hold)  # keep the client for the host to inspect
+
+
 def main() -> int:
     mode, name, sink = sys.argv[1], sys.argv[2], sys.argv[3]
+    if mode == "remote":
+        remote(name, sink, float(sys.argv[4]) if len(sys.argv) > 4 else 0.0)
+        return 0
     if mode == "control":
         report = control(name, sink, int(sys.argv[4]))
         print("PROBE " + json.dumps(report, sort_keys=True), flush=True)

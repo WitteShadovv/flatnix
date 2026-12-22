@@ -540,7 +540,9 @@ the fields of each entry.
     from the Flathub entry are withheld, and a grant that reaches the
     session's server (`host`, `host-root`, the runtime directory,
     `xdg-run/pulse`) is a build error;
-  - without the server's socket, no sound server at all.
+  - without the server's socket, no sound server at all;
+  - the server's systemd unit sees the system and the home directory
+    read-only, has a private `/tmp`, and can use Unix sockets only.
 
   Left open:
   - the app still lists the output devices and other apps' playback
@@ -555,7 +557,15 @@ the fields of each entry.
     `pipewire-pulse`);
   - apps that use PipeWire's native protocol need `xdg-run/pipewire-0`,
     which this option withholds; native PipeWire clients get no
-    playback-only path.
+    playback-only path;
+  - runtime override files (`/etc/flatnix/overrides`,
+    `$XDG_DATA_HOME/flatnix/overrides`, `options.runtimeOverrides`) are
+    merged at launch and are not checked against this option: a grant of
+    `xdg-run/pulse` or `xdg-run/pipewire-0` written there reaches the
+    session's server. Only you or the administrator can write them (no
+    sandbox can);
+  - PipeWire's system-wide socket directory, `/run/pipewire`, is not
+    withheld; it matters only on a host that runs a system-wide PipeWire.
 - **Evidence.** [Firefox-based browsers, Cost 2](../apps.md#cost-2-app-identity-towards-services-that-read-flatpak-info)
   (what `pipewire-pulse` and WirePlumber grant to which client).
   Check: `vm-sockets`, with PipeWire, `pipewire-pulse` and WirePlumber in
@@ -581,9 +591,11 @@ the fields of each entry.
   client; it has no `pipewire-0` and an empty `/dev/snd`; recording from
   the virtual microphone and from the sink's monitor gives no data, also
   when it claims to be an unrestricted sound manager or a Flatpak client;
-  changing the sink's volume or mute, muting or ending a host player's
-  stream, loading a module and changing the default output fail, also
-  with those claims; it lists no microphone; an app with
+  changing the sink's volume or mute, muting, changing the volume of,
+  moving or ending a host player's stream, loading a module and changing
+  the default output fail, also with those claims; it lists no
+  microphone; WirePlumber gives its client the flatnix-playback-only
+  permissions; an app with
   the full socket still records and ends the host player's stream);
   launcher unit test `playback_only_binds_its_own_socket_and_no_sound_devices`;
   `lib/tests/test_mkprofile.py` (the withheld PipeWire grants and the

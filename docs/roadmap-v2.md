@@ -1612,8 +1612,9 @@ the others are not.
   Flatpak. `"playback-only"` is opt-in per app; Flathub's profiles
   assume the full socket and recording apps would break.
 - **Security trade-offs.** B adds a second `pipewire-pulse` per user,
-  socket-activated, with systemd hardening; it parses untrusted input as
-  the session's server does. A playback-only app's sound depends on it:
+  socket-activated, with a read-only view of the system and the home
+  directory, a private `/tmp` and Unix sockets only; it parses untrusted
+  input as the session's server does. A playback-only app's sound depends on it:
   without its socket the app gets no sound server, never the session's.
   Withholding `/dev/snd` breaks apps that use ALSA without a plugin.
   Entry 6.7 lists what B enforces and leaves open.

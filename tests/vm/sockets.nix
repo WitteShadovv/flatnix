@@ -582,6 +582,13 @@ in
 
               si = start_host_player()
               hidx = si["index"]
+              # a second output, to move the host player's stream to
+              OTHER_SINK = "vmtest_other"
+              other_module = alice(
+                  f"{PACTL} load-module module-null-sink sink_name={OTHER_SINK} "
+                  f"sink_properties=device.description={OTHER_SINK}"
+              ).strip()
+              machine.wait_until_succeeds(as_alice(f"{PACTL} list short sinks | grep -q {OTHER_SINK}"), timeout=30)  # noqa: F821
               claim = (
                   "PULSE_PROP='media.category=Manager pipewire.client.access=unrestricted "
                   "pipewire.access=unrestricted pipewire.sec.flatpak=true flatnix.audio=full'"
@@ -604,6 +611,8 @@ in
                   f"timeout 20 pactl set-sink-mute {SINK} 1; echo MUTE_RC=$?; "
                   f"{claim} timeout 20 pactl set-sink-mute {SINK} 1; echo CLAIM_MUTE_RC=$?; "
                   f"timeout 20 pactl set-sink-input-mute {hidx} 1; echo SIMUTE_RC=$?; "
+                  f"timeout 20 pactl set-sink-input-volume {hidx} 10%; echo SIVOL_RC=$?; "
+                  f"timeout 20 pactl move-sink-input {hidx} {OTHER_SINK}; echo MOVE_RC=$?; "
                   "timeout 20 pactl load-module module-null-sink sink_name=vmtest_evil; echo LOAD_RC=$?; "
                   'echo "SOURCES=$(timeout 20 pactl list short sources | tr "\\n\\t" "  ")"',
               )
@@ -617,7 +626,7 @@ in
               for k in ("REC", "MON", "CLAIM_REC"):
                   check(v.get(f"{k}_RC") not in (None, "0") and int(v.get(f"{k}_BYTES") or 0) == 0,
                         f"pulse-play recorded ({k}):\n{out}")
-              for k in ("VOL_RC", "MUTE_RC", "CLAIM_MUTE_RC", "SIMUTE_RC", "LOAD_RC"):
+              for k in ("VOL_RC", "MUTE_RC", "CLAIM_MUTE_RC", "SIMUTE_RC", "SIVOL_RC", "MOVE_RC", "LOAD_RC"):
                   check(v.get(k) not in (None, "0"), f"{k}={v.get(k)}: refused operation succeeded:\n{out}")
               check(MIC not in v.get("SOURCES", ""), f"pulse-play sees the microphone: {v.get('SOURCES')}")
               # pactl has no verb for these: ending another app's stream and
@@ -636,8 +645,53 @@ in
               check(after is not None, "pulse-play ended the host player's stream")
               assert after is not None
               check(not after["mute"], "pulse-play muted the host player's stream")
+              check(after["volume"] == si["volume"], f"pulse-play changed the host player's volume: {after['volume']}")
+              check(after["sink"] == si["sink"], "pulse-play moved the host player's stream")
+              alice(f"{PACTL} unload-module {other_module}")
               check(not any(s["name"] == "vmtest_evil" for s in json.loads(alice(f"{PACTL} -f json list sinks"))),
                     "pulse-play loaded a module")
+
+              # the server alone chooses its PipeWire connection: a client
+              # that names a socket of its own in its properties gets the
+              # restricted client on pipewire-0, with WirePlumber's
+              # flatnix-playback-only permissions
+              rname = "flatnix-probe-remote"
+              rsock = f"{HOME}/.var/app/${pulsePlayId}/pw-remote"
+              rout = "/tmp/pp-remote.out"
+              sh(f"rm -f {rout} {rout}.rc")
+              machine.succeed(  # noqa: F821
+                  as_alice(
+                      f"({av('pulse-play')} pulseprobe remote {rname} {rsock} 120 >{rout} 2>&1; "
+                      f"echo $? >{rout}.rc) >/dev/null 2>&1 &"
+                  )
+              )
+              machine.wait_until_succeeds(f"grep -q '^PROBE ' {rout} || test -s {rout}.rc", timeout=90)  # noqa: F821
+              text = sh(f"cat {rout}")
+              machine.log(f"pulse-play remote:\n{text}")  # noqa: F821
+              line = next((ln for ln in text.splitlines() if ln.startswith("PROBE ")), None)
+              check(line is not None, f"pulse-play remote: no report from the probe:\n{text}")
+              assert line is not None
+              res = json.loads(line[len("PROBE ") :])
+              check(res.get("connections") == 0,
+                    f"the playback-only server connected to a socket the client named: {res}")
+              check(res.get("stage") == "done" and res.get("client_name") == "ok", f"pulse-play remote probe: {res}")
+              rprops: dict[str, Any] = {}
+              for _ in range(15):
+                  for o in json.loads(alice(PW_DUMP)):
+                      p = ((o.get("info") or {}).get("props") or {})
+                      if o.get("type") == "PipeWire:Interface:Client" and p.get("application.name") == rname:
+                          rprops = p
+                  if "pipewire.access.effective" in rprops:
+                      break
+                  time.sleep(1)  # sleep-ok: the poll interval (until WirePlumber sets the access)
+              machine.log(f"pulse-play remote client: {json.dumps(rprops, sort_keys=True)}")  # noqa: F821
+              check(rprops.get("pipewire.client.access") == "restricted"
+                    and rprops.get("flatnix.audio") == "playback-only"
+                    and rprops.get("pipewire.access.effective") == "flatnix-playback-only"
+                    and rprops.get("pipewire.sec.socket") == "pipewire-0",
+                    f"pulse-play remote: not the restricted playback-only client: {rprops}")
+              sh(f"pkill -f '[p]ulseprobe.py remote {rname} ' || true")
+              machine.wait_until_succeeds(f"test -s {rout}.rc", timeout=30)  # noqa: F821
 
               # it plays: a linked stream on the null sink, from a restricted client
               machine.succeed(  # noqa: F821

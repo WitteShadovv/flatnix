@@ -1137,7 +1137,11 @@ in
         ];
         bindsTo = [ "pipewire.service" ];
         unitConfig.ConditionUser = "!root";
-        environment.PULSE_RUNTIME_PATH = "%t/${audioPlayback.runtimeSubdir}";
+        environment = {
+          PULSE_RUNTIME_PATH = "%t/${audioPlayback.runtimeSubdir}";
+          # the session's PipeWire socket (modules/audio-playback.nix)
+          PIPEWIRE_REMOTE = "pipewire-0";
+        };
         serviceConfig = {
           ExecStart = audioPlayback.execStart config.services.pipewire.package;
           Type = "simple";
@@ -1146,6 +1150,11 @@ in
           LockPersonality = true;
           MemoryDenyWriteExecute = true;
           NoNewPrivileges = true;
+          PrivateTmp = true;
+          ProtectHome = "read-only";
+          ProtectSystem = "strict";
+          ReadWritePaths = [ "%t" ];
+          RestrictAddressFamilies = [ "AF_UNIX" ];
           RestrictNamespaces = true;
           SystemCallArchitectures = "native";
           SystemCallFilter = "@system-service";

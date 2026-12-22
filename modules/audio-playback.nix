@@ -19,7 +19,9 @@
 #     "playback-only" on the client's PipeWire connection. pipewire-pulse
 #     applies the rule after it merged the client's own properties, so the
 #     client cannot override it; PipeWire refuses later changes of an
-#     existing pipewire.* key.
+#     existing pipewire.* key. The rule also removes remote.name and
+#     remote.intention: the server alone chooses its PipeWire connection
+#     (the unit sets PIPEWIRE_REMOTE).
 #   * pulse.allow-module-loading = false: no module that records or
 #     forwards a source (loopback, RTP, tunnels), no server-side changes.
 #   * server.dbus-name = "": the session's server keeps
@@ -69,6 +71,8 @@ let
                     pipewire.client.access = "restricted"
                     flatnix.audio = "playback-only"
                     media.category = null
+                    remote.name = null
+                    remote.intention = null
                 }
                 quirks = [ block-record-stream block-sink-volume block-source-volume ]
             }
