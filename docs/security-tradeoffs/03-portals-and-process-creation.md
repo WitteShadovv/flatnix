@@ -209,16 +209,16 @@ the fields of each entry.
   `apps.<name>.spawn` cannot reach Spawn or SpawnSignal through its D-Bus
   proxy. Every widening shows up where you look for it:
   - The report marks each app whose `apps.<name>.spawn` is `all` with
-    `CHECK: Spawn access all (apps.<name>.spawn): the app can relaunch
+    `NOTE: Spawn access all (apps.<name>.spawn): the app can relaunch
     itself with a /usr and /app of its choosing; a sub-process that
     confined itself can start an unconfined copy`.
   - `spawn.defaultAccess = "all"` gives an evaluation warning that names
     the level and says that it applies to every app without its own
-    `apps.<name>.spawn`. The report's `Spawn:` line then reads
-    `Spawn: <status>, default access all (every app without
+    `apps.<name>.spawn`. The report's Spawn line then reads
+    `Spawn (apps starting sandboxed helper processes): <status>, default access all (every app without
     apps.<name>.spawn)`, and the apps are not marked one by one, so the
     report stays readable. `"sandbox"` gives no warning, because a
-    sub-sandbox is strictly narrower than its caller; the `Spawn:` line
+    sub-sandbox is strictly narrower than its caller; the Spawn line
     still names it.
   - An app with Spawn access (`sandbox` or `all`) and
     `allowUserNamespaces` (1.1) is marked with `CHECK: Spawn with

@@ -75,7 +75,7 @@ the fields of each entry.
 - **Default.** Applied as Flathub declares them. The report marks every
   group that keeps `host` or `host-root` in any mode, from Flathub, from
   `nix-overrides` or from `apps.<name>.permissions`, with
-  `CHECK: not meaningfully sandboxed: <grant> reaches the raw session bus
+  `NOTE: not meaningfully sandboxed: <grant> reaches the raw session bus
   and the compositor, PipeWire and PulseAudio sockets in your runtime
   directory, even read-only`, and tells you to remove a grant you added
   or to revoke Flathub's with `--nofilesystem=`. The manifest and
@@ -86,7 +86,7 @@ the fields of each entry.
 - **Who is affected.** In the database snapshot, 434 apps have `host` on
   x86_64: 375 read-write and 59 read-only. On aarch64 one more app has
   `host:ro`. None has `host-root` directly. Find
-  yours with the report's `CHECK: not meaningfully sandboxed` lines or
+  yours with the report's `NOTE: not meaningfully sandboxed` lines or
   `hostGrants` in `report.json`.
 - **How to decide.** Ask whether you would run the app unsandboxed. If
   not, replace the grant with the directories it needs. `host:ro` is no
@@ -123,12 +123,12 @@ the fields of each entry.
   `/root` and `/var/home`, and `/var` itself, count as home grants,
   whoever's home they are in; `/homework` does not. `host` and `host-root` count as runtime-directory grants in
   any mode, because they carry the runtime directory under
-  `/run/host/root` (6.2); their row shows the `CHECK: not meaningfully
+  `/run/host/root` (6.2); their row shows the `NOTE: not meaningfully
   sandboxed` of 6.2 in place of the home and runtime-directory lines.
   `extraBinds` refuses the sources `/`, `/run` and `/run/user`: they hold
   the runtime directory with the bookkeeping directories that `host`
   masks and a bind does not. A compositor IPC socket (4.3) gets its own
-  `CHECK: compositor IPC socket: runs programs outside any sandbox`.
+  `NOTE: compositor IPC socket: runs programs outside any sandbox`.
   Flathub's own grants of compositor IPC sockets are dropped (4.3); its
   other narrow runtime-directory grants, such as `xdg-run/pipewire-0`, are
   applied without a mark.

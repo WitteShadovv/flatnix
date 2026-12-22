@@ -1492,7 +1492,7 @@ the `vm-electron` restart subtest and the app matrix's expected verdicts.
     keyfile).
   - `flatnix doctor` reads the report's `spawn.yielded` (the read-only
     option `security.flatnix.spawn.yielded`, set by the NixOS module)
-    instead of matching the text of the `Spawn:` line.
+    instead of matching the text of the Spawn line.
   - `vm-electron` fails when the window of the app restarted after
     SIGKILL never appears. The wait for the killed instance's window to
     go makes the restarted window appear reliably.

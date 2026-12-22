@@ -349,7 +349,7 @@ zypak and FHS mode add.
                                        // host-root, whole xdg-config, xdg-data, ~/.local)
                                        // after the overrides (informational, architecture.md 5.3)
       "hostGrants": ["host"],          // host and host-root grants of any layer, any mode, after the overrides
-                                       // (report CHECK: not meaningfully sandboxed; security-tradeoffs.md 6.2)
+                                       // (report NOTE: not meaningfully sandboxed; security-tradeoffs.md 6.2)
       "provenance": "unknown",         // meta.sourceProvenance as the report shows it: source (every value
                                        // fromSource), binary (any binary type) or unknown (not set, or a group
                                        // of another member package); report NOTE for a binary app with a
@@ -378,6 +378,8 @@ zypak and FHS mode add.
       "evidence": [],                  // launcher entries: what their Exec starts, all their Exec lines, and why
       "otherBubblewrap": [],           // entries that start another tool's bubblewrap (nixpak and similar): the
                                        // evidence; still sandboxed (report CHECK, security-tradeoffs.md 7.3)
+      "urlOpener": null,               // every program is a small shell script that hands its target to xdg-open
+                                       // or $BROWSER: the evidence (report NOTE instead of the unknown app's CHECK)
       "pname": "gnome-text-editor",    // the `apps.<pname>` key that applies to the group
       "spawn": "none",                 // profile options.spawn (spawn.md 5.1); null for passthrough groups
       "spawnPerApp": false,            // whether that access comes from apps.<name>.spawn
@@ -792,12 +794,18 @@ Manager) are derivations with `report.json` and `report.txt`. They list
 every candidate package with its decision, reason, app ID, match method
 and source.
 
-`report.txt` starts with the host, `Spawn:`, Flathub database, `CVEs:` and
-`runtimeOverrides` lines below (a blank line follows them when there are
-any), then a summary line (`Summary: sandboxed <n>, not sandboxed <n>,
-skipped <n> (no GUI entry)`, with how many need a look and the errors) and
-a legend. The packages follow in three sections: `=== Need a look ===`
-(packages with `CHECK` or `NOTE` lines, unsandboxed desktop components,
+`report.txt` starts with a summary line (`Summary: sandboxed <n>, not
+sandboxed <n>, skipped <n> (no GUI entry)`, with how many need a look and
+the errors), then `Likely not to start: <keys>` (the `apps.<key>` of the
+apps with a `CHECK` that says they may not start or show no window, or
+`none`), then the Spawn, host, Flathub database, `CVEs:` and
+`runtimeOverrides` lines below, a blank line and a legend. Every `CHECK`
+and `NOTE` line of an app names its concrete `apps.<key>`: the package
+name, quoted where Nix needs it, or the app ID when the package name has
+a dot. `CHECK` marks what may stop an app working or is weaker than
+under Flatpak; `NOTE` what is the same as under Flatpak or only possible.
+The packages follow in three sections: `=== Need a look ===`
+(packages with `CHECK` lines, unsandboxed desktop components,
 and errors), `=== Sandboxed ===`
 and `=== Not sandboxed ===`. Packages without a GUI entry (`passthrough
 no-gui-entry`) are one count line there; `report.json` lists every package.
@@ -816,14 +824,14 @@ Top-level keys of `report.json`:
 | key | content | in `report.txt` |
 |---|---|---|
 | `schemaVersion` | `1` | |
-| `spawn` | `{ available, status, defaultAccess, yielded }`: the module's Spawn availability (`spawn.available`, `spawn.status`, `spawn.yielded`; spawn.md §2.4) | the `Spawn:` line, `Spawn: <status>`, for example `Spawn: off (Flatpak enabled, see warning)` |
-| `host` | `{ landlockOldKernel }` from the NixOS module, or null: the configured kernel's version when it is older than 6.12 and some app or CLI sandbox, of the system or of a Home Manager user, uses Landlock (security-tradeoffs.md 1.2). Report only: no wrapper depends on it | first line `CHECK: configured kernel <version> is older than 6.12: ...`, before the `Spawn:` line |
-| `flatpakShim` | `{ active }`: whether the module's `flatpak` shim serves flatnix apps (`flatpakShim.active`), or null | the DynamicLauncher `CHECK` of a group says when the shim is off |
-| `database` | `{ generated, age }`; `age` is `{ generated, days, maxDays, reference, referenceSource, stale }` from the modules, or null | `Flathub database: generated ...` after the `Spawn:` line, then a `CHECK` line when the database is older than `databaseMaxAgeDays` (updates.md §1) |
+| `spawn` | `{ available, status, defaultAccess, yielded }`: the module's Spawn availability (`spawn.available`, `spawn.status`, `spawn.yielded`; spawn.md §2.4) | the Spawn line, `Spawn (apps starting sandboxed helper processes): <status>`, for example `Spawn (apps starting sandboxed helper processes): off (Flatpak enabled, see warning)` |
+| `host` | `{ landlockOldKernel }` from the NixOS module, or null: the configured kernel's version when it is older than 6.12 and some app or CLI sandbox, of the system or of a Home Manager user, uses Landlock (security-tradeoffs.md 1.2). Report only: no wrapper depends on it | `CHECK: configured kernel <version> is older than 6.12: ...`, after the Spawn line |
+| `flatpakShim` | `{ active }`: whether the module's `flatpak` shim serves flatnix apps (`flatpakShim.active`), or null | the DynamicLauncher line of a group says when the shim is off (a `CHECK` then) |
+| `database` | `{ generated, age }`; `age` is `{ generated, days, maxDays, reference, referenceSource, stale }` from the modules, or null | `Flathub database: generated ...` after the Spawn line, then a `CHECK` line when the database is older than `databaseMaxAgeDays` (updates.md §1) |
 | `cves` | `{ command }` when `security.flatnix.cves.enable` is set, or null. Only says that `flatnix cves` is installed; its findings are never part of the report (docs/cves.md) | a line starting `CVEs:` after the database lines |
-| `runtimeOverrides` | `options.runtimeOverrides` of the configuration (security-tradeoffs.md 4.7) | when true: `NOTE: runtimeOverrides is on: ...` after the `Spawn:` and database lines, then a `CHECK` listing the wrapped apps whose manifest `overrideDirGrants` is not empty |
+| `runtimeOverrides` | `options.runtimeOverrides` of the configuration (security-tradeoffs.md 4.7) | when true: `NOTE: runtimeOverrides is on: ...` after the Spawn and database lines, then a `NOTE` listing the wrapped apps whose manifest `overrideDirGrants` is not empty |
 | `packages` | one entry per candidate package, with its decision, reason and groups. A package whose build fails has `decision: "error"`, the error as `reason` and no groups, except when `broadGrantsCheck` stops it: then it keeps its groups and `classified` holds the decision without the check (`"wrapped"`), and it stays in the lists below | one block per package, in the sections above |
-| `broadGrants` | `[{ package, pname, appId, filesystems }]`: groups of wrapped packages whose manifest `broadGrants` is not empty | `host` and `host-root` are marked `CHECK: not meaningfully sandboxed` (from the group's `hostGrants`, which also has those from other layers), writable whole-home grants `NOTE: write access to your home`, the others `NOTE`; the list is repeated at the end |
+| `broadGrants` | `[{ package, pname, appId, filesystems }]`: groups of wrapped packages whose manifest `broadGrants` is not empty | `host` and `host-root` are marked `NOTE: not meaningfully sandboxed` (from the group's `hostGrants`, which also has those from other layers), writable whole-home grants `NOTE: write access to your home`, the others `NOTE`; the list is repeated at the end |
 | `userHomeGrants` | `[{ package, pname, appId, grants }]`: writable home grants the configuration added | a `CHECK` section at the end |
 | `runtimeDirGrants` | `[{ package, pname, appId, grants }]`: runtime-directory grants the configuration added | a `CHECK` section at the end |
 | `sharedAppIds` | `{ <appId>: [ package, ... ] }`: app IDs that sandboxed groups of more than one package use without a Flathub match | section `CHECK: one app ID for several packages` |
@@ -856,18 +864,22 @@ Other markings in `report.txt`:
 - Groups on the strict profile with an `own-id` or `synthesized` app ID and
   no `apps.*` layer are marked `CHECK: unknown app sandboxed with the strict
   profile ...`. For launcher entries the line points at `userLaunchers`.
+  When the group's `urlOpener` is set (its programs only hand a link or a
+  file to the URL opener, such as NixOS's `nixos-help`), the line is
+  `NOTE: unknown app on the strict profile, but it only hands links and
+  files to your other apps through the OpenURI portal (...)` instead.
 - Launcher entries left alone that the configuration did not write are
   marked `CHECK`.
 - Each group carries its Spawn access (manifest `spawn`) and `spawnPerApp`
   (whether the access comes from `apps.<name>.spawn`). While Spawn is off,
   every group whose `apps.<name>.spawn` is `sandbox` or `all` is marked
   `CHECK: Spawn access <access> but Spawn is <status>; its Spawn calls fail`.
-  Access from `spawn.defaultAccess` alone is not marked: the `Spawn:` line
+  Access from `spawn.defaultAccess` alone is not marked: the Spawn line
   covers every app.
-- Groups with `apps.<name>.dynamicLauncher` are marked `CHECK:
+- Groups with `apps.<name>.dynamicLauncher` are marked `NOTE:
   DynamicLauncher portal reachable (apps.<name>.dynamicLauncher)`. While
   the `flatpak` shim does not serve flatnix apps (`flatpakShim.active` is
-  false), the same line adds that the launchers the app installs do not
+  false), the line is a `CHECK` and adds that the launchers the app installs do not
   start, or start a Flatpak of the same ID
   (security-tradeoffs.md §3.1).
 - Each group carries `eol` (`{ message, rebasedFrom?, rebasedMessage?,
@@ -1049,7 +1061,7 @@ NixOS and Home Manager, under `security.flatnix`:
 | `spawn.enable` | bool | `true`; Home Manager inside NixOS inherits | Spawn for flatnix apps through flatnix's own `flatnix-flatpak-portal.service` (mode A, spawn.md §2.2). With `services.flatpak.enable` (standalone Home Manager: a host Flatpak's portal found at activation) and neither this nor `interceptFlatpakPortal` set, flatnix gives way: nothing is wired and a warning explains the effect (spawn.md §2.4). Set explicitly to `true` there, it is an evaluation error (Home Manager: activation error) |
 | `spawn.available` | bool, read-only | NixOS: computed; Home Manager inside NixOS: the NixOS value; standalone Home Manager: `enable && spawn.enable` | whether Spawn for flatnix apps is wired; Spawn-dependent features read this (spawn.md §2.4). `apps.<name>.spawn` (sub-sandboxes, relaunches such as Steam's `"all"`) takes effect only when it is `true` |
 | `spawn.yielded` | bool, read-only | NixOS: computed; Home Manager inside NixOS: the NixOS value; standalone Home Manager: `false` | whether Spawn is off because flatnix gave way to `services.flatpak` (spawn.md §2.4); the report's `spawn.yielded`, which `flatnix doctor` reads |
-| `spawn.status` | str, read-only | as `available` | the reason as one line, for example `off (Flatpak enabled, see warning)`; the report's `Spawn:` line. For people: no tool parses it |
+| `spawn.status` | str, read-only | as `available` | the reason as one line, for example `off (Flatpak enabled, see warning)`; the report's Spawn line. For people: no tool parses it |
 | `spawn.interceptFlatpakPortal` | bool | `false`; Home Manager inside NixOS inherits | opt-in mode B. NixOS: a drop-in `FLATPAK=<flatnix-spawn>` on the system Flatpak's `flatpak-portal.service` (needs `services.flatpak.enable`; ignored with a warning without it). Standalone Home Manager: flatnix's portal also serves real Flatpak apps (needs `realFlatpak`; ignored with a warning without it) |
 | `spawn.defaultAccess` | enum `none` `sandbox` `all` | `none` | `options.spawn` for apps without `apps.<name>.spawn` (zypak apps get at least `sandbox`; relaunches need `all`, set per app, spawn.md §5.1) |
 | `spawn.maxInstances` | positive int | `256` | live sub-instances per top-level instance |

@@ -163,7 +163,7 @@ grant and adds nothing.
   §6.6 step 6). This is not a toolkit setting: it describes the sandbox,
   applies to every app, and is what Chromium 157 does itself.
 * **No upgrade of x11-only apps.** An x11-only app keeps X11 under
-  `wayland-preferred` (report `CHECK: X11 app`) and has no display under
+  `wayland-preferred` (report `NOTE: X11 app`) and has no display under
   `deny`, whatever its runtime. The user grants Wayland with
   `apps.<name>.permissions = [ "--socket=wayland" ]`; the policy then
   rewrites its `x11` like any other app's.
@@ -215,7 +215,7 @@ skips §2.6; security-tradeoffs.md 2.4), `denied` or `no-display`.
 `detection` holds the result of §2.6 where it ran.
 `cli.py` prints:
 
-* `CHECK: X11 app: can read input of other X11 apps; consider a
+* `NOTE: X11 app: can read input of other X11 apps; consider a
   Wayland-capable alternative or x11 = "deny"` (under `wayland-preferred`,
   `action = kept-x11-only`);
 * `CHECK: X11 denied and no Wayland socket: the app will not start` (under
@@ -223,31 +223,37 @@ skips §2.6; security-tradeoffs.md 2.4), `denied` or `no-display`.
 * `CHECK: fallback-x11 without wayland: no display on a Wayland session`
   (`no-display` under the other policies);
 * `NOTE: X11 denied (x11 = deny)` for an app that keeps `wayland`;
-* `CHECK: x11 -> fallback-x11 (wayland-preferred): …` for rewritten apps,
-  with the file that showed Wayland window code (§2.6). User-granted `x11`
-  is included: since such an app may need X11, this is a `CHECK`, not a
-  `NOTE` (§8.5);
+* `NOTE: x11 -> fallback-x11 (wayland-preferred): …` for rewritten apps,
+  with the file that showed Wayland window code (§2.6): the app most
+  likely opens a Wayland window. Without that search, and for an `x11`
+  the user granted, it is a `CHECK`: such an app may need X11 (§8.5);
 * `CHECK: X11 removed (wayland-preferred): no Wayland window code found,
   but …` for a rewritten app where §2.6 found neither Wayland window code
   nor X11-only evidence, or could not complete its search;
-* `CHECK: X11 kept: <program> uses X11 (imports <symbol>) and has no
+* `NOTE: X11 kept: <program> uses X11 (imports <symbol>) and has no
   Wayland client code: …` when §2.6 kept the X11 of an app that declares
   Wayland;
-* `CHECK: X11 withheld, but landlock = off with the network: the X
+* `NOTE: X11 withheld, but landlock = off with the network: the X
   server's abstract socket stays reachable` when the policy withholds X11
   from an app with `shared=network` and its `landlock` is `off`;
-* `CHECK: landlock = off with the network: …` (manifest `x11.network`)
+* `NOTE: landlock = off with the network: …` (manifest `x11.network`)
   for every other app with `shared=network` and `landlock = "off"`,
   whatever its X11 policy and also without X11: no IPC scopes, so the
   host's abstract unix sockets stay reachable, as under Flatpak;
-* `CHECK: X11 withheld, but network + home access: …` (manifest
+* `NOTE: X11 withheld, but network + home access: …` (manifest
   `x11.tcpWithHome`) when the policy withholds X11 from an app with
   `shared=network` and `filesystems=home` or `host`: an X server that
   listens on TCP stays reachable, and the app can read the X authority
   cookie (§8.8). The launcher warns at start when it finds a listener on
   TCP ports 6000 to 6063;
-* `CHECK: X11 + network: abstract-socket scoping off (Landlock scopes
-  signals only)` from §3.3.
+* `NOTE: X11 + network: abstract-socket scoping off (Landlock scopes
+  signals only; Flatpak scopes neither)` from §3.3.
+
+What is the same as under Flatpak (X11 an app declares and keeps, no
+Landlock scoping) is a `NOTE`; what may leave the app without a window is
+a `CHECK`, and `X11 denied`, `fallback-x11 without wayland` and
+`X11 removed` also put the app on the report's `Likely not to start:`
+line.
 
 ### 2.6 X11 client detection
 
@@ -302,9 +308,9 @@ The app keeps its X11 if and only if one of these holds:
 
 Then the manifest's action is `kept-x11-client`, and the profile's
 `options.x11` is `flatpak`, so the launcher's own policy pass and its
-consistency check keep X11 too. The report says `CHECK: X11 kept:
+consistency check keep X11 too. The report says `NOTE: X11 kept:
 <program> uses X11 (imports <symbol>) and has no Wayland client code`, or
-`CHECK: X11 kept: <wrapper> sets <NAME>=<value>, which selects X11
+`NOTE: X11 kept: <wrapper> sets <NAME>=<value>, which selects X11
 whatever Wayland code the app has`. `<wrapper>` is the desktop entry when
 the value comes from its `Exec` line, and `the app's environment` when it
 comes from the profile.
@@ -754,8 +760,8 @@ and the app has `shared=network`, the launcher scopes signals only for
 that app and logs why. Such an app can already reach the X server through
 its bound path socket, so the only thing it keeps is access to other host
 abstract sockets. Under `wayland-preferred` these are the x11-only network
-apps (584 on Flathub), and they already carry the X11 `CHECK`. The report
-says `CHECK: X11 + network: abstract-socket scoping off (Landlock scopes
+apps (584 on Flathub), and they already carry the X11 `NOTE`. The report
+says `NOTE: X11 + network: abstract-socket scoping off (Landlock scopes
 signals only)`.
 
 Remote and TCP displays are unaffected, because they do not use abstract
