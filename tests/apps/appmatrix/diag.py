@@ -36,7 +36,7 @@ def load_signatures(doc: dict[str, Any]) -> list[dict[str, Any]]:
 _FAILED_START = re.compile(
     r"^flatnix-run(\[[^\]\s]*\])?: "
     r"(the app .* s after the start\b|launcher log of this start: "
-    r"|first start of \S+ in the sandbox: )"
+    r"|(warning: )?first start of \S+ in the sandbox: )"
 )
 # the most of the stderr tail a FAIL reason quotes: the report cuts the
 # joined reasons at 300 characters, and the last line is the one to keep

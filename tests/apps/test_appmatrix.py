@@ -315,9 +315,11 @@ class SignatureTest(unittest.TestCase):
 
     # the notice flatnix-run prints when a launch creates ~/.var/app/<id>
     # (launcher/src/run/notice.rs, first_start_line); every app the matrix
-    # tests starts with an empty ~/.var/app
+    # tests starts with an empty ~/.var/app. It goes out through
+    # crate::warn, which adds "warning: " (launcher/src/lib.rs)
     FIRST_START = (
-        "flatnix-run[org.example.App]: first start of org.example.App in the sandbox: "
+        "flatnix-run[org.example.App]: warning: first start of org.example.App in the "
+        "sandbox: "
         "its settings and data live in ~/.var/app/org.example.App and start empty; "
         "`flatnix-migrate org.example.App` copies your existing settings there "
         "(docs/migrating.md)\n"
@@ -335,6 +337,11 @@ class SignatureTest(unittest.TestCase):
         with open(path, encoding="utf-8") as f:
             src = f.read()
         self.assertIn('"first start of {} in the sandbox: ', src)
+        self.assertIn("warn(&first_start_line(", src)
+        with open(
+            os.path.join(HERE, "..", "..", "launcher", "src", "lib.rs"), encoding="utf-8"
+        ) as f:
+            self.assertIn('"{}: warning: {}", tag(), msg', f.read())
 
     def test_stderr_reason_of_only_the_hint_or_nothing(self):
         self.assertEqual(diag.stderr_reason(""), "")
