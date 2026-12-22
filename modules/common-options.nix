@@ -866,7 +866,11 @@ let
             attribute name `${name}` is a package name (`lib.getName`). The
             ID is used for `~/.var/app/<appId>`, `/.flatpak-info` and portal
             permissions, and its Flathub permissions are used if it is in the
-            database (otherwise the strict profile).
+            database (otherwise the strict profile). An ID set here is
+            confirmed: the app also gets the entry's broad grants (`home`,
+            `host`, `--device=all` and the like), which a match that the
+            package's own signals do not confirm goes without. See "A Flathub
+            ID the package ships" in `docs/security-tradeoffs.md` (4.11).
           '';
         };
         enable = mkOption {
@@ -1527,7 +1531,9 @@ in
           (`report.json`, `report.txt`) lists every app after app ID
           resolution, and `broadGrantsCheck` checks every app at build time.
           Grants listed in `apps.<name>.acknowledgedBroadGrants` are left
-          out.
+          out. It may list a grant of a curated alias that the build
+          withholds because the package's signals do not confirm the app ID
+          (`docs/security-tradeoffs.md` 4.11; the report has the result).
         '';
       }
       // dflt [ "warnBroadGrants" ] false null

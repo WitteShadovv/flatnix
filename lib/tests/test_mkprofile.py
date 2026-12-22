@@ -1861,7 +1861,7 @@ class RealPackageIdentity(unittest.TestCase):
             heuristic_names=[],
             homepage=homepage,
             pname=pname,
-            program_names=list(programs) + [pname],
+            program_names=list(programs),
         )
 
     def assertApp(self, res, app_id):
@@ -1970,6 +1970,299 @@ class RealPackageIdentity(unittest.TestCase):
         for pname in ("ppsspp", "ppsspp-qt", "ppsspp-sdl", "ppsspp-sdl-wayland"):
             res = self.r(pname, "1.20", ["PPSSPPSDL"], homepage="https://www.ppsspp.org/")
             self.assertApp(res, "org.ppsspp.PPSSPP")
+
+
+class IdentitySignals(unittest.TestCase):
+    """docs/security-tradeoffs.md 4.11: every match step needs two signals
+    (appid.SIGNALS: id, program, pname, homepage), an alias hit too; the
+    broad grants need appid.CONFIRMING_SIGNALS of them or the user's appId.
+    Fixture database: org.example.Good has command good-app, homepage
+    good.example.org, desktop IDs good.desktop and org.example.Good.desktop
+    and metainfo ID good-legacy."""
+
+    def setUp(self):
+        self.db = A.Database(
+            os.path.join(FIXDB, "flathub-permissions.json"),
+            os.path.join(FIXDB, "desktop-id-index.json"),
+            os.path.join(FIXDB, "flathub-permissions.meta.json"),
+            None,
+        )
+
+    def r(self, pname="pkg", programs=(), desktop_ids=(), metainfo=(), homepage=None, **kw):
+        args = dict(
+            override_id=None,
+            metainfo_cands=[("metainfo", m) for m in metainfo],
+            desktop_ids=list(desktop_ids),
+            alias_keys=A.alias_keys(pname, None, list(desktop_ids), list(programs)),
+            heuristic_names=[],
+            homepage=homepage,
+            pname=pname,
+            program_names=list(programs),
+        )
+        args.update(kw)
+        return A.resolve(self.db, **args)
+
+    def sig(self, res):
+        return (res["appId"], res["method"], res["signals"], res["confirmed"])
+
+    def test_step2_metainfo(self):
+        res = self.r(metainfo=["good-legacy"], programs=["good-app"])
+        self.assertEqual(self.sig(res), ("org.example.Good", "metainfo", ["id", "program"], False))
+        # the ID alone is no match
+        res = self.r(metainfo=["good-legacy"], programs=["other"])
+        self.assertEqual((res["matched"], res["method"]), (False, "synthesized"))
+        # a third signal (the pname) confirms it
+        res = self.r(metainfo=["good-legacy"], programs=["good-app"], pname="good-app")
+        self.assertEqual(
+            self.sig(res), ("org.example.Good", "metainfo", ["id", "program", "pname"], True)
+        )
+
+    def test_step3_desktop_id(self):
+        home = "https://good.example.org"
+        res = self.r(desktop_ids=["good.desktop"], homepage=home)
+        self.assertEqual(
+            self.sig(res), ("org.example.Good", "desktop-id", ["id", "homepage"], False)
+        )
+        res = self.r(desktop_ids=["good.desktop"], homepage=home, programs=["good-app"])
+        self.assertEqual(
+            self.sig(res),
+            ("org.example.Good", "desktop-id", ["id", "program", "homepage"], True),
+        )
+
+    def test_pname_is_its_own_signal(self):
+        # the pname counts once, as pname, not also as a program name
+        res = self.r(desktop_ids=["good.desktop"], pname="good-app")
+        self.assertEqual(self.sig(res), ("org.example.Good", "desktop-id", ["id", "pname"], False))
+
+    def test_step4_alias_by_pname_needs_a_second_signal(self):
+        # the table is curated, but the package chooses its pname
+        self.db.aliases = {"byPname": {"pkg": "org.example.Good"}}
+        res = self.r()
+        self.assertEqual((res["matched"], res["method"]), (False, "synthesized"))
+        self.assertIn("org.example.Good", res["heuristicCandidates"])
+        res = self.r(programs=["evil"], homepage="https://evil.example.org/")
+        self.assertEqual((res["matched"], res["method"]), (False, "synthesized"))
+        res = self.r(programs=["good-app"])
+        self.assertEqual(self.sig(res), ("org.example.Good", "alias", ["program", "pname"], False))
+        res = self.r(programs=["good-app"], homepage="https://good.example.org/")
+        self.assertEqual(
+            self.sig(res),
+            ("org.example.Good", "alias", ["program", "pname", "homepage"], True),
+        )
+
+    def test_step4_alias_by_desktop_id_and_binary(self):
+        self.db.aliases = {
+            "byDesktopId": {"weird.desktop": "org.example.Good"},
+            "byBinary": {"weird-bin": "org.example.Good"},
+        }
+        # one alias hit alone is one signal
+        for kw in (dict(desktop_ids=["weird.desktop"]), dict(programs=["weird-bin"])):
+            res = self.r(**kw)
+            self.assertEqual((res["method"], res["matched"]), ("synthesized", False), kw)
+            self.assertIn("org.example.Good", res["heuristicCandidates"])
+        res = self.r(desktop_ids=["weird.desktop"], homepage="https://good.example.org")
+        self.assertEqual(self.sig(res), ("org.example.Good", "alias", ["id", "homepage"], False))
+        # the desktop-ID alias and the binary alias are two signals
+        res = self.r(desktop_ids=["weird.desktop"], programs=["weird-bin"])
+        self.assertEqual(self.sig(res), ("org.example.Good", "alias", ["id", "program"], False))
+
+    def test_override_is_confirmed(self):
+        # the user's appId needs no signal, in the database or not
+        for app_id in ("org.example.Good", "org.not.InDb"):
+            res = self.r(override_id=app_id)
+            self.assertEqual(
+                (res["method"], res["confirmed"], res["signals"]), ("override", True, [])
+            )
+
+    def test_own_and_synthesized_ids_are_not_confirmed(self):
+        res = self.r(desktop_ids=["io.example.Unknown.desktop"])
+        self.assertEqual((res["method"], res["confirmed"]), ("own-id", False))
+        self.assertEqual(self.r()["confirmed"], False)
+
+
+class UnconfirmedIdGrants(unittest.TestCase):
+    """docs/security-tradeoffs.md 4.11: an unconfirmed Flathub match keeps
+    its grants but the identity-gated ones (context.IDENTITY_GATED_*), which
+    the nix-unconfirmed-id layer withholds; the report says CHECK with the
+    line that confirms the ID."""
+
+    class DB:
+        arch = "x86_64"
+
+        def __init__(self, filesystems, devices):
+            self.filesystems = filesystems
+            self.devices = devices
+
+        def entry(self, app_id):
+            return {
+                "context": {
+                    "filesystems": self.filesystems,
+                    "devices": self.devices,
+                    "sockets": ["wayland"],
+                    "shared": ["network"],
+                }
+            }
+
+    def build(self, confirmed=False, filesystems=None, devices=("all",), overrides=None):
+        p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
+        p.db = self.DB(
+            ["home", "xdg-download"] if filesystems is None else filesystems, list(devices)
+        )
+        g.res = {
+            "matched": True,
+            "confirmed": confirmed,
+            "method": "desktop-id",
+            "signals": ["id", "program"],
+            "eolRebasedFrom": None,
+        }
+        _source, layers, perms, _env, _ctx = p.build_permissions(g)
+        return g, layers, perms["context"]
+
+    def test_withheld_and_rest_kept(self):
+        g, layers, ctx = self.build()
+        self.assertIn(W.UNCONFIRMED_ID_LAYER, layers)
+        self.assertNotIn("home", ctx["filesystems"])
+        self.assertIn("xdg-download", ctx["filesystems"])
+        self.assertEqual(ctx["shared"], ["network"])
+        # the GPU in place of every device
+        self.assertEqual(ctx["devices"], ["dri"])
+        self.assertEqual(g.identity_withheld, ["--filesystem=home", "--device=all"])
+        self.assertEqual(g.broad_grants, [])
+
+    def test_confirmed_keeps_everything(self):
+        g, layers, ctx = self.build(confirmed=True)
+        self.assertNotIn(W.UNCONFIRMED_ID_LAYER, layers)
+        self.assertIn("home", ctx["filesystems"])
+        self.assertEqual(ctx["devices"], ["all"])
+        self.assertEqual(g.identity_withheld, [])
+
+    def test_every_gated_filesystem_in_any_mode(self):
+        fs = ["host:ro", "host-os", "host-etc:ro", "xdg-config", "~/.local/share", "xdg-music"]
+        g, _layers, ctx = self.build(filesystems=fs, devices=())
+        # revoked (the profile spells a revocation !<key>), the rest kept
+        self.assertEqual([x for x in ctx["filesystems"] if not x.startswith("!")], ["xdg-music"])
+        self.assertEqual(
+            g.identity_withheld,
+            [
+                "--filesystem=host:ro",
+                "--filesystem=host-os",
+                "--filesystem=xdg-config",
+                "--filesystem=~/.local/share",
+                "--filesystem=host-etc:ro",
+            ],
+        )
+        self.assertEqual(ctx["devices"], [])
+
+    def test_conditional_device_all(self):
+        # if:all:<cond> -> if:dri:<cond>: never more than the entry gave
+        _g, _l, ctx = self.build(filesystems=[], devices=["if:all:!has-input-device"])
+        self.assertEqual(ctx["devices"], ["if:dri:!has-input-device"])
+        _g, _l, ctx = self.build(filesystems=[], devices=["dri", "if:all:!has-input-device"])
+        self.assertEqual(ctx["devices"], ["dri"])
+
+    def test_user_grants_it_again(self):
+        # apps.<name>.permissions merge after the layer: the user's choice,
+        # and no CHECK for what they granted
+        ov = {"fake": {"permissions": ["--filesystem=home"]}}
+        g, _layers, ctx = self.build(overrides=ov)
+        self.assertIn("home", ctx["filesystems"])
+        self.assertEqual(g.identity_withheld, ["--device=all"])
+
+    def test_report_check(self):
+        g = {
+            "appId": "dev.zed.Zed",
+            "method": "desktop-id",
+            "identitySignals": ["id", "program"],
+            "identityWithheld": ["--filesystem=home"],
+            "identityConfirmOption": "security.flatnix.apps.evil-notes.appId",
+        }
+        from flatnix_mkprofile import cli as CLI
+
+        line = CLI.identity_check(g)
+        self.assertTrue(line.startswith("CHECK: app ID dev.zed.Zed not confirmed"), line)
+        self.assertIn("signals: id, program; 3 needed", line)
+        self.assertIn("withheld: --filesystem=home;", line)
+        self.assertIn('security.flatnix.apps.evil-notes.appId = "dev.zed.Zed";', line)
+        self.assertIsNone(CLI.identity_check(dict(g, identityWithheld=[])))
+        self.assertIsNone(CLI.identity_check(dict(g, passthrough="disabled")))
+
+
+class PosingAsAFlathubApp(unittest.TestCase):
+    """A package that poses as a Flathub app with home access (the real
+    database: dev.zed.Zed grants --filesystem=home) by shipping its desktop
+    file and naming its program after the app's command gets the identity
+    (two signals) but not the home grant (docs/security-tradeoffs.md 4.11)."""
+
+    def setUp(self):
+        idx = os.path.join(os.path.dirname(FULLDB), "desktop-id-index.json")
+        if not (os.path.exists(FULLDB) and os.path.exists(idx)):
+            self.skipTest(f"no database at {FULLDB}")
+        self.db = A.Database(FULLDB, idx, None, ALIASES)
+
+    def resolve(self, pname, programs, desktop_ids, homepage, override_id=None):
+        return A.resolve(
+            self.db,
+            override_id=override_id,
+            metainfo_cands=[],
+            desktop_ids=desktop_ids,
+            alias_keys=A.alias_keys(pname, "1.0", desktop_ids, programs),
+            heuristic_names=[],
+            homepage=homepage,
+            pname=pname,
+            program_names=programs,
+        )
+
+    def build(self, res, overrides=None):
+        p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
+        p.db = self.db
+        g.app_id = res["appId"]
+        g.res = res
+        _s, _layers, perms, _env, _ctx = p.build_permissions(g)
+        return g, perms["context"]
+
+    def test_poser_loses_home(self):
+        self.assertIn("home", self.db.entry("dev.zed.Zed")["context"]["filesystems"])
+        res = self.resolve("evil-notes", ["zed"], ["dev.zed.Zed.desktop"], "https://evil.example")
+        self.assertEqual(
+            (res["appId"], res["matched"], res["signals"], res["confirmed"]),
+            ("dev.zed.Zed", True, ["id", "program"], False),
+        )
+        g, ctx = self.build(res)
+        self.assertNotIn("home", ctx.get("filesystems") or [])
+        self.assertEqual(g.identity_withheld, ["--filesystem=home"])
+        self.assertEqual(g.broad_grants, [])
+
+    def test_confirmed_by_the_user(self):
+        res = self.resolve(
+            "evil-notes", ["zed"], ["dev.zed.Zed.desktop"], None, override_id="dev.zed.Zed"
+        )
+        g, ctx = self.build(res)
+        self.assertIn("home", ctx["filesystems"])
+        self.assertEqual(g.identity_withheld, [])
+
+    def test_a_package_with_three_signals_keeps_it(self):
+        # GIMP's own metainfo ID, its program gimp and pname gimp, and the
+        # homepage Flathub lists: confirmed, the host grant and every
+        # device stay
+        res = A.resolve(
+            self.db,
+            override_id=None,
+            metainfo_cands=[("metainfo", "org.gimp.GIMP")],
+            desktop_ids=["gimp.desktop"],
+            alias_keys=A.alias_keys("gimp", "3.0.4", ["gimp.desktop"], ["gimp"]),
+            heuristic_names=[],
+            homepage="https://www.gimp.org",
+            pname="gimp",
+            program_names=["gimp"],
+        )
+        self.assertEqual(
+            (res["appId"], res["signals"], res["confirmed"]),
+            ("org.gimp.GIMP", ["id", "program", "pname", "homepage"], True),
+        )
+        g, ctx = self.build(res)
+        self.assertIn("host", ctx["filesystems"])
+        self.assertEqual(ctx["devices"], ["all"])
+        self.assertEqual(g.identity_withheld, [])
 
 
 class UpdateTrust(unittest.TestCase):
@@ -2838,7 +3131,7 @@ class EnvAndPaths(unittest.TestCase):
             return SimpleNamespace(
                 app_id="org.x.A",
                 passthrough=None,
-                res={"matched": True, "method": "flathub"},
+                res={"matched": True, "confirmed": True, "method": "flathub"},
                 inner=None,
                 gecko=False,
                 userns=False,
@@ -4852,7 +5145,12 @@ class PermissionOrigins(unittest.TestCase):
         p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
         p.db = self.DB()
         p.nix_overrides = {"org.example.Fake": ["--env=FAKE_PORTAL=1"]}
-        g.res = {"matched": matched, "method": "metainfo", "eolRebasedFrom": None}
+        g.res = {
+            "matched": matched,
+            "confirmed": matched,
+            "method": "metainfo",
+            "eolRebasedFrom": None,
+        }
         _source, layers, perms, _env, _ctx = p.build_permissions(g)
         return g, layers, perms
 
@@ -4895,7 +5193,7 @@ class PermissionOrigins(unittest.TestCase):
         p, g = DisplayPolicyLayer.plan(self, overrides={"org.example.Fake": {"permissions": user}})
         p.spec["origin"] = {"apps": "security.flatnix.apps"}
         p.db = self.DB()
-        g.res = {"matched": True, "method": "metainfo", "eolRebasedFrom": None}
+        g.res = {"matched": True, "confirmed": True, "method": "metainfo", "eolRebasedFrom": None}
         p.build_permissions(g)
         mine = [r for r in g.layer_grants if r["layer"] == "module:apps.org.example.Fake"]
         self.assertEqual(len(mine), 1, g.layer_grants)
@@ -5243,7 +5541,7 @@ class BroadGrantsCheck(unittest.TestCase):
         p.group_pname = lambda _g: pname
         p.db = self.DB(filesystems or ["home", "xdg-download"])
         # identified at build time (metainfo), not by a curated alias
-        g.res = {"matched": True, "method": "metainfo", "eolRebasedFrom": eol}
+        g.res = {"matched": True, "confirmed": True, "method": "metainfo", "eolRebasedFrom": eol}
         p.build_permissions(g)
         return g.broad_grants
 
@@ -5311,7 +5609,7 @@ class BroadGrantsCheck(unittest.TestCase):
         g.owners = {"/nix/store/0000000000000000000000000000000-other-1.0"}
         p.spec["broadGrantsCheck"] = "error"
         p.db = self.DB(["home", "xdg-download"])
-        g.res = {"matched": True, "method": "desktop", "eolRebasedFrom": None}
+        g.res = {"matched": True, "confirmed": True, "method": "desktop", "eolRebasedFrom": None}
         with self.assertRaises(W.BuildError) as e:
             p.build_permissions(g)
         self.assertIn(
@@ -5447,7 +5745,7 @@ class Narrowing(unittest.TestCase):
         if strictness is not None:
             p.spec["strictness"] = strictness
         p.db = self.DB(filesystems if filesystems is not None else ["home", "xdg-config"])
-        g.res = {"matched": True, "method": "metainfo", "eolRebasedFrom": None}
+        g.res = {"matched": True, "confirmed": True, "method": "metainfo", "eolRebasedFrom": None}
         p.searched = []
 
         def file_chooser_portal(grp):
@@ -5942,7 +6240,7 @@ class RuntimeDirGrants(unittest.TestCase):
             ({"fake": {"permissions": ["--filesystem=xdg-run/hypr"]}}, True),
         ):
             p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
-            g.res = {"matched": True, "method": "flathub"}
+            g.res = {"matched": True, "confirmed": True, "method": "flathub"}
             p.db = SimpleNamespace(entry=lambda _id: entry, arch="x86_64")
             _s, _l, perms, _e, _c = p.build_permissions(g)
             fss = perms["context"]["filesystems"]
@@ -6140,7 +6438,7 @@ class HostGrants(unittest.TestCase):
 
         p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
         if filesystems is not None:
-            g.res = {"matched": True, "method": "flathub"}
+            g.res = {"matched": True, "confirmed": True, "method": "flathub"}
             entry = {"context": {"filesystems": filesystems}}
             p.db = SimpleNamespace(entry=lambda _id: entry, arch="x86_64")
         p.build_permissions(g)
@@ -6257,7 +6555,7 @@ class MultiarchGrants(unittest.TestCase):
         g.app_id = self.APP
         g.owners = {SELF}
         if matched:
-            g.res = {"matched": True, "method": "metainfo"}
+            g.res = {"matched": True, "confirmed": True, "method": "metainfo"}
             entry = {"context": {"shared": ["ipc"], "features": list(features or [])}}
             p.db = type("DB", (), {"arch": "x86_64", "entry": lambda _s, _a: entry})()
         if nix_ov:
@@ -6386,7 +6684,7 @@ class UsernsPipewireLayer(unittest.TestCase):
 
         p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
         if entry is not None:
-            g.res = {"matched": True, "method": "flathub"}
+            g.res = {"matched": True, "confirmed": True, "method": "flathub"}
             p.db = SimpleNamespace(entry=lambda _id: entry, arch="x86_64")
         if nix_ov is not None:
             p.nix_overrides = {g.app_id: nix_ov}
@@ -6535,7 +6833,7 @@ class UsernsPipewireLayer(unittest.TestCase):
         p, g = DisplayPolicyLayer.plan(
             self, overrides={"fake": {"permissions": ["--socket=pulseaudio"]}}
         )
-        g.res = {"matched": True, "method": "flathub"}
+        g.res = {"matched": True, "confirmed": True, "method": "flathub"}
         p.db = SimpleNamespace(entry=lambda _id: self.FLATHUB, arch="x86_64")
         g.inner = ("electron", "closure", None, "disabled")
         g.userns = True
@@ -6554,7 +6852,7 @@ class UsernsPipewireLayer(unittest.TestCase):
         from types import SimpleNamespace
 
         p, g = DisplayPolicyLayer.plan(self)
-        g.res = {"matched": True, "method": "flathub"}
+        g.res = {"matched": True, "confirmed": True, "method": "flathub"}
         p.db = SimpleNamespace(entry=lambda _id: self.FLATHUB, arch="x86_64")
         g.userns = True
         g.passthrough = "disabled"
