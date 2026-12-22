@@ -411,6 +411,11 @@ pub fn run(l: Launch) -> Error {
         *w = l.watch.take();
     }
     let advice = l.advice.take();
+    // [+] the first start's notice (notice.rs), now that the sandbox runs:
+    // its notification is sent from a thread and never delays the app
+    if let Some(f) = advice.as_ref().filter(|f| f.first_start && !f.cli) {
+        super::notice::spawn_first_start(f.real_rt.clone(), f.app_id.clone());
+    }
     // [+] audit mode: read the proxy's log from now on (after the fork:
     // no fork happens while the reader thread runs)
     let audit = l.audit.take().map(|a| a.start());

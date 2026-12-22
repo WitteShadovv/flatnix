@@ -30,14 +30,17 @@ use flatnix::util::{Error, EXIT_USAGE};
 const USAGE: &str = "usage:
   flatnix list [--columns=COLUMN,...]
   flatnix info [--show-permissions] [--file-access PATH] [-r|--show-ref] [-l|--show-location]
-               [--show-runtime] <appId>
-  flatnix permissions [--nix] <appId>
+               [--show-runtime] <app>
+  flatnix permissions [--nix] <app>
   flatnix report [--json]
   flatnix check
   flatnix doctor
-  flatnix cves [--json] [--mirror URL] [appId...]
+  flatnix cves [--json] [--mirror URL] [app...]
   flatnix run [--app-id ID] [--print-wrapper] <installable> [-- ARGS...]
   flatnix --version | --help
+
+<app>: an app ID (org.gnome.TextEditor), or the package or program name
+of an installed app (gnome-text-editor); `flatnix list` shows them.
 ";
 
 const HELP_EXTRA: &str = "
@@ -68,7 +71,9 @@ const HELP_EXTRA: &str = "
            security context, the PipeWire and PulseAudio sockets, an X
            server on TCP, the Flathub database's age, Spawn next to a
            system Flatpak, and `check`. One PASS, WARN, FAIL or SKIP line
-           per item, with the fix. It changes nothing and starts no app.
+           per item, with the fix; then the apps that failed to start
+           recently, each with the launcher's advice and its log. It
+           changes nothing and starts no app.
   cves     known vulnerabilities (CVEs) in each app's package closure,
            next to the app's broad grants; vulnix matches them locally
            against the NVD feed, which it downloads (--mirror: from
@@ -117,8 +122,44 @@ fn warn(m: String) {
 /// finds it), else from `$XDG_DATA_DIRS` (as `flatnix-run
 /// --show-permissions` does; a wrapper installed in a profile the indexes
 /// do not cover). Either way it must resolve into the store.
-fn find(cfg: &CommandConfig, app_id: &str) -> Result<(String, flatnix::profile::Profile), Error> {
+///
+/// `name` may be a package or program name of an installed app as well
+/// (inspect::resolve); a name of no app gets the closest installed app ID
+/// as "did you mean".
+fn find(cfg: &CommandConfig, name: &str) -> Result<(String, flatnix::profile::Profile), Error> {
     let user = shim::user_name();
+    // the indexes' warnings come once, from the lookup below
+    let apps = inspect::installed_names(&cfg.indexes, &cfg.store_dir, user.as_deref(), &mut |_| {});
+    let mut hint = None;
+    let app_id = match inspect::resolve(name, &apps) {
+        inspect::Resolved::App(id) => id,
+        inspect::Resolved::Ambiguous(ids) => {
+            return Err(Error {
+                code: 1,
+                msg: format!(
+                    "{} is a name of more than one installed app ({}); give the app ID",
+                    name,
+                    ids.join(", ")
+                ),
+            })
+        }
+        inspect::Resolved::Unknown(s) => {
+            hint = s.map(|id| format!("; did you mean {}?", id));
+            if !flatnix::context::is_valid_app_id(name) {
+                return Err(Error {
+                    code: 1,
+                    msg: format!(
+                        "no flatnix app installed for you is called {} (by app ID, package or program name){}; \
+                         `flatnix list` shows the installed ones",
+                        name,
+                        hint.unwrap_or_default()
+                    ),
+                });
+            }
+            name.to_string()
+        }
+    };
+    let app_id = app_id.as_str();
     match shim::lookup_in(&cfg.indexes, &cfg.store_dir, app_id, user.as_deref(), &mut warn) {
         Lookup::Found(path, p) => return Ok((path, *p)),
         Lookup::Refused(e) => return Err(Error::usage(e)),
@@ -131,10 +172,11 @@ fn find(cfg: &CommandConfig, app_id: &str) -> Result<(String, flatnix::profile::
                 code: 1,
                 msg: if e.msg.starts_with("no flatnix app") {
                     format!(
-                        "no flatnix app {} is installed for you (not in {}, nor in $XDG_DATA_DIRS); \
+                        "no flatnix app {} is installed for you (not in {}, nor in $XDG_DATA_DIRS){}; \
                          `flatnix list` shows the installed ones",
                         app_id,
-                        cfg.indexes.join(", ")
+                        cfg.indexes.join(", "),
+                        hint.clone().unwrap_or_default()
                     )
                 } else {
                     e.msg
@@ -262,11 +304,21 @@ fn main() {
         }
         _ => (CommandConfig::default(), &all[..]),
     };
+    // bare `flatnix`, and `--help` or `-h` after a subcommand (before a
+    // `--` that ends its options): the help, exit status 0
     let Some(cmd) = args.first().and_then(|a| a.to_str()) else {
-        eprint!("{}", USAGE);
-        std::process::exit(EXIT_USAGE);
+        emit(&format!("{}{}", USAGE, HELP_EXTRA));
+        return;
     };
     let rest = &args[1..];
+    if rest
+        .iter()
+        .take_while(|a| a.to_str() != Some("--"))
+        .any(|a| matches!(a.to_str(), Some("--help" | "-h")))
+    {
+        emit(&format!("{}{}", USAGE, HELP_EXTRA));
+        return;
+    }
     match cmd {
         "--version" | "-V" => emit(&format!("flatnix {}\n", flatnix::VERSION)),
         "--help" | "-h" | "help" => emit(&format!("{}{}", USAGE, HELP_EXTRA)),
@@ -287,7 +339,7 @@ fn main() {
             emit(&out);
         }
         "info" => {
-            let req = match inspect::parse_info("flatnix", rest) {
+            let req = match inspect::parse_info_named("flatnix", rest) {
                 Ok(r) => r,
                 Err(e) => usage_error(&e),
             };
@@ -373,8 +425,13 @@ fn main() {
             if !rest.is_empty() {
                 usage_error("flatnix doctor: takes no arguments");
             }
-            let items = doctor::run(&doctor::System::new(&cfg));
-            emit(&doctor::format(&items));
+            let sys = doctor::System::new(&cfg);
+            let items = doctor::run(&sys);
+            emit(&format!(
+                "{}{}",
+                doctor::format(&items),
+                doctor::format_failed_starts(&doctor::failed_starts(&sys))
+            ));
             if doctor::failed(&items) {
                 std::process::exit(1);
             }
@@ -413,7 +470,7 @@ fn main() {
                 let mut apps = Vec::new();
                 for id in &req.app_ids {
                     match find(&cfg, id) {
-                        Ok((_, prof)) => apps.push(cves::App::of(id, &prof)),
+                        Ok((_, prof)) => apps.push(cves::App::of(&prof.app_id, &prof)),
                         Err(e) => die(e.code, &e.msg),
                     }
                 }

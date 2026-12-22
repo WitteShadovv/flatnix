@@ -19,13 +19,14 @@ launcher/                         Cargo package, crate "flatnix"
   src/context/                    port of flatpak-context.c: parse, merge, evaluate, serialise; finish-args parser
   src/run/                        instance, bwrap argv, host closures, exports, proxy, Wayland, X11, sockets, portal, env
   src/run/sub.rs                  sandbox-mode sub-instances (spawn.md 5.2)
+  src/run/notice.rs               the first-start and failed-start notices, rate-limited (troubleshooting.md)
   src/spawn/                      flatnix-spawn: request grammar, env-fd, identity, narrowing, exposes, instance records
   src/overrides.rs                runtime permission overrides (roadmap-v2.md section 5)
   src/shim.rs  src/gshell.rs      the `flatpak` shim and its port of g_shell_parse_argv (architecture.md §6.15)
   src/bin/flatnix-run.rs
   src/bin/flatnix-spawn.rs        flatpak-portal's FLATPAK program (§6.1)
   src/bin/flatpak-shim.rs
-  src/inspect.rs  src/bin/flatnix.rs  `flatnix list/info/report/check`, and the shim's `flatpak list/info`
+  src/inspect.rs  src/bin/flatnix.rs  `flatnix list/info/report/check`, and the shim's `flatpak list/info`; package and program names for app IDs, "did you mean"
   src/imperative.rs               `flatnix run`: the installable, the nix calls, the check that the program is sandboxed
   src/doctor.rs                   `flatnix doctor`: the host checks, each against a faked host in doctor_tests.rs
   src/cves.rs                     `flatnix cves`: vulnix per app closure, grouping and output (docs/cves.md)
@@ -39,6 +40,7 @@ launcher/                         Cargo package, crate "flatnix"
   tests/cves_cli.rs               `flatnix cves` with a fake store and a fake vulnix
   tests/flatnix_run_cli.rs        `flatnix run` with a fake nix and a fake store
   tests/permissions_cli.rs        `flatnix permissions`: an indexed profile in a fake store, override files at launch
+  tests/names_cli.rs              `flatnix` by package or program name, "did you mean", `<command> --help`
   fuzz/                           cargo-fuzz targets for the parsers (launcher/fuzz/README.md)
 lib/default.nix                   the Nix library (section 4)
 lib/wrapPackage.nix               the wrapper derivation and the eval-time rules

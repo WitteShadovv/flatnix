@@ -10,7 +10,7 @@ each one.
 - [When an app misbehaves](#when-an-app-misbehaves): common symptoms and
   their fixes, refused bus names, services an app links
 - [When an app fails at start](#when-an-app-fails-at-start): the hint
-  the launcher prints and the log it keeps
+  the launcher prints, the log it keeps and the notices it shows
 - [Reading the report](#reading-the-report): every line of the report and
   what to do about it
 - [Debugging commands](#debugging-commands)
@@ -58,6 +58,19 @@ WARN  Wayland security context: the compositor has no wp_security_context_manage
 | `Flathub database` | The generation date of the database in the installed permission manifests (`/etc/flatnix/permissions.json`, the Home Manager generation's `flatnix-permissions.json`), else in the report. | `WARN`: older than `databaseMaxAgeDays` as the installed report records it, or 90 days (its default) without a report. `PASS` with no limit when it is `null`; `SKIP` for a custom database without a generation date ([Database age](updates.md#1-database-age)). |
 | `Spawn portal` | The `spawn` field of the installed report (`yielded`: flatnix gave way to Flatpak). | `WARN`: `services.flatpak.enable` is on next to flatnix and nothing was chosen, so Spawn is off for flatnix apps ([Next to a real Flatpak](configuration.md#next-to-a-real-flatpak)). Spawn turned off with `spawn.enable = false` passes. |
 | `unsandboxed copies` | The same as `flatnix check`. | `FAIL`: an unsandboxed copy of a sandboxed app or cli tool comes first on `PATH`, in `XDG_DATA_DIRS` or among the session D-Bus services, for example from `nix profile install`. `flatnix check` lists every copy. |
+
+After the items, `flatnix doctor` lists the apps that failed to start
+recently, newest first: each with the launcher's one-line advice, or how
+it ended when there is none, and the path of the
+[launcher log of that start](#the-launcher-log-of-a-failed-start). It
+shows the last failed start of each app since you logged in and nothing
+when there was none:
+
+```text
+Recent failed starts (the launcher's log of each app's last failed start; `journalctl -t flatnix-run` has the rest):
+  org.example.Game, 2 min ago: try apps.<name>.permissions = [ "--allow=multiarch" ] if that program must run
+      log: /run/user/1000/.flatnix/last-failure/org.example.Game.log
+```
 
 `SKIP` means the item does not apply here: no Wayland session, or no
 flatnix report or manifest installed (a machine where only a cli sandbox or
@@ -321,6 +334,34 @@ replaces the file; a start that works leaves it alone.
 
 Failures before the sandbox starts (a refused profile, a setup error) are
 not logged this way; their message on stderr names the reason.
+
+### First start and failed starts
+
+Two notices help when you start apps from a menu, where nobody reads
+stderr:
+
+- **First start.** When the launcher creates an app's
+  `~/.var/app/<appId>` for a start, the app begins with empty settings:
+  flatnix does not read its old `~/.config`. The launcher says so once on
+  stderr and, if a notification service runs, as a desktop notification,
+  and names `flatnix-migrate <appId>`, which copies the existing settings
+  ([Migrating](migrating.md)). The notification is sent after the sandbox
+  has started and never delays the app.
+- **Failed start.** When an app fails at start (above) and stderr is not
+  a terminal, a desktop notification says "<appId> did not start in the
+  sandbox" and points at `flatnix doctor`, which shows the advice. The
+  advice line also goes to the journal: `journalctl -t flatnix-run`
+  finds it. From a terminal you see the advice on stderr and get no
+  notification. CLI sandboxes get none.
+
+Each notice comes at most once per app and kind in 10 minutes, so an app
+that keeps failing, or an autostart entry that retries it, does not flood
+the desktop. The launcher keeps the time of the last notice in
+`$XDG_RUNTIME_DIR/.flatnix/notices`, which sandboxes never see. Without a
+notification service nothing is shown and the start is not affected.
+Both notices are sent by the launcher on the host, through its own
+session bus connection: they grant the app nothing, and their text holds
+only the app ID and the log's path.
 
 ### Network control
 

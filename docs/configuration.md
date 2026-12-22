@@ -481,7 +481,10 @@ matrix can run with the rules
 ### Where a permission comes from
 
 `flatnix permissions <appId>` lists an app's permissions as finish-args,
-one per line, each with where it comes from:
+one per line, each with where it comes from. Like `flatnix info` and
+`flatnix cves`, it also takes the package or program name of an installed
+app (`flatnix permissions gnome-text-editor`), and suggests the closest
+app ID for a name it does not know:
 
 ```console
 $ flatnix permissions org.gnome.TextEditor

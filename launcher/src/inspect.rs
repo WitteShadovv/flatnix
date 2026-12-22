@@ -307,6 +307,17 @@ pub fn info_app_id(args: &[OsString]) -> Option<String> {
 /// the command in messages). Options with no flatnix meaning are refused
 /// rather than ignored.
 pub fn parse_info(program: &str, args: &[OsString]) -> Result<InfoRequest, String> {
+    parse_info_as(program, args, false)
+}
+
+/// `parse_info` for `flatnix info`, which also takes a package or program
+/// name (`is_app_name`) where `flatpak info` takes only an app ID; the
+/// caller resolves it (`resolve`).
+pub fn parse_info_named(program: &str, args: &[OsString]) -> Result<InfoRequest, String> {
+    parse_info_as(program, args, true)
+}
+
+fn parse_info_as(program: &str, args: &[OsString], names: bool) -> Result<InfoRequest, String> {
     let mut r = InfoRequest::default();
     let mut positional: Vec<String> = vec![];
     let mut i = 0;
@@ -382,7 +393,13 @@ pub fn parse_info(program: &str, args: &[OsString]) -> Result<InfoRequest, Strin
         // `<app> [<branch>]`: flatnix has one build of an app, which the
         // branch cannot select
         [id] | [id, _] => {
-            if !context::is_valid_app_id(id) {
+            if names && !is_app_name(id) {
+                return Err(format!(
+                    "{} info: {:?} is not an app ID, package or program name",
+                    program, id
+                ));
+            }
+            if !names && !context::is_valid_app_id(id) {
                 return Err(format!("{} info: {:?} is not an app ID", program, id));
             }
             r.app_id = id.clone();
@@ -395,6 +412,143 @@ pub fn parse_info(program: &str, args: &[OsString]) -> Result<InfoRequest, Strin
         }
     }
     Ok(r)
+}
+
+// ---------------------------------------------------------------------------
+// app names
+
+/// Whether `s` can name an app on the `flatnix` command line: an app ID, or
+/// a package or program name (letters, digits and `._+-`, not starting
+/// with `-` or `.`).
+pub fn is_app_name(s: &str) -> bool {
+    context::is_valid_app_id(s)
+        || (!s.is_empty()
+            && s.len() <= 255
+            && !s.starts_with(['-', '.'])
+            && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"._+-".contains(&c)))
+}
+
+/// The names an app can be given by besides its app ID: its package's
+/// name and pname and the programs it runs (`bin/` names; the hidden
+/// `.<name>-wrapped` programs left out), as flatnix-migrate takes them.
+pub fn app_names(p: &Profile) -> Vec<String> {
+    let pkg = &p.match_.package;
+    let mut v: Vec<String> = [Some(pkg.name.clone()), pkg.pname.clone()]
+        .into_iter()
+        .flatten()
+        .chain(p.command.binaries.keys().filter(|b| !b.starts_with('.')).cloned())
+        .filter(|n| !n.is_empty())
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// Every installed app (as `list` finds them) with its names (`app_names`;
+/// none when its profile cannot be checked).
+pub fn installed_names(
+    indexes: &[String],
+    store_dir: &str,
+    user: Option<&str>,
+    warn: &mut dyn FnMut(String),
+) -> Vec<(String, Vec<String>)> {
+    shim::indexed_apps(indexes, store_dir, user, warn)
+        .into_iter()
+        .map(|(id, p)| {
+            let names = match p.map(|p| shim::check_profile(store_dir, &id, &p)) {
+                Some(Lookup::Found(_, prof)) => app_names(&prof),
+                _ => vec![],
+            };
+            (id, names)
+        })
+        .collect()
+}
+
+/// What a name on the command line stands for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Resolved {
+    /// An installed app ID, or the one app the name is a name of.
+    App(String),
+    /// A name of more than one app: their IDs.
+    Ambiguous(Vec<String>),
+    /// No installed app has this ID or name; the closest app ID, if one is
+    /// close.
+    Unknown(Option<String>),
+}
+
+/// Resolve `name` among the installed `apps` (`installed_names`).
+pub fn resolve(name: &str, apps: &[(String, Vec<String>)]) -> Resolved {
+    if apps.iter().any(|(id, _)| id == name) {
+        return Resolved::App(name.to_string());
+    }
+    let mut ids: Vec<String> = apps
+        .iter()
+        .filter(|(_, names)| names.iter().any(|n| n == name))
+        .map(|(id, _)| id.clone())
+        .collect();
+    ids.dedup();
+    match ids.len() {
+        0 => Resolved::Unknown(suggest(name, apps)),
+        1 => Resolved::App(ids.remove(0)),
+        _ => Resolved::Ambiguous(ids),
+    }
+}
+
+/// A name compared loosely: lower case, without `-` and `_`.
+fn loose(s: &str) -> String {
+    s.chars()
+        .filter(|c| *c != '-' && *c != '_')
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut cur = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            cur.push((prev[j] + usize::from(ca != cb)).min(prev[j + 1] + 1).min(cur[j] + 1));
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// The installed app ID closest to the unknown `name`: one whose ID, last
+/// ID part or name equals it loosely (`loose`), contains it or is contained
+/// in it (at least three characters), or is a few edits away; None when
+/// nothing is close.
+pub fn suggest(name: &str, apps: &[(String, Vec<String>)]) -> Option<String> {
+    let q = loose(name);
+    if q.is_empty() {
+        return None;
+    }
+    let mut best: Option<(usize, &str)> = None;
+    for (id, names) in apps {
+        let last = id.rsplit('.').next().unwrap_or(id);
+        for key in std::iter::once(id.as_str())
+            .chain(std::iter::once(last))
+            .chain(names.iter().map(String::as_str))
+        {
+            let k = loose(key);
+            let score = if k == q {
+                0
+            } else if q.len() >= 3 && k.len() >= 3 && (k.contains(&q) || q.contains(&k)) {
+                1
+            } else {
+                let d = edit_distance(&q, &k);
+                if d > (q.len() / 4).max(1) {
+                    continue;
+                }
+                1 + d
+            };
+            if best.map_or(true, |(s, _)| score < s) {
+                best = Some((score, id));
+            }
+        }
+    }
+    best.map(|(_, id)| id.to_string())
 }
 
 /// What `info` prints for the request `r` and the checked profile at
