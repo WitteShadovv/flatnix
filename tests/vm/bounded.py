@@ -125,10 +125,12 @@ def _sigkill(pid: int) -> None:
 
 
 def _alive(pid: int, proc: str = "/proc") -> bool:
-    """Not exited yet (a zombie has exited: it waits to be reaped)."""
+    """Not exited yet. A zombie (Z) has exited and waits to be reaped; while
+    its parent reaps it, it is dead (X, x on old kernels) for a moment
+    before its /proc entry goes."""
     stat = _read(f"{proc}/{pid}/stat")
     rest = stat[stat.rfind(")") + 2 :].split()
-    return ")" in stat and bool(rest) and rest[0] != "Z"
+    return ")" in stat and bool(rest) and rest[0] not in ("Z", "X", "x")
 
 
 def run(seconds: float, report: str, argv: list[str]) -> int:
