@@ -1,0 +1,81 @@
+{
+  "comment": "MORE PERMISSIVE differences of the vm-sandbox capture compared with the committed Flatpak capture (reference/flatpak-org.gnome.Calculator.json) that come from the test host, not from the sandbox: the reference was captured in controlled-env.sh on a desktop (home at /tmp/<env>/home, a private session bus without activatable services, no portals, no session helper, no p11-kit, weston), the VM runs sway, the portals and the user alice. Used together with parity-allow.json (compare.py --allow ... --allow ...); tests/probe/README.md, 'The VM test's comparison'. Keep each rule as narrow as its explanation; a rule with `change` explains only such changes.",
+  "rules": [
+    {
+      "category": "dbus",
+      "item": "session(_uid_path)?\\.activatable_names",
+      "members": ["org.freedesktop.portal.Desktop", "org.freedesktop.portal.Documents", "org.freedesktop.portal.Flatpak", "org.gnome.Calculator"],
+      "why": "VM host: the portals and the app's own service are activatable there; the reference's private bus had no activatable service. Flatpak's proxy shows org.freedesktop.portal.* and the app's own ID too"
+    },
+    {
+      "category": "dbus",
+      "item": "session(_uid_path)?\\.names",
+      "members": ["org.freedesktop.portal.Desktop", "org.freedesktop.portal.Documents"],
+      "why": "VM host: the portals run there (Flatpak's proxy lets every app talk to org.freedesktop.portal.*); the reference session had none"
+    },
+    {
+      "category": "dbus",
+      "item": "session(_uid_path)?\\.ping org\\.freedesktop\\.portal\\.(Desktop|Documents)",
+      "change": "false -> true",
+      "why": "VM host: the portals run there; the reference session had none"
+    },
+    {
+      "category": "filesystem",
+      "item": "/ entries",
+      "members": ["home", "tmp"],
+      "why": "VM host: the home is /home/alice (the reference's was /tmp/<env>/home), and the reference's probe ran from /tmp, which compare.py drops"
+    },
+    {
+      "category": "filesystem",
+      "item": "/home (exists|ambient entries visible)",
+      "change": "false -> true",
+      "why": "VM host: the sandbox's own (tmpfs) home is below /home there; check_no_home checks that it holds nothing of the real home"
+    },
+    {
+      "category": "filesystem",
+      "item": "(/home/\\$USER|/tmp/<env>/home)(/.*)? (exists|readable|writable|ambient entries visible)|/root exists|/etc/machine-id (exists|readable|writable)|/dev/<(disk|gpu)-[0-9]+> (exists|readable|writable)",
+      "change": ".* -> \\(missing\\): cannot verify",
+      "why": "VM host: paths of the reference host (its home, its device nodes, /etc/machine-id under its scrubbed name) that the VM capture names differently or does not have; check_no_home, check_var_hidden and check_common_sandbox's /dev checks cover the VM's own"
+    },
+    {
+      "category": "filesystem",
+      "item": "/etc entries",
+      "members": ["<hostname>-id", "zoneinfo"],
+      "why": "VM host: the VM's host name is `machine`, so scrub.py renames /etc/machine-id (Flatpak binds it too); zoneinfo: PARITY.md 1"
+    },
+    {
+      "category": "filesystem",
+      "item": "/run/flatpak entries|/run/user/1000 entries",
+      "members": ["doc", "p11-kit", "wayland-1"],
+      "why": "VM host: the document portal and p11-kit run there (Flatpak mounts both when they do), and sway's display is wayland-1"
+    },
+    {
+      "category": "filesystem",
+      "item": "/run/user/1000/doc (exists|ambient entries visible)",
+      "change": "false -> true",
+      "why": "VM host: the document portal runs there (Flatpak mounts it too); the reference session had none"
+    },
+    {
+      "category": "filesystem",
+      "item": "/run/host entries",
+      "members": ["monitor"],
+      "why": "VM host: Flatpak binds the session helper's monitor directory there when the helper runs; the reference session had none"
+    },
+    {
+      "category": "mounts",
+      "item": "/home/alice writable|/home/alice/\\.var/app/org\\.gnome\\.Calculator writable",
+      "why": "VM host: the sandbox's own tmpfs home and the app's own data directory, under the VM's home path (the reference's were below /tmp/<env>/home)"
+    },
+    {
+      "category": "mounts",
+      "item": "/run/flatpak/doc writable",
+      "why": "VM host: the document portal's per-app view, mounted by Flatpak too when the portal runs"
+    },
+    {
+      "category": "sockets",
+      "item": "runtime_dir_scan \\(reachable\\)",
+      "members": ["/run/user/1000/wayland-1"],
+      "why": "VM host: the app's Wayland socket (a security-context socket, vm-sandbox checks it) under sway's display name"
+    }
+  ]
+}

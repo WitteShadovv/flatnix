@@ -482,7 +482,10 @@ def run_app(app: dict[str, Any], n: int, out: str, rel: str) -> dict[str, Any]:
             if not ok:
                 R.fail(res, "crashed", f"{why} within {app['aliveSeconds']} s of its window")
             else:
-                found, fails, warns = inspect(run, app)
+                try:
+                    found, fails, warns = inspect(run, app)
+                except sandbox.HarnessError as e:
+                    return R.error(res, f"harness: {e}")
                 res["sandbox"] = found
                 res["warnings"] += warns
                 for f in fails:

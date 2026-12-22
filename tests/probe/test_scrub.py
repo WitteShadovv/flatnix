@@ -256,6 +256,46 @@ class T(unittest.TestCase):
             ["/run entries", "/etc entries", "/nix/store writable", "system_bus"],
         )
 
+    def test_vm_host_rules_are_narrow(self):
+        """parity-allow-vm.json (vm-sandbox) explains differences of the
+        VM host, never a reachable host socket, a visible home file, a
+        device, another bus name or a check the capture could make."""
+        here = os.path.dirname(os.path.abspath(__file__))
+        rules = compare.load_allow(os.path.join(here, "parity-allow.json"))
+        rules += compare.load_allow(os.path.join(here, "parity-allow-vm.json"))
+        ok = [
+            ("dbus", "session.names", "+ [org.freedesktop.portal.Desktop]"),
+            ("dbus", "session.ping org.freedesktop.portal.Documents", "false -> true"),
+            ("filesystem", "/home/$USER/.ssh exists", "false -> (missing): cannot verify"),
+            ("filesystem", "/dev/<disk-3> exists", "false -> (missing): cannot verify"),
+            ("filesystem", "/etc entries", "+ [<hostname>-id, zoneinfo]"),
+            ("filesystem", "/run/flatpak entries", "+ [doc, wayland-1]"),
+        ]
+        bad = [
+            (
+                "dbus",
+                "session.names",
+                "+ [org.freedesktop.portal.Desktop, org.freedesktop.secrets]",
+            ),
+            ("dbus", "session.ping org.freedesktop.secrets", "false -> true"),
+            ("dbus", "system.names", "+ [org.freedesktop.portal.Desktop]"),
+            ("filesystem", "/home/$USER/.ssh exists", "false -> true"),
+            ("filesystem", "/home/alice/.ssh exists", "false -> true"),
+            ("filesystem", "/dev/<disk-3> exists", "false -> true"),
+            ("filesystem", "/dev/<gpu-7> writable", "false -> true"),
+            ("filesystem", "/etc/machine-id writable", "false -> true"),
+            ("filesystem", "/home ambient entries visible", "false -> (missing): cannot verify"),
+            ("filesystem", "/run/flatpak entries", "+ [doc, bus-real]"),
+            ("filesystem", "/nix/store writable", "false -> true"),
+            ("mounts", "/home/alice/.ssh writable", "false -> true"),
+            ("mounts", "/nix/store writable", "false -> true"),
+            ("sockets", "system_bus", "false -> true"),
+            ("sockets", "runtime_dir_scan (reachable)", "+ [/run/user/1000/bus]"),
+        ]
+        d = compare.apply_allow({"more": ok + bad, "less": [], "neutral": []}, rules)
+        self.assertEqual([(c, i) for c, i, _ in d["explained"]], [(c, i) for c, i, _ in ok])
+        self.assertEqual(d["more"], bad)
+
 
 if __name__ == "__main__":
     unittest.main()

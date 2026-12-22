@@ -2000,28 +2000,11 @@ fn prepare_full(
     // ---- G: document portal ----
     let mut doc_portal_available = false;
     if opts_p.document_portal {
-        if let Some(mp) = portal::documents_mount_point(&mut session) {
-            // [+] the reply comes from whoever owns the portal's name: bind
-            // only the user's own FUSE mount at $XDG_RUNTIME_DIR/doc
-            let checked = if dry {
-                Ok(())
-            } else {
-                // $XDG_RUNTIME_DIR as set (the portal's g_get_user_runtime_dir)
-                // or resolved
-                portal::checked_doc_mount_point(&mp, &h.runtime_dir, h.uid)
-                    .or_else(|e| portal::checked_doc_mount_point(&mp, &h.real_rt, h.uid).map_err(|_| e))
-            };
-            match checked {
-                Ok(()) => {
-                    bw.add(&["--bind", &format!("{}/by-app/{}", mp, app_id), "/run/flatpak/doc"]);
-                    bw.add_runtime_dir_member("doc");
-                    doc_portal_available = true;
-                }
-                Err(e) => crate::warn(&format!(
-                    "document portal mount refused: {}; the app cannot open or receive host files",
-                    e
-                )),
-            }
+        // [+] bound only if the user's own FUSE mount (portal::document_mount)
+        if let Some(mp) = portal::document_mount(&mut session, &[&h.runtime_dir, &h.real_rt], h.uid, dry) {
+            bw.add(&["--bind", &format!("{}/by-app/{}", mp, app_id), "/run/flatpak/doc"]);
+            bw.add_runtime_dir_member("doc");
+            doc_portal_available = true;
         }
     }
 

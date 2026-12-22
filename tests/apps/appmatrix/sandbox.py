@@ -13,6 +13,11 @@ HELPERS = ("bwrap", "xdg-dbus-proxy")
 LAUNCHER = ("flatnix-run", "bwrap", "flatnix-spawn")
 
 
+class HarnessError(Exception):
+    """The report cannot judge the sandbox (appcheck.py could not stat the
+    host's bus or Wayland socket): an ERROR of the harness, never a PASS."""
+
+
 def _zombie(p: dict[str, Any]) -> bool:
     """An exited process its parent has not reaped (Z), or is reaping (X,
     dead, a moment before its /proc entry goes): it runs nowhere."""
@@ -34,7 +39,12 @@ def evaluate(
     app_root: str | None,
     window_pid: int | None,
 ) -> tuple[dict[str, Any], list[str], list[dict[str, Any]]]:
-    """(findings for result.json, failures, warnings)."""
+    """(findings for result.json, failures, warnings). Raises
+    HarnessError when the host's bus or Wayland socket is missing from the
+    report: X5 and X6 would compare against nothing."""
+    missing = [k for k in ("hostBus", "hostWayland") if not report.get(k)]
+    if missing:
+        raise HarnessError(f"appcheck.py found no {' and no '.join(missing)} on the host")
     procs = report.get("procs") or []
     fails: list[str] = []
     warns: list[dict[str, Any]] = []
@@ -180,6 +190,7 @@ def evaluate(
         unverified.append("wayland")
     if unverified:
         found["unverified"] = unverified
+        warns.append({"kind": "sandbox-unverified", "sample": ", ".join(unverified)})
     if wl:
         if wl.get("inside") and wl.get("inside") == report.get("hostWayland"):
             fails.append("connected to the compositor's own Wayland socket")

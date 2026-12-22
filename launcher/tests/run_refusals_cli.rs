@@ -660,6 +660,89 @@ fn var_dirs_hidden_when_visible() {
     }
 }
 
+/// Flatpak's own user installation (~/.local/share/flatpak, or
+/// $FLATPAK_USER_DIR) is hidden whenever a grant shows it, as Flatpak's
+/// include_default_dirs hides it: it holds every installed app's
+/// overrides and exported files.
+#[test]
+fn flatpak_user_dir_hidden_when_visible() {
+    let Some(e) = Env::new("fpuser") else { return };
+    let home = e.home();
+    let default_dir = format!("{}/.local/share/flatpak", home);
+    let custom_dir = format!("{}/fp-custom", home);
+    std::fs::create_dir_all(&default_dir).unwrap();
+    std::fs::create_dir_all(&custom_dir).unwrap();
+    for fs in [json!(["home"]), json!(["home:ro"]), json!(["xdg-data"])] {
+        e.profile(|v| v["permissions"]["context"]["filesystems"] = fs.clone());
+        // the default location: $XDG_DATA_HOME/flatpak
+        let o = e
+            .cmd(&["--profile", &e.p("profile.json"), "--print-bwrap-args=json"])
+            .env_remove("FLATPAK_USER_DIR")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}: {}", fs, stderr(&o));
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        let a: Vec<String> = v["bwrap"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap().to_string())
+            .collect();
+        assert!(find(&a, &["--tmpfs", &default_dir]).is_some(), "{}: {:?}", fs, a);
+        assert_eq!(e.access(&format!("{}/overrides/x", default_dir)), "hidden", "{}", fs);
+    }
+    // $FLATPAK_USER_DIR moves it, and the hiding with it
+    e.profile(|v| v["permissions"]["context"]["filesystems"] = json!(["home"]));
+    let o = e
+        .cmd(&["--profile", &e.p("profile.json"), "--print-bwrap-args=json"])
+        .env("FLATPAK_USER_DIR", &custom_dir)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let a: Vec<String> = v["bwrap"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap().to_string())
+        .collect();
+    assert!(find(&a, &["--tmpfs", &custom_dir]).is_some(), "{:?}", a);
+}
+
+/// The base of every GUI sandbox (architecture.md 6.1, 6.2): its own user
+/// namespace with nested ones refused, its own PID namespace, its own IPC
+/// namespace unless shared=ipc, and /.flatpak-info as read-only data.
+#[test]
+fn base_argv_of_a_default_profile() {
+    let Some(e) = Env::new("base") else { return };
+    let a = e.args(&[]);
+    assert!(find(&a, &["--unshare-user", "--disable-userns"]).is_some(), "{:?}", a);
+    assert!(
+        a.iter().filter(|x| *x == "--unshare-user").count() == 1,
+        "--unshare-user without --disable-userns: {:?}",
+        a
+    );
+    assert!(find(&a, &["--unshare-pid"]).is_some(), "{:?}", a);
+    assert!(find(&a, &["--unshare-ipc"]).is_some(), "{:?}", a);
+    assert!(find(&a, &["--unshare-net"]).is_some(), "{:?}", a);
+    assert!(
+        a.windows(3)
+            .any(|w| w[0] == "--ro-bind-data" && w[2] == "/.flatpak-info"),
+        "/.flatpak-info is not read-only data: {:?}",
+        a
+    );
+    // nothing binds anything else over it afterwards
+    let last = a.iter().rposition(|x| x == "/.flatpak-info").unwrap();
+    assert_eq!(a[last - 2], "--ro-bind-data", "{:?}", a);
+    // shared=ipc and shared=network keep the host's namespaces, and only those
+    e.profile(|v| v["permissions"]["context"]["shared"] = json!(["ipc", "network"]));
+    let a = e.args(&[]);
+    assert!(find(&a, &["--unshare-ipc"]).is_none(), "{:?}", a);
+    assert!(find(&a, &["--unshare-net"]).is_none(), "{:?}", a);
+    assert!(find(&a, &["--unshare-user", "--disable-userns"]).is_some(), "{:?}", a);
+    assert!(find(&a, &["--unshare-pid"]).is_some(), "{:?}", a);
+}
+
 /// A missing or broken seccomp filter stops the launch (126) before bwrap;
 /// the launcher never falls back to another filter.
 #[test]
