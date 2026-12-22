@@ -1088,30 +1088,41 @@ reason.
     app's `~/.var/app/<id>`: native-messaging manifests
     (`NativeMessagingHosts`, `native-messaging-hosts`); and the Steam
     client's own tree (`xdg-data/Steam`, `~/.steam`, `~/.steam/steam`,
-    `root`, `debian-installation`; not its library subdirectories).
+    `root`, `debian-installation`, whole or one of the client's own
+    directories in it such as `ubuntu12_32`, `ubuntu12_64`, `package`,
+    `bin` and `steam.sh`; not its library subdirectories).
     Also the configuration that programs flatnix leaves unsandboxed run as
     code (excludes, §5.1), and toolchain locations: in the home directory,
     editor files and directories (`.vimrc`, `.gvimrc`, `.exrc`, `.vim`,
     `.emacs`, `.emacs.el`, `.emacs.d`, `.doom.d`, `.spacemacs`, `.vscode`,
-    `.vscode-oss`, `.wezterm.lua`), `.tmux.conf`, `.screenrc`, `.gdbinit`,
-    `.xmonad`, `.xbindkeysrc`, `.local/lib` (Python's user site-packages:
-    `.pth` files run at every interpreter start), `.cargo` and `.npmrc`;
-    in `xdg-config`: editors (`nvim`, `vim`, `emacs`, `doom`, `kak`,
-    `micro`), terminals and multiplexers (`kitty`, `alacritty`, `foot`,
-    `wezterm`, `ghostty`, `tmux`), file managers' custom actions (`Thunar`,
-    `ranger`, `lf`, `nnn`, `yazi`, `mc`), more window managers, panels,
+    `.vscode-oss`, `.cursor`), `.wezterm.lua`, `.tmux.conf`, `.screenrc`,
+    `.gdbinit`, `.xmonad`, `.xbindkeysrc`, `.xfce4`, `.cinnamon`,
+    `.bash_aliases`, `.oh-my-zsh`, `.local/lib` (Python's user
+    site-packages: `.pth` files run at every interpreter start),
+    `.ipython`, `.cargo`, `.npmrc` and `.mailcap`; in `xdg-config`:
+    editors and IDEs (`nvim`, `vim`, `emacs`, `doom`, `kak`, `micro`,
+    `helix`, `zed`, `Code`, `Code - OSS`, `VSCodium`, `Cursor`,
+    `sublime-text`, `sublime-text-3`, `JetBrains`, `Google/AndroidStudio*`,
+    `lapce-*`), terminals and multiplexers (`kitty`, `alacritty`, `foot`,
+    `wezterm`, `ghostty`, `tmux`, `rio`, `contour`, `terminator`), file
+    managers' custom actions (`Thunar`, `ranger`, `lf`, `nnn`, `yazi`,
+    `mc`, `caja/scripts`), more window managers, panels,
     notification and hotkey daemons (`awesome`, `qtile`, `bspwm`, `sxhkd`,
     `herbstluftwm`, `kanshi`, `swayidle`, `waybar`, `polybar`, `dunst`,
     `mako`, `rofi`, `xfce4`, `lxqt`, `lxsession`, `kglobalshortcutsrc`,
-    `khotkeysrc`) and shells (`nushell`, `xonsh`, `powershell`, `direnv`);
-    in `xdg-data`: `konsole` (profiles name the command) and `JetBrains`
-    (IDE plugins).
+    `khotkeysrc`), shells (`nushell`, `xonsh`, `powershell`, `direnv`,
+    `zsh`, `starship.toml`) and `containers` (OCI hooks); in `xdg-data`:
+    `konsole` (profiles name the command), `JetBrains`, `zed` and
+    `lapce-*` (IDE and editor plugins) and file managers' actions and
+    scripts (`nemo/actions`, `nemo/scripts`, `file-manager/actions`).
   * writable grants of another app's data directory (context.py
-    `other_app_data`): all of them at once (`~/.var` or `~/.var/app`),
-    one whole (`~/.var/app/<id>`), and a path in one that, read as that
-    app's home (`config/` its `xdg-config`, `data/` its `xdg-data`,
-    anything else persisted from its home), is a location of the lists
-    above or one of that app's whole base directories. That app runs the
+    `other_app_data`): all of them at once (`~/.var`, `~/.var/app` or
+    `~/.var/cli`), one whole (`~/.var/app/<id>`, or a command-line
+    sandbox's private home `~/.var/cli/<name>`), and a path in one that,
+    read as that app's home (`config/` its `xdg-config`, `data/` its
+    `xdg-data`, anything else persisted from its home; a cli home as it
+    is), is a location of the lists above or one of that app's whole base
+    directories. That app runs the
     code and configuration there with its own grants; flatnix's Steam
     runs its client from `~/.var/app/com.valvesoftware.Steam`
     (`.local/share/Steam`, `data/Steam`, `.steam`). A path below such a

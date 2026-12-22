@@ -623,6 +623,25 @@ class DbLayer(unittest.TestCase):
             "~/.var/app/org.example.App/config",
             "~/.var/app/org.example.App/config/autostart",
             "~/.var/app/org.example.App/.bashrc",
+            # Steam's client inside its tree: one of its directories is as
+            # good as the whole client
+            "xdg-data/Steam/ubuntu12_32",
+            "xdg-data/Steam/ubuntu12_64/steam-runtime",
+            "~/.local/share/Steam/steam.sh",
+            "~/.steam/steam/package",
+            "~/.steam/root/linux64",
+            "~/.var/app/com.valvesoftware.Steam/.local/share/Steam/ubuntu12_32",
+            "~/.var/app/com.valvesoftware.Steam/data/Steam/bin",
+            # the cli sandboxes' private homes ~/.var/cli/<name>: the tool
+            # runs with its own grants from there; the path inside is read
+            # as that home
+            "~/.var/cli",
+            "~/.var/cli/agent",
+            "~/.var/cli/agent/.bashrc",
+            "~/.var/cli/agent/.config",
+            "~/.var/cli/agent/.config/git",
+            "~/.var/cli/agent/.local/bin",
+            "~/./.var/cli/agent/",
         ):
             for mode in (C.MODE_RW, C.MODE_CREATE):
                 self.assertIsNotNone(C.escape_filesystem_reason(fs, mode), (fs, mode))
@@ -637,6 +656,14 @@ class DbLayer(unittest.TestCase):
             "~/.var/app/com.heroicgameslauncher.hgl/config/heroic",
             "~/.var/app/org.example.App/cache",
             "~/.var/app/org.example.App/data/foo",
+            "xdg-data/Steam/steamapps",
+            "xdg-data/Steam/userdata",
+            "xdg-data/Steam/compatibilitytools.dx",
+            "~/.steam/steam/steamapps/common",
+            "xdg-data/Steam/ubuntu12_32x",
+            "~/.var/cli/agent/projects",
+            "~/.var/cli/agent/.cache",
+            "~/.var/clix",
             "~/.varx",
             "~/.var2/app",
         ):
@@ -720,6 +747,46 @@ class DbLayer(unittest.TestCase):
             "~/.cargo/bin",
             "~/.npmrc",
             "~/.xbindkeysrc",
+            # the editors and IDEs lib/data/excludes.json leaves unsandboxed:
+            # tasks, language-server commands, plugins and JVM options
+            "xdg-config/Code",
+            "xdg-config/Code/User/tasks.json",
+            "xdg-config/Code - OSS",
+            "xdg-config/VSCodium",
+            "xdg-config/Cursor",
+            "~/.cursor",
+            "~/.cursor/extensions",
+            "xdg-config/zed",
+            "xdg-config/zed/settings.json",
+            "xdg-data/zed",
+            "xdg-config/helix",
+            "xdg-config/helix/languages.toml",
+            "xdg-config/sublime-text",
+            "xdg-config/sublime-text/Packages/User",
+            "xdg-config/sublime-text-3",
+            "xdg-config/JetBrains",
+            "xdg-config/JetBrains/IntelliJIdea2024.3/idea64.vmoptions",
+            "xdg-config/Google/AndroidStudio2024.2",
+            "xdg-config/lapce-stable",
+            "xdg-data/lapce-stable",
+            # more terminals, file managers and shell start-up files
+            "xdg-config/rio",
+            "xdg-config/contour",
+            "xdg-config/terminator",
+            "xdg-data/nemo/actions",
+            "xdg-data/nemo/scripts",
+            "xdg-data/file-manager/actions",
+            "xdg-config/caja/scripts",
+            "~/.bash_aliases",
+            "~/.oh-my-zsh",
+            "xdg-config/zsh",
+            "xdg-config/starship.toml",
+            "~/.ipython",
+            "~/.ipython/profile_default/startup",
+            "~/.mailcap",
+            "xdg-config/containers",
+            "~/.xfce4",
+            "~/.cinnamon",
         ):
             for mode in (C.MODE_RW, C.MODE_CREATE):
                 r = C.escape_filesystem_reason(fs, mode)
@@ -732,6 +799,9 @@ class DbLayer(unittest.TestCase):
             "xdg-config/kittyx",
             "~/.local/libx",
             "~/.cargox",
+            "xdg-config/Codex",
+            "xdg-config/zedx",
+            "xdg-config/Google/Other",
         ):
             self.assertIsNone(C.escape_filesystem_reason(fs, C.MODE_RW), fs)
         dropped = []
@@ -886,6 +956,13 @@ class DbLayer(unittest.TestCase):
         "~/.tmux.conf",
         "~/.local/lib",
         "~/.cargo",
+        "xdg-config/Code",
+        "xdg-config/VSCodium",
+        "xdg-config/zed",
+        "xdg-config/helix",
+        "xdg-config/sublime-text",
+        "xdg-config/JetBrains",
+        "~/.cinnamon",
     )
     STEAM_ROOTS = ("xdg-data/Steam", "~/.steam", "~/.steam/steam", "~/.steam/root")
     # Flatpak Steam's data directory, where flatnix's Steam keeps its client
@@ -918,6 +995,13 @@ class DbLayer(unittest.TestCase):
                     for r in ("data/Steam", ".local/share/Steam", ".steam/steam", ".steam/root")
                 )
             if fs in self.STEAM_ROOTS or "NativeMessagingHosts" in fs.split("/"):
+                return True
+            # one of the Steam client's own directories
+            if any(
+                fs.startswith(f"{r}/{c}")
+                for r in self.STEAM_ROOTS
+                for c in ("ubuntu12_", "steam.sh", "package", "linux32", "linux64")
+            ):
                 return True
             if "native-messaging-hosts" in fs.split("/"):
                 return True

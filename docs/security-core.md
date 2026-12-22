@@ -65,7 +65,7 @@ numbers.
 | Spawn and shim | 16 | about 4,200 |
 | Seccomp | 3 | about 900 |
 | Builder | 13 | about 10,100 |
-| Curated data | 6 | about 800 |
+| Curated data | 6 | about 900 |
 | Module guards | 7 | about 5,300 |
 | Flathub database | 3 | about 1,100 |
 | **Total** | 79 | about 38,000 |

@@ -212,7 +212,9 @@ the fields of each entry.
     autostart, systemd and D-Bus service directories, `~/.local/bin`,
     shell start-up files, browser native-messaging manifests, Steam's tree,
     the configuration of programs flatnix leaves unsandboxed that they run
-    as code (editors such as `~/.config/nvim`, `~/.vim` and `~/.emacs.d`,
+    as code (editors and IDEs such as `~/.config/nvim`, `~/.vim`,
+    `~/.emacs.d`, `~/.config/Code`, `~/.config/VSCodium`, `~/.config/zed`,
+    `~/.config/helix`, `~/.config/sublime-text` and `~/.config/JetBrains`,
     terminals, multiplexers, file managers' custom actions, window
     managers and hotkey daemons), Python's user site-packages
     (`~/.local/lib`) and `~/.cargo`, or a directory between one of them
@@ -229,6 +231,14 @@ the fields of each entry.
     That app runs what is there with its own grants, and flatnix's Steam
     runs its client from Steam's data directory. A path below such a
     location that holds data, such as Steam's `steamapps` library, stays.
+    Steam's client counts whole or by one of its own directories
+    (`ubuntu12_32`, `ubuntu12_64`, `package`, `bin`, `steam.sh` and
+    similar), wherever Steam's tree is;
+  - write access to the private homes of flatnix's command-line sandboxes
+    (`~/.var/cli`, one whole `~/.var/cli/<name>`, or a path in one that is
+    one of the locations above in that home, such as
+    `~/.var/cli/<name>/.bashrc`): the tool runs what is there with its own
+    grants.
 
   A dropped bus-name wildcard that covers the tray names leaves them in
   place, at most at the wildcard's policy: `org.kde.*=own` becomes
@@ -243,7 +253,23 @@ the fields of each entry.
 
   This is a denylist of known mechanisms, so it cannot be complete. Grants
   of the other names those desktop processes own on the same connection
-  are narrowed at launch instead (4.9).
+  are narrowed at launch instead (4.9). Known writable grants it keeps
+  without a flag, although a host program runs what is written there:
+  - `xdg-config/cosmic`, which about 20 apps built on libcosmic grant
+    because they keep their own settings in it. The COSMIC desktop runs
+    custom keyboard shortcuts stored there. Dropping it would break those
+    apps' settings;
+  - the configuration of a few host tools that run commands from it:
+    `~/.kube` (credential plugins), `~/.aws` (`credential_process`),
+    `xdg-config/espanso`, Wine prefixes in `~/.wine` and `xdg-data/umu`,
+    each granted by a handful of apps that manage it;
+  - code other apps run from their data directories below the locations
+    above, such as Lutris's and Bottles' runners, Heroic's tools, Steam's
+    `compatibilitytools.d` and mpv's scripts;
+  - Snap's per-app homes (`~/snap/<name>`), and any of these locations
+    spelled as an absolute path in the home directory
+    (`/home/<user>/.bashrc`). No app in the database uses either
+    spelling for a location the list covers.
 - **Why.** Each of these grants lets the app run code on the host, outside
   any sandbox, or in another app's sandbox with that app's grants. A package can claim a Flathub identity by naming its
   program after the entry's command (4.4), so whatever the database grants
@@ -255,7 +281,8 @@ the fields of each entry.
   Flatpak management tools lose `~/.var/app`, so they cannot back up or
   restore Flatpak apps' data; Steam tools such as Protontricks and
   ProtonUp-Qt cannot install compatibility tools into Steam's data
-  directory; theming tools cannot write to Flatpak browsers' profiles.
+  directory; theming tools cannot write to Flatpak browsers' profiles; a desktop
+  settings backup tool cannot restore `~/.cinnamon` or `~/.xfce4`.
   A dropped grant is dropped whole: read access to the same path goes
   too. An app that granted its
   tray with `org.kde.*` keeps it only when the tray item comes from the

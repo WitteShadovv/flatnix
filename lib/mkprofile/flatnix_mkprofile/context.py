@@ -1175,11 +1175,14 @@ for _g in _HOST_EXEC_DATA["locations"]:
 
 # Grants that reach a location the host runs code from wherever they are:
 # native-messaging manifests (also under another app's ~/.var/app/<id>),
-# and the Steam client's own tree (steam.sh and the client), not its
-# libraries.
+# and the Steam client's own tree (steam.sh and the client), whole or one
+# of the client's own directories in it, not its libraries (steamapps,
+# userdata, compatibilitytools.d).
 _PERSIST_ANYWHERE_RE = re.compile(
     r"^(.*/)?(NativeMessagingHosts|native-messaging-hosts)(/|$)"
-    r"|^((xdg-data|~/\.local/share)/Steam|~/\.steam(/(steam|root|debian-installation))?)\Z"
+    r"|^((xdg-data|~/\.local/share)/Steam|~/\.steam(/(steam|root|debian-installation))?)"
+    r"(/(ubuntu12_32|ubuntu12_64|linux32|linux64|bin|bin32|bin64|package|steam\.sh"
+    r"|steamrt64|steamui|clientui)(/.*)?)?\Z"
 )
 
 
@@ -1281,8 +1284,8 @@ def escape_filesystem_reason(fs, mode):
             return "writable location whose contents the host runs or loads"
         app = other_app_data(fs)
         if app is not None:
-            app_id, inner = app
-            where = "every app's data directory" if app_id is None else f"~/.var/app/{app_id}"
+            where, inner = app
+            where = where or "every app's data directory"
             if inner is None or inner in BROAD_FILESYSTEMS:
                 return (
                     f"another app's data directory ({where}): code and configuration"
@@ -1297,30 +1300,33 @@ def escape_filesystem_reason(fs, mode):
 
 
 def other_app_data(fs):
-    """For a grant in ~/.var/app, where every app keeps its data directory
-    (`~/.var/app/<id>`): (app ID, the path as that app's home names it).
-    The app ID is None for ~/.var or ~/.var/app itself, the path None for
-    the whole directory of one app. Flatpak's layout: `config/` is the
-    app's xdg-config, `data/` its xdg-data, anything else is persisted
-    from its home (`--persist`, e.g. `.local/share/Steam`). None if `fs` is
-    not in ~/.var."""
+    """For a grant in ~/.var, where every app keeps its data directory
+    (`~/.var/app/<id>`) and every cli sandbox its private home
+    (`~/.var/cli/<name>`): (that directory, the path as that app's home
+    names it). The directory is None for ~/.var, ~/.var/app or ~/.var/cli
+    itself, the path None for the whole directory of one app. Flatpak's
+    layout: `config/` is the app's xdg-config, `data/` its xdg-data,
+    anything else is persisted from its home (`--persist`, e.g.
+    `.local/share/Steam`); a cli home is the tool's $HOME as it is. None if
+    `fs` is not in ~/.var/app or ~/.var/cli."""
     hr = _home_relative(fs)
     if hr is None or hr[0] != "home":
         return None
     parts = [p for p in hr[1].split("/") if p not in ("", ".")]
     if not parts or parts[0] != ".var":
         return None
-    if len(parts) == 1 or (parts[1] == "app" and len(parts) == 2):
+    if len(parts) == 1 or (parts[1] in ("app", "cli") and len(parts) == 2):
         return None, None
-    if parts[1] != "app":
+    if parts[1] not in ("app", "cli"):
         return None
-    app_id, rest = parts[2], parts[3:]
+    where, rest = f"~/.var/{parts[1]}/{parts[2]}", parts[3:]
     if not rest:
-        return app_id, None
-    head = {"config": "xdg-config", "data": "xdg-data"}.get(rest[0])
-    if head is not None:
-        return app_id, "/".join([head] + rest[1:])
-    return app_id, "~/" + "/".join(rest)
+        return where, None
+    if parts[1] == "app":
+        head = {"config": "xdg-config", "data": "xdg-data"}.get(rest[0])
+        if head is not None:
+            return where, "/".join([head] + rest[1:])
+    return where, "~/" + "/".join(rest)
 
 
 def strip_escape_grants(ctx, dropped):

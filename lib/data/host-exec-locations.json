@@ -22,7 +22,9 @@
         ".pam_environment",
         ".bashrc.d",
         ".kshrc",
-        ".mkshrc"
+        ".mkshrc",
+        ".bash_aliases",
+        ".oh-my-zsh"
       ]
     },
     {
@@ -43,7 +45,7 @@
     {
       "base": "home",
       "why": "window manager and hotkey daemon configuration with exec lines",
-      "paths": [".i3", ".xmonad", ".xbindkeysrc"]
+      "paths": [".i3", ".xmonad", ".xbindkeysrc", ".xfce4", ".cinnamon"]
     },
     {
       "base": "home",
@@ -60,18 +62,18 @@
         ".spacemacs",
         ".vscode",
         ".vscode-oss",
-        ".wezterm.lua"
+        ".cursor"
       ]
     },
     {
       "base": "home",
-      "why": "terminal multiplexer and debugger start-up files that run commands",
-      "paths": [".tmux.conf", ".screenrc", ".gdbinit"]
+      "why": "terminal emulator, multiplexer and debugger start-up files that name the shell or run commands (flatnix leaves terminals unsandboxed)",
+      "paths": [".wezterm.lua", ".tmux.conf", ".screenrc", ".gdbinit"]
     },
     {
       "base": "home",
-      "why": "interpreter and toolchain locations loaded or run by host programs: Python's user site-packages (.pth files run at every start), cargo's bin directory and configuration, npm's script-shell and prefix",
-      "paths": [".local/lib", ".cargo", ".npmrc"]
+      "why": "interpreter and toolchain locations loaded or run by host programs: Python's user site-packages (.pth files run at every start), IPython's start-up scripts, cargo's bin directory and configuration, npm's script-shell and prefix, mailcap's viewer commands",
+      "paths": [".local/lib", ".cargo", ".npmrc", ".ipython", ".mailcap"]
     },
     {
       "base": "xdg-config",
@@ -148,23 +150,51 @@
     },
     {
       "base": "xdg-config",
-      "why": "editor configuration and plugins, which the editor runs as code: flatnix leaves editors and IDEs unsandboxed (lib/data/excludes.json) and never wraps terminal editors",
-      "paths": ["nvim", "vim", "emacs", "doom", "kak", "micro"]
+      "why": "editor and IDE configuration and plugins, which the editor runs as code (tasks, language-server commands, plugins, JVM options): flatnix leaves editors and IDEs unsandboxed (lib/data/excludes.json) and never wraps terminal editors",
+      "paths": [
+        "nvim",
+        "vim",
+        "emacs",
+        "doom",
+        "kak",
+        "micro",
+        "helix",
+        "zed",
+        "Code",
+        "Code - OSS",
+        "VSCodium",
+        "Cursor",
+        "sublime-text",
+        "sublime-text-3",
+        "JetBrains",
+        "Google/AndroidStudio*",
+        "lapce-*"
+      ]
     },
     {
       "base": "xdg-config",
       "why": "terminal emulator and multiplexer configuration that names the shell or runs commands (flatnix leaves terminals unsandboxed)",
-      "paths": ["kitty", "alacritty", "foot", "wezterm", "ghostty", "tmux"]
+      "paths": [
+        "kitty",
+        "alacritty",
+        "foot",
+        "wezterm",
+        "ghostty",
+        "tmux",
+        "rio",
+        "contour",
+        "terminator"
+      ]
     },
     {
       "base": "xdg-config",
       "why": "file manager custom actions and shell commands (flatnix leaves file managers unsandboxed)",
-      "paths": ["Thunar", "ranger", "lf", "nnn", "yazi", "mc"]
+      "paths": ["Thunar", "ranger", "lf", "nnn", "yazi", "mc", "caja/scripts"]
     },
     {
       "base": "xdg-config",
-      "why": "shells' and shell tools' start-up configuration",
-      "paths": ["nushell", "xonsh", "powershell", "direnv"]
+      "why": "shells' and shell tools' start-up configuration (zsh's ZDOTDIR included), and the container engine's OCI hooks",
+      "paths": ["nushell", "xonsh", "powershell", "direnv", "zsh", "starship.toml", "containers"]
     },
     {
       "base": "xdg-data",
@@ -188,7 +218,10 @@
         "kwin",
         "nautilus/scripts",
         "cinnamon",
-        "nautilus-python"
+        "nautilus-python",
+        "nemo/actions",
+        "nemo/scripts",
+        "file-manager/actions"
       ]
     },
     {
@@ -198,8 +231,8 @@
     },
     {
       "base": "xdg-data",
-      "why": "terminal profiles that name the command to run, IDE plugins",
-      "paths": ["konsole", "JetBrains"]
+      "why": "terminal profiles that name the command to run, IDE and editor plugins and extensions",
+      "paths": ["konsole", "JetBrains", "zed", "lapce-*"]
     }
   ]
 }
