@@ -522,7 +522,7 @@ do not decide on their own:
   `exclude`. Many common bars, shells, launchers and notification daemons
   are built-in excludes already.
 - `desktopComponents = "unsandboxed"` leaves every detected component
-  unwrapped, as before 0.2. Two interface names in a binary are easy to
+  unwrapped, as before 0.3. Two interface names in a binary are easy to
   forge, so any package can then escape the sandbox; the modules warn
   while it is set, and the report lists them in
   `CHECK: Unsandboxed: desktop components`.

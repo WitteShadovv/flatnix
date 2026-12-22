@@ -1422,7 +1422,7 @@ in
         type = types.enum [
           "sandboxed"
           "unsandboxed"
-          # deprecated name of "sandboxed" (since: unreleased, 0.2); it
+          # deprecated name of "sandboxed" (since: unreleased, 0.3); it
           # works and warns (modules/nixos.nix, modules/home-manager.nix)
           # for the deprecation window of CONTRIBUTING.md
           "report-only"
@@ -1461,7 +1461,7 @@ in
           declares these signals itself, so with `unsandboxed` any package
           could use them to escape the sandbox; with `sandboxed` they only
           put it on the report's list (docs/security-tradeoffs.md 5.1).
-          Before 0.2 the default was `unsandboxed`, and `sandboxed` was
+          Before 0.3 the default was `unsandboxed`, and `sandboxed` was
           called `report-only`; that name still works, with a warning.
         '';
       }

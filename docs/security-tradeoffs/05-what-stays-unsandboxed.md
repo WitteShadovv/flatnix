@@ -29,7 +29,7 @@ the fields of each entry.
   excludes (5.4) is sandboxed and may not work until you exclude it. A
   component with only one protocol kind, or with protocols loaded at run
   time, is not detected at all and is sandboxed either way.
-- **Default.** `desktopComponents = "sandboxed"` (before 0.2 the default
+- **Default.** `desktopComponents = "sandboxed"` (before 0.3 the default
   was `"unsandboxed"`, and `"sandboxed"` was called `"report-only"`, a
   name that still works with a warning). Every detected component is sandboxed, and the report
   lists it with its evidence and the `exclude` entry that exempts it in

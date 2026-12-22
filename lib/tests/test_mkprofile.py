@@ -2700,6 +2700,26 @@ class EnvAndPaths(unittest.TestCase):
         self.assertIn("is SANDBOXED (extraPackagesToWrap)", txt)
         self.assertNotIn("exclude = [", txt)
 
+    def test_component_mode(self):
+        """desktopComponents: "sandboxed" when the spec does not say (the
+        default), "report-only" is its deprecated name and warns, anything
+        else is refused."""
+        import contextlib
+        import io
+
+        from flatnix_mkprofile.wrap import BuildError, component_mode
+
+        self.assertEqual(component_mode({}), "sandboxed")
+        self.assertEqual(component_mode({"desktopComponents": None}), "sandboxed")
+        self.assertEqual(component_mode({"desktopComponents": "sandboxed"}), "sandboxed")
+        self.assertEqual(component_mode({"desktopComponents": "unsandboxed"}), "unsandboxed")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(component_mode({"desktopComponents": "report-only"}), "sandboxed")
+        self.assertIn('desktopComponents = "report-only" is deprecated', err.getvalue())
+        with self.assertRaises(BuildError):
+            component_mode({"desktopComponents": "sometimes"})
+
     def test_exempt_name(self):
         from flatnix_mkprofile.cli import exempt_name
 

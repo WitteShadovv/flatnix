@@ -592,6 +592,24 @@ def store_name(root):
     return base.split("-", 1)[1] if "-" in base else base
 
 
+def component_mode(spec):
+    """The spec's `desktopComponents` (architecture.md 5.1.1): "sandboxed"
+    (the default) sandboxes and reports desktop components, "unsandboxed"
+    leaves them unwrapped. "report-only" is the deprecated name of
+    "sandboxed" (before 0.3); the modules pass the new name, so only
+    library callers still give it, and they get a warning."""
+    mode = spec.get("desktopComponents") or "sandboxed"
+    if mode == "report-only":
+        log(
+            'warning: desktopComponents = "report-only" is deprecated: it is now'
+            ' called "sandboxed", the default; the old name works until a later release'
+        )
+        mode = "sandboxed"
+    if mode not in ("unsandboxed", "sandboxed"):
+        raise BuildError(f"desktopComponents: unknown mode {mode!r}")
+    return mode
+
+
 def parse_drv_name(name):
     """builtins.parseDrvName."""
     for i, c in enumerate(name):
@@ -1099,12 +1117,7 @@ class Plan:
         # desktop components (architecture.md 5.1.1)
         # "sandboxed" (the default) sandboxes them and reports them;
         # "unsandboxed" leaves them unwrapped
-        self.component_mode = spec.get("desktopComponents") or "sandboxed"
-        if self.component_mode == "report-only":
-            # the deprecated name of "sandboxed" (before 0.2)
-            self.component_mode = "sandboxed"
-        if self.component_mode not in ("unsandboxed", "sandboxed"):
-            raise BuildError(f"desktopComponents: unknown mode {self.component_mode!r}")
+        self.component_mode = component_mode(spec)
         self.scanner = scanner or comp_mod.ExecScanner()
         self.components = {}  # owner -> [evidence]
         # `apps.<pname>` entries of other packages, for the targets of a

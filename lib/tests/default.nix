@@ -1673,7 +1673,7 @@ let
   };
 
   w = p: fl.wrapPackage { package = p; };
-  # desktop components left unsandboxed (the default before 0.2)
+  # desktop components left unsandboxed (the default before 0.3)
   wcu = fl.mkWrapFn { desktopComponents = "unsandboxed"; };
   # a launcher package the configuration wrote (security.flatnix.userLaunchers)
   wu =
@@ -5093,7 +5093,7 @@ let
             package = p;
             desktopComponents = "sandboxed";
           };
-        # the deprecated name of "sandboxed" (before 0.2)
+        # the deprecated name of "sandboxed" (before 0.3)
         old =
           p:
           fl.resolveAppId {
