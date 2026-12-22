@@ -1499,7 +1499,7 @@ in
         type = types.enum [
           "sandboxed"
           "unsandboxed"
-          # deprecated name of "sandboxed" (since: unreleased, 0.3); it
+          # deprecated name of "sandboxed" (since: 0.3.0); it
           # works and warns (modules/nixos.nix, modules/home-manager.nix)
           # for the deprecation window of CONTRIBUTING.md
           "report-only"
