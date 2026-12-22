@@ -220,6 +220,40 @@ fn override_dir_masked_below_parent_binds() {
     );
 }
 
+/// The directories between such a bind and the mask are bound over
+/// themselves (at the destination), so that none can be renamed to plant a
+/// fresh override directory on the host.
+#[test]
+fn override_dir_parents_pinned_below_parent_binds() {
+    let d = tmp("pin");
+    let d = d.0.as_str();
+    let h = host(d);
+    let home = format!("{}/home", d);
+    let share = format!("{}/.local/share", home);
+    symlink(&share, format!("{}/share-link", d)).unwrap();
+    std::fs::create_dir_all(format!("{}/Documents", home)).unwrap();
+    let pair = |s: String, t: &str| (s, t.to_string());
+    assert_eq!(
+        overrides_pins_below(&h, &home, "/srv/h/"),
+        vec![
+            pair(format!("{}/.local", home), "/srv/h/.local"),
+            pair(share.clone(), "/srv/h/.local/share"),
+            pair(format!("{}/flatnix", share), "/srv/h/.local/share/flatnix"),
+        ]
+    );
+    assert_eq!(
+        overrides_pins_below(&h, &format!("{}/share-link", d), "/s"),
+        vec![pair(format!("{}/flatnix", share), "/s/flatnix")]
+    );
+    // the bind is the directory's parent: nothing between them
+    assert_eq!(overrides_pins_below(&h, &format!("{}/flatnix", share), "/x"), vec![]);
+    assert_eq!(overrides_pins_below(&h, &format!("{}/Documents", home), "/x"), vec![]);
+    assert_eq!(
+        overrides_pins_below(&h, &format!("{}/flatnix/overrides", share), "/x"),
+        vec![]
+    );
+}
+
 /// The persist-path walk: creates each level below the directory, never
 /// leaves it through `..` or a symbolic link, and never follows one.
 #[test]

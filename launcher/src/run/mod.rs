@@ -841,6 +841,32 @@ fn overrides_mask_below(h: &Host, src: &str, dest: &str) -> Option<String> {
     }
 }
 
+/// [+] The binds that pin the directories between a writable bind of a
+/// parent of the runtime override directory (`src` at `dest`) and the
+/// directory itself, each over itself, as Exports::add_path_hidden pins
+/// them below a grant: else the app could rename one of them and create a
+/// fresh override directory on the host. (source, destination) pairs,
+/// outermost first.
+fn overrides_pins_below(h: &Host, src: &str, dest: &str) -> Vec<(String, String)> {
+    let (Some(ov), Some(src_real)) = (user_overrides_real(h), util::realpath(src)) else {
+        return Vec::new();
+    };
+    let base = src_real.trim_end_matches('/');
+    if ov == src_real || !util::has_path_prefix(&ov, &src_real) {
+        return Vec::new();
+    }
+    let rest: Vec<&str> = ov[base.len()..].split('/').filter(|c| !c.is_empty()).collect();
+    (1..rest.len())
+        .map(|n| {
+            let r = rest[..n].join("/");
+            (
+                format!("{}/{}", base, r),
+                format!("{}/{}", dest.trim_end_matches('/'), r),
+            )
+        })
+        .collect()
+}
+
 /// What cli mode computed before the sandbox is assembled.
 struct CliState {
     project: cli::Project,
@@ -2664,6 +2690,11 @@ fn prepare_full(
             bw.add(&[opt, &src, &dest]);
         }
         if let Some(mask) = overrides_mask_below(&h, &src, &dest) {
+            if b.mode != "ro" {
+                for (s, d) in overrides_pins_below(&h, &src, &dest) {
+                    bw.add(&["--bind", &s, &d]);
+                }
+            }
             bw.add(&["--tmpfs", &mask]);
         }
     }
@@ -4324,6 +4355,23 @@ fn add_font_args(bw: &mut Bwrap, h: &Host) {
 /// `realpath` of the longest existing ancestor of `path`, with the
 /// remaining components appended (and `.`/`..` folded lexically). For a path
 /// that exists this is its `realpath`.
+/// [+] Whether a sandbox with these exports could create the missing
+/// `path` on the host: its nearest existing parent is writable inside, at
+/// its own path or below a writable /run/host/root.
+fn can_create_on_host(ex: &Exports, path: &str) -> bool {
+    if ex.host_root == FsMode::ReadWrite as i32 {
+        return true;
+    }
+    let mut p = util::canonicalize_filename(path);
+    while !util::exists(&p) {
+        match p.rfind('/') {
+            Some(0) | None => return false,
+            Some(i) => p.truncate(i),
+        }
+    }
+    ex.path_get_mode(&p) == FsMode::ReadWrite
+}
+
 fn realpath_existing_prefix(path: &str) -> String {
     if let Some(r) = util::realpath(path) {
         return r;
@@ -4528,11 +4576,11 @@ fn export_context(
     } else {
         (&apps_dir, &cli_dir)
     };
-    if let Err(e) = ex.add_path_tmpfs(always) {
+    if let Err(e) = ex.add_path_hidden(always) {
         log(FsMode::None, always, &e);
     }
     if ex.path_is_visible(if_visible) {
-        if let Err(e) = ex.add_path_tmpfs(if_visible) {
+        if let Err(e) = ex.add_path_hidden(if_visible) {
             log(FsMode::None, if_visible, &e);
         }
     }
@@ -4555,7 +4603,18 @@ fn export_context(
     }
     // include_default_dirs
     let user_flatpak = std::env::var("FLATPAK_USER_DIR").unwrap_or_else(|_| format!("{}/flatpak", h.data_home));
-    if let Err(e) = ex.add_path_tmpfs(&user_flatpak) {
+    // [+] Created when the sandbox could create it: host services read
+    // it (the permission store's database, Flatpak's override files), and
+    // a missing directory gets no mask, so the app could create it with
+    // its own content (as the runtime override directory above).
+    if do_create
+        && !util::exists(&user_flatpak)
+        && can_create_on_host(ex, &user_flatpak)
+        && util::mkdir_p(&user_flatpak, 0o755).is_err()
+    {
+        crate::debug(&format!("Unable to create directory {}", user_flatpak));
+    }
+    if let Err(e) = ex.add_path_hidden(&user_flatpak) {
         log(FsMode::None, &user_flatpak, &e);
     }
     // [+] Hide the runtime override dir as Flatpak hides its own user dir,
@@ -4566,9 +4625,11 @@ fn export_context(
     // Only when an export makes it visible: a tmpfs on a hidden path would
     // add the path to an otherwise empty (tmpfs) $HOME.
     if ex.path_is_visible(&user_overrides) {
-        if let Err(e) = ex.add_path_tmpfs(&user_overrides) {
+        if let Err(e) = ex.add_path_hidden(&user_overrides) {
             log(FsMode::None, &user_overrides, &e);
         }
+    } else {
+        ex.hide_below_host_root(&user_overrides);
     }
     if let Err(e) = ex.add_path_dir(&h.home) {
         crate::warn(&format!(

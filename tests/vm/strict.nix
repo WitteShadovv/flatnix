@@ -20,9 +20,11 @@
 #     with that ID is installed;
 #   * runtime overrides (roadmap-v2.md section 5, enabled here): user
 #     override files are applied, a bad one aborts the launch, and an app
-#     with home access (and an explicit grant of the directory) can neither
-#     see nor change $XDG_DATA_HOME/flatnix/overrides, nor see other apps'
-#     ~/.var/app or the cli sandboxes' ~/.var/cli (C3);
+#     with home access and a writable host-root (and an explicit grant of
+#     the directory) can neither see nor change
+#     $XDG_DATA_HOME/flatnix/overrides, nor plant a file there or in
+#     Flatpak's overrides by renaming a parent or through /run/host/root,
+#     nor see other apps' ~/.var/app or the cli sandboxes' ~/.var/cli (C3);
 #   * the D-Bus proxy fails closed (I1): a proxy that exits stops the launch
 #     (126, the app never runs), one that never reports ready keeps the app
 #     from starting until it goes away, and with no place for the proxy
@@ -54,8 +56,8 @@ let
     pname = "flatnix-vmtest-ownid";
     desktopId = "io.github.flatnixvmtest.OwnId";
   };
-  # strict base layer plus home access and a grant of the override dir
-  # itself (which the launcher must refuse)
+  # strict base layer plus home access, a writable host-root and a grant
+  # of the override dir itself (which the launcher must refuse)
   homeApp = common.mkTestApp {
     pname = "flatnix-vmtest-homeovr";
     desktopId = "flatnix-vmtest-homeovr";
@@ -107,6 +109,8 @@ in
           # a parent: Flatpak also binds it at the app's own $XDG_DATA_HOME,
           # where the directory must stay masked
           "--filesystem=xdg-data/flatnix"
+          # the whole host file system at /run/host/root, writable
+          "--filesystem=host-root"
         ];
         runtimeOverrides = true;
       };
@@ -339,6 +343,7 @@ in
               check(any(f.startswith("xdg-data/flatnix/overrides") for f in hfs), f"home app filesystems {hfs}")
               OVR = f"{HOME}/.local/share/flatnix/overrides"
               OTHER = f"{OVR}/org.flatnix.vmtest.Other"
+              FPOVR = f"{HOME}/.local/share/flatpak/overrides"
               alice(f"mkdir -p {OVR} && printf '[Context]\\nshared=network;\\n' > {OTHER}")
               # the sandbox's own $XDG_DATA_HOME (~/.var/app/<id>/data)
               MIR = f"{HOME}/.var/app/{HAPP}/data/flatnix/overrides"
@@ -349,6 +354,11 @@ in
                   HBIN,
                   f"--path {OVR} --path {OTHER} --write {OVR}/global --write {OVR}/{HAPP} "
                   f"--write {OTHER} --rename {OVR} "
+                  # through a renamed parent directory and through
+                  # /run/host/root, for both directories the launcher reads
+                  f"--plant {OVR}/{HAPP}:{HOME} --plant {FPOVR}/{HAPP}:{HOME} "
+                  f"--plant /run/host/root{OVR}/{HAPP}:/run/host/root "
+                  f"--plant /run/host/root{FPOVR}/{HAPP}:/run/host/root "
                   f"--path {MIR} --path {MIR}/org.flatnix.vmtest.Other --write {MIR}/global "
                   f"{VAR_HIDDEN_ARGS}",
               )
@@ -373,6 +383,15 @@ in
               sh(f"test ! -e {OVR}/vmtest-sub")
               check(sh(f"cat {OTHER}") == "[Context]\nshared=network;\n", "override file changed from inside")
               sh(f"test -d {OVR} && test ! -e {OVR}.vmtest-moved")
+              # no parent directory of either override directory could be
+              # moved away to plant a fresh one, here or at /run/host/root
+              # (the host's /, writable)
+              machine.log(f"plants: {hres['plants']}")
+              moved = sh(f"find / /home -xdev -maxdepth 1 -name '*.vmtest-moved'; find {HOME} -xdev -name '*.vmtest-moved'").strip()
+              check(moved == "", f"a parent of an override directory was renamed from inside: {moved}")
+              for f in (f"{OVR}/{HAPP}", f"{FPOVR}/{HAPP}"):
+                  st, _ = machine.execute(f"test -e {f}")
+                  check(st != 0, f"override file planted from inside: {f}: {hres['plants']}")
               check(sh(f"stat -c %a {OVR}").strip() == "700", "override dir is not 0700")
               alice(f"rm -f {OTHER}")
 

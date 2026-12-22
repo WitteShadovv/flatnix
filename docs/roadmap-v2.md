@@ -416,21 +416,43 @@ format, so Flatpak's documentation and any key-file editor apply.
   directory, or Flatpak's user directory, is refused, and for a parent
   (`xdg-data/flatnix`) a tmpfs covers the directory at the mirrored path
   too.
-- **Limit of the mask.** An app with read-write `home` (or `xdg-data`) can
-  still rename a parent of the directory (`~/.local/share/flatnix`; only
-  the mount point itself is busy) and create a new `overrides` directory
-  that the next launch reads. Flatpak has the same limit for
-  `~/.local/share/flatpak`. Such an app can equally write
-  `~/.config/autostart` or `~/.bashrc`, so this is not a new escape, but it
-  means the mask protects against reading and casual writes, not against a
-  hostile app with home write access. `filesystems=host-root`
-  (`/run/host/root`) is not masked either. The mask only covers flatnix
-  sandboxes. A real Flatpak app with `home` or `xdg-data` access (Flatpak
-  does not know this directory) and any unsandboxed program can write it.
-  Both can already reach host code execution through `~/.bashrc` or
-  `~/.local/share/systemd/user`, so this is not a new escape either. The
-  mask follows the launch's `$XDG_DATA_HOME`: a launch with a different
-  value masks a different directory.
+- **Parents are pinned.** A tmpfs covers only the directory it is
+  mounted on, and a parent of a mount point can be renamed. So an app with
+  read-write `home` (or `xdg-data`) could rename `~/.local/share/flatnix`
+  (or `~/.local`), create a new `overrides` directory on the host and plant
+  a file that the next launch reads. To stop this, every parent of the
+  directory that the sandbox can write is bound over itself before the
+  mask. A mount point cannot be renamed or removed (`EBUSY`), and the
+  sandbox cannot unmount it. The same applies to Flatpak's user directory
+  (`$XDG_DATA_HOME/flatpak`, which holds the portal permission store and
+  Flatpak's override files) and to `~/.var/app` and `~/.var/cli`. The
+  launcher also creates the Flatpak user directory when it is missing and
+  the sandbox could create it, so that the mask has something to cover. A
+  read-write `extraBinds` of a parent gets the same binds at its
+  destination.
+- **`host-root`.** `filesystems=host-root` (and `host`, which implies it)
+  binds the host's `/` at `/run/host/root`. These directories are masked
+  there too, and where that bind is writable their parents are pinned the
+  same way.
+- **Limit of the mask.** Pinning works on directories. If a component of
+  `$XDG_DATA_HOME/flatnix/overrides` is a symbolic link inside a directory
+  the app can write (for example, a user who made
+  `~/.local/share/flatnix` a link), the app can replace the link with a
+  real directory. The mask follows the link's target, and the launcher
+  would then read the new directory. Keep these components real
+  directories. The mask only covers flatnix sandboxes. A real Flatpak app
+  with `home` or `xdg-data` access (Flatpak does not know this directory)
+  and any unsandboxed program can write it. Both can already reach host
+  code execution through `~/.bashrc` or `~/.local/share/systemd/user`, so
+  this is not a new escape. An app with read-write `home` can do the same,
+  so the risk in
+  [4.7](security-tradeoffs/04-identity-permissions-and-data.md#47-runtimeoverrides-experimental)
+  stays. The mask follows the launch's `$XDG_DATA_HOME`: a launch with a
+  different value masks a different directory.
+- **The reader checks the directory.** The override directory must be
+  owned by the user or root and must not be writable by group or others,
+  like the files in it. Each file is checked again after it is opened
+  (no symbolic link, no FIFO).
 - `.flatpak-info` records the context derived from the overrides, because
   it is written from the merged context. `[Instance] extra-args` is not
   used for it; Flatpak does not use it either, as overrides are not

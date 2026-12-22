@@ -252,10 +252,13 @@ Flatpak with that ID exists in `~/.local/share/flatpak/app`.
 With `runtimeOverrides = true` (roadmap-v2.md section 5): a user `<appId>`
 override granting the network and a user `global` override with `!ipc` both
 apply, a group-writable override file aborts the launch, and an app with
-`filesystems=home` plus an explicit `xdg-data/flatnix/overrides:create`
-grant (refused with a warning) sees `$XDG_DATA_HOME/flatnix/overrides`
-empty, cannot rename it, and its writes there never reach the host; the
-directory is 0700. That app also sees only its own `~/.var/app` entry and an
+`filesystems=home` and a writable `host-root` plus an explicit
+`xdg-data/flatnix/overrides:create` grant (refused with a warning) sees
+`$XDG_DATA_HOME/flatnix/overrides` empty, cannot rename it, and its writes
+there never reach the host; the directory is 0700. It cannot plant a file
+in this directory or in `~/.local/share/flatpak/overrides` by renaming a
+parent directory (each is pinned by a bind over itself) or by writing
+through `/run/host/root`. That app also sees only its own `~/.var/app` entry and an
 empty `~/.var/cli` (C3).
 
 The D-Bus proxy fails closed (I1): with `tools.xdgDbusProxy` replaced by a
