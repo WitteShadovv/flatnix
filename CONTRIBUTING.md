@@ -127,6 +127,7 @@ Before pushing a change that cuts across components, run
 | `portal-interfaces` | the launcher's fixed portal allow-list has every portal interface of nixpkgs' xdg-desktop-portal but DynamicLauncher |
 | `seccomp-filters`, `seccomp-behaviour` | the 48 filters (16 Flatpak variants, plus 16 with the flatnix-only `userns` flag and 16 with `nsnomount`), each exercised under `bwrap`; on x86_64 the multiarch ones also through the i386 ABI |
 | `seccomp-golden` | the 16 Flatpak variants keep their recorded sha256, per libseccomp version (`seccomp/tests/golden-x86_64.json`, whose `_provenance` says which entries were compared with Flatpak's BPF; x86_64 only) |
+| `seccomp-flatpak-parity` | the 16 Flatpak variants are byte-identical to what nixpkgs' `flatpak run` hands to `bwrap`, with the same libseccomp (x86_64 and aarch64; [seccomp/README.md](seccomp/README.md#comparison-with-flatpak)) |
 | `seccomp-sanitizers` | the generator under ASan and UBSan, for every filter and its error paths (weekly, `.github/workflows/fuzz.yml`) |
 | `flathub-db`, `db-units`, `db-consistency` | the Flathub database package; the parser unit tests; cross-file consistency (alias and index targets exist) |
 | `profile-schema` | the example profiles validate against `launcher/profile.schema.json` |

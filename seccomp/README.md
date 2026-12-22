@@ -9,10 +9,11 @@ The port is pinned to upstream commit
 `src/flatpak-syscalls-private.h` is copied verbatim from that commit.
 Licence: see [Licence and attribution](#licence-and-attribution).
 
-The generated BPF is byte-identical to what `flatpak run` 1.18.6 gives
-`bwrap` for all 16 combinations of `--allow` and `--disallow` of `devel`,
-`multiarch`, `bluetooth` and `canbus` (x86_64, libseccomp 2.6.1).
-`tests/compare-with-flatpak.sh` checks this.
+The generated BPF is byte-identical to what `flatpak run` gives `bwrap`
+for all 16 combinations of `--allow` and `--disallow` of `devel`,
+`multiarch`, `bluetooth` and `canbus`, when both use the same libseccomp.
+CI checks this on every run against the flatpak in nixpkgs, on x86_64 and
+aarch64: see [Comparison with Flatpak](#comparison-with-flatpak).
 
 ## Layout
 
@@ -26,6 +27,7 @@ The generated BPF is byte-identical to what `flatpak run` 1.18.6 gives
 | `tests/run.sh` | behavioural tests under `bwrap` for all 48 filters, alone and with `stacked/no-io-uring.bpf` |
 | `tests/probe.py` | syscall probes used by `run.sh` |
 | `tests/compare-with-flatpak.sh` | byte-for-byte comparison with real `flatpak run` (all 16 combinations) |
+| `tests/flatpak-parity.nix` | `checks.<system>.seccomp-flatpak-parity` (x86_64 and aarch64): runs `compare-with-flatpak.sh` against nixpkgs' flatpak in the build sandbox |
 | `tests/golden.nix`, `tests/golden-x86_64.json` | `checks.x86_64-linux.seccomp-golden`: the sha256 of the 16 Flatpak filters per libseccomp version, so a byte that changes fails CI |
 | `tests/probe32.c`, `tests/probe32.nix` | a static i386 probe (`int $0x80`) that `run.sh` runs under every `*multiarch*.bpf` in `seccomp-behaviour` |
 | `tests/cli-and-nix.sh` | generator CLI edge cases, `pathFor` validation, an optional cross-generation check |
@@ -283,8 +285,10 @@ the context feature of the same name (metadata `features=`, overrides, or
   files allow netfilter configuration in a network namespace of the app's
   own; their io_uring rules stay.
 - The output depends on the libseccomp version, as Flatpak's does. Byte
-  equality was observed with nixpkgs' libseccomp and Flatpak 1.18.6; other
-  version pairs could differ.
+  equality holds for a flatpak and a generator built with the same
+  libseccomp, which is what `seccomp-flatpak-parity` compares. A
+  distribution's Flatpak linked against another libseccomp version can
+  produce other bytes for the same rules.
 - Only the host platform's arch is pre-generated. An i386-only app on
   x86_64 needs `flatnix-seccomp-gen --arch i386`, and probably
   `--personality-linux32`; `filters.nix` does not build that variant.
@@ -307,11 +311,52 @@ the context feature of the same name (metadata `features=`, overrides, or
   where `syslog`, `acct`, `socket(AF_CAN)` or `socket(AF_KEY)` already fail
   without seccomp, those probes are reported as inconclusive.
 
+## Comparison with Flatpak
+
+`checks.<system>.seccomp-flatpak-parity` (`tests/flatpak-parity.nix`)
+compares the 16 Flatpak filters that flatnix builds with the BPF that
+Flatpak itself produces. It is defined for x86_64 and aarch64 and runs in
+CI on both arches, against both nixpkgs branches that CI tests, as part of
+the jobs that build every check. It needs no network, no VM and no real
+`bwrap`, and takes well under a minute.
+
+What it compares:
+
+- Flatpak's side is the `flatpak` package of the same nixpkgs, built from
+  Flatpak's release tarball, not from the port. Evaluation fails unless
+  that flatpak and `flatnix-seccomp-gen` are built against the same
+  libseccomp derivation.
+- flatnix's side is the filters directory that the wrappers use
+  (`seccomp-filters`), generated for the build machine's arch.
+- All 16 combinations of `devel`, `multiarch`, `bluetooth` and `canbus`.
+  Each run passes every flag as `--allow=X` or `--disallow=X`, so nothing
+  in the app's metadata changes the result. The files must be equal byte
+  for byte.
+- Not compared: the flatnix-only `userns` and `nsnomount` variants and the
+  stacked io_uring filter, which Flatpak has no equivalent of; i386 and
+  32-bit ARM filters, which `filters.nix` does not pre-generate; and
+  arches other than the one the check runs on.
+
+How: the build creates a throwaway user installation with a synthetic
+runtime and app (no files and no `ldconfig`, so Flatpak skips its library
+cache), installs them from a local OSTree repository, and runs
+`tests/compare-with-flatpak.sh`. That script runs `flatpak run` once per
+combination with `FLATPAK_BWRAP` pointing at a fake `bwrap` that saves the
+file passed to `--seccomp` and exits.
+
+When it fails, the log names every filter that differs and the flatpak and
+libseccomp versions. A flatpak update that changes `setup_seccomp()` needs
+the change ported to `src/flatnix-seccomp-gen.c` and the pinned commit
+above updated. A libseccomp update changes both sides alike and normally
+passes here; `seccomp-golden` then fails with the new hashes, which this
+check has already confirmed match Flatpak's.
+
 ## Testing
 
 ```sh
 seccomp/tests/run.sh                 # builds the filters with nix, tests all 48 (alone and stacked)
-FLATNIX_COMPARE_APP=<installed Flatpak app ID> seccomp/tests/run.sh   # plus the byte comparison (16/16)
+FLATNIX_COMPARE_APP=<installed Flatpak app ID> seccomp/tests/run.sh   # plus the byte comparison with the host's Flatpak (16/16)
+nix build .#checks.x86_64-linux.seccomp-flatpak-parity                  # the byte comparison with nixpkgs' flatpak, as in CI
 seccomp/tests/cli-and-nix.sh         # CLI edge cases and pathFor validation
 FLATNIX_CROSS_CHECK=1 seccomp/tests/cli-and-nix.sh  # plus aarch64 and i686 cross == native (uses qemu-user)
 ```

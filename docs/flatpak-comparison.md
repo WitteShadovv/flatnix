@@ -160,8 +160,9 @@ model and its invariants.
 - The namespace setup: a user namespace with `--disable-userns`, and pid,
   IPC and network namespaces. The mount order is the same, and the root is
   a tmpfs.
-- The seccomp filters: the 16 variants, byte-identical. This was checked
-  against the BPF that `flatpak run` passes to `bwrap` on x86_64. The
+- The seccomp filters: the 16 variants, byte-identical. CI checks this
+  against the BPF that nixpkgs' `flatpak run` passes to `bwrap`, on x86_64
+  and aarch64 (`seccomp-flatpak-parity`). The
   flatnix-only `userns` and `nsnomount` variants exist only for CLI
   sandboxes and for apps with `allowUserNamespaces`.
 - `/.flatpak-info`, the instance directories, the `.ref` locks,
@@ -727,7 +728,7 @@ Abbreviations in the Evidence column:
 | ipc, network namespaces | unshared unless `shared=` | HAVE | Network isolation is tested in `vm-strict`. | `run/mod.rs:898-903`; PARITY |
 | uts, cgroup, time namespaces | not unshared | HAVE (same) | | arch §7; PARITY |
 | NoNewPrivs, capabilities | `bwrap` | HAVE | All five capability sets empty. | PARITY |
-| seccomp filter | `setup_seccomp()` with devel, multiarch, bluetooth and canbus variants, socket allowlist, TIOCSTI/TIOCLINUX | HAVE | Ported generator. The x86_64 filters are byte-identical to 1.18.6 for all 16 variants. A missing filter is a hard error. `personality(PER_LINUX)` is called before exec. | `seccomp/README.md`; `seccomp/tests/compare-with-flatpak.sh`; `run/supervise.rs:199`; `FP:common/flatpak-run.c:1988` |
+| seccomp filter | `setup_seccomp()` with devel, multiarch, bluetooth and canbus variants, socket allowlist, TIOCSTI/TIOCLINUX | HAVE | Ported generator. The x86_64 filters are byte-identical to 1.18.6 for all 16 variants. A missing filter is a hard error. `personality(PER_LINUX)` is called before exec. | `seccomp/README.md`; `seccomp/tests/compare-with-flatpak.sh`; check `seccomp-flatpak-parity`; `run/supervise.rs:199`; `FP:common/flatpak-run.c:1988` |
 | seccomp on other architectures, 32-bit apps | filter for the app arch (default action allow), `PER_LINUX32` for 32-bit apps | HAVE (filters); PARTIAL (32-bit compatibility) | Filters are built for the two flake systems, x86_64-linux and aarch64-linux. The x86_64 multiarch filter is the same as Flatpak's and also covers i386 syscalls; without multiarch a foreign-arch syscall hits the bad-arch kill action, so this fails closed. The gap is compatibility: no `PER_LINUX32` personality for 32-bit apps, and they need `features=multiarch`. The byte comparison was done on x86_64 only. aarch64 hardware is untested. | `seccomp/filters.nix:41-61`; [Platforms](compatibility.md#platforms-and-nixos-releases) |
 | devel filter, `run --devel` | `--allow=devel`, `-d` | PARTIAL | `features=devel` selects the devel filter. There is no run-time `--devel`. Debug outputs and tools cannot enter the closure. | `mkp/context.py:34`; arch §6.5; `FP:app/flatpak-builtins-run.c:162` |
 | process-group signals (CVE-2026-97029 class) | `setpgid` before `bwrap` | HAVE (same, plus a supervisor) | The same `setpgid(0, 0)` in the child, plus a supervising launcher. Tested in `vm-process`. | `run/supervise.rs:195`; `FP:common/flatpak-bwrap.c:518-523` |

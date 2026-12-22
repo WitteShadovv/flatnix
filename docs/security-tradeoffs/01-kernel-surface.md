@@ -502,7 +502,11 @@ the fields of each entry.
   [Platforms and NixOS releases](../compatibility.md#platforms-and-nixos-releases);
   [`seccomp/README.md`](../../seccomp/README.md);
   [architecture.md §5.10](../architecture.md#510-fhs-mode-buildfhsenv-packages).
-  Checks: `seccomp-filters`; `seccomp-behaviour` (`modify_ldt` returns
+  Checks: `seccomp-filters`; `seccomp-flatpak-parity` (on x86_64 and
+  aarch64, the 16 filters, `multiarch` ones included, are byte-identical
+  to the ones nixpkgs' `flatpak run` builds with the same libseccomp;
+  [what it compares](../../seccomp/README.md#comparison-with-flatpak));
+  `seccomp-behaviour` (`modify_ldt` returns
   `EPERM` without `multiarch` and follows the baseline with it);
   `vm-fhs-env`, which runs a 32-bit program and, with
   `--disallow=multiarch`, sees it exit with status 159 while the 64-bit
