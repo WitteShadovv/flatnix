@@ -373,7 +373,7 @@ programs in `~/.local/bin`
 The report lists them under `broadGrants` and marks each app with one of
 these lines:
 
-- `NOTE: not meaningfully sandboxed: <grants> reach ...` for `host` and
+- `CHECK: not meaningfully sandboxed: <grants> reach ...` for `host` and
   `host-root`, read-only ones too
   ([security-tradeoffs.md 6.2](security-tradeoffs/06-host-exposure.md#62-filesystemshost-and-host-root));
 - `NOTE: write access to your home (<grants>) ...` for a writable `home`,
@@ -1358,7 +1358,7 @@ socket (Hyprland's, sway's, niri's, i3's), and the others in
 Flathub's other grants are applied, including narrow ones that a
 particular host program may load code or commands from, such as a
 directory a tool reads plugins from. The report marks the broad ones:
-`host` and `host-root` with `NOTE: not meaningfully sandboxed`, even
+`host` and `host-root` with `CHECK: not meaningfully sandboxed`, even
 read-only ([trade-off 6.2](security-tradeoffs/06-host-exposure.md#62-filesystemshost-and-host-root));
 a writable `home`, `xdg-config` or `xdg-data` with
 `NOTE: write access to your home`; the others with `NOTE`. Check the
@@ -1397,7 +1397,7 @@ The report also marks every grant into the runtime directory
 `NOTE: runtime-directory grant added by security.flatnix.apps.<name>...`. `host` and
 `host-root` count too, in any mode: they bind the host's `/`, your runtime
 directory included, at `/run/host/root`. Their row shows
-`NOTE: not meaningfully sandboxed` for them in place of this line and the
+`CHECK: not meaningfully sandboxed` for them in place of this line and the
 writable home line. The report lists them under
 "Runtime-directory grants added by this configuration" (`runtimeDirGrants`
 in `report.json`).

@@ -906,16 +906,17 @@ def compositor_ipc_check(grants):
 
 
 def host_grants_check(grants):
-    """The NOTE of the host and host-root grants of a group, from any
+    """The CHECK of the host and host-root grants of a group, from any
     layer and in any mode (security-tradeoffs.md 6.2), or None. Flatpak
-    applies the same grants, so it is a NOTE; the line still says that
-    the app is not meaningfully sandboxed."""
+    applies the same grants, but the app is then not meaningfully
+    sandboxed (the raw session bus reaches host commands), so it stays a
+    CHECK and the app needs a look."""
     if not grants:
         return None
     revoke = " ".join(dict.fromkeys("--nofilesystem=" + x.partition(":")[0] for x in grants))
     one = len(grants) == 1
     return (
-        "NOTE: not meaningfully sandboxed: {} {} the raw session bus and the compositor,"
+        "CHECK: not meaningfully sandboxed: {} {} the raw session bus and the compositor,"
         " PipeWire and PulseAudio sockets in your runtime directory, even read-only"
         " (as under Flatpak);"
         " replace {} with the directories the app needs: remove {} from"

@@ -425,7 +425,7 @@ package without a GUI entry.
 A shortened report of a system with five GUI packages:
 
 ```text
-Summary: sandboxed 4 (1 need a look), not sandboxed 1, skipped 1 (no GUI entry)
+Summary: sandboxed 4 (2 need a look), not sandboxed 1, skipped 1 (no GUI entry)
 Likely not to start: none
 Spawn (apps starting sandboxed helper processes): on (flatnix-flatpak-portal.service)
 Flathub database: generated 2026-12-14T23:18:11Z (4199 apps); 5 days older than 2026-12-19 (the date
@@ -453,15 +453,15 @@ swayimg-4.5                              wrapped
     org.flatnix.swayimg                      method=synthesized source=strict provenance=unknown
         CHECK: unknown app sandboxed with the strict profile (no network, no bus names, no host
           files): grant permissions with apps.swayimg.permissions or exclude it
-
-=== Sandboxed ===
 gimp-3.0.4                               wrapped
     org.gimp.GIMP                            method=alias       source=flathub provenance=unknown
-        NOTE: not meaningfully sandboxed: host reaches the raw session bus and the compositor,
+        CHECK: not meaningfully sandboxed: host reaches the raw session bus and the compositor,
           PipeWire and PulseAudio sockets in your runtime directory, even read-only (as under
           Flatpak); replace it with the directories the app needs: remove it from
           apps.gimp.permissions if you added it there, else add --nofilesystem=host there, and
           --filesystem=<dir>; see docs/security-tradeoffs.md 6.2
+
+=== Sandboxed ===
 nixos-help                               wrapped
     org.flatnix.nixos-help                   method=synthesized source=strict provenance=unknown
         NOTE: unknown app on the strict profile, but it only hands links and files to your other
@@ -600,7 +600,7 @@ list every line, grouped by topic, with what to do.
 | `CHECK: the package declares the app ID <id> but runs as <appId> ...` | The package's own ID differs from the Flathub (or configured) app ID in more than case, so the implicit `--own=<appId>.*` does not cover it. An app that registers `<id>` on D-Bus exits at start with `Failed to register`. | Nothing if the app starts. Otherwise grant exactly that name: `apps.<name>.permissions = [ "--own-name=<id>" ]`. |
 | `NOTE: its Chromium asks for the tray name org.freedesktop.StatusNotifierItem-<pid>-<n>, which the profile does not grant ...` | The app runs Chromium 150 to 152 (Electron 43 or 44), and its profile lets it see the tray watcher but not own that name. See [Electron tray icons](#electron-tray-icons). | Nothing if the tray icon shows. Otherwise grant the name the line gives. |
 | `CHECK: links <package>, whose session D-Bus services its profile hides: <names>` | The app links a library whose package ships a session D-Bus service, and its profile does not let it reach that name. The app then talks to the host's instance of that service, if any. Flathub's build often bundles such a service inside the app and renames it under the app ID. See [An app cannot reach a service it links](#an-app-cannot-reach-a-service-it-links). | Nothing if the app works. Otherwise grant the names the line lists. |
-| `NOTE: not meaningfully sandboxed: <grant> reaches the raw session bus and the compositor, PipeWire and PulseAudio sockets in your runtime directory, even read-only` | The app keeps a `host` or `host-root` grant, in any mode, from Flathub or from your configuration. It binds the host's `/` with your runtime directory at `/run/host/root` ([security-tradeoffs.md 6.2](security-tradeoffs/06-host-exposure.md#62-filesystemshost-and-host-root)). | Replace it with the directories the app needs. Remove a grant you added; revoke Flathub's: `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ]`. `host:ro` is no safer. |
+| `CHECK: not meaningfully sandboxed: <grant> reaches the raw session bus and the compositor, PipeWire and PulseAudio sockets in your runtime directory, even read-only` | The app keeps a `host` or `host-root` grant, in any mode, from Flathub or from your configuration. It binds the host's `/` with your runtime directory at `/run/host/root` ([security-tradeoffs.md 6.2](security-tradeoffs/06-host-exposure.md#62-filesystemshost-and-host-root)). | Replace it with the directories the app needs. Remove a grant you added; revoke Flathub's: `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ]`. `host:ro` is no safer. |
 | `NOTE: write access to your home (<grants>): can run code outside the sandbox (as under Flatpak)` | The app keeps a writable `home`, `xdg-config` or `xdg-data` grant (or `~/.config`, `~/.local`, `~/.local/share`) of its Flathub entry. It can change shell start-up files, autostart entries and user units. | Narrow it with `apps.<name>.permissions = [ "--nofilesystem=<grant>" ]` (the grant the line names) and the directories the app needs. |
 | `NOTE: broad Flathub filesystem grant: <grants>` | The app keeps another broad grant of its Flathub entry: a read-only `home`, `xdg-config` or `xdg-data`, or `host-os`. flatnix applies these as Flatpak does. | If the app does not need it, revoke each grant listed, by name (`apps.<name>.permissions = [ "--nofilesystem=home" ]` for `home`), and add back the directories it needs. See [security-tradeoffs.md 4.2](security-tradeoffs/04-identity-permissions-and-data.md#42-flathubs-broad-grants-and-warnbroadgrants). |
 | `NOTE: narrowed: <grant> -> <replacement>, FileChooser portal (...)` | With `strictness = "narrowed"`, a rule of `lib/data/narrowing.json` replaced this broad Flathub grant; the evidence names the program and the library that carry the FileChooser portal's client code. | If the app no longer finds files it opens by path, add the folders it needs with `apps.<name>.permissions`, or set `apps.<name>.strictness = "flathub"`. See [Narrowing by rule](configuration.md#narrowing-by-rule-strictness--narrowed). |

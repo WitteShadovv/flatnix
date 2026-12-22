@@ -1136,7 +1136,7 @@ reason.
   the opt-in module option `warnBroadGrants` repeats them in one
   evaluation warning for app IDs known at evaluation time. The report
   marks `host` and `host-root`, in any mode and from any layer (manifest
-  `hostGrants`), with `NOTE: not meaningfully sandboxed`: their bind of
+  `hostGrants`), with `CHECK: not meaningfully sandboxed`: their bind of
   `/` at `/run/host/root` carries the runtime directory with the raw
   session bus and the compositor, PipeWire and PulseAudio sockets, which
   a read-only bind does not keep the app from connecting to

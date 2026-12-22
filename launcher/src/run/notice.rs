@@ -324,22 +324,42 @@ mod tests {
 
     #[test]
     fn unusable_records_send_nothing() {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
         // no runtime directory: no limit, so no notice
         assert!(!allow("/nonexistent/flatnix-test", Kind::FirstStart, APP, 1));
         // an invalid app ID never names a file
         let r = rt("invalid");
         assert!(!allow(&r.0, Kind::FirstStart, "../../x", 1));
-        // a symlink planted as the record is not followed
+        // the records' directory as the launcher makes it (private, 0700),
+        // so that the planted files below are what is refused
         let d = format!("{}/.flatnix/notices", r.0);
-        std::fs::create_dir_all(&d).unwrap();
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&d)
+            .unwrap();
+        for p in [format!("{}/.flatnix", r.0), d.clone()] {
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        // a usable directory: a record is written (the control case)
+        assert!(allow(&r.0, Kind::FirstStart, "org.example.Control", 1));
+        // a symlink planted as the record is not followed (O_NOFOLLOW)
         let target = format!("{}/target", r.0);
         std::os::unix::fs::symlink(&target, format!("{}/first-start.{}", d, APP)).unwrap();
         assert!(!allow(&r.0, Kind::FirstStart, APP, 1));
         assert!(std::fs::metadata(&target).is_err());
-        // a FIFO planted as the record neither blocks nor counts
-        let fifo = util::cstr(&format!("{}/failed-start.{}", d, APP)).unwrap();
+        // a FIFO planted as the record, with a reader on it: neither blocks
+        // nor counts as a record (the regular-file check)
+        let fifo = format!("{}/failed-start.{}", d, APP);
+        let c = util::cstr(&fifo).unwrap();
         // SAFETY: valid C string.
-        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let reader = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+            .unwrap();
         assert!(!allow(&r.0, Kind::FailedStart, APP, 1));
+        drop(reader);
     }
 }

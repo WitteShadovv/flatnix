@@ -75,7 +75,7 @@ the fields of each entry.
 - **Default.** Applied as Flathub declares them. The report marks every
   group that keeps `host` or `host-root` in any mode, from Flathub, from
   `nix-overrides` or from `apps.<name>.permissions`, with
-  `NOTE: not meaningfully sandboxed: <grant> reaches the raw session bus
+  `CHECK: not meaningfully sandboxed: <grant> reaches the raw session bus
   and the compositor, PipeWire and PulseAudio sockets in your runtime
   directory, even read-only`, and tells you to remove a grant you added
   or to revoke Flathub's with `--nofilesystem=`. The manifest and
@@ -86,7 +86,7 @@ the fields of each entry.
 - **Who is affected.** In the database snapshot, 434 apps have `host` on
   x86_64: 375 read-write and 59 read-only. On aarch64 one more app has
   `host:ro`. None has `host-root` directly. Find
-  yours with the report's `NOTE: not meaningfully sandboxed` lines or
+  yours with the report's `CHECK: not meaningfully sandboxed` lines or
   `hostGrants` in `report.json`.
 - **How to decide.** Ask whether you would run the app unsandboxed. If
   not, replace the grant with the directories it needs. `host:ro` is no

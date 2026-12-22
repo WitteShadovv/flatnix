@@ -351,7 +351,7 @@ zypak and FHS mode add.
                                        // host-root, whole xdg-config, xdg-data, ~/.local)
                                        // after the overrides (informational, architecture.md 5.3)
       "hostGrants": ["host"],          // host and host-root grants of any layer, any mode, after the overrides
-                                       // (report NOTE: not meaningfully sandboxed; security-tradeoffs.md 6.2)
+                                       // (report CHECK: not meaningfully sandboxed; security-tradeoffs.md 6.2)
       "provenance": "unknown",         // meta.sourceProvenance as the report shows it: source (every value
                                        // fromSource), binary (any binary type) or unknown (not set, or a group
                                        // of another member package); report NOTE for a binary app with a
@@ -833,7 +833,7 @@ Top-level keys of `report.json`:
 | `cves` | `{ command }` when `security.flatnix.cves.enable` is set, or null. Only says that `flatnix cves` is installed; its findings are never part of the report (docs/cves.md) | a line starting `CVEs:` after the database lines |
 | `runtimeOverrides` | `options.runtimeOverrides` of the configuration (security-tradeoffs.md 4.7) | when true: `NOTE: runtimeOverrides is on: ...` after the Spawn and database lines, then a `NOTE` listing the wrapped apps whose manifest `overrideDirGrants` is not empty |
 | `packages` | one entry per candidate package, with its decision, reason and groups. A package whose build fails has `decision: "error"`, the error as `reason` and no groups, except when `broadGrantsCheck` stops it: then it keeps its groups and `classified` holds the decision without the check (`"wrapped"`), and it stays in the lists below | one block per package, in the sections above |
-| `broadGrants` | `[{ package, pname, appId, filesystems }]`: groups of wrapped packages whose manifest `broadGrants` is not empty | `host` and `host-root` are marked `NOTE: not meaningfully sandboxed` (from the group's `hostGrants`, which also has those from other layers), writable whole-home grants `NOTE: write access to your home`, the others `NOTE`; the list is repeated at the end |
+| `broadGrants` | `[{ package, pname, appId, filesystems }]`: groups of wrapped packages whose manifest `broadGrants` is not empty | `host` and `host-root` are marked `CHECK: not meaningfully sandboxed` (from the group's `hostGrants`, which also has those from other layers), writable whole-home grants `NOTE: write access to your home`, the others `NOTE`; the list is repeated at the end |
 | `userHomeGrants` | `[{ package, pname, appId, grants }]`: writable home grants the configuration added | a `CHECK` section at the end |
 | `runtimeDirGrants` | `[{ package, pname, appId, grants }]`: runtime-directory grants the configuration added | a `CHECK` section at the end |
 | `sharedAppIds` | `{ <appId>: [ package, ... ] }`: app IDs that sandboxed groups of more than one package use without a Flathub match | section `CHECK: one app ID for several packages` |

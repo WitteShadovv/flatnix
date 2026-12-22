@@ -1848,7 +1848,8 @@ in
           X11 gives an app the input and windows of every other X11
           client, and together with the network it turns Landlock's
           abstract-socket scope off. The report marks each app that keeps
-          X11 this way with `CHECK: X11 kept (fhs.x11 = declared)`.
+          X11 this way with `NOTE: X11 kept (fhs.x11 = declared)`
+          (the same as under Flatpak).
         '';
       }
       // dflt [ "fhs" "x11" ] "policy" null
@@ -1936,7 +1937,7 @@ in
           session has a Wayland display. Its `x11` grant becomes
           `fallback-x11`, so it still gets X11 on a session without Wayland.
           Only an X11-only client keeps its X11 as declared (report
-          `CHECK: X11 kept`). That needs all three: nothing the app runs
+          `NOTE: X11 kept`). That needs all three: nothing the app runs
           carries xdg-shell client code, that search was complete, and a
           program it runs, a file of that program's package or a library it
           links directly imports an X11 connection call (`XOpenDisplay`,

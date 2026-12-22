@@ -34,7 +34,7 @@ the 100.
 - **About a third of the 100 apps get the whole home directory or more.**
   About 35 of the 100 apps (about 45 % of those measured) get `home` or
   `host`, most of them writable. About 25 get the whole host, and the
-  report marks each of them `NOTE: not meaningfully sandboxed`: through
+  report marks each of them `CHECK: not meaningfully sandboxed`: through
   `/run/host/root` they reach the raw session bus and other sockets in the
   runtime directory
   ([security-tradeoffs.md 6.2](security-tradeoffs/06-host-exposure.md#62-filesystemshost-and-host-root)).

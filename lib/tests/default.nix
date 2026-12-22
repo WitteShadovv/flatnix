@@ -4497,7 +4497,7 @@ let
         jq -e '.packages[0].decision == "error" and (.packages[0].reason | contains("acknowledgedBroadGrants = [ \"host\" ]"))' ${r}/report.json
         jq -e '.packages[0].classified == "wrapped" and .packages[0].groups[0].broadGrants == ["host"]' ${r}/report.json
         jq -e '.broadGrants == [{"package": "${te.name}", "pname": "gnome-text-editor", "appId": "org.gnome.TextEditor", "filesystems": ["host"]}]' ${r}/report.json
-        grep -q "org.gnome.TextEditor .*NOTE: not meaningfully sandboxed: host reaches" ${entries r}
+        grep -q "org.gnome.TextEditor .*CHECK: not meaningfully sandboxed: host reaches" ${entries r}
         touch $out
       '';
 
@@ -5498,7 +5498,7 @@ let
         # meaningfully sandboxed" NOTE (as under Flatpak), not the plain
         # broad-grant NOTE (security-tradeoffs.md 6.2); still in the
         # broad-grant listing
-        grep -q "org.gnome.TextEditor .*NOTE: not meaningfully sandboxed: host reaches the raw session bus and the compositor, PipeWire and PulseAudio sockets in your runtime directory, even read-only" ${entries r}
+        grep -q "org.gnome.TextEditor .*CHECK: not meaningfully sandboxed: host reaches the raw session bus and the compositor, PipeWire and PulseAudio sockets in your runtime directory, even read-only" ${entries r}
         (! grep -q "NOTE: broad Flathub filesystem grant: host" ${entries r})
         grep -q "^=== Broad filesystem grants kept from Flathub ===$" ${entries r}
         jq -e '.packages[0].groups[0].broadGrants == ["host"]' ${r}/report.json

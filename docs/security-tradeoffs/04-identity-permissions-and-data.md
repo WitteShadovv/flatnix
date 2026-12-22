@@ -136,7 +136,7 @@ the fields of each entry.
   already use passes without stopping anything (4.8).
 - **Default.** Applied. The report lists each such app under
   `broadGrants`. It marks `host` and `host-root`, in any mode, with
-  `NOTE: not meaningfully sandboxed` (6.2). It marks a writable `home`,
+  `CHECK: not meaningfully sandboxed` (6.2). It marks a writable `home`,
   `xdg-config`, `xdg-data`, `~/.config`, `~/.local` or `~/.local/share`
   with `NOTE: write access to your home ... can run code outside the
   sandbox (as under Flatpak)`, and the other broad grants (read-only ones,

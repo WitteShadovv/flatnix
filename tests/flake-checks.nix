@@ -3334,8 +3334,8 @@ in
       [ "$(grep -c 'NOTE: compositor IPC socket: runs programs outside any sandbox' entries.txt)" = 1 ]
       grep 'NOTE: compositor IPC socket: runs programs outside any sandbox; added by security.flatnix.apps.swayimg.permissions (xdg-run/hypr)' \
         entries.txt | grep -q org.flatnix.swayimg
-      [ "$(grep -c 'NOTE: not meaningfully sandboxed' entries.txt)" = 1 ]
-      grep 'NOTE: not meaningfully sandboxed: host-root:ro reaches the raw session bus' \
+      [ "$(grep -c 'CHECK: not meaningfully sandboxed' entries.txt)" = 1 ]
+      grep 'CHECK: not meaningfully sandboxed: host-root:ro reaches the raw session bus' \
         entries.txt | grep -q org.flatnix.swayimg
       python3 -I - ${r}/report.json <<'PY'
       import json, sys

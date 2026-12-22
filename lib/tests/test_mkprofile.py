@@ -6059,7 +6059,7 @@ class HostGrants(unittest.TestCase):
 
     def test_report(self):
         check = (
-            "NOTE: not meaningfully sandboxed: host reaches the raw session bus and the"
+            "CHECK: not meaningfully sandboxed: host reaches the raw session bus and the"
             " compositor, PipeWire and PulseAudio sockets in your runtime directory, even"
             " read-only"
         )
@@ -6069,11 +6069,11 @@ class HostGrants(unittest.TestCase):
         # home:ro keeps the plain NOTE
         self.assertIn("NOTE: broad Flathub filesystem grant: home:ro;", out)
         out = self.lines(broadGrants=["host:ro"], hostGrants=["host:ro"])
-        self.assertIn("NOTE: not meaningfully sandboxed: host:ro reaches the raw session bus", out)
+        self.assertIn("CHECK: not meaningfully sandboxed: host:ro reaches the raw session bus", out)
         self.assertNotIn("NOTE: broad Flathub", out)
         # from the user's layer: no broad grant, still the CHECK
         out = self.lines(hostGrants=["host-root:ro"])
-        self.assertIn("NOTE: not meaningfully sandboxed: host-root:ro reaches", out)
+        self.assertIn("CHECK: not meaningfully sandboxed: host-root:ro reaches", out)
         # writable home, configuration or data directory: a NOTE that
         # reads differently from the read-only one
         out = self.lines(broadGrants=["home", "xdg-config"], hostGrants=[])
@@ -6108,7 +6108,7 @@ class HostGrants(unittest.TestCase):
                 {"grant": "xdg-run/example:ro", "option": opt},
             ],
         )
-        self.assertEqual(out.count("NOTE: not meaningfully sandboxed: host reaches"), 1, out)
+        self.assertEqual(out.count("CHECK: not meaningfully sandboxed: host reaches"), 1, out)
         self.assertIn("NOTE: writable home grant added by apps.fake.permissions (~/x):", out)
         self.assertIn(
             "NOTE: runtime-directory grant added by apps.fake.permissions (xdg-run/example:ro):",
@@ -6118,7 +6118,7 @@ class HostGrants(unittest.TestCase):
             hostGrants=["host-root:ro"],
             runtimeDirGrants=[{"grant": "host-root:ro", "option": opt}],
         )
-        self.assertIn("NOTE: not meaningfully sandboxed: host-root:ro reaches", out)
+        self.assertIn("CHECK: not meaningfully sandboxed: host-root:ro reaches", out)
         self.assertNotIn("runtime-directory grant", out)
         # the fix names both ways: drop the grant you added, or revoke
         # Flathub's
@@ -10041,7 +10041,7 @@ class ReportText(unittest.TestCase):
         self.assertEqual(
             lines[:4],
             [
-                "Summary: sandboxed 3 (1 need a look), not sandboxed 2, skipped 2"
+                "Summary: sandboxed 3 (2 need a look), not sandboxed 2, skipped 2"
                 " (no GUI entry), errors 1",
                 "Likely not to start: none",
                 "Spawn (apps starting sandboxed helper processes): on",
@@ -10074,7 +10074,8 @@ class ReportText(unittest.TestCase):
         # CHECK packages and errors first, in their order; a package with
         # only NOTE lines needs no decision
         look = [ln.split()[0] for ln in sec["=== Need a look ==="] if not ln.startswith(" ")]
-        self.assertEqual(look, ["unknown-1.0", "broken-1.0"])
+        # a host grant: not meaningfully sandboxed, so a CHECK that needs a look
+        self.assertEqual(look, ["unknown-1.0", "broken-1.0", "wide-1.0"])
         self.assertIn(
             "    org.flatnix.unknown                      method=synthesized source=strict"
             " CHECK: unknown app sandboxed with the strict profile (no network, no bus names,"
@@ -10083,8 +10084,8 @@ class ReportText(unittest.TestCase):
         )
         wide = "    org.example.Wide                         method=metainfo    source=flathub"
         self.assertIn(
-            wide + " NOTE: not meaningfully sandboxed: host reaches the raw session bus",
-            "\n".join(sec["=== Sandboxed ==="]),
+            wide + " CHECK: not meaningfully sandboxed: host reaches the raw session bus",
+            "\n".join(sec["=== Need a look ==="]),
         )
         # a package listed twice is shown once
         self.assertEqual(
@@ -10094,10 +10095,8 @@ class ReportText(unittest.TestCase):
                 "    org.example.Good                         method=metainfo    source=flathub",
             ],
         )
-        self.assertEqual(
-            sec["=== Sandboxed ==="][2], "wide-1.0                                 wrapped"
-        )
-        self.assertEqual(len(sec["=== Sandboxed ==="]), 4)
+        # wide-1.0 is not meaningfully sandboxed: under "Need a look" only
+        self.assertEqual(len(sec["=== Sandboxed ==="]), 2)
         self.assertEqual(
             sec["=== Not sandboxed ==="],
             [
@@ -10387,7 +10386,6 @@ class ReportFirstHour(unittest.TestCase):
             ({"dynamicLauncher": True}, "DynamicLauncher"),
             ({"trayNameNotGranted": "org.kde.StatusNotifierItem-2-1"}, "tray name"),
             ({"escapeTrayNamesKept": ["org.kde.StatusNotifierItem-2-1"]}, "tray names kept"),
-            ({"hostGrants": ["host"]}, "not meaningfully sandboxed"),
             (
                 {"userHomeGrants": [{"grant": "~/x", "option": "apps.foo.permissions"}]},
                 "writable home grant",
@@ -10440,6 +10438,9 @@ class ReportFirstHour(unittest.TestCase):
                 "fallback-x11",
                 {},
             ),
+            # not meaningfully sandboxed, even as under Flatpak
+            ({"hostGrants": ["host"]}, "not meaningfully sandboxed", {}),
+            ({"hostGrants": ["host-root:ro"]}, "not meaningfully sandboxed", {}),
             ({"multiarch": {"from": ["nix-fhs:multiarch"]}}, "multiarch seccomp", {}),
             ({"multiarch": {"from": ["nix-overrides:org.example.Foo"]}}, "multiarch", {}),
             ({"compatPrograms": {"programs": ["lib/a"]}}, "32-bit program", {}),
