@@ -258,15 +258,16 @@ the fields of each entry.
   package's own outputs for the engine detection's large-program fallback
   ([spawn.md](../spawn.md) §6.5), because a vendor build's runScript is
   often a script of the vendor package that starts its binary by a
-  relative path. Before, both detections read only the bubblewrap script,
-  which carries no signal, so an FHS package was never a Chromium-family
-  browser, an Electron app or a desktop component by its own programs:
-  its kind could come only from a Flathub base app.
+  relative path. The same engine detection also marks a Gecko program
+  reached through the runScript; that only sets the manifest's `gecko`
+  field and adds the Gecko note to the build report.
 - **Why.** The same program should get the same handling whether nixpkgs
-  ships it directly or behind a `buildFHSEnv` launcher. Before, an FHS
-  Electron app with no Flathub base app was wrapped without zypak and
-  without `ELECTRON_DISABLE_SANDBOX`, so it died at start in Chromium's
-  sandbox setup, and an FHS desktop component was sandboxed and broke.
+  ships it directly or behind a `buildFHSEnv` launcher. The bubblewrap
+  script carries no signal of its own. Read alone, it would leave an FHS
+  Electron app with no Flathub base app wrapped without zypak and without
+  `ELECTRON_DISABLE_SANDBOX`, so it would die at start in Chromium's
+  sandbox setup, and an FHS desktop component would be sandboxed and
+  break.
 - **Risk.** The signals are declared by the package, as outside FHS mode
   (3.4, 5.1). An FHS package whose runScript program carries them is now
   handled like that program outside FHS mode:

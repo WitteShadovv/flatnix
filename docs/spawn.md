@@ -1439,8 +1439,7 @@ those programs are in count as the group's own outputs for the
 large-program fallback: `runScript = "/bin/<name>"` of a vendor build is
 often a script of the vendor package that starts its binary by a relative
 path. A launcher whose runScript cannot be followed stays as it is and
-gives no evidence. Before, the detection read only the bubblewrap script,
-so the kind of an FHS app could come only from a Flathub base app
+gives no evidence. The bubblewrap script itself carries no signal
 ([security-tradeoffs.md 7.4](security-tradeoffs/07-fhs-mode-and-steam.md#74-fhs-packages-engine-and-desktop-component-detection-read-the-program-the-runscript-runs)).
 
 Shared libraries never count.
