@@ -49,6 +49,11 @@
     },
     {
       "base": "home",
+      "why": "PulseAudio and CUPS client configuration: it names the socket the launcher binds into other apps' sandboxes (the launcher checks it, security-tradeoffs 6.9)",
+      "paths": [".pulse", ".cups"]
+    },
+    {
+      "base": "home",
       "why": "editor configuration and plugins, which the editor runs as code: flatnix leaves editors and IDEs unsandboxed (lib/data/excludes.json) and never wraps terminal editors",
       "paths": [
         ".vimrc",
@@ -132,6 +137,11 @@
       "base": "xdg-config",
       "why": "audio, VR and overlay configuration that runs programs or loads libraries",
       "paths": ["pipewire", "wireplumber", "openxr", "openvr", "MangoHud", "libinput-gestures.conf"]
+    },
+    {
+      "base": "xdg-config",
+      "why": "PulseAudio client configuration, which names the socket the launcher binds into other apps' sandboxes (security-tradeoffs 6.9), and user-dirs.dirs, which says where xdg-download, xdg-documents and the other user directories point for every app",
+      "paths": ["pulse", "user-dirs.dirs"]
     },
     {
       "base": "xdg-config",

@@ -200,8 +200,8 @@ the fields of each entry.
 
 ## 4.3 Host-escape grants are not taken from Flathub
 
-- **What.** flatnix drops grants in the database that amount to running
-  code on the host:
+- **What.** flatnix drops a finite list of grants in the database that
+  run code on the host; other grants that do so stay applied (see Risk):
   - talking to `org.freedesktop.Flatpak` (`flatpak-spawn --host`) or
     `org.freedesktop.systemd1`;
   - desktop-shell and compositor services;
@@ -297,7 +297,8 @@ the fields of each entry.
   program after the entry's command (4.4), so whatever the database grants
   that identity would run on the host.
 - **Risk.** Security: grants of other locations that a particular host
-  program loads code from stay applied (4.2, 6.3). Breakage: apps lose
+  program loads code from stay applied (4.2, 6.3), and so do `host` and
+  `host-root`, which reach the raw session and system buses (6.2). Breakage: apps lose
   features the Flathub build has, for example browser integration of
   password managers and GNOME extension managers. Backup, cleanup and
   Flatpak management tools lose `~/.var/app`, so they cannot back up or
@@ -374,8 +375,9 @@ the fields of each entry.
 ## 4.4 App IDs that only the package chose
 
 - **What.** A package names its own desktop and metainfo IDs. flatnix
-  adopts a Flathub entry only when the package's program names or homepage
-  corroborate it (4.11), and never takes a Flathub app's ID as a package's own ID. It never
+  adopts a Flathub entry only when a second signal of the package
+  corroborates it (4.11), and never takes a Flathub app's ID as a
+  package's own ID. It never
   takes an own ID in the `org.freedesktop`, `org.a11y`, `org.mpris`,
   `org.gtk` or `org.flatnix` namespaces, or one above a Flathub ID. Nor
   does it take one whose subtree covers a desktop shell's or compositor's
@@ -1091,6 +1093,9 @@ the fields of each entry.
   point either directory at any other path; from its next start, the
   replacement reaches that path. Narrowing then protects little, as under
   Flatpak, though the app gains nothing the original grant did not give.
+  A writable Flathub grant of `xdg-config/user-dirs.dirs` itself is
+  dropped as a host-escape grant
+  ([4.3](#43-host-escape-grants-are-not-taken-from-flathub)).
   The report still marks such a grant as narrowed; check the
   `not narrowed` lines for a writable `xdg-config` or `~/.config`. With
   `documentPortal = false` the files the user picks do not reach the app.

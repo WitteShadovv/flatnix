@@ -135,9 +135,16 @@ in
           )
           NOTES = "/tmp/vmtest-notifications.jsonl"
 
-          def notifications():
+          def all_notifications():
               out = sh(f"cat {NOTES} 2>/dev/null || true")
               return [json.loads(x) for x in out.splitlines() if x.strip()]
+
+          FIRST_START = " starts with empty settings"
+
+          def notifications():
+              # notifyBlocked's; the launcher's one-time first-start notice
+              # (run/notice.rs) is checked on its own
+              return [n for n in all_notifications() if not n["summary"].endswith(FIRST_START)]
 
       if not CFG["preconditionsOnly"]:
           with subtest("a tray item name outside the Flathub grants is refused, as in Flatpak"):
@@ -182,6 +189,17 @@ in
               # notifyBlocked is off by default: refused names, no notification
               check("notifyBlocked" not in prof["options"], f"options {prof['options']}")
               check(notifications() == [], f"notifications without notifyBlocked: {notifications()}")
+              # the first start created ~/.var/app/<id>: one notice naming flatnix-migrate
+              first = wait_for(
+                  lambda: [n for n in all_notifications() if n["summary"].endswith(FIRST_START)] or None,
+                  timeout=15,
+              ) or []
+              check(
+                  len(first) == 1
+                  and first[0]["summary"] == "com.protonvpn.www" + FIRST_START
+                  and "flatnix-migrate com.protonvpn.www" in first[0]["body"],
+                  f"first-start notices: {first}",
+              )
 
           with subtest("FLATNIX_LOG_DBUS names the refused RequestName"):
               alice_run(

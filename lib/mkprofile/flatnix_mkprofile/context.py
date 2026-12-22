@@ -1282,6 +1282,21 @@ def compositor_ipc_filesystem(fs):
     return bool(_COMPOSITOR_IPC_RE.match(fs))
 
 
+# Runtime directories that hold sockets the launcher gives other apps (the
+# keyring's and gpg-agent's ssh agent, gpg-agent, the sound server): a
+# writable Flathub grant would let the app replace such a socket; it is kept
+# read-only, which still lets the app connect (security-tradeoffs.md 6.9).
+_HOST_SOCKET_DIR_RE = re.compile(r"^(xdg-run|/run/user/[0-9]+)/(keyring|gnupg|pulse)(/|$)")
+
+
+def host_socket_dir_filesystem(fs):
+    """True if filesystem `fs` is one of _HOST_SOCKET_DIR_RE's directories
+    or below one."""
+    if fs.startswith("/"):
+        fs = canonical_host_path(fs)
+    return bool(_HOST_SOCKET_DIR_RE.match(fs))
+
+
 def escape_filesystem_reason(fs, mode):
     """Reason if filesystem grant `fs` (with `mode`) lets the app run code on
     the host, else None."""
@@ -1433,6 +1448,20 @@ def strip_escape_grants(ctx, dropped):
         if r:
             del ctx.filesystems[fs]
             note("filesystem", unparse_filesystem_flags(fs, mode), r)
+        elif mode in (MODE_RW, MODE_CREATE) and host_socket_dir_filesystem(fs):
+            # narrowed, not dropped: no report CHECK (wrap.py counts only
+            # "host-escape grant" reasons)
+            ctx.filesystems[fs] = MODE_RO
+            dropped.append(
+                {
+                    "kind": "filesystem",
+                    "value": unparse_filesystem_flags(fs, mode),
+                    "reason": "kept read-only as "
+                    + unparse_filesystem_flags(fs, MODE_RO)
+                    + ": a writable directory of host sockets that other apps are given;"
+                    " grant it writable with apps.<name>.permissions",
+                }
+            )
     return ctx
 
 

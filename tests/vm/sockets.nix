@@ -329,6 +329,18 @@ in
               machine.wait_until_succeeds("test -c /dev/snd/controlC0", timeout=30)  # noqa: F821
               sh(f"setfacl -m u:{CFG['user']}:rw /dev/snd/controlC0")
 
+          with subtest("sockets=pulseaudio: a client.conf cannot name another socket"):
+              # an app that may write ~/.config/pulse points default-server
+              # at the session bus: the launcher binds the sound server's
+              # socket anyway (docs/security-tradeoffs.md 6.9)
+              conf = f"{HOME}/.config/pulse/client.conf"
+              alice(f"mkdir -p {HOME}/.config/pulse && echo 'default-server = unix:{RUNTIME}/bus' > {conf}")
+              try:
+                  out = inside_ok("pulse", "pactl info")
+                  check("on PipeWire" in out, f"client.conf redirected the pulse socket:\n{out}")
+              finally:
+                  alice(f"rm -f {conf}")
+
           with subtest("sockets=pulseaudio: pactl info and paplay into the null sink"):
               out = inside_ok(
                   "pulse",
