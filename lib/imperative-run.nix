@@ -52,7 +52,8 @@ let
     };
   # A tool path (`/nix/store/<hash>-<name>/bin/x`) with the context of its
   # store path, so that the wrapper refers to it; paths outside the store
-  # (tools.nixStore defaults to /run/current-system/...) stay as they are.
+  # (the NixOS module's tools.nixStore, /run/current-system/...) stay as
+  # they are.
   storeRoot =
     s:
     let

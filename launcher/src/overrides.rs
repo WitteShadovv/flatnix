@@ -43,27 +43,67 @@ fn read_file(path: &str, uid: u32) -> Result<Option<String>, String> {
         None => return Ok(None),
         Some(st) => st,
     };
-    if !util::is_type(&st, libc::S_IFREG) {
-        return Err(format!("{}: not a regular file", path));
-    }
-    if st.st_uid != uid && st.st_uid != 0 {
-        return Err(format!("{}: owned by uid {}", path, st.st_uid));
-    }
-    if st.st_mode & 0o022 != 0 {
-        return Err(format!("{}: writable by group or others", path));
-    }
-    if st.st_size as u64 > MAX_OVERRIDE_SIZE {
-        return Err(format!("{}: larger than {} bytes", path, MAX_OVERRIDE_SIZE));
-    }
-    // O_NOFOLLOW closes the lstat/open race.
-    let fd = util::open_fd(path, libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW, 0)
-        .map_err(|e| format!("{}: {}", path, e))?;
+    check_file(path, &st, uid)?;
+    // O_NOFOLLOW and O_NONBLOCK keep a link or a FIFO swapped in after the
+    // lstat from being followed or blocking; the fstat checks what was
+    // opened.
+    let fd = util::open_fd(
+        path,
+        libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+        0,
+    )
+    .map_err(|e| format!("{}: {}", path, e))?;
+    use std::os::fd::AsRawFd;
+    let st = util::fstat(fd.as_raw_fd()).ok_or_else(|| format!("{}: fstat failed", path))?;
+    check_file(path, &st, uid)?;
     let mut s = String::new();
     use std::io::Read;
     std::fs::File::from(fd)
         .read_to_string(&mut s)
         .map_err(|e| format!("{}: {}", path, e))?;
     Ok(Some(s))
+}
+
+/// What [`read_file`] accepts: a regular file of `uid` or root, not
+/// writable by group or others, at most [`MAX_OVERRIDE_SIZE`] bytes.
+fn check_file(path: &str, st: &libc::stat, uid: u32) -> Result<(), String> {
+    if !util::is_type(st, libc::S_IFREG) {
+        return Err(format!("{}: not a regular file", path));
+    }
+    check_owner(path, st, uid)?;
+    if st.st_size as u64 > MAX_OVERRIDE_SIZE {
+        return Err(format!("{}: larger than {} bytes", path, MAX_OVERRIDE_SIZE));
+    }
+    Ok(())
+}
+
+/// Owned by `uid` or root and not writable by group or others.
+fn check_owner(path: &str, st: &libc::stat, uid: u32) -> Result<(), String> {
+    if st.st_uid != uid && st.st_uid != 0 {
+        return Err(format!("{}: owned by uid {}", path, st.st_uid));
+    }
+    if st.st_mode & 0o022 != 0 {
+        return Err(format!("{}: writable by group or others", path));
+    }
+    Ok(())
+}
+
+/// The override directory `dir` must pass the same owner checks as its
+/// files: a directory someone else can write lets them replace a file in
+/// it. Missing is fine (nothing to read).
+fn check_dir(dir: &str, uid: u32) -> Result<(), String> {
+    let Ok(st) = std::fs::metadata(dir) else {
+        return Ok(());
+    };
+    use std::os::unix::fs::MetadataExt;
+    if !st.is_dir() {
+        return Err(format!("{}: not a directory", dir));
+    }
+    // SAFETY: a zeroed stat is valid; only the fields read below are set.
+    let mut s: libc::stat = unsafe { std::mem::zeroed() };
+    s.st_uid = st.uid();
+    s.st_mode = st.mode();
+    check_owner(dir, &s, uid)
 }
 
 /// Check `data` the way `g_key_file_load_from_data` does before Flatpak
@@ -150,6 +190,7 @@ pub fn apply(ctx: &mut Context, app_id: &str, dirs: &[String], uid: u32) -> Resu
     }
     let mut used = Vec::new();
     for d in dirs {
+        check_dir(d, uid)?;
         for name in ["global", app_id] {
             let path = format!("{}/{}", d, name);
             if let Some(data) = read_file(&path, uid)? {
@@ -375,6 +416,44 @@ mod tests {
                 assert!(e.contains("Non-graphical character"), "{:?} {}: {}", c, key, e);
             }
         }
+    }
+
+    /// The directory gets the owner checks of the files in it (someone
+    /// who can write it can replace a file there).
+    #[test]
+    fn refuses_a_directory_others_can_write() {
+        let d = tmp("dirtrust");
+        put(&d, "org.example.App", "[Context]\n", 0o644);
+        let mut c = Context::new();
+        for mode in [0o775, 0o757, 0o777] {
+            fs::set_permissions(&*d, fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(
+                apply(&mut c, "org.example.App", std::slice::from_ref(&*d), uid()).unwrap_err(),
+                format!("{}: writable by group or others", *d),
+                "{:o}",
+                mode
+            );
+        }
+        fs::set_permissions(&*d, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(apply(&mut c, "org.example.App", std::slice::from_ref(&*d), uid()).is_ok());
+        if uid() != 0 {
+            assert_eq!(
+                apply(
+                    &mut c,
+                    "org.example.App",
+                    std::slice::from_ref(&*d),
+                    uid().wrapping_add(1)
+                )
+                .unwrap_err(),
+                format!("{}: owned by uid {}", *d, uid())
+            );
+        }
+        let f = format!("{}/file", *d);
+        fs::write(&f, "").unwrap();
+        assert_eq!(
+            apply(&mut c, "org.example.App", std::slice::from_ref(&f), uid()).unwrap_err(),
+            format!("{}: not a directory", f)
+        );
     }
 
     #[test]

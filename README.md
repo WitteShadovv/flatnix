@@ -33,7 +33,7 @@ with each package
 |---|---|---|---|---|
 | Sandboxes | every GUI package in the package lists, automatically | each package you wrap | each binary you list | Flatpak builds |
 | Permissions from | Flathub's database; strict for unknown apps | your configuration | firejail's profiles | the app's manifest |
-| seccomp | Flatpak's filters, byte-identical on x86_64 | varies (nix-bwrapper: ported from Flatpak's) | optional | yes |
+| seccomp | Flatpak's filters, byte-identical on x86_64 and aarch64 | varies (nix-bwrapper: ported from Flatpak's) | optional | yes |
 | X11 | the host's X server, withheld by default from apps that declare Wayland | the host's X server, or `xwayland-satellite` (nix-bwrapper, jail.nix) | Xephyr, Xpra, Xvfb or untrusted Xorg | the host's X server |
 | Portal identity | Flatpak's `/.flatpak-info` and instance directory | partial or not found | not found | native |
 | Maturity | 0.1, one author, no outside review | started 2022, 2024, 2025 | since 2014 | years of field use |
