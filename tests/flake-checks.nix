@@ -1752,6 +1752,27 @@ in
       # the report's entries as the module hands them to its builder
       reportEntries = s: s.config.system.build.flatnixCliReport.flatnix.entries;
       grantsIn = s: n: (lib.findFirst (x: x.name == n) { grants = [ ]; } (reportEntries s)).grants;
+      # cli.<name>.networkMode (docs/cli-sandbox.md 5.7): the wrapper's
+      # spec carries it and pasta, the report names the mode; without
+      # network = true it is an assertion
+      netSys =
+        extra:
+        mkSystem {
+          security.flatnix = {
+            enable = true;
+            cli.agent = {
+              package = tool;
+              networkMode = "no-lan";
+            }
+            // extra;
+          };
+        };
+      netWrapper =
+        lib.findFirst (x: (x.flatnixCli.name or null) == "agent") null
+          (netSys { network = true; }).config.environment.systemPackages;
+      netAssertions =
+        lib.filter (a: !a.assertion && lib.hasInfix "networkMode" a.message)
+          (netSys { }).config.assertions;
       # nixStore = "all" alone (no daemon) is flagged in the report
       storeAllReport = lib.concatStringsSep ", " (
         grantsIn (mkSystem {
@@ -2037,6 +2058,15 @@ in
         && lib.elem "CHECK: nix-daemon with your own Nix trust" (grantsIn sys "devi")
       )
       "eval-cli: the report's nix-daemon labels: dev ${builtins.toJSON (grantsIn sys "dev")}, devi ${builtins.toJSON (grantsIn sys "devi")}";
+    assert lib.assertMsg (
+      netWrapper.flatnix.networkMode == "no-lan"
+      && lib.hasSuffix "/bin/pasta" netWrapper.flatnix.profileDefaults.tools.pasta
+      && lib.elem "network (no-lan)" (grantsIn (netSys { network = true; }) "agent")
+      && !(wrapper.flatnix.profileDefaults.tools ? pasta)
+    ) "eval-cli: cli.<name>.networkMode does not reach the wrapper, pasta or the report";
+    assert lib.assertMsg (
+      builtins.length netAssertions == 1
+    ) "eval-cli: networkMode without network = true is not an assertion";
     assert lib.assertMsg (lib.hasInfix "CHECK: whole /nix/store" storeAllReport)
       "eval-cli: nixStore = \"all\" without the daemon is not flagged in the report: ${storeAllReport}";
     assert lib.assertMsg (
@@ -2078,6 +2108,7 @@ in
         name = "offnet";
         permissions = [ "--filesystem=xdg-run/pipewire-0" ];
         network = true;
+        networkMode = null;
         allowSshAgent = false;
         allowUserNamespaces = false;
         options.landlock = "off";

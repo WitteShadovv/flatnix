@@ -7519,6 +7519,45 @@ class CliWrapper(unittest.TestCase):
         with self.assertRaises(W.BuildError):
             WC.plan(spec, closures)
 
+    def test_network_mode(self):
+        # cli.<name>.networkMode (docs/cli-sandbox.md 5.7): a private mode
+        # with the network is options.network, as apps.<name>.network;
+        # "host" or null is the host's namespace (no option); a mode
+        # without the network, an unknown one, or one without pasta is
+        # refused at build time
+        pasta = self.STORE + "-passt/bin/pasta"
+        for mode in ("no-loopback", "no-lan"):
+            spec, closures = self.full_spec()
+            spec.update(network=True, networkMode=mode)
+            spec["profileDefaults"]["tools"] = {"pasta": pasta}
+            r = WC.plan(spec, closures)
+            self.assertEqual(r["profile"]["options"]["network"], mode)
+            self.assertIn("networkMode=" + mode, r["manifest"]["grants"])
+            # no landlock CHECK: the namespace has no host abstract socket
+            self.assertEqual(
+                [
+                    c
+                    for c in WC.report_checks(spec | {"options": {"landlock": "off"}})
+                    if "landlock" in c
+                ],
+                [],
+            )
+        for mode in (None, "host"):
+            spec, closures = self.full_spec()
+            spec.update(network=True, networkMode=mode)
+            self.assertNotIn("network", WC.plan(spec, closures)["profile"]["options"])
+        spec, closures = self.full_spec()
+        spec.update(network=True, networkMode="no-lan")
+        with self.assertRaisesRegex(W.BuildError, "pasta"):
+            WC.plan(spec, closures)
+        spec["profileDefaults"]["tools"] = {"pasta": pasta}
+        spec["networkMode"] = "private"
+        with self.assertRaisesRegex(W.BuildError, "networkMode"):
+            WC.plan(spec, closures)
+        spec.update(network=False, networkMode="no-lan")
+        with self.assertRaisesRegex(W.BuildError, "needs network"):
+            WC.plan(spec, closures)
+
     def test_bind_source_above_runtime_dir(self):
         # a bind of the runtime directory or a directory above it (/run,
         # /run/user, any spelling) shows every host socket there and
@@ -7995,6 +8034,11 @@ class NixDaemonTrust(unittest.TestCase):
             # a missing or foreign binary) says nothing about the feature
             with self.assertRaisesRegex(W.BuildError, "cannot run"):
                 WC.probe_force_untrusted(os.path.join(d, "nonexistent", "nix"))
+            # the error never suggests the root-equivalent direct socket
+            try:
+                WC.probe_force_untrusted(os.path.join(d, "nonexistent", "nix"))
+            except W.BuildError as e:
+                self.assertNotIn("inherit", str(e))
             foreign = os.path.join(d, "foreign")
             with open(foreign, "wb") as f:
                 f.write(b"\x7fELF\x02\x01\x01" + b"\0" * 57)

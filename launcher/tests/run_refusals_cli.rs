@@ -1256,6 +1256,72 @@ fn network_option_private_namespace() {
     assert!(!a.contains(&"--block-fd".to_string()));
 }
 
+/// [+] `cli.<name>.networkMode` (docs/cli-sandbox.md 5.7): a cli profile
+/// with the network and `options.network` takes the code path of apps: a
+/// private namespace held until pasta has connected it, the synthesised
+/// resolv.conf, pasta's argv in the dry run. Without the option, the
+/// host's namespace as before.
+#[test]
+fn cli_network_mode_private_namespace() {
+    let Some(e) = Env::new("cli-network") else { return };
+    let pasta = e.s.b_exe.clone();
+    let proj = e.p("home/proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let run = |network: Option<&str>| -> Value {
+        let pasta = pasta.clone();
+        let network = network.map(str::to_string);
+        e.cli_profile(move |v| {
+            v["permissions"]["context"]["shared"] = json!(["network"]);
+            if let Some(n) = network {
+                v["options"]["network"] = json!(n);
+                v["tools"]["pasta"] = json!(pasta);
+            }
+        });
+        let prof = e.p("profile.json");
+        let o = e
+            .cmd(&["--profile", &prof, "--print-bwrap-args=json"])
+            .current_dir(&proj)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", stderr(&o));
+        serde_json::from_slice(&o.stdout).unwrap()
+    };
+    let strs = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .map(|a| a.iter().map(|x| x.as_str().unwrap().to_string()).collect())
+            .unwrap_or_default()
+    };
+    let host = run(None);
+    assert!(host["network"].is_null());
+    assert!(!strs(&host["bwrap"]).contains(&"--unshare-net".to_string()));
+    for mode in ["no-loopback", "no-lan"] {
+        let d = run(Some(mode));
+        let a = strs(&d["bwrap"]);
+        assert!(a.contains(&"--unshare-net".to_string()), "{}", mode);
+        assert!(
+            find(&a, &["--block-fd", "{fd:net-block}"]).is_some(),
+            "{}: {:?}",
+            mode,
+            a
+        );
+        assert!(find(&a, &["--json-status-fd", "{fd:net-status}"]).is_some(), "{}", mode);
+        assert!(
+            find(&a, &["--ro-bind-data", "{fd:resolv-conf}", "/etc/resolv.conf"]).is_some(),
+            "{}: {:?}",
+            mode,
+            a
+        );
+        let p = strs(&d["network"]);
+        assert_eq!(p.first(), Some(&pasta), "{}", mode);
+        assert!(
+            find(&p, &["--map-host-loopback", "none"]).is_some(),
+            "{}: {:?}",
+            mode,
+            p
+        );
+    }
+}
+
 /// Host theming in an ephemeral run mounts the host's toolkit configuration
 /// over the launch's own data directory: the host's `~/.var/app/<appId>`
 /// (here its `config`, a link to a directory elsewhere) is never resolved,

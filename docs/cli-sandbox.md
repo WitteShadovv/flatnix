@@ -122,7 +122,7 @@ do.
 
 | Option | What the sandbox gets |
 |---|---|
-| `network` | the host network namespace, as Flatpak's `--share=network` |
+| `network` | the host network namespace, as Flatpak's `--share=network`; with `networkMode = "no-loopback"` or `"no-lan"` a private one without the host's loopback (and LAN) instead (§5.7) |
 | `allowSshAgent` | your SSH agent: the tool can use its keys, not read them, to authenticate and to sign (git commits and tags too) |
 | `portals` | a session bus filtered to the desktop portals |
 | `binds` | further host paths, such as `{ src = "~/.ssh/known_hosts"; dest = "~/.ssh/known_hosts"; }`. In `src`, `~` is your home; in `dest`, it is the private home |
@@ -1141,6 +1141,33 @@ login nor the vendor's API works then. It is for offline tools and for
 namespace, with DNS from the session helper's monitor or the host
 `resolv.conf` (architecture.md §6.3 B). §4.2 lists what that exposes.
 
+`networkMode` (with `network = true`; default `null`, the host's
+namespace) gives the sandbox a private network namespace instead,
+connected through `pasta`, exactly as `apps.<name>.network` does for
+apps ([security-tradeoffs 6.5](security-tradeoffs/06-host-exposure.md#65-network-control-a-private-namespace-through-pasta)):
+
+* `"no-loopback"`: the internet and the LAN, but not the host's
+  loopback (`127.0.0.1`, `::1`: local databases, development servers,
+  admin interfaces, debugging ports) nor its abstract Unix sockets, and
+  no port of the tool is reachable from outside;
+* `"no-lan"`: as `"no-loopback"`, and no private, link-local,
+  shared-address or multicast destination, nor any network the host's
+  interfaces are on when the tool starts (a public IPv4 subnet, the
+  global IPv6 `/64` of the home network). A network the host joins later
+  (a VPN) is not covered until the next launch.
+
+```nix
+security.flatnix.cli.agent = { package = pkgs.my-agent; network = true; networkMode = "no-lan"; };
+```
+
+What breaks: logins through a browser callback on `127.0.0.1` (§3.1:
+use a device code, or keep the default for the login), and
+anything the tool should reach on the host or the LAN (a local model
+server, a local registry). Spawn sub-sandboxes of the tool get no
+network. `networkMode` without `network = true` is an evaluation error.
+For a coding agent that needs only its vendor's API and package
+registries, `"no-lan"` is recommended.
+
 ### 5.8 Tools on `PATH`
 
 `PATH` inside is, in order: the package's `bin` directories (the original
@@ -1232,14 +1259,21 @@ answer "not trusted". A Nix that refuses the command or answers otherwise
 host's socket directly, and the build log says so. A check that gets no
 answer within 120 seconds, whose Nix dies of a signal, or whose Nix
 cannot run on the build machine (a cross build) says nothing about the
-feature, so the build fails instead: build again, build with a Nix that
-runs on the build machine, or set `nixDaemonTrust = "inherit"`. Without a
+feature, so the build fails instead: build again, or build with a Nix
+that runs on the build machine. The error does not suggest
+`nixDaemonTrust = "inherit"`, which is root-equivalent for a trusted user
+(see "Trust" above). Without a
 Nix package (`lib.wrapCli` without `nixPackage`) there is nothing to
 check; the sandbox gets the host's socket and the build log says so. At launch, the launcher waits for the proxy's
 socket and does the same handshake there. If the proxy does not start
 within 20 seconds, or answers anything other than "not trusted", the
-launch stops with an error that names `nixDaemonTrust = "inherit"`. It
-never falls back to the host's socket. On a host where bubblewrap cannot
+launch stops with an error that says what to check: that the host's
+`nix-daemon` runs, that bubblewrap can create the proxy's namespaces,
+and `FLATNIX_DEBUG=1` for the proxy's command line and errors. It does
+not suggest `nixDaemonTrust = "inherit"`: for a user in `trusted-users`
+that is root-equivalent, a choice to make with the warning under "Trust"
+above, not to fix a failed launch. It never falls back to the host's
+socket. On a host where bubblewrap cannot
 set up the proxy's user and network namespaces (bubblewrap reports
 `setting up uid map` or `loopback: Failed RTM_NEWADDR`), every launch
 stops this way; such a host usually cannot run the tool's sandbox
@@ -1515,6 +1549,7 @@ module, declared in `modules/common-options.nix`. It is independent of
 | `projectReadOnly` | listOf str | `[ ]` | further project-relative paths made read-only, masked when missing (§5.4) |
 | `homePerProject` | bool | `false` | §5.2 |
 | `network` | bool | `false` | §5.7 |
+| `networkMode` | null or enum `"host"` `"no-loopback"` `"no-lan"` | `null` | §5.7: a private network namespace through `pasta`; needs `network` |
 | `portals` | bool | `false` | session-bus proxy with portal access only (§5.5) |
 | `binds` | listOf (submodule `{ src; dest ? null; mode ? "ro" (enum ro rw); optional ? false; create ? false; readOnly ? [ ]; }`) | `[ ]` | §5.5; `readOnly`: paths relative to `src` kept read-only in a `rw` bind |
 | `env` | attrsOf (nullOr str) | `{ }` | fixed variables (`null` unsets) |
@@ -1673,7 +1708,7 @@ units of the package are not exported. The manifest has `"decision":
 |---|---|---|
 | private home as `$HOME` at `~/.var/cli/<name>` | bind per-tool dot-directories of the real home (claudebox, aibox); tmpfs home | the only option without per-tool knowledge; state persists; the real home's dotfiles stay out |
 | `$HOME` is the private home path, not the real home path with the private home bound over it | bind the private home at the real `$HOME` | binding at the real path makes bwrap create mount-point stubs (project path, read-only project paths) inside the private home on disk; paths in the tool's state stay valid either way |
-| host network namespace for `network` | `pasta`/`slirp4netns` in a private network namespace | parity with Flatpak and with login callbacks to `127.0.0.1`; a private mode is §10 |
+| host network namespace for `network` by default | `pasta`/`slirp4netns` in a private network namespace | parity with Flatpak and with login callbacks to `127.0.0.1`; the private namespace is opt-in (`networkMode`, §5.7) |
 | empty base context | the GUI strict profile | a CLI tool has no use for Wayland, X11 or the GPU; the strict profile would give it the display |
 | keep the Flatpak identity (`/.flatpak-info`, instance directory) | a non-Flatpak "light" mode | invariants I1, I3 and I6 and `flatpak ps` keep working; portals identify the tool when `portals` is set |
 | no built-in project format: `projectRootMarkers`, `projectReadOnly` and `binds` set by the user | search for the git root, protect git's configuration and hooks and bind `~/.gitconfig` by default | the rule of §2; built-in protection of git's layout can also be bypassed with files the tool adds (§4.3), so it would promise more than it holds |
@@ -1956,12 +1991,10 @@ reaches.
 ---------------------------------------------------------------------------
 ## 10. Not implemented
 
-* **A private network mode** (`network = "isolated"`): `pasta` with no host
-  loopback and no abstract sockets, with ports forwarded for login
-  callbacks. It would also be the base for filtering by destination.
-  Apps have the base of it as `apps.<name>.network`
-  ([configuration.md, "Network control"](configuration.md#network-control));
-  CLI sandboxes would reuse it (`launcher/src/run/netns.rs`).
+* **Login callbacks in a private network mode**: `networkMode` (§5.7)
+  forwards no port, so a browser login with a callback on `127.0.0.1`
+  does not work under it. Forwarding the callback port, and filtering by
+  destination name, are not implemented.
 * **Sub-sandboxes through the Spawn portal.** With the Spawn portal, tools
   could get sub-sandboxes without user namespaces. That helps only tools
   that use the portal, which command-line tools do not today.

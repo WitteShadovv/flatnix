@@ -478,7 +478,7 @@
             "tasksMax": { "description": "TasksMax=.", "type": "integer", "minimum": 1 }
           }
         },
-        "network": { "enum": ["no-loopback", "no-lan"], "description": "apps.<name>.network (docs/configuration.md, Network control): with the network, the app gets its own network namespace connected to the internet through tools.pasta, without the host's loopback and abstract sockets (no-loopback), and also without private, link-local and multicast destinations (no-lan). Needs tools.pasta. Absent = the host's network namespace, as in Flatpak." },
+        "network": { "enum": ["no-loopback", "no-lan"], "description": "apps.<name>.network or cli.<name>.networkMode (docs/configuration.md, Network control; docs/cli-sandbox.md 5.7): with the network, the app gets its own network namespace connected to the internet through tools.pasta, without the host's loopback and abstract sockets (no-loopback), and also without private, link-local and multicast destinations nor the networks of the host's interfaces (no-lan). Needs tools.pasta. Absent = the host's network namespace, as in Flatpak." },
         "extraEnvPassthrough": {
           "type": "array",
           "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }

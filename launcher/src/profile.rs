@@ -611,8 +611,9 @@ pub struct Options {
     /// docs/configuration.md, "Resource limits"). Absent = no limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<Limits>,
-    /// [+] Per-app network control (`apps.<name>.network`,
-    /// docs/configuration.md, "Network control"; run/netns.rs): a private
+    /// [+] Per-app network control (`apps.<name>.network`, for a cli
+    /// profile `cli.<name>.networkMode`; docs/configuration.md, "Network
+    /// control"; run/netns.rs): a private
     /// network namespace connected through `tools.pasta` instead of the
     /// host's, when the app has the network. `no-loopback` (no host
     /// loopback, no host abstract sockets) or `no-lan` (also no private,
@@ -1017,9 +1018,6 @@ impl Profile {
         if let Some(n) = &o.network {
             if !NETWORK_MODES.contains(&n.as_str()) {
                 return Err(format!("invalid options.network {:?} (no-loopback or no-lan)", n));
-            }
-            if self.cli.is_some() {
-                return Err("options.network is for apps, not cli profiles".into());
             }
             if t.pasta.is_none() {
                 return Err("options.network needs tools.pasta".into());
