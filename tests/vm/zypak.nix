@@ -66,7 +66,7 @@ let
     extraInstallCommands = ''
       mkdir -p $out/share/applications
       printf '[Desktop Entry]\nType=Application\nName=fhs-element\nExec=flatnix-vmtest-fhs-element %%U\n' \
-        > $out/share/applications/org.flatnix.VmtestFhsElement.desktop
+        > $out/share/applications/io.example.VmtestFhsElement.desktop
     '';
   };
   apps = {
@@ -100,7 +100,7 @@ let
     # FHS mode, kind from the program the runScript runs (no Flathub base);
     # in both modes, like the other Electron apps
     flatnix-vmtest-fhs-element = {
-      appId = "org.flatnix.VmtestFhsElement";
+      appId = "io.example.VmtestFhsElement";
       package = fhsElement;
       bin = "flatnix-vmtest-fhs-element";
       exe = "electron-unwrapped";
