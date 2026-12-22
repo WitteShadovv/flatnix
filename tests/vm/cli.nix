@@ -635,7 +635,7 @@ in
               machine.wait_until_succeeds("test -s /tmp/vmcli-w.rc", timeout=30)
               soft("GOT SIGINT" in sh("cat /tmp/vmcli-w.out") and sh("cat /tmp/vmcli-w.rc").strip() == "102",
                    f"SIGINT: {sh('cat /tmp/vmcli-w.out /tmp/vmcli-w.rc')!r}")
-              machine.wait_until_succeeds("! pgrep -f 'vmcli-mar[k]'", timeout=15)
+              machine.wait_until_succeeds(no_process("-f 'vmcli-mar[k]'"), timeout=15)
               (t,) = ops("agent", P, [["term"]], env="TERM=flatnix-vmterm")
               soft(t == "OK", f"terminfo entry of the system profile: {t}")
 
@@ -689,7 +689,7 @@ in
               off = sh("cat /tmp/vmcli-x11tcp-off.err")
               soft("listens on TCP" not in off, f"cli without network: TCP X display warning:\n{off}")
               sh("pkill -f '[s]ocket.*6040' || true")
-              machine.wait_until_fails("ss -Hltn 'sport = :6040' | grep -q .", timeout=30)
+              machine.wait_until_succeeds(no_match("ss -Hltn 'sport = :6040'", "."), timeout=30)
 
           with subtest("portals = true: the portals as org.flatnix.cli.pt, nothing else"):
               CID = "org.flatnix.cli.pt"

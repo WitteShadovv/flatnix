@@ -65,8 +65,7 @@ are ordered by the highest priority they contain.
   `--device=usb`. (P2, M)
 - [ ] **CI hardening**: run
   `nix flake check --option allow-import-from-derivation false`, and run
-  `seccomp/tests/compare-with-flatpak.sh` and the probe parity diff on a
-  schedule (`justfile`; [`tests/probe/PARITY.md`](tests/probe/PARITY.md)).
+  the probe parity diff on a schedule (`justfile`; [`tests/probe/PARITY.md`](tests/probe/PARITY.md)).
   (P2, S)
 - [ ] **Flaky VM checks**: `vm-steam-fhs` samples a short-lived process
   with an empty `/proc/<pid>/status` (skip such entries before asserting

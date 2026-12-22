@@ -42,6 +42,55 @@ HOST_LOADED = (
     "share/gnome-shell/extensions",
 )
 
+# What a sandboxed group exports in etc/ and share/ (security-tradeoffs.md
+# 6.8), the wrapper's own profiles included.
+EXPORTED = tuple(
+    t + "/"
+    for t in (
+        "etc/xdg/autostart",
+        "etc/xdg/systemd/user",
+        "share/applications",
+        "share/icons",
+        "share/pixmaps",
+        "share/dbus-1/services",
+        "share/mime/packages",
+        "share/metainfo",
+        "share/appdata",
+        "share/gnome-shell/search-providers",
+        "share/krunner/dbusplugins",
+        "share/systemd/user",
+        "share/kio/servicemenus",
+        "share/kservices5",
+        "share/kservices6/ServiceMenus",
+        "share/file-manager/actions",
+        "share/contractor",
+        "share/kglobalaccel",
+        "share/man",
+        "share/flatnix",
+    )
+)
+
+
+def _files_below(base, tops):
+    """Every file below base/<top>, through links to directories, but not
+    into a directory that is one above it (a link loop)."""
+    stack = [(os.path.join(base, t), ()) for t in tops]
+    while stack:
+        d, above = stack.pop()
+        rp = os.path.realpath(d)
+        if rp in above or not os.path.isdir(d):
+            continue
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for n in names:
+            p = os.path.join(d, n)
+            if os.path.isdir(p):
+                stack.append((p, above + (rp,)))
+            elif os.path.lexists(p):
+                yield p
+
 
 def _glob_prefix(base, pre):
     d, _, stem = pre.rpartition("/")
@@ -520,6 +569,14 @@ else:
                             err(f"D3: {os.path.relpath(p, wpath)}: host-loaded file of a group")
                 if os.path.isfile(d) and store_root(os.path.realpath(d)) in group_owner_roots:
                     err(f"D3: {top}: host-loaded file of a group")
+        # D4: in etc/ and share/ a group exports only what the allowlist
+        # names (security-tradeoffs.md 6.8); the rest is read by host programs
+        for p in _files_below(wpath, ("etc", "share")):
+            rel = os.path.relpath(p, wpath)
+            if not rel.startswith(EXPORTED) and (
+                store_root(os.path.realpath(p)) in group_owner_roots | {wpath}
+            ):
+                err(f"D4: {rel}: exported, but not on the export allowlist")
         # nothing else may start a group program outside the launcher
         for dirpath, dirnames, filenames in os.walk(wpath, followlinks=True):
             rel = os.path.relpath(dirpath, wpath)
