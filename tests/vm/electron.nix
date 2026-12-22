@@ -550,8 +550,8 @@ in
               killed = "/tmp/vmtest-electron-killed"
               first = sh(f"readlink {LOCK}").strip()
               alice(f"systemctl --user kill --signal=SIGKILL {XE_UNIT}")
-              machine.wait_until_fails(as_alice(f"systemctl --user is-active {XE_UNIT}"), timeout=30)
-              machine.wait_until_fails("pgrep -u alice -f share/flatnix-vmtest-electron", timeout=30)
+              machine.wait_until_succeeds(as_alice(unit_stopped(XE_UNIT)), timeout=30)
+              machine.wait_until_succeeds(no_process("-u alice -f share/flatnix-vmtest-electron"), timeout=30)
               # sway lets go of the killed client's X11 window only after
               # the process is gone: a window the restart maps before that
               # races with the teardown in Xwayland and sway's window manager
