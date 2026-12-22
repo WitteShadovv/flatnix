@@ -19,13 +19,14 @@ launcher/                         Cargo package, crate "flatnix"
   src/context/                    port of flatpak-context.c: parse, merge, evaluate, serialise; finish-args parser
   src/run/                        instance, bwrap argv, host closures, exports, proxy, Wayland, X11, sockets, portal, env
   src/run/sub.rs                  sandbox-mode sub-instances (spawn.md 5.2)
+  src/run/notice.rs               the first-start and failed-start notices, rate-limited (troubleshooting.md)
   src/spawn/                      flatnix-spawn: request grammar, env-fd, identity, narrowing, exposes, instance records
   src/overrides.rs                runtime permission overrides (roadmap-v2.md section 5)
   src/shim.rs  src/gshell.rs      the `flatpak` shim and its port of g_shell_parse_argv (architecture.md §6.15)
   src/bin/flatnix-run.rs
   src/bin/flatnix-spawn.rs        flatpak-portal's FLATPAK program (§6.1)
   src/bin/flatpak-shim.rs
-  src/inspect.rs  src/bin/flatnix.rs  `flatnix list/info/report/check`, and the shim's `flatpak list/info`
+  src/inspect.rs  src/bin/flatnix.rs  `flatnix list/info/report/check`, and the shim's `flatpak list/info`; package and program names for app IDs, "did you mean"
   src/imperative.rs               `flatnix run`: the installable, the nix calls, the check that the program is sandboxed
   src/doctor.rs                   `flatnix doctor`: the host checks, each against a faked host in doctor_tests.rs
   src/cves.rs                     `flatnix cves`: vulnix per app closure, grouping and output (docs/cves.md)
@@ -39,6 +40,7 @@ launcher/                         Cargo package, crate "flatnix"
   tests/cves_cli.rs               `flatnix cves` with a fake store and a fake vulnix
   tests/flatnix_run_cli.rs        `flatnix run` with a fake nix and a fake store
   tests/permissions_cli.rs        `flatnix permissions`: an indexed profile in a fake store, override files at launch
+  tests/names_cli.rs              `flatnix` by package or program name, "did you mean", `<command> --help`
   fuzz/                           cargo-fuzz targets for the parsers (launcher/fuzz/README.md)
 lib/default.nix                   the Nix library (section 4)
 lib/wrapPackage.nix               the wrapper derivation and the eval-time rules
@@ -348,6 +350,12 @@ zypak and FHS mode add.
       "broadGrants": ["host"],         // broad filesystems of the Flathub entry kept (home, host, host-os,
                                        // host-root, whole xdg-config, xdg-data, ~/.local)
                                        // after the overrides (informational, architecture.md 5.3)
+      "identitySignals": ["id", "program", "pname", "homepage"],
+                                       // the signals that name the Flathub match (architecture.md 5.2)
+      "identityConfirmed": true,       // three signals or an explicit appId
+      "identityWithheld": [],          // identity-gated grants withheld for an unconfirmed ID, as finish-args
+      "identityConfirmOption": null,   // the option that confirms it, when something was withheld
+                                       // (report CHECK: app ID <id> not confirmed; security-tradeoffs.md 4.11)
       "hostGrants": ["host"],          // host and host-root grants of any layer, any mode, after the overrides
                                        // (report CHECK: not meaningfully sandboxed; security-tradeoffs.md 6.2)
       "provenance": "unknown",         // meta.sourceProvenance as the report shows it: source (every value
@@ -378,6 +386,8 @@ zypak and FHS mode add.
       "evidence": [],                  // launcher entries: what their Exec starts, all their Exec lines, and why
       "otherBubblewrap": [],           // entries that start another tool's bubblewrap (nixpak and similar): the
                                        // evidence; still sandboxed (report CHECK, security-tradeoffs.md 7.3)
+      "urlOpener": null,               // every program is a small shell script that hands its target to xdg-open
+                                       // or $BROWSER: the evidence (report NOTE instead of the unknown app's CHECK)
       "pname": "gnome-text-editor",    // the `apps.<pname>` key that applies to the group
       "spawn": "none",                 // profile options.spawn (spawn.md 5.1); null for passthrough groups
       "spawnPerApp": false,            // whether that access comes from apps.<name>.spawn
@@ -486,7 +496,7 @@ zypak and FHS mode add.
                                   #   x11 ? "wayland-preferred"; landlock ? "auto"; ioUring ? "allow"; extraEnvPassthrough ? [ ];
                                   #   dynamicLauncher ? false; spawn ? null; dconf ? false; }
     , hostClosures ? { index = [ "/etc/flatnix/host.json" ]; fallback = "nix-store"; }
-    , tools ? { }                 # { nixStore ? "/run/current-system/sw/bin/nix-store"; gpgconf ? "/run/current-system/sw/bin/gpgconf"; bwrap ? ...; xdgDbusProxy ? ...; }
+    , tools ? { }                 # { nixStore ? "${pkgs.nix}/bin/nix-store"; gpgconf ? "${pkgs.gnupg}/bin/gpgconf"; bwrap ? ...; xdgDbusProxy ? ...; }
     , chromiumSandboxDefaults ? { }  # { browsers ? "unsandboxed-app"; electron ? "disabled"; } (6.5)
     , fhs ? { }                   # { enable ? true; x11 ? "policy"; }: FHS mode for buildFHSEnv packages (architecture.md 5.10);
                                   #   x11 = "declared": FHS apps keep their declared X11 (security-tradeoffs.md 2.4)
@@ -688,7 +698,7 @@ Spawn and Chromium sandboxing are in §6.5.
 | `strictness` | enum `"flathub"` `"narrowed"` | `"flathub"` | `"narrowed"`: the builder replaces the broad Flathub filesystem grants that a rule of `lib/data/narrowing.json` covers (`home`, `host`, `host-root` -> `xdg-documents`, `xdg-download` in the grant's mode) when the app carries the FileChooser portal's client code; never a grant of the overrides or one that `acknowledgedBroadGrants` lists (security-tradeoffs.md 4.14) |
 | `broadGrantsCheck` | enum `"off"` `"error"` | `"off"` | `"error"`: the builder fails for a broad Flathub filesystem grant that survives the overrides and that no `apps.*.acknowledgedBroadGrants` of the group lists, after build-time app ID resolution; passthrough groups are not checked (security-tradeoffs.md 4.2) |
 | `permissionOrigins` | bool | `false` | record in each profile what every permission layer set (`match.layerGrants`), for `flatnix permissions`; informational, the launcher never reads it; changing it rebuilds every wrapper (security-tradeoffs.md 4.15) |
-| `databaseMaxAgeDays` | nullOr positive int | `90` | warn when the Flathub database is more than this many days older than the nixpkgs date (`lib.trivial.versionSuffix`; in an impure evaluation, the current time when later); `null` turns it off (updates.md §1) |
+| `databaseMaxAgeDays` | nullOr positive int | `90` | warn when the Flathub database is more than this many days older than the nixpkgs date (`lib.trivial.versionSuffix`; never the clock, also in an impure evaluation; `flatnix doctor` checks it against the current date); `null` turns it off (updates.md §1) |
 | `permissionChanges.onActivation` | bool | `true` | print the permission changes against the running generation on activation (updates.md §2.2) |
 | `permissionChanges.baseline` | nullOr path | `null` | a permission manifest; evaluation compares its `flathub` sections with the current database (updates.md §2.3) |
 | `permissionChanges.baselineCheck` | enum `"warn"` `"error"` | `"warn"` | a difference from the baseline is a warning or a failed assertion |
@@ -792,12 +802,18 @@ Manager) are derivations with `report.json` and `report.txt`. They list
 every candidate package with its decision, reason, app ID, match method
 and source.
 
-`report.txt` starts with the host, `Spawn:`, Flathub database, `CVEs:` and
-`runtimeOverrides` lines below (a blank line follows them when there are
-any), then a summary line (`Summary: sandboxed <n>, not sandboxed <n>,
-skipped <n> (no GUI entry)`, with how many need a look and the errors) and
-a legend. The packages follow in three sections: `=== Need a look ===`
-(packages with `CHECK` or `NOTE` lines, unsandboxed desktop components,
+`report.txt` starts with a summary line (`Summary: sandboxed <n>, not
+sandboxed <n>, skipped <n> (no GUI entry)`, with how many need a look and
+the errors), then `Likely not to start: <keys>` (the `apps.<key>` of the
+apps with a `CHECK` that says they may not start or show no window, or
+`none`), then the Spawn, host, Flathub database, `CVEs:` and
+`runtimeOverrides` lines below, a blank line and a legend. Every `CHECK`
+and `NOTE` line of an app names its concrete `apps.<key>`: the package
+name, quoted where Nix needs it, or the app ID when the package name has
+a dot. `CHECK` marks what may stop an app working or is weaker than
+under Flatpak; `NOTE` what is the same as under Flatpak or only possible.
+The packages follow in three sections: `=== Need a look ===`
+(packages with `CHECK` lines, unsandboxed desktop components,
 and errors), `=== Sandboxed ===`
 and `=== Not sandboxed ===`. Packages without a GUI entry (`passthrough
 no-gui-entry`) are one count line there; `report.json` lists every package.
@@ -816,12 +832,12 @@ Top-level keys of `report.json`:
 | key | content | in `report.txt` |
 |---|---|---|
 | `schemaVersion` | `1` | |
-| `spawn` | `{ available, status, defaultAccess, yielded }`: the module's Spawn availability (`spawn.available`, `spawn.status`, `spawn.yielded`; spawn.md §2.4) | the `Spawn:` line, `Spawn: <status>`, for example `Spawn: off (Flatpak enabled, see warning)` |
-| `host` | `{ landlockOldKernel }` from the NixOS module, or null: the configured kernel's version when it is older than 6.12 and some app or CLI sandbox, of the system or of a Home Manager user, uses Landlock (security-tradeoffs.md 1.2). Report only: no wrapper depends on it | first line `CHECK: configured kernel <version> is older than 6.12: ...`, before the `Spawn:` line |
-| `flatpakShim` | `{ active }`: whether the module's `flatpak` shim serves flatnix apps (`flatpakShim.active`), or null | the DynamicLauncher `CHECK` of a group says when the shim is off |
-| `database` | `{ generated, age }`; `age` is `{ generated, days, maxDays, reference, referenceSource, stale }` from the modules, or null | `Flathub database: generated ...` after the `Spawn:` line, then a `CHECK` line when the database is older than `databaseMaxAgeDays` (updates.md §1) |
+| `spawn` | `{ available, status, defaultAccess, yielded }`: the module's Spawn availability (`spawn.available`, `spawn.status`, `spawn.yielded`; spawn.md §2.4) | the Spawn line, `Spawn (apps starting sandboxed helper processes): <status>`, for example `Spawn (apps starting sandboxed helper processes): off (Flatpak enabled, see warning)` |
+| `host` | `{ landlockOldKernel }` from the NixOS module, or null: the configured kernel's version when it is older than 6.12 and some app or CLI sandbox, of the system or of a Home Manager user, uses Landlock (security-tradeoffs.md 1.2). Report only: no wrapper depends on it | `CHECK: configured kernel <version> is older than 6.12: ...`, after the Spawn line |
+| `flatpakShim` | `{ active }`: whether the module's `flatpak` shim serves flatnix apps (`flatpakShim.active`), or null | the DynamicLauncher line of a group says when the shim is off (a `CHECK` then) |
+| `database` | `{ generated, age }`; `age` is `{ generated, days, maxDays, reference, referenceSource, stale }` from the modules, or null | `Flathub database: generated ...` after the Spawn line, then a `CHECK` line when the database is older than `databaseMaxAgeDays` (updates.md §1) |
 | `cves` | `{ command }` when `security.flatnix.cves.enable` is set, or null. Only says that `flatnix cves` is installed; its findings are never part of the report (docs/cves.md) | a line starting `CVEs:` after the database lines |
-| `runtimeOverrides` | `options.runtimeOverrides` of the configuration (security-tradeoffs.md 4.7) | when true: `NOTE: runtimeOverrides is on: ...` after the `Spawn:` and database lines, then a `CHECK` listing the wrapped apps whose manifest `overrideDirGrants` is not empty |
+| `runtimeOverrides` | `options.runtimeOverrides` of the configuration (security-tradeoffs.md 4.7) | when true: `NOTE: runtimeOverrides is on: ...` after the Spawn and database lines, then a `NOTE` listing the wrapped apps whose manifest `overrideDirGrants` is not empty |
 | `packages` | one entry per candidate package, with its decision, reason and groups. A package whose build fails has `decision: "error"`, the error as `reason` and no groups, except when `broadGrantsCheck` stops it: then it keeps its groups and `classified` holds the decision without the check (`"wrapped"`), and it stays in the lists below | one block per package, in the sections above |
 | `broadGrants` | `[{ package, pname, appId, filesystems }]`: groups of wrapped packages whose manifest `broadGrants` is not empty | `host` and `host-root` are marked `CHECK: not meaningfully sandboxed` (from the group's `hostGrants`, which also has those from other layers), writable whole-home grants `NOTE: write access to your home`, the others `NOTE`; the list is repeated at the end |
 | `userHomeGrants` | `[{ package, pname, appId, grants }]`: writable home grants the configuration added | a `CHECK` section at the end |
@@ -857,18 +873,22 @@ Other markings in `report.txt`:
 - Groups on the strict profile with an `own-id` or `synthesized` app ID and
   no `apps.*` layer are marked `CHECK: unknown app sandboxed with the strict
   profile ...`. For launcher entries the line points at `userLaunchers`.
+  When the group's `urlOpener` is set (its programs only hand a link or a
+  file to the URL opener, such as NixOS's `nixos-help`), the line is
+  `NOTE: unknown app on the strict profile, but it only hands links and
+  files to your other apps through the OpenURI portal (...)` instead.
 - Launcher entries left alone that the configuration did not write are
   marked `CHECK`.
 - Each group carries its Spawn access (manifest `spawn`) and `spawnPerApp`
   (whether the access comes from `apps.<name>.spawn`). While Spawn is off,
   every group whose `apps.<name>.spawn` is `sandbox` or `all` is marked
   `CHECK: Spawn access <access> but Spawn is <status>; its Spawn calls fail`.
-  Access from `spawn.defaultAccess` alone is not marked: the `Spawn:` line
+  Access from `spawn.defaultAccess` alone is not marked: the Spawn line
   covers every app.
-- Groups with `apps.<name>.dynamicLauncher` are marked `CHECK:
+- Groups with `apps.<name>.dynamicLauncher` are marked `NOTE:
   DynamicLauncher portal reachable (apps.<name>.dynamicLauncher)`. While
   the `flatpak` shim does not serve flatnix apps (`flatpakShim.active` is
-  false), the same line adds that the launchers the app installs do not
+  false), the line is a `CHECK` and adds that the launchers the app installs do not
   start, or start a Flatpak of the same ID
   (security-tradeoffs.md §3.1).
 - Each group carries `eol` (`{ message, rebasedFrom?, rebasedMessage?,
@@ -938,7 +958,10 @@ Inside NixOS, its defaults come from `osConfig.security.flatnix` and
 `hostClosures.index` is `[ ]` with the fallback `hostClosureFallback`
 (default `nix-store`), `tools.nixStore` is
 `"${config.nix.package or pkgs.nix}/bin/nix-store"`, and `tools.gpgconf`
-comes from `programs.gpg.package` when `programs.gpg.enable` is set.
+comes from `programs.gpg.package` when `programs.gpg.enable` is set, else
+`"${pkgs.gnupg}/bin/gpgconf"` (there is no `/run/current-system` to use).
+The NixOS module and Home Manager inside NixOS use
+`/run/current-system/sw/bin/{nix-store,gpgconf}`.
 
 The Home Manager module links the permission manifest as
 `<generation>/flatnix-permissions.json` (`home.extraBuilderCommands`) and
@@ -1050,7 +1073,7 @@ NixOS and Home Manager, under `security.flatnix`:
 | `spawn.enable` | bool | `true`; Home Manager inside NixOS inherits | Spawn for flatnix apps through flatnix's own `flatnix-flatpak-portal.service` (mode A, spawn.md §2.2). With `services.flatpak.enable` (standalone Home Manager: a host Flatpak's portal found at activation) and neither this nor `interceptFlatpakPortal` set, flatnix gives way: nothing is wired and a warning explains the effect (spawn.md §2.4). Set explicitly to `true` there, it is an evaluation error (Home Manager: activation error) |
 | `spawn.available` | bool, read-only | NixOS: computed; Home Manager inside NixOS: the NixOS value; standalone Home Manager: `enable && spawn.enable` | whether Spawn for flatnix apps is wired; Spawn-dependent features read this (spawn.md §2.4). `apps.<name>.spawn` (sub-sandboxes, relaunches such as Steam's `"all"`) takes effect only when it is `true` |
 | `spawn.yielded` | bool, read-only | NixOS: computed; Home Manager inside NixOS: the NixOS value; standalone Home Manager: `false` | whether Spawn is off because flatnix gave way to `services.flatpak` (spawn.md §2.4); the report's `spawn.yielded`, which `flatnix doctor` reads |
-| `spawn.status` | str, read-only | as `available` | the reason as one line, for example `off (Flatpak enabled, see warning)`; the report's `Spawn:` line. For people: no tool parses it |
+| `spawn.status` | str, read-only | as `available` | the reason as one line, for example `off (Flatpak enabled, see warning)`; the report's Spawn line. For people: no tool parses it |
 | `spawn.interceptFlatpakPortal` | bool | `false`; Home Manager inside NixOS inherits | opt-in mode B. NixOS: a drop-in `FLATPAK=<flatnix-spawn>` on the system Flatpak's `flatpak-portal.service` (needs `services.flatpak.enable`; ignored with a warning without it). Standalone Home Manager: flatnix's portal also serves real Flatpak apps (needs `realFlatpak`; ignored with a warning without it) |
 | `spawn.defaultAccess` | enum `none` `sandbox` `all` | `none` | `options.spawn` for apps without `apps.<name>.spawn` (zypak apps get at least `sandbox`; relaunches need `all`, set per app, spawn.md §5.1) |
 | `spawn.maxInstances` | positive int | `256` | live sub-instances per top-level instance |

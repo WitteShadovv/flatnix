@@ -110,21 +110,23 @@ let
           index = [ ];
           fallback = cfg.hostClosureFallback;
         };
-    # Standalone HM: there is no /run/current-system/sw to rely on. These are
-    # defaults only; `security.flatnix.tools.*` set by the user win.
-    # gpgconf: HM's gnupg when programs.gpg is enabled. Never a path in a
-    # user-writable profile (~/.nix-profile): the launcher runs it on the
-    # host, and an app with home access could redirect that symlink.
-    # Otherwise the lib default (/run/current-system/sw/bin/gpgconf, absent
-    # outside NixOS, so no gpg-agent socket).
-    tools = lib.optionalAttrs (!insideNixOS) (
-      {
-        nixStore = "${nixPackage}/bin/nix-store";
-      }
-      // lib.optionalAttrs (config.programs.gpg.enable or false) {
-        gpgconf = "${config.programs.gpg.package}/bin/gpgconf";
-      }
-    );
+    # Inside NixOS: the system's tools, as the NixOS module. Standalone HM:
+    # there is no /run/current-system/sw to rely on, so store paths. These
+    # are defaults only; `security.flatnix.tools.*` set by the user win.
+    # gpgconf: HM's gnupg when programs.gpg is enabled, else the lib default
+    # (pkgs.gnupg). Never a path in a user-writable profile (~/.nix-profile):
+    # the launcher runs it on the host, and an app with home access could
+    # redirect that symlink.
+    tools =
+      if insideNixOS then
+        common.nixosTools
+      else
+        {
+          nixStore = "${nixPackage}/bin/nix-store";
+        }
+        // lib.optionalAttrs (config.programs.gpg.enable or false) {
+          gpgconf = "${config.programs.gpg.package}/bin/gpgconf";
+        };
     cliWrappers = lib.attrValues cliGlue.wrapped;
     # home.packages never holds a Home Manager environment
     homeManagerPaths = [ ];

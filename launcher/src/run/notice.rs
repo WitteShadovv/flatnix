@@ -1,0 +1,365 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+//! [+] One-line notices for a user who is new to flatnix
+//! (docs/troubleshooting.md, "First start and failed starts").
+//!
+//! * First start: the launcher created the app's `~/.var/app/<appId>`
+//!   for this start, so the app begins with empty settings. It says so
+//!   once on stderr and, when a notification service answers, as a
+//!   desktop notification, and names `flatnix-migrate`, which copies the
+//!   app's existing settings. The notification is sent from a thread after
+//!   the sandbox has started: it never delays the start.
+//! * Failed start (advice.rs `is_failure`) of an app started without a
+//!   terminal on stderr (from a menu or a launcher): the advice only
+//!   reaches the journal there, so a desktop notification says that the
+//!   app did not start in the sandbox and names `flatnix doctor`.
+//!
+//! Both run in the launcher on the host, never in the sandbox, and grant
+//! the app nothing: the text is fixed apart from the app ID (validated) and
+//! the launcher's own log path. Each kind is sent at most once per app
+//! within `INTERVAL`, recorded in `$XDG_RUNTIME_DIR/.flatnix/notices`
+//! (0700, which the sandbox never sees: profile::REFUSED_XDG_RUN), so a
+//! crash loop or an autostart retry does not flood the desktop. Everything
+//! here is best effort: a failure is a debug line, never an error.
+
+use std::os::fd::AsRawFd;
+use std::time::Duration;
+
+use super::notify::Sink;
+use crate::util;
+
+/// Below `$XDG_RUNTIME_DIR` (real path), each 0700.
+pub const STAMP_DIR: [&str; 2] = [".flatnix", "notices"];
+
+/// The shortest time between two notices of one kind for one app.
+pub const INTERVAL: Duration = Duration::from_secs(10 * 60);
+
+/// What a notice is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    FirstStart,
+    FailedStart,
+}
+
+impl Kind {
+    fn stamp(self) -> &'static str {
+        match self {
+            Kind::FirstStart => "first-start",
+            Kind::FailedStart => "failed-start",
+        }
+    }
+}
+
+/// The stderr line of a first start.
+pub fn first_start_line(app_id: &str) -> String {
+    format!(
+        "first start of {} in the sandbox: its settings and data live in ~/.var/app/{} and start \
+         empty; `flatnix-migrate {}` copies your existing settings there (docs/migrating.md)",
+        app_id, app_id, app_id
+    )
+}
+
+/// The notification of a first start: (summary, body).
+pub fn first_start_text(app_id: &str) -> (String, String) {
+    (
+        format!("{} starts with empty settings", app_id),
+        format!(
+            "flatnix sandboxes it and keeps its data in ~/.var/app/{}. To keep your existing \
+             settings, close it and run flatnix-migrate {} in a terminal.",
+            app_id, app_id
+        ),
+    )
+}
+
+/// The notification of a failed start: (summary, body).
+pub fn failed_start_text(app_id: &str, log: Option<&str>) -> (String, String) {
+    let mut body = "Run flatnix doctor in a terminal for the likely cause and the fix".to_string();
+    match log {
+        Some(l) => body.push_str(&format!("; the launcher's log is {}.", l)),
+        None => body.push('.'),
+    }
+    (format!("{} did not start in the sandbox", app_id), body)
+}
+
+/// Whether a notice of `kind` for `app_id` may be sent at `now` (seconds
+/// since the epoch); records it if so. The record is a small file per app
+/// and kind in `<real_rt>/.flatnix/notices` holding the time of the last
+/// notice. When the directory cannot be used the answer is no: a notice
+/// that cannot be limited is not sent.
+pub fn allow(real_rt: &str, kind: Kind, app_id: &str, now: u64) -> bool {
+    if !crate::context::is_valid_app_id(app_id) {
+        return false;
+    }
+    let d = match crate::spawn::record::open_private_dir(real_rt, &STAMP_DIR, true) {
+        Ok(d) => d,
+        Err(e) => {
+            crate::debug(&format!("notice: {}", e.msg));
+            return false;
+        }
+    };
+    let name = format!("{}.{}", kind.stamp(), app_id);
+    // no symlink, and never a FIFO or device that would block the read
+    let flags = libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+    let regular = |fd: &std::os::fd::OwnedFd| {
+        // SAFETY: valid fd and buffer.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        let r = unsafe { libc::fstat(fd.as_raw_fd(), &mut st) };
+        r == 0 && st.st_mode & libc::S_IFMT == libc::S_IFREG
+    };
+    if let Ok(fd) = util::openat_fd(d.as_raw_fd(), &name, libc::O_RDONLY | flags, 0) {
+        if !regular(&fd) {
+            return false;
+        }
+        let mut buf = [0u8; 32];
+        // SAFETY: valid fd and buffer.
+        let n = unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+        let last = (n > 0)
+            .then(|| std::str::from_utf8(&buf[..n as usize]).ok())
+            .flatten()
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        if last.is_some_and(|t| now.saturating_sub(t) < INTERVAL.as_secs() && t <= now) {
+            return false;
+        }
+    }
+    match util::openat_fd(
+        d.as_raw_fd(),
+        &name,
+        libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | flags,
+        0o600,
+    ) {
+        Ok(fd) => regular(&fd) && util::write_all(fd.as_raw_fd(), now.to_string().as_bytes()).is_ok(),
+        Err(e) => {
+            crate::debug(&format!("notice: {}/{}: {}", STAMP_DIR.join("/"), name, e));
+            false
+        }
+    }
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// A first start: the stderr line now (`warn`), the notification through
+/// `sink` (the caller runs this off the start path). Rate-limited.
+pub fn first_start(real_rt: &str, app_id: &str, now: u64, warn: &mut dyn FnMut(&str), sink: &mut dyn Sink) {
+    if !allow(real_rt, Kind::FirstStart, app_id, now) {
+        return;
+    }
+    warn(&first_start_line(app_id));
+    let (summary, body) = first_start_text(app_id);
+    if !sink.send(&summary, &body) {
+        crate::debug("notice: no notification service took the first-start notice");
+    }
+}
+
+/// A failed start: the notification when stderr is no terminal.
+/// Rate-limited. Returns whether it was sent.
+pub fn failed_start(
+    real_rt: &str,
+    app_id: &str,
+    log: Option<&str>,
+    stderr_tty: bool,
+    now: u64,
+    sink: &mut dyn Sink,
+) -> bool {
+    if stderr_tty || !allow(real_rt, Kind::FailedStart, app_id, now) {
+        return false;
+    }
+    let (summary, body) = failed_start_text(app_id, log);
+    sink.send(&summary, &body)
+}
+
+/// The first-start notice of a real launch: the stderr line at once, the
+/// desktop notification from a detached thread, so that a slow or absent
+/// notification service never delays the app.
+pub fn spawn_first_start(real_rt: String, app_id: String) {
+    if !allow(&real_rt, Kind::FirstStart, &app_id, now()) {
+        return;
+    }
+    crate::warn(&first_start_line(&app_id));
+    let r = std::thread::Builder::new()
+        .name("flatnix-notice".into())
+        .spawn(move || {
+            let (summary, body) = first_start_text(&app_id);
+            let mut sink = super::notify::Desktop::default();
+            if !sink.send(&summary, &body) {
+                crate::debug("notice: no notification service took the first-start notice");
+            }
+        });
+    if let Err(e) = r {
+        crate::debug(&format!("notice: no thread for the first-start notice: {}", e));
+    }
+}
+
+/// The failed-start notice of a real launch (advice.rs `after_exit`).
+pub fn notify_failed_start(real_rt: &str, app_id: &str, log: Option<&str>) {
+    use std::io::IsTerminal;
+    let tty = std::io::stderr().is_terminal();
+    let mut sink = super::notify::Desktop::default();
+    if failed_start(real_rt, app_id, log, tty, now(), &mut sink) {
+        crate::debug("notice: failed-start notification sent");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Fake {
+        sent: Vec<(String, String)>,
+        ok: bool,
+    }
+
+    impl Sink for Fake {
+        fn send(&mut self, summary: &str, body: &str) -> bool {
+            self.sent.push((summary.into(), body.into()));
+            self.ok
+        }
+    }
+
+    struct Rt(String);
+    impl Drop for Rt {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn rt(tag: &str) -> Rt {
+        let d = std::env::temp_dir().join(format!("flatnix-notice-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Rt(std::fs::canonicalize(&d).unwrap().to_str().unwrap().to_string())
+    }
+
+    const APP: &str = "org.example.App";
+
+    #[test]
+    fn first_start_says_where_the_settings_are_and_names_migrate() {
+        let r = rt("first");
+        let mut lines = vec![];
+        let mut sink = Fake {
+            ok: true,
+            ..Default::default()
+        };
+        first_start(&r.0, APP, 1000, &mut |l| lines.push(l.to_string()), &mut sink);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("flatnix-migrate org.example.App"), "{}", lines[0]);
+        assert!(lines[0].contains("~/.var/app/org.example.App"), "{}", lines[0]);
+        assert_eq!(sink.sent.len(), 1);
+        assert!(sink.sent[0].1.contains("flatnix-migrate"), "{:?}", sink.sent);
+        // once: a second first start soon after says nothing
+        first_start(&r.0, APP, 1001, &mut |l| lines.push(l.to_string()), &mut sink);
+        assert_eq!((lines.len(), sink.sent.len()), (1, 1));
+        // another app is its own
+        first_start(
+            &r.0,
+            "org.example.Other",
+            1001,
+            &mut |l| lines.push(l.to_string()),
+            &mut sink,
+        );
+        assert_eq!((lines.len(), sink.sent.len()), (2, 2));
+    }
+
+    #[test]
+    fn a_missing_notification_service_is_not_an_error() {
+        let r = rt("nosvc");
+        let mut lines = vec![];
+        let mut sink = Fake::default();
+        first_start(&r.0, APP, 1000, &mut |l| lines.push(l.to_string()), &mut sink);
+        // the stderr line still came
+        assert_eq!((lines.len(), sink.sent.len()), (1, 1));
+        assert!(!failed_start(&r.0, APP, None, false, 1000, &mut sink));
+    }
+
+    #[test]
+    fn failed_start_notifies_only_without_a_terminal_and_rate_limited() {
+        let r = rt("failed");
+        let mut sink = Fake {
+            ok: true,
+            ..Default::default()
+        };
+        // a terminal sees the advice on stderr: no notification
+        assert!(!failed_start(&r.0, APP, Some("/run/x.log"), true, 1000, &mut sink));
+        assert!(sink.sent.is_empty());
+        assert!(failed_start(&r.0, APP, Some("/run/x.log"), false, 1000, &mut sink));
+        let (s, b) = &sink.sent[0];
+        assert_eq!(s, "org.example.App did not start in the sandbox");
+        assert!(b.contains("flatnix doctor") && b.contains("/run/x.log"), "{}", b);
+        // a crash loop: one notification per INTERVAL
+        assert!(!failed_start(&r.0, APP, None, false, 1000 + 60, &mut sink));
+        assert_eq!(sink.sent.len(), 1);
+        assert!(failed_start(
+            &r.0,
+            APP,
+            None,
+            false,
+            1000 + INTERVAL.as_secs(),
+            &mut sink
+        ));
+        assert_eq!(sink.sent.len(), 2);
+        // the kinds are limited apart
+        let mut lines = vec![];
+        first_start(
+            &r.0,
+            APP,
+            1000 + INTERVAL.as_secs(),
+            &mut |l| lines.push(l.to_string()),
+            &mut sink,
+        );
+        assert_eq!(sink.sent.len(), 3);
+    }
+
+    #[test]
+    fn the_limit_holds_against_a_clock_set_back_only_once() {
+        let r = rt("clock");
+        assert!(allow(&r.0, Kind::FailedStart, APP, 5000));
+        // a record from the future (clock set back): not trusted to block
+        assert!(allow(&r.0, Kind::FailedStart, APP, 100));
+        assert!(!allow(&r.0, Kind::FailedStart, APP, 101));
+    }
+
+    #[test]
+    fn unusable_records_send_nothing() {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+        // no runtime directory: no limit, so no notice
+        assert!(!allow("/nonexistent/flatnix-test", Kind::FirstStart, APP, 1));
+        // an invalid app ID never names a file
+        let r = rt("invalid");
+        assert!(!allow(&r.0, Kind::FirstStart, "../../x", 1));
+        // the records' directory as the launcher makes it (private, 0700),
+        // so that the planted files below are what is refused
+        let d = format!("{}/.flatnix/notices", r.0);
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&d)
+            .unwrap();
+        for p in [format!("{}/.flatnix", r.0), d.clone()] {
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        // a usable directory: a record is written (the control case)
+        assert!(allow(&r.0, Kind::FirstStart, "org.example.Control", 1));
+        // a symlink planted as the record is not followed (O_NOFOLLOW)
+        let target = format!("{}/target", r.0);
+        std::os::unix::fs::symlink(&target, format!("{}/first-start.{}", d, APP)).unwrap();
+        assert!(!allow(&r.0, Kind::FirstStart, APP, 1));
+        assert!(std::fs::metadata(&target).is_err());
+        // a FIFO planted as the record, with a reader on it: neither blocks
+        // nor counts as a record (the regular-file check)
+        let fifo = format!("{}/failed-start.{}", d, APP);
+        let c = util::cstr(&fifo).unwrap();
+        // SAFETY: valid C string.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let reader = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+            .unwrap();
+        assert!(!allow(&r.0, Kind::FailedStart, APP, 1));
+        drop(reader);
+    }
+}

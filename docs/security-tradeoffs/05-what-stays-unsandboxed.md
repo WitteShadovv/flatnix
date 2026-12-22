@@ -17,7 +17,7 @@ the fields of each entry.
   detected component is sandboxed like any other app and only reported;
   `desktopComponents = "unsandboxed"` leaves every detected component
   unwrapped.
-- **Why.** These programs need privileges that a Flatpak-equivalent
+- **Why.** These programs need privileges that a Flatpak-style
   sandbox withholds, so a sandboxed component may not work. But the
   signals are the package's own claim, so they cannot decide on their own
   that a package runs without a sandbox.

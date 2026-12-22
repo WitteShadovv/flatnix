@@ -39,7 +39,7 @@ fn system_bus_finish_args() {
     assert!(c.session_bus.is_empty(), "{:?}", c.session_bus);
     assert!(c.a11y_bus.is_empty(), "{:?}", c.a11y_bus);
     assert!(c.needs_system_bus_proxy());
-    assert!(!c.needs_session_bus_proxy());
+    assert!(c.session_bus.is_empty());
     // and the session-bus ones stay on the session bus
     let c = parse_finish_args(&[
         "--talk-name=org.example.S",
@@ -64,15 +64,15 @@ fn system_bus_finish_args() {
 #[test]
 fn bus_proxies_follow_the_maps() {
     let mut c = Context::new();
-    assert!(!c.needs_session_bus_proxy());
+    assert!(c.session_bus.is_empty());
     assert!(!c.needs_system_bus_proxy());
     c.session_bus.insert("org.example.A".into(), Policy::See);
-    assert!(c.needs_session_bus_proxy());
+    assert!(!c.session_bus.is_empty());
     assert!(!c.needs_system_bus_proxy());
     c.system_bus.insert("org.example.B".into(), Policy::None);
     assert!(c.needs_system_bus_proxy());
     c.session_bus.clear();
-    assert!(!c.needs_session_bus_proxy());
+    assert!(c.session_bus.is_empty());
 }
 
 #[test]
@@ -275,7 +275,7 @@ fn usb_queries() {
         "dev:1234+vnd:beef",
         "cls:0e:01+vnd:0fd9",
     ] {
-        assert_eq!(validate_usb_query(ok), Ok(()), "{}", ok);
+        assert_eq!(parse_usb_query(ok).map(|_| ()), Ok(()), "{}", ok);
     }
     for (bad, msg) in [
         ("", "Empty USB query".to_string()),
@@ -322,7 +322,7 @@ fn usb_queries() {
             r#"USB queries with 'dev' must also specify vendors: "dev:1234+cls:0e:*""#.into(),
         ),
     ] {
-        assert_eq!(validate_usb_query(bad), Err(msg), "{:?}", bad);
+        assert_eq!(parse_usb_query(bad).map(|_| ()), Err(msg), "{:?}", bad);
     }
     // the finish-args and the usb list refuse the same
     assert_eq!(

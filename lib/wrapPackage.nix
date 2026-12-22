@@ -49,11 +49,17 @@ let
     xdgUtils
   ];
 
+  # Host-side tools the launcher runs: store paths from `pkgs`, so they
+  # exist wherever the wrapper does (also on a host without NixOS, where
+  # /run/current-system is absent). The NixOS module and Home Manager
+  # inside NixOS pass the system's own (modules/common-options.nix
+  # nixosTools), as before. Never a PATH lookup: the launcher runs them on
+  # the host, outside the sandbox.
   defaultTools = {
     bwrap = "${pkgs.bubblewrap}/bin/bwrap";
     xdgDbusProxy = "${pkgs.xdg-dbus-proxy}/bin/xdg-dbus-proxy";
-    nixStore = "/run/current-system/sw/bin/nix-store";
-    gpgconf = "/run/current-system/sw/bin/gpgconf";
+    nixStore = "${pkgs.nix}/bin/nix-store";
+    gpgconf = "${pkgs.gnupg}/bin/gpgconf";
   };
 
   defaultOptions = {

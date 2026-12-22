@@ -252,10 +252,13 @@ Flatpak with that ID exists in `~/.local/share/flatpak/app`.
 With `runtimeOverrides = true` (roadmap-v2.md section 5): a user `<appId>`
 override granting the network and a user `global` override with `!ipc` both
 apply, a group-writable override file aborts the launch, and an app with
-`filesystems=home` plus an explicit `xdg-data/flatnix/overrides:create`
-grant (refused with a warning) sees `$XDG_DATA_HOME/flatnix/overrides`
-empty, cannot rename it, and its writes there never reach the host; the
-directory is 0700. That app also sees only its own `~/.var/app` entry and an
+`filesystems=home` and a writable `host-root` plus an explicit
+`xdg-data/flatnix/overrides:create` grant (refused with a warning) sees
+`$XDG_DATA_HOME/flatnix/overrides` empty, cannot rename it, and its writes
+there never reach the host; the directory is 0700. It cannot plant a file
+in this directory or in `~/.local/share/flatpak/overrides` by renaming a
+parent directory (each is pinned by a bind over itself) or by writing
+through `/run/host/root`. That app also sees only its own `~/.var/app` entry and an
 empty `~/.var/cli` (C3).
 
 The D-Bus proxy fails closed (I1): with `tools.xdgDbusProxy` replaced by a
@@ -994,9 +997,9 @@ logs `x11: policy=… has-wayland=… allowed=… live-wayland=…`.
 app: `fallback-x11;if:wayland:has-wayland`, no X11 but the Wayland socket on
 a Wayland session, X11 without one; its `deny` variant keeps Wayland.
 
-`report.txt` has `CHECK: X11 app` for `xo`, the `CHECK: x11 -> fallback-x11`
-with the user-granted hint for `wx` and `condwl` and the "will not start"
-`CHECK` for the denied x11-only app.
+`report.txt` has `NOTE: X11 app` for `xo`, the `CHECK: x11 -> fallback-x11`
+with the user-granted hint for `wx`, the `x11 -> fallback-x11` line for
+`condwl` and the "will not start" `CHECK` for the denied x11-only app.
 
 A hand-edited profile with `x11` next to `wayland` under `wayland-preferred`
 is refused by `--check-profile` and at launch (exit 125).

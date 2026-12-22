@@ -142,6 +142,10 @@ hygiene:
     python3 -I scripts/check-md-links.py || rc=1
     python3 -I scripts/changelog.py check || rc=1
     python3 -I scripts/version.py check || rc=1
+    # docs/app-matrix-results.md names every verdict tests/apps/expected.json
+    # changed since the run it records (scripts/check-matrix-results.py)
+    python3 -I scripts/check-matrix-results.py --self-test || rc=1
+    python3 -I scripts/check-matrix-results.py || rc=1
     # every file under the core's directories is listed in
     # docs/security-core.md as core or outside it, and the sizes the page
     # gives are roughly the measured ones (scripts/security-core.py)
@@ -153,6 +157,23 @@ hygiene:
 # lines of code, per area and in total. `just hygiene` checks the list.
 security-core:
     python3 -I scripts/security-core.py docs/security-core.md
+
+# What flatnix-run would launch, compared with the build of BASE (a git
+# ref) for a set of profiles: the dry-run bwrap and proxy argv, the
+# environment, --show-permissions, --file-access and refusals must be the
+# same byte for byte (scripts/compare-bwrap-args.py). For refactors that
+# must not change a sandbox, such as shrinking the core
+# (docs/security-core.md 6). Builds both in a throwaway directory.
+compare-bwrap-args base="origin/development":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export FLATNIX_TEST_SECCOMP_FILTERS="${FLATNIX_TEST_SECCOMP_FILTERS:-$(nix build --no-link --print-out-paths .#packages.{{ system }}.seccomp-filters)}"
+    tmp=$(mktemp -d)
+    trap 'git worktree remove --force "$tmp/base" 2>/dev/null; rm -rf "$tmp"' EXIT
+    git worktree add --quiet --detach "$tmp/base" "{{ base }}"
+    cargo build --quiet --manifest-path "$tmp/base/launcher/Cargo.toml" --bin flatnix-run --target-dir "$tmp/old"
+    cargo build --quiet --manifest-path launcher/Cargo.toml --bin flatnix-run --target-dir "$tmp/new"
+    python3 -I scripts/compare-bwrap-args.py "$tmp/old/debug/flatnix-run" "$tmp/new/debug/flatnix-run"
 
 nix-lint:
     #!/usr/bin/env bash
@@ -267,13 +288,14 @@ flake-eval-all:
 unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps unit-bench unit-vmtools unit-scripts
 
 # The link checker, the changelog fragment tool, the version tool, the
-# permissions-diff GitHub Action and the security-core list's checker
-# (scripts/tests).
+# permissions-diff GitHub Action, the security-core list's checker and
+# the dry-run comparison (scripts/tests).
 unit-scripts:
     python3 -I -B scripts/pyunit.py scripts/tests/test_doc_tools.py
     python3 -I -B scripts/pyunit.py scripts/tests/test_version.py
     python3 -I -B scripts/pyunit.py scripts/tests/test_permissions_diff_action.py
     python3 -I -B scripts/pyunit.py scripts/tests/test_security_core.py
+    python3 -I -B scripts/pyunit.py scripts/tests/test_compare_bwrap_args.py
 
 # The launcher's tests (the dry-run launches of
 # launcher/tests/run_refusals_cli.rs need real seccomp filters), and the fuzz
