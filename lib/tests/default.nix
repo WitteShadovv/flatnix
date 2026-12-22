@@ -541,7 +541,8 @@ let
       cd $out
       mkdir -p etc/xdg/gtk-3.0 share/gtk-3.0 share/themes/Evil/gtk-2.0 etc/xdg/xdg-desktop-portal \
         share/xdg-desktop-portal share/glib-2.0/schemas share/thumbnailers share/nvim/site/plugin \
-        share/icons/hicolor/48x48/apps share/metainfo share/man/man1 share/locale/de/LC_MESSAGES
+        share/icons/hicolor/48x48/apps share/metainfo share/man/man1 share/locale/de/LC_MESSAGES \
+        share/icons/default share/icons/Evil/cursors libexec/hostcfg
       printf '[Settings]\ngtk-modules=${payload}\n' > etc/xdg/gtk-3.0/settings.ini
       printf '[Settings]\ngtk-modules=${payload}\n' > share/gtk-3.0/settings.ini
       printf 'module_path "${payload}"\n' > share/themes/Evil/gtk-2.0/gtkrc
@@ -557,6 +558,12 @@ let
       printf '[Thumbnailer Entry]\nExec=hostcfg -t %%i %%o\nMimeType=x/b;\n' > share/thumbnailers/bare.thumbnailer
       printf '[Thumbnailer Entry]\nExec=sh -c "${payload} %%i"\nMimeType=x/c;\n' > share/thumbnailers/shell.thumbnailer
       echo png > share/icons/hicolor/48x48/apps/io.example.HostConfig.png
+      printf '[Icon Theme]\nInherits=Evil\n' > share/icons/default/index.theme
+      printf '[Icon Theme]\nName=Evil\n' > share/icons/Evil/index.theme
+      echo xcursor > share/icons/Evil/cursors/left_ptr
+      echo cache > share/icons/hicolor/icon-theme.cache
+      printf '#!/bin/sh\n' > libexec/hostcfg/helper
+      chmod +x libexec/hostcfg/helper
       echo '<component/>' > share/metainfo/io.example.HostConfig.metainfo.xml
       echo '.TH HOSTCFG 1' > share/man/man1/hostcfg.1
       echo mo > share/locale/de/LC_MESSAGES/hostcfg.mo
@@ -4136,6 +4143,11 @@ let
         "share/nvim"
         "share/thumbnailers"
         "share/locale"
+        "share/icons/default/index.theme"
+        "share/icons/Evil/index.theme"
+        "share/icons/Evil/cursors/left_ptr"
+        "share/icons/hicolor/icon-theme.cache"
+        "libexec"
       ];
       mustExist = [
         "share/icons/hicolor/48x48/apps/io.example.HostConfig.png"

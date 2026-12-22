@@ -122,8 +122,14 @@ UNIT_HARMLESS_DIRS = ("/run/current-system/sw/bin/", "/bin/", "/usr/bin/")
 # Plasma packages, Nemo's actions, search helpers and extensions, Cinnamon
 # applets, desklets and extensions. Flatpak exports none of these; for a
 # sandboxed group they are removed from the wrapper (the app itself runs
-# from its original store paths and keeps them).
+# from its original store paths and keeps them). libexec/ is removed whole:
+# NixOS puts <profile>/libexec on LIBEXEC_PATH, and a host program that
+# looks a helper up there would run the group's program outside the
+# sandbox; the wrapper's launch scripts and rewritten entries name the
+# original store paths, not the wrapper's libexec/ (security-tradeoffs.md
+# 6.8).
 HOST_LOADED_TREES = (
+    "libexec",
     "share/fish",
     "share/bash-completion",
     "etc/bash_completion.d",
@@ -301,6 +307,9 @@ EXTRA_KEYFILE_FORMATS = {
 #   units      systemd user units: rewritten or checked by rewrite_unit,
 #              plan_unit_dep_links and plan_unit_dropin_aliases
 #   data       kept as they are: images, AppStream metadata, man pages
+#   images     only icon image files (ICON_IMAGE_SUFFIXES); the rest, such
+#              as index.theme (which can change the host's default and
+#              cursor theme), cursors and caches, is removed
 # Other top-level directories (bin/, lib/, ...) are not affected here:
 # bin/ holds the launch scripts, lib/ is handled by HOST_LOADED_TREES and
 # the sweep.
@@ -319,13 +328,18 @@ EXPORT_ALLOWLIST = (
     ("share/kglobalaccel", "rewritten"),
     ("share/systemd/user", "units"),
     ("etc/xdg/systemd/user", "units"),
-    ("share/icons", "data"),
+    ("share/icons", "images"),
     ("share/pixmaps", "data"),
     ("share/metainfo", "data"),
     ("share/appdata", "data"),
     ("share/man", "data"),
 )
 EXPORT_TOPS = ("etc", "share")
+# The icon image formats of the Icon Theme Specification (and svgz, which
+# GTK and Qt read): all that a sandboxed group exports in share/icons. Like
+# Flatpak, which exports an app's icons and nothing else of its icon
+# directory, no index.theme, cursor theme or icon cache leaves the sandbox.
+ICON_IMAGE_SUFFIXES = (".png", ".svg", ".svgz", ".xpm")
 EXPORT_DROP_REASON = (
     "not exported: host programs read etc/ and share/ outside the sandbox"
     " (export allowlist, security-tradeoffs.md 6.8)"
@@ -5443,6 +5457,9 @@ class Plan:
                             self._record_unexported(g, o, rel, EXPORT_DROP_REASON, n)
                         continue
                     _tree, how = rule
+                    if how == "images":
+                        self._plan_icon_images(o, rel, p, is_gone)
+                        continue
                     if how != "rewritten":
                         continue
                     left = []
@@ -5462,6 +5479,29 @@ class Plan:
                             " (export allowlist, security-tradeoffs.md 6.8)"
                         )
                         self._record_unexported(left[0][0], o, rel, why, len(left))
+
+    def _plan_icon_images(self, o, rel, p, is_gone):
+        """In share/icons (`rel`, at `p`), remove each file of a sandboxed
+        group that is not an icon image (ICON_IMAGE_SUFFIXES)."""
+        base = self.orig[o]
+        left = []
+        files = [q for q in _walk_tree(p) if not os.path.isdir(q)] if os.path.isdir(p) else [p]
+        for f in files:
+            frel = os.path.relpath(f, base)
+            if is_gone(frel) or f.lower().endswith(ICON_IMAGE_SUFFIXES):
+                continue
+            g = self._sandboxed_owner_group(self.owner_of(f) or SELF)
+            if g is None:
+                continue
+            self.add_remove(o, frel)
+            left.append((g, frel))
+        if left:
+            why = (
+                "not exported: share/icons keeps only icon images; index.theme,"
+                " cursors and caches change the host's themes"
+                " (export allowlist, security-tradeoffs.md 6.8)"
+            )
+            self._record_unexported(left[0][0], o, rel, why, len(left))
 
     def passthrough_rels(self, o):
         """The paths in output `o` of the desktop entries, autostart

@@ -271,10 +271,11 @@ pub fn escape_bus_name(app_id: &str) -> Option<&'static str> {
 }
 
 /// [+] Whether the policy key `granted` (`NAME` or `NAME.*`) covers
-/// `name`, a name below it, or lies below `name`; a KDBusService instance
-/// name `<name>-<pid>` (KDBusService::Multiple, Konsole's default) and the
-/// names below it count as below `name` (lib/mkprofile
-/// `context._bus_name_covers`).
+/// `name`, a name below it, or lies below `name`; an instance name of
+/// `name` (a KDBusService instance name `<name>-<pid>`,
+/// KDBusService::Multiple, Konsole's default, or `<name><32 hex digits>`,
+/// Terminator's per-display name) and the names below it count as below
+/// `name` (lib/mkprofile `context._bus_name_covers`).
 pub fn bus_name_covers(granted: &str, name: &str) -> bool {
     let wild = granted.strip_suffix(".*");
     let pre = wild.unwrap_or(granted);
@@ -282,9 +283,13 @@ pub fn bus_name_covers(granted: &str, name: &str) -> bool {
     if wild.is_some() && (name == pre || below(name, pre)) {
         return true;
     }
-    if let Some(r) = pre.strip_prefix(name).and_then(|r| r.strip_prefix('-')) {
-        let digits = r.split('.').next().unwrap_or("");
-        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+    if let Some(r) = pre.strip_prefix(name) {
+        let first = r.split('.').next().unwrap_or("");
+        let pid = first
+            .strip_prefix('-')
+            .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+        let md5 = first.len() == 32 && first.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if pid || md5 {
             return true;
         }
     }

@@ -541,9 +541,16 @@ the fields of each entry.
     a file deeper than the scan reaches.
   - **Kept, checked.** systemd user units (`share/systemd/user`,
     `etc/xdg/systemd/user`), rewritten through the launcher as before.
-  - **Kept as they are.** Icons (`share/icons`, `share/pixmaps`), AppStream
-    metadata (`share/metainfo`, `share/appdata`) and man pages
-    (`share/man`).
+  - **Kept, images only.** In `share/icons`, only icon images (`.png`,
+    `.svg`, `.svgz`, `.xpm`) stay. Theme descriptions (`index.theme`),
+    cursor themes and icon caches are removed. An `index.theme` in the
+    profile can make a theme of the package's choice the host's default
+    icon or cursor theme (`share/icons/default/index.theme`, whose
+    `Inherits=` names the cursor theme that libXcursor and most
+    compositors use). Flatpak likewise exports an app's icons and nothing
+    else of its icon directories.
+  - **Kept as they are.** `share/pixmaps`, AppStream metadata
+    (`share/metainfo`, `share/appdata`) and man pages (`share/man`).
 
   Everything else in `etc/` and `share/` is removed. Some examples: GTK
   settings (`etc/xdg/gtk-3.0/settings.ini` and `share/gtk-3.0`; their
@@ -558,7 +565,11 @@ the fields of each entry.
   passthrough member of an aggregate stay. `bin/` (the launch scripts)
   and `lib/` are not part of the allowlist: `lib/` keeps its list of
   removed host-loaded trees (Qt, GTK and GStreamer plugins and the like)
-  and the sweep below. The app itself runs from its original store paths
+  and the sweep below. `libexec/` is removed whole: NixOS puts
+  `<profile>/libexec` on `LIBEXEC_PATH`, so a host program that looks a
+  helper up there would run the app's program outside the sandbox. The
+  launch scripts and rewritten entries name the original store paths, not
+  the wrapper's `libexec/`. The app itself runs from its original store paths
   and sees all of its files inside the sandbox.
 
   A last sweep removes every file of the app in `etc/` and `share/` that
@@ -576,7 +587,7 @@ the fields of each entry.
   the same reason.
 - **Risk.** What the allowlist keeps is still read on the host. Desktop
   entries, D-Bus services, launch points, units and search providers are
-  rewritten so that whatever they start runs in the sandbox. Icons,
+  rewritten so that whatever they start runs in the sandbox. Icon images,
   metainfo and man pages are passed unchanged and parsed by host programs
   (image loaders, AppStream readers, the man page formatter), as under
   Flatpak for icons and metainfo. flatnix keeps `share/pixmaps` and
@@ -594,6 +605,12 @@ the fields of each entry.
   - polkit actions an app package ships (an app that asks polkit to
     authorise an action of its own finds it unknown), as under Flatpak;
   - GSettings schemas for host tools such as `gsettings` or dconf Editor;
+  - icon and cursor themes shipped inside an app package: their
+    `index.theme` and cursors (install a theme as its own package); the
+    app's own icons in `hicolor` or another theme stay;
+  - helpers in `libexec/` for host programs that look them up on
+    `LIBEXEC_PATH` (on a default NixOS system only the dma mail agent
+    reads it);
   - shell completions and the other host-loaded trees, as before.
 
   Inside the sandbox nothing changes. Of about 80 app matrix apps whose
@@ -618,10 +635,14 @@ the fields of each entry.
   (a fixture with GTK settings that name a module, a GTK 2 theme,
   default-handler lists, `kdeglobals`, `kioslaverc`, portal preferences,
   compiled GSettings schemas, an editor plugin, thumbnailers and
-  translations: none is in the wrapper; its icon, metainfo and man page
-  are); `extra-launch-points` (no thumbnailer, whatever its `Exec`);
+  translations, an `index.theme` for the `default` and another theme, a
+  cursor, an icon cache and a `libexec/` helper: none is in the wrapper;
+  its icon, metainfo and man page are); `extra-launch-points` (no thumbnailer, whatever its `Exec`);
   every wrapper check (`check_wrapper.py`, rule D4: no file of a group in
-  `etc/` or `share/` outside the allowlist); unit tests `ExportAllowlist`
+  `etc/` or `share/` outside the allowlist; D5: nothing but icon images
+  of a group in `share/icons`; D3: no `libexec/` of a group); unit tests
+  `ExportAllowlist` (`test_icons_only_images`,
+  `test_libexec_is_not_exported`)
   in `lib/tests/test_mkprofile.py` (files of excluded members stay, files
   linked from a store path no group claims go, the sweep removes an
   unrewritten `Exec` line whatever it names); lib test `launcher-mixed`

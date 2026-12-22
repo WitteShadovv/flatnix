@@ -585,7 +585,7 @@ pub const SHARED_CONNECTIONS: &[SharedConnection] = &[
     },
     // File managers that serve org.freedesktop.FileManager1 on their
     // application's connection, next to an API that copies, moves or runs
-    // any file: a grant of FileManager1 keeps only its own object,
+    // any file (Dolphin: runs commands through its terminal panel): a grant of FileManager1 keeps only its own object,
     // /org/freedesktop/FileManager1 (ShowItems, ShowFolders,
     // ShowItemProperties and the standard interfaces; Nemo and Caja put an
     // object manager there as well). Their own names are host-escape names
@@ -606,6 +606,14 @@ pub const SHARED_CONNECTIONS: &[SharedConnection] = &[
     },
     SharedConnection {
         process: "thunar master as of 2026-12 (thunar/thunar-application.c, thunar/thunar-dbus-service.c)",
+        shell_names: &[],
+        services: &[("org.freedesktop.FileManager1", &["/org/freedesktop/FileManager1"])],
+    },
+    // Dolphin: org.kde.dolphin-<pid> (KDBusService::Multiple); its
+    // terminal panel's Konsole KPart sessions (/Sessions/<n>, runCommand)
+    // are on the same connection
+    SharedConnection {
+        process: "dolphin master as of 2026-12 (src/dbusinterface.cpp, src/main.cpp)",
         shell_names: &[],
         services: &[("org.freedesktop.FileManager1", &["/org/freedesktop/FileManager1"])],
     },
