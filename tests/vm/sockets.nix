@@ -679,8 +679,8 @@ in
               machine.log(f"pulse-db (full):\n{out}")  # noqa: F821
               v = kv(out)
               check(int(v.get("REC_BYTES") or 0) > 0, f"pulse-db recorded nothing:\n{out}")
-              machine.wait_until_fails(  # noqa: F821
-                  as_alice(f"{PACTL} list sink-inputs | grep -q {HOST_PLAYER}"), timeout=30
+              machine.wait_until_succeeds(  # noqa: F821
+                  as_alice(no_match(f"{PACTL} list sink-inputs", HOST_PLAYER)), timeout=30
               )
               sh(f"pkill -f '[p]aplay --raw --client-name={HOST_PLAYER} ' || true")
 
