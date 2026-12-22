@@ -3235,7 +3235,8 @@ in
         echo "a stock system's report has CHECK lines" >&2
         exit 1
       fi
-      grep -q 'org.flatnix.nixos-help .*NOTE: unknown app on the strict profile, but it only hands links and files to your other apps' entries.txt
+      # the app ID depends on the nixpkgs (nixos-help, nixos-manual_desktop)
+      grep -Eq 'org\.flatnix\.nixos-[a-z_-]+ .*NOTE: unknown app on the strict profile, but it only hands links and files to your other apps' entries.txt
       touch $out
     '';
 
