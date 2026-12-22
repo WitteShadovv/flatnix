@@ -42,7 +42,8 @@ code is cited by file and function at that commit (`common/flatpak-run.c`,
    the instance directory under `$XDG_RUNTIME_DIR/.flatpak/` and a real
    `/.flatpak-info`, starts `xdg-dbus-proxy` in its own `bwrap`, creates the
    Wayland security context (engine `org.flatpak`) and the document portal
-   mount, and passes Flatpak's seccomp filter, byte-identical to Flatpak's.
+   mount, and passes Flatpak's seccomp filter (byte-identical on x86_64
+   with libseccomp 2.6.1, compared by hand; §7).
    Then it executes `bwrap`, which mounts only the store paths the app
    needs.
 
@@ -53,18 +54,28 @@ code is cited by file and function at that commit (`common/flatpak-run.c`,
 `security.flatnix.enable = true` makes every GUI application installed through
 `environment.systemPackages`, `users.users.*.packages` or Home Manager
 `home.packages` start in a bubblewrap sandbox that is equivalent to
-`flatpak run`:
+`flatpak run` in its mechanics:
 
 * the same `bwrap` namespaces, mount layout and argument order;
-* Flatpak's seccomp filter, byte-identical;
+* Flatpak's seccomp filter, byte-identical on x86_64 with libseccomp 2.6.1
+  (compared once by hand; CI pins the hashes, §7);
 * a D-Bus proxy (session, system and a11y buses) running in its own `bwrap`
   that carries the same `/.flatpak-info`;
 * a full `/.flatpak-info`, plus a real instance directory in
   `$XDG_RUNTIME_DIR/.flatpak/<numeric id>/`, so xdg-desktop-portal, mutter or
   gnome-shell and `flatpak ps` treat the app as a Flatpak;
 * per-app data in `~/.var/app/<appId>`;
-* permissions taken from the app's Flathub build metadata;
-* the strict profile for apps without a Flathub match.
+* permissions taken from the app's Flathub build metadata, written for
+  Flathub's build and applied to the nixpkgs one;
+* the strict profile for wrapped apps without a Flathub match.
+
+Not every GUI application is wrapped. System and desktop components, the
+built-in excludes (terminals, editors and IDEs, file managers and others)
+and anything installed or started outside those package lists run
+unsandboxed
+([What stays unsandboxed](flatpak-comparison.md#what-stays-unsandboxed)).
+The app ID comes from strings the package ships, not from a signed remote
+(§5.2).
 
 The applications themselves are not rebuilt. flatnix adds one small wrapper
 derivation per package.
@@ -2763,7 +2774,7 @@ X server's abstract socket stays reachable. Dry runs print the decision as
 `--new-session`; `TIOCSTI`/`TIOCLINUX` are blocked by seccomp instead), and
 since 1.18.4 it first moves itself into a new process group so that
 `kill(0, sig)` from the sandbox cannot reach processes outside it
-(CVE-2026-97029). A process that changes its group and then execs `bwrap`
+([CVE-2026-97029](https://github.com/flatpak/flatpak/security/advisories/GHSA-f3p8-vr7v-gxf2)). A process that changes its group and then execs `bwrap`
 breaks the usual process contract with its caller:
 
 * `timeout`, a shell without job control or a terminal's ^C signal the
@@ -3268,7 +3279,7 @@ wrapper's `exec` line names it) for such an app.
 | area | status | detail |
 |---|---|---|
 | namespaces (user+disable-userns, pid, ipc, net), no uts/cgroup, no new-session, no die-with-parent | exact | |
-| seccomp filter (16 variants) | exact (byte-identical, x86_64, libseccomp 2.6.1) | i386-only apps are not pre-generated; 16 more flatnix-only `userns` variants exist for cli sandboxes with `allowUserNamespaces`, and 16 `nsnomount` variants (namespaces and chroot, no mount syscalls) for apps with `apps.<name>.allowUserNamespaces` (no Flatpak equivalent); both refuse netfilter configuration |
+| seccomp filter (16 variants) | exact (byte-identical, x86_64, libseccomp 2.6.1; compared by hand with `seccomp/tests/compare-with-flatpak.sh`, not in CI; the libseccomp 2.6.2 build not compared) | i386-only apps are not pre-generated; 16 more flatnix-only `userns` variants exist for cli sandboxes with `allowUserNamespaces`, and 16 `nsnomount` variants (namespaces and chroot, no mount syscalls) for apps with `apps.<name>.allowUserNamespaces` (no Flatpak equivalent); both refuse netfilter configuration |
 | /.flatpak-info placement, instance dir, `.ref` locks, bwrapinfo.json, pid, run-environ, per-app tmp and xdg-run, GC | exact | numeric IDs shared with real Flatpak |
 | D-Bus proxy (wrapper `bwrap`, rules, sync fd, sockets) | exact, except the portal call rule | the session bus's portal rule is an allow-list without `org.freedesktop.portal.DynamicLauncher` unless the app opts in (`options.dynamicLauncher`, §6.7); [+] the proxy ignores SIGHUP/SIGINT/SIGTERM and exits with the sandbox (§6.7) |
 | sockets: x11, wayland (security context), pulseaudio, ssh-auth, pcsc, cups, gpg-agent, session-bus, system-bus, inherit-wayland-socket | exact | |

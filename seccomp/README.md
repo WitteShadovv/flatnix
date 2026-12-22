@@ -12,7 +12,10 @@ Licence: see [Licence and attribution](#licence-and-attribution).
 The generated BPF is byte-identical to what `flatpak run` 1.18.6 gives
 `bwrap` for all 16 combinations of `--allow` and `--disallow` of `devel`,
 `multiarch`, `bluetooth` and `canbus` (x86_64, libseccomp 2.6.1).
-`tests/compare-with-flatpak.sh` checks this.
+`tests/compare-with-flatpak.sh` checked this, run once by hand; CI does not
+run it. CI's `seccomp-golden` only checks that the filters keep the hashes
+recorded then. The build with libseccomp 2.6.2 has not been compared with
+a Flatpak linked against that version.
 
 ## Layout
 
@@ -76,7 +79,7 @@ fixed order `devel`, `multiarch`, `bluetooth`, `canbus`, then `userns` or
 `devel-multiarch-bluetooth-canbus.bpf`, `userns.bpf`, `devel-userns.bpf`,
 `nsnomount.bpf`, `devel-nsnomount.bpf`.
 
-The 16 Flatpak variants are unchanged and byte-identical to Flatpak's. The
+The 16 Flatpak variants are unchanged from the port compared above. The
 other two flags are flatnix additions:
 
 | Flag | Rules left out | Used by |

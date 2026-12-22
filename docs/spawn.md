@@ -1727,7 +1727,7 @@ warning covers it. The fix is
 | CVE-2021-21381 | file forwarding (`@@`) in `flatpak run` could expose arbitrary files | sub-instances never use `--file-forwarding` |
 | CVE-2024-42472 | `--persist` could follow a symlink out of the app directory | sub-sandboxes have no persist; relaunches use the existing hardened persist code |
 | CVE-2023-28100 | TIOCLINUX on a passed virtual console | Flatpak's filter (blocks TIOCSTI/TIOCLINUX) applies to every sub-instance; passed ttys are the caller's own |
-| CVE-2026-97029 | `kill(0, ...)` from a sandbox reached the launcher's process group | bwrap of every sub-instance runs in its own process group (architecture.md §6.12) |
+| [CVE-2026-97029](https://github.com/flatpak/flatpak/security/advisories/GHSA-f3p8-vr7v-gxf2) | `kill(0, ...)` from a sandbox reached the launcher's process group | bwrap of every sub-instance runs in its own process group (architecture.md §6.12) |
 | CVE-2026-133845 | flatpak-portal accepted one fd handle several times in a Spawn call (fd map, exposes, `usr-fd`); the extra targets inherited the portal's own fds, among them its session bus connection, and a payload could call `HostCommand` on it | flatnix relies on the portal here: flatnix-spawn passes every inheritable fd it gets to the payload and cannot tell a caller's fd from a leaked portal fd. The modules assert flatpak-portal ≥ 1.18.6 (1.19.x: ≥ 1.19.4); 1.16.x and older are refused (`eval-spawn-portal-version`) |
 
 ## 10. Tests

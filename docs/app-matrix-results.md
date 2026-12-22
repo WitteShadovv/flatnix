@@ -1,7 +1,11 @@
 # App matrix: results
 
-Whether Flathub's most popular apps start and run under flatnix, and why
-the ones that fail do. Read it to see if an app you use was tested.
+Whether Flathub's most popular apps start under flatnix, and why the ones
+that fail do. Read it to see if an app you use was tested. PASS and WARN
+mean that the app, in a headless sway session in a VM, showed a window
+that is not blank and stayed up for 10 s while the sandbox checks held
+([What a PASS means](app-matrix.md#2-what-a-pass-means)). They do not
+mean that the app's features work.
 
 The latest full run of the app matrix ([`app-matrix.md`](app-matrix.md))
 over Flathub's 100 most installed apps, on 2026-12-18, on GitHub Actions:
@@ -12,19 +16,23 @@ database of 2026-12-14). The weekly workflow keeps newer results in its
 `app-matrix-results` artifact; this file is the record of where the
 matrix started.
 
-Some failures of this run are fixed since. The tables below still show
-them as the run recorded them, and each row in
-[The failures](#the-failures) says what changed: Zoom
-([#133](https://github.com/WitteShadovv/flatnix/pull/133)), PPSSPP ([#136](https://github.com/WitteShadovv/flatnix/pull/136)), ONLYOFFICE
-([#132](https://github.com/WitteShadovv/flatnix/pull/132)), and the app-ID mapping of ProtonUp-Qt, the Epic Games
-Launcher, OrcaSlicer and Thunderbird ESR ([#135](https://github.com/WitteShadovv/flatnix/pull/135)).
-The [weekly run of 2026-12-20](https://github.com/WitteShadovv/flatnix/actions/runs/50600799874) confirms the fixes for the Epic Games Launcher and Thunderbird
-ESR (both WARN, `dbus-denials`; `tests/apps/expected.json` records that
-now). ONLYOFFICE, Zoom and ProtonUp-Qt get past the step that failed here but
-still fail later; their rows say how. ONLYOFFICE's later failure is fixed
-too ([#178](https://github.com/WitteShadovv/flatnix/pull/178)), and a
-targeted run gives it WARN; the next weekly run will confirm it. Zoom
-needs X11 that the default X11 policy withholds.
+The tables below show this run as it recorded it. Changes made since
+are in each row of [The failures](#the-failures). Only these are
+confirmed by a later run and recorded in `tests/apps/expected.json`:
+
+- the Epic Games Launcher and Thunderbird ESR: WARN `dbus-denials` in the
+  [weekly run of 2026-12-20](https://github.com/WitteShadovv/flatnix/actions/runs/50600799874)
+  ([#135](https://github.com/WitteShadovv/flatnix/pull/135));
+- ONLYOFFICE: WARN `broad-grant`, in a targeted run of one app only
+  ([#132](https://github.com/WitteShadovv/flatnix/pull/132),
+  [#178](https://github.com/WitteShadovv/flatnix/pull/178)); no full run
+  has confirmed it yet.
+
+Still FAIL in `expected.json`: PPSSPP and Zoom (the default X11 policy
+withholds the X11 they need; [#136](https://github.com/WitteShadovv/flatnix/pull/136)
+and [#133](https://github.com/WitteShadovv/flatnix/pull/133) fixed earlier
+steps), ProtonUp-Qt (a launch failure fixed in code that no matrix run has
+confirmed) and OrcaSlicer (mapping).
 
 Earlier full runs, for comparison:
 [50285436696](https://github.com/WitteShadovv/flatnix/actions/runs/50285436696)
@@ -46,10 +54,14 @@ fixed) and
   RealtimeKit or the accessibility bus, and 7 had a window of another
   program open during the test (`foreign-window`: the keyring's password
   prompt for the Chromium browsers, a portal's "Open With" dialog).
-- No sandbox violation in any app. The sandbox checks covered every
-  tested app, the 12 Chromium and Electron apps included: their
-  environment is unreadable, so their session bus and Wayland socket
-  were read at the standard paths in their root (`guessed`).
+- No sandbox check failed. For the 12 Chromium and Electron apps, two
+  checks were inferred: their environment is unreadable, so the D-Bus
+  proxy check (X5) and the Wayland security-context check (X6) looked at
+  the sockets at the standard paths in their root (`guessed`), not at
+  the ones the app connected to. The other checks (app ID, seccomp and
+  no-new-privileges, namespaces, canary files) were read directly, as
+  were all checks for the other apps
+  ([app-matrix.md §6](app-matrix.md#6-per-app-checks)).
 - Compared with the run before: Steam and Protontricks are FAIL now. They
   had passed on a message box (zenity and yad error dialogs), which the
   harness no longer takes for the app's window. Minder is WARN

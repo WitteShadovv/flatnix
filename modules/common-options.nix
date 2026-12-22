@@ -1367,8 +1367,11 @@ in
               "`environment.systemPackages` and `users.users.<name>.packages`"
             else
               "`home.packages`"
-          } in a Flatpak-equivalent bubblewrap sandbox. Packages are wrapped,
-          not rebuilt.
+          } in a bubblewrap sandbox built like Flatpak's. Packages are
+          wrapped, not rebuilt. The built-in excludes (`exclude`) and
+          desktop components (`desktopComponents`) stay unsandboxed by
+          default, and so does anything installed or started outside these
+          lists.
         '';
       }
       // dflt [ "enable" ] false null

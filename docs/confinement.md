@@ -199,8 +199,8 @@ Generated from flatnix `dad9aac5767e`, nixpkgs `a349d4b3ce42` and the Flathub da
 | socket `gpg-agent` | 0 (0 %) | 0 (0 %) |
 | socket `cups` | 10 (12 %) | 10 (12 %) |
 | socket `pcsc` | 10 (12 %) | 10 (12 %) |
-| the raw session bus (`session-bus`) | 0 (0 %) | 0 (0 %) |
-| the raw system bus (`system-bus`) | 0 (0 %) | 0 (0 %) |
+| the raw session bus as a socket grant (`session-bus`; `host` reaches it through `/run/host/root` anyway) | 0 (0 %) | 0 (0 %) |
+| the raw system bus as a socket grant (`system-bus`; `host` reaches it through `/run/host/root` anyway) | 0 (0 %) | 0 (0 %) |
 | device `all` | 42 (52 %) | 42 (52 %) |
 | device `dri` | 37 (46 %) | 37 (46 %) |
 | device `input` | 2 (2 %) | 2 (2 %) |
