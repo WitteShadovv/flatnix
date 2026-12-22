@@ -66,8 +66,8 @@ pub fn parse_args(args: &[OsString]) -> Result<Request, String> {
             return Err("flatnix cves: arguments must be UTF-8".into());
         };
         if only_ids || !a.starts_with('-') {
-            if !crate::context::is_valid_app_id(a) {
-                return Err(format!("flatnix cves: {} is not an app ID", a));
+            if !crate::inspect::is_app_name(a) {
+                return Err(format!("flatnix cves: {} is not an app ID, package or program name", a));
             }
             r.app_ids.push(a.to_string());
             continue;

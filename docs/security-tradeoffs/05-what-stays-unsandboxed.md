@@ -14,7 +14,7 @@ the fields of each entry.
   activation unit of one of its own D-Bus names), or a D-Bus service for a
   session-infrastructure name such as `org.freedesktop.Notifications`. The
   units and services must start the package's own programs.
-- **Why.** These programs cannot work in a Flatpak-equivalent sandbox.
+- **Why.** These programs cannot work in a Flatpak-style sandbox.
 - **Risk.** The signals are declared by the package. Two interface names
   in a binary are easy to forge, so a malicious package can use them to
   stay unsandboxed. In the other direction, a component with only one

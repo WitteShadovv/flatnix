@@ -1,7 +1,8 @@
 # The app matrix
 
-Tests whether Flathub's most installed apps start and run under flatnix,
-each in a NixOS VM with the flatnix module and a headless sway session.
+Tests whether Flathub's most installed apps start under flatnix and show
+a window that is not blank, each in a NixOS VM with the flatnix module and
+a headless sway session.
 [`docs/app-matrix.md`](../../docs/app-matrix.md) is the design and
 reference: the checks, the verdicts, the data formats, CI and fidelity.
 

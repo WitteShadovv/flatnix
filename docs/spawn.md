@@ -323,12 +323,12 @@ of `spawn.enable` above the option default, `mkDefault` included. Then:
   defaults are chosen from it (§6.4). Steam's wrapping does not depend on
   it (§7.8).
 * The report (`system.build.flatnixReport`, `home.flatnixReport`) has
-  a `Spawn: <status>` line above its summary line. It marks every app whose
+  a `Spawn (apps starting sandboxed helper processes): <status>` line below its summary line. It marks every app whose
   `apps.<name>.spawn` asks for Spawn (`sandbox` or `all`, for example
   Steam's `all`) with
   `CHECK: Spawn access <access> but Spawn is off (...); its Spawn calls fail`.
   Access that comes only from `spawn.defaultAccess`, which applies to every
-  app without its own setting, is covered by the `Spawn:` line.
+  app without its own setting, is covered by the Spawn line.
   `report.json` has `spawn: { available, status, defaultAccess, yielded }`
   (`yielded`: Spawn is off because flatnix gave way to the system Flatpak;
   `flatnix doctor` warns from it) and each
@@ -687,12 +687,12 @@ flatnix's policy:
 
   | where | when | text |
   |---|---|---|
-  | the `Spawn:` line | `spawn.defaultAccess` is not `none` | `Spawn: <status>, default access <level> (every app without apps.<name>.spawn)` |
-  | the app's line | `apps.<name>.spawn = "all"` | `CHECK: Spawn access all (apps.<name>.spawn): the app can relaunch itself with a /usr and /app of its choosing; a sub-process that confined itself can start an unconfined copy` |
+  | the Spawn line | `spawn.defaultAccess` is not `none` | `Spawn (apps starting sandboxed helper processes): <status>, default access <level> (every app without apps.<name>.spawn)` |
+  | the app's line | `apps.<name>.spawn = "all"` | `NOTE: Spawn access all (apps.<name>.spawn): the app can relaunch itself with a /usr and /app of its choosing; a sub-process that confined itself can start an unconfined copy` |
   | the app's line | access `sandbox` or `all` (from either option) and `allowUserNamespaces` | `CHECK: Spawn with allowUserNamespaces: requests that join the app's pid namespace (EXPOSE_PIDS, SHARE_PIDS, e.g. pressure-vessel) are refused; requests with a new pid namespace still work` |
 
   Access `all` that comes only from `spawn.defaultAccess` is not marked on
-  each app: the `Spawn:` line and an evaluation warning name it once. The
+  each app: the Spawn line and an evaluation warning name it once. The
   NixOS and Home Manager modules warn when `spawn.defaultAccess = "all"`;
   the warning says that every app without its own `apps.<name>.spawn` may
   relaunch itself with a `/usr` and `/app` of its choosing and recommends
@@ -1733,12 +1733,12 @@ warning covers it. The fix is
 | CVE | upstream bug | flatnix |
 |---|---|---|
 | CVE-2021-21261 | flatpak-portal passed caller-chosen environment variables to the host-side `flatpak run`, for example `LD_PRELOAD`, leading to host code execution | upstream portal ≥ 1.8.5/1.10.0 uses `--env-fd`; `flatnix-spawn` never puts caller data into any process environment; bwrap gets an empty envp; the modules assert a portal version with the fix |
-| CVE-2021-41133 | the seccomp filter allowed the new mount API (`fsopen`, `fsmount`, `move_mount`, `open_tree` and others) and `clone3`, so a sandbox could replace or hide `/.flatpak-info` and be treated as a host process by portals | sub-instances use the same byte-identical filters (narrowed variant only), `--disable-userns`/`--assert-userns-disabled`, `/.flatpak-info` by `--ro-bind-data`; flatnix also checks the instance's `/.flatpak-info` through a pidfd |
+| CVE-2021-41133 | the seccomp filter allowed the new mount API (`fsopen`, `fsmount`, `move_mount`, `open_tree` and others) and `clone3`, so a sandbox could replace or hide `/.flatpak-info` and be treated as a host process by portals | sub-instances use the same filters as the app, Flatpak's (byte-identical, checked in CI; narrowed variant only), `--disable-userns`/`--assert-userns-disabled`, `/.flatpak-info` by `--ro-bind-data`; flatnix also checks the instance's `/.flatpak-info` through a pidfd |
 | CVE-2024-32462 | `flatpak run --command=<x>` with `x` starting with `--` was parsed by bwrap as an option (desktop entries, portals), leading to host code execution | the command and its arguments always follow `--` in the sealed `--args` memfd; caller strings are never re-serialised into a command line; argv[0] starting with `-` is refused |
 | CVE-2021-21381 | file forwarding (`@@`) in `flatpak run` could expose arbitrary files | sub-instances never use `--file-forwarding` |
 | CVE-2024-42472 | `--persist` could follow a symlink out of the app directory | sub-sandboxes have no persist; relaunches use the existing hardened persist code |
 | CVE-2023-28100 | TIOCLINUX on a passed virtual console | Flatpak's filter (blocks TIOCSTI/TIOCLINUX) applies to every sub-instance; passed ttys are the caller's own |
-| CVE-2026-97029 | `kill(0, ...)` from a sandbox reached the launcher's process group | bwrap of every sub-instance runs in its own process group (architecture.md §6.12) |
+| [CVE-2026-97029](https://github.com/flatpak/flatpak/security/advisories/GHSA-f3p8-vr7v-gxf2) | `kill(0, ...)` from a sandbox reached the launcher's process group | bwrap of every sub-instance runs in its own process group (architecture.md §6.12) |
 | CVE-2026-133845 | flatpak-portal accepted one fd handle several times in a Spawn call (fd map, exposes, `usr-fd`); the extra targets inherited the portal's own fds, among them its session bus connection, and a payload could call `HostCommand` on it | flatnix relies on the portal here: flatnix-spawn passes every inheritable fd it gets to the payload and cannot tell a caller's fd from a leaked portal fd. The modules assert flatpak-portal ≥ 1.18.6 (1.19.x: ≥ 1.19.4); 1.16.x and older are refused (`eval-spawn-portal-version`) |
 
 ## 10. Tests
@@ -2078,9 +2078,9 @@ file and unit (not flatpak's portal), unless the test enables
 | `vm-spawn` | mode A, the default (§10.2) |
 | `vm-spawn-intercept` | mode B (`interceptFlatpakPortal`) |
 | `eval-spawn-modes` | every row of §2.2's table, including the give-way row (no error, nothing wired, `spawn.available = false`, exactly one warning with every part of §2.4's text), the explicit `spawn.enable = true` error (`mkDefault true` included), `interceptFlatpakPortal` without `services.flatpak.enable` (warning, mode A), `realFlatpak` where it is not used (warning), and the `spawn.defaultAccess` warning (exactly one for `"all"`, none for `"none"` or `"sandbox"`; the report gets the level) |
-| `spawn-report` | the report of the give-way row: the `Spawn:` line and one `CHECK` for the app with `apps.<name>.spawn = "sandbox"`. With Spawn on and `spawn.defaultAccess = "sandbox"`: the default access on the `Spawn:` line, and exactly one `all` `CHECK` and one `allowUserNamespaces` `CHECK`, both on the app that sets them (§5.1) |
+| `spawn-report` | the report of the give-way row: the Spawn line and one `CHECK` for the app with `apps.<name>.spawn = "sandbox"`. With Spawn on and `spawn.defaultAccess = "sandbox"`: the default access on the Spawn line, and exactly one `all` `CHECK` and one `allowUserNamespaces` `CHECK`, both on the app that sets them (§5.1) |
 | `eval-home-manager-stub` | the two activation steps (warn, then remove the link; with an explicit `spawn.enable = true`: fail), the ignored settings and the `spawn.defaultAccess = "all"` warning |
-| `lib-tests` (`test_report_spawn_access`, `test_report_spawn_header`) | the report lines of §5.1: the `all` `CHECK` only from `apps.<name>.spawn`, the `allowUserNamespaces` `CHECK`, none for zypak, passthrough groups or Spawn off, and the default access on the `Spawn:` line |
+| `lib-tests` (`test_report_spawn_access`, `test_report_spawn_header`) | the report lines of §5.1: the `all` `NOTE` only from `apps.<name>.spawn`, the `allowUserNamespaces` `CHECK`, none for zypak, passthrough groups or Spawn off, and the default access on the Spawn line |
 | `spawn-host-portal-check` | the check step against a foreign service file and flatnix's own (path named verbatim, `&` included) |
 | `eval-home-manager-nixos` | Home Manager inside NixOS reports the NixOS module's `spawn.available` and `status` |
 | `vm-home-manager-standalone` | starts flatnix's portal, activates with a host portal service file in `$XDG_DATA_DIRS` (succeeds, warns, flatnix's file is gone, the running portal is stopped and cannot be started again), then activates without it (the file is back) |
