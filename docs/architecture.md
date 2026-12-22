@@ -1088,9 +1088,13 @@ reason.
     `org.xfce.FileManager` (copy, move or run any file), and the terminals
     `org.gnome.Terminal`, `org.kde.konsole`, `org.kde.yakuake`,
     `org.gnome.Ptyxis`, `app.devsuite.Ptyxis`, `org.gnome.Console`,
-    `org.xfce.Terminal5`, `org.guake3.RemoteControl` and
-    `com.gexperts.Tilix` (run commands). Each also covers its KDBusService
-    instance names `<name>-<pid>` (Konsole's default). A wildcard such as `org.kde.*=own`
+    `org.xfce.Terminal5`, `org.guake3.RemoteControl`,
+    `com.gexperts.Tilix`, `net.tenshu.Terminator2` and
+    `io.elementary.terminal` (run commands), and `org.kde.dolphin` and
+    `org.kde.kate`, whose embedded Konsole part serves `runCommand` on
+    their connection. Each also covers its instance names: KDBusService's
+    `<name>-<pid>` (Konsole's, Dolphin's and Kate's default) and
+    Terminator's per-display `<name><32 hex digits>`. A wildcard such as `org.kde.*=own`
     (15 KDE apps, used for tray icons) or `org.gnome.Shell.Screenshot` is
     removed too. The other names these processes serve on the same
     connection are not removed here: the launcher narrows a grant of one
@@ -2525,6 +2529,7 @@ table, from the processes' sources:
 | plasmashell 6.8.4 | `org.kde.plasmashell` | `org.freedesktop.Notifications`: `/org/freedesktop/Notifications`; `org.kde.JobViewServer`, `org.kde.kuiserver`: `/JobViewServer`, `/org/kde/notificationmanager/jobs/*`; `org.kde.klipper`: `/klipper`; `com.canonical.Unity` (the task manager applet of plasma-desktop 6.8.4, on the default panel): `/Unity`; no paths: `org.kde.kappmenuview`, `org.freedesktop.impl.portal.desktop.plasmanotify` |
 | cinnamon 6.8.4, muffin 6.8.6 in-process (internal screensaver and notification daemon on by default) | `org.Cinnamon`, `org.cinnamon.Muffin.RemoteDesktop` | `org.cinnamon.ScreenSaver`: `/org/cinnamon/ScreenSaver`; `org.cinnamon.Screenshot`: `/org/cinnamon/Screenshot`; `org.cinnamon.Muffin.IdleMonitor`: `/org/cinnamon/Muffin/IdleMonitor/*`; `org.cinnamon.Muffin.DisplayConfig`: `/org/cinnamon/Muffin/DisplayConfig`; `org.cinnamon.Muffin.ScreenCast`: `/org/cinnamon/Muffin/ScreenCast/*`; `org.freedesktop.Notifications`, `org.gtk.MountOperationHandler`, `org.gnome.keyring.SystemPrompter`: as above; `org.gnome.Magnifier`: `/org/gnome/Magnifier/*`; no paths: `org.cinnamon.Muffin.Debug`, `org.gnome.Caribou.Keyboard`, `org.gnome.Panel` |
 | nautilus, nemo and thunar (main branches, December 2026; `g_bus_own_name` on the application's session connection) | none here: their own names (`org.gnome.Nautilus`, `org.Nemo`, `org.xfce.Thunar`, `org.xfce.FileManager`) are host-escape names (§5.3), and a file manager sandboxed under its own ID owns them as under Flatpak | `org.freedesktop.FileManager1`: `/org/freedesktop/FileManager1` (their file operations, `Execute` and `Launch` are on other paths: `/org/gnome/Nautilus/FileOperations2`, `/org/Nemo`, `/org/xfce/FileManager`) |
+| dolphin (main branch, December 2026; `KDBusService::Multiple`, `registerService` in `src/dbusinterface.cpp`) | none here: its own name (`org.kde.dolphin`, `-<pid>`) is a host-escape name (§5.3), and Dolphin sandboxed under its own ID owns it as under Flatpak | `org.freedesktop.FileManager1`: `/org/freedesktop/FileManager1` (its terminal panel's Konsole sessions, `runCommand`, are on `/Sessions/<n>`) |
 
 * Whoever wrote the grant (Flathub metadata, `apps.<name>.permissions`, an
   override file), and on every desktop: the launcher does not ask which

@@ -1346,14 +1346,19 @@ def bus_policy(ctx, name):
     return best
 
 
-_INSTANCE_SUFFIX_RE = re.compile(r"-[0-9]+(\.|\Z)")
+# An instance suffix: KDBusService::Multiple's `-<pid>`, or the MD5 hex
+# digest of the display that Terminator appends to its name
+# (terminatorlib/ipc.py)
+_INSTANCE_SUFFIX_RE = re.compile(r"(-[0-9]+|[0-9a-f]{32})(\.|\Z)")
 
 
 def _bus_name_covers(granted, name):
     """True if the policy key `granted` (a name or a `prefix.*` wildcard)
-    applies to `name`, to one of its sub-names, or lies below `name`. A
-    KDBusService instance name `<name>-<pid>` (KDBusService::Multiple,
-    Konsole's default) and the names below it count as below `name`."""
+    applies to `name`, to one of its sub-names, or lies below `name`. An
+    instance name of `name` (a KDBusService instance name `<name>-<pid>`,
+    KDBusService::Multiple, Konsole's default, or `<name><32 hex digits>`,
+    Terminator's per-display name) and the names below it count as below
+    `name`."""
     pre = granted[:-2] if granted.endswith(".*") else granted
     if granted.endswith(".*") and (name == pre or name.startswith(pre + ".")):
         return True

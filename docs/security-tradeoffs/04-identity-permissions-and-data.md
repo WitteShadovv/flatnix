@@ -210,9 +210,16 @@ the fields of each entry.
     `FileOperations2`), Nemo (`org.Nemo`), Thunar (`org.xfce.Thunar`,
     `org.xfce.FileManager` with `Execute` and `Launch`);
   - terminals whose D-Bus API runs commands: GNOME Terminal, Konsole,
-    Yakuake, Ptyxis, GNOME Console, xfce4-terminal, Guake and Tilix.
-    A name also covers its KDBusService instance names `<name>-<pid>`,
-    which is how Konsole registers by default;
+    Yakuake, Ptyxis, GNOME Console, xfce4-terminal, Guake, Tilix,
+    Terminator (`net.tenshu.Terminator2`) and elementary Terminal
+    (`io.elementary.terminal`), and the apps that embed Konsole's
+    terminal part, whose sessions serve Konsole's `runCommand` on the
+    app's own connection: Dolphin (`org.kde.dolphin`, its terminal
+    panel) and Kate (`org.kde.kate`, its terminal plugin).
+    A name also covers its instance names: KDBusService's `<name>-<pid>`,
+    which is how Konsole, Dolphin and Kate register by default, and
+    Terminator's per-display `<name><32 hex digits>` (the MD5 digest of
+    the display name);
   - the unfiltered `session-bus` and `system-bus` sockets, and filesystem
     grants that reach the same sockets or the compositor's and the
     accessibility bus's directly, in any mode: `xdg-run/bus`,
@@ -285,7 +292,12 @@ the fields of each entry.
   through Thunar's or Nautilus's own interface; the standard
   `org.freedesktop.FileManager1`, which all three also have, stays, 4.9).
   No Flathub app grants a terminal's name directly; KDE apps'
-  `org.kde.*` wildcards covered them already. The raw-socket filesystems
+  `org.kde.*` wildcards covered them already. Terminator, elementary
+  Terminal, Dolphin and Kate, added after the #211 and #212 reviews,
+  remove no grant: no Flathub app grants one of their names, and the
+  wildcards that cover them (`org.kde.*`) were already dropped. Kate
+  and Dolphin are Flathub apps and keep their own `<appId>.*`, as
+  Nautilus does. The raw-socket filesystems
   remove a grant of 1 app (a D-Bus debugger's `xdg-run/at-spi`); none
   grants `xdg-run/bus` or a Wayland socket.
   [architecture.md §5.3](../architecture.md#53-permission-merge-mkprofile)
@@ -655,8 +667,8 @@ the fields of each entry.
   `com.canonical.Unity` on Plasma, `org.freedesktop.Notifications` on
   Plasma and Cinnamon, `org.cinnamon.ScreenSaver` and
   `org.kde.kglobalaccel`. It also covers the file managers Nautilus,
-  Nemo and Thunar, which serve `org.freedesktop.FileManager1` on the
-  connection of their own name (4.3): a grant of `FileManager1` reaches
+  Nemo, Thunar and Dolphin, which serve `org.freedesktop.FileManager1` on
+  the connection of their own name (4.3): a grant of `FileManager1` reaches
   only `/org/freedesktop/FileManager1` (`ShowItems`, `ShowFolders`,
   `ShowItemProperties` and the standard interfaces), whichever program
   owns it. It applies whoever wrote the grant. The app's
@@ -678,6 +690,32 @@ the fields of each entry.
   `own` of one of these names becomes `see`. An app whose ID covers one
   of these names (for example `org.kde.klipper`) does not start (exit
   status 126) until it gets another `apps.<name>.appId`.
+
+  Security, `FileManager1` on Nautilus: what stays reachable still makes
+  the host file manager parse files the app names. Nautilus opens a
+  regular file passed to `ShowFolders`, or the parent of a URI passed to
+  `ShowItems` when that parent is a regular file (`file:///…/a.zip/x`),
+  by showing its folder and, in browse mode, activating it
+  (`src/nautilus-freedesktop-dbus.c`; `nautilus-window-slot.c`,
+  `handle_regular_file_if_needed`). When the file is an archive whose
+  default handler is Nautilus itself (`nautilus_mime_file_extracts`, the
+  case on GNOME without an archive manager), activating it extracts it
+  into its folder. So an app that can write an archive somewhere on the
+  host gets it parsed by the host's archive libraries (gnome-autoar,
+  libarchive) outside any sandbox, with the extracted files written next
+  to it. An app can also name an archive that is already on the host,
+  outside its grants, and have it extracted into a directory the app
+  itself cannot write. Flatpak passes the same calls (it gives
+  `FileManager1` talk to the whole connection). flatnix does not narrow
+  further: xdg-dbus-proxy filters by method and object path, not by
+  argument, and both `ShowFolders` and `ShowItems` reach this path, so
+  the only narrower rule is no `FileManager1` at all, which would break
+  "show in folder" in about 95 apps (Who is affected). To avoid it,
+  remove the grant for an app
+  (`apps.<name>.permissions = [ "--no-talk-name=org.freedesktop.FileManager1" ]`),
+  The archive is then still read on the host by whichever app is the
+  archives' default handler: an archive manager such as File Roller,
+  once installed, opens it instead of Nautilus extracting it.
 - **Default.** On, for every app and whoever wrote the grant (Flathub,
   `apps.<name>.permissions`, override files), whichever process owns the
   name at run time.
