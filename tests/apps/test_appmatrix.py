@@ -35,6 +35,7 @@ from appmatrix import (  # noqa: E402
     common,
     confinement,
     diag,
+    disk,
     expected,
     flathub,
     gate,
@@ -1437,6 +1438,150 @@ def res(app_id, status, category=None, rank=1, **kw):
     return r
 
 
+class DiskTest(unittest.TestCase):
+    """The guest's disk during a run (appmatrix/disk.py): a full disk is one
+    infrastructure cause, and the reset between apps leaves only what the
+    session had when it started."""
+
+    DF = (
+        "Filesystem     1048576-blocks  Used Available Capacity Mounted on\n"
+        "/dev/vda                 7934  7801       0     100% /\n"
+        "/dev/vda                 7934  7801       0     100% /\n"
+        "tmpfs                    2000    10    1990       1% /run\n"
+    )
+
+    def test_parse_df(self):
+        self.assertEqual(disk.parse_df(self.DF), {"/": 0, "/run": 1990})
+        self.assertEqual(disk.parse_df(""), {})
+        self.assertEqual(disk.parse_df("garbage\nmore garbage here\n"), {})
+
+    def test_short_of_space(self):
+        self.assertEqual(disk.short_of_space({"/": 0, "/run": 1990}), ["/ (0 MiB free)"])
+        self.assertEqual(disk.short_of_space({"/": disk.MIN_FREE_MIB}), [])
+        self.assertEqual(disk.short_of_space({}), [])
+
+    def test_enospc_in_text(self):
+        self.assertTrue(disk.mentions_enospc("echo: write error: No space left on device"))
+        self.assertTrue(disk.mentions_enospc("OSError: [Errno 28] ENOSPC"))
+        self.assertFalse(disk.mentions_enospc("command failed with status 1"))
+
+    def test_disk_full_error_is_one_cause_and_retried(self):
+        # the cascade of the weekly run: the harness's own write fails
+        why = disk.harness_error(
+            Exception(
+                "command `echo PRIVATE-KEY > ~/.ssh/id_vmtest` failed: "
+                "write error: No space left on device"
+            )
+        )
+        self.assertTrue(why.startswith(R.DISK_FULL_ERROR), why)
+        r = R.error(R.new({"appId": "a"}), why)
+        self.assertTrue(R.wants_retry(r))
+        other = disk.harness_error(RuntimeError("sway does not answer"))
+        self.assertEqual(other, "harness: RuntimeError: sway does not answer")
+
+    def test_full_disk_alone_is_a_retried_error(self):
+        r = R.new({"appId": "a"})
+        R.disk_full(r, "/ (3 MiB free)")
+        R.finalize(r)
+        self.assertEqual(r["status"], "error")
+        self.assertTrue(R.had_full_disk(r))
+        self.assertTrue(R.wants_retry(r))
+
+    def test_full_disk_keeps_a_sandbox_violation(self):
+        """An app that fills the guest's disk after a sandbox violation does
+        not turn the violation into a retried ERROR a clean retry replaces."""
+        first = R.new({"appId": "a"})
+        first["attempts"] = 1
+        R.fail(first, "security", "read the canary ~/.ssh/id_canary")
+        R.disk_full(first, "/ (3 MiB free)")
+        R.finalize(first)
+        self.assertEqual((first["status"], first["category"]), ("fail", "security"))
+        self.assertTrue(R.had_full_disk(first))
+        self.assertFalse(R.wants_retry(first))
+        second = R.finalize(R.new({"appId": "a"}))
+        final = R.merge_retry(first, second)
+        self.assertEqual((final["status"], final["category"]), ("fail", "security"))
+
+    def test_full_disk_keeps_a_recorded_fail(self):
+        # the control run's disk check after the sandboxed run's FAIL
+        r = R.new({"appId": "a"})
+        R.fail(r, "window", "no window within 60 s")
+        R.disk_full(r, "/home (10 MiB free)")
+        R.finalize(r)
+        self.assertEqual((r["status"], r["category"]), ("fail", "window"))
+        self.assertIn(f"{R.DISK_FULL_ERROR}: /home (10 MiB free)", r["reasons"])
+        self.assertTrue(R.wants_retry(r))
+
+    def test_report_names_a_full_disk_once(self):
+        def err(i, why):
+            r = R.error(R.new({"appId": str(i)}), why)
+            r["attempts"] = 1
+            return r
+
+        cur = report.merge(
+            [err(i, f"{R.DISK_FULL_ERROR}: / (0 MiB free)") for i in range(3)]
+            + [err(9, "harness: x")],
+            {},
+        )
+        why = report.exit_status(report.compare(None, cur), cur, "never")
+        self.assertEqual(len(why), 1)
+        self.assertIn("3 of them: the guest's disk was full", why[0])
+
+    def test_home_reset(self):
+        """The reset deletes what appeared since the snapshot, down to three
+        levels (an app's data under ~/.var/app/<id>, ~/.cache/<x>,
+        ~/.local/share/<x>), and keeps the session's own files."""
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = os.path.join(tmp, "home dir")
+            lst = os.path.join(tmp, "home.list")
+
+            def mk(rel, text="x"):
+                path = os.path.join(home, rel)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+
+            for rel in (
+                ".ssh/id_vmtest",
+                "secret.txt",
+                ".var/app/org.other.App/secret",
+                ".local/state/wireplumber/default-nodes",
+            ):
+                mk(rel)
+            subprocess.run(["sh", "-c", disk.home_snapshot_cmd(home, lst)], check=True)
+            for rel in (
+                ".ssh/id_canary",
+                ".var/app/org.example.Big/cache/blob",
+                ".cache/chromium/x",
+                ".config/Signal/Local State",
+                ".local/share/Steam/ubuntu12_32/steam",
+                "Documents/canary.txt",
+                "new top",
+                "line\nbreak",
+                ".local/state/wireplumber/restore-stream",
+            ):
+                mk(rel)
+            subprocess.run(["sh", "-c", disk.home_reset_cmd(home, lst)], check=True)
+            left = sorted(
+                os.path.relpath(os.path.join(d, f), home) for d, _, fs in os.walk(home) for f in fs
+            )
+            self.assertEqual(
+                left,
+                [
+                    ".local/state/wireplumber/default-nodes",
+                    # deeper than three levels in a directory the session had
+                    ".local/state/wireplumber/restore-stream",
+                    ".ssh/id_vmtest",
+                    ".var/app/org.other.App/secret",
+                    "secret.txt",
+                ],
+            )
+            for gone in (".cache", ".config", ".local/share", "Documents"):
+                self.assertFalse(os.path.exists(os.path.join(home, gone)), gone)
+
+
 class ReportTest(unittest.TestCase):
     def test_compare(self):
         base = report.merge(
@@ -2369,6 +2514,26 @@ class DriverArgvTest(unittest.TestCase):
             with open(os.path.join(driver, "bin", "nixos-test-driver"), "w") as f:
                 f.write('#! /bin/bash\nexec /x "$@"\n')
             self.assertNotIn("--config", cli.driver_argv(driver, "/s.py", out, 5000))
+
+    def test_vm_state_on_disk_not_in_the_runtime_dir(self):
+        """nixpkgs' driver keeps the guest's disk image and the shared
+        directory under XDG_RUNTIME_DIR, on a desktop a small tmpfs that the
+        guest's disk outgrows (the guest then sees I/O errors). The run
+        points it at a fresh directory under --vm-dir and removes it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = {"XDG_RUNTIME_DIR": "/run/user/1000", "PATH": "/bin"}
+            with cli.vm_state_dir(tmp) as state:
+                env = cli.driver_env(base, "/out/job.json", state)
+                self.assertTrue(os.path.isdir(state))
+                self.assertEqual(os.path.dirname(state), tmp)
+                with open(os.path.join(state, "machine.qcow2"), "w") as f:
+                    f.write("x")
+            self.assertEqual(env["XDG_RUNTIME_DIR"], state)
+            self.assertEqual(env["APP_MATRIX_JOB"], "/out/job.json")
+            self.assertEqual(env["PATH"], "/bin")
+            self.assertEqual(base["XDG_RUNTIME_DIR"], "/run/user/1000")
+            self.assertFalse(os.path.exists(state))
+            self.assertEqual(os.listdir(tmp), [])
 
 
 class ReportCommandTest(unittest.TestCase):

@@ -85,6 +85,12 @@ let
       status = "pass";
       shell = "xdg_shell";
     };
+    # writes more than a test VM's default disk holds; the next fixtures
+    # must not inherit its data
+    bigdata.expect = {
+      status = "pass";
+      shell = "xdg_shell";
+    };
     x11 = {
       flathub = x11;
       expect = {
@@ -188,6 +194,19 @@ let
         memorySize = lib.mkForce 4096;
         cores = lib.mkForce 4;
         graphics = false;
+        # The default (1 GiB) holds /home, /tmp and /var of the test VM,
+        # less than one browser or Electron app writes to its cache and
+        # configuration. The image is a sparse qcow2: the host's disk only
+        # holds what the guest writes, and the driver resets the home
+        # between apps and starts every boot on a new image (matrix.py).
+        diskSize = 8192;
+      };
+      # A crash is logged (coredumpctl lists it, which the D step reads) but
+      # no core is written or processed: an Electron app's core takes
+      # hundreds of MiB and keeps the dying process alive while it is read.
+      systemd.coredump.settings.Coredump = {
+        Storage = "none";
+        ProcessSizeMax = 0;
       };
       # Mesa (llvmpipe, lavapipe) for apps that insist on GL or Vulkan
       hardware.graphics.enable = true;
