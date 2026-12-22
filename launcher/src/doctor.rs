@@ -118,6 +118,7 @@ pub fn run(h: &dyn Host) -> Vec<Item> {
     v.push(x11_tcp(h));
     v.push(database(h));
     v.push(spawn(h));
+    v.push(desktop_components(h));
     v.push(shadows(h));
     v
 }
@@ -1011,6 +1012,85 @@ pub fn spawn(h: &dyn Host) -> Item {
         );
     }
     item(Status::Pass, SPAWN, format!("Spawn: {} (as configured)", status), None)
+}
+
+// ---------------------------------------------------------------------------
+// Desktop components (docs/security-tradeoffs/05-what-stays-unsandboxed.md
+// 5.1): sandboxed by default, which may break a real panel or launcher;
+// unsandboxed only with `desktopComponents = "unsandboxed"`.
+
+const COMPONENTS: &str = "desktop components";
+
+/// `key`'s entries in a report.json and in its appended sections (the Home
+/// Manager users' reports): `(owner, name for exclude)`.
+fn report_components(v: &Value, key: &str, out: &mut Vec<(String, String)>) {
+    for c in v.get(key).and_then(Value::as_array).into_iter().flatten() {
+        let Some(owner) = c.get("owner").and_then(Value::as_str) else {
+            continue;
+        };
+        let pname = c.get("pname").and_then(Value::as_str).unwrap_or(owner);
+        let e = (owner.to_string(), pname.to_string());
+        if !out.contains(&e) {
+            out.push(e);
+        }
+    }
+    for s in v.get("sections").and_then(Value::as_array).into_iter().flatten() {
+        if let Some(r) = s.get("report") {
+            report_components(r, key, out);
+        }
+    }
+}
+
+pub fn desktop_components(h: &dyn Host) -> Item {
+    let mut sandboxed = Vec::new();
+    let mut unsandboxed = Vec::new();
+    let mut any = false;
+    for (_, t) in h.reports() {
+        let Ok(v) = serde_json::from_str::<Value>(&t) else {
+            continue;
+        };
+        any = true;
+        report_components(&v, "sandboxedComponents", &mut sandboxed);
+        report_components(&v, "unsandboxedComponents", &mut unsandboxed);
+    }
+    if !any {
+        return item(Status::Skip, COMPONENTS, "no installed flatnix report", None);
+    }
+    let owners = |v: &[(String, String)]| v.iter().map(|(o, _)| o.as_str()).collect::<Vec<_>>().join(", ");
+    if !unsandboxed.is_empty() {
+        return item(
+            Status::Warn,
+            COMPONENTS,
+            format!(
+                "UNSANDBOXED by package-declared signals (desktopComponents = \"unsandboxed\"): {}",
+                owners(&unsandboxed)
+            ),
+            Some(
+                "remove desktopComponents = \"unsandboxed\" and list only the components you trust in \
+                 security.flatnix.exclude; `flatnix report` shows the evidence (docs/security-tradeoffs.md 5.1)"
+                    .into(),
+            ),
+        );
+    }
+    if !sandboxed.is_empty() {
+        let names = sandboxed
+            .iter()
+            .map(|(_, p)| format!("\"{}\"", p))
+            .collect::<Vec<_>>()
+            .join(" ");
+        return item(
+            Status::Warn,
+            COMPONENTS,
+            format!("sandboxed, they may not work: {}", owners(&sandboxed)),
+            Some(format!(
+                "if one is your panel, launcher or notification daemon and you trust it, list it in \
+                 security.flatnix.exclude (exclude = [ {} ] for all of them) and rebuild: it then runs \
+                 unsandboxed; `flatnix report` shows the evidence (docs/security-tradeoffs.md 5.1)",
+                names
+            )),
+        );
+    }
+    item(Status::Pass, COMPONENTS, "the installed reports list none", None)
 }
 
 // ---------------------------------------------------------------------------

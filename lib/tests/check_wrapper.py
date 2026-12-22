@@ -40,6 +40,7 @@ HOST_LOADED = (
     "lib/qt-*",
     "share/p11-kit/modules",
     "share/gnome-shell/extensions",
+    "libexec",
 )
 
 # What a sandboxed group exports in etc/ and share/ (security-tradeoffs.md
@@ -577,6 +578,13 @@ else:
                 store_root(os.path.realpath(p)) in group_owner_roots | {wpath}
             ):
                 err(f"D4: {rel}: exported, but not on the export allowlist")
+        # D5: share/icons holds only icon images of a group (no index.theme,
+        # cursor theme or cache that would change the host's themes)
+        for p in _files_below(wpath, ("share/icons",)):
+            if not p.lower().endswith((".png", ".svg", ".svgz", ".xpm")) and (
+                store_root(os.path.realpath(p)) in group_owner_roots | {wpath}
+            ):
+                err(f"D5: {os.path.relpath(p, wpath)}: not an icon image")
         # nothing else may start a group program outside the launcher
         for dirpath, dirnames, filenames in os.walk(wpath, followlinks=True):
             rel = os.path.relpath(dirpath, wpath)

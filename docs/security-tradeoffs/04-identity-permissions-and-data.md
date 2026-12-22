@@ -210,9 +210,16 @@ the fields of each entry.
     `FileOperations2`), Nemo (`org.Nemo`), Thunar (`org.xfce.Thunar`,
     `org.xfce.FileManager` with `Execute` and `Launch`);
   - terminals whose D-Bus API runs commands: GNOME Terminal, Konsole,
-    Yakuake, Ptyxis, GNOME Console, xfce4-terminal, Guake and Tilix.
-    A name also covers its KDBusService instance names `<name>-<pid>`,
-    which is how Konsole registers by default;
+    Yakuake, Ptyxis, GNOME Console, xfce4-terminal, Guake, Tilix,
+    Terminator (`net.tenshu.Terminator2`) and elementary Terminal
+    (`io.elementary.terminal`), and the apps that embed Konsole's
+    terminal part, whose sessions serve Konsole's `runCommand` on the
+    app's own connection: Dolphin (`org.kde.dolphin`, its terminal
+    panel) and Kate (`org.kde.kate`, its terminal plugin).
+    A name also covers its instance names: KDBusService's `<name>-<pid>`,
+    which is how Konsole, Dolphin and Kate register by default, and
+    Terminator's per-display `<name><32 hex digits>` (the MD5 digest of
+    the display name);
   - the unfiltered `session-bus` and `system-bus` sockets, and filesystem
     grants that reach the same sockets or the compositor's and the
     accessibility bus's directly, in any mode: `xdg-run/bus`,
@@ -332,7 +339,12 @@ the fields of each entry.
   through Thunar's or Nautilus's own interface; the standard
   `org.freedesktop.FileManager1`, which all three also have, stays, 4.9).
   No Flathub app grants a terminal's name directly; KDE apps'
-  `org.kde.*` wildcards covered them already. The raw-socket filesystems
+  `org.kde.*` wildcards covered them already. Terminator, elementary
+  Terminal, Dolphin and Kate, added after the #211 and #212 reviews,
+  remove no grant: no Flathub app grants one of their names, and the
+  wildcards that cover them (`org.kde.*`) were already dropped. Kate
+  and Dolphin are Flathub apps and keep their own `<appId>.*`, as
+  Nautilus does. The raw-socket filesystems
   remove a grant of 1 app (a D-Bus debugger's `xdg-run/at-spi`); none
   grants `xdg-run/bus` or a Wayland socket.
   The editor, terminal and toolchain locations and the rule for other
@@ -714,8 +726,8 @@ the fields of each entry.
   `com.canonical.Unity` on Plasma, `org.freedesktop.Notifications` on
   Plasma and Cinnamon, `org.cinnamon.ScreenSaver` and
   `org.kde.kglobalaccel`. It also covers the file managers Nautilus,
-  Nemo and Thunar, which serve `org.freedesktop.FileManager1` on the
-  connection of their own name (4.3): a grant of `FileManager1` reaches
+  Nemo, Thunar and Dolphin, which serve `org.freedesktop.FileManager1` on
+  the connection of their own name (4.3): a grant of `FileManager1` reaches
   only `/org/freedesktop/FileManager1` (`ShowItems`, `ShowFolders`,
   `ShowItemProperties` and the standard interfaces), whichever program
   owns it. It applies whoever wrote the grant. The app's
@@ -737,6 +749,32 @@ the fields of each entry.
   `own` of one of these names becomes `see`. An app whose ID covers one
   of these names (for example `org.kde.klipper`) does not start (exit
   status 126) until it gets another `apps.<name>.appId`.
+
+  Security, `FileManager1` on Nautilus: what stays reachable still makes
+  the host file manager parse files the app names. Nautilus opens a
+  regular file passed to `ShowFolders`, or the parent of a URI passed to
+  `ShowItems` when that parent is a regular file (`file:///…/a.zip/x`),
+  by showing its folder and, in browse mode, activating it
+  (`src/nautilus-freedesktop-dbus.c`; `nautilus-window-slot.c`,
+  `handle_regular_file_if_needed`). When the file is an archive whose
+  default handler is Nautilus itself (`nautilus_mime_file_extracts`, the
+  case on GNOME without an archive manager), activating it extracts it
+  into its folder. So an app that can write an archive somewhere on the
+  host gets it parsed by the host's archive libraries (gnome-autoar,
+  libarchive) outside any sandbox, with the extracted files written next
+  to it. An app can also name an archive that is already on the host,
+  outside its grants, and have it extracted into a directory the app
+  itself cannot write. Flatpak passes the same calls (it gives
+  `FileManager1` talk to the whole connection). flatnix does not narrow
+  further: xdg-dbus-proxy filters by method and object path, not by
+  argument, and both `ShowFolders` and `ShowItems` reach this path, so
+  the only narrower rule is no `FileManager1` at all, which would break
+  "show in folder" in about 95 apps (Who is affected). To avoid it,
+  remove the grant for an app
+  (`apps.<name>.permissions = [ "--no-talk-name=org.freedesktop.FileManager1" ]`),
+  The archive is then still read on the host by whichever app is the
+  archives' default handler: an archive manager such as File Roller,
+  once installed, opens it instead of Nautilus extracting it.
 - **Default.** On, for every app and whoever wrote the grant (Flathub,
   `apps.<name>.permissions`, override files), whichever process owns the
   name at run time.
@@ -881,11 +919,47 @@ the fields of each entry.
   two of the four fields (its programs and package name are named after
   the project, its homepage another URL) loses its broad grants until you
   confirm it, and may not open files outside the directories it keeps.
+- **What an unconfirmed match still keeps.** Only the grants listed
+  under What are withheld. A package that two signals tie to a Flathub
+  app still gets that app's other grants, sensitive ones included. In the
+  database snapshot (about 4200 entries), about 400 entries ask for at
+  least one of these:
+  - `--device=input`, raw keyboard, mouse and controller input (about 50);
+    with `--device=all` it is the device most likely to be missed
+  - the `ssh-auth` socket, which lets the app use your SSH keys through
+    the agent (about 90), and the `gpg-agent` socket (about 30)
+  - credential paths: `~/.ssh` (about 10, read-only: a writable grant is
+    dropped as a host escape, 4.3), `~/.gnupg` (likewise, about 15),
+    `~/.kube` and `~/.aws` (fewer than 5 each), and `xdg-run/keyring`
+    (about 30)
+  - `~/.var/app` or a directory in it: other apps' data (about 90; the
+    parts that are host escapes aside, 4.3)
+  - `/media`, `/run/media` (about 150 each) and `/mnt` (about 70):
+    removable and mounted drives
+  - `--device=kvm` and `--device=usb` (one or two apps each).
+  These are not gated by the app ID today; whether they should be is an
+  open decision. If an app you do not trust asks for one, revoke it in
+  `apps.<name>.permissions` (for example `"--nosocket=ssh-auth"`) or pin
+  the strict profile's ID with `apps.<name>.appId`.
+- **An entry keyed by app ID applies to the ID, not to a package.** An
+  `apps."<appId>"` entry (architecture.md 5.9) applies to every package
+  whose resolved ID is `<appId>`: one that two signals tie to that
+  Flathub app, confirmed or not, and one whose own, non-Flathub ID it is
+  (4.4). A package that poses as the app therefore also gets the
+  permissions and every other setting you gave the real app there, and its `permissions` merge after the
+  `nix-unconfirmed-id` layer, so a grant you gave there is not withheld.
+  Key per-app settings that add access by package name
+  (`apps.<pname>`), which only that package matches.
 - **Default.** Two signals adopt, three confirm; no global switch. The
   report marks each unconfirmed app that lost a grant with
   `CHECK: app ID <id> not confirmed (<method> match; signals: <list>; 3
   needed): broad grants withheld: <grants>; if this package is <id>,
-  confirm it with apps.<name>.appId = "<id>";`. The manifest has
+  confirm it with apps.<name>.appId = "<id>";`. When `--device=all` was
+  withheld it adds `--device=all became --device=dri (the GPU only): game
+  controllers and other input devices may stop working until the app ID
+  is confirmed;`. For a `flatnix.lib` call it names the function's
+  argument, for example `the flatnix.lib.wrapPackage argument appId =
+  "<id>";`. The manifest has
   `identitySignals`, `identityConfirmed` and `identityWithheld`.
 - **Who is affected.** Earlier releases adopted an alias hit without a
   second signal and kept the broad grants of every match. An app that

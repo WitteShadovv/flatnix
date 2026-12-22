@@ -530,8 +530,9 @@ build of the app, not for the nixpkgs one
 - **Control.** nixpak, nix-bwrapper and jail.nix sandbox exactly what you
   configure. flatnix decides from package metadata which packages are
   GUI apps, desktop components or launchers ([What stays unsandboxed](flatpak-comparison.md#what-stays-unsandboxed)), and
-  a package can declare signals that leave it unsandboxed. The report
-  lists every such decision.
+  a package can declare signals that leave it unsandboxed (system
+  components; desktop components only with `desktopComponents =
+  "unsandboxed"`). The report lists every such decision.
 
 ## Where flatnix differs from all of them
 

@@ -442,8 +442,8 @@ zypak and FHS mode add.
   "unsandboxedGui": [],               // passthrough system or desktop component: its qualifying desktop entries
   "chromiumSandbox": [],              // where a Chromium/Electron sandbox helper was found
   "desktopComponents": {              // architecture.md 5.1.1
-    "mode": "unsandboxed",            // or "report-only"
-    "detected": []                    // [{ owner, evidence: [..], sandboxed }]
+    "mode": "sandboxed",            // or "unsandboxed"
+    "detected": []                    // [{ owner, pname, evidence: [..], sandboxed }]; pname: the name `exclude` takes
   },
   "launcherOnly": false,              // architecture.md 5.1.2
   "foreignWrappers": []               // packages left alone as flatnix wrappers that this build did not
@@ -488,7 +488,7 @@ zypak and FHS mode add.
     , ephemeral ? false           # profile options.ephemeral (configuration.md, "Ephemeral runs"); opt-in only
     , limits ? { }                # { memoryMax; cpuQuota; ioWeight; tasksMax; } -> options.limits (5.2)
     , policy ? "strict"           # "strict" | "unsandboxed": for unmatched apps
-    , desktopComponents ? "unsandboxed"  # or "report-only" (architecture.md 5.1.1)
+    , desktopComponents ? "sandboxed"  # or "unsandboxed" (architecture.md 5.1.1)
     , force ? false               # ignore no-gui/system-component/builtin-exclude passthrough
     , userLauncher ? false        # the caller wrote this launcher package (as security.flatnix.userLaunchers; architecture.md 5.1.2)
     , overrides ? { }             # module apps.* (attrsOf the same shape as above, keyed by pname or app ID)
@@ -512,7 +512,7 @@ zypak and FHS mode add.
   # to leave alone), homeManagerPaths (store paths of Home Manager environments; without it the exact
   # name), ownPackages (report: flatnix's own flatnixSkip packages, no selfOptOut CHECK).
   mkWrapFn =
-    { overrides ? { }, policy ? "strict", desktopComponents ? "unsandboxed", exclude ? [ ]
+    { overrides ? { }, policy ? "strict", desktopComponents ? "sandboxed", exclude ? [ ]
     , useBuiltinExcludes ? true, extraPackagesToWrap ? [ ], options ? { }, hostClosures ? { ... }
     , tools ? { }, fhs ? { }, chromiumSandbox ? { }, zypak ? <the zypak argument above>
     , userLaunchers ? { paths = [ /* store paths */ ];
@@ -529,7 +529,7 @@ zypak and FHS mode add.
   wrapImperative = { package, appId ? null, settings ? { } }: <derivation>;
   # Profiles only ($out/<appId>.profile.json, <appId>.closure, manifest.json at the top of $out).
   mkProfile = args: <derivation>;
-  resolveAppId = { package, appId ? null, overrides ? { }, policy ? "strict", desktopComponents ? "unsandboxed", userLauncher ? false, force ? false }: <classification JSON derivation>;
+  resolveAppId = { package, appId ? null, overrides ? { }, policy ? "strict", desktopComponents ? "sandboxed", userLauncher ? false, force ? false }: <classification JSON derivation>;
   parseFinishArgs = [ "--share=network" ... ]: <context layer JSON derivation>;   # the build fails on invalid strings
   strictContext = { shared = [ "ipc" ]; sockets = [ "fallback-x11" "wayland" ]; devices = [ "dri" ]; features = [ ]; filesystems = [ ]; persistent = [ ]; };
   builtinExcludes = [ /* pnames from lib/data/excludes.json */ ];
@@ -600,7 +600,7 @@ reads:
            runtimes = ".../flathub-runtimes.json"; desktopIndex = ".../desktop-id-index.json"; meta = ".../flathub-permissions.meta.json"; };
     data = { aliases = ./data/aliases.json; excludes = ./data/excludes.json; nixOverrides = ./data/nix-overrides.json; };
     policy = "strict"; force = false; appIdOverride = null; useBuiltinExcludes = true; exclude = [ ];
-    desktopComponents = "unsandboxed";   # or "report-only" (architecture.md 5.1.1)
+    desktopComponents = "sandboxed";   # or "unsandboxed" (architecture.md 5.1.1)
     broadGrantsCheck = "error";          # only when not "off" (security-tradeoffs.md 4.2)
     strictness = "narrowed";             # only when not "flathub" (security-tradeoffs.md 4.14)
     permissionOrigins = true;            # only when on: match.layerGrants (security-tradeoffs.md 4.15)
@@ -690,7 +690,7 @@ Spawn and Chromium sandboxing are in §6.5.
 | `database` | package | `pkgs.callPackage ../db { }` | Flathub database ([`db/README.md`](../db/README.md)) |
 | `seccompFilters` | package | `pkgs.callPackage ../seccomp/filters.nix { }` | the 16 Flatpak seccomp filters, plus 16 flatnix-only `userns` and 16 flatnix-only `nsnomount` variants |
 | `defaultPolicy` | enum `"strict"` `"unsandboxed"` | `"strict"` | unmatched apps: strict profile, or pass through unwrapped |
-| `desktopComponents` | enum `"unsandboxed"` `"report-only"` | `"unsandboxed"` | detected desktop components (architecture.md §5.1.1): pass through, or sandbox anyway; the report lists them either way |
+| `desktopComponents` | enum `"sandboxed"` `"unsandboxed"` (`"report-only"`: deprecated name of `"sandboxed"`, warns) | `"sandboxed"` | detected desktop components (architecture.md §5.1.1): sandbox and report them, or pass them through; the report lists them either way. `exclude` exempts one |
 | `userLaunchers` | list of packages | `[ ]` | launcher packages the configuration wrote (architecture.md §5.1.2), compared by store path; Home Manager adds its `xdg.desktopEntries` (in the Home Manager module the NixOS list comes first) |
 | `apps` | attrsOf (submodule, §5.2) | `{ }` | per-app overrides; key = pname (eval-time match) or app ID (build-time match) |
 | `exclude` | listOf (either str package) | `[ ]` | never wrap (str = pname; a package is compared by `lib.getName`) |
@@ -844,7 +844,8 @@ Top-level keys of `report.json`:
 | `userHomeGrants` | `[{ package, pname, appId, grants }]`: writable home grants the configuration added | a `CHECK` section at the end |
 | `runtimeDirGrants` | `[{ package, pname, appId, grants }]`: runtime-directory grants the configuration added | a `CHECK` section at the end |
 | `sharedAppIds` | `{ <appId>: [ package, ... ] }`: app IDs that sandboxed groups of more than one package use without a Flathub match | section `CHECK: one app ID for several packages` |
-| `unsandboxedComponents` | `[{ package, owner, evidence, desktopFiles? }]`: what stays unsandboxed because of a package-level signal; `desktopFiles` for a component started by launcher entries of another package | section `CHECK: Unsandboxed: desktop components` |
+| `unsandboxedComponents` | `[{ package, owner, evidence, desktopFiles? }]`: what stays unsandboxed because of a package-level signal (only with `desktopComponents = "unsandboxed"`); `desktopFiles` for a component started by launcher entries of another package | section `CHECK: Unsandboxed: desktop components` |
+| `sandboxedComponents` | `[{ package, owner, pname, evidence }]`: detected desktop components that are sandboxed (`desktopComponents = "sandboxed"`, the default); `pname` is the name for `exclude` that exempts one. `flatnix doctor` reads it | section `CHECK: Sandboxed: desktop components`, one line per component ending in `exempt: exclude = [ "<pname>" ]` |
 | `unsandboxedLaunchers` | `[{ package, desktopFiles, reason, evidence }]`: launcher entries left unsandboxed (entries that start an already wrapped program are not listed) | section `Unsandboxed: launcher entries` |
 | `sections` | `[{ label, report }]`: appended reports | `=== <label> ===` |
 

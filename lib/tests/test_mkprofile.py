@@ -958,6 +958,13 @@ class DbLayer(unittest.TestCase):
             "org.gnome.Ptyxis",
             "org.gnome.Console",
             "org.xfce.Terminal5",
+            "org.guake3.RemoteControl",
+            "com.gexperts.Tilix",
+            "net.tenshu.Terminator2",
+            "io.elementary.terminal",
+            # apps that embed Konsole's KPart (its sessions' runCommand)
+            "org.kde.dolphin",
+            "org.kde.kate",
         )
         for n in names:
             self.assertIn(n, C.ESCAPE_BUS_NAMES, n)
@@ -971,7 +978,17 @@ class DbLayer(unittest.TestCase):
                     self.assertEqual([d["value"] for d in dropped], [f"{grant}={pol}"])
         # KDBusService::Multiple instance names (<name>-<pid>): Konsole's
         # default
-        for grant in ("org.kde.konsole-1234", "org.kde.konsole-1234.*", "org.kde.yakuake-7"):
+        # and Terminator's per-display name <name><MD5 hex of the display>
+        md5 = "0123456789abcdef" * 2
+        for grant in (
+            "org.kde.konsole-1234",
+            "org.kde.konsole-1234.*",
+            "org.kde.yakuake-7",
+            "org.kde.dolphin-42",
+            "org.kde.kate-42.*",
+            "net.tenshu.Terminator2" + md5,
+            "net.tenshu.Terminator2" + md5 + ".*",
+        ):
             ctx = C.Context()
             ctx.session_bus[grant] = "talk"
             C.strip_escape_grants(ctx, [])
@@ -987,6 +1004,10 @@ class DbLayer(unittest.TestCase):
             "org.kde.konsole-",
             "org.gnome.NautilusPreviewer",
             "org.xfce.Terminal",
+            "net.tenshu.Terminator2" + md5[:-1],
+            "net.tenshu.Terminator2" + md5.upper(),
+            "org.kde.katepart",
+            "io.elementary.terminalx",
         ):
             ctx = C.Context()
             ctx.session_bus[keep] = "talk"
@@ -2402,6 +2423,22 @@ class IdentitySignals(unittest.TestCase):
         res = self.r(desktop_ids=["weird.desktop"], programs=["weird-bin"])
         self.assertEqual(self.sig(res), ("org.example.Good", "alias", ["id", "program"], False))
 
+    def test_end_of_life_rename_counts_the_old_ids_signals(self):
+        # a package that ships the new ID and declares the old one
+        # (`replaces`, fixture: org.example.Old -> org.example.New): the
+        # signals that name the old ID count for the renamed one
+        rename = [("metainfo", "org.example.New"), ("replaces", "org.example.Old")]
+        # the new ID alone is one signal; the program `old` names the old ID
+        res = self.r(metainfo_cands=rename, programs=["other"])
+        self.assertEqual((res["matched"], res["method"]), (False, "synthesized"))
+        res = self.r(metainfo_cands=rename, programs=["old"])
+        self.assertEqual(self.sig(res), ("org.example.New", "metainfo", ["id", "program"], False))
+        self.assertEqual(res["eolRebasedFrom"], "org.example.Old")
+        res = self.r(metainfo_cands=rename, programs=["old"], pname="old")
+        self.assertEqual(
+            self.sig(res), ("org.example.New", "metainfo", ["id", "program", "pname"], True)
+        )
+
     def test_override_is_confirmed(self):
         # the user's appId needs no signal, in the database or not
         for app_id in ("org.example.Good", "org.not.InDb"):
@@ -2519,6 +2556,35 @@ class UnconfirmedIdGrants(unittest.TestCase):
         self.assertIn("signals: id, program; 3 needed", line)
         self.assertIn("withheld: --filesystem=home;", line)
         self.assertIn('security.flatnix.apps.evil-notes.appId = "dev.zed.Zed";', line)
+        # no device withheld: no word of devices
+        self.assertNotIn("--device=dri", line)
+        # --device=all withheld: the GPU in its place, and what stops working
+        line = CLI.identity_check(dict(g, identityWithheld=["--filesystem=home", "--device=all"]))
+        self.assertIn(
+            "--device=all became --device=dri (the GPU only): game controllers and other"
+            " input devices may stop working until the app ID is confirmed;",
+            line,
+        )
+        # a flatnix.lib argument reads as one, with the override it also takes
+        line = CLI.identity_check(
+            dict(g, identityConfirmOption="flatnix.lib.wrapPackage argument appId")
+        )
+        self.assertIn(
+            'confirm it with the flatnix.lib.wrapPackage argument appId = "dev.zed.Zed"; (docs/',
+            line,
+        )
+        line = CLI.identity_check(
+            dict(
+                g,
+                identityConfirmOption="flatnix.lib.wrapPackage argument appId or"
+                " overrides.evil-notes.appId",
+            )
+        )
+        self.assertIn(
+            'confirm it with the flatnix.lib.wrapPackage argument appId = "dev.zed.Zed";'
+            ' or overrides.evil-notes.appId = "dev.zed.Zed"; (docs/',
+            line,
+        )
         self.assertIsNone(CLI.identity_check(dict(g, identityWithheld=[])))
         self.assertIsNone(CLI.identity_check(dict(g, passthrough="disabled")))
 
@@ -3443,6 +3509,66 @@ class EnvAndPaths(unittest.TestCase):
         self.assertEqual(len(head), 1, txt)
         self.assertEqual(lines[head[0]], "=== CHECK: Unsandboxed: desktop components ===")
         self.assertTrue(lines[head[0] + 1].startswith("(package-declared signals;"), lines)
+
+        # the default (desktopComponents = "sandboxed"): sandboxed, in a
+        # CHECK section of its own that says how to exempt it
+        sbx = dict(
+            comp,
+            decision="wrapped",
+            reason=None,
+            desktopComponents=[
+                {
+                    "owner": "fake-bar-1.0",
+                    "pname": "fake-bar",
+                    "evidence": ["layer-shell"],
+                    "sandboxed": True,
+                }
+            ],
+            desktopComponentsMode="sandboxed",
+        )
+        txt = run([{"name": "fake-bar-1.0", "spec": {}}], rows=[sbx])
+        lines = txt.splitlines()
+        self.assertNotIn("Unsandboxed: desktop components", txt)
+        head = lines.index("=== CHECK: Sandboxed: desktop components ===")
+        self.assertTrue(lines[head + 1].startswith("(package-declared signals"), lines)
+        self.assertIn('exempt: exclude = [ "fake-bar" ]', "\n".join(lines[head:]))
+        self.assertIn(
+            "CHECK: desktop component fake-bar-1.0 is SANDBOXED (desktopComponents = sandboxed)",
+            txt,
+        )
+        # extraPackagesToWrap under "unsandboxed": the user forced it, no hint
+        forced = dict(sbx, desktopComponentsMode="unsandboxed")
+        txt = run([{"name": "fake-bar-1.0", "spec": {}}], rows=[forced])
+        self.assertNotIn("Sandboxed: desktop components", txt)
+        self.assertIn("is SANDBOXED (extraPackagesToWrap)", txt)
+        self.assertNotIn("exclude = [", txt)
+
+    def test_component_mode(self):
+        """desktopComponents: "sandboxed" when the spec does not say (the
+        default), "report-only" is its deprecated name and warns, anything
+        else is refused."""
+        import contextlib
+        import io
+
+        from flatnix_mkprofile.wrap import BuildError, component_mode
+
+        self.assertEqual(component_mode({}), "sandboxed")
+        self.assertEqual(component_mode({"desktopComponents": None}), "sandboxed")
+        self.assertEqual(component_mode({"desktopComponents": "sandboxed"}), "sandboxed")
+        self.assertEqual(component_mode({"desktopComponents": "unsandboxed"}), "unsandboxed")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(component_mode({"desktopComponents": "report-only"}), "sandboxed")
+        self.assertIn('desktopComponents = "report-only" is deprecated', err.getvalue())
+        with self.assertRaises(BuildError):
+            component_mode({"desktopComponents": "sometimes"})
+
+    def test_exempt_name(self):
+        from flatnix_mkprofile.cli import exempt_name
+
+        self.assertEqual(exempt_name("fake-bar-1.0"), "fake-bar")
+        self.assertEqual(exempt_name("waybar-0.12.0"), "waybar")
+        self.assertEqual(exempt_name("swaync"), "swaync")
 
     def test_user_namespaces_opt_in(self):
         # docs/apps.md, "Firefox-based browsers":
@@ -10579,7 +10705,6 @@ class ExportAllowlist(unittest.TestCase):
     def test_what_is_exported(self):
         keep = {
             "share/icons/hicolor/48x48/apps/org.example.App.png": "png",
-            "share/icons/hicolor/index.theme": "[Icon Theme]\n",
             "share/pixmaps/app.png": "png",
             "share/metainfo/org.example.App.metainfo.xml": "<component/>\n",
             "share/appdata/org.example.App.appdata.xml": "<component/>\n",
@@ -10608,6 +10733,58 @@ class ExportAllowlist(unittest.TestCase):
             self.assertIn("/run/flatnix-run --profile ", self.written(p, rel) or "", rel)
         for top in ("bin", "share", "etc", "share/applications", "share/icons"):
             self.assertFalse(self.gone(p, top), top)
+
+    def test_icons_only_images(self):
+        # share/icons keeps icon images only: an index.theme can make a
+        # theme the host's default or cursor theme ("default" is the
+        # cursor theme of libXcursor and most compositors), cursors and
+        # caches are parsed by host programs
+        keep = (
+            "share/icons/hicolor/48x48/apps/org.example.App.png",
+            "share/icons/hicolor/scalable/apps/org.example.App.svg",
+            "share/icons/hicolor/scalable/apps/org.example.App-symbolic.SVGZ",
+            "share/icons/hicolor/32x32/apps/org.example.App.xpm",
+            "share/icons/org.example.App.png",
+        )
+        drop = (
+            "share/icons/hicolor/index.theme",
+            "share/icons/default/index.theme",
+            "share/icons/Evil/cursors/left_ptr",
+            "share/icons/Evil/index.theme",
+            "share/icons/hicolor/icon-theme.cache",
+            "share/icons/hicolor/48x48/apps/x.png.so",
+        )
+        for rel in keep + drop:
+            self.put(rel, "[Icon Theme]\nInherits=Evil\n" if rel.endswith(".theme") else "x")
+        # an excluded member's index.theme stays (the user's choice)
+        tool_theme = "share/icons/ToolTheme/index.theme"
+        self.link(tool_theme, self.put(tool_theme, "[Icon Theme]\n", root=self.tool))
+        p, g = self.plan(exclude=["tool"])
+        for rel in keep:
+            self.assertFalse(self.gone(p, rel), rel)
+        for rel in drop:
+            self.assertTrue(self.gone(p, rel), rel)
+        self.assertFalse(self.gone(p, tool_theme))
+        self.assertEqual(len([d for d in g.dropped if d["value"] == "share/icons"]), 1)
+
+    def test_libexec_is_not_exported(self):
+        # NixOS puts <profile>/libexec on LIBEXEC_PATH: a host program that
+        # runs a helper from there would run the group's program unsandboxed
+        self.put("libexec/app/helper", "#!/bin/sh\n", mode=0o755)
+        self.put("libexec/app-daemon", "#!/bin/sh\n", mode=0o755)
+        p, g = self.plan(full=False)
+        p.plan_host_loaded()
+        self.assertTrue(self.gone(p, "libexec"))
+        self.assertIn("libexec", {d["value"] for d in g.dropped})
+        self.assertFalse(self.gone(p, "bin/app"))
+
+    def test_libexec_of_an_excluded_member_stays(self):
+        self.put("libexec/app-daemon", "#!/bin/sh\n", mode=0o755)
+        self.link("libexec/tool-helper", self.put("libexec/tool-helper", "", root=self.tool))
+        p, _g = self.plan(exclude=["tool"], full=False)
+        p.plan_host_loaded()
+        self.assertTrue(self.gone(p, "libexec/app-daemon"))
+        self.assertFalse(self.gone(p, "libexec/tool-helper"))
 
     def test_thumbnailers_are_not_exported(self):
         # a thumbnailer's Exec runs on the host (tumbler starts it as it
@@ -10742,7 +10919,7 @@ class ExportAllowlist(unittest.TestCase):
             self.assertFalse(any(t == a or t.startswith(a + "/") for a in trees), t)
         for t, how in W.EXPORT_ALLOWLIST:
             self.assertTrue(t.startswith(("etc/", "share/")), t)
-            self.assertIn(how, ("rewritten", "units", "data"), t)
+            self.assertIn(how, ("rewritten", "units", "data", "images"), t)
 
 
 class ForeignWrappers(unittest.TestCase):

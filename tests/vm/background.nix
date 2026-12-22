@@ -310,6 +310,7 @@ in
                   "Wayland security context",
                   "X server on TCP",
                   "Spawn portal",
+                  "desktop components",
                   "unsandboxed copies",
               ]
               for name in must_pass:
@@ -320,7 +321,7 @@ in
                   check(got.get(name) in ("PASS", "WARN"), f"flatnix doctor: {name} is {got.get(name)}:\n{out}")
               # SKIP: a test database without a generation date
               check(got.get("Flathub database") in ("PASS", "WARN", "SKIP"), f"flatnix doctor: database:\n{out}")
-              check(len(got) == 11, f"flatnix doctor: {sorted(got)}")
+              check(len(got) == 12, f"flatnix doctor: {sorted(got)}")
               check(st == 0, f"flatnix doctor exited {st}:\n{out}")
               if CFG["withFlatpak"]:
                   check("(as configured)" in out, f"flatnix doctor: Spawn line:\n{out}")

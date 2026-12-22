@@ -648,8 +648,9 @@ let
       permissionOrigins = true;
     }
     // {
-      # architecture.md 5.1.1: "unsandboxed" or "report-only"
-      desktopComponents = cfg.desktopComponents or "unsandboxed";
+      # architecture.md 5.1.1: "sandboxed" (sandboxed, the default) or
+      # "unsandboxed"
+      desktopComponents = cfg.desktopComponents or "sandboxed";
       force = force || (cfg.force or false);
       useBuiltinExcludes = cfg.useBuiltinExcludes or true;
       appIdOverride = pnameEntry.appId;
@@ -896,7 +897,7 @@ let
       network ? null,
       notifyBlocked ? null,
       policy ? "strict",
-      desktopComponents ? "unsandboxed",
+      desktopComponents ? "sandboxed",
       force ? false,
       userLauncher ? false,
       overrides ? { },
@@ -1009,7 +1010,7 @@ let
         options = args.options or { };
         hostClosures = args.hostClosures or defaultHostClosures;
         tools = args.tools or { };
-        desktopComponents = args.desktopComponents or "unsandboxed";
+        desktopComponents = args.desktopComponents or "sandboxed";
         chromiumSandbox = args.chromiumSandboxDefaults or { };
         fhs = args.fhs or { };
         broadGrantsCheck = args.broadGrantsCheck or "off";
@@ -1071,7 +1072,7 @@ let
       cfg = {
         overrides = args.overrides or { };
         policy = args.policy or "strict";
-        desktopComponents = args.desktopComponents or "unsandboxed";
+        desktopComponents = args.desktopComponents or "sandboxed";
         origin.direct = "flatnix.lib.resolveAppId";
       }
       // userLauncherCfg args;

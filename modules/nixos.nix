@@ -946,6 +946,19 @@ in
           a Flathub entry or an `apps.*` override run without any sandbox. See
           `system.build.flatnixReport` for which ones.
         ''
+        ++ lib.optional (cfg.desktopComponents == "report-only") ''
+          security.flatnix: `desktopComponents = "report-only"` is deprecated: it is
+          now called "sandboxed", the default. Remove the setting or write
+          `desktopComponents = "sandboxed"`; the old name works until a later
+          release.
+        ''
+        ++ lib.optional (cfg.desktopComponents == "unsandboxed") ''
+          security.flatnix: `desktopComponents = "unsandboxed"`: every package
+          that carries desktop-component signals (which it declares itself)
+          runs without any sandbox. To exempt only the components you trust,
+          remove the setting and list them in `security.flatnix.exclude`; see
+          `system.build.flatnixReport` for which ones.
+        ''
         ++ spawnWiring.defaultAccessWarnings "system.build.flatnixReport";
     })
 

@@ -9,7 +9,7 @@
 # names. They are package-controlled: a package can declare itself a
 # component, exactly as it can ship a wayland-sessions file (system
 # component). The report lists every component with its evidence, and
-# `desktopComponents = "report-only"` keeps them sandboxed.
+# `desktopComponents = "sandboxed"` keeps them sandboxed.
 
 import mmap
 import os

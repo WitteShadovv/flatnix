@@ -24,6 +24,7 @@ from . import fhs as fhs_mod
 from .appid import CONFIRMING_SIGNALS
 from .context import (
     HOST_ROOT_FILESYSTEMS,
+    IDENTITY_DEVICE_REPLACEMENT,
     ContextError,
     compositor_ipc_filesystem,
     is_valid_app_id,
@@ -619,6 +620,15 @@ def _report_row(e, graph=None):
     return row
 
 
+def exempt_name(owner):
+    """The package name that `exclude` takes for a component's owner
+    (`name-version`)."""
+    for i, ch in enumerate(owner):
+        if ch == "-" and i + 1 < len(owner) and not owner[i + 1].isalpha():
+            return owner[:i]
+    return owner
+
+
 def wraps(r):
     """A report row whose package the classification wraps, also when
     broadGrantsCheck makes its build fail (`classified`)."""
@@ -1093,18 +1103,30 @@ def identity_check(g):
         return None
     opt = g.get("identityConfirmOption") or "apps.<name>.appId"
     app_id = g.get("appId")
-    # a flatnix.lib argument (Plan.option_name) is no attribute path
-    confirm = f'{opt} "{app_id}"' if " argument " in opt else f'{opt} = "{app_id}";'
+    # a flatnix.lib function's argument (Plan.option_name: "<function>
+    # argument appId", maybe "or <overrides attribute path>")
+    confirm = " or ".join(f'{o} = "{app_id}";' for o in opt.split(" or "))
+    if " argument " in opt:
+        confirm = "the " + confirm
     signals = ", ".join(g.get("identitySignals") or []) or "none"
+    # wrap.py unconfirmed_id_layer gives the GPU in place of --device=all
+    devices = (
+        f" --device=all became --device={IDENTITY_DEVICE_REPLACEMENT} (the GPU only): game"
+        " controllers and other input devices may stop working until the app ID is"
+        " confirmed;"
+        if "--device=all" in withheld
+        else ""
+    )
     return (
         "CHECK: app ID {a} not confirmed ({m} match; signals: {s}; {n} needed): broad"
-        " grants withheld: {w}; if this package is {a}, confirm it with {c}"
+        " grants withheld: {w};{d} if this package is {a}, confirm it with {c}"
         " (docs/security-tradeoffs.md 4.11)".format(
             a=app_id,
             m=g.get("method") or "?",
             s=signals,
             n=CONFIRMING_SIGNALS,
             w=" ".join(withheld),
+            d=devices,
             c=confirm,
         )
     )
@@ -1240,7 +1262,7 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
         if r["reason"] == "desktop-component" and c["owner"] == r["package"]:
             out.append(
                 "    (UNSANDBOXED desktop component{}: {}; desktopComponents ="
-                ' "report-only" or extraPackagesToWrap sandboxes it)'.format(
+                ' "sandboxed" or extraPackagesToWrap sandboxes it)'.format(
                     " with desktop entries " + ",".join(r["unsandboxedGui"])
                     if r.get("unsandboxedGui")
                     else "",
@@ -1250,13 +1272,22 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
         elif c.get("sandboxed"):
             if starts is not None:
                 starts.append(row_key(r))
+            forced = r.get("desktopComponentsMode") == "unsandboxed"
             out.append(
-                "    (CHECK: desktop component {} is SANDBOXED ({}): {}; it may not work)".format(
+                "    (CHECK: desktop component {} is SANDBOXED ({}): {}; it may not work{})".format(
                     c["owner"],
-                    "desktopComponents = report-only"
-                    if r.get("desktopComponentsMode") == "report-only"
-                    else "extraPackagesToWrap",
+                    "extraPackagesToWrap"
+                    if forced
+                    else "desktopComponents = {}".format(
+                        r.get("desktopComponentsMode") or "sandboxed"
+                    ),
                     "; ".join(c["evidence"]),
+                    ""
+                    if forced
+                    else "; if it is your panel or launcher and you trust it,"
+                    ' exclude = [ "{}" ] runs it unsandboxed'.format(
+                        c.get("pname") or exempt_name(c["owner"])
+                    ),
                 )
             )
         else:
@@ -1612,6 +1643,20 @@ def cmd_report(argv):
         if g.get("launcher") and g.get("passthrough") == "launcher:desktop-component"
         for t in g.get("launcherTargets") or []
     ]
+    # Desktop components that are sandboxed (desktopComponents =
+    # "sandboxed", the default): they may not work, and the report says
+    # how to exempt one (`exclude`).
+    sandboxed_components = [
+        {
+            "package": r["package"],
+            "owner": c["owner"],
+            "pname": c.get("pname") or exempt_name(c["owner"]),
+            "evidence": c["evidence"],
+        }
+        for r in rows
+        for c in r.get("desktopComponents") or []
+        if c.get("sandboxed") and r.get("desktopComponentsMode") != "unsandboxed"
+    ]
     launchers = [
         {
             "package": r["package"],
@@ -1664,6 +1709,7 @@ def cmd_report(argv):
                 "userHomeGrants": user_home,
                 "runtimeDirGrants": runtime_dir,
                 "unsandboxedComponents": components,
+                "sandboxedComponents": sandboxed_components,
                 "unsandboxedLaunchers": launchers,
                 "sharedAppIds": shared,
                 "sections": [{"label": lbl, "report": rep} for lbl, rep, _t in included],
@@ -1686,6 +1732,7 @@ def cmd_report(argv):
                 user_home=user_home,
                 runtime_dir=runtime_dir,
                 components=components,
+                sandboxed_components=sandboxed_components,
                 launchers=launchers,
                 included=[(lbl, txt) for lbl, _rep, txt in included],
             )
@@ -1771,6 +1818,7 @@ def report_text(
     components=(),
     launchers=(),
     included=(),
+    sandboxed_components=(),
 ):
     """report.txt: a summary line, the `Likely not to start:` line
     (likely_not_to_start), the Spawn, host, Flathub database, `flatnix
@@ -1908,10 +1956,25 @@ def report_text(
                     " ".join(f"{x['grant']} ({x['option']})" for x in u["grants"]),
                 )
             )
+    if sandboxed_components:
+        out += _section(
+            "CHECK: Sandboxed: desktop components",
+            "package-declared signals of a bar, launcher, notification daemon or other"
+            ' part of the session; sandboxed (desktopComponents = "sandboxed", the'
+            " default), they may not work. Exempt one you trust with `exclude`: it then"
+            " runs unsandboxed",
+        )
+        for c in sandboxed_components:
+            out.append(
+                '    {!s:<40} {}; exempt: exclude = [ "{}" ]'.format(
+                    c["owner"], "; ".join(c["evidence"]), c["pname"]
+                )
+            )
     if components:
         out += _section(
             "CHECK: Unsandboxed: desktop components",
-            'package-declared signals; set desktopComponents = "report-only" to sandbox them',
+            "package-declared signals; unsandboxed because desktopComponents ="
+            ' "unsandboxed" is set (the default "sandboxed" sandboxes them)',
         )
         for c in components:
             out.append(

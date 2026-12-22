@@ -147,6 +147,12 @@ that pinned inputs keep resolving.
    1.0 on, and a `removed` entry may be dropped in a later minor release.
    Move the entry, do not copy it: an option listed twice fails
    evaluation.
+   Deprecated option *values* are not in that file: each is marked in
+   `modules/common-options.nix` with a comment `since: unreleased, <next
+   version>` next to the value (search for `since: unreleased`). Replace
+   it with the version in the same way, and drop the value once its
+   window has passed. Today that is `"report-only"` of
+   `desktopComponents`.
 3. **Open the pull request** of steps 1 and 2 into `development`, and
    merge it once CI is green. `just hygiene` and the check
    `eval-versions` fail if a copy of the version was missed.
