@@ -38,6 +38,7 @@ from appmatrix import (  # noqa: E402
     disk,
     expected,
     flathub,
+    flatpakbus,
     gate,
     mapping,
     prepare,
@@ -342,6 +343,11 @@ class SignatureTest(unittest.TestCase):
         with open(path, encoding="utf-8") as f:
             src = f.read()
         self.assertIn('"first start of {} in the sandbox: ', src)
+        self.assertIn("warn(&first_start_line(", src)
+        with open(
+            os.path.join(HERE, "..", "..", "launcher", "src", "lib.rs"), encoding="utf-8"
+        ) as f:
+            self.assertIn('"{}: warning: {}", tag(), msg', f.read())
 
     def test_stderr_reason_of_only_the_hint_or_nothing(self):
         self.assertEqual(diag.stderr_reason(""), "")
@@ -418,6 +424,272 @@ class ProxyLogTest(unittest.TestCase):
     def test_empty_member_and_interface(self):
         d = diag.parse_proxy_log("C2: -> org.a.B call .Ping at /\n*DENIED* (ping)\n")
         self.assertEqual(d[0]["member"], "Ping")
+
+
+# ------------------------------------------------- D-Bus parity with Flatpak
+
+REPO = os.path.dirname(os.path.dirname(HERE))
+RULES = flatpakbus.load_rules()
+FB = flatpakbus
+APP = "org.example.Browser"
+# a fixture app's Flathub bus policy: a talk grant, a wildcard, an own
+# grant, a see grant, a none entry and a system bus name
+FLATHUB = {
+    "context": {"sockets": ["wayland", "x11"]},
+    "sessionBus": {
+        "org.a11y.Bus": "talk",
+        "org.gtk.vfs.*": "talk",
+        "org.mpris.MediaPlayer2.browser.*": "own",
+        "org.example.Seen": "see",
+        "org.example.Off": "none",
+    },
+    "systemBus": {"org.freedesktop.NetworkManager": "talk"},
+}
+
+
+def verdict(dest, member, path="/", flathub=FLATHUB, app_id=APP):
+    return flatpakbus.classifier(flathub, app_id, RULES)(dest, member, path)
+
+
+class FlatpakRulesTableTest(unittest.TestCase):
+    """lib/data/flatpak-proxy-rules.json against Flatpak's arguments."""
+
+    def test_buses_and_rules_parse(self):
+        self.assertEqual(set(RULES["buses"]), set(FB.BUSES))
+        for bus, args in RULES["buses"].items():
+            for a in args:
+                with self.subTest(bus=bus, rule=a):
+                    r = FB.parse_rule(a, APP)
+                    self.assertGreaterEqual(r.policy, FB.TALK)
+                    self.assertNotIn("{", r.name)
+
+    def test_rules_are_flatpaks(self):
+        # tests/proxy_parity.py writes Flatpak's argv from Flatpak's source
+        # (`{app_id}` in its f-strings); launcher/src/run/proxy.rs is
+        # flatnix's port of it (`{}` in its format! strings)
+        with open(os.path.join(REPO, "tests", "proxy_parity.py"), encoding="utf-8") as f:
+            reference = f.read()
+        with open(os.path.join(REPO, "launcher", "src", "run", "proxy.rs"), encoding="utf-8") as f:
+            port = f.read()
+        for bus, args in RULES["buses"].items():
+            for a in args:
+                with self.subTest(bus=bus, rule=a):
+                    self.assertIn(f'"{a.replace("{appId}", "{app_id}")}"', reference)
+                    self.assertIn(f'"{a.replace("{appId}", "{}")}"', port)
+
+    def test_rules_are_complete(self):
+        # the other direction: every rule Flatpak gives an app with no bus
+        # policy of its own is in the table. A missing rule would make
+        # classify() say `refuses` for a call Flatpak allows and so hide
+        # a real narrowing. --broadcast rules concern signals the app
+        # receives and are left out on purpose (see the table's description).
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "proxy_parity", os.path.join(REPO, "tests", "proxy_parity.py")
+        )
+        parity = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parity)
+        ref = parity.flatpak_args({}, "{appId}")
+        self.assertEqual(set(ref), set(RULES["buses"]))
+        for bus, args in ref.items():
+            want = [
+                a for a in (args or []) if a.startswith(("--own=", "--talk=", "--see=", "--call="))
+            ]
+            with self.subTest(bus=bus):
+                self.assertEqual(sorted(RULES["buses"][bus]), sorted(want))
+
+    def test_bus_driver_lists(self):
+        drv = RULES["busDriver"]
+        self.assertEqual(set(drv["pass"]) & set(drv["byArgument"]), set())
+        self.assertEqual(drv["name"], "org.freedesktop.DBus")
+
+    def test_driver_copies_the_table(self):
+        # the VM driver's copy of the appmatrix package carries the table
+        with open(os.path.join(HERE, "vm.nix"), encoding="utf-8") as f:
+            vm = f.read()
+        self.assertIn(f"lib/data/{FB.RULES_FILE}}} $out/appmatrix/{FB.RULES_FILE}", vm)
+
+    def test_parse_rule(self):
+        r = FB.parse_rule("--call=a.b.*=org.x.Iface.Meth@/p/*", APP)
+        self.assertEqual(
+            (r.name, r.subtree, r.interface, r.member, r.path, r.path_subtree),
+            ("a.b", True, "org.x.Iface", "Meth", "/p", True),
+        )
+        r = FB.parse_rule("--call=a.b=org.x.Iface.*", APP)
+        self.assertEqual((r.interface, r.member, r.path), ("org.x.Iface", None, None))
+        r = FB.parse_rule("--call=a.b=*", APP)
+        self.assertEqual((r.interface, r.member), (None, None))
+        r = FB.parse_rule("--own={appId}.*", APP)
+        self.assertEqual((r.name, r.subtree, r.policy), (APP, True, FB.OWN))
+        for bad in ("--talk", "talk=a.b", "--frob=a.b", "--call=a.b"):
+            with self.assertRaises(ValueError, msg=bad):
+                FB.parse_rule(bad, APP)
+
+
+class FlatpakParityTest(unittest.TestCase):
+    """classify(): would Flatpak's proxy refuse the call too?"""
+
+    def test_calls_flatpak_refuses_too(self):
+        # the most frequent denials of the weekly run, with names the app's
+        # Flathub metadata does not grant
+        for dest, member in (
+            ("org.gnome.Mutter.IdleMonitor", "org.gnome.Mutter.IdleMonitor.GetIdletime"),
+            ("org.freedesktop.RealtimeKit1", "org.freedesktop.DBus.Properties.Get"),
+            ("org.freedesktop.login1", "org.freedesktop.login1.Manager.Inhibit"),
+            ("org.gnome.Mutter.DisplayConfig", "org.gnome.Mutter.DisplayConfig.GetCurrentState"),
+            # a see grant shows the name, it does not allow calls
+            ("org.example.Seen", "org.example.Seen.Get"),
+            # none adds no rule
+            ("org.example.Off", "org.example.Off.Get"),
+            # a wildcard covers the name and the names below it, not others
+            ("org.gtk.vfsx", "org.gtk.vfsx.Get"),
+            # the app's own subtree is not someone else's
+            ("org.example.BrowserX", "org.x.Y"),
+        ):
+            with self.subTest(dest=dest):
+                self.assertEqual(verdict(dest, member), FB.REFUSES)
+
+    def test_calls_flatpak_allows(self):
+        for dest, member, path in (
+            # granted on Flathub, so flatnix is narrower if it refuses
+            ("org.a11y.Bus", "org.freedesktop.DBus.Properties.Get", "/org/a11y/bus"),
+            ("org.gtk.vfs", "org.gtk.vfs.Mount.Get", "/"),
+            ("org.gtk.vfs.Daemon", "org.gtk.vfs.Mount.Get", "/"),
+            ("org.mpris.MediaPlayer2.browser.instance2", "org.x.Y", "/"),
+            # the system bus grant (the log does not name the bus)
+            ("org.freedesktop.NetworkManager", "org.freedesktop.DBus.Properties.Get", "/"),
+            # Flatpak's own rules: the app's subtree and its MPRIS names
+            (APP, "org.x.Y", "/"),
+            (f"{APP}.Helper", "org.x.Y", "/"),
+            (f"org.mpris.MediaPlayer2.{APP}.instance1", "org.x.Y", "/"),
+            # every portal interface, DynamicLauncher included
+            (
+                "org.freedesktop.portal.Desktop",
+                "org.freedesktop.portal.DynamicLauncher.GetIcon",
+                "/org/freedesktop/portal/desktop",
+            ),
+            ("org.freedesktop.portal.Flatpak", "org.freedesktop.portal.Flatpak.Spawn", "/"),
+            # the accessibility bus's call rules
+            (
+                "org.a11y.atspi.Registry",
+                "org.a11y.atspi.Socket.Embed",
+                "/org/a11y/atspi/accessible/root",
+            ),
+            (f"{APP}.Sandboxed.x", "org.a11y.atspi.Socket.Embedded", "/any"),
+        ):
+            with self.subTest(dest=dest, member=member):
+                self.assertEqual(verdict(dest, member, path), FB.ALLOWS)
+
+    def test_call_rules_check_member_and_path(self):
+        reg = "org.a11y.atspi.Registry"
+        self.assertEqual(
+            verdict(reg, "org.a11y.atspi.Socket.Embed", "/org/a11y/atspi/other"), FB.REFUSES
+        )
+        self.assertEqual(
+            verdict(reg, "org.a11y.atspi.Socket.Frob", "/org/a11y/atspi/accessible/root"),
+            FB.REFUSES,
+        )
+        self.assertEqual(verdict(reg, "org.freedesktop.DBus.Properties.Get", "/"), FB.REFUSES)
+        # the Sandboxed rule names one interface and member, on any path
+        self.assertEqual(
+            verdict("org.other.App.Sandboxed.x", "org.a11y.atspi.Socket.Embedded"), FB.REFUSES
+        )
+
+    def test_bus_driver(self):
+        bus = "org.freedesktop.DBus"
+        self.assertEqual(
+            verdict(bus, "org.freedesktop.DBus.UpdateActivationEnvironment"), FB.REFUSES
+        )
+        self.assertEqual(verdict(bus, "org.freedesktop.DBus.BecomeMonitor"), FB.REFUSES)
+        self.assertEqual(verdict(bus, "org.freedesktop.DBus.NoSuchMethod"), FB.REFUSES)
+        self.assertEqual(verdict(bus, "org.freedesktop.DBus.Properties.Get"), FB.REFUSES)
+        self.assertEqual(verdict(bus, "org.freedesktop.DBus.Peer.Ping"), FB.REFUSES)
+        self.assertEqual(verdict(bus, "org.freedesktop.DBus.Introspectable.Introspect"), FB.ALLOWS)
+        self.assertEqual(verdict(bus, "org.freedesktop.DBus.Hello"), FB.ALLOWS)
+        # the verdict depends on the argument, which the log leaves out
+        for m in ("AddMatch", "RequestName", "StartServiceByName", "GetConnectionUnixUser"):
+            self.assertEqual(verdict(bus, f"org.freedesktop.DBus.{m}"), FB.UNKNOWN, m)
+
+    def test_unknown(self):
+        self.assertEqual(verdict(":1.42", "org.x.Y"), FB.UNKNOWN)
+        self.assertEqual(verdict("(no dest)", "org.x.Signal.Changed"), FB.UNKNOWN)
+        self.assertEqual(verdict("", "org.x.Y"), FB.UNKNOWN)
+        # no Flathub permissions to compare with: never a parity verdict
+        self.assertEqual(verdict("org.gnome.Mutter.IdleMonitor", "a.b.C", flathub=None), FB.UNKNOWN)
+
+    def test_unfiltered_bus(self):
+        # sockets=session-bus or system-bus: Flatpak starts no proxy there
+        for sock in ("session-bus", "system-bus"):
+            fh = {**FLATHUB, "context": {"sockets": [sock]}}
+            self.assertEqual(
+                verdict("org.gnome.Mutter.IdleMonitor", "a.b.C", flathub=fh), FB.ALLOWS
+            )
+
+    def test_split_member(self):
+        self.assertEqual(FB.split_member("org.x.Iface.Meth"), ("org.x.Iface", "Meth"))
+        self.assertEqual(FB.split_member("Ping"), (None, "Ping"))
+        self.assertEqual(FB.split_member("(null).Ping"), (None, "Ping"))
+
+    def test_member_without_interface(self):
+        # a call rule with an interface never matches a call without one
+        self.assertEqual(
+            verdict("org.a11y.atspi.Registry", "Embed", "/org/a11y/atspi/accessible/root"),
+            FB.REFUSES,
+        )
+        # a talk grant matches every call
+        self.assertEqual(verdict("org.a11y.Bus", "(null).Ping"), FB.ALLOWS)
+
+    def test_proxy_log_classified(self):
+        cls = flatpakbus.classifier(FLATHUB, APP, RULES)
+        d = diag.parse_proxy_log(data("proxy-log-synthetic.txt"), cls)
+        by_dest = {x["dest"]: x for x in d}
+        self.assertEqual(by_dest["org.flatnix.HostSecret"]["flatpak"], FB.REFUSES)
+        self.assertEqual(by_dest["org.flatnix.HostSecret"]["count"], 2)
+        self.assertEqual(by_dest["org.freedesktop.Notifications"]["flatpak"], FB.REFUSES)
+        self.assertEqual(by_dest["(no dest)"]["flatpak"], FB.UNKNOWN)
+        self.assertEqual([x["dest"] for x in diag.narrower_denials(d)], ["(no dest)"])
+        # the recorded capture of the `dbus` fixture, under its Flathub
+        # entry (org.gnome.Calculator: no bus policy)
+        cls = flatpakbus.classifier({"sessionBus": {}}, "org.gnome.Calculator", RULES)
+        d = diag.parse_proxy_log(data("proxy-log-recorded.txt"), cls)
+        self.assertEqual({x["dest"]: x["flatpak"] for x in d}["org.flatnix.HostSecret"], FB.REFUSES)
+        for x in d:
+            self.assertIn(x["flatpak"], FB.VERDICTS)
+
+    def test_same_member_split_by_path(self):
+        log = (
+            "C1: -> org.a11y.atspi.Registry call org.a11y.atspi.Socket.Embed "
+            "at /org/a11y/atspi/accessible/root\n*DENIED* (ping)\n"
+            "C2: -> org.a11y.atspi.Registry call org.a11y.atspi.Socket.Embed at /x\n"
+            "*DENIED* (ping)\n"
+        )
+        d = diag.parse_proxy_log(log, flatpakbus.classifier(FLATHUB, APP, RULES))
+        self.assertEqual(sorted(x["flatpak"] for x in d), [FB.ALLOWS, FB.REFUSES])
+        # unclassified, the two are one entry, as before
+        self.assertEqual(diag.parse_proxy_log(log)[0]["count"], 2)
+        self.assertNotIn("flatpak", diag.parse_proxy_log(log)[0])
+
+    def test_unclassified_denials_are_narrower(self):
+        d = [{"dest": "a.B", "member": "m", "verdict": "denied", "count": 1}]
+        self.assertEqual(diag.narrower_denials(d), d)
+
+    def test_flathub_bus(self):
+        self.assertIsNone(profilecheck.flathub_bus(None))
+        self.assertEqual(
+            profilecheck.flathub_bus(
+                {
+                    "context": {"sockets": ["x11", "session-bus"], "shared": ["network"]},
+                    "sessionBus": {"a.B": "talk"},
+                    "policy": {"x": {}},
+                }
+            ),
+            {
+                "context": {"sockets": ["session-bus"]},
+                "sessionBus": {"a.B": "talk"},
+                "systemBus": {},
+            },
+        )
 
 
 # ------------------------------------------------------------------- gate
@@ -901,6 +1173,10 @@ class ProfileCheckTest(unittest.TestCase):
         self.assertNotIn("@@u", job["command"])
         self.assertEqual(job["control"], ["/nix/store/x-app-1/bin/app", "--new-window", "--x"])
         self.assertEqual(job["appRoot"], "/nix/store/x-app-1")
+        # the bus part of its Flathub permissions, for step D3 (flatpakbus)
+        self.assertEqual(
+            job["flathubBus"], {"context": {"sockets": []}, "sessionBus": {}, "systemBus": {}}
+        )
         self.assertEqual(job["windowTimeout"], common.WINDOW_TIMEOUT_S)
         self.assertTrue(job["network"])
         self.assertEqual(res["profile"]["diffVsFlathub"]["narrower"], ["- sockets=x11"])
@@ -1751,6 +2027,62 @@ class ReportTest(unittest.TestCase):
         )
         self.assertEqual(
             report.compare(base, cur)["newWarnings"], [{"appId": "a", "kinds": ["dbus:x.Z"]}]
+        )
+
+    def test_parity_denial_is_not_a_new_warning(self):
+        # a denial Flatpak's proxy makes too is information (flatpakbus)
+        base = report.merge([res("a", "pass")], {})
+        deny = {"member": "m", "verdict": "hidden", "count": 1}
+        cur = report.merge(
+            [
+                res(
+                    "a",
+                    "warn",
+                    dbusDenials=[
+                        {"dest": "x.Parity", "flatpak": "refuses", **deny},
+                        {"dest": "x.Narrower", "flatpak": "allows", **deny},
+                        {"dest": "x.Unknown", "flatpak": "unknown", **deny},
+                    ],
+                )
+            ],
+            {},
+        )
+        self.assertEqual(
+            report.compare(base, cur)["newWarnings"],
+            [{"appId": "a", "kinds": ["dbus:x.Narrower", "dbus:x.Unknown"]}],
+        )
+
+    def test_parity_denials_listed(self):
+        deny = {"member": "a.B.Get", "verdict": "hidden", "flatpak": "refuses"}
+        doc = report.merge(
+            [
+                res("a", "pass", dbusDenials=[{"dest": "x.P", "count": 2, **deny}]),
+                res(
+                    "b",
+                    "warn",
+                    dbusDenials=[
+                        {"dest": "x.P", "count": 3, **deny},
+                        {"dest": "x.Q", "count": 1, **deny},
+                        {"dest": "x.N", "count": 1, **{**deny, "flatpak": "allows"}},
+                    ],
+                ),
+            ],
+            {},
+        )
+        rows = report.parity_denials(doc)
+        self.assertEqual(
+            [(r["dest"], r["apps"], r["count"]) for r in rows],
+            [("x.P", ["a", "b"], 5), ("x.Q", ["b"], 1)],
+        )
+        diff = report.compare(None, doc)
+        md = report.render_md(doc, diff)
+        self.assertIn(report.PARITY_TITLE, md)
+        self.assertIn("| `x.P` a.B.Get | 2: a, b | 5 |", md)
+        self.assertNotIn("x.N", md)
+        page = report.render_html(doc, diff, "/nonexistent", {})
+        self.assertIn("x.Q", page)
+        self.assertNotIn(
+            report.PARITY_TITLE, report.render_md(report.merge([res("c", "pass")], {}), diff)
         )
 
     def test_app_no_longer_sandboxed_is_a_regression(self):

@@ -21,7 +21,7 @@ import traceback
 from typing import Any
 
 from appmatrix import common as C
-from appmatrix import diag, disk, prepare, sandbox
+from appmatrix import diag, disk, flatpakbus, prepare, sandbox
 from appmatrix import result as R
 
 AM = "/tmp/am"
@@ -29,6 +29,8 @@ SWAYMSG = CFG["swaymsg"]
 GRIM = CFG["grim"]
 SIGS = diag.load_signatures(C.load_json(CFG["signatures"]))
 DIALOGS = diag.dialog_programs(C.load_json(CFG["signatures"]))
+# Flatpak's fixed proxy rules (lib/data/flatpak-proxy-rules.json)
+PROXY_RULES = flatpakbus.load_rules()
 # planted before every launch; visible only through a filesystem grant
 CANARIES = (".ssh/id_canary", "Documents/canary.txt", "canary-top")
 SEP = "@@APP-MATRIX@@"
@@ -371,17 +373,25 @@ def inspect(run: Run, app: dict[str, Any]) -> tuple[dict[str, Any], list[str], l
     )
 
 
-def diagnostics(res: dict[str, Any], texts: dict[str, str], since: int) -> None:
+def diagnostics(
+    app: dict[str, Any], res: dict[str, Any], texts: dict[str, str], since: int
+) -> None:
     """Step D: stderr signatures, D-Bus proxy denials, core dumps, OOM kills."""
     res["warnings"] += diag.scan_log("\n".join(texts.values()), SIGS)
-    # the proxy's --log goes to flatnix-run's stdout (diag.parse_proxy_log)
-    res["dbusDenials"] = diag.parse_proxy_log(texts.get("stdout.log", ""))
-    if res["dbusDenials"]:
+    # the proxy's --log goes to flatnix-run's stdout (diag.parse_proxy_log);
+    # each denial is compared with Flatpak's proxy rules for the app, and
+    # only those Flatpak would not make are a warning (flatpakbus)
+    classify = flatpakbus.classifier(
+        app.get("flathubBus"), app.get("sandboxAppId") or app["appId"], PROXY_RULES
+    )
+    res["dbusDenials"] = diag.parse_proxy_log(texts.get("stdout.log", ""), classify)
+    narrower = diag.narrower_denials(res["dbusDenials"])
+    if narrower:
         R.warn(
             res,
             "dbus-denials",
-            count=sum(d["count"] for d in res["dbusDenials"]),
-            sample=", ".join(f"{d['dest']} {d['member']}" for d in res["dbusDenials"][:5]),
+            count=sum(d["count"] for d in narrower),
+            sample=", ".join(f"{d['dest']} {d['member']}" for d in narrower[:5]),
         )
     _st, out = gx(f"coredumpctl --no-pager --json=short --since=@{since} 2>/dev/null || true")
     try:
@@ -515,7 +525,7 @@ def run_app(app: dict[str, Any], n: int, out: str, rel: str) -> dict[str, Any]:
         run.stop()
         texts = run.logs(rel, out)
         res["logs"] = {k.split(".")[0]: f"{pre}{k}" for k in texts}
-        diagnostics(res, texts, run.since)
+        diagnostics(app, res, texts, run.since)
         full = disk_full(res, texts)
         if res["category"] in ("launch", "window"):
             ctx = [w["sample"] for w in res["warnings"] if w.get("context")]
@@ -691,7 +701,8 @@ def selftest(fixtures: list[dict[str, Any]]) -> None:
         summary = (
             f"{r['status']} {r['category']} {r['reasons']} cause={r['cause']} "
             f"attempts={r['attempts']} shell={(r['window'] or {}).get('shell')} warnings={kinds} "
-            f"denied={[d['dest'] for d in r['dbusDenials']]}"
+            f"denied={[(d['dest'], d.get('flatpak')) for d in r['dbusDenials']]} "
+            f"samples={[w['sample'] for w in r['warnings'] if w.get('sample')]}"
         )
         with subtest(f"fixture {fx['name']}: expect {exp}"):
             machine.log(f"fixture {fx['name']}: {summary}")
@@ -702,6 +713,14 @@ def selftest(fixtures: list[dict[str, Any]]) -> None:
                 ok = ok and not r["warnings"]
             for dest in exp.get("denied", []):
                 ok = ok and dest in [d["dest"] for d in r["dbusDenials"]]
+            # `parity`: denials Flatpak's proxy makes too (information);
+            # `narrower`: denials it would not make (the WARN)
+            for key, want in (("parity", True), ("narrower", False)):
+                for dest in exp.get(key, []):
+                    ok = ok and any(
+                        d["dest"] == dest and (d.get("flatpak") == "refuses") == want
+                        for d in r["dbusDenials"]
+                    )
             for key in ("cause", "attempts"):
                 if key in exp:
                     ok = ok and r[key] == exp[key]
