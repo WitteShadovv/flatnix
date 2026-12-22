@@ -18,6 +18,13 @@
 #       fold every fragment into the [Unreleased] section of CHANGELOG.md and
 #       delete it (`just changelog`); --dry-run prints the result and changes
 #       nothing
+#   scripts/changelog.py notes <version>
+#       print the section of <version> in CHANGELOG.md as the notes of its
+#       GitHub release (`just release-notes <version>`, docs/releasing.md
+#       2): the heading left out, and every link into the repository made
+#       absolute, to the file at the tag v<version>, so that it resolves
+#       on the release page; fails on a link it cannot rewrite (one with a
+#       title, a <target> or parentheses in the target)
 #
 # Fragments go in file-name order: at the end of their subsection, or of the
 # type's section, before its first subsection if it has any and none is
@@ -34,6 +41,16 @@ NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\.({})\.md".format("|".join(TYPES)))
 OTHER = {"README.md"}
 DIR = "changelog.d"
 UNRELEASED = "## [Unreleased]"
+REPO = "https://github.com/WitteShadovv/flatnix"
+# an inline code span (left alone) or the target of an inline link or image
+LINK = re.compile(r"(`+).*?\1|\]\(([^()\s]+)\)", re.S)
+# a link reference definition: `[label]: target`
+REFDEF = re.compile(r"(?m)^( {0,3}\[[^\]\n]+\]:[ \t]*)(\S+)")
+# a code span within one line, and a link target that is still not absolute:
+# a form LINK does not rewrite (a title, <target>, parentheses, or a span an
+# unmatched backtick hid)
+SPAN = re.compile(r"(`+)[^\n]*?\1")
+RELATIVE = re.compile(r"\]\(\s*(?!<?(?:[A-Za-z][A-Za-z0-9+.-]*:|/))")
 
 
 def fragments(root):
@@ -165,6 +182,49 @@ def assemble(root, dry_run=False):
     return out
 
 
+def absolute(target, version):
+    """target as an absolute link to the repository at tag v<version>, if it
+    is a link into the repository (as seen from CHANGELOG.md)."""
+    if re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", target) or target.startswith("/"):
+        return target  # a URL (https:, mailto:) or a path of the site
+    if target.startswith("#"):
+        target = "CHANGELOG.md" + target
+    while target.startswith("./"):
+        target = target[2:]
+    return f"{REPO}/blob/v{version}/{target}"
+
+
+def notes(root, version):
+    """The body of version's section of CHANGELOG.md, links made absolute."""
+    lines = (Path(root) / "CHANGELOG.md").read_text(encoding="utf-8").split("\n")
+    head = f"## [{version}]"
+    start = next(
+        (i for i, line in enumerate(lines) if line == head or line.startswith(head + " ")),
+        None,
+    )
+    if start is None:
+        raise SystemExit(f"CHANGELOG.md: no section {head}")
+    end = end_of(lines, start, 2, len(lines))
+    body = "\n".join(lines[start + 1 : end]).strip("\n")
+    if not body:
+        raise SystemExit(f"CHANGELOG.md: section {head} is empty")
+
+    def link(m):
+        if m.group(2) is None:
+            return m.group(0)
+        return "](" + absolute(m.group(2), version) + ")"
+
+    body = LINK.sub(link, body)
+    body = REFDEF.sub(lambda m: m.group(1) + absolute(m.group(2), version), body)
+    for line in body.split("\n"):
+        if RELATIVE.search(SPAN.sub("", line)):
+            raise SystemExit(
+                f"CHANGELOG.md, section {head}: a link left relative (write it as [text](path)"
+                f" without a title or <>, or as an absolute URL): {line.strip()}"
+            )
+    return body + "\n"
+
+
 def main(argv):
     root = Path(__file__).resolve().parent.parent
     if argv[1:] == ["check"]:
@@ -177,7 +237,10 @@ def main(argv):
         if argv[2:]:
             sys.stdout.write(out)
         return 0
-    print(f"usage: {argv[0]} check | assemble [--dry-run]", file=sys.stderr)
+    if argv[1:2] == ["notes"] and len(argv) == 3:
+        sys.stdout.write(notes(root, argv[2]))
+        return 0
+    print(f"usage: {argv[0]} check | assemble [--dry-run] | notes <version>", file=sys.stderr)
     return 2
 
 

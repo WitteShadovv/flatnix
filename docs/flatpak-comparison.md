@@ -20,6 +20,7 @@ with its risk, its default and a recommended configuration, and
 - [What stays unsandboxed](#what-stays-unsandboxed)
 - [App identity](#app-identity)
 - [Not implemented](#not-implemented)
+- [Known gaps](#known-gaps)
 - [Feature-by-feature audit](#feature-by-feature-audit)
   - [1. Sandbox mechanisms](#1-sandbox-mechanisms)
   - [2. Permissions and policy](#2-permissions-and-policy)
@@ -91,9 +92,60 @@ The app is untrusted. Everything outside the sandbox is trusted:
 - other processes running as your user.
 
 flatnix gives an app roughly the confinement it would have as a Flathub
-Flatpak. The guarantee is no stronger than the permissions involved. An
-app that Flathub grants `--filesystem=home` or `--socket=x11` can read
-your home directory or log your X11 keystrokes, as it can under Flatpak.
+Flatpak. It protects against an app:
+
+- reading or writing host files it has no filesystem grant for;
+- using the network, audio, devices or D-Bus names it has no grant for;
+- seeing or signalling processes outside its sandbox;
+- reading the Nix store beyond its own closure, or reaching the Nix
+  daemon;
+- taking host-escape grants, such as `flatpak-spawn --host`, from its
+  Flathub entry.
+
+It does not protect against:
+
+- kernel exploits: the sandbox shares the host kernel, as Flatpak does;
+- apps that keep a `home` or `host` grant (see below);
+- X11 apps reading each other's input and windows;
+- malicious code in nixpkgs itself: flatnix sandboxes what nixpkgs builds,
+  it does not review it;
+- apps installed or started imperatively, desktop components such as
+  bars, shells and portal backends, and the other programs in
+  [What stays unsandboxed](#what-stays-unsandboxed);
+- an app you opt in with `allowUserNamespaces` hiding or forging its app ID
+  towards a compositor without the Wayland security context, which may
+  read `/.flatpak-info` instead. Under the default
+  `wayland.securityContext = "auto"` the launcher warns at each start of
+  such an app, and `"require"` refuses to start it
+  ([trade-off 1.1](security-tradeoffs/01-kernel-surface.md#11-appsnameallowusernamespaces)).
+
+The guarantee is no stronger than the permissions involved. An app that
+Flathub grants `--filesystem=home` or `--socket=x11` can read your home
+directory or log your X11 keystrokes, as it can under Flatpak. Some apps
+keep such a grant: `gnome-text-editor`, for example, has `filesystems=host`
+and can write `~/.ssh`. A writable grant like that, or one of the whole
+`~/.config` or `~/.local`, equals running code outside the sandbox; the
+report adds a `NOTE` to each. `host`, even read-only, reaches the raw
+session bus, and the report marks it `CHECK`. Broad grants pass through by
+default. `security.flatnix.warnBroadGrants = true` lists them,
+`security.flatnix.broadGrantsCheck = "error"` makes each one a build error
+until you narrow or acknowledge it, and the opt-in
+`strictness = "narrowed"` narrows some of them by rule
+([Narrowing broad grants](configuration.md#narrowing-broad-grants);
+[trade-off 4.2](security-tradeoffs/04-identity-permissions-and-data.md#42-flathubs-broad-grants-and-warnbroadgrants)).
+
+An app whose Flathub build grants the PulseAudio socket can play sound and
+also record from the microphone, as under Flatpak: any client of that
+socket can ask for full access
+([App guides](apps.md#cost-2-app-identity-towards-services-that-read-flatpak-info);
+[trade-off 6.7](security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket)).
+`--nosocket=pulseaudio` takes it away from an app that needs neither.
+
+An app without a Flathub match gets the strict profile:
+`--share=ipc --socket=wayland --socket=fallback-x11 --device=dri`. That is
+a window and the GPU, but no network, no audio, no host files and no bus
+names. Files reach the app only through the FileChooser and Documents
+portals.
 
 What a sandboxed package ships is untrusted too. Flatpak ties an app ID to
 the remote that signed the app. A Nix package names its own desktop and
@@ -162,6 +214,9 @@ The others:
   masks them under `host` (architecture.md §6.3, row H).
 - Host-escape grants are never taken from Flathub metadata
   ([What a package can claim](#what-a-package-can-claim)).
+- Some desktop shells serve several well-known names on one session-bus
+  connection; a grant of one of those names reaches only that service's
+  own objects ([architecture §6.7](architecture.md#67-d-bus-proxy)).
 - Unknown apps get the strict profile instead of running unsandboxed
   (`defaultPolicy`; `vm-strict`). The profile is in
   [Different from Flatpak](#different-from-flatpak).
@@ -249,6 +304,11 @@ app with a `CHECK`, and `apps.<name>.x11 = "flatpak"` gives it its X11
 back; see [Apps that need X11](apps.md#apps-that-need-x11). Removing X11
 is effective against apps that share the network only where Landlock is
 in effect ([Landlock IPC scoping](#landlock-ipc-scoping)).
+
+"Has a Wayland display" is Flatpak's test of `WAYLAND_DISPLAY`. An app
+started from an environment without it, on a compositor that does not
+listen on `wayland-0`, gets X11; the launcher warns and names the live
+socket.
 
 [Trade-off 2.1](security-tradeoffs/02-display.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence)
 has the numbers from the Flathub database, and
@@ -411,10 +471,29 @@ It also leaves these programs unsandboxed:
   managers, editors and IDEs, FHS game launchers other than Steam, and
   admin tools
   ([trade-off 5.4](security-tradeoffs/05-what-stays-unsandboxed.md#54-built-in-excludes-and-defaultpolicy));
+- with `fhs.enable = false`: every `buildFHSEnv` package, Steam included.
+  The modules warn and name each one in the system's, the users' and Home
+  Manager's package lists. To take a single FHS package out of the
+  sandbox, add it to `exclude` instead
+  ([trade-off 7.1](security-tradeoffs/07-fhs-mode-and-steam.md#71-fhs-packages-their-own-sandbox-options-are-not-applied));
 - imperative installs (`nix profile install`, `nix-env -i`, `nix run`,
-  `nix shell`), packages set through other options, and programs started
-  by their store path
-  ([trade-off 5.5](security-tradeoffs/05-what-stays-unsandboxed.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)).
+  `nix shell`). `flatnix check` lists the copies that shadow a sandboxed
+  app or CLI tool for your user. With `imperativeRun.enable`, `flatnix run`
+  runs a flake's package sandboxed instead of `nix run`
+  ([Running a package imperatively](configuration.md#running-a-package-imperatively));
+- programs started by their raw store path, such as
+  `ExecStart=${pkgs.foo}/bin/foo` or a compositor key binding
+  `exec ${pkgs.foo}/bin/foo`. flatnix warns about the ones it can see;
+- packages set through other options, such as `services.<x>.package`,
+  unless you wrap them yourself, and the store-path uses of a
+  `programs.<x>.package` beyond the installed copy
+  ([trade-off 5.5](security-tradeoffs/05-what-stays-unsandboxed.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix));
+- Chromium-family browsers when Spawn is not available, for example next
+  to `services.flatpak.enable`, unless you set
+  `chromiumSandbox.browsers = "disabled"`.
+
+[What stays unsandboxed](security-tradeoffs/05-what-stays-unsandboxed.md#5-what-stays-unsandboxed)
+in the security trade-offs has the details and how to close each gap.
 
 ### Desktop components
 
@@ -555,6 +634,33 @@ Nix covers many lifecycle features (remotes, install, update, rollback,
 signatures, deltas) in another form, or they do not apply. The audit
 below has the details.
 
+## Known gaps
+
+Gaps that are not a choice, apart from the features above that are not
+implemented (among them dconf defaults, locks and `migrate-path`, which
+need the opt-in `dconf.enable`; see [Not implemented](#not-implemented)):
+
+- Imperative installs (`nix profile install`, `nix-env -i`) cannot be
+  seen at evaluation time. Their desktop entries, D-Bus services and
+  programs come first and shadow the sandboxed ones; `flatnix check` lists
+  them for your user
+  ([trade-off 5.5](security-tradeoffs/05-what-stays-unsandboxed.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)).
+- There are no seccomp filters for i386: only the x86_64 and aarch64
+  filters and their multiarch variants are pre-generated. Outside FHS mode
+  an app gets the multiarch filter only from its Flathub entry, flatnix's
+  own overrides (`lib/data/nix-overrides.json`) or your `permissions`;
+  without it, seccomp kills 32-bit programs (`Bad system call`). The report
+  names the 32-bit programs it finds in a package without the grant, but
+  not 32-bit code that a launcher downloads at run time
+  ([trade-off 1.3](security-tradeoffs/01-kernel-surface.md#13-seccomp-the-multiarch-filter-and-i386)).
+- Some paths are not exercised in tests and may differ from Flatpak:
+  PulseAudio itself (the tests use pipewire-pulse), real GPUs, real
+  printers and card readers (the tests use a spool queue and a virtual
+  reader), a desktop's own USB consent dialog (the tests answer the
+  consent step with a stand-in), systemd scope naming and aarch64
+  hardware. [`tests/vm/README.md`](../tests/vm/README.md) lists what the
+  VM tests cover and what they do not.
+
 ## Feature-by-feature audit
 
 The tables below compare features and security capabilities that matter
@@ -622,7 +728,7 @@ Abbreviations in the Evidence column:
 | uts, cgroup, time namespaces | not unshared | HAVE (same) | | arch §7; PARITY |
 | NoNewPrivs, capabilities | `bwrap` | HAVE | All five capability sets empty. | PARITY |
 | seccomp filter | `setup_seccomp()` with devel, multiarch, bluetooth and canbus variants, socket allowlist, TIOCSTI/TIOCLINUX | HAVE | Ported generator. The x86_64 filters are byte-identical to 1.18.6 for all 16 variants. A missing filter is a hard error. `personality(PER_LINUX)` is called before exec. | `seccomp/README.md`; `seccomp/tests/compare-with-flatpak.sh`; `run/supervise.rs:199`; `FP:common/flatpak-run.c:1988` |
-| seccomp on other architectures, 32-bit apps | filter for the app arch (default action allow), `PER_LINUX32` for 32-bit apps | HAVE (filters); PARTIAL (32-bit compatibility) | Filters are built for the two flake systems, x86_64-linux and aarch64-linux. The x86_64 multiarch filter is the same as Flatpak's and also covers i386 syscalls; without multiarch a foreign-arch syscall hits the bad-arch kill action, so this fails closed. The gap is compatibility: no `PER_LINUX32` personality for 32-bit apps, and they need `features=multiarch`. The byte comparison was done on x86_64 only. aarch64 hardware is untested. | `seccomp/filters.nix:41-61`; [Status](../README.md#status) |
+| seccomp on other architectures, 32-bit apps | filter for the app arch (default action allow), `PER_LINUX32` for 32-bit apps | HAVE (filters); PARTIAL (32-bit compatibility) | Filters are built for the two flake systems, x86_64-linux and aarch64-linux. The x86_64 multiarch filter is the same as Flatpak's and also covers i386 syscalls; without multiarch a foreign-arch syscall hits the bad-arch kill action, so this fails closed. The gap is compatibility: no `PER_LINUX32` personality for 32-bit apps, and they need `features=multiarch`. The byte comparison was done on x86_64 only. aarch64 hardware is untested. | `seccomp/filters.nix:41-61`; [Platforms](compatibility.md#platforms-and-nixos-releases) |
 | devel filter, `run --devel` | `--allow=devel`, `-d` | PARTIAL | `features=devel` selects the devel filter. There is no run-time `--devel`. Debug outputs and tools cannot enter the closure. | `mkp/context.py:34`; arch §6.5; `FP:app/flatpak-builtins-run.c:162` |
 | process-group signals (CVE-2026-97029 class) | `setpgid` before `bwrap` | HAVE (same, plus a supervisor) | The same `setpgid(0, 0)` in the child, plus a supervising launcher. Tested in `vm-process`. | `run/supervise.rs:195`; `FP:common/flatpak-bwrap.c:518-523` |
 | root filesystem layout | tmpfs root, runtime at `/usr`, app at `/app` | BY DESIGN via Nix | The store closure is bound at its own paths. There is no `/app` and no `/usr/lib`. Only `/bin/sh` and `/usr/bin/env` shims exist. | arch §6.3; PARITY |
@@ -713,7 +819,7 @@ Abbreviations in the Evidence column:
 | update one app | `flatpak update <ref>` | MISSING (Nix limitation) | Apps update with nixpkgs. | |
 | permission diff on update | "New permissions ... Proceed?" | PARTIAL | Upstream, the weekly database pull request lists changed apps for review. For users, activation lists the sandboxes a new generation widens or narrows, `flatnix-permissions-diff` compares any two generations, and an optional evaluation-time baseline (`permissionChanges.baseline`) warns or fails on Flathub permission changes. There is no interactive prompt. | `launcher/src/permdiff.rs`; [updates.md §2](updates.md#2-permission-changes-between-generations); `FP:app/flatpak-cli-transaction.c:1264,1522` |
 | rollback | `update --commit` per ref | BETTER (atomic) | NixOS and Home Manager generations roll back apps, wrappers and the database together. | |
-| payload signatures | GPG on commits and summary | BY DESIGN via Nix | narinfo signatures, `trusted-public-keys`. | [Binary cache](../README.md#binary-cache) |
+| payload signatures | GPG on commits and summary | BY DESIGN via Nix | narinfo signatures, `trusted-public-keys`. | [Binary cache](configuration.md#binary-cache) |
 | integrity of the Flathub database | not applicable | PARTIAL | `summary.idx` is verified against its signature and Flathub's pinned key (`db/flathub.gpg`), and subsummaries against their sha256 in it. AppStream objects are not checked against their checksum. A person reviews each refresh pull request. | `db/scrape.py` (`verify_signature`, `load_subsummary`); [db/README.md](../db/README.md#what-is-verified-and-what-is-not); [trade-off 4.1](security-tradeoffs/04-identity-permissions-and-data.md#41-the-flathub-database-trust-model) |
 | freshness | live | PARTIAL | A weekly reviewed snapshot. The report shows its generation date, and evaluation warns when it is more than `databaseMaxAgeDays` (90) days older than nixpkgs. | `modules/wrap.nix` `databaseAgeWith`; [updates.md §1](updates.md#1-database-age) |
 | EOL, eol-rebase | warns, rebases, migrates `~/.var/app` data | EXACT (migration), DIFFERENT (notices, which ID) | A package that ships the old ID keeps it; a package that ships the new ID and declares the old one is a rename (`docs/updates.md` §3). The report shows EOL and rename notices, and on a rename `~/.var/app/<old>` is moved and symlinked at launch. An installed Flatpak of the old ID is left alone. | `launcher/src/run/appdata.rs`; `FP:common/flatpak-run.c:3436-3512` |

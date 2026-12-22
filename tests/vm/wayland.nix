@@ -35,9 +35,10 @@
 #     the store paths behind them; the same profile with sockets=pulseaudio, or with xdg-run/pipewire-0,
 #     binds all of them;
 #   * the launch time (time to exec inside the sandbox) is logged.
-# Every launch and Wayland client runs with a time limit (helpers.py
-# alice_launch): a launch that hangs fails within minutes, naming the state
-# and kernel stack of each of its processes.
+# Every launch and Wayland client the test waits for runs with a time limit
+# (helpers.py alice_launch): a launch that hangs fails within minutes,
+# naming the state and kernel stack of each of its processes. The sandboxed
+# window and cage start in the background; the waits on them are bounded.
 {
   pkgs,
   flatnixModule,
@@ -340,9 +341,16 @@ in
                   return views
 
               # each try bounded too: a sway that does not answer would
-              # otherwise block the first try until the test's global timeout
+              # otherwise block the first try until the test's global timeout.
+              # The tree is matched in a variable with `case`, not piped to
+              # `grep -q`: on a tree larger than a pipe's buffer, grep
+              # stopping at the first match ends the writer with SIGPIPE.
+              # The alice shell does not set pipefail, so today the pipe
+              # takes grep's status; with pipefail the SIGPIPE would be a
+              # failure (and `!` before it a pass).
+              tagged = """*'"sandbox_engine": "org.flatpak"'*"""
               machine.wait_until_succeeds(  # noqa: F821
-                  as_alice(f"timeout 20 {SWAYMSG} -t get_tree -r | grep -q '\"sandbox_engine\": \"org.flatpak\"'"), timeout=60
+                  as_alice(f't=$(timeout 20 {SWAYMSG} -t get_tree -r) && case "$t" in {tagged}) true ;; *) false ;; esac'), timeout=60
               )
               views = sandboxed_views()
               check(len(views) == 1, f"expected one sandboxed view, got {views}")
@@ -358,7 +366,7 @@ in
               sh("pkill -f weston-flower")
               # gone: sway answered (within 20 s) and lists no sandboxed view
               machine.wait_until_succeeds(  # noqa: F821
-                  as_alice(f"t=$(timeout 20 {SWAYMSG} -t get_tree -r) && ! printf '%s' \"$t\" | grep -q '\"sandbox_engine\": \"org.flatpak\"'"), timeout=30
+                  as_alice(f't=$(timeout 20 {SWAYMSG} -t get_tree -r) && case "$t" in {tagged}) false ;; *) true ;; esac'), timeout=30
               )
 
           with subtest("ALSA configuration only with sound access (§6.4)"):

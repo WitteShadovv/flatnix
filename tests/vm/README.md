@@ -424,6 +424,19 @@ The strict profile sees none of `$XDG_RUNTIME_DIR/pulse`,
 `PULSE_SERVER`, and `pactl info` fails, also with `PULSE_SERVER` naming the
 host socket.
 
+Audio is not isolated (docs/security-tradeoffs 6.7): a virtual source
+(`module-null-sink media.class=Audio/Source/Virtual`) stands in for a
+microphone. An app whose profile comes from a Flathub-style entry of the
+test's database with `sockets=pulseaudio` records from it with `parec` and
+lists a host player's stream with `pactl list sink-inputs`. It also has
+`/dev/snd` (the VM loads `snd-dummy`) and opens the card's control device,
+with an ACL for alice set by hand in place of a desktop seat's. The same
+entry with `--nosocket=pulseaudio` in `apps.<name>.permissions` keeps its
+other grants (the entry's `xdg-music:ro`, which the strict profile lacks,
+shows that the database profile applies) but has no pulse socket, no
+`PULSE_SERVER` and no `/dev/snd`, and `pactl` and `parec` fail, also with
+`PULSE_SERVER` naming the host socket.
+
 PulseAudio and app identity (docs/apps.md "Firefox-based browsers", Cost
 2): two apps with `allowUserNamespaces` and `--socket=pulseaudio`, one with
 `--device=all` and one with `--device=dri`, run `pulseprobe.py` in three
@@ -1186,15 +1199,18 @@ the one of `vm-sandbox` (headless sway, portals).
   node (major 189), and the descriptor read from it names the device
   (0403:6001, 0627:0001); the request path is the one derived from the
   app's `handle_token`. The permission store's `usb` table then records
-  each approval for that app alone (the serial device for the
-  `--usb=vnd:0403` app, the tablet for the other). A second app with the
-  same `--usb=vnd:0403` list does not inherit the first app's approval:
-  the consent step is asked again, for the second app's id, and when it
-  refuses the app gets response 1 and no fd. Refused before the consent step is
+  each approval under that app's id (the serial device for the
+  `--usb=vnd:0403` app, the tablet for the other). Each app is asked and
+  recorded under its own id: a second app with the same `--usb=vnd:0403`
+  list has an app id of its own, the consent step is asked for that id,
+  and when it refuses the app gets response 1 and no fd, and the store's
+  entry for the serial device still names the first app and not the
+  second. Refused before the consent step is
   asked (`NotAllowed`, no request, no fd): writable access to a node the
   user cannot write, and a device outside the app's lists (`plain`,
   `--device=usb` alone, `--nousb` hiding it, another vendor or product),
-  also after another app's approval; an unknown id is `InvalidArgument`.
+  also with another app's approval of it in the store; an unknown id is
+  `InvalidArgument`.
 
 ### `vm-spawn`
 
@@ -1664,9 +1680,19 @@ fast machine and fails on a slow or busy CI runner, and a longer sleep only
 makes the failure rarer and every run slower. Wait on what the next step
 needs instead:
 
-- a shell condition: `machine.wait_until_succeeds(cmd, timeout=...)` or
-  `machine.wait_until_fails(...)` (a file, a socket, a process, a journal
-  line, a unit state);
+- a shell condition: `machine.wait_until_succeeds(cmd, timeout=...)` (a
+  file, a socket, a process, a journal line, a unit state). A condition
+  that something is gone must not pass when the command that looks
+  fails: `! cmd | grep -q x`, `! pgrep ...` and
+  `machine.wait_until_fails(cmd)` are true on any error of `cmd` or
+  `pgrep` (no bus, no IPC socket, a bad pattern). Match the answer that
+  says "gone" instead, with the shell conditions of `helpers.py`:
+  `no_match(cmd, pattern)` (`cmd` succeeds and prints no matching line),
+  `no_process(args)`, `unit_stopped(unit)` (inactive or failed) and
+  `unlocked(path)`; `tests/vm/test_waits.py` runs each against stand-in
+  commands that fail. `just hygiene` flags `wait_until_fails` unless a
+  `# wait-fails-ok: <reason>` comment says why any failure is the
+  expected answer;
 - a condition read in the test script (a parsed `swaymsg -t get_tree`, a
   process list): `wait_for(fn, timeout, interval)` in `helpers.py` returns
   the first truthy value of `fn()`, or the last value on a timeout, so the
@@ -1688,12 +1714,17 @@ tag)` in `helpers.py` runs `cmd` as the test user under `bounded.py`, with
 stdout and stderr to `/tmp/<tag>.out` and `/tmp/<tag>.err` and a time
 limit (`LAUNCH_TIMEOUT`, 2 minutes); past it, the test fails with the
 state, kernel wait channel and kernel stack of each process of the launch,
-then kills them all (also a sandbox in a session of its own, and orphans
-of a double fork, which `bounded.py` reaps as a child subreaper). Each run
+then kills them all (also a sandbox in a session of its own, orphans
+of a double fork, which `bounded.py` reaps as a child subreaper, and
+processes they fork while they are killed). Each run
 first removes the output files of an earlier run with the same tag.
-`alice_launch_ok` is the variant that must exit 0. vm-wayland runs every
-launch and Wayland client this way, and puts `timeout 20` on each try
-of its sway IPC waits; `python3 -I -B
+`alice_launch_ok` is the variant that must exit 0; its failure message
+also shows what runuser, the session wrapper and `bounded.py` wrote.
+vm-wayland runs every launch and Wayland client it waits for this way,
+and puts `timeout 20` on each try of its sway IPC waits. The two it
+starts in the background (the sandboxed window and the cage compositor)
+are not bounded: the command returns at once, and the test then waits,
+bounded, for what they show. `python3 -I -B
 tests/vm/test_bounded.py` (`just unit-vmtools`) tests `bounded.py`
 without a VM.
 

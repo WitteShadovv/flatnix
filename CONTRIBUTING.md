@@ -86,7 +86,7 @@ If that branch does not exist it uses `origin/main`, and
 | `seccomp/` | `unit-seccomp` |
 | `migrate/` | `unit-migrate` |
 | `tests/apps/` | `unit-apps`, `json-lint` |
-| `scripts/changelog.py`, `scripts/check-md-links.py`, `scripts/tests/` | `unit-scripts` |
+| `scripts/changelog.py`, `scripts/check-md-links.py`, `scripts/security-core.py`, `scripts/version.py`, `scripts/tests/` | `unit-scripts` |
 | `*.py`, `ruff.toml` | `py-lint` |
 | `*.c`, `*.h`, `.clang-format` | `c-lint` |
 | `*.sh`, scripts with a shell shebang | `sh-lint` |
@@ -99,9 +99,12 @@ If that branch does not exist it uses `origin/main`, and
 | any other file, a file in a top-level directory without a rule (a new component), or no merge base | all of `just check` |
 
 `hygiene` always runs: file hygiene, the links between the files, the
-changelog fragments, and a check that every VM test is in exactly one CI
-group. A renamed file counts under both its old and its new
-path.
+changelog fragments, a check that every VM test is in exactly one CI
+group, and a check that every file under `launcher/src/`, `lib/`,
+`modules/`, `seccomp/` and `db/` (tests and Markdown aside) is listed in
+[docs/security-core.md](docs/security-core.md) as part of the
+security-critical core or outside it. A renamed file counts under both
+its old and its new path.
 
 This is a trade-off. A push that only touches `docs/` takes seconds instead
 of the 10 minutes or more of `just check`, and a launcher change does not
@@ -127,6 +130,7 @@ Before pushing a change that cuts across components, run
 | `seccomp-sanitizers` | the generator under ASan and UBSan, for every filter and its error paths (weekly, `.github/workflows/fuzz.yml`) |
 | `flathub-db`, `db-units`, `db-consistency` | the Flathub database package; the parser unit tests; cross-file consistency (alias and index targets exist) |
 | `profile-schema` | the example profiles validate against `launcher/profile.schema.json` |
+| `eval-versions` | every package (the launcher, `flatnix-mkprofile`, `flatnix-migrate`, `flatnix-seccomp-gen`) and the launcher's `Cargo.toml` have the version in `VERSION` ([releasing.md 1.1](docs/releasing.md#11-version-numbers)) |
 | `mkprofile`, `lib-tests` | the wrapper builder and its test suite: real wrappers of several apps, every profile accepted by `flatnix-run --check-profile` |
 | `context-parity` | the builder's (Python) and the launcher's (Rust) ports of Flatpak's permission parser agree with each other and with `flatpak override` (in a temporary home) on every Flathub app's finish-args, `tests/fixtures/flatpak-vectors.json` and a mutated corpus, except for flatnix's documented refusals |
 | `override-precedence` | with `apps.<app ID>` and `apps.<pname>` both set, the pname-keyed value reaches the profile (`options.x11`, `options.spawn`) |
@@ -525,10 +529,29 @@ documentation to the new name.
   unit-launcher` and the flake's build set it. Under CI (`CI` set) or with
   `FLATNIX_TEST_REQUIRE_SECCOMP_FILTERS` set (to anything but empty, `0`
   or `false`), and in the flake's launcher build, a missing variable fails
-  those tests instead of skipping them. `just hygiene` flags a `#[test]`
-  that returns early without such a line, and any `eprintln!` in a test,
-  which libtest hides (`scripts/check-test-skips.py`); a return that is no
-  skip says why with `// skip-ok: <reason>`.
+  those tests instead of skipping them. `just hygiene` runs
+  `scripts/check-test-skips.py`, which reads each launcher source file on
+  its own and flags, in the body of a `#[test]` function, a bare `return`
+  (`return;`, `else { return }`) with no call of a skip helper on its line
+  or on the two code lines above it, and an `eprintln!`, which libtest
+  hides. A call of a function of the same file that reports a skip itself
+  counts as a skip call. A return that is no skip says why with
+  `// skip-ok: <reason>`. The check is a heuristic: it does not see a
+  `return Ok(())`, a `continue`, or an `eprintln!` in a helper the test
+  calls. CI's unit-test step fails on a `SKIPPED` line for a test that
+  `scripts/ci-allowed-skips` does not name, on a `SKIPPED` line not of
+  the form `SKIPPED <test>: <reason>`, and on an entry there that
+  did not skip, unless it is marked `?` (a skip that depends on the
+  runner) (`scripts/check-ci-skips.py`).
+- A Python unit test skips with unittest's `skipTest` or `skipUnless`.
+  `just unit` runs each Python test file through `scripts/pyunit.py`,
+  which prints every skip as `SKIPPED <file>::<Class>.<test>: <reason>`,
+  so the same allow-list covers it. A skip in `setUpClass` skips the
+  whole class and prints one line, `<file>::<Class>.setUpClass`; an
+  allow-list entry for it uses that name. The CI check also fails on a unittest
+  summary (`OK (skipped=N)`) that counts more skips than `SKIPPED` lines
+  came before it: a Python test file added to `just unit` without the
+  wrapper.
 - Code that exists in both the launcher and the Python builder is tested
   against one shared fixture under `tests/fixtures/` that both test suites
   read (`flatpak-vectors.json`, `size-format.json`).
@@ -587,11 +610,12 @@ zypak/                  zypak with flatnix's patches, for Chromium and Electron 
 tests/vm/               NixOS VM tests
 tests/probe/            sandbox probe and the flatnix-vs-Flatpak comparison
 tests/flake-checks.nix  the other integration checks
-scripts/                CI and pre-push helpers (check-changed, ci-build, ci-docs-only, ci-vm-group), the link checker, the changelog fragment tool, the reproducibility check
+scripts/                CI and pre-push helpers (check-changed, ci-build, ci-docs-only, ci-vm-group), the link checker, the changelog fragment tool, the version tool, the reproducibility check
 nix/devshell.nix        the development shell (linters, formatters, test runners, git hooks)
 nix/fuzzshell.nix       the fuzzing shell (nix develop .#fuzz: cargo-fuzz, GLib)
 docs/                   design documents, the profile schema, security trade-offs (docs/security-tradeoffs/)
 changelog.d/            changelog fragments, one per pull request (CONTRIBUTING.md, "Changelog")
+VERSION                 the project version, which every component has (docs/releasing.md 1.1)
 ```
 
 ## Code and licence
@@ -614,3 +638,31 @@ changelog.d/            changelog fragments, one per pull request (CONTRIBUTING.
   with its LGPL-2.1-or-later notice.
 - No personal data in commits: no user names, home paths, host names or
   machine IDs in code, tests or captured references.
+
+### Code derived from Flatpak
+
+Parts of flatnix are ported from Flatpak, which is LGPL-2.1-or-later.
+Section 3 of the LGPL-2.1 lets anyone who receives LGPL-2.1 code apply the
+GNU GPL version 2, or any later version, to it instead. flatnix uses that
+option and distributes its Flatpak-derived code under GPL-3.0-or-later.
+Each derived file says so in its header and keeps Flatpak's copyright
+notices:
+
+- `seccomp/src/flatnix-seccomp-gen.c` is a port of `setup_seccomp()` from
+  Flatpak's `common/flatpak-run.c`, and
+  `seccomp/src/flatpak-syscalls-private.h` is a verbatim copy of Flatpak's
+  header (pinned commit in [`seccomp/README.md`](seccomp/README.md)). That
+  header keeps its LGPL-2.1-or-later notice, and its licence text is in
+  `seccomp/COPYING.LGPL-2.1`. LGPL-2.1-or-later code can be part of a
+  GPL-3.0-or-later program;
+- the launcher's sandbox setup (`launcher/src/run/`, `launcher/src/context/`,
+  `launcher/src/util.rs`) ports parts of `flatpak run`; each ported file
+  names its upstream files and their copyright holders in its header;
+- `lib/mkprofile/flatnix_mkprofile/context.py` ports the permission
+  (context) parts of Flatpak's `common/flatpak-context.c`;
+- `launcher/src/context/tests.rs` and `lib/tests/test_mkprofile.py` port
+  Flatpak's `flatpak_permissions_test_*` cases.
+
+The NixOS template in `templates/default/` is under the MIT No Attribution
+licence (MIT-0, see `LICENSES/MIT-0.txt`), so a configuration made from it
+can be used under any licence without keeping a notice.

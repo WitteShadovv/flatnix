@@ -85,6 +85,22 @@ def fhs_package_argv(argv: list[str]) -> list[str]:
     return argv
 
 
+def renamed_to_app(g: dict[str, Any], app_id: str) -> bool:
+    """The group kept an ID that Flathub renamed to `app_id`: the package
+    ships the old ID, and flatnix keeps it (docs/updates.md 3)."""
+    return ((g.get("eol") or {}).get("rebasedTo")) == app_id
+
+
+def pick_group(groups: list[dict[str, Any]], app_id: str) -> dict[str, Any]:
+    """The manifest group of the app `app_id` (a Flathub ID): the one with
+    that ID, else one that kept the ID Flathub renamed to it, else the
+    first."""
+    return next(
+        (g for g in groups if g.get("appId") == app_id),
+        next((g for g in groups if renamed_to_app(g, app_id)), groups[0]),
+    )
+
+
 def check_wrapper(
     wrapper: str,
     app_id: str,
@@ -123,16 +139,7 @@ def check_wrapper(
         )
         return res
     groups = manifest["groups"]
-
-    def renamed_to_app(g: dict[str, Any]) -> bool:
-        """The group kept an ID that Flathub renamed to `app_id`: the
-        package ships the old ID, and flatnix keeps it (docs/updates.md 3)."""
-        return ((g.get("eol") or {}).get("rebasedTo")) == app_id
-
-    group = next(
-        (g for g in groups if g.get("appId") == app_id),
-        next((g for g in groups if renamed_to_app(g)), groups[0]),
-    )
+    group = pick_group(groups, app_id)
     prof_path = os.path.join(wrapper, group["profile"])
     try:
         with open(prof_path, encoding="utf-8") as f:
@@ -208,7 +215,7 @@ def check_wrapper(
     if (
         match.get("source") == "flathub"
         and profile.get("appId") != app_id
-        and renamed_to_app(group)
+        and renamed_to_app(group, app_id)
     ):
         sandbox_id = profile["appId"]
         res["warnings"].append(

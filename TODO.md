@@ -36,7 +36,7 @@ are ordered by the highest priority they contain.
 - [ ] **aarch64 VM tests and hardware runs**: today aarch64 is built only.
   GitHub's arm64 runners and arm64 cloud servers such as Hetzner's have no
   KVM, so this needs a self-hosted runner on arm64 hardware, and a byte
-  comparison of the aarch64 seccomp filters ([README, Status](README.md#status);
+  comparison of the aarch64 seccomp filters ([Platforms and NixOS releases](docs/compatibility.md#platforms-and-nixos-releases);
   `.github/workflows/ci.yml`). (P1, M)
 - [ ] **Fuzz targets for the parsers still to come**: the proxy log parser
   of the audit mode and the GVDB reader of the dconf binds, once they
@@ -214,6 +214,14 @@ are ordered by the highest priority they contain.
   a seccomp hole: a foreign architecture without multiarch fails closed
   (`seccomp/filters.nix`; [`seccomp/README.md`](seccomp/README.md)).
   (P2, M)
+- [ ] **Audio isolation**: an app with the PulseAudio socket can record
+  every source and control other apps' streams, and reaches the sound
+  cards past the server through `/dev/snd`, as under Flatpak. Any option
+  must also withhold `/dev/snd`. Options:
+  a filtering proxy for the PulseAudio protocol, a WirePlumber access
+  policy per app, microphone access through a portal; none is built
+  ([trade-off 6.7](docs/security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket);
+  [roadmap-v2.md §6.18](docs/roadmap-v2.md#618-audio-isolation)). (P2, L)
 - [ ] **Run-time devel and debug mode**: an opt-in variant with gdb,
   strace, debug outputs and the devel filter. Map the shim's `--devel` to
   it and document the workflow (architecture.md §6.5). (P2, M)

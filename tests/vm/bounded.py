@@ -10,8 +10,9 @@ REPORT gets a line "bounded: timed out after N s" and, for each process of
 the command's tree, its state, kernel wait channel, kernel stack and command
 line; then every one of those processes is killed (SIGKILL, also those that
 left the session, such as a sandbox in a session of its own, and orphans of
-a double fork, which this process reaps as a child subreaper) and the exit
-status is 124, as with timeout(1).
+a double fork, which this process reaps as a child subreaper), and so are
+processes they forked meanwhile, and the exit status is 124, as with
+timeout(1).
 
 The test driver's own command timeout does not reliably end such a hang:
 timeout(1) sends SIGTERM once and then waits for its child without a
@@ -25,6 +26,7 @@ import os
 import signal
 import subprocess
 import sys
+from collections.abc import Callable
 
 TIMED_OUT = 124
 PR_SET_CHILD_SUBREAPER = 36
@@ -91,6 +93,46 @@ def describe(pid: int, proc: str = "/proc") -> str:
     )
 
 
+# Rounds of kill_all: each kills at least one process that the rounds
+# before did not see; a command that forks faster than that is not one the
+# VM tests run.
+KILL_ROUNDS = 1000
+
+
+def kill_all(snapshot: Callable[[], list[int]], kill: Callable[[int], None]) -> list[int]:
+    """Kill every pid that `snapshot()` lists (children last listed, killed
+    first), again and again until a snapshot lists no pid not yet killed: a
+    process forked after one snapshot by a process not yet killed (one in a
+    session of its own is not in the command's process group) is in the
+    next one. A process that has SIGKILL pending can no longer fork. Return
+    the pids killed, in the order of the snapshots."""
+    killed: list[int] = []
+    for _ in range(KILL_ROUNDS):
+        new = [p for p in snapshot() if p not in killed]
+        if not new:
+            break
+        for pid in reversed(new):
+            kill(pid)
+        killed.extend(new)
+    return killed
+
+
+def _sigkill(pid: int) -> None:
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def _alive(pid: int, proc: str = "/proc") -> bool:
+    """Not exited yet. A zombie (Z) has exited and waits to be reaped; while
+    its parent reaps it, it is dead (X, x on old kernels) for a moment
+    before its /proc entry goes."""
+    stat = _read(f"{proc}/{pid}/stat")
+    rest = stat[stat.rfind(")") + 2 :].split()
+    return ")" in stat and bool(rest) and rest[0] not in ("Z", "X", "x")
+
+
 def run(seconds: float, report: str, argv: list[str]) -> int:
     _subreaper()
     open(report, "wb").close()
@@ -114,11 +156,13 @@ def run(seconds: float, report: str, argv: list[str]) -> int:
     # Every process of the tree, not only the session: a sandbox may have
     # its own session. A process stuck in the kernel (state D) may outlive
     # SIGKILL; its pipe is not the caller's, so this returns all the same.
-    for pid in reversed(pids):
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+    killed = kill_all(lambda: [p for p in tree(os.getpid())[1:] if _alive(p)], _sigkill)
+    late = [p for p in killed if p not in pids]
+    if late:
+        with open(report, "a") as log:
+            log.write(
+                f"bounded: also killed, forked after the list above: {' '.join(map(str, late))}\n"
+            )
     try:
         os.killpg(p.pid, signal.SIGKILL)
     except ProcessLookupError:

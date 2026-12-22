@@ -5,8 +5,9 @@ the fields of each entry.
 
 These change behaviour more than risk. Each is documented where it is
 implemented. Gaps that are not a choice (dconf binds, paths the tests do
-not exercise) are listed under [Known gaps](../../README.md#known-gaps) in the
-README.
+not exercise) are listed under [Known gaps](../flatpak-comparison.md#known-gaps) and
+[Not implemented](../flatpak-comparison.md#not-implemented) in the Flatpak
+comparison.
 
 | What | Risk or cost | Default | Who is affected, how to choose | Recommended | Evidence |
 |---|---|---|---|---|---|

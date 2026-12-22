@@ -15,7 +15,7 @@ reference: the checks, the verdicts, the data formats, CI and fidelity.
 | `vm.nix` | the VM image; `checks.<system>.vm-app-matrix` (the self-test) and `legacyPackages.<system>.appMatrix` (driver, driver script, the wrapped apps, what the planner evaluates, revisions) |
 | `matrix.py` | the driver script: the per-app steps in the guest, teardown and health checks, retries in a fresh boot, the self-test |
 | `appcheck.py` | runs as root in the guest: the app's processes seen from outside their sandbox |
-| `appmatrix/` | the host side and the pure parts, standard library only: the command (`cli.py`, run as `scripts/app-matrix`), Flathub's ranking (`flathub.py`), the app table (`mapping.py`), the `nix` commands (`nix.py`), verdicts (`result.py`), the profile checks P1 to P4 (`profilecheck.py`, `prepare.py`), the sandbox checks X1 to X6 (`sandbox.py`), stderr signatures, the proxy log, pixels and grants (`diag.py`), the build gate (`gate.py`), shard packing (`shards.py`), the comparison with a baseline and the rendered matrix (`report.py`), the comparison with the expected verdicts (`expected.py`) |
+| `appmatrix/` | the host side and the pure parts, standard library only: the command (`cli.py`, run as `scripts/app-matrix`), Flathub's ranking (`flathub.py`), the app table (`mapping.py`), the `nix` commands (`nix.py`), verdicts (`result.py`), the profile checks P1 to P4 (`profilecheck.py`, `prepare.py`), the sandbox checks X1 to X6 (`sandbox.py`), stderr signatures, the proxy log, pixels and grants (`diag.py`), the build gate (`gate.py`), shard packing (`shards.py`), the comparison with a baseline and the rendered matrix (`report.py`), the comparison with the expected verdicts (`expected.py`), the confinement figures of `scripts/app-matrix confinement` (`confinement.py`, [`docs/confinement.md`](../../docs/confinement.md)) |
 | `signatures.json` | stderr patterns of toolkits and runtimes; a match is a WARN |
 | `popular.schema.json`, `apps.schema.json`, `expected.schema.json`, `plan.schema.json`, `result.schema.json` | the JSON Schemas of the matrix's files |
 | `fixtures/amfixture.py` | the self-test's fixture app, one mode per verdict |
@@ -40,6 +40,7 @@ just unit-apps                          # unit tests: no network, no Nix, no VM
 just test vm-app-matrix                 # the self-test in a VM (needs KVM)
 just app-test gnome-calculator loupe    # a few apps, each in the VM (needs KVM)
 just app-matrix-update                  # refresh popular.json, propose apps.json rows
+just confinement                        # what the apps' profiles grant -> docs/confinement.md (no VM)
 scripts/app-matrix plan --check         # lint apps.json and expected.json against popular.json
 ```
 

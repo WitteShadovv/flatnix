@@ -43,9 +43,11 @@ lint: nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene
 # citation of the documentation in the code (`architecture.md 6.4`, or a
 # title: `"D-Bus proxy" in docs/architecture.md`) names an existing heading.
 # And the links between the files, and the changelog fragments. And no
-# unexplained fixed sleep in a VM test script (scripts/check-vm-sleeps.py).
+# unexplained fixed sleep or wait_until_fails in a VM test script
+# (scripts/check-vm-sleeps.py).
 # And no launcher test that skips its checks without saying so
-# (scripts/check-test-skips.py).
+# (scripts/check-test-skips.py), and the self-test of CI's check of its
+# skips against an allow-list (scripts/check-ci-skips.py).
 hygiene:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -54,13 +56,15 @@ hygiene:
     reuse lint --lines || rc=1
     python3 -I scripts/check-doc-citations.py --self-test || rc=1
     {{ files }} '*.nix' '*.rs' '*.py' ':!scripts/check-doc-citations.py' | xargs -r python3 -I scripts/check-doc-citations.py || rc=1
-    # no fixed sleeps as synchronisation in the VM test scripts
-    # (scripts/check-vm-sleeps.py, tests/vm/README.md "Waits, not sleeps")
+    # no fixed sleeps as synchronisation, and no wait_until_fails, in the VM
+    # test scripts (scripts/check-vm-sleeps.py, tests/vm/README.md "Waits, not sleeps")
     python3 -I scripts/check-vm-sleeps.py --self-test || rc=1
     {{ files }} 'tests/vm/*.nix' 'tests/vm/helpers.py' 'tests/apps/vm.nix' | xargs -r python3 -I scripts/check-vm-sleeps.py || rc=1
     # no test that skips without a SKIPPED line (CONTRIBUTING.md, "Tests")
     python3 -I scripts/check-test-skips.py --self-test || rc=1
     {{ files }} 'launcher/*.rs' | xargs -r python3 -I scripts/check-test-skips.py || rc=1
+    # the check of CI's unit-test step against its allow-list of skips
+    python3 -I scripts/check-ci-skips.py --self-test || rc=1
     while IFS= read -r f; do
         [ -f "$f" ] && [ ! -L "$f" ] || continue
         grep -qI . "$f" || continue # binary or empty
@@ -132,10 +136,23 @@ hygiene:
     # relative links and their anchors, repository paths with an anchor and
     # the section numbers cited from docs/security-tradeoffs.md resolve
     # (scripts/check-md-links.py); changelog.d/ holds only well-formed
-    # fragments (scripts/changelog.py, CONTRIBUTING.md "Changelog")
+    # fragments (scripts/changelog.py, CONTRIBUTING.md "Changelog"); every
+    # copy of the project version matches VERSION (scripts/version.py,
+    # docs/releasing.md 1.1)
     python3 -I scripts/check-md-links.py || rc=1
     python3 -I scripts/changelog.py check || rc=1
+    python3 -I scripts/version.py check || rc=1
+    # every file under the core's directories is listed in
+    # docs/security-core.md as core or outside it, and the sizes the page
+    # gives are roughly the measured ones (scripts/security-core.py)
+    python3 -I scripts/security-core.py --self-test || rc=1
+    python3 -I scripts/security-core.py --check docs/security-core.md > /dev/null || rc=1
     exit $rc
+
+# The security-critical core (docs/security-core.md): each file with its
+# lines of code, per area and in total. `just hygiene` checks the list.
+security-core:
+    python3 -I scripts/security-core.py docs/security-core.md
 
 nix-lint:
     #!/usr/bin/env bash
@@ -211,6 +228,14 @@ json-lint:
 changelog *args:
     python3 -I scripts/changelog.py assemble {{ args }}
 
+# e.g. `just version 0.2.0`. Before a release: set the project version in VERSION and in every copy of it (scripts/version.py, docs/releasing.md 2).
+version new:
+    python3 -I scripts/version.py set {{ new }}
+
+# e.g. `just release-notes 0.2.0`. Print the version's section of CHANGELOG.md as its GitHub release notes, with links to the files at the tag (docs/releasing.md 2).
+release-notes version:
+    python3 -I scripts/changelog.py notes {{ version }}
+
 # Build one wrapper again and compare it with the first build (`--inputs`:
 # its flatnix inputs too; docs/releasing.md, "Reproducibility").
 reproducible *args:
@@ -241,11 +266,14 @@ flake-eval-all:
 # Unit tests that need neither a VM nor Flatpak.
 unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps unit-bench unit-vmtools unit-scripts
 
-# The link checker, the changelog fragment tool and the permissions-diff
-# GitHub Action (scripts/tests).
+# The link checker, the changelog fragment tool, the version tool, the
+# permissions-diff GitHub Action and the security-core list's checker
+# (scripts/tests).
 unit-scripts:
-    python3 -I -B scripts/tests/test_doc_tools.py
-    python3 -I -B scripts/tests/test_permissions_diff_action.py
+    python3 -I -B scripts/pyunit.py scripts/tests/test_doc_tools.py
+    python3 -I -B scripts/pyunit.py scripts/tests/test_version.py
+    python3 -I -B scripts/pyunit.py scripts/tests/test_permissions_diff_action.py
+    python3 -I -B scripts/pyunit.py scripts/tests/test_security_core.py
 
 # The launcher's tests (the dry-run launches of
 # launcher/tests/run_refusals_cli.rs need real seccomp filters), and the fuzz
@@ -262,36 +290,38 @@ unit-launcher:
 # flatnix-mkprofile's unit tests (ports of Flatpak's permission tests), and
 # its path character check against libglib (PyGObject).
 unit-lib:
-    python3 -I -B lib/tests/test_mkprofile.py lib/mkprofile lib/tests/fixtures/db db/flathub-permissions.json
-    python3 -I -B lib/tests/test_pathchars.py lib/mkprofile --require-glib
-    python3 -I -B lib/tests/test_builder_negatives.py lib/mkprofile tests/fixtures/flatpak-vectors.json
+    python3 -I -B scripts/pyunit.py lib/tests/test_mkprofile.py lib/mkprofile lib/tests/fixtures/db db/flathub-permissions.json
+    python3 -I -B scripts/pyunit.py lib/tests/test_pathchars.py lib/mkprofile --require-glib
+    python3 -I -B scripts/pyunit.py lib/tests/test_builder_negatives.py lib/mkprofile tests/fixtures/flatpak-vectors.json
 
 # The app matrix's planner, parsers, verdicts and comparison, on recorded
 # inputs (tests/apps/README.md; no network, no Nix, no VM).
 unit-apps:
-    python3 -I -B tests/apps/test_appmatrix.py
+    python3 -I -B scripts/pyunit.py tests/apps/test_appmatrix.py
 
 # vm-bench's parser of the launcher's debug output (vm-bench itself runs
 # only on demand; tests/vm/README.md).
 unit-bench:
-    python3 -I -B tests/vm/test_benchprobe.py
+    python3 -I -B scripts/pyunit.py tests/vm/test_benchprobe.py
 
-# The VM tests' time limit for one launch (tests/vm/bounded.py; no VM).
+# The VM tests' time limit for one launch (tests/vm/bounded.py) and their
+# shell conditions for "gone" (tests/vm/helpers.py); no VM.
 unit-vmtools:
-    python3 -I -B tests/vm/test_bounded.py
+    python3 -I -B scripts/pyunit.py tests/vm/test_bounded.py
+    python3 -I -B scripts/pyunit.py tests/vm/test_waits.py
 
 # flatnix-migrate (a fake home and store in a temporary directory).
 unit-migrate:
-    python3 -I -B migrate/tests/test_migrate.py migrate
+    python3 -I -B scripts/pyunit.py migrate/tests/test_migrate.py migrate
 
 # The scraper's GKeyFile handling and the GVariant decoder, against GLib
 # (PyGObject), offline: generated metadata and the fixtures in db/tests;
 # the alias checker (offline, with fixtures); the summary signature check,
 # the change set and update.sh --validate (offline; needs GnuPG).
 unit-db:
-    python3 -I -B db/tests/test_units.py --require-glib
-    python3 -I -B db/tests/test_check_aliases.py
-    python3 -I -B db/tests/test_provenance.py
+    python3 -I -B scripts/pyunit.py db/tests/test_units.py --require-glib
+    python3 -I -B scripts/pyunit.py db/tests/test_check_aliases.py
+    python3 -I -B scripts/pyunit.py db/tests/test_provenance.py
 
 # The seccomp generator's CLI and the filters' behaviour under bwrap (needs
 # unprivileged user namespaces; on Ubuntu 24.04:
@@ -340,7 +370,7 @@ ci-vm target branch="":
 bench *args:
     scripts/bench {{ args }}
 
-# The demo output in docs/media (README): a report.txt excerpt and
+# The demo output in docs/media (docs/troubleshooting.md): a report.txt excerpt and
 # `flatnix-run --show-permissions` output. Starts no app.
 media:
     scripts/media
@@ -383,6 +413,14 @@ app-matrix shards="8":
     done && \
     scripts/app-matrix report --results "$out" --plan "$out/plan.json" --out "$out/report" \
         --fail-on never --summary /dev/null
+
+# How confined the matrix's apps are (docs/confinement.md): builds each
+# app's wrapper under both strictness settings and a report with only those
+# apps, counts what the profiles grant and rewrites the generated part of
+# docs/confinement.md. No app starts and no VM boots, but every app's
+# closure is realised (tens of GiB; a remote builder helps).
+confinement *args:
+    scripts/app-matrix confinement --out confinement-out --doc docs/confinement.md {{ args }}
 
 # Refresh tests/apps/popular.json from Flathub and propose rows for new apps
 # in tests/apps/apps.json (review them before committing).

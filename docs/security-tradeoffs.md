@@ -85,6 +85,7 @@ Each numbered section is a page of its own.
   - [6.4 The document portal asks the installed Flatpak](security-tradeoffs/06-host-exposure.md#64-the-document-portal-asks-the-installed-flatpak)
   - [6.5 Network control: a private namespace through pasta](security-tradeoffs/06-host-exposure.md#65-network-control-a-private-namespace-through-pasta)
   - [6.6 Apps with the network reach services on the host's loopback](security-tradeoffs/06-host-exposure.md#66-apps-with-the-network-reach-services-on-the-hosts-loopback)
+  - [6.7 Audio is not isolated: the PulseAudio socket](security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket)
 - [7. FHS mode and Steam](security-tradeoffs/07-fhs-mode-and-steam.md#7-fhs-mode-and-steam)
   - [7.1 FHS packages: their own sandbox options are not applied](security-tradeoffs/07-fhs-mode-and-steam.md#71-fhs-packages-their-own-sandbox-options-are-not-applied)
   - [7.2 Steam](security-tradeoffs/07-fhs-mode-and-steam.md#72-steam)
@@ -139,6 +140,7 @@ Options are under `security.flatnix`.
 | host theming | on | `hostTheming`, `apps.<name>.hostTheming` | [6.1](security-tradeoffs/06-host-exposure.md#61-host-theming) |
 | network control (private namespace through pasta) | off: the host's network namespace | `apps.<name>.network` | [6.5](security-tradeoffs/06-host-exposure.md#65-network-control-a-private-namespace-through-pasta) |
 | loopback services of the host, for apps with the network (CUPS on `localhost:631`, local databases, development servers) | reachable, as under Flatpak | `apps.<name>.network = "no-loopback"`, `--unshare=network` | [6.6](security-tradeoffs/06-host-exposure.md#66-apps-with-the-network-reach-services-on-the-hosts-loopback) |
+| sound and the microphone (PulseAudio socket) for apps whose profile grants it | granted as in Flatpak: playback, recording from every source, other apps' streams, the sound cards (`/dev/snd`, also with `devices=all`); strict profile: none | `apps.<name>.permissions = [ "--nosocket=pulseaudio" ]`, and no `devices=all` | [6.7](security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket) |
 | FHS mode | on | `exclude` per package (`fhs.enable = false` unsandboxes every FHS package) | [7.1](security-tradeoffs/07-fhs-mode-and-steam.md#71-fhs-packages-their-own-sandbox-options-are-not-applied) |
 | apps that start their own bubblewrap (nixpak and similar) | wrapped, report `CHECK` (the app fails to start) | install the plain package, or `apps.<name>.enable = false` (other sandbox only) | [7.3](security-tradeoffs/07-fhs-mode-and-steam.md#73-apps-already-sandboxed-by-another-bubblewrap-wrapper) |
 | CLI sandbox: protected project paths | `.git/config`, `.git/config.worktree`, `.git/hooks`, `.envrc`, `.direnv` | `cli.<name>.protectHostExecuted`, `projectReadOnly` | [8.1](security-tradeoffs/08-cli-sandboxes.md#81-the-project-is-writable-protecthostexecuted) |

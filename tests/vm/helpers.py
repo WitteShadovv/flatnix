@@ -242,8 +242,12 @@ def alice_launch_ok(cmd: str, tag: str, timeout: int = LAUNCH_TIMEOUT) -> tuple[
     """alice_launch that must succeed; return (stdout, stderr)."""
     status, out, err = alice_launch(cmd, tag, timeout)
     if status != 0:
+        # what runuser, the session wrapper and bounded.py itself wrote
+        # (the command's own output is in stdout and stderr)
+        wrapper = machine.execute(f"cat /tmp/{tag}.bounded")[1]
         raise AssertionError(
-            f"`{cmd}` exited {status}\nstdout:\n{out[-4000:]}\nstderr:\n{err[-4000:]}"
+            f"`{cmd}` exited {status}\nstdout:\n{out[-4000:]}\nstderr:\n{err[-4000:]}\n"
+            f"outside the command:\n{wrapper[-4000:]}"
         )
     return out, err
 
@@ -306,6 +310,47 @@ def wait_gone(fn: Any, timeout: float = 30) -> list[Any]:
         ps = machine.execute("ps -eo pid,ppid,user,stat,etimes,args --forest")[1]
         machine.log(f"wait_gone: still there after {timeout} s: {left}\nprocess table:\n{ps}")
     return left
+
+
+def unlocked(path: str, missing_ok: bool = False) -> str:
+    """Shell condition: no process holds a POSIX lock on `path` (hostcheck
+    `locked`, run as root). It is false, not true, when hostcheck fails (an
+    unreadable path): a negated `hostcheck locked P | grep -qx locked`
+    passed on any error. With `missing_ok`, a path that does not exist
+    counts as unlocked (nothing created it, or it went away)."""
+    q = shlex.quote(path)
+    cond = f'out=$({CFG["hostcheck"]} locked {q}) && test "$out" = unlocked'
+    return f"test ! -e {q} || {{ {cond}; }}" if missing_ok else cond
+
+
+def no_process(pgrep_args: str) -> str:
+    """Shell condition: `pgrep PGREP_ARGS` matches no process. pgrep exits 1
+    for no match and 2 or 3 on an error (a bad pattern or option), which a
+    bare `! pgrep` would count as no match. (`||` keeps the status: the
+    driver runs a command under `set -e`.)"""
+    return f"rc=0; pgrep {pgrep_args} >/dev/null || rc=$?; test $rc -eq 1"
+
+
+def no_match(cmd: str, pattern: str, fixed: bool = False) -> str:
+    """Shell condition: `cmd` succeeds and no line of its output matches the
+    grep pattern `pattern` (a fixed string with `fixed`). A negated `cmd |
+    grep -q x` is true on any error of `cmd`; and under the driver's
+    pipefail, a match early in a long output would make `cmd` die of
+    SIGPIPE, a pipeline failure that `!` turns into a pass. So the output is
+    read whole first, then searched."""
+    flags = "-qF" if fixed else "-q"
+    return f'out=$({cmd}) && ! grep {flags} -e {shlex.quote(pattern)} <<<"$out"'
+
+
+def unit_stopped(unit: str) -> str:
+    """Shell condition (to run as the user, through as_alice): the user unit
+    `unit` is inactive or failed. A negated `systemctl --user is-active U`
+    is also true when systemctl cannot reach the manager, and is-active
+    exits non-zero for a stopped unit, so the state it prints decides."""
+    return (
+        f"s=$(systemctl --user is-active {shlex.quote(unit)}) || :; "
+        'test "$s" = inactive || test "$s" = failed'
+    )
 
 
 def report_entries(text: str) -> list[str]:
@@ -1638,9 +1683,7 @@ def hold_and_inspect(bin_path: str, app_id: str) -> dict[str, Any]:
     )
     # release, wait for the sandbox to go away; the instance is GC-able afterwards
     alice(f"touch {release}")
-    machine.wait_until_succeeds(
-        f"! {CFG['hostcheck']} locked {base}/{iid}/.ref | grep -qx locked", timeout=60
-    )
+    machine.wait_until_succeeds(unlocked(f"{base}/{iid}/.ref"), timeout=60)
     return res
 
 
@@ -1668,9 +1711,7 @@ def concurrent_instances(bin_path: str, app_id: str) -> None:
         )
     alice(f"touch {rel}")
     for i in ids:
-        machine.wait_until_succeeds(
-            f"! {CFG['hostcheck']} locked {RUNTIME}/.flatpak/{i}/.ref | grep -qx locked", timeout=60
-        )
+        machine.wait_until_succeeds(unlocked(f"{RUNTIME}/.flatpak/{i}/.ref"), timeout=60)
 
 
 # ------------------------------------------------ more D-Bus / portal / desktop helpers

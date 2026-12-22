@@ -451,10 +451,21 @@ and its `~/.var/app` directory. `check_aliases.py` checks every entry:
   (10.6 MB, SHA-256 checked), `store-paths.xz` (6 MB), the binary cache's
   `.ls` file lists of a few dozen store paths and `aliases.nix`, which
   explains removed and renamed attributes. `--nixpkgs nixos-26.11` adds
-  the stable release, and a key found in only one of them is a warning.
+  the stable release and `--nixpkgs nixos-unstable` the current head of
+  unstable, which the lock may trail by weeks. A key that an older release has and a newer one
+  lacks is a warning: the package was removed or renamed. A key that only
+  newer releases have is info: the package was added after the older
+  release, and there the key matches nothing. When the release names do
+  not tell which is newer, a key missing from one of them is a warning.
 - **identity**: the packages with that pname, and the packages whose
   `mainProgram` is a `byBinary` key, are the Flathub app. The evidence is a
   homepage that shares a project name with the app's homepage or ID.
+  For a `byBinary` key, the other packages whose `mainProgram` is that
+  program are listed as a collision, for every release that has them and
+  at the worst status of those releases, unless their file list shows that
+  they do not install it. Only packages whose `mainProgram` is the key are
+  looked at: a package that installs the program as a second binary is not
+  found, although wrapping it would also match the key.
   Program names do not count: `zoom`, a Z-machine interpreter, and
   `zoom-us` both install `bin/zoom`. Neither do `kde`, `gnome`, `mozilla`
   and `freedesktop` alone, which every app of that project shares. A
@@ -474,7 +485,7 @@ of life.
 
 ```sh
 just check-aliases                                   # nix run .#check-aliases
-just check-aliases --nixpkgs locked --nixpkgs nixos-26.11
+just check-aliases --nixpkgs locked --nixpkgs nixos-26.11 --nixpkgs nixos-unstable
 just check-aliases --offline                         # no network, the last downloads
 just check-aliases --format json                     # or markdown
 just check-aliases --fix-renames                     # rewrite unambiguous renames
@@ -494,7 +505,11 @@ also the daemon's). `--fix-renames` only rewrites a target whose
 replacement is live and is the only live app with that homepage. It leaves
 the rest, such as a rename to Thunderbird ESR while Thunderbird itself
 shares the homepage, to a person. The weekly database update runs the
-check with `--flathub db` and puts its report in the pull request.
+check with `--flathub db --nixpkgs locked --nixpkgs nixos-26.11 --nixpkgs
+nixos-unstable` and puts its report in the pull request, so a package that
+disappears from or is renamed in current unstable shows there before a
+`flake.lock` update picks it up. CI does not run the check: it needs the
+network.
 
 ## How the flake uses the database
 
