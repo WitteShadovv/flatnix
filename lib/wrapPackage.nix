@@ -115,6 +115,10 @@ let
     # docs/configuration.md, "Network control": null (the host's network
     # namespace) or a mode; in the spec only when set (see specEntry)
     network = null;
+    # docs/configuration.md, "Audio: playback only": null (the profile's
+    # sound access, as in Flatpak) or a mode; in the spec only when set
+    # (see specEntry)
+    audio = null;
     # null: the global options.notifyBlocked (in the spec only when set,
     # see specEntry)
     notifyBlocked = null;
@@ -169,13 +173,14 @@ let
     ephemeral = a.ephemeral || b.ephemeral;
     limits = a.limits // b.limits;
     network = if b.network != null then b.network else a.network;
+    audio = if b.audio != null then b.audio else a.audio;
     notifyBlocked = if b.notifyBlocked != null then b.notifyBlocked else a.notifyBlocked;
   };
 
   # An entry as the spec carries it: without an empty
   # acknowledgedBroadGrants, a null strictness, ephemeral = false, empty
-  # limits, network = null or notifyBlocked = null, so that the defaults
-  # leave every wrapper's spec as it was.
+  # limits, network = null, audio = null or notifyBlocked = null, so that
+  # the defaults leave every wrapper's spec as it was.
   specEntry =
     e:
     builtins.removeAttrs e (
@@ -184,6 +189,7 @@ let
       ++ lib.optional (!(e.ephemeral or false)) "ephemeral"
       ++ lib.optional (e.limits or { } == { }) "limits"
       ++ lib.optional ((e.network or null) == null) "network"
+      ++ lib.optional ((e.audio or null) == null) "audio"
       ++ lib.optional ((e.notifyBlocked or null) == null) "notifyBlocked"
     );
 
@@ -895,6 +901,7 @@ let
       ephemeral ? false,
       limits ? { },
       network ? null,
+      audio ? null,
       notifyBlocked ? null,
       policy ? "strict",
       desktopComponents ? "sandboxed",
@@ -949,6 +956,7 @@ let
           ephemeral
           limits
           network
+          audio
           notifyBlocked
           ;
         enable = true;
@@ -1039,6 +1047,7 @@ let
         ephemeral = args.ephemeral or false;
         limits = args.limits or { };
         network = args.network or null;
+        audio = args.audio or null;
         notifyBlocked = args.notifyBlocked or null;
         enable = true;
       };

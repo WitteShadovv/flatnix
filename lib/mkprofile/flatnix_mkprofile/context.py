@@ -1499,8 +1499,10 @@ BROAD_FILESYSTEMS = (
 
 # The grants of a Flathub entry that need a confirmed app ID
 # (docs/security-tradeoffs.md 4.11, wrap.py withhold_unconfirmed): the
-# broad filesystems, the host's /etc, and every device. In any mode: a
-# read-only grant still exposes every key and token in the tree.
+# broad filesystems and the host's /etc, in any mode (a read-only grant
+# still exposes every key and token in the tree), and --device=all (the
+# `all` device, not every device: dri, kvm, usb, input and the rest stay
+# as the entry grants them).
 IDENTITY_GATED_FILESYSTEMS = BROAD_FILESYSTEMS + ("host-etc",)
 IDENTITY_GATED_DEVICES = ("all",)
 # what replaces a withheld --device=all: the GPU, which `all` includes and

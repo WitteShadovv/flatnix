@@ -29,6 +29,9 @@ let
   osConfig = args.osConfig or null;
   osCfg = if osConfig == null then null else osConfig.security.flatnix or null;
   insideNixOS = osCfg != null;
+  playbackOnlyApps = lib.attrNames (
+    lib.filterAttrs (_: a: (a.audio or null) == "playback-only") config.security.flatnix.apps
+  );
 
   cfg = config.security.flatnix;
 
@@ -481,6 +484,19 @@ in
 
           warnings =
             lib.optionals ownUpdateChecks (glue.updateWarnings hmManifestPath)
+            # apps.<name>.audio = "playback-only" (docs/configuration.md,
+            # "Audio: playback only"): the server comes from the NixOS module
+            ++
+              lib.optional
+                (playbackOnlyApps != [ ] && !(insideNixOS && (osCfg.audio.playbackOnlyServer.enable or false)))
+                ''
+                  security.flatnix: apps with audio = "playback-only" (${lib.concatStringsSep ", " playbackOnlyApps})
+                  get the socket of flatnix's playback-only PulseAudio server, which
+                  flatnix's NixOS module runs (security.flatnix.audio.playbackOnlyServer.enable
+                  = true in the NixOS configuration). ${
+                    if insideNixOS then "It is off there" else "Without NixOS it is not set up"
+                  }: these apps start without sound.
+                ''
             ++
               # Standalone HM cannot see the system portal configuration, and inside
               # NixOS with flatnix enabled the NixOS module already warns.

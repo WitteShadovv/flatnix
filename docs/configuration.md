@@ -187,6 +187,7 @@ See [Theming](desktop-integration.md#theming).
 | `warnHostX11Exposure` | `true` | Warn when sshd forwards X11 (`services.openssh.settings.X11Forwarding`) or `services.xserver.displayManager.xserverArgs` leave TCP on (`-listen tcp`): sandboxed apps with the network can reach X11 over TCP ([Security trade-offs 2.2](security-tradeoffs/02-display.md#22-x11-over-tcp)). |
 | `homeManager.enable` | `true` | Add the Home Manager module to `home-manager.sharedModules`. |
 | `extraHostClosureRoots` | `[ ]` | Extra roots for `/etc/flatnix/host.json`. |
+| `audio.playbackOnlyServer.enable` | `true` when an `apps.<name>.audio` is `"playback-only"` | Run the playback-only PulseAudio server for every user ([Audio: playback only](#audio-playback-only)). Set it for apps that only Home Manager sets to `"playback-only"`. |
 
 ### Packages and read-only options
 
@@ -292,6 +293,7 @@ The per-app options:
 | `ephemeral` | `false` | Every instance starts with a fresh, empty `~/.var/app/<appId>` that is deleted at exit ([Ephemeral runs](#ephemeral-runs)). |
 | `limits` | `{ }` | Memory, CPU, I/O and task limits of the app's systemd scope ([Resource limits](#resource-limits)). |
 | `network` | `null` | `"no-loopback"` or `"no-lan"`: a private network namespace through pasta, without the host's loopback (and LAN) ([Network control](#network-control)). `null` or `"host"`: the host's namespace. |
+| `audio` | `null` | `"playback-only"`: the app plays sound through a separate, restricted PulseAudio server, but cannot record, see microphones or control other streams, and gets no `/dev/snd` (NixOS with PipeWire; [Audio: playback only](#audio-playback-only)). `null` or `"full"`: the profile's sound access, as in Flatpak. |
 
 In Home Manager inside NixOS, these entries are merged over the NixOS
 `security.flatnix.apps`; a Home Manager entry replaces a NixOS entry of the
@@ -899,6 +901,75 @@ The trade-offs are in
 [security-tradeoffs.md 6.5](security-tradeoffs/06-host-exposure.md#65-network-control-a-private-namespace-through-pasta).
 To see what a launch would run: `flatnix-run --profile <profile>
 --print-bwrap-args=json -- true` lists pasta's arguments under `network`.
+
+### Audio: playback only
+
+An app whose profile has the PulseAudio socket (`sockets=pulseaudio`,
+which most media players, browsers and games get from their Flathub
+entry) can play sound, but also record from every microphone and from
+what other apps play, and control other apps' streams, as under Flatpak
+([security-tradeoffs.md 6.7](security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket)).
+`audio = "playback-only"` lets such an app play, and nothing more:
+
+```nix
+security.flatnix.apps = {
+  # plays music, never needs the microphone
+  somemusicplayer.audio = "playback-only";
+  somegame.audio = "playback-only";
+};
+```
+
+On NixOS this turns on `security.flatnix.audio.playbackOnlyServer`: a
+second `pipewire-pulse` for every user, started on first use, with its
+socket at `$XDG_RUNTIME_DIR/flatnix-pulse-playback/native`. The app gets
+that socket at the usual place (`/run/flatpak/pulse/native`) in place of
+the session's. The server plays into your session's PipeWire graph, so
+the sound comes out of the same devices and shows up in your volume
+control like any other stream. Every client of this server is
+restricted, whatever it says about itself:
+
+| The app can | The app cannot |
+|---|---|
+| play on any output device, through the PulseAudio protocol | record from any source: microphones, and the monitors of outputs (what other apps play) |
+| list the output devices (with their monitors) and other apps' playback streams with their properties | see microphones or capture streams; they are not listed |
+| | change the volume or mute of a device or the default output, or mute, move or end another app's stream |
+| | load modules, or claim to be a sound manager (`media.category=Manager`) |
+| | open the sound cards directly: it gets no `/dev/snd`, also not with `devices=all` |
+
+Grants of PipeWire's own socket (`xdg-run/pipewire-0`) that come from the
+app's Flathub entry are withheld, and listed with their reason by
+`flatnix permissions <appId>`. A grant that would reach the session's sound
+server another way, such as `--filesystem=host`, `xdg-run` itself or
+`xdg-run/pulse`, is a build error that names it: remove it, or keep the
+full socket for this app.
+
+What it needs and what changes:
+
+- PipeWire with WirePlumber (`services.pipewire.enable`,
+  `services.pipewire.wireplumber.enable`); a build error says so
+  otherwise. The original PulseAudio server is not supported.
+- The NixOS module runs the server. In Home Manager inside NixOS, set
+  `security.flatnix.audio.playbackOnlyServer.enable = true` in the NixOS
+  configuration when only Home Manager sets `audio`; without it Home
+  Manager warns, and the app starts without sound. Standalone Home Manager
+  cannot run the server.
+- Without the server's socket (the server is off, or failed) the app gets
+  no sound server at all, never the session's socket, and the launcher
+  warns.
+- Apps that record (calls, recorders, voice chat, browsers used for
+  meetings) lose the microphone: keep them on the full socket.
+- Apps that use ALSA directly, without the PulseAudio plugin, have no
+  sound, since `/dev/snd` is withheld.
+- All apps with `"playback-only"` share the one server: they see each
+  other's playback streams, as they see every other app's, but cannot
+  change them.
+
+Spawn sub-sandboxes of the app get the same treatment. CLI sandboxes do
+not have this option. `null` or `"full"` (the default) keep the profile's
+sound access as under Flatpak. The design, the threats it covers and what
+it leaves open are in
+[security-tradeoffs.md 6.7](security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket)
+and [roadmap-v2.md §6.18](roadmap-v2.md#618-audio-isolation).
 
 ## Packages installed through other options
 
