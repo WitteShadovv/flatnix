@@ -124,7 +124,7 @@ let
       {
         nativeBuildInputs = [ flatnix-seccomp-gen-build ];
         meta = {
-          description = "Pre-generated Flatpak-equivalent seccomp BPF filters for bubblewrap";
+          description = "Pre-generated seccomp BPF filters for bubblewrap, ported from Flatpak";
           homepage = "https://github.com/WitteShadovv/flatnix";
           license = lib.licenses.gpl3Plus;
           platforms = lib.platforms.linux;
