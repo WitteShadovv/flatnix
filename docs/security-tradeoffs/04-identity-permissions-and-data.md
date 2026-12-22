@@ -771,11 +771,15 @@ the fields of each entry.
   needed): broad grants withheld: <grants>; if this package is <id>,
   confirm it with apps.<name>.appId = "<id>";`. The manifest has
   `identitySignals`, `identityConfirmed` and `identityWithheld`.
-- **Who is affected.** Before 0.2, an alias hit needed no second signal
-  and every match kept its broad grants. Apps that only an alias or two
-  signals name now get the strict profile or lose their broad grants,
-  rounded figures from the app matrix's 100 most installed Flathub apps
-  are in [confinement.md](../confinement.md).
+- **Who is affected.** Earlier releases adopted an alias hit without a
+  second signal and kept the broad grants of every match. An app that
+  only an alias names now gets the strict profile; one that two signals
+  name loses its broad grants. Of the 80 measured apps of the app
+  matrix (Flathub's 100 most installed), 4 lose a grant: 3 their `host`
+  grant (one read-only), 3 `--device=all`; none lost its match
+  ([confinement.md](../confinement.md)). Apps that need every device
+  node, such as emulators that read game controllers, need their ID
+  confirmed for that.
 - **How to decide.** Is the matched ID the app you installed? The report
   shows the ID, `method` and the signals for every group. If it is, and
   you want it to have Flathub's broad grants, set the line its `CHECK`
