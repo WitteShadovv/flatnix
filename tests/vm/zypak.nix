@@ -2,10 +2,12 @@
 #
 # vm-zypak: Chromium and Electron keep their own sandbox inside flatnix
 # through zypak and Spawn sub-sandboxes (docs/spawn.md 6, 10.3). chromium,
-# element-desktop, signal-desktop and (zypak mode only) mqttx, an Electron
-# AppImage in FHS mode (its sandboxed renderers forked from a zygote that
-# runs with the FHS root and the caller's ld.so cache), from the binary
-# cache, in the headless
+# element-desktop, signal-desktop, flatnix-vmtest-fhs-element
+# (element-desktop behind a buildFHSEnv launcher whose runScript is its FHS
+# path, kind detected in the program that runScript runs) and (zypak mode
+# only) mqttx, an Electron AppImage in FHS mode (its sandboxed renderers
+# forked from a zygote that runs with the FHS root and the caller's ld.so
+# cache), from the binary cache, in the headless
 # sway session with software rendering, Spawn in its default mode A
 # (flatnix's own flatnix-flatpak-portal.service, no services.flatpak;
 # docs/spawn.md 2.2), `chromiumSandbox = { browsers = "zypak";
@@ -51,6 +53,22 @@
 
 let
   zypak = mode == "zypak";
+  # An Electron app behind a buildFHSEnv launcher whose runScript is the
+  # app's FHS path (`runScript = "/bin/<name>"`, as nixpkgs writes it for
+  # vendor builds), with a desktop entry of its own whose ID is not on
+  # Flathub (so no Flathub base app): the engine, and so the
+  # chromiumSandbox handling, comes only from the program the runScript
+  # runs inside the FHS root (docs/spawn.md 6.5).
+  fhsElement = pkgs.buildFHSEnv {
+    name = "flatnix-vmtest-fhs-element";
+    targetPkgs = p: [ p.element-desktop ];
+    runScript = "/bin/element-desktop";
+    extraInstallCommands = ''
+      mkdir -p $out/share/applications
+      printf '[Desktop Entry]\nType=Application\nName=fhs-element\nExec=flatnix-vmtest-fhs-element %%U\n' \
+        > $out/share/applications/org.flatnix.VmtestFhsElement.desktop
+    '';
+  };
   apps = {
     chromium = {
       appId = "org.chromium.Chromium";
@@ -78,6 +96,18 @@ let
       # app.enableSandbox()): Electron starts that renderer outside
       # Chromium's sandbox, on the host as well.
       sandboxedRenderer = false;
+    };
+    # FHS mode, kind from the program the runScript runs (no Flathub base);
+    # in both modes, like the other Electron apps
+    flatnix-vmtest-fhs-element = {
+      appId = "org.flatnix.VmtestFhsElement";
+      package = fhsElement;
+      bin = "flatnix-vmtest-fhs-element";
+      exe = "electron-unwrapped";
+      kind = "electron";
+      args = "--disable-gpu";
+      fhs = true;
+      programEngine = true;
     };
   }
   // pkgs.lib.optionalAttrs zypak {
@@ -133,7 +163,7 @@ in
           ) apps
         );
       };
-      environment.systemPackages = map (n: pkgs.${n}) (builtins.attrNames apps);
+      environment.systemPackages = lib.mapAttrsToList (n: a: a.package or pkgs.${n}) apps;
     };
 
   testScript =
@@ -146,7 +176,9 @@ in
       // common.nodeCfg nodes
     )
     + ''
-      APPS = json.loads(r"""${builtins.toJSON apps}""")
+      APPS = json.loads(r"""${
+        builtins.toJSON (pkgs.lib.mapAttrs (_: a: removeAttrs a [ "package" ]) apps)
+      }""")
       ZYPAK = ${if zypak then "True" else "False"}
       SWAYMSG = "${pkgs.sway}/bin/swaymsg"
       PY = CFG["python"]
@@ -225,12 +257,17 @@ in
                   electron = a["kind"] == "electron"
                   check(grp.get("chromiumKind") == ("electron" if electron else "chromium"), f"chromiumKind {grp.get('chromiumKind')}")
                   if a.get("fhs"):
-                      # FHS mode: the programs are found at run time (the
+                      check(bool(prof.get("fhs", {}).get("rootfs")), f"no FHS root: {prof.get('fhs')}")
+                  if a.get("fhs") and not a.get("programEngine"):
+                      # an AppImage: the programs are found at run time (the
                       # launcher execs the extracted tree), the kind comes
                       # from the Flathub base
-                      check(bool(prof.get("fhs", {}).get("rootfs")), f"no FHS root: {prof.get('fhs')}")
                       check(not ZYPAK or "nix-zypak:base" in layers, f"layers {layers}")
                   else:
+                      # FHS mode: found in the program the launcher's
+                      # runScript runs inside the FHS root
+                      if a.get("fhs"):
+                          check(any(x.endswith(":program") for x in layers), f"layers {layers}")
                       check(engine.startswith("Chromium setuid-sandbox host"), f"engine {engine}")
                       check(("ELECTRON_DISABLE_SANDBOX" in engine) == electron, f"engine {engine}")
                       helper = engine.split("; setuid helper ", 1)[1] if "; setuid helper " in engine else ""

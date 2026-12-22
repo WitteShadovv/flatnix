@@ -3328,6 +3328,102 @@ class FhsMode(unittest.TestCase):
         q.fhs_programs = {launch: [prog]}
         self.assertEqual(q.group_programs(G()), [launch, bare, "/nix/store/x-plain/bin/plain"])
 
+    def test_group_engine_follows_runscript(self):
+        # spawn.md 6.5: in FHS mode the engine detection (which sets the
+        # chromiumSandbox handling) starts from what each launcher's
+        # runScript runs, as group_programs does, not from the bubblewrap
+        # script; its fallback for a vendor build's host started by a
+        # relative path also reads the packages those programs are in.
+        # Outside FHS mode nothing changes.
+        from flatnix_mkprofile.wrap import SELF
+
+        launch = "/nix/store/" + "l" * 32 + "-app-bwrap/bin/app"
+        bare = "/nix/store/" + "b" * 32 + "-other-bwrap/bin/other"
+        prog_root = "/nix/store/" + "p" * 32 + "-app"
+        prog = prog_root + "/bin/app"
+        own = "/nix/store/" + "o" * 32 + "-app-fhs"
+
+        class It:
+            def __init__(self, real, exec_path=None):
+                self.path = self.real = real
+                self.exec_path = exec_path
+
+        class G:
+            def __init__(self):
+                self.owners = {SELF}
+                self.bins = [It(launch), It(bare)]
+                self.desktops = [It(None, launch)]
+                self.autostart = []
+                self.engine = False
+
+        def plan(fhs_env):
+            p = self.plan(fhs_env)
+            p.fhs_programs = {launch: [prog], bare: []}
+            p.orig, p.oti, p.scanner = {"out": own}, ["out"], None
+            return p
+
+        calls = []
+
+        def detect(progs, roots, scanner):
+            calls.append((progs, roots))
+            return None
+
+        with mock.patch.object(W.engine_mod, "detect", detect):
+            self.assertIsNone(plan({"rootfs": "/r"}).group_engine(G()))
+            plan(None).group_engine(G())
+        self.assertEqual(calls[0], ([prog, bare], [own, prog_root]))
+        self.assertEqual(calls[1], ([launch, bare], [own]))
+
+    def test_component_signals_follow_runscript(self):
+        # architecture.md 5.1.1: in FHS mode the privileged-Wayland-client
+        # signal (A1) of the package's own launchers reads what their
+        # runScripts run, not the bubblewrap scripts; outside FHS mode, and
+        # for other owners, the programs are the owner's own
+        import stat
+
+        from flatnix_mkprofile.wrap import SELF
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = os.path.realpath(tmp)
+            old = W.STORE
+            W.STORE = store
+            try:
+                pkg = store + "/" + "a" * 32 + "-app-fhs"
+                os.makedirs(pkg + "/bin")
+                launch = pkg + "/bin/app"
+                with open(launch, "w") as fh:
+                    fh.write("#!/bin/sh\nexec bwrap\n")
+                os.chmod(launch, stat.S_IRWXU)
+                prog = store + "/" + "p" * 32 + "-app/bin/app"
+                entry_exec = store + "/" + "e" * 32 + "-other/bin/other"
+
+                class It:
+                    exec_path = launch
+
+                scanned = []
+
+                class Scanner:
+                    def scan(self, progs, libraries=True):
+                        scanned.append(list(progs))
+                        return []
+
+                def plan(fhs_env):
+                    p = self.plan(fhs_env)
+                    p.fhs_programs = {launch: [prog]}
+                    p.orig, p.oti, p.self_roots = {"out": pkg}, ["out"], {pkg}
+                    p.items, p.scanner = [], Scanner()
+                    return p
+
+                self.assertEqual(plan({"rootfs": "/r"}).component_signals(SELF, [It()]), [])
+                plan(None).component_signals(SELF, [It()])
+                other = It()
+                other.exec_path = entry_exec
+                plan({"rootfs": "/r"}).component_signals(SELF, [other])
+                # outside FHS mode the list is as before (the bin and the entry)
+                self.assertEqual(scanned, [[prog], [launch, launch], [prog, entry_exec]])
+            finally:
+                W.STORE = old
+
     def test_fhs_root_lib(self):
         # wayland-only.md 2.6: in FHS mode a library name the RUNPATH does
         # not resolve is looked up in the root's ld.so.conf directories,
