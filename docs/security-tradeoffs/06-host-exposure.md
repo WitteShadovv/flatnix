@@ -58,7 +58,9 @@ the fields of each entry.
   through it `org.freedesktop.Flatpak`, which runs host commands, and
   `org.freedesktop.systemd1`), the compositor's Wayland socket without the
   security context, the compositor's IPC socket (`$SWAYSOCK`,
-  `$NIRI_SOCKET`, Hyprland's), PipeWire and PulseAudio. flatnix masks
+  `$NIRI_SOCKET`, Hyprland's), PipeWire and PulseAudio. The raw system
+  bus socket (`/run/dbus/system_bus_socket`) is in that tree too, without
+  the proxy's filter. flatnix masks
   only its own and Flatpak's bookkeeping directories there, and `/nix`.
   `:ro` does not help: `connect()` works on a read-only bind, so
   `host:ro` reaches the same sockets. A writable `host` also covers your
@@ -123,12 +125,12 @@ the fields of each entry.
   `/root` and `/var/home`, and `/var` itself, count as home grants,
   whoever's home they are in; `/homework` does not. `host` and `host-root` count as runtime-directory grants in
   any mode, because they carry the runtime directory under
-  `/run/host/root` (6.2); their row shows the `CHECK: not meaningfully
+  `/run/host/root` (6.2); their row shows the `NOTE: not meaningfully
   sandboxed` of 6.2 in place of the home and runtime-directory lines.
   `extraBinds` refuses the sources `/`, `/run` and `/run/user`: they hold
   the runtime directory with the bookkeeping directories that `host`
   masks and a bind does not. A compositor IPC socket (4.3) gets its own
-  `CHECK: compositor IPC socket: runs programs outside any sandbox`.
+  `NOTE: compositor IPC socket: runs programs outside any sandbox`.
   Flathub's own grants of compositor IPC sockets are dropped (4.3); its
   other narrow runtime-directory grants, such as `xdg-run/pipewire-0`, are
   applied without a mark.

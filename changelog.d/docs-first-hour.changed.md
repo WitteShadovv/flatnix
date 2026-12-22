@@ -1,0 +1,2 @@
+- The README warns above the quick start that sandboxed apps start with empty settings and points to `flatnix-migrate`, says what to run when an app does not start, and adds the binary cache to the quick-start snippet; the flake template does too. `docs/performance.md` no longer says that the launcher always comes from the binary cache.
+- The bug report template asks for `flatnix doctor`, the launcher log of a failed start and `flatnix --version`.

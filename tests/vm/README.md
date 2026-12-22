@@ -997,9 +997,9 @@ logs `x11: policy=… has-wayland=… allowed=… live-wayland=…`.
 app: `fallback-x11;if:wayland:has-wayland`, no X11 but the Wayland socket on
 a Wayland session, X11 without one; its `deny` variant keeps Wayland.
 
-`report.txt` has `CHECK: X11 app` for `xo`, the `CHECK: x11 -> fallback-x11`
-with the user-granted hint for `wx` and `condwl` and the "will not start"
-`CHECK` for the denied x11-only app.
+`report.txt` has `NOTE: X11 app` for `xo`, the `CHECK: x11 -> fallback-x11`
+with the user-granted hint for `wx`, the `x11 -> fallback-x11` line for
+`condwl` and the "will not start" `CHECK` for the denied x11-only app.
 
 A hand-edited profile with `x11` next to `wayland` under `wayland-preferred`
 is refused by `--check-profile` and at launch (exit 125).

@@ -40,8 +40,14 @@ SOCKET_LABELS = {
     "x11": "X11, also on a Wayland session (`x11`)",
     "fallback-x11": "X11 only without Wayland (`fallback-x11`)",
     "pipewire": "PipeWire (`xdg-run/pipewire-0`)",
-    "session-bus": "the raw session bus (`session-bus`)",
-    "system-bus": "the raw system bus (`system-bus`)",
+    "session-bus": (
+        "the raw session bus as a socket grant"
+        " (`session-bus`; `host` reaches it through `/run/host/root` anyway)"
+    ),
+    "system-bus": (
+        "the raw system bus as a socket grant"
+        " (`system-bus`; `host` reaches it through `/run/host/root` anyway)"
+    ),
 }
 DEVICES = ("all", "dri", "input", "kvm", "shm", "usb")
 # filesystems that are the whole host (security-tradeoffs.md 6.2); host-os
@@ -276,7 +282,7 @@ def app_figures(
         "notNarrowed": [x.get("grant") for x in narrowing.get("kept") or []],
         "checks": checks,
         "notes": notes,
-        "notMeaningfullySandboxed": any("not meaningfully sandboxed" in c for c in checks),
+        "notMeaningfullySandboxed": any("not meaningfully sandboxed" in c for c in checks + notes),
     }
 
 

@@ -120,6 +120,8 @@ pub struct Facts {
     pub host_display: bool,
     /// The program the sandbox runs (host path, in the store).
     pub command: String,
+    /// [+] This launch created the app's `~/.var/app/<appId>` (notice.rs).
+    pub first_start: bool,
 }
 
 impl Facts {
@@ -425,13 +427,30 @@ pub fn after_exit(f: &Facts, end: End, elapsed: Duration, forwarded: bool) {
         end.describe(),
         elapsed.as_secs_f64()
     );
-    match &advice {
-        Some(a) => crate::error(&format!("{}. Likely cause: {}. Try: {}.", head, a.cause, a.try_)),
-        None => crate::error(&format!("{}.", head)),
+    let line = match &advice {
+        Some(a) => format!("{}. Likely cause: {}. Try: {}.", head, a.cause, a.try_),
+        None => format!("{}.", head),
+    };
+    crate::error(&line);
+    // [+] without a terminal on stderr (started from a menu) the line goes
+    // to the journal under the launcher's name as well:
+    // `journalctl -t flatnix-run` finds it whatever caught the app's stderr
+    let tty = {
+        use std::io::IsTerminal;
+        std::io::stderr().is_terminal()
+    };
+    if !tty {
+        crate::journal(&format!("flatnix-run[{}]: {}", f.app_id, line));
     }
-    match log {
+    match &log {
         Ok(p) => crate::error(&format!("launcher log of this start: {}", p)),
         Err(e) => crate::warn(&format!("launcher log not written: {}", e)),
+    }
+    // [+] started from a menu, the lines above reach only the journal: a
+    // desktop notification names `flatnix doctor` (notice.rs). Not for a
+    // cli tool, whose caller sees its status.
+    if !f.cli {
+        super::notice::notify_failed_start(&f.real_rt, &f.app_id, log.as_deref().ok());
     }
 }
 

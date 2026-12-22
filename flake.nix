@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# flatnix: run every GUI app installed through NixOS / Home Manager in a
-# Flatpak-equivalent bubblewrap sandbox. See README.md, docs/architecture.md,
+# flatnix: run the GUI apps installed through NixOS / Home Manager in
+# Flatpak's bubblewrap sandbox, minus the built-in excludes and desktop
+# components. See README.md, docs/architecture.md,
 # docs/interfaces.md and docs/profile-schema.md.
 {
-  description = "flatnix: Flatpak-equivalent sandboxing for Nix-installed GUI applications";
+  description = "flatnix: Flatpak's bubblewrap sandbox with Flathub's permissions for Nix-installed GUI applications";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";

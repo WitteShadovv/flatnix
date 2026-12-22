@@ -96,6 +96,8 @@ pub trait Host {
     fn manifests(&self) -> Vec<(String, String)>;
     /// The lines of `flatnix check`: unsandboxed copies that come first.
     fn shadows(&self) -> Vec<String>;
+    /// A file's modification time, seconds since the epoch.
+    fn mtime(&self, path: &str) -> Option<u64>;
 }
 
 /// The database age above which `flatnix doctor` warns, in days, when no
@@ -140,6 +142,95 @@ pub fn format(items: &[Item]) -> String {
         c(Status::Fail),
         c(Status::Skip)
     ));
+    out
+}
+
+/// A failed start the launcher kept a log of (run/advice.rs): in
+/// `$XDG_RUNTIME_DIR/.flatnix/last-failure/<appId>.log`, one per app, the
+/// last one; the runtime directory is emptied at logout.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FailedStart {
+    pub app_id: String,
+    pub log: String,
+    /// Seconds since the failed start, when the log's time is known.
+    pub age: Option<u64>,
+    /// The log's `try:` line, else how the app ended.
+    pub advice: String,
+}
+
+/// The failed starts logged for this user, newest first.
+pub fn failed_starts(h: &dyn Host) -> Vec<FailedStart> {
+    let Some(rt) = h.env("XDG_RUNTIME_DIR").filter(|r| r.starts_with('/')) else {
+        return vec![];
+    };
+    let dir = format!(
+        "{}/{}/{}",
+        rt.trim_end_matches('/'),
+        crate::run::advice::LOG_DIR[0],
+        crate::run::advice::LOG_DIR[1]
+    );
+    let mut v: Vec<FailedStart> = h
+        .list_dir(&dir)
+        .into_iter()
+        .filter_map(|name| {
+            let app_id = name
+                .strip_suffix(".log")
+                .filter(|id| crate::context::is_valid_app_id(id))?;
+            let log = format!("{}/{}", dir, name);
+            let text = h.read(&log)?;
+            let first = text.lines().next()?;
+            if !first.starts_with("flatnix-run ") || !first.ends_with(&format!(": failed start of {}", app_id)) {
+                return None;
+            }
+            let line = |key: &str| {
+                text.lines()
+                    .take_while(|l| !l.starts_with("--- "))
+                    .find_map(|l| l.strip_prefix(key))
+                    .map(str::to_string)
+            };
+            let advice = match (line("try: "), line("end: ")) {
+                (Some(t), _) => format!("try {}", t),
+                (None, Some(e)) => format!("{}; no likely cause known", e),
+                (None, None) => "no likely cause known".to_string(),
+            };
+            Some(FailedStart {
+                app_id: app_id.to_string(),
+                age: h.mtime(&log).map(|t| h.now().saturating_sub(t)),
+                log,
+                advice,
+            })
+        })
+        .collect();
+    v.sort_by_key(|f| (f.age.unwrap_or(u64::MAX), f.app_id.clone()));
+    v
+}
+
+fn ago(secs: u64) -> String {
+    match secs {
+        0..=59 => format!("{} s ago", secs),
+        60..=3599 => format!("{} min ago", secs / 60),
+        3600..=86399 => format!("{} h ago", secs / 3600),
+        _ => format!("{} d ago", secs / 86400),
+    }
+}
+
+/// The failed starts after the items: one line each with its advice, and
+/// the log's path; nothing when there are none.
+pub fn format_failed_starts(v: &[FailedStart]) -> String {
+    if v.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "\nRecent failed starts (the launcher's log of each app's last failed start; \
+         `journalctl -t flatnix-run` has the rest):\n",
+    );
+    for f in v {
+        match f.age {
+            Some(a) => out.push_str(&format!("  {}, {}: {}\n", f.app_id, ago(a), f.advice)),
+            None => out.push_str(&format!("  {}: {}\n", f.app_id, f.advice)),
+        }
+        out.push_str(&format!("      log: {}\n", f.log));
+    }
     out
 }
 
@@ -1148,6 +1239,12 @@ impl Host for System<'_> {
             .filter_map(|p| self.store_file(p))
             .filter(|(p, _)| seen.insert(crate::util::realpath(p).unwrap_or_default()))
             .collect()
+    }
+    fn mtime(&self, path: &str) -> Option<u64> {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(path)
+            .ok()
+            .and_then(|m| u64::try_from(m.mtime()).ok())
     }
     fn shadows(&self) -> Vec<String> {
         let search = crate::inspect::SearchPath::from_env(&|k| std::env::var(k).ok());

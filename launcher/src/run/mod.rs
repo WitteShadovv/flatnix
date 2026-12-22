@@ -27,6 +27,7 @@ pub mod landlock;
 pub mod messages;
 pub mod netns;
 pub mod nixdaemon;
+pub mod notice;
 pub mod notify;
 pub mod portal;
 pub mod proxy;
@@ -1487,6 +1488,7 @@ fn prepare_full(
     );
 
     // Data dir (flatpak_ensure_data_dir).
+    let mut first_start = false;
     let app_dir_fd = if dry {
         None
     } else if let Some(i) = &early_inst {
@@ -1518,6 +1520,9 @@ fn prepare_full(
         drop(fd);
         None
     } else {
+        // [+] the first start (notice.rs): this launch creates the app's
+        // data directory, so the app begins with empty settings
+        first_start = util::lstat(&app_id_dir).is_none();
         util::mkdir_p(&app_id_dir, 0o755).map_err(|e| Error::setup(format!("{}: {}", app_id_dir, e)))?;
         let fd = util::open_fd(&app_id_dir, libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0)
             .map_err(|e| Error::setup(format!("{}: {}", app_id_dir, e)))?;
@@ -3060,6 +3065,7 @@ fn prepare_full(
             .iter()
             .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty())),
         command: command0.clone(),
+        first_start,
     };
     let fin = bw.finish(&bwrap_path)?;
     let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();

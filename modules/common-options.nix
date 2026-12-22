@@ -1381,8 +1381,11 @@ in
               "`environment.systemPackages` and `users.users.<name>.packages`"
             else
               "`home.packages`"
-          } in a Flatpak-equivalent bubblewrap sandbox. Packages are wrapped,
-          not rebuilt.
+          } in a bubblewrap sandbox built like Flatpak's. Packages are
+          wrapped, not rebuilt. The built-in excludes (`exclude`) and
+          desktop components (`desktopComponents`) stay unsandboxed by
+          default, and so does anything installed or started outside these
+          lists.
         '';
       }
       // dflt [ "enable" ] false null
@@ -1441,7 +1444,7 @@ in
           What to do with a desktop component: a package that is part of
           the session itself (bar, shell, launcher, notification daemon,
           lock screen, display tool and others) and cannot work in a
-          Flatpak-equivalent sandbox. `unsandboxed` leaves it unwrapped;
+          Flatpak-style sandbox. `unsandboxed` leaves it unwrapped;
           `report-only` sandboxes it anyway. Either way the report lists it
           with the evidence.
 
@@ -1865,7 +1868,8 @@ in
           X11 gives an app the input and windows of every other X11
           client, and together with the network it turns Landlock's
           abstract-socket scope off. The report marks each app that keeps
-          X11 this way with `CHECK: X11 kept (fhs.x11 = declared)`.
+          X11 this way with `NOTE: X11 kept (fhs.x11 = declared)`
+          (the same as under Flatpak).
         '';
       }
       // dflt [ "fhs" "x11" ] "policy" null
@@ -1953,7 +1957,7 @@ in
           session has a Wayland display. Its `x11` grant becomes
           `fallback-x11`, so it still gets X11 on a session without Wayland.
           Only an X11-only client keeps its X11 as declared (report
-          `CHECK: X11 kept`). That needs all three: nothing the app runs
+          `NOTE: X11 kept`). That needs all three: nothing the app runs
           carries xdg-shell client code, that search was complete, and a
           program it runs, a file of that program's package or a library it
           links directly imports an X11 connection call (`XOpenDisplay`,

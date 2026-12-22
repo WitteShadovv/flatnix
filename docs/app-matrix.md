@@ -542,7 +542,12 @@ running app, but the diagnostics are still collected. The status is
   `systemd-run --user --unit=am-<n> --property=Type=exec`, stdout and
   stderr to files, and `FLATNIX_LOG_DBUS=session,system,a11y`. The clock
   starts here. The unit exiting before a window is FAIL `launch`, with the
-  last lines of stderr.
+  last lines of stderr (the last 240 characters, so the app's final error
+  line survives the report's 300-character cut). flatnix-run's own lines
+  after a failed start, its guess at the cause and the path of its log,
+  are left out: the guess quotes messages such as `cannot open display`
+  that the app may never have printed, and quoted as the reason it hid
+  the app's own error.
 - **W window**: `get_tree` over sway's IPC every 0.5 s. The first view
   that was not there before the launch counts (one app at a time, no other
   views in the session), if a process of the launch drew it: for a Wayland
@@ -620,10 +625,14 @@ running app, but the diagnostics are still collected. The status is
     faults and core dumps, C++ `terminate called`, Rust panics, Java
     exceptions, Chromium `FATAL:` and `GPU process isn't usable`, missing
     shared libraries, no display, Wayland protocol errors, and lines
-    starting `bwrap:` or `flatnix-run:`, and SDL failing to initialise.
+    starting `bwrap:` or `flatnix-run:` (also with the app ID,
+    `flatnix-run[<id>]:`), and SDL failing to initialise. flatnix-run's
+    failed-start lines are not scanned (see L above).
     The context signatures (no display, `bwrap:`, `flatnix-run:`, SDL)
     are also quoted in the FAIL reason
-    when no window appeared;
+    when no window appeared, at most 100 characters of them and only
+    those the stderr tail does not already show, ahead of that tail, so
+    the app's last error line still ends the reason;
   - D2 `coredumpctl --json=short` since the launch;
   - D3 the proxy log: the app's messages the proxy's filter dropped,
     grouped by destination, member and verdict, with counts (section 11
