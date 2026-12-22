@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-//! flatnix-run: start a command in a Flatpak-equivalent bubblewrap sandbox
+//! flatnix-run: start a command in a bubblewrap sandbox built like Flatpak's
 //! described by a flatnix profile (docs/interfaces.md 2).
 
 use std::ffi::OsString;

@@ -3,7 +3,7 @@
   "source": {
     "run": "https://github.com/WitteShadovv/flatnix/actions/runs/50369698157",
     "date": "2026-12-18",
-    "notes": "docs/app-matrix-results.md: the verdict per app of this run; update an entry in the pull request that changes it. Zoom, the Epic Games Launcher and Thunderbird ESR follow the weekly run of 2026-12-20 (actions/runs/50600799874); ONLYOFFICE follows a targeted run of the change that keeps its X11 (FHS runScripts in the X11 detection); ONLYOFFICE, RetroArch, PrimeHack and ProtonUp-Qt follow a targeted run of the change that withholds the broad grants of unconfirmed app IDs (actions/runs/50948070308)"
+    "notes": "docs/app-matrix-results.md: the verdict per app of this run; update an entry in the pull request that changes it. Zoom, PPSSPP, OrcaSlicer, the Epic Games Launcher and Thunderbird ESR follow the weekly run of 2026-12-20 (actions/runs/50600799874); ONLYOFFICE follows a targeted run of the change that keeps its X11 (FHS runScripts in the X11 detection); ONLYOFFICE, RetroArch, PrimeHack and ProtonUp-Qt follow a targeted run of the change that withholds the broad grants of unconfirmed app IDs (actions/runs/50948070308)"
   },
   "apps": {
     "org.mozilla.firefox": {"verdict": "warn", "warnings": ["dbus-denials"]},
@@ -28,7 +28,7 @@
     "io.github.phase1geo.minder": {"verdict": "warn", "warnings": ["broad-grant", "old-app-id"]},
     "org.prismlauncher.PrismLauncher": {"verdict": "pass"},
     "org.libreoffice.LibreOffice": {"verdict": "warn", "warnings": ["broad-grant", "dbus-denials"]},
-    "org.ppsspp.PPSSPP": {"verdict": "fail", "detail": "launch", "category": "known-issue", "link": "docs/security-tradeoffs/02-display.md", "why": "the default X11 policy (wayland-preferred) turns x11 into fallback-x11 and this SDL build asks for X11"},
+    "org.ppsspp.PPSSPP": {"verdict": "warn", "warnings": ["broad-grant"]},
     "com.visualstudio.code": {"verdict": "skip", "detail": "not-sandboxed", "category": "known-issue", "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md", "why": "a builtin exclude (lib/data/excludes.json): an editor used as a development tool, needs host toolchains and files"},
     "md.obsidian.Obsidian": {"verdict": "warn", "warnings": ["broad-grant", "dbus-denials"]},
     "org.qbittorrent.qBittorrent": {"verdict": "warn", "warnings": ["broad-grant"]},
@@ -66,7 +66,7 @@
     "com.microsoft.Edge": {"verdict": "warn", "warnings": ["dbus-denials", "foreign-window"]},
     "io.github.streetpea.Chiaki4deck": {"verdict": "fail", "detail": "build", "category": "not-flatnix", "why": "not in the binary cache, and its own build fails in nixpkgs (a bundled C library)"},
     "com.github.wwmm.easyeffects": {"verdict": "pass"},
-    "com.orcaslicer.OrcaSlicer": {"verdict": "fail", "detail": "mapping", "category": "known-issue", "link": "lib/data/aliases.json", "why": "nothing in the package names its Flathub ID and the alias table has no entry: a strict profile with a synthesized ID"},
+    "com.orcaslicer.OrcaSlicer": {"verdict": "warn", "warnings": ["broad-grant"]},
     "org.keepassxc.KeePassXC": {"verdict": "warn", "warnings": ["broad-grant"]},
     "org.blender.Blender": {"verdict": "warn", "warnings": ["broad-grant"]},
     "org.scummvm.ScummVM": {"verdict": "warn", "warnings": ["broad-grant", "dbus-denials", "wider-than-flathub"]},

@@ -78,7 +78,7 @@ fixed order `devel`, `multiarch`, `bluetooth`, `canbus`, then `userns` or
 `devel-multiarch-bluetooth-canbus.bpf`, `userns.bpf`, `devel-userns.bpf`,
 `nsnomount.bpf`, `devel-nsnomount.bpf`.
 
-The 16 Flatpak variants are unchanged and byte-identical to Flatpak's. The
+The 16 Flatpak variants are unchanged from the port compared above. The
 other two flags are flatnix additions:
 
 | Flag | Rules left out | Used by |

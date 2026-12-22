@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-//! flatnix: Flatpak-equivalent bubblewrap sandboxing for Nix-installed apps.
+//! flatnix: Flatpak's bubblewrap sandbox for Nix-installed apps.
 //! See docs/architecture.md for the binding design.
 
 pub mod context;

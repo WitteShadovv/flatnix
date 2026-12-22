@@ -68,7 +68,7 @@ rustPlatform.buildRustPackage {
   };
 
   meta = {
-    description = "Flatpak-equivalent bubblewrap launcher for Nix-installed applications";
+    description = "Bubblewrap launcher for Nix-installed applications, built like flatpak run";
     homepage = "https://github.com/WitteShadovv/flatnix";
     license = lib.licenses.gpl3Plus;
     platforms = lib.platforms.linux;

@@ -58,7 +58,9 @@ the fields of each entry.
   through it `org.freedesktop.Flatpak`, which runs host commands, and
   `org.freedesktop.systemd1`), the compositor's Wayland socket without the
   security context, the compositor's IPC socket (`$SWAYSOCK`,
-  `$NIRI_SOCKET`, Hyprland's), PipeWire and PulseAudio. flatnix masks
+  `$NIRI_SOCKET`, Hyprland's), PipeWire and PulseAudio. The raw system
+  bus socket (`/run/dbus/system_bus_socket`) is in that tree too, without
+  the proxy's filter. flatnix masks
   only its own and Flatpak's bookkeeping directories there, and `/nix`.
   `:ro` does not help: `connect()` works on a read-only bind, so
   `host:ro` reaches the same sockets. A writable `host` also covers your

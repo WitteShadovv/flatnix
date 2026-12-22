@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: MIT-0
 #
-# A NixOS system with flatnix: every GUI app in environment.systemPackages
-# runs in a Flatpak-equivalent sandbox with Flathub's permissions.
+# A NixOS system with flatnix: the GUI apps in environment.systemPackages
+# run in Flatpak's bubblewrap sandbox with Flathub's permissions (terminals,
+# editors, desktop components and the other built-in excludes stay
+# unsandboxed).
 #
 #   nix flake init -t github:WitteShadovv/flatnix
 #   nixos-rebuild build-vm --flake .#flatnix-demo && ./result/bin/run-*-vm

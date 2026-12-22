@@ -154,7 +154,9 @@ This deviates from architecture.md 5.2:
   index lists for the app, or the ID's last component (word separators
   aside: `orca-slicer` is `OrcaSlicer`), or is a curated alias of it; the
   homepage when it is the app's (`Database.names_match`,
-  `Database.homepage_matches`). An uncorroborated hit is only a
+  `Database.homepage_matches`). These signals come from the same package
+  as the ID: they stop accidental matches, not a package built to look
+  like another app. An uncorroborated hit is only a
   candidate, and a Flathub ID is never taken as the package's own ID
   (step 6a).
 - A match is confirmed with three signals (`appid.CONFIRMING_SIGNALS`) or

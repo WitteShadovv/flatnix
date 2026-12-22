@@ -1381,8 +1381,11 @@ in
               "`environment.systemPackages` and `users.users.<name>.packages`"
             else
               "`home.packages`"
-          } in a Flatpak-equivalent bubblewrap sandbox. Packages are wrapped,
-          not rebuilt.
+          } in a bubblewrap sandbox built like Flatpak's. Packages are
+          wrapped, not rebuilt. The built-in excludes (`exclude`) and
+          desktop components (`desktopComponents`) stay unsandboxed by
+          default, and so does anything installed or started outside these
+          lists.
         '';
       }
       // dflt [ "enable" ] false null
@@ -1441,7 +1444,7 @@ in
           What to do with a desktop component: a package that is part of
           the session itself (bar, shell, launcher, notification daemon,
           lock screen, display tool and others) and cannot work in a
-          Flatpak-equivalent sandbox. `unsandboxed` leaves it unwrapped;
+          Flatpak-style sandbox. `unsandboxed` leaves it unwrapped;
           `report-only` sandboxes it anyway. Either way the report lists it
           with the evidence.
 
