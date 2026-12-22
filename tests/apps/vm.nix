@@ -254,7 +254,8 @@ let
             Type = "dbus";
             BusName = "org.freedesktop.secrets";
             ExecStart = "${pkgs.gnome-keyring}/bin/gnome-keyring-daemon --replace --foreground --unlock --components=secrets";
-            # the login password, read from stdin (VM only)
+            # the login password, read from stdin (VM only); systemd appends a
+            # newline, so the password is "vmtest\n", not "vmtest"
             StandardInputText = "vmtest";
           };
         };
