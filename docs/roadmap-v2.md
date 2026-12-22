@@ -1516,9 +1516,10 @@ the `vm-electron` restart subtest and the app matrix's expected verdicts.
   launcher's init in the sandbox). PPSSPP and OrcaSlicer do better than
   recorded. A
   [targeted run](https://github.com/WitteShadovv/flatnix/actions/runs/50942323744)
-  gives WARN to ONLYOFFICE, PPSSPP, ProtonUp-Qt and OrcaSlicer, and
-  `expected.json` records that now; Zoom is recorded with notes in
-  `expected.json` and
+  gives WARN to ONLYOFFICE, PPSSPP, ProtonUp-Qt and OrcaSlicer, and a
+  [later one](https://github.com/WitteShadovv/flatnix/actions/runs/50991295256), with the broad grants of
+  unconfirmed IDs withheld, gives ONLYOFFICE PASS. `expected.json`
+  records those verdicts, and Zoom with notes, as does
   [app-matrix-results.md](app-matrix-results.md#the-failures).
 
 ### 6.18 Audio isolation
