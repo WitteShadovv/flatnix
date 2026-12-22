@@ -394,8 +394,8 @@ the fields of each entry.
 
 ## 1.3 Seccomp: the multiarch filter and i386
 
-- **What.** flatnix passes Flatpak's seccomp filters (byte-identical on
-  x86_64 with libseccomp 2.6.1, compared by hand). Flatpak's `multiarch` filter (for 32-bit code) does not filter
+- **What.** flatnix passes Flatpak's seccomp filters, byte-identical on
+  x86_64 and aarch64. Flatpak's `multiarch` filter (for 32-bit code) does not filter
   socket families: `AF_ALG`, `AF_VSOCK`, `AF_PACKET` and others reach the
   kernel. The filter also allows `modify_ldt`, which every other filter
   answers with `EPERM` (`seccomp/tests/run.sh` checks both cases). Four
@@ -502,7 +502,11 @@ the fields of each entry.
   [Platforms and NixOS releases](../compatibility.md#platforms-and-nixos-releases);
   [`seccomp/README.md`](../../seccomp/README.md);
   [architecture.md §5.10](../architecture.md#510-fhs-mode-buildfhsenv-packages).
-  Checks: `seccomp-filters`; `seccomp-behaviour` (`modify_ldt` returns
+  Checks: `seccomp-filters`; `seccomp-flatpak-parity` (on x86_64 and
+  aarch64, the 16 filters, `multiarch` ones included, are byte-identical
+  to the ones nixpkgs' `flatpak run` builds with the same libseccomp;
+  [what it compares](../../seccomp/README.md#comparison-with-flatpak));
+  `seccomp-behaviour` (`modify_ldt` returns
   `EPERM` without `multiarch` and follows the baseline with it);
   `vm-fhs-env`, which runs a 32-bit program and, with
   `--disallow=multiarch`, sees it exit with status 159 while the 64-bit

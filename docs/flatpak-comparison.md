@@ -36,9 +36,8 @@ places. They are the `bwrap` namespaces and mounts, seccomp, the D-Bus
 proxy rules, the Wayland security context, X11 cookie filtering, the
 instance layout and the portal identity (`/.flatpak-info`).
 
-- The 16 x86_64 seccomp filters were compared byte for byte with what
-  Flatpak 1.18.6 passes to `bwrap`, once and by hand, for builds with
-  libseccomp 2.6.1 ([Same as Flatpak](#same-as-flatpak)).
+- The seccomp filters are byte-identical to Flatpak 1.18.6 for all 16
+  variants, on x86_64 and aarch64; CI checks this.
 - The D-Bus policy is the same, rule for rule, and fails closed.
 - Portals identify flatnix apps by their app ID in the same way as Flatpak
   apps.
@@ -180,12 +179,9 @@ model and its invariants.
 - The namespace setup: a user namespace with `--disable-userns`, and pid,
   IPC and network namespaces. The mount order is the same, and the root is
   a tmpfs.
-- The seccomp filters: the 16 variants. With libseccomp 2.6.1 they were
-  byte-identical to the BPF that `flatpak run` 1.18.6 passes to `bwrap` on
-  x86_64. That comparison (`seccomp/tests/compare-with-flatpak.sh`) was
-  run once, by hand; it is not in CI. CI checks only that the filters keep
-  the hashes recorded then (`seccomp-golden`). The filters built with
-  libseccomp 2.6.2 have not been compared with Flatpak's. The
+- The seccomp filters: the 16 variants, byte-identical. CI checks this
+  against the BPF that nixpkgs' `flatpak run` passes to `bwrap`, on x86_64
+  and aarch64 (`seccomp-flatpak-parity`). The
   flatnix-only `userns` and `nsnomount` variants exist only for CLI
   sandboxes and for apps with `allowUserNamespaces`.
 - `/.flatpak-info`, the instance directories, the `.ref` locks,
@@ -764,8 +760,8 @@ Abbreviations in the Evidence column:
 | ipc, network namespaces | unshared unless `shared=` | HAVE | Network isolation is tested in `vm-strict`. | `run/mod.rs:898-903`; PARITY |
 | uts, cgroup, time namespaces | not unshared | HAVE (same) | | arch §7; PARITY |
 | NoNewPrivs, capabilities | `bwrap` | HAVE | All five capability sets empty. | PARITY |
-| seccomp filter | `setup_seccomp()` with devel, multiarch, bluetooth and canbus variants, socket allowlist, TIOCSTI/TIOCLINUX | HAVE | Ported generator. The x86_64 filters built with libseccomp 2.6.1 were byte-identical to 1.18.6 for all 16 variants in a comparison run by hand; CI pins their hashes only. A missing filter is a hard error. `personality(PER_LINUX)` is called before exec. | `seccomp/README.md`; `seccomp/tests/compare-with-flatpak.sh`; `run/supervise.rs:199`; `FP:common/flatpak-run.c:1988` |
-| seccomp on other architectures, 32-bit apps | filter for the app arch (default action allow), `PER_LINUX32` for 32-bit apps | HAVE (filters); PARTIAL (32-bit compatibility) | Filters are built for the two flake systems, x86_64-linux and aarch64-linux. The x86_64 multiarch filter is the same as Flatpak's and also covers i386 syscalls; without multiarch a foreign-arch syscall hits the bad-arch kill action, so this fails closed. The gap is compatibility: no `PER_LINUX32` personality for 32-bit apps, and they need `features=multiarch`. The byte comparison was done on x86_64 only. aarch64 hardware is untested. | `seccomp/filters.nix:41-61`; [Platforms](compatibility.md#platforms-and-nixos-releases) |
+| seccomp filter | `setup_seccomp()` with devel, multiarch, bluetooth and canbus variants, socket allowlist, TIOCSTI/TIOCLINUX | HAVE | Ported generator. The filters are byte-identical to 1.18.6 for all 16 variants on x86_64 and aarch64, checked in CI. A missing filter is a hard error. `personality(PER_LINUX)` is called before exec. | `seccomp/README.md`; `seccomp/tests/compare-with-flatpak.sh`; check `seccomp-flatpak-parity`; `run/supervise.rs:199`; `FP:common/flatpak-run.c:1988` |
+| seccomp on other architectures, 32-bit apps | filter for the app arch (default action allow), `PER_LINUX32` for 32-bit apps | HAVE (filters); PARTIAL (32-bit compatibility) | Filters are built for the two flake systems, x86_64-linux and aarch64-linux. The x86_64 multiarch filter is the same as Flatpak's and also covers i386 syscalls; without multiarch a foreign-arch syscall hits the bad-arch kill action, so this fails closed. The gap is compatibility: no `PER_LINUX32` personality for 32-bit apps, and they need `features=multiarch`. CI runs the byte comparison on x86_64 and aarch64. aarch64 hardware is untested. | `seccomp/filters.nix:41-61`; [Platforms](compatibility.md#platforms-and-nixos-releases) |
 | devel filter, `run --devel` | `--allow=devel`, `-d` | PARTIAL | `features=devel` selects the devel filter. There is no run-time `--devel`. Debug outputs and tools cannot enter the closure. | `mkp/context.py:34`; arch §6.5; `FP:app/flatpak-builtins-run.c:162` |
 | process-group signals ([CVE-2026-97029](https://github.com/flatpak/flatpak/security/advisories/GHSA-f3p8-vr7v-gxf2)) | `setpgid` before `bwrap` | HAVE (same, plus a supervisor) | The same `setpgid(0, 0)` in the child, plus a supervising launcher. Tested in `vm-process`. | `run/supervise.rs:195`; `FP:common/flatpak-bwrap.c:518-523` |
 | root filesystem layout | tmpfs root, runtime at `/usr`, app at `/app` | BY DESIGN via Nix | The store closure is bound at its own paths. There is no `/app` and no `/usr/lib`. Only `/bin/sh` and `/usr/bin/env` shims exist. | arch §6.3; PARITY |
@@ -874,7 +870,7 @@ Abbreviations in the Evidence column:
 | debug logging | `-v`, `--log-*-bus` | HAVE | `FLATNIX_DEBUG=1`, `FLATNIX_LOG_DBUS`. | [Debugging commands](troubleshooting.md#debugging-commands) |
 | dry run of the `bwrap` argv | none (`-v` prints it while launching) | BETTER | `--print-bwrap-args[=json] [--with-proxy]`. | `flatnix-run.rs:14,73-75` |
 | crash dumps | `flatpak-coredumpctl` | PARTIAL | systemd-coredump works. There is no helper with the closure and symbols. | |
-| testing | 42 shell tests, C unit tests, ASAN | HAVE (different shape) | Cargo, Python and Nix checks, plus 31 NixOS VM tests on x86_64. aarch64 is build-only. The seccomp comparison and the probe parity run are manual. Freedom from import-from-derivation is not enforced in CI. | `.github/workflows/ci.yml`; `tests/vm/default.nix`; [`tests/vm/README.md`](../tests/vm/README.md) |
+| testing | 42 shell tests, C unit tests, ASAN | HAVE (different shape) | Cargo, Python and Nix checks, plus 31 NixOS VM tests on x86_64. aarch64 is build-only. The seccomp comparison runs in CI on x86_64 and aarch64; the probe parity run is manual. Freedom from import-from-derivation is not enforced in CI. | `.github/workflows/ci.yml`; `tests/vm/default.nix`; [`tests/vm/README.md`](../tests/vm/README.md) |
 | differential testing | not applicable | BETTER (flatnix only) | `tests/probe` diffs flatnix against Flatpak 1.18.6. | PARITY |
 | fuzzing, sanitizers, audits | ASAN/LSAN, many external reporters | PARTIAL | cargo-fuzz targets for the key-file, profile, override, finish-args, D-Bus, Spawn-request, shim, X11, PulseAudio, Qt plugin and permissions-manifest parsers run weekly, and briefly in every pull request that changes the launcher; the seccomp generator runs under sanitizers (`seccomp-sanitizers`). The GVariant decoder of the database scraper and mkprofile's ELF and metainfo readers are mutation-tested. There is no third-party review. | `launcher/fuzz/`; `.github/workflows/fuzz.yml`; `db/tests/test_units.py:135-160`; `lib/tests/test_mkprofile.py` (`PackageReaderProperties`) |
 | security policy | supported-versions table, private list, CVE history | PARTIAL | [`SECURITY.md`](../SECURITY.md) with private advisories; only `main` is supported. No releases. | `SECURITY.md` |
@@ -894,7 +890,7 @@ build, and the programs left unsandboxed are in the last rows and in the
 | namespaces (user, mnt, pid, ipc, net) | yes | yes, same argv | identical |
 | nested user namespaces blocked | `--disable-userns` with an unprivileged `bwrap`; seccomp only with a setuid `bwrap` | `--disable-userns`; setuid `bwrap` refused at module evaluation; per-app opt-out with `allowUserNamespaces` | identical in supported setups |
 | NoNewPrivs, no capabilities | yes | yes | identical |
-| seccomp | generated per app arch | pre-generated per host arch; byte-identical on x86_64 with libseccomp 2.6.1, compared by hand | identical on x86_64 with libseccomp 2.6.1 (fails closed for foreign arches; 32-bit app compatibility is a separate gap) |
+| seccomp | generated per app arch | pre-generated per host arch, byte-identical on x86_64 and aarch64 | identical (fails closed for foreign arches; 32-bit app compatibility is a separate gap) |
 | TIOCSTI/TIOCLINUX, socket families, personality | yes | yes | identical |
 | process-group isolation | `setpgid` | same `setpgid`, plus a supervisor | identical (tested) |
 | root filesystem | writable tmpfs | read-only; `$HOME` tmpfs | flatnix stricter |

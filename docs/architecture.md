@@ -43,7 +43,7 @@ code is cited by file and function at that commit (`common/flatpak-run.c`,
    `/.flatpak-info`, starts `xdg-dbus-proxy` in its own `bwrap`, creates the
    Wayland security context (engine `org.flatpak`) and the document portal
    mount, and passes Flatpak's seccomp filter (byte-identical on x86_64
-   with libseccomp 2.6.1, compared by hand; §7).
+   and aarch64, checked in CI; §7).
    Then it executes `bwrap`, which mounts only the store paths the app
    needs.
 
@@ -57,8 +57,8 @@ code is cited by file and function at that commit (`common/flatpak-run.c`,
 `flatpak run` in its mechanics:
 
 * the same `bwrap` namespaces, mount layout and argument order;
-* Flatpak's seccomp filter, byte-identical on x86_64 with libseccomp 2.6.1
-  (compared once by hand; CI pins the hashes, §7);
+* Flatpak's seccomp filter, byte-identical on x86_64 and aarch64 (checked
+  in CI by `seccomp-flatpak-parity`, §7);
 * a D-Bus proxy (session, system and a11y buses) running in its own `bwrap`
   that carries the same `/.flatpak-info`;
 * a full `/.flatpak-info`, plus a real instance directory in
@@ -1941,7 +1941,7 @@ B  --unshare-user --disable-userns   (only if bwrap is not setuid; else nothing)
    tzdata: --ro-bind <realpath /etc/zoneinfo> /usr/share/zoneinfo
            --symlink ../usr/share/zoneinfo/<TZ> /etc/localtime ; --ro-bind-data /etc/timezone "<TZ>\n"   [=]
            --symlink ../usr/share/zoneinfo /etc/zoneinfo                                   [+ nix glibc TZDIR default]
-   --seccomp <fd of <filtersDir>/<name>.bpf>                                               [=] (Flatpak's filter; byte-identical with libseccomp 2.6.1, §1)
+   --seccomp <fd of <filtersDir>/<name>.bpf>                                               [=] (Flatpak's filter, byte-identical, §1)
        [+] options.ioUring = deny: --add-seccomp-fd <that fd> --add-seccomp-fd <fd of <filtersDir>/stacked/no-io-uring.bpf> instead (§6.5)
    monitor: try org.freedesktop.Flatpak.SessionHelper.RequestSession → as Flatpak          [≈]
             [+] only the helper's own paths are used: monitor = <runtime dir>/.flatpak-helper/monitor
@@ -3281,7 +3281,7 @@ wrapper's `exec` line names it) for such an app.
 | area | status | detail |
 |---|---|---|
 | namespaces (user+disable-userns, pid, ipc, net), no uts/cgroup, no new-session, no die-with-parent | exact | |
-| seccomp filter (16 variants) | exact (byte-identical, x86_64, libseccomp 2.6.1; compared by hand with `seccomp/tests/compare-with-flatpak.sh`, not in CI; the libseccomp 2.6.2 build not compared) | i386-only apps are not pre-generated; 16 more flatnix-only `userns` variants exist for cli sandboxes with `allowUserNamespaces`, and 16 `nsnomount` variants (namespaces and chroot, no mount syscalls) for apps with `apps.<name>.allowUserNamespaces` (no Flatpak equivalent); both refuse netfilter configuration |
+| seccomp filter (16 variants) | exact (byte-identical on x86_64 and aarch64, checked in CI by `seccomp-flatpak-parity`) | i386-only apps are not pre-generated; 16 more flatnix-only `userns` variants exist for cli sandboxes with `allowUserNamespaces`, and 16 `nsnomount` variants (namespaces and chroot, no mount syscalls) for apps with `apps.<name>.allowUserNamespaces` (no Flatpak equivalent); both refuse netfilter configuration |
 | /.flatpak-info placement, instance dir, `.ref` locks, bwrapinfo.json, pid, run-environ, per-app tmp and xdg-run, GC | exact | numeric IDs shared with real Flatpak |
 | D-Bus proxy (wrapper `bwrap`, rules, sync fd, sockets) | exact, except the portal call rule | the session bus's portal rule is an allow-list without `org.freedesktop.portal.DynamicLauncher` unless the app opts in (`options.dynamicLauncher`, §6.7); [+] the proxy ignores SIGHUP/SIGINT/SIGTERM and exits with the sandbox (§6.7) |
 | sockets: x11, wayland (security context), pulseaudio, ssh-auth, pcsc, cups, gpg-agent, session-bus, system-bus, inherit-wayland-socket | exact | |
