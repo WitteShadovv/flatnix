@@ -204,10 +204,10 @@ let
       # A crash is logged (coredumpctl lists it, which the D step reads) but
       # no core is written or processed: an Electron app's core takes
       # hundreds of MiB and keeps the dying process alive while it is read.
-      systemd.coredump.extraConfig = ''
-        Storage=none
-        ProcessSizeMax=0
-      '';
+      systemd.coredump.settings.Coredump = {
+        Storage = "none";
+        ProcessSizeMax = 0;
+      };
       # Mesa (llvmpipe, lavapipe) for apps that insist on GL or Vulkan
       hardware.graphics.enable = true;
       services = {

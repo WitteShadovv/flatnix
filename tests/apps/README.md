@@ -15,7 +15,7 @@ reference: the checks, the verdicts, the data formats, CI and fidelity.
 | `vm.nix` | the VM image; `checks.<system>.vm-app-matrix` (the self-test) and `legacyPackages.<system>.appMatrix` (driver, driver script, the wrapped apps, what the planner evaluates, revisions) |
 | `matrix.py` | the driver script: the per-app steps in the guest, teardown and health checks, retries in a fresh boot, the self-test |
 | `appcheck.py` | runs as root in the guest: the app's processes seen from outside their sandbox |
-| `appmatrix/` | the host side and the pure parts, standard library only: the command (`cli.py`, run as `scripts/app-matrix`), Flathub's ranking (`flathub.py`), the app table (`mapping.py`), the `nix` commands (`nix.py`), verdicts (`result.py`), the profile checks P1 to P4 (`profilecheck.py`, `prepare.py`), the sandbox checks X1 to X6 (`sandbox.py`), stderr signatures, the proxy log, pixels and grants (`diag.py`), the build gate (`gate.py`), shard packing (`shards.py`), the comparison with a baseline and the rendered matrix (`report.py`), the comparison with the expected verdicts (`expected.py`), the confinement figures of `scripts/app-matrix confinement` (`confinement.py`, [`docs/confinement.md`](../../docs/confinement.md)) |
+| `appmatrix/` | the host side and the pure parts, standard library only: the command (`cli.py`, run as `scripts/app-matrix`), Flathub's ranking (`flathub.py`), the app table (`mapping.py`), the `nix` commands (`nix.py`), verdicts (`result.py`), the profile checks P1 to P4 (`profilecheck.py`, `prepare.py`), the sandbox checks X1 to X6 (`sandbox.py`), the guest's disk between apps (`disk.py`), stderr signatures, the proxy log, pixels and grants (`diag.py`), the build gate (`gate.py`), shard packing (`shards.py`), the comparison with a baseline and the rendered matrix (`report.py`), the comparison with the expected verdicts (`expected.py`), the confinement figures of `scripts/app-matrix confinement` (`confinement.py`, [`docs/confinement.md`](../../docs/confinement.md)) |
 | `signatures.json` | stderr patterns of toolkits and runtimes; a match is a WARN |
 | `popular.schema.json`, `apps.schema.json`, `expected.schema.json`, `plan.schema.json`, `result.schema.json` | the JSON Schemas of the matrix's files |
 | `fixtures/amfixture.py` | the self-test's fixture app, one mode per verdict |
@@ -57,7 +57,8 @@ for stderr signatures and for a D-Bus call the proxy hides, FAIL for a
 crash (also on its retry in a fresh boot), an exit before the window, no
 window, a blank window, and an app that needs X11 its profile does not
 grant (the control run without flatnix then passes, so the cause is
-`flatnix`).
+`flatnix`). One fixture writes more to its cache than a test VM's default
+disk holds and must still PASS, and a reboot must start on a new disk.
 
 ## Adding, skipping or hinting an app
 
