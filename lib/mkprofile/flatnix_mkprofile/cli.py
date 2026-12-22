@@ -328,14 +328,18 @@ def x11_flags(g):
         # wayland-only.md 2.6: positive X11-only evidence
         x11 = (x.get("detection") or {}).get("x11") or {}
         if x11.get("setting"):
-            # a wrapper forces an X11 backend
+            # a wrapper, the app's environment or a program's own code
+            # forces an X11 backend
             out.append(
-                "CHECK: X11 kept: {} sets {}, which selects X11 whatever Wayland"
+                "CHECK: X11 kept: {} sets {}{}, which selects X11 whatever Wayland"
                 " code the app has: the app declared X11 next to Wayland and keeps"
                 ' X11 (its profile gets x11 = "flatpak" instead of {}), which can'
                 " read input of other X11 apps; if it works on Wayland without that"
                 ' setting, set apps.<name>.x11 = "wayland-preferred"'.format(
-                    x11.get("program") or "the app's environment", x11["setting"], mode
+                    x11.get("program") or "the app's environment",
+                    x11["setting"],
+                    " in its own code" if x11.get("inCode") else "",
+                    mode,
                 )
             )
         else:

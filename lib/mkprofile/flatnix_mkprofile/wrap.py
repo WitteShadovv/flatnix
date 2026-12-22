@@ -3358,8 +3358,9 @@ class Plan:
         a Wayland window (component.ExecScanner.wayland_window over its bins
         and the Exec targets of its entries), and the X11-only evidence:
         an X11 backend that the app's environment `env` (the context's) or
-        a wrapper forces (ExecScanner.x11_forced), whatever that search
-        found; else, only when it found none and was
+        a wrapper forces (ExecScanner.x11_forced), or that a program sets
+        in its own code (ExecScanner.x11_forced_in_code), whatever that
+        search found; else, only when it found none and was
         complete, whether one of them is an X11 client
         (ExecScanner.x11_client)."""
         progs = self.group_programs(g)
@@ -3378,6 +3379,8 @@ class Plan:
                 forced = self.scanner.x11_forced(
                     [it.exec_path], {**base, **assigns}, source=it.path
                 )
+        # ... or a program that selects Qt's xcb platform in its own code
+        in_code = None if forced is not None else self.scanner.x11_forced_in_code(progs)
         if forced is not None:
             path, setter, var, value = forced
             x11 = {
@@ -3385,6 +3388,14 @@ class Plan:
                 # None: the app's own environment
                 "program": name(setter) if setter else None,
                 "setting": f"{var}={value}",
+            }
+        elif in_code is not None:
+            path, prog, setting = in_code
+            x11 = {
+                "evidence": " -> ".join(name(p) for p in path),
+                "program": name(prog),
+                "setting": setting,
+                "inCode": True,
             }
         elif chain is None and complete:
             hit = self.scanner.x11_client(progs)

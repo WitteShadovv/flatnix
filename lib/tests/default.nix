@@ -1164,6 +1164,33 @@ let
   fakeX11ForcedBin =
     x11BackendWrap "fake-x11forcedbin" "io.example.X11ForcedBin" pkgs.makeBinaryWrapper
       "--set QT_QPA_PLATFORM xcb";
+  # A Qt-style launcher that selects Qt's xcb platform in its own code
+  # (setenv("QT_QPA_PLATFORM", "xcb", 1), as some vendor builds do) and
+  # carries Wayland window code: with Qt's xcb platform plugin in its
+  # package it forces X11 like a wrapper that sets the variable; without
+  # the plugin Qt cannot use X11, and it does not (wayland-only.md 2.6)
+  qtXcbInCode =
+    pname: id: plugin:
+    smallProg {
+      inherit pname id;
+      src = ''
+        #include <stdlib.h>
+        void fake_ifaces(void);
+        int main(void) {
+          setenv("QT_QPA_PLATFORM", "xcb", 1);
+          fake_ifaces();
+          return 0;
+        }
+      '';
+      ccArgs = "-Wl,--no-as-needed -L${fakeXdgWin}/lib -lfake-xdgwin -Wl,-rpath,${fakeXdgWin}/lib";
+      install = lib.optionalString plugin ''
+        mkdir -p $out/lib/qt-6/plugins/platforms
+        echo 'int fake_qxcb;' > p.c
+        $CC -shared -fPIC -o $out/lib/qt-6/plugins/platforms/libqxcb.so p.c
+      '';
+    };
+  fakeQtXcbInCode = qtXcbInCode "fake-qtxcbcode" "io.example.QtXcbInCode" true;
+  fakeQtXcbNoPlugin = qtXcbInCode "fake-qtxcbnoplugin" "io.example.QtXcbNoPlugin" false;
   # A buildFHSEnv package whose runScript is the FHS path of a program the
   # root links to its package (`runScript = "/bin/<name>"`, as nixpkgs'
   # vendor builds do), a binary wrapper that sets QT_QPA_PLATFORM=xcb: the
@@ -3324,6 +3351,51 @@ let
                 evidence = "bin/fake-x11forcedbin -> fake-xdgwin-1.0/libexec/fake-xdgwin";
                 program = "bin/fake-x11forcedbin";
                 setting = "QT_QPA_PLATFORM=xcb";
+              };
+            };
+          };
+        };
+    # ... also by a program that sets it in its own code, when its package
+    # ships Qt's xcb platform plugin
+    x11-detect-forced-in-code =
+      check "x11-detect-forced-in-code" (wxWrap fakeQtXcbInCode { }) fakeQtXcbInCode
+        {
+          decision = "wrapped";
+          groups."io.example.QtXcbInCode" = {
+            context.sockets = [
+              "wayland"
+              "x11"
+            ];
+            options.x11 = "flatpak";
+            x11 = {
+              action = "kept-x11-client";
+              detection = {
+                found = true;
+                x11 = {
+                  evidence = "bin/fake-qtxcbcode";
+                  program = "bin/fake-qtxcbcode";
+                  setting = "QT_QPA_PLATFORM=xcb";
+                  inCode = true;
+                };
+              };
+            };
+          };
+        };
+    # ... but not without that plugin
+    x11-detect-forced-in-code-no-plugin =
+      check "x11-detect-forced-in-code-no-plugin" (wxWrap fakeQtXcbNoPlugin { }) fakeQtXcbNoPlugin
+        {
+          decision = "wrapped";
+          groups."io.example.QtXcbNoPlugin" = {
+            context.sockets = [
+              "fallback-x11"
+              "wayland"
+            ];
+            x11 = {
+              action = "fallback";
+              detection = {
+                found = true;
+                x11 = null;
               };
             };
           };

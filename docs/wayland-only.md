@@ -292,7 +292,9 @@ The app keeps its X11 if and only if one of these holds:
 
 * **Forced X11.** Its environment or a wrapper it runs *forces an X11
   backend* (see "X11 forced by a wrapper or the app's environment"
-  below), whatever Wayland code the app carries.
+  below), or a program it runs selects Qt's xcb platform in its own code
+  and Qt's xcb platform plugin is there (see "X11 forced in a program's
+  own code" below), whatever Wayland code the app carries.
 * **X11-only client.** All three of:
   1. *no Wayland window code* is found in what it runs (the search below),
   2. that search was *complete*: no bound of it left anything out, and
@@ -307,7 +309,9 @@ consistency check keep X11 too. The report says `CHECK: X11 kept:
 `CHECK: X11 kept: <wrapper> sets <NAME>=<value>, which selects X11
 whatever Wayland code the app has`. `<wrapper>` is the desktop entry when
 the value comes from its `Exec` line, and `the app's environment` when it
-comes from the profile.
+comes from the profile. For a program that sets it in its own code, the
+line names the program and says `sets QT_QPA_PLATFORM=xcb in its own
+code`.
 
 Otherwise the action is `fallback` (X11 becomes `fallback-x11`) and the
 report's `CHECK` says why:
@@ -511,8 +515,53 @@ in the FHS root (item 1), so a wrapper of that program counts as it does
 outside FHS mode; the launcher's own `/etc/profile` sets no backend
 variable. Programs that select the backend in their own code
 (`gdk_set_allowed_backends()`, `SDL_SetHint()`), from a file they read, or
-through `bwrap --setenv` inside a buildFHSEnv are not seen; such apps lose
-X11 as before and need `apps.<name>.x11 = "flatpak"`.
+through `bwrap --setenv` inside a buildFHSEnv are not seen, except for the
+Qt case of the next section; such apps lose X11 as before and need
+`apps.<name>.x11 = "flatpak"`.
+
+#### X11 forced in a program's own code
+
+A Qt program can select the platform itself before Qt starts:
+`setenv("QT_QPA_PLATFORM", "xcb", 1)` or `putenv("QT_QPA_PLATFORM=xcb")`.
+It then uses X11 whatever Wayland plugin it ships, as with a wrapper that
+sets the variable. Zoom's launcher does this. `ExecScanner.x11_forced_in_code`
+and `qt_xcb_in_code` in `component.py` count it as forced X11 when all of
+these hold for the program at the end of a chain of item 1 of the search
+(the chain of the previous section):
+
+1. it is a program, an ELF file with a program interpreter (`PT_INTERP`),
+   and not a binary wrapper (whose `makeCWrapper` command is read as in the
+   previous section);
+2. its `.rodata` holds the C string `QT_QPA_PLATFORM=xcb`, or the C string
+   `QT_QPA_PLATFORM` with the C string `xcb` starting at most 64 bytes
+   before or after it. Options after a colon (`xcb:nomitshm`) are allowed;
+   a list (`xcb;wayland`), another platform, or `xcb` inside a longer
+   string (`libxcb.so.1`, `xcb_connect`) do not count;
+3. it does not carry QtGui's own platform selection. QtGui reads the same
+   variable and keeps its default platform name `xcb` next to it, so a Qt
+   library would always match. Libraries are excluded by 1, and a program
+   with Qt linked in statically by the C string `QT_QPA_PLATFORM_PLUGIN_PATH`,
+   which QtGui reads in the same place;
+4. Qt's xcb platform plugin (`platforms/libqxcb.so`) is in the program's
+   package (its own files, eight levels down) or under `lib/` of the
+   package of a library in its `DT_NEEDED` list (qtbase). Without the
+   plugin Qt cannot use X11, and the setting says nothing.
+
+The manifest records it like a wrapper's setting, with `"inCode": true`.
+What the build cannot see is whether the program sets the variable only
+under a condition (when it is unset, or on some sessions): it counts as
+unconditional, like an assignment in a branch of a wrapper script. Other
+toolkits' selection in code (`gdk_set_allowed_backends()`,
+`SDL_SetHint()`) is not detected: it is a function call with an argument,
+not a variable and a value the build can pair up.
+
+Over the programs of one Nix store that hold the string `QT_QPA_PLATFORM`
+(about a hundred files: nixpkgs builds and a few vendor builds), the rule
+matched Zoom's launcher and main program, VirtualBox's frontend, kwin_x11
+and KDE helpers built for X11 (xembedsniproxy, gmenudbusmenuproxy,
+kaccess). It matched no Qt library and no program that only reads the
+variable (qmlplugindump, kwin_wayland, qhelpgenerator, gpg). This is a
+sample, not a measurement over nixpkgs.
 
 #### Bounds
 
@@ -561,6 +610,14 @@ toolkit the program may not use: `GDK_BACKEND=x11` in front of a Qt
 program keeps X11 although Qt would pick Wayland. That is a second
 fail-open case. It keeps only the X11 the app declared, and the package's
 or the Flathub manifest's author chose to force X11 for it.
+
+Qt's xcb platform selected in a program's own code is a third. The
+program may set it only under a condition the build cannot see, or the two
+strings may be close together for another reason in a program that never
+sets the variable. The rule asks for a program, not a library, without
+QtGui's own selection code, and for Qt's xcb plugin, so a Qt program that
+merely reads the variable does not match. A match keeps only the X11 the
+app declared.
 
 The detection is not a boundary against a package that wants X11. The
 package decides its own content, so a program that imports `XOpenDisplay`
