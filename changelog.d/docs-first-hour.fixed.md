@@ -1,0 +1,1 @@
+- The flake template's VM starts sway: it uses a virtio GPU and wlroots' software renderer, as NixOS's own sway test does, and its comment says how to open a terminal and the sample app.
