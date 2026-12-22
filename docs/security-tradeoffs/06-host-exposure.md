@@ -594,14 +594,15 @@ the fields of each entry.
   - GSettings schemas for host tools such as `gsettings` or dconf Editor;
   - shell completions and the other host-loaded trees, as before.
 
-  Inside the sandbox nothing changes. Of about 70 packages from the app
-  matrix whose contents the public binary cache has, about 40 % lose
-  translations, about a quarter GSettings schemas, about one in ten
+  Inside the sandbox nothing changes. Of about 80 app matrix apps whose
+  wrappers were built, about a third lose nothing, about a third lose
+  translations, about a fifth GSettings schemas, about one in ten
   documentation, and about one in twenty help pages or polkit actions.
   About half lose a data directory of their own (`share/<app>`) that only
-  the app itself reads. The two thumbnailers in the sample named the
-  app's own program by its store path, which the sweep removed before
-  this change as well.
+  the app itself reads. None lost a file in a tree the allowlist keeps:
+  every desktop entry, icon, D-Bus service, man page and metainfo file
+  stayed. The two thumbnailers in the sample named the app's own program
+  by its store path, which the sweep removed before this change as well.
 - **Default.** On for every sandboxed app. There is no option to export
   more.
 - **How to decide.** If a file an app ships must reach host programs,
