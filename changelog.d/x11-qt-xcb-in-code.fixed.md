@@ -6,7 +6,7 @@
   program, not a library, without Qt's own platform code linked in, and
   only when Qt's xcb platform plugin is in its package or in qtbase. Zoom's
   launcher is such a program: it got no X11 by default and exited before a
-  window. The report says `CHECK: X11 kept: <program> sets
+  window. The report says `NOTE: X11 kept: <program> sets
   QT_QPA_PLATFORM=xcb in its own code`, and the manifest records
   `"inCode": true` (docs/wayland-only.md 2.6, docs/security-tradeoffs
   2.1).

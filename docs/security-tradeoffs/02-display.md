@@ -74,10 +74,12 @@ the fields of each entry.
   `WAYLAND_DISPLAY`; under `x11 = "flatpak"` or `XDG_SESSION_TYPE=x11` it
   only logs this with `FLATNIX_DEBUG=1`.
 - **Who is affected.** The report marks every app whose X11 grant was
-  rewritten with `CHECK: x11 -> fallback-x11` or `CHECK: X11 removed`. Apps
-  that keep X11 are marked `CHECK: X11 app` or `CHECK: X11 kept`; the
-  `CHECK: X11 kept` line names the X11 connection call or the backend
-  setting and where it is set.
+  rewritten with `x11 -> fallback-x11` (a `NOTE` when the build found
+  Wayland client code, else a `CHECK`) or `CHECK: X11 removed`. Apps
+  that keep X11 are marked `NOTE: X11 app` or `NOTE: X11 kept`; the
+  `NOTE: X11 kept` line names the X11 connection call or the backend
+  setting and where it is set. Keeping the X11 an app declares is what
+  Flatpak does, so these are `NOTE`s.
   Apps started from an activation environment without `WAYLAND_DISPLAY`
   on sway, Hyprland or another compositor that listens on `wayland-1`
   print `warning: a Wayland compositor is running (wayland-1) but
@@ -217,8 +219,8 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
     apps, Home Manager users' apps or cli sandboxes on the host.
     `security.flatnix.warnHostX11Exposure = false` silences that warning.
   - The build report still marks apps with the network and home or host
-    access `CHECK: X11 withheld, but network + home access`, because the
-    build cannot see the host; the CHECK points at the launch-time warning.
+    access `NOTE: X11 withheld, but network + home access`, because the
+    build cannot see the host; the NOTE points at the launch-time warning.
 - **False positives.** A port in that range is weak evidence on its own:
   TensorBoard listens on 6006 by default and Go's pprof often on 6060. The
   launcher therefore says "an X server listens on TCP …" only when display
@@ -483,8 +485,8 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   needs its own `apps.steam.x11 = "flatpak"` (7.2).
 - **Who is affected.** Only configurations that set `fhs.x11 = "declared"`,
   and in them only FHS apps that declare `wayland` and `x11` without
-  `fallback-x11`. The report marks each one with `CHECK: X11 kept
-  (fhs.x11 = declared)`, and with `CHECK: X11 + network: abstract-socket
+  `fallback-x11`. The report marks each one with `NOTE: X11 kept
+  (fhs.x11 = declared)`, and with `NOTE: X11 + network: abstract-socket
   scoping off` when it also has the network. The manifest's
   `x11.action` is `kept-fhs-declared`.
 - **How to decide.** Count the FHS apps you run that declare X11 next to

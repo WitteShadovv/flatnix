@@ -10,6 +10,7 @@ build. This page covers the kinds of apps that need a decision from you.
 - [32-bit programs outside FHS mode](#32-bit-programs-outside-fhs-mode)
 - [Apps that need X11](#apps-that-need-x11)
 - [Apps already sandboxed by another tool](#apps-already-sandboxed-by-another-tool)
+- [When the nixpkgs package itself fails](#when-the-nixpkgs-package-itself-fails)
 
 ## Firefox-based browsers
 
@@ -647,7 +648,7 @@ security.flatnix.apps.steam = {
   flatpak-portal service". Evaluation warns about this beforehand: the
   warning about multi-arch FHS environments with Spawn access `none` names
   `steam` until `apps.steam.spawn` is set. The report marks Steam with
-  `CHECK: Spawn access all (apps.<name>.spawn)`, as every app with `all`:
+  `NOTE: Spawn access all (apps.<name>.spawn)`, as every app with `all`:
   a relaunch can use a `/usr` of the caller's choosing. That line is
   expected for Steam.
 
@@ -664,7 +665,7 @@ security.flatnix.apps.steam = {
   keeps the change to Steam.
 
 `apps.steam.spawn = "all"` needs Spawn to be available
-(`security.flatnix.spawn.available`, shown as `Spawn:` at the top of the
+(`security.flatnix.spawn.available`, shown in the Spawn line at the top of the
 report). It is by default, but not next to `services.flatpak.enable`; there,
 set `security.flatnix.spawn.interceptFlatpakPortal = true;` (standalone
 Home Manager with a host Flatpak also needs `spawn.realFlatpak`). After
@@ -806,7 +807,7 @@ inside its own sandbox.
   its X11 back. `fhs.x11 = "declared"` (off by default) does the same for
   every FHS app that declares X11; it never adds X11 to an app that did not
   declare it, and the report marks each such app with
-  `CHECK: X11 kept (fhs.x11 = declared)`
+  `NOTE: X11 kept (fhs.x11 = declared)`
   ([Security trade-offs 2.4](security-tradeoffs/02-display.md#24-x11-for-fhs-apps-fhsx11)).
 
 The other game launchers stay in the built-in excludes until each has its
@@ -864,12 +865,12 @@ Only an app the build can show to be an X11-only client keeps its X11
 ([`wayland-only.md` 2.6](wayland-only.md#26-x11-client-detection)). That
 covers X11-only programs such as xterm, st, feh and emacs' Lucid build. The
 report then says
-`CHECK: X11 kept: <program> uses X11 (imports <symbol>) and has no Wayland client code`.
+`NOTE: X11 kept: <program> uses X11 (imports <symbol>) and has no Wayland client code`.
 So does an app whose wrapper, desktop entry `Exec` line or own environment
 sets a toolkit's backend variable to X11 only (`SDL_VIDEODRIVER=x11`,
 `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`,
 `ELECTRON_OZONE_PLATFORM_HINT=x11`), such as nixpkgs' ppsspp. The report
-then says `CHECK: X11 kept: <wrapper> sets <NAME>=<value>, which selects
+then says `NOTE: X11 kept: <wrapper> sets <NAME>=<value>, which selects
 X11 whatever Wayland code the app has`. A Qt program that sets
 `QT_QPA_PLATFORM=xcb` in its own code, with Qt's xcb platform plugin in
 its package or in qtbase, keeps X11 the same way; the line then says
@@ -903,7 +904,7 @@ its launcher sets Qt's `xcb` platform in its own code, so on a Wayland
 session it runs only through Xwayland. The build reads that from the
 launcher ([`wayland-only.md` 2.6](wayland-only.md#26-x11-client-detection),
 "X11 forced in a program's own code"), and Zoom keeps the X11 it declares
-with the defaults. The report says `CHECK: X11 kept:
+with the defaults. The report says `NOTE: X11 kept:
 zoom-<version>/opt/zoom/ZoomLauncher sets QT_QPA_PLATFORM=xcb in its own
 code`. An app matrix run with the defaults opened its window through
 Xwayland. Before this rule, Zoom got no X11, its main process crashed, and
@@ -954,7 +955,7 @@ an app that can also read the X authority file: one with
 `--filesystem=home` or `host` (`~/.Xauthority`, or wherever `$XAUTHORITY`
 points below the home directory), or with an X server that accepts clients
 without a cookie (`xhost +`, `-ac`). The report marks such apps
-`CHECK: X11 withheld, but network + home access`.
+`NOTE: X11 withheld, but network + home access`.
 
 The build cannot see whether an X server listens on TCP, but the launcher
 can. At start it warns when the app has the network, is not granted X11,
@@ -1004,3 +1005,44 @@ sandbox. [Do not stack the two sandboxes](migrating.md#do-not-stack-the-two-sand
 has the details, and
 [Security trade-offs 7.3](security-tradeoffs/07-fhs-mode-and-steam.md#73-apps-already-sandboxed-by-another-bubblewrap-wrapper)
 the risks.
+
+## When the nixpkgs package itself fails
+
+flatnix sandboxes the package that nixpkgs builds; it does not repair it.
+A package that fails without flatnix fails with it too, and a package
+that is not in the binary cache may not build at the nixpkgs revision you
+use. Nothing in flatnix's configuration changes either case.
+
+The app matrix records such apps as `not-flatnix` in
+[`tests/apps/expected.json`](../tests/apps/expected.json): after a failed
+start it runs the package's own command without flatnix (the control
+run), and the category says the failure is the package's. At the time of
+writing two of the tested apps are in that state:
+
+- Warehouse exits at start with `ModuleNotFoundError: No module named
+  'gi'`, with and without flatnix, at the nixpkgs revision of flatnix's
+  `flake.lock` and on nixos-unstable alike: PyGObject is missing from the
+  Python environment of its nixpkgs package. This needs a fix in nixpkgs.
+- chiaki-ng is not in the binary cache at the nixpkgs revision of
+  flatnix's `flake.lock`, and its build fails there in a C library it
+  bundles. On a newer nixos-unstable it builds and passes the matrix, so
+  it should clear with the next `flake.lock` update.
+
+To tell such a failure from one that flatnix causes:
+
+- Read the app's own lines on stderr, above flatnix-run's. After a failed
+  start flatnix-run prints a guess at the cause from the exit status and
+  the app's grants ([When an app fails at
+  start](troubleshooting.md#when-an-app-fails-at-start)). The guess can
+  name a cause, such as a missing X11 display, that has nothing to do
+  with the app's own error, for example a Python `ModuleNotFoundError`.
+- Start the package's program once without flatnix, for example with
+  `nix run github:NixOS/nixpkgs/<rev>#<attribute>`, where `<rev>` is the
+  nixpkgs revision your system is built from (its `flake.lock`). That run
+  is not sandboxed, so do it only with a package you would trust
+  unsandboxed. If it fails the same way, report the bug to nixpkgs, not
+  to flatnix.
+- A package missing from the binary cache shows during the system build,
+  not at start: the build compiles it, and a build failure stops the
+  switch. Take that package from another nixpkgs revision, or leave it
+  out until nixpkgs fixes it.

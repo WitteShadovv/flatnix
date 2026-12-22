@@ -24,8 +24,10 @@ pub mod host;
 pub mod info;
 pub mod instance;
 pub mod landlock;
+pub mod messages;
 pub mod netns;
 pub mod nixdaemon;
+pub mod notice;
 pub mod notify;
 pub mod portal;
 pub mod proxy;
@@ -1119,7 +1121,7 @@ fn prepare_full(
         // [+] A Flathub match or an explicit appId shares the Flatpak's
         // identity by design (security-tradeoffs.md 4.5): said once per
         // launch (a relaunch is part of the same one).
-        if let Some(n) = same_id_flatpak_notice(&profile, &installs) {
+        if let Some(n) = messages::same_id_flatpak_notice(&profile, &installs) {
             crate::warn(&n);
         }
     }
@@ -1215,38 +1217,13 @@ fn prepare_full(
     ));
     // [+] X11 granted by fallback-x11 while a compositor listens on a
     // socket the launch environment does not name (docs/security-tradeoffs.md
-    // 2.1): reported, not blocked. The runtime directory is scanned only then.
-    let has_wayland = wayland::has_wayland(&h.real_rt);
-    let wl_display = std::env::var("WAYLAND_DISPLAY").ok();
-    let session_type = std::env::var("XDG_SESSION_TYPE").ok();
-    let fb = fallback_x11::Facts {
-        policy: &profile.options.x11,
-        fallback_granted: ctx.sockets.allows_unconditionally("fallback-x11"),
-        x11_allowed: sockets & SOCKET_X11 != 0,
-        has_wayland,
-        wayland_socket_set: std::env::var_os("WAYLAND_SOCKET").is_some(),
-        display_ok: std::env::var("DISPLAY").is_ok_and(|d| x11::parse_display(&d).is_ok()),
-        wayland_display: wl_display.as_deref(),
-        session_type: session_type.as_deref(),
-    };
-    let live_wl =
-        fallback_x11::needs_scan(&fb).then(|| fallback_x11::live_wayland_sockets(&h.real_rt, &wayland::display_name()));
-    crate::debug(&format!(
-        "x11: policy={} has-wayland={} allowed={} live-wayland={}",
-        profile.options.x11,
-        has_wayland,
+    // 2.1): reported, not blocked (run/fallback_x11.rs).
+    fallback_x11::report(
+        &profile.options.x11,
+        ctx.sockets.allows_unconditionally("fallback-x11"),
         sockets & SOCKET_X11 != 0,
-        match &live_wl {
-            None => "unchecked".to_string(),
-            Some(l) if l.is_empty() => "none".to_string(),
-            Some(l) => l.join(","),
-        }
-    ));
-    match fallback_x11::assess(&fb, live_wl.as_deref().unwrap_or_default()) {
-        fallback_x11::Hint::Warn(m) => crate::warn(&m),
-        fallback_x11::Hint::Debug(m) => crate::debug(&m),
-        fallback_x11::Hint::None => {}
-    }
+        &h.real_rt,
+    );
 
     // [+] Landlock IPC scoping (docs/wayland-only.md 3), decided before
     // anything is set up so that `require` refuses cleanly.
@@ -1296,26 +1273,9 @@ fn prepare_full(
     }
     // [+] TCP X displays (docs/security-tradeoffs.md 2.2): a host fact the
     // build cannot see, so the launcher looks before the sandbox exists
-    // (still in the host network namespace). Warns only, under any policy;
-    // cli profiles once per login session for the same listeners.
+    // (still in the host network namespace). Warns only (run/x11tcp.rs).
     if !x11_allowed && network {
-        let tcp = x11tcp::host_listeners();
-        crate::debug(&format!("x11 tcp: listeners on X11 ports {:?}", tcp));
-        let display = std::env::var("DISPLAY").ok();
-        if let Some(e) = x11tcp::assess(
-            x11_allowed,
-            network,
-            &tcp,
-            |n| util::exists(&format!("/tmp/.X11-unix/X{}", n)),
-            x11tcp::local_tcp_display(display.as_deref(), &x11::nodename()),
-        ) {
-            let m = x11tcp::message(&profile.options.x11, &e);
-            if !is_cli || dry || x11tcp::first_in_session(&format!("{}/.flatnix/x11tcp", h.real_rt), &m) {
-                crate::warn(&m);
-            } else {
-                crate::debug(&format!("already warned in this session: {}", m));
-            }
-        }
+        x11tcp::warn_listeners(&profile.options.x11, is_cli, dry, &h.real_rt);
     }
 
     // [+] Desktop integration (fonts, icons, GPU host closures) only for
@@ -1528,6 +1488,7 @@ fn prepare_full(
     );
 
     // Data dir (flatpak_ensure_data_dir).
+    let mut first_start = false;
     let app_dir_fd = if dry {
         None
     } else if let Some(i) = &early_inst {
@@ -1559,6 +1520,9 @@ fn prepare_full(
         drop(fd);
         None
     } else {
+        // [+] the first start (notice.rs): this launch creates the app's
+        // data directory, so the app begins with empty settings
+        first_start = util::lstat(&app_id_dir).is_none();
         util::mkdir_p(&app_id_dir, 0o755).map_err(|e| Error::setup(format!("{}: {}", app_id_dir, e)))?;
         let fd = util::open_fd(&app_id_dir, libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0)
             .map_err(|e| Error::setup(format!("{}: {}", app_id_dir, e)))?;
@@ -3101,6 +3065,7 @@ fn prepare_full(
             .iter()
             .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty())),
         command: command0.clone(),
+        first_start,
     };
     let fin = bw.finish(&bwrap_path)?;
     let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
@@ -3137,13 +3102,7 @@ fn prepare_full(
         rec.kind = crate::spawn::record::Kind::Relaunch;
         rec.parent = Some(r.caller_id.to_string());
         rec.root = r.caller_root_id.to_string();
-        crate::debug(&format!(
-            "exec {}",
-            argv.iter()
-                .map(|a| util::quote(&String::from_utf8_lossy(a)))
-                .collect::<Vec<_>>()
-                .join(" ")
-        ));
+        crate::debug(&messages::exec_line(&argv));
         eph_guard.disarm();
         return Ok((
             Outcome::Exec(Launch {
@@ -3178,13 +3137,7 @@ fn prepare_full(
             e
         )),
     }
-    crate::debug(&format!(
-        "exec {}",
-        argv.iter()
-            .map(|a| util::quote(&String::from_utf8_lossy(a)))
-            .collect::<Vec<_>>()
-            .join(" ")
-    ));
+    crate::debug(&messages::exec_line(&argv));
     Ok((
         Outcome::Exec(Launch {
             argv,
@@ -4076,7 +4029,7 @@ fn apply_overrides(ctx: &mut Context, profile: &Profile, h: &Host) -> Result<Vec
              which an app that can write them may have changed: to grant on purpose, use \
              apps.<name>.permissions",
             app_id,
-            capped_list(&fo.ignored, 10)
+            messages::capped_list(&fo.ignored, 10)
         ));
     }
     // [+] X11 policy (docs/wayland-only.md 2.4): the profile was checked
@@ -4091,40 +4044,6 @@ fn apply_overrides(ctx: &mut Context, profile: &Profile, h: &Host) -> Result<Vec
         ));
     }
     Ok(fo.ignored)
-}
-
-/// `items` joined with `, `, the first `max` of them and how many more.
-fn capped_list(items: &[String], max: usize) -> String {
-    let mut s = items.iter().take(max).cloned().collect::<Vec<_>>().join(", ");
-    if items.len() > max {
-        s.push_str(&format!(" and {} more", items.len() - max));
-    }
-    s
-}
-
-/// [+] What a profile that a Flathub match or the user's `appId` gave the
-/// ID of a Flatpak installed in one of `dirs` shares with it
-/// (docs/security-tradeoffs.md 4.5), for one warning; None otherwise, and
-/// for an ID that only the package claims (refused at launch instead).
-pub fn same_id_flatpak_notice(profile: &Profile, dirs: &[String]) -> Option<String> {
-    if profile.match_.source != "flathub" && profile.match_.method != "override" {
-        return None;
-    }
-    let id = &profile.app_id;
-    let dir = installed_flatpak(id, dirs)?;
-    // a cli sandbox keeps its data in its own home, not ~/.var/app
-    let data = if profile.cli.is_some() {
-        String::new()
-    } else {
-        format!("~/.var/app/{}, ", id)
-    };
-    Some(format!(
-        "app ID {id} is also the ID of the Flatpak installed in {dir}: the two share {data}\
-         $XDG_RUNTIME_DIR/app/{id}, the portal permissions granted to either and the restrictions \
-         of Flatpak's override files for {id}, and the document portal answers this app's file \
-         access from that Flatpak's permissions. To keep them apart, set \
-         security.flatnix.apps.<name>.appId (docs/security-tradeoffs.md 4.5)"
-    ))
 }
 
 /// The first installation in `dirs` that has app `app_id` deployed.

@@ -105,9 +105,9 @@ pub fn info(path: &str, show: bool, file_access_target: Option<&str>) -> Result<
 }
 
 /// [+] The warning a launch prints when `profile`'s ID is also an installed
-/// Flatpak's (run/mod.rs same_id_flatpak_notice), on stderr.
+/// Flatpak's (run/messages.rs same_id_flatpak_notice), on stderr.
 fn warn_same_id_flatpak(profile: &Profile, h: &Host) {
-    if let Some(n) = same_id_flatpak_notice(profile, &flatpak_installations(&h.data_home)) {
+    if let Some(n) = messages::same_id_flatpak_notice(profile, &flatpak_installations(&h.data_home)) {
         crate::warn(&n);
     }
 }

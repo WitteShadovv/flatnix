@@ -174,7 +174,7 @@ pub struct RunRequest {
     pub args: Vec<OsString>,
 }
 
-fn is_global_flag(a: &OsStr) -> bool {
+pub(crate) fn is_global_flag(a: &OsStr) -> bool {
     let b = a.as_bytes();
     b == b"--verbose" || b == b"--ostree-verbose" || (b.len() >= 2 && b[0] == b'-' && b[1..].iter().all(|c| *c == b'v'))
 }
@@ -686,19 +686,6 @@ pub fn origin_app(entry: &str) -> Result<Option<(String, &'static str)>, String>
         .map_err(|e| format!("started from the desktop entry {}, which {}; refused", entry, e))
 }
 
-/// The app a desktop entry is for (`X-Flatpak`, `X-XDP-Autostart`) must be
-/// `app_id`; an entry that names no app binds nothing. An entry that cannot
-/// be read is refused.
-pub fn check_origin(entry: &str, app_id: &str) -> Result<(), String> {
-    match origin_app(entry)? {
-        Some((a, key)) if a != app_id => Err(format!(
-            "started from the desktop entry {} of {} ({}), not of {}: its command line names another app; refused",
-            entry, a, key, app_id
-        )),
-        _ => Ok(()),
-    }
-}
-
 /// An invocation started from desktop entries (`launch_origins`): each
 /// entry that names an app allows only `run` of that app, whatever the
 /// shim would do with it next (a flatnix app, the real flatpak, another
@@ -1044,70 +1031,6 @@ pub fn list_instances(runtime_dir: &str) -> Vec<InstanceInfo> {
     v
 }
 
-/// The columns `flatpak ps` knows that the shim can answer.
-const PS_COLUMNS: &[&str] = &[
-    "instance",
-    "pid",
-    "child-pid",
-    "application",
-    "arch",
-    "branch",
-    "runtime",
-];
-
-/// `flatpak ps [--columns=FIELD,...]`: one tab-separated line per instance.
-pub fn ps(args: &[OsString], runtime_dir: &str, header: bool) -> Result<String, String> {
-    let mut cols: Vec<String> = ["instance", "pid", "application", "runtime"].map(String::from).to_vec();
-    let mut i = 0;
-    while i < args.len() {
-        let a = args[i].to_str().ok_or("invalid argument")?;
-        let spec = if let Some(s) = a.strip_prefix("--columns=") {
-            Some(s.to_string())
-        } else if a == "--columns" {
-            i += 1;
-            Some(
-                args.get(i)
-                    .and_then(|s| s.to_str())
-                    .ok_or("--columns needs a value")?
-                    .to_string(),
-            )
-        } else if is_global_flag(&args[i]) {
-            None
-        } else {
-            return Err(format!("ps: unsupported argument {} (no real flatpak installed)", a));
-        };
-        if let Some(s) = spec {
-            cols = s.split(',').filter(|c| !c.is_empty()).map(str::to_string).collect();
-            if let Some(bad) = cols.iter().find(|c| !PS_COLUMNS.contains(&c.as_str())) {
-                return Err(format!("ps: unknown column {} (known: {})", bad, PS_COLUMNS.join(",")));
-            }
-        }
-        i += 1;
-    }
-    let mut out = String::new();
-    if header {
-        out.push_str(&cols.join("\t"));
-        out.push('\n');
-    }
-    for inst in list_instances(runtime_dir) {
-        let row: Vec<String> = cols
-            .iter()
-            .map(|c| match c.as_str() {
-                "instance" => inst.id.clone(),
-                "pid" => inst.pid.map(|p| p.to_string()).unwrap_or_default(),
-                "child-pid" => inst.child_pid.to_string(),
-                "application" => inst.app.clone(),
-                "arch" => inst.arch.clone(),
-                "branch" => inst.branch.clone(),
-                _ => inst.runtime.clone(),
-            })
-            .collect();
-        out.push_str(&row.join("\t"));
-        out.push('\n');
-    }
-    Ok(out)
-}
-
 /// Whether `child_pid` really is the sandbox of instance `id`: its root
 /// carries a `/.flatpak-info` with that instance id and app. An instance
 /// directory is the user's to write (a forged one could name any of the
@@ -1182,6 +1105,16 @@ mod limits_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `check_launch` decides for `flatpak run <app_id>` started from
+    /// the one desktop entry `entry`: the app it is for (`X-Flatpak`,
+    /// `X-XDP-Autostart`) must be `app_id`; an entry that names no app
+    /// binds nothing; an entry that cannot be read is refused.
+    fn check_origin(entry: &str, app_id: &str) -> Result<(), String> {
+        let inv = classify(&os(&["run", app_id]));
+        assert!(matches!(inv, Invocation::Run(_)), "not a run: {}", app_id);
+        check_launch(&[entry.to_string()], &inv).map(|_| ())
+    }
 
     fn os(a: &[&str]) -> Vec<OsString> {
         a.iter().map(OsString::from).collect()
@@ -2345,9 +2278,9 @@ mod tests {
         inst("18", "org.example.Real", false);
         inst("19", "org.example.Dead", true);
         std::fs::write(t.0.join(".flatpak/19/bwrapinfo.json"), "{\"child-pid\": 2147483000}").unwrap();
-        let out = ps(&os(&["--columns=instance,application,child-pid"]), rt, false).unwrap();
+        let out = crate::inspect::ps(&os(&["--columns=instance,application,child-pid"]), rt, false).unwrap();
         assert_eq!(out, format!("17\torg.example.App\t{}\n", pid));
-        assert!(ps(&os(&["--columns=instance,bogus"]), rt, false).is_err());
+        assert!(crate::inspect::ps(&os(&["--columns=instance,bogus"]), rt, false).is_err());
         // a forged instance naming a non-sandbox process is not killed
         assert!(kill(&os(&["org.example.App"]), rt, &mut |_| {}).is_err());
         assert!(alive(pid));

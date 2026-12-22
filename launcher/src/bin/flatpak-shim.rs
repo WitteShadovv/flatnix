@@ -236,7 +236,7 @@ fn main() {
             emit(&out);
         }
         Invocation::Ps(args) if real.is_none() => {
-            match shim::ps(&args, &runtime_dir(), std::io::stdout().is_terminal()) {
+            match inspect::ps(&args, &runtime_dir(), std::io::stdout().is_terminal()) {
                 Ok(out) => emit(&out),
                 Err(e) => die(1, &e),
             }

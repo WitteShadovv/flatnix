@@ -2,8 +2,8 @@
 //
 //! Inspecting installed flatnix apps: the `flatnix` command (`flatnix list`,
 //! `flatnix info`, `flatnix report`, `flatnix check`; bin/flatnix.rs) and
-//! the flatpak shim's answers to `flatpak list` and `flatpak info` for
-//! flatnix apps (bin/flatpak-shim.rs) share this code. Apps are found through the app
+//! the flatpak shim's answers to `flatpak list`, `flatpak info` and
+//! `flatpak ps` for flatnix apps (bin/flatpak-shim.rs) share this code. Apps are found through the app
 //! indexes (shim.rs `indexed_apps`, `lookup_in`), under the same rules as
 //! the shim's `flatpak run`; permissions come from run/info.rs, the code
 //! behind `flatnix-run --show-permissions` and `--file-access`.
@@ -307,6 +307,17 @@ pub fn info_app_id(args: &[OsString]) -> Option<String> {
 /// the command in messages). Options with no flatnix meaning are refused
 /// rather than ignored.
 pub fn parse_info(program: &str, args: &[OsString]) -> Result<InfoRequest, String> {
+    parse_info_as(program, args, false)
+}
+
+/// `parse_info` for `flatnix info`, which also takes a package or program
+/// name (`is_app_name`) where `flatpak info` takes only an app ID; the
+/// caller resolves it (`resolve`).
+pub fn parse_info_named(program: &str, args: &[OsString]) -> Result<InfoRequest, String> {
+    parse_info_as(program, args, true)
+}
+
+fn parse_info_as(program: &str, args: &[OsString], names: bool) -> Result<InfoRequest, String> {
     let mut r = InfoRequest::default();
     let mut positional: Vec<String> = vec![];
     let mut i = 0;
@@ -382,7 +393,13 @@ pub fn parse_info(program: &str, args: &[OsString]) -> Result<InfoRequest, Strin
         // `<app> [<branch>]`: flatnix has one build of an app, which the
         // branch cannot select
         [id] | [id, _] => {
-            if !context::is_valid_app_id(id) {
+            if names && !is_app_name(id) {
+                return Err(format!(
+                    "{} info: {:?} is not an app ID, package or program name",
+                    program, id
+                ));
+            }
+            if !names && !context::is_valid_app_id(id) {
                 return Err(format!("{} info: {:?} is not an app ID", program, id));
             }
             r.app_id = id.clone();
@@ -395,6 +412,184 @@ pub fn parse_info(program: &str, args: &[OsString]) -> Result<InfoRequest, Strin
         }
     }
     Ok(r)
+}
+
+// ---------------------------------------------------------------------------
+// app names
+
+/// Whether `s` can name an app on the `flatnix` command line: an app ID, or
+/// a package or program name (letters, digits and `._+-`, not starting
+/// with `-` or `.`).
+pub fn is_app_name(s: &str) -> bool {
+    context::is_valid_app_id(s)
+        || (!s.is_empty()
+            && s.len() <= 255
+            && !s.starts_with(['-', '.'])
+            && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"._+-".contains(&c)))
+}
+
+/// The names an app can be given by besides its app ID: its package's
+/// name and pname and the programs it runs (`bin/` names; the hidden
+/// `.<name>-wrapped` programs left out), as flatnix-migrate takes them.
+pub fn app_names(p: &Profile) -> Vec<String> {
+    let pkg = &p.match_.package;
+    let mut v: Vec<String> = [Some(pkg.name.clone()), pkg.pname.clone()]
+        .into_iter()
+        .flatten()
+        .chain(p.command.binaries.keys().filter(|b| !b.starts_with('.')).cloned())
+        .filter(|n| !n.is_empty())
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// Every installed app (as `list` finds them) with its names (`app_names`;
+/// none when its profile cannot be checked).
+pub fn installed_names(
+    indexes: &[String],
+    store_dir: &str,
+    user: Option<&str>,
+    warn: &mut dyn FnMut(String),
+) -> Vec<(String, Vec<String>)> {
+    shim::indexed_apps(indexes, store_dir, user, warn)
+        .into_iter()
+        .map(|(id, p)| {
+            let names = match p.map(|p| shim::check_profile(store_dir, &id, &p)) {
+                Some(Lookup::Found(_, prof)) => app_names(&prof),
+                _ => vec![],
+            };
+            (id, names)
+        })
+        .collect()
+}
+
+/// What a name on the command line stands for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Resolved {
+    /// An installed app ID, or the one app the name is a name of.
+    App(String),
+    /// A name of more than one app: their IDs.
+    Ambiguous(Vec<String>),
+    /// No installed app has this ID or name; the closest app ID, if one is
+    /// close.
+    Unknown(Option<String>),
+}
+
+/// Resolve `name` among the installed `apps` (`installed_names`).
+pub fn resolve(name: &str, apps: &[(String, Vec<String>)]) -> Resolved {
+    if apps.iter().any(|(id, _)| id == name) {
+        return Resolved::App(name.to_string());
+    }
+    let mut ids: Vec<String> = apps
+        .iter()
+        .filter(|(_, names)| names.iter().any(|n| n == name))
+        .map(|(id, _)| id.clone())
+        .collect();
+    ids.dedup();
+    match ids.len() {
+        0 => Resolved::Unknown(suggest(name, apps)),
+        1 => Resolved::App(ids.remove(0)),
+        _ => Resolved::Ambiguous(ids),
+    }
+}
+
+/// A name compared loosely: lower case, without `-` and `_`.
+fn loose(s: &str) -> String {
+    s.chars()
+        .filter(|c| *c != '-' && *c != '_')
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut cur = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            cur.push((prev[j] + usize::from(ca != cb)).min(prev[j + 1] + 1).min(cur[j] + 1));
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// The installed app ID closest to the unknown `name`: one whose ID, last
+/// ID part or name equals it loosely (`loose`); else whose last ID part or
+/// name contains it or is contained in it, the shorter at least half the
+/// longer and three characters; else one a few edits away. None when
+/// nothing is close, or when two apps are equally close.
+pub fn suggest(name: &str, apps: &[(String, Vec<String>)]) -> Option<String> {
+    let q = loose(name);
+    if q.is_empty() {
+        return None;
+    }
+    let mut best: Option<(usize, Vec<&str>)> = None;
+    for (id, names) in apps {
+        let last = id.rsplit('.').next().unwrap_or(id);
+        let mut keys: Vec<(&str, bool)> = vec![(id.as_str(), false), (last, true)];
+        keys.extend(names.iter().map(|n| (n.as_str(), true)));
+        for (key, short) in keys {
+            let k = loose(key);
+            let (lo, hi) = if k.len() < q.len() { (&k, &q) } else { (&q, &k) };
+            let score = if k == q {
+                0
+            } else if short && lo.len() >= 3 && lo.len() * 2 >= hi.len() && hi.contains(lo.as_str()) {
+                1
+            } else {
+                let d = edit_distance(&q, &k);
+                if d > (q.len() / 4).max(1) {
+                    continue;
+                }
+                1 + d
+            };
+            match &mut best {
+                Some((s, ids)) if score == *s => {
+                    if !ids.contains(&id.as_str()) {
+                        ids.push(id);
+                    }
+                }
+                Some((s, _)) if score > *s => {}
+                _ => best = Some((score, vec![id])),
+            }
+        }
+    }
+    match best {
+        Some((_, ids)) if ids.len() == 1 => Some(ids[0].to_string()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod suggest_tests {
+    use super::*;
+
+    fn apps() -> Vec<(String, Vec<String>)> {
+        vec![
+            ("org.gnome.TextEditor".into(), vec!["gnome-text-editor".into()]),
+            ("org.gnome.Calculator".into(), vec!["gnome-calculator".into()]),
+            ("org.mozilla.firefox".into(), vec!["firefox".into()]),
+        ]
+    }
+
+    #[test]
+    fn close_names_get_their_app() {
+        let s = |n: &str| suggest(n, &apps());
+        assert_eq!(s("gnome-texteditor").as_deref(), Some("org.gnome.TextEditor"));
+        assert_eq!(s("TextEditor").as_deref(), Some("org.gnome.TextEditor"));
+        assert_eq!(s("org.gnome.TextEdit").as_deref(), Some("org.gnome.TextEditor"));
+        assert_eq!(s("firefx").as_deref(), Some("org.mozilla.firefox"));
+        assert_eq!(s("Firefox-bin").as_deref(), Some("org.mozilla.firefox"));
+    }
+
+    #[test]
+    fn generic_input_gets_no_guess() {
+        let s = |n: &str| suggest(n, &apps());
+        for n in ["org", "com", "gnome", "zzzzqqq", "fi", "-"] {
+            assert_eq!(s(n), None, "{}", n);
+        }
+    }
 }
 
 /// What `info` prints for the request `r` and the checked profile at
@@ -902,6 +1097,73 @@ pub fn format_check(found: &[Shadow]) -> String {
         ));
     }
     out
+}
+
+// ---------------------------------------------------------------------------
+// the flatpak shim's answer to `flatpak ps` (no real flatpak installed)
+
+/// The columns `flatpak ps` knows that the shim can answer.
+const PS_COLUMNS: &[&str] = &[
+    "instance",
+    "pid",
+    "child-pid",
+    "application",
+    "arch",
+    "branch",
+    "runtime",
+];
+
+/// `flatpak ps [--columns=FIELD,...]`: one tab-separated line per instance.
+pub fn ps(args: &[OsString], runtime_dir: &str, header: bool) -> Result<String, String> {
+    let mut cols: Vec<String> = ["instance", "pid", "application", "runtime"].map(String::from).to_vec();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].to_str().ok_or("invalid argument")?;
+        let spec = if let Some(s) = a.strip_prefix("--columns=") {
+            Some(s.to_string())
+        } else if a == "--columns" {
+            i += 1;
+            Some(
+                args.get(i)
+                    .and_then(|s| s.to_str())
+                    .ok_or("--columns needs a value")?
+                    .to_string(),
+            )
+        } else if shim::is_global_flag(&args[i]) {
+            None
+        } else {
+            return Err(format!("ps: unsupported argument {} (no real flatpak installed)", a));
+        };
+        if let Some(s) = spec {
+            cols = s.split(',').filter(|c| !c.is_empty()).map(str::to_string).collect();
+            if let Some(bad) = cols.iter().find(|c| !PS_COLUMNS.contains(&c.as_str())) {
+                return Err(format!("ps: unknown column {} (known: {})", bad, PS_COLUMNS.join(",")));
+            }
+        }
+        i += 1;
+    }
+    let mut out = String::new();
+    if header {
+        out.push_str(&cols.join("\t"));
+        out.push('\n');
+    }
+    for inst in shim::list_instances(runtime_dir) {
+        let row: Vec<String> = cols
+            .iter()
+            .map(|c| match c.as_str() {
+                "instance" => inst.id.clone(),
+                "pid" => inst.pid.map(|p| p.to_string()).unwrap_or_default(),
+                "child-pid" => inst.child_pid.to_string(),
+                "application" => inst.app.clone(),
+                "arch" => inst.arch.clone(),
+                "branch" => inst.branch.clone(),
+                _ => inst.runtime.clone(),
+            })
+            .collect();
+        out.push_str(&row.join("\t"));
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

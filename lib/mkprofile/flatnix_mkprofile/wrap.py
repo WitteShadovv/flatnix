@@ -988,6 +988,58 @@ def bwrap_launcher(path):
     return None
 
 
+# A program that only hands a link or a file to the desktop's URL opener,
+# such as NixOS's `nixos-help` (a script that opens the manual in a
+# browser): a shell script that names `xdg-open` (xdg-utils; inside the
+# sandbox flatpak-xdg-utils' one, which asks the OpenURI portal) or the
+# `$BROWSER` convention. Generic signals only, never a package name.
+URL_OPENER_RE = re.compile(r"(?<![\w./-])xdg-open(?![\w.-])|\$\{?BROWSER\b")
+SHELLS = frozenset(("sh", "bash", "dash", "zsh", "ksh", "mksh"))
+
+
+def _shell_script(text):
+    """Whether `text` starts with a shebang line that runs a shell, by
+    path or through `env`."""
+    if not text.startswith("#!"):
+        return False
+    words = text[2:].split("\n", 1)[0].split()
+    if words and os.path.basename(words[0]) == "env":
+        words = [w for w in words[1:] if not w.startswith("-")]
+    return bool(words) and os.path.basename(words[0]) in SHELLS
+
+
+def url_opener(programs, own_roots, name=_short):
+    """docs/troubleshooting.md, "What the report looks like": evidence
+    ([str], one per program) that every program in `programs` is a small
+    shell script that hands its target to a URL opener (URL_OPENER_RE) and
+    runs no other program of its own package (a path under one of
+    `own_roots`: a wrapper that starts the real app), else None. A
+    compiled program, any other script or a file that cannot be read
+    means an app of its own: None. The report then says NOTE, not CHECK,
+    for the strict profile of such a package: nothing of its own runs in
+    the sandbox, and the opener reaches the host's apps through the
+    OpenURI portal, which the strict profile allows."""
+    out = []
+    for p in programs:
+        real = os.path.realpath(p)
+        text = _small_text(real)
+        if text is None or not _shell_script(text):
+            return None
+        found = list(
+            dict.fromkeys(m.group(0).replace("{", "") for m in URL_OPENER_RE.finditer(text))
+        )
+        if not found:
+            return None
+        if any(r + "/" in text for r in own_roots):
+            return None
+        out.append(
+            "{} is a shell script that hands its target to a URL opener ({})".format(
+                name(p), ", ".join(found)
+            )
+        )
+    return out or None
+
+
 # ---------------------------------------------------------------------------
 
 
@@ -5878,6 +5930,13 @@ class Plan:
                 "launcherTargets": list(g.launcher_targets),
                 "evidence": list(g.evidence),
                 "otherBubblewrap": [] if g.passthrough else list(g.other_bwrap),
+                # programs that only hand a link to a URL opener (report
+                # NOTE instead of the unknown app's CHECK), or None
+                "urlOpener": (
+                    None
+                    if g.passthrough or not g.owners
+                    else url_opener(self.group_programs(g), self.group_roots(g), self.program_name)
+                ),
                 # the `apps.<pname>` key that applies to the group
                 "pname": self.group_pname(g) if g.owners else None,
                 # profile options.spawn (docs/spawn.md 5.1); null: none

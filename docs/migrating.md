@@ -1,8 +1,9 @@
 # Moving to flatnix
 
 How to switch to flatnix from unsandboxed apps, from nixpak or
-nix-bwrapper, from firejail, and from Flatpak. How these tools differ is
-in [`comparison.md`](comparison.md).
+nix-bwrapper, from firejail, and from Flatpak, and how to go back
+([Undoing flatnix](#undoing-flatnix)). How these tools differ is in
+[`comparison.md`](comparison.md).
 
 Before and after every step, build the report and read its `CHECK` lines
 (see [Quick start](../README.md#quick-start)):
@@ -200,6 +201,76 @@ flatnix gives way:
 
 Then remove the Flatpak (or its `services.flatpak.packages` entry) once the
 flatnix app works. Its data stays in `~/.var/app/<appId>`.
+
+
+## Undoing flatnix
+
+### Turning it off
+
+For one app, set `security.flatnix.apps.<name>.enable = false` (or add it
+to `security.flatnix.exclude`); for all, set
+`security.flatnix.enable = false`. Rebuild, and close and restart the
+apps. They then run as the plain nixpkgs packages again, with your full
+user rights, and read their settings from `~/.config`, `~/.local/share`
+and the other usual places, as before flatnix. To remove flatnix
+completely, then also drop `flatnix.nixosModules.default` (or the Home
+Manager module) and the `flatnix` input from your flake, and the
+`flatnix.cachix.org` lines from `nix.settings` if you added them.
+
+Turning it off deletes nothing. What an app wrote while it was sandboxed
+stays in `~/.var/app/<appId>`, and the unsandboxed app does not see it.
+
+### Finding the app IDs
+
+Run `flatnix-migrate --list` before you turn flatnix off: it lists each
+installed flatnix app with its app ID, and it reads the index the module
+installs, which goes away with the module. Afterwards, `ls ~/.var/app`
+shows the directories; one with the same app ID may also belong to a
+Flatpak.
+
+### Copying settings back
+
+`flatnix-migrate` copies only into `~/.var/app/<appId>`; it has no reverse
+mode. Copy back by hand, with the app closed. The directories map as in
+[Moving existing app data](configuration.md#moving-existing-app-data),
+the other way round:
+
+| In `~/.var/app/<appId>` | Back to |
+|---|---|
+| `config/<x>` | `~/.config/<x>` |
+| `data/<x>` | `~/.local/share/<x>` |
+| `cache/<x>` | `~/.cache/<x>` (usually not worth copying) |
+| `.local/state/<x>` | `~/.local/state/<x>` |
+| `.<x>` (a persisted path) | `~/.<x>` |
+
+For example, for an app whose settings live in `~/.config/example`:
+
+```sh
+app=org.example.App                       # from flatnix-migrate --list
+# keep the copy from before flatnix, if there is one
+[ -e ~/.config/example ] && mv ~/.config/example ~/.config/example.before-undo
+cp -a ~/.var/app/$app/config/example ~/.config/example
+```
+
+`cp -a` keeps symbolic links as links: a link the app created inside its
+directory may point to a path that only existed in the sandbox. Check the
+version too: if the nixpkgs package you go back to is older than the one
+that wrote the data, keep the backup until the app has started once.
+
+Settings an app keeps in GSettings are not files you can copy back. In the
+sandbox GLib writes them to `config/glib-2.0/settings/keyfile` in the
+app's directory, not to dconf (`tests/vm/dconf.nix`); outside the sandbox
+the app reads dconf again. Set the few you need again in the app, or with
+`gsettings set`.
+
+### A Flatpak of the same app ID
+
+`~/.var/app/<appId>` is the directory Flatpak uses too
+([Shared data](#shared-data)). If you go from flatnix to the Flathub
+Flatpak of the same app, it finds the data where the flatnix app left it,
+and no copy is needed; the version check above applies. If a Flatpak of
+that app is or was installed, its data is in the same directory: do not
+delete `~/.var/app/<appId>` until you are sure neither uses it.
 
 [nb-fhs]: https://github.com/Naxdy/nix-bwrapper/blob/0d62c9ebb1aa9a5387d737e950eeeaab38bfe0f9/build-fhsenv-bubblewrap/default.nix
 [nx-firejail]: https://github.com/NixOS/nixpkgs/blob/a349d4b3ce421fa2a68b233bf13609665ebf0884/nixos/modules/programs/firejail.nix

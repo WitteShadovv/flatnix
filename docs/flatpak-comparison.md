@@ -239,6 +239,15 @@ The others:
 - Runtime-override files are checked for owner, mode, type and size, read
   with `O_NOFOLLOW`, fail closed, and are masked from every sandbox
   (`launcher/src/overrides.rs`).
+- The sound, print, ssh-agent, pcscd and gpg-agent sockets are checked
+  before they are bound: a symlink in their place is refused, the file
+  must be a socket of yours or root's, and it is bound by file
+  descriptor. One named by a client configuration in the home directory
+  must also be in its service's socket directory. Flatpak binds whatever
+  path the configuration or a planted symlink names. Writable Flathub
+  grants of `xdg-run/keyring`, `xdg-run/gnupg` and `xdg-run/pulse` are
+  kept read-only
+  ([trade-off 6.9](security-tradeoffs/06-host-exposure.md#69-sound-print-and-agent-sockets-only-checked-sockets-are-bound)).
 - `command` must resolve into the app's closure
   ([architecture.md §6.11](architecture.md#611-hardening-beyond-flatpak-all-)).
 - The seccomp generator rejects unknown `--arch` values
@@ -272,7 +281,7 @@ xterm, xeyes, st, feh, mupdf-x11, the default Lucid build of Emacs and
 Octave keep X11 this way. The report says:
 
 ```text
-CHECK: X11 kept: <program> uses X11 (imports <symbol>) and has no Wayland client code
+NOTE: X11 kept: <program> uses X11 (imports <symbol>) and has no Wayland client code
 ```
 
 An app also keeps its X11 when its own environment, its desktop entry's
@@ -281,7 +290,7 @@ only (`SDL_VIDEODRIVER=x11`, `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`,
 `ELECTRON_OZONE_PLATFORM_HINT=x11`), whatever Wayland code it carries:
 
 ```text
-CHECK: X11 kept: <wrapper> sets <NAME>=<value>, which selects X11 whatever Wayland code the app has
+NOTE: X11 kept: <wrapper> sets <NAME>=<value>, which selects X11 whatever Wayland code the app has
 ```
 
 Every unclear case loses X11, so the policy fails closed. That includes
@@ -296,7 +305,7 @@ CHECK: X11 removed (wayland-preferred): no Wayland window code found, but no X11
 The detection never adds X11. A package that declares X11 and carries an
 X11-only client or forces an X11 backend keeps it, as under Flatpak. To enforce the rule for such
 an app, set `apps.<name>.x11 = "wayland-preferred"` or `"deny"`. Apps
-without Wayland keep X11, and the report marks them `CHECK: X11 app`.
+without Wayland keep X11, and the report marks them `NOTE: X11 app`.
 
 The policy only takes grants away. It never adds `wayland` to an app that
 did not ask for it, and it sets no toolkit-specific variables or
@@ -342,7 +351,7 @@ There are two exceptions:
 - An app that is granted a local X11 display and the network gets only the
   signal scope, because libxcb does not fall back from a refused abstract
   X socket to the path one. The report says
-  `CHECK: X11 + network: abstract-socket scoping off (Landlock scopes signals only)`.
+  `NOTE: X11 + network: abstract-socket scoping off (Landlock scopes signals only; Flatpak scopes neither)`.
 - Two instances of one network app cannot reach each other's abstract
   sockets, because each launch is its own Landlock domain. Path sockets,
   which apps normally use for single-instance handling, work.
@@ -813,7 +822,7 @@ Abbreviations in the Evidence column:
 | `flatpak run <appId>`, `--command` | yes | HAVE | Wrapped `bin/*` scripts, and the `flatpak` shim: `--command` must be in the app's closure, `--file-forwarding` is refused, and the app ID must be the launching portal entry's (arch §6.15). Next to a system Flatpak only with `flatpakShim.enable = true`. | `shim.rs`; arch §6.15; `vm-background` |
 | run options `--cwd`, `--die-with-parent`, `--parent-*`, `--instance-id-fd`, `--app-path`, `--usr-path`, fd binds | yes | MISSING | The environment allowlist acts like a permanent `--clear-env`. Spawn requests have their own `usr-fd`, `app-fd` and instance ID fd ([spawn.md](spawn.md)). | `flatnix-run.rs:38-95`; `FP:app/flatpak-builtins-run.c:160-186` |
 | bus toggles (`--no-a11y-bus`, `--no-documents-portal`, `--log-*-bus`) | per run | PARTIAL | Global options `a11yBus` and `documentPortal`; `FLATNIX_LOG_DBUS`. | `opts:774-788` |
-| `flatpak ps` | instance directories | HAVE | With a real `flatpak` (`vm-sandbox`, `vm-background-flatpak`), and natively in the shim without one (`vm-background`). | `shim.rs` `ps`; `tests/vm/helpers.py` |
+| `flatpak ps` | instance directories | HAVE | With a real `flatpak` (`vm-sandbox`, `vm-background-flatpak`), and natively in the shim without one (`vm-background`). | `inspect.rs` `ps`; `tests/vm/helpers.py` |
 | `flatpak kill` | yes | HAVE | The real `flatpak`, or the shim's own, which checks the sandbox's `/.flatpak-info` first (`vm-background`, `vm-background-flatpak`). | `shim.rs` `kill` |
 | `flatpak enter` | yes | PARTIAL (untested) | `/run/.userns` is bound. | `run/mod.rs:688`; rm2 §4 |
 | `flatpak info`, `list` | yes | PARTIAL | `flatnix info` and `flatnix list`; the shim answers `flatpak info` for flatnix apps, and `flatpak list` when there is no real flatpak. No deploy, so no commit, size or metadata. | `inspect.rs`; `shim_cli.rs`; vm-background |

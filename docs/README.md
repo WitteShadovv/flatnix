@@ -8,18 +8,23 @@ and a quick start are in the [README](../README.md).
 - [README](../README.md): what flatnix is, its status and limits,
   requirements and a quick start. `nix flake init -t github:WitteShadovv/flatnix` gives a
   new NixOS system with flatnix, the portals and one sample app.
-- [`faq.md`](faq.md): short answers about GPUs, Home Manager on other
+- [`first-hour.md`](first-hour.md): one page from installing to undoing:
+  the report, `flatnix doctor`, the three most common fixes (a missing
+  permission, X11, empty settings) and moving app data.
+- [`faq.md`](faq.md): which desktops and apps have been tested ("Will it
+  work for me?"), and short answers about GPUs, Home Manager on other
   distributions, browsers, Flatpak next to flatnix, start-up time and
   trying flatnix on one app.
 - [`migrating.md`](migrating.md): moving from unsandboxed apps, nixpak,
-  nix-bwrapper, firejail or Flatpak.
+  nix-bwrapper, firejail or Flatpak, and undoing flatnix.
 
 ## Configure
 
 - [`configuration.md`](configuration.md): every option, per-app
   overrides and the permission syntax; giving an app access to a folder;
   packages installed through other options; the Spawn portal; Home
-  Manager; the binary cache; moving existing app data; sharing data with
+  Manager; configurations without flakes; the binary cache and when it
+  hits; moving existing app data; sharing data with
   unsandboxed programs; the library without the modules.
 - [`apps.md`](apps.md): the kinds of app that need a decision from you:
   Firefox-based browsers, Chromium and Electron apps, Steam and

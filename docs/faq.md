@@ -3,6 +3,7 @@
 Short answers to the questions people ask before and just after they
 install flatnix, with links to the full explanation.
 
+- [Will it work for me?](#will-it-work-for-me)
 - [How do I start a new system with flatnix?](#how-do-i-start-a-new-system-with-flatnix)
 - [Does my GPU work? What about NVIDIA?](#does-my-gpu-work-what-about-nvidia)
 - [Does it work with Home Manager on another distribution?](#does-it-work-with-home-manager-on-another-distribution)
@@ -13,6 +14,31 @@ install flatnix, with links to the full explanation.
 - [Can I keep `services.flatpak` next to it?](#can-i-keep-servicesflatpak-next-to-it)
 - [What about Chromium and Electron apps?](#what-about-chromium-and-electron-apps)
 - [Can I try it on one app first?](#can-i-try-it-on-one-app-first)
+
+## Will it work for me?
+
+What has been tested, per desktop and per kind of app, and the one setting
+each needs. "VM-tested" means a NixOS VM test in `tests/vm` runs it in CI;
+"untested" means no test and no report yet, not that it fails. The VM
+tests run their apps in a headless sway session with the GTK portal
+backend (`tests/vm/common.nix`), and so does the weekly
+[app matrix](app-matrix-results.md) of Flathub's 100 most installed apps.
+
+| Setup | Status | What you need |
+|---|---|---|
+| sway | VM-tested: every VM test and the app matrix run in it | `xdg.portal` with a backend, as in the [Quick start](../README.md#quick-start) |
+| Hyprland, niri, labwc, river and other compositors besides sway | Untested. They offer the Wayland security context, as sway does ([Firefox-based browsers](apps.md#firefox-based-browsers), "Wayland") | `xdg.portal` with a backend, as for sway |
+| GNOME (Mutter) | Untested | Nothing beyond `security.flatnix.enable`: GNOME sets up the portal. Mutter has no Wayland security context, so apps get the raw Wayland socket and `flatnix doctor` warns ([trade-off 2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)). Keep `wayland.securityContext` at `"auto"` |
+| KDE Plasma (KWin) | Untested. KWin offers the security context | Nothing beyond `security.flatnix.enable`: Plasma sets up the portal |
+| Firefox | VM-tested, headless (`vm-userns`, `vm-compat`) | Nothing. For `programs.firefox.policies`, one `extraBinds` entry ([below](#does-it-work-with-programsfirefox)) |
+| Chromium and Electron apps | VM-tested with a window, without GPU (`vm-zypak`, `vm-electron`) | Nothing, as long as Spawn is available (the default). Electron older than 38 needs its own Wayland flag or `apps.<name>.x11 = "flatpak"` ([Known issues by kind](compatibility.md#known-issues-by-kind)) |
+| Steam, Proton | Partly: `vm-steam-fhs` tests only the offline bootstrap; no login, no games, no Proton | `apps.steam.spawn = "all"` and `apps.steam.x11 = "flatpak"` ([Steam](apps.md#steam)); next to `services.flatpak` also `spawn.interceptFlatpakPortal = true` |
+| Apps that need X11 (Java, Tk, Zoom) | Known issue under the default X11 policy | `apps.<name>.x11 = "flatpak"` ([Apps that need X11](apps.md#apps-that-need-x11)) |
+| NVIDIA | Untested: only Mesa's software renderers are tested ([below](#does-my-gpu-work-what-about-nvidia)) | Nothing known; the device nodes and `/run/opengl-driver` are bound as for any GPU |
+| Ubuntu 23.10 and later (standalone Home Manager) | Untested; AppArmor restricts user namespaces, and no app starts until they are allowed | An AppArmor profile for the store `bwrap` (recommended), or the sysctl ([trade-off 1.4](security-tradeoffs/01-kernel-surface.md#14-host-requirement-unprivileged-user-namespaces)) |
+
+If your setup works or fails, an issue saying so helps the next reader
+([`compatibility.md`](compatibility.md) lists apps by status).
 
 ## How do I start a new system with flatnix?
 

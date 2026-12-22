@@ -2431,7 +2431,7 @@ let
         set -x
         g() { jq -e ".packages[] | select(.package == \"$1\") | .groups[0] | $2" "$3"; }
         g fake-tray-electron-1.0 '.trayNameNotGranted == "org.freedesktop.StatusNotifierItem-2-1"' ${r}/report.json
-        grep -qF "CHECK: its Chromium asks for the tray name org.freedesktop.StatusNotifierItem-<pid>-<n>" ${entries r}
+        grep -qF "NOTE: its Chromium asks for the tray name org.freedesktop.StatusNotifierItem-<pid>-<n>" ${entries r}
         g fake-tray-electron-1.0 '.trayNameNotGranted == null' ${granted}/report.json
         g fake-reserved-id-1.0 '.appId == "org.flatnix.fake-reserved-id" and .refusedOwnIds == [{"id": "org.gtk.ExampleDemo", "reason": "reserved bus-name namespace org.gtk"}]' ${r}/report.json
         grep -qF "CHECK: own ID org.gtk.ExampleDemo refused (reserved bus-name namespace org.gtk)" ${entries r}
@@ -2439,7 +2439,7 @@ let
         g fake-declared-1.0 '.appId == "io.example.Chosen" and .declaredIdsNotOwned == ["io.example.Upstream"]' ${r}/report.json
         grep -qF "CHECK: the package declares the app ID io.example.Upstream but runs as io.example.Chosen" ${entries r}
         g fake-declared-1.0 '.declaredIdsNotOwned == []' ${granted}/report.json
-        (! grep -qF "CHECK: its Chromium asks" ${entries granted})
+        (! grep -qF "NOTE: its Chromium asks" ${entries granted})
         (! grep -qF "CHECK: the package declares" ${entries granted})
         set +x
         touch $out
@@ -2506,7 +2506,8 @@ let
         rOff = fl.report {
           overrides.fake-retroarch.permissions = [ "--disallow=multiarch" ];
         } [ fakeRetro ];
-        multi = "CHECK: the multiarch seccomp filter is on (granted by: flathub:org.libretro.RetroArch;";
+        # granted by Flathub: as under Flatpak, a NOTE
+        multi = "NOTE: the multiarch seccomp filter is on (granted by: flathub:org.libretro.RetroArch;";
       in
       pkgs.runCommand "flatnix-lib-multiarch-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
         cat ${r}/report.txt ${rOff}/report.txt
@@ -2552,7 +2553,7 @@ let
         # without a 32-bit program (as launchers that download theirs)
         rFlathub = fl.report { overrides.fake-static32.appId = flathubMultiarch; } [ fakeStatic32 ];
         flathubMultiarch = "com.adamcake.Bolt";
-        check32 = "CHECK: lib/fake-dyn32/helper32 is a 32-bit program; without multiarch seccomp kills it (Bad system call); add --allow=multiarch if it must run (apps.<name>.permissions = [ \"--allow=multiarch\" ]), which also turns off socket-family filtering and allows modify_ldt (docs/security-tradeoffs.md 1.3)";
+        check32 = "CHECK: lib/fake-dyn32/helper32 is a 32-bit program; without multiarch seccomp kills it (Bad system call); add --allow=multiarch if it must run (apps.fake-dyn32.permissions = [ \"--allow=multiarch\" ]), which also turns off socket-family filtering and allows modify_ldt (docs/security-tradeoffs.md 1.3)";
       in
       pkgs.runCommand "flatnix-lib-compat32-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
         cat ${r}/report.txt ${rAllow}/report.txt ${rCond}/report.txt ${rFlathub}/report.txt
@@ -3763,9 +3764,9 @@ let
       in
       pkgs.runCommand "flatnix-lib-x11-detect-report" { } ''
         cat ${r}/report.txt
-        grep "io.example.X11Client" ${entries r} | grep -qF 'CHECK: X11 kept: bin/fake-x11client uses X11 (imports XOpenDisplay) and has no Wayland client code'
-        grep "io.example.X11Forced" ${entries r} | grep -qF 'CHECK: X11 kept: bin/fake-x11forced sets SDL_VIDEODRIVER=x11, which selects X11 whatever Wayland code the app has'
-        grep "io.example.X11Linked" ${entries r} | grep -qF 'CHECK: X11 removed (wayland-preferred): no Wayland window code found, but no X11-only evidence either; if the app shows no window, set apps.<name>.x11 = "flatpak"'
+        grep "io.example.X11Client" ${entries r} | grep -qF 'NOTE: X11 kept: bin/fake-x11client uses X11 (imports XOpenDisplay) and has no Wayland client code'
+        grep "io.example.X11Forced" ${entries r} | grep -qF 'NOTE: X11 kept: bin/fake-x11forced sets SDL_VIDEODRIVER=x11, which selects X11 whatever Wayland code the app has'
+        grep "io.example.X11Linked" ${entries r} | grep -qF 'CHECK: X11 removed (wayland-preferred): no Wayland window code found, but no X11-only evidence either; if the app shows no window, set apps.fake-x11linked.x11 = "flatpak"'
         grep "org.flatnix.fake-xdgwin" ${entries r} | grep -qF 'CHECK: x11 -> fallback-x11 (wayland-preferred): the app declared X11 next to Wayland and gets no X11 while Wayland is available (Wayland client support: fake-xdgwin-1.0/lib/libfake-xdgwin.so)'
         if grep "org.flatnix.fake-xdgwin" ${entries r} | grep -qF "X11 kept"; then exit 1; fi
         if grep "io.example.X11Linked" ${entries r} | grep -qF "X11 kept"; then exit 1; fi
@@ -3963,7 +3964,7 @@ let
         cat ${rWithheld}/report.txt
         jq -e '.packages[0].groups[0].userNamespacesWithheld == ["xdg-run/pipewire-0"]' ${rWithheld}/report.json
         jq -e '.packages[0].groups[0].userNamespacesIdentity == ["pulseaudio", "wayland"]' ${rWithheld}/report.json
-        grep -qF "NOTE: direct PipeWire socket withheld because of allowUserNamespaces (xdg-run/pipewire-0); re-grant in apps.<name>.permissions" ${entries rWithheld}
+        grep -qF "NOTE: direct PipeWire socket withheld because of allowUserNamespaces (xdg-run/pipewire-0); re-grant in apps.fake-gecko.permissions" ${entries rWithheld}
         grep -qF "reached through: pulseaudio wayland (only without the security context) (docs/apps.md" ${entries rWithheld}
         cat ${rRegrant}/report.txt
         jq -e '.packages[0].groups[0].userNamespacesWithheld == null' ${rRegrant}/report.json
@@ -5675,7 +5676,7 @@ let
       in
       pkgs.runCommand "flatnix-lib-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
         cat ${r}/report.txt
-        grep -q "CHECK: possible Flathub match com.visualstudio.code" ${entries r}
+        grep -q "NOTE: possible Flathub match com.visualstudio.code" ${entries r}
         grep -q "CHECK: Chromium's own sandbox is DISABLED (ELECTRON_DISABLE_SANDBOX=1)" ${entries r}
         # a file named chrome-sandbox is no engine (docs/spawn.md 6.5)
         jq -e '.packages[5].chromiumSandbox == ["lib/hostcode/chrome-sandbox"] and .packages[5].groups[0].innerSandbox == null and .packages[5].groups[0].chromiumKind == null' ${r}/report.json
@@ -5683,7 +5684,7 @@ let
         jq -e '.packages[10].groups[0].gecko == true and .packages[10].groups[0].chromiumKind == null' ${r}/report.json
         grep -q "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix" ${entries r}
         # no user namespaces without the opt-in, and no CHECK for them
-        grep -q "namespaces are unavailable (as on Flathub) unless apps.<name>.allowUserNamespaces is set" ${entries r}
+        grep -q "namespaces are unavailable (as on Flathub) unless apps.fake-gecko.allowUserNamespaces is set" ${entries r}
         (! grep -q "CHECK: user namespaces allowed" ${entries r})
         jq -e '[.packages[].groups[] | select(.userNamespaces != null)] == []' ${r}/report.json
         cat ${rUserns}/report.txt
@@ -5713,9 +5714,10 @@ let
         jq -e '.packages[2].reason == "builtin-exclude" and .packages[3].reason == "excluded"' ${r}/report.json
         jq -e '.packages[4].groups[0].appId == "org.flatnix.swayimg"' ${r}/report.json
         grep -q "org.flatnix.swayimg .* CHECK: unknown app sandboxed with the strict profile" ${entries r}
-        # Flathub org.gnome.TextEditor has filesystems=host: a CHECK, not
-        # the plain broad-grant NOTE (security-tradeoffs.md 6.2); still in
-        # the broad-grant listing
+        # Flathub org.gnome.TextEditor has filesystems=host: the "not
+        # meaningfully sandboxed" NOTE (as under Flatpak), not the plain
+        # broad-grant NOTE (security-tradeoffs.md 6.2); still in the
+        # broad-grant listing
         grep -q "org.gnome.TextEditor .*CHECK: not meaningfully sandboxed: host reaches the raw session bus and the compositor, PipeWire and PulseAudio sockets in your runtime directory, even read-only" ${entries r}
         (! grep -q "NOTE: broad Flathub filesystem grant: host" ${entries r})
         grep -q "^=== Broad filesystem grants kept from Flathub ===$" ${entries r}
