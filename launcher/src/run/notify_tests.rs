@@ -361,3 +361,27 @@ fn recorded_log_excerpt() {
                B45: <- :1.2 return from C5\n";
     assert_eq!(blocks(log), vec![talk("org.flatnix.HostSecret")]);
 }
+
+/// File managers and terminals whose D-Bus API runs programs, and
+/// KDBusService instance names, are never offered as a permission line.
+#[test]
+fn file_manager_and_terminal_names_get_no_line() {
+    let a = PortalAccess::default();
+    for n in [
+        "org.gnome.Nautilus",
+        "org.Nemo",
+        "org.xfce.FileManager",
+        "org.xfce.Thunar",
+        "org.gnome.Terminal",
+        "org.kde.konsole",
+        "org.kde.konsole-4242",
+        "org.kde.yakuake",
+        "org.gnome.Ptyxis",
+        "org.gnome.Console",
+    ] {
+        assert!(is_escape_name(n), "{}", n);
+        assert_eq!(no_line(&talk(n), a), Some(NoLine::HostEscape), "{}", n);
+    }
+    assert!(!is_escape_name("org.kde.konsole-x"));
+    assert!(!is_escape_name("org.freedesktop.FileManager1"));
+}
