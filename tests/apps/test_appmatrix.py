@@ -313,26 +313,31 @@ class SignatureTest(unittest.TestCase):
         self.assertIn('"the app {} {:.1} s after the start"', src)
         self.assertIn('"launcher log of this start: {}"', src)
 
-    # the notice flatnix-run prints when a launch creates ~/.var/app/<id>
-    # (launcher/src/run/notice.rs, first_start_line); every app the matrix
-    # tests starts with an empty ~/.var/app. It goes out through
-    # crate::warn, which adds "warning: " (launcher/src/lib.rs)
+    # notice::first_start_line, as flatnix-run's warn() prints it
     FIRST_START = (
         "flatnix-run[org.example.App]: warning: first start of org.example.App in the "
-        "sandbox: "
-        "its settings and data live in ~/.var/app/org.example.App and start empty; "
-        "`flatnix-migrate org.example.App` copies your existing settings there "
+        "sandbox: its settings and data live in ~/.var/app/org.example.App and start "
+        "empty; `flatnix-migrate org.example.App` copies your existing settings there "
         "(docs/migrating.md)\n"
     )
 
     def test_first_start_notice_is_not_a_warning(self):
+        # every matrix start is a first start (a fresh home): the notice is
+        # flatnix's own, not the app's, and must not make a PASS a WARN
         self.assertEqual(diag.scan_log(self.FIRST_START, self.sigs()), [])
-        self.assertEqual(
-            diag.stderr_reason(self.FIRST_START + self.APP_ERROR + self.HINT),
-            diag.stderr_reason(self.APP_ERROR + self.HINT),
-        )
+
+    def test_first_start_notice_keeps_other_launcher_lines(self):
+        line = "flatnix-run[org.example.App]: cannot set up the sandbox: no such profile"
+        w = diag.scan_log(self.FIRST_START + line + "\n", self.sigs())
+        self.assertEqual([(x["signature"], x["sample"]) for x in w], [("flatnix-run", line)])
+
+    def test_first_start_notice_is_not_a_fail_reason(self):
+        r = diag.stderr_reason(self.APP_ERROR + self.FIRST_START)
+        self.assertTrue(r.endswith("ModuleNotFoundError: No module named 'gi'"), r)
+        self.assertNotIn("first start", r)
 
     def test_first_start_notice_follows_the_launcher(self):
+        # diag._FAILED_START matches the wording of notice::first_start_line
         path = os.path.join(HERE, "..", "..", "launcher", "src", "run", "notice.rs")
         with open(path, encoding="utf-8") as f:
             src = f.read()
