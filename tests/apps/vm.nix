@@ -85,6 +85,12 @@ let
       status = "pass";
       shell = "xdg_shell";
     };
+    # writes more than a test VM's default disk holds; the next fixtures
+    # must not inherit its data
+    bigdata.expect = {
+      status = "pass";
+      shell = "xdg_shell";
+    };
     x11 = {
       flathub = x11;
       expect = {

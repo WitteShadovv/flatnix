@@ -21,7 +21,7 @@ import traceback
 from typing import Any
 
 from appmatrix import common as C
-from appmatrix import diag, prepare, sandbox
+from appmatrix import diag, disk, prepare, sandbox
 from appmatrix import result as R
 
 AM = "/tmp/am"
@@ -34,6 +34,8 @@ CANARIES = (".ssh/id_canary", "Documents/canary.txt", "canary-top")
 SEP = "@@APP-MATRIX@@"
 # a fresh boot after this many apps, whatever their teardown looked like
 REBOOT_EVERY = 20
+# alice's home as the session left it at boot (disk.home_snapshot_cmd)
+HOME_LIST = "/run/am-home.list"
 
 
 def gx(cmd: str, timeout: int = 120) -> tuple[int, str]:
@@ -287,18 +289,41 @@ def health() -> list[str]:
     return bad
 
 
-def clean(app: dict[str, Any]) -> None:
-    data = " ".join(
-        f"{HOME}/.var/app/{shlex.quote(i)}"
-        for i in sorted({app["appId"], app.get("sandboxAppId") or app["appId"]})
+def clean() -> None:
+    """Between apps, and between an app's run and its control run: alice's
+    home back to what the session had at boot (the app's data, caches and
+    configuration, a control run's files, the canaries), her files in /tmp
+    and /var/tmp, the fetched logs and screenshots, and core dumps."""
+    ax("systemctl --user reset-failed; true", 30)
+    gx(
+        f"{disk.home_reset_cmd(HOME, HOME_LIST)}; "
+        f"find /tmp /var/tmp -mindepth 1 -maxdepth 1 -user {UID} ! -name '.*' "
+        "-exec rm -rf {} + 2>/dev/null; "
+        f"find {AM} -mindepth 1 -maxdepth 1 -exec rm -rf {{}} + ; "
+        "rm -rf /var/lib/systemd/coredump/*; true",
+        120,
     )
-    ax(
-        f"systemctl --user reset-failed; rm -rf {data} "
-        f"{HOME}/.ssh/id_canary {HOME}/Documents/canary.txt {HOME}/canary-top; "
-        "find /tmp -mindepth 1 -maxdepth 1 -user $(id -u) ! -name '.*' "
-        "-exec rm -rf {} + 2>/dev/null; true",
-        60,
-    )
+
+
+def disk_full(res: dict[str, Any], texts: dict[str, str]) -> None:
+    """ERROR `guest-disk-full` when the guest's disk is short of space after
+    a run, before the teardown frees it (disk.MIN_FREE_MIB)."""
+    _st, out = gx(disk.df_command([HOME, "/tmp", "/var"]), 30)
+    low = disk.short_of_space(disk.parse_df(out))
+    if low:
+        said = (
+            " (the app's output says: No space left on device)"
+            if any(disk.mentions_enospc(t) for t in texts.values())
+            else ""
+        )
+        R.error(res, f"{R.DISK_FULL_ERROR}: {', '.join(low)}{said}")
+
+
+def fresh_disk() -> None:
+    """Delete the guest's disk image: the next start creates a new, empty
+    one. A reboot after a failure must not inherit a full disk."""
+    for image in machine.state_dir.glob("*.qcow2"):
+        image.unlink()
 
 
 def boot(memory_mib: int | None = None) -> None:
@@ -308,9 +333,11 @@ def boot(memory_mib: int | None = None) -> None:
         os.environ["QEMU_OPTS"] = f"-m {memory_mib}"
     else:
         os.environ.pop("QEMU_OPTS", None)
+    fresh_disk()
     machine.start()
     start_session(control=False)
     sh(f"mkdir -p {AM} && chmod 1777 {AM}")
+    sh(disk.home_snapshot_cmd(HOME, HOME_LIST))
 
 
 def reboot(memory_mib: int | None = None) -> None:
@@ -389,7 +416,7 @@ def control_run(app: dict[str, Any], n: int, rel: str, out: str, res: dict[str, 
     app's own command, without flatnix (result.control_cause)."""
     if not app.get("control"):
         return "unknown"
-    clean(app)
+    clean()
     run = Run(f"{n}-control", app["control"], f"{AM}/{n}-control", {})
     passed = False
     try:
@@ -400,8 +427,9 @@ def control_run(app: dict[str, Any], n: int, rel: str, out: str, res: dict[str, 
             passed = ok and not run.screenshot(rel, out, "-control").get("blank", True)
     finally:
         run.stop()
-        run.logs(rel, out, "control-")
-        clean(app)
+        texts = run.logs(rel, out, "control-")
+        disk_full(res, texts)
+        clean()
     cause = R.control_cause(passed, run.exit_status if run.window is None else None)
     if cause == "unknown":
         res["reasons"].append(
@@ -417,7 +445,7 @@ def run_app(app: dict[str, Any], n: int, out: str, rel: str) -> dict[str, Any]:
     t_start = time.monotonic()
     os.makedirs(os.path.join(out, rel), exist_ok=True)
     pre = rel.split("/", 1)[1] + "/" if "/" in rel else ""
-    clean(app)
+    clean()
     alice(
         f"mkdir -p -m 0700 {HOME}/.ssh {HOME}/Documents && echo CANARY > {HOME}/.ssh/id_canary "
         f"&& echo CANARY > {HOME}/Documents/canary.txt && echo CANARY > {HOME}/canary-top"
@@ -487,18 +515,19 @@ def run_app(app: dict[str, Any], n: int, out: str, rel: str) -> dict[str, Any]:
         texts = run.logs(rel, out)
         res["logs"] = {k.split(".")[0]: f"{pre}{k}" for k in texts}
         diagnostics(res, texts, run.since)
+        disk_full(res, texts)
         if res["category"] in ("launch", "window"):
             ctx = [w["sample"] for w in res["warnings"] if w.get("context")]
             last = tail(os.path.join(out, rel, "stderr.log"), 15)
             if ctx or last:
                 res["reasons"].append(("; ".join(ctx) or last)[-600:])
-    if res["category"] in C.CONTROL_CATEGORIES:
+    if res["status"] != "error" and res["category"] in C.CONTROL_CATEGORIES:
         try:
             res["cause"] = control_run(app, n, rel, out, res)
         except Exception as e:
             res["cause"] = "unknown"
             res["reasons"].append(f"control run failed: {e}")
-    clean(app)
+    clean()
     res["times"]["guestS"] = round(time.monotonic() - t_start, 1)
     return R.finalize(res)
 
@@ -528,14 +557,18 @@ def run_job(
                 reboot(memory or None)
             r = run_app(app, i if attempt == 1 else 100 + i, out, rel)
             bad = health()
-            if bad:
+            if r["status"] == "error":
+                # a full disk: the next app starts on a new one
+                machine.log(f"app matrix: {key}: {r['reasons'][-1]}; rebooting")
+                reboot(memory or None)
+            elif bad:
                 machine.log(f"app matrix: unclean after {key}: {bad}; rebooting")
                 R.warn(r, "unclean-teardown", sample="; ".join(bad))
                 R.finalize(r)
                 reboot(memory or None)
         except Exception as e:
             machine.log(f"app matrix: {key}: {traceback.format_exc()}")
-            r = R.error(copy(app["result"]), f"harness: {e.__class__.__name__}: {e}"[:500])
+            r = R.error(copy(app["result"]), disk.harness_error(e))
             try:
                 reboot(memory or None)
             except Exception:
@@ -591,6 +624,14 @@ def selftest(fixtures: list[dict[str, Any]]) -> None:
             R.merge_retry(first[k], second[k]) if k in second else first[k]
         )
     failures = []
+    with subtest("every boot starts on a new, empty disk"):
+        boot()
+        sh("echo old > /var/lib/am-old-boot")
+        reboot()
+        st, _ = gx("test -e /var/lib/am-old-boot", 30)
+        machine.crash()
+        if st == 0:
+            failures.append("a reboot kept the previous boot's disk")
     for fx in fixtures:
         r = got[fx["name"]]
         exp = fx["expect"]

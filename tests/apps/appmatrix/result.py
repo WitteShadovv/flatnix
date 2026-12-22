@@ -96,6 +96,9 @@ def control_cause(passed: bool, exit_status: str | None) -> str:
 
 # an ERROR that says so is not retried: the shard ran out of time
 BUDGET_ERROR = "shard-time-budget"
+# an ERROR that says so came from a full disk in the guest (appmatrix.disk);
+# it is retried, in a fresh boot on a new disk
+DISK_FULL_ERROR = "guest-disk-full"
 
 
 def wants_retry(res: dict[str, Any]) -> bool:
