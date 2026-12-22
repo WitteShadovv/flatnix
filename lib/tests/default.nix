@@ -5006,10 +5006,16 @@ let
     component-unsandboxed = check "component-unsandboxed" (wcu fakePanel) fakePanel {
       decision = "passthrough";
     };
-    # `exclude` exempts one component (it then runs unsandboxed).
-    component-excluded = check "component-excluded" (fl.mkWrapFn {
-      exclude = [ "fake-panel" ];
-    } fakePanel) fakePanel { decision = "passthrough"; };
+    # `exclude` exempts one component (it then runs unsandboxed): the
+    # package is left as it is, unwrapped.
+    component-excluded =
+      let
+        ex = fl.mkWrapFn { exclude = [ "fake-panel" ]; } fakePanel;
+      in
+      pkgs.runCommand "flatnix-lib-check-component-excluded" { } ''
+        test "$(readlink -f ${ex})" = "$(readlink -f ${fakePanel})"
+        touch $out
+      '';
     # A launcher entry that starts the panel with its own arguments: not
     # the panel's own command, so sandboxed as the launcher's own app.
     component-entry = check "component-entry" (w fakePanelEntry) fakePanelEntry {
