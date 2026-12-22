@@ -520,3 +520,80 @@ the fields of each entry.
   `/dev/snd` through `devices=all`, the original PulseAudio server, and
   session managers other than WirePlumber; what WirePlumber grants is read
   from its source and checked only through the mute.
+
+## 6.8 Sound, print and agent sockets: only checked sockets are bound
+
+- **What.** For `sockets=pulseaudio` and `sockets=cups`, Flatpak binds
+  the socket that the user's client configuration names
+  (`default-server` in `~/.config/pulse/client.conf`, the files it
+  `.include`s, the legacy `~/.pulse` runtime link; `ServerName` in
+  `~/.cups/client.conf`), with only a check that the path exists. These
+  files are in your home directory, so an app allowed to write there can
+  choose which socket the next app with the same grant receives, for
+  example the unfiltered session bus. flatnix binds such a socket only
+  if, at launch:
+  - its real path is directly in a socket directory of that service:
+    `$XDG_RUNTIME_DIR/pulse` or `/run/pulse` for sound, `/run/cups` for
+    printing;
+  - it is a Unix socket owned by you or root (in `/run/pulse`,
+    `/run/cups` and `/run/pcscd`, by any owner: only root creates those
+    directories);
+  - it is opened without following a symlink in any component and bound
+    by file descriptor (`--ro-bind-fd`), so a file swapped in after the
+    check cannot be mounted instead.
+
+  A socket that fails a check is not bound: the launcher warns and falls
+  back to the default socket (`$XDG_RUNTIME_DIR/pulse/native`,
+  `/run/pulse/native`, `/run/cups/cups.sock`), or binds nothing. It never
+  binds the named path. `.include` is followed at most four levels deep,
+  only to absolute paths of regular files owned by you or root, and never
+  into `~/.var` or the apps' runtime directories; a client configuration
+  that is not such a file (a FIFO, a file of another user, more than
+  64 KiB) is ignored. The variables of your session (`PULSE_SERVER`,
+  `PULSE_RUNTIME_PATH`, `CUPS_SERVER`, `SSH_AUTH_SOCK`,
+  `PCSCLITE_CSOCK_NAME`) may still name a socket anywhere: an app cannot
+  set them. Their sockets get the type, owner and no-symlink checks and
+  the bind by descriptor too.
+
+  The Flathub filter treats the configuration directories as host-escape
+  locations: writable Flathub grants of `xdg-config/pulse` (or
+  `~/.config/pulse`), `~/.pulse` and `~/.cups` are dropped
+  ([4.3](04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)).
+  No Flathub app in the snapshot asks for them.
+- **Why.** A socket that one app can redirect for another is a way out
+  of the sandbox that Flatpak's threat model leaves to the file
+  permissions of the home directory. flatnix's apps often get home or
+  configuration grants (their Flathub entries, your
+  `apps.<name>.permissions`), so the launcher does not trust what those
+  files name.
+- **Risk.** A setup that names a sound or print socket outside those
+  directories in a client configuration (a custom system-wide
+  `/etc/pulse/client.conf`, a CUPS socket in your home) loses that
+  socket in the sandbox, with a warning at each launch. A remote server
+  (`tcp:` in `default-server`) is passed on as before, for apps with the
+  network: an app that can write the file can send other apps' sound to
+  a server of its choosing. The `gpg-agent` socket is the path that
+  `gpgconf` reports; it is bound by path, as under Flatpak (its location
+  comes from your user ID and GnuPG home, not from a file an app can
+  write unless it has `~/.gnupg`, which is itself a host-escape
+  location).
+- **Default.** On; there is no option.
+- **Who is affected.** Apps with `sockets=pulseaudio` or `sockets=cups`
+  on a host whose client configuration names a socket outside the
+  directories above. The launcher's warning names the socket and why it
+  was refused.
+- **How to decide.** Nothing to decide for the usual setups. For a
+  socket elsewhere, ask whether every app that can write your client
+  configuration should choose the socket for the others.
+- **Recommended.** Keep sound and print sockets in their standard
+  directories. To use a socket elsewhere, name it in the session's
+  environment (`PULSE_SERVER=unix:/path`, `CUPS_SERVER=/path`), which no
+  app can change, rather than in a client configuration.
+- **Evidence.** `launcher/src/run/sockets.rs` and its unit tests
+  (`pulse_config_cannot_name_another_socket`,
+  `pulse_legacy_runtime_link_is_checked`, `pulse_include_is_bounded`,
+  `config_fifo_does_not_block`, `cups_config_cannot_name_another_socket`,
+  `open_host_socket_checks`); `vm-sockets` (a `client.conf` naming the
+  session bus still reaches the sound server) and `vm-host-services`
+  (the same for `~/.cups/client.conf`); the Flathub filter in
+  `lib/tests/test_mkprofile.py`.

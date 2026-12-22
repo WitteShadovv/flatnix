@@ -557,6 +557,12 @@ class DbLayer(unittest.TestCase):
             "xdg-config/MangoHud",
             "xdg-config/pipewire",
             "~/bin",
+            # client configurations that name the sound and print sockets
+            "xdg-config/pulse",
+            "~/.config/pulse/client.conf",
+            "~/.pulse",
+            "~/.cups",
+            "~/.cups/client.conf",
         ):
             for mode in (C.MODE_RW, C.MODE_CREATE):
                 self.assertIsNotNone(C.escape_filesystem_reason(fs, mode), (fs, mode))
@@ -675,6 +681,7 @@ class DbLayer(unittest.TestCase):
         "xdg-config/MangoHud",
         "xdg-config/pipewire",
         "xdg-config/wireplumber",
+        "xdg-config/pulse",
         "xdg-config/chromium",
         "xdg-config/google-chrome",
         "xdg-config/BraveSoftware",
@@ -699,6 +706,8 @@ class DbLayer(unittest.TestCase):
         "~/.kshrc",
         "~/.zshrc",
         "~/bin",
+        "~/.pulse",
+        "~/.cups",
     )
     STEAM_ROOTS = ("xdg-data/Steam", "~/.steam", "~/.steam/steam", "~/.steam/root")
 

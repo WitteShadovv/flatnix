@@ -20,22 +20,78 @@ pub struct HostDirs<'a> {
     pub uid: u32,
 }
 
-fn read_lines(path: &str) -> Option<Vec<String>> {
-    util::read_to_string(path).map(|s| s.lines().map(|l| l.to_string()).collect())
-}
+/// Largest client configuration file read (`client.conf` and its includes).
+const MAX_CONFIG_SIZE: u64 = 64 * 1024;
 
-/// `flatpak_run_get_pulseaudio_server_user_config`.
-fn pulse_server_from_config(path: &str, depth: u32) -> Option<String> {
-    if depth > 10 {
+/// Deepest `.include` chain followed in a PulseAudio client configuration.
+const MAX_INCLUDE_DEPTH: u32 = 4;
+
+/// System socket directories (below root-owned `/run`): a socket in one of
+/// them may belong to a system service account (`pulse` for a system-wide
+/// PulseAudio), not only to the user or root.
+const SYSTEM_SOCKET_DIRS: &[&str] = &["/run/pulse", "/run/cups", "/run/pcscd"];
+
+/// The `client.conf` file `path` as text: a regular file (opened without
+/// blocking, so a FIFO cannot hang the launch) owned by the user or root,
+/// at most [`MAX_CONFIG_SIZE`] bytes. Symlinks are followed: the files are
+/// often links into the Nix store (root-owned).
+fn read_config(path: &str, uid: u32) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOCTTY)
+        .open(path)
+        .ok()?;
+    let m = f.metadata().ok()?;
+    if !m.is_file() || (m.uid() != uid && m.uid() != 0) || m.len() > MAX_CONFIG_SIZE {
+        crate::warn(&format!(
+            "ignoring {}: not a regular file of at most {} bytes owned by the user or root",
+            path, MAX_CONFIG_SIZE
+        ));
         return None;
     }
-    for line in read_lines(path)? {
+    let mut s = String::new();
+    f.by_ref().take(MAX_CONFIG_SIZE).read_to_string(&mut s).ok()?;
+    Some(s)
+}
+
+/// Directories an `.include` of a PulseAudio client configuration is not
+/// followed into: the apps' own writable data (`~/.var/app`, the per-app
+/// runtime directories).
+fn include_denied(real: &str, h: &HostDirs) -> bool {
+    [
+        format!("{}/.var", h.home),
+        format!("{}/app", h.runtime_dir),
+        format!("{}/.flatpak", h.runtime_dir),
+    ]
+    .iter()
+    .any(|d| util::has_path_prefix(real, d))
+}
+
+/// `flatpak_run_get_pulseaudio_server_user_config`, bounded: at most
+/// [`MAX_INCLUDE_DEPTH`] levels of `.include`, each an absolute path to a
+/// regular file owned by the user or root and outside the apps' data
+/// directories (`include_denied`). Flatpak follows any path ten levels
+/// deep.
+fn pulse_server_from_config(path: &str, depth: u32, h: &HostDirs) -> Option<String> {
+    if depth > MAX_INCLUDE_DEPTH {
+        crate::warn(&format!("{}: .include nested too deeply; ignored", path));
+        return None;
+    }
+    for line in read_config(path, h.uid)?.lines() {
         let line = line.trim_start();
         if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
             continue;
         }
         if let Some(inc) = line.strip_prefix(".include ") {
-            if let Some(f) = pulse_server_from_config(inc.trim(), depth + 1) {
+            let inc = inc.trim();
+            let ok = inc.starts_with('/') && util::realpath(inc).is_some_and(|r| !include_denied(&r, h));
+            if !ok {
+                crate::warn(&format!("{}: not following .include {}", path, inc));
+                continue;
+            }
+            if let Some(f) = pulse_server_from_config(inc, depth + 1, h) {
                 return Some(f);
             }
         } else if line.starts_with('[') {
@@ -52,15 +108,29 @@ fn pulse_server_from_config(path: &str, depth: u32) -> Option<String> {
     None
 }
 
-fn pulse_server(h: &HostDirs) -> Option<String> {
+/// Where a socket path came from: the launcher's environment (the user's
+/// session; any location) or a file an app may be able to write (a
+/// client configuration, the legacy `~/.pulse` runtime link; only the
+/// documented socket directories).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Origin {
+    Env,
+    Config,
+}
+
+/// The PulseAudio server setting and its origin: `PULSE_SERVER`, else the
+/// client configuration (`PULSE_CLIENTCONFIG`, the user's, the system's).
+fn pulse_server(h: &HostDirs) -> Option<(String, Origin)> {
     if let Ok(s) = std::env::var("PULSE_SERVER") {
-        return Some(s);
+        return Some((s, Origin::Env));
     }
-    if let Ok(c) = std::env::var("PULSE_CLIENTCONFIG") {
-        return pulse_server_from_config(&c, 0);
-    }
-    pulse_server_from_config(&format!("{}/pulse/client.conf", h.config_home), 0)
-        .or_else(|| pulse_server_from_config("/etc/pulse/client.conf", 0))
+    let conf = if let Ok(c) = std::env::var("PULSE_CLIENTCONFIG") {
+        pulse_server_from_config(&c, 0, h)
+    } else {
+        pulse_server_from_config(&format!("{}/pulse/client.conf", h.config_home), 0, h)
+            .or_else(|| pulse_server_from_config("/etc/pulse/client.conf", 0, h))
+    };
+    conf.map(|s| (s, Origin::Config))
 }
 
 /// `flatpak_run_parse_pulse_server`: (socket, remote).
@@ -98,46 +168,157 @@ fn pulse_machine_id() -> String {
     super::x11::nodename()
 }
 
-fn pulse_runtime_dir(h: &HostDirs) -> Option<String> {
+/// PulseAudio's runtime directory and its origin: `PULSE_RUNTIME_PATH`,
+/// `$XDG_RUNTIME_DIR/pulse`, else the legacy `<machine-id>-runtime` link
+/// in `~/.pulse` or `~/.config/pulse` (in the home directory: Config).
+fn pulse_runtime_dir(h: &HostDirs) -> Option<(String, Origin)> {
     if let Ok(v) = std::env::var("PULSE_RUNTIME_PATH") {
-        return util::realpath(&v);
+        return util::realpath(&v).map(|d| (d, Origin::Env));
     }
     let d = format!("{}/pulse", h.runtime_dir);
     if util::is_dir(&d) {
-        return util::realpath(&d);
+        return util::realpath(&d).map(|d| (d, Origin::Env));
     }
     let home = [format!("{}/.pulse", h.home), format!("{}/pulse", h.config_home)]
         .into_iter()
         .find(|p| util::is_dir(p))?;
     let d = format!("{}/{}-runtime", home, pulse_machine_id());
     if util::is_dir(&d) {
-        util::realpath(&d)
+        util::realpath(&d).map(|d| (d, Origin::Config))
     } else {
         None
     }
 }
 
-/// `flatpak_run_add_pulseaudio_args`.
-pub fn add_pulseaudio_args(bw: &mut Bwrap, shares: u32, h: &HostDirs) {
-    let server = pulse_server(h);
-    let runtime = pulse_runtime_dir(h);
-    let mut remote = false;
-    let mut socket = None;
-    if let Some(s) = &server {
-        let (sock, r) = parse_pulse_server(s);
-        socket = sock;
-        remote = r;
-    }
-    if socket.is_none() && !remote {
-        if let Some(rt) = &runtime {
-            let p = format!("{}/native", rt);
-            if util::exists(&p) {
-                socket = Some(p);
+/// Canonical forms of `dirs` that exist.
+fn canonical_dirs(dirs: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for d in dirs {
+        if let Some(r) = util::realpath(d) {
+            if !out.contains(&r) {
+                out.push(r);
             }
         }
     }
+    out
+}
+
+/// The directories a PulseAudio socket named by a configuration may be
+/// in: `$XDG_RUNTIME_DIR/pulse` and the system-wide `/run/pulse`.
+fn pulse_socket_dirs(h: &HostDirs) -> Vec<String> {
+    canonical_dirs(&[
+        format!("{}/pulse", h.runtime_dir),
+        "/run/pulse".into(),
+        "/var/run/pulse".into(),
+    ])
+}
+
+/// The directories a CUPS socket named by a configuration may be in.
+fn cups_socket_dirs() -> Vec<String> {
+    canonical_dirs(&["/run/cups".into(), "/var/run/cups".into()])
+}
+
+/// A host socket checked for binding: its real path and an `O_PATH` fd of
+/// that very socket.
+pub struct HostSocket {
+    pub real: String,
+    fd: std::os::fd::OwnedFd,
+}
+
+/// Why a socket path was refused; `Missing` is the ordinary "no server".
+#[derive(Debug, PartialEq)]
+enum Refused {
+    Missing,
+    Bad(String),
+}
+
+/// Check the socket at `path` for a bind: its real path must be directly
+/// in one of `dirs` (when given: a path from a configuration file), it is
+/// opened without following any symlink (`O_PATH|O_NOFOLLOW` component by
+/// component, so a swap after the check fails instead of mounting another
+/// file), and the file opened must be a unix socket owned by the user or
+/// root (any owner in a [`SYSTEM_SOCKET_DIRS`] directory). The fd is bound
+/// with `--ro-bind-fd`, so bwrap mounts the checked socket.
+fn open_host_socket(path: &str, dirs: Option<&[String]>, uid: u32) -> Result<HostSocket, Refused> {
+    use std::os::fd::AsRawFd;
+    let real = util::realpath(path).ok_or(Refused::Missing)?;
+    let parent = util::dirname(&real);
+    if let Some(dirs) = dirs {
+        if !dirs.contains(&parent) {
+            return Err(Refused::Bad(format!(
+                "{} is outside the socket directories {}",
+                real,
+                dirs.join(", ")
+            )));
+        }
+    }
+    let fd = util::open_no_symlinks(&real, libc::O_PATH).map_err(|e| Refused::Bad(format!("{}: {}", real, e)))?;
+    let st = util::fstat(fd.as_raw_fd()).ok_or_else(|| Refused::Bad(format!("{}: fstat failed", real)))?;
+    if !util::is_type(&st, libc::S_IFSOCK) {
+        return Err(Refused::Bad(format!("{} is not a unix socket", real)));
+    }
+    let system = SYSTEM_SOCKET_DIRS.iter().any(|d| *d == parent);
+    if st.st_uid != uid && st.st_uid != 0 && !system {
+        return Err(Refused::Bad(format!(
+            "{} belongs to uid {}, neither the user nor root",
+            real, st.st_uid
+        )));
+    }
+    Ok(HostSocket { real, fd })
+}
+
+/// `open_host_socket`, with a warning for a refused socket that exists.
+fn checked_socket(what: &str, path: &str, dirs: Option<&[String]>, uid: u32) -> Option<HostSocket> {
+    match open_host_socket(path, dirs, uid) {
+        Ok(s) => Some(s),
+        Err(Refused::Missing) => {
+            crate::debug(&format!("{} socket {} does not exist", what, path));
+            None
+        }
+        Err(Refused::Bad(why)) => {
+            crate::warn(&format!("not binding the {} socket {}: {}", what, path, why));
+            None
+        }
+    }
+}
+
+/// `--ro-bind-fd` of a checked socket at `dest`; the dry-run placeholder
+/// names its real path (`{fd:socket:<path>}`).
+fn bind_host_socket(bw: &mut Bwrap, s: HostSocket, dest: &str) {
+    bw.add_fd_arg(
+        "--ro-bind-fd",
+        &format!("socket:{}", s.real),
+        super::bwrap::FdSource::Owned(s.fd),
+        Some(dest),
+    );
+}
+
+/// `flatpak_run_add_pulseaudio_args`. Unlike Flatpak, a socket named by a
+/// configuration file (which an app granted the file may have written) is
+/// bound only if it is the user's (or root's) socket in
+/// `$XDG_RUNTIME_DIR/pulse` or `/run/pulse`; otherwise the launcher warns
+/// and falls back to the default socket (docs/security-tradeoffs.md 6.8).
+pub fn add_pulseaudio_args(bw: &mut Bwrap, shares: u32, h: &HostDirs) {
+    let server = pulse_server(h);
+    let dirs = pulse_socket_dirs(h);
+    let dirs_for = |o: Origin| if o == Origin::Env { None } else { Some(dirs.as_slice()) };
+    let mut remote = false;
+    let mut socket: Option<HostSocket> = None;
+    if let Some((s, origin)) = &server {
+        let (sock, r) = parse_pulse_server(s);
+        remote = r;
+        if let Some(p) = sock {
+            socket = checked_socket("PulseAudio", &p, dirs_for(*origin), h.uid);
+        }
+    }
     if socket.is_none() && !remote {
-        socket = util::realpath("/var/run/pulse/native").filter(|p| util::exists(p));
+        if let Some((rt, origin)) = pulse_runtime_dir(h) {
+            let p = format!("{}/native", rt);
+            socket = checked_socket("PulseAudio", &p, dirs_for(origin), h.uid);
+        }
+    }
+    if socket.is_none() && !remote {
+        socket = checked_socket("PulseAudio", "/var/run/pulse/native", Some(&dirs), h.uid);
     }
     bw.unset_env("PULSE_SERVER");
     if remote {
@@ -145,12 +326,12 @@ pub fn add_pulseaudio_args(bw: &mut Bwrap, shares: u32, h: &HostDirs) {
             crate::warn("Remote PulseAudio server configured.");
             crate::warn("PulseAudio access will require --share=network permission.");
         }
-        if let Some(s) = &server {
+        if let Some((s, _)) = &server {
             bw.set_env("PULSE_SERVER", s);
         }
-    } else if let Some(sock) = socket.filter(|s| util::exists(s)) {
+    } else if let Some(sock) = socket {
         bw.add_data("pulse-config", b"enable-shm=no\n", "/run/flatpak/pulse/config");
-        bw.add(&["--ro-bind", &sock, "/run/flatpak/pulse/native"]);
+        bind_host_socket(bw, sock, "/run/flatpak/pulse/native");
         bw.set_env("PULSE_SERVER", "unix:/run/flatpak/pulse/native");
         bw.set_env("PULSE_CLIENTCONFIG", "/run/flatpak/pulse/config");
         bw.add_runtime_dir_member("pulse");
@@ -166,8 +347,8 @@ fn cups_is_socket(s: &str) -> bool {
     s.starts_with('/') && !s.contains(':')
 }
 
-fn cups_server_from_config(path: &str) -> Option<String> {
-    for line in read_lines(path)? {
+fn cups_server_from_config(path: &str, uid: u32) -> Option<String> {
+    for line in read_config(path, uid)?.lines() {
         let line = line.trim_start();
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -183,51 +364,57 @@ fn cups_server_from_config(path: &str) -> Option<String> {
     None
 }
 
-/// `flatpak_run_add_cups_args`.
+/// `flatpak_run_add_cups_args`. A socket named by `~/.cups/client.conf`
+/// or `/etc/cups/client.conf` is bound only if it is in `/run/cups`;
+/// otherwise the launcher warns and binds the default socket
+/// (docs/security-tradeoffs.md 6.8). `CUPS_SERVER` may name any socket.
 pub fn add_cups_args(bw: &mut Bwrap, h: &HostDirs) {
-    let server = std::env::var("CUPS_SERVER")
-        .ok()
-        .filter(|s| cups_is_socket(s))
-        .or_else(|| cups_server_from_config(&format!("{}/.cups/client.conf", h.home)))
-        .or_else(|| cups_server_from_config("/etc/cups/client.conf"))
-        .unwrap_or_else(|| "/var/run/cups/cups.sock".to_string());
-    if !util::exists(&server) {
+    const DEFAULT: &str = "/var/run/cups/cups.sock";
+    let dirs = cups_socket_dirs();
+    let env = std::env::var("CUPS_SERVER").ok().filter(|s| cups_is_socket(s));
+    let sock = if let Some(s) = env {
+        checked_socket("CUPS", &s, None, h.uid)
+    } else {
+        cups_server_from_config(&format!("{}/.cups/client.conf", h.home), h.uid)
+            .or_else(|| cups_server_from_config("/etc/cups/client.conf", h.uid))
+            .and_then(|s| checked_socket("CUPS", &s, Some(&dirs), h.uid))
+            .or_else(|| checked_socket("CUPS", DEFAULT, Some(&dirs), h.uid))
+    };
+    let Some(sock) = sock else {
         crate::debug("Could not find CUPS server");
         return;
-    }
-    bw.add(&["--ro-bind", &server, "/var/run/cups/cups.sock"]);
+    };
+    bind_host_socket(bw, sock, DEFAULT);
 }
 
-fn add_ssh_args(bw: &mut Bwrap) {
+fn add_ssh_args(bw: &mut Bwrap, uid: u32) {
     let Ok(sock) = std::env::var("SSH_AUTH_SOCK") else {
         return;
     };
-    if !util::exists(&sock) {
+    let Some(s) = checked_socket("SSH agent", &sock, None, uid) else {
         bw.unset_env("SSH_AUTH_SOCK");
         return;
-    }
-    bw.add(&["--ro-bind", &sock, "/run/flatpak/ssh-auth"]);
+    };
+    bind_host_socket(bw, s, "/run/flatpak/ssh-auth");
     bw.set_env("SSH_AUTH_SOCK", "/run/flatpak/ssh-auth");
 }
 
-fn add_pcsc_args(bw: &mut Bwrap) {
+fn add_pcsc_args(bw: &mut Bwrap, uid: u32) {
     let sandbox = "/run/pcscd/pcscd.comm";
-    let sock = match std::env::var("PCSCLITE_CSOCK_NAME") {
-        Ok(s) => {
-            if !util::exists(&s) {
+    let s = match std::env::var("PCSCLITE_CSOCK_NAME") {
+        Ok(s) => match checked_socket("pcscd", &s, None, uid) {
+            Some(s) => s,
+            None => {
                 bw.unset_env("PCSCLITE_CSOCK_NAME");
                 return;
             }
-            s
-        }
-        Err(_) => {
-            if !util::exists(sandbox) {
-                return;
-            }
-            sandbox.to_string()
-        }
+        },
+        Err(_) => match checked_socket("pcscd", sandbox, None, uid) {
+            Some(s) => s,
+            None => return,
+        },
     };
-    bw.add(&["--ro-bind", &sock, sandbox]);
+    bind_host_socket(bw, s, sandbox);
     bw.set_env("PCSCLITE_CSOCK_NAME", sandbox);
 }
 
@@ -269,14 +456,14 @@ fn add_gpg_agent_args(bw: &mut Bwrap, gpgconf: Option<&str>, uid: u32) {
 pub fn add_socket_args_environment(bw: &mut Bwrap, shares: u32, sockets: u32, h: &HostDirs, gpgconf: Option<&str>) {
     super::x11::add_x11_args(bw, sockets & SOCKET_X11 != 0, shares, h.home);
     if sockets & SOCKET_SSH_AUTH != 0 {
-        add_ssh_args(bw);
+        add_ssh_args(bw, h.uid);
     }
     if sockets & SOCKET_PULSEAUDIO != 0 {
         crate::debug("Allowing pulseaudio access");
         add_pulseaudio_args(bw, shares, h);
     }
     if sockets & SOCKET_PCSC != 0 {
-        add_pcsc_args(bw);
+        add_pcsc_args(bw, h.uid);
     }
     if sockets & SOCKET_CUPS != 0 {
         add_cups_args(bw, h);
@@ -309,18 +496,73 @@ pub fn add_socket_args_late(bw: &mut Bwrap, shares: u32, runtime_dir: &str) {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+    use std::os::unix::net::UnixListener;
+    use std::sync::Mutex;
+
+    /// The tests here set and unset the socket variables of the process.
+    static ENV: Mutex<()> = Mutex::new(());
+    const VARS: &[&str] = &[
+        "SSH_AUTH_SOCK",
+        "PCSCLITE_CSOCK_NAME",
+        "CUPS_SERVER",
+        "PULSE_SERVER",
+        "PULSE_CLIENTCONFIG",
+        "PULSE_RUNTIME_PATH",
+        "DISPLAY",
+        "XAUTHORITY",
+    ];
+
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        let g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        for k in VARS {
+            std::env::remove_var(k);
+        }
+        g
+    }
+
+    fn uid() -> u32 {
+        // SAFETY: getuid(2) cannot fail.
+        unsafe { libc::getuid() }
+    }
+
+    /// A fresh canonical temporary directory for test `name`.
+    fn tmp(name: &str) -> String {
+        let d = std::env::temp_dir().join(format!("flatnix-sockets-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d.canonicalize().unwrap().to_str().unwrap().to_string()
+    }
+
+    /// A listening unix socket at `path` (kept open by the caller).
+    fn listen(path: &str) -> UnixListener {
+        if let Some(parent) = std::path::Path::new(path).parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        UnixListener::bind(path).unwrap()
+    }
+
+    fn strs(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn fd_bind(src: &str, dest: &str) -> Vec<String> {
+        strs(&["--ro-bind-fd", &format!("{{fd:socket:{}}}", src), dest])
+    }
 
     /// Each socket permission adds its own binds and variables and nothing
     /// else; without it, none of them (a sandbox without `ssh-auth` never
     /// sees the agent socket, and so on). The network-only binds need the
-    /// network share. The only test here that sets these variables.
+    /// network share.
     #[test]
     fn each_socket_bit_adds_only_its_own_binds() {
-        let d = std::env::temp_dir().join(format!("flatnix-sockets-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(d.join("rt")).unwrap();
-        let d = d.canonicalize().unwrap().to_str().unwrap().to_string();
-        for f in ["ssh", "pcsc", "cups", "pulse", "gpgconf", "rt/gssproxy"] {
+        let _g = env_lock();
+        let d = tmp("bits");
+        std::fs::create_dir_all(format!("{}/rt", d)).unwrap();
+        let _l: Vec<UnixListener> = ["ssh", "pcsc", "cups", "pulse"]
+            .iter()
+            .map(|f| listen(&format!("{}/{}", d, f)))
+            .collect();
+        for f in ["gpgconf", "rt/gssproxy"] {
             std::fs::write(format!("{}/{}", d, f), "").unwrap();
         }
         std::env::set_var("SSH_AUTH_SOCK", format!("{}/ssh", d));
@@ -336,7 +578,7 @@ mod tests {
             home: &home,
             config_home: &config_home,
             runtime_dir: &rt,
-            uid: 1000,
+            uid: uid(),
         };
         let gpgconf = format!("{}/gpgconf", d);
         let run = |sockets: u32, shares: u32| -> (Vec<String>, BTreeMap<String, String>) {
@@ -345,7 +587,6 @@ mod tests {
             (bw.render_dry(), bw.env.clone())
         };
         let x11_tmpfs = || vec!["--tmpfs".to_string(), "/tmp/.X11-unix".into()];
-        let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let env = |v: &[(&str, &str)]| {
             v.iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -363,42 +604,29 @@ mod tests {
         let pcsc = format!("{}/pcsc", d);
         let cups = format!("{}/cups", d);
         let pulse = format!("{}/pulse", d);
+        let gpg_dest = format!("/run/user/{}/gnupg/S.gpg-agent", uid());
         for (bit, args, vars) in [
             (
                 SOCKET_SSH_AUTH,
-                strs(&["--ro-bind", &ssh, "/run/flatpak/ssh-auth"]),
+                fd_bind(&ssh, "/run/flatpak/ssh-auth"),
                 env(&[("SSH_AUTH_SOCK", "/run/flatpak/ssh-auth")]),
             ),
             (
                 SOCKET_PCSC,
-                strs(&["--ro-bind", &pcsc, "/run/pcscd/pcscd.comm"]),
+                fd_bind(&pcsc, "/run/pcscd/pcscd.comm"),
                 env(&[("PCSCLITE_CSOCK_NAME", "/run/pcscd/pcscd.comm")]),
             ),
-            (
-                SOCKET_CUPS,
-                strs(&["--ro-bind", &cups, "/var/run/cups/cups.sock"]),
-                BTreeMap::new(),
-            ),
+            (SOCKET_CUPS, fd_bind(&cups, "/var/run/cups/cups.sock"), BTreeMap::new()),
             (
                 SOCKET_GPG_AGENT,
-                strs(&[
-                    "--ro-bind-try",
-                    "{gpg-agent-socket}",
-                    "/run/user/1000/gnupg/S.gpg-agent",
-                ]),
+                strs(&["--ro-bind-try", "{gpg-agent-socket}", &gpg_dest]),
                 BTreeMap::new(),
             ),
             (
                 SOCKET_PULSEAUDIO,
                 [
-                    strs(&[
-                        "--ro-bind-data",
-                        "{fd:pulse-config}",
-                        "/run/flatpak/pulse/config",
-                        "--ro-bind",
-                        &pulse,
-                        "/run/flatpak/pulse/native",
-                    ]),
+                    strs(&["--ro-bind-data", "{fd:pulse-config}", "/run/flatpak/pulse/config"]),
+                    fd_bind(&pulse, "/run/flatpak/pulse/native"),
                     snd.clone(),
                 ]
                 .concat(),
@@ -421,8 +649,11 @@ mod tests {
             );
         }
         // an agent socket that does not exist is not bound, and the
-        // variable is dropped
+        // variable is dropped; nor is a variable naming a file that is no
+        // socket
         std::env::set_var("SSH_AUTH_SOCK", format!("{}/missing", d));
+        assert_eq!(run(SOCKET_SSH_AUTH, 0), (x11_tmpfs(), BTreeMap::new()));
+        std::env::set_var("SSH_AUTH_SOCK", &gpgconf);
         assert_eq!(run(SOCKET_SSH_AUTH, 0), (x11_tmpfs(), BTreeMap::new()));
         // the late binds: gssproxy (and resolved) only with the network
         let late = |shares: u32| {
@@ -440,17 +671,240 @@ mod tests {
             "{}",
             net
         );
-        for k in [
-            "SSH_AUTH_SOCK",
-            "PCSCLITE_CSOCK_NAME",
-            "CUPS_SERVER",
-            "PULSE_SERVER",
-            "DISPLAY",
-            "XAUTHORITY",
-        ] {
+        for k in VARS {
             std::env::remove_var(k);
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A host tree for the configuration tests: a home directory, a
+    /// runtime directory with the user's PulseAudio socket, and another
+    /// socket of the user's outside the socket directories (standing in
+    /// for the session bus).
+    struct Tree {
+        d: String,
+        home: String,
+        config_home: String,
+        rt: String,
+        _l: Vec<UnixListener>,
+    }
+
+    impl Tree {
+        fn new(name: &str) -> Tree {
+            let d = tmp(name);
+            let home = format!("{}/home", d);
+            let config_home = format!("{}/.config", home);
+            let rt = format!("{}/rt", d);
+            std::fs::create_dir_all(format!("{}/pulse", config_home)).unwrap();
+            let l = vec![listen(&format!("{}/pulse/native", rt)), listen(&format!("{}/bus", rt))];
+            Tree {
+                d,
+                home,
+                config_home,
+                rt,
+                _l: l,
+            }
+        }
+
+        fn h(&self) -> HostDirs<'_> {
+            HostDirs {
+                home: &self.home,
+                config_home: &self.config_home,
+                runtime_dir: &self.rt,
+                uid: uid(),
+            }
+        }
+
+        fn client_conf(&self, text: &str) {
+            std::fs::write(format!("{}/pulse/client.conf", self.config_home), text).unwrap();
+        }
+
+        /// The PulseAudio socket bound (its real path), if any.
+        fn pulse_bound(&self) -> Option<String> {
+            let mut bw = Bwrap::new(true);
+            add_pulseaudio_args(&mut bw, 0, &self.h());
+            let a = bw.render_dry();
+            let i = a.iter().position(|x| x == "/run/flatpak/pulse/native")?;
+            assert_eq!(a[i - 2], "--ro-bind-fd", "{:?}", a);
+            Some(a[i - 1].strip_prefix("{fd:socket:")?.strip_suffix('}')?.to_string())
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.d);
+        }
+    }
+
+    /// A `default-server` from a client configuration (which an app
+    /// granted the file may have written) names a socket of the user's
+    /// outside `$XDG_RUNTIME_DIR/pulse` and `/run/pulse`: the launcher
+    /// binds the default socket instead, never the named one. The same
+    /// path from `PULSE_SERVER` (the user's session) is bound.
+    #[test]
+    fn pulse_config_cannot_name_another_socket() {
+        let _g = env_lock();
+        let t = Tree::new("pulse-conf");
+        let native = format!("{}/pulse/native", t.rt);
+        let bus = format!("{}/bus", t.rt);
+        // no configuration: the default socket
+        assert_eq!(t.pulse_bound().as_deref(), Some(native.as_str()));
+        // the configuration names the default socket: bound
+        t.client_conf(&format!("default-server = unix:{}\n", native));
+        assert_eq!(t.pulse_bound().as_deref(), Some(native.as_str()));
+        // ... another socket of the user's: the default is bound instead
+        for v in [format!("unix:{}", bus), bus.clone(), format!("{{x}}unix:{}", bus)] {
+            t.client_conf(&format!("default-server = {}\n", v));
+            assert_eq!(t.pulse_bound().as_deref(), Some(native.as_str()), "{}", v);
+        }
+        // ... a symlink in the socket directory to that socket: refused
+        // (the real path counts)
+        let link = format!("{}/pulse/link", t.rt);
+        std::os::unix::fs::symlink(&bus, &link).unwrap();
+        t.client_conf(&format!("default-server = unix:{}\n", link));
+        assert_eq!(t.pulse_bound().as_deref(), Some(native.as_str()));
+        // ... the same through PULSE_CLIENTCONFIG
+        let other = format!("{}/other.conf", t.d);
+        std::fs::write(&other, format!("default-server = {}\n", bus)).unwrap();
+        std::env::set_var("PULSE_CLIENTCONFIG", &other);
+        assert_eq!(t.pulse_bound().as_deref(), Some(native.as_str()));
+        std::env::remove_var("PULSE_CLIENTCONFIG");
+        // without the default socket, nothing is bound (no fallback to
+        // the named one)
+        std::fs::remove_file(&native).unwrap();
+        t.client_conf(&format!("default-server = {}\n", bus));
+        assert_ne!(t.pulse_bound().as_deref(), Some(bus.as_str()));
+        // the environment is the user's: PULSE_SERVER may name any socket
+        std::env::set_var("PULSE_SERVER", format!("unix:{}", bus));
+        assert_eq!(t.pulse_bound().as_deref(), Some(bus.as_str()));
+        std::env::remove_var("PULSE_SERVER");
+    }
+
+    /// The legacy `<machine-id>-runtime` link in `~/.pulse` (in the home
+    /// directory, so writable by an app with a home grant) cannot point
+    /// the bind at another socket either.
+    #[test]
+    fn pulse_legacy_runtime_link_is_checked() {
+        let _g = env_lock();
+        let t = Tree::new("pulse-legacy");
+        std::fs::remove_dir_all(format!("{}/pulse", t.rt)).unwrap();
+        let legacy = format!("{}/.pulse", t.home);
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::os::unix::fs::symlink(&t.rt, format!("{}/{}-runtime", legacy, pulse_machine_id())).unwrap();
+        let planted = format!("{}/native", t.rt);
+        std::fs::rename(format!("{}/bus", t.rt), &planted).unwrap();
+        assert_ne!(t.pulse_bound(), Some(planted));
+    }
+
+    /// `.include` is followed to a bounded depth, only to absolute paths,
+    /// and never into the apps' data directories.
+    #[test]
+    fn pulse_include_is_bounded() {
+        let _g = env_lock();
+        let t = Tree::new("pulse-include");
+        let h = t.h();
+        let native = format!("{}/pulse/native", t.rt);
+        let leaf = format!("{}/leaf.conf", t.d);
+        std::fs::write(&leaf, format!("default-server = unix:{}\n", native)).unwrap();
+        // a chain of includes ending in the leaf, `n` levels deep
+        let chain = |n: u32| -> String {
+            let mut prev = leaf.clone();
+            for i in 0..n {
+                let f = format!("{}/inc{}.conf", t.d, i);
+                std::fs::write(&f, format!("; level {}\n.include {}\n", i, prev)).unwrap();
+                prev = f;
+            }
+            prev
+        };
+        let top = format!("{}/pulse/client.conf", t.config_home);
+        let want = Some(format!("unix:{}", native));
+        // the client configuration includes the chain: n + 1 levels
+        for n in 0..MAX_INCLUDE_DEPTH {
+            std::fs::write(&top, format!(".include {}\n", chain(n))).unwrap();
+            assert_eq!(pulse_server_from_config(&top, 0, &h), want, "depth {}", n);
+        }
+        std::fs::write(&top, format!(".include {}\n", chain(MAX_INCLUDE_DEPTH))).unwrap();
+        assert_eq!(pulse_server_from_config(&top, 0, &h), None);
+        // relative includes and includes from an app's data are skipped
+        let app = format!("{}/.var/app/org.example.App/config", t.home);
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::copy(&leaf, format!("{}/leaf.conf", app)).unwrap();
+        std::fs::write(&top, format!(".include {}/leaf.conf\n", app)).unwrap();
+        assert_eq!(pulse_server_from_config(&top, 0, &h), None);
+        std::fs::write(&top, ".include leaf.conf\n").unwrap();
+        assert_eq!(pulse_server_from_config(&top, 0, &h), None);
+    }
+
+    /// A client configuration that is not a regular file (a FIFO an app
+    /// left there) is ignored without blocking the launch.
+    #[test]
+    fn config_fifo_does_not_block() {
+        let _g = env_lock();
+        let t = Tree::new("pulse-fifo");
+        let top = format!("{}/pulse/client.conf", t.config_home);
+        let c = std::ffi::CString::new(top.clone()).unwrap();
+        // SAFETY: valid C string.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        assert_eq!(read_config(&top, uid()), None);
+        assert_eq!(
+            t.pulse_bound().as_deref(),
+            Some(format!("{}/pulse/native", t.rt).as_str())
+        );
+    }
+
+    /// `~/.cups/client.conf` cannot name a socket outside `/run/cups`
+    /// either; `CUPS_SERVER` can.
+    #[test]
+    fn cups_config_cannot_name_another_socket() {
+        let _g = env_lock();
+        let t = Tree::new("cups-conf");
+        let bus = format!("{}/bus", t.rt);
+        std::fs::create_dir_all(format!("{}/.cups", t.home)).unwrap();
+        std::fs::write(format!("{}/.cups/client.conf", t.home), format!("ServerName {}\n", bus)).unwrap();
+        let bound = || {
+            let mut bw = Bwrap::new(true);
+            add_cups_args(&mut bw, &t.h());
+            bw.render_dry()
+        };
+        let a = bound();
+        assert!(!a.iter().any(|x| x.contains(&bus)), "{:?}", a);
+        // the default socket, if the host has CUPS, is bound instead
+        if let Some(s) = util::realpath("/var/run/cups/cups.sock").filter(|p| util::is_socket(p)) {
+            assert_eq!(a, fd_bind(&s, "/var/run/cups/cups.sock"));
+        }
+        std::env::set_var("CUPS_SERVER", &bus);
+        assert_eq!(bound(), fd_bind(&bus, "/var/run/cups/cups.sock"));
+        std::env::remove_var("CUPS_SERVER");
+    }
+
+    /// The checks of a socket to bind: a socket, the user's or root's,
+    /// in one of the given directories (by real path).
+    #[test]
+    fn open_host_socket_checks() {
+        let t = Tree::new("open");
+        let native = format!("{}/pulse/native", t.rt);
+        let dirs = vec![format!("{}/pulse", t.rt)];
+        assert_eq!(open_host_socket(&native, Some(&dirs), uid()).unwrap().real, native);
+        assert_eq!(open_host_socket(&native, None, uid()).unwrap().real, native);
+        let missing = format!("{}/pulse/none", t.rt);
+        assert_eq!(open_host_socket(&missing, None, uid()).err(), Some(Refused::Missing));
+        let bus = format!("{}/bus", t.rt);
+        assert!(matches!(
+            open_host_socket(&bus, Some(&dirs), uid()),
+            Err(Refused::Bad(_))
+        ));
+        // a regular file is no socket
+        let f = format!("{}/pulse/file", t.rt);
+        std::fs::write(&f, "").unwrap();
+        assert!(matches!(open_host_socket(&f, None, uid()), Err(Refused::Bad(_))));
+        // another user's socket (unless the test runs as root, which owns
+        // everything acceptable)
+        if uid() != 0 {
+            assert!(matches!(
+                open_host_socket(&native, None, uid() + 1),
+                Err(Refused::Bad(_))
+            ));
+        }
     }
 
     #[test]

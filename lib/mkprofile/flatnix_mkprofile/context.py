@@ -1189,6 +1189,11 @@ PERSIST_LOCATIONS = {
         ".thunderbird",
         # window manager configuration with exec lines
         ".i3",
+        # PulseAudio and CUPS client configuration: name the socket the
+        # launcher binds into other apps' sandboxes (the launcher checks
+        # it, security-tradeoffs.md 6.8)
+        ".pulse",
+        ".cups",
     ),
     "xdg-config": (
         "autostart",
@@ -1218,6 +1223,7 @@ PERSIST_LOCATIONS = {
         # libraries
         "pipewire",
         "wireplumber",
+        "pulse",
         "openxr",
         "openvr",
         "MangoHud",
