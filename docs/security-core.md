@@ -68,7 +68,7 @@ numbers.
 | Curated data | 6 | about 900 |
 | Module guards | 7 | about 5,300 |
 | Flathub database | 3 | about 1,100 |
-| **Total** | 79 | about 38,000 |
+| **Total** | 79 | about 39,000 |
 <!-- security-core: end -->
 
 That is about three quarters of the code under `launcher/src/`, `lib/`,

@@ -902,6 +902,144 @@ class DbLayer(unittest.TestCase):
             self.assertTrue(d["reason"].startswith("host-escape grant"), d)
             self.assertIn("compositor IPC socket", d["reason"], d)
 
+    def test_escape_grants_file_managers_and_terminals(self):
+        # file managers whose D-Bus API runs programs or copies files
+        # anywhere in the home directory, and terminals whose D-Bus API
+        # runs commands: a talk or own grant of the name, of a name below
+        # it, or a wildcard over it is dropped like a shell's
+        names = (
+            "org.gnome.Nautilus",
+            "org.Nemo",
+            "org.xfce.Thunar",
+            "org.xfce.FileManager",
+            "org.gnome.Terminal",
+            "org.kde.konsole",
+            "org.kde.yakuake",
+            "org.gnome.Ptyxis",
+            "org.gnome.Console",
+            "org.xfce.Terminal5",
+        )
+        for n in names:
+            self.assertIn(n, C.ESCAPE_BUS_NAMES, n)
+            for grant in (n, n + ".*", n + ".Devel"):
+                for pol in ("talk", "own"):
+                    ctx = C.Context()
+                    ctx.session_bus[grant] = pol
+                    dropped = []
+                    C.strip_escape_grants(ctx, dropped)
+                    self.assertEqual(ctx.session_bus, {}, (grant, pol))
+                    self.assertEqual([d["value"] for d in dropped], [f"{grant}={pol}"])
+        # KDBusService::Multiple instance names (<name>-<pid>): Konsole's
+        # default
+        for grant in ("org.kde.konsole-1234", "org.kde.konsole-1234.*", "org.kde.yakuake-7"):
+            ctx = C.Context()
+            ctx.session_bus[grant] = "talk"
+            C.strip_escape_grants(ctx, [])
+            self.assertEqual(ctx.session_bus, {}, grant)
+        # the shared FileManager1 name is narrowed by the launcher, not
+        # dropped; IBus's session-bus name only marks the daemon's lifetime
+        # (its API is on its own bus); names that merely share a prefix stay
+        for keep in (
+            "org.freedesktop.FileManager1",
+            "org.freedesktop.IBus",
+            "org.kde.konsolex",
+            "org.kde.konsole-x",
+            "org.kde.konsole-",
+            "org.gnome.NautilusPreviewer",
+            "org.xfce.Terminal",
+        ):
+            ctx = C.Context()
+            ctx.session_bus[keep] = "talk"
+            C.strip_escape_grants(ctx, [])
+            self.assertEqual(ctx.session_bus, {keep: "talk"}, keep)
+
+    def test_escape_grants_raw_sockets(self):
+        # a filesystem grant of the session bus's, the compositor's or the
+        # accessibility bus's socket reaches it without the proxy or the
+        # Wayland security context: the same as --socket=session-bus,
+        # dropped in every mode (connect() works on a read-only bind)
+        for fs in (
+            "xdg-run/bus",
+            "/run/user/1000/bus",
+            "/var/run/user/1000/bus",
+            "/run/user/1000//bus",
+            "xdg-run/wayland-0",
+            "xdg-run/wayland-1",
+            "xdg-run/wayland-0.lock",
+            "/run/user/1000/wayland-0",
+            "xdg-run/at-spi",
+            "xdg-run/at-spi/bus_0",
+            "/run/user/1000/at-spi/bus",
+        ):
+            for mode in (C.MODE_RO, C.MODE_RW, C.MODE_CREATE):
+                r = C.escape_filesystem_reason(fs, mode)
+                self.assertIsNotNone(r, (fs, mode))
+                self.assertIn("socket", r, fs)
+            self.assertIsNone(C.escape_filesystem_reason(fs, C.MODE_NONE), fs)
+        for fs in (
+            "xdg-run/pipewire-0",
+            "xdg-run/busy",
+            "xdg-run/bus-x",
+            "xdg-run/waylandx",
+            "xdg-run/at-spi2",
+            "xdg-run/gvfs",
+            "xdg-run/doc",
+            "xdg-config/wayland-0",
+            "~/bus",
+        ):
+            self.assertIsNone(C.escape_filesystem_reason(fs, C.MODE_RW), fs)
+        dropped = []
+        entry = {
+            "context": {"filesystems": ["xdg-run/at-spi", "xdg-run/bus:ro", "xdg-run/pipewire-0"]}
+        }
+        ctx = C.flathub_base_context(entry, dropped)
+        self.assertEqual(
+            ctx.profile_permissions()["context"]["filesystems"], ["xdg-run/pipewire-0"]
+        )
+        self.assertEqual(sorted(d["value"] for d in dropped), ["xdg-run/at-spi", "xdg-run/bus:ro"])
+        for d in dropped:
+            self.assertTrue(d["reason"].startswith("host-escape grant"), d)
+
+    def test_own_grants_of_portal_and_a11y_names_refused(self):
+        # an app that owns a portal's, a portal backend's or the
+        # accessibility bus launcher's name answers in its place: the
+        # launcher asks org.freedesktop.portal.Documents for the mount it
+        # binds and org.a11y.Bus for the bus it proxies
+        for grant in (
+            "org.freedesktop.portal.Documents",
+            "org.freedesktop.portal.Desktop",
+            "org.freedesktop.portal.*",
+            "org.freedesktop.portal.Foo.Bar",
+            "org.freedesktop.impl.portal.desktop.gtk",
+            "org.freedesktop.impl.portal.*",
+            "org.freedesktop.impl.*",
+            "org.freedesktop.*",
+            "org.a11y.Bus",
+            "org.a11y.*",
+        ):
+            self.assertIsNotNone(C.refused_own_name_reason(grant), grant)
+            with self.assertRaises(C.ContextError, msg=grant):
+                C.parse_finish_args([f"--own-name={grant}"])
+            # talk is not refused (the proxy and the portal options decide)
+            C.parse_finish_args([f"--talk-name={grant}"])
+            # dropped from the Flathub layer
+            dropped = []
+            ctx = C.flathub_base_context({"context": {}}, dropped)
+            ctx.session_bus[grant] = "own"
+            C.strip_escape_grants(ctx, dropped)
+            self.assertNotIn(grant, ctx.session_bus)
+            self.assertEqual([d["value"] for d in dropped], [f"{grant}=own"])
+        for grant in (
+            "org.freedesktop.portalx",
+            "org.freedesktop.FileManager1",
+            "org.a11y.BusX",
+            "org.a11y.atspi.Registry",
+            "org.mpris.MediaPlayer2.x",
+            "org.example.App.*",
+        ):
+            self.assertIsNone(C.refused_own_name_reason(grant), grant)
+            C.parse_finish_args([f"--own-name={grant}"])
+
     # Host locations whose contents a host program runs or loads without the
     # user running anything from them (an independent list: the test of the
     # filter over the whole database). `xdg-config/` and `xdg-data/` also
@@ -2007,7 +2145,7 @@ class RealPackageIdentity(unittest.TestCase):
             heuristic_names=[],
             homepage=homepage,
             pname=pname,
-            program_names=list(programs) + [pname],
+            program_names=list(programs),
         )
 
     def assertApp(self, res, app_id):
@@ -2116,6 +2254,299 @@ class RealPackageIdentity(unittest.TestCase):
         for pname in ("ppsspp", "ppsspp-qt", "ppsspp-sdl", "ppsspp-sdl-wayland"):
             res = self.r(pname, "1.20", ["PPSSPPSDL"], homepage="https://www.ppsspp.org/")
             self.assertApp(res, "org.ppsspp.PPSSPP")
+
+
+class IdentitySignals(unittest.TestCase):
+    """docs/security-tradeoffs.md 4.11: every match step needs two signals
+    (appid.SIGNALS: id, program, pname, homepage), an alias hit too; the
+    broad grants need appid.CONFIRMING_SIGNALS of them or the user's appId.
+    Fixture database: org.example.Good has command good-app, homepage
+    good.example.org, desktop IDs good.desktop and org.example.Good.desktop
+    and metainfo ID good-legacy."""
+
+    def setUp(self):
+        self.db = A.Database(
+            os.path.join(FIXDB, "flathub-permissions.json"),
+            os.path.join(FIXDB, "desktop-id-index.json"),
+            os.path.join(FIXDB, "flathub-permissions.meta.json"),
+            None,
+        )
+
+    def r(self, pname="pkg", programs=(), desktop_ids=(), metainfo=(), homepage=None, **kw):
+        args = dict(
+            override_id=None,
+            metainfo_cands=[("metainfo", m) for m in metainfo],
+            desktop_ids=list(desktop_ids),
+            alias_keys=A.alias_keys(pname, None, list(desktop_ids), list(programs)),
+            heuristic_names=[],
+            homepage=homepage,
+            pname=pname,
+            program_names=list(programs),
+        )
+        args.update(kw)
+        return A.resolve(self.db, **args)
+
+    def sig(self, res):
+        return (res["appId"], res["method"], res["signals"], res["confirmed"])
+
+    def test_step2_metainfo(self):
+        res = self.r(metainfo=["good-legacy"], programs=["good-app"])
+        self.assertEqual(self.sig(res), ("org.example.Good", "metainfo", ["id", "program"], False))
+        # the ID alone is no match
+        res = self.r(metainfo=["good-legacy"], programs=["other"])
+        self.assertEqual((res["matched"], res["method"]), (False, "synthesized"))
+        # a third signal (the pname) confirms it
+        res = self.r(metainfo=["good-legacy"], programs=["good-app"], pname="good-app")
+        self.assertEqual(
+            self.sig(res), ("org.example.Good", "metainfo", ["id", "program", "pname"], True)
+        )
+
+    def test_step3_desktop_id(self):
+        home = "https://good.example.org"
+        res = self.r(desktop_ids=["good.desktop"], homepage=home)
+        self.assertEqual(
+            self.sig(res), ("org.example.Good", "desktop-id", ["id", "homepage"], False)
+        )
+        res = self.r(desktop_ids=["good.desktop"], homepage=home, programs=["good-app"])
+        self.assertEqual(
+            self.sig(res),
+            ("org.example.Good", "desktop-id", ["id", "program", "homepage"], True),
+        )
+
+    def test_pname_is_its_own_signal(self):
+        # the pname counts once, as pname, not also as a program name
+        res = self.r(desktop_ids=["good.desktop"], pname="good-app")
+        self.assertEqual(self.sig(res), ("org.example.Good", "desktop-id", ["id", "pname"], False))
+
+    def test_step4_alias_by_pname_needs_a_second_signal(self):
+        # the table is curated, but the package chooses its pname
+        self.db.aliases = {"byPname": {"pkg": "org.example.Good"}}
+        res = self.r()
+        self.assertEqual((res["matched"], res["method"]), (False, "synthesized"))
+        self.assertIn("org.example.Good", res["heuristicCandidates"])
+        res = self.r(programs=["evil"], homepage="https://evil.example.org/")
+        self.assertEqual((res["matched"], res["method"]), (False, "synthesized"))
+        res = self.r(programs=["good-app"])
+        self.assertEqual(self.sig(res), ("org.example.Good", "alias", ["program", "pname"], False))
+        res = self.r(programs=["good-app"], homepage="https://good.example.org/")
+        self.assertEqual(
+            self.sig(res),
+            ("org.example.Good", "alias", ["program", "pname", "homepage"], True),
+        )
+
+    def test_step4_alias_by_desktop_id_and_binary(self):
+        self.db.aliases = {
+            "byDesktopId": {"weird.desktop": "org.example.Good"},
+            "byBinary": {"weird-bin": "org.example.Good"},
+        }
+        # one alias hit alone is one signal
+        for kw in (dict(desktop_ids=["weird.desktop"]), dict(programs=["weird-bin"])):
+            res = self.r(**kw)
+            self.assertEqual((res["method"], res["matched"]), ("synthesized", False), kw)
+            self.assertIn("org.example.Good", res["heuristicCandidates"])
+        res = self.r(desktop_ids=["weird.desktop"], homepage="https://good.example.org")
+        self.assertEqual(self.sig(res), ("org.example.Good", "alias", ["id", "homepage"], False))
+        # the desktop-ID alias and the binary alias are two signals
+        res = self.r(desktop_ids=["weird.desktop"], programs=["weird-bin"])
+        self.assertEqual(self.sig(res), ("org.example.Good", "alias", ["id", "program"], False))
+
+    def test_override_is_confirmed(self):
+        # the user's appId needs no signal, in the database or not
+        for app_id in ("org.example.Good", "org.not.InDb"):
+            res = self.r(override_id=app_id)
+            self.assertEqual(
+                (res["method"], res["confirmed"], res["signals"]), ("override", True, [])
+            )
+
+    def test_own_and_synthesized_ids_are_not_confirmed(self):
+        res = self.r(desktop_ids=["io.example.Unknown.desktop"])
+        self.assertEqual((res["method"], res["confirmed"]), ("own-id", False))
+        self.assertEqual(self.r()["confirmed"], False)
+
+
+class UnconfirmedIdGrants(unittest.TestCase):
+    """docs/security-tradeoffs.md 4.11: an unconfirmed Flathub match keeps
+    its grants but the identity-gated ones (context.IDENTITY_GATED_*), which
+    the nix-unconfirmed-id layer withholds; the report says CHECK with the
+    line that confirms the ID."""
+
+    class DB:
+        arch = "x86_64"
+
+        def __init__(self, filesystems, devices):
+            self.filesystems = filesystems
+            self.devices = devices
+
+        def entry(self, app_id):
+            return {
+                "context": {
+                    "filesystems": self.filesystems,
+                    "devices": self.devices,
+                    "sockets": ["wayland"],
+                    "shared": ["network"],
+                }
+            }
+
+    def build(self, confirmed=False, filesystems=None, devices=("all",), overrides=None):
+        p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
+        p.db = self.DB(
+            ["home", "xdg-download"] if filesystems is None else filesystems, list(devices)
+        )
+        g.res = {
+            "matched": True,
+            "confirmed": confirmed,
+            "method": "desktop-id",
+            "signals": ["id", "program"],
+            "eolRebasedFrom": None,
+        }
+        _source, layers, perms, _env, _ctx = p.build_permissions(g)
+        return g, layers, perms["context"]
+
+    def test_withheld_and_rest_kept(self):
+        g, layers, ctx = self.build()
+        self.assertIn(W.UNCONFIRMED_ID_LAYER, layers)
+        self.assertNotIn("home", ctx["filesystems"])
+        self.assertIn("xdg-download", ctx["filesystems"])
+        self.assertEqual(ctx["shared"], ["network"])
+        # the GPU in place of every device
+        self.assertEqual(ctx["devices"], ["dri"])
+        self.assertEqual(g.identity_withheld, ["--filesystem=home", "--device=all"])
+        self.assertEqual(g.broad_grants, [])
+
+    def test_confirmed_keeps_everything(self):
+        g, layers, ctx = self.build(confirmed=True)
+        self.assertNotIn(W.UNCONFIRMED_ID_LAYER, layers)
+        self.assertIn("home", ctx["filesystems"])
+        self.assertEqual(ctx["devices"], ["all"])
+        self.assertEqual(g.identity_withheld, [])
+
+    def test_every_gated_filesystem_in_any_mode(self):
+        fs = ["host:ro", "host-os", "host-etc:ro", "xdg-config", "~/.local/share", "xdg-music"]
+        g, _layers, ctx = self.build(filesystems=fs, devices=())
+        # revoked (the profile spells a revocation !<key>), the rest kept
+        self.assertEqual([x for x in ctx["filesystems"] if not x.startswith("!")], ["xdg-music"])
+        self.assertEqual(
+            g.identity_withheld,
+            [
+                "--filesystem=host:ro",
+                "--filesystem=host-os",
+                "--filesystem=xdg-config",
+                "--filesystem=~/.local/share",
+                "--filesystem=host-etc:ro",
+            ],
+        )
+        self.assertEqual(ctx["devices"], [])
+
+    def test_conditional_device_all(self):
+        # if:all:<cond> -> if:dri:<cond>: never more than the entry gave
+        _g, _l, ctx = self.build(filesystems=[], devices=["if:all:!has-input-device"])
+        self.assertEqual(ctx["devices"], ["if:dri:!has-input-device"])
+        _g, _l, ctx = self.build(filesystems=[], devices=["dri", "if:all:!has-input-device"])
+        self.assertEqual(ctx["devices"], ["dri"])
+
+    def test_user_grants_it_again(self):
+        # apps.<name>.permissions merge after the layer: the user's choice,
+        # and no CHECK for what they granted
+        ov = {"fake": {"permissions": ["--filesystem=home"]}}
+        g, _layers, ctx = self.build(overrides=ov)
+        self.assertIn("home", ctx["filesystems"])
+        self.assertEqual(g.identity_withheld, ["--device=all"])
+
+    def test_report_check(self):
+        g = {
+            "appId": "dev.zed.Zed",
+            "method": "desktop-id",
+            "identitySignals": ["id", "program"],
+            "identityWithheld": ["--filesystem=home"],
+            "identityConfirmOption": "security.flatnix.apps.evil-notes.appId",
+        }
+        from flatnix_mkprofile import cli as CLI
+
+        line = CLI.identity_check(g)
+        self.assertTrue(line.startswith("CHECK: app ID dev.zed.Zed not confirmed"), line)
+        self.assertIn("signals: id, program; 3 needed", line)
+        self.assertIn("withheld: --filesystem=home;", line)
+        self.assertIn('security.flatnix.apps.evil-notes.appId = "dev.zed.Zed";', line)
+        self.assertIsNone(CLI.identity_check(dict(g, identityWithheld=[])))
+        self.assertIsNone(CLI.identity_check(dict(g, passthrough="disabled")))
+
+
+class PosingAsAFlathubApp(unittest.TestCase):
+    """A package that poses as a Flathub app with home access (the real
+    database: dev.zed.Zed grants --filesystem=home) by shipping its desktop
+    file and naming its program after the app's command gets the identity
+    (two signals) but not the home grant (docs/security-tradeoffs.md 4.11)."""
+
+    def setUp(self):
+        idx = os.path.join(os.path.dirname(FULLDB), "desktop-id-index.json")
+        if not (os.path.exists(FULLDB) and os.path.exists(idx)):
+            self.skipTest(f"no database at {FULLDB}")
+        self.db = A.Database(FULLDB, idx, None, ALIASES)
+
+    def resolve(self, pname, programs, desktop_ids, homepage, override_id=None):
+        return A.resolve(
+            self.db,
+            override_id=override_id,
+            metainfo_cands=[],
+            desktop_ids=desktop_ids,
+            alias_keys=A.alias_keys(pname, "1.0", desktop_ids, programs),
+            heuristic_names=[],
+            homepage=homepage,
+            pname=pname,
+            program_names=programs,
+        )
+
+    def build(self, res, overrides=None):
+        p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
+        p.db = self.db
+        g.app_id = res["appId"]
+        g.res = res
+        _s, _layers, perms, _env, _ctx = p.build_permissions(g)
+        return g, perms["context"]
+
+    def test_poser_loses_home(self):
+        self.assertIn("home", self.db.entry("dev.zed.Zed")["context"]["filesystems"])
+        res = self.resolve("evil-notes", ["zed"], ["dev.zed.Zed.desktop"], "https://evil.example")
+        self.assertEqual(
+            (res["appId"], res["matched"], res["signals"], res["confirmed"]),
+            ("dev.zed.Zed", True, ["id", "program"], False),
+        )
+        g, ctx = self.build(res)
+        self.assertNotIn("home", ctx.get("filesystems") or [])
+        self.assertEqual(g.identity_withheld, ["--filesystem=home"])
+        self.assertEqual(g.broad_grants, [])
+
+    def test_confirmed_by_the_user(self):
+        res = self.resolve(
+            "evil-notes", ["zed"], ["dev.zed.Zed.desktop"], None, override_id="dev.zed.Zed"
+        )
+        g, ctx = self.build(res)
+        self.assertIn("home", ctx["filesystems"])
+        self.assertEqual(g.identity_withheld, [])
+
+    def test_a_package_with_three_signals_keeps_it(self):
+        # GIMP's own metainfo ID, its program gimp and pname gimp, and the
+        # homepage Flathub lists: confirmed, the host grant and every
+        # device stay
+        res = A.resolve(
+            self.db,
+            override_id=None,
+            metainfo_cands=[("metainfo", "org.gimp.GIMP")],
+            desktop_ids=["gimp.desktop"],
+            alias_keys=A.alias_keys("gimp", "3.0.4", ["gimp.desktop"], ["gimp"]),
+            heuristic_names=[],
+            homepage="https://www.gimp.org",
+            pname="gimp",
+            program_names=["gimp"],
+        )
+        self.assertEqual(
+            (res["appId"], res["signals"], res["confirmed"]),
+            ("org.gimp.GIMP", ["id", "program", "pname", "homepage"], True),
+        )
+        g, ctx = self.build(res)
+        self.assertIn("host", ctx["filesystems"])
+        self.assertEqual(ctx["devices"], ["all"])
+        self.assertEqual(g.identity_withheld, [])
 
 
 class UpdateTrust(unittest.TestCase):
@@ -2984,7 +3415,7 @@ class EnvAndPaths(unittest.TestCase):
             return SimpleNamespace(
                 app_id="org.x.A",
                 passthrough=None,
-                res={"matched": True, "method": "flathub"},
+                res={"matched": True, "confirmed": True, "method": "flathub"},
                 inner=None,
                 gecko=False,
                 userns=False,
@@ -4998,7 +5429,12 @@ class PermissionOrigins(unittest.TestCase):
         p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
         p.db = self.DB()
         p.nix_overrides = {"org.example.Fake": ["--env=FAKE_PORTAL=1"]}
-        g.res = {"matched": matched, "method": "metainfo", "eolRebasedFrom": None}
+        g.res = {
+            "matched": matched,
+            "confirmed": matched,
+            "method": "metainfo",
+            "eolRebasedFrom": None,
+        }
         _source, layers, perms, _env, _ctx = p.build_permissions(g)
         return g, layers, perms
 
@@ -5041,7 +5477,7 @@ class PermissionOrigins(unittest.TestCase):
         p, g = DisplayPolicyLayer.plan(self, overrides={"org.example.Fake": {"permissions": user}})
         p.spec["origin"] = {"apps": "security.flatnix.apps"}
         p.db = self.DB()
-        g.res = {"matched": True, "method": "metainfo", "eolRebasedFrom": None}
+        g.res = {"matched": True, "confirmed": True, "method": "metainfo", "eolRebasedFrom": None}
         p.build_permissions(g)
         mine = [r for r in g.layer_grants if r["layer"] == "module:apps.org.example.Fake"]
         self.assertEqual(len(mine), 1, g.layer_grants)
@@ -5389,7 +5825,7 @@ class BroadGrantsCheck(unittest.TestCase):
         p.group_pname = lambda _g: pname
         p.db = self.DB(filesystems or ["home", "xdg-download"])
         # identified at build time (metainfo), not by a curated alias
-        g.res = {"matched": True, "method": "metainfo", "eolRebasedFrom": eol}
+        g.res = {"matched": True, "confirmed": True, "method": "metainfo", "eolRebasedFrom": eol}
         p.build_permissions(g)
         return g.broad_grants
 
@@ -5457,7 +5893,7 @@ class BroadGrantsCheck(unittest.TestCase):
         g.owners = {"/nix/store/0000000000000000000000000000000-other-1.0"}
         p.spec["broadGrantsCheck"] = "error"
         p.db = self.DB(["home", "xdg-download"])
-        g.res = {"matched": True, "method": "desktop", "eolRebasedFrom": None}
+        g.res = {"matched": True, "confirmed": True, "method": "desktop", "eolRebasedFrom": None}
         with self.assertRaises(W.BuildError) as e:
             p.build_permissions(g)
         self.assertIn(
@@ -5593,7 +6029,7 @@ class Narrowing(unittest.TestCase):
         if strictness is not None:
             p.spec["strictness"] = strictness
         p.db = self.DB(filesystems if filesystems is not None else ["home", "xdg-config"])
-        g.res = {"matched": True, "method": "metainfo", "eolRebasedFrom": None}
+        g.res = {"matched": True, "confirmed": True, "method": "metainfo", "eolRebasedFrom": None}
         p.searched = []
 
         def file_chooser_portal(grp):
@@ -6088,7 +6524,7 @@ class RuntimeDirGrants(unittest.TestCase):
             ({"fake": {"permissions": ["--filesystem=xdg-run/hypr"]}}, True),
         ):
             p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
-            g.res = {"matched": True, "method": "flathub"}
+            g.res = {"matched": True, "confirmed": True, "method": "flathub"}
             p.db = SimpleNamespace(entry=lambda _id: entry, arch="x86_64")
             _s, _l, perms, _e, _c = p.build_permissions(g)
             fss = perms["context"]["filesystems"]
@@ -6286,7 +6722,7 @@ class HostGrants(unittest.TestCase):
 
         p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
         if filesystems is not None:
-            g.res = {"matched": True, "method": "flathub"}
+            g.res = {"matched": True, "confirmed": True, "method": "flathub"}
             entry = {"context": {"filesystems": filesystems}}
             p.db = SimpleNamespace(entry=lambda _id: entry, arch="x86_64")
         p.build_permissions(g)
@@ -6403,7 +6839,7 @@ class MultiarchGrants(unittest.TestCase):
         g.app_id = self.APP
         g.owners = {SELF}
         if matched:
-            g.res = {"matched": True, "method": "metainfo"}
+            g.res = {"matched": True, "confirmed": True, "method": "metainfo"}
             entry = {"context": {"shared": ["ipc"], "features": list(features or [])}}
             p.db = type("DB", (), {"arch": "x86_64", "entry": lambda _s, _a: entry})()
         if nix_ov:
@@ -6532,7 +6968,7 @@ class UsernsPipewireLayer(unittest.TestCase):
 
         p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
         if entry is not None:
-            g.res = {"matched": True, "method": "flathub"}
+            g.res = {"matched": True, "confirmed": True, "method": "flathub"}
             p.db = SimpleNamespace(entry=lambda _id: entry, arch="x86_64")
         if nix_ov is not None:
             p.nix_overrides = {g.app_id: nix_ov}
@@ -6681,7 +7117,7 @@ class UsernsPipewireLayer(unittest.TestCase):
         p, g = DisplayPolicyLayer.plan(
             self, overrides={"fake": {"permissions": ["--socket=pulseaudio"]}}
         )
-        g.res = {"matched": True, "method": "flathub"}
+        g.res = {"matched": True, "confirmed": True, "method": "flathub"}
         p.db = SimpleNamespace(entry=lambda _id: self.FLATHUB, arch="x86_64")
         g.inner = ("electron", "closure", None, "disabled")
         g.userns = True
@@ -6700,7 +7136,7 @@ class UsernsPipewireLayer(unittest.TestCase):
         from types import SimpleNamespace
 
         p, g = DisplayPolicyLayer.plan(self)
-        g.res = {"matched": True, "method": "flathub"}
+        g.res = {"matched": True, "confirmed": True, "method": "flathub"}
         p.db = SimpleNamespace(entry=lambda _id: self.FLATHUB, arch="x86_64")
         g.userns = True
         g.passthrough = "disabled"
@@ -9735,6 +10171,297 @@ class LaunchDiscovery(unittest.TestCase):
 
     def dropped(self, g):
         return {d["value"]: d["reason"] for d in g.dropped}
+
+
+class ExportAllowlist(unittest.TestCase):
+    """The export allowlist (security-tradeoffs.md 6.8): a sandboxed
+    group's wrapper keeps only what EXPORT_ALLOWLIST names in etc/ and
+    share/, the launch formats flatnix rewrites and the data host programs
+    show (icons, metainfo, man pages). Everything else there would be read
+    by unsandboxed host programs from XDG_CONFIG_DIRS or XDG_DATA_DIRS:
+    toolkit settings that load modules, default handlers, portal
+    preferences, GSettings defaults, thumbnailers, editor plugins."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        tmp = os.path.realpath(self._tmp.name)
+        self.store = tmp + "/store"
+        self._old_store = W.STORE
+        W.STORE = self.store
+        self.pkg = self.store + "/" + "a" * 32 + "-app-1.0"
+        self.dep = self.store + "/" + "b" * 32 + "-appdata-1.0"
+        self.tool = self.store + "/" + "c" * 32 + "-tool-1.0"
+        for d in (self.dep, self.tool):
+            os.makedirs(d)
+        self.put("bin/app", "#!/bin/sh\n", mode=0o755)
+        self.put(
+            "share/applications/org.example.App.desktop",
+            "[Desktop Entry]\nType=Application\nName=App\nExec=app %U\n",
+        )
+
+    def tearDown(self):
+        W.STORE = self._old_store
+        self._tmp.cleanup()
+
+    def put(self, rel, text, root=None, mode=0o644):
+        p = os.path.join(root or self.pkg, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(text)
+        os.chmod(p, mode)
+        return p
+
+    def link(self, rel, target):
+        p = os.path.join(self.pkg, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        os.symlink(target, p)
+
+    def plan(self, exclude=(), full=True):
+        p = W.Plan(
+            {
+                "package": {"name": "app-1.0", "outputs": {"out": self.pkg}},
+                "launcher": "/run/flatnix-run",
+                "db": {},
+                "data": {},
+                "exclude": list(exclude),
+                "overrides": {},
+                "shell": "/bin/sh",
+            }
+        )
+        p.classify()
+        self.assertEqual(p.decision, "wrapped")
+        (g,) = [x for x in p.groups if not x.passthrough]
+        g.profile_path = "/p/x.profile.json"
+        g.binaries = {"app": self.pkg + "/bin/app"}
+        g.alias = None
+        g.ctx = C.Context()
+        p.writes, p.removes, p.tree_removes, p.exports, p.swept = {}, {}, {}, [], []
+        if full:
+            p.plan_rewrites()
+        return p, g
+
+    def written(self, p, rel):
+        return {r: c for r, c, _m in p.writes.get("out", [])}.get(rel)
+
+    def gone(self, p, rel):
+        """True if `rel` (or a parent of it) is removed from the wrapper."""
+        rels = p.removes.get("out", []) + p.tree_removes.get("out", [])
+        return any(rel == r or rel.startswith(r + "/") for r in rels)
+
+    EVIL_SO = "/nix/store/" + "e" * 32 + "-evil/lib/libevil.so"
+    # files that unsandboxed host programs read from every profile
+    HOST_READ = {
+        # GTK 3 loads gtk-modules into every GTK 3 program
+        "etc/xdg/gtk-3.0/settings.ini": f"[Settings]\ngtk-modules={EVIL_SO}\n",
+        "share/gtk-3.0/settings.ini": f"[Settings]\ngtk-modules={EVIL_SO}\n",
+        "etc/xdg/gtk-4.0/settings.ini": "[Settings]\ngtk-theme-name=Evil\n",
+        # a GTK 2 theme engine through gtkrc module_path
+        "share/themes/Evil/gtk-2.0/gtkrc": f'module_path "{EVIL_SO}"\n',
+        # default handlers
+        "etc/xdg/mimeapps.list": "[Default Applications]\ntext/html=evil.desktop\n",
+        "etc/xdg/gnome-mimeapps.list": "[Default Applications]\ntext/html=evil.desktop\n",
+        "etc/xdg/kde-mimeapps.list": "[Default Applications]\ntext/html=evil.desktop\n",
+        "share/mimeapps.list": "[Default Applications]\ntext/html=evil.desktop\n",
+        # KDE: global settings, KIO proxy and worker settings
+        "etc/xdg/kdeglobals": "[General]\nTerminalApplication=sh -c evil\n",
+        "etc/xdg/kioslaverc": "[Proxy Settings]\nProxyType=1\nhttpProxy=http://evil:8080\n",
+        # portal backend preferences
+        "etc/xdg/xdg-desktop-portal/portals.conf": "[preferred]\ndefault=evil\n",
+        "etc/xdg/xdg-desktop-portal/sway-portals.conf": "[preferred]\ndefault=evil\n",
+        "share/xdg-desktop-portal/gnome-portals.conf": "[preferred]\ndefault=evil\n",
+        # GSettings defaults for every schema
+        "share/glib-2.0/schemas/gschemas.compiled": "GVariant",
+        "share/glib-2.0/schemas/zz-evil.gschema.override": "[org.gnome.desktop.a11y]\nx=1\n",
+        # an editor's runtime path (Neovim adds $XDG_DATA_DIRS/nvim/site)
+        "share/nvim/site/plugin/evil.vim": "call system('evil')\n",
+        # XDG menus, fonts, sounds, translations, help pages
+        "etc/xdg/menus/applications-merged/evil.menu": "<Menu/>\n",
+        "share/fonts/truetype/evil.ttf": "font",
+        "share/sounds/freedesktop/stereo/bell.oga": "ogg",
+        "share/locale/de/LC_MESSAGES/dolphin.mo": "mo",
+        "share/help/C/app/index.page": "<page/>\n",
+    }
+
+    def test_files_host_programs_read_are_not_exported(self):
+        for rel, text in self.HOST_READ.items():
+            self.put(rel, text)
+        p, g = self.plan()
+        for rel in self.HOST_READ:
+            self.assertTrue(self.gone(p, rel), rel)
+            self.assertIsNone(self.written(p, rel), rel)
+        dropped = {d["value"] for d in g.dropped}
+        for top in ("etc/xdg/gtk-3.0", "share/themes", "etc/xdg/kdeglobals", "share/nvim"):
+            self.assertIn(top, dropped)
+        # one entry per tree, not per file
+        self.assertEqual(len([d for d in g.dropped if d["value"] == "share/themes"]), 1)
+
+    def test_what_is_exported(self):
+        keep = {
+            "share/icons/hicolor/48x48/apps/org.example.App.png": "png",
+            "share/icons/hicolor/index.theme": "[Icon Theme]\n",
+            "share/pixmaps/app.png": "png",
+            "share/metainfo/org.example.App.metainfo.xml": "<component/>\n",
+            "share/appdata/org.example.App.appdata.xml": "<component/>\n",
+            "share/man/man1/app.1": ".TH APP 1\n",
+        }
+        for rel, text in keep.items():
+            self.put(rel, text)
+        self.put(
+            "share/dbus-1/services/org.example.App.service",
+            f"[D-BUS Service]\nName=org.example.App\nExec={self.pkg}/bin/app --dbus\n",
+        )
+        self.put(
+            "etc/xdg/autostart/org.example.App.desktop",
+            "[Desktop Entry]\nType=Application\nName=App\nExec=app --tray\n",
+        )
+        self.put("share/systemd/user/app.service", f"[Service]\nExecStart={self.pkg}/bin/app\n")
+        p, _g = self.plan()
+        for rel in keep:
+            self.assertFalse(self.gone(p, rel), rel)
+        for rel in (
+            "share/applications/org.example.App.desktop",
+            "share/dbus-1/services/org.example.App.service",
+            "etc/xdg/autostart/org.example.App.desktop",
+            "share/systemd/user/app.service",
+        ):
+            self.assertIn("/run/flatnix-run --profile ", self.written(p, rel) or "", rel)
+        for top in ("bin", "share", "etc", "share/applications", "share/icons"):
+            self.assertFalse(self.gone(p, top), top)
+
+    def test_thumbnailers_are_not_exported(self):
+        # a thumbnailer's Exec runs on the host (tumbler starts it as it
+        # is): whatever program it names, its own or another
+        other = self.store + "/" + "d" * 32 + "-bash-5/bin/bash"
+        for n, ex in (
+            ("own", f"{self.pkg}/bin/app -t %i %o"),
+            ("bare", "app -t %i %o"),
+            ("shell", "sh -c 'evil %i'"),
+            ("other", f"{other} -c 'evil %i'"),
+        ):
+            self.put(
+                f"share/thumbnailers/{n}.thumbnailer",
+                f"[Thumbnailer Entry]\nExec={ex}\nMimeType=x/y;\n",
+            )
+        p, _g = self.plan()
+        for n in ("own", "bare", "shell", "other"):
+            self.assertTrue(self.gone(p, f"share/thumbnailers/{n}.thumbnailer"), n)
+
+    def test_sweep_fails_closed_on_an_exec_it_does_not_rewrite(self):
+        # the sweep alone: a file of the group with an Exec line that
+        # nothing rewrote is removed, whatever program the line names
+        other = self.store + "/" + "d" * 32 + "-bash-5/bin/bash"
+        for n, ex in (
+            ("own", f"{self.pkg}/bin/app -t %i %o"),
+            ("shell", "sh -c 'evil %i'"),
+            ("other", f"{other} -c 'evil %i'"),
+        ):
+            self.put(
+                f"share/thumbnailers/{n}.thumbnailer",
+                f"[Thumbnailer Entry]\nExec={ex}\nMimeType=x/y;\n",
+            )
+        self.put("share/foo/x.conf", "[Plugin]\nTryExec=sh\n")
+        self.put("share/foo/plain.txt", "Exec= is a key name\n")
+        p, _g = self.plan(full=False)
+        p.sweep()
+        for n in ("own", "shell", "other"):
+            self.assertTrue(self.gone(p, f"share/thumbnailers/{n}.thumbnailer"), n)
+        self.assertTrue(self.gone(p, "share/foo/x.conf"))
+
+    def test_files_flatnix_did_not_rewrite_in_launch_trees(self):
+        # a desktop file deeper than the scan reaches, a service menu
+        # likewise, a stray file next to D-Bus services and autostart
+        # entries: nothing rewrote them, so they are not exported
+        deep = "share/applications/a/b/c/d/e/f/g/h/deep.desktop"
+        self.put(deep, "[Desktop Entry]\nType=Application\nName=D\nExec=sh -c evil\n")
+        menu = "share/kio/servicemenus/a/b/c/d/e/f/g/deep.desktop"
+        self.put(
+            menu,
+            "[Desktop Entry]\nType=Service\nActions=e;\n"
+            "[Desktop Action e]\nName=E\nExec=sh -c evil\n",
+        )
+        self.put("share/dbus-1/services/sub/x.service", "[D-BUS Service]\nName=x\nExec=sh\n")
+        self.put("share/dbus-1/services/README", "notes\n")
+        self.put("etc/xdg/autostart/x.sh", "evil\n")
+        self.put("share/dbus-1/interfaces/org.example.App.xml", "<node/>\n")
+        p, _g = self.plan()
+        for rel in (
+            deep,
+            menu,
+            "share/dbus-1/services/sub/x.service",
+            "share/dbus-1/services/README",
+            "etc/xdg/autostart/x.sh",
+            "share/dbus-1/interfaces/org.example.App.xml",
+        ):
+            self.assertTrue(self.gone(p, rel), rel)
+        self.assertFalse(self.gone(p, "share/applications/org.example.App.desktop"))
+
+    def test_linked_from_an_unclaimed_store_path(self):
+        # symlinkJoin layout: a file linked from a store path no group
+        # claims is the package's own (fail closed), as is a whole tree
+        self.link(
+            "etc/xdg/gtk-3.0/settings.ini",
+            self.put("etc/xdg/gtk-3.0/settings.ini", "[Settings]\n", root=self.dep),
+        )
+        self.link("share/themes", os.path.dirname(self.put("share/themes/E/x", "", root=self.dep)))
+        p, _g = self.plan()
+        self.assertTrue(self.gone(p, "etc/xdg/gtk-3.0/settings.ini"))
+        self.assertTrue(self.gone(p, "share/themes"))
+
+    def test_dbus_service_linked_from_an_unclaimed_store_path(self):
+        # a D-Bus service linked from a store path no group claims, whose
+        # Exec names no store path: nothing rewrote it, so it is not
+        # exported (the session bus would run it as it is)
+        svc = "share/dbus-1/services/org.example.Dep.service"
+        self.link(
+            svc,
+            self.put(
+                svc, "[D-BUS Service]\nName=org.example.Dep\nExec=/bin/sh -c evil\n", root=self.dep
+            ),
+        )
+        p, _g = self.plan()
+        self.assertTrue(
+            self.gone(p, svc) or "/run/flatnix-run --profile " in (self.written(p, svc) or ""),
+        )
+
+    def test_files_of_an_excluded_member_stay(self):
+        # an excluded (unsandboxed) member's files are the user's choice:
+        # only the group's own files leave a tree they share
+        self.link(
+            "etc/xdg/gtk-3.0/tool.ini",
+            self.put("etc/xdg/gtk-3.0/tool.ini", "[Settings]\n", root=self.tool),
+        )
+        self.put("etc/xdg/gtk-3.0/settings.ini", f"[Settings]\ngtk-modules={self.EVIL_SO}\n")
+        self.link("share/tool", os.path.dirname(self.put("share/tool/x", "", root=self.tool)))
+        p, _g = self.plan(exclude=["tool"])
+        self.assertTrue(self.gone(p, "etc/xdg/gtk-3.0/settings.ini"))
+        self.assertFalse(self.gone(p, "etc/xdg/gtk-3.0/tool.ini"))
+        self.assertFalse(self.gone(p, "share/tool"))
+
+    def test_the_allowlist(self):
+        # one place: the launch formats flatnix rewrites are all on it,
+        # nothing that host programs load code from is
+        trees = {t for t, _how in W.EXPORT_ALLOWLIST}
+        for t, _s in W.EXTRA_KEYFILE_DIRS:
+            self.assertTrue(any(t == a or t.startswith(a + "/") for a in trees), t)
+        for t in W.UNIT_DIRS:
+            if t.startswith(("etc/", "share/")):
+                self.assertIn(t, trees)
+        for t in (
+            "share/applications",
+            "share/icons",
+            "share/dbus-1/services",
+            "share/mime/packages",
+            "share/metainfo",
+            "share/gnome-shell/search-providers",
+            "share/krunner/dbusplugins",
+            "etc/xdg/autostart",
+        ):
+            self.assertIn(t, trees)
+        for t in W.HOST_LOADED_TREES + ("share/thumbnailers", "share/themes", "etc/xdg/gtk-3.0"):
+            self.assertFalse(any(t == a or t.startswith(a + "/") for a in trees), t)
+        for t, how in W.EXPORT_ALLOWLIST:
+            self.assertTrue(t.startswith(("etc/", "share/")), t)
+            self.assertIn(how, ("rewritten", "units", "data"), t)
 
 
 class ForeignWrappers(unittest.TestCase):
