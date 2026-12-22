@@ -65,10 +65,10 @@ numbers.
 | Spawn and shim | 16 | about 4,200 |
 | Seccomp | 3 | about 900 |
 | Builder | 13 | about 10,100 |
-| Curated data | 5 | about 600 |
+| Curated data | 6 | about 800 |
 | Module guards | 7 | about 5,300 |
 | Flathub database | 3 | about 1,100 |
-| **Total** | 78 | about 38,000 |
+| **Total** | 79 | about 38,000 |
 <!-- security-core: end -->
 
 That is about three quarters of the code under `launcher/src/`, `lib/`,
@@ -233,6 +233,7 @@ by Flathub grant, validated by the unit tests, and part of the source.
 | File | What it decides |
 |---|---|
 | `lib/data/escape-bus-names.json` | the bus names whose grants the host-escape filter drops |
+| `lib/data/host-exec-locations.json` | the writable locations whose grants the host-escape filter drops |
 | `lib/data/narrowing.json` | the narrowing rules, keyed by broad Flathub grant |
 | `lib/data/excludes.json` | the built-in excludes, which stay unsandboxed |
 | `lib/data/aliases.json` | package name to app ID, and so which Flathub entry applies |
