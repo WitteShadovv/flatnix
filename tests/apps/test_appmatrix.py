@@ -257,6 +257,21 @@ class SignatureTest(unittest.TestCase):
         w = {x["signature"]: x for x in diag.scan_log(self.APP_ERROR + self.HINT, self.sigs())}
         self.assertEqual(set(w), {"python-traceback"})
 
+    def test_first_start_notice_is_not_the_apps_output(self):
+        # every app of a matrix run starts with an empty ~/.var/app/<id>:
+        # the launcher's notice about it is no warning about the app
+        line = (
+            "flatnix-run[org.example.App]: warning: first start of org.example.App in the "
+            "sandbox: its settings and data live in ~/.var/app/org.example.App and start "
+            "empty; `flatnix-migrate org.example.App` copies your existing settings there "
+            "(docs/migrating.md)"
+        )
+        self.assertEqual(diag.scan_log(f"{line}\nhello\n", self.sigs()), [])
+        self.assertEqual(diag.stderr_reason(f"boom\n{line}\n"), "boom")
+        other = "flatnix-run[org.example.App]: warning: the D-Bus proxy exited"
+        w = {x["signature"] for x in diag.scan_log(f"{line}\n{other}\n", self.sigs())}
+        self.assertEqual(w, {"flatnix-run"})
+
     def test_launcher_lines_with_the_app_id_match_the_launcher_signature(self):
         line = "flatnix-run[org.example.App]: cannot set up the sandbox: no such profile"
         w = {x["signature"]: x for x in diag.scan_log(f"{line}\n{self.HINT}", self.sigs())}

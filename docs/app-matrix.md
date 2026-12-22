@@ -649,7 +649,9 @@ running app, but the diagnostics are still collected. The status is
     shared libraries, no display, Wayland protocol errors, and lines
     starting `bwrap:` or `flatnix-run:` (also with the app ID,
     `flatnix-run[<id>]:`), and SDL failing to initialise. flatnix-run's
-    failed-start lines are not scanned (see L above).
+    failed-start lines are not scanned (see L above), nor its notice of
+    a first start, which every app of a run gets: each starts with an
+    empty `~/.var/app/<id>`.
     The context signatures (no display, `bwrap:`, `flatnix-run:`, SDL)
     are also quoted in the FAIL reason
     when no window appeared, at most 100 characters of them and only
