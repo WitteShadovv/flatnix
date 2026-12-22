@@ -342,6 +342,7 @@ in
               (root + "/lib/mkprofile/flatnix_mkprofile/context.py")
               (root + "/lib/mkprofile/flatnix_mkprofile/unichar.py")
               (root + "/lib/data/escape-bus-names.json")
+              (root + "/lib/data/host-exec-locations.json")
             ];
           }
         }/. .
@@ -512,10 +513,26 @@ in
     ) "eval-nixos: /etc/flatnix/host.json missing";
     evalCheck "eval-nixos" cfg.system.build.toplevel.drvPath;
 
-  # security.flatnix.desktopComponents reaches every wrapper's spec.
+  # security.flatnix.desktopComponents reaches every wrapper's spec; the
+  # default is "sandboxed" (detected components are sandboxed), and the
+  # old default "unsandboxed" still leaves them unwrapped.
   eval-desktop-components =
     let
       ro = mkSystem {
+        security.flatnix = {
+          enable = true;
+          desktopComponents = "sandboxed";
+        };
+      };
+      unsb = mkSystem {
+        security.flatnix = {
+          enable = true;
+          desktopComponents = "unsandboxed";
+        };
+      };
+      # the deprecated name of "sandboxed": it works, and the wrappers get
+      # the new name (its warning: eval-warnings)
+      old = mkSystem {
         security.flatnix = {
           enable = true;
           desktopComponents = "report-only";
@@ -567,19 +584,25 @@ in
       && (byName ul "flatnix-eval-other.desktop").flatnixSpec ? launcherOverrides
     ) "eval-desktop-components: userLaunchers is not applied by store path";
     assert lib.assertMsg (
-      enabled.config.security.flatnix.desktopComponents == "unsandboxed"
-      && (specOf enabled).desktopComponents == "unsandboxed"
-    ) "eval-desktop-components: default is not unsandboxed";
+      enabled.config.security.flatnix.desktopComponents == "sandboxed"
+      && (specOf enabled).desktopComponents == "sandboxed"
+    ) "eval-desktop-components: default is not sandboxed";
     assert lib.assertMsg (
-      (specOf ro).desktopComponents == "report-only"
-    ) "eval-desktop-components: report-only is not passed to the wrappers";
+      (specOf unsb).desktopComponents == "unsandboxed"
+    ) "eval-desktop-components: unsandboxed is not passed to the wrappers";
+    assert lib.assertMsg (
+      (specOf old).desktopComponents == "sandboxed"
+    ) "eval-desktop-components: report-only is not passed on as sandboxed";
+    assert lib.assertMsg (
+      (specOf ro).desktopComponents == "sandboxed"
+    ) "eval-desktop-components: sandboxed is not passed to the wrappers";
     assert lib.assertMsg (
       !(builtins.tryEval bad.config.security.flatnix.desktopComponents).success
     ) "eval-desktop-components: an invalid value is accepted";
     assert lib.assertMsg (
       enabled.config.system.build.flatnixReport.flatnix.sections == [ ]
     ) "eval-desktop-components: report sections without Home Manager";
-    evalCheck "eval-desktop-components" (specOf ro).desktopComponents;
+    evalCheck "eval-desktop-components" (specOf unsb).desktopComponents;
 
   # The eval-time check of apps.<name>.permissions (interfaces.md 5.3): the
   # options the build-time parser accepts, and no others.
@@ -3448,9 +3471,6 @@ in
         touch $out
       '';
 
-  # docs/updates.md 1, 2 (evaluation only): the database age warning and
-  # the permissionChanges.baseline check, and the date arithmetic behind
-  # the age.
   # The host-side tools a profile runs (`tools.nixStore` for the host
   # closure fallback, `tools.gpgconf` for the gpg-agent socket) are paths
   # that exist where the configuration is used: /run/current-system/sw on
@@ -3531,6 +3551,9 @@ in
     assert lib.assertMsg (hits == [ ]) "eval-no-impure-builtins: ${lib.concatStringsSep ", " hits}";
     evalCheck "eval-no-impure-builtins" (toString (builtins.length files));
 
+  # docs/updates.md 1, 2 (evaluation only): the database age warning and
+  # the permissionChanges.baseline check, and the date arithmetic behind
+  # the age.
   eval-updates =
     let
       glue = import (root + "/modules/wrap.nix") {

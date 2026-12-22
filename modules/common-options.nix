@@ -1248,6 +1248,37 @@ let
             docs/security-tradeoffs.md 6.5.
           '';
         };
+        audio = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "full"
+              "playback-only"
+            ]
+          );
+          default = null;
+          example = "playback-only";
+          description = ''
+            Sound access of an app whose profile has the PulseAudio socket
+            (`sockets=pulseaudio`). `null` or `"full"`: the session's
+            PulseAudio socket and the sound cards' nodes (`/dev/snd`), as
+            in Flatpak (docs/security-tradeoffs.md 6.7). `"playback-only"`:
+            the app gets the socket of a separate PipeWire PulseAudio
+            server that flatnix's NixOS module runs per user
+            (`security.flatnix.audio.playbackOnlyServer`). On it the app
+            plays sound, but cannot record from any source (microphones
+            and monitors), change the volume of devices, load modules, or
+            change, move or end what is not its own; it sees no
+            microphones. It never gets `/dev/snd`, also not with
+            `devices=all`, and a build error names any grant that reaches
+            the session's sound server another way (`host`, `host-root`,
+            the runtime directory, `xdg-run/pulse`). Grants of PipeWire's
+            own socket (`xdg-run/pipewire-*`) from the app's profile are
+            withheld. Needs PipeWire with WirePlumber; without the
+            server's socket the app has no sound. Off by default. See
+            docs/configuration.md, "Audio: playback only", and
+            docs/security-tradeoffs.md 6.7.
+          '';
+        };
       };
     }
   );
@@ -1437,16 +1468,29 @@ in
     desktopComponents = mkOption (
       {
         type = types.enum [
+          "sandboxed"
           "unsandboxed"
+          # deprecated name of "sandboxed" (since: unreleased, 0.3); it
+          # works and warns (modules/nixos.nix, modules/home-manager.nix)
+          # for the deprecation window of CONTRIBUTING.md
           "report-only"
         ];
         description = ''
           What to do with a desktop component: a package that is part of
           the session itself (bar, shell, launcher, notification daemon,
-          lock screen, display tool and others) and cannot work in a
-          Flatpak-style sandbox. `unsandboxed` leaves it unwrapped;
-          `report-only` sandboxes it anyway. Either way the report lists it
-          with the evidence.
+          lock screen, display tool and others) and may not work in a
+          Flatpak-style sandbox. `sandboxed` (the default) sandboxes
+          it like any other app and only reports it; `unsandboxed` leaves
+          every detected component unwrapped. Either way the report lists
+          it with the evidence, and the build output names it.
+
+          To run one component you trust unsandboxed (your panel, launcher
+          or notification daemon), list it in `exclude` instead of setting
+          `unsandboxed` for all of them: the report's
+          "Sandboxed: desktop components" section names the `exclude` entry
+          for each one. Many common bars, shells, launchers and
+          notification daemons are already among the built-in excludes
+          (`useBuiltinExcludes`).
 
           A desktop component is detected from generic signals, never from
           program names (see "Desktop components" in
@@ -1462,12 +1506,14 @@ in
           for `org.freedesktop.Notifications`,
           `org.kde.StatusNotifierWatcher`, `org.freedesktop.ScreenSaver`,
           `org.a11y.Bus` or `org.freedesktop.impl.portal.*`. The package
-          declares these signals itself, so a malicious package could use
-          them to stay unsandboxed (as it could ship a session file to be
-          taken for a system component). Check the report's list.
+          declares these signals itself, so with `unsandboxed` any package
+          could use them to escape the sandbox; with `sandboxed` they only
+          put it on the report's list (docs/security-tradeoffs.md 5.1).
+          Before 0.3 the default was `unsandboxed`, and `sandboxed` was
+          called `report-only`; that name still works, with a warning.
         '';
       }
-      // dflt [ "desktopComponents" ] "unsandboxed" null
+      // dflt [ "desktopComponents" ] "sandboxed" null
     );
 
     userLaunchers = mkOption {

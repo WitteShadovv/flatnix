@@ -65,10 +65,10 @@ numbers.
 | Spawn and shim | 16 | about 4,200 |
 | Seccomp | 3 | about 900 |
 | Builder | 13 | about 10,100 |
-| Curated data | 5 | about 600 |
-| Module guards | 7 | about 5,300 |
+| Curated data | 6 | about 900 |
+| Module guards | 8 | about 5,500 |
 | Flathub database | 3 | about 1,100 |
-| **Total** | 78 | about 37,900 |
+| **Total** | 80 | about 39,300 |
 <!-- security-core: end -->
 
 That is about three quarters of the code under `launcher/src/`, `lib/`,
@@ -235,6 +235,7 @@ by Flathub grant, validated by the unit tests, and part of the source.
 | File | What it decides |
 |---|---|
 | `lib/data/escape-bus-names.json` | the bus names whose grants the host-escape filter drops |
+| `lib/data/host-exec-locations.json` | the writable locations whose grants the host-escape filter drops |
 | `lib/data/narrowing.json` | the narrowing rules, keyed by broad Flathub grant |
 | `lib/data/excludes.json` | the built-in excludes, which stay unsandboxed |
 | `lib/data/aliases.json` | package name to app ID, and so which Flathub entry applies |
@@ -262,6 +263,7 @@ package is unwrapped only for a reason recorded in the report.
 | `modules/cli.nix` | which CLI sandboxes are built, from their options |
 | `modules/spawn.nix` | the Spawn wiring and the minimum safe `flatpak-portal` version |
 | `modules/flatpak-shim.nix` | the shim installed ahead of any real `flatpak` and the real one it passes others to |
+| `modules/audio-playback.nix` | what a client of the playback-only sound server may do (`apps.<name>.audio`): its `pipewire-pulse` rules and WirePlumber permissions |
 <!-- security-core: end -->
 
 ### 3.8 Flathub database

@@ -4,6 +4,8 @@ mode behaves in one way the matrix must recognise (tests/apps/vm.nix lists
 the verdict each must get).
 
   good      a GTK 4 window with content                 -> PASS
+  bigdata   the same, after writing 1.25 GiB to its cache
+            (as a large browser or Electron app does)   -> PASS
   x11       the same; its profile grants X11 only, so it
             draws through Xwayland                      -> PASS, shell xwayland
   noisy     the same, plus a Gtk-CRITICAL line and a
@@ -34,6 +36,20 @@ if MODE == "x11only":
 if MODE == "exit":
     print("amfixture: cannot start: fake configuration error", file=sys.stderr)
     sys.exit(1)
+if MODE == "bigdata":
+    # more than the default disk of a NixOS test VM (1 GiB)
+    cache = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    os.makedirs(cache, exist_ok=True)
+    chunk = b"\xa5" * (1 << 20)
+    try:
+        with open(os.path.join(cache, "bigdata"), "wb") as f:
+            for _ in range(1280):
+                f.write(chunk)
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError as e:
+        print(f"amfixture: cannot write its cache: {e}", file=sys.stderr)
+        sys.exit(1)
 if MODE == "nowindow":
     print("amfixture: running without a window", flush=True)
     while True:

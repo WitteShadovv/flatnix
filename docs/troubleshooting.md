@@ -57,6 +57,7 @@ WARN  Wayland security context: the compositor has no wp_security_context_manage
 | `X server on TCP` | A listener on ports 6000 to 6063 in `/proc/net/tcp` and `tcp6`. | `WARN`: every app with the network can reach that X server, whatever its `x11` policy ([X11 over TCP](apps.md#x11-over-tcp)). |
 | `Flathub database` | The generation date of the database in the installed permission manifests (`/etc/flatnix/permissions.json`, the Home Manager generation's `flatnix-permissions.json`), else in the report. | `WARN`: older than `databaseMaxAgeDays` as the installed report records it, or 90 days (its default) without a report. `PASS` with no limit when it is `null`; `SKIP` for a custom database without a generation date ([Database age](updates.md#1-database-age)). |
 | `Spawn portal` | The `spawn` field of the installed report (`yielded`: flatnix gave way to Flatpak). | `WARN`: `services.flatpak.enable` is on next to flatnix and nothing was chosen, so Spawn is off for flatnix apps ([Next to a real Flatpak](configuration.md#next-to-a-real-flatpak)). Spawn turned off with `spawn.enable = false` passes. |
+| `desktop components` | The installed reports' desktop components (`sandboxedComponents` and `unsandboxedComponents`, Home Manager sections included). `SKIP` without a report. | `WARN`: detected components are sandboxed (the default) and may not work; the fix names the `exclude` entry that runs one you trust unsandboxed. Or `desktopComponents = "unsandboxed"` leaves them unwrapped, which any package can claim ([trade-off 5.1](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals)). |
 | `unsandboxed copies` | The same as `flatnix check`. | `FAIL`: an unsandboxed copy of a sandboxed app or cli tool comes first on `PATH`, in `XDG_DATA_DIRS` or among the session D-Bus services, for example from `nix profile install`. `flatnix check` lists every copy. |
 
 After the items, `flatnix doctor` lists the apps that failed to start
@@ -549,6 +550,7 @@ Then come:
    `Broad filesystem grants kept from Flathub`,
    `Writable home grants added by this configuration`,
    `Runtime-directory grants added by this configuration`,
+   `CHECK: Sandboxed: desktop components`,
    `CHECK: Unsandboxed: desktop components` and
    `Unsandboxed: launcher entries`.
 4. The appended reports: `cli sandboxes (security.flatnix.cli)` when
@@ -596,7 +598,7 @@ list every line, grouped by topic, with what to do.
 | `CHECK: unknown app sandboxed with the strict profile (no network, no bus names, no host files)` | No Flathub match, so the app has the strict profile. | Grant what it needs with `apps.<name>.permissions`, or exclude it. If your configuration wrote this launcher, list its package in `security.flatnix.userLaunchers`. |
 | `NOTE: unknown app on the strict profile, but it only hands links and files to your other apps through the OpenURI portal (<evidence>)` | The same, for a package whose programs are only small shell scripts that hand their target to the desktop's URL opener (`xdg-open` or `$BROWSER`) and run no other program of their own package, such as NixOS's `nixos-help`. Inside the sandbox `xdg-open` asks the OpenURI portal, which the strict profile allows, so the link or file opens in your usual app. | Nothing, unless it fails: then grant what it needs with `apps.<name>.permissions`, or exclude it. |
 | `NOTE: possible Flathub match <appIds>` | A Flathub entry may fit, but flatnix never adopts a guess. | Add an alias, or set `apps.<name>.appId`. |
-| `CHECK: app ID <appId> not confirmed (...): broad grants withheld: <grants>` | Two signals of the package matched the Flathub app, but not the three its broad grants need, so the app runs without them. | If the package is that app, set the `apps.<name>.appId` line the report gives ([Confirming an app ID](configuration.md#confirming-an-app-id)); otherwise grant only the directories it needs. |
+| `CHECK: app ID <appId> not confirmed (...): broad grants withheld: <grants>` | Two signals of the package matched the Flathub app, but not the three its broad grants need, so the app runs without them. With `--device=all became --device=dri`, it has the GPU but no other device: game controllers and other input devices may not work. | If the package is that app, set the `apps.<name>.appId` line the report gives ([Confirming an app ID](configuration.md#confirming-an-app-id)); otherwise grant only the directories it needs. |
 | `CHECK: host-escape grants not applied: <grants>` | Flathub grants that flatnix does not take from the database ([What a package can claim](flatpak-comparison.md#what-a-package-can-claim)). | Grant them with `apps.<name>.permissions` if you want Flatpak's behaviour for this app. |
 | `NOTE: tray names kept from the dropped wildcards: <names>` | A dropped wildcard such as `org.kde.*=own` covered the tray names; flatnix keeps those ([security-tradeoffs.md 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)). | Nothing if the tray icon shows. Otherwise find the refused name ([An app fails when it asks for a bus name](#an-app-fails-when-it-asks-for-a-bus-name)) and grant that exact name. |
 | `NOTE: may own its own ID <ID> (Flathub's ID differs only in case)` | The package's own ID differs from its Flathub ID only in case (meld: `org.gnome.Meld` and `org.gnome.meld`). The app may own `<ID>.*` as well, so its single-instance name works ([architecture.md 5.2](architecture.md#52-app-id-resolution-per-group)). | Nothing. |
@@ -630,15 +632,17 @@ message, which names the lines that fix it.
 | `CHECK: system component; desktop entries <files> stay UNSANDBOXED` | A system component whose launcher entries stay unsandboxed. | `extraPackagesToWrap` forces wrapping. |
 | `CHECK: launcher entries <files> stay UNSANDBOXED (<reason>)` | Launcher entries that stay unsandboxed, such as a launcher script that starts an app by store path, or an entry your configuration did not write. The evidence says why. | Check the `Exec` lines in `Unsandboxed: launcher entries`. |
 | `NOTE: D-Bus services removed: <names>` | The wrapper removed these D-Bus services. Their names are not under the app ID, so Flatpak would not export them either. | Exclude the package if it is a desktop service. |
-| `UNSANDBOXED desktop component` | A detected desktop component, left unsandboxed, with its evidence. | Check the evidence. `desktopComponents = "report-only"` or `extraPackagesToWrap` sandboxes it. |
-| `CHECK: desktop component <package> is SANDBOXED` | A desktop component sandboxed by your choice. | It may not work. |
+| `UNSANDBOXED desktop component` | A detected desktop component, left unsandboxed because `desktopComponents = "unsandboxed"` is set, with its evidence. | Check the evidence. Removing the setting (the default `sandboxed`) or `extraPackagesToWrap` sandboxes it. |
+| `CHECK: desktop component <package> is SANDBOXED` | A detected desktop component, sandboxed by default (`desktopComponents = sandboxed`) or by `extraPackagesToWrap`. | It may not work. If it is your panel, launcher or notification daemon and you trust it, add the `exclude` entry the line names; it then runs unsandboxed. |
 | `(desktop component <name> stays UNSANDBOXED: <evidence>)` | A desktop component inside this package stays unsandboxed. | Check the evidence, as above. |
 | `launcher entries <files> start an already sandboxed app: <evidence>` | Launcher entries that start an app which is already sandboxed, for example through its flatnix wrapper. | Nothing. |
 
 The sections `Unsandboxed: desktop components` and
 `Unsandboxed: launcher entries` at the end list what stays unsandboxed
 because of what a package declares, with the evidence and all `Exec`
-lines. [What stays unsandboxed](flatpak-comparison.md#what-stays-unsandboxed)
+lines. The section `Sandboxed: desktop components` lists the detected
+components that are sandboxed, each with the `exclude` entry that exempts
+it. [What stays unsandboxed](flatpak-comparison.md#what-stays-unsandboxed)
 explains the signals.
 
 ### Chromium, Electron and Gecko

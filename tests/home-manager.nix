@@ -105,7 +105,7 @@ let
         users.users.alice.packages = [ fakeHmPath ];
         security.flatnix.enable = true;
         # inherited by the Home Manager module
-        security.flatnix.desktopComponents = "report-only";
+        security.flatnix.desktopComponents = "unsandboxed";
         home-manager = {
           useUserPackages = true;
           useGlobalPkgs = true;
@@ -226,7 +226,8 @@ in
       forgedHmPath != null && forgedHmPath.unwrapped.drvPath == fakeHmPath.drvPath
     ) "eval-home-manager-nixos: a package named home-manager-path is not wrapped";
     assert lib.assertMsg (
-      cfg.warnings == [ ]
+      # (the one for the non-default desktopComponents this test sets)
+      lib.filter (w: !lib.hasInfix "`desktopComponents = \"unsandboxed\"`" w) cfg.warnings == [ ]
     ) "eval-home-manager-nixos: NixOS warnings: ${toString cfg.warnings}";
     assert lib.assertMsg (
       hm.warnings == [ ]
@@ -247,8 +248,8 @@ in
         (builtins.head cfg.system.build.flatnixReport.flatnix.sections).path == "${hm.home.flatnixReport}"
     ) "eval-home-manager-nixos: the NixOS report lacks the Home Manager section";
     assert lib.assertMsg (
-      hm.security.flatnix.desktopComponents == "report-only"
-      && (byName hm.home.packages "swayimg").flatnixSpec.desktopComponents == "report-only"
+      hm.security.flatnix.desktopComponents == "unsandboxed"
+      && (byName hm.home.packages "swayimg").flatnixSpec.desktopComponents == "unsandboxed"
     ) "eval-home-manager-nixos: desktopComponents is not inherited";
     assert lib.assertMsg (
       launcherOf hm.home.packages != null

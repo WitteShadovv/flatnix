@@ -29,6 +29,9 @@ let
   osConfig = args.osConfig or null;
   osCfg = if osConfig == null then null else osConfig.security.flatnix or null;
   insideNixOS = osCfg != null;
+  playbackOnlyApps = lib.attrNames (
+    lib.filterAttrs (_: a: (a.audio or null) == "playback-only") config.security.flatnix.apps
+  );
 
   cfg = config.security.flatnix;
 
@@ -481,6 +484,19 @@ in
 
           warnings =
             lib.optionals ownUpdateChecks (glue.updateWarnings hmManifestPath)
+            # apps.<name>.audio = "playback-only" (docs/configuration.md,
+            # "Audio: playback only"): the server comes from the NixOS module
+            ++
+              lib.optional
+                (playbackOnlyApps != [ ] && !(insideNixOS && (osCfg.audio.playbackOnlyServer.enable or false)))
+                ''
+                  security.flatnix: apps with audio = "playback-only" (${lib.concatStringsSep ", " playbackOnlyApps})
+                  get the socket of flatnix's playback-only PulseAudio server, which
+                  flatnix's NixOS module runs (security.flatnix.audio.playbackOnlyServer.enable
+                  = true in the NixOS configuration). ${
+                    if insideNixOS then "It is off there" else "Without NixOS it is not set up"
+                  }: these apps start without sound.
+                ''
             ++
               # Standalone HM cannot see the system portal configuration, and inside
               # NixOS with flatnix enabled the NixOS module already warns.
@@ -602,6 +618,33 @@ in
               security.flatnix: `defaultPolicy = "unsandboxed"`: graphical apps without a
               Flathub entry or an `apps.*` override run without any sandbox.
             ''
+            # Inside NixOS an inherited value is the NixOS module's, which
+            # already warns when it is enabled (both warnings below).
+            ++
+              lib.optional
+                (
+                  cfg.desktopComponents == "report-only"
+                  && !(insideNixOS && (osCfg.enable or false) && (osCfg.desktopComponents or null) == "report-only")
+                )
+                ''
+                  security.flatnix: `desktopComponents = "report-only"` is deprecated: it is
+                  now called "sandboxed", the default. Remove the setting or write
+                  `desktopComponents = "sandboxed"`; the old name works until a later
+                  release.
+                ''
+            ++
+              lib.optional
+                (
+                  cfg.desktopComponents == "unsandboxed"
+                  && !(insideNixOS && (osCfg.enable or false) && (osCfg.desktopComponents or null) == "unsandboxed")
+                )
+                ''
+                  security.flatnix: `desktopComponents = "unsandboxed"`: every package
+                  that carries desktop-component signals (which it declares itself)
+                  runs without any sandbox. To exempt only the components you trust,
+                  remove the setting and list them in `security.flatnix.exclude`; see
+                  `home.flatnixReport` for which ones.
+                ''
             # Inside NixOS the value is inherited; the NixOS module already
             # warns when it is enabled and sets the same.
             ++ lib.optionals (

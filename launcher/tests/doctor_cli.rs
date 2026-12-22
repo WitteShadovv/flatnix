@@ -81,13 +81,14 @@ fn one_line_per_item_and_fails_without_a_session_bus() {
         "X server on TCP",
         "Flathub database",
         "Spawn portal",
+        "desktop components",
         "unsandboxed copies",
     ]) {
         let (label, rest) = l.split_once("  ").unwrap();
         assert!(["PASS", "WARN", "FAIL", "SKIP"].contains(&label), "{}", l);
         assert!(rest.starts_with(&format!("{}: ", name)), "{}", l);
     }
-    assert_eq!(status.len(), 11, "{}", out);
+    assert_eq!(status.len(), 12, "{}", out);
     // no session bus and no portal backend: FAIL, exit 1
     assert!(
         out.contains("FAIL  xdg-desktop-portal: cannot reach the session bus"),

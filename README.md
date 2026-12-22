@@ -147,8 +147,8 @@ release; `aarch64-linux` is built but untested on hardware
   ([trade-off 6.7](docs/security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket);
   [details](docs/apps.md#cost-2-app-identity-towards-services-that-read-flatpak-info)).
 - **Not everything is sandboxed.** Imperative installs (`nix profile`,
-  `nix run`), raw store paths, desktop components and the built-in excludes
-  run with your full rights
+  `nix run`), raw store paths, system components, the built-in excludes
+  and what you exclude run with your full rights
   ([What stays unsandboxed](docs/flatpak-comparison.md#what-stays-unsandboxed)).
 - **Out of scope** ([threat model](docs/flatpak-comparison.md#threat-model)):
   kernel exploits, X11 apps reading each other's input, malicious code in

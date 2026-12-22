@@ -84,7 +84,7 @@ let
     ]
     [
       [ "desktopComponents" ]
-      "report-only"
+      "unsandboxed"
     ]
     [
       [ "warnBroadGrants" ]
@@ -413,7 +413,7 @@ in
       isWrapped hmSway && hmSway.flatnixSpec.profileDefaults == nixosSway.profileDefaults
     ) "eval-home-manager-inherit: Home Manager wrappers get other profile defaults";
     assert lib.assertMsg (
-      hmSway.flatnixSpec.policy == "unsandboxed" && hmSway.flatnixSpec.desktopComponents == "report-only"
+      hmSway.flatnixSpec.policy == "unsandboxed" && hmSway.flatnixSpec.desktopComponents == "unsandboxed"
     ) "eval-home-manager-inherit: policy or desktopComponents not inherited";
     # `apps`: the Home Manager entry replaces the NixOS one (`//`), it is
     # not merged with it

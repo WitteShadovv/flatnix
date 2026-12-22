@@ -87,9 +87,12 @@ These affect groups of apps rather than one package. Each links to its full desc
   or `apps.<name>.x11 = "flatpak"`.
 - **Apps installed with `nix profile`, `nix run`, `nix-env`, or started by
   store path** are not sandboxed ([Packages installed through other options](configuration.md#packages-installed-through-other-options)).
-- **Desktop components that use only one privileged Wayland protocol**
-  (some launchers and on-screen displays) are sandboxed and do not work
-  until you exclude them ([Desktop components](flatpak-comparison.md#desktop-components)).
+- **Desktop components that are not built-in excludes** (bars, launchers,
+  notification daemons, on-screen displays) are sandboxed by default and
+  may not work until you list them in `exclude`. The report and
+  `flatnix doctor` name the ones flatnix detects; a component that uses
+  only one privileged Wayland protocol is not detected
+  ([Desktop components](flatpak-comparison.md#desktop-components)).
 - **Apps already sandboxed by nixpak or a similar tool** start their own
   bubblewrap, which cannot start inside flatnix's sandbox. Install the
   plain package instead, or set `apps.<name>.enable = false` to keep only

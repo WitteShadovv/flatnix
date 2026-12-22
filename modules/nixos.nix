@@ -74,6 +74,14 @@ let
     variant = "nixos";
   };
 
+  # apps.<name>.audio = "playback-only" (docs/configuration.md, "Audio:
+  # playback only"): the per-user playback-only PulseAudio server
+  audioPlayback = import ./audio-playback.nix { inherit pkgs; };
+  playbackOnlyApps = lib.attrNames (
+    lib.filterAttrs (_: a: (a.audio or null) == "playback-only") cfg.apps
+  );
+  playbackServerOn = cfg.audio.playbackOnlyServer.enable;
+
   # The `flatpak` shim (docs/architecture.md 6.15): on by default without a
   # system Flatpak. Next to one it is opt-in (`flatpakShim.enable = true`),
   # with a warning while no choice is made.
@@ -603,6 +611,25 @@ in
   options = {
     security.flatnix = common.options // {
       wrapPackage = common.wrapPackageOption glue.wrap;
+      audio.playbackOnlyServer.enable = mkOption {
+        type = types.bool;
+        default = cfg.enable && playbackOnlyApps != [ ];
+        defaultText = lib.literalMD "`true` when an `apps.<name>.audio` is `\"playback-only\"`";
+        example = true;
+        description = ''
+          Run the playback-only PulseAudio server for every user: a second
+          `pipewire-pulse`, socket-activated at
+          `$XDG_RUNTIME_DIR/flatnix-pulse-playback/native`, whose every
+          client may play but not record, load modules or change what is
+          not its own, and a WirePlumber fragment that hides sources and
+          capture streams from those clients. Apps with
+          `apps.<name>.audio = "playback-only"` get its socket in place of
+          the session's PulseAudio socket. Needs `services.pipewire` with
+          WirePlumber. On by default when an app of this configuration is
+          set to `"playback-only"`; set it for Home Manager users whose apps
+          are. See docs/configuration.md, "Audio: playback only".
+        '';
+      };
     };
 
     # Hooks: only `apply` (+ `type` for the submodule), see file header.
@@ -946,6 +973,19 @@ in
           a Flathub entry or an `apps.*` override run without any sandbox. See
           `system.build.flatnixReport` for which ones.
         ''
+        ++ lib.optional (cfg.desktopComponents == "report-only") ''
+          security.flatnix: `desktopComponents = "report-only"` is deprecated: it is
+          now called "sandboxed", the default. Remove the setting or write
+          `desktopComponents = "sandboxed"`; the old name works until a later
+          release.
+        ''
+        ++ lib.optional (cfg.desktopComponents == "unsandboxed") ''
+          security.flatnix: `desktopComponents = "unsandboxed"`: every package
+          that carries desktop-component signals (which it declares itself)
+          runs without any sandbox. To exempt only the components you trust,
+          remove the setting and list them in `security.flatnix.exclude`; see
+          `system.build.flatnixReport` for which ones.
+        ''
         ++ spawnWiring.defaultAccessWarnings "system.build.flatnixReport";
     })
 
@@ -1068,6 +1108,73 @@ in
         };
       })
     ]))
+
+    # apps.<name>.audio = "playback-only" (docs/configuration.md, "Audio:
+    # playback only"; modules/audio-playback.nix)
+    (mkIf playbackServerOn {
+      assertions = [
+        {
+          assertion = config.services.pipewire.enable && config.services.pipewire.wireplumber.enable;
+          message = ''
+            security.flatnix.audio.playbackOnlyServer needs PipeWire with WirePlumber
+            (services.pipewire.enable and services.pipewire.wireplumber.enable)${
+              lib.optionalString (playbackOnlyApps != [ ]) ''
+                ;
+                apps with audio = "playback-only": ${lib.concatStringsSep ", " playbackOnlyApps}''
+            }.
+          '';
+        }
+      ];
+      services.pipewire.wireplumber.extraConfig.${audioPlayback.wireplumberFragment} =
+        audioPlayback.wireplumberConfig;
+      systemd.user.sockets.${audioPlayback.unitName} = {
+        description = "PipeWire PulseAudio, playback only (flatnix)";
+        wantedBy = [ "sockets.target" ];
+        unitConfig.ConditionUser = "!root";
+        socketConfig = {
+          Priority = 6;
+          ListenStream = "%t/${audioPlayback.runtimeSubdir}/native";
+          SocketMode = "0600";
+          DirectoryMode = "0700";
+        };
+      };
+      systemd.user.services.${audioPlayback.unitName} = {
+        description = "PipeWire PulseAudio, playback only (flatnix)";
+        requires = [ "${audioPlayback.unitName}.socket" ];
+        wants = [
+          "pipewire.service"
+          "wireplumber.service"
+        ];
+        after = [
+          "pipewire.service"
+          "wireplumber.service"
+        ];
+        bindsTo = [ "pipewire.service" ];
+        unitConfig.ConditionUser = "!root";
+        environment = {
+          PULSE_RUNTIME_PATH = "%t/${audioPlayback.runtimeSubdir}";
+          # the session's PipeWire socket (modules/audio-playback.nix)
+          PIPEWIRE_REMOTE = "pipewire-0";
+        };
+        serviceConfig = {
+          ExecStart = audioPlayback.execStart config.services.pipewire.package;
+          Type = "simple";
+          Restart = "on-failure";
+          Slice = "session.slice";
+          LockPersonality = true;
+          MemoryDenyWriteExecute = true;
+          NoNewPrivileges = true;
+          PrivateTmp = true;
+          ProtectHome = "read-only";
+          ProtectSystem = "strict";
+          ReadWritePaths = [ "%t" ];
+          RestrictAddressFamilies = [ "AF_UNIX" ];
+          RestrictNamespaces = true;
+          SystemCallArchitectures = "native";
+          SystemCallFilter = "@system-service";
+        };
+      };
+    })
 
     # The `flatpak` shim (docs/architecture.md 6.15): ahead of the system's
     # flatpak in the system profile (meta.priority), and its own profile

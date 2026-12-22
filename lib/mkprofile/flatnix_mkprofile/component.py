@@ -9,7 +9,7 @@
 # names. They are package-controlled: a package can declare itself a
 # component, exactly as it can ship a wayland-sessions file (system
 # component). The report lists every component with its evidence, and
-# `desktopComponents = "report-only"` keeps them sandboxed.
+# `desktopComponents = "sandboxed"` keeps them sandboxed.
 
 import mmap
 import os
@@ -160,6 +160,18 @@ MAX_NAMED_DIRS = 64  # library directories followed out of one wrapper
 # PYTHONPATH all point under lib/); share/ and bin/ directories are not
 # walked.
 LIB_DIR_NAMES = frozenset(("lib", "lib32", "lib64", "libexec"))
+# GObject introspection (strictness = "narrowed" only): a Python or
+# JavaScript GTK app loads its toolkit through a typelib, not through
+# DT_NEEDED, and its wrapper names the typelib directories
+# (GI_TYPELIB_PATH). A typelib starts with TYPELIB_MAGIC and names the
+# shared library it loads; nixpkgs' gobject-introspection writes it as an
+# absolute store path (/nix/store/...-gtk4-.../lib/libgtk-4.so.1), which
+# is the only form followed.
+TYPELIB_MAGIC = b"GOBJ\nMETADATA\r\n\x1a"
+TYPELIB_SUFFIX = ".typelib"
+MAX_TYPELIBS = 128  # typelibs read per named directory
+MAX_TYPELIB_BYTES = 16 * 1024 * 1024  # read per typelib
+MAX_TYPELIB_LIBS = 8  # shared libraries followed per typelib
 # makeBinaryWrapper embeds the command that generated its C code; its first
 # argument is the binary wrapper's one exec target.
 CWRAPPER_RE = re.compile(rb"makeCWrapper '(" + PATH_RE.pattern + rb")'")
@@ -596,6 +608,10 @@ class ExecScanner:
         # (marker, realpath) -> (marker found, dlopen names, a bound cut it)
         self._window = {}
         self._plugin_cache = {}  # (store root, own) -> (files, cut)
+        # a typelib's shared library (an absolute store path; the library
+        # names of one typelib are separated by commas)
+        self._typelib_lib_re = self._path_re
+        self._typelib_cache = {}  # directory -> _typelib_libs result
         self._imports = {}  # realpath -> X11_CONNECT_SYMBOLS it imports
         self._compat = {}  # (realpath, machine) -> compat_program result
         self.files = 0
@@ -761,10 +777,12 @@ class ExecScanner:
     def file_chooser_portal(self, entries, root_lib=None):
         """(chain, complete) for strictness = "narrowed": marker_chain with
         FILE_CHOOSER_PORTAL_MARKER, the first file that can call the
-        FileChooser portal."""
-        return self.marker_chain(entries, FILE_CHOOSER_PORTAL_MARKER, root_lib)
+        FileChooser portal. Also follows the typelibs of the directories a
+        wrapper names (typelibs=True): a Python or JavaScript GTK app
+        loads its toolkit that way."""
+        return self.marker_chain(entries, FILE_CHOOSER_PORTAL_MARKER, root_lib, typelibs=True)
 
-    def marker_chain(self, entries, marker, root_lib=None):
+    def marker_chain(self, entries, marker, root_lib=None, typelibs=False):
         """(chain, complete): `chain` is [real, ...] from
         one of `entries` (the app's programs) to the first file that has
         `marker` in its .rodata, None
@@ -798,7 +816,13 @@ class ExecScanner:
         root's ld.so.cache), not in a RUNPATH: a DT_NEEDED or dlopen() name
         the RUNPATH does not resolve is looked up with it, and a DT_NEEDED
         name it does not resolve either cuts the search short (a library
-        the search cannot see; wayland-only.md 2.6)."""
+        the search cannot see; wayland-only.md 2.6).
+
+        `typelibs` (strictness = "narrowed" only; the X11 policy does not
+        use it, so its result is unchanged): a directory a wrapper names
+        that holds GObject introspection typelibs (GI_TYPELIB_PATH) has
+        the shared library each typelib loads searched too, with the
+        typelib in the chain (_typelib_libs)."""
         seen, roots, queued = set(), [], set()
         budget = MAX_SCAN_BYTES
         cut = False
@@ -832,6 +856,11 @@ class ExecScanner:
                     if SO_NAME_RE.search(p):
                         queue.append((p, depth, False, chain))
                         continue
+                    if typelibs:
+                        found, short = self._typelib_libs(p)
+                        cut = cut or short
+                        for tl, lib in found:
+                            queue.append((lib, depth, False, chain + (tl,)))
                     key = (p, False) if p == self._store_root(p) else (p, "dir")
                     if key not in queued:
                         queued.add(key)
@@ -849,6 +878,53 @@ class ExecScanner:
             files, short = self._package_files(root, own)
             cut = cut or short
             queue = [(p, 0, False, chain) for p in files]
+
+    def _typelib_libs(self, path):
+        """([(typelib, shared library)], cut): the shared libraries that
+        the GObject introspection typelibs directly in the directory
+        `path` load, as absolute store paths that are files, in name
+        order. Only files with TYPELIB_MAGIC count; at most MAX_TYPELIBS
+        typelibs of at most MAX_TYPELIB_BYTES each, and MAX_TYPELIB_LIBS
+        libraries per typelib, are read (`cut` when a bound left one
+        out). A name that is not an absolute store path is not followed:
+        nixpkgs writes absolute ones."""
+        hit = self._typelib_cache.get(path)
+        if hit is not None:
+            return hit
+        out, cut = [], False
+        try:
+            names = sorted(n for n in os.listdir(path) if n.endswith(TYPELIB_SUFFIX))
+        except OSError:
+            names = []
+        if len(names) > MAX_TYPELIBS:
+            names, cut = names[:MAX_TYPELIBS], True
+        for n in names:
+            real = os.path.realpath(os.path.join(path, n))
+            if not real.startswith(self.store):
+                continue
+            try:
+                with open(real, "rb") as f:
+                    if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                        continue
+                    data = f.read(MAX_TYPELIB_BYTES + 1)
+            except OSError:
+                continue
+            if not data.startswith(TYPELIB_MAGIC):
+                continue
+            if len(data) > MAX_TYPELIB_BYTES:
+                data, cut = data[:MAX_TYPELIB_BYTES], True
+            libs = []
+            for m in self._typelib_lib_re.finditer(data):
+                p = m.group(0).decode("ascii", "replace")
+                if p in libs or not SO_NAME_RE.search(p) or not os.path.isfile(p):
+                    continue
+                if len(libs) >= MAX_TYPELIB_LIBS:
+                    cut = True
+                    break
+                libs.append(p)
+            out += [(real, p) for p in libs]
+        self._typelib_cache[path] = (out, cut)
+        return out, cut
 
     def _store_root(self, path):
         """The package tree (store root) of `path`."""

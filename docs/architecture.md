@@ -141,15 +141,16 @@ report flag such packages when they also have launcher entries.
 The desktop-component decision (§5.1.1) works the same way. Its signals
 are privileged Wayland protocol client code, a graphical-session user unit
 and a session-infrastructure D-Bus service. The package declares all of
-them, so a malicious package could use them to stay unsandboxed. The units
-and D-Bus services must start the package's own programs. The Wayland
-signal is read from the programs the package runs, which may include
-another package's program that one of its scripts names (the evidence then
-shows that chain). Two interface names in a binary are trivial to forge.
-The mitigations are of the same kind: the report lists every detected
-component with its evidence in a section of its own, and
-`desktopComponents = "report-only"` sandboxes them anyway
-(`extraPackagesToWrap` does so for one package).
+them, so a malicious package could use them to escape the sandbox. The
+units and D-Bus services must start the package's own programs. The
+Wayland signal is read from the programs the package runs, which may
+include another package's program that one of its scripts names (the
+evidence then shows that chain). Two interface names in a binary are
+trivial to forge. So by default (`desktopComponents = "sandboxed"`) the
+signals only report: a detected component is sandboxed, and the report
+lists it with its evidence and the `exclude` entry that exempts it in a
+section of its own. Only `desktopComponents = "unsandboxed"` lets them
+leave a package unwrapped.
 
 The Chromium-family decision (§8.3, spawn.md §6.5) is the third. Its
 signal is two names that Chromium's setuid-sandbox host reads
@@ -527,8 +528,9 @@ classifies the package, using `flatnix-mkprofile classify` rules:
    `extraPackagesToWrap` overrides this.
 3a. **Desktop components** (§5.1.1). The result is passthrough (reason
    `desktop-component`) if the package's programs need privileges that no
-   sandbox gives, with `desktopComponents = "unsandboxed"` (the default).
-   `report-only` and `extraPackagesToWrap` sandbox it anyway.
+   sandbox gives, but only with `desktopComponents = "unsandboxed"`. With
+   `sandboxed` (the default) and with `extraPackagesToWrap` it is
+   sandboxed and reported.
 3b. **Launcher-only packages** (§5.1.2). A package with nothing but desktop
    entries and icons is grouped by the programs its entries start. This is
    checked before 3a: a launcher's signals would be its targets'.
@@ -586,7 +588,7 @@ launcher, notification daemon, OSD, lock screen, display configuration tool,
 on-screen keyboard or portal backend. It needs what a Flatpak-style
 sandbox withholds by design (the compositor hides the privileged Wayland
 globals from security-context clients; the D-Bus proxy lets no app own
-session-infrastructure names), so sandboxing it only breaks it. The
+session-infrastructure names), so sandboxing it may break it. The
 built-in excludes name a few such programs; everything else is detected
 from generic signals, never from program names (`component.py`). Only
 owners (§5.1 rule 4) with qualifying entries are examined, and only their
@@ -667,7 +669,13 @@ own files count:
   app (a lib test checks the Flathub database). `org.freedesktop.secrets` is not a
   signal: KeePassXC and Enpass own it sandboxed on Flathub.
 
-A component package passes through (reason `desktop-component`; its
+With `desktopComponents = "sandboxed"` (the default) a component is
+sandboxed like any other app: the build log names it with the `exclude`
+entry that exempts it, and the report lists it in the section
+`CHECK: Sandboxed: desktop components` (`sandboxedComponents` in
+report.json; `flatnix doctor` reads it). The rest of this paragraph is
+`desktopComponents = "unsandboxed"`. A component package passes through
+(reason `desktop-component`; its
 qualifying entries are listed as staying unsandboxed). In an aggregate, a
 component owner is excluded like an excluded package (§5.1 rule 4); an
 aggregate whose entries all belong to components passes through with
@@ -675,8 +683,9 @@ reason `desktop-component` too. When several files contribute, the Wayland
 evidence states the families once, then, per file, the families that file
 added. The
 manifest's `desktopComponents` records the mode and, per detected owner,
-the evidence and whether it ended up sandboxed; the report lists every
-unsandboxed one in its own section, with the evidence.
+the evidence, the package name for `exclude` and whether it ended up
+sandboxed; the report lists the sandboxed and the unsandboxed ones in
+sections of their own, with the evidence.
 
 #### 5.1.2 Launcher-only packages
 
@@ -728,8 +737,9 @@ else is classified as any other (rule 5), and the report says why.
    or bar its runtime starts) is a desktop component too: the entry is
    left alone (`launcher:desktop-component`) if the configuration wrote it
    or every command starts one of the target's own programs with no
-   arguments but `%f %F %u %U`. Under `desktopComponents = "report-only"`
-   it is not, and the report says the component is sandboxed. The report
+   arguments but `%f %F %u %U`, and only under `desktopComponents =
+   "unsandboxed"`. Under the default `sandboxed` it is not, and the
+   report says the component is sandboxed. The report
    lists components left alone this way under the desktop components too.
 2. The target is already a flatnix wrapper: left alone
    (`launcher:already-wrapped`) if every command starts one of the
@@ -1071,7 +1081,8 @@ reason.
 * **Host-escape grants** (layer 1 only, the Flathub entry; overrides
   are the user's explicit choice). Removed (context.py
   `ESCAPE_BUS_NAMES`, read from `lib/data/escape-bus-names.json`, and
-  `PERSIST_LOCATIONS`):
+  `PERSIST_LOCATIONS`, read from `lib/data/host-exec-locations.json`, which
+  says for each group why its contents run):
   * session-bus `talk` or `own` of a name, of a name below it, or of a
     wildcard covering it: `org.freedesktop.Flatpak` (Development.HostCommand,
     `flatpak-spawn --host`), `org.freedesktop.systemd1` (transient units),
@@ -1088,9 +1099,13 @@ reason.
     `org.xfce.FileManager` (copy, move or run any file), and the terminals
     `org.gnome.Terminal`, `org.kde.konsole`, `org.kde.yakuake`,
     `org.gnome.Ptyxis`, `app.devsuite.Ptyxis`, `org.gnome.Console`,
-    `org.xfce.Terminal5`, `org.guake3.RemoteControl` and
-    `com.gexperts.Tilix` (run commands). Each also covers its KDBusService
-    instance names `<name>-<pid>` (Konsole's default). A wildcard such as `org.kde.*=own`
+    `org.xfce.Terminal5`, `org.guake3.RemoteControl`,
+    `com.gexperts.Tilix`, `net.tenshu.Terminator2` and
+    `io.elementary.terminal` (run commands), and `org.kde.dolphin` and
+    `org.kde.kate`, whose embedded Konsole part serves `runCommand` on
+    their connection. Each also covers its instance names: KDBusService's
+    `<name>-<pid>` (Konsole's, Dolphin's and Kate's default) and
+    Terminator's per-display `<name><32 hex digits>`. A wildcard such as `org.kde.*=own`
     (15 KDE apps, used for tray icons) or `org.gnome.Shell.Screenshot` is
     removed too. The other names these processes serve on the same
     connection are not removed here: the launcher narrows a grant of one
@@ -1128,7 +1143,8 @@ reason.
     `.xsession`, `.xsessionrc`, `.pam_environment`), `.local/bin` (on
     `PATH` in many setups), `.gitconfig` (pager, fsmonitor, hooks path),
     `.ssh` (`ProxyCommand`, `Match exec`) and `.gnupg` (`pinentry-program`).
-    A grant of `~/.local` reaches `.local/bin` and is removed too.
+    A grant of `~/.local` reaches `.local/bin` but is a whole base
+    directory: it is kept and reported as a broad grant, like `home`.
     Also (context.py `PERSIST_LOCATIONS`, `_PERSIST_ANYWHERE_RE`): in
     `xdg-config`: `autostart-scripts`, `uwsm`, `gtk-3.0` and `xsettingsd`
     (gtk-modules), `dconf` (enabled shell extensions), `gnupg`,
@@ -1150,7 +1166,46 @@ reason.
     app's `~/.var/app/<id>`: native-messaging manifests
     (`NativeMessagingHosts`, `native-messaging-hosts`); and the Steam
     client's own tree (`xdg-data/Steam`, `~/.steam`, `~/.steam/steam`,
-    `root`, `debian-installation`; not its library subdirectories).
+    `root`, `debian-installation`, whole or one of the client's own
+    directories in it such as `ubuntu12_32`, `ubuntu12_64`, `package`,
+    `bin` and `steam.sh`; not its library subdirectories).
+    Also the configuration that programs flatnix leaves unsandboxed run as
+    code (excludes, §5.1), and toolchain locations: in the home directory,
+    editor files and directories (`.vimrc`, `.gvimrc`, `.exrc`, `.vim`,
+    `.emacs`, `.emacs.el`, `.emacs.d`, `.doom.d`, `.spacemacs`, `.vscode`,
+    `.vscode-oss`, `.cursor`), `.wezterm.lua`, `.tmux.conf`, `.screenrc`,
+    `.gdbinit`, `.xmonad`, `.xbindkeysrc`, `.xfce4`, `.cinnamon`,
+    `.bash_aliases`, `.oh-my-zsh`, `.local/lib` (Python's user
+    site-packages: `.pth` files run at every interpreter start),
+    `.ipython`, `.cargo`, `.npmrc` and `.mailcap`; in `xdg-config`:
+    editors and IDEs (`nvim`, `vim`, `emacs`, `doom`, `kak`, `micro`,
+    `helix`, `zed`, `Code`, `Code - OSS`, `VSCodium`, `Cursor`,
+    `sublime-text`, `sublime-text-3`, `JetBrains`, `Google/AndroidStudio*`,
+    `lapce-*`), terminals and multiplexers (`kitty`, `alacritty`, `foot`,
+    `wezterm`, `ghostty`, `tmux`, `rio`, `contour`, `terminator`), file
+    managers' custom actions (`Thunar`, `ranger`, `lf`, `nnn`, `yazi`,
+    `mc`, `caja/scripts`), more window managers, panels,
+    notification and hotkey daemons (`awesome`, `qtile`, `bspwm`, `sxhkd`,
+    `herbstluftwm`, `kanshi`, `swayidle`, `waybar`, `polybar`, `dunst`,
+    `mako`, `rofi`, `xfce4`, `lxqt`, `lxsession`, `kglobalshortcutsrc`,
+    `khotkeysrc`), shells (`nushell`, `xonsh`, `powershell`, `direnv`,
+    `zsh`, `starship.toml`) and `containers` (OCI hooks); in `xdg-data`:
+    `konsole` (profiles name the command), `JetBrains`, `zed` and
+    `lapce-*` (IDE and editor plugins) and file managers' actions and
+    scripts (`nemo/actions`, `nemo/scripts`, `file-manager/actions`).
+  * writable grants of another app's data directory (context.py
+    `other_app_data`): all of them at once (`~/.var`, `~/.var/app` or
+    `~/.var/cli`), one whole (`~/.var/app/<id>`, or a command-line
+    sandbox's private home `~/.var/cli/<name>`), and a path in one that,
+    read as that app's home (`config/` its `xdg-config`, `data/` its
+    `xdg-data`, anything else persisted from its home; a cli home as it
+    is), is a location of the lists above or one of that app's whole base
+    directories. That app runs the
+    code and configuration there with its own grants; flatnix's Steam
+    runs its client from `~/.var/app/com.valvesoftware.Steam`
+    (`.local/share/Steam`, `data/Steam`, `.steam`). A path below such a
+    location that holds data, such as
+    `~/.var/app/com.valvesoftware.Steam/data/Steam/steamapps`, stays.
 
   A dropped bus-name wildcard leaves the tray names it covers
   (context.py `TRAY_BUS_NAMES`: `org.kde.StatusNotifierWatcher=talk` and
@@ -1187,7 +1242,16 @@ reason.
   integration writes native-messaging manifests; GTK 3 theming tools and
   Inkscape (`gtk-3.0`); MangoHud front ends; `sway` and WiVRn
   configuration tools. Compositor IPC sockets drop a grant of 2 apps, both
-  of Hyprland's. Default: dropped. How to choose: re-grant one only
+  of Hyprland's. The editor, terminal and toolchain locations and
+  the rule for other apps' data directories drop a grant of about 50 more
+  apps. Examples: backup, cleanup and Flatpak management tools (Vorta,
+  Pika Backup, Déjà Dup, Kopia, BleachBit, Warehouse, Flatsweep) lose
+  `~/.var/app`; Steam tools (Protontricks, ProtonPlus, ProtonUp-Qt,
+  Heroic, ludusavi, AdwSteamGtk) lose Steam's data directory or its
+  client tree in it; theming tools (Add Water, Gradience) lose writes to
+  Flatpak browsers' profiles; Birdtray loses Thunderbird's profile; the
+  Moonlight installer loses Discord's data directory; WezTerm loses its
+  own `xdg-config/wezterm`. Default: dropped. How to choose: re-grant one only
   for a package you trust, for example
   `apps.<name>.permissions = [ "--own-name=org.kde.*" ]` or
   `[ "--filesystem=~/.gnupg:create" ]`. Evidence: the vendored
@@ -2525,6 +2589,7 @@ table, from the processes' sources:
 | plasmashell 6.8.4 | `org.kde.plasmashell` | `org.freedesktop.Notifications`: `/org/freedesktop/Notifications`; `org.kde.JobViewServer`, `org.kde.kuiserver`: `/JobViewServer`, `/org/kde/notificationmanager/jobs/*`; `org.kde.klipper`: `/klipper`; `com.canonical.Unity` (the task manager applet of plasma-desktop 6.8.4, on the default panel): `/Unity`; no paths: `org.kde.kappmenuview`, `org.freedesktop.impl.portal.desktop.plasmanotify` |
 | cinnamon 6.8.4, muffin 6.8.6 in-process (internal screensaver and notification daemon on by default) | `org.Cinnamon`, `org.cinnamon.Muffin.RemoteDesktop` | `org.cinnamon.ScreenSaver`: `/org/cinnamon/ScreenSaver`; `org.cinnamon.Screenshot`: `/org/cinnamon/Screenshot`; `org.cinnamon.Muffin.IdleMonitor`: `/org/cinnamon/Muffin/IdleMonitor/*`; `org.cinnamon.Muffin.DisplayConfig`: `/org/cinnamon/Muffin/DisplayConfig`; `org.cinnamon.Muffin.ScreenCast`: `/org/cinnamon/Muffin/ScreenCast/*`; `org.freedesktop.Notifications`, `org.gtk.MountOperationHandler`, `org.gnome.keyring.SystemPrompter`: as above; `org.gnome.Magnifier`: `/org/gnome/Magnifier/*`; no paths: `org.cinnamon.Muffin.Debug`, `org.gnome.Caribou.Keyboard`, `org.gnome.Panel` |
 | nautilus, nemo and thunar (main branches, December 2026; `g_bus_own_name` on the application's session connection) | none here: their own names (`org.gnome.Nautilus`, `org.Nemo`, `org.xfce.Thunar`, `org.xfce.FileManager`) are host-escape names (§5.3), and a file manager sandboxed under its own ID owns them as under Flatpak | `org.freedesktop.FileManager1`: `/org/freedesktop/FileManager1` (their file operations, `Execute` and `Launch` are on other paths: `/org/gnome/Nautilus/FileOperations2`, `/org/Nemo`, `/org/xfce/FileManager`) |
+| dolphin (main branch, December 2026; `KDBusService::Multiple`, `registerService` in `src/dbusinterface.cpp`) | none here: its own name (`org.kde.dolphin`, `-<pid>`) is a host-escape name (§5.3), and Dolphin sandboxed under its own ID owns it as under Flatpak | `org.freedesktop.FileManager1`: `/org/freedesktop/FileManager1` (its terminal panel's Konsole sessions, `runCommand`, are on `/Sessions/<n>`) |
 
 * Whoever wrote the grant (Flathub metadata, `apps.<name>.permissions`, an
   override file), and on every desktop: the launcher does not ask which

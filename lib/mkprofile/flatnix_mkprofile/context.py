@@ -1155,132 +1155,44 @@ _COMPOSITOR_IPC_RE = re.compile(r"^(xdg-run|/run/user/[0-9]+)/((hypr|i3)(/|$)|sw
 # --socket=session-bus does (ESCAPE_SOCKETS). Any mode: connect() works
 # through a read-only bind.
 _RAW_SOCKET_RE = re.compile(r"^(xdg-run|/run/user/[0-9]+)/(bus|wayland-[^/]*|at-spi)(/|$)")
+
+
 # Writable host locations whose contents host programs execute or load
 # later, by base directory: a grant of one of them, of something below one,
 # or of a directory between the base and one of them is an escape. (A grant
 # of a whole base directory, xdg-config or xdg-data or home, is reported as
-# a broad grant instead: BROAD_FILESYSTEMS.)
-PERSIST_LOCATIONS = {
-    "home": (
-        # shell, X and PAM start-up files
-        ".bashrc",
-        ".bash_profile",
-        ".bash_login",
-        ".bash_logout",
-        ".profile",
-        ".zshrc",
-        ".zprofile",
-        ".zshenv",
-        ".zlogin",
-        ".zlogout",
-        ".xprofile",
-        ".xinitrc",
-        ".xsession",
-        ".xsessionrc",
-        ".pam_environment",
-        # on PATH in many setups
-        ".local/bin",
-        # git's pager/fsmonitor/hooksPath, ssh's ProxyCommand/Match exec,
-        # gpg-agent's pinentry-program
-        ".gitconfig",
-        ".ssh",
-        ".gnupg",
-        # more shell start-up files, programs on PATH in many setups
-        ".bashrc.d",
-        ".kshrc",
-        ".mkshrc",
-        "bin",
-        # browser and mail client profiles (extensions, native-messaging
-        # manifests, user.js)
-        ".mozilla",
-        ".librewolf",
-        ".waterfox",
-        ".floorp",
-        ".thunderbird",
-        # window manager configuration with exec lines
-        ".i3",
-        # PulseAudio and CUPS client configuration: name the socket the
-        # launcher binds into other apps' sandboxes (the launcher checks
-        # it, security-tradeoffs.md 6.9)
-        ".pulse",
-        ".cups",
-    ),
-    "xdg-config": (
-        "autostart",
-        "systemd",
-        "environment.d",
-        "plasma-workspace",
-        "git",
-        "fish",
-        "autostart-scripts",
-        "uwsm",
-        # GTK 3 settings (gtk-modules), xsettingsd, dconf (enabled shell
-        # extensions)
-        "gtk-3.0",
-        "xsettingsd",
-        "dconf",
-        "gnupg",
-        # compositor and window manager configuration with exec lines
-        "sway",
-        "niri",
-        "hypr",
-        "labwc",
-        "river",
-        "i3",
-        "openbox",
-        "wayfire.ini",
-        # audio, VR and overlay configuration that runs programs or loads
-        # libraries
-        "pipewire",
-        "wireplumber",
-        "pulse",
-        # where xdg-download, xdg-documents, ... point, for every app
-        "user-dirs.dirs",
-        "openxr",
-        "openvr",
-        "MangoHud",
-        "libinput-gestures.conf",
-        # browser profiles (extensions, native-messaging manifests)
-        "chromium",
-        "chrome",
-        "google-chrome*",
-        "BraveSoftware",
-        "microsoft-edge*",
-        "vivaldi*",
-        "opera*",
-        "mozilla",
-        "librewolf",
-    ),
-    "xdg-data": (
-        "applications",
-        "systemd",
-        # session-bus activation files
-        "dbus-1",
-        "gnome-shell/extensions",
-        # Flatpak's user installation: exports and overrides
-        "flatpak",
-        "kservices5",
-        "kservices6",
-        "kio/servicemenus",
-        "plasma",
-        "kwin",
-        "nautilus/scripts",
-        # shell and file manager extensions, shell completions
-        "gnome-shell",
-        "cinnamon",
-        "nautilus-python",
-        "bash-completion",
-        "zsh",
-    ),
-}
+# a broad grant instead: BROAD_FILESYSTEMS.) The curated table, with the
+# reason for each group, is lib/data/host-exec-locations.json.
+def _data_file(name):
+    """lib/data/<name>: the installed package has it next to this module, a
+    source tree two levels up."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for p in (
+        os.path.join(here, "data", name),
+        os.path.join(here, "..", "..", "data", name),
+    ):
+        if os.path.isfile(p):
+            return p
+    raise RuntimeError(name + " not found next to " + here)
+
+
+HOST_EXEC_LOCATIONS_FILE = _data_file("host-exec-locations.json")
+with open(HOST_EXEC_LOCATIONS_FILE, encoding="utf-8") as _f:
+    _HOST_EXEC_DATA = json.load(_f)
+PERSIST_LOCATIONS = {"home": (), "xdg-config": (), "xdg-data": ()}
+for _g in _HOST_EXEC_DATA["locations"]:
+    PERSIST_LOCATIONS[_g["base"]] += tuple(_g["paths"])
 
 # Grants that reach a location the host runs code from wherever they are:
 # native-messaging manifests (also under another app's ~/.var/app/<id>),
-# and the Steam client's own tree (steam.sh and the client), not its
-# libraries.
+# and the Steam client's own tree (steam.sh and the client), whole or one
+# of the client's own directories in it, not its libraries (steamapps,
+# userdata, compatibilitytools.d).
 _PERSIST_ANYWHERE_RE = re.compile(
     r"^(.*/)?(NativeMessagingHosts|native-messaging-hosts)(/|$)"
-    r"|^((xdg-data|~/\.local/share)/Steam|~/\.steam(/(steam|root|debian-installation))?)\Z"
+    r"|^((xdg-data|~/\.local/share)/Steam|~/\.steam(/(steam|root|debian-installation))?)"
+    r"(/(ubuntu12_32|ubuntu12_64|linux32|linux64|bin|bin32|bin64|package|steam\.sh"
+    r"|steamrt64|steamui|clientui)(/.*)?)?\Z"
 )
 
 
@@ -1346,14 +1258,19 @@ def bus_policy(ctx, name):
     return best
 
 
-_INSTANCE_SUFFIX_RE = re.compile(r"-[0-9]+(\.|\Z)")
+# An instance suffix: KDBusService::Multiple's `-<pid>`, or the MD5 hex
+# digest of the display that Terminator appends to its name
+# (terminatorlib/ipc.py)
+_INSTANCE_SUFFIX_RE = re.compile(r"(-[0-9]+|[0-9a-f]{32})(\.|\Z)")
 
 
 def _bus_name_covers(granted, name):
     """True if the policy key `granted` (a name or a `prefix.*` wildcard)
-    applies to `name`, to one of its sub-names, or lies below `name`. A
-    KDBusService instance name `<name>-<pid>` (KDBusService::Multiple,
-    Konsole's default) and the names below it count as below `name`."""
+    applies to `name`, to one of its sub-names, or lies below `name`. An
+    instance name of `name` (a KDBusService instance name `<name>-<pid>`,
+    KDBusService::Multiple, Konsole's default, or `<name><32 hex digits>`,
+    Terminator's per-display name) and the names below it count as below
+    `name`."""
     pre = granted[:-2] if granted.endswith(".*") else granted
     if granted.endswith(".*") and (name == pre or name.startswith(pre + ".")):
         return True
@@ -1404,7 +1321,51 @@ def escape_filesystem_reason(fs, mode):
             return f"writable location whose contents the host runs or loads ({loc})"
         if _PERSIST_ANYWHERE_RE.match(fs):
             return "writable location whose contents the host runs or loads"
+        app = other_app_data(fs)
+        if app is not None:
+            where, inner = app
+            where = where or "every app's data directory"
+            if inner is None or inner in BROAD_FILESYSTEMS:
+                return (
+                    f"another app's data directory ({where}): code and configuration"
+                    " that app runs with its own grants"
+                )
+            if escape_filesystem_reason(inner, mode):
+                return (
+                    f"another app's data directory ({where}): {inner} in its home,"
+                    " whose contents that app runs or loads"
+                )
     return None
+
+
+def other_app_data(fs):
+    """For a grant in ~/.var, where every app keeps its data directory
+    (`~/.var/app/<id>`) and every cli sandbox its private home
+    (`~/.var/cli/<name>`): (that directory, the path as that app's home
+    names it). The directory is None for ~/.var, ~/.var/app or ~/.var/cli
+    itself, the path None for the whole directory of one app. Flatpak's
+    layout: `config/` is the app's xdg-config, `data/` its xdg-data,
+    anything else is persisted from its home (`--persist`, e.g.
+    `.local/share/Steam`); a cli home is the tool's $HOME as it is. None if
+    `fs` is not in ~/.var/app or ~/.var/cli."""
+    hr = _home_relative(fs)
+    if hr is None or hr[0] != "home":
+        return None
+    parts = [p for p in hr[1].split("/") if p not in ("", ".")]
+    if not parts or parts[0] != ".var":
+        return None
+    if len(parts) == 1 or (parts[1] in ("app", "cli") and len(parts) == 2):
+        return None, None
+    if parts[1] not in ("app", "cli"):
+        return None
+    where, rest = f"~/.var/{parts[1]}/{parts[2]}", parts[3:]
+    if not rest:
+        return where, None
+    if parts[1] == "app":
+        head = {"config": "xdg-config", "data": "xdg-data"}.get(rest[0])
+        if head is not None:
+            return where, "/".join([head] + rest[1:])
+    return where, "~/" + "/".join(rest)
 
 
 # Session-bus names that no app may own, in any layer: a portal's, a
@@ -1538,8 +1499,10 @@ BROAD_FILESYSTEMS = (
 
 # The grants of a Flathub entry that need a confirmed app ID
 # (docs/security-tradeoffs.md 4.11, wrap.py withhold_unconfirmed): the
-# broad filesystems, the host's /etc, and every device. In any mode: a
-# read-only grant still exposes every key and token in the tree.
+# broad filesystems and the host's /etc, in any mode (a read-only grant
+# still exposes every key and token in the tree), and --device=all (the
+# `all` device, not every device: dri, kvm, usb, input and the rest stay
+# as the entry grants them).
 IDENTITY_GATED_FILESYSTEMS = BROAD_FILESYSTEMS + ("host-etc",)
 IDENTITY_GATED_DEVICES = ("all",)
 # what replaces a withheld --device=all: the GPU, which `all` includes and

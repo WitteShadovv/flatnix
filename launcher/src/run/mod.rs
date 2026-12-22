@@ -2375,7 +2375,15 @@ fn prepare_full(
         runtime_dir: &h.real_rt,
         uid: h.uid,
     };
-    sockets::add_socket_args_environment(&mut bw, shares, sockets, &hd, profile.tools.gpgconf.as_deref());
+    sockets::add_socket_args_environment(
+        &mut bw,
+        shares,
+        sockets,
+        &hd,
+        profile.tools.gpgconf.as_deref(),
+        devices,
+        opts_p.audio.as_deref() == Some(crate::profile::AUDIO_PLAYBACK_ONLY),
+    );
     // [+] relaunch: the caller's own display (a nested compositor's) wins
     // over the session's, for the sockets the relaunch is granted
     // (docs/spawn.md 5.6)
