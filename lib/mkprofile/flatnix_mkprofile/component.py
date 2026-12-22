@@ -1122,11 +1122,17 @@ class ExecScanner:
         return None
 
     def _qt_xcb_value(self, real):
-        """The xcb value (qt_xcb_in_code) a program sets, or None; cached."""
+        """The xcb value (qt_xcb_in_code) a program sets, or None; cached.
+        A file larger than MAX_FILE_BYTES is not read (no evidence), as in
+        the other scans."""
         if real in self._qt_xcb:
             return self._qt_xcb[real]
         value = None
-        if elf_interp(real) is not None:
+        try:
+            small = os.path.getsize(real) <= MAX_FILE_BYTES
+        except OSError:
+            small = False
+        if small and elf_interp(real) is not None:
             try:
                 with open(real, "rb") as f:
                     mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)

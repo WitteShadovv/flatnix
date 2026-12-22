@@ -7842,6 +7842,12 @@ class WaylandClientDetection(unittest.TestCase):
         s._elf[prog] = (["libQt6Gui.so.6"], [self.store + "q-qtbase/lib"], None)
         self.assertEqual(s.x11_forced_in_code([prog]), ([prog], prog, "QT_QPA_PLATFORM=xcb"))
         self.assertTrue(os.path.isfile(gui))
+        # bounded like the other scans: a program larger than MAX_FILE_BYTES
+        # is not read and gives no evidence (fails closed)
+        entry, prog, got = forced(b"\0QT_QPA_PLATFORM\0xcb\0", "big")
+        self.assertIsNotNone(got)
+        with mock.patch.object(D, "MAX_FILE_BYTES", os.path.getsize(prog) - 1):
+            self.assertIsNone(forced(b"\0QT_QPA_PLATFORM\0xcb\0", "big2")[2])
         self.assertIsNone(D.ExecScanner(store=self.store).x11_forced_in_code([]))
 
     def test_fallback_applies(self):

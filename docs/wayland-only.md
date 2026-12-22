@@ -547,6 +547,9 @@ these hold for the program at the end of a chain of item 1 of the search
    package of a library in its `DT_NEEDED` list (qtbase). Without the
    plugin Qt cannot use X11, and the setting says nothing.
 
+A program larger than 256 MiB (the per-file bound below) is not read and
+gives no evidence.
+
 The manifest records it like a wrapper's setting, with `"inCode": true`.
 What the build cannot see is whether the program sets the variable only
 under a condition (when it is unset, or on some sessions): it counts as
@@ -559,7 +562,7 @@ Over the programs of one Nix store that hold the string `QT_QPA_PLATFORM`
 (about a hundred files: nixpkgs builds and a few vendor builds), the rule
 matched Zoom's launcher and main program, VirtualBox's frontend, kwin_x11
 and KDE helpers built for X11 (xembedsniproxy, gmenudbusmenuproxy,
-kaccess). It matched no Qt library and no program that only reads the
+kaccess, ksmserver, tastenbrett). It matched no Qt library and no program that only reads the
 variable (qmlplugindump, kwin_wayland, qhelpgenerator, gpg). This is a
 sample, not a measurement over nixpkgs.
 
