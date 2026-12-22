@@ -39,10 +39,11 @@ def bounded(seconds: float, report: str, *argv: str) -> tuple[int, float]:
     return r.returncode, time.monotonic() - t
 
 
-def alive(pid: int) -> bool:
+def alive(pid: int, proc: str = "/proc") -> bool:
     try:
-        with open(f"/proc/{pid}/stat") as f:
-            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+        with open(f"{proc}/{pid}/stat") as f:
+            # Z: exited, not yet reaped; X (x on old kernels): being reaped
+            return f.read().rsplit(")", 1)[1].split()[0] not in ("Z", "X", "x")
     except OSError:
         return False
 
@@ -128,6 +129,20 @@ class Bounded(unittest.TestCase):
         for p in survivors:
             os.kill(p, 9)
         self.assertFalse(survivors, "processes of the command survived")
+
+    def test_alive_is_false_for_an_exited_process(self) -> None:
+        # /proc/<pid>/stat's state: a zombie (Z) has exited and waits to be
+        # reaped; while its parent reaps it, the state is X (dead) for a
+        # moment before the entry goes. Both have exited, in bounded.py and
+        # in this file's own check.
+        proc = os.path.join(self.dir, "proc")
+        for pid, state in ((1, "R"), (2, "S"), (3, "D"), (4, "T"), (5, "Z"), (6, "X"), (7, "x")):
+            os.makedirs(os.path.join(proc, str(pid)))
+            with open(os.path.join(proc, str(pid), "stat"), "w") as f:
+                f.write(f"{pid} (a) b) {state} 1 {pid} {pid} 0 -1\n")
+        for check in (alive, bounded_mod._alive):
+            with self.subTest(check=check.__module__):
+                self.assertEqual([p for p in range(1, 9) if check(p, proc)], [1, 2, 3, 4])
 
     def test_kill_all_kills_what_was_forked_after_a_snapshot(self) -> None:
         # 12 appears only after the first round (forked by 11 before its

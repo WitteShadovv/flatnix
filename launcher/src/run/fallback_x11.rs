@@ -118,6 +118,45 @@ pub fn assess(f: &Facts, live: &[String]) -> Hint {
     }
 }
 
+/// The launcher's report for a context with the X11 `policy` that grants
+/// `fallback-x11` unconditionally (`fallback_granted`) and allows X11
+/// (`x11_allowed`, after the conditions were evaluated): a debug line, and
+/// the warning of `assess` when a compositor listens on a socket the launch
+/// environment does not name. The runtime directory `real_rt` is scanned
+/// only then.
+pub fn report(policy: &str, fallback_granted: bool, x11_allowed: bool, real_rt: &str) {
+    let has_wayland = super::wayland::has_wayland(real_rt);
+    let wl_display = std::env::var("WAYLAND_DISPLAY").ok();
+    let session_type = std::env::var("XDG_SESSION_TYPE").ok();
+    let fb = Facts {
+        policy,
+        fallback_granted,
+        x11_allowed,
+        has_wayland,
+        wayland_socket_set: std::env::var_os("WAYLAND_SOCKET").is_some(),
+        display_ok: std::env::var("DISPLAY").is_ok_and(|d| super::x11::parse_display(&d).is_ok()),
+        wayland_display: wl_display.as_deref(),
+        session_type: session_type.as_deref(),
+    };
+    let live_wl = needs_scan(&fb).then(|| live_wayland_sockets(real_rt, &super::wayland::display_name()));
+    crate::debug(&format!(
+        "x11: policy={} has-wayland={} allowed={} live-wayland={}",
+        policy,
+        has_wayland,
+        x11_allowed,
+        match &live_wl {
+            None => "unchecked".to_string(),
+            Some(l) if l.is_empty() => "none".to_string(),
+            Some(l) => l.join(","),
+        }
+    ));
+    match assess(&fb, live_wl.as_deref().unwrap_or_default()) {
+        Hint::Warn(m) => crate::warn(&m),
+        Hint::Debug(m) => crate::debug(&m),
+        Hint::None => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

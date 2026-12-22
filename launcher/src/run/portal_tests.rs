@@ -779,3 +779,81 @@ fn launch_checks_without_a_bus() {
     assert!(e.msg.contains("authentication rejected"), "{}", e);
     t.join().unwrap();
 }
+
+/// The document portal's mount point comes from whoever owns
+/// org.freedesktop.portal.Documents: only the user's own FUSE mount at
+/// `$XDG_RUNTIME_DIR/doc` is bound into the sandbox.
+#[test]
+fn doc_mount_point_must_be_the_users_fuse_mount() {
+    let rt = std::env::temp_dir().join(format!("flatnix-docmp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&rt);
+    std::fs::create_dir_all(rt.join("doc")).unwrap();
+    std::fs::create_dir_all(rt.join("elsewhere")).unwrap();
+    let rts = rt.to_str().unwrap();
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    for mp in [
+        "/".to_string(),
+        "/home".to_string(),
+        format!("{}/elsewhere", rts),
+        format!("{}/doc/..", rts),
+        format!("{}/doc/../elsewhere", rts),
+        format!("{}//doc/by-app", rts),
+        format!("{}/doc/by-app", rts),
+        format!("{}/docx", rts),
+        "relative/doc".to_string(),
+        String::new(),
+    ] {
+        let e = checked_doc_mount_point(&mp, rts, uid).expect_err(&mp);
+        assert!(e.contains("not $XDG_RUNTIME_DIR/doc"), "{}: {}", mp, e);
+    }
+    // the right path, but a plain directory: no FUSE mount
+    for mp in [format!("{}/doc", rts), format!("{}/doc/", rts)] {
+        let e = checked_doc_mount_point(&mp, rts, uid).expect_err(&mp);
+        assert!(e.contains("not a FUSE mount"), "{}: {}", mp, e);
+    }
+    // a symlink in its place
+    std::fs::remove_dir(rt.join("doc")).unwrap();
+    std::os::unix::fs::symlink(rt.join("elsewhere"), rt.join("doc")).unwrap();
+    assert!(checked_doc_mount_point(&format!("{}/doc", rts), rts, uid).is_err());
+    let _ = std::fs::remove_dir_all(&rt);
+}
+
+/// The accessibility bus address comes from whoever owns org.a11y.Bus:
+/// only at-spi-bus-launcher's socket in `$XDG_RUNTIME_DIR/at-spi` is
+/// proxied (at-spi2-core bus/at-spi-bus-launcher.c).
+#[test]
+fn a11y_address_must_be_the_launchers_socket() {
+    let rt = "/run/user/1000";
+    for addr in [
+        "unix:path=/run/user/1000/at-spi/bus_0",
+        "unix:path=/run/user/1000/at-spi/bus",
+        "unix:path=/run/user/1000/at-spi/bus_1,guid=0123456789abcdef0123456789abcdef",
+        "unix:guid=00,path=/run/user/1000/at-spi/bus_0",
+        "unix:path=/run/user/1000/at-spi/bus%5f0",
+    ] {
+        assert_eq!(checked_a11y_address(addr, rt), Ok(addr.to_string()), "{}", addr);
+    }
+    for addr in [
+        "",
+        "unix:path=/run/user/1000/bus",
+        "unix:path=/run/user/1000/wayland-0",
+        "unix:path=/run/user/1001/at-spi/bus_0",
+        "unix:path=/run/user/1000/at-spi/../bus",
+        "unix:path=/run/user/1000/at-spi/x/bus_0",
+        "unix:path=/run/user/1000/at-spi/",
+        "unix:path=/run/user/1000/at-spi/..",
+        "unix:path=/run/user/1000/at-spi/%2e%2e",
+        "unix:path=/run/user/1000/at-spi/bus_0%2f..%2f..%2fbus",
+        "unix:path=/run/user/1000/at-spi/bus_0;unix:path=/run/user/1000/bus",
+        "unix:path=/run/user/1000/at-spi/bus_0,path=/run/user/1000/bus",
+        "unix:abstract=/tmp/dbus-x",
+        "unix:path=/run/user/1000/at-spi/bus_0,abstract=x",
+        "tcp:host=127.0.0.1,port=1234",
+        "unixexec:path=/bin/sh",
+        "unix:path=relative/at-spi/bus_0",
+        "unix:path=/run/user/1000/at-spi/bus%zz",
+    ] {
+        assert!(checked_a11y_address(addr, rt).is_err(), "{}", addr);
+    }
+}

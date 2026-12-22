@@ -854,6 +854,36 @@ class ProfileCheckTest(unittest.TestCase):
         self.assertEqual(res["profile"]["diffVsFlathub"]["wider"], ["+ filesystems=xdg-music"])
         self.assertEqual(res["warnings"][0]["kind"], "wider-than-flathub")
 
+    def test_unconfirmed_id_gpu_is_not_wider(self):
+        """An unconfirmed app ID (security-tradeoffs.md 4.11): the GPU that
+        replaces a withheld devices=all lies inside it, not wider; without
+        the build's record it still warns."""
+        w = fake_wrapper(self.tmp.name, "org.example.App")
+        diff = [
+            {
+                "app": "org.example.App",
+                "changes": [
+                    {"direction": "widen", "change": "+ devices=dri"},
+                    {"direction": "narrow", "change": "- devices=all"},
+                ],
+            }
+        ]
+        _, res, _ = self.job(w, tools=FakeTools(diff=diff))
+        self.assertEqual(res["profile"]["diffVsFlathub"]["wider"], ["+ devices=dri"])
+        man = os.path.join(w, "nix-support", "flatnix-manifest.json")
+        with open(man) as f:
+            m = json.load(f)
+        m["groups"][0]["identityWithheld"] = ["--filesystem=host", "--device=all"]
+        with open(man, "w") as f:
+            json.dump(m, f)
+        _, res, _ = self.job(w, tools=FakeTools(diff=diff))
+        d = res["profile"]["diffVsFlathub"]
+        self.assertEqual(d["wider"], [])
+        self.assertIn(
+            "+ devices=dri (in place of devices=all: app ID not confirmed)", d["narrower"]
+        )
+        self.assertEqual(res["warnings"], [])
+
     def test_mapping_failure(self):
         w = fake_wrapper(self.tmp.name, "org.example.Other", source="synthesized")
         job, res, _ = self.job(w)
@@ -1114,6 +1144,13 @@ class SandboxTest(unittest.TestCase):
         zombie = {**host, "status": {"State": "Z (zombie)"}, "exe": None}
         _, fails, warns = sandbox.evaluate(
             self.report(self.proc(), zombie), "org.example.App", [], True, "/nix/store/x-app-1", 10
+        )
+        self.assertEqual((fails, warns), ([], []))
+        # nor is one its parent is reaping (X, dead: a moment before the
+        # /proc entry goes)
+        dead = {**host, "status": {"State": "X (dead)"}, "exe": None}
+        _, fails, warns = sandbox.evaluate(
+            self.report(self.proc(), dead), "org.example.App", [], True, "/nix/store/x-app-1", 10
         )
         self.assertEqual((fails, warns), ([], []))
 
