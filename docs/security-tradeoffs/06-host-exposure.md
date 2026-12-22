@@ -328,8 +328,10 @@ the fields of each entry.
   the host's loopback listener and abstract socket are refused, a
   wildcard listener of the host is not reached through the host's
   addresses, the LAN works under `"no-loopback"` and gives `EACCES` under
-  `"no-lan"`, as do IPv6 unique-local and site-local addresses, an
-  internet-like address and DNS through a loopback resolver work, the
+  `"no-lan"`, as do IPv6 unique-local and site-local addresses and a
+  neighbour on the host's own public IPv4 subnet and IPv6 /64, an
+  internet-like address behind a router and DNS through a loopback
+  resolver work, the
   app cannot delete or add routing rules, no port of the app is reachable
   from the host, no pasta outlives its sandbox).
 

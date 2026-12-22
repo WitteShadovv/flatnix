@@ -4,7 +4,11 @@
 # docs/configuration.md "Network control", docs/security-tradeoffs.md 6.5).
 # Two VMs on the test LAN (192.168.1.0/24): `machine` runs the session and
 # the apps; `server` listens on TCP 8080 on its LAN address and on a
-# second, non-private address (203.0.113.2, standing in for the internet).
+# second, non-private address (203.0.113.2, standing in for the internet),
+# which `machine` reaches through `server` as its router (off-link, as the
+# internet is on a real host). Both also share a public subnet of their own
+# (198.51.100.0/24, and the driver's 2001:db8:1::/64): the host's own
+# network, where home devices have public addresses.
 # `machine` has a resolver on its own loopback (dnsmasq on 127.0.0.1, as
 # systemd-resolved or a local cache would be) that knows inet.test and
 # lan.test, and the session's host listener (TCP 127.0.0.1 and an abstract
@@ -25,7 +29,9 @@
 #     routing rules (EPERM);
 #   * nolan (network = "no-lan", landlock auto): as nolo, and the LAN
 #     address and IPv6 unique-local and site-local ones give
-#     EACCES, as does a port other than 53 on the resolver addresses,
+#     EACCES, as does a neighbour on the host's own public subnet and
+#     IPv6 /64 (nolo reaches it), and a port other than 53 on the
+#     resolver addresses,
 #     while the internet one works; the dry run scopes
 #     abstract sockets (the host's abstract sockets are not in its
 #     namespace anyway);
@@ -151,6 +157,10 @@ in
       LAN = "${nodes.server.networking.primaryIPAddress}"
       MACHINE = "${nodes.machine.networking.primaryIPAddress}"
       INET = "203.0.113.2"
+      # a neighbour on the host's own public subnet and IPv6 /64
+      NEIGH = "198.51.100.2"
+      NEIGH6 = "${nodes.server.networking.primaryIPv6Address}"
+      MACHINE6 = "${nodes.machine.networking.primaryIPv6Address}"
       PORT = ${toString serverPort}
       LOOPBACK_PORT = CFG["port"]
       ABSTRACT = CFG["abstract"]
@@ -197,9 +207,15 @@ in
       if not CFG["preconditionsOnly"]:
           with subtest("hosts: an internet-like address, a resolver on the loopback"):
               # 203.0.113.0/24 (TEST-NET-3) is not a private range: it stands
-              # in for the internet next to the LAN address
-              server.succeed("ip addr add 203.0.113.2/24 dev eth1")  # noqa: F821
-              sh("ip addr add 203.0.113.1/24 dev eth1")
+              # in for the internet, off-link behind `server` as the router
+              server.succeed("ip addr add 203.0.113.2/32 dev eth1")  # noqa: F821
+              sh(f"ip route add 203.0.113.0/24 via {LAN} dev eth1")
+              # the host's own public networks, with `server` as a neighbour
+              # on them (no-lan takes them from the host's interfaces)
+              server.succeed("ip addr add 198.51.100.2/24 dev eth1")  # noqa: F821
+              sh("ip addr add 198.51.100.1/24 dev eth1")
+              # (the test driver already gives both an address in
+              # 2001:db8:1::/64 on that interface)
               server.wait_until_succeeds(f"{PY} -I {NETCHECK} tcp 127.0.0.1 {PORT} | grep -q OK", timeout=60)  # noqa: F821
               sh(
                   f"{DNSMASQ} --no-resolv --no-hosts --listen-address=127.0.0.1 --bind-interfaces "
@@ -207,7 +223,7 @@ in
               )
               sh("rm -f /etc/resolv.conf && echo 'nameserver 127.0.0.1' > /etc/resolv.conf")
               machine.wait_until_succeeds(f"{PY} -I {NETCHECK} resolve inet.test | grep -q {INET}", timeout=30)  # noqa: F821
-              for h in (LAN, INET):
+              for h in (LAN, INET, NEIGH):
                   check(host("tcp", h, str(PORT))["result"] == "OK", f"host cannot reach {h}:{PORT}")
               check(host("tcp", "127.0.0.1", str(LOOPBACK_PORT))["result"] == "OK", "no host loopback listener")
               check(host("abstract", ABSTRACT)["result"] == "OK", "no host abstract socket")
@@ -259,6 +275,7 @@ in
 
           with subtest("nolo: the LAN"):
               check(inside("nolo", "tcp", LAN, str(PORT))["result"] == "OK", "nolo: LAN")
+              check(inside("nolo", "tcp", NEIGH, str(PORT))["result"] == "OK", "nolo: neighbour on the host's subnet")
 
           with subtest("nolo, nolan: no host address, past the host's firewall"):
               # a listener on all addresses of the host, which its firewall
@@ -268,7 +285,7 @@ in
               machine.wait_until_succeeds("grep -q listening /tmp/net-wild.out", timeout=60)  # noqa: F821
               check(host("tcp", MACHINE, "47901")["result"] == "OK", "no host wildcard listener")
               for n in ("nolo", "nolan"):
-                  for h in (MACHINE, "203.0.113.1"):
+                  for h in (MACHINE, "198.51.100.1", MACHINE6):
                       r = inside(n, "tcp", h, "47901")["result"]
                       # EACCES: a rule refuses it; ECONNREFUSED: pasta copied
                       # that address into the namespace, where it is the app's
@@ -280,7 +297,9 @@ in
                   check(r["delete"] == "EPERM" and r["add"] == "EPERM", f"{n}: rules: {r}")
 
           with subtest("nolan: no LAN"):
-              for h in (LAN, "lan.test", "169.254.1.1", "10.0.2.2", "fd12::1", "fec0::1"):
+              # NEIGH, NEIGH6: the host's own public networks (from its
+              # interfaces at launch), not in any fixed private range
+              for h in (LAN, "lan.test", "169.254.1.1", "10.0.2.2", "fd12::1", "fec0::1", NEIGH, NEIGH6):
                   r = inside("nolan", "tcp", h, str(PORT))["result"]
                   check(r == "EACCES", f"nolan: {h}: {r}")
               # the DNS exemption is port 53 only
