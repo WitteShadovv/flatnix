@@ -513,6 +513,33 @@ pub fn documents_mount_point(s: &mut Session) -> Option<String> {
     }
 }
 
+/// The document portal's mount point to bind into the sandbox: the
+/// `GetMountPoint` reply, if `checked_doc_mount_point` accepts it for one of
+/// `runtime_dirs` (`$XDG_RUNTIME_DIR` as set, the portal's
+/// g_get_user_runtime_dir, then resolved); a refusal is a warning and no
+/// mount. [+] The reply comes from whoever owns the portal's name. A dry
+/// run (`dry`) prints the bind unchecked: it looks at no mount.
+pub fn document_mount(s: &mut Session, runtime_dirs: &[&str], uid: u32, dry: bool) -> Option<String> {
+    let mp = documents_mount_point(s)?;
+    if dry {
+        return Some(mp);
+    }
+    let mut first = None;
+    for rt in runtime_dirs {
+        match checked_doc_mount_point(&mp, rt, uid) {
+            Ok(()) => return Some(mp),
+            Err(e) => {
+                first.get_or_insert(e);
+            }
+        }
+    }
+    crate::warn(&format!(
+        "document portal mount refused: {}; the app cannot open or receive host files",
+        first.unwrap_or_else(|| "no runtime directory".into())
+    ));
+    None
+}
+
 /// FUSE's `statfs` type (linux/magic.h `FUSE_SUPER_MAGIC`).
 const FUSE_SUPER_MAGIC: i64 = 0x6573_5546;
 

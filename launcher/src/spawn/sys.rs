@@ -386,10 +386,59 @@ mod tests {
             assert_eq!(fd_on_readonly_mount(fd.as_raw_fd()).unwrap(), ro, "{}", p);
             seen |= ro;
         }
-        if !seen {
-            crate::test_skip("no read-only mount here; the read-only half");
+        // and one made here, so that the read-only half runs where the
+        // host has none (some CI runners): a read-only tmpfs in a child's
+        // own user and mount namespace
+        match readonly_mount_in_child(&d) {
+            Some(ro) => assert!(ro, "a read-only tmpfs is not reported read-only"),
+            None if !seen => crate::test_skip("no read-only mount here and no user namespace to make one"),
+            None => {}
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// In a forked child with its own user and mount namespace: a
+    /// read-only tmpfs on `dir`, and `fd_on_readonly_mount` of it. None if
+    /// the namespace or the mount could not be made.
+    fn readonly_mount_in_child(dir: &std::path::Path) -> Option<bool> {
+        let c = crate::util::cstr(dir.to_str()?).ok()?;
+        let tmpfs = c"tmpfs";
+        // SAFETY: the child calls only async-signal-safe syscalls on memory
+        // prepared before the fork, then _exit.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            // SAFETY: see above; every pointer is a valid C string.
+            unsafe {
+                if libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) != 0
+                    || libc::mount(
+                        tmpfs.as_ptr(),
+                        c.as_ptr(),
+                        tmpfs.as_ptr(),
+                        libc::MS_RDONLY,
+                        std::ptr::null(),
+                    ) != 0
+                {
+                    libc::_exit(2);
+                }
+                let fd = libc::open(c.as_ptr(), libc::O_PATH | libc::O_CLOEXEC);
+                libc::_exit(match (fd >= 0).then(|| fd_on_readonly_mount(fd)) {
+                    Some(Ok(true)) => 0,
+                    Some(Ok(false)) => 1,
+                    _ => 3,
+                });
+            }
+        }
+        let mut status = 0;
+        // SAFETY: our child.
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert!(libc::WIFEXITED(status), "child: {}", status);
+        match libc::WEXITSTATUS(status) {
+            0 => Some(true),
+            1 => Some(false),
+            2 => None,
+            n => panic!("child: exit {}", n),
+        }
     }
 
     #[test]

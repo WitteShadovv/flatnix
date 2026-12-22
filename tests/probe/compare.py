@@ -4,7 +4,7 @@
 impact.
 
     compare.py [--host HOST.json] A.json B.json [--verbose] [--json] [--raw]
-               [--fail-on-more-permissive] [--allow RULES.json]
+               [--fail-on-more-permissive] [--allow RULES.json]...
 
 The output answers "how is sandbox B different from sandbox A?":
 
@@ -45,8 +45,11 @@ own section (EXPLAINED), which --fail-on-more-permissive does not count. A
 rule names a category and an item (a regular expression the whole item must
 match) and, for a set (`+ [a, b]`), the members it explains: a line is
 explained only when every added member is listed (a list cut short with
-`... (+N)` never is). parity-allow.json holds the differences PARITY.md
-explains.
+`... (+N)` never is). A rule with a `change` (a regular expression the
+whole change must match, e.g. `.*cannot verify`) explains only such
+changes. --allow can be given more than once. parity-allow.json holds the
+differences PARITY.md explains; parity-allow-vm.json those of the VM test
+host (vm-sandbox), which is not the host the reference was captured on.
 
 Missing data is never silently neutral:
   * when a fact is known in A but missing in B (section absent, /proc not
@@ -456,6 +459,7 @@ def load_allow(path):
         if not (r.get("category") and r.get("item") and r.get("why")):
             raise SystemExit(f"{path}: every rule needs category, item and why: {r}")
         r["_item"] = re.compile(r["item"])
+        r["_change"] = re.compile(r["change"]) if "change" in r else None
     return rules
 
 
@@ -469,6 +473,8 @@ def added_members(change):
 
 def explained(rule, cat, item, change):
     if rule["category"] != cat or not rule["_item"].fullmatch(item):
+        return False
+    if rule.get("_change") is not None and not rule["_change"].fullmatch(change):
         return False
     if "members" not in rule:
         return True
@@ -650,6 +656,8 @@ def main():
     ap.add_argument(
         "--allow",
         metavar="RULES.json",
+        action="append",
+        default=[],
         help="rules for MORE PERMISSIVE lines that are explained (parity-allow.json); "
         "they are listed as EXPLAINED and do not fail --fail-on-more-permissive",
     )
@@ -665,7 +673,7 @@ def main():
     hd = host_devs(load(args.host)) if args.host else None
     d = diff(facts(ra), facts(rb), hd, mount_fstypes(rb))
     if args.allow:
-        d = apply_allow(d, load_allow(args.allow))
+        d = apply_allow(d, [r for p in args.allow for r in load_allow(p)])
     if args.json:
         json.dump(
             {k: [dict(category=c, item=i, change=x) for c, i, x in v] for k, v in d.items()},

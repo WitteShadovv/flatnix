@@ -102,7 +102,7 @@
         "additionalProperties": false,
         "required": ["kind"],
         "properties": {
-          "kind": {"enum": ["stderr", "dbus-denials", "coredump", "oom", "wider-than-flathub", "broad-grant", "outside-sandbox", "flaky", "unclean-teardown", "old-app-id", "foreign-window", "message-box"]},
+          "kind": {"enum": ["stderr", "dbus-denials", "coredump", "oom", "wider-than-flathub", "broad-grant", "outside-sandbox", "sandbox-unverified", "flaky", "unclean-teardown", "old-app-id", "foreign-window", "message-box"]},
           "signature": {"type": "string"},
           "count": {"type": "integer", "minimum": 1},
           "sample": {"type": "string"},

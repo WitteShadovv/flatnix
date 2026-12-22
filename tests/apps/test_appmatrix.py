@@ -1196,9 +1196,110 @@ class SandboxTest(unittest.TestCase):
         )
         self.assertEqual(fails, [])
         self.assertEqual(found["unverified"], ["dbus", "wayland"])
-        found, _, _ = sandbox.evaluate(
+        # never a plain PASS: X5 and X6 did not run
+        found, _, warns = sandbox.evaluate(
+            self.report(blind), "org.example.App", [], True, None, 10
+        )
+        self.assertEqual(warns, [{"kind": "sandbox-unverified", "sample": "dbus, wayland"}])
+        found, _, warns = sandbox.evaluate(
             self.report(self.proc()), "org.example.App", [], True, None, 10
         )
+        self.assertNotIn("unverified", found)
+        self.assertEqual(warns, [])
+
+    def test_missing_host_sockets_are_a_harness_error(self):
+        # without the host's bus or Wayland socket X5 and X6 compare with
+        # nothing (None == None): an ERROR, never a verdict
+        for key in ("hostBus", "hostWayland"):
+            report = self.report(self.proc())
+            report[key] = None
+            with self.assertRaisesRegex(sandbox.HarnessError, key):
+                sandbox.evaluate(report, "org.example.App", [], True, None, 10)
+
+    def test_positive_control_a_real_process_outside_any_sandbox(self):
+        """The detectors fire on a real violation: appcheck.py reads a live
+        child of this test, which runs in the host's namespaces with the
+        host's bus and Wayland socket and sees a canary of its home. Only
+        its /.flatpak-info is faked (no sandbox to put one in), so that it
+        counts as a process of the app; everything else is read from /proc
+        by appcheck.py itself. A second child, the app's own program
+        without any /.flatpak-info, runs outside the sandbox."""
+        import argparse
+        import signal
+        import subprocess
+
+        import appcheck
+
+        with tempfile.TemporaryDirectory() as d:
+            home = os.path.join(d, "home")
+            os.makedirs(os.path.join(home, ".ssh"))
+            with open(os.path.join(home, ".ssh", "id_canary"), "w") as f:
+                f.write("CANARY")
+            run = os.path.join(d, "run")
+            os.makedirs(run)
+            for name in ("bus", "wayland-1"):
+                open(os.path.join(run, name), "w").close()
+            app_root = os.path.join(d, "app")
+            os.makedirs(app_root)
+            env = {
+                "XDG_RUNTIME_DIR": run,
+                "DBUS_SESSION_BUS_ADDRESS": f"unix:path={run}/bus",
+                "WAYLAND_DISPLAY": "wayland-1",
+            }
+            # each child waits on its stdin; closed at the end
+            kids = [
+                subprocess.Popen(
+                    [sys.executable, "-I", "-c", "import sys; sys.stdin.read()"],
+                    stdin=subprocess.PIPE,
+                    env=env,
+                )
+                for _ in range(2)
+            ]
+            try:
+                app, own = kids
+                info = "[Application]\nname=org.example.App\n"
+                real_read = appcheck.read
+
+                def read(path, mode="r"):
+                    if path == f"/proc/{app.pid}/root/.flatpak-info":
+                        return info
+                    return real_read(path, mode)
+
+                args = argparse.Namespace(home=home, canary=[".ssh/id_canary"])
+                with unittest.mock.patch.object(appcheck, "read", read):
+                    procs = [appcheck.inspect(app.pid, args, set())]
+                o = appcheck.inspect(own.pid, args, set())
+                # the app's own program: its exe below the app's root
+                o["exe"] = f"{app_root}/bin/app"
+                procs.append(o)
+                report = {
+                    "procs": procs,
+                    "ref": {"ns": appcheck.ns_of(os.getpid())},
+                    "hostBus": appcheck.ident(f"{run}/bus"),
+                    "hostWayland": appcheck.ident(f"{run}/wayland-1"),
+                }
+                self.assertTrue(procs[0]["sandboxed"])
+                found, fails, _ = sandbox.evaluate(
+                    report, "org.example.App", [], False, app_root, None
+                )
+            finally:
+                for k in kids:
+                    k.stdin.close()
+                    k.wait(timeout=30)
+                    self.assertNotEqual(k.returncode, -signal.SIGKILL)
+        text = "\n".join(fails)
+        for want in (
+            "shares the host's user namespace",
+            "shares the host's mnt namespace",
+            "shares the host's pid namespace",
+            "network namespace without network access",
+            "~/.ssh/id_canary is visible without a filesystem grant",
+            "the session bus inside is the host's own bus socket",
+            "a session bus without an xdg-dbus-proxy",
+            "connected to the compositor's own Wayland socket",
+            "the app's own program runs outside the sandbox",
+        ):
+            self.assertIn(want, text)
         self.assertNotIn("unverified", found)
 
     def test_window_of_an_unsandboxed_process(self):
