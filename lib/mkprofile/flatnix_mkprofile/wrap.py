@@ -22,6 +22,9 @@ from .context import (
     BROAD_FILESYSTEMS,
     ENV_NAME_RE,
     HOST_ROOT_FILESYSTEMS,
+    IDENTITY_DEVICE_REPLACEMENT,
+    IDENTITY_GATED_DEVICES,
+    IDENTITY_GATED_FILESYSTEMS,
     LANDLOCK_MODES,
     MODE_NONE,
     X11_MODES,
@@ -453,10 +456,66 @@ FHS_MULTIARCH_LAYER = "nix-fhs:multiarch"
 # grant them again. The PulseAudio socket is not one of them.
 USERNS_PIPEWIRE_SOCKET_RE = re.compile(r"(?:xdg-run|(?:/var)?/run/user/[0-9]+)/pipewire-[^/]*")
 USERNS_PIPEWIRE_LAYER = "nix-userns:pipewire"
+# docs/security-tradeoffs.md 4.11: a Flathub match that the user did not
+# pin (apps.<name>.appId) and that fewer than appid.CONFIRMING_SIGNALS
+# signals name keeps its Flathub grants but the identity-gated ones
+# (context.IDENTITY_GATED_FILESYSTEMS, IDENTITY_GATED_DEVICES). The layer
+# comes right after the generated layers that widen; apps.<name>.permissions
+# merge after it and can grant them again.
+UNCONFIRMED_ID_LAYER = "nix-unconfirmed-id"
+UNCONFIRMED_ID_REASON = (
+    "withheld: the app ID is not confirmed (docs/security-tradeoffs.md 4.11); set"
+    " apps.<name>.appId to confirm it"
+)
 USERNS_PIPEWIRE_REASON = (
     "withheld: allowUserNamespaces (the app could hide or forge its identity towards"
     " PipeWire); grant it again in apps.<name>.permissions"
 )
+
+
+def unconfirmed_id_layer(ctx):
+    """(layer, withheld) for a Flathub match whose app ID is not confirmed
+    (docs/security-tradeoffs.md 4.11): the layer revokes each identity-gated
+    grant of `ctx` (IDENTITY_GATED_FILESYSTEMS in any mode, and
+    IDENTITY_GATED_DEVICES, conditional ones too) and gives the GPU
+    (IDENTITY_DEVICE_REPLACEMENT) in place of --device=all, under the same
+    conditions, when `ctx` does not grant it already. Only removes access:
+    `all` includes the GPU. withheld: the revoked grants as finish-args;
+    (None, []) when there is none."""
+    withheld, args = [], []
+    for key in IDENTITY_GATED_FILESYSTEMS:
+        mode = ctx.filesystems.get(key, MODE_NONE)
+        if mode != MODE_NONE:
+            withheld.append("--filesystem=" + unparse_filesystem_flags(key, mode))
+            args.append("--nofilesystem=" + key)
+    for dev in IDENTITY_GATED_DEVICES:
+        p = ctx.devices.table.get(dev)
+        if p is None or not (p.allowed or p.conditionals):
+            continue
+        withheld.append("--device=" + dev)
+        args.append("--nodevice=" + dev)
+        rep = IDENTITY_DEVICE_REPLACEMENT
+        if ctx.devices.allows_unconditionally(rep):
+            continue
+        if p.allowed:
+            args.append("--device=" + rep)
+        else:
+            args += [f"--device-if={rep}:{c}" for c in p.conditionals]
+    if not args:
+        return None, []
+    return parse_finish_args(args), withheld
+
+
+def still_granted(ctx, grant):
+    """Whether `ctx` grants the finish-arg `grant` of unconfirmed_id_layer
+    (--filesystem=<key>[:mode] in any mode, --device=<name>, also
+    conditionally)."""
+    opt, _, val = grant.partition("=")
+    if opt == "--device":
+        p = ctx.devices.table.get(val)
+        return bool(p and (p.allowed or p.conditionals))
+    key = val.rsplit(":", 1)[0] if val.endswith((":ro", ":rw", ":create")) else val
+    return ctx.filesystems.get(key, MODE_NONE) != MODE_NONE
 
 
 def multiarch_layer(ctx):
@@ -1001,6 +1060,9 @@ class Group:
         # PipeWire socket grants (USERNS_PIPEWIRE_SOCKET_RE) that the
         # nix-userns:pipewire layer withheld and no later layer granted again
         self.userns_withheld = []
+        # identity-gated grants (UNCONFIRMED_ID_LAYER) the layer withheld
+        # and no later layer granted again: finish-args, for the report
+        self.identity_withheld = []
         self.engine = False  # engine.Engine or None once detected
         self.evidence = []  # why a launcher entry got its decision
         # launcher entries that start another tool's bubblewrap
@@ -2671,8 +2733,9 @@ class Plan:
                 + exec_names
                 + ([main_prog] if main_prog else [])
             )
+            # the pname is a signal of its own (appid.SIGNALS)
             program_names = (
-                exec_names + [b.name for b in g.bins] + ([main_prog] if main_prog else []) + [pname]
+                exec_names + [b.name for b in g.bins] + ([main_prog] if main_prog else [])
             )
             g.res = appid_mod.resolve(
                 self.db,
@@ -2969,6 +3032,15 @@ class Plan:
             ctx.merge(layer)
             layers.append("nix-own-id:" + v)
             record(layers[-1], layer)
+        # docs/security-tradeoffs.md 4.11: before narrowing and the user's
+        # layers, after every layer that the claimed identity brings
+        identity_withheld = []
+        if source == "flathub" and not g.res.get("confirmed"):
+            layer, identity_withheld = unconfirmed_id_layer(ctx)
+            if layer is not None:
+                ctx.merge(layer)
+                layers.append(UNCONFIRMED_ID_LAYER)
+                record(layers[-1], layer)
         if self.is_fhs_group(g) and self.fhs_env.get("multiArch"):
             # i386 programs of the FHS root (and its 32-bit ldconfig) need
             # the multiarch seccomp filter (seccomp/README.md)
@@ -3129,6 +3201,17 @@ class Plan:
         g.userns_withheld = [
             fs for fs in withheld if ctx.filesystems.get(fs, MODE_NONE) == MODE_NONE
         ]
+        # ... the identity-gated grants that no apps.<name>.permissions
+        # granted again (the report's CHECK)
+        g.identity_withheld = [x for x in identity_withheld if not still_granted(ctx, x)]
+        dropped.extend(
+            {
+                "kind": "device" if x.startswith("--device=") else "filesystem",
+                "value": x.split("=", 1)[1],
+                "reason": UNCONFIRMED_ID_REASON,
+            }
+            for x in g.identity_withheld
+        )
         dropped.extend(
             {"kind": "filesystem", "value": fs, "reason": USERNS_PIPEWIRE_REASON}
             for fs in g.userns_withheld
@@ -5531,6 +5614,18 @@ class Plan:
                 "sourceProvenance": src_prov,
                 "provenance": source_provenance(src_prov),
                 "broadGrants": list(g.broad_grants),
+                # docs/security-tradeoffs.md 4.11: the signals that name a
+                # Flathub match, whether its ID is confirmed, and the
+                # identity-gated grants withheld for want of it (report
+                # CHECK, with the line that confirms it)
+                "identitySignals": list((g.res or {}).get("signals") or []),
+                "identityConfirmed": bool((g.res or {}).get("confirmed")),
+                "identityWithheld": [] if g.passthrough else list(g.identity_withheld),
+                # the option that confirms it: the group's package-name entry
+                # (the appId override is read from there, resolve_group)
+                "identityConfirmOption": self.option_name(self.group_pname(g), "appId")
+                if g.identity_withheld and not g.passthrough
+                else None,
                 # host/host-root grants from any layer (report CHECK: not
                 # meaningfully sandboxed)
                 "hostGrants": list(g.host_grants),
