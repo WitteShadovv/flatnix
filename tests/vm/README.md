@@ -1385,10 +1385,10 @@ in the store and has the system app for everyone and alice's own app only
 for her (root gets 127); every non-run call exits 127 with "no real
 flatpak".
 
-`flatnix doctor` in alice's session prints one line for each of its 11
+`flatnix doctor` in alice's session prints one line for each of its 12
 items: user namespaces, xdg-desktop-portal, the portal backend (`gtk`),
-sway's Wayland security context, no X server on TCP, Spawn and no
-unsandboxed copies pass; Landlock, the sound sockets and the database's
+sway's Wayland security context, no X server on TCP, Spawn, no desktop
+components and no unsandboxed copies pass; Landlock, the sound sockets and the database's
 age may pass or warn (the VM's own kernel, sound stack and date); nothing
 fails and it exits 0. With `withFlatpak` the Spawn line is the configured
 `spawn.enable = false`.

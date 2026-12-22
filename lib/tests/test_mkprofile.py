@@ -2667,6 +2667,46 @@ class EnvAndPaths(unittest.TestCase):
         self.assertEqual(lines[head[0]], "=== CHECK: Unsandboxed: desktop components ===")
         self.assertTrue(lines[head[0] + 1].startswith("(package-declared signals;"), lines)
 
+        # the default (desktopComponents = "report-only"): sandboxed, in a
+        # CHECK section of its own that says how to exempt it
+        sbx = dict(
+            comp,
+            decision="wrapped",
+            reason=None,
+            desktopComponents=[
+                {
+                    "owner": "fake-bar-1.0",
+                    "pname": "fake-bar",
+                    "evidence": ["layer-shell"],
+                    "sandboxed": True,
+                }
+            ],
+            desktopComponentsMode="report-only",
+        )
+        txt = run([{"name": "fake-bar-1.0", "spec": {}}], rows=[sbx])
+        lines = txt.splitlines()
+        self.assertNotIn("Unsandboxed: desktop components", txt)
+        head = lines.index("=== CHECK: Sandboxed: desktop components ===")
+        self.assertTrue(lines[head + 1].startswith("(package-declared signals"), lines)
+        self.assertIn('exempt: exclude = [ "fake-bar" ]', "\n".join(lines[head:]))
+        self.assertIn(
+            "CHECK: desktop component fake-bar-1.0 is SANDBOXED (desktopComponents = report-only)",
+            txt,
+        )
+        # extraPackagesToWrap under "unsandboxed": the user forced it, no hint
+        forced = dict(sbx, desktopComponentsMode="unsandboxed")
+        txt = run([{"name": "fake-bar-1.0", "spec": {}}], rows=[forced])
+        self.assertNotIn("Sandboxed: desktop components", txt)
+        self.assertIn("is SANDBOXED (extraPackagesToWrap)", txt)
+        self.assertNotIn("exclude = [", txt)
+
+    def test_exempt_name(self):
+        from flatnix_mkprofile.cli import exempt_name
+
+        self.assertEqual(exempt_name("fake-bar-1.0"), "fake-bar")
+        self.assertEqual(exempt_name("waybar-0.12.0"), "waybar")
+        self.assertEqual(exempt_name("swaync"), "swaync")
+
     def test_user_namespaces_opt_in(self):
         # docs/apps.md, "Firefox-based browsers":
         # apps.<name>.allowUserNamespaces, by app ID or package name key;

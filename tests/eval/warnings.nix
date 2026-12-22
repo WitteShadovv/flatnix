@@ -407,6 +407,12 @@ let
       ''`defaultPolicy = "unsandboxed"`''
     ]
     [
+      "desktopComponents unsandboxed"
+      { security.flatnix.desktopComponents = "unsandboxed"; }
+      { }
+      ''`desktopComponents = "unsandboxed"`''
+    ]
+    [
       "package opts itself out (flatnixSkip)"
       { environment.systemPackages = [ optOut ]; }
       {
@@ -679,6 +685,11 @@ let
       "defaultPolicy unsandboxed"
       { security.flatnix.defaultPolicy = "unsandboxed"; }
       ''`defaultPolicy = "unsandboxed"`''
+    ]
+    [
+      "desktopComponents unsandboxed"
+      { security.flatnix.desktopComponents = "unsandboxed"; }
+      ''`desktopComponents = "unsandboxed"`''
     ]
     [
       "package opts itself out (flatnixSkip)"

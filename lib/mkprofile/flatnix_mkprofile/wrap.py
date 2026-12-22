@@ -1097,7 +1097,9 @@ class Plan:
         # runs (fhs.init_programs), for the build-time detections
         self.fhs_programs = {}
         # desktop components (architecture.md 5.1.1)
-        self.component_mode = spec.get("desktopComponents") or "unsandboxed"
+        # "report-only" (the default) sandboxes them and reports them;
+        # "unsandboxed" leaves them unwrapped
+        self.component_mode = spec.get("desktopComponents") or "report-only"
         if self.component_mode not in ("unsandboxed", "report-only"):
             raise BuildError(f"desktopComponents: unknown mode {self.component_mode!r}")
         self.scanner = scanner or comp_mod.ExecScanner()
@@ -1671,10 +1673,23 @@ class Plan:
             )
             log(
                 "warning: {} is a desktop component ({}); it stays UNSANDBOXED"
-                ' (desktopComponents = "report-only" or extraPackagesToWrap'
+                ' (desktopComponents = "unsandboxed"; "report-only" or extraPackagesToWrap'
                 " sandboxes it)".format(self.pkg["name"], "; ".join(self.components[SELF]))
             )
             return self._passthrough("desktop-component")
+        if self.component_mode != "unsandboxed" and not self.force:
+            # the default: sandboxed, and the build output says how to
+            # exempt a component the user trusts
+            for owner, ev in sorted(self.components.items(), key=lambda kv: str(kv[0])):
+                name = self.pkg["name"] if owner == SELF else store_name(owner)
+                log(
+                    "warning: {} is a desktop component ({}); it is SANDBOXED"
+                    " (desktopComponents = {}) and may not work. If it is your panel,"
+                    ' launcher or notification daemon and you trust it, exclude = [ "{}" ]'
+                    " runs it unsandboxed".format(
+                        name, "; ".join(ev), self.component_mode, parse_drv_name(name)[0]
+                    )
+                )
         rest = [it for it in qual if not self.owner_excluded(it.owner)]
         if not rest and not self.force:
             # an aggregate whose entries all belong to components it holds
@@ -5645,6 +5660,10 @@ class Plan:
                 "detected": [
                     {
                         "owner": self.pkg["name"] if o == SELF else store_name(o),
+                        # the name `exclude` takes to exempt it
+                        "pname": parse_drv_name(self.pkg["name"] if o == SELF else store_name(o))[
+                            0
+                        ],
                         "evidence": ev,
                         "sandboxed": self.decision == "wrapped"
                         and any(o in g.owners for g in self.groups if not g.passthrough),
