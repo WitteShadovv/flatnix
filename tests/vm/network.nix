@@ -183,7 +183,11 @@ in
 
 
       def pastas() -> list[str]:
-          return [ln for ln in machine.execute("pgrep -a -x pasta")[1].splitlines() if ln.strip()]  # noqa: F821
+          # pgrep exits 1 for no match; an error (2, 3) is not "none left"
+          st, out = machine.execute("pgrep -a -x pasta")  # noqa: F821
+          if st not in (0, 1):
+              return [f"pgrep failed (exit {st}): {out.strip()}"]
+          return [ln for ln in out.splitlines() if ln.strip()]
 
 
       with subtest("session preconditions (sway, portal, host services)"):
