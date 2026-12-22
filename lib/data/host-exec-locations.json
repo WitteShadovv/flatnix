@@ -1,0 +1,248 @@
+{
+  "description": "Writable host locations whose contents programs outside any sandbox run or load later, by base directory (home: the home directory; xdg-config: ~/.config; xdg-data: ~/.local/share). lib/mkprofile drops a writable Flathub grant of one of them, of something below one, or of a directory between the base and one of them (context.py PERSIST_LOCATIONS, escape_filesystem_reason, docs/security-tradeoffs/04-identity-permissions-and-data.md 4.3); a grant of a whole base directory is reported as a broad grant instead (4.2). The same paths inside another app's data directory ~/.var/app/<id> count too. A `*` matches within one path component. Each group says why its paths run code; lib/tests/test_mkprofile.py test_host_exec_locations_table checks the shape.",
+  "locations": [
+    {
+      "base": "home",
+      "why": "shell, X and PAM start-up files",
+      "paths": [
+        ".bashrc",
+        ".bash_profile",
+        ".bash_login",
+        ".bash_logout",
+        ".profile",
+        ".zshrc",
+        ".zprofile",
+        ".zshenv",
+        ".zlogin",
+        ".zlogout",
+        ".xprofile",
+        ".xinitrc",
+        ".xsession",
+        ".xsessionrc",
+        ".pam_environment",
+        ".bashrc.d",
+        ".kshrc",
+        ".mkshrc",
+        ".bash_aliases",
+        ".oh-my-zsh"
+      ]
+    },
+    {
+      "base": "home",
+      "why": "programs on PATH in many setups",
+      "paths": [".local/bin", "bin"]
+    },
+    {
+      "base": "home",
+      "why": "git's pager, fsmonitor and hooksPath (hook templates included), ssh's ProxyCommand and Match exec, gpg-agent's pinentry-program",
+      "paths": [".gitconfig", ".ssh", ".gnupg"]
+    },
+    {
+      "base": "home",
+      "why": "browser and mail client profiles: extensions, native-messaging manifests, user.js",
+      "paths": [".mozilla", ".librewolf", ".waterfox", ".floorp", ".thunderbird"]
+    },
+    {
+      "base": "home",
+      "why": "window manager and hotkey daemon configuration with exec lines",
+      "paths": [".i3", ".xmonad", ".xbindkeysrc", ".xfce4", ".cinnamon"]
+    },
+    {
+      "base": "home",
+      "why": "PulseAudio and CUPS client configuration: it names the socket the launcher binds into other apps' sandboxes (the launcher checks it, security-tradeoffs 6.9)",
+      "paths": [".pulse", ".cups"]
+    },
+    {
+      "base": "home",
+      "why": "editor configuration and plugins, which the editor runs as code: flatnix leaves editors and IDEs unsandboxed (lib/data/excludes.json) and never wraps terminal editors",
+      "paths": [
+        ".vimrc",
+        ".gvimrc",
+        ".exrc",
+        ".vim",
+        ".emacs",
+        ".emacs.el",
+        ".emacs.d",
+        ".doom.d",
+        ".spacemacs",
+        ".vscode",
+        ".vscode-oss",
+        ".cursor"
+      ]
+    },
+    {
+      "base": "home",
+      "why": "terminal emulator, multiplexer and debugger start-up files that name the shell or run commands (flatnix leaves terminals unsandboxed)",
+      "paths": [".wezterm.lua", ".tmux.conf", ".screenrc", ".gdbinit"]
+    },
+    {
+      "base": "home",
+      "why": "interpreter and toolchain locations loaded or run by host programs: Python's user site-packages (.pth files run at every start), IPython's start-up scripts, cargo's bin directory and configuration, npm's script-shell and prefix, mailcap's viewer commands",
+      "paths": [".local/lib", ".cargo", ".npmrc", ".ipython", ".mailcap"]
+    },
+    {
+      "base": "xdg-config",
+      "why": "session start-up: autostart entries, systemd user units, environment, session scripts",
+      "paths": [
+        "autostart",
+        "systemd",
+        "environment.d",
+        "plasma-workspace",
+        "autostart-scripts",
+        "uwsm"
+      ]
+    },
+    {
+      "base": "xdg-config",
+      "why": "git's and fish's configuration, which run commands",
+      "paths": ["git", "fish"]
+    },
+    {
+      "base": "xdg-config",
+      "why": "GTK 3 settings (gtk-modules), xsettingsd, dconf (enabled shell extensions, custom keybindings), gpg-agent",
+      "paths": ["gtk-3.0", "xsettingsd", "dconf", "gnupg"]
+    },
+    {
+      "base": "xdg-config",
+      "why": "compositor, window manager, panel, notification daemon and hotkey configuration with exec lines (flatnix leaves these desktop components unsandboxed)",
+      "paths": [
+        "sway",
+        "niri",
+        "hypr",
+        "labwc",
+        "river",
+        "i3",
+        "openbox",
+        "wayfire.ini",
+        "awesome",
+        "qtile",
+        "bspwm",
+        "sxhkd",
+        "herbstluftwm",
+        "kanshi",
+        "swayidle",
+        "waybar",
+        "polybar",
+        "dunst",
+        "mako",
+        "rofi",
+        "xfce4",
+        "lxqt",
+        "lxsession",
+        "kglobalshortcutsrc",
+        "khotkeysrc"
+      ]
+    },
+    {
+      "base": "xdg-config",
+      "why": "audio, VR and overlay configuration that runs programs or loads libraries",
+      "paths": ["pipewire", "wireplumber", "openxr", "openvr", "MangoHud", "libinput-gestures.conf"]
+    },
+    {
+      "base": "xdg-config",
+      "why": "PulseAudio client configuration, which names the socket the launcher binds into other apps' sandboxes (security-tradeoffs 6.9), and user-dirs.dirs, which says where xdg-download, xdg-documents and the other user directories point for every app",
+      "paths": ["pulse", "user-dirs.dirs"]
+    },
+    {
+      "base": "xdg-config",
+      "why": "browser profiles: extensions, native-messaging manifests",
+      "paths": [
+        "chromium",
+        "chrome",
+        "google-chrome*",
+        "BraveSoftware",
+        "microsoft-edge*",
+        "vivaldi*",
+        "opera*",
+        "mozilla",
+        "librewolf"
+      ]
+    },
+    {
+      "base": "xdg-config",
+      "why": "editor and IDE configuration and plugins, which the editor runs as code (tasks, language-server commands, plugins, JVM options): flatnix leaves editors and IDEs unsandboxed (lib/data/excludes.json) and never wraps terminal editors",
+      "paths": [
+        "nvim",
+        "vim",
+        "emacs",
+        "doom",
+        "kak",
+        "micro",
+        "helix",
+        "zed",
+        "Code",
+        "Code - OSS",
+        "VSCodium",
+        "Cursor",
+        "sublime-text",
+        "sublime-text-3",
+        "JetBrains",
+        "Google/AndroidStudio*",
+        "lapce-*"
+      ]
+    },
+    {
+      "base": "xdg-config",
+      "why": "terminal emulator and multiplexer configuration that names the shell or runs commands (flatnix leaves terminals unsandboxed)",
+      "paths": [
+        "kitty",
+        "alacritty",
+        "foot",
+        "wezterm",
+        "ghostty",
+        "tmux",
+        "rio",
+        "contour",
+        "terminator"
+      ]
+    },
+    {
+      "base": "xdg-config",
+      "why": "file manager custom actions and shell commands (flatnix leaves file managers unsandboxed)",
+      "paths": ["Thunar", "ranger", "lf", "nnn", "yazi", "mc", "caja/scripts"]
+    },
+    {
+      "base": "xdg-config",
+      "why": "shells' and shell tools' start-up configuration (zsh's ZDOTDIR included), and the container engine's OCI hooks",
+      "paths": ["nushell", "xonsh", "powershell", "direnv", "zsh", "starship.toml", "containers"]
+    },
+    {
+      "base": "xdg-data",
+      "why": "desktop entries, systemd user units and session-bus activation files",
+      "paths": ["applications", "systemd", "dbus-1"]
+    },
+    {
+      "base": "xdg-data",
+      "why": "Flatpak's user installation: exports and overrides",
+      "paths": ["flatpak"]
+    },
+    {
+      "base": "xdg-data",
+      "why": "desktop shell and file manager extensions, service menus and scripts",
+      "paths": [
+        "gnome-shell",
+        "kservices5",
+        "kservices6",
+        "kio/servicemenus",
+        "plasma",
+        "kwin",
+        "nautilus/scripts",
+        "cinnamon",
+        "nautilus-python",
+        "nemo/actions",
+        "nemo/scripts",
+        "file-manager/actions"
+      ]
+    },
+    {
+      "base": "xdg-data",
+      "why": "shell completions, which interactive shells source",
+      "paths": ["bash-completion", "zsh"]
+    },
+    {
+      "base": "xdg-data",
+      "why": "terminal profiles that name the command to run, IDE and editor plugins and extensions",
+      "paths": ["konsole", "JetBrains", "zed", "lapce-*"]
+    }
+  ]
+}
