@@ -60,7 +60,7 @@ numbers.
 <!-- security-core: sizes -->
 | Area | Files | Lines of code |
 |---|---|---|
-| Launcher | 28 | about 14,200 |
+| Launcher | 28 | about 14,100 |
 | D-Bus proxy | 3 | about 1,700 |
 | Spawn and shim | 16 | about 4,200 |
 | Seccomp | 3 | about 900 |
@@ -68,7 +68,7 @@ numbers.
 | Curated data | 5 | about 600 |
 | Module guards | 7 | about 5,300 |
 | Flathub database | 3 | about 1,100 |
-| **Total** | 78 | about 38,000 |
+| **Total** | 78 | about 37,900 |
 <!-- security-core: end -->
 
 That is about three quarters of the code under `launcher/src/`, `lib/`,
@@ -320,13 +320,14 @@ them does not widen a sandbox by itself.
 | `launcher/src/gvariant.rs` | a GVariant parser used by `dconf.rs`; which keys an app sees is decided there |
 | `launcher/src/gvdb.rs` | a dconf database reader used by `dconf.rs` |
 | `launcher/src/imperative.rs` | `flatnix run <installable>`; the sandbox it builds goes through the builder like any other |
-| `launcher/src/inspect.rs` | `flatnix list` and `info` and the shim's answers to `flatpak list` and `info`; reads only |
+| `launcher/src/inspect.rs` | `flatnix list` and `info` and the shim's answers to `flatpak list`, `info` and `ps`; reads only |
 | `launcher/src/lib.rs` | the module list and the log output |
 | `launcher/src/permdiff.rs` | the permission diff (see `flatnix-permissions-diff` above) |
 | `launcher/src/permview.rs` | `flatnix permissions`: prints Nix lines for the user to paste |
 | `launcher/src/unichar.rs` | a generated table of GLib's printable characters |
 | `launcher/src/run/advice.rs` | messages after an app fails at start |
-| `launcher/src/run/fallback_x11.rs` | warns when `fallback-x11` grants X11 because the launch environment names no Wayland socket; the grant itself follows Flatpak's rule in `run/mod.rs` |
+| `launcher/src/run/messages.rs` | text only: `flatnix-run`'s usage and help, the rendering of `--print-bwrap-args`, and the wording of some warnings and debug lines of a launch, from what the core already decided |
+| `launcher/src/run/fallback_x11.rs` | warns when `fallback-x11` grants X11 because the launch environment names no Wayland socket; the grant itself follows Flatpak's rule in `run/mod.rs`, which passes it the result |
 | `launcher/src/run/x11tcp.rs` | warns about X servers listening on TCP; never changes a grant |
 | `launcher/src/run/audit.rs` | audit mode: reads the proxy's log; the proxy's rules are the same with or without it |
 | `launcher/src/run/info.rs` | `--show-permissions` and `--file-access`: prints what a launch would apply |
@@ -380,9 +381,90 @@ them does not widen a sandbox by itself.
 
 ## 6. Shrinking the core
 
-A smaller core would be easier to review. None of the following is done;
-each is a possible direction, not a plan with a date.
+A smaller core is easier to review. The core shrinks by moving code that
+decides nothing out of core files, by deleting dead code, and by
+removing duplicates, each step without changing what a sandbox gets.
 
+### 6.1 How a step is checked
+
+A step that is meant to change no sandbox is checked in three ways:
+
+- the launcher's unit and integration tests, unchanged except where a
+  test named a function that moved;
+- `just compare-bwrap-args`, which builds `flatnix-run` from the base
+  branch and from the working tree and runs both over the same set of
+  profiles in a throwaway home and runtime directory
+  ([`scripts/compare-bwrap-args.py`](../scripts/compare-bwrap-args.py)).
+  The profiles are derived from the examples in `docs/examples/`: GUI
+  apps with few and with many grants, the X11 policies, private
+  network, ephemeral runs, file forwarding, Flatpak override files, an
+  app ID shared with an installed Flatpak, and CLI sandboxes. For each,
+  the dry-run output (`--print-bwrap-args=json --with-proxy`: the `bwrap`
+  and proxy argv, the environment, the Landlock plan and the network
+  helper), `--show-permissions`, `--file-access`, the refusals and the
+  messages on stderr must be the same byte for byte. Its own tests run
+  with `just unit`;
+- the VM tests of the parts that moved.
+
+The comparison is against the base branch, not against stored files:
+the arguments name store paths, the user's IDs and host files that
+differ from one machine to the next, so a stored copy would either be
+rewritten on every machine or hide those parts. The comparison sees
+only what it runs: a code path that no case reaches is not checked by
+it. Both builds run on the same kernel, so some paths depend on the
+machine: on a kernel without Landlock ABI 6 (Linux 6.12) the launcher
+refuses `x11 = "deny"` with the host network, and that case then
+compares the two refusals instead of the two launches. A path that
+needs a listener on the host, such as the warning about an X server on
+a TCP port, runs only where one exists.
+
+### 6.2 Done
+
+The first step moved about 250 lines of code out of the core, which was
+about 38,100 lines before and is about 37,900 after:
+
+- `flatnix-run`'s usage and help text and the rendering of
+  `--print-bwrap-args` moved from `bin/flatnix-run.rs` to
+  `run/messages.rs`;
+- the wording of the warning about an app ID shared with an installed
+  Flatpak, the list in the warning about Flatpak override grants, the
+  debug line of the executed command (written twice before) and the
+  warning after the D-Bus proxy died moved from `run/mod.rs` and
+  `run/supervise.rs` to `run/messages.rs`;
+- the warnings about `fallback-x11` and about X servers listening on
+  TCP moved from `run/mod.rs` into `run/fallback_x11.rs` and
+  `run/x11tcp.rs`, which already held the rest of those checks;
+  `run/mod.rs` passes them the grants it decided;
+- the shim's `flatpak ps` moved from `shim.rs` to `inspect.rs`, next to
+  its `flatpak list` and `info`;
+- three functions that only tests called left the core:
+  `Context::needs_session_bus_proxy` and `validate_usb_query`
+  (`context/mod.rs`), and `check_origin` (`shim.rs`), which now lives in
+  the shim's tests. What the launch path decides is unchanged:
+  `check_launch` still decides which app a desktop entry may start.
+
+### 6.3 Candidates
+
+Each of these is a possible next step, not a plan with a date.
+
+- **Text in the CLI sandbox.** `run/cli.rs` builds the notices about
+  `protectHostExecuted` paths below the project root and the notices
+  after a session (`notice_below`, `SessionWatch::notices`, `shown`):
+  roughly a hundred lines that decide nothing. They read the watch's
+  private state, so moving them needs a small interface first.
+- **`flatpak kill` in the shim.** `shim.rs` lists running instances and
+  kills the verified ones for `flatpak kill`. It grants nothing, but it
+  decides which of the user's processes get a signal, so moving it out
+  needs its own argument.
+- **Debug lines and advice facts in `run/mod.rs`.** `prepare_full`
+  builds many debug lines and the facts for the advice after a failed
+  start. Each is small; together they are on the order of a hundred
+  lines.
+- **A profile chosen outside the core.** `run/info.rs`, listed outside
+  the core, holds `find_profile`, which picks the profile that
+  `flatnix-run --ephemeral <appId>` launches (only a file in the store
+  is accepted). That decision belongs in the core; moving it there would
+  make the core slightly larger and the list more accurate.
 - **Separate the plan from the work in the launcher.** `run/mod.rs` and
   the files it calls both compute the `bwrap` arguments and do the I/O
   around them. A pure function from profile and host facts to a list of
