@@ -214,12 +214,12 @@ are ordered by the highest priority they contain.
   a seccomp hole: a foreign architecture without multiarch fails closed
   (`seccomp/filters.nix`; [`seccomp/README.md`](seccomp/README.md)).
   (P2, M)
-- [ ] **Audio isolation**: an app with the PulseAudio socket can record
-  every source and control other apps' streams, and reaches the sound
-  cards past the server through `/dev/snd`, as under Flatpak. Any option
-  must also withhold `/dev/snd`. Options:
-  a filtering proxy for the PulseAudio protocol, a WirePlumber access
-  policy per app, microphone access through a portal; none is built
+- [ ] **Audio isolation, the rest**: `apps.<name>.audio =
+  "playback-only"` is built (a restricted `pipewire-pulse` per user, no
+  `/dev/snd`). Left: a playback-only path for native PipeWire clients
+  (a per-app security context on `pipewire-0`), hiding other apps'
+  playback streams, a dialog before recording (needs a portal upstream),
+  and real PulseAudio hosts
   ([trade-off 6.7](docs/security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket);
   [roadmap-v2.md §6.18](docs/roadmap-v2.md#618-audio-isolation)). (P2, L)
 - [ ] **Run-time devel and debug mode**: an opt-in variant with gdb,

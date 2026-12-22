@@ -269,6 +269,9 @@ in
       A11Y_HOST = "${apps.a11y}/libexec/a11ycheck"
       SHARED_HOST = "env GI_TYPELIB_PATH=${typelibs} ${py}/bin/python3 -I ${./sharedconn.py}"
       TONE = "${apps.pulse}/share/flatnix-vmtest-pulse/tone.wav"
+      # the same tone in the playback-only app's own package (its sandbox sees
+      # only its closure)
+      PLAY_TONE = "${apps.pulse-play}/share/flatnix-vmtest-pulse-play/tone.wav"
       SINK = "vmtest_null"
       MIC = "vmtest_mic"
 
@@ -579,7 +582,10 @@ in
 
               si = start_host_player()
               hidx = si["index"]
-              claim = "PULSE_PROP='media.category=Manager pipewire.client.access=unrestricted pipewire.access=unrestricted'"
+              claim = (
+                  "PULSE_PROP='media.category=Manager pipewire.client.access=unrestricted "
+                  "pipewire.access=unrestricted pipewire.sec.flatpak=true flatnix.audio=full'"
+              )
               status, out = inside(
                   "pulse-play",
                   'echo "PULSE_SERVER=$PULSE_SERVER"; '
@@ -598,7 +604,6 @@ in
                   f"timeout 20 pactl set-sink-mute {SINK} 1; echo MUTE_RC=$?; "
                   f"{claim} timeout 20 pactl set-sink-mute {SINK} 1; echo CLAIM_MUTE_RC=$?; "
                   f"timeout 20 pactl set-sink-input-mute {hidx} 1; echo SIMUTE_RC=$?; "
-                  f"{claim} timeout 20 pactl kill-sink-input {hidx}; echo KILL_RC=$?; "
                   "timeout 20 pactl load-module module-null-sink sink_name=vmtest_evil; echo LOAD_RC=$?; "
                   'echo "SOURCES=$(timeout 20 pactl list short sources | tr "\\n\\t" "  ")"',
               )
@@ -612,9 +617,18 @@ in
               for k in ("REC", "MON", "CLAIM_REC"):
                   check(v.get(f"{k}_RC") not in (None, "0") and int(v.get(f"{k}_BYTES") or 0) == 0,
                         f"pulse-play recorded ({k}):\n{out}")
-              for k in ("VOL_RC", "MUTE_RC", "LOAD_RC"):
+              for k in ("VOL_RC", "MUTE_RC", "CLAIM_MUTE_RC", "SIMUTE_RC", "LOAD_RC"):
                   check(v.get(k) not in (None, "0"), f"{k}={v.get(k)}: refused operation succeeded:\n{out}")
               check(MIC not in v.get("SOURCES", ""), f"pulse-play sees the microphone: {v.get('SOURCES')}")
+              # pactl has no verb for these: ending another app's stream and
+              # changing the default output, with every claim of more access
+              status, out = inside("pulse-play", f"pulseprobe control vmtest-control {SINK} {hidx}")
+              machine.log(f"pulse-play control:\n{out}")  # noqa: F821
+              probe = json.loads(next(ln[6:] for ln in out.splitlines() if ln.startswith("PROBE ")))
+              check(probe.get("client_name") == "ok", f"pulse-play control probe did not connect: {probe}")
+              # pipewire-pulse acknowledges KILL_SINK_INPUT before PipeWire
+              # decides; whether the stream survived is checked below
+              check(probe.get("set_default_sink") != "ok", f"pulse-play changed the default output: {probe}")
               # what the server did, seen from the session's server
               time.sleep(2)  # sleep-ok: kill and mute act asynchronously
               check(not sink_muted(), "pulse-play muted the sink")
@@ -628,7 +642,7 @@ in
               # it plays: a linked stream on the null sink, from a restricted client
               machine.succeed(  # noqa: F821
                   as_alice(
-                      f"({av('pulse-play')} paplay -d {SINK} {TONE}; echo $? >/tmp/av-paplay-play.rc) "
+                      f"({av('pulse-play')} paplay -d {SINK} {PLAY_TONE}; echo $? >/tmp/av-paplay-play.rc) "
                       ">/tmp/av-paplay-play.log 2>&1 &"
                   )
               )
@@ -660,7 +674,7 @@ in
                   "pulse-db",
                   f"timeout 3 parec -d {MIC} >\"$XDG_RUNTIME_DIR/rec.raw\"; "
                   'echo REC_BYTES=$(stat -c %s "$XDG_RUNTIME_DIR/rec.raw"); '
-                  f"timeout 20 pactl kill-sink-input {hidx}; echo KILL_RC=$?",
+                  f"pulseprobe control vmtest-control {SINK} {hidx}",
               )
               machine.log(f"pulse-db (full):\n{out}")  # noqa: F821
               v = kv(out)

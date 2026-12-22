@@ -66,9 +66,9 @@ numbers.
 | Seccomp | 3 | about 900 |
 | Builder | 13 | about 10,100 |
 | Curated data | 5 | about 600 |
-| Module guards | 7 | about 5,300 |
+| Module guards | 8 | about 5,500 |
 | Flathub database | 3 | about 1,100 |
-| **Total** | 78 | about 38,000 |
+| **Total** | 79 | about 38,000 |
 <!-- security-core: end -->
 
 That is about three quarters of the code under `launcher/src/`, `lib/`,
@@ -260,6 +260,7 @@ package is unwrapped only for a reason recorded in the report.
 | `modules/cli.nix` | which CLI sandboxes are built, from their options |
 | `modules/spawn.nix` | the Spawn wiring and the minimum safe `flatpak-portal` version |
 | `modules/flatpak-shim.nix` | the shim installed ahead of any real `flatpak` and the real one it passes others to |
+| `modules/audio-playback.nix` | what a client of the playback-only sound server may do (`apps.<name>.audio`): its `pipewire-pulse` rules and WirePlumber permissions |
 <!-- security-core: end -->
 
 ### 3.8 Flathub database

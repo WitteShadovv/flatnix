@@ -427,6 +427,11 @@ the fields of each entry.
   (`xdg-run/pipewire-0`) reaches the same sources and more
   ([1.1](01-kernel-surface.md#11-appsnameallowusernamespaces),
   [6.3](#63-grants-you-add-writable-home-and-runtime-directory-grants)).
+
+  All of this is the default. The opt-in `apps.<name>.audio =
+  "playback-only"` (NixOS with PipeWire and WirePlumber) narrows it for one
+  app to playback; what it enforces and what it leaves open is described
+  under **With `audio = "playback-only"`** below.
 - **Why.** Flatpak behaves the same way, and Flathub's profiles assume it.
   The PulseAudio protocol has no separate permission for playback and
   recording, and Flatpak has no grant finer than the whole socket. The
@@ -435,8 +440,9 @@ the fields of each entry.
   media app. Flatpak binds `/dev/snd` with the socket (since 1.8) on the
   reasoning that ALSA and PulseAudio access amount to the same permission
   in practice. Separating playback from recording
-  needs a filter between the app and the server, and `/dev/snd` withheld,
-  which flatnix does not have.
+  needs a server that enforces it per client, and `/dev/snd` withheld; the
+  opt-in below does both, but needs PipeWire and breaks apps that record,
+  so it cannot be the default.
 - **Risk.** A compromised or malicious app with the socket can record your
   microphone, and the sound of other apps such as a call, silently and for
   as long as it runs. It learns what other apps play from their stream
@@ -454,6 +460,7 @@ the fields of each entry.
   the card.
 - **Default.** The socket as the profile says, as under Flatpak. No `CHECK`
   or warning in the report: the grant is listed with the other sockets.
+  `audio = "playback-only"` is off for every app.
 - **Who is affected.** Every app with `sockets=pulseaudio`: in the
   database snapshot about 45 % of Flathub's apps, and any app you grant
   it. For `/dev/snd`, also every app with `devices=all` (about a fifth of
@@ -464,13 +471,23 @@ the fields of each entry.
 - **How to decide.** Ask, per app, whether it needs sound or the
   microphone. If it needs neither (an editor, a viewer, an office or
   development tool, a game you play muted), remove the socket. If it needs
-  only playback, the microphone comes with it: there is no grant for
-  playback alone. Decide then whether you trust the app with the
-  microphone, or run it without sound. Removing the socket takes the
+  only playback (a music or video player, a game, a viewer that plays
+  sounds), set `audio = "playback-only"` on NixOS with PipeWire; elsewhere
+  the microphone comes with the socket, and you decide whether you trust
+  the app with it, or run it without sound. If it records (calls, voice
+  chat, recorders, a browser used for meetings), only the full socket
+  works. Removing the socket takes the
   microphone away only if the app has no `devices=all`; if it has, ask
   whether it needs all devices (a game controller, a webcam, a hardware
   wallet), and remove that grant too if it does not.
-- **Recommended.** Remove the socket from every app that needs no audio:
+- **Recommended.** Give apps that only play sound the playback-only
+  server:
+
+  ```nix
+  security.flatnix.apps.<name>.audio = "playback-only";
+  ```
+
+  Remove the socket from every app that needs no audio:
 
   ```nix
   security.flatnix.apps.<name>.permissions = [ "--nosocket=pulseaudio" ];
@@ -490,12 +507,55 @@ the fields of each entry.
   Keep `defaultPolicy = "strict"`, so that unknown apps get no sound. Do
   not grant `xdg-run/pipewire-0` unless the app needs PipeWire directly.
   Where the microphone matters, use a hardware switch or unplug it.
-  flatnix has no finer control: a filter that lets an app play and asks
-  before it records, access control in the sound server per app, and
-  microphone access through a portal do not exist in flatnix, and each
-  would also have to withhold `/dev/snd`.
+  flatnix has nothing between playback-only and the full socket: no
+  dialog before an app records and no microphone portal.
   [roadmap-v2.md §6.18](../roadmap-v2.md#618-audio-isolation) describes
-  the options.
+  the design and the options that are left.
+- **With `audio = "playback-only"`.** The app gets the socket of a second
+  `pipewire-pulse` per user, which the NixOS module runs
+  (`security.flatnix.audio.playbackOnlyServer`), in place of the
+  session's. The server knows its clients by the socket they connect to,
+  not by what they declare or by `/.flatpak-info`: every client of it is
+  restricted. Enforced:
+  - no record stream, from any source: `pipewire-pulse` refuses the
+    command (the `block-record-stream` quirk of a rule that matches every
+    client and is applied after the client's own properties, also when
+    the client changes them later);
+  - no change of a device's volume (`block-sink-volume`,
+    `block-source-volume`), no module loading
+    (`pulse.allow-module-loading = false`), and no sound-manager claim
+    (the rule removes `media.category`);
+  - in PipeWire, the server's connection for the app is restricted, and a
+    WirePlumber permission manager shipped by the module gives it read
+    access only to devices, clients and playback streams (no mute, move,
+    volume or end of what is not its own), nothing on sources, capture
+    streams and video nodes (they are not listed; an output's monitor
+    still is, as part of the output, but recording from it is refused by
+    the quirk), and read and execute
+    on everything else, as WirePlumber's own default for restricted
+    clients;
+  - no `/dev/snd`: the bind that comes with the socket is left out, and
+    under `devices=all` the directory is replaced by an empty one;
+  - no other way to the session's server: grants of PipeWire's sockets
+    from the Flathub entry are withheld, and a grant that reaches the
+    session's server (`host`, `host-root`, the runtime directory,
+    `xdg-run/pulse`) is a build error;
+  - without the server's socket, no sound server at all.
+
+  Left open:
+  - the app still lists the output devices and other apps' playback
+    streams with their properties (application names, often the title of
+    what is playing), and the other apps on the same playback-only server;
+  - it can play as loud as its own stream allows, and on any output;
+  - a PulseAudio or PipeWire server that you expose on TCP is reachable
+    by any app with the network, as without the option;
+  - the protection rests on `pipewire-pulse` and WirePlumber; a bug in
+    either, or a WirePlumber without the module's fragment, weakens the
+    second layer (recording stays refused by the quirk in
+    `pipewire-pulse`);
+  - apps that use PipeWire's native protocol need `xdg-run/pipewire-0`,
+    which this option withholds; native PipeWire clients get no
+    playback-only path.
 - **Evidence.** [Firefox-based browsers, Cost 2](../apps.md#cost-2-app-identity-towards-services-that-read-flatpak-info)
   (what `pipewire-pulse` and WirePlumber grant to which client).
   Check: `vm-sockets`, with PipeWire, `pipewire-pulse` and WirePlumber in
@@ -514,7 +574,22 @@ the fields of each entry.
   verdict for a hidden or forged identity" (recording from a monitor works
   for every client, muting the output device only with full access).
   The `/dev/snd` bind is the launcher's `add_pulseaudio_args` and its
-  unit test. Not tested: a real microphone (a virtual source stands in),
+  unit test. `audio = "playback-only"`: `vm-sockets`, subtest "audio =
+  playback-only: plays; no recording, no control, no /dev/snd" (an app
+  whose Flathub-style entry declares the socket, `devices=all` and
+  `xdg-run/pipewire-0` plays into the null sink from a restricted
+  client; it has no `pipewire-0` and an empty `/dev/snd`; recording from
+  the virtual microphone and from the sink's monitor gives no data, also
+  when it claims to be an unrestricted sound manager or a Flatpak client;
+  changing the sink's volume or mute, muting or ending a host player's
+  stream, loading a module and changing the default output fail, also
+  with those claims; it lists no microphone; an app with
+  the full socket still records and ends the host player's stream);
+  launcher unit test `playback_only_binds_its_own_socket_and_no_sound_devices`;
+  `lib/tests/test_mkprofile.py` (the withheld PipeWire grants and the
+  build error); `eval-option-plumbing` (the option reaches the spec, and
+  the server and the WirePlumber fragment exist only when an app sets
+  it). Not tested: a real microphone (a virtual source stands in),
   recording or changing the mixer through `/dev/snd` (the test opens the
   control device only, with the access a seat would give set by hand),
   `/dev/snd` through `devices=all`, the original PulseAudio server, and

@@ -27,12 +27,13 @@
 #   * The config file is a store path given by absolute path: PipeWire then
 #     reads drop-ins only from "<path>.d" in the store, never from
 #     ~/.config/pipewire.
-#   * WirePlumber: clients with access "restricted" and flatnix.audio =
-#     "playback-only" get the permission manager "flatnix-playback-only":
-#     read and execute by default (as WirePlumber's own default for
-#     "restricted"); read only on clients, playback streams and devices
-#     (no destroying another app's stream or client, PW_PERM_X); nothing on
-#     sources, capture streams and video nodes (they are not even listed).
+#   * WirePlumber: clients with flatnix.audio = "playback-only" get the
+#     permission manager "flatnix-playback-only": read and execute by
+#     default (as WirePlumber's own default for "restricted"); read only
+#     on clients, playback streams and devices (no destroying another
+#     app's stream or client, PW_PERM_X); nothing on sources, capture
+#     streams and video nodes (not listed; a sink's monitor still is, as
+#     part of the sink, and block-record-stream refuses recording it).
 #     Without the fragment WirePlumber's default for "restricted" (rx)
 #     applies: still no recording, which the quirk refuses in
 #     pipewire-pulse.
@@ -122,10 +123,11 @@ let
     "access.rules" = [
       {
         matches = [
-          {
-            access = "restricted";
-            "flatnix.audio" = "playback-only";
-          }
+          # flatnix.audio alone: pipewire-pulse sets it on every client of
+          # this server after the client's own properties. "access" is not
+          # matched: a client could change what WirePlumber derives it from
+          # (pipewire.sec.flatpak), never this property
+          { "flatnix.audio" = "playback-only"; }
         ];
         actions.update-props = {
           access = "flatnix-playback-only";
