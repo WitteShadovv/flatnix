@@ -600,7 +600,8 @@ def selftest(fixtures: list[dict[str, Any]]) -> None:
         summary = (
             f"{r['status']} {r['category']} {r['reasons']} cause={r['cause']} "
             f"attempts={r['attempts']} shell={(r['window'] or {}).get('shell')} warnings={kinds} "
-            f"denied={[(d['dest'], d.get('flatpak')) for d in r['dbusDenials']]}"
+            f"denied={[(d['dest'], d.get('flatpak')) for d in r['dbusDenials']]} "
+            f"samples={[w['sample'] for w in r['warnings'] if w.get('sample')]}"
         )
         with subtest(f"fixture {fx['name']}: expect {exp}"):
             machine.log(f"fixture {fx['name']}: {summary}")
