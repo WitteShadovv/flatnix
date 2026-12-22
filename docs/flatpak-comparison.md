@@ -46,9 +46,12 @@ the portal identity (`/.flatpak-info`).
 confines more. Flatpak is stronger in these places:
 
 - **App identity.** Flatpak binds an app ID to a GPG-signed remote and the
-  app's own metadata. flatnix derives it from the package, corroborated by
-  a Flathub match, and applies Flathub's permissions to a different
-  (nixpkgs) build. Compensating controls exist ([App identity](#app-identity)).
+  app's own metadata. flatnix derives it from what the package says about
+  itself: two signals (its IDs, program names, package name, homepage)
+  match a Flathub app, and its broad grants need three or your
+  `apps.<name>.appId`. It then applies Flathub's permissions to a
+  different (nixpkgs) build. Compensating controls exist
+  ([App identity](#app-identity)).
 - **Coverage.** Every app installed as a Flatpak is sandboxed. flatnix
   misses imperative Nix installs, packages that modules reference
   directly, raw store paths, built-in excludes and desktop components
@@ -381,7 +384,7 @@ that listen on TCP, which neither mechanism blocks.
 | GPU, fonts, icons | the host's `/run/opengl-driver` and NixOS fontconfig; the icon themes from your profiles | GL extensions, runtime fonts |
 | themes | the host's GTK themes, `~/.themes`, `~/.icons`, toolkit configuration and the selected Qt theme plugins from your Nix profiles, read-only (`hostTheming`, [trade-off 6.1](security-tradeoffs/06-host-exposure.md#61-host-theming)) | theme extensions; your files only with a `--filesystem` grant |
 | runtime-directory guard | an extra refusal of `.flatpak`, `.flatpak-helper`, `.dbus-proxy` and `.flatnix` paths, even under `host` | none |
-| app ID | from metainfo and desktop IDs (corroborated by the package's program names or homepage) and an alias table, never guessed; unknown apps get the strict profile | the manifest, bound to the signed remote |
+| app ID | from metainfo and desktop IDs and an alias table, each corroborated by a second signal of the package (program names, package name, homepage), never guessed; broad grants only with three signals or the user's `appId`; unknown apps get the strict profile | the manifest, bound to the signed remote |
 | Flathub grants of well-known host-run locations (the Flatpak and systemd bus names, container sockets, writes to autostart, systemd user units, shell start-up files) | not applied unless you grant them per app; Flathub's other grants are applied, including ones a host program may load code from ([Sharing data with unsandboxed programs](configuration.md#sharing-data-with-unsandboxed-programs)) | applied |
 | `flatpak override` and Flatseal files | their restrictions apply, their grants do not; a broken or unreadable file stops the launch | both apply; a broken file stops the launch, an unreadable one is ignored |
 | systemd scope | `app-flatnix-<appId>-<id>.scope`, and none inside a `.service` | `app-flatpak-...` |
@@ -573,6 +576,24 @@ The report lists the entries left alone under
 has the entry.
 
 ## App identity
+
+### Which Flathub app a package is
+
+Flatpak knows an app's ID because the remote that signed the app says
+so. flatnix has only the package: its desktop and metainfo IDs, its
+program names, its Nix package name and its `meta.homepage`. Each of these
+four signals counts once. Two adopt a Flathub match, and the app gets that
+entry's permissions. The broad ones (`home`, `host`, `host-os`,
+`host-root`, `host-etc`, the whole configuration and data directories,
+`--device=all`) need three, or an `apps.<name>.appId` you set; without
+them the app runs with the rest of the entry and the report says which
+line confirms it. All four signals come from the package, so a package
+written to pose as an app can still pass: this keeps a fork, plugin or
+launcher that ships another app's desktop file from getting that app's
+home access by accident, and puts a deliberate claim into the Nix
+expression, where review sees it. It proves nothing about the program.
+[Trade-off 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)
+has the entry.
 
 ### Same app ID as an installed Flatpak
 
@@ -766,7 +787,7 @@ Abbreviations in the Evidence column:
 | portal permission store | XDP keyed by the app ID from `/.flatpak-info` | HAVE (host portal) | The `Documents.Lookup` and `Add` checks prove the identity. The camera, location and screencast portals are untested. | `XDP:shared/xdp-app-info-flatpak.c:664-701`; `tests/vm/helpers.py:1027-1035` |
 | host-escape grants from Flathub | applied | BETTER (named grants only) | `org.freedesktop.Flatpak`, `systemd1`, desktop-shell and compositor services (gnome-shell, Mutter remote desktop, KWin, Plasma shell, Cinnamon, Muffin remote desktop, KLauncher, KRunner), raw buses, container and VM sockets, and writable locations whose contents host programs run or load (autostart, units, D-Bus activation files, shell, extension and Flatpak directories, `~/.ssh`, `~/.gnupg`, `~/.gitconfig`; arch §5.3) are stripped and reported as `CHECK`; a stripped wildcard keeps the tray names below it (`org.kde.*` keeps `org.kde.StatusNotifierWatcher` and `org.kde.StatusNotifierItem-2-1` to `-2-4`; [security-tradeoffs.md 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)). It is a denylist of known mechanisms, not a complete one. Read-write `home` and `host`, and whole `xdg-config` (`~/.config`) or `xdg-data` (`~/.local/share`), allow the same escape (writing autostart entries, user units or shell rc files); they are kept and only reported as broad grants. In the vendored database, 599 apps have `home` read-write and 375 have `host`. | `mkp/context.py:953-1052`; [What a package can claim](#what-a-package-can-claim) |
 | unknown apps | not applicable (they run unsandboxed on the host) | BETTER | `defaultPolicy = "strict"`. | `opts:634-648`; `vm-strict` |
-| app identity | bound to a GPG-signed remote | PARTIAL (compensating control) | Heuristics plus a corroborated Flathub match. A package-only ID is never in a reserved bus-name namespace (`org.freedesktop` and others) or above a Flathub ID. It is refused at launch while a Flatpak with that ID is installed, another program owns a bus name below it, or the bus would start a host program for one (arch §5.2). | `run/mod.rs:459-473`; `vm-strict` ("an app ID of an installed Flatpak is refused"); `FP:common/flatpak-dir.c:4667-4690` |
+| app identity | bound to a GPG-signed remote | PARTIAL (compensating control) | A Flathub match needs two of the package's signals (IDs, program names, package name, homepage), its broad grants three or the user's `appId`; all four are the package's own claims. A package-only ID is never in a reserved bus-name namespace (`org.freedesktop` and others) or above a Flathub ID. It is refused at launch while a Flatpak with that ID is installed, another program owns a bus name below it, or the bus would start a host program for one (arch §5.2). | `run/mod.rs:459-473`; `vm-strict` ("an app ID of an installed Flatpak is refused"); `FP:common/flatpak-dir.c:4667-4690` |
 | effective-permission view | `flatpak info --show-permissions`, `--file-access` | HAVE | `flatnix-run --show-permissions` and `--file-access <path>` (by app ID or `--profile`), in Flatpak's output format, with runtime and Flatpak overrides applied by the launch's own code. The same through `flatnix info <appId>` and the shim's `flatpak info`. At build time: `flatnixReport`. | `run/info.rs`; `inspect.rs`; `launcher/tests/run_info_cli.rs`, `shim_cli.rs`; arch §6.16 |
 | document portal file-access check | XDP asks `flatpak info --file-access` | PARTIAL | It asks the installed Flatpak of the same ID; without one, the shim answers from the profile. It never grants more than the profile mounts. | [The document portal asks the installed Flatpak](#the-document-portal-asks-the-installed-flatpak) |
 | USB (`--usb`, `--nousb`, USB portal) | `[USB Devices]`, `check_usb_portal` | HAVE | Parsed and written to `.flatpak-info`; the portal enumerates by these lists, and `AcquireDevices` hands a granted app a read-only fd on an emulated device once the consent step approves, and nothing when it refuses or the device is outside the lists (`vm-host-services`, with a stand-in backend for the consent step). A desktop's own consent dialog is not tested. | `ctx/mod.rs:1153-1159`; `run/portal.rs:43-55` |

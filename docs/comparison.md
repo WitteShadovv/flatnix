@@ -458,8 +458,9 @@ It puts the app on Flatpak's seccomp filter for those `--allow` flags.
   override syntax ([Per-app overrides](configuration.md#per-app-overrides)).
 - **No database.** Nothing large is vendored and nothing has to match a
   package to a Flathub entry: you name the manifest. flatnix's matching
-  can go wrong, which is why a match from the app's own IDs is adopted
-  only when the package's program names or homepage corroborate it, and a refresh lists every changed mapping
+  can go wrong, which is why a match is adopted only when a second signal
+  of the package corroborates it, its broad grants are applied only with a
+  third or the user's `appId`, and a refresh lists every changed mapping
   for review ([`db/README.md`](../db/README.md#what-is-verified-and-what-is-not)).
 - **Separate X11 server.** nix-bwrapper's `xwayland-satellite` per
   sandbox, described [above](#x11-isolation), applies to imported apps

@@ -348,6 +348,12 @@ zypak and FHS mode add.
       "broadGrants": ["host"],         // broad filesystems of the Flathub entry kept (home, host, host-os,
                                        // host-root, whole xdg-config, xdg-data, ~/.local)
                                        // after the overrides (informational, architecture.md 5.3)
+      "identitySignals": ["id", "program", "pname", "homepage"],
+                                       // the signals that name the Flathub match (architecture.md 5.2)
+      "identityConfirmed": true,       // three signals or an explicit appId
+      "identityWithheld": [],          // identity-gated grants withheld for an unconfirmed ID, as finish-args
+      "identityConfirmOption": null,   // the option that confirms it, when something was withheld
+                                       // (report CHECK: app ID <id> not confirmed; security-tradeoffs.md 4.11)
       "hostGrants": ["host"],          // host and host-root grants of any layer, any mode, after the overrides
                                        // (report CHECK: not meaningfully sandboxed; security-tradeoffs.md 6.2)
       "provenance": "unknown",         // meta.sourceProvenance as the report shows it: source (every value

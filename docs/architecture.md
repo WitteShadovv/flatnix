@@ -83,9 +83,11 @@ that host programs load), and must not pick its own identity or
 permissions. Flatpak ties an app ID to the remote that signed the app.
 flatnix cannot, so it applies these rules (§5.2, §5.3, §5.4):
 
-* A Flathub entry is adopted only when the package's own program names or
-  homepage corroborate it, and an ID that belongs to a Flathub app is never taken as
-  a package's own ID. A package's own ID must not lie in a reserved
+* A Flathub entry is adopted only when a second signal of the package
+  (its program names, package name or homepage) corroborates it, and its
+  broad grants (the home directory, the host, `--device=all`) only when
+  three signals do or the user set the ID. An ID that belongs to a Flathub
+  app is never taken as a package's own ID. A package's own ID must not lie in a reserved
   bus-name namespace (`org.freedesktop` and others, §5.2) or above a
   Flathub ID. At launch, an ID that only the package claims is refused
   while a real Flatpak with that ID is installed, or while another program
@@ -755,7 +757,7 @@ match to another ID: a package that matches an ID with an `eolRebase`
 keeps that ID, and a match is a rename (`match.eolRebasedFrom`) only when
 the package itself declares the ID that Flathub rebased to it
 (`docs/updates.md` §3). The
-first step with a database hit wins, except that steps 2 and 3 need
+first step with a database hit wins, except that steps 2 to 4 need
 corroboration (below).
 
 | step | source | notes |
@@ -904,26 +906,50 @@ synthesised, strict profile). The fix for a real app is an entry in
 `match.method` enum still lists `heuristic`, but the builder never produces
 it.
 
-**Corroboration (security).** A package chooses its desktop file names and
-metainfo IDs, so a package that ships `com.visualstudio.code.desktop` would
-otherwise get that app's identity and Flathub grants. A step-2 or step-3 hit
-is adopted only when one of the group's program names (desktop `Exec`
-programs, `bin/*`, `meta.mainProgram`, `pname`; compared case-insensitively
-without a leading `.`, a `-wrapped` suffix or launcher suffixes such as
-`-wrapper`, `.sh`, and also without the word separators `-`, `_` and `.`)
-equals the database entry's `command`, a binary the desktop-ID
-index lists for the app, or the app ID's last component, or when the
-package's normalised `meta.homepage` is the app's homepage in the
-desktop-ID index (the package that ships `net.davidotek.pupgui2` is
+**Corroboration (security).** A package chooses its desktop file names,
+metainfo IDs, program names and `pname`, so a package that ships
+`com.visualstudio.code.desktop` would otherwise get that app's identity and
+Flathub grants. flatnix counts four signals that can name a Flathub app
+(`appid.SIGNALS`), each once:
+
+| signal | the package's | names the app when |
+|---|---|---|
+| `id` | metainfo, launchable, provides and desktop IDs | one is the app's ID in the database or the desktop-ID index, or a `byDesktopId` alias of it |
+| `program` | program names: desktop `Exec` programs, `bin/*`, `meta.mainProgram` | one equals the entry's `command`, a binary the desktop-ID index lists for the app, or the app ID's last component, or is a `byBinary` alias of it |
+| `pname` | Nix package name | it is a `byPname` alias of the app (also as `<pname>@<release line>`), or equals one of the names in the `program` row |
+| `homepage` | `meta.homepage` | normalised, it is the app's homepage in the desktop-ID index |
+
+Names are compared case-insensitively, without a leading `.`, a `-wrapped`
+suffix or launcher suffixes such as `-wrapper`, `.sh`, and without the word
+separators `-`, `_` and `.` (`orca-slicer` is `OrcaSlicer`). A hit of
+steps 2 to 4 is adopted only when a signal other than the one that made the
+hit names the app too: any but `id` for steps 2 and 3, any but the alias
+table's own for step 4 (the package that ships `net.davidotek.pupgui2` is
 `protonup-qt`, and both name the same homepage;
 [trade-off 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)).
-Otherwise the hit
-is only a candidate (`match.heuristicCandidates`, `CHECK` in the report), and
-since the ID belongs to Flathub, step 6a does not take it either (6b:
-`org.flatnix.<pname>`). Curated aliases and explicit `appId` overrides need
-no corroboration. Corroboration only stops accidental and casual matches
-(a package can name its binary anything); the grants that matter are
-filtered regardless (§5.3).
+Otherwise the hit is only a candidate (`match.heuristicCandidates`, `CHECK`
+in the report), and since the ID belongs to Flathub, step 6a does not take
+it either (6b: `org.flatnix.<pname>`). An explicit `appId` (step 1) needs no
+corroboration.
+
+**Confirmed IDs (security).** An adopted match is *confirmed* when three of
+the four signals name it (`appid.CONFIRMING_SIGNALS`), or when the ID is
+the user's (step 1). Any three include `pname` or `homepage`, which the Nix
+expression sets, next to what the upstream sources ship. The match of an
+unconfirmed ID keeps its Flathub grants except the identity-gated ones:
+`filesystems` `home`, `host`, `host-os`, `host-root`, `host-etc`,
+`xdg-config`, `xdg-data`, `~/.config`, `~/.local` and `~/.local/share` in
+any mode, and `--device=all`, for which it gets `--device=dri` (under the
+same conditions). The `nix-unconfirmed-id` layer withholds them right after
+the layers the identity brings (the Flathub entry, `nix-overrides:<id>`,
+`nix-own-id:<id>`) and before narrowing and the user's `apps.<name>`
+layers, which can grant them again. The manifest lists the signals
+(`identitySignals`), `identityConfirmed` and what was withheld
+(`identityWithheld`); the report says `CHECK: app ID <id> not confirmed`
+with the `apps.<name>.appId` line that confirms it. All four signals come
+from the package, so this raises the bar for a false claim and stops
+accidental ones; it proves nothing. The grants that let an app run code on
+the host are filtered regardless (§5.3).
 
 Primary desktop file of a group, used for step-3 order, the alias file and
 `command.default`: (a) the desktop file named by a metainfo launchable;
@@ -3290,7 +3316,7 @@ wrapper's `exec` line names it) for such an app.
 | ALSA configuration | different | `/etc/alsa` files and the closures behind them (e.g. PipeWire's), read-only, and only with sound access: `sockets=pulseaudio`, `devices=all`, a `host`/`xdg-run[/...]`/`/run/...` filesystem or any `extraBinds` (§6.4). Flatpak's runtimes always carry an ALSA configuration; an app without sound access gets none here. It could not reach a sound server or `/dev/snd` anyway, so only ALSA's own error message changes |
 | end-of-life apps, eol-rebase | exact (data migration), different (notices) | a renamed app gets the new ID once (§5.2); `~/.var/app/<old>` is moved and symlinked at launch as Flatpak does, except when the old ID is an installed Flatpak (§6.1). Flatpak prints EOL notices at install and update time; flatnix puts them in the report (`docs/updates.md` §3) |
 | permission changes on update | different | no "Proceed?" prompt, because a declarative switch has no point at which to ask. Activation lists the sandboxes that widened or narrowed, `flatnix-permissions-diff` compares any two generations, and an optional evaluation-time baseline check covers the Flathub layer (`docs/updates.md` §2) |
-| app ID matching | flatnix-only | Flathub IDs come from metainfo, desktop IDs (corroborated by the package's program names or homepage) and a curated alias table; no guessing (§5.2). Flatpak binds an ID to the signed remote; flatnix cannot, so host-escape grants are never taken from the database (§5.3) and a package's own ID never takes over an installed Flatpak's (§5.2) |
+| app ID matching | flatnix-only | Flathub IDs come from metainfo, desktop IDs and a curated alias table, each corroborated by a second signal of the package (program names, pname, homepage); no guessing (§5.2). Broad grants need three signals or the user's `appId` (§5.2, *Confirmed IDs*). Flatpak binds an ID to the signed remote; flatnix cannot, so host-escape grants are never taken from the database (§5.3) and a package's own ID never takes over an installed Flatpak's (§5.2) |
 | what a package exports to the host | stricter | Flatpak exports desktop files, D-Bus services, icons, metainfo, MIME packages, search providers and KRunner plugins only. flatnix also keeps a package's user units (all commands through the launcher, no `.wants` links) and drops shell scripts and plugins that host programs load (§5.4). What it exports goes through Flatpak's export rules (key allowlists, MIME rewriting, search providers off by default, KRunner filter), slightly stricter (§5.4.1) |
 | Flatpak override files | restrictions only | grants in them are ignored; a broken file aborts the launch as in Flatpak, an unreadable one too (Flatpak: ignored) (§6.11) |
 | `flatpak info --show-permissions`, `--file-access` | same output | `flatnix-run --show-permissions` / `--file-access`, with every override applied (§6.16) |
