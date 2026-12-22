@@ -319,6 +319,35 @@ return it saves one duplicate build per VM job, and a broken launcher build
 fails once instead of on every runner. The other checks (`checks-x86_64`)
 do not gate the VM tests; they run next to them.
 
+### Binary caches in CI
+
+Users substitute from the public Cachix cache (`CACHIX_NAME`, secret
+`CACHIX_AUTH_TOKEN`). Whoever holds its token can upload any content under
+any store path, so a job that holds it could plant a changed launcher for
+every user who trusts the cache. A pull request's job runs code nobody has
+reviewed yet: its build scripts, tests and the workflow file itself.
+
+So only reviewed code pushes to the public cache: in `ci.yml` and
+`vm-test.yml`, a run on `main` or `development` that is not a pull request
+(the daily run, a push to `main`, a manual run on either branch). Every
+other run only reads the public cache: pull requests, manual runs on any
+other branch, and the commit that the Flathub database update proposes
+(`db-update.yml` passes it no public token). The other workflows only read
+it already.
+
+- **Default:** without a CI-only cache, those runs push nowhere. A pull
+  request then builds what it changed in every job that needs it, which
+  costs runner time, not correctness.
+- **Optional CI-only cache:** set the repository variable `CACHIX_CI_NAME`
+  and the secret `CACHIX_CI_AUTH_TOKEN` (a separate Cachix cache with its
+  own write token; users never add it). Then those runs push to it and read
+  both caches, so the VM test jobs substitute what `build-x86_64` built. A
+  leaked CI token can poison only that cache, which only CI reads. Both must
+  be set; with either missing, the runs fall back to the default.
+- **Risk left:** a same-repository pull request can still read
+  `CACHIX_CI_AUTH_TOKEN`, and anyone who can push a branch here can change
+  a workflow. Pull requests from forks get no secrets at all.
+
 ### Fuzzing in pull requests
 
 A pull request that changes `launcher/` also runs the fuzz workflow's job
