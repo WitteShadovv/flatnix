@@ -141,15 +141,16 @@ report flag such packages when they also have launcher entries.
 The desktop-component decision (§5.1.1) works the same way. Its signals
 are privileged Wayland protocol client code, a graphical-session user unit
 and a session-infrastructure D-Bus service. The package declares all of
-them, so a malicious package could use them to stay unsandboxed. The units
-and D-Bus services must start the package's own programs. The Wayland
-signal is read from the programs the package runs, which may include
-another package's program that one of its scripts names (the evidence then
-shows that chain). Two interface names in a binary are trivial to forge.
-The mitigations are of the same kind: the report lists every detected
-component with its evidence in a section of its own, and
-`desktopComponents = "report-only"` sandboxes them anyway
-(`extraPackagesToWrap` does so for one package).
+them, so a malicious package could use them to escape the sandbox. The
+units and D-Bus services must start the package's own programs. The
+Wayland signal is read from the programs the package runs, which may
+include another package's program that one of its scripts names (the
+evidence then shows that chain). Two interface names in a binary are
+trivial to forge. So by default (`desktopComponents = "sandboxed"`) the
+signals only report: a detected component is sandboxed, and the report
+lists it with its evidence and the `exclude` entry that exempts it in a
+section of its own. Only `desktopComponents = "unsandboxed"` lets them
+leave a package unwrapped.
 
 The Chromium-family decision (§8.3, spawn.md §6.5) is the third. Its
 signal is two names that Chromium's setuid-sandbox host reads
@@ -527,8 +528,9 @@ classifies the package, using `flatnix-mkprofile classify` rules:
    `extraPackagesToWrap` overrides this.
 3a. **Desktop components** (§5.1.1). The result is passthrough (reason
    `desktop-component`) if the package's programs need privileges that no
-   sandbox gives, with `desktopComponents = "unsandboxed"` (the default).
-   `report-only` and `extraPackagesToWrap` sandbox it anyway.
+   sandbox gives, but only with `desktopComponents = "unsandboxed"`. With
+   `sandboxed` (the default) and with `extraPackagesToWrap` it is
+   sandboxed and reported.
 3b. **Launcher-only packages** (§5.1.2). A package with nothing but desktop
    entries and icons is grouped by the programs its entries start. This is
    checked before 3a: a launcher's signals would be its targets'.
@@ -586,7 +588,7 @@ launcher, notification daemon, OSD, lock screen, display configuration tool,
 on-screen keyboard or portal backend. It needs what a Flatpak-style
 sandbox withholds by design (the compositor hides the privileged Wayland
 globals from security-context clients; the D-Bus proxy lets no app own
-session-infrastructure names), so sandboxing it only breaks it. The
+session-infrastructure names), so sandboxing it may break it. The
 built-in excludes name a few such programs; everything else is detected
 from generic signals, never from program names (`component.py`). Only
 owners (§5.1 rule 4) with qualifying entries are examined, and only their
@@ -667,7 +669,13 @@ own files count:
   app (a lib test checks the Flathub database). `org.freedesktop.secrets` is not a
   signal: KeePassXC and Enpass own it sandboxed on Flathub.
 
-A component package passes through (reason `desktop-component`; its
+With `desktopComponents = "sandboxed"` (the default) a component is
+sandboxed like any other app: the build log names it with the `exclude`
+entry that exempts it, and the report lists it in the section
+`CHECK: Sandboxed: desktop components` (`sandboxedComponents` in
+report.json; `flatnix doctor` reads it). The rest of this paragraph is
+`desktopComponents = "unsandboxed"`. A component package passes through
+(reason `desktop-component`; its
 qualifying entries are listed as staying unsandboxed). In an aggregate, a
 component owner is excluded like an excluded package (§5.1 rule 4); an
 aggregate whose entries all belong to components passes through with
@@ -675,8 +683,9 @@ reason `desktop-component` too. When several files contribute, the Wayland
 evidence states the families once, then, per file, the families that file
 added. The
 manifest's `desktopComponents` records the mode and, per detected owner,
-the evidence and whether it ended up sandboxed; the report lists every
-unsandboxed one in its own section, with the evidence.
+the evidence, the package name for `exclude` and whether it ended up
+sandboxed; the report lists the sandboxed and the unsandboxed ones in
+sections of their own, with the evidence.
 
 #### 5.1.2 Launcher-only packages
 
@@ -728,8 +737,9 @@ else is classified as any other (rule 5), and the report says why.
    or bar its runtime starts) is a desktop component too: the entry is
    left alone (`launcher:desktop-component`) if the configuration wrote it
    or every command starts one of the target's own programs with no
-   arguments but `%f %F %u %U`. Under `desktopComponents = "report-only"`
-   it is not, and the report says the component is sandboxed. The report
+   arguments but `%f %F %u %U`, and only under `desktopComponents =
+   "unsandboxed"`. Under the default `sandboxed` it is not, and the
+   report says the component is sandboxed. The report
    lists components left alone this way under the desktop components too.
 2. The target is already a flatnix wrapper: left alone
    (`launcher:already-wrapped`) if every command starts one of the

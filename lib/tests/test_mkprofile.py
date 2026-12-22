@@ -3444,6 +3444,66 @@ class EnvAndPaths(unittest.TestCase):
         self.assertEqual(lines[head[0]], "=== CHECK: Unsandboxed: desktop components ===")
         self.assertTrue(lines[head[0] + 1].startswith("(package-declared signals;"), lines)
 
+        # the default (desktopComponents = "sandboxed"): sandboxed, in a
+        # CHECK section of its own that says how to exempt it
+        sbx = dict(
+            comp,
+            decision="wrapped",
+            reason=None,
+            desktopComponents=[
+                {
+                    "owner": "fake-bar-1.0",
+                    "pname": "fake-bar",
+                    "evidence": ["layer-shell"],
+                    "sandboxed": True,
+                }
+            ],
+            desktopComponentsMode="sandboxed",
+        )
+        txt = run([{"name": "fake-bar-1.0", "spec": {}}], rows=[sbx])
+        lines = txt.splitlines()
+        self.assertNotIn("Unsandboxed: desktop components", txt)
+        head = lines.index("=== CHECK: Sandboxed: desktop components ===")
+        self.assertTrue(lines[head + 1].startswith("(package-declared signals"), lines)
+        self.assertIn('exempt: exclude = [ "fake-bar" ]', "\n".join(lines[head:]))
+        self.assertIn(
+            "CHECK: desktop component fake-bar-1.0 is SANDBOXED (desktopComponents = sandboxed)",
+            txt,
+        )
+        # extraPackagesToWrap under "unsandboxed": the user forced it, no hint
+        forced = dict(sbx, desktopComponentsMode="unsandboxed")
+        txt = run([{"name": "fake-bar-1.0", "spec": {}}], rows=[forced])
+        self.assertNotIn("Sandboxed: desktop components", txt)
+        self.assertIn("is SANDBOXED (extraPackagesToWrap)", txt)
+        self.assertNotIn("exclude = [", txt)
+
+    def test_component_mode(self):
+        """desktopComponents: "sandboxed" when the spec does not say (the
+        default), "report-only" is its deprecated name and warns, anything
+        else is refused."""
+        import contextlib
+        import io
+
+        from flatnix_mkprofile.wrap import BuildError, component_mode
+
+        self.assertEqual(component_mode({}), "sandboxed")
+        self.assertEqual(component_mode({"desktopComponents": None}), "sandboxed")
+        self.assertEqual(component_mode({"desktopComponents": "sandboxed"}), "sandboxed")
+        self.assertEqual(component_mode({"desktopComponents": "unsandboxed"}), "unsandboxed")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(component_mode({"desktopComponents": "report-only"}), "sandboxed")
+        self.assertIn('desktopComponents = "report-only" is deprecated', err.getvalue())
+        with self.assertRaises(BuildError):
+            component_mode({"desktopComponents": "sometimes"})
+
+    def test_exempt_name(self):
+        from flatnix_mkprofile.cli import exempt_name
+
+        self.assertEqual(exempt_name("fake-bar-1.0"), "fake-bar")
+        self.assertEqual(exempt_name("waybar-0.12.0"), "waybar")
+        self.assertEqual(exempt_name("swaync"), "swaync")
+
     def test_user_namespaces_opt_in(self):
         # docs/apps.md, "Firefox-based browsers":
         # apps.<name>.allowUserNamespaces, by app ID or package name key;

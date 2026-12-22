@@ -5,46 +5,67 @@ the fields of each entry.
 
 ## 5.1 Desktop components, detected by package-controlled signals
 
-- **What.** Bars, shells, launchers, notification daemons, lock screens and
-  display tools stay unsandboxed. flatnix detects them without program
-  names. A package is a desktop component when its programs carry client
-  code of privileged Wayland protocols of at least two kinds (a library of
-  another package counts for one kind at most). It is also one when it
-  ships a user unit bound to `graphical-session.target` (other than the
-  activation unit of one of its own D-Bus names), or a D-Bus service for a
+- **What.** flatnix detects bars, shells, launchers, notification daemons,
+  lock screens and display tools without program names. A package is a
+  desktop component when its programs carry client code of privileged
+  Wayland protocols of at least two kinds (a library of another package
+  counts for one kind at most). It is also one when it ships a user unit
+  bound to `graphical-session.target` (other than the activation unit of
+  one of its own D-Bus names), or a D-Bus service for a
   session-infrastructure name such as `org.freedesktop.Notifications`. The
-  units and services must start the package's own programs.
-- **Why.** These programs cannot work in a Flatpak-style sandbox.
-- **Risk.** The signals are declared by the package. Two interface names
-  in a binary are easy to forge, so a malicious package can use them to
-  stay unsandboxed. In the other direction, a component with only one
-  protocol kind, or with protocols loaded at run time, is not detected: it
-  is sandboxed and does not work until you exclude it.
-- **Default.** `desktopComponents = "unsandboxed"`. The report lists every
-  detected component with its evidence in the section
-  `CHECK: Unsandboxed: desktop components`.
-- **Who is affected.** Every configuration with desktop components, and
-  anybody who installs packages from sources they do not trust.
-- **How to decide.** Read the report's list after adding packages.
-  `desktopComponents = "report-only"` sandboxes them all anyway;
-  `extraPackagesToWrap` sandboxes one.
-- **Recommended.** The default, with a look at the list. Use
-  `extraPackagesToWrap` for a package that shows up there and should not.
-  If you install packages from sources you do not fully trust (third-party
-  flakes or overlays), set `desktopComponents = "report-only"` and list the
-  components you use in `exclude`. A package then cannot become an
-  unsandboxed desktop component by carrying these signals, and an update
-  that adds signals to a package changes nothing. This covers desktop
-  components only: system components (5.2) still stay unsandboxed, and
-  `exclude` matches package names, so another package with the name of a
-  listed component is left unsandboxed too. Inside NixOS the Home Manager
-  module takes `desktopComponents` and `exclude` from the NixOS module; a
-  standalone Home Manager configuration sets them itself. Permission
-  changes on update are covered in 4.8.
+  units and services must start the package's own programs. By default a
+  detected component is sandboxed like any other app and only reported;
+  `desktopComponents = "unsandboxed"` leaves every detected component
+  unwrapped.
+- **Why.** These programs need privileges that a Flatpak-style
+  sandbox withholds, so a sandboxed component may not work. But the
+  signals are the package's own claim, so they cannot decide on their own
+  that a package runs without a sandbox.
+- **Risk.** With `desktopComponents = "unsandboxed"`, any package can
+  escape the sandbox: two interface names in a binary, or a user unit
+  bound to the graphical session, are easy to forge, and an update can add
+  them to a package you already use. With the default, the risk is the
+  other way round: a real component that is not among the built-in
+  excludes (5.4) is sandboxed and may not work until you exclude it. A
+  component with only one protocol kind, or with protocols loaded at run
+  time, is not detected at all and is sandboxed either way.
+- **Default.** `desktopComponents = "sandboxed"` (before 0.3 the default
+  was `"unsandboxed"`, and `"sandboxed"` was called `"report-only"`, a
+  name that still works with a warning). Every detected component is sandboxed, and the report
+  lists it with its evidence and the `exclude` entry that exempts it in
+  the section `CHECK: Sandboxed: desktop components`. The build output
+  names it too, and `flatnix doctor` warns with the same `exclude` entry.
+  Many common bars, shells, launchers and notification daemons are
+  built-in excludes and stay unsandboxed by name (5.4), so they are not
+  affected.
+- **Who is affected.** Configurations whose session runs a desktop
+  component that is not a built-in exclude, and anybody who installs
+  packages from sources they do not trust.
+- **How to decide.** After a rebuild, read the report's section or the
+  `desktop components` line of `flatnix doctor`. For each component you
+  use and trust, add its package name to `exclude`; it then runs
+  unsandboxed, like any excluded package. `desktopComponents =
+  "unsandboxed"` restores the old behaviour for every detected component
+  at once, and the modules warn while it is set.
+- **Recommended.** The default, with the components you use in
+  `exclude`. A package then cannot become an unsandboxed desktop
+  component by carrying these signals, and an update that adds signals to
+  a package changes nothing. This covers desktop components only: system
+  components (5.2) still stay unsandboxed, and `exclude` matches package
+  names, so another package with the name of a listed component is left
+  unsandboxed too. Inside NixOS the Home Manager module takes
+  `desktopComponents` and `exclude` from the NixOS module; a standalone
+  Home Manager configuration sets them itself. Permission changes on
+  update are covered in 4.8.
 - **Evidence.** [Desktop components](../flatpak-comparison.md#desktop-components);
-  [architecture.md §5.1.1](../architecture.md#511-desktop-components). Check:
-  `eval-desktop-components`. Unit tests in `lib/tests/test_mkprofile.py`
-  (`test_package_opt_outs_report` for the section's `CHECK`).
+  [architecture.md §5.1.1](../architecture.md#511-desktop-components). Checks:
+  `eval-desktop-components` (the default, and both values reach the
+  wrappers), `eval-warnings` (the warning for `"unsandboxed"`), and in
+  `lib-tests` `component-panel` (sandboxed by default),
+  `component-unsandboxed`, `component-excluded`, `components` and
+  `report-components-sandboxed`. Unit tests in
+  `lib/tests/test_mkprofile.py` (`test_package_opt_outs_report`) and
+  `launcher/src/doctor_tests.rs` (`desktop_components_states`).
 
 ## 5.2 System components
 

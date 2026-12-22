@@ -602,6 +602,33 @@ in
               security.flatnix: `defaultPolicy = "unsandboxed"`: graphical apps without a
               Flathub entry or an `apps.*` override run without any sandbox.
             ''
+            # Inside NixOS an inherited value is the NixOS module's, which
+            # already warns when it is enabled (both warnings below).
+            ++
+              lib.optional
+                (
+                  cfg.desktopComponents == "report-only"
+                  && !(insideNixOS && (osCfg.enable or false) && (osCfg.desktopComponents or null) == "report-only")
+                )
+                ''
+                  security.flatnix: `desktopComponents = "report-only"` is deprecated: it is
+                  now called "sandboxed", the default. Remove the setting or write
+                  `desktopComponents = "sandboxed"`; the old name works until a later
+                  release.
+                ''
+            ++
+              lib.optional
+                (
+                  cfg.desktopComponents == "unsandboxed"
+                  && !(insideNixOS && (osCfg.enable or false) && (osCfg.desktopComponents or null) == "unsandboxed")
+                )
+                ''
+                  security.flatnix: `desktopComponents = "unsandboxed"`: every package
+                  that carries desktop-component signals (which it declares itself)
+                  runs without any sandbox. To exempt only the components you trust,
+                  remove the setting and list them in `security.flatnix.exclude`; see
+                  `home.flatnixReport` for which ones.
+                ''
             # Inside NixOS the value is inherited; the NixOS module already
             # warns when it is enabled and sets the same.
             ++ lib.optionals (

@@ -710,6 +710,24 @@ def store_name(root):
     return base.split("-", 1)[1] if "-" in base else base
 
 
+def component_mode(spec):
+    """The spec's `desktopComponents` (architecture.md 5.1.1): "sandboxed"
+    (the default) sandboxes and reports desktop components, "unsandboxed"
+    leaves them unwrapped. "report-only" is the deprecated name of
+    "sandboxed" (before 0.3); the modules pass the new name, so only
+    library callers still give it, and they get a warning."""
+    mode = spec.get("desktopComponents") or "sandboxed"
+    if mode == "report-only":
+        log(
+            'warning: desktopComponents = "report-only" is deprecated: it is now'
+            ' called "sandboxed", the default; the old name works until a later release'
+        )
+        mode = "sandboxed"
+    if mode not in ("unsandboxed", "sandboxed"):
+        raise BuildError(f"desktopComponents: unknown mode {mode!r}")
+    return mode
+
+
 def parse_drv_name(name):
     """builtins.parseDrvName."""
     for i, c in enumerate(name):
@@ -1270,9 +1288,9 @@ class Plan:
         # runs (fhs.init_programs), for the build-time detections
         self.fhs_programs = {}
         # desktop components (architecture.md 5.1.1)
-        self.component_mode = spec.get("desktopComponents") or "unsandboxed"
-        if self.component_mode not in ("unsandboxed", "report-only"):
-            raise BuildError(f"desktopComponents: unknown mode {self.component_mode!r}")
+        # "sandboxed" (the default) sandboxes them and reports them;
+        # "unsandboxed" leaves them unwrapped
+        self.component_mode = component_mode(spec)
         self.scanner = scanner or comp_mod.ExecScanner()
         self.components = {}  # owner -> [evidence]
         # `apps.<pname>` entries of other packages, for the targets of a
@@ -1844,10 +1862,23 @@ class Plan:
             )
             log(
                 "warning: {} is a desktop component ({}); it stays UNSANDBOXED"
-                ' (desktopComponents = "report-only" or extraPackagesToWrap'
+                ' (desktopComponents = "unsandboxed"; "sandboxed" or extraPackagesToWrap'
                 " sandboxes it)".format(self.pkg["name"], "; ".join(self.components[SELF]))
             )
             return self._passthrough("desktop-component")
+        if self.component_mode != "unsandboxed" and not self.force:
+            # the default: sandboxed, and the build output says how to
+            # exempt a component the user trusts
+            for owner, ev in sorted(self.components.items(), key=lambda kv: str(kv[0])):
+                name = self.pkg["name"] if owner == SELF else store_name(owner)
+                log(
+                    "warning: {} is a desktop component ({}); it is SANDBOXED"
+                    " (desktopComponents = {}) and may not work. If it is your panel,"
+                    ' launcher or notification daemon and you trust it, exclude = [ "{}" ]'
+                    " runs it unsandboxed".format(
+                        name, "; ".join(ev), self.component_mode, parse_drv_name(name)[0]
+                    )
+                )
         rest = [it for it in qual if not self.owner_excluded(it.owner)]
         if not rest and not self.force:
             # an aggregate whose entries all belong to components it holds
@@ -6004,6 +6035,10 @@ class Plan:
                 "detected": [
                     {
                         "owner": self.pkg["name"] if o == SELF else store_name(o),
+                        # the name `exclude` takes to exempt it
+                        "pname": parse_drv_name(self.pkg["name"] if o == SELF else store_name(o))[
+                            0
+                        ],
                         "evidence": ev,
                         "sandboxed": self.decision == "wrapped"
                         and any(o in g.owners for g in self.groups if not g.passthrough),

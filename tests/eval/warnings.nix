@@ -407,6 +407,18 @@ let
       ''`defaultPolicy = "unsandboxed"`''
     ]
     [
+      "desktopComponents unsandboxed"
+      { security.flatnix.desktopComponents = "unsandboxed"; }
+      { }
+      ''`desktopComponents = "unsandboxed"`''
+    ]
+    [
+      "desktopComponents report-only (deprecated name)"
+      { security.flatnix.desktopComponents = "report-only"; }
+      { security.flatnix.desktopComponents = "sandboxed"; }
+      ''`desktopComponents = "report-only"` is deprecated''
+    ]
+    [
       "package opts itself out (flatnixSkip)"
       { environment.systemPackages = [ optOut ]; }
       {
@@ -679,6 +691,16 @@ let
       "defaultPolicy unsandboxed"
       { security.flatnix.defaultPolicy = "unsandboxed"; }
       ''`defaultPolicy = "unsandboxed"`''
+    ]
+    [
+      "desktopComponents unsandboxed"
+      { security.flatnix.desktopComponents = "unsandboxed"; }
+      ''`desktopComponents = "unsandboxed"`''
+    ]
+    [
+      "desktopComponents report-only (deprecated name)"
+      { security.flatnix.desktopComponents = "report-only"; }
+      ''`desktopComponents = "report-only"` is deprecated''
     ]
     [
       "package opts itself out (flatnixSkip)"
