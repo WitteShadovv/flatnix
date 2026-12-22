@@ -70,6 +70,7 @@ Each numbered section is a page of its own.
   - [4.15 The permissions viewer prints Nix, it changes nothing](security-tradeoffs/04-identity-permissions-and-data.md#415-the-permissions-viewer-prints-nix-it-changes-nothing)
   - [4.16 Permission diffs in pull requests: a report, not a gate](security-tradeoffs/04-identity-permissions-and-data.md#416-permission-diffs-in-pull-requests-a-report-not-a-gate)
   - [4.17 dconf defaults, locks and `migrate-path`](security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path)
+  - [4.18 Secret Service access: every unlocked password, as under Flatpak](security-tradeoffs/04-identity-permissions-and-data.md#418-secret-service-access-every-unlocked-password-as-under-flatpak)
 - [5. What stays unsandboxed](security-tradeoffs/05-what-stays-unsandboxed.md#5-what-stays-unsandboxed)
   - [5.1 Desktop components, detected by package-controlled signals](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals)
   - [5.2 System components](security-tradeoffs/05-what-stays-unsandboxed.md#52-system-components)
@@ -131,6 +132,7 @@ Options are under `security.flatnix`.
 | source provenance in the report | shown (`source`, `binary`, `unknown`), `NOTE` for binary apps with broad grants; no build check | none (report information) | [4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-source-provenance-is-the-package-maintainers-claim) |
 | permission diffs in a configuration repository's pull requests | off (a GitHub Action you add) | `permissions-diff` action inputs `fail-on-widen`, `baseline`, `upload-report` | [4.16](security-tradeoffs/04-identity-permissions-and-data.md#416-permission-diffs-in-pull-requests-a-report-not-a-gate) |
 | dconf defaults, locks and `migrate-path` | off | `dconf.enable` | [4.17](security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path) |
+| Secret Service and KWallet grants (read every unlocked password) | kept as in Flatpak, `NOTE` in the report (about 230 Flathub entries) | `apps.<name>.permissions` with `--no-talk-name=org.freedesktop.secrets` | [4.18](security-tradeoffs/04-identity-permissions-and-data.md#418-secret-service-access-every-unlocked-password-as-under-flatpak) |
 | resource limits of an app's scope | none | `apps.<name>.limits` | [9](security-tradeoffs/09-smaller-trade-offs.md#9-smaller-trade-offs) |
 | `flatnix cves` (vulnix runs unsandboxed; its cache is kept out of every app's reach) | off | `cves.enable` | [9](security-tradeoffs/09-smaller-trade-offs.md#9-smaller-trade-offs) |
 | notifications for refused D-Bus names | off | `notifyBlocked`, `apps.<name>.notifyBlocked` | [9](security-tradeoffs/09-smaller-trade-offs.md#9-smaller-trade-offs) |

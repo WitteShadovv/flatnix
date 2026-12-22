@@ -35,7 +35,7 @@ inputs:
       commit) instead of building the base. For a team baseline.
     default: ""
   fail-on-widen:
-    description: Fail when an app was added or its sandbox widened.
+    description: Fail when an app was added, its sandbox widened or its sandbox removed (the package still installed, unsandboxed).
     default: "false"
   tool:
     description: >-
@@ -51,7 +51,7 @@ inputs:
     default: "false"
 outputs:
   widened:
-    description: '"true" when an app was added or its sandbox widened.'
+    description: '"true" when an app was added, its sandbox widened or its sandbox removed.'
     value: ${{ steps.diff.outputs.widened }}
   report:
     description: The report (JSON).

@@ -24,7 +24,7 @@
 #   TOOL            a flake attribute (of FLAKE at the head) whose output has
 #                   bin/flatnix-permissions-diff; empty: build flatnix-run
 #                   from this action's own source
-#   FAIL_ON_WIDEN   "true": fail when an app was added or widened
+#   FAIL_ON_WIDEN   "true": fail when an app was added, widened or unsandboxed
 #   PULL_REQUEST    the pull request's number (for the report), or empty
 #   OUT             where the report goes
 #   ACTION_ROOT     the flatnix source this action came with
@@ -185,6 +185,6 @@ if [ "$errors" -gt 0 ]; then
   exit 1
 fi
 if [ "$widened" = true ] && [ "$FAIL_ON_WIDEN" = true ]; then
-  echo "::error title=permissions-diff::an app was added or its sandbox widened (see the job summary)" >&2
+  echo "::error title=permissions-diff::an app was added, its sandbox widened or removed (see the job summary)" >&2
   exit 1
 fi

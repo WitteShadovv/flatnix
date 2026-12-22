@@ -358,6 +358,8 @@ zypak and FHS mode add.
                                        // (report CHECK: app ID <id> not confirmed; security-tradeoffs.md 4.11)
       "hostGrants": ["host"],          // host and host-root grants of any layer, any mode, after the overrides
                                        // (report CHECK: not meaningfully sandboxed; security-tradeoffs.md 6.2)
+      "secretService": [],             // talk or own grants that reach the Secret Service or KWallet, as
+                                       // "<name>=<policy>" (report NOTE; security-tradeoffs.md 4.18)
       "provenance": "unknown",         // meta.sourceProvenance as the report shows it: source (every value
                                        // fromSource), binary (any binary type) or unknown (not set, or a group
                                        // of another member package); report NOTE for a binary app with a
@@ -409,6 +411,7 @@ zypak and FHS mode add.
           "x11": null                  // X11-only evidence (action kept-x11-client): a wrapper that forces an X11
                                        // backend, whatever the search found: {"evidence": "bin/ppsspp -> ppsspp-sdl-1.20.4/share/ppsspp/bin/PPSSPPSDL",
                                        //  "program": "bin/ppsspp", "symbol": null, "setting": "SDL_VIDEODRIVER=x11"};
+                                       // a program that sets QT_QPA_PLATFORM=xcb in its own code adds "inCode": true;
                                        // else, only after a complete search found no Wayland window code, an X11
                                        // connection call: {"evidence": "bin/xterm -> xterm-412/bin/.xterm-wrapped",
                                        //  "program": "xterm-412/bin/.xterm-wrapped", "symbol": "XtOpenApplication", "setting": null}
@@ -823,7 +826,12 @@ match method, permission source and `provenance=source`, `binary` or
 `unknown` from the package's `meta.sourceProvenance`) with its `CHECK` and
 `NOTE` lines below it. A binary app that keeps a broad Flathub grant or a
 host grant gets `NOTE: binary app (<types>) with broad grants: ...`
-([security-tradeoffs 4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-source-provenance-is-the-package-maintainers-claim)). Lines longer than 100 columns wrap onto continuation lines indented two
+([security-tradeoffs 4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-source-provenance-is-the-package-maintainers-claim)).
+An app that may talk to the Secret Service or KWallet (the group's
+`secretService`) gets `NOTE: Secret Service access (<name>=talk): ...`,
+one that owns the name `NOTE: provides the Secret Service ...`
+([security-tradeoffs 4.18](security-tradeoffs/04-identity-permissions-and-data.md#418-secret-service-access-every-unlocked-password-as-under-flatpak)); `flatnix info --show-permissions`
+adds the same as a `# Secret Service: ...` comment after the permissions. Lines longer than 100 columns wrap onto continuation lines indented two
 columns more. Every later section, appended reports included, has a
 `=== <title> ===` header.
 
@@ -930,7 +938,11 @@ Home Manager configuration. Its `report.json` is
 - With `enable`, `environment.etc."flatnix/permissions.json".source` (also
   `system.build.flatnixPermissions`) is the permission manifest of the
   hooked package lists, written by `flatnix-permissions-diff
-  --write-manifest`. The activation script `flatnixPermissions`
+  --write-manifest`. Its `--installed` file names every installed
+  package (`lib.getName`) and, for a flatnix wrapper, its outputs; the
+  manifest's `unsandboxed` lists those with no profile, so that an app
+  whose sandbox disappears is a widening, not an uninstall (updates.md
+  §2.2). The activation script `flatnixPermissions`
   (`supportsDryActivation`) compares it with `/run/current-system`'s, and
   `flatnix-permissions-diff` is added to `environment.systemPackages`
   (updates.md §2).

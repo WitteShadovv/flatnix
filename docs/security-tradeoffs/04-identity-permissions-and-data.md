@@ -1319,7 +1319,8 @@ the fields of each entry.
   `.github/actions/permissions-diff` builds the permissions manifest of a
   configuration at a pull request's base and head and writes the
   `flatnix-permissions-diff` result to the job summary; with
-  `fail-on-widen` it fails the job when an app is new or widened. A
+  `fail-on-widen` it fails the job when an app is new, widened, or lost
+  its sandbox while its package stays installed (updates.md 2.2). A
   `baseline` input compares with a reviewed manifest in the repository
   instead, read at the base commit. The optional
   `.github/actions/permissions-diff-comment` posts the report as a pull
@@ -1505,3 +1506,68 @@ the fields of each entry.
   with it on, the system default and lock of the app ID's own path in
   the sandbox and none for the `migrate-path`, the user's
   value copied once and not again, the app's writes kept out of dconf).
+
+## 4.18 Secret Service access: every unlocked password, as under Flatpak
+
+- **What.** About 230 of the roughly 4,200 Flathub entries (about 5 %)
+  grant `--talk-name=org.freedesktop.secrets`, the Secret Service API
+  that GNOME Keyring, KeePassXC and KWallet serve; 2 of them own it (the
+  password managers Enpass and KeePassXC). About 50 grant a KWallet name
+  (`org.kde.kwalletd`, `kwalletd5`, `kwalletd6`), about 10 of them without
+  the Secret Service. Of the 100 apps of the app matrix, 13 grant it,
+  among them the Chromium-family browsers, Visual Studio Code, Obsidian,
+  Signal and VLC. flatnix applies these grants as Flatpak does. The
+  report marks every app that keeps one, from any layer, with
+  `NOTE: Secret Service access (<name>=talk): can read every password
+  stored in your unlocked keyrings, not only its own`, and an app that
+  owns the name with `NOTE: provides the Secret Service`. The manifest
+  records them as `secretService`; `flatnix info --show-permissions`
+  adds the same as a comment after the permissions.
+- **Why.** The Secret Service has no idea of which client stored which
+  secret. A client that may talk to it can list the items of every
+  collection and read the secret of each one in an unlocked collection,
+  usually the login keyring, which unlocks when you log in. That covers
+  the passwords, tokens and keys every other program stored there:
+  browsers' cookie encryption keys, mail and chat accounts, Wi-Fi and VPN
+  secrets that some desktops keep there, Git credentials. KWallet asks
+  once per application before it opens a wallet, but the application
+  name it asks about is the one the client sends. Apps need the grant
+  to keep their own logins, which is why Flathub grants it, and taking
+  it away from an app that uses it logs it out at every start or makes it
+  store the password in plain text. It is a NOTE, not a CHECK: Flatpak
+  gives the same access, and the service runs no code for its caller (it
+  is not a host-escape name, 4.3).
+- **Risk.** A compromised or hostile app with the grant reads every
+  secret in your unlocked keyrings while it runs, and can change or delete
+  them. A locked collection asks you to unlock it (a prompt the app can
+  trigger). A sandbox does not limit this; only the service could, and
+  GNOME Keyring does not. KeePassXC can ask before it hands out each
+  entry when its Secret Service integration is set to confirm access.
+  The keyring's own sockets (`xdg-run/keyring`: the SSH agent and the
+  control socket) are a separate grant, kept read-only (6.9).
+- **Default.** The Flathub grant is kept; the report says so.
+- **Who is affected.** Everyone who has an app with the grant installed
+  and keeps passwords in a keyring: on GNOME and KDE, nearly everyone.
+- **How to decide.** Keep it for apps that log in to something and that
+  you trust with all your stored passwords (a browser, a mail client).
+  Revoke it from apps that do not need to store a password (a media
+  player, an editor without accounts): they then fall back to their own
+  storage or ask again. Apps built on libsecret can also use the Secret
+  portal instead, which gives each app a secret of its own, if the host
+  runs a portal backend that implements it (GNOME Keyring's does).
+- **Recommended.** Revoke it per app where it is not needed:
+  ```nix
+  security.flatnix.apps.vlc.permissions = [
+    "--no-talk-name=org.freedesktop.secrets"
+    "--no-talk-name=org.kde.kwalletd6"
+  ];
+  ```
+  Lock the keyring when you do not need it, and keep high-value secrets
+  in a password manager that confirms each access.
+- **Evidence.** The counts come from `db/flathub-permissions.json`
+  (`sessionBus` entries) and `tests/apps/apps.json`.
+  `lib/tests/test_mkprofile.py` `SecretService` (the names a grant
+  reaches, wildcards included; the Flathub grant kept, recorded, revoked
+  by `--no-talk-name` and added by the configuration; the report's NOTE
+  lines; the launcher's list equal to the report's);
+  `launcher/src/run/info.rs` `secret_service_grants_are_marked`.

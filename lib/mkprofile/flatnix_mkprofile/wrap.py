@@ -42,6 +42,7 @@ from .context import (
     refused_filesystem_reason,
     runtime_dir_grants,
     runtime_override_dir_grants,
+    secret_service_grants,
     strict_context,
     unparse_filesystem_flags,
     verify_dbus_name,
@@ -3156,6 +3157,13 @@ class Plan:
             return cls._holds_socket(path[len("/run/") :].rstrip("/"), cls._IDENTITY_RUN_SOCKETS)
         return False
 
+    @staticmethod
+    def secret_service(g):
+        """The group's grants of the Secret Service and KWallet
+        (context.secret_service_grants), from the final context."""
+        ctx = getattr(g, "ctx", None)
+        return secret_service_grants(ctx.session_bus) if ctx is not None else []
+
     @classmethod
     def userns_identity_grants(cls, profile, wayland_security_context=None):
         """Grants of a profile through which the app connects directly to a
@@ -3694,8 +3702,9 @@ class Plan:
         a Wayland window (component.ExecScanner.wayland_window over its bins
         and the Exec targets of its entries), and the X11-only evidence:
         an X11 backend that the app's environment `env` (the context's) or
-        a wrapper forces (ExecScanner.x11_forced), whatever that search
-        found; else, only when it found none and was
+        a wrapper forces (ExecScanner.x11_forced), or that a program sets
+        in its own code (ExecScanner.x11_forced_in_code), whatever that
+        search found; else, only when it found none and was
         complete, whether one of them is an X11 client
         (ExecScanner.x11_client)."""
         progs = self.group_programs(g)
@@ -3714,6 +3723,8 @@ class Plan:
                 forced = self.scanner.x11_forced(
                     [it.exec_path], {**base, **assigns}, source=it.path
                 )
+        # ... or a program that selects Qt's xcb platform in its own code
+        in_code = None if forced is not None else self.scanner.x11_forced_in_code(progs)
         if forced is not None:
             path, setter, var, value = forced
             x11 = {
@@ -3721,6 +3732,14 @@ class Plan:
                 # None: the app's own environment
                 "program": name(setter) if setter else None,
                 "setting": f"{var}={value}",
+            }
+        elif in_code is not None:
+            path, prog, setting = in_code
+            x11 = {
+                "evidence": " -> ".join(name(p) for p in path),
+                "program": name(prog),
+                "setting": setting,
+                "inCode": True,
             }
         elif chain is None and complete:
             hit = self.scanner.x11_client(progs)
@@ -6057,6 +6076,9 @@ class Plan:
                 # host/host-root grants from any layer (report CHECK: not
                 # meaningfully sandboxed)
                 "hostGrants": list(g.host_grants),
+                # grants that reach the session's password stores
+                # (security-tradeoffs.md 4.18; report NOTE)
+                "secretService": [] if g.passthrough else self.secret_service(g),
                 # the multiarch seccomp filter and the layers that granted
                 # it (seccomp/README.md; the report says CHECK); null: off
                 "multiarch": {"from": list(g.multiarch_from)}

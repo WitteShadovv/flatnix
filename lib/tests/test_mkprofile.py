@@ -5603,6 +5603,17 @@ class DisplayPolicyLayer(unittest.TestCase):
                 line,
             )
             self.assertIn("instead of wayland-preferred", line)
+        # ... or in a program's own code
+        x = {"program": "opt/app/launcher", "setting": "QT_QPA_PLATFORM=xcb", "inCode": True}
+        w = {"found": True, "programs": ["bin/app"], "complete": True, "x11": x}
+        line = flags("kept-x11-client", detection=w)[0]
+        self.assertTrue(
+            line.startswith(
+                "NOTE: X11 kept: opt/app/launcher sets QT_QPA_PLATFORM=xcb in its own code,"
+                " which selects X11 whatever Wayland code the app has"
+            ),
+            line,
+        )
         # ... and removed without it (fail-closed)
         w = {"found": False, "programs": ["bin/a"], "complete": True, "x11": None}
         line = flags("fallback", detection=w)[0]
@@ -7114,6 +7125,113 @@ class HostGrants(unittest.TestCase):
         )
 
 
+class SecretService(unittest.TestCase):
+    """Grants of the Secret Service (org.freedesktop.secrets) and KWallet:
+    an app that may talk to them can read every secret in an unlocked
+    collection, not only its own (as under Flatpak). The manifest records
+    them (`secretService`) and the report says so in a NOTE
+    (security-tradeoffs.md 4.18)."""
+
+    def build(self, session_bus=None, overrides=None):
+        from types import SimpleNamespace
+
+        p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
+        if session_bus is not None:
+            g.res = {"matched": True, "confirmed": True, "method": "flathub"}
+            entry = {"context": {}, "sessionBus": session_bus}
+            p.db = SimpleNamespace(entry=lambda _id: entry, arch="x86_64")
+        g.ctx = p.build_permissions(g)[4]
+        return p, g
+
+    def test_grants(self):
+        from flatnix_mkprofile.context import secret_service_grants
+
+        self.assertEqual(
+            secret_service_grants(
+                {
+                    "org.freedesktop.secrets": "talk",
+                    "org.kde.kwalletd6": "talk",
+                    "org.freedesktop.Notifications": "talk",
+                    "org.kde.kwalletd5": "see",
+                }
+            ),
+            ["org.freedesktop.secrets=talk", "org.kde.kwalletd6=talk"],
+        )
+        # a wildcard that covers one counts; one that does not, not
+        self.assertEqual(
+            secret_service_grants(
+                {"org.freedesktop.*": "talk", "org.kde.StatusNotifierItem-2-1": "own"}
+            ),
+            ["org.freedesktop.*=talk"],
+        )
+        self.assertEqual(secret_service_grants({"org.freedesktop.secretsX": "talk"}), [])
+        self.assertEqual(secret_service_grants({}), [])
+
+    def test_flathub_grant_kept_and_recorded(self):
+        p, g = self.build({"org.freedesktop.secrets": "talk"})
+        self.assertEqual(g.ctx.session_bus.get("org.freedesktop.secrets"), "talk")
+        self.assertEqual(p.secret_service(g), ["org.freedesktop.secrets=talk"])
+        # revoked by the configuration: gone
+        p, g = self.build(
+            {"org.freedesktop.secrets": "talk"},
+            overrides={"fake": {"permissions": ["--no-talk-name=org.freedesktop.secrets"]}},
+        )
+        self.assertEqual(p.secret_service(g), [])
+        # added by the configuration: recorded as well
+        p, g = self.build(
+            overrides={"fake": {"permissions": ["--talk-name=org.freedesktop.secrets"]}}
+        )
+        self.assertEqual(p.secret_service(g), ["org.freedesktop.secrets=talk"])
+
+    def lines(self, **g):
+        from flatnix_mkprofile.cli import GROUP_KEYS, _row_lines
+
+        self.assertIn("secretService", GROUP_KEYS)
+        g = {"appId": "org.example.Fake", "method": "flathub", "source": "flathub"} | g
+        r = {"package": "fake-1.0", "pname": "fake", "decision": "wrapped", "reason": None}
+        return "\n".join(_row_lines(r | {"groups": [g]}))
+
+    def test_report(self):
+        out = self.lines(secretService=["org.freedesktop.secrets=talk"])
+        self.assertIn(
+            "NOTE: Secret Service access (org.freedesktop.secrets=talk): can read every"
+            " password stored in your unlocked keyrings, not only its own (as under Flatpak)",
+            out,
+        )
+        self.assertIn("--no-talk-name=org.freedesktop.secrets", out)
+        self.assertIn("security-tradeoffs.md 4.18", out)
+        self.assertNotIn("CHECK: Secret", out)
+        # KWallet: the same line, its own name to revoke
+        out = self.lines(secretService=["org.kde.kwalletd6=talk"])
+        self.assertIn("NOTE: Secret Service access (org.kde.kwalletd6=talk)", out)
+        self.assertIn("--no-talk-name=org.kde.kwalletd6", out)
+        # owning it: the app is the keyring other apps store in
+        out = self.lines(secretService=["org.freedesktop.secrets=own"])
+        self.assertIn("NOTE: provides the Secret Service (org.freedesktop.secrets=own)", out)
+        for off in (
+            {},
+            {"secretService": []},
+            {"secretService": ["org.freedesktop.secrets=talk"], "passthrough": "excluded"},
+        ):
+            self.assertNotIn("Secret Service", self.lines(**off))
+
+    def test_launcher_knows_the_same_names(self):
+        # flatnix info --show-permissions marks the same names
+        # (launcher/src/run/info.rs SECRET_SERVICE_NAMES)
+        import re
+
+        from flatnix_mkprofile.context import SECRET_SERVICE_NAMES
+
+        here = os.path.dirname(os.path.abspath(__file__))
+        rs = os.path.join(here, "..", "..", "launcher", "src", "run", "info.rs")
+        if not os.path.isfile(rs):
+            self.skipTest("not run from a source tree")
+        with open(rs) as f:
+            src = f.read()
+        block = src.split("const SECRET_SERVICE_NAMES", 1)[1].split("= [", 1)[1].split("]", 1)[0]
+        self.assertEqual(sorted(re.findall(r'"([^"]+)"', block)), sorted(SECRET_SERVICE_NAMES))
+
+
 class MultiarchGrants(unittest.TestCase):
     """build_permissions: the layers that turn the multiarch seccomp filter
     on (a matched Flathub entry, nix-overrides, an FHS multi-arch root,
@@ -8219,11 +8337,13 @@ class NixDaemonTrust(unittest.TestCase):
                 WC.plan(spec, graph)
 
 
-def _elf64(rodata=b"", other=b"", dynsym=None):
+def _elf64(rodata=b"", other=b"", dynsym=None, interp=None):
     """A minimal little-endian ELF64 image with section headers: [null,
     .shstrtab, .rodata, .data] and, with `dynsym` ([(name, defined, bind)],
     bind 1 global, 2 weak), [.dynstr, .dynsym] after them; `rodata` and
-    `other` are section contents."""
+    `other` are section contents. With `interp`, one PT_INTERP program
+    header naming it (a dynamically linked program) after the section
+    headers."""
     import struct
 
     shstr = b"\0.shstrtab\0.rodata\0.data\0.dynstr\0.dynsym\0"
@@ -8254,7 +8374,19 @@ def _elf64(rodata=b"", other=b"", dynsym=None):
     )
     if dynsym is not None:
         shdrs += sh(25, 3, off_dynstr, len(dynstr)) + sh(33, 11, off_syms, len(syms), 4, 24)
-    return hdr + body + shdrs
+    if interp is None:
+        return hdr + body + shdrs
+    phoff = shoff + len(shdrs)
+    path = interp.encode() + b"\0"
+    ph = struct.pack("<IIQQQQQQ", 3, 4, phoff + 56, 0, 0, len(path), len(path), 1)
+    hdr = (
+        hdr[:0x20]
+        + struct.pack("<Q", phoff)
+        + hdr[0x28:0x36]
+        + struct.pack("<HH", 56, 1)
+        + hdr[0x3A:]
+    )
+    return hdr + body + shdrs + ph + path
 
 
 class DesktopComponentSignals(unittest.TestCase):
@@ -8894,6 +9026,95 @@ class WaylandClientDetection(unittest.TestCase):
         w = self.put("b-wrap/bin/app", _elf64(other=img))
         got = D.ExecScanner(store=self.store).x11_forced([w], env)
         self.assertEqual(got, ([w], None, "GDK_BACKEND", "x11"))
+
+    def test_x11_forced_in_code(self):
+        """A program that selects Qt's xcb platform in its own code
+        (wayland-only.md 2.6, "X11 forced in a program's own code"): its
+        .rodata holds the C string QT_QPA_PLATFORM=xcb, or QT_QPA_PLATFORM
+        with the C string xcb next to it, and Qt's xcb platform plugin is
+        in its package or in the package of a library it links."""
+        ld = "/nix/store/" + "l" * 32 + "-glibc/lib/ld-linux-x86-64.so.2"
+        plugin = "lib/qt/plugins/platforms/libqxcb.so"
+
+        def forced(rodata, name, plugin=plugin, interp=ld, other=b"", wrap=None):
+            prog = self.put(f"{name}-app/opt/app/app", _elf64(rodata, other, interp=interp))
+            if plugin:
+                self.put(f"{name}-app/{plugin}", _elf64(), 0o644)
+            entry = prog
+            if wrap is not None:
+                entry = self.put(f"{name}-wrap/bin/app", wrap(prog).encode())
+            s = D.ExecScanner(store=self.store)
+            if wrap is not None:
+                s._run_targets = lambda _d, real, _s: ([prog] if real == entry else [], False)
+            return entry, prog, s.x11_forced_in_code([entry])
+
+        pad = b"\0" + b"x" * 40 + b"\0"
+        for i, (rodata, setting) in enumerate(
+            (
+                # setenv("QT_QPA_PLATFORM", "xcb", 1): two strings close together
+                (b"\0xcb\0started\0QT_QPA_PLATFORM\0", "QT_QPA_PLATFORM=xcb"),
+                (b"\0QT_QPA_PLATFORM\0xcb\0", "QT_QPA_PLATFORM=xcb"),
+                (b"\0QT_QPA_PLATFORM\0" + pad + b"xcb:nomitshm\0", "QT_QPA_PLATFORM=xcb:nomitshm"),
+                # putenv("QT_QPA_PLATFORM=xcb") or an environment for a child
+                (b"\0QT_QPA_PLATFORM=xcb\0", "QT_QPA_PLATFORM=xcb"),
+                (b"\0QT_QPA_PLATFORM=xcb:nomitshm\0", "QT_QPA_PLATFORM=xcb:nomitshm"),
+            )
+        ):
+            entry, prog, got = forced(rodata, f"y{i}")
+            self.assertEqual(got, ([prog], prog, setting), rodata)
+        # through a wrapper script: the chain ends at the program
+        entry, prog, got = forced(
+            b"\0QT_QPA_PLATFORM\0xcb\0", "w", wrap=lambda p: f"#!/bin/sh\nexec {p}\n"
+        )
+        self.assertEqual(got, ([entry, prog], prog, "QT_QPA_PLATFORM=xcb"))
+        # not forced: no xcb plugin, or one that is not a platform plugin;
+        # xcb too far away, only part of a longer string, or not alone in a
+        # list; another platform; the strings outside .rodata; Qt's own
+        # platform selection (QtGui linked into the program); a library
+        # (no PT_INTERP)
+        far = b"\0QT_QPA_PLATFORM\0" + b"\0" + b"x" * 80 + b"\0xcb\0"
+        for i, (rodata, kw) in enumerate(
+            (
+                (b"\0QT_QPA_PLATFORM\0xcb\0", {"plugin": None}),
+                (b"\0QT_QPA_PLATFORM\0xcb\0", {"plugin": "lib/libqxcb.so"}),
+                (b"\0QT_QPA_PLATFORM\0xcb\0", {"plugin": "lib/platforms/libqwayland.so"}),
+                (far, {}),
+                (b"\0QT_QPA_PLATFORM\0libxcb.so.1\0", {}),
+                (b"\0QT_QPA_PLATFORM\0xcbx\0", {}),
+                (b"\0QT_QPA_PLATFORM=xcb;wayland\0", {}),
+                (b"\0QT_QPA_PLATFORM=wayland\0xcb_connect\0", {}),
+                (b"\0QT_QPA_PLATFORM\0wayland\0", {}),
+                (b"\0MY_QT_QPA_PLATFORM\0xcb\0", {}),
+                (b"\0QT_QPA_PLATFORMTHEME\0xcb\0", {}),
+                (b"", {"other": b"\0QT_QPA_PLATFORM\0xcb\0"}),
+                (b"\0QT_QPA_PLATFORM_PLUGIN_PATH\0QT_QPA_PLATFORM\0xcb\0", {}),
+                (b"\0QT_QPA_PLATFORM\0xcb\0", {"interp": None}),
+            )
+        ):
+            self.assertIsNone(forced(rodata, f"n{i}", **kw)[2], (rodata, kw))
+        # a binary wrapper is read for its makeCWrapper command, not its
+        # strings: --set-default 'QT_QPA_PLATFORM' 'xcb' passes both to
+        # setenv() but leaves the session's value in place
+        img = b"\0makeCWrapper '/x' \\\n    --set-default 'QT_QPA_PLATFORM' 'xcb'\n\0"
+        self.assertIsNone(forced(b"\0QT_QPA_PLATFORM\0xcb\0", "c", other=img)[2])
+        # the plugin in the package of a library the program links (qtbase)
+        prog = self.put("k-app/bin/app", _elf64(b"\0QT_QPA_PLATFORM\0xcb\0", interp=ld))
+        gui = self.put("q-qtbase/lib/libQt6Gui.so.6", _elf64(), 0o644)
+        s = D.ExecScanner(store=self.store)
+        s._elf[prog] = (["libQt6Gui.so.6"], [self.store + "q-qtbase/lib"], None)
+        self.assertIsNone(s.x11_forced_in_code([prog]))
+        self.put("q-qtbase/lib/qt-6/plugins/platforms/libqxcb.so", _elf64(), 0o644)
+        s = D.ExecScanner(store=self.store)
+        s._elf[prog] = (["libQt6Gui.so.6"], [self.store + "q-qtbase/lib"], None)
+        self.assertEqual(s.x11_forced_in_code([prog]), ([prog], prog, "QT_QPA_PLATFORM=xcb"))
+        self.assertTrue(os.path.isfile(gui))
+        # bounded like the other scans: a program larger than MAX_FILE_BYTES
+        # is not read and gives no evidence (fails closed)
+        entry, prog, got = forced(b"\0QT_QPA_PLATFORM\0xcb\0", "big")
+        self.assertIsNotNone(got)
+        with mock.patch.object(D, "MAX_FILE_BYTES", os.path.getsize(prog) - 1):
+            self.assertIsNone(forced(b"\0QT_QPA_PLATFORM\0xcb\0", "big2")[2])
+        self.assertIsNone(D.ExecScanner(store=self.store).x11_forced_in_code([]))
 
     def test_fallback_applies(self):
         f = C.x11_fallback_applies
