@@ -3,7 +3,7 @@
 # Desktop-component detection (architecture.md 5.1.1). A desktop component
 # is a program that is part of the session itself (bar, shell, launcher,
 # notification daemon, lock screen, portal backend, screen reader, ...): it
-# needs privileges that a Flatpak-equivalent sandbox withholds by design, so
+# needs privileges that a Flatpak-style sandbox withholds by design, so
 # it cannot work sandboxed at all. The signals are generic capabilities
 # (Wayland protocol and D-Bus interface names, session units), never program
 # names. They are package-controlled: a package can declare itself a
