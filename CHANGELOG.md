@@ -7,6 +7,118 @@ git history has the details.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-22
+
+### Added
+
+- Docs: security trade-off 6.7 says that audio is not isolated: an app
+  with the PulseAudio socket, which most media apps get from their Flathub
+  profile, can play, record every source including microphones, and see
+  and, by claiming to be a sound manager, control other apps' streams, as
+  under Flatpak. The socket brings the sound cards' nodes (`/dev/snd`),
+  through which an app reaches a card past the sound server, and
+  `devices=all` brings them without the socket. It recommends
+  `apps.<name>.permissions = [ "--nosocket=pulseaudio" ]` for apps that
+  need no audio, and removing `devices=all` too where it is not needed.
+  `docs/roadmap-v2.md` §6.18 and `TODO.md` list the options for isolation
+  (a filtering proxy, a WirePlumber access policy, a portal for the
+  microphone); none is built.
+- Tests: `vm-sockets` records from a virtual microphone and lists another
+  app's stream from an app whose Flathub-style profile grants
+  `sockets=pulseaudio`, and checks that `--nosocket=pulseaudio` in
+  `apps.<name>.permissions` removes the socket and `/dev/snd`. The VM tests share a
+  `mkTestDb` helper for test database entries.
+- Docs: `docs/comparison.md` compares flatnix with sandnix, sbox and
+  microvm.nix, including where each is stronger, and has a section on
+  nix-bwrapper's Flatpak manifest import (`flatpak.manifestFile`) next to
+  flatnix's Flathub database.
+- `docs/confinement.md`: how confined the app matrix's apps are under
+  flatnix, with the default settings and with `strictness = "narrowed"`:
+  how many get the network, the whole home directory or the host, which
+  sockets, devices and bus names they reach, which host-escape grants
+  flatnix withholds, and the report's `CHECK` and `NOTE` lines. The
+  figures come from the apps' generated profiles and report; no app is
+  started. `scripts/app-matrix confinement` (`just confinement`)
+  computes them again.
+- Docs: `docs/security-core.md` names the security-critical core, the
+  files that decide what a sandboxed app can reach, with what each one
+  decides, the invariants per area and the size in lines of code (about
+  38,000 at the time of writing, generated Flathub data left out). `just
+  security-core` prints the current sizes, and `just hygiene` fails when
+  a file under `launcher/src/`, `lib/`, `modules/`, `seccomp/` or `db/`
+  is not listed as core or outside it,
+  or when the page's sizes drift far from the measured ones.
+
+### Changed
+
+- The README is under a third of its former length: the problem, the one line that turns flatnix on, a short comparison with other tools, the quick start, the status and limits, and links. What it held moved into the documentation: the binary cache and Home Manager setup to `docs/configuration.md`, the report and `--show-permissions` examples to `docs/troubleshooting.md`, the security model, what stays unsandboxed and the known gaps to `docs/flatpak-comparison.md`, the tested platforms and NixOS releases to `docs/compatibility.md`, how it works to `docs/architecture.md`, and the list of code derived from Flatpak to `CONTRIBUTING.md`.
+- Tests: `vm-host-services` states what its USB checks guard: each app is
+  asked and recorded under its own app id. It checks that the two apps
+  with the same `--usb` list have different ids, and that a refused app
+  has no entry in the permission store, whatever the store's output
+  format. The test's portal client gives up after a few
+  `FinishAcquireDevices` calls that do not finish.
+- CI's unit-test step fails when a test prints `SKIPPED` and is not on the
+  allow-list `scripts/ci-allowed-skips`, when a `SKIPPED` line does not
+  name its test, or when a test on it no longer skips, unless the entry is marked as depending on the runner
+  (`scripts/check-ci-skips.py`). CONTRIBUTING.md says what
+  `scripts/check-test-skips.py` flags and what it does not see.
+- The weekly fuzz run's cleanup of old corpus cache entries warns instead
+  of failing when one delete fails.
+- The version of every component (the launcher, `flatnix-mkprofile`,
+  `flatnix-migrate`, `flatnix-seccomp-gen`) is the project's version, read
+  from one file, `VERSION`; `just hygiene` and the flake check
+  `eval-versions` fail when a copy differs. Release notes are printed by
+  `just release-notes <version>`, with links to the documentation of the
+  released tag ([docs/releasing.md](docs/releasing.md#11-version-numbers)).
+
+### Fixed
+
+- Alias table: the program-name aliases `Telegram` and `spotify` are gone.
+  In nixos-26.11, 64Gram, a Telegram Desktop fork that is not on Flathub,
+  installs `bin/Telegram` and got Telegram's app ID, permissions and
+  `~/.var/app` directory. Telegram resolves through its pname and the
+  Flathub ID it ships. Spotify resolves through its pname and
+  `spotify.desktop`, which `spotifywm` (Spotify with a window-class fix)
+  also ships. New key `ppsspp`: nixos-unstable merged `ppsspp-qt`,
+  `ppsspp-sdl` and `ppsspp-sdl-wayland` into it, and the old keys stay
+  for nixos-26.11. `check-aliases` reports a key that only newer nixpkgs
+  releases have (`bruno-bin`, added after nixos-26.11) as info instead of
+  a warning, still warns when a newer release lacks a key that an older
+  one has, and lists a program-name collision for every release that has
+  it, at the worst status. The weekly database update also checks the
+  alias table against current nixos-unstable, so a package that
+  disappears or is renamed there shows before a `flake.lock` update.
+- Tests: `test_bounded.py` checks that a command under `bounded.py` reads
+  `/dev/null`, also when the test run's own stdin is at end of file, and
+  that it does not hold the caller's pipes. `bounded.py` also kills
+  processes forked while it kills the timed-out command, and a failing
+  `alice_launch_ok` shows what runuser and the session wrapper wrote.
+  vm-wayland's checks for the sandboxed window match sway's tree in a
+  variable instead of piping it to `grep -q`, so they would stay correct
+  in a shell with `pipefail` set, where SIGPIPE on a tree larger than a
+  pipe's buffer would turn the "window gone" check into a pass.
+- Tests: the VM tests' waits for a released instance lock, an exited
+  process, a released D-Bus name, a stopped unit, a closed port, a
+  background app gone from `flatpak ps` and a closed window no longer
+  pass when the command that looks fails (an unreadable lock file, a bad
+  `pgrep` pattern, no bus, no compositor socket): they wait for the
+  answer that says it is gone. `just hygiene` flags `wait_until_fails`,
+  which ends on any failure, unless a comment says why that is meant.
+- Tests: Python unit test skips print a line `SKIPPED <test>: <reason>`
+  (`scripts/pyunit.py`, which `just unit` runs every Python test file
+  through), so CI's skip allow-list covers them as it covers the
+  launcher's; the CI check fails on a unittest run whose skips print no
+  such line. The development shell has the `brotli` module, so the alias
+  checker's brotli test runs instead of skipping.
+- Tests: `bounded.py`'s kill loop is tested with a real process forked
+  after its first snapshot.
+- Tests: `bounded.py`, its unit test and the app matrix's sandbox check
+  treat a process in the dead state (`X`), which a process is in for a
+  moment while its parent reaps it, as exited, as they treat a zombie.
+  `test_bounded.py`'s late-fork test failed now and then when it read the
+  killed process's state in that moment.
+
 ## [0.1.0] - 2026-12-21
 
 The first release. Everything below is new.

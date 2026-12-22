@@ -282,6 +282,65 @@ EXTRA_KEYFILE_FORMATS = {
     "share/contractor": "contractor",
     "share/kglobalaccel": "desktop",
 }
+# The export allowlist (security-tradeoffs.md 6.8), after Flatpak's
+# exports (flatpak_export_dir: desktop entries, icons, D-Bus services, MIME
+# packages, AppStream metadata, search providers, KRunner plugins) and the
+# launch formats flatnix rewrites besides them. Unsandboxed host programs
+# read etc/ and share/ of every profile (XDG_CONFIG_DIRS, XDG_DATA_DIRS):
+# toolkit settings that name modules to load, default handlers, portal
+# preferences, GSettings defaults, thumbnailers, editor runtime paths. So a
+# sandboxed group's wrapper keeps only these trees there; everything else
+# in etc/ and share/ is removed (plan_export_allowlist). The app runs from
+# its original store paths and keeps all of it. How a tree is kept:
+#   rewritten  only the files that flatnix wrote there (rewritten and
+#              checked: plan_rewrites, plan_exports, plan_launchfiles);
+#              any other file of the group below it is removed
+#   units      systemd user units: rewritten or checked by rewrite_unit,
+#              plan_unit_dep_links and plan_unit_dropin_aliases
+#   data       kept as they are: images, AppStream metadata, man pages
+# Other top-level directories (bin/, lib/, ...) are not affected here:
+# bin/ holds the launch scripts, lib/ is handled by HOST_LOADED_TREES and
+# the sweep.
+EXPORT_ALLOWLIST = (
+    ("share/applications", "rewritten"),
+    ("etc/xdg/autostart", "rewritten"),
+    ("share/dbus-1/services", "rewritten"),
+    ("share/mime/packages", "rewritten"),
+    ("share/gnome-shell/search-providers", "rewritten"),
+    ("share/krunner/dbusplugins", "rewritten"),
+    ("share/kio/servicemenus", "rewritten"),
+    ("share/kservices5", "rewritten"),
+    ("share/kservices6/ServiceMenus", "rewritten"),
+    ("share/file-manager/actions", "rewritten"),
+    ("share/contractor", "rewritten"),
+    ("share/kglobalaccel", "rewritten"),
+    ("share/systemd/user", "units"),
+    ("etc/xdg/systemd/user", "units"),
+    ("share/icons", "data"),
+    ("share/pixmaps", "data"),
+    ("share/metainfo", "data"),
+    ("share/appdata", "data"),
+    ("share/man", "data"),
+)
+EXPORT_TOPS = ("etc", "share")
+EXPORT_DROP_REASON = (
+    "not exported: host programs read etc/ and share/ outside the sandbox"
+    " (export allowlist, security-tradeoffs.md 6.8)"
+)
+
+
+def export_rule(rel):
+    """How the wrapper treats `rel` below etc/ or share/: the EXPORT_ALLOWLIST
+    tree that holds it (and how it is kept), "descend" for a directory above
+    an allowlisted tree, or None (not exported)."""
+    for tree, how in EXPORT_ALLOWLIST:
+        if rel == tree or rel.startswith(tree + "/"):
+            return tree, how
+    if any(tree.startswith(rel + "/") for tree, _how in EXPORT_ALLOWLIST):
+        return "descend"
+    return None
+
+
 # Trees of a sandboxed group's wrapper in which no link may point outside
 # the store (plan_outside_links): host programs read launch points, exports
 # and units there, and what is outside the store is decided after the
@@ -290,14 +349,14 @@ OUTSIDE_LINK_TREES = ("bin", "sbin", "etc", "lib", "share")
 # _walk_tree: entries it visits at most before the build fails (fail closed:
 # links to sibling directories can make the paths below a tree exponential)
 WALK_MAX = 2_000_000
-# share/thumbnailers/*.thumbnailer is left to the sweep: a thumbnailer whose
-# Exec names a sandboxed group's store path is removed (Flatpak does not
-# export thumbnailers either; host thumbnailers run them inside their own
-# bwrap, where the launcher cannot nest). Bare program names resolve through
-# PATH to the wrapper scripts.
+# share/thumbnailers is not on the export allowlist (Flatpak does not
+# export thumbnailers either: host thumbnailers run their Exec as it is, or
+# inside their own bwrap, where the launcher cannot nest).
 # Generic fail-closed sweep: small text files under these trees that name a
 # sandboxed group's store path in an Exec=/TryExec= line or a JSON "path"
-# (browser native-messaging hosts) are rewritten or removed.
+# (browser native-messaging hosts) are rewritten or removed, and a file of
+# a sandboxed group in etc/ or share/ (but its unit directories) with any
+# Exec=/TryExec= line that nothing rewrote is removed.
 SWEEP_TREES = ("share", "etc", "lib")
 SWEEP_SKIP = {
     "share/icons",
@@ -4363,6 +4422,7 @@ class Plan:
         self.plan_unit_dep_links()
         self.plan_unit_dropin_aliases()
         self.plan_host_loaded()
+        self.plan_export_allowlist()
         self.sweep()
         self.plan_outside_links()
 
@@ -5110,27 +5170,10 @@ class Plan:
                 if rel.startswith(HOST_LOADED_PREFIXES) and rel not in tops:
                     tops.append(rel)
             for top in tops:
-                p = os.path.join(base, top)
-                if os.path.isdir(p):
-                    files = [q for q in _walk_tree(p) if not os.path.isdir(q)]
-                else:
-                    files = [p]
-                owners = {(self.owner_of(f) or SELF) for f in files} or {self.owner_of(p) or SELF}
-                # an owner no group claims (a store path joined into the
-                # package) counts as the package's own (fail closed)
-                keep = {ow for ow in owners if self._unsandboxed_owner(ow)}
-                groups = [self._sandboxed_owner_group(ow) for ow in owners - keep]
-                groups = [x for x in groups if x is not None]
-                if not groups:
+                g, n = self._remove_owned(o, top)
+                if g is None:
                     continue
-                g = groups[0]
-                if not keep:
-                    self.tree_removes.setdefault(o, []).append(top)
-                else:
-                    for f in files:
-                        if (self.owner_of(f) or SELF) not in keep:
-                            self.add_remove(o, os.path.relpath(f, base))
-                log(f"{top}: removing host-loaded files of {g.app_id} ({len(files)} files)")
+                log(f"{top}: removing host-loaded files of {g.app_id} ({n} files)")
                 g.dropped.append(
                     {
                         "kind": "other",
@@ -5141,6 +5184,108 @@ class Plan:
                 self.swept.append(
                     {"output": o, "file": top, "action": "removed", "appId": g.app_id}
                 )
+
+    def _remove_owned(self, o, top):
+        """Remove the files below `top` (a path of output `o`, a tree or a
+        file) that sandboxed groups own: the whole tree when no excluded or
+        passthrough member has a file there, else file by file. An owner no
+        group claims (a store path joined into the package) counts as the
+        package's own (fail closed). Returns (the first such group or None,
+        the number of files below `top`)."""
+        base = self.orig[o]
+        p = os.path.join(base, top)
+        if os.path.isdir(p):
+            files = [q for q in _walk_tree(p) if not os.path.isdir(q)]
+        else:
+            files = [p]
+        owners = {(self.owner_of(f) or SELF) for f in files} or {self.owner_of(p) or SELF}
+        keep = {ow for ow in owners if self._unsandboxed_owner(ow)}
+        groups = [self._sandboxed_owner_group(ow) for ow in owners - keep]
+        groups = [x for x in groups if x is not None]
+        if not groups:
+            return None, len(files)
+        if not keep:
+            self.tree_removes.setdefault(o, []).append(top)
+        else:
+            for f in files:
+                if (self.owner_of(f) or SELF) not in keep:
+                    self.add_remove(o, os.path.relpath(f, base))
+        return groups[0], len(files)
+
+    def plan_export_allowlist(self):
+        """Remove from etc/ and share/ every file of a sandboxed group that
+        EXPORT_ALLOWLIST does not keep (security-tradeoffs.md 6.8): trees
+        not on it as a whole, and in a "rewritten" tree each file that no
+        earlier step wrote. Files of excluded and passthrough members
+        stay."""
+        if not any(not g.passthrough for g in self.groups):
+            return
+        for o in self.oti:
+            base = self.orig[o]
+            written = {os.path.normpath(w[0]) for w in self.writes.get(o, [])}
+            written |= self.passthrough_rels(o)
+            gone = [os.path.normpath(r) for r in self.removes.get(o, [])]
+            gone += [os.path.normpath(r) for r in self.tree_removes.get(o, [])]
+
+            def is_gone(rel, gone=gone):
+                return any(rel == r or rel.startswith(r + "/") for r in gone)
+
+            stack = list(EXPORT_TOPS)
+            while stack:
+                d = stack.pop()
+                for fn in self._listdir(os.path.join(base, d)):
+                    rel = d + "/" + fn
+                    if is_gone(rel):
+                        continue
+                    rule = export_rule(rel)
+                    p = os.path.join(base, rel)
+                    if rule == "descend" and os.path.isdir(p):
+                        stack.append(rel)
+                        continue
+                    if rule is None or rule == "descend":
+                        g, n = self._remove_owned(o, rel)
+                        if g is not None:
+                            self._record_unexported(g, o, rel, EXPORT_DROP_REASON, n)
+                        continue
+                    _tree, how = rule
+                    if how != "rewritten":
+                        continue
+                    left = []
+                    files = [q for q in _walk_tree(p) if not os.path.isdir(q)]
+                    for f in files if os.path.isdir(p) else [p]:
+                        frel = os.path.relpath(f, base)
+                        if frel in written or is_gone(frel):
+                            continue
+                        g = self._sandboxed_owner_group(self.owner_of(f) or SELF)
+                        if g is None:
+                            continue
+                        self.add_remove(o, frel)
+                        left.append((g, frel))
+                    if left:
+                        why = (
+                            "not exported: nothing rewrote it"
+                            " (export allowlist, security-tradeoffs.md 6.8)"
+                        )
+                        self._record_unexported(left[0][0], o, rel, why, len(left))
+
+    def passthrough_rels(self, o):
+        """The paths in output `o` of the desktop entries, autostart
+        entries, D-Bus services, launch files and units of passthrough
+        groups (a launcher entry of an aggregate): left as they are."""
+        return {
+            os.path.normpath(it.rel)
+            for g in self.groups
+            if g.passthrough
+            for it in g.desktops + g.autostart + g.services + g.launchfiles + g.units
+            if it.output == o
+        }
+
+    def _record_unexported(self, g, o, rel, why, n):
+        log(f"{rel}: removing {n} file(s) of {g.app_id}: {why}")
+        g.dropped.append({"kind": "other", "value": rel, "reason": why})
+        self.exports.append(
+            {"output": o, "file": rel, "action": "removed", "appId": g.app_id, "detail": why}
+        )
 
     def plan_outside_links(self):
         """Remove every link of a sandboxed group in OUTSIDE_LINK_TREES that
@@ -5254,6 +5399,16 @@ class Plan:
                 rp = os.path.realpath(os.path.join(base, rel))
                 if rp.startswith(base + "/"):
                     handled.add(os.path.relpath(rp, base))
+            # trees already removed as a whole (plan_host_loaded,
+            # plan_export_allowlist, a single file included)
+            tree_gone = [os.path.normpath(r) for r in self.tree_removes.get(o, [])]
+            # left as they are by the strict rule below (a launcher entry);
+            # the store-path rule still applies to them
+            passthrough = self.passthrough_rels(o)
+
+            def is_gone(rel, tree_gone=tree_gone):
+                return any(rel == r or rel.startswith(r + "/") for r in tree_gone)
+
             for tree in SWEEP_TREES:
                 top = os.path.join(base, tree)
                 if not os.path.isdir(top):
@@ -5261,7 +5416,12 @@ class Plan:
                 for dirpath, dirnames, filenames in os.walk(top, followlinks=True):
                     reld = os.path.relpath(dirpath, base)
                     depth = reld.count("/")
-                    if reld in SWEEP_SKIP or depth > 6 or (tree == "lib" and depth > 3):
+                    if (
+                        reld in SWEEP_SKIP
+                        or depth > 6
+                        or (tree == "lib" and depth > 3)
+                        or is_gone(reld)
+                    ):
                         dirnames[:] = []
                         continue
                     dirnames.sort()
@@ -5272,7 +5432,7 @@ class Plan:
                         continue
                     for fn in sorted(filenames):
                         rel = os.path.join(reld, fn)
-                        if rel in handled:
+                        if rel in handled or is_gone(rel):
                             continue
                         p = os.path.join(dirpath, fn)
                         real = os.path.realpath(p)
@@ -5289,9 +5449,25 @@ class Plan:
                                 data = f.read()
                         except OSError:
                             continue
-                        if b"/nix/store/" not in data or b"\0" in data:
+                        if b"\0" in data:
                             continue
                         text = data.decode("utf-8", "replace")
+                        own = (
+                            self._sandboxed_owner_group(self.owner_of(p) or SELF)
+                            if tree != "lib"
+                            and rel not in passthrough
+                            and not any(reld == u or reld.startswith(u + "/") for u in UNIT_DIRS)
+                            else None
+                        )
+                        if own is not None and SWEEP_EXEC_RE.search(text):
+                            # fail closed: an Exec line of the group's that
+                            # nothing rewrote, whatever program it names
+                            self._sweep_remove(
+                                own, o, rel, "Exec line that flatnix did not rewrite"
+                            )
+                            continue
+                        if b"/nix/store/" not in data:
+                            continue
                         hit = None
                         for line in SWEEP_EXEC_RE.findall(text):
                             for ref in store_refs(line):

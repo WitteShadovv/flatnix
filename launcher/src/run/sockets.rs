@@ -329,7 +329,7 @@ fn bind_host_socket(bw: &mut Bwrap, s: HostSocket, dest: &str) {
 /// configuration file (which an app granted the file may have written) is
 /// bound only if it is the user's (or root's) socket in
 /// `$XDG_RUNTIME_DIR/pulse` or `/run/pulse`; otherwise the launcher warns
-/// and falls back to the default socket (docs/security-tradeoffs.md 6.8).
+/// and falls back to the default socket (docs/security-tradeoffs.md 6.9).
 pub fn add_pulseaudio_args(bw: &mut Bwrap, shares: u32, h: &HostDirs) {
     let server = pulse_server(h);
     let dirs = pulse_socket_dirs(h);
@@ -402,7 +402,7 @@ fn cups_server_from_config(path: &str, uid: u32) -> Option<(String, bool)> {
 
 /// `flatpak_run_add_cups_args`. A socket named by `~/.cups/client.conf`
 /// is bound only if it is in `/run/cups`; otherwise the launcher warns
-/// and binds the default socket (docs/security-tradeoffs.md 6.8).
+/// and binds the default socket (docs/security-tradeoffs.md 6.9).
 /// `CUPS_SERVER` and root's `/etc/cups/client.conf` may name a socket
 /// anywhere; it still gets the checks of `open_host_socket`.
 pub fn add_cups_args(bw: &mut Bwrap, h: &HostDirs) {

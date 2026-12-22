@@ -332,7 +332,7 @@ in
           with subtest("sockets=pulseaudio: a client.conf cannot name another socket"):
               # an app that may write ~/.config/pulse points default-server
               # at the session bus: the launcher binds the sound server's
-              # socket anyway (docs/security-tradeoffs.md 6.8)
+              # socket anyway (docs/security-tradeoffs.md 6.9)
               conf = f"{HOME}/.config/pulse/client.conf"
               alice(f"mkdir -p {HOME}/.config/pulse && echo 'default-server = unix:{RUNTIME}/bus' > {conf}")
               try:

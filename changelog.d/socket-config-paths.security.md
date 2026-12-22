@@ -13,4 +13,4 @@
   grants of `xdg-config/pulse`, `xdg-config/user-dirs.dirs`, `~/.pulse`
   and `~/.cups` are dropped as host-escape grants, and writable Flathub
   grants of `xdg-run/keyring`, `xdg-run/gnupg` and `xdg-run/pulse` are
-  kept read-only (about 35 apps) (security-tradeoffs.md 6.8).
+  kept read-only (about 35 apps) (security-tradeoffs.md 6.9).

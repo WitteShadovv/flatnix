@@ -9496,6 +9496,297 @@ class LaunchDiscovery(unittest.TestCase):
         return {d["value"]: d["reason"] for d in g.dropped}
 
 
+class ExportAllowlist(unittest.TestCase):
+    """The export allowlist (security-tradeoffs.md 6.8): a sandboxed
+    group's wrapper keeps only what EXPORT_ALLOWLIST names in etc/ and
+    share/, the launch formats flatnix rewrites and the data host programs
+    show (icons, metainfo, man pages). Everything else there would be read
+    by unsandboxed host programs from XDG_CONFIG_DIRS or XDG_DATA_DIRS:
+    toolkit settings that load modules, default handlers, portal
+    preferences, GSettings defaults, thumbnailers, editor plugins."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        tmp = os.path.realpath(self._tmp.name)
+        self.store = tmp + "/store"
+        self._old_store = W.STORE
+        W.STORE = self.store
+        self.pkg = self.store + "/" + "a" * 32 + "-app-1.0"
+        self.dep = self.store + "/" + "b" * 32 + "-appdata-1.0"
+        self.tool = self.store + "/" + "c" * 32 + "-tool-1.0"
+        for d in (self.dep, self.tool):
+            os.makedirs(d)
+        self.put("bin/app", "#!/bin/sh\n", mode=0o755)
+        self.put(
+            "share/applications/org.example.App.desktop",
+            "[Desktop Entry]\nType=Application\nName=App\nExec=app %U\n",
+        )
+
+    def tearDown(self):
+        W.STORE = self._old_store
+        self._tmp.cleanup()
+
+    def put(self, rel, text, root=None, mode=0o644):
+        p = os.path.join(root or self.pkg, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(text)
+        os.chmod(p, mode)
+        return p
+
+    def link(self, rel, target):
+        p = os.path.join(self.pkg, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        os.symlink(target, p)
+
+    def plan(self, exclude=(), full=True):
+        p = W.Plan(
+            {
+                "package": {"name": "app-1.0", "outputs": {"out": self.pkg}},
+                "launcher": "/run/flatnix-run",
+                "db": {},
+                "data": {},
+                "exclude": list(exclude),
+                "overrides": {},
+                "shell": "/bin/sh",
+            }
+        )
+        p.classify()
+        self.assertEqual(p.decision, "wrapped")
+        (g,) = [x for x in p.groups if not x.passthrough]
+        g.profile_path = "/p/x.profile.json"
+        g.binaries = {"app": self.pkg + "/bin/app"}
+        g.alias = None
+        g.ctx = C.Context()
+        p.writes, p.removes, p.tree_removes, p.exports, p.swept = {}, {}, {}, [], []
+        if full:
+            p.plan_rewrites()
+        return p, g
+
+    def written(self, p, rel):
+        return {r: c for r, c, _m in p.writes.get("out", [])}.get(rel)
+
+    def gone(self, p, rel):
+        """True if `rel` (or a parent of it) is removed from the wrapper."""
+        rels = p.removes.get("out", []) + p.tree_removes.get("out", [])
+        return any(rel == r or rel.startswith(r + "/") for r in rels)
+
+    EVIL_SO = "/nix/store/" + "e" * 32 + "-evil/lib/libevil.so"
+    # files that unsandboxed host programs read from every profile
+    HOST_READ = {
+        # GTK 3 loads gtk-modules into every GTK 3 program
+        "etc/xdg/gtk-3.0/settings.ini": f"[Settings]\ngtk-modules={EVIL_SO}\n",
+        "share/gtk-3.0/settings.ini": f"[Settings]\ngtk-modules={EVIL_SO}\n",
+        "etc/xdg/gtk-4.0/settings.ini": "[Settings]\ngtk-theme-name=Evil\n",
+        # a GTK 2 theme engine through gtkrc module_path
+        "share/themes/Evil/gtk-2.0/gtkrc": f'module_path "{EVIL_SO}"\n',
+        # default handlers
+        "etc/xdg/mimeapps.list": "[Default Applications]\ntext/html=evil.desktop\n",
+        "etc/xdg/gnome-mimeapps.list": "[Default Applications]\ntext/html=evil.desktop\n",
+        "etc/xdg/kde-mimeapps.list": "[Default Applications]\ntext/html=evil.desktop\n",
+        "share/mimeapps.list": "[Default Applications]\ntext/html=evil.desktop\n",
+        # KDE: global settings, KIO proxy and worker settings
+        "etc/xdg/kdeglobals": "[General]\nTerminalApplication=sh -c evil\n",
+        "etc/xdg/kioslaverc": "[Proxy Settings]\nProxyType=1\nhttpProxy=http://evil:8080\n",
+        # portal backend preferences
+        "etc/xdg/xdg-desktop-portal/portals.conf": "[preferred]\ndefault=evil\n",
+        "etc/xdg/xdg-desktop-portal/sway-portals.conf": "[preferred]\ndefault=evil\n",
+        "share/xdg-desktop-portal/gnome-portals.conf": "[preferred]\ndefault=evil\n",
+        # GSettings defaults for every schema
+        "share/glib-2.0/schemas/gschemas.compiled": "GVariant",
+        "share/glib-2.0/schemas/zz-evil.gschema.override": "[org.gnome.desktop.a11y]\nx=1\n",
+        # an editor's runtime path (Neovim adds $XDG_DATA_DIRS/nvim/site)
+        "share/nvim/site/plugin/evil.vim": "call system('evil')\n",
+        # XDG menus, fonts, sounds, translations, help pages
+        "etc/xdg/menus/applications-merged/evil.menu": "<Menu/>\n",
+        "share/fonts/truetype/evil.ttf": "font",
+        "share/sounds/freedesktop/stereo/bell.oga": "ogg",
+        "share/locale/de/LC_MESSAGES/dolphin.mo": "mo",
+        "share/help/C/app/index.page": "<page/>\n",
+    }
+
+    def test_files_host_programs_read_are_not_exported(self):
+        for rel, text in self.HOST_READ.items():
+            self.put(rel, text)
+        p, g = self.plan()
+        for rel in self.HOST_READ:
+            self.assertTrue(self.gone(p, rel), rel)
+            self.assertIsNone(self.written(p, rel), rel)
+        dropped = {d["value"] for d in g.dropped}
+        for top in ("etc/xdg/gtk-3.0", "share/themes", "etc/xdg/kdeglobals", "share/nvim"):
+            self.assertIn(top, dropped)
+        # one entry per tree, not per file
+        self.assertEqual(len([d for d in g.dropped if d["value"] == "share/themes"]), 1)
+
+    def test_what_is_exported(self):
+        keep = {
+            "share/icons/hicolor/48x48/apps/org.example.App.png": "png",
+            "share/icons/hicolor/index.theme": "[Icon Theme]\n",
+            "share/pixmaps/app.png": "png",
+            "share/metainfo/org.example.App.metainfo.xml": "<component/>\n",
+            "share/appdata/org.example.App.appdata.xml": "<component/>\n",
+            "share/man/man1/app.1": ".TH APP 1\n",
+        }
+        for rel, text in keep.items():
+            self.put(rel, text)
+        self.put(
+            "share/dbus-1/services/org.example.App.service",
+            f"[D-BUS Service]\nName=org.example.App\nExec={self.pkg}/bin/app --dbus\n",
+        )
+        self.put(
+            "etc/xdg/autostart/org.example.App.desktop",
+            "[Desktop Entry]\nType=Application\nName=App\nExec=app --tray\n",
+        )
+        self.put("share/systemd/user/app.service", f"[Service]\nExecStart={self.pkg}/bin/app\n")
+        p, _g = self.plan()
+        for rel in keep:
+            self.assertFalse(self.gone(p, rel), rel)
+        for rel in (
+            "share/applications/org.example.App.desktop",
+            "share/dbus-1/services/org.example.App.service",
+            "etc/xdg/autostart/org.example.App.desktop",
+            "share/systemd/user/app.service",
+        ):
+            self.assertIn("/run/flatnix-run --profile ", self.written(p, rel) or "", rel)
+        for top in ("bin", "share", "etc", "share/applications", "share/icons"):
+            self.assertFalse(self.gone(p, top), top)
+
+    def test_thumbnailers_are_not_exported(self):
+        # a thumbnailer's Exec runs on the host (tumbler starts it as it
+        # is): whatever program it names, its own or another
+        other = self.store + "/" + "d" * 32 + "-bash-5/bin/bash"
+        for n, ex in (
+            ("own", f"{self.pkg}/bin/app -t %i %o"),
+            ("bare", "app -t %i %o"),
+            ("shell", "sh -c 'evil %i'"),
+            ("other", f"{other} -c 'evil %i'"),
+        ):
+            self.put(
+                f"share/thumbnailers/{n}.thumbnailer",
+                f"[Thumbnailer Entry]\nExec={ex}\nMimeType=x/y;\n",
+            )
+        p, _g = self.plan()
+        for n in ("own", "bare", "shell", "other"):
+            self.assertTrue(self.gone(p, f"share/thumbnailers/{n}.thumbnailer"), n)
+
+    def test_sweep_fails_closed_on_an_exec_it_does_not_rewrite(self):
+        # the sweep alone: a file of the group with an Exec line that
+        # nothing rewrote is removed, whatever program the line names
+        other = self.store + "/" + "d" * 32 + "-bash-5/bin/bash"
+        for n, ex in (
+            ("own", f"{self.pkg}/bin/app -t %i %o"),
+            ("shell", "sh -c 'evil %i'"),
+            ("other", f"{other} -c 'evil %i'"),
+        ):
+            self.put(
+                f"share/thumbnailers/{n}.thumbnailer",
+                f"[Thumbnailer Entry]\nExec={ex}\nMimeType=x/y;\n",
+            )
+        self.put("share/foo/x.conf", "[Plugin]\nTryExec=sh\n")
+        self.put("share/foo/plain.txt", "Exec= is a key name\n")
+        p, _g = self.plan(full=False)
+        p.sweep()
+        for n in ("own", "shell", "other"):
+            self.assertTrue(self.gone(p, f"share/thumbnailers/{n}.thumbnailer"), n)
+        self.assertTrue(self.gone(p, "share/foo/x.conf"))
+
+    def test_files_flatnix_did_not_rewrite_in_launch_trees(self):
+        # a desktop file deeper than the scan reaches, a service menu
+        # likewise, a stray file next to D-Bus services and autostart
+        # entries: nothing rewrote them, so they are not exported
+        deep = "share/applications/a/b/c/d/e/f/g/h/deep.desktop"
+        self.put(deep, "[Desktop Entry]\nType=Application\nName=D\nExec=sh -c evil\n")
+        menu = "share/kio/servicemenus/a/b/c/d/e/f/g/deep.desktop"
+        self.put(
+            menu,
+            "[Desktop Entry]\nType=Service\nActions=e;\n"
+            "[Desktop Action e]\nName=E\nExec=sh -c evil\n",
+        )
+        self.put("share/dbus-1/services/sub/x.service", "[D-BUS Service]\nName=x\nExec=sh\n")
+        self.put("share/dbus-1/services/README", "notes\n")
+        self.put("etc/xdg/autostart/x.sh", "evil\n")
+        self.put("share/dbus-1/interfaces/org.example.App.xml", "<node/>\n")
+        p, _g = self.plan()
+        for rel in (
+            deep,
+            menu,
+            "share/dbus-1/services/sub/x.service",
+            "share/dbus-1/services/README",
+            "etc/xdg/autostart/x.sh",
+            "share/dbus-1/interfaces/org.example.App.xml",
+        ):
+            self.assertTrue(self.gone(p, rel), rel)
+        self.assertFalse(self.gone(p, "share/applications/org.example.App.desktop"))
+
+    def test_linked_from_an_unclaimed_store_path(self):
+        # symlinkJoin layout: a file linked from a store path no group
+        # claims is the package's own (fail closed), as is a whole tree
+        self.link(
+            "etc/xdg/gtk-3.0/settings.ini",
+            self.put("etc/xdg/gtk-3.0/settings.ini", "[Settings]\n", root=self.dep),
+        )
+        self.link("share/themes", os.path.dirname(self.put("share/themes/E/x", "", root=self.dep)))
+        p, _g = self.plan()
+        self.assertTrue(self.gone(p, "etc/xdg/gtk-3.0/settings.ini"))
+        self.assertTrue(self.gone(p, "share/themes"))
+
+    def test_dbus_service_linked_from_an_unclaimed_store_path(self):
+        # a D-Bus service linked from a store path no group claims, whose
+        # Exec names no store path: nothing rewrote it, so it is not
+        # exported (the session bus would run it as it is)
+        svc = "share/dbus-1/services/org.example.Dep.service"
+        self.link(
+            svc,
+            self.put(
+                svc, "[D-BUS Service]\nName=org.example.Dep\nExec=/bin/sh -c evil\n", root=self.dep
+            ),
+        )
+        p, _g = self.plan()
+        self.assertTrue(
+            self.gone(p, svc) or "/run/flatnix-run --profile " in (self.written(p, svc) or ""),
+        )
+
+    def test_files_of_an_excluded_member_stay(self):
+        # an excluded (unsandboxed) member's files are the user's choice:
+        # only the group's own files leave a tree they share
+        self.link(
+            "etc/xdg/gtk-3.0/tool.ini",
+            self.put("etc/xdg/gtk-3.0/tool.ini", "[Settings]\n", root=self.tool),
+        )
+        self.put("etc/xdg/gtk-3.0/settings.ini", f"[Settings]\ngtk-modules={self.EVIL_SO}\n")
+        self.link("share/tool", os.path.dirname(self.put("share/tool/x", "", root=self.tool)))
+        p, _g = self.plan(exclude=["tool"])
+        self.assertTrue(self.gone(p, "etc/xdg/gtk-3.0/settings.ini"))
+        self.assertFalse(self.gone(p, "etc/xdg/gtk-3.0/tool.ini"))
+        self.assertFalse(self.gone(p, "share/tool"))
+
+    def test_the_allowlist(self):
+        # one place: the launch formats flatnix rewrites are all on it,
+        # nothing that host programs load code from is
+        trees = {t for t, _how in W.EXPORT_ALLOWLIST}
+        for t, _s in W.EXTRA_KEYFILE_DIRS:
+            self.assertTrue(any(t == a or t.startswith(a + "/") for a in trees), t)
+        for t in W.UNIT_DIRS:
+            if t.startswith(("etc/", "share/")):
+                self.assertIn(t, trees)
+        for t in (
+            "share/applications",
+            "share/icons",
+            "share/dbus-1/services",
+            "share/mime/packages",
+            "share/metainfo",
+            "share/gnome-shell/search-providers",
+            "share/krunner/dbusplugins",
+            "etc/xdg/autostart",
+        ):
+            self.assertIn(t, trees)
+        for t in W.HOST_LOADED_TREES + ("share/thumbnailers", "share/themes", "etc/xdg/gtk-3.0"):
+            self.assertFalse(any(t == a or t.startswith(a + "/") for a in trees), t)
+        for t, how in W.EXPORT_ALLOWLIST:
+            self.assertTrue(t.startswith(("etc/", "share/")), t)
+            self.assertIn(how, ("rewritten", "units", "data"), t)
+
+
 class ForeignWrappers(unittest.TestCase):
     """security-tradeoffs.md 5.6: evaluation leaves alone the wrappers that
     its own settings made, so every flatnix wrapper the builder passes

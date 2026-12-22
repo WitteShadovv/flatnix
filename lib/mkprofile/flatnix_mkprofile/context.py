@@ -1191,7 +1191,7 @@ PERSIST_LOCATIONS = {
         ".i3",
         # PulseAudio and CUPS client configuration: name the socket the
         # launcher binds into other apps' sandboxes (the launcher checks
-        # it, security-tradeoffs.md 6.8)
+        # it, security-tradeoffs.md 6.9)
         ".pulse",
         ".cups",
     ),
@@ -1356,7 +1356,7 @@ def compositor_ipc_filesystem(fs):
 # Runtime directories that hold sockets the launcher gives other apps (the
 # keyring's and gpg-agent's ssh agent, gpg-agent, the sound server): a
 # writable Flathub grant would let the app replace such a socket; it is kept
-# read-only, which still lets the app connect (security-tradeoffs.md 6.8).
+# read-only, which still lets the app connect (security-tradeoffs.md 6.9).
 _HOST_SOCKET_DIR_RE = re.compile(r"^(xdg-run|/run/user/[0-9]+)/(keyring|gnupg|pulse)(/|$)")
 
 
