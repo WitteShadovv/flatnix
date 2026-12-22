@@ -292,8 +292,9 @@ the fields of each entry.
   program reached through the runScript.
 - **How to decide.** As in 3.4 and 5.1. Without Spawn, set
   `chromiumSandbox.browsers = "disabled"` so that no package, FHS or not,
-  stays unwrapped by claiming to be a browser; with packages from sources
-  you do not fully trust, set `desktopComponents = "report-only"`.
+  stays unwrapped by claiming to be a browser. Keep the default
+  `desktopComponents = "sandboxed"`, so that no package stays unwrapped by
+  claiming to be a desktop component either.
 - **Recommended.** Make Spawn available and keep the defaults; follow the
   recommendations of 3.4 and 5.1.
 - **Evidence.** `lib/mkprofile/flatnix_mkprofile/wrap.py`

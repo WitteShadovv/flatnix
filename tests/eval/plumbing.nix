@@ -114,7 +114,7 @@ let
     ]
     [
       [ "desktopComponents" ]
-      "unsandboxed"
+      "sandboxed"
     ]
     [
       [ "useBuiltinExcludes" ]

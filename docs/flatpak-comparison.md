@@ -67,8 +67,8 @@ confines more. Flatpak is stronger in these places:
   Compensating controls exist ([App identity](#app-identity)).
 - **Coverage.** Every app installed as a Flatpak is sandboxed. flatnix
   misses imperative Nix installs, packages that modules reference
-  directly, raw store paths, built-in excludes and desktop components
-  ([What stays unsandboxed](#what-stays-unsandboxed)).
+  directly, raw store paths, built-in excludes and the desktop components
+  you exclude ([What stays unsandboxed](#what-stays-unsandboxed)).
 - **Export filtering.** flatnix applies Flatpak's key allowlists, MIME
   rewriting and search-provider rules. It does not filter exported icons,
   MIME packages and metainfo by app-ID prefix. It exports other launch
@@ -130,8 +130,9 @@ It does not protect against:
 - X11 apps reading each other's input and windows;
 - malicious code in nixpkgs itself: flatnix sandboxes what nixpkgs builds,
   it does not review it;
-- apps installed or started imperatively, desktop components such as
-  bars, shells and portal backends, and the other programs in
+- apps installed or started imperatively, system components such as
+  shells and portal backends, desktop components you exclude, and the
+  other programs in
   [What stays unsandboxed](#what-stays-unsandboxed);
 - an app you opt in with `allowUserNamespaces` hiding or forging its app ID
   towards a compositor without the Wayland security context, which may
@@ -503,13 +504,12 @@ has the full list of host-escape grants.
 
 ## What stays unsandboxed
 
-A package that is part of the desktop session cannot work sandboxed.
-flatnix leaves two kinds of such packages unsandboxed:
-
-- a *system component* ships a session file, a portal backend or a system
-  service;
-- a *desktop component* is a bar, shell, launcher, notification daemon,
-  lock screen or display tool.
+A package that is part of the desktop session may not work sandboxed.
+flatnix leaves a *system component* unsandboxed: one that ships a session
+file, a portal backend or a system service. A *desktop component* (a bar,
+shell, launcher, notification daemon, lock screen or display tool) is
+detected and reported, but sandboxed unless you exclude it
+([Desktop components](#desktop-components)).
 
 It also leaves these programs unsandboxed:
 
@@ -553,17 +553,25 @@ names. A package is a desktop component if any of these holds:
 - it ships a D-Bus service for a session-infrastructure name, such as
   `org.freedesktop.Notifications`.
 
-A malicious package could declare these to escape the sandbox, as it could
-ship a session file. So:
+A malicious package could declare these to escape the sandbox, so they
+do not decide on their own:
 
-- The report lists every detected component with its evidence, in the
-  section `Unsandboxed: desktop components`. Read the list. The units and
-  D-Bus services must start the package's own programs. The Wayland
-  signal is read from the programs the package runs, which can be another
-  package's program named by one of its scripts (the evidence shows that
-  chain). Two interface names in a binary are easy to forge.
-- `desktopComponents = "report-only"` sandboxes them anyway, and
-  `extraPackagesToWrap` does so for one package.
+- By default (`desktopComponents = "sandboxed"`) a detected component is
+  sandboxed like any other app, and may not work. The report lists each
+  one with its evidence and the `exclude` entry that exempts it, in the
+  section `CHECK: Sandboxed: desktop components`; the build output and
+  `flatnix doctor` name it too. The units and D-Bus services must start
+  the package's own programs. The Wayland signal is read from the
+  programs the package runs, which can be another package's program named
+  by one of its scripts (the evidence shows that chain).
+- To run a component you use and trust unsandboxed, list its package in
+  `exclude`. Many common bars, shells, launchers and notification daemons
+  are built-in excludes already.
+- `desktopComponents = "unsandboxed"` leaves every detected component
+  unwrapped, as before 0.3. Two interface names in a binary are easy to
+  forge, so any package can then escape the sandbox; the modules warn
+  while it is set, and the report lists them in
+  `CHECK: Unsandboxed: desktop components`.
 
 The detection misses some components, which are then sandboxed and do not
 work until you exclude them:
@@ -604,10 +612,11 @@ trusted:
   starts, whatever its arguments. When it starts a script or small helper
   of yours (no app identity) or a program from `PATH`, it stays
   unsandboxed.
-- An entry that starts a desktop component without desktop entries of its
-  own (a shell or bar that its runtime starts) stays unsandboxed like the
-  component, if your configuration wrote it or it starts the component's
-  program without arguments.
+- With `desktopComponents = "unsandboxed"`, an entry that starts a
+  desktop component without desktop entries of its own (a shell or bar
+  that its runtime starts) stays unsandboxed like the component, if your
+  configuration wrote it or it starts the component's program without
+  arguments. With the default it is sandboxed.
 - Every other entry is sandboxed as an unknown app with the strict
   profile. That includes an entry that runs its own action, other
   arguments, field codes such as `%c` or `%i` that pass the entry's own
@@ -864,7 +873,7 @@ Abbreviations in the Evidence column:
 | Chromium and Electron inner sandbox (zypak) | zypak via Spawn | HAVE (needs Spawn) | `chromiumSandbox = "zypak"` is the default where Spawn is available. Without Spawn, browsers stay unwrapped and Electron apps run with the sandbox disabled (`ELECTRON_DISABLE_SANDBOX=1`; browsers set to `disabled` get `--no-sandbox`), reported as `CHECK` ([trade-off 3.4](security-tradeoffs/03-portals-and-process-creation.md#34-chromium-and-electron-chromiumsandbox)). | [Chromium and Electron apps](apps.md#chromium-and-electron-apps); spawn.md §6; `vm-zypak`, `vm-zypak-off`, `vm-electron-inner-sandbox` |
 | Steam and pressure-vessel | Spawn sub-sandboxes | HAVE (offline bootstrap tested) | Steam runs sandboxed in FHS mode with Spawn relaunches. It needs `apps.steam.spawn = "all"` and `apps.steam.x11 = "flatpak"`. The client update, login, games and Proton are untested. | [Steam](apps.md#steam); `vm-steam-fhs` |
 | other buildFHSEnv apps and game launchers | none (Flathub builds are ordinary apps) | PARTIAL | FHS mode builds the package's FHS root inside the flatnix sandbox. Lutris, Heroic, Bottles and other FHS launchers stay in the built-in excludes, unsandboxed, until each has a profile check and a VM test. `steam-run` stays excluded because it runs arbitrary host programs. `extraPackagesToWrap` sandboxes one. | arch §5.10, §6.14; `lib/data/excludes.json`; `vm-fhs-env`, `vm-fhs-libs` |
-| desktop components, terminals, IDEs | not applicable | PARTIAL | Desktop components are detected from package signals, without program names, and run unsandboxed ([Desktop components](#desktop-components)). Terminals, editors and IDEs are built-in excludes by package name and run unsandboxed. | arch §5.1, §5.1.1; `lib/data/excludes.json`; `eval-desktop-components` |
+| desktop components, terminals, IDEs | not applicable | PARTIAL | Desktop components are detected from package signals, without program names, and sandboxed and reported unless you exclude them ([Desktop components](#desktop-components)). Terminals, editors and IDEs are built-in excludes by package name and run unsandboxed. | arch §5.1, §5.1.1; `lib/data/excludes.json`; `eval-desktop-components` |
 | portals in general | identity by `/.flatpak-info` | HAVE (identity proven) | Only Documents and file forwarding are exercised end to end. | `vm-sandbox` |
 | PipeWire portals (ScreenCast, Camera) | PipeWire tags clients | PARTIAL | The client is tagged `access=flatpak` (`vm-sockets`). No portal call is tested. | `vm-sockets` |
 | MPRIS, tray, notifications | bus policy | HAVE (rules; no end-to-end test) | | `run/proxy.rs:96-98`; PARITY |

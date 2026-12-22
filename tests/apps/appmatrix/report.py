@@ -9,6 +9,7 @@ from collections import Counter
 from typing import Any
 
 from .common import SCHEMA_VERSION, STATUS_ORDER, STATUSES
+from .result import DISK_FULL_ERROR
 
 GOOD = ("pass", "warn")
 
@@ -156,7 +157,13 @@ def exit_status(
     tested = [r for r in current["apps"] if r["status"] != "skip"]
     errors = [r for r in tested if r["status"] == "error"]
     if tested and len(errors) > max_error_share * len(tested):
-        why.append(f"{len(errors)} of {len(tested)} tested apps ended in ERROR (infrastructure)")
+        full = [
+            r for r in errors if any(x.startswith(DISK_FULL_ERROR) for x in r.get("reasons") or [])
+        ]
+        disk = f"; {len(full)} of them: the guest's disk was full" if full else ""
+        why.append(
+            f"{len(errors)} of {len(tested)} tested apps ended in ERROR (infrastructure{disk})"
+        )
     return why
 
 

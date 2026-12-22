@@ -279,7 +279,9 @@ on this list.
 - **Every entry of [security-tradeoffs.md](security-tradeoffs.md)** is an
   accepted risk with its default and its evidence.
 - **Package-controlled signals.** Five decisions rest on what a package
-  declares: system components, desktop components, Chromium-family
+  declares: system components, desktop components (reported and
+  sandboxed by default; unsandboxed only with `desktopComponents =
+  "unsandboxed"`), Chromium-family
   engine detection, `passthru.flatnixSkip = true`, and files with the
   shape of a flatnix wrapper (`already-wrapped`, recorded as
   `foreignWrappers`) ([architecture.md

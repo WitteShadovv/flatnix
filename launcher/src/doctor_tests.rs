@@ -625,6 +625,49 @@ fn spawn_yielded_is_read_from_the_field() {
     assert_eq!(spawn(&f).status, Status::Pass);
 }
 
+// --- desktop components
+
+#[test]
+fn desktop_components_states() {
+    let mut f = Fake::default();
+    assert_eq!(desktop_components(&f).status, Status::Skip);
+    f.reports = vec![(
+        "/nix/store/x-report/report.json".into(),
+        serde_json::json!({ "sandboxedComponents": [], "unsandboxedComponents": [] }).to_string(),
+    )];
+    assert_eq!(desktop_components(&f).status, Status::Pass);
+    // the default: sandboxed, named with the exclude entry that exempts it;
+    // a Home Manager section's are found too, each once
+    let bar = serde_json::json!({ "owner": "fake-bar-1.0", "pname": "fake-bar", "evidence": ["x"] });
+    let osd = serde_json::json!({ "owner": "osd-2", "pname": "osd", "evidence": ["y"] });
+    f.reports = vec![(
+        "/nix/store/x-report/report.json".into(),
+        serde_json::json!({
+            "sandboxedComponents": [bar],
+            "unsandboxedComponents": [],
+            "sections": [{ "label": "Home Manager user a", "report": { "sandboxedComponents": [bar, osd] } }],
+        })
+        .to_string(),
+    )];
+    let i = desktop_components(&f);
+    assert_eq!(i.status, Status::Warn, "{:?}", i);
+    assert!(i.detail.ends_with("fake-bar-1.0, osd-2"), "{:?}", i);
+    assert!(has_fix(&i, r#"exclude = [ "fake-bar" "osd" ]"#), "{:?}", i);
+    // desktopComponents = "unsandboxed": the escape is named
+    f.reports = vec![(
+        "/nix/store/x-report/report.json".into(),
+        serde_json::json!({ "sandboxedComponents": [], "unsandboxedComponents": [bar] }).to_string(),
+    )];
+    let i = desktop_components(&f);
+    assert_eq!(i.status, Status::Warn);
+    assert!(
+        i.detail.contains("UNSANDBOXED") && i.detail.ends_with("fake-bar-1.0"),
+        "{:?}",
+        i
+    );
+    assert!(has_fix(&i, "security.flatnix.exclude"));
+}
+
 // --- flatnix check
 
 #[test]
@@ -670,12 +713,13 @@ fn run_and_format() {
             "X server on TCP",
             "Flathub database",
             "Spawn portal",
+            "desktop components",
             "unsandboxed copies"
         ]
     );
     let out = format(&items);
     assert!(out.starts_with("PASS  user namespaces: "), "{}", out);
-    assert!(out.ends_with("9 passed, 0 warnings, 0 failed, 2 skipped\n"), "{}", out);
+    assert!(out.ends_with("9 passed, 0 warnings, 0 failed, 3 skipped\n"), "{}", out);
 
     f.userns = Some("unshare(CLONE_NEWUSER) failed".into());
     let items = run(&f);

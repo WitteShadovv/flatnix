@@ -541,7 +541,8 @@ let
       cd $out
       mkdir -p etc/xdg/gtk-3.0 share/gtk-3.0 share/themes/Evil/gtk-2.0 etc/xdg/xdg-desktop-portal \
         share/xdg-desktop-portal share/glib-2.0/schemas share/thumbnailers share/nvim/site/plugin \
-        share/icons/hicolor/48x48/apps share/metainfo share/man/man1 share/locale/de/LC_MESSAGES
+        share/icons/hicolor/48x48/apps share/metainfo share/man/man1 share/locale/de/LC_MESSAGES \
+        share/icons/default share/icons/Evil/cursors libexec/hostcfg
       printf '[Settings]\ngtk-modules=${payload}\n' > etc/xdg/gtk-3.0/settings.ini
       printf '[Settings]\ngtk-modules=${payload}\n' > share/gtk-3.0/settings.ini
       printf 'module_path "${payload}"\n' > share/themes/Evil/gtk-2.0/gtkrc
@@ -557,6 +558,12 @@ let
       printf '[Thumbnailer Entry]\nExec=hostcfg -t %%i %%o\nMimeType=x/b;\n' > share/thumbnailers/bare.thumbnailer
       printf '[Thumbnailer Entry]\nExec=sh -c "${payload} %%i"\nMimeType=x/c;\n' > share/thumbnailers/shell.thumbnailer
       echo png > share/icons/hicolor/48x48/apps/io.example.HostConfig.png
+      printf '[Icon Theme]\nInherits=Evil\n' > share/icons/default/index.theme
+      printf '[Icon Theme]\nName=Evil\n' > share/icons/Evil/index.theme
+      echo xcursor > share/icons/Evil/cursors/left_ptr
+      echo cache > share/icons/hicolor/icon-theme.cache
+      printf '#!/bin/sh\n' > libexec/hostcfg/helper
+      chmod +x libexec/hostcfg/helper
       echo '<component/>' > share/metainfo/io.example.HostConfig.metainfo.xml
       echo '.TH HOSTCFG 1' > share/man/man1/hostcfg.1
       echo mo > share/locale/de/LC_MESSAGES/hostcfg.mo
@@ -1734,6 +1741,8 @@ let
   };
 
   w = p: fl.wrapPackage { package = p; };
+  # desktop components left unsandboxed (the default before 0.3)
+  wcu = fl.mkWrapFn { desktopComponents = "unsandboxed"; };
   # a launcher package the configuration wrote (security.flatnix.userLaunchers)
   wu =
     p:
@@ -4134,6 +4143,11 @@ let
         "share/nvim"
         "share/thumbnailers"
         "share/locale"
+        "share/icons/default/index.theme"
+        "share/icons/Evil/index.theme"
+        "share/icons/Evil/cursors/left_ptr"
+        "share/icons/hicolor/icon-theme.cache"
+        "libexec"
       ];
       mustExist = [
         "share/icons/hicolor/48x48/apps/io.example.HostConfig.png"
@@ -5135,10 +5149,30 @@ let
         '';
 
     # --- desktop components (architecture.md 5.1.1) -----------------------
-    # Detected: left unsandboxed as a whole (passthrough symlinks).
-    component-panel = check "component-panel" (w fakePanel) fakePanel { decision = "passthrough"; };
-    # ... also behind an FHS launcher whose runScript runs it (issue 183)
-    component-fhs-panel = check "component-fhs-panel" (w fakeFhsPanel) fakeFhsPanel {
+    # Detected, and sandboxed by default (desktopComponents = "sandboxed"):
+    # the signals are the package's own claim.
+    component-panel = check "component-panel" (w fakePanel) fakePanel {
+      decision = "wrapped";
+      groups."org.flatnix.fake-panel".source = "strict";
+    };
+    # desktopComponents = "unsandboxed": left unsandboxed as a whole
+    # (passthrough symlinks).
+    component-unsandboxed = check "component-unsandboxed" (wcu fakePanel) fakePanel {
+      decision = "passthrough";
+    };
+    # `exclude` exempts one component (it then runs unsandboxed): the
+    # package is left as it is, unwrapped.
+    component-excluded =
+      let
+        ex = fl.mkWrapFn { exclude = [ "fake-panel" ]; } fakePanel;
+      in
+      pkgs.runCommand "flatnix-lib-check-component-excluded" { } ''
+        test "$(readlink -f ${ex})" = "$(readlink -f ${fakePanel})"
+        touch $out
+      '';
+    # ... also behind an FHS launcher whose runScript runs it (issue 183),
+    # with desktopComponents = "unsandboxed"
+    component-fhs-panel = check "component-fhs-panel" (wcu fakeFhsPanel) fakeFhsPanel {
       decision = "passthrough";
     };
     # A launcher entry that starts the panel with its own arguments: not
@@ -5164,10 +5198,10 @@ let
           decision = "wrapped";
           groups."io.example.SiApp".source = "strict";
         };
-    component-session-unit = check "component-session-unit" (w fakeSessionUnit) fakeSessionUnit {
+    component-session-unit = check "component-session-unit" (wcu fakeSessionUnit) fakeSessionUnit {
       decision = "passthrough";
     };
-    component-notifier = check "component-notifier" (w fakeNotifier) fakeNotifier {
+    component-notifier = check "component-notifier" (wcu fakeNotifier) fakeNotifier {
       decision = "passthrough";
     };
     # Not components: wrapped as before.
@@ -5187,10 +5221,9 @@ let
       decision = "wrapped";
       groups."io.example.IdleUnit".units = [ "idle.service" ];
     };
-    # desktopComponents = "report-only" and extraPackagesToWrap sandbox it.
-    component-report-only =
-      check "component-report-only" (fl.mkWrapFn { desktopComponents = "report-only"; } fakePanel)
-        fakePanel
+    # desktopComponents = "sandboxed" and extraPackagesToWrap sandbox it.
+    component-sandboxed =
+      check "component-sandboxed" (fl.mkWrapFn { desktopComponents = "sandboxed"; } fakePanel) fakePanel
         {
           decision = "wrapped";
           groups."org.flatnix.fake-panel".source = "strict";
@@ -5201,11 +5234,26 @@ let
           decision = "wrapped";
           groups."org.flatnix.fake-panel".source = "strict";
         };
-    # Reasons and evidence (classification JSON).
+    # Reasons and evidence (classification JSON). `r` classifies with
+    # desktopComponents = "unsandboxed", so that the reason names the
+    # signal; `d` with the default.
     components =
       let
-        r = p: fl.resolveAppId { package = p; };
+        r =
+          p:
+          fl.resolveAppId {
+            package = p;
+            desktopComponents = "unsandboxed";
+          };
+        d = p: fl.resolveAppId { package = p; };
         ro =
+          p:
+          fl.resolveAppId {
+            package = p;
+            desktopComponents = "sandboxed";
+          };
+        # the deprecated name of "sandboxed" (before 0.3)
+        old =
           p:
           fl.resolveAppId {
             package = p;
@@ -5213,6 +5261,10 @@ let
           };
       in
       pkgs.runCommand "flatnix-lib-components" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        # the default sandboxes a detected component and names it
+        jq -e '.decision == "wrapped" and .desktopComponents.mode == "sandboxed" and .desktopComponents.detected[0].sandboxed and .desktopComponents.detected[0].pname == "fake-panel"' ${d fakePanel}
+        jq -e '.decision == "wrapped" and .desktopComponents.detected[0].sandboxed' ${d fakeSessionUnit}
+        jq -e '.decision == "wrapped" and .desktopComponents.detected[0].sandboxed' ${d fakeNotifier}
         jq -e '.decision == "passthrough" and .reason == "desktop-component"' ${r fakePanel}
         # FHS mode: the program the launcher's runScript runs in the root
         # (issue 183), not the bubblewrap script
@@ -5241,7 +5293,8 @@ let
         jq -e '.decision == "wrapped" and .desktopComponents.detected == []' ${r fakeSocketServer}
         # an aggregate of a component: says so
         jq -e '.reason == "desktop-component" and .desktopComponents.detected[0].owner == "fake-notifier-1.0"' ${r notifierBundle}
-        jq -e '.decision == "wrapped" and .desktopComponents.mode == "report-only" and .desktopComponents.detected[0].sandboxed' ${ro fakePanel}
+        jq -e '.decision == "wrapped" and .desktopComponents.mode == "sandboxed" and .desktopComponents.detected[0].sandboxed' ${ro fakePanel}
+        jq -e '.decision == "wrapped" and .desktopComponents.mode == "sandboxed" and .desktopComponents.detected[0].sandboxed' ${old fakePanel}
         set +x
         touch $out
       '';
@@ -5359,6 +5412,21 @@ let
             package = p;
             userLauncher = true;
           };
+        # desktopComponents = "unsandboxed": entries that start a component
+        # stay as they are
+        rc =
+          p:
+          fl.resolveAppId {
+            package = p;
+            desktopComponents = "unsandboxed";
+          };
+        ruc =
+          p:
+          fl.resolveAppId {
+            package = p;
+            userLauncher = true;
+            desktopComponents = "unsandboxed";
+          };
         ro =
           overrides: p:
           fl.resolveAppId {
@@ -5386,32 +5454,34 @@ let
         done
         # the target's own command: left as the target is
         jq -e '.reason == "launcher:excluded" and (.groups[0].evidence | any(test("^Exec: foot-[^/]*/bin/foot$")))' ${r excludedLauncher}
-        jq -e '.reason == "launcher:desktop-component" and (.groups[0].evidence | map(select(startswith("Wayland"))) | length == 1)' ${r panelLauncher}
+        jq -e '.reason == "launcher:desktop-component" and (.groups[0].evidence | map(select(startswith("Wayland"))) | length == 1)' ${rc panelLauncher}
         # commands of their own
         for f in ${r stealAction} ${r stealArgv} ${r excludedArgs} ${r excludedAction}; do
           jq -e '${own}' $f
         done
         jq -e '${own}' ${r foreignGlueLauncher}
         # %c / %i pass the launcher's Name and Icon
-        # (also with desktopComponents = "report-only")
+        # (also with desktopComponents = "sandboxed")
         for f in ${r termInject} ${r calcInject} ${
           fl.resolveAppId {
             package = termInject;
-            desktopComponents = "report-only";
+            desktopComponents = "sandboxed";
           }
         }; do
           jq -e '${own}' $f
         done
-        # a desktop component without entries of its own: its bare program,
-        # or any command the configuration wrote; not arguments of a
-        # third-party launcher, nor under desktopComponents = "report-only"
-        jq -e '.reason == "launcher:desktop-component" and (.groups[0].evidence | any(test("^systemd user unit fake-bar.service")))' ${r barLauncher}
-        jq -e '.reason == "launcher:desktop-component" and (.groups[0].evidence | index("entry of userLauncher = true"))' ${ru barArgsLauncher}
-        jq -e '${own}' ${r barArgsLauncher}
+        # a desktop component without entries of its own: under
+        # desktopComponents = "unsandboxed" its bare program, or any command
+        # the configuration wrote; not arguments of a third-party launcher,
+        # nor under the default (desktopComponents = "sandboxed")
+        jq -e '.reason == "launcher:desktop-component" and (.groups[0].evidence | any(test("^systemd user unit fake-bar.service")))' ${rc barLauncher}
+        jq -e '.reason == "launcher:desktop-component" and (.groups[0].evidence | index("entry of userLauncher = true"))' ${ruc barArgsLauncher}
+        jq -e '${own}' ${rc barArgsLauncher}
+        jq -e '${own} and (.groups[0].evidence[0] | test("starts desktop component fake-bar-1.0, SANDBOXED"))' ${r barLauncher}
         jq -e '${own} and (.groups[0].evidence[0] | test("starts desktop component fake-bar-1.0, SANDBOXED"))' ${
           fl.resolveAppId {
             package = barLauncher;
-            desktopComponents = "report-only";
+            desktopComponents = "sandboxed";
           }
         }
         jq -e '.decision == "wrapped" and .groups[0].appId == "org.flatnix.multi-launcher_desktop" and (.groups[0].launcher | not)' ${r multiOutLauncher}
@@ -5473,7 +5543,7 @@ let
         ok = rep hmNotesCfg [ hmNotes ];
         forged = rep hmNotesCfg [ forgedHmNotes ];
         forgedEnv = rep hmNotesCfg [ forgedHmNotesEnv ];
-        bars = rep { } [
+        bars = rep { desktopComponents = "unsandboxed"; } [
           barLauncher
           barArgsLauncher
         ];
@@ -5496,13 +5566,14 @@ let
         touch $out
       '';
 
-    # Unsandboxed components and launchers, unknown apps and the Home
-    # Manager sections in the report.
+    # Unsandboxed components (desktopComponents = "unsandboxed") and
+    # launchers, unknown apps and the Home Manager sections in the report.
     report-components =
       let
         r =
           fl.reportWithSections
             {
+              desktopComponents = "unsandboxed";
               overrides.fake-catalog.permissions = [ "--share=network" ];
               userLaunchers.paths = map toString [
                 mixedLauncher
@@ -5551,6 +5622,35 @@ let
         jq -e '[.unsandboxedComponents[].owner] == ["fake-panel-1.0","fake-notifier-1.0"]' ${r}/report.json
         jq -e '[.unsandboxedLaunchers[].reason] == ["user-launcher","user-launcher","launcher:excluded"]' ${r}/report.json
         jq -e '.sections[0].label == "Home Manager user test" and .sections[0].report.packages[0].groups[0].appId == "org.flatnix.swayimg"' ${r}/report.json
+        set +x
+        touch $out
+      '';
+
+    # The default (desktopComponents = "sandboxed"): detected components
+    # are sandboxed, and the report names each one, its evidence and how
+    # to exempt it; an excluded one is not listed.
+    report-components-sandboxed =
+      let
+        r = fl.report { } [
+          fakePanel
+          fakeNotifier
+        ];
+        ex = fl.report { exclude = [ "fake-panel" ]; } [
+          fakePanel
+          fakeNotifier
+        ];
+      in
+      pkgs.runCommand "flatnix-lib-report-components-sandboxed" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        cat ${r}/report.txt ${ex}/report.txt
+        grep -q "^=== CHECK: Sandboxed: desktop components ===$" ${entries r}
+        grep -q '^    fake-panel-1.0  *Wayland layer-shell+window-management .*; exempt: exclude = \[ "fake-panel" \]$' ${entries r}
+        grep -q '^    fake-notifier-1.0  *D-Bus session service org.freedesktop.Notifications; exempt: exclude = \[ "fake-notifier" \]$' ${entries r}
+        grep -q 'CHECK: desktop component fake-panel-1.0 is SANDBOXED (desktopComponents = sandboxed): .*; if it is your panel or launcher and you trust it, exclude = \[ "fake-panel" \] runs it unsandboxed' ${entries r}
+        (! grep -q "Unsandboxed: desktop components" ${entries r})
+        jq -e '.unsandboxedComponents == [] and [.sandboxedComponents[] | [.owner, .pname]] == [["fake-panel-1.0","fake-panel"],["fake-notifier-1.0","fake-notifier"]]' ${r}/report.json
+        jq -e '[.packages[] | .decision] == ["wrapped","wrapped"]' ${r}/report.json
+        # exempted with `exclude`: unsandboxed, not a component line
+        jq -e '[.sandboxedComponents[].owner] == ["fake-notifier-1.0"] and .unsandboxedComponents == []' ${ex}/report.json
         set +x
         touch $out
       '';

@@ -80,7 +80,7 @@ app, set the line the report gives
 | `exclude` | `[ ]` | Never wrap these (package names or packages). |
 | `useBuiltinExcludes` | `true` | Apply the curated list `lib/data/excludes.json`. |
 | `extraPackagesToWrap` | `[ ]` | Wrap and install these, ignoring the heuristics, the built-in excludes, `passthru.flatnixSkip` and the shape of a wrapper made elsewhere (but not `exclude`). |
-| `desktopComponents` | `"unsandboxed"` | Detected desktop components: `unsandboxed`, or `report-only` to sandbox them anyway. |
+| `desktopComponents` | `"sandboxed"` | Detected desktop components (bars, launchers, notification daemons): `sandboxed` sandboxes them and lists them in the report; `unsandboxed` leaves them all unwrapped. To run one you trust unsandboxed, list it in `exclude`. `report-only` is the deprecated name of `sandboxed`. See [security-tradeoffs.md 5.1](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals). |
 | `userLaunchers` | `[ ]` | Launcher packages your configuration wrote, trusted like the configuration. Home Manager's `xdg.desktopEntries` are recognised without this. |
 | `warnBroadGrants` | `false` | One informational warning that lists the apps that keep a broad Flathub filesystem grant, such as `home`, `host` or the whole `xdg-config`. |
 | `broadGrantsCheck` | `"off"` | `"error"` fails the build of every app that keeps a broad Flathub filesystem grant you have not acknowledged. See [Narrowing broad grants](#narrowing-broad-grants). |

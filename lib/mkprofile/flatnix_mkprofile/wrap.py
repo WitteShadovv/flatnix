@@ -122,8 +122,14 @@ UNIT_HARMLESS_DIRS = ("/run/current-system/sw/bin/", "/bin/", "/usr/bin/")
 # Plasma packages, Nemo's actions, search helpers and extensions, Cinnamon
 # applets, desklets and extensions. Flatpak exports none of these; for a
 # sandboxed group they are removed from the wrapper (the app itself runs
-# from its original store paths and keeps them).
+# from its original store paths and keeps them). libexec/ is removed whole:
+# NixOS puts <profile>/libexec on LIBEXEC_PATH, and a host program that
+# looks a helper up there would run the group's program outside the
+# sandbox; the wrapper's launch scripts and rewritten entries name the
+# original store paths, not the wrapper's libexec/ (security-tradeoffs.md
+# 6.8).
 HOST_LOADED_TREES = (
+    "libexec",
     "share/fish",
     "share/bash-completion",
     "etc/bash_completion.d",
@@ -301,6 +307,9 @@ EXTRA_KEYFILE_FORMATS = {
 #   units      systemd user units: rewritten or checked by rewrite_unit,
 #              plan_unit_dep_links and plan_unit_dropin_aliases
 #   data       kept as they are: images, AppStream metadata, man pages
+#   images     only icon image files (ICON_IMAGE_SUFFIXES); the rest, such
+#              as index.theme (which can change the host's default and
+#              cursor theme), cursors and caches, is removed
 # Other top-level directories (bin/, lib/, ...) are not affected here:
 # bin/ holds the launch scripts, lib/ is handled by HOST_LOADED_TREES and
 # the sweep.
@@ -319,13 +328,18 @@ EXPORT_ALLOWLIST = (
     ("share/kglobalaccel", "rewritten"),
     ("share/systemd/user", "units"),
     ("etc/xdg/systemd/user", "units"),
-    ("share/icons", "data"),
+    ("share/icons", "images"),
     ("share/pixmaps", "data"),
     ("share/metainfo", "data"),
     ("share/appdata", "data"),
     ("share/man", "data"),
 )
 EXPORT_TOPS = ("etc", "share")
+# The icon image formats of the Icon Theme Specification (and svgz, which
+# GTK and Qt read): all that a sandboxed group exports in share/icons. Like
+# Flatpak, which exports an app's icons and nothing else of its icon
+# directory, no index.theme, cursor theme or icon cache leaves the sandbox.
+ICON_IMAGE_SUFFIXES = (".png", ".svg", ".svgz", ".xpm")
 EXPORT_DROP_REASON = (
     "not exported: host programs read etc/ and share/ outside the sandbox"
     " (export allowlist, security-tradeoffs.md 6.8)"
@@ -708,6 +722,24 @@ def fhs_ld_so_conf(fhs_env):
 def store_name(root):
     base = os.path.basename(root)
     return base.split("-", 1)[1] if "-" in base else base
+
+
+def component_mode(spec):
+    """The spec's `desktopComponents` (architecture.md 5.1.1): "sandboxed"
+    (the default) sandboxes and reports desktop components, "unsandboxed"
+    leaves them unwrapped. "report-only" is the deprecated name of
+    "sandboxed" (before 0.3); the modules pass the new name, so only
+    library callers still give it, and they get a warning."""
+    mode = spec.get("desktopComponents") or "sandboxed"
+    if mode == "report-only":
+        log(
+            'warning: desktopComponents = "report-only" is deprecated: it is now'
+            ' called "sandboxed", the default; the old name works until a later release'
+        )
+        mode = "sandboxed"
+    if mode not in ("unsandboxed", "sandboxed"):
+        raise BuildError(f"desktopComponents: unknown mode {mode!r}")
+    return mode
 
 
 def parse_drv_name(name):
@@ -1270,9 +1302,9 @@ class Plan:
         # runs (fhs.init_programs), for the build-time detections
         self.fhs_programs = {}
         # desktop components (architecture.md 5.1.1)
-        self.component_mode = spec.get("desktopComponents") or "unsandboxed"
-        if self.component_mode not in ("unsandboxed", "report-only"):
-            raise BuildError(f"desktopComponents: unknown mode {self.component_mode!r}")
+        # "sandboxed" (the default) sandboxes them and reports them;
+        # "unsandboxed" leaves them unwrapped
+        self.component_mode = component_mode(spec)
         self.scanner = scanner or comp_mod.ExecScanner()
         self.components = {}  # owner -> [evidence]
         # `apps.<pname>` entries of other packages, for the targets of a
@@ -1844,10 +1876,23 @@ class Plan:
             )
             log(
                 "warning: {} is a desktop component ({}); it stays UNSANDBOXED"
-                ' (desktopComponents = "report-only" or extraPackagesToWrap'
+                ' (desktopComponents = "unsandboxed"; "sandboxed" or extraPackagesToWrap'
                 " sandboxes it)".format(self.pkg["name"], "; ".join(self.components[SELF]))
             )
             return self._passthrough("desktop-component")
+        if self.component_mode != "unsandboxed" and not self.force:
+            # the default: sandboxed, and the build output says how to
+            # exempt a component the user trusts
+            for owner, ev in sorted(self.components.items(), key=lambda kv: str(kv[0])):
+                name = self.pkg["name"] if owner == SELF else store_name(owner)
+                log(
+                    "warning: {} is a desktop component ({}); it is SANDBOXED"
+                    " (desktopComponents = {}) and may not work. If it is your panel,"
+                    ' launcher or notification daemon and you trust it, exclude = [ "{}" ]'
+                    " runs it unsandboxed".format(
+                        name, "; ".join(ev), self.component_mode, parse_drv_name(name)[0]
+                    )
+                )
         rest = [it for it in qual if not self.owner_excluded(it.owner)]
         if not rest and not self.force:
             # an aggregate whose entries all belong to components it holds
@@ -5412,6 +5457,9 @@ class Plan:
                             self._record_unexported(g, o, rel, EXPORT_DROP_REASON, n)
                         continue
                     _tree, how = rule
+                    if how == "images":
+                        self._plan_icon_images(o, rel, p, is_gone)
+                        continue
                     if how != "rewritten":
                         continue
                     left = []
@@ -5431,6 +5479,29 @@ class Plan:
                             " (export allowlist, security-tradeoffs.md 6.8)"
                         )
                         self._record_unexported(left[0][0], o, rel, why, len(left))
+
+    def _plan_icon_images(self, o, rel, p, is_gone):
+        """In share/icons (`rel`, at `p`), remove each file of a sandboxed
+        group that is not an icon image (ICON_IMAGE_SUFFIXES)."""
+        base = self.orig[o]
+        left = []
+        files = [q for q in _walk_tree(p) if not os.path.isdir(q)] if os.path.isdir(p) else [p]
+        for f in files:
+            frel = os.path.relpath(f, base)
+            if is_gone(frel) or f.lower().endswith(ICON_IMAGE_SUFFIXES):
+                continue
+            g = self._sandboxed_owner_group(self.owner_of(f) or SELF)
+            if g is None:
+                continue
+            self.add_remove(o, frel)
+            left.append((g, frel))
+        if left:
+            why = (
+                "not exported: share/icons keeps only icon images; index.theme,"
+                " cursors and caches change the host's themes"
+                " (export allowlist, security-tradeoffs.md 6.8)"
+            )
+            self._record_unexported(left[0][0], o, rel, why, len(left))
 
     def passthrough_rels(self, o):
         """The paths in output `o` of the desktop entries, autostart
@@ -6004,6 +6075,10 @@ class Plan:
                 "detected": [
                     {
                         "owner": self.pkg["name"] if o == SELF else store_name(o),
+                        # the name `exclude` takes to exempt it
+                        "pname": parse_drv_name(self.pkg["name"] if o == SELF else store_name(o))[
+                            0
+                        ],
                         "evidence": ev,
                         "sandboxed": self.decision == "wrapped"
                         and any(o in g.owners for g in self.groups if not g.passthrough),
