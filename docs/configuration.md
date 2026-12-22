@@ -50,6 +50,12 @@ Flathub, name its ID:
 security.flatnix.apps.myapp.appId = "org.example.MyApp";
 ```
 
+**Confirm an app's ID.** An app that flatnix matched to Flathub but whose
+ID it could not confirm runs without Flathub's broad grants, and the
+report says `CHECK: app ID <id> not confirmed`. If the package is that
+app, set the line the report gives
+([Confirming an app ID](#confirming-an-app-id)).
+
 **Leave one app unsandboxed.** `apps.<name>.enable = false`, or list it in
 `exclude`.
 
@@ -81,7 +87,7 @@ security.flatnix.apps.myapp.appId = "org.example.MyApp";
 | `cves.enable` | `false` | Install `flatnix cves`, which lists known vulnerabilities in each app's package closure next to its broad grants (vulnix, on request only). `cves.package` picks vulnix. See [cves.md](cves.md). |
 | `strictness` | `"flathub"` | `"narrowed"` replaces broad Flathub filesystem grants by narrow ones, by the rules in `lib/data/narrowing.json`. See [Narrowing by rule](#narrowing-by-rule-strictness--narrowed). |
 | `permissionOrigins` | `false` | Record in each profile what every permission layer set, so that `flatnix permissions <appId>` shows where each permission comes from. Changes no permission. See [Where a permission comes from](#where-a-permission-comes-from). |
-| `databaseMaxAgeDays` | `90` | Warn when the Flathub database is this many days older than the nixpkgs you build with. Needs impure evaluation (the current time). `null` turns it off. See [Updates](updates.md). |
+| `databaseMaxAgeDays` | `90` | Warn when the Flathub database is this many days older than the nixpkgs you build with (evaluation never reads the clock; `flatnix doctor` checks the same limit against the current date). `null` turns it off. See [Updates](updates.md). |
 | `permissionChanges.onActivation` | `true` | Print the sandboxes a new generation widens, narrows, adds or removes when it is activated. |
 | `permissionChanges.baseline` | `null` | A reviewed copy of `/etc/flatnix/permissions.json`. Evaluation warns when an app's Flathub permissions differ from it. |
 | `permissionChanges.baselineCheck` | `"warn"` | `warn`, or `error` (a failed assertion) for a difference from the baseline. |
@@ -267,7 +273,7 @@ The per-app options:
 | Option | Default | Meaning |
 |---|---|---|
 | `enable` | `true` | `false` leaves the app unwrapped. |
-| `appId` | `null` | Force the app ID (only for package-name keys). |
+| `appId` | `null` | Force the app ID (only for package-name keys). A Flathub ID set here is confirmed: the app gets the entry's broad grants too ([Confirming an app ID](#confirming-an-app-id)). |
 | `permissions` | `[ ]` | Flatpak finish-args, applied in order on top of the Flathub or strict permissions ([Permission syntax](#permission-syntax)). |
 | `replacePermissions` | `false` | Start from an empty context instead of the Flathub entry or the strict profile. |
 | `extraBinds` | `[ ]` | Extra bind mounts, not written to `/.flatpak-info` ([Extra binds](#extra-binds)). Prefer `--filesystem=` permissions, which portals understand. |
@@ -359,11 +365,42 @@ destination: they hold the runtime directory's `.flatpak` and `.dbus-proxy`
 directories, which a bind does not mask. Use `--filesystem=host`, which
 masks them, or bind the directories the app needs.
 
+### Confirming an app ID
+
+flatnix takes an app's Flathub identity, and with it the app's Flathub
+permissions, from what the package says about itself. It counts four
+signals, each once: the package ships the app's desktop or metainfo ID
+(`id`), one of its programs is named like the app's command (`program`),
+its Nix package name is the app's (`pname`, also through the curated alias
+table), and its `meta.homepage` is the one Flathub lists (`homepage`). Two
+signals match the app. Three *confirm* it, as does an `apps.<name>.appId`
+you set. A match that is not confirmed keeps Flathub's permissions without
+the broad ones: `home`, `host`, `host-os`, `host-root`, `host-etc`, the
+whole `xdg-config`, `xdg-data`, `~/.config`, `~/.local` and
+`~/.local/share`, in any mode, and `--device=all`, which becomes
+`--device=dri`. The report then says, for example:
+
+```text
+CHECK: app ID org.example.Editor not confirmed (desktop-id match; signals: id, homepage; 3
+  needed): broad grants withheld: --filesystem=home; if this package is org.example.Editor,
+  confirm it with security.flatnix.apps.example-editor.appId = "org.example.Editor";
+  (docs/security-tradeoffs.md 4.11)
+```
+
+Check that the package is the app (its source, its homepage), then set
+that line. All signals come from the package, so a package written to pose
+as an app can still collect three; confirming is your statement that it
+is the app. `acknowledgedBroadGrants` does not confirm an ID. If you do
+not want the broad grants anyway, leave the ID unconfirmed and add the
+directories the app needs with `apps.<name>.permissions`. See
+[security-tradeoffs.md 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it).
+
 ### Narrowing broad grants
 
 About a quarter of Flathub's apps have a broad filesystem grant: `home`,
 `host`, `host-os`, `host-root`, or the whole `xdg-config`, `xdg-data` or
-`~/.local`. flatnix applies them as Flatpak does. Each of them, when
+`~/.local`. flatnix applies them as Flatpak does when the app's ID is
+confirmed ([Confirming an app ID](#confirming-an-app-id)). Each of them, when
 writable, equals running code outside the sandbox: `home`, `host` and
 `host-root` let the app change your shell start-up files and the scripts
 on your `PATH`, and the whole `xdg-config`, `xdg-data` or `~/.local` lets
