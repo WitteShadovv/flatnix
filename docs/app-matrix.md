@@ -659,6 +659,9 @@ running app, but the diagnostics are still collected. The status is
     belongs to, so a message counts as refused only when none of
     Flatpak's buses would allow it, and `sockets=session-bus` or
     `system-bus` in the Flathub entry (no proxy) allows everything. The
+    Flathub database does not record an app's accessibility bus policy
+    (`[Accessibility Bus Policy]`), so a call that only such a grant
+    would allow counts as refused. The
     comparison changes only the verdict of the matrix, never what an app
     may do;
   - D4 the kernel log's out-of-memory kills.

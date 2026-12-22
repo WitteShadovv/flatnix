@@ -358,6 +358,28 @@ class FlatpakRulesTableTest(unittest.TestCase):
                     self.assertIn(f'"{a.replace("{appId}", "{app_id}")}"', reference)
                     self.assertIn(f'"{a.replace("{appId}", "{}")}"', port)
 
+    def test_rules_are_complete(self):
+        # the other direction: every rule Flatpak gives an app with no bus
+        # policy of its own is in the table. A missing rule would make
+        # classify() say `refuses` for a call Flatpak allows and so hide
+        # a real narrowing. --broadcast rules concern signals the app
+        # receives and are left out on purpose (see the table's description).
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "proxy_parity", os.path.join(REPO, "tests", "proxy_parity.py")
+        )
+        parity = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parity)
+        ref = parity.flatpak_args({}, "{appId}")
+        self.assertEqual(set(ref), set(RULES["buses"]))
+        for bus, args in ref.items():
+            want = [
+                a for a in (args or []) if a.startswith(("--own=", "--talk=", "--see=", "--call="))
+            ]
+            with self.subTest(bus=bus):
+                self.assertEqual(sorted(RULES["buses"][bus]), sorted(want))
+
     def test_bus_driver_lists(self):
         drv = RULES["busDriver"]
         self.assertEqual(set(drv["pass"]) & set(drv["byArgument"]), set())

@@ -1,6 +1,6 @@
 {
   "description": "The xdg-dbus-proxy rules that Flatpak gives every app whatever its metadata says, and how xdg-dbus-proxy treats calls to the bus itself. The app matrix (tests/apps/appmatrix/flatpakbus.py, docs/app-matrix.md 6 D3) adds an app's own Flathub bus policy to these rules to tell a D-Bus call that Flatpak's proxy would refuse as well from one that only flatnix refuses. `{appId}` stands for the app's ID. Only rules that let the app send a message are listed: the --broadcast rules concern signals the app receives, which the proxy log never reports as denied. tests/apps/test_appmatrix.py checks every rule against Flatpak's arguments in tests/proxy_parity.py (written from Flatpak's source) and against flatnix's port in launcher/src/run/proxy.rs.",
-  "source": "Flatpak 1.19.5: common/flatpak-run-dbus.c (flatpak_run_add_session_dbus_args, flatpak_run_add_a11y_dbus_args) and common/flatpak-context.c (flatpak_context_add_bus_filters); xdg-dbus-proxy 0.1.6: flatpak-proxy.c (get_dbus_method_handler)",
+  "source": "Flatpak 1.19.5: common/flatpak-run-dbus.c (flatpak_run_add_session_dbus_args, flatpak_run_add_a11y_dbus_args) and common/flatpak-context.c (flatpak_context_add_bus_filters); xdg-dbus-proxy 0.1.9, the version nixpkgs ships (the same in 0.1.6): flatpak-proxy.c (get_dbus_method_handler)",
   "buses": {
     "session": [
       "--own={appId}.*",

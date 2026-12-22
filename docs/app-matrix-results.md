@@ -43,7 +43,9 @@ fixed) and
 - Most WARNs are information: 31 apps can see the canary files because
   their Flathub permissions grant `home` or `host` (`broad-grant`), 27
   make D-Bus calls their proxy filters (`dbus-denials`), such as
-  RealtimeKit or the accessibility bus, and 7 had a window of another
+  RealtimeKit or the accessibility bus (since this run, `dbus-denials`
+  counts only calls Flatpak's proxy would let through; see
+  [`app-matrix.md`](app-matrix.md) 6, D3), and 7 had a window of another
   program open during the test (`foreign-window`: the keyring's password
   prompt for the Chromium browsers, a portal's "Open With" dialog).
 - No sandbox violation in any app. The sandbox checks covered every

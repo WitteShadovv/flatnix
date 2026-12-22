@@ -7,6 +7,5 @@
   (`lib/data/flatpak-proxy-rules.json`), not from app names. The calls
   that Flatpak refuses as well, such as the accessibility bus's
   `org.a11y.Bus` properties, RealtimeKit or Mutter's idle monitor without
-  a grant, are listed in the report for information. Applied to the logs
-  of the weekly run of 2026-12-20, this turns 13 of its 28 `dbus-denials`
-  WARNs into PASS. The sandbox does not change.
+  a grant, are listed in the report for information. The sandbox does
+  not change.
