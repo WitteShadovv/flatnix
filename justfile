@@ -135,9 +135,12 @@ hygiene:
     # relative links and their anchors, repository paths with an anchor and
     # the section numbers cited from docs/security-tradeoffs.md resolve
     # (scripts/check-md-links.py); changelog.d/ holds only well-formed
-    # fragments (scripts/changelog.py, CONTRIBUTING.md "Changelog")
+    # fragments (scripts/changelog.py, CONTRIBUTING.md "Changelog"); every
+    # copy of the project version matches VERSION (scripts/version.py,
+    # docs/releasing.md 1.1)
     python3 -I scripts/check-md-links.py || rc=1
     python3 -I scripts/changelog.py check || rc=1
+    python3 -I scripts/version.py check || rc=1
     # every file under the core's directories is listed in
     # docs/security-core.md as core or outside it, and the sizes the page
     # gives are roughly the measured ones (scripts/security-core.py)
@@ -224,6 +227,14 @@ json-lint:
 changelog *args:
     python3 -I scripts/changelog.py assemble {{ args }}
 
+# e.g. `just version 0.2.0`. Before a release: set the project version in VERSION and in every copy of it (scripts/version.py, docs/releasing.md 2).
+version new:
+    python3 -I scripts/version.py set {{ new }}
+
+# e.g. `just release-notes 0.2.0`. Print the version's section of CHANGELOG.md as its GitHub release notes, with links to the files at the tag (docs/releasing.md 2).
+release-notes version:
+    python3 -I scripts/changelog.py notes {{ version }}
+
 # Build one wrapper again and compare it with the first build (`--inputs`:
 # its flatnix inputs too; docs/releasing.md, "Reproducibility").
 reproducible *args:
@@ -254,10 +265,12 @@ flake-eval-all:
 # Unit tests that need neither a VM nor Flatpak.
 unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps unit-bench unit-vmtools unit-scripts
 
-# The link checker, the changelog fragment tool, the permissions-diff
-# GitHub Action and the security-core list's checker (scripts/tests).
+# The link checker, the changelog fragment tool, the version tool, the
+# permissions-diff GitHub Action and the security-core list's checker
+# (scripts/tests).
 unit-scripts:
     python3 -I -B scripts/tests/test_doc_tools.py
+    python3 -I -B scripts/tests/test_version.py
     python3 -I -B scripts/tests/test_permissions_diff_action.py
     python3 -I -B scripts/tests/test_security_core.py
 
@@ -354,7 +367,7 @@ ci-vm target branch="":
 bench *args:
     scripts/bench {{ args }}
 
-# The demo output in docs/media (README): a report.txt excerpt and
+# The demo output in docs/media (docs/troubleshooting.md): a report.txt excerpt and
 # `flatnix-run --show-permissions` output. Starts no app.
 media:
     scripts/media
@@ -397,6 +410,14 @@ app-matrix shards="8":
     done && \
     scripts/app-matrix report --results "$out" --plan "$out/plan.json" --out "$out/report" \
         --fail-on never --summary /dev/null
+
+# How confined the matrix's apps are (docs/confinement.md): builds each
+# app's wrapper under both strictness settings and a report with only those
+# apps, counts what the profiles grant and rewrites the generated part of
+# docs/confinement.md. No app starts and no VM boots, but every app's
+# closure is realised (tens of GiB; a remote builder helps).
+confinement *args:
+    scripts/app-matrix confinement --out confinement-out --doc docs/confinement.md {{ args }}
 
 # Refresh tests/apps/popular.json from Flathub and propose rows for new apps
 # in tests/apps/apps.json (review them before committing).

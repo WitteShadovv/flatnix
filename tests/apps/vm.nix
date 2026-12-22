@@ -20,6 +20,10 @@
 #                         (derivations, licence, platforms, evaluation errors)
 #                flathubDb  the Flathub database the wrappers are built with
 #                info     revisions, database date, flatnix's own packages
+#                reportFor  a function from Flathub IDs to the report
+#                         (system.build.flatnixReport) of the image's
+#                         configuration with only those apps installed, for
+#                         scripts/app-matrix confinement (docs/confinement.md)
 #   appMatrixNarrowed  legacyPackages.<system>.appMatrixNarrowed: the same,
 #              with the apps wrapped under security.flatnix.strictness =
 #              "narrowed" (docs/security-tradeoffs.md 4.14); the driver,
@@ -258,10 +262,24 @@ let
   wrapFn = check.nodes.machine.security.flatnix.wrapPackage;
   # strictness = "narrowed": only the wrappers differ, the image does not
   # depend on the apps
+  narrowedModule = {
+    nodes.machine.security.flatnix.strictness = "narrowed";
+  };
   wrapFnNarrowed =
     (check.extend {
-      modules = [ { nodes.machine.security.flatnix.strictness = "narrowed"; } ];
+      modules = [ narrowedModule ];
     }).nodes.machine.security.flatnix.wrapPackage;
+  # The report of the image's configuration (extended by `modules`) with
+  # only these apps of ./apps.json as its packages: the image's own
+  # packages are left out, so every row is one of the apps. Only for the
+  # report: the machine it belongs to is never built.
+  reportWith =
+    modules: ids:
+    (check.extend {
+      modules = modules ++ [
+        { nodes.machine.environment.systemPackages = lib.mkForce (map (id: pkgOf rows.${id}) ids); }
+      ];
+    }).nodes.machine.system.build.flatnixReport;
   wrapsWith = fn: lib.mapAttrs (_: r: fn (pkgOf r)) rows;
   wrap = wrapsWith wrapFn;
   planOf =
@@ -316,6 +334,7 @@ let
     inherit wrap;
     plan = lib.mapAttrs (planOf wrap) rows;
     flathubDb = packages.flathub-db;
+    reportFor = reportWith [ ];
     script = pkgs.writeText "app-matrix-driver.py" (
       scriptHead check.nodes
       + ''
@@ -342,6 +361,7 @@ in
   appMatrixNarrowed = appMatrix // {
     wrap = wrapNarrowed;
     plan = lib.mapAttrs (planOf wrapNarrowed) rows;
+    reportFor = reportWith [ narrowedModule ];
     info = appMatrix.info // {
       strictness = "narrowed";
     };
