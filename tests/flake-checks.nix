@@ -3450,6 +3450,86 @@ in
   # docs/updates.md 1, 2 (evaluation only): the database age warning and
   # the permissionChanges.baseline check, and the date arithmetic behind
   # the age.
+  # The host-side tools a profile runs (`tools.nixStore` for the host
+  # closure fallback, `tools.gpgconf` for the gpg-agent socket) are paths
+  # that exist where the configuration is used: /run/current-system/sw on
+  # NixOS (kept as before), store paths in standalone Home Manager, whose
+  # host has no /run/current-system (lib/wrapPackage.nix defaultTools).
+  eval-host-tools =
+    let
+      toolsOf =
+        pkgsList:
+        (lib.findFirst (x: lib.getName x == "gnome-calculator") null pkgsList)
+        .flatnixSpec.profileDefaults.tools;
+      hm = toolsOf hmPkgs;
+      hmGpg =
+        toolsOf
+          (hmStub.extendModules {
+            modules = [
+              {
+                options.programs.gpg = {
+                  enable = lib.mkOption { default = false; };
+                  package = lib.mkOption { default = pkgs.gnupg; };
+                };
+                config.programs.gpg.enable = true;
+              }
+            ];
+          }).config.home.packages;
+      nixos =
+        toolsOf
+          (mkSystem {
+            security.flatnix.enable = true;
+            environment.systemPackages = [ pkgs.gnome-calculator ];
+          }).config.environment.systemPackages;
+      inStore = v: lib.hasPrefix "${builtins.storeDir}/" v;
+    in
+    assert lib.assertMsg (
+      inStore hm.nixStore && lib.hasSuffix "/bin/nix-store" hm.nixStore
+    ) "eval-host-tools: standalone Home Manager nixStore: ${hm.nixStore}";
+    assert lib.assertMsg (
+      inStore hm.gpgconf && lib.hasSuffix "/bin/gpgconf" hm.gpgconf
+    ) "eval-host-tools: standalone Home Manager gpgconf: ${hm.gpgconf}";
+    assert lib.assertMsg (
+      hmGpg.gpgconf == "${pkgs.gnupg}/bin/gpgconf"
+    ) "eval-host-tools: programs.gpg.package is not used: ${hmGpg.gpgconf}";
+    assert lib.assertMsg (
+      nixos.nixStore == "/run/current-system/sw/bin/nix-store"
+      && nixos.gpgconf == "/run/current-system/sw/bin/gpgconf"
+    ) "eval-host-tools: NixOS tools changed: ${builtins.toJSON nixos}";
+    evalCheck "eval-host-tools" (hm.nixStore + " " + hm.gpgconf);
+
+  # Pure evaluation must not depend on the host or the clock: no module or
+  # library file reads the time, the environment or the evaluating system
+  # (a pure and an impure evaluation of a configuration give the same
+  # result).
+  eval-no-impure-builtins =
+    let
+      files =
+        lib.filter (f: lib.hasSuffix ".nix" (toString f) && !(lib.hasInfix "/lib/tests/" (toString f)))
+          (
+            lib.filesystem.listFilesRecursive (root + "/lib")
+            ++ lib.filesystem.listFilesRecursive (root + "/modules")
+          );
+      banned = [
+        "currentTime"
+        "getEnv"
+        "currentSystem"
+      ];
+      hits = lib.concatMap (
+        f:
+        let
+          text = builtins.readFile f;
+        in
+        map (b: "${lib.removePrefix (toString root + "/") (toString f)}: ${b}") (
+          # builtins.split searches; lib.hasInfix (a `.*x.*` match)
+          # overflows the regex engine's stack on a large file
+          lib.filter (b: builtins.length (builtins.split b text) > 1) banned
+        )
+      ) files;
+    in
+    assert lib.assertMsg (hits == [ ]) "eval-no-impure-builtins: ${lib.concatStringsSep ", " hits}";
+    evalCheck "eval-no-impure-builtins" (toString (builtins.length files));
+
   eval-updates =
     let
       glue = import (root + "/modules/wrap.nix") {
@@ -4088,6 +4168,14 @@ in
       on.config.warnings == [ ]
     ) "eval-graphics-32bit: unexpected warnings: ${toString on.config.warnings}";
     evalCheck "eval-graphics-32bit" on.config.system.build.toplevel.drvPath;
+}
+// lib.optionalAttrs (pkgs.stdenv.hostPlatform.isx86_64 || pkgs.stdenv.hostPlatform.isAarch64) {
+  # The 16 Flatpak filters are byte-identical to what nixpkgs' `flatpak run`
+  # hands to bwrap, with the same libseccomp (seccomp/tests/flatpak-parity.nix).
+  seccomp-flatpak-parity = pkgs.callPackage (root + "/seccomp/tests/flatpak-parity.nix") {
+    filters = p.seccomp-filters;
+    generator = p.seccomp-gen;
+  };
 }
 // import ./eval/extra-binds.nix {
   inherit

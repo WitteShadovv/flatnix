@@ -21,6 +21,7 @@ import textwrap
 
 from . import VERSION
 from . import fhs as fhs_mod
+from .appid import CONFIRMING_SIGNALS
 from .context import (
     HOST_ROOT_FILESYSTEMS,
     ContextError,
@@ -520,6 +521,10 @@ GROUP_KEYS = (
     "escapeGrantsDropped",
     "escapeTrayNamesKept",
     "broadGrants",
+    "identitySignals",
+    "identityConfirmed",
+    "identityWithheld",
+    "identityConfirmOption",
     "narrowing",
     "hostGrants",
     "provenance",
@@ -1074,6 +1079,33 @@ def apps_key(pname, app_id):
     return nix_attr_name(pname if pname and "." not in pname else app_id)
 
 
+def identity_check(g):
+    """The CHECK of a Flathub match whose app ID is not confirmed and whose
+    identity-gated grants were withheld (docs/security-tradeoffs.md 4.11):
+    which grants, the signals that named the ID, and the line that
+    confirms it."""
+    withheld = g.get("identityWithheld") or []
+    if not withheld or g.get("passthrough"):
+        return None
+    opt = g.get("identityConfirmOption") or "apps.<name>.appId"
+    app_id = g.get("appId")
+    # a flatnix.lib argument (Plan.option_name) is no attribute path
+    confirm = f'{opt} "{app_id}"' if " argument " in opt else f'{opt} = "{app_id}";'
+    signals = ", ".join(g.get("identitySignals") or []) or "none"
+    return (
+        "CHECK: app ID {a} not confirmed ({m} match; signals: {s}; {n} needed): broad"
+        " grants withheld: {w}; if this package is {a}, confirm it with {c}"
+        " (docs/security-tradeoffs.md 4.11)".format(
+            a=app_id,
+            m=g.get("method") or "?",
+            s=signals,
+            n=CONFIRMING_SIGNALS,
+            w=" ".join(withheld),
+            c=confirm,
+        )
+    )
+
+
 def dependency_service_checks(g):
     """The CHECKs of a group that links packages whose session D-Bus
     services its profile hides (Plan.dependency_services), one per package,
@@ -1319,6 +1351,9 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
                     ",".join(g["heuristicCandidates"][:5])
                 )
             )
+        line = identity_check(g)
+        if line:
+            flags.append(line)
         if g.get("ownIdVariants"):
             flags.append(
                 "NOTE: may own its own ID {} (Flathub's ID differs only in case)".format(

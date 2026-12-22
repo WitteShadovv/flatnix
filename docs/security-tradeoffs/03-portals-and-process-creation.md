@@ -17,7 +17,10 @@ the fields of each entry.
   connection (`org.freedesktop.portal.Desktop`,
   `org.freedesktop.background.Monitor`, or a wildcard over them) is lowered
   to `see` with a warning at launch. An app ID that covers one of those
-  names does not start (exit 126). The rule composes with the Spawn rule
+  names does not start (exit 126). An `own` grant of any name in
+  `org.freedesktop.portal.*`, and an app ID in that namespace, are refused
+  whatever the options say
+  ([9](09-smaller-trade-offs.md#9-smaller-trade-offs)). The rule composes with the Spawn rule
   of 3.3: the option opens the DynamicLauncher interface only, so an app
   with `dynamicLauncher = true` and Spawn access `none` reaches
   DynamicLauncher but still gets `AccessDenied` for `Spawn` and
@@ -184,7 +187,8 @@ the fields of each entry.
     through a wildcard such as `org.freedesktop.portal.*`) is lowered to
     `see` with a warning at launch, and an app ID that covers the name
     does not start (exit 126). No app in the Flathub database has such a
-    grant.
+    grant. An `own` grant of a portal name is refused with any Spawn
+    access ([9](09-smaller-trade-offs.md#9-smaller-trade-offs)).
   - `sandbox`: sub-sandboxes, each strictly narrower than the caller: no
     home, no app data, no D-Bus, and only the display, sound and devices
     the caller has and asks for.
