@@ -1945,6 +1945,10 @@ class Plan:
         bin_names = {fn for fn, _p in bins}
         progs = [p for _fn, p in bins if is_executable_file(p)]
         progs += [it.exec_path for it in entries if it.exec_path]
+        if owner == SELF and getattr(self, "fhs_env", None) is not None:
+            # FHS mode: the package's bubblewrap scripts never run in the
+            # sandbox; what their runScripts run does (group_programs)
+            progs = list(dict.fromkeys(self.fhs_followed(progs)[0]))
         hits = self.scanner.scan(progs)
         fams, used = comp_mod.wayland_signal(hits, own)
         if len(fams) >= comp_mod.MIN_FAMILIES:
@@ -3416,9 +3420,23 @@ class Plan:
         progs = [it.path for it in g.bins]
         progs += [it.exec_path for it in g.desktops + g.autostart if it.exec_path]
         if self.is_fhs_group(g):
-            fhs = getattr(self, "fhs_programs", {})
-            progs = [q for p in progs for q in (fhs.get(os.path.realpath(p)) or [p])]
+            progs = self.fhs_followed(progs)[0]
         return list(dict.fromkeys(progs))
+
+    def fhs_followed(self, progs):
+        """FHS mode (architecture.md 5.10): `progs` with each of the
+        package's bubblewrap scripts replaced by the store programs its
+        runScript runs inside the FHS root (fhs.init_programs), or kept
+        when none is found; and the store roots of the programs put in
+        their place. Callers apply it to the package's own programs in FHS
+        mode only (group_programs, group_engine, component_signals)."""
+        fhs = getattr(self, "fhs_programs", {})
+        out, roots = [], []
+        for p in progs:
+            ran = fhs.get(os.path.realpath(p))
+            out += ran or [p]
+            roots += [store_root(q) for q in ran or ()]
+        return out, [r for r in dict.fromkeys(roots) if r]
 
     def program_name(self, p):
         """A store path for the report: relative to the package when it is
@@ -3539,11 +3557,22 @@ class Plan:
     def group_engine(self, g):
         """The browser engine the group's programs run (engine.py, cached):
         its executables and the Exec targets of its entries, through their
-        wrapper chains, then the large programs of its own outputs."""
+        wrapper chains, then the large programs of its own outputs. In FHS
+        mode a bubblewrap script (it never runs in the sandbox) is the
+        programs its runScript runs, as in group_programs, and the packages
+        those programs are in count as the group's own outputs for the
+        large-program fallback (docs/spawn.md 6.5): `runScript =
+        "/bin/<name>"` of a vendor build is a script of the vendor package
+        that starts its host by a relative path."""
         if g.engine is False:
             progs = [it.real for it in g.bins]
             progs += [it.exec_path for it in g.desktops if it.exec_path]
-            g.engine = engine_mod.detect(progs, self.owner_paths(g), self.scanner)
+            roots = self.owner_paths(g)
+            if self.is_fhs_group(g):
+                progs, ran = self.fhs_followed(progs)
+                roots = roots + [r for r in ran if r not in roots]
+            progs = list(dict.fromkeys(progs))
+            g.engine = engine_mod.detect(progs, roots, self.scanner)
         return g.engine
 
     def engine_evidence(self, g):
