@@ -64,8 +64,8 @@ Examples of security bugs:
 
 ## Out of scope
 
-These are documented limitations. [What is not sandboxed](README.md#what-is-not-sandboxed)
-in the README and [`docs/security-tradeoffs.md`](docs/security-tradeoffs.md)
+These are documented limitations. [What stays unsandboxed](docs/flatpak-comparison.md#what-stays-unsandboxed)
+in the Flatpak comparison and [`docs/security-tradeoffs.md`](docs/security-tradeoffs.md)
 describe them.
 
 - What an app can do with the permissions it is granted, such as

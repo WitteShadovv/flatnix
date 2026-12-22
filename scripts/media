@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# The demo assets in docs/media (`just media`; README.md, docs/performance.md):
+# The demo assets in docs/media (`just media`; docs/troubleshooting.md,
+# docs/performance.md):
 #
 #   report-excerpt.txt    lines of system.build.flatnixReport of
 #                         scripts/bench-desktop.nix: the header, a few rows

@@ -431,6 +431,14 @@ foot-1.24.0                              not-wrapped  builtin-exclude
     gimp                                     org.gimp.GIMP                            host
 ```
 
+[`media/report-excerpt.txt`](media/report-excerpt.txt) is a longer
+excerpt, from the report of the sample desktop in
+`scripts/bench-desktop.nix` (`just media` regenerates it). It was taken
+before the report gained the `provenance=` column, so its lines are shorter
+than the ones above. On a fresh desktop most `CHECK`
+lines are Flathub's broad grants or host-escape grants that flatnix
+withheld.
+
 Lines longer than 100 columns wrap onto continuation lines indented two
 columns more. To search the report for a line, search for its first words,
 or use `report.json`.
@@ -781,8 +789,25 @@ for that launch.
 
 `flatnix info <appId> --show-permissions` (or
 `flatnix-run --show-permissions <appId>`) prints the permissions a launch of
-the app applies, in the format of `flatpak info --show-permissions`. They
-are built in this order:
+the app applies, in the format of `flatpak info --show-permissions`;
+`flatnix list` shows the app IDs. GNOME Calculator, for example, gets a
+window, the GPU and the network, but no host files and no bus names
+([`media/show-permissions.txt`](media/show-permissions.txt)):
+
+```console
+$ flatnix info org.gnome.Calculator --show-permissions
+[Context]
+shared=ipc;network;
+sockets=fallback-x11;wayland;
+devices=dri;
+
+[X-DConf]
+migrate-path=/org/gnome/calculator/
+```
+
+The `[X-DConf]` entry is applied only with `dconf.enable`
+([trade-off 4.17](security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path)).
+The permissions are built in this order:
 
 1. the Flathub entry (or the strict profile) with your `apps.<name>`
    options;

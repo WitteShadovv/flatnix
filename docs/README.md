@@ -5,8 +5,8 @@ and a quick start are in the [README](../README.md).
 
 ## Start here
 
-- [README](../README.md): what flatnix is, requirements, installation and
-  a quick start. `nix flake init -t github:WitteShadovv/flatnix` gives a
+- [README](../README.md): what flatnix is, its status and limits,
+  requirements and a quick start. `nix flake init -t github:WitteShadovv/flatnix` gives a
   new NixOS system with flatnix, the portals and one sample app.
 - [`faq.md`](faq.md): short answers about GPUs, Home Manager on other
   distributions, browsers, Flatpak next to flatnix, start-up time and
@@ -18,16 +18,20 @@ and a quick start are in the [README](../README.md).
 
 - [`configuration.md`](configuration.md): every option, per-app
   overrides and the permission syntax; giving an app access to a folder;
-  packages installed through other options; the Spawn portal; moving
-  existing app data; sharing data with unsandboxed programs; the library
-  without the modules.
+  packages installed through other options; the Spawn portal; Home
+  Manager; the binary cache; moving existing app data; sharing data with
+  unsandboxed programs; the library without the modules.
 - [`apps.md`](apps.md): the kinds of app that need a decision from you:
   Firefox-based browsers, Chromium and Electron apps, Steam and
   gamescope, `buildFHSEnv` packages, 32-bit programs, apps that need X11.
 - [`desktop-integration.md`](desktop-integration.md): background apps,
   autostart, app-installed launchers, the `flatpak` shim, and theming.
 - [`cli-sandbox.md`](cli-sandbox.md): sandboxes for command-line tools and
-  coding agents. Its first part is for users; the rest is the design.
+  coding agents. Its first part is for users; the rest is the design. The
+  project stays writable: files the host runs by itself are read-only when
+  present, and the launcher reports at exit the ones that appeared during
+  the session. Review them before you run git on the host
+  ([trade-off 8.1](security-tradeoffs/08-cli-sandboxes.md#81-the-project-is-writable-protecthostexecuted)).
 - [`updates.md`](updates.md): the Flathub database's age, permission
   changes between generations, end-of-life and renamed apps, and rolling
   back an update.
@@ -37,8 +41,9 @@ and a quick start are in the [README](../README.md).
 - [`troubleshooting.md`](troubleshooting.md): common symptoms and their
   fixes, every line of the report, debugging commands, effective
   permissions and exit codes.
-- [`compatibility.md`](compatibility.md): apps known to work, with known
-  issues and the evidence.
+- [`compatibility.md`](compatibility.md): the platforms and NixOS
+  releases CI tests, and apps known to work, with known issues and the
+  evidence.
 - [`app-matrix-results.md`](app-matrix-results.md): the latest full run of
   the app matrix over Flathub's 100 most installed apps, with the cause of
   each failure.
@@ -49,8 +54,9 @@ and a quick start are in the [README](../README.md).
   installed Flathub apps reach under flatnix: network, home and host
   files, sockets, devices, bus names and the report's marks, counted from
   their generated profiles.
-- [`flatpak-comparison.md`](flatpak-comparison.md): the threat model, and
-  flatnix compared with Flatpak feature by feature.
+- [`flatpak-comparison.md`](flatpak-comparison.md): the threat model,
+  what stays unsandboxed, the known gaps, and flatnix compared with
+  Flatpak feature by feature.
 - [`security-tradeoffs.md`](security-tradeoffs.md): every security
   trade-off, with its default, who it affects and a recommended
   configuration. The index links to one page per section:
@@ -78,7 +84,8 @@ and a quick start are in the [README](../README.md).
 
 For contributors, and for readers who want to know how a feature works.
 
-- [`architecture.md`](architecture.md): the design of every component, the
+- [`architecture.md`](architecture.md): how it works in three steps
+  (evaluation, build, launch), the design of every component, the
   invariants and the parity table with Flatpak.
 - [`interfaces.md`](interfaces.md): names, command lines, file layouts and
   option types shared between the components.
@@ -110,6 +117,7 @@ Elsewhere in the repository:
 - [`tests/apps/README.md`](../tests/apps/README.md): the app matrix's
   files, self-test and unit tests.
 - [`TODO.md`](../TODO.md): open work.
-- [`CONTRIBUTING.md`](../CONTRIBUTING.md): development and checks.
+- [`CONTRIBUTING.md`](../CONTRIBUTING.md): development and checks, and
+  the code derived from Flatpak and its licence.
 - [`releasing.md`](releasing.md): release branches, tags, the changelog,
   what CI must pass, option deprecations and the reproducibility check.
