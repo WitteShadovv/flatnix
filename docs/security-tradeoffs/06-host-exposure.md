@@ -540,7 +540,11 @@ the fields of each entry.
     from the Flathub entry are withheld, and a grant that reaches the
     session's server (`host`, `host-root`, the runtime directory,
     `xdg-run/pulse`) is a build error;
-  - without the server's socket, no sound server at all;
+  - without the server's socket, no sound server at all; the socket is
+    checked as in [6.9](#69-sound-print-and-agent-sockets-only-checked-sockets-are-bound):
+    the user's own socket in the real
+    `$XDG_RUNTIME_DIR/flatnix-pulse-playback`, never a symlink in its
+    place or in place of that directory;
   - the server's systemd unit sees the system and the home directory
     read-only, has a private `/tmp`, and can use Unix sockets only.
 

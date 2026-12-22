@@ -380,26 +380,33 @@ pub fn add_pulseaudio_args(bw: &mut Bwrap, shares: u32, h: &HostDirs) {
 /// docs/configuration.md "Audio: playback only"; the NixOS module's
 /// modules/audio-playback.nix listens there).
 pub const PLAYBACK_ONLY_SOCKET: &str = "flatnix-pulse-playback/native";
+const PLAYBACK_ONLY_DIR: &str = "flatnix-pulse-playback";
 
 /// [+] `add_pulseaudio_args` for `options.audio = "playback-only"`: the
 /// playback-only server's socket in place of the session's, at the same
 /// place and with the same variables, whatever `PULSE_SERVER` or a client
 /// configuration names (never a remote server), and never `/dev/snd`.
 /// Without that socket the app gets no sound server at all: never the
-/// session's socket instead.
+/// session's socket instead. The socket is checked as the others
+/// (`open_host_socket`): the user's socket itself, in the real
+/// `$XDG_RUNTIME_DIR/flatnix-pulse-playback`, never a symlink in place of
+/// it or of its directory.
 pub fn add_playback_only_pulseaudio_args(bw: &mut Bwrap, h: &HostDirs) {
     let sock = format!("{}/{}", h.runtime_dir, PLAYBACK_ONLY_SOCKET);
     bw.unset_env("PULSE_SERVER");
-    if !bw.dry && !util::exists(&sock) {
+    let dir = util::realpath(h.runtime_dir).map(|rt| format!("{}/{}", rt.trim_end_matches('/'), PLAYBACK_ONLY_DIR));
+    let checked =
+        dir.and_then(|d| checked_socket("playback-only PulseAudio", &sock, Some(std::slice::from_ref(&d)), h.uid));
+    let Some(checked) = checked else {
         crate::warn(&format!(
             "audio = \"playback-only\": no playback-only sound server at {}; the app has no sound \
              (security.flatnix.audio.playbackOnlyServer.enable in the NixOS configuration)",
             sock
         ));
         return;
-    }
+    };
     bw.add_data("pulse-config", b"enable-shm=no\n", "/run/flatpak/pulse/config");
-    bw.add(&["--ro-bind", &sock, "/run/flatpak/pulse/native"]);
+    bind_host_socket(bw, checked, "/run/flatpak/pulse/native");
     bw.set_env("PULSE_SERVER", "unix:/run/flatpak/pulse/native");
     bw.set_env("PULSE_CLIENTCONFIG", "/run/flatpak/pulse/config");
     bw.add_runtime_dir_member("pulse");
@@ -1175,7 +1182,7 @@ mod tests {
             home: &home,
             config_home: &home,
             runtime_dir: &rt,
-            uid: 1000,
+            uid: unsafe { libc::getuid() },
         };
         let sock = format!("{}/{}", rt, PLAYBACK_ONLY_SOCKET);
         let run = |devices: u32, dry: bool| -> (Vec<String>, BTreeMap<String, String>) {
@@ -1194,20 +1201,14 @@ mod tests {
         let (args, env) = run(0, false);
         assert!(args.is_empty(), "{:?}", args);
         assert!(!env.contains_key("PULSE_SERVER") && !env.contains_key("PULSE_CLIENTCONFIG"));
-        std::fs::write(&sock, "").unwrap();
+        let _l = listen(&sock);
         for devices in [0, DEVICE_DRI, DEVICE_ALL] {
             let (args, env) = run(devices, false);
-            let mut want: Vec<String> = [
-                "--ro-bind-data",
-                "{fd:pulse-config}",
-                "/run/flatpak/pulse/config",
-                "--ro-bind",
-                &sock,
-                "/run/flatpak/pulse/native",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+            let mut want: Vec<String> = ["--ro-bind-data", "{fd:pulse-config}", "/run/flatpak/pulse/config"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            want.extend(fd_bind(&sock, "/run/flatpak/pulse/native"));
             if devices & DEVICE_ALL != 0 {
                 want.extend(mask.clone());
             }
@@ -1218,6 +1219,63 @@ mod tests {
                 Some("unix:/run/flatpak/pulse/native")
             );
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// [+] The playback-only socket is checked as the others
+    /// (docs/security-tradeoffs.md 6.9): a symlink in its place, or in place
+    /// of its directory, to another socket (such as the session's, by an
+    /// app granted the runtime directory) is refused, and so is a file that
+    /// is no socket; the app then gets no sound server.
+    #[test]
+    fn playback_only_refuses_a_link_in_place_of_its_socket() {
+        let d = std::env::temp_dir().join(format!("flatnix-playback-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("rt/pulse")).unwrap();
+        let d = d.canonicalize().unwrap().to_str().unwrap().to_string();
+        let rt = format!("{}/rt", d);
+        let h = HostDirs {
+            home: &d,
+            config_home: &d,
+            runtime_dir: &rt,
+            uid: unsafe { libc::getuid() },
+        };
+        let session = format!("{}/pulse/native", rt);
+        let _l = listen(&session);
+        let run = || {
+            let mut bw = Bwrap::new(false);
+            add_playback_only_pulseaudio_args(&mut bw, &h);
+            (bw.render_dry(), bw.env.clone())
+        };
+        let dir = format!("{}/flatnix-pulse-playback", rt);
+        // the directory is a link to the session's
+        std::os::unix::fs::symlink(format!("{}/pulse", rt), &dir).unwrap();
+        let (args, env) = run();
+        assert!(args.is_empty(), "linked directory: {:?}", args);
+        assert!(!env.contains_key("PULSE_SERVER"));
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        let sock = format!("{}/{}", rt, PLAYBACK_ONLY_SOCKET);
+        // the socket is a link to the session's
+        std::os::unix::fs::symlink(&session, &sock).unwrap();
+        let (args, env) = run();
+        assert!(args.is_empty(), "linked socket: {:?}", args);
+        assert!(!env.contains_key("PULSE_SERVER"));
+        std::fs::remove_file(&sock).unwrap();
+        // a regular file
+        std::fs::write(&sock, "").unwrap();
+        let (args, _) = run();
+        assert!(args.is_empty(), "regular file: {:?}", args);
+        std::fs::remove_file(&sock).unwrap();
+        // the real socket is bound
+        let _p = listen(&sock);
+        let (args, _) = run();
+        assert!(
+            args.windows(3)
+                .any(|w| w == fd_bind(&sock, "/run/flatpak/pulse/native").as_slice()),
+            "{:?}",
+            args
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 }
