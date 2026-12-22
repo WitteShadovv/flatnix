@@ -3667,8 +3667,16 @@ in
           apps.gnome-calculator.permissions = [ "--unshare=network" ];
         };
       };
+      # swayimg still installed, but excluded: its sandbox is gone
+      bare = mkSystem {
+        security.flatnix = {
+          enable = true;
+          exclude = [ "swayimg" ];
+        };
+      };
       m1 = enabled.config.system.build.flatnixPermissions;
       m2 = wider.config.system.build.flatnixPermissions;
+      m3 = bare.config.system.build.flatnixPermissions;
       tool = "${enabled.config.security.flatnix.package}/bin/flatnix-permissions-diff";
     in
     pkgs.runCommand "flatnix-permission-changes-test" { nativeBuildInputs = [ pkgs.jq ]; } ''
@@ -3686,6 +3694,14 @@ in
       (! ${tool} --exit-code ${m1} ${m2} >/dev/null)
       ${tool} --exit-code ${m2} ${m2}
       ${tool} --json ${m1} ${m2} | jq -e 'map(.status) | sort == ["narrowed", "widened"]'
+      # a sandbox that disappears while the package stays installed: the
+      # widest change, not a removal
+      jq -e '.unsandboxed | index("swayimg")' ${m3}
+      (! jq -e '.unsandboxed | index("swayimg")' ${m1})
+      ${tool} ${m1} ${m3} | tee bare.txt
+      grep -E '^  org\.flatnix\..*swayimg.*: SANDBOX REMOVED$' bare.txt
+      (! ${tool} --exit-code ${m1} ${m3} >/dev/null)
+      ${tool} --json ${m1} ${m3} | jq -e 'map(.status) == ["unsandboxed"]'
       touch $out
     '';
 

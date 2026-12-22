@@ -1136,6 +1136,39 @@ ESCAPE_BUS_NAMES = tuple(e["name"] for e in _ESCAPE_BUS_DATA["names"])
 TRAY_BUS_NAMES = {"org.kde.StatusNotifierWatcher": "talk"} | {
     f"org.kde.StatusNotifierItem-2-{n}": "own" for n in range(1, 5)
 }
+# The password stores of the session (security-tradeoffs.md 4.18): the
+# Secret Service API and KWallet. Neither tells one client's secrets from
+# another's: a client that may talk to them can read every secret in an
+# unlocked collection (KWallet asks per application name, which the client
+# states itself). Not an escape: the grant stays as under Flatpak, and the
+# report says what it gives (manifest `secretService`, a NOTE).
+# launcher/src/run/info.rs SECRET_SERVICE_NAMES keeps the same list for
+# `flatnix info --show-permissions` (a unit test compares them).
+SECRET_SERVICE_NAMES = (
+    "org.freedesktop.secrets",
+    "org.kde.kwalletd",
+    "org.kde.kwalletd5",
+    "org.kde.kwalletd6",
+)
+
+
+def secret_service_grants(session_bus):
+    """`name=policy` of the session bus grants (name -> policy) that reach
+    a password store: talk or own of a SECRET_SERVICE_NAMES name, or of a
+    wildcard `<prefix>.*` that covers one; sorted."""
+    out = []
+    for name, pol in sorted((session_bus or {}).items()):
+        if pol not in ("talk", "own"):
+            continue
+        if name.endswith(".*"):
+            hit = any(s.startswith(name[:-1]) for s in SECRET_SERVICE_NAMES)
+        else:
+            hit = name in SECRET_SERVICE_NAMES
+        if hit:
+            out.append(f"{name}={pol}")
+    return out
+
+
 ESCAPE_SOCKETS = ("session-bus", "system-bus")
 # container/VM engine sockets (root- or user-equivalent on the host) and the
 # user manager's private socket

@@ -528,6 +528,7 @@ GROUP_KEYS = (
     "identityConfirmOption",
     "narrowing",
     "hostGrants",
+    "secretService",
     "provenance",
     "sourceProvenance",
     "multiarch",
@@ -993,6 +994,37 @@ def broad_grant_notes(grants):
     return out
 
 
+def secret_service_notes(grants):
+    """The NOTEs of a group's grants of the session's password stores
+    (manifest `secretService`, `name=policy`; security-tradeoffs.md 4.18).
+    The Secret Service API and KWallet do not tell one client's secrets
+    from another's, so talking to them reads every secret in an unlocked
+    collection. Flatpak applies the same grant and it runs no code on the
+    host: a NOTE, not a CHECK."""
+    talk = [x for x in grants or [] if not x.endswith("=own")]
+    own = [x for x in grants or [] if x.endswith("=own")]
+    out = []
+    if talk:
+        out.append(
+            "NOTE: Secret Service access ({}): can read every password stored in your"
+            " unlocked keyrings, not only its own (as under Flatpak); if the app does not"
+            " need to store passwords, add {} to apps.<name>.permissions; see"
+            " docs/security-tradeoffs.md 4.18".format(
+                " ".join(talk),
+                " ".join(
+                    dict.fromkeys('"--no-talk-name={}"'.format(x.rsplit("=", 1)[0]) for x in talk)
+                ),
+            )
+        )
+    if own:
+        out.append(
+            "NOTE: provides the Secret Service ({}): while it runs, the passwords other"
+            " apps store go to it (as under Flatpak; a password manager does this on"
+            " purpose); see docs/security-tradeoffs.md 4.18".format(" ".join(own))
+        )
+    return out
+
+
 # why strictness = "narrowed" kept a broad grant (wrap.Plan.apply_narrowing)
 NARROWING_KEPT = {
     "acknowledged": "apps.<name>.acknowledgedBroadGrants lists it",
@@ -1438,6 +1470,7 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
             if host:
                 flags.append(host)
             flags += broad_grant_notes(g.get("broadGrants"))
+            flags += secret_service_notes(g.get("secretService"))
             flags += narrowing_notes(g.get("narrowing"))
             note = binary_broad_note(g, host_grants)
             if note:

@@ -42,6 +42,7 @@ from .context import (
     refused_filesystem_reason,
     runtime_dir_grants,
     runtime_override_dir_grants,
+    secret_service_grants,
     strict_context,
     unparse_filesystem_flags,
     verify_dbus_name,
@@ -3156,6 +3157,13 @@ class Plan:
             return cls._holds_socket(path[len("/run/") :].rstrip("/"), cls._IDENTITY_RUN_SOCKETS)
         return False
 
+    @staticmethod
+    def secret_service(g):
+        """The group's grants of the Secret Service and KWallet
+        (context.secret_service_grants), from the final context."""
+        ctx = getattr(g, "ctx", None)
+        return secret_service_grants(ctx.session_bus) if ctx is not None else []
+
     @classmethod
     def userns_identity_grants(cls, profile, wayland_security_context=None):
         """Grants of a profile through which the app connects directly to a
@@ -6057,6 +6065,9 @@ class Plan:
                 # host/host-root grants from any layer (report CHECK: not
                 # meaningfully sandboxed)
                 "hostGrants": list(g.host_grants),
+                # grants that reach the session's password stores
+                # (security-tradeoffs.md 4.18; report NOTE)
+                "secretService": [] if g.passthrough else self.secret_service(g),
                 # the multiarch seccomp filter and the layers that granted
                 # it (seccomp/README.md; the report says CHECK); null: off
                 "multiarch": {"from": list(g.multiarch_from)}

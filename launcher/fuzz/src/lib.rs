@@ -1348,8 +1348,10 @@ pub fn permdiff(data: &[u8]) {
     for (k, x) in &f {
         let y = &r[k];
         match x.kind {
-            pd::Kind::Added => assert_eq!(y.kind, pd::Kind::Removed, "{}", k),
-            pd::Kind::Removed => assert_eq!(y.kind, pd::Kind::Added, "{}", k),
+            // the other way, a removed app is unsandboxed when its package
+            // is in the other manifest's `unsandboxed` list
+            pd::Kind::Added => assert!(matches!(y.kind, pd::Kind::Removed | pd::Kind::Unsandboxed), "{}", k),
+            pd::Kind::Removed | pd::Kind::Unsandboxed => assert_eq!(y.kind, pd::Kind::Added, "{}", k),
             pd::Kind::Changed => {
                 assert_eq!(y.kind, pd::Kind::Changed, "{}", k);
                 assert_eq!(x.widened(), y.narrowed(), "{}: {:?} / {:?}", k, x.changes, y.changes);
