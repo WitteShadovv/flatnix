@@ -1511,11 +1511,15 @@ the `vm-electron` restart subtest and the app matrix's expected verdicts.
   detection follows the FHS runScript). Zoom exits before a window after two segfaults. ProtonUp-Qt
   now gets its Flathub ID but fails at launch with status 127: its
   `bin/protonup-qt` script cannot find `bin/.protonup-qt-wrapped`, which
-  looks like a fault in how flatnix wraps the package; not investigated
-  yet. All three are recorded with notes in `expected.json` and
-  [app-matrix-results.md](app-matrix-results.md#the-failures). PPSSPP and
-  OrcaSlicer do better than recorded; their entries are left to the
-  changes that fixed them.
+  looks like a fault in how flatnix wraps the package (fixed since: the
+  profile's `fhs.launcherInits` links the bubblewrap script to its
+  launcher's init in the sandbox). PPSSPP and OrcaSlicer do better than
+  recorded. A
+  [targeted run](https://github.com/WitteShadovv/flatnix/actions/runs/50942323744)
+  gives WARN to ONLYOFFICE, PPSSPP, ProtonUp-Qt and OrcaSlicer, and
+  `expected.json` records that now; Zoom is recorded with notes in
+  `expected.json` and
+  [app-matrix-results.md](app-matrix-results.md#the-failures).
 
 ### 6.18 Audio isolation
 
