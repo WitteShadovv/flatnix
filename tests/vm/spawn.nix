@@ -722,7 +722,7 @@ in
           # launch's GC would remove it)
           siid, _schild = hold("m-stale")
           sh("pkill -KILL -f 'm-stal[e]'")
-          machine.wait_until_succeeds("! pgrep -f 'm-stal[e]'", timeout=20)
+          machine.wait_until_succeeds(no_process("-f 'm-stal[e]'"), timeout=20)
           check(machine.execute(f"test -d {RUNTIME}/.flatpak/{siid}")[0] == 0, "the stale instance dir is gone")
           # a record rewritten to another app ID (the ref and info still the caller's)
           rec_path = f"{INSTANCES}/{iid}.json"
@@ -757,9 +757,9 @@ in
           soft(c["probe"]["npids"] <= 3, f"EXPOSE_PIDS payload sees {c['probe']['npids']} pids")
           c = one({"argv": [PROBE, "m-kill", "hold"], "flags": SANDBOX | NO_NETWORK, "kill_after": 4})
           soft(c["status"] is not None, f"no SpawnExited after SIGKILL: {c}")
-          machine.wait_until_succeeds("! pgrep -f 'm-kil[l]'", timeout=20)
+          machine.wait_until_succeeds(no_process("-f 'm-kil[l]'"), timeout=20)
           c = one({"argv": [PROBE, "m-watch", "hold"], "flags": SANDBOX | NO_NETWORK | WATCH_BUS, "timeout": 4})
-          machine.wait_until_succeeds("! pgrep -f 'm-watc[h]'", timeout=30)
+          machine.wait_until_succeeds(no_process("-f 'm-watc[h]'"), timeout=30)
 
       with subtest("a sub-sandbox record has spawn = none"):
           # the caller has sandbox; its sub-sandbox must not inherit it
@@ -774,7 +774,7 @@ in
           check(subs != [], "no sub-sandbox record found")
           for r in subs:
               check(r["spawn"] == "none", f"sub-sandbox record has spawn {r['spawn']}: {r}")
-          machine.wait_until_succeeds("! pgrep -f 'm-re[c]'", timeout=60)
+          machine.wait_until_succeeds(no_process("-f 'm-re[c]'"), timeout=60)
 
       with subtest("limits: maxInstances = 3"):
           # held until the 3 that run are READY and the 4th has exited, not
@@ -783,7 +783,7 @@ in
                        "gap": 2, "kill_when_ready": 3, "timeout": 40})
           sts = [c["status"] for c in rep["calls"]]
           soft(sts.count(125 << 8) == 1 and sts[-1] == 125 << 8, f"statuses {sts}")
-          machine.wait_until_succeeds("! pgrep -f 'm-limi[t]'", timeout=20)
+          machine.wait_until_succeeds(no_process("-f 'm-limi[t]'"), timeout=20)
           # back-to-back requests: each one counts the records of the earlier
           # ones (count and record under one lock), so exactly 3 run
           # (with more than 3 running, the extra ones never exit by
@@ -794,7 +794,7 @@ in
           sts = [c["status"] for c in rep["calls"]]
           ran = sum(1 for c in rep["calls"] if "READY" in (c.get("output") or ""))
           soft(sts.count(125 << 8) == 5 and ran == 3, f"burst of 8 with maxInstances 3: statuses {sts}, ran {ran}")
-          machine.wait_until_succeeds("! pgrep -f 'm-burs[t]'", timeout=20)
+          machine.wait_until_succeeds(no_process("-f 'm-burs[t]'"), timeout=20)
           # SIGKILLed launchers leave their records and instance dirs to the
           # GC of the next launch (as Flatpak's instance dirs), which skips
           # an instance whose .ref is under 3 s old: launch until it is gone
