@@ -1002,7 +1002,7 @@ the fields of each entry.
   the portal, and GTK 3 apps are the most likely to break. Narrowing each app by hand
   (4.2) takes a decision per app; the rules make one decision for all of
   them, which the user can undo per app. In the app matrix the rules
-  leave no app with `home` or the whole host once the typelibs are
+  leave no measured app with `home` or the whole host once the typelibs are
   followed ([confinement.md](../confinement.md)). The kept grants are
   rare: of the roughly 4,200 apps in the Flathub database, about 20 have
   `host-os` and about 10 the whole `xdg-config`, `xdg-data`,
