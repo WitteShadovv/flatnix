@@ -21,7 +21,6 @@ import copy
 import io
 import json
 import os
-import re
 import sys
 import tempfile
 import unittest
@@ -1779,31 +1778,6 @@ class ExpectedTest(unittest.TestCase):
             link = e.get("link") or ""
             if link and not link.startswith("https://"):
                 self.assertTrue(os.path.exists(os.path.join(repo, link.split("#")[0])), link)
-
-    def test_results_doc_names_what_changed(self):
-        """docs/app-matrix-results.md says which verdicts in expected.json a
-        later run changed and which apps still FAIL there; both lists match
-        the file (by app ID in backticks)."""
-        doc = common.load_json(os.path.join(HERE, "expected.json"))["apps"]
-        with open(os.path.join(HERE, "..", "..", "docs", "app-matrix-results.md")) as f:
-            md = f.read()
-        rows = re.findall(
-            r"^\| \d+ \| .*?<br>`([^`]+)` \| [^|]* \| \*\*([A-Z]+)[^*]*\*\* \|", md, re.M
-        )
-        self.assertGreater(len(rows), 50)
-        run = {a: v.lower() for a, v in rows}
-        changed = {a for a, v in run.items() if doc[a]["verdict"] != v}
-
-        def ids(start: str, end: str) -> set:
-            i = md.index(start)
-            return set(re.findall(r"`([a-z][\w-]*(?:\.[\w-]+){2,})`", md[i : md.index(end, i)]))
-
-        confirmed = ids("recorded in `tests/apps/expected.json`:", "Still FAIL")
-        self.assertEqual(confirmed, changed)
-        still = ids("Still FAIL in `expected.json`", "Earlier full runs")
-        self.assertTrue(still)
-        for app_id in still:
-            self.assertEqual(doc[app_id]["verdict"], "fail", app_id)
 
 
 # ------------------------------------------------------ the host command

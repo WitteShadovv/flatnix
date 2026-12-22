@@ -142,6 +142,10 @@ hygiene:
     python3 -I scripts/check-md-links.py || rc=1
     python3 -I scripts/changelog.py check || rc=1
     python3 -I scripts/version.py check || rc=1
+    # docs/app-matrix-results.md names every verdict tests/apps/expected.json
+    # changed since the run it records (scripts/check-matrix-results.py)
+    python3 -I scripts/check-matrix-results.py --self-test || rc=1
+    python3 -I scripts/check-matrix-results.py || rc=1
     # every file under the core's directories is listed in
     # docs/security-core.md as core or outside it, and the sizes the page
     # gives are roughly the measured ones (scripts/security-core.py)
