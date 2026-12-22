@@ -190,14 +190,14 @@ whether the sandbox causes a problem ([Debugging commands](troubleshooting.md#de
 
 ## How much slower do apps start?
 
-With a warm cache, well under a tenth of a second from `flatnix-run` to
-the app's `exec`, against about a millisecond for a plain exec. Most of it
-is bwrap setting up one mount per store path. The first launch after boot
-takes up to under a second ([`architecture.md`](architecture.md) §8,
-item 5).
+With a warm cache, about 50 to 75 ms more than running the program
+directly; with empty caches, about 0.3 s more; the first launch after a
+reboot can take up to about a second. Most of it is bwrap setting up one
+mount per store path. Evaluating a system with flatnix costs roughly 10 %
+more CPU time and memory than without it.
 `FLATNIX_DEBUG=1` prints millisecond timestamps if you want to measure
-your own apps. [`performance.md`](performance.md) has reproducible numbers
-for evaluation, builds, closure size, launch time and memory.
+your own apps. [`performance.md`](performance.md) has the numbers, how
+they were measured, and how to rerun them.
 
 ## Can I keep `services.flatpak` next to it?
 

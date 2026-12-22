@@ -5,7 +5,8 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Binary cache: flatnix.cachix.org](https://img.shields.io/badge/cachix-flatnix-blue.svg)](https://flatnix.cachix.org)
 
-Flatpak-equivalent sandboxing for the GUI apps you install with Nix.
+Flatpak's bubblewrap sandbox, with Flathub's permissions, for the GUI apps
+you install with Nix.
 
 Apps from nixpkgs run with your full user rights: any of them can read
 `~/.ssh`, talk to any service on your session bus and use the network.
@@ -20,9 +21,13 @@ security.flatnix.enable = true;
 Every graphical app in `environment.systemPackages`,
 `users.users.<name>.packages` and Home Manager's `home.packages` then starts
 sandboxed, except terminals, editors, file managers and the other
-[built-in excludes](docs/security-tradeoffs/05-what-stays-unsandboxed.md#54-built-in-excludes-and-defaultpolicy).
-An app Flathub does not know gets the strict profile: a window and the GPU,
-no network, no host files. Portals and `flatpak ps` see each app as a
+[built-in excludes](docs/security-tradeoffs/05-what-stays-unsandboxed.md#54-built-in-excludes-and-defaultpolicy),
+desktop components such as bars and shells, and apps installed or started
+outside those lists
+([what stays unsandboxed](docs/flatpak-comparison.md#what-stays-unsandboxed)).
+The permissions were written for Flathub's build of each app; the nixpkgs
+build runs with them. An app Flathub does not know gets the strict
+profile: a window and the GPU, no network, no host files. Portals and `flatpak ps` see each app as a
 Flatpak, nothing is rebuilt, and the build writes a report of what it did
 with each package
 ([what the report looks like](docs/troubleshooting.md#what-the-report-looks-like)).
