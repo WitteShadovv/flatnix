@@ -163,6 +163,30 @@ fn a_name_of_two_apps_is_refused_with_both_ids() {
 }
 
 #[test]
+fn an_app_id_is_never_taken_by_a_program_of_that_name() {
+    let d = tmp("idfirst");
+    // the other app ships a program named like the first app's ID
+    let cfg = setup(&d.0, |v| {
+        v["command"]["binaries"] =
+            serde_json::json!({ APP: "/nix/store/00000000000000000000000000000000-other/bin/x" });
+    });
+    let o = run(&d.0, Some(&cfg), &["info", APP]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stdout(&o).contains(APP) && !stdout(&o).contains(OTHER),
+        "{}",
+        stdout(&o)
+    );
+    // a resolved name says which app it is
+    let o = run(&d.0, Some(&cfg), &["info", "other-app"]);
+    assert!(
+        stderr(&o).contains(&format!("other-app is {}", OTHER)),
+        "{}",
+        stderr(&o)
+    );
+}
+
+#[test]
 fn cves_takes_names_too() {
     let d = tmp("cves");
     let cfg = setup(&d.0, |_| {});
@@ -193,6 +217,16 @@ fn subcommand_help_and_bare_flatnix() {
             assert_eq!(o.status.code(), Some(0), "{} {}: {}", sub, h, stderr(&o));
             assert!(stdout(&o).starts_with("usage:"), "{} {}: {}", sub, h, stdout(&o));
         }
+    }
+    // --help as an option's value, and after an unknown command, is no
+    // request for the help
+    for args in [
+        &["info", "--file-access", "-h", APP][..],
+        &["list", "--columns", "--help"][..],
+        &["bogus", "--help"][..],
+    ] {
+        let o = run(&d.0, Some(&cfg), args);
+        assert!(!stdout(&o).starts_with("usage:"), "{:?}: {}", args, stdout(&o));
     }
     // after `--`, --help is an argument of the program `run` starts
     let o = run(&d.0, Some(&cfg), &["run", "nixpkgs#hello", "--", "--help"]);

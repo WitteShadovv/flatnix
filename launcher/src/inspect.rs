@@ -516,25 +516,26 @@ fn edit_distance(a: &str, b: &str) -> usize {
 }
 
 /// The installed app ID closest to the unknown `name`: one whose ID, last
-/// ID part or name equals it loosely (`loose`), contains it or is contained
-/// in it (at least three characters), or is a few edits away; None when
-/// nothing is close.
+/// ID part or name equals it loosely (`loose`); else whose last ID part or
+/// name contains it or is contained in it, the shorter at least half the
+/// longer and three characters; else one a few edits away. None when
+/// nothing is close, or when two apps are equally close.
 pub fn suggest(name: &str, apps: &[(String, Vec<String>)]) -> Option<String> {
     let q = loose(name);
     if q.is_empty() {
         return None;
     }
-    let mut best: Option<(usize, &str)> = None;
+    let mut best: Option<(usize, Vec<&str>)> = None;
     for (id, names) in apps {
         let last = id.rsplit('.').next().unwrap_or(id);
-        for key in std::iter::once(id.as_str())
-            .chain(std::iter::once(last))
-            .chain(names.iter().map(String::as_str))
-        {
+        let mut keys: Vec<(&str, bool)> = vec![(id.as_str(), false), (last, true)];
+        keys.extend(names.iter().map(|n| (n.as_str(), true)));
+        for (key, short) in keys {
             let k = loose(key);
+            let (lo, hi) = if k.len() < q.len() { (&k, &q) } else { (&q, &k) };
             let score = if k == q {
                 0
-            } else if q.len() >= 3 && k.len() >= 3 && (k.contains(&q) || q.contains(&k)) {
+            } else if short && lo.len() >= 3 && lo.len() * 2 >= hi.len() && hi.contains(lo.as_str()) {
                 1
             } else {
                 let d = edit_distance(&q, &k);
@@ -543,12 +544,52 @@ pub fn suggest(name: &str, apps: &[(String, Vec<String>)]) -> Option<String> {
                 }
                 1 + d
             };
-            if best.map_or(true, |(s, _)| score < s) {
-                best = Some((score, id));
+            match &mut best {
+                Some((s, ids)) if score == *s => {
+                    if !ids.contains(&id.as_str()) {
+                        ids.push(id);
+                    }
+                }
+                Some((s, _)) if score > *s => {}
+                _ => best = Some((score, vec![id])),
             }
         }
     }
-    best.map(|(_, id)| id.to_string())
+    match best {
+        Some((_, ids)) if ids.len() == 1 => Some(ids[0].to_string()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod suggest_tests {
+    use super::*;
+
+    fn apps() -> Vec<(String, Vec<String>)> {
+        vec![
+            ("org.gnome.TextEditor".into(), vec!["gnome-text-editor".into()]),
+            ("org.gnome.Calculator".into(), vec!["gnome-calculator".into()]),
+            ("org.mozilla.firefox".into(), vec!["firefox".into()]),
+        ]
+    }
+
+    #[test]
+    fn close_names_get_their_app() {
+        let s = |n: &str| suggest(n, &apps());
+        assert_eq!(s("gnome-texteditor").as_deref(), Some("org.gnome.TextEditor"));
+        assert_eq!(s("TextEditor").as_deref(), Some("org.gnome.TextEditor"));
+        assert_eq!(s("org.gnome.TextEdit").as_deref(), Some("org.gnome.TextEditor"));
+        assert_eq!(s("firefx").as_deref(), Some("org.mozilla.firefox"));
+        assert_eq!(s("Firefox-bin").as_deref(), Some("org.mozilla.firefox"));
+    }
+
+    #[test]
+    fn generic_input_gets_no_guess() {
+        let s = |n: &str| suggest(n, &apps());
+        for n in ["org", "com", "gnome", "zzzzqqq", "fi", "-"] {
+            assert_eq!(s(n), None, "{}", n);
+        }
+    }
 }
 
 /// What `info` prints for the request `r` and the checked profile at

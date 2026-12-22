@@ -98,8 +98,18 @@ pub fn allow(real_rt: &str, kind: Kind, app_id: &str, now: u64) -> bool {
         }
     };
     let name = format!("{}.{}", kind.stamp(), app_id);
-    let flags = libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // no symlink, and never a FIFO or device that would block the read
+    let flags = libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+    let regular = |fd: &std::os::fd::OwnedFd| {
+        // SAFETY: valid fd and buffer.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        let r = unsafe { libc::fstat(fd.as_raw_fd(), &mut st) };
+        r == 0 && st.st_mode & libc::S_IFMT == libc::S_IFREG
+    };
     if let Ok(fd) = util::openat_fd(d.as_raw_fd(), &name, libc::O_RDONLY | flags, 0) {
+        if !regular(&fd) {
+            return false;
+        }
         let mut buf = [0u8; 32];
         // SAFETY: valid fd and buffer.
         let n = unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
@@ -117,7 +127,7 @@ pub fn allow(real_rt: &str, kind: Kind, app_id: &str, now: u64) -> bool {
         libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | flags,
         0o600,
     ) {
-        Ok(fd) => util::write_all(fd.as_raw_fd(), now.to_string().as_bytes()).is_ok(),
+        Ok(fd) => regular(&fd) && util::write_all(fd.as_raw_fd(), now.to_string().as_bytes()).is_ok(),
         Err(e) => {
             crate::debug(&format!("notice: {}/{}: {}", STAMP_DIR.join("/"), name, e));
             false
@@ -326,5 +336,10 @@ mod tests {
         std::os::unix::fs::symlink(&target, format!("{}/first-start.{}", d, APP)).unwrap();
         assert!(!allow(&r.0, Kind::FirstStart, APP, 1));
         assert!(std::fs::metadata(&target).is_err());
+        // a FIFO planted as the record neither blocks nor counts
+        let fifo = util::cstr(&format!("{}/failed-start.{}", d, APP)).unwrap();
+        // SAFETY: valid C string.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert!(!allow(&r.0, Kind::FailedStart, APP, 1));
     }
 }
