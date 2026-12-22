@@ -15,6 +15,3 @@
   `/var/tmp`) and removes it afterwards. The driver would use
   `XDG_RUNTIME_DIR`, on a desktop a tmpfs of a few GiB, where the guest
   got I/O errors once its disk grew past that.
-- App matrix: flatnix-run's notice of an app's first start is no longer
-  a `stderr` warning of the app. Every app of a run starts with an empty
-  `~/.var/app/<id>`, so the notice would have made every app WARN.

@@ -257,21 +257,6 @@ class SignatureTest(unittest.TestCase):
         w = {x["signature"]: x for x in diag.scan_log(self.APP_ERROR + self.HINT, self.sigs())}
         self.assertEqual(set(w), {"python-traceback"})
 
-    def test_first_start_notice_is_not_the_apps_output(self):
-        # every app of a matrix run starts with an empty ~/.var/app/<id>:
-        # the launcher's notice about it is no warning about the app
-        line = (
-            "flatnix-run[org.example.App]: warning: first start of org.example.App in the "
-            "sandbox: its settings and data live in ~/.var/app/org.example.App and start "
-            "empty; `flatnix-migrate org.example.App` copies your existing settings there "
-            "(docs/migrating.md)"
-        )
-        self.assertEqual(diag.scan_log(f"{line}\nhello\n", self.sigs()), [])
-        self.assertEqual(diag.stderr_reason(f"boom\n{line}\n"), "boom")
-        other = "flatnix-run[org.example.App]: warning: the D-Bus proxy exited"
-        w = {x["signature"] for x in diag.scan_log(f"{line}\n{other}\n", self.sigs())}
-        self.assertEqual(w, {"flatnix-run"})
-
     def test_launcher_lines_with_the_app_id_match_the_launcher_signature(self):
         line = "flatnix-run[org.example.App]: cannot set up the sandbox: no such profile"
         w = {x["signature"]: x for x in diag.scan_log(f"{line}\n{self.HINT}", self.sigs())}
@@ -327,6 +312,36 @@ class SignatureTest(unittest.TestCase):
             src = f.read()
         self.assertIn('"the app {} {:.1} s after the start"', src)
         self.assertIn('"launcher log of this start: {}"', src)
+
+    # notice::first_start_line, as flatnix-run's warn() prints it
+    FIRST_START = (
+        "flatnix-run[org.example.App]: warning: first start of org.example.App in the "
+        "sandbox: its settings and data live in ~/.var/app/org.example.App and start "
+        "empty; `flatnix-migrate org.example.App` copies your existing settings there "
+        "(docs/migrating.md)\n"
+    )
+
+    def test_first_start_notice_is_not_a_warning(self):
+        # every matrix start is a first start (a fresh home): the notice is
+        # flatnix's own, not the app's, and must not make a PASS a WARN
+        self.assertEqual(diag.scan_log(self.FIRST_START, self.sigs()), [])
+
+    def test_first_start_notice_keeps_other_launcher_lines(self):
+        line = "flatnix-run[org.example.App]: cannot set up the sandbox: no such profile"
+        w = diag.scan_log(self.FIRST_START + line + "\n", self.sigs())
+        self.assertEqual([(x["signature"], x["sample"]) for x in w], [("flatnix-run", line)])
+
+    def test_first_start_notice_is_not_a_fail_reason(self):
+        r = diag.stderr_reason(self.APP_ERROR + self.FIRST_START)
+        self.assertTrue(r.endswith("ModuleNotFoundError: No module named 'gi'"), r)
+        self.assertNotIn("first start", r)
+
+    def test_first_start_notice_follows_the_launcher(self):
+        # diag._FAILED_START matches the wording of notice::first_start_line
+        path = os.path.join(HERE, "..", "..", "launcher", "src", "run", "notice.rs")
+        with open(path, encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn('"first start of {} in the sandbox: ', src)
 
     def test_stderr_reason_of_only_the_hint_or_nothing(self):
         self.assertEqual(diag.stderr_reason(""), "")

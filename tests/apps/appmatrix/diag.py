@@ -28,13 +28,14 @@ def load_signatures(doc: dict[str, Any]) -> list[dict[str, Any]]:
 # launcher/src/run/advice.rs): its guess at the cause, which quotes app
 # messages such as "cannot open display", and the path of its log. They
 # are not the app's output: matched as such, the guess became the FAIL
-# reason and hid the app's own error. Nor is its first-start notice
-# (launcher/src/run/notice.rs first_start_line), which every app of a
-# matrix run gets: each starts with an empty ~/.var/app/<id>.
+# reason and hid the app's own error. The first-start notice
+# (first_start_line in launcher/src/run/notice.rs) is flatnix's too: every
+# matrix start is a first start, so matched as a launcher warning it made
+# every PASS a WARN.
 _FAILED_START = re.compile(
     r"^flatnix-run(\[[^\]\s]*\])?: "
     r"(the app .* s after the start\b|launcher log of this start: "
-    r"|warning: first start of \S+ in the sandbox: )"
+    r"|(warning: )?first start of \S+ in the sandbox: )"
 )
 # the most of the stderr tail a FAIL reason quotes: the report cuts the
 # joined reasons at 300 characters, and the last line is the one to keep
