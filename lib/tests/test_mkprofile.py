@@ -657,6 +657,144 @@ class DbLayer(unittest.TestCase):
             self.assertTrue(d["reason"].startswith("host-escape grant"), d)
             self.assertIn("compositor IPC socket", d["reason"], d)
 
+    def test_escape_grants_file_managers_and_terminals(self):
+        # file managers whose D-Bus API runs programs or copies files
+        # anywhere in the home directory, and terminals whose D-Bus API
+        # runs commands: a talk or own grant of the name, of a name below
+        # it, or a wildcard over it is dropped like a shell's
+        names = (
+            "org.gnome.Nautilus",
+            "org.Nemo",
+            "org.xfce.Thunar",
+            "org.xfce.FileManager",
+            "org.gnome.Terminal",
+            "org.kde.konsole",
+            "org.kde.yakuake",
+            "org.gnome.Ptyxis",
+            "org.gnome.Console",
+            "org.xfce.Terminal5",
+        )
+        for n in names:
+            self.assertIn(n, C.ESCAPE_BUS_NAMES, n)
+            for grant in (n, n + ".*", n + ".Devel"):
+                for pol in ("talk", "own"):
+                    ctx = C.Context()
+                    ctx.session_bus[grant] = pol
+                    dropped = []
+                    C.strip_escape_grants(ctx, dropped)
+                    self.assertEqual(ctx.session_bus, {}, (grant, pol))
+                    self.assertEqual([d["value"] for d in dropped], [f"{grant}={pol}"])
+        # KDBusService::Multiple instance names (<name>-<pid>): Konsole's
+        # default
+        for grant in ("org.kde.konsole-1234", "org.kde.konsole-1234.*", "org.kde.yakuake-7"):
+            ctx = C.Context()
+            ctx.session_bus[grant] = "talk"
+            C.strip_escape_grants(ctx, [])
+            self.assertEqual(ctx.session_bus, {}, grant)
+        # the shared FileManager1 name is narrowed by the launcher, not
+        # dropped; IBus's session-bus name only marks the daemon's lifetime
+        # (its API is on its own bus); names that merely share a prefix stay
+        for keep in (
+            "org.freedesktop.FileManager1",
+            "org.freedesktop.IBus",
+            "org.kde.konsolex",
+            "org.kde.konsole-x",
+            "org.kde.konsole-",
+            "org.gnome.NautilusPreviewer",
+            "org.xfce.Terminal",
+        ):
+            ctx = C.Context()
+            ctx.session_bus[keep] = "talk"
+            C.strip_escape_grants(ctx, [])
+            self.assertEqual(ctx.session_bus, {keep: "talk"}, keep)
+
+    def test_escape_grants_raw_sockets(self):
+        # a filesystem grant of the session bus's, the compositor's or the
+        # accessibility bus's socket reaches it without the proxy or the
+        # Wayland security context: the same as --socket=session-bus,
+        # dropped in every mode (connect() works on a read-only bind)
+        for fs in (
+            "xdg-run/bus",
+            "/run/user/1000/bus",
+            "/var/run/user/1000/bus",
+            "/run/user/1000//bus",
+            "xdg-run/wayland-0",
+            "xdg-run/wayland-1",
+            "xdg-run/wayland-0.lock",
+            "/run/user/1000/wayland-0",
+            "xdg-run/at-spi",
+            "xdg-run/at-spi/bus_0",
+            "/run/user/1000/at-spi/bus",
+        ):
+            for mode in (C.MODE_RO, C.MODE_RW, C.MODE_CREATE):
+                r = C.escape_filesystem_reason(fs, mode)
+                self.assertIsNotNone(r, (fs, mode))
+                self.assertIn("socket", r, fs)
+            self.assertIsNone(C.escape_filesystem_reason(fs, C.MODE_NONE), fs)
+        for fs in (
+            "xdg-run/pipewire-0",
+            "xdg-run/busy",
+            "xdg-run/bus-x",
+            "xdg-run/waylandx",
+            "xdg-run/at-spi2",
+            "xdg-run/gvfs",
+            "xdg-run/doc",
+            "xdg-config/wayland-0",
+            "~/bus",
+        ):
+            self.assertIsNone(C.escape_filesystem_reason(fs, C.MODE_RW), fs)
+        dropped = []
+        entry = {
+            "context": {"filesystems": ["xdg-run/at-spi", "xdg-run/bus:ro", "xdg-run/pipewire-0"]}
+        }
+        ctx = C.flathub_base_context(entry, dropped)
+        self.assertEqual(
+            ctx.profile_permissions()["context"]["filesystems"], ["xdg-run/pipewire-0"]
+        )
+        self.assertEqual(sorted(d["value"] for d in dropped), ["xdg-run/at-spi", "xdg-run/bus:ro"])
+        for d in dropped:
+            self.assertTrue(d["reason"].startswith("host-escape grant"), d)
+
+    def test_own_grants_of_portal_and_a11y_names_refused(self):
+        # an app that owns a portal's, a portal backend's or the
+        # accessibility bus launcher's name answers in its place: the
+        # launcher asks org.freedesktop.portal.Documents for the mount it
+        # binds and org.a11y.Bus for the bus it proxies
+        for grant in (
+            "org.freedesktop.portal.Documents",
+            "org.freedesktop.portal.Desktop",
+            "org.freedesktop.portal.*",
+            "org.freedesktop.portal.Foo.Bar",
+            "org.freedesktop.impl.portal.desktop.gtk",
+            "org.freedesktop.impl.portal.*",
+            "org.freedesktop.impl.*",
+            "org.freedesktop.*",
+            "org.a11y.Bus",
+            "org.a11y.*",
+        ):
+            self.assertIsNotNone(C.refused_own_name_reason(grant), grant)
+            with self.assertRaises(C.ContextError, msg=grant):
+                C.parse_finish_args([f"--own-name={grant}"])
+            # talk is not refused (the proxy and the portal options decide)
+            C.parse_finish_args([f"--talk-name={grant}"])
+            # dropped from the Flathub layer
+            dropped = []
+            ctx = C.flathub_base_context({"context": {}}, dropped)
+            ctx.session_bus[grant] = "own"
+            C.strip_escape_grants(ctx, dropped)
+            self.assertNotIn(grant, ctx.session_bus)
+            self.assertEqual([d["value"] for d in dropped], [f"{grant}=own"])
+        for grant in (
+            "org.freedesktop.portalx",
+            "org.freedesktop.FileManager1",
+            "org.a11y.BusX",
+            "org.a11y.atspi.Registry",
+            "org.mpris.MediaPlayer2.x",
+            "org.example.App.*",
+        ):
+            self.assertIsNone(C.refused_own_name_reason(grant), grant)
+            C.parse_finish_args([f"--own-name={grant}"])
+
     # Host locations whose contents a host program runs or loads without the
     # user running anything from them (an independent list: the test of the
     # filter over the whole database). `xdg-config/` and `xdg-data/` also

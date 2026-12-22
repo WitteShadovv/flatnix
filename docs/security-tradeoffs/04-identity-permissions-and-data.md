@@ -201,7 +201,20 @@ the fields of each entry.
   - talking to `org.freedesktop.Flatpak` (`flatpak-spawn --host`) or
     `org.freedesktop.systemd1`;
   - desktop-shell and compositor services;
-  - the unfiltered `session-bus` and `system-bus` sockets;
+  - file managers whose D-Bus API runs programs or copies and moves any
+    file the user can write: Nautilus (`org.gnome.Nautilus`, its
+    `FileOperations2`), Nemo (`org.Nemo`), Thunar (`org.xfce.Thunar`,
+    `org.xfce.FileManager` with `Execute` and `Launch`);
+  - terminals whose D-Bus API runs commands: GNOME Terminal, Konsole,
+    Yakuake, Ptyxis, GNOME Console, xfce4-terminal, Guake and Tilix.
+    A name also covers its KDBusService instance names `<name>-<pid>`,
+    which is how Konsole registers by default;
+  - the unfiltered `session-bus` and `system-bus` sockets, and filesystem
+    grants that reach the same sockets or the compositor's and the
+    accessibility bus's directly, in any mode: `xdg-run/bus`,
+    `xdg-run/wayland-*` and `xdg-run/at-spi`, also spelled
+    `/run/user/<uid>/...`. They bypass the D-Bus proxy and the Wayland
+    security context;
   - container and VM engine sockets;
   - compositor IPC sockets in any mode, read-only included, because
     `connect()` works on a read-only bind: Hyprland's
@@ -226,6 +239,11 @@ the fields of each entry.
   in its sandbox, as under Flatpak. The proxy matches a wildcard only at a
   dot, so `org.kde.StatusNotifierItem-*` cannot be granted and the names
   are listed one by one.
+
+  `org.freedesktop.IBus` is not on the list: ibus-daemon owns it on the
+  session bus only so that others can follow its lifetime, and serves
+  its API, `RegisterComponent` included, on its own bus
+  (`bus/server.c`).
 
   This is a denylist of known mechanisms, so it cannot be complete. Grants
   of the other names those desktop processes own on the same connection
@@ -256,7 +274,15 @@ the fields of each entry.
   This comes on top of the older Flatpak, container-socket and autostart,
   systemd and shell cases. Compositor IPC sockets: 2 apps grant Hyprland's
   (`xdg-run/hypr`, one read-only), none sway's, niri's or i3's. The loss
-  matters only on Hyprland.
+  matters only on Hyprland. The file-manager and terminal names, added
+  later, remove a grant of 3 apps: 2 audio players' `org.xfce.FileManager`
+  and a video player's `org.gnome.Nautilus` (they lose "show in folder"
+  through Thunar's or Nautilus's own interface; the standard
+  `org.freedesktop.FileManager1`, which all three also have, stays, 4.9).
+  No Flathub app grants a terminal's name directly; KDE apps'
+  `org.kde.*` wildcards covered them already. The raw-socket filesystems
+  remove a grant of 1 app (a D-Bus debugger's `xdg-run/at-spi`); none
+  grants `xdg-run/bus` or a Wayland socket.
   [architecture.md §5.3](../architecture.md#53-permission-merge-mkprofile)
   has both lists, with examples of affected apps. The report of your
   configuration lists the apps it affects.
@@ -272,6 +298,8 @@ the fields of each entry.
   Unit tests in `lib/tests/test_mkprofile.py` (`test_escape_grants`,
   `test_escape_grants_parent_directories`,
   `test_escape_grants_compositor_ipc`, `test_compositor_ipc_regrant`,
+  `test_escape_grants_file_managers_and_terminals`,
+  `test_escape_grants_raw_sockets`,
   `test_escape_grants_whole_database`,
   `test_escape_grants_keep_tray_names`,
   `test_flathub_escape_grants_cover_desktop_shells`). Check:
@@ -603,7 +631,12 @@ the fields of each entry.
   `org.gnome.Mutter.IdleMonitor`, `org.freedesktop.ScreenSaver` and
   `com.canonical.Unity` on Plasma, `org.freedesktop.Notifications` on
   Plasma and Cinnamon, `org.cinnamon.ScreenSaver` and
-  `org.kde.kglobalaccel`. It applies whoever wrote the grant. The app's
+  `org.kde.kglobalaccel`. It also covers the file managers Nautilus,
+  Nemo and Thunar, which serve `org.freedesktop.FileManager1` on the
+  connection of their own name (4.3): a grant of `FileManager1` reaches
+  only `/org/freedesktop/FileManager1` (`ShowItems`, `ShowFolders`,
+  `ShowItemProperties` and the standard interfaces), whichever program
+  owns it. It applies whoever wrote the grant. The app's
   implicit `--own=<appId>.*` cannot be narrowed, so an app ID that covers
   one of these names, or lies below one of the shells' own names, is
   refused at launch. This is stricter than Flatpak, which passes the
@@ -629,7 +662,12 @@ the fields of each entry.
   that is narrowed, mostly `org.freedesktop.Notifications` (392) and
   `org.freedesktop.ScreenSaver` (115), then
   `org.gnome.Mutter.IdleMonitor` (30), `com.canonical.Unity` (17) and
-  `org.cinnamon.ScreenSaver` (8). None has a wildcard above one of these
+  `org.cinnamon.ScreenSaver` (8). Since `org.freedesktop.FileManager1`
+  joined the table, about 95 apps have a narrowed grant of it (about 60
+  of them had no narrowed grant before), most of them browsers and chat
+  clients with "show in folder"; one file manager
+  that owns `FileManager1` keeps only `see` of it and can no longer serve
+  it to other programs. None has a wildcard above one of these
   names, and no Flathub app ID is refused. One app's `org.Cinnamon` grant
   is removed by 4.3. Notifications, idle inhibition, idle time, global
   shortcuts and the other services keep working, because their clients

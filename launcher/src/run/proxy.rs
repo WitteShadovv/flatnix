@@ -146,6 +146,31 @@ impl ProxyArgs {
                 w.options("options.dynamicLauncher", "options.spawn = \"sandbox\" or \"all\"")
             )));
         }
+        // [+] no layer may own a portal's, a portal backend's or the
+        // accessibility bus launcher's name (profile::REFUSED_OWN_NAMES):
+        // the owner would answer the launcher's document-portal and
+        // accessibility-bus queries in their place
+        let implicit = format!("{}.*", app_id);
+        let owned = ctx
+            .session_bus
+            .iter()
+            .filter(|(_, p)| **p == Policy::Own)
+            .map(|(n, _)| n.as_str());
+        for name in std::iter::once(implicit.as_str()).chain(owned) {
+            if let Some(n) = crate::profile::refused_own_name(name) {
+                return Err(Error::setup(format!(
+                    "session bus: the app may not own {} (it covers {}, which only the host's portals and \
+                     accessibility bus may own){}",
+                    name,
+                    n,
+                    if name == implicit {
+                        "; choose another apps.<name>.appId"
+                    } else {
+                        ""
+                    }
+                )));
+            }
+        }
         // the implicit grants are not narrowed, so an app ID whose
         // --own=<appId>.* covers a name of a shared connection is refused
         if let Some(n) = covered_shared_connection_name(&format!("{}.*", app_id)) {
@@ -557,6 +582,27 @@ pub const SHARED_CONNECTIONS: &[SharedConnection] = &[
             ("org.kde.kappmenuview", &[]),
             ("org.freedesktop.impl.portal.desktop.plasmanotify", &[]),
         ],
+    },
+    // File managers that serve org.freedesktop.FileManager1 on their
+    // application's connection, next to an API that copies, moves or runs
+    // any file (lib/data/escape-bus-names.json): a grant of FileManager1
+    // keeps only its own object, /org/freedesktop/FileManager1 (ShowItems,
+    // ShowFolders, ShowItemProperties and the standard interfaces; Nemo
+    // and Caja put an object manager there as well).
+    SharedConnection {
+        process: "nautilus main as of 2026-12 (src/nautilus-freedesktop-dbus.c, src/nautilus-dbus-manager.c)",
+        shell_names: &["org.gnome.Nautilus"],
+        services: &[("org.freedesktop.FileManager1", &["/org/freedesktop/FileManager1"])],
+    },
+    SharedConnection {
+        process: "nemo master as of 2026-12 (src/nemo-freedesktop-dbus.c, libnemo-private/nemo-dbus-manager.c)",
+        shell_names: &["org.Nemo"],
+        services: &[("org.freedesktop.FileManager1", &["/org/freedesktop/FileManager1"])],
+    },
+    SharedConnection {
+        process: "thunar master as of 2026-12 (thunar/thunar-application.c, thunar/thunar-dbus-service.c)",
+        shell_names: &["org.xfce.Thunar", "org.xfce.FileManager"],
+        services: &[("org.freedesktop.FileManager1", &["/org/freedesktop/FileManager1"])],
     },
     SharedConnection {
         process:
@@ -1994,12 +2040,14 @@ mod tests {
 
     #[test]
     fn portal_grants_lowered_without_the_option() {
+        // (an `own` grant of a portal name is refused outright:
+        // own_grants_of_portal_and_a11y_names_are_refused)
         for (grant, pol) in [
             ("org.freedesktop.portal.Desktop", Policy::Talk),
-            ("org.freedesktop.portal.Desktop", Policy::Own),
             ("org.freedesktop.portal.*", Policy::Talk),
-            ("org.freedesktop.*", Policy::Own),
+            ("org.freedesktop.*", Policy::Talk),
             ("org.freedesktop.background.Monitor", Policy::Talk),
+            ("org.freedesktop.background.Monitor", Policy::Own),
             ("org.freedesktop.background.*", Policy::Talk),
         ] {
             let mut ctx = Context::new();
@@ -2107,13 +2155,65 @@ mod tests {
             let mut px = ProxyArgs::new(true, "/run/user/1000");
             let e = px.add_session_filters(&ctx, id, pa(false)).unwrap_err();
             assert!(e.msg.contains("dynamicLauncher"), "{}", e.msg);
-            let mut px = ProxyArgs::new(true, "/run/user/1000");
-            px.add_session_filters(&ctx, id, pa(true)).unwrap();
         }
-        // a sibling or child name is not covered
-        for id in ["org.freedesktop.portal.Example", "org.freedesktop.portal.Desktop2"] {
-            let a = session_args(&ctx, id, false);
-            assert!(!proxy_allows(&a, &[DESKTOP], P, Some(DL), "Install"), "{}", id);
+        // with the option, an ID below the background monitor is accepted;
+        // one in the portal namespace never is (no app may own a portal
+        // name: own_grants_of_portal_and_a11y_names_are_refused)
+        let mut px = ProxyArgs::new(true, "/run/user/1000");
+        px.add_session_filters(&ctx, "org.freedesktop.background", pa(true))
+            .unwrap();
+        for id in [
+            "org.freedesktop.portal.Desktop",
+            "org.freedesktop.portal.Example",
+            "org.freedesktop.portal.Desktop2",
+        ] {
+            let mut px = ProxyArgs::new(true, "/run/user/1000");
+            let e = px.add_session_filters(&ctx, id, pa(true)).unwrap_err();
+            assert!(e.msg.contains("may not own"), "{}", e.msg);
+        }
+    }
+
+    /// No layer may own a portal's, a portal backend's or the
+    /// accessibility bus launcher's name (`refused_own_name`).
+    #[test]
+    fn own_grants_of_portal_and_a11y_names_are_refused() {
+        // the implicit --own=<appId>.* of an explicit appId, and a grant
+        // from any layer (user overrides included): the owner would answer
+        // the launcher's document-portal and accessibility-bus queries
+        for id in [
+            "org.freedesktop.portal.Foo",
+            "org.freedesktop.impl.portal.desktop.Foo",
+            "org.a11y.Bus",
+            "org.a11y.Bus.Foo",
+        ] {
+            for dl in [false, true] {
+                let mut px = ProxyArgs::new(true, "/run/user/1000");
+                let e = px.add_session_filters(&Context::new(), id, pa(dl)).unwrap_err();
+                assert!(e.msg.contains("may not own"), "{}: {}", id, e.msg);
+            }
+        }
+        for grant in [
+            "org.freedesktop.portal.Documents",
+            "org.freedesktop.portal.*",
+            "org.freedesktop.impl.portal.desktop.gtk",
+            "org.freedesktop.*",
+            "org.a11y.Bus",
+            "org.a11y.*",
+        ] {
+            for dl in [false, true] {
+                let mut px = ProxyArgs::new(true, "/run/user/1000");
+                let e = px
+                    .add_session_filters(&ctx_of(&[(grant, Policy::Own)]), "org.example.App", pa(dl))
+                    .unwrap_err();
+                assert!(e.msg.contains("may not own"), "{}: {}", grant, e.msg);
+            }
+            // talk keeps its existing handling
+            let a = session_args(&ctx_of(&[(grant, Policy::Talk)]), "org.example.App", true);
+            assert!(
+                proxy_request_name(&a, "org.freedesktop.portal.Documents").is_err(),
+                "{}",
+                grant
+            );
         }
     }
 
@@ -2205,9 +2305,34 @@ mod tests {
         "org.gnome.Panel",
     ];
 
+    // file managers that serve org.freedesktop.FileManager1 on their
+    // application's connection (nautilus src/nautilus-freedesktop-dbus.c
+    // g_bus_own_name_on_connection; nemo src/nemo-freedesktop-dbus.c and
+    // thunar thunar/thunar-application.c g_bus_own_name on the shared
+    // session connection)
+    const NAUTILUS: &[&str] = &["org.gnome.Nautilus", "org.freedesktop.FileManager1"];
+    const NEMO: &[&str] = &["org.Nemo", "org.freedesktop.FileManager1"];
+    const THUNAR: &[&str] = &[
+        "org.xfce.Thunar",
+        "org.xfce.FileManager",
+        "org.freedesktop.FileManager1",
+    ];
+
     /// (owners, path) of objects of each connection outside every
     /// narrowed service's paths.
     const OTHER_OBJECTS: &[(&[&str], &str)] = &[
+        // FileOperations2 (copy and move any file), the GApplication
+        (NAUTILUS, "/org/gnome/Nautilus/FileOperations2"),
+        (NAUTILUS, "/org/gnome/Nautilus"),
+        (NAUTILUS, "/"),
+        // org.Nemo.FileOperations
+        (NEMO, "/org/Nemo"),
+        (NEMO, "/"),
+        // org.xfce.FileManager (Execute, Launch, CopyTo), org.xfce.Trash,
+        // org.xfce.Thunar
+        (THUNAR, "/org/xfce/FileManager"),
+        (THUNAR, "/org/xfce/Thunar"),
+        (THUNAR, "/"),
         (GNOME_SHELL, "/"),
         (GNOME_SHELL, "/org/gnome/Shell"),
         (GNOME_SHELL, "/org/gnome/Mutter/RemoteDesktop"),
@@ -2451,6 +2576,114 @@ mod tests {
                 CINNAMON,
                 &[("/org/gnome/Magnifier", "org.gnome.Magnifier", "isActive")],
             ),
+            (
+                "org.freedesktop.FileManager1",
+                Policy::Talk,
+                NAUTILUS,
+                &[
+                    (
+                        "/org/freedesktop/FileManager1",
+                        "org.freedesktop.FileManager1",
+                        "ShowItems",
+                    ),
+                    (
+                        "/org/freedesktop/FileManager1",
+                        "org.freedesktop.FileManager1",
+                        "ShowFolders",
+                    ),
+                    (
+                        "/org/freedesktop/FileManager1",
+                        "org.freedesktop.FileManager1",
+                        "ShowItemProperties",
+                    ),
+                    (
+                        "/org/freedesktop/FileManager1",
+                        "org.freedesktop.DBus.Properties",
+                        "GetAll",
+                    ),
+                ],
+            ),
+            (
+                "org.freedesktop.FileManager1",
+                Policy::Talk,
+                NEMO,
+                &[
+                    (
+                        "/org/freedesktop/FileManager1",
+                        "org.freedesktop.FileManager1",
+                        "ShowItems",
+                    ),
+                    (
+                        "/org/freedesktop/FileManager1",
+                        "org.freedesktop.FileManager1",
+                        "ShowFolders",
+                    ),
+                    (
+                        "/org/freedesktop/FileManager1",
+                        "org.freedesktop.FileManager1",
+                        "ShowItemProperties",
+                    ),
+                    (
+                        "/org/freedesktop/FileManager1",
+                        "org.freedesktop.DBus.Properties",
+                        "GetAll",
+                    ),
+                ],
+            ),
+            (
+                "org.freedesktop.FileManager1",
+                Policy::Talk,
+                THUNAR,
+                &[
+                    (
+                        "/org/freedesktop/FileManager1",
+                        "org.freedesktop.FileManager1",
+                        "ShowItems",
+                    ),
+                    (
+                        "/org/freedesktop/FileManager1",
+                        "org.freedesktop.FileManager1",
+                        "ShowFolders",
+                    ),
+                    (
+                        "/org/freedesktop/FileManager1",
+                        "org.freedesktop.FileManager1",
+                        "ShowItemProperties",
+                    ),
+                    (
+                        "/org/freedesktop/FileManager1",
+                        "org.freedesktop.DBus.Properties",
+                        "GetAll",
+                    ),
+                ],
+            ),
+            (
+                "org.freedesktop.FileManager1",
+                Policy::Own,
+                NAUTILUS,
+                &[
+                    (
+                        "/org/freedesktop/FileManager1",
+                        "org.freedesktop.FileManager1",
+                        "ShowItems",
+                    ),
+                    (
+                        "/org/freedesktop/FileManager1",
+                        "org.freedesktop.FileManager1",
+                        "ShowFolders",
+                    ),
+                    (
+                        "/org/freedesktop/FileManager1",
+                        "org.freedesktop.FileManager1",
+                        "ShowItemProperties",
+                    ),
+                    (
+                        "/org/freedesktop/FileManager1",
+                        "org.freedesktop.DBus.Properties",
+                        "GetAll",
+                    ),
+                ],
+            ),
         ];
         for (grant, pol, conn, wanted) in cases {
             let mut ctx = Context::new();
@@ -2656,6 +2889,7 @@ mod tests {
             (
                 "org.freedesktop.*",
                 &[
+                    "org.freedesktop.FileManager1",
                     "org.freedesktop.Notifications",
                     "org.freedesktop.ScreenSaver",
                     "org.freedesktop.a11y.Manager",
@@ -2895,11 +3129,12 @@ mod tests {
 
     #[test]
     fn spawn_none_lowers_grants_covering_the_flatpak_portal() {
+        // (an `own` grant of a portal name is refused outright:
+        // own_grants_of_portal_and_a11y_names_are_refused)
         for (grant, pol) in [
             ("org.freedesktop.portal.Flatpak", Policy::Talk),
-            ("org.freedesktop.portal.Flatpak", Policy::Own),
             ("org.freedesktop.portal.*", Policy::Talk),
-            ("org.freedesktop.*", Policy::Own),
+            ("org.freedesktop.*", Policy::Talk),
         ] {
             let mut ctx = Context::new();
             ctx.session_bus.insert(grant.into(), pol);
@@ -2951,12 +3186,16 @@ mod tests {
             .add_session_filters(&ctx, FLATPAK_PORTAL, no_spawn(true))
             .unwrap_err();
         assert!(e.msg.contains("options.spawn"), "{}", e.msg);
-        let mut px = ProxyArgs::new(true, "/run/user/1000");
-        px.add_session_filters(&ctx, FLATPAK_PORTAL, pa(false)).unwrap();
-        // a sibling is not covered
-        let mut px = ProxyArgs::new(true, "/run/user/1000");
-        px.add_session_filters(&ctx, "org.freedesktop.portal.Flatpak2", no_spawn(false))
-            .unwrap();
+        // with Spawn the ID is still a portal name, which no app may own
+        // (own_grants_of_portal_and_a11y_names_are_refused); so is a sibling
+        for (id, access) in [
+            (FLATPAK_PORTAL, pa(false)),
+            ("org.freedesktop.portal.Flatpak2", no_spawn(false)),
+        ] {
+            let mut px = ProxyArgs::new(true, "/run/user/1000");
+            let e = px.add_session_filters(&ctx, id, access).unwrap_err();
+            assert!(e.msg.contains("may not own"), "{}: {}", id, e.msg);
+        }
         // an app ID that covers both portals names both options
         let mut px = ProxyArgs::new(true, "/run/user/1000");
         let e = px
