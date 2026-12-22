@@ -24,9 +24,40 @@ def load_signatures(doc: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+# The lines flatnix-run prints after a failed start (after_exit in
+# launcher/src/run/advice.rs): its guess at the cause, which quotes app
+# messages such as "cannot open display", and the path of its log. They
+# are not the app's output: matched as such, the guess became the FAIL
+# reason and hid the app's own error.
+_FAILED_START = re.compile(
+    r"^flatnix-run(\[[^\]\s]*\])?: "
+    r"(the app .* s after the start\b|launcher log of this start: )"
+)
+# the most of the stderr tail a FAIL reason quotes: the report cuts the
+# joined reasons at 300 characters, and the last line is the one to keep
+REASON_CHARS = 240
+
+
+def _app_lines(text: str) -> list[str]:
+    return [ln for ln in text.splitlines() if not _FAILED_START.match(ln)]
+
+
+def stderr_reason(text: str) -> str:
+    """The end of a failed start's stderr for its FAIL reason: the last
+    non-empty lines, without flatnix-run's failed-start lines, joined with
+    " | " and cut from the front to REASON_CHARS ("..." marks a cut)."""
+    lines = [ln.strip() for ln in _app_lines(text) if ln.strip()]
+    out = " | ".join(lines)
+    if len(out) > REASON_CHARS:
+        out = "..." + out[-(REASON_CHARS - 3) :]
+    return out
+
+
 def scan_log(text: str, sigs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """One warning per signature that matches: {"kind": "stderr",
-    "signature", "count", "sample"} (the first matching line)."""
+    "signature", "count", "sample"} (the first matching line).
+    flatnix-run's failed-start lines are not scanned."""
+    text = "\n".join(_app_lines(text))
     out = []
     for s in sigs:
         hits = list(s["re"].finditer(text))

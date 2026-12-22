@@ -10,6 +10,7 @@ build. This page covers the kinds of apps that need a decision from you.
 - [32-bit programs outside FHS mode](#32-bit-programs-outside-fhs-mode)
 - [Apps that need X11](#apps-that-need-x11)
 - [Apps already sandboxed by another tool](#apps-already-sandboxed-by-another-tool)
+- [When the nixpkgs package itself fails](#when-the-nixpkgs-package-itself-fails)
 
 ## Firefox-based browsers
 
@@ -1016,3 +1017,43 @@ sandbox. [Do not stack the two sandboxes](migrating.md#do-not-stack-the-two-sand
 has the details, and
 [Security trade-offs 7.3](security-tradeoffs/07-fhs-mode-and-steam.md#73-apps-already-sandboxed-by-another-bubblewrap-wrapper)
 the risks.
+
+## When the nixpkgs package itself fails
+
+flatnix sandboxes the package that nixpkgs builds; it does not repair it.
+A package that fails without flatnix fails with it too, and a package
+that is not in the binary cache may not build at the nixpkgs revision you
+use. Nothing in flatnix's configuration changes either case.
+
+The app matrix records such apps as `not-flatnix` in
+[`tests/apps/expected.json`](../tests/apps/expected.json): after a failed
+start it runs the package's own command without flatnix (the control
+run), and the category says the failure is the package's. At the time of
+writing two of the tested apps are in that state:
+
+- Warehouse exits at start with `ModuleNotFoundError: No module named
+  'gi'`, with and without flatnix, at the nixpkgs revision of flatnix's
+  `flake.lock` and on nixos-unstable alike: PyGObject is missing from the
+  Python environment of its nixpkgs package. This needs a fix in nixpkgs.
+- chiaki-ng is not in the binary cache at the nixpkgs revision of
+  flatnix's `flake.lock`, and its build fails there in a C library it
+  bundles. On a newer nixos-unstable it builds and passes the matrix, so
+  it should clear with the next `flake.lock` update.
+
+To tell such a failure from one that flatnix causes:
+
+- Read the app's own lines on stderr, above flatnix-run's. After a failed
+  start flatnix-run prints a guess at the cause from the exit status and
+  the app's grants ([When an app fails at
+  start](troubleshooting.md#when-an-app-fails-at-start)). The guess can
+  name a cause, such as a missing X11 display, that has nothing to do
+  with the app's own error, for example a Python `ModuleNotFoundError`.
+- Start the package's program once without flatnix, for example with
+  `nix run nixpkgs#<attribute>` from the same nixpkgs revision. That run
+  is not sandboxed, so do it only with a package you would trust
+  unsandboxed. If it fails the same way, report the bug to nixpkgs, not
+  to flatnix.
+- A package missing from the binary cache shows during the system build,
+  not at start: the build compiles it, and a build failure stops the
+  switch. Take that package from another nixpkgs revision, or leave it
+  out until nixpkgs fixes it.

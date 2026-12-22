@@ -233,6 +233,63 @@ class SignatureTest(unittest.TestCase):
         )
         self.assertEqual(diag.scan_log(quiet, self.sigs()), [])
 
+    # what flatnix-run prints after a failed start (launcher/src/run/advice.rs,
+    # after_exit): a guess that quotes app messages, and the log's path
+    HINT = (
+        "flatnix-run[org.example.App]: the app exited with status 1 0.4 s after the "
+        'start. Likely cause: if it printed "cannot open display", it needs X11, which '
+        "the X11 policy (wayland-preferred) does not give it. Try: apps.<name>.x11 = "
+        '"flatpak" (docs/apps.md, "Apps that need X11").\n'
+        "flatnix-run[org.example.App]: launcher log of this start: "
+        "/run/user/1000/.flatnix/last-failure/org.example.App.log\n"
+    )
+    APP_ERROR = (
+        "Traceback (most recent call last):\n"
+        '  File "/nix/store/x-app/bin/.app-wrapped", line 39, in <module>\n'
+        "    import gi\n"
+        "ModuleNotFoundError: No module named 'gi'\n"
+    )
+
+    def test_failed_start_hint_is_not_the_apps_output(self):
+        # the hint quotes "cannot open display": no no-display warning, and
+        # no context sample that would become the FAIL reason
+        w = {x["signature"]: x for x in diag.scan_log(self.APP_ERROR + self.HINT, self.sigs())}
+        self.assertEqual(set(w), {"python-traceback"})
+
+    def test_launcher_lines_with_the_app_id_match_the_launcher_signature(self):
+        line = "flatnix-run[org.example.App]: cannot set up the sandbox: no such profile"
+        w = {x["signature"]: x for x in diag.scan_log(f"{line}\n{self.HINT}", self.sigs())}
+        self.assertEqual(set(w), {"flatnix-run"})
+        self.assertEqual(w["flatnix-run"]["sample"], line)
+        self.assertEqual(w["flatnix-run"]["count"], 1)
+
+    def test_stderr_reason_ends_with_the_apps_own_error(self):
+        r = diag.stderr_reason(self.APP_ERROR + self.HINT)
+        self.assertTrue(r.endswith("ModuleNotFoundError: No module named 'gi'"), r)
+        self.assertNotIn("Likely cause", r)
+        self.assertNotIn("launcher log", r)
+        self.assertLessEqual(len(r), diag.REASON_CHARS)
+
+    def test_stderr_reason_keeps_the_end_of_a_long_log(self):
+        text = "".join(f"line {i} " + "x" * 80 + "\n" for i in range(50)) + "Fatal: last\n"
+        r = diag.stderr_reason(text)
+        self.assertTrue(r.startswith("..."), r)
+        self.assertTrue(r.endswith("Fatal: last"), r)
+        self.assertLessEqual(len(r), diag.REASON_CHARS)
+
+    def test_failed_start_lines_follow_the_launcher(self):
+        # diag._FAILED_START matches the wording of after_exit: a changed
+        # message there must change the pattern too
+        path = os.path.join(HERE, "..", "..", "launcher", "src", "run", "advice.rs")
+        with open(path, encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn('"the app {} {:.1} s after the start"', src)
+        self.assertIn('"launcher log of this start: {}"', src)
+
+    def test_stderr_reason_of_only_the_hint_or_nothing(self):
+        self.assertEqual(diag.stderr_reason(""), "")
+        self.assertEqual(diag.stderr_reason(self.HINT), "")
+
     def test_ids_unique_and_generic(self):
         doc = common.load_json(os.path.join(HERE, "signatures.json"))
         ids = [s["id"] for s in doc["signatures"]]

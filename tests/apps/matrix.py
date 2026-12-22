@@ -114,14 +114,6 @@ def fetch(src: str, rel: str) -> bool:
     return True
 
 
-def tail(path: str, n: int = 40) -> str:
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            return "\n".join(f.read().splitlines()[-n:])
-    except OSError:
-        return ""
-
-
 def dialog_text(v: dict[str, Any]) -> str:
     return f"{v.get('appId') or v.get('class')} '{(v.get('title') or '')[:120]}'"
 
@@ -489,7 +481,7 @@ def run_app(app: dict[str, Any], n: int, out: str, rel: str) -> dict[str, Any]:
         diagnostics(res, texts, run.since)
         if res["category"] in ("launch", "window"):
             ctx = [w["sample"] for w in res["warnings"] if w.get("context")]
-            last = tail(os.path.join(out, rel, "stderr.log"), 15)
+            last = diag.stderr_reason(texts.get("stderr.log", ""))
             if ctx or last:
                 res["reasons"].append(("; ".join(ctx) or last)[-600:])
     if res["category"] in C.CONTROL_CATEGORIES:

@@ -274,6 +274,9 @@ depend on which app it is.
 
 Other failures get no guess, only the log. A status the app chose itself
 can match a row by accident, so take the line as a hint, not a diagnosis.
+The app's own error, printed above the launcher's lines, comes first: an
+app whose nixpkgs package is broken fails the same way without flatnix
+([When the nixpkgs package itself fails](apps.md#when-the-nixpkgs-package-itself-fails)).
 This holds for CLI sandboxes too: a tool that passes on a child's status
 of 129 or more (such as 139) is read as a crash. CLI sandboxes otherwise
 report only crash signals: a non-zero status of a terminal tool is normal.
