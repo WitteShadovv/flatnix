@@ -580,7 +580,7 @@ def desktop_environment() -> list[str]:
         f"{CFG['gdbus']} call --session --dest org.freedesktop.secrets "
         "--object-path /org/freedesktop/secrets"
     )
-    st, out = ax(f"{secrets} --method org.freedesktop.Secret.Service.ReadAlias default", 60)
+    st, out = ax(f"{secrets} --method org.freedesktop.Secret.Service.ReadAlias default 2>&1", 60)
     path = out.strip().strip("(),").strip().removeprefix("objectpath ").strip("'")
     if st != 0 or not path.startswith("/org/freedesktop/secrets/collection/"):
         missing.append(f"no default keyring collection: {out.strip()}")
@@ -588,18 +588,20 @@ def desktop_environment() -> list[str]:
         st, out = ax(
             f"{CFG['gdbus']} call --session --dest org.freedesktop.secrets --object-path {path} "
             "--method org.freedesktop.DBus.Properties.Get "
-            "org.freedesktop.Secret.Collection Locked",
+            "org.freedesktop.Secret.Collection Locked 2>&1",
             60,
         )
         if st != 0 or "false" not in out:
             missing.append(f"the default keyring collection {path} is locked: {out.strip()}")
     # NetworkManager answers on the system bus
-    st, out = ax(
+    nm = (
         f"{CFG['gdbus']} call --system --dest org.freedesktop.NetworkManager "
         "--object-path /org/freedesktop/NetworkManager "
-        "--method org.freedesktop.DBus.Properties.Get org.freedesktop.NetworkManager Version",
-        60,
+        "--method org.freedesktop.DBus.Properties.Get org.freedesktop.NetworkManager Version 2>&1"
     )
+    # it starts with the system, maybe after the session
+    wait_for(lambda: ax(nm, 30)[0] == 0, timeout=60)
+    st, out = ax(nm, 30)
     if st != 0:
         missing.append(f"no NetworkManager on the system bus: {out.strip()}")
     # a camera: a V4L2 capture device the user can open, which PipeWire
@@ -661,8 +663,14 @@ def selftest(fixtures: list[dict[str, Any]]) -> None:
             if not ok:
                 failures.append(f"{fx['name']}: expected {exp}, got {summary}")
     with subtest("the image provides a desktop's keyring, NetworkManager and camera"):
+        # run_job leaves the VM off; the checks need a booted session
+        boot()
         missing = desktop_environment()
+        machine.crash()
         for m in missing:
             machine.log(f"environment: {m}")
         failures += missing
-    check(not failures, "fixtures with the wrong verdict:\n" + "\n".join(failures))
+    check(
+        not failures,
+        "fixtures with the wrong verdict, or what the image lacks:\n" + "\n".join(failures),
+    )
