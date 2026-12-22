@@ -255,7 +255,7 @@ read the input of every other X11 app on that server.
 
 ### Maintainers, licence, maturity
 
-- **flatnix**: version 0.2, young, one author, first release 0.1.0, no
+- **flatnix**: version 0.3, young, one author, first release 0.1.0, no
   outside security review.
   The VM tests run on x86_64 only; aarch64 is built but has not been run
   on hardware ([Platforms and NixOS releases](compatibility.md#platforms-and-nixos-releases); [Summary](flatpak-comparison.md#summary) in the Flatpak comparison).
