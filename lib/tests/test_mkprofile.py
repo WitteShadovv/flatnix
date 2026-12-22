@@ -2667,7 +2667,7 @@ class EnvAndPaths(unittest.TestCase):
         self.assertEqual(lines[head[0]], "=== CHECK: Unsandboxed: desktop components ===")
         self.assertTrue(lines[head[0] + 1].startswith("(package-declared signals;"), lines)
 
-        # the default (desktopComponents = "report-only"): sandboxed, in a
+        # the default (desktopComponents = "sandboxed"): sandboxed, in a
         # CHECK section of its own that says how to exempt it
         sbx = dict(
             comp,
@@ -2681,7 +2681,7 @@ class EnvAndPaths(unittest.TestCase):
                     "sandboxed": True,
                 }
             ],
-            desktopComponentsMode="report-only",
+            desktopComponentsMode="sandboxed",
         )
         txt = run([{"name": "fake-bar-1.0", "spec": {}}], rows=[sbx])
         lines = txt.splitlines()
@@ -2690,7 +2690,7 @@ class EnvAndPaths(unittest.TestCase):
         self.assertTrue(lines[head + 1].startswith("(package-declared signals"), lines)
         self.assertIn('exempt: exclude = [ "fake-bar" ]', "\n".join(lines[head:]))
         self.assertIn(
-            "CHECK: desktop component fake-bar-1.0 is SANDBOXED (desktopComponents = report-only)",
+            "CHECK: desktop component fake-bar-1.0 is SANDBOXED (desktopComponents = sandboxed)",
             txt,
         )
         # extraPackagesToWrap under "unsandboxed": the user forced it, no hint

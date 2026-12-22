@@ -131,7 +131,7 @@ units and D-Bus services must start the package's own programs. The
 Wayland signal is read from the programs the package runs, which may
 include another package's program that one of its scripts names (the
 evidence then shows that chain). Two interface names in a binary are
-trivial to forge. So by default (`desktopComponents = "report-only"`) the
+trivial to forge. So by default (`desktopComponents = "sandboxed"`) the
 signals only report: a detected component is sandboxed, and the report
 lists it with its evidence and the `exclude` entry that exempts it in a
 section of its own. Only `desktopComponents = "unsandboxed"` lets them
@@ -514,7 +514,7 @@ classifies the package, using `flatnix-mkprofile classify` rules:
 3a. **Desktop components** (§5.1.1). The result is passthrough (reason
    `desktop-component`) if the package's programs need privileges that no
    sandbox gives, but only with `desktopComponents = "unsandboxed"`. With
-   `report-only` (the default) and with `extraPackagesToWrap` it is
+   `sandboxed` (the default) and with `extraPackagesToWrap` it is
    sandboxed and reported.
 3b. **Launcher-only packages** (§5.1.2). A package with nothing but desktop
    entries and icons is grouped by the programs its entries start. This is
@@ -650,7 +650,7 @@ own files count:
   app (a lib test checks the Flathub database). `org.freedesktop.secrets` is not a
   signal: KeePassXC and Enpass own it sandboxed on Flathub.
 
-With `desktopComponents = "report-only"` (the default) a component is
+With `desktopComponents = "sandboxed"` (the default) a component is
 sandboxed like any other app: the build log names it with the `exclude`
 entry that exempts it, and the report lists it in the section
 `CHECK: Sandboxed: desktop components` (`sandboxedComponents` in
@@ -719,7 +719,7 @@ else is classified as any other (rule 5), and the report says why.
    left alone (`launcher:desktop-component`) if the configuration wrote it
    or every command starts one of the target's own programs with no
    arguments but `%f %F %u %U`, and only under `desktopComponents =
-   "unsandboxed"`. Under the default `report-only` it is not, and the
+   "unsandboxed"`. Under the default `sandboxed` it is not, and the
    report says the component is sandboxed. The report
    lists components left alone this way under the desktop components too.
 2. The target is already a flatnix wrapper: left alone

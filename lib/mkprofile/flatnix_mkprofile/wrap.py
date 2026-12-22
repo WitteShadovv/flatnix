@@ -1097,10 +1097,13 @@ class Plan:
         # runs (fhs.init_programs), for the build-time detections
         self.fhs_programs = {}
         # desktop components (architecture.md 5.1.1)
-        # "report-only" (the default) sandboxes them and reports them;
+        # "sandboxed" (the default) sandboxes them and reports them;
         # "unsandboxed" leaves them unwrapped
-        self.component_mode = spec.get("desktopComponents") or "report-only"
-        if self.component_mode not in ("unsandboxed", "report-only"):
+        self.component_mode = spec.get("desktopComponents") or "sandboxed"
+        if self.component_mode == "report-only":
+            # the deprecated name of "sandboxed" (before 0.2)
+            self.component_mode = "sandboxed"
+        if self.component_mode not in ("unsandboxed", "sandboxed"):
             raise BuildError(f"desktopComponents: unknown mode {self.component_mode!r}")
         self.scanner = scanner or comp_mod.ExecScanner()
         self.components = {}  # owner -> [evidence]
@@ -1673,7 +1676,7 @@ class Plan:
             )
             log(
                 "warning: {} is a desktop component ({}); it stays UNSANDBOXED"
-                ' (desktopComponents = "unsandboxed"; "report-only" or extraPackagesToWrap'
+                ' (desktopComponents = "unsandboxed"; "sandboxed" or extraPackagesToWrap'
                 " sandboxes it)".format(self.pkg["name"], "; ".join(self.components[SELF]))
             )
             return self._passthrough("desktop-component")

@@ -128,8 +128,11 @@ let
       else
         throw "security.flatnix: refused extraBinds:\n  ${lib.concatStringsSep "\n  " bindErrors}";
     policy = cfg.defaultPolicy;
+    # "report-only" is the deprecated name of "sandboxed": the wrappers get
+    # the new one
+    desktopComponents =
+      if cfg.desktopComponents == "report-only" then "sandboxed" else cfg.desktopComponents;
     inherit (cfg)
-      desktopComponents
       broadGrantsCheck
       strictness
       permissionOrigins

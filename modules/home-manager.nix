@@ -601,7 +601,19 @@ in
               Flathub entry or an `apps.*` override run without any sandbox.
             ''
             # Inside NixOS an inherited value is the NixOS module's, which
-            # already warns when it is enabled.
+            # already warns when it is enabled (both warnings below).
+            ++
+              lib.optional
+                (
+                  cfg.desktopComponents == "report-only"
+                  && !(insideNixOS && (osCfg.enable or false) && (osCfg.desktopComponents or null) == "report-only")
+                )
+                ''
+                  security.flatnix: `desktopComponents = "report-only"` is deprecated: it is
+                  now called "sandboxed", the default. Remove the setting or write
+                  `desktopComponents = "sandboxed"`; the old name works until a later
+                  release.
+                ''
             ++
               lib.optional
                 (

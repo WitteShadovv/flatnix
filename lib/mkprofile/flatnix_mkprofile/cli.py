@@ -1144,7 +1144,7 @@ def _row_lines(r, spawn=None, shim=None):
         if r["reason"] == "desktop-component" and c["owner"] == r["package"]:
             out.append(
                 "    (UNSANDBOXED desktop component{}: {}; desktopComponents ="
-                ' "report-only" or extraPackagesToWrap sandboxes it)'.format(
+                ' "sandboxed" or extraPackagesToWrap sandboxes it)'.format(
                     " with desktop entries " + ",".join(r["unsandboxedGui"])
                     if r.get("unsandboxedGui")
                     else "",
@@ -1159,7 +1159,7 @@ def _row_lines(r, spawn=None, shim=None):
                     "extraPackagesToWrap"
                     if forced
                     else "desktopComponents = {}".format(
-                        r.get("desktopComponentsMode") or "report-only"
+                        r.get("desktopComponentsMode") or "sandboxed"
                     ),
                     "; ".join(c["evidence"]),
                     ""
@@ -1494,7 +1494,7 @@ def cmd_report(argv):
         for t in g.get("launcherTargets") or []
     ]
     # Desktop components that are sandboxed (desktopComponents =
-    # "report-only", the default): they may not work, and the report says
+    # "sandboxed", the default): they may not work, and the report says
     # how to exempt one (`exclude`).
     sandboxed_components = [
         {
@@ -1791,7 +1791,7 @@ def report_text(
         out += _section(
             "CHECK: Sandboxed: desktop components",
             "package-declared signals of a bar, launcher, notification daemon or other"
-            ' part of the session; sandboxed (desktopComponents = "report-only", the'
+            ' part of the session; sandboxed (desktopComponents = "sandboxed", the'
             " default), they may not work. Exempt one you trust with `exclude`: it then"
             " runs unsandboxed",
         )
@@ -1805,7 +1805,7 @@ def report_text(
         out += _section(
             "CHECK: Unsandboxed: desktop components",
             "package-declared signals; unsandboxed because desktopComponents ="
-            ' "unsandboxed" is set (the default "report-only" sandboxes them)',
+            ' "unsandboxed" is set (the default "sandboxed" sandboxes them)',
         )
         for c in components:
             out.append(

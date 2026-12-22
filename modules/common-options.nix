@@ -1420,14 +1420,18 @@ in
     desktopComponents = mkOption (
       {
         type = types.enum [
-          "report-only"
+          "sandboxed"
           "unsandboxed"
+          # deprecated name of "sandboxed" (since: unreleased, 0.2); it
+          # works and warns (modules/nixos.nix, modules/home-manager.nix)
+          # for the deprecation window of CONTRIBUTING.md
+          "report-only"
         ];
         description = ''
           What to do with a desktop component: a package that is part of
           the session itself (bar, shell, launcher, notification daemon,
           lock screen, display tool and others) and may not work in a
-          Flatpak-equivalent sandbox. `report-only` (the default) sandboxes
+          Flatpak-equivalent sandbox. `sandboxed` (the default) sandboxes
           it like any other app and only reports it; `unsandboxed` leaves
           every detected component unwrapped. Either way the report lists
           it with the evidence, and the build output names it.
@@ -1455,12 +1459,13 @@ in
           `org.kde.StatusNotifierWatcher`, `org.freedesktop.ScreenSaver`,
           `org.a11y.Bus` or `org.freedesktop.impl.portal.*`. The package
           declares these signals itself, so with `unsandboxed` any package
-          could use them to escape the sandbox; with `report-only` they only
+          could use them to escape the sandbox; with `sandboxed` they only
           put it on the report's list (docs/security-tradeoffs.md 5.1).
-          Before 0.2 the default was `unsandboxed`.
+          Before 0.2 the default was `unsandboxed`, and `sandboxed` was
+          called `report-only`; that name still works, with a warning.
         '';
       }
-      // dflt [ "desktopComponents" ] "report-only" null
+      // dflt [ "desktopComponents" ] "sandboxed" null
     );
 
     userLaunchers = mkOption {

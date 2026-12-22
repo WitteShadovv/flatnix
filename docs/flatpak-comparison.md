@@ -510,7 +510,7 @@ names. A package is a desktop component if any of these holds:
 A malicious package could declare these to escape the sandbox, so they
 do not decide on their own:
 
-- By default (`desktopComponents = "report-only"`) a detected component is
+- By default (`desktopComponents = "sandboxed"`) a detected component is
   sandboxed like any other app, and may not work. The report lists each
   one with its evidence and the `exclude` entry that exempts it, in the
   section `CHECK: Sandboxed: desktop components`; the build output and

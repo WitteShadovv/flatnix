@@ -512,20 +512,28 @@ in
     evalCheck "eval-nixos" cfg.system.build.toplevel.drvPath;
 
   # security.flatnix.desktopComponents reaches every wrapper's spec; the
-  # default is "report-only" (detected components are sandboxed), and the
+  # default is "sandboxed" (detected components are sandboxed), and the
   # old default "unsandboxed" still leaves them unwrapped.
   eval-desktop-components =
     let
       ro = mkSystem {
         security.flatnix = {
           enable = true;
-          desktopComponents = "report-only";
+          desktopComponents = "sandboxed";
         };
       };
       unsb = mkSystem {
         security.flatnix = {
           enable = true;
           desktopComponents = "unsandboxed";
+        };
+      };
+      # the deprecated name of "sandboxed": it works, and the wrappers get
+      # the new name (its warning: eval-warnings)
+      old = mkSystem {
+        security.flatnix = {
+          enable = true;
+          desktopComponents = "report-only";
         };
       };
       bad = mkSystem {
@@ -574,15 +582,18 @@ in
       && (byName ul "flatnix-eval-other.desktop").flatnixSpec ? launcherOverrides
     ) "eval-desktop-components: userLaunchers is not applied by store path";
     assert lib.assertMsg (
-      enabled.config.security.flatnix.desktopComponents == "report-only"
-      && (specOf enabled).desktopComponents == "report-only"
-    ) "eval-desktop-components: default is not report-only";
+      enabled.config.security.flatnix.desktopComponents == "sandboxed"
+      && (specOf enabled).desktopComponents == "sandboxed"
+    ) "eval-desktop-components: default is not sandboxed";
     assert lib.assertMsg (
       (specOf unsb).desktopComponents == "unsandboxed"
     ) "eval-desktop-components: unsandboxed is not passed to the wrappers";
     assert lib.assertMsg (
-      (specOf ro).desktopComponents == "report-only"
-    ) "eval-desktop-components: report-only is not passed to the wrappers";
+      (specOf old).desktopComponents == "sandboxed"
+    ) "eval-desktop-components: report-only is not passed on as sandboxed";
+    assert lib.assertMsg (
+      (specOf ro).desktopComponents == "sandboxed"
+    ) "eval-desktop-components: sandboxed is not passed to the wrappers";
     assert lib.assertMsg (
       !(builtins.tryEval bad.config.security.flatnix.desktopComponents).success
     ) "eval-desktop-components: an invalid value is accepted";

@@ -114,7 +114,7 @@ let
     ]
     [
       [ "desktopComponents" ]
-      "report-only"
+      "sandboxed"
     ]
     [
       [ "useBuiltinExcludes" ]

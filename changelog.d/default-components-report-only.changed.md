@@ -1,5 +1,5 @@
-- **`desktopComponents` defaults to `"report-only"`** (was
-  `"unsandboxed"`). A package that carries desktop-component signals
+- **`desktopComponents` defaults to `"sandboxed"`** (was
+  `"unsandboxed"`; `"sandboxed"` is the new name of `"report-only"`). A package that carries desktop-component signals
   (client code of two kinds of privileged Wayland protocols, a user unit
   bound to `graphical-session.target`, or a D-Bus service for a
   session-infrastructure name such as `org.freedesktop.Notifications`) is

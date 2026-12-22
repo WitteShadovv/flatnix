@@ -4995,7 +4995,7 @@ let
         '';
 
     # --- desktop components (architecture.md 5.1.1) -----------------------
-    # Detected, and sandboxed by default (desktopComponents = "report-only"):
+    # Detected, and sandboxed by default (desktopComponents = "sandboxed"):
     # the signals are the package's own claim.
     component-panel = check "component-panel" (w fakePanel) fakePanel {
       decision = "wrapped";
@@ -5056,10 +5056,9 @@ let
       decision = "wrapped";
       groups."io.example.IdleUnit".units = [ "idle.service" ];
     };
-    # desktopComponents = "report-only" and extraPackagesToWrap sandbox it.
-    component-report-only =
-      check "component-report-only" (fl.mkWrapFn { desktopComponents = "report-only"; } fakePanel)
-        fakePanel
+    # desktopComponents = "sandboxed" and extraPackagesToWrap sandbox it.
+    component-sandboxed =
+      check "component-sandboxed" (fl.mkWrapFn { desktopComponents = "sandboxed"; } fakePanel) fakePanel
         {
           decision = "wrapped";
           groups."org.flatnix.fake-panel".source = "strict";
@@ -5086,12 +5085,19 @@ let
           p:
           fl.resolveAppId {
             package = p;
+            desktopComponents = "sandboxed";
+          };
+        # the deprecated name of "sandboxed" (before 0.2)
+        old =
+          p:
+          fl.resolveAppId {
+            package = p;
             desktopComponents = "report-only";
           };
       in
       pkgs.runCommand "flatnix-lib-components" { nativeBuildInputs = [ pkgs.jq ]; } ''
         # the default sandboxes a detected component and names it
-        jq -e '.decision == "wrapped" and .desktopComponents.mode == "report-only" and .desktopComponents.detected[0].sandboxed and .desktopComponents.detected[0].pname == "fake-panel"' ${d fakePanel}
+        jq -e '.decision == "wrapped" and .desktopComponents.mode == "sandboxed" and .desktopComponents.detected[0].sandboxed and .desktopComponents.detected[0].pname == "fake-panel"' ${d fakePanel}
         jq -e '.decision == "wrapped" and .desktopComponents.detected[0].sandboxed' ${d fakeSessionUnit}
         jq -e '.decision == "wrapped" and .desktopComponents.detected[0].sandboxed' ${d fakeNotifier}
         jq -e '.decision == "passthrough" and .reason == "desktop-component"' ${r fakePanel}
@@ -5119,7 +5125,8 @@ let
         jq -e '.decision == "wrapped" and .desktopComponents.detected == []' ${r fakeSocketServer}
         # an aggregate of a component: says so
         jq -e '.reason == "desktop-component" and .desktopComponents.detected[0].owner == "fake-notifier-1.0"' ${r notifierBundle}
-        jq -e '.decision == "wrapped" and .desktopComponents.mode == "report-only" and .desktopComponents.detected[0].sandboxed' ${ro fakePanel}
+        jq -e '.decision == "wrapped" and .desktopComponents.mode == "sandboxed" and .desktopComponents.detected[0].sandboxed' ${ro fakePanel}
+        jq -e '.decision == "wrapped" and .desktopComponents.mode == "sandboxed" and .desktopComponents.detected[0].sandboxed' ${old fakePanel}
         set +x
         touch $out
       '';
@@ -5286,11 +5293,11 @@ let
         done
         jq -e '${own}' ${r foreignGlueLauncher}
         # %c / %i pass the launcher's Name and Icon
-        # (also with desktopComponents = "report-only")
+        # (also with desktopComponents = "sandboxed")
         for f in ${r termInject} ${r calcInject} ${
           fl.resolveAppId {
             package = termInject;
-            desktopComponents = "report-only";
+            desktopComponents = "sandboxed";
           }
         }; do
           jq -e '${own}' $f
@@ -5298,7 +5305,7 @@ let
         # a desktop component without entries of its own: under
         # desktopComponents = "unsandboxed" its bare program, or any command
         # the configuration wrote; not arguments of a third-party launcher,
-        # nor under the default (desktopComponents = "report-only")
+        # nor under the default (desktopComponents = "sandboxed")
         jq -e '.reason == "launcher:desktop-component" and (.groups[0].evidence | any(test("^systemd user unit fake-bar.service")))' ${rc barLauncher}
         jq -e '.reason == "launcher:desktop-component" and (.groups[0].evidence | index("entry of userLauncher = true"))' ${ruc barArgsLauncher}
         jq -e '${own}' ${rc barArgsLauncher}
@@ -5306,7 +5313,7 @@ let
         jq -e '${own} and (.groups[0].evidence[0] | test("starts desktop component fake-bar-1.0, SANDBOXED"))' ${
           fl.resolveAppId {
             package = barLauncher;
-            desktopComponents = "report-only";
+            desktopComponents = "sandboxed";
           }
         }
         jq -e '.decision == "wrapped" and .groups[0].appId == "org.flatnix.multi-launcher_desktop" and (.groups[0].launcher | not)' ${r multiOutLauncher}
@@ -5451,7 +5458,7 @@ let
         touch $out
       '';
 
-    # The default (desktopComponents = "report-only"): detected components
+    # The default (desktopComponents = "sandboxed"): detected components
     # are sandboxed, and the report names each one, its evidence and how
     # to exempt it; an excluded one is not listed.
     report-components-sandboxed =
@@ -5470,7 +5477,7 @@ let
         grep -q "^=== CHECK: Sandboxed: desktop components ===$" ${entries r}
         grep -q '^    fake-panel-1.0  *Wayland layer-shell+window-management .*; exempt: exclude = \[ "fake-panel" \]$' ${entries r}
         grep -q '^    fake-notifier-1.0  *D-Bus session service org.freedesktop.Notifications; exempt: exclude = \[ "fake-notifier" \]$' ${entries r}
-        grep -q 'CHECK: desktop component fake-panel-1.0 is SANDBOXED (desktopComponents = report-only): .*; if it is your panel or launcher and you trust it, exclude = \[ "fake-panel" \] runs it unsandboxed' ${entries r}
+        grep -q 'CHECK: desktop component fake-panel-1.0 is SANDBOXED (desktopComponents = sandboxed): .*; if it is your panel or launcher and you trust it, exclude = \[ "fake-panel" \] runs it unsandboxed' ${entries r}
         (! grep -q "Unsandboxed: desktop components" ${entries r})
         jq -e '.unsandboxedComponents == [] and [.sandboxedComponents[] | [.owner, .pname]] == [["fake-panel-1.0","fake-panel"],["fake-notifier-1.0","fake-notifier"]]' ${r}/report.json
         jq -e '[.packages[] | .decision] == ["wrapped","wrapped"]' ${r}/report.json
