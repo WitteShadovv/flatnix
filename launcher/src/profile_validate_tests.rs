@@ -531,3 +531,61 @@ fn own_ids_stay_clear_of_escape_bus_names() {
         accepted(EX1, &own(id, "strict", "own-id"));
     }
 }
+
+/// No layer may own a portal's, a portal backend's or the accessibility
+/// bus launcher's name: the owner answers the launcher's document-portal
+/// and accessibility-bus queries and the portal's backend calls.
+#[test]
+fn own_grants_of_portal_and_a11y_names_are_refused() {
+    for name in [
+        "org.freedesktop.portal.Documents",
+        "org.freedesktop.portal.Desktop",
+        "org.freedesktop.portal.*",
+        "org.freedesktop.portal.Documents.*",
+        "org.freedesktop.impl.portal.desktop.gtk",
+        "org.freedesktop.impl.portal.*",
+        "org.freedesktop.impl.*",
+        "org.freedesktop.*",
+        "org.a11y.Bus",
+        "org.a11y.*",
+    ] {
+        let e = check(EX1, &|v| v["permissions"]["sessionBus"][name] = json!("own")).expect_err(name);
+        assert!(e.contains("may not own"), "{}: {}", name, e);
+        assert!(refused_own_name(name).is_some(), "{}", name);
+        // talk is the proxy's and the portal options' business
+        accepted(EX1, &|v| v["permissions"]["sessionBus"][name] = json!("talk"));
+    }
+    for name in [
+        "org.freedesktop.portalx",
+        "org.freedesktop.FileManager1",
+        "org.a11y.BusX",
+        "org.gnome.TextEditor.Foo",
+    ] {
+        assert!(refused_own_name(name).is_none(), "{}", name);
+        accepted(EX1, &|v| v["permissions"]["sessionBus"][name] = json!("own"));
+    }
+}
+
+/// Escape names cover their KDBusService instance names `<name>-<pid>`
+/// (KDBusService::Multiple; Konsole's default).
+#[test]
+fn escape_names_cover_kdbusservice_instances() {
+    for (id, name) in [
+        ("org.kde.konsole-1234", "org.kde.konsole"),
+        ("org.kde.konsole-1", "org.kde.konsole"),
+        ("org.kde.konsole", "org.kde.konsole"),
+        ("org.gnome.Nautilus", "org.gnome.Nautilus"),
+        ("org.xfce.FileManager", "org.xfce.FileManager"),
+        ("org.gnome.Terminal", "org.gnome.Terminal"),
+    ] {
+        assert_eq!(escape_bus_name(id), Some(name), "{}", id);
+    }
+    for id in [
+        "org.kde.konsolex",
+        "org.kde.konsole-x",
+        "org.kde.konsole-",
+        "org.gnome.NautilusX",
+    ] {
+        assert_eq!(escape_bus_name(id), None, "{}", id);
+    }
+}

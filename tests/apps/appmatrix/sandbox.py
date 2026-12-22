@@ -14,8 +14,9 @@ LAUNCHER = ("flatnix-run", "bwrap", "flatnix-spawn")
 
 
 def _zombie(p: dict[str, Any]) -> bool:
-    """An exited process its parent has not reaped: it runs nowhere."""
-    return ((p.get("status") or {}).get("State") or "").startswith("Z")
+    """An exited process its parent has not reaped (Z), or is reaping (X,
+    dead, a moment before its /proc entry goes): it runs nowhere."""
+    return ((p.get("status") or {}).get("State") or "").startswith(("Z", "X", "x"))
 
 
 def _hex0(v: str | None) -> bool:

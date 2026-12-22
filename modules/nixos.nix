@@ -170,6 +170,7 @@ let
 
   glue = import ./wrap.nix {
     inherit lib pkgs cfg;
+    tools = common.nixosTools;
     hostClosures = {
       index = [ "/etc/flatnix/host.json" ];
       fallback = cfg.hostClosureFallback;

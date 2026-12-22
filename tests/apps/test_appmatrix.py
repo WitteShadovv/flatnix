@@ -233,6 +233,89 @@ class SignatureTest(unittest.TestCase):
         )
         self.assertEqual(diag.scan_log(quiet, self.sigs()), [])
 
+    # what flatnix-run prints after a failed start (launcher/src/run/advice.rs,
+    # after_exit): a guess that quotes app messages, and the log's path
+    HINT = (
+        "flatnix-run[org.example.App]: the app exited with status 1 0.4 s after the "
+        'start. Likely cause: if it printed "cannot open display", it needs X11, which '
+        "the X11 policy (wayland-preferred) does not give it. Try: apps.<name>.x11 = "
+        '"flatpak" (docs/apps.md, "Apps that need X11").\n'
+        "flatnix-run[org.example.App]: launcher log of this start: "
+        "/run/user/1000/.flatnix/last-failure/org.example.App.log\n"
+    )
+    APP_ERROR = (
+        "Traceback (most recent call last):\n"
+        '  File "/nix/store/x-app/bin/.app-wrapped", line 39, in <module>\n'
+        "    import gi\n"
+        "ModuleNotFoundError: No module named 'gi'\n"
+    )
+
+    def test_failed_start_hint_is_not_the_apps_output(self):
+        # the hint quotes "cannot open display": no no-display warning, and
+        # no context sample that would become the FAIL reason
+        w = {x["signature"]: x for x in diag.scan_log(self.APP_ERROR + self.HINT, self.sigs())}
+        self.assertEqual(set(w), {"python-traceback"})
+
+    def test_launcher_lines_with_the_app_id_match_the_launcher_signature(self):
+        line = "flatnix-run[org.example.App]: cannot set up the sandbox: no such profile"
+        w = {x["signature"]: x for x in diag.scan_log(f"{line}\n{self.HINT}", self.sigs())}
+        self.assertEqual(set(w), {"flatnix-run"})
+        self.assertEqual(w["flatnix-run"]["sample"], line)
+        self.assertEqual(w["flatnix-run"]["count"], 1)
+
+    def test_stderr_reason_ends_with_the_apps_own_error(self):
+        r = diag.stderr_reason(self.APP_ERROR + self.HINT)
+        self.assertTrue(r.endswith("ModuleNotFoundError: No module named 'gi'"), r)
+        self.assertNotIn("Likely cause", r)
+        self.assertNotIn("launcher log", r)
+        self.assertLessEqual(len(r), diag.REASON_CHARS)
+
+    def test_stderr_reason_keeps_the_end_of_a_long_log(self):
+        text = "".join(f"line {i} " + "x" * 80 + "\n" for i in range(50)) + "Fatal: last\n"
+        r = diag.stderr_reason(text)
+        self.assertTrue(r.startswith("..."), r)
+        self.assertTrue(r.endswith("Fatal: last"), r)
+        self.assertLessEqual(len(r), diag.REASON_CHARS)
+
+    def test_fail_reason_keeps_the_apps_error_after_a_launcher_warning(self):
+        # a launcher warning tagged with the app ID is a context signature;
+        # quoted alone as the FAIL reason it would hide the app's own error
+        warn = "flatnix-run[org.example.App]: Can't get document portal: no such name"
+        text = f"{warn}\n" + self.APP_ERROR + self.HINT
+        ctx = [w["sample"] for w in diag.scan_log(text, self.sigs()) if w.get("context")]
+        self.assertEqual(ctx, [warn])
+        r = diag.fail_reason(ctx, text)
+        self.assertTrue(r.endswith("ModuleNotFoundError: No module named 'gi'"), r)
+        self.assertIn("document portal", r)
+        self.assertLessEqual(len(r), diag.REASON_CHARS)
+
+    def test_fail_reason_keeps_context_from_far_above_the_tail(self):
+        # a context line that scrolled out of the stderr tail is still quoted
+        warn = "bwrap: Can't bind mount /oldroot/x on /newroot/x: No such file"
+        text = warn + "\n" + "".join(f"noise {i} " + "y" * 60 + "\n" for i in range(40))
+        r = diag.fail_reason([warn], text)
+        self.assertTrue(r.startswith("bwrap: Can't bind"), r)
+        self.assertTrue(r.endswith("y" * 10), r)
+        self.assertLessEqual(len(r), diag.REASON_CHARS)
+
+    def test_fail_reason_without_context_is_the_stderr_tail(self):
+        text = self.APP_ERROR + self.HINT
+        self.assertEqual(diag.fail_reason([], text), diag.stderr_reason(text))
+        self.assertEqual(diag.fail_reason([], ""), "")
+
+    def test_failed_start_lines_follow_the_launcher(self):
+        # diag._FAILED_START matches the wording of after_exit: a changed
+        # message there must change the pattern too
+        path = os.path.join(HERE, "..", "..", "launcher", "src", "run", "advice.rs")
+        with open(path, encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn('"the app {} {:.1} s after the start"', src)
+        self.assertIn('"launcher log of this start: {}"', src)
+
+    def test_stderr_reason_of_only_the_hint_or_nothing(self):
+        self.assertEqual(diag.stderr_reason(""), "")
+        self.assertEqual(diag.stderr_reason(self.HINT), "")
+
     def test_ids_unique_and_generic(self):
         doc = common.load_json(os.path.join(HERE, "signatures.json"))
         ids = [s["id"] for s in doc["signatures"]]
@@ -853,6 +936,36 @@ class ProfileCheckTest(unittest.TestCase):
         self.assertEqual(res["profile"]["diffVsFlathub"]["wider"], ["+ filesystems=xdg-music"])
         self.assertEqual(res["warnings"][0]["kind"], "wider-than-flathub")
 
+    def test_unconfirmed_id_gpu_is_not_wider(self):
+        """An unconfirmed app ID (security-tradeoffs.md 4.11): the GPU that
+        replaces a withheld devices=all lies inside it, not wider; without
+        the build's record it still warns."""
+        w = fake_wrapper(self.tmp.name, "org.example.App")
+        diff = [
+            {
+                "app": "org.example.App",
+                "changes": [
+                    {"direction": "widen", "change": "+ devices=dri"},
+                    {"direction": "narrow", "change": "- devices=all"},
+                ],
+            }
+        ]
+        _, res, _ = self.job(w, tools=FakeTools(diff=diff))
+        self.assertEqual(res["profile"]["diffVsFlathub"]["wider"], ["+ devices=dri"])
+        man = os.path.join(w, "nix-support", "flatnix-manifest.json")
+        with open(man) as f:
+            m = json.load(f)
+        m["groups"][0]["identityWithheld"] = ["--filesystem=host", "--device=all"]
+        with open(man, "w") as f:
+            json.dump(m, f)
+        _, res, _ = self.job(w, tools=FakeTools(diff=diff))
+        d = res["profile"]["diffVsFlathub"]
+        self.assertEqual(d["wider"], [])
+        self.assertIn(
+            "+ devices=dri (in place of devices=all: app ID not confirmed)", d["narrower"]
+        )
+        self.assertEqual(res["warnings"], [])
+
     def test_mapping_failure(self):
         w = fake_wrapper(self.tmp.name, "org.example.Other", source="synthesized")
         job, res, _ = self.job(w)
@@ -1113,6 +1226,13 @@ class SandboxTest(unittest.TestCase):
         zombie = {**host, "status": {"State": "Z (zombie)"}, "exe": None}
         _, fails, warns = sandbox.evaluate(
             self.report(self.proc(), zombie), "org.example.App", [], True, "/nix/store/x-app-1", 10
+        )
+        self.assertEqual((fails, warns), ([], []))
+        # nor is one its parent is reaping (X, dead: a moment before the
+        # /proc entry goes)
+        dead = {**host, "status": {"State": "X (dead)"}, "exe": None}
+        _, fails, warns = sandbox.evaluate(
+            self.report(self.proc(), dead), "org.example.App", [], True, "/nix/store/x-app-1", 10
         )
         self.assertEqual((fails, warns), ([], []))
 

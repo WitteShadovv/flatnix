@@ -35,8 +35,13 @@ How to read them:
   the better guide.
 * **Builds.** The wrapper profiles, the wrappers and the report are
   built on each machine (`preferLocalBuild`, not substituted). The launcher,
-  the seccomp filters, the database and zypak are ordinary packages from
-  the binary cache.
+  the seccomp filters, the database and zypak are ordinary packages: they
+  come from the binary cache only when your nixpkgs revision is one CI
+  built them with, and are built on your machine otherwise. Of them only
+  the launcher (Rust), zypak (C++) and the seccomp filter generator (C)
+  are compiled, the launcher taking the longest
+  ([When the cache hits](configuration.md#when-the-cache-hits)). The cold
+  build below counts only the per-machine derivations, not these.
 * **Closure.** The difference holds flatnix's own packages and a wrapper
   per wrapped package. The wrapped apps themselves are unchanged and not
   rebuilt.

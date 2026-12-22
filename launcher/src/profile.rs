@@ -263,14 +263,47 @@ pub fn escape_bus_names() -> &'static [String] {
 /// the app would reach the shell (mirrors `appid.escape_bus_name` in
 /// lib/mkprofile).
 pub fn escape_bus_name(app_id: &str) -> Option<&'static str> {
-    let in_tree = |name: &str, top: &str| {
-        name.strip_prefix(top)
-            .is_some_and(|r| r.is_empty() || r.starts_with('.'))
-    };
+    let subtree = format!("{}.*", app_id);
     escape_bus_names()
         .iter()
-        .find(|n| in_tree(n, app_id) || in_tree(app_id, n))
+        .find(|n| bus_name_covers(&subtree, n))
         .map(String::as_str)
+}
+
+/// [+] Whether the policy key `granted` (`NAME` or `NAME.*`) covers
+/// `name`, a name below it, or lies below `name`; a KDBusService instance
+/// name `<name>-<pid>` (KDBusService::Multiple, Konsole's default) and the
+/// names below it count as below `name` (lib/mkprofile
+/// `context._bus_name_covers`).
+pub fn bus_name_covers(granted: &str, name: &str) -> bool {
+    let wild = granted.strip_suffix(".*");
+    let pre = wild.unwrap_or(granted);
+    let below = |n: &str, top: &str| n.strip_prefix(top).is_some_and(|r| r.starts_with('.'));
+    if wild.is_some() && (name == pre || below(name, pre)) {
+        return true;
+    }
+    if let Some(r) = pre.strip_prefix(name).and_then(|r| r.strip_prefix('-')) {
+        let digits = r.split('.').next().unwrap_or("");
+        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            return true;
+        }
+    }
+    pre == name || below(pre, name)
+}
+
+/// [+] Session-bus names that no layer may own (lib/mkprofile
+/// `context.REFUSED_OWN_NAMES`): the portals', their backends' and the
+/// accessibility bus launcher's. The owner would answer in the service's
+/// place: the launcher asks `org.freedesktop.portal.Documents` for the
+/// mount it binds into the sandbox and `org.a11y.Bus` for the bus it
+/// proxies, and xdg-desktop-portal calls its backends for the files the
+/// user picks.
+pub const REFUSED_OWN_NAMES: &[&str] = &["org.freedesktop.portal", "org.freedesktop.impl.portal", "org.a11y.Bus"];
+
+/// [+] The `REFUSED_OWN_NAMES` entry that owning `granted` (a name or a
+/// `NAME.*` wildcard) would cover, if any.
+pub fn refused_own_name(granted: &str) -> Option<&'static str> {
+    REFUSED_OWN_NAMES.iter().copied().find(|n| bus_name_covers(granted, n))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1021,6 +1054,17 @@ impl Profile {
         for n in &o.extra_env_passthrough {
             if !is_valid_env_name(n) {
                 return Err(format!("invalid options.extraEnvPassthrough entry {:?}", n));
+            }
+        }
+        for (name, pol) in &self.permissions.session_bus {
+            if pol == "own" {
+                if let Some(n) = refused_own_name(name) {
+                    return Err(format!(
+                        "permissions.sessionBus: the app may not own {} (it covers {}, which only the \
+                         host's portals and accessibility bus may own)",
+                        name, n
+                    ));
+                }
             }
         }
         for f in &self.permissions.context.filesystems {

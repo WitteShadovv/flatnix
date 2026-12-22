@@ -48,8 +48,13 @@ pub fn parse_args(args: &[OsString]) -> Result<Request, String> {
         }
     }
     match ids.as_slice() {
-        [id] if context::is_valid_app_id(id) => r.app_id = id.clone(),
-        [id] => return Err(format!("flatnix permissions: {:?} is not an app ID", id)),
+        [id] if crate::inspect::is_app_name(id) => r.app_id = id.clone(),
+        [id] => {
+            return Err(format!(
+                "flatnix permissions: {:?} is not an app ID, package or program name",
+                id
+            ))
+        }
         _ => return Err("flatnix permissions: expected one app ID".into()),
     }
     Ok(r)

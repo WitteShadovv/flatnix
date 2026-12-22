@@ -24,8 +24,10 @@ pub mod host;
 pub mod info;
 pub mod instance;
 pub mod landlock;
+pub mod messages;
 pub mod netns;
 pub mod nixdaemon;
+pub mod notice;
 pub mod notify;
 pub mod portal;
 pub mod proxy;
@@ -841,6 +843,48 @@ fn overrides_mask_below(h: &Host, src: &str, dest: &str) -> Option<String> {
     }
 }
 
+/// [+] The binds that pin the directories between a writable bind of a
+/// parent of the runtime override directory (`src` at `dest`) and the
+/// directory itself, each over itself, as Exports::add_path_hidden pins
+/// them below a grant: else the app could rename one of them and create a
+/// fresh override directory on the host. (source, destination) pairs,
+/// outermost first.
+fn overrides_pins_below(h: &Host, src: &str, dest: &str) -> Vec<(String, String)> {
+    let (Some(ov), Some(src_real)) = (user_overrides_real(h), util::realpath(src)) else {
+        return Vec::new();
+    };
+    let base = src_real.trim_end_matches('/');
+    if ov == src_real || !util::has_path_prefix(&ov, &src_real) {
+        return Vec::new();
+    }
+    let rest: Vec<&str> = ov[base.len()..].split('/').filter(|c| !c.is_empty()).collect();
+    (1..rest.len())
+        .map(|n| {
+            let r = rest[..n].join("/");
+            (
+                format!("{}/{}", base, r),
+                format!("{}/{}", dest.trim_end_matches('/'), r),
+            )
+        })
+        .collect()
+}
+
+/// [+] After a bind of `src` at `dest` (an extraBinds or a cli `binds`
+/// entry): when `src` is a parent of the runtime override directory, pin
+/// the directories between them (a writable bind only) and mask the
+/// directory itself, as export_context does below a filesystem grant.
+fn mask_overrides_below(bw: &mut Bwrap, h: &Host, src: &str, dest: &str, writable: bool) {
+    let Some(mask) = overrides_mask_below(h, src, dest) else {
+        return;
+    };
+    if writable {
+        for (s, d) in overrides_pins_below(h, src, dest) {
+            bw.add(&["--bind", &s, &d]);
+        }
+    }
+    bw.add(&["--tmpfs", &mask]);
+}
+
 /// What cli mode computed before the sandbox is assembled.
 struct CliState {
     project: cli::Project,
@@ -873,7 +917,14 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
     let home_real = util::realpath(&h.home).unwrap_or_else(|| h.home.clone());
     // opened once: the checks and bwrap's mount see the same directory
     let root_fd = cli::open_root(&project.root).map_err(Error::usage)?;
-    let refused = cli::refuse_root(&project.root, &home_real, &h.real_rt)
+    // [+] judged by where they are or would be created
+    let hidden = [
+        realpath_existing_prefix(&format!("{}/flatnix/overrides", h.data_home)),
+        realpath_existing_prefix(
+            &std::env::var("FLATPAK_USER_DIR").unwrap_or_else(|_| format!("{}/flatpak", h.data_home)),
+        ),
+    ];
+    let refused = cli::refuse_root(&project.root, &home_real, &h.real_rt, &hidden)
         .or_else(|| cli::refuse_shared_root(&root_fd, &project.root));
     if let Some(why) = refused {
         let hint = if project.root == home_real && !c.project.root_markers.is_empty() {
@@ -1070,7 +1121,7 @@ fn prepare_full(
         // [+] A Flathub match or an explicit appId shares the Flatpak's
         // identity by design (security-tradeoffs.md 4.5): said once per
         // launch (a relaunch is part of the same one).
-        if let Some(n) = same_id_flatpak_notice(&profile, &installs) {
+        if let Some(n) = messages::same_id_flatpak_notice(&profile, &installs) {
             crate::warn(&n);
         }
     }
@@ -1166,38 +1217,13 @@ fn prepare_full(
     ));
     // [+] X11 granted by fallback-x11 while a compositor listens on a
     // socket the launch environment does not name (docs/security-tradeoffs.md
-    // 2.1): reported, not blocked. The runtime directory is scanned only then.
-    let has_wayland = wayland::has_wayland(&h.real_rt);
-    let wl_display = std::env::var("WAYLAND_DISPLAY").ok();
-    let session_type = std::env::var("XDG_SESSION_TYPE").ok();
-    let fb = fallback_x11::Facts {
-        policy: &profile.options.x11,
-        fallback_granted: ctx.sockets.allows_unconditionally("fallback-x11"),
-        x11_allowed: sockets & SOCKET_X11 != 0,
-        has_wayland,
-        wayland_socket_set: std::env::var_os("WAYLAND_SOCKET").is_some(),
-        display_ok: std::env::var("DISPLAY").is_ok_and(|d| x11::parse_display(&d).is_ok()),
-        wayland_display: wl_display.as_deref(),
-        session_type: session_type.as_deref(),
-    };
-    let live_wl =
-        fallback_x11::needs_scan(&fb).then(|| fallback_x11::live_wayland_sockets(&h.real_rt, &wayland::display_name()));
-    crate::debug(&format!(
-        "x11: policy={} has-wayland={} allowed={} live-wayland={}",
-        profile.options.x11,
-        has_wayland,
+    // 2.1): reported, not blocked (run/fallback_x11.rs).
+    fallback_x11::report(
+        &profile.options.x11,
+        ctx.sockets.allows_unconditionally("fallback-x11"),
         sockets & SOCKET_X11 != 0,
-        match &live_wl {
-            None => "unchecked".to_string(),
-            Some(l) if l.is_empty() => "none".to_string(),
-            Some(l) => l.join(","),
-        }
-    ));
-    match fallback_x11::assess(&fb, live_wl.as_deref().unwrap_or_default()) {
-        fallback_x11::Hint::Warn(m) => crate::warn(&m),
-        fallback_x11::Hint::Debug(m) => crate::debug(&m),
-        fallback_x11::Hint::None => {}
-    }
+        &h.real_rt,
+    );
 
     // [+] Landlock IPC scoping (docs/wayland-only.md 3), decided before
     // anything is set up so that `require` refuses cleanly.
@@ -1247,26 +1273,9 @@ fn prepare_full(
     }
     // [+] TCP X displays (docs/security-tradeoffs.md 2.2): a host fact the
     // build cannot see, so the launcher looks before the sandbox exists
-    // (still in the host network namespace). Warns only, under any policy;
-    // cli profiles once per login session for the same listeners.
+    // (still in the host network namespace). Warns only (run/x11tcp.rs).
     if !x11_allowed && network {
-        let tcp = x11tcp::host_listeners();
-        crate::debug(&format!("x11 tcp: listeners on X11 ports {:?}", tcp));
-        let display = std::env::var("DISPLAY").ok();
-        if let Some(e) = x11tcp::assess(
-            x11_allowed,
-            network,
-            &tcp,
-            |n| util::exists(&format!("/tmp/.X11-unix/X{}", n)),
-            x11tcp::local_tcp_display(display.as_deref(), &x11::nodename()),
-        ) {
-            let m = x11tcp::message(&profile.options.x11, &e);
-            if !is_cli || dry || x11tcp::first_in_session(&format!("{}/.flatnix/x11tcp", h.real_rt), &m) {
-                crate::warn(&m);
-            } else {
-                crate::debug(&format!("already warned in this session: {}", m));
-            }
-        }
+        x11tcp::warn_listeners(&profile.options.x11, is_cli, dry, &h.real_rt);
     }
 
     // [+] Desktop integration (fonts, icons, GPU host closures) only for
@@ -1479,6 +1488,7 @@ fn prepare_full(
     );
 
     // Data dir (flatpak_ensure_data_dir).
+    let mut first_start = false;
     let app_dir_fd = if dry {
         None
     } else if let Some(i) = &early_inst {
@@ -1510,6 +1520,9 @@ fn prepare_full(
         drop(fd);
         None
     } else {
+        // [+] the first start (notice.rs): this launch creates the app's
+        // data directory, so the app begins with empty settings
+        first_start = util::lstat(&app_id_dir).is_none();
         util::mkdir_p(&app_id_dir, 0o755).map_err(|e| Error::setup(format!("{}: {}", app_id_dir, e)))?;
         let fd = util::open_fd(&app_id_dir, libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0)
             .map_err(|e| Error::setup(format!("{}: {}", app_id_dir, e)))?;
@@ -1988,9 +2001,27 @@ fn prepare_full(
     let mut doc_portal_available = false;
     if opts_p.document_portal {
         if let Some(mp) = portal::documents_mount_point(&mut session) {
-            bw.add(&["--bind", &format!("{}/by-app/{}", mp, app_id), "/run/flatpak/doc"]);
-            bw.add_runtime_dir_member("doc");
-            doc_portal_available = true;
+            // [+] the reply comes from whoever owns the portal's name: bind
+            // only the user's own FUSE mount at $XDG_RUNTIME_DIR/doc
+            let checked = if dry {
+                Ok(())
+            } else {
+                // $XDG_RUNTIME_DIR as set (the portal's g_get_user_runtime_dir)
+                // or resolved
+                portal::checked_doc_mount_point(&mp, &h.runtime_dir, h.uid)
+                    .or_else(|e| portal::checked_doc_mount_point(&mp, &h.real_rt, h.uid).map_err(|_| e))
+            };
+            match checked {
+                Ok(()) => {
+                    bw.add(&["--bind", &format!("{}/by-app/{}", mp, app_id), "/run/flatpak/doc"]);
+                    bw.add_runtime_dir_member("doc");
+                    doc_portal_available = true;
+                }
+                Err(e) => crate::warn(&format!(
+                    "document portal mount refused: {}; the app cannot open or receive host files",
+                    e
+                )),
+            }
         }
     }
 
@@ -2469,7 +2500,7 @@ fn prepare_full(
     let notify_dbus = notify_dbus && session_logged;
     proxy::add_system_dbus_args(&mut bw, &mut px, sockets, &ctx, log_bus("system"))?;
     if opts_p.a11y_bus && !is_cli {
-        let addr = portal::a11y_address(&mut session);
+        let addr = portal::a11y_address(&mut session, &[&h.runtime_dir, &h.real_rt]);
         proxy::add_a11y_dbus_args(&mut bw, &mut px, &ctx, &app_id, addr, log_bus("a11y"))?;
     }
 
@@ -2671,9 +2702,7 @@ fn prepare_full(
         } else {
             bw.add(&[opt, &src, &dest]);
         }
-        if let Some(mask) = overrides_mask_below(&h, &src, &dest) {
-            bw.add(&["--tmpfs", &mask]);
-        }
+        mask_overrides_below(&mut bw, &h, &src, &dest, b.mode != "ro");
     }
     if let Some(pd) = &probe {
         bw.add(&["--ro-bind", pd, pd]);
@@ -2765,6 +2794,7 @@ fn prepare_full(
                 } else {
                     bw.add(&[opt, src, dest]);
                 }
+                mask_overrides_below(&mut bw, &h, src, dest, !ro);
                 continue;
             }
             // readOnly (docs/cli-sandbox.md 5.5): the walk of
@@ -2816,6 +2846,7 @@ fn prepare_full(
                     cli::Mount::EmptyRo { path } => bw.add(&["--tmpfs", path, "--remount-ro", path]),
                 }
             }
+            mask_overrides_below(&mut bw, &h, src, dest, true);
         }
         if cfg.nix_daemon {
             let sock_dir = nixdaemon::HOST_SOCKET_DIR;
@@ -3042,6 +3073,7 @@ fn prepare_full(
             .iter()
             .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty())),
         command: command0.clone(),
+        first_start,
     };
     let fin = bw.finish(&bwrap_path)?;
     let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
@@ -3078,13 +3110,7 @@ fn prepare_full(
         rec.kind = crate::spawn::record::Kind::Relaunch;
         rec.parent = Some(r.caller_id.to_string());
         rec.root = r.caller_root_id.to_string();
-        crate::debug(&format!(
-            "exec {}",
-            argv.iter()
-                .map(|a| util::quote(&String::from_utf8_lossy(a)))
-                .collect::<Vec<_>>()
-                .join(" ")
-        ));
+        crate::debug(&messages::exec_line(&argv));
         eph_guard.disarm();
         return Ok((
             Outcome::Exec(Launch {
@@ -3119,13 +3145,7 @@ fn prepare_full(
             e
         )),
     }
-    crate::debug(&format!(
-        "exec {}",
-        argv.iter()
-            .map(|a| util::quote(&String::from_utf8_lossy(a)))
-            .collect::<Vec<_>>()
-            .join(" ")
-    ));
+    crate::debug(&messages::exec_line(&argv));
     Ok((
         Outcome::Exec(Launch {
             argv,
@@ -4017,7 +4037,7 @@ fn apply_overrides(ctx: &mut Context, profile: &Profile, h: &Host) -> Result<Vec
              which an app that can write them may have changed: to grant on purpose, use \
              apps.<name>.permissions",
             app_id,
-            capped_list(&fo.ignored, 10)
+            messages::capped_list(&fo.ignored, 10)
         ));
     }
     // [+] X11 policy (docs/wayland-only.md 2.4): the profile was checked
@@ -4032,40 +4052,6 @@ fn apply_overrides(ctx: &mut Context, profile: &Profile, h: &Host) -> Result<Vec
         ));
     }
     Ok(fo.ignored)
-}
-
-/// `items` joined with `, `, the first `max` of them and how many more.
-fn capped_list(items: &[String], max: usize) -> String {
-    let mut s = items.iter().take(max).cloned().collect::<Vec<_>>().join(", ");
-    if items.len() > max {
-        s.push_str(&format!(" and {} more", items.len() - max));
-    }
-    s
-}
-
-/// [+] What a profile that a Flathub match or the user's `appId` gave the
-/// ID of a Flatpak installed in one of `dirs` shares with it
-/// (docs/security-tradeoffs.md 4.5), for one warning; None otherwise, and
-/// for an ID that only the package claims (refused at launch instead).
-pub fn same_id_flatpak_notice(profile: &Profile, dirs: &[String]) -> Option<String> {
-    if profile.match_.source != "flathub" && profile.match_.method != "override" {
-        return None;
-    }
-    let id = &profile.app_id;
-    let dir = installed_flatpak(id, dirs)?;
-    // a cli sandbox keeps its data in its own home, not ~/.var/app
-    let data = if profile.cli.is_some() {
-        String::new()
-    } else {
-        format!("~/.var/app/{}, ", id)
-    };
-    Some(format!(
-        "app ID {id} is also the ID of the Flatpak installed in {dir}: the two share {data}\
-         $XDG_RUNTIME_DIR/app/{id}, the portal permissions granted to either and the restrictions \
-         of Flatpak's override files for {id}, and the document portal answers this app's file \
-         access from that Flatpak's permissions. To keep them apart, set \
-         security.flatnix.apps.<name>.appId (docs/security-tradeoffs.md 4.5)"
-    ))
 }
 
 /// The first installation in `dirs` that has app `app_id` deployed.
@@ -4329,6 +4315,23 @@ fn add_font_args(bw: &mut Bwrap, h: &Host) {
     bw.add_data("fonts-conf", conf.as_bytes(), "/run/flatnix/fonts.conf");
 }
 
+/// [+] Whether a sandbox with these exports could create the missing
+/// `path` on the host: its nearest existing parent is writable inside, at
+/// its own path or below a writable /run/host/root.
+fn can_create_on_host(ex: &Exports, path: &str) -> bool {
+    if ex.host_root == FsMode::ReadWrite as i32 {
+        return true;
+    }
+    let mut p = util::canonicalize_filename(path);
+    while !util::exists(&p) {
+        match p.rfind('/') {
+            Some(0) | None => return false,
+            Some(i) => p.truncate(i),
+        }
+    }
+    ex.path_get_mode(&p) == FsMode::ReadWrite
+}
+
 /// `realpath` of the longest existing ancestor of `path`, with the
 /// remaining components appended (and `.`/`..` folded lexically). For a path
 /// that exists this is its `realpath`.
@@ -4536,11 +4539,20 @@ fn export_context(
     } else {
         (&apps_dir, &cli_dir)
     };
-    if let Err(e) = ex.add_path_tmpfs(always) {
+    // [+] Created when the sandbox could create them: a missing directory
+    // gets no mask, so an app could create ~/.var/cli/<name> before the
+    // first cli launch, seed that private home and read what the tool
+    // later stores there (C3); ~/.var/app the same for other apps.
+    for d in [always, if_visible] {
+        if do_create && !util::exists(d) && can_create_on_host(ex, d) && util::mkdir_p(d, 0o700).is_err() {
+            crate::debug(&format!("Unable to create directory {}", d));
+        }
+    }
+    if let Err(e) = ex.add_path_hidden(always) {
         log(FsMode::None, always, &e);
     }
     if ex.path_is_visible(if_visible) {
-        if let Err(e) = ex.add_path_tmpfs(if_visible) {
+        if let Err(e) = ex.add_path_hidden(if_visible) {
             log(FsMode::None, if_visible, &e);
         }
     }
@@ -4563,7 +4575,18 @@ fn export_context(
     }
     // include_default_dirs
     let user_flatpak = std::env::var("FLATPAK_USER_DIR").unwrap_or_else(|_| format!("{}/flatpak", h.data_home));
-    if let Err(e) = ex.add_path_tmpfs(&user_flatpak) {
+    // [+] Created when the sandbox could create it: host services read
+    // it (the permission store's database, Flatpak's override files), and
+    // a missing directory gets no mask, so the app could create it with
+    // its own content (as the runtime override directory above).
+    if do_create
+        && !util::exists(&user_flatpak)
+        && can_create_on_host(ex, &user_flatpak)
+        && util::mkdir_p(&user_flatpak, 0o755).is_err()
+    {
+        crate::debug(&format!("Unable to create directory {}", user_flatpak));
+    }
+    if let Err(e) = ex.add_path_hidden(&user_flatpak) {
         log(FsMode::None, &user_flatpak, &e);
     }
     // [+] Hide the runtime override dir as Flatpak hides its own user dir,
@@ -4574,9 +4597,11 @@ fn export_context(
     // Only when an export makes it visible: a tmpfs on a hidden path would
     // add the path to an otherwise empty (tmpfs) $HOME.
     if ex.path_is_visible(&user_overrides) {
-        if let Err(e) = ex.add_path_tmpfs(&user_overrides) {
+        if let Err(e) = ex.add_path_hidden(&user_overrides) {
             log(FsMode::None, &user_overrides, &e);
         }
+    } else {
+        ex.hide_below_host_root(&user_overrides);
     }
     if let Err(e) = ex.add_path_dir(&h.home) {
         crate::warn(&format!(
