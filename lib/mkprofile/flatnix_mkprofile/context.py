@@ -885,6 +885,10 @@ def parse_finish_args(args, refuse=True):
                 raise ContextError(f"missing value for {a}")
             i += 1
             value = args[i]
+        if name == "own-name" and refuse:
+            reason = refused_own_name_reason(value)
+            if reason:
+                raise ContextError(f"refused --own-name={value}: {reason}")
         if name in ("filesystem", "nofilesystem") and refuse:
             fs, _m = parse_filesystem(value, name == "nofilesystem", strict=True)
             reason = refused_filesystem_reason(fs)
@@ -1145,6 +1149,12 @@ _ESCAPE_FS_RE = re.compile(
 # and i3's (`exec`, i3/ipc-socket.<pid>) start host programs on request.
 # connect() works through a read-only bind, so every mode counts.
 _COMPOSITOR_IPC_RE = re.compile(r"^(xdg-run|/run/user/[0-9]+)/((hypr|i3)(/|$)|sway-ipc\.|niri\.)")
+# the raw sockets of the session bus ($XDG_RUNTIME_DIR/bus), the compositor
+# (wayland-<n>) and the accessibility bus (at-spi/bus_<display>): a grant
+# reaches them past the D-Bus proxy and the Wayland security context, as
+# --socket=session-bus does (ESCAPE_SOCKETS). Any mode: connect() works
+# through a read-only bind.
+_RAW_SOCKET_RE = re.compile(r"^(xdg-run|/run/user/[0-9]+)/(bus|wayland-[^/]*|at-spi)(/|$)")
 # Writable host locations whose contents host programs execute or load
 # later, by base directory: a grant of one of them, of something below one,
 # or of a directory between the base and one of them is an escape. (A grant
@@ -1328,11 +1338,18 @@ def bus_policy(ctx, name):
     return best
 
 
+_INSTANCE_SUFFIX_RE = re.compile(r"-[0-9]+(\.|\Z)")
+
+
 def _bus_name_covers(granted, name):
     """True if the policy key `granted` (a name or a `prefix.*` wildcard)
-    applies to `name`, to one of its sub-names, or lies below `name`."""
+    applies to `name`, to one of its sub-names, or lies below `name`. A
+    KDBusService instance name `<name>-<pid>` (KDBusService::Multiple,
+    Konsole's default) and the names below it count as below `name`."""
     pre = granted[:-2] if granted.endswith(".*") else granted
     if granted.endswith(".*") and (name == pre or name.startswith(pre + ".")):
+        return True
+    if pre.startswith(name) and _INSTANCE_SUFFIX_RE.match(pre, len(name)):
         return True
     return pre == name or pre.startswith(name + ".")
 
@@ -1356,12 +1373,39 @@ def escape_filesystem_reason(fs, mode):
         return "container/VM engine or systemd user manager socket"
     if compositor_ipc_filesystem(fs):
         return "compositor IPC socket: runs programs outside any sandbox"
+    if _RAW_SOCKET_RE.match(fs):
+        return "session bus, Wayland or accessibility bus socket: reaches the service unfiltered"
     if mode != MODE_RO:
         loc = persist_location(fs)
         if loc:
             return f"writable location whose contents the host runs or loads ({loc})"
         if _PERSIST_ANYWHERE_RE.match(fs):
             return "writable location whose contents the host runs or loads"
+    return None
+
+
+# Session-bus names that no app may own, in any layer: a portal's, a
+# portal backend's and the accessibility bus launcher's. The app that owns
+# one answers in the service's place: the launcher asks
+# org.freedesktop.portal.Documents for the mount it binds into the
+# sandbox and org.a11y.Bus for the bus it proxies (launcher/src/run/
+# portal.rs), and xdg-desktop-portal calls its backends for the files the
+# user picks. The launcher refuses such a grant as well
+# (launcher/src/profile.rs REFUSED_OWN_NAMES).
+REFUSED_OWN_NAMES = ("org.freedesktop.portal", "org.freedesktop.impl.portal", "org.a11y.Bus")
+
+
+def refused_own_name_reason(granted):
+    """Why owning the session-bus policy key `granted` (a name or a
+    `prefix.*` wildcard) is refused, or None: it covers, is or lies below
+    a name of REFUSED_OWN_NAMES."""
+    for n in REFUSED_OWN_NAMES:
+        if _bus_name_covers(granted, n):
+            return (
+                f"owning {granted} would let the app answer in place of {n}"
+                + (".*" if n != "org.a11y.Bus" else "")
+                + " (portals, portal backends and the accessibility bus are the host's)"
+            )
     return None
 
 
@@ -1385,6 +1429,16 @@ def strip_escape_grants(ctx, dropped):
     kept = {}
     for name in list(ctx.session_bus):
         pol = ctx.session_bus[name]
+        if pol == "own" and refused_own_name_reason(name):
+            del ctx.session_bus[name]
+            dropped.append(
+                {
+                    "kind": "bus-name",
+                    "value": f"{name}={pol}",
+                    "reason": "refused: " + refused_own_name_reason(name),
+                }
+            )
+            continue
         if pol in ("talk", "own") and any(_bus_name_covers(name, n) for n in ESCAPE_BUS_NAMES):
             del ctx.session_bus[name]
             d = note("bus-name", f"{name}={pol}", "runs commands or code on the host")
