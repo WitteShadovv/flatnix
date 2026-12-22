@@ -102,7 +102,7 @@ see [`docs/configuration.md`](docs/configuration.md).
 
 ## Status and limits
 
-flatnix is at version 0.1. It is young, has one author and has had no
+flatnix is at version 0.2. It is young, has one author and has had no
 outside security review; until 1.0 a minor release may change options and
 defaults. CI tests `x86_64-linux` on nixos-unstable and the current NixOS
 release; `aarch64-linux` is built but untested on hardware

@@ -179,8 +179,11 @@ pub fn resolve_project(
 }
 
 /// C1: why `root` (a realpath) cannot be a project root, if it cannot.
-/// `home` and `runtime_dir` are realpaths.
-pub fn refuse_root(root: &str, home: &str, runtime_dir: &str) -> Option<String> {
+/// `home` and `runtime_dir` are realpaths. `hidden` are the realpaths of
+/// the directories every sandbox hides (the runtime override directory,
+/// Flatpak's user directory): a root at, in or above one would show it
+/// read-write, below the exports that hide it.
+pub fn refuse_root(root: &str, home: &str, runtime_dir: &str, hidden: &[String]) -> Option<String> {
     if root == "/" {
         return Some("the root directory".into());
     }
@@ -197,6 +200,11 @@ pub fn refuse_root(root: &str, home: &str, runtime_dir: &str) -> Option<String> 
     }
     if util::has_path_prefix(root, runtime_dir) {
         return Some(format!("inside the runtime directory {}", runtime_dir));
+    }
+    for d in hidden {
+        if util::has_path_prefix(root, d) || util::has_path_prefix(d, root) {
+            return Some(format!("at, in or above {}, which no sandbox may write", d));
+        }
     }
     for d in SYSTEM_DIRS {
         if util::has_path_prefix(root, d) {
@@ -1311,10 +1319,28 @@ mod tests {
             "/proc/1",
             "/usr/src",
         ] {
-            assert!(refuse_root(bad, h, rt).is_some(), "{}", bad);
+            assert!(refuse_root(bad, h, rt, &[]).is_some(), "{}", bad);
         }
         for ok in ["/home/u/src/p", "/srv/p", "/tmp/p", "/home/u/.variable"] {
-            assert_eq!(refuse_root(ok, h, rt), None, "{}", ok);
+            assert_eq!(refuse_root(ok, h, rt, &[]), None, "{}", ok);
+        }
+        // the hidden directories: at, in or above one is refused
+        let hidden = [
+            "/home/u/.local/share/flatnix/overrides".to_string(),
+            "/home/u/.local/share/flatpak".to_string(),
+        ];
+        for bad in [
+            "/home/u/.local",
+            "/home/u/.local/share",
+            "/home/u/.local/share/flatnix",
+            "/home/u/.local/share/flatnix/overrides",
+            "/home/u/.local/share/flatnix/overrides/x",
+            "/home/u/.local/share/flatpak/db",
+        ] {
+            assert!(refuse_root(bad, h, rt, &hidden).is_some(), "{}", bad);
+        }
+        for ok in ["/home/u/src/p", "/home/u/.local/share/p", "/home/u/.local/bin"] {
+            assert_eq!(refuse_root(ok, h, rt, &hidden), None, "{}", ok);
         }
     }
 

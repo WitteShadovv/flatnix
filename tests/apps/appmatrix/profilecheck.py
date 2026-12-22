@@ -240,6 +240,7 @@ def check_wrapper(
         res["failure"] = ("profile", f"flatnix-permissions-diff: {err}")
         return res
     narrowed_replacements(d, group)
+    identity_replacements(d, group)
     res["profile"]["diffVsFlathub"] = d
     if d["wider"]:
         res["warnings"].append(
@@ -271,6 +272,22 @@ def narrowed_replacements(d: dict[str, list[str]], group: dict[str, Any]) -> Non
     for c in d["wider"]:
         if c in repl:
             d["narrower"].append(f"{c} (narrowed from {repl[c]})")
+        else:
+            keep.append(c)
+    d["wider"] = keep
+
+
+def identity_replacements(d: dict[str, list[str]], group: dict[str, Any]) -> None:
+    """An app ID that is not confirmed (docs/security-tradeoffs.md 4.11):
+    the build withholds Flathub's devices=all and grants the GPU in its
+    place (`identityWithheld` in the group). `dri` lies inside `all`, so it
+    moves from `wider` to `narrower`, also as a conditional grant."""
+    if "--device=all" not in (group.get("identityWithheld") or []):
+        return
+    keep = []
+    for c in d["wider"]:
+        if c == "+ devices=dri" or c.startswith("+ devices=if:dri:"):
+            d["narrower"].append(f"{c} (in place of devices=all: app ID not confirmed)")
         else:
             keep.append(c)
     d["wider"] = keep

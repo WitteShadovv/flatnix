@@ -29,8 +29,8 @@ feature branch  ->  development  ->  main  ->  tag v<version>
 
 flatnix uses [Semantic Versioning](https://semver.org/):
 `<version>` is `<major>.<minor>.<patch>`, and its tag is `v<version>`.
-flatnix is at version 0.1: the project is young, has one author and has
-had no outside security review. The first release is `v0.1.0`.
+flatnix is at version 0.2: the project is young, has one author and has
+had no outside security review. The first release was `v0.1.0`.
 
 **The components have the project's version.** The launcher
 (`flatnix-run` and the `flatnix` command), `flatnix-mkprofile`,
@@ -112,6 +112,7 @@ their branch:
 
 | Release line | Branch | Receives |
 |---|---|---|
+| 0.2 | `release-0.2.x` | bug fixes, security fixes and database refreshes (section 3) |
 | 0.1 | `release-0.1.x` | bug fixes, security fixes and database refreshes (section 3) |
 
 When a line stops receiving fixes, its row goes and the branch stays, so

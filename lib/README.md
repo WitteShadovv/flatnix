@@ -147,15 +147,24 @@ This deviates from architecture.md 5.2:
   and `talk` access to `org.freedesktop.Flatpak`. The report flags such
   groups with `CHECK`. To fix one, add an entry to `data/aliases.json` or
   set `appId`.
-- Desktop and metainfo ID matches (steps 2 and 3) need corroboration: one
-  of the group's program names must equal the database's `command`, a
-  binary the index lists for the app, or the ID's last component (word
-  separators aside: `orca-slicer` is `OrcaSlicer`), or the package's
-  `meta.homepage` must be the app's homepage (`Database.corroborated`).
-  These signals come from the same package as the ID: they stop
-  accidental matches, not a package built to look like another app. An
-  uncorroborated hit is only a candidate, and a Flathub ID is never taken
-  as the package's own ID (step 6a).
+- Matches of steps 2 to 4 need corroboration: a second of the four
+  signals (`appid.SIGNALS`: `id`, `program`, `pname`, `homepage`) must
+  name the app besides the one that made the hit. A program name or the
+  pname names it when it equals the database's `command`, a binary the
+  index lists for the app, or the ID's last component (word separators
+  aside: `orca-slicer` is `OrcaSlicer`), or is a curated alias of it; the
+  homepage when it is the app's (`Database.names_match`,
+  `Database.homepage_matches`). These signals come from the same package
+  as the ID: they stop accidental matches, not a package built to look
+  like another app. An uncorroborated hit is only a
+  candidate, and a Flathub ID is never taken as the package's own ID
+  (step 6a).
+- A match is confirmed with three signals (`appid.CONFIRMING_SIGNALS`) or
+  an explicit `appId`. An unconfirmed one keeps its Flathub permissions
+  without the identity-gated ones (`context.IDENTITY_GATED_FILESYSTEMS`,
+  `IDENTITY_GATED_DEVICES`), which the `nix-unconfirmed-id` layer
+  withholds (`wrap.py` `unconfirmed_id_layer`; the report's `CHECK`;
+  docs/security-tradeoffs.md 4.11).
 - Alias lookups (step 4, `appid.alias_keys`) try `<pname>@<release line>`
   first: the letters the version ends with, so `thunderbird@esr` matches
   thunderbird-esr (pname `thunderbird`, version `153.9.0esr`) and not

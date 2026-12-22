@@ -522,3 +522,110 @@ the fields of each entry.
   `/dev/snd` through `devices=all`, the original PulseAudio server, and
   session managers other than WirePlumber; what WirePlumber grants is read
   from its source and checked only through the mute.
+
+## 6.8 What a sandboxed app exports to the host: an allowlist
+
+- **What.** A sandboxed app's wrapper is what lands in your Nix profile.
+  Programs outside any sandbox read its `etc/` and `share/` from there:
+  `XDG_CONFIG_DIRS` and `XDG_DATA_DIRS` list every profile. So in those
+  two trees the wrapper keeps only an allowlist, modelled on what Flatpak
+  exports, and removes the rest:
+  - **Kept and rewritten.** Desktop entries (`share/applications`, only
+    `*.desktop`), autostart entries (`etc/xdg/autostart`), D-Bus services
+    (`share/dbus-1/services`), MIME packages (`share/mime/packages`), GNOME
+    Shell search providers, KRunner plugins, and the other launch points
+    flatnix routes through the launcher (KDE service menus,
+    `share/kservices5`, file-manager actions, contractor files,
+    kglobalaccel components). In these trees only the files flatnix
+    rewrote and checked stay. Any other file there is removed, for example
+    a file deeper than the scan reaches.
+  - **Kept, checked.** systemd user units (`share/systemd/user`,
+    `etc/xdg/systemd/user`), rewritten through the launcher as before.
+  - **Kept as they are.** Icons (`share/icons`, `share/pixmaps`), AppStream
+    metadata (`share/metainfo`, `share/appdata`) and man pages
+    (`share/man`).
+
+  Everything else in `etc/` and `share/` is removed. Some examples: GTK
+  settings (`etc/xdg/gtk-3.0/settings.ini` and `share/gtk-3.0`; their
+  `gtk-modules` names a library that every GTK 3 program loads), GTK 2
+  themes (a `gtkrc` can name a module path), default-handler lists
+  (`mimeapps.list`, `<desktop>-mimeapps.list` outside
+  `share/applications`), KDE's `kdeglobals` and `kioslaverc`, portal
+  preferences (`*portals.conf`), GSettings schemas and their compiled
+  defaults, thumbnailers (`share/thumbnailers`), XDG menus, editor runtime
+  directories (`share/nvim/site`), fonts, sound themes, translations
+  (`share/locale`) and help pages (`share/help`). Files of an excluded or
+  passthrough member of an aggregate stay. `bin/` (the launch scripts)
+  and `lib/` are not part of the allowlist: `lib/` keeps its list of
+  removed host-loaded trees (Qt, GTK and GStreamer plugins and the like)
+  and the sweep below. The app itself runs from its original store paths
+  and sees all of its files inside the sandbox.
+
+  A last sweep removes every file of the app in `etc/` and `share/` that
+  still has an `Exec=` or `TryExec=` line nothing rewrote, whatever
+  program the line names. Every removal is in the manifest's `exports`
+  or `swept` list and the profile's `match.dropped`.
+- **Why.** A wrapper that mirrors the whole package and removes a list
+  of known-dangerous trees still exports every file a host program reads
+  that the list does not name. A package
+  could thereby load code into every GTK program you run, make itself the
+  default handler for a file type, change a portal backend or a KDE
+  setting, or have a thumbnailer run a command of its choice outside the
+  sandbox. A list of what is dangerous is never complete; a list of what
+  is needed is short. Flatpak exports only a fixed set of directories for
+  the same reason.
+- **Risk.** What the allowlist keeps is still read on the host. Desktop
+  entries, D-Bus services, launch points, units and search providers are
+  rewritten so that whatever they start runs in the sandbox. Icons,
+  metainfo and man pages are passed unchanged and parsed by host programs
+  (image loaders, AppStream readers, the man page formatter), as under
+  Flatpak for icons and metainfo. flatnix keeps `share/pixmaps` and
+  `share/man`, which Flatpak does not export, because many nixpkgs apps
+  keep their only icon in `share/pixmaps` and users expect `man <app>` to
+  work.
+- **What you lose.** Host programs no longer see what was removed:
+  - translations (`share/locale`): the app reads its own inside the
+    sandbox, and host programs need only their own;
+  - local help (a GNOME app's Help menu opens `help:<app>` in the help
+    viewer, which finds nothing), as under Flatpak;
+  - fonts, sound themes, GTK and KDE themes and colour schemes shipped
+    inside an app package (install them as their own package);
+  - thumbnails that an app's thumbnailer made for the file manager;
+  - polkit actions an app package ships (an app that asks polkit to
+    authorise an action of its own finds it unknown), as under Flatpak;
+  - GSettings schemas for host tools such as `gsettings` or dconf Editor;
+  - shell completions and the other host-loaded trees, as before.
+
+  Inside the sandbox nothing changes. Of about 80 app matrix apps whose
+  wrappers were built, about a third lose nothing, about a third lose
+  translations, about a fifth GSettings schemas, about one in ten
+  documentation, and about one in twenty help pages or polkit actions.
+  About half lose a data directory of their own (`share/<app>`) that only
+  the app itself reads. None lost a file in a tree the allowlist keeps:
+  every desktop entry, icon, D-Bus service, man page and metainfo file
+  stayed. The two thumbnailers in the sample named the app's own program
+  by its store path, which the sweep removed before this change as well.
+- **Default.** On for every sandboxed app. There is no option to export
+  more.
+- **How to decide.** If a file an app ships must reach host programs,
+  install the file as its own package (fonts, themes) or leave the app
+  unsandboxed with `apps.<name>.enable = false` or `exclude`, which
+  exports the package as it is.
+- **Recommended.** Keep the default.
+- **Evidence.** [Architecture 5.4.1](../architecture.md#541-export-sanitisation-flatpaks-export-rules).
+  `lib/mkprofile/flatnix_mkprofile/wrap.py` (`EXPORT_ALLOWLIST`,
+  `plan_export_allowlist`, `sweep`). Checks: lib test `export-allowlist`
+  (a fixture with GTK settings that name a module, a GTK 2 theme,
+  default-handler lists, `kdeglobals`, `kioslaverc`, portal preferences,
+  compiled GSettings schemas, an editor plugin, thumbnailers and
+  translations: none is in the wrapper; its icon, metainfo and man page
+  are); `extra-launch-points` (no thumbnailer, whatever its `Exec`);
+  every wrapper check (`check_wrapper.py`, rule D4: no file of a group in
+  `etc/` or `share/` outside the allowlist); unit tests `ExportAllowlist`
+  in `lib/tests/test_mkprofile.py` (files of excluded members stay, files
+  linked from a store path no group claims go, the sweep removes an
+  unrewritten `Exec` line whatever it names); lib test `launcher-mixed`
+  (a launcher entry of an aggregate stays as it is). `vm-basic` checks a wrapped app's rewritten
+  desktop entry and D-Bus service in the system profile and the icon
+  themes of the user profile; lib test `gnome-calculator` checks that the
+  man page is exported.
