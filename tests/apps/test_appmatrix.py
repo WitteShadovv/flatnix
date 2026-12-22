@@ -313,6 +313,29 @@ class SignatureTest(unittest.TestCase):
         self.assertIn('"the app {} {:.1} s after the start"', src)
         self.assertIn('"launcher log of this start: {}"', src)
 
+    # the notice flatnix-run prints when a launch creates ~/.var/app/<id>
+    # (launcher/src/run/notice.rs, first_start_line); every app the matrix
+    # tests starts with an empty ~/.var/app
+    FIRST_START = (
+        "flatnix-run[org.example.App]: first start of org.example.App in the sandbox: "
+        "its settings and data live in ~/.var/app/org.example.App and start empty; "
+        "`flatnix-migrate org.example.App` copies your existing settings there "
+        "(docs/migrating.md)\n"
+    )
+
+    def test_first_start_notice_is_not_a_warning(self):
+        self.assertEqual(diag.scan_log(self.FIRST_START, self.sigs()), [])
+        self.assertEqual(
+            diag.stderr_reason(self.FIRST_START + self.APP_ERROR + self.HINT),
+            diag.stderr_reason(self.APP_ERROR + self.HINT),
+        )
+
+    def test_first_start_notice_follows_the_launcher(self):
+        path = os.path.join(HERE, "..", "..", "launcher", "src", "run", "notice.rs")
+        with open(path, encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn('"first start of {} in the sandbox: ', src)
+
     def test_stderr_reason_of_only_the_hint_or_nothing(self):
         self.assertEqual(diag.stderr_reason(""), "")
         self.assertEqual(diag.stderr_reason(self.HINT), "")

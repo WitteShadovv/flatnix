@@ -552,7 +552,8 @@ running app, but the diagnostics are still collected. The status is
   after a failed start, its guess at the cause and the path of its log,
   are left out: the guess quotes messages such as `cannot open display`
   that the app may never have printed, and quoted as the reason it hid
-  the app's own error.
+  the app's own error. So is its notice of a first start (the launch that
+  creates `~/.var/app/<id>`, as every launch in the matrix does).
 - **W window**: `get_tree` over sway's IPC every 0.5 s. The first view
   that was not there before the launch counts (one app at a time, no other
   views in the session), if a process of the launch drew it: for a Wayland
@@ -632,7 +633,8 @@ running app, but the diagnostics are still collected. The status is
     shared libraries, no display, Wayland protocol errors, and lines
     starting `bwrap:` or `flatnix-run:` (also with the app ID,
     `flatnix-run[<id>]:`), and SDL failing to initialise. flatnix-run's
-    failed-start lines are not scanned (see L above).
+    failed-start lines and first-start notice are not scanned (see L
+    above).
     The context signatures (no display, `bwrap:`, `flatnix-run:`, SDL)
     are also quoted in the FAIL reason
     when no window appeared, at most 100 characters of them and only
