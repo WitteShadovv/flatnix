@@ -114,8 +114,8 @@ the fields of each entry.
   `useBuiltinExcludes = false` drops the list.
 - **Recommended.** `defaultPolicy = "strict"`, and grant what an unknown app
   needs with `apps.<name>.permissions`.
-- **Evidence.** [What is not sandboxed](../../README.md#what-is-not-sandboxed)
-  in the README; [Built-in excludes](../configuration.md#built-in-excludes); [`SECURITY.md`](../../SECURITY.md).
+- **Evidence.** [What stays unsandboxed](../flatpak-comparison.md#what-stays-unsandboxed)
+  in the Flatpak comparison; [Built-in excludes](../configuration.md#built-in-excludes); [`SECURITY.md`](../../SECURITY.md).
 
 ## 5.5 Imperative installs and raw store paths bypass flatnix
 

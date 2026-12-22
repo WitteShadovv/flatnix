@@ -10,6 +10,9 @@
   python3,
 }:
 let
+  # the project version (VERSION; flatnix_mkprofile/__init__.py keeps a
+  # copy that scripts/version.py checks)
+  version = lib.fileContents ../../VERSION;
   # the module, and the curated data it reads at build time (also read by
   # the launcher, launcher/src/profile.rs)
   src = lib.fileset.toSource {
@@ -22,7 +25,7 @@ let
     ];
   };
 in
-runCommand "flatnix-mkprofile-0.1.0"
+runCommand "flatnix-mkprofile-${version}"
   {
     passthru = {
       inherit python3;
