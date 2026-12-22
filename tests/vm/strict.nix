@@ -192,7 +192,10 @@ in
               check(res["home_write"] == "OK", f"$HOME not writable (tmpfs expected): {res['home_write']}")
               sh(f"test ! -e {HOME}/.flatnix-vmtest-written")
               entries = res["paths"][HOME].get("entries", [])
-              check(set(entries) <= {".var"}, f"unexpected entries in sandbox $HOME: {entries}")
+              # .local: ~/.local/share/flatpak (start_session made it) is
+              # hidden as an empty directory, as Flatpak does (--dir when
+              # its parent is not mapped); nothing of the real one shows
+              check(set(entries) <= {".var", ".local"}, f"unexpected entries in sandbox $HOME: {entries}")
               sh(f"test -f {HOME}/.var/app/{APP}/data/vmtest-written")
 
           with subtest("a failing D-Bus proxy stops the launch (I1)"):
