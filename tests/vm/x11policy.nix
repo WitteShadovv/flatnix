@@ -435,8 +435,9 @@ in
           with subtest("report"):
               rep = sh(f"cat {CFG['report']}/report.txt")
               machine.log(rep)  # noqa: F821
+              # the app ID as a whole word: ...-fhs is a prefix of ...-fhs-wp
               lines = {
-                  n: next((ln for ln in report_entries(rep) if prof[n]["appId"] in ln and "method=" in ln), "")
+                  n: next((ln for ln in report_entries(rep) if prof[n]["appId"] in ln.split() and "method=" in ln), "")
                   for n in prof
               }
               check("NOTE: X11 app: can read input of other X11 apps" in lines["xo"], f"xo: {lines['xo']}")
