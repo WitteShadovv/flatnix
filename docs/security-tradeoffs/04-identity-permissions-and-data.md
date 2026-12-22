@@ -228,10 +228,34 @@ the fields of each entry.
   - write access to locations whose contents host programs run or load:
     autostart, systemd and D-Bus service directories, `~/.local/bin`,
     shell start-up files, browser native-messaging manifests, Steam's tree,
-    or a directory between one of them and its base directory, such as
-    `xdg-config/systemd`. A grant of a whole base directory (`home`,
-    `xdg-config`, `xdg-data`, `~/.local`) is kept and reported as a broad
-    grant instead (4.2).
+    the configuration of programs flatnix leaves unsandboxed that they run
+    as code (editors and IDEs such as `~/.config/nvim`, `~/.vim`,
+    `~/.emacs.d`, `~/.config/Code`, `~/.config/VSCodium`, `~/.config/zed`,
+    `~/.config/helix`, `~/.config/sublime-text` and `~/.config/JetBrains`,
+    terminals, multiplexers, file managers' custom actions, window
+    managers and hotkey daemons), Python's user site-packages
+    (`~/.local/lib`) and `~/.cargo`, or a directory between one of them
+    and its base directory, such as `xdg-config/systemd`. A grant of a
+    whole base directory (`home`, `xdg-config`, `xdg-data`, `~/.local`) is
+    kept and reported as a broad grant instead (4.2). The list, with the
+    reason for each group, is `lib/data/host-exec-locations.json`;
+  - write access to other apps' data directories: all of them
+    (`~/.var/app` or `~/.var`), one whole (`~/.var/app/<id>`), or a path in
+    one that is one of the locations above in that app's home
+    (`config/` is its `xdg-config`, `data/` its `xdg-data`), for example
+    Steam's client in `~/.var/app/com.valvesoftware.Steam/data/Steam` or
+    a Flatpak Firefox profile in `~/.var/app/org.mozilla.firefox/.mozilla`.
+    That app runs what is there with its own grants, and flatnix's Steam
+    runs its client from Steam's data directory. A path below such a
+    location that holds data, such as Steam's `steamapps` library, stays.
+    Steam's client counts whole or by one of its own directories
+    (`ubuntu12_32`, `ubuntu12_64`, `package`, `bin`, `steam.sh` and
+    similar), wherever Steam's tree is;
+  - write access to the private homes of flatnix's command-line sandboxes
+    (`~/.var/cli`, one whole `~/.var/cli/<name>`, or a path in one that is
+    one of the locations above in that home, such as
+    `~/.var/cli/<name>/.bashrc`): the tool runs what is there with its own
+    grants.
 
   A dropped bus-name wildcard that covers the tray names leaves them in
   place, at most at the wildcard's policy: `org.kde.*=own` becomes
@@ -251,16 +275,39 @@ the fields of each entry.
 
   This is a denylist of known mechanisms, so it cannot be complete. Grants
   of the other names those desktop processes own on the same connection
-  are narrowed at launch instead (4.9).
+  are narrowed at launch instead (4.9). Known writable grants it keeps
+  without a flag, although a host program runs what is written there:
+  - `xdg-config/cosmic`, which about 20 apps built on libcosmic grant
+    because they keep their own settings in it. The COSMIC desktop runs
+    custom keyboard shortcuts stored there. Dropping it would break those
+    apps' settings;
+  - the configuration of a few host tools that run commands from it:
+    `~/.kube` (credential plugins), `~/.aws` (`credential_process`),
+    `xdg-config/espanso`, Wine prefixes in `~/.wine` and `xdg-data/umu`,
+    each granted by a handful of apps that manage it;
+  - code other apps run from their data directories below the locations
+    above, such as Lutris's and Bottles' runners, Heroic's tools, Steam's
+    `compatibilitytools.d` and mpv's scripts;
+  - Snap's per-app homes (`~/snap/<name>`), and any of these locations
+    spelled as an absolute path in the home directory
+    (`/home/<user>/.bashrc`). No app in the database uses either
+    spelling for a location the list covers.
 - **Why.** Each of these grants lets the app run code on the host, outside
-  any sandbox. A package can claim a Flathub identity by naming its
+  any sandbox, or in another app's sandbox with that app's grants. A package can claim a Flathub identity by naming its
   program after the entry's command (4.4), so whatever the database grants
   that identity would run on the host.
 - **Risk.** Security: grants of other locations that a particular host
   program loads code from stay applied (4.2, 6.3), and so do `host` and
   `host-root`, which reach the raw session and system buses (6.2). Breakage: apps lose
   features the Flathub build has, for example browser integration of
-  password managers and GNOME extension managers. An app that granted its
+  password managers and GNOME extension managers. Backup, cleanup and
+  Flatpak management tools lose `~/.var/app`, so they cannot back up or
+  restore Flatpak apps' data; Steam tools such as Protontricks and
+  ProtonUp-Qt cannot install compatibility tools into Steam's data
+  directory; theming tools cannot write to Flatpak browsers' profiles; a desktop
+  settings backup tool cannot restore `~/.cinnamon` or `~/.xfce4`.
+  A dropped grant is dropped whole: read access to the same path goes
+  too. An app that granted its
   tray with `org.kde.*` keeps it only when the tray item comes from the
   app's first process and is among its first four. A tray item that
   another process registers, such as a helper the app starts, gets a
@@ -288,10 +335,19 @@ the fields of each entry.
   `org.kde.*` wildcards covered them already. The raw-socket filesystems
   remove a grant of 1 app (a D-Bus debugger's `xdg-run/at-spi`); none
   grants `xdg-run/bus` or a Wayland socket.
+  The editor, terminal and toolchain locations and the rule for other
+  apps' data directories, also added later, drop a grant of about 50 more
+  apps, most of them for `~/.var/app` (about 20)
+  or Steam's data directory (about 20).
   [architecture.md §5.3](../architecture.md#53-permission-merge-mkprofile)
   has both lists, with examples of affected apps. The report of your
   configuration lists the apps it affects.
-- **How to decide.** Re-grant one only for a package you trust.
+- **How to decide.** Re-grant one only for a package you trust. For a
+  tool that manages another app's data, prefer the narrowest path it
+  needs, for example
+  `--filesystem=~/.var/app/com.valvesoftware.Steam/data/Steam/compatibilitytools.d:create`
+  rather than Steam's whole data directory, or `~/.var/app:ro` for a
+  backup tool that only reads.
 - **Recommended.** The default. For a tray icon that the kept names do not
   cover, grant only the tray item's name, for example
   `apps.<name>.permissions = [ "--own-name=org.kde.StatusNotifierItem-2-1" ]`
@@ -303,6 +359,9 @@ the fields of each entry.
   Unit tests in `lib/tests/test_mkprofile.py` (`test_escape_grants`,
   `test_escape_grants_parent_directories`,
   `test_escape_grants_compositor_ipc`, `test_compositor_ipc_regrant`,
+  `test_escape_grants_other_apps_data`,
+  `test_escape_grants_code_run_by_unsandboxed_programs`,
+  `test_host_exec_locations_table`,
   `test_escape_grants_file_managers_and_terminals`,
   `test_escape_grants_raw_sockets`,
   `test_escape_grants_whole_database`,
@@ -995,9 +1054,17 @@ the fields of each entry.
   programs, or a library or plugin it loads, carries the client code of
   `org.freedesktop.portal.FileChooser` (GTK 3 and 4, Qt's
   `xdgdesktopportal` platform theme, Chromium, Electron), found by the same
-  search the X11 policy uses for Wayland support. An app that loads its
-  toolkit only through GObject introspection (a Python or JavaScript GTK
-  app) shows no such signal and keeps its grant. A grant that an
+  search the X11 policy uses for Wayland support. For this signal the
+  search also reads the GObject introspection typelibs (`*.typelib`) in
+  every store directory under `lib/` that an app's wrapper names, such as
+  the entries of `GI_TYPELIB_PATH`, except directories of the wrapper's
+  own package, and follows the library each typelib loads. A Python or
+  JavaScript GTK app, which loads GTK only through its typelib, shows the
+  signal too. It follows only absolute store paths, the form nixpkgs
+  writes into typelibs. Typelibs are read under bounds of their own (128
+  per directory, 16 MiB each, 8 libraries each), apart from the byte
+  budget of the rest of the search; real typelibs are far smaller. The
+  X11 policy's search does not read typelibs. A grant that an
   `apps.<name>.permissions` adds, or that an
   `apps.<name>.acknowledgedBroadGrants` lists, is never narrowed. A grant
   whose key an `apps.<name>.permissions` sets itself, whether it grants
@@ -1012,7 +1079,16 @@ the fields of each entry.
   app carries the client code, but only GTK 3's native file chooser uses
   the portal, and GTK 3 apps are the most likely to break. Narrowing each app by hand
   (4.2) takes a decision per app; the rules make one decision for all of
-  them, which the user can undo per app.
+  them, which the user can undo per app. In the app matrix the rules
+  leave no measured app with `home` or the whole host once the typelibs are
+  followed ([confinement.md](../confinement.md)). The kept grants are
+  rare: of the roughly 4,200 apps in the Flathub database, about 20 have
+  `host-os` and about 10 the whole `xdg-config`, `xdg-data`,
+  `~/.config` or `~/.local/share`, and no measured app of the matrix has
+  any of them. `host-os` holds the host's programs and libraries, which no user
+  directory replaces; the others hold settings and data of other
+  programs, which the FileChooser portal does not hand over. A rule for
+  them would need apps to test it with, so they stay kept.
 - **Risk.** Narrowing only removes access: the narrowed profile reaches no
   path that the same configuration reaches without the option, a
   read-only grant stays read-only, a replacement that the entry already
@@ -1020,10 +1096,20 @@ the fields of each entry.
   `apps.<name>.permissions` grants or revokes itself gets no replacements. Nothing the app controls can widen its sandbox through it. The
   signal is the app's own code, so an app can avoid narrowing by not
   carrying the portal's client code; it then keeps the grant it has
-  without the option. The cost is breakage. Apps that find files on their
+  without the option. A typelib in a directory the app's wrapper
+  names, outside the wrapper's own package, can likewise point the search
+  at any library in the store; it
+  can only make the app look as if it could use the portal, which
+  narrows it, and never widens anything. A GObject introspection app
+  calls the portal only through dialogs that use it: GTK 4's
+  `GtkFileDialog` and `GtkFileChooserNative` and GTK 3's
+  `GtkFileChooserNative` do, a plain `GtkFileChooserDialog` does not. The cost is breakage. Apps that find files on their
   own lose the files they could reach before: photo and music libraries
   that scan folders, editors and IDEs that open a folder by path,
-  recent-file lists and command-line arguments that name host paths. The
+  recent-file lists and command-line arguments that name host paths, and
+  apps that manage files in a fixed folder of the home directory (an
+  AppImage manager that moves AppImages into its own folder and writes
+  launchers to `~/.local/share/applications` loses both). The
   signal shows that the app can call the portal, not that every dialog of
   it does: a GTK 3 app that uses its own file dialog instead of the
   portal's shows only the files of its sandbox. The document portal can
@@ -1072,13 +1158,23 @@ the fields of each entry.
   revokes, a replacement never lowering a grant, only removal compared
   with the default mode under the same `apps.<name>.permissions`,
   global and per-app values, `broadGrantsCheck`, the report's lines) and
-  `FileChooserPortalDetection`. Checks: `lib-tests` `narrowing` (a real
+  `FileChooserPortalDetection` (also the typelib path: a wrapper that sets
+  `GI_TYPELIB_PATH`, a typelib that names GTK by its store path, invalid
+  typelibs and names ignored, the bounds, and the X11 policy's search
+  unchanged). Checks: `lib-tests` `narrowing` (a real
   build of GNOME Text Editor, whose Flathub `host` grant becomes
   `xdg-documents` and `xdg-download` with GTK 4 as the evidence; a grant
   the configuration adds stays; the default profile keeps `host`) and
   `eval-narrowing` (the default leaves every wrapper's spec unchanged; the
-  options reach it). No VM test opens a file through the portal under the
-  option yet.
+  options reach it). The app matrix's narrowed mode, run locally in its
+  VM for the two Python GTK apps of the matrix (PDF Arranger and Gear
+  Lever): both start and show the same window as without the option
+  (which shows that they start, not that every feature works),
+  and the matrix's check of the home directory finds none of its canary
+  files in their sandbox (without the option it finds three, through
+  `host`); the generated figures are in
+  [confinement.md](../confinement.md). CI does not run that mode, and no
+  VM test opens a file through the portal under the option yet.
 
 ## 4.15 The permissions viewer prints Nix, it changes nothing
 
