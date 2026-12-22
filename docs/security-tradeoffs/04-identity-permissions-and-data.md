@@ -512,13 +512,17 @@ the fields of each entry.
   well as restrict.
 - **Why.** It lets you change an app's permissions without a rebuild, as
   `flatpak override` does. It is off by default because of the risk below.
-- **Risk.** The user directory is hidden from every sandbox. But an app
-  with read-write `home` or `xdg-data` can replace a parent directory and
-  plant a file there that grants itself more at its next launch. This is
-  no larger than the broad grant itself: with it the app can already write
-  locations the host runs code from (4.2), such as shell start-up files
-  under `home`, or `dbus-1/services`, `systemd/user` and `applications`
-  under `xdg-data`.
+- **Risk.** The user directory is hidden from every sandbox, also below
+  `/run/host/root` and below binds of a parent (`extraBinds`, cli
+  `binds`), and the parent directories that a sandbox can write
+  are bound over themselves, so the app cannot rename one and plant a
+  fresh directory ([roadmap-v2.md §5](../roadmap-v2.md)). The mask does
+  not hold if a component of the path is a symbolic link inside a
+  directory the app can write: the app can replace the link. And an app
+  with read-write `home` or `xdg-data` can still write locations the host
+  runs code from (4.2), such as shell start-up files under `home`, or
+  `dbus-1/services`, `systemd/user` and `applications` under `xdg-data`.
+  From there it can reach the override directory outside any sandbox.
   But grants from these files are made at launch, after the build, so they
   bypass the host-escape filter (4.3), the report and `warnBroadGrants`: a
   file can make grants that flatnix never takes from Flathub, such as
@@ -556,10 +560,23 @@ the fields of each entry.
   `flatnix info <appId> --show-permissions`.
 - **Evidence.** [roadmap-v2.md §5](../roadmap-v2.md) ("Limit of the mask").
   Check: `vm-strict` ("runtime overrides: user files apply, bad ones abort",
-  "runtime overrides: a home app cannot see or write the directory");
+  "runtime overrides: a home app cannot see or write the directory", which
+  also tries to rename each parent and to write through a writable
+  `/run/host/root`);
   `report-runtime-overrides` (the NOTE and the `CHECK` with it on, neither
   with it off). Unit tests in `lib/tests/test_mkprofile.py`
-  (`RuntimeOverridePlanters`).
+  (`RuntimeOverridePlanters`), `launcher/src/run/exports.rs`
+  (`hidden_dirs_pin_their_writable_parents`,
+  `hidden_dirs_stay_hidden_below_host_root`),
+  `launcher/src/run/refusal_tests.rs`
+  (`override_dir_parents_pinned_below_parent_binds`,
+  `missing_hidden_dirs_are_created_when_the_sandbox_could_create_them`),
+  `launcher/tests/run_refusals_cli.rs`
+  (`extra_bind_of_a_parent_masks_the_override_dir`,
+  `cli_bind_of_a_parent_masks_the_override_dir`,
+  `cli_project_root_never_shows_a_hidden_dir`), `launcher/src/run/cli.rs`
+  (`c1_refusals`) and
+  `launcher/src/overrides.rs` (`refuses_a_directory_others_can_write`).
 
 ## 4.8 Permission changes on update: shown, not prompted
 
