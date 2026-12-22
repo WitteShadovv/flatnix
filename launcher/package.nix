@@ -42,7 +42,9 @@ let
 in
 rustPlatform.buildRustPackage {
   pname = if withProbeHook then "flatnix-run-probe" else "flatnix-run";
-  version = "0.1.0";
+  # the project version (VERSION; Cargo.toml keeps a copy that
+  # scripts/version.py checks)
+  version = lib.fileContents ../VERSION;
 
   inherit src;
   cargoRoot = "launcher";

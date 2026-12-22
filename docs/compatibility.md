@@ -10,6 +10,23 @@ To add an app or correct an entry, open an issue with the
 [wrong app match or permissions template](../.github/ISSUE_TEMPLATE/app_profile.md)
 or the bug report template, or a pull request that edits this page.
 
+## Platforms and NixOS releases
+
+flatnix supports `x86_64-linux` and `aarch64-linux`, on NixOS and with
+Home Manager. Until 1.0, a minor release may still change options and
+defaults ([releasing.md 1.1](releasing.md#11-version-numbers)).
+
+CI tests nixos-unstable (the flake's `flake.lock`) and the NixOS release
+named by `BRANCH` in
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml), currently
+nixos-26.11. The NixOS VM tests and the full check suite run on x86_64. On
+aarch64 the flake evaluates and the seccomp filters are generated
+natively, but flatnix has not been tested on aarch64 hardware. Other NixOS
+releases are best effort, and flatnix is built locally for them (the
+[binary cache](configuration.md#binary-cache) holds only the revisions CI
+uses). A weekly [app matrix](app-matrix.md) starts the 100 most popular
+Flathub apps in a VM ([latest results](app-matrix-results.md)).
+
 ## Status values
 
 - **VM-tested**: a NixOS VM test in `tests/vm` installs the nixpkgs

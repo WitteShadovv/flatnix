@@ -11,7 +11,8 @@
 
 stdenv.mkDerivation {
   pname = "flatnix-seccomp-gen";
-  version = "0.1.0-flatpak.7f83d9e";
+  # the project version (VERSION) and the pinned Flatpak commit
+  version = "${lib.fileContents ../VERSION}-flatpak.7f83d9e";
 
   src = lib.fileset.toSource {
     root = ./.;

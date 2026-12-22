@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """vm-sockets: what pipewire-pulse makes of a client of the PulseAudio socket
 whose root is the sandbox's, has no /.flatpak-info, or has a forged one
-(README "Firefox-based browsers", docs/security-tradeoffs.md 1.1).
+(docs/apps.md "Firefox-based browsers", docs/security-tradeoffs.md 1.1).
 
 Runs inside a sandbox: pulseprobe.py MODE NAME SINK [HOLD]
 
