@@ -3,13 +3,13 @@
   "source": {
     "run": "https://github.com/WitteShadovv/flatnix/actions/runs/50369698157",
     "date": "2026-12-18",
-    "notes": "docs/app-matrix-results.md: the verdict per app of this run; update an entry in the pull request that changes it. Zoom, PPSSPP, OrcaSlicer, the Epic Games Launcher and Thunderbird ESR follow the weekly run of 2026-12-20 (actions/runs/50600799874); ONLYOFFICE follows a targeted run of the change that keeps its X11 (FHS runScripts in the X11 detection); ONLYOFFICE, RetroArch, PrimeHack and ProtonUp-Qt follow a targeted run of the change that withholds the broad grants of unconfirmed app IDs (actions/runs/50948070308); ONLYOFFICE, PPSSPP, OrcaSlicer and ProtonUp-Qt are confirmed on top of that change by actions/runs/50991295256"
+    "notes": "docs/app-matrix-results.md: the verdict per app of this run; update an entry in the pull request that changes it. Zoom, PPSSPP, OrcaSlicer, the Epic Games Launcher and Thunderbird ESR follow the weekly run of 2026-12-20 (actions/runs/50600799874); ONLYOFFICE follows a targeted run of the change that keeps its X11 (FHS runScripts in the X11 detection); ONLYOFFICE, RetroArch, PrimeHack and ProtonUp-Qt follow a targeted run of the change that withholds the broad grants of unconfirmed app IDs (actions/runs/50948070308); ONLYOFFICE, PPSSPP, OrcaSlicer and ProtonUp-Qt are confirmed on top of that change by actions/runs/50991295256; Proton VPN, Brave, Edge, Chromium and ungoogled-chromium follow a targeted run of the test VM with an unlocked keyring, NetworkManager and a camera"
   },
   "apps": {
     "org.mozilla.firefox": {"verdict": "warn", "warnings": ["dbus-denials"]},
     "org.vinegarhq.Sober": {"verdict": "skip", "detail": "not-in-nixpkgs", "category": "not-flatnix", "why": "no nixpkgs package (proprietary, distributed only on Flathub)"},
     "com.google.Chrome": {"verdict": "warn", "warnings": ["dbus-denials"]},
-    "com.brave.Browser": {"verdict": "warn", "warnings": ["dbus-denials", "foreign-window"]},
+    "com.brave.Browser": {"verdict": "warn", "warnings": ["dbus-denials"]},
     "com.discordapp.Discord": {"verdict": "warn", "warnings": ["chromium-gpu-unusable", "coredump", "dbus-denials", "foreign-window"]},
     "com.usebottles.bottles": {"verdict": "skip", "detail": "not-sandboxed", "category": "known-issue", "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md", "why": "a builtin exclude (lib/data/excludes.json): a buildFHSEnv launcher, excluded until it has a profile check and a VM test"},
     "io.github.kolunmi.Bazaar": {"verdict": "warn", "warnings": ["dbus-denials"]},
@@ -40,8 +40,8 @@
     "io.missioncenter.MissionCenter": {"verdict": "warn", "warnings": ["rust-panic"]},
     "org.DolphinEmu.dolphin-emu": {"verdict": "warn", "warnings": ["broad-grant"]},
     "com.vysp3r.ProtonPlus": {"verdict": "warn", "warnings": ["broad-grant", "dbus-denials"]},
-    "com.protonvpn.www": {"verdict": "fail", "detail": "window", "category": "environment", "why": "no window with or without flatnix: the VM's keyring has no login collection and there is no NetworkManager"},
-    "org.chromium.Chromium": {"verdict": "warn", "warnings": ["broad-grant", "dbus-denials", "foreign-window"]},
+    "com.protonvpn.www": {"verdict": "pass"},
+    "org.chromium.Chromium": {"verdict": "warn", "warnings": ["broad-grant", "dbus-denials"]},
     "app.zen_browser.zen": {"verdict": "skip", "detail": "not-in-nixpkgs", "category": "not-flatnix", "why": "no nixpkgs package (packaged in third-party flakes only)"},
     "com.bitwarden.desktop": {"verdict": "warn", "warnings": ["chromium-gpu-unusable", "dbus-denials"]},
     "com.github.Matoking.protontricks": {"verdict": "fail", "detail": "window", "category": "environment", "why": "the test VM has no Steam installation; its only window is a message box, without flatnix too"},
@@ -63,7 +63,7 @@
     "org.freecad.FreeCAD": {"verdict": "warn", "warnings": ["broad-grant"]},
     "org.fcitx.Fcitx5": {"verdict": "skip", "detail": "no-window", "category": "not-flatnix", "why": "an input method daemon (nixpkgs fcitx5): it opens no window of its own"},
     "com.moonlight_stream.Moonlight": {"verdict": "warn", "warnings": ["dbus-denials"]},
-    "com.microsoft.Edge": {"verdict": "warn", "warnings": ["dbus-denials", "foreign-window"]},
+    "com.microsoft.Edge": {"verdict": "warn", "warnings": ["dbus-denials"]},
     "io.github.streetpea.Chiaki4deck": {"verdict": "fail", "detail": "build", "category": "not-flatnix", "why": "not in the binary cache, and its own build fails in nixpkgs (a bundled C library)"},
     "com.github.wwmm.easyeffects": {"verdict": "pass"},
     "com.orcaslicer.OrcaSlicer": {"verdict": "warn", "warnings": ["broad-grant"]},
@@ -82,7 +82,7 @@
     "fr.handbrake.ghb": {"verdict": "warn", "warnings": ["broad-grant"]},
     "net.nokyan.Resources": {"verdict": "skip", "detail": "not-sandboxed", "category": "known-issue", "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md", "why": "the wrapper build passed it through unsandboxed: system-component:share/polkit-1/actions"},
     "us.zoom.Zoom": {"verdict": "fail", "detail": "launch", "category": "known-issue", "link": "docs/apps.md#apps-that-need-x11", "why": "its launcher picks Qt's xcb platform in its own code although the package ships Qt's Wayland platform plugin, so the build has no evidence for X11 and the default x11 = wayland-preferred withholds it; Zoom then exits with status 0 after its main process crashes. a targeted run with fhs.x11 = \"declared\" opened its window through Xwayland; the narrower fix is apps.zoom.x11 = \"flatpak\""},
-    "org.gnome.Snapshot": {"verdict": "fail", "detail": "blank", "category": "environment", "why": "the test VM has no camera: a blank window with a spinner, without flatnix too"},
+    "org.gnome.Snapshot": {"verdict": "fail", "detail": "blank", "category": "environment", "why": "a blank window with a spinner, without flatnix too, also with the test VM's camera (a test pattern that PipeWire offers); it never calls the Camera portal in the test's time, cause not found"},
     "org.gnome.Calculator": {"verdict": "pass"},
     "org.mozilla.thunderbird_esr": {"verdict": "warn", "warnings": ["dbus-denials"]},
     "org.jellyfin.JellyfinDesktop": {"verdict": "pass"},
@@ -105,6 +105,6 @@
     "app.rufin.rufin": {"verdict": "pass"},
     "io.github.ilya_zlobintsev.LACT": {"verdict": "skip", "detail": "not-sandboxed", "category": "known-issue", "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md", "why": "a builtin exclude (lib/data/excludes.json): a system administration tool, needs host devices, polkit or the system bus"},
     "com.github.jeromerobert.pdfarranger": {"verdict": "warn", "warnings": ["broad-grant"]},
-    "io.github.ungoogled_software.ungoogled_chromium": {"verdict": "warn", "warnings": ["dbus-denials", "foreign-window"]}
+    "io.github.ungoogled_software.ungoogled_chromium": {"verdict": "warn", "warnings": ["dbus-denials"]}
   }
 }
