@@ -228,10 +228,34 @@ the fields of each entry.
   - write access to locations whose contents host programs run or load:
     autostart, systemd and D-Bus service directories, `~/.local/bin`,
     shell start-up files, browser native-messaging manifests, Steam's tree,
-    or a directory between one of them and its base directory, such as
-    `xdg-config/systemd`. A grant of a whole base directory (`home`,
-    `xdg-config`, `xdg-data`, `~/.local`) is kept and reported as a broad
-    grant instead (4.2).
+    the configuration of programs flatnix leaves unsandboxed that they run
+    as code (editors and IDEs such as `~/.config/nvim`, `~/.vim`,
+    `~/.emacs.d`, `~/.config/Code`, `~/.config/VSCodium`, `~/.config/zed`,
+    `~/.config/helix`, `~/.config/sublime-text` and `~/.config/JetBrains`,
+    terminals, multiplexers, file managers' custom actions, window
+    managers and hotkey daemons), Python's user site-packages
+    (`~/.local/lib`) and `~/.cargo`, or a directory between one of them
+    and its base directory, such as `xdg-config/systemd`. A grant of a
+    whole base directory (`home`, `xdg-config`, `xdg-data`, `~/.local`) is
+    kept and reported as a broad grant instead (4.2). The list, with the
+    reason for each group, is `lib/data/host-exec-locations.json`;
+  - write access to other apps' data directories: all of them
+    (`~/.var/app` or `~/.var`), one whole (`~/.var/app/<id>`), or a path in
+    one that is one of the locations above in that app's home
+    (`config/` is its `xdg-config`, `data/` its `xdg-data`), for example
+    Steam's client in `~/.var/app/com.valvesoftware.Steam/data/Steam` or
+    a Flatpak Firefox profile in `~/.var/app/org.mozilla.firefox/.mozilla`.
+    That app runs what is there with its own grants, and flatnix's Steam
+    runs its client from Steam's data directory. A path below such a
+    location that holds data, such as Steam's `steamapps` library, stays.
+    Steam's client counts whole or by one of its own directories
+    (`ubuntu12_32`, `ubuntu12_64`, `package`, `bin`, `steam.sh` and
+    similar), wherever Steam's tree is;
+  - write access to the private homes of flatnix's command-line sandboxes
+    (`~/.var/cli`, one whole `~/.var/cli/<name>`, or a path in one that is
+    one of the locations above in that home, such as
+    `~/.var/cli/<name>/.bashrc`): the tool runs what is there with its own
+    grants.
 
   A dropped bus-name wildcard that covers the tray names leaves them in
   place, at most at the wildcard's policy: `org.kde.*=own` becomes
@@ -251,16 +275,39 @@ the fields of each entry.
 
   This is a denylist of known mechanisms, so it cannot be complete. Grants
   of the other names those desktop processes own on the same connection
-  are narrowed at launch instead (4.9).
+  are narrowed at launch instead (4.9). Known writable grants it keeps
+  without a flag, although a host program runs what is written there:
+  - `xdg-config/cosmic`, which about 20 apps built on libcosmic grant
+    because they keep their own settings in it. The COSMIC desktop runs
+    custom keyboard shortcuts stored there. Dropping it would break those
+    apps' settings;
+  - the configuration of a few host tools that run commands from it:
+    `~/.kube` (credential plugins), `~/.aws` (`credential_process`),
+    `xdg-config/espanso`, Wine prefixes in `~/.wine` and `xdg-data/umu`,
+    each granted by a handful of apps that manage it;
+  - code other apps run from their data directories below the locations
+    above, such as Lutris's and Bottles' runners, Heroic's tools, Steam's
+    `compatibilitytools.d` and mpv's scripts;
+  - Snap's per-app homes (`~/snap/<name>`), and any of these locations
+    spelled as an absolute path in the home directory
+    (`/home/<user>/.bashrc`). No app in the database uses either
+    spelling for a location the list covers.
 - **Why.** Each of these grants lets the app run code on the host, outside
-  any sandbox. A package can claim a Flathub identity by naming its
+  any sandbox, or in another app's sandbox with that app's grants. A package can claim a Flathub identity by naming its
   program after the entry's command (4.4), so whatever the database grants
   that identity would run on the host.
 - **Risk.** Security: grants of other locations that a particular host
   program loads code from stay applied (4.2, 6.3), and so do `host` and
   `host-root`, which reach the raw session and system buses (6.2). Breakage: apps lose
   features the Flathub build has, for example browser integration of
-  password managers and GNOME extension managers. An app that granted its
+  password managers and GNOME extension managers. Backup, cleanup and
+  Flatpak management tools lose `~/.var/app`, so they cannot back up or
+  restore Flatpak apps' data; Steam tools such as Protontricks and
+  ProtonUp-Qt cannot install compatibility tools into Steam's data
+  directory; theming tools cannot write to Flatpak browsers' profiles; a desktop
+  settings backup tool cannot restore `~/.cinnamon` or `~/.xfce4`.
+  A dropped grant is dropped whole: read access to the same path goes
+  too. An app that granted its
   tray with `org.kde.*` keeps it only when the tray item comes from the
   app's first process and is among its first four. A tray item that
   another process registers, such as a helper the app starts, gets a
@@ -288,10 +335,19 @@ the fields of each entry.
   `org.kde.*` wildcards covered them already. The raw-socket filesystems
   remove a grant of 1 app (a D-Bus debugger's `xdg-run/at-spi`); none
   grants `xdg-run/bus` or a Wayland socket.
+  The editor, terminal and toolchain locations and the rule for other
+  apps' data directories, also added later, drop a grant of about 50 more
+  apps, most of them for `~/.var/app` (about 20)
+  or Steam's data directory (about 20).
   [architecture.md §5.3](../architecture.md#53-permission-merge-mkprofile)
   has both lists, with examples of affected apps. The report of your
   configuration lists the apps it affects.
-- **How to decide.** Re-grant one only for a package you trust.
+- **How to decide.** Re-grant one only for a package you trust. For a
+  tool that manages another app's data, prefer the narrowest path it
+  needs, for example
+  `--filesystem=~/.var/app/com.valvesoftware.Steam/data/Steam/compatibilitytools.d:create`
+  rather than Steam's whole data directory, or `~/.var/app:ro` for a
+  backup tool that only reads.
 - **Recommended.** The default. For a tray icon that the kept names do not
   cover, grant only the tray item's name, for example
   `apps.<name>.permissions = [ "--own-name=org.kde.StatusNotifierItem-2-1" ]`
@@ -303,6 +359,9 @@ the fields of each entry.
   Unit tests in `lib/tests/test_mkprofile.py` (`test_escape_grants`,
   `test_escape_grants_parent_directories`,
   `test_escape_grants_compositor_ipc`, `test_compositor_ipc_regrant`,
+  `test_escape_grants_other_apps_data`,
+  `test_escape_grants_code_run_by_unsandboxed_programs`,
+  `test_host_exec_locations_table`,
   `test_escape_grants_file_managers_and_terminals`,
   `test_escape_grants_raw_sockets`,
   `test_escape_grants_whole_database`,
