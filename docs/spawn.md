@@ -1431,6 +1431,18 @@ one that also finds desktop components (architecture.md 5.1.1). It reads:
   after a `/`. Vendor builds start their binary from a script by a
   relative path: `"$HERE/brave"`, `"$VSCODE_PATH/codium"`.
 
+In FHS mode (§7) the package's launchers are bubblewrap scripts that
+never run in the sandbox. Each one's place in the list above is taken by
+the programs its runScript runs inside the FHS root, found as for the X11
+detection ([wayland-only.md](wayland-only.md) §2.6), and the packages
+those programs are in count as the group's own outputs for the
+large-program fallback: `runScript = "/bin/<name>"` of a vendor build is
+often a script of the vendor package that starts its binary by a relative
+path. A launcher whose runScript cannot be followed stays as it is and
+gives no evidence. Before, the detection read only the bubblewrap script,
+so the kind of an FHS app could come only from a Flathub base app
+([security-tradeoffs.md 7.4](security-tradeoffs/07-fhs-mode-and-steam.md#74-fhs-packages-engine-and-desktop-component-detection-read-the-program-the-runscript-runs)).
+
 Shared libraries never count.
 
 A wrapper script execs a store path that it has in command position: at
@@ -1844,8 +1856,11 @@ Further cases:
 
 ### 10.3 `vm-zypak`
 
-chromium, element-desktop, signal-desktop and, in zypak mode only, mqttx
-(an Electron AppImage in FHS mode) come from the binary cache. They run in
+chromium, element-desktop, signal-desktop, element-desktop behind a
+`buildFHSEnv` launcher whose runScript is its path in the FHS root (no
+Flathub base app, so its kind comes from the program the runScript runs,
+§6.5) and, in zypak mode only, mqttx (an Electron AppImage in FHS mode)
+come from the binary cache. They run in
 headless sway with software rendering, Spawn in mode A, and
 `chromiumSandbox = { browsers = "zypak"; electron = "zypak"; }`:
 
