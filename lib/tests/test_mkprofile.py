@@ -596,6 +596,181 @@ class DbLayer(unittest.TestCase):
             sorted(d["value"] for d in dropped), ["xdg-config/gtk-3.0", "~/.local/share/zsh"]
         )
 
+    def test_escape_grants_other_apps_data(self):
+        # another app's data directory under ~/.var/app holds the code and
+        # configuration that app runs with its own grants (flatnix's Steam
+        # runs its client from ~/.var/app/com.valvesoftware.Steam); a
+        # writable grant of all of them, of one whole, or of a location in
+        # one that the app's home layout makes a host-escape location is an
+        # escape. The path inside is read as that app's home: config/ is its
+        # xdg-config, data/ its xdg-data.
+        for fs in (
+            "~/.var",
+            "~/.var/app",
+            "~/.var/app/com.valvesoftware.Steam",
+            "~/.var/app/com.valvesoftware.Steam/data",
+            "~/.var/app/com.valvesoftware.Steam/data/Steam",
+            "~/.var/app/com.valvesoftware.Steam/.local",
+            "~/.var/app/com.valvesoftware.Steam/.local/share",
+            "~/.var/app/com.valvesoftware.Steam/.local/share/Steam",
+            "~/.var/app/com.valvesoftware.Steam/.steam",
+            "~/.var/app/com.valvesoftware.Steam/.steam/steam",
+            "~/.var/app/com.discordapp.Discord",
+            "~/.var/app/org.mozilla.firefox/.mozilla",
+            "~/.var/app/org.mozilla.firefox/.mozilla/firefox",
+            "~/.var/app/org.mozilla.firefox/config/mozilla/firefox",
+            "~/.var/app/org.mozilla.Thunderbird/.thunderbird",
+            "~/.var/app/org.example.App/config",
+            "~/.var/app/org.example.App/config/autostart",
+            "~/.var/app/org.example.App/.bashrc",
+        ):
+            for mode in (C.MODE_RW, C.MODE_CREATE):
+                self.assertIsNotNone(C.escape_filesystem_reason(fs, mode), (fs, mode))
+            self.assertIsNone(C.escape_filesystem_reason(fs, C.MODE_RO), fs)
+        # the libraries and data the tools manage stay; a sibling of
+        # ~/.var is not it
+        for fs in (
+            "~/.var/app/com.valvesoftware.Steam/data/Steam/steamapps",
+            "~/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/compatdata",
+            "~/.var/app/com.valvesoftware.Steam/.local/share/OuterWildsModManager",
+            "~/.var/app/com.valvesoftware.Steam/data/Steam/userdata",
+            "~/.var/app/com.heroicgameslauncher.hgl/config/heroic",
+            "~/.var/app/org.example.App/cache",
+            "~/.var/app/org.example.App/data/foo",
+            "~/.varx",
+            "~/.var2/app",
+        ):
+            self.assertIsNone(C.escape_filesystem_reason(fs, C.MODE_RW), fs)
+        # dropped from the Flathub layer as a host-escape grant
+        dropped = []
+        entry = {
+            "context": {
+                "filesystems": [
+                    "~/.var/app/com.valvesoftware.Steam",
+                    "~/.var/app",
+                    "~/.var/app/com.valvesoftware.Steam/data/Steam/steamapps",
+                    "~/.var/app/net.lutris.Lutris:ro",
+                ]
+            }
+        }
+        ctx = C.flathub_base_context(entry, dropped)
+        self.assertEqual(
+            sorted(ctx.profile_permissions()["context"]["filesystems"]),
+            [
+                "~/.var/app/com.valvesoftware.Steam/data/Steam/steamapps",
+                "~/.var/app/net.lutris.Lutris:ro",
+            ],
+        )
+        self.assertEqual(
+            sorted(d["value"] for d in dropped),
+            ["~/.var/app", "~/.var/app/com.valvesoftware.Steam"],
+        )
+        for d in dropped:
+            self.assertTrue(d["reason"].startswith("host-escape grant"), d)
+            self.assertIn("another app's data", d["reason"], d)
+
+    def test_escape_grants_code_run_by_unsandboxed_programs(self):
+        # configuration that editors, terminals, multiplexers, file managers
+        # and interpreters run as code: flatnix leaves those programs
+        # unsandboxed (lib/data/excludes.json) or they are command-line tools
+        # it never wraps, so what is written there runs on the host
+        for fs in (
+            "xdg-config/nvim",
+            "~/.config/nvim/init.lua",
+            "xdg-config/vim",
+            "~/.vimrc",
+            "~/.vim",
+            "~/.vim/plugin",
+            "~/.gvimrc",
+            "~/.emacs",
+            "~/.emacs.d",
+            "~/.emacs.d/init.el",
+            "xdg-config/emacs",
+            "~/.doom.d",
+            "~/.spacemacs",
+            "xdg-config/kak",
+            "xdg-config/micro",
+            "~/.vscode",
+            "~/.vscode/extensions",
+            "~/.vscode-oss",
+            "~/.tmux.conf",
+            "xdg-config/tmux",
+            "~/.screenrc",
+            "xdg-config/kitty",
+            "xdg-config/alacritty",
+            "xdg-config/foot",
+            "xdg-config/wezterm",
+            "~/.wezterm.lua",
+            "xdg-config/ghostty",
+            "xdg-data/konsole",
+            "xdg-config/xfce4",
+            "xdg-config/Thunar",
+            "xdg-config/ranger",
+            "xdg-config/mc",
+            "xdg-config/kglobalshortcutsrc",
+            "xdg-config/dunst",
+            "xdg-config/mako",
+            "xdg-config/waybar",
+            "xdg-config/nushell",
+            "xdg-config/direnv",
+            "~/.gdbinit",
+            "~/.local/lib",
+            "~/.local/lib/python3.12/site-packages",
+            "~/.cargo",
+            "~/.cargo/bin",
+            "~/.npmrc",
+            "~/.xbindkeysrc",
+        ):
+            for mode in (C.MODE_RW, C.MODE_CREATE):
+                r = C.escape_filesystem_reason(fs, mode)
+                self.assertIsNotNone(r, (fs, mode))
+            self.assertIsNone(C.escape_filesystem_reason(fs, C.MODE_RO), fs)
+        for fs in (
+            "xdg-config/nvimx",
+            "~/.vimx",
+            "~/.emacs.dx",
+            "xdg-config/kittyx",
+            "~/.local/libx",
+            "~/.cargox",
+        ):
+            self.assertIsNone(C.escape_filesystem_reason(fs, C.MODE_RW), fs)
+        dropped = []
+        entry = {"context": {"filesystems": ["~/.config/nvim", "~/.emacs.d:create", "~/Music"]}}
+        ctx = C.flathub_base_context(entry, dropped)
+        self.assertEqual(ctx.profile_permissions()["context"]["filesystems"], ["~/Music"])
+        self.assertEqual(
+            sorted(d["value"] for d in dropped), ["~/.config/nvim", "~/.emacs.d:create"]
+        )
+
+    def test_host_exec_locations_table(self):
+        # lib/data/host-exec-locations.json, the curated table behind
+        # PERSIST_LOCATIONS: every group names a known base directory and
+        # says why; no path is listed twice, none is empty, absolute, a base
+        # directory itself or reaches above its base
+        self.assertEqual(os.path.basename(C.HOST_EXEC_LOCATIONS_FILE), "host-exec-locations.json")
+        with open(C.HOST_EXEC_LOCATIONS_FILE) as f:
+            data = json.load(f)
+        self.assertTrue(data["description"].strip())
+        seen = set()
+        for g in data["locations"]:
+            self.assertEqual(set(g), {"base", "why", "paths"}, g)
+            self.assertIn(g["base"], ("home", "xdg-config", "xdg-data"), g)
+            self.assertTrue(g["why"].strip(), g)
+            self.assertTrue(g["paths"], g)
+            for p in g["paths"]:
+                self.assertTrue(p and not p.startswith("/") and not p.endswith("/"), p)
+                self.assertNotIn("..", p.split("/"), p)
+                self.assertNotIn("", p.split("/"), p)
+                self.assertNotIn((g["base"], p), seen, p)
+                seen.add((g["base"], p))
+                if g["base"] == "home":
+                    self.assertNotIn(p, (".config", ".local", ".local/share", ".var"), p)
+        # the module's table is this file's
+        self.assertEqual(
+            {(b, p) for b, ps in C.PERSIST_LOCATIONS.items() for p in ps},
+            seen,
+        )
+
     def test_escape_grants_compositor_ipc(self):
         # a compositor's IPC socket starts host programs on request
         # (Hyprland's dispatch exec, sway's exec, niri's spawn); connect()
@@ -699,8 +874,22 @@ class DbLayer(unittest.TestCase):
         "~/.kshrc",
         "~/.zshrc",
         "~/bin",
+        # editors, terminals and toolchains flatnix leaves unsandboxed
+        "xdg-config/nvim",
+        "xdg-config/emacs",
+        "xdg-config/kitty",
+        "xdg-config/alacritty",
+        "~/.vim",
+        "~/.vimrc",
+        "~/.emacs",
+        "~/.emacs.d",
+        "~/.tmux.conf",
+        "~/.local/lib",
+        "~/.cargo",
     )
     STEAM_ROOTS = ("xdg-data/Steam", "~/.steam", "~/.steam/steam", "~/.steam/root")
+    # Flatpak Steam's data directory, where flatnix's Steam keeps its client
+    STEAM_APP_DIR = "~/.var/app/com.valvesoftware.Steam"
 
     def test_escape_grants_whole_database(self):
         # no writable Flathub grant of an auto-executed location survives
@@ -717,6 +906,17 @@ class DbLayer(unittest.TestCase):
 
         def auto_exec(fs):
             fs = spellings(fs)
+            # all apps' data directories, one whole, or Steam's client in
+            # Steam's (and the directories above it)
+            parts = fs.split("/")
+            if parts[:2] == ["~", ".var"] and (len(parts) <= 4 or parts[2] != "app"):
+                return len(parts) <= 4
+            if (fs + "/").startswith(self.STEAM_APP_DIR + "/"):
+                inner = fs[len(self.STEAM_APP_DIR) :].strip("/")
+                return any(
+                    inner == r or r.startswith(inner + "/")
+                    for r in ("data/Steam", ".local/share/Steam", ".steam/steam", ".steam/root")
+                )
             if fs in self.STEAM_ROOTS or "NativeMessagingHosts" in fs.split("/"):
                 return True
             if "native-messaging-hosts" in fs.split("/"):

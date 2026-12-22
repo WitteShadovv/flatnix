@@ -341,6 +341,7 @@ in
               (root + "/lib/mkprofile/flatnix_mkprofile/context.py")
               (root + "/lib/mkprofile/flatnix_mkprofile/unichar.py")
               (root + "/lib/data/escape-bus-names.json")
+              (root + "/lib/data/host-exec-locations.json")
             ];
           }
         }/. .

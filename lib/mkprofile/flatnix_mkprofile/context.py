@@ -1145,116 +1145,33 @@ _ESCAPE_FS_RE = re.compile(
 # and i3's (`exec`, i3/ipc-socket.<pid>) start host programs on request.
 # connect() works through a read-only bind, so every mode counts.
 _COMPOSITOR_IPC_RE = re.compile(r"^(xdg-run|/run/user/[0-9]+)/((hypr|i3)(/|$)|sway-ipc\.|niri\.)")
+
+
 # Writable host locations whose contents host programs execute or load
 # later, by base directory: a grant of one of them, of something below one,
 # or of a directory between the base and one of them is an escape. (A grant
 # of a whole base directory, xdg-config or xdg-data or home, is reported as
-# a broad grant instead: BROAD_FILESYSTEMS.)
-PERSIST_LOCATIONS = {
-    "home": (
-        # shell, X and PAM start-up files
-        ".bashrc",
-        ".bash_profile",
-        ".bash_login",
-        ".bash_logout",
-        ".profile",
-        ".zshrc",
-        ".zprofile",
-        ".zshenv",
-        ".zlogin",
-        ".zlogout",
-        ".xprofile",
-        ".xinitrc",
-        ".xsession",
-        ".xsessionrc",
-        ".pam_environment",
-        # on PATH in many setups
-        ".local/bin",
-        # git's pager/fsmonitor/hooksPath, ssh's ProxyCommand/Match exec,
-        # gpg-agent's pinentry-program
-        ".gitconfig",
-        ".ssh",
-        ".gnupg",
-        # more shell start-up files, programs on PATH in many setups
-        ".bashrc.d",
-        ".kshrc",
-        ".mkshrc",
-        "bin",
-        # browser and mail client profiles (extensions, native-messaging
-        # manifests, user.js)
-        ".mozilla",
-        ".librewolf",
-        ".waterfox",
-        ".floorp",
-        ".thunderbird",
-        # window manager configuration with exec lines
-        ".i3",
-    ),
-    "xdg-config": (
-        "autostart",
-        "systemd",
-        "environment.d",
-        "plasma-workspace",
-        "git",
-        "fish",
-        "autostart-scripts",
-        "uwsm",
-        # GTK 3 settings (gtk-modules), xsettingsd, dconf (enabled shell
-        # extensions)
-        "gtk-3.0",
-        "xsettingsd",
-        "dconf",
-        "gnupg",
-        # compositor and window manager configuration with exec lines
-        "sway",
-        "niri",
-        "hypr",
-        "labwc",
-        "river",
-        "i3",
-        "openbox",
-        "wayfire.ini",
-        # audio, VR and overlay configuration that runs programs or loads
-        # libraries
-        "pipewire",
-        "wireplumber",
-        "openxr",
-        "openvr",
-        "MangoHud",
-        "libinput-gestures.conf",
-        # browser profiles (extensions, native-messaging manifests)
-        "chromium",
-        "chrome",
-        "google-chrome*",
-        "BraveSoftware",
-        "microsoft-edge*",
-        "vivaldi*",
-        "opera*",
-        "mozilla",
-        "librewolf",
-    ),
-    "xdg-data": (
-        "applications",
-        "systemd",
-        # session-bus activation files
-        "dbus-1",
-        "gnome-shell/extensions",
-        # Flatpak's user installation: exports and overrides
-        "flatpak",
-        "kservices5",
-        "kservices6",
-        "kio/servicemenus",
-        "plasma",
-        "kwin",
-        "nautilus/scripts",
-        # shell and file manager extensions, shell completions
-        "gnome-shell",
-        "cinnamon",
-        "nautilus-python",
-        "bash-completion",
-        "zsh",
-    ),
-}
+# a broad grant instead: BROAD_FILESYSTEMS.) The curated table, with the
+# reason for each group, is lib/data/host-exec-locations.json.
+def _data_file(name):
+    """lib/data/<name>: the installed package has it next to this module, a
+    source tree two levels up."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for p in (
+        os.path.join(here, "data", name),
+        os.path.join(here, "..", "..", "data", name),
+    ):
+        if os.path.isfile(p):
+            return p
+    raise RuntimeError(name + " not found next to " + here)
+
+
+HOST_EXEC_LOCATIONS_FILE = _data_file("host-exec-locations.json")
+with open(HOST_EXEC_LOCATIONS_FILE, encoding="utf-8") as _f:
+    _HOST_EXEC_DATA = json.load(_f)
+PERSIST_LOCATIONS = {"home": (), "xdg-config": (), "xdg-data": ()}
+for _g in _HOST_EXEC_DATA["locations"]:
+    PERSIST_LOCATIONS[_g["base"]] += tuple(_g["paths"])
 
 # Grants that reach a location the host runs code from wherever they are:
 # native-messaging manifests (also under another app's ~/.var/app/<id>),
@@ -1362,7 +1279,48 @@ def escape_filesystem_reason(fs, mode):
             return f"writable location whose contents the host runs or loads ({loc})"
         if _PERSIST_ANYWHERE_RE.match(fs):
             return "writable location whose contents the host runs or loads"
+        app = other_app_data(fs)
+        if app is not None:
+            app_id, inner = app
+            where = "every app's data directory" if app_id is None else f"~/.var/app/{app_id}"
+            if inner is None or inner in BROAD_FILESYSTEMS:
+                return (
+                    f"another app's data directory ({where}): code and configuration"
+                    " that app runs with its own grants"
+                )
+            if escape_filesystem_reason(inner, mode):
+                return (
+                    f"another app's data directory ({where}): {inner} in its home,"
+                    " whose contents that app runs or loads"
+                )
     return None
+
+
+def other_app_data(fs):
+    """For a grant in ~/.var/app, where every app keeps its data directory
+    (`~/.var/app/<id>`): (app ID, the path as that app's home names it).
+    The app ID is None for ~/.var or ~/.var/app itself, the path None for
+    the whole directory of one app. Flatpak's layout: `config/` is the
+    app's xdg-config, `data/` its xdg-data, anything else is persisted
+    from its home (`--persist`, e.g. `.local/share/Steam`). None if `fs` is
+    not in ~/.var."""
+    hr = _home_relative(fs)
+    if hr is None or hr[0] != "home":
+        return None
+    parts = [p for p in hr[1].split("/") if p not in ("", ".")]
+    if not parts or parts[0] != ".var":
+        return None
+    if len(parts) == 1 or (parts[1] == "app" and len(parts) == 2):
+        return None, None
+    if parts[1] != "app":
+        return None
+    app_id, rest = parts[2], parts[3:]
+    if not rest:
+        return app_id, None
+    head = {"config": "xdg-config", "data": "xdg-data"}.get(rest[0])
+    if head is not None:
+        return app_id, "/".join([head] + rest[1:])
+    return app_id, "~/" + "/".join(rest)
 
 
 def strip_escape_grants(ctx, dropped):
