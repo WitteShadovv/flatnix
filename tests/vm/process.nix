@@ -119,7 +119,7 @@ in
           def gone(mark: str, timeout: int = 15) -> bool:
               """True once no process (launcher, bwrap, app) carries `mark`."""
               try:
-                  machine.wait_until_succeeds(f"! pgrep -f '{pat(mark)}'", timeout=timeout)
+                  machine.wait_until_succeeds(no_process(f"-f '{pat(mark)}'"), timeout=timeout)
                   return True
               except Exception:
                   machine.log(sh(f"ps -eo pid,ppid,pgid,sid,stat,args | grep -e '{pat(mark)}' || true"))
@@ -353,7 +353,7 @@ in
 
               def leaks(phase: str) -> None:
                   try:
-                      machine.wait_until_succeeds(f"! pgrep -u {CFG['user']} -x xdg-dbus-proxy", timeout=30)
+                      machine.wait_until_succeeds(no_process(f"-u {CFG['user']} -x xdg-dbus-proxy"), timeout=30)
                   except Exception:
                       soft(False, f"stress ({phase}): proxies left: {proxies()}")
                   socks = listing(f"{RUNTIME}/.dbus-proxy") - socks0
