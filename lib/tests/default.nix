@@ -3580,7 +3580,7 @@ let
         grep "io.example.X11Client" ${entries r} | grep -qF 'NOTE: X11 kept: bin/fake-x11client uses X11 (imports XOpenDisplay) and has no Wayland client code'
         grep "io.example.X11Forced" ${entries r} | grep -qF 'NOTE: X11 kept: bin/fake-x11forced sets SDL_VIDEODRIVER=x11, which selects X11 whatever Wayland code the app has'
         grep "io.example.X11Linked" ${entries r} | grep -qF 'CHECK: X11 removed (wayland-preferred): no Wayland window code found, but no X11-only evidence either; if the app shows no window, set apps.fake-x11linked.x11 = "flatpak"'
-        grep "org.flatnix.fake-xdgwin" ${entries r} | grep -qF 'NOTE: x11 -> fallback-x11 (wayland-preferred): the app declared X11 next to Wayland and gets no X11 while Wayland is available (Wayland client support: fake-xdgwin-1.0/lib/libfake-xdgwin.so)'
+        grep "org.flatnix.fake-xdgwin" ${entries r} | grep -qF 'CHECK: x11 -> fallback-x11 (wayland-preferred): the app declared X11 next to Wayland and gets no X11 while Wayland is available (Wayland client support: fake-xdgwin-1.0/lib/libfake-xdgwin.so)'
         if grep "org.flatnix.fake-xdgwin" ${entries r} | grep -qF "X11 kept"; then exit 1; fi
         if grep "io.example.X11Linked" ${entries r} | grep -qF "X11 kept"; then exit 1; fi
         touch $out
@@ -5494,10 +5494,11 @@ let
         jq -e '.packages[2].reason == "builtin-exclude" and .packages[3].reason == "excluded"' ${r}/report.json
         jq -e '.packages[4].groups[0].appId == "org.flatnix.swayimg"' ${r}/report.json
         grep -q "org.flatnix.swayimg .* CHECK: unknown app sandboxed with the strict profile" ${entries r}
-        # Flathub org.gnome.TextEditor has filesystems=host: a CHECK, not
-        # the plain broad-grant NOTE (security-tradeoffs.md 6.2); still in
-        # the broad-grant listing
-        grep -q "org.gnome.TextEditor .*CHECK: not meaningfully sandboxed: host reaches the raw session bus and the compositor, PipeWire and PulseAudio sockets in your runtime directory, even read-only" ${entries r}
+        # Flathub org.gnome.TextEditor has filesystems=host: the "not
+        # meaningfully sandboxed" NOTE (as under Flatpak), not the plain
+        # broad-grant NOTE (security-tradeoffs.md 6.2); still in the
+        # broad-grant listing
+        grep -q "org.gnome.TextEditor .*NOTE: not meaningfully sandboxed: host reaches the raw session bus and the compositor, PipeWire and PulseAudio sockets in your runtime directory, even read-only" ${entries r}
         (! grep -q "NOTE: broad Flathub filesystem grant: host" ${entries r})
         grep -q "^=== Broad filesystem grants kept from Flathub ===$" ${entries r}
         jq -e '.packages[0].groups[0].broadGrants == ["host"]' ${r}/report.json
