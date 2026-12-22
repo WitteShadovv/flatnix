@@ -917,6 +917,9 @@ the fields of each entry.
   point either directory at any other path; from its next start, the
   replacement reaches that path. Narrowing then protects little, as under
   Flatpak, though the app gains nothing the original grant did not give.
+  A writable Flathub grant of `xdg-config/user-dirs.dirs` itself is
+  dropped as a host-escape grant
+  ([4.3](#43-host-escape-grants-are-not-taken-from-flathub)).
   The report still marks such a grant as narrowed; check the
   `not narrowed` lines for a writable `xdg-config` or `~/.config`. With
   `documentPortal = false` the files the user picks do not reach the app.

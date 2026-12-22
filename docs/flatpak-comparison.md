@@ -232,11 +232,14 @@ The others:
 - Runtime-override files are checked for owner, mode, type and size, read
   with `O_NOFOLLOW`, fail closed, and are masked from every sandbox
   (`launcher/src/overrides.rs`).
-- A sound or print socket named by a client configuration in the home
-  directory is bound only if it is your or root's socket in its
-  service's socket directory, and every host socket is bound by file
-  descriptor after a type and owner check; Flatpak binds whatever path
-  the configuration names
+- The sound, print, ssh-agent, pcscd and gpg-agent sockets are checked
+  before they are bound: a symlink in their place is refused, the file
+  must be a socket of yours or root's, and it is bound by file
+  descriptor. One named by a client configuration in the home directory
+  must also be in its service's socket directory. Flatpak binds whatever
+  path the configuration or a planted symlink names. Writable Flathub
+  grants of `xdg-run/keyring`, `xdg-run/gnupg` and `xdg-run/pulse` are
+  kept read-only
   ([trade-off 6.8](security-tradeoffs/06-host-exposure.md#68-sound-print-and-agent-sockets-only-checked-sockets-are-bound)).
 - `command` must resolve into the app's closure
   ([architecture.md §6.11](architecture.md#611-hardening-beyond-flatpak-all-)).

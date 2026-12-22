@@ -266,12 +266,19 @@ in
               machine.wait_until_succeeds("grep -l FLATNIX-VMTEST-PRINT-1 /var/spool/cups/d*", timeout=30)
 
           with subtest("cups: CUPS_SERVER names the socket that is bound"):
-              sh("ln -sfn /run/cups/cups.sock /run/vmtest-cups.sock")
+              # the same socket at a second path (a bind mount, not a
+              # symlink: a symlink in CUPS_SERVER is refused, below)
+              sh("touch /run/vmtest-cups.sock && mount --bind /run/cups/cups.sock /run/vmtest-cups.sock")
               # the bind is of the checked socket itself (its real path)
               src = bind_source("cups", "/var/run/cups/cups.sock")
               check(src == "/run/cups/cups.sock", f"cups: default bind source {src}")
               src = bind_source("cups", "/var/run/cups/cups.sock", "CUPS_SERVER=/run/vmtest-cups.sock")
-              check(src == "/run/cups/cups.sock", f"cups (CUPS_SERVER): bind source {src}")
+              check(src == "/run/vmtest-cups.sock", f"cups (CUPS_SERVER): bind source {src}")
+              # a symlink named by CUPS_SERVER is not followed: the default
+              # socket is bound instead
+              sh("ln -sfn /run/cups/cups.sock /run/vmtest-cups-link.sock")
+              src = bind_source("cups", "/var/run/cups/cups.sock", "CUPS_SERVER=/run/vmtest-cups-link.sock")
+              check(src == "/run/cups/cups.sock", f"cups (CUPS_SERVER symlink): bind source {src}")
               # a client.conf (an app may write ~/.cups) cannot name a
               # socket outside /run/cups: the default is bound instead
               alice(f"mkdir -p {HOME}/.cups && echo 'ServerName {RUNTIME}/bus' > {HOME}/.cups/client.conf")
