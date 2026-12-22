@@ -81,7 +81,7 @@ confines more. Flatpak is stronger in these places:
 - **Maturity.** Flatpak has years of field use, a private security list, a
   CVE process with a supported-versions table, 35 CVEs handled in NEWS
   (most of them reported by outside researchers), and testing on many
-  architectures and much hardware. flatnix is at 0.1, young, with one author. Its first
+  architectures and much hardware. flatnix is at 0.2, young, with one author. Its first
   release is 0.1.0, it has had no outside security review, aarch64 is built but
   never run, and some paths have no test (real PulseAudio, real GPUs,
   a desktop's own USB consent dialog).
@@ -786,7 +786,7 @@ Abbreviations in the Evidence column:
 | per-app overrides at build time | not applicable | BETTER (declarative) | `security.flatnix.apps.<name>` is checked at evaluation and build. | `opts:409-500`; [Per-app overrides](configuration.md#per-app-overrides) |
 | global (all-app) permissions | `overrides/global` | PARTIAL | No Nix option. The planned `security.flatnix.overrides` is not implemented. | rm2 §5 |
 | Flatpak override files, Flatseal | grants and restrictions, merged at every run | BETTER | Read for every flatnix app ID; only restrictions apply. A malformed file aborts the launch, as in Flatpak; an unreadable one does too (Flatpak treats it as absent). | `run/mod.rs` `apply_overrides`, `apply_flatpak_overrides`; `launcher/tests/run_info_cli.rs`; `tests/vm/strict.nix:135-145`; arch §6.11 |
-| flatnix runtime overrides | not applicable | PARTIAL (experimental, default off) | `runtimeOverrides` grants and restricts from `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides`. Hardened file checks, fails closed, the directory is masked in every sandbox. There is no writer CLI. | `launcher/src/overrides.rs`; `opts:790-803`; rm2 §5 |
+| flatnix runtime overrides | not applicable | PARTIAL (experimental, default off) | `runtimeOverrides` grants and restricts from `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides`. Hardened file and directory checks, fails closed. The directory is masked in every flatnix sandbox, also below `/run/host/root` and below `extraBinds` and cli `binds` of a parent, and its writable parent directories are pinned so that they cannot be renamed. A symbolic link on the path inside a writable directory can still be replaced. There is no writer CLI. | `launcher/src/overrides.rs`; `opts:790-803`; rm2 §5 |
 | `flatpak override --show/--reset` | yes | MISSING | | `launcher/src/shim.rs:34-38` |
 | per-launch options (`--filesystem`, `--socket`, `--env`, `--sandbox` and others) | `flatpak run` | MISSING (mostly by design) | Permissions are declarative. The `flatpak` shim refuses these options (exit 125). | `launcher/src/bin/flatnix-run.rs:12-23`; `shim.rs` `parse_run_options` |
 | portal permission store | XDP keyed by the app ID from `/.flatpak-info` | HAVE (host portal) | The `Documents.Lookup` and `Add` checks prove the identity. The camera, location and screencast portals are untested. | `XDP:shared/xdp-app-info-flatpak.c:664-701`; `tests/vm/helpers.py:1027-1035` |
@@ -814,7 +814,7 @@ Abbreviations in the Evidence column:
 | `flatpak run <appId>`, `--command` | yes | HAVE | Wrapped `bin/*` scripts, and the `flatpak` shim: `--command` must be in the app's closure, `--file-forwarding` is refused, and the app ID must be the launching portal entry's (arch §6.15). Next to a system Flatpak only with `flatpakShim.enable = true`. | `shim.rs`; arch §6.15; `vm-background` |
 | run options `--cwd`, `--die-with-parent`, `--parent-*`, `--instance-id-fd`, `--app-path`, `--usr-path`, fd binds | yes | MISSING | The environment allowlist acts like a permanent `--clear-env`. Spawn requests have their own `usr-fd`, `app-fd` and instance ID fd ([spawn.md](spawn.md)). | `flatnix-run.rs:38-95`; `FP:app/flatpak-builtins-run.c:160-186` |
 | bus toggles (`--no-a11y-bus`, `--no-documents-portal`, `--log-*-bus`) | per run | PARTIAL | Global options `a11yBus` and `documentPortal`; `FLATNIX_LOG_DBUS`. | `opts:774-788` |
-| `flatpak ps` | instance directories | HAVE | With a real `flatpak` (`vm-sandbox`, `vm-background-flatpak`), and natively in the shim without one (`vm-background`). | `shim.rs` `ps`; `tests/vm/helpers.py` |
+| `flatpak ps` | instance directories | HAVE | With a real `flatpak` (`vm-sandbox`, `vm-background-flatpak`), and natively in the shim without one (`vm-background`). | `inspect.rs` `ps`; `tests/vm/helpers.py` |
 | `flatpak kill` | yes | HAVE | The real `flatpak`, or the shim's own, which checks the sandbox's `/.flatpak-info` first (`vm-background`, `vm-background-flatpak`). | `shim.rs` `kill` |
 | `flatpak enter` | yes | PARTIAL (untested) | `/run/.userns` is bound. | `run/mod.rs:688`; rm2 §4 |
 | `flatpak info`, `list` | yes | PARTIAL | `flatnix info` and `flatnix list`; the shim answers `flatpak info` for flatnix apps, and `flatpak list` when there is no real flatpak. No deploy, so no commit, size or metadata. | `inspect.rs`; `shim_cli.rs`; vm-background |

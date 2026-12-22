@@ -220,6 +220,30 @@ pub fn message(policy: &str, e: &Exposure) -> String {
     }
 }
 
+/// The launcher's check, for an app that shares the host network and is
+/// not granted X11: look at the host's listeners and warn under any
+/// `policy`; cli profiles (`cli`) once per login session for the same
+/// listeners, recorded under `real_rt`, except in a dry run.
+pub fn warn_listeners(policy: &str, cli: bool, dry: bool, real_rt: &str) {
+    let tcp = host_listeners();
+    crate::debug(&format!("x11 tcp: listeners on X11 ports {:?}", tcp));
+    let display = std::env::var("DISPLAY").ok();
+    if let Some(e) = assess(
+        false,
+        true,
+        &tcp,
+        |n| crate::util::exists(&format!("/tmp/.X11-unix/X{}", n)),
+        local_tcp_display(display.as_deref(), &super::x11::nodename()),
+    ) {
+        let m = message(policy, &e);
+        if !cli || dry || first_in_session(&format!("{}/.flatnix/x11tcp", real_rt), &m) {
+            crate::warn(&m);
+        } else {
+            crate::debug(&format!("already warned in this session: {}", m));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

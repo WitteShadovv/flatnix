@@ -870,11 +870,6 @@ pub fn parse_usb_query(q: &str) -> Result<String, String> {
     Ok(printed.join("+"))
 }
 
-/// Validation of one USB query (`parse_usb_query`).
-pub fn validate_usb_query(q: &str) -> Result<(), String> {
-    parse_usb_query(q).map(|_| ())
-}
-
 /// `FlatpakContext`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Context {
@@ -1362,10 +1357,6 @@ impl Context {
             devices,
             features,
         }
-    }
-
-    pub fn needs_session_bus_proxy(&self) -> bool {
-        !self.session_bus.is_empty()
     }
 
     pub fn needs_system_bus_proxy(&self) -> bool {

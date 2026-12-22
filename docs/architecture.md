@@ -625,7 +625,11 @@ own files count:
   searched per file and 1 GiB per package, and at most 256 `DT_NEEDED`
   entries and 64 `RUNPATH` directories are looked up per ELF. The evidence
   names the chain from the owner's own program to the file, marking files
-  of other packages.
+  of other packages. In FHS mode (§5.10) the package's bubblewrap scripts
+  never run in the sandbox: each one's place is taken by the programs its
+  runScript runs inside the FHS root, as for the X11 detection
+  (wayland-only.md §2.6), and those programs count in full like any
+  program the owner runs (security-tradeoffs.md 7.4).
 * **Session units.** A systemd user unit (any unit directory) with
   `PartOf=`, `BindsTo=`, `Requisite=` or `Requires=` in `[Unit]`, or
   `WantedBy=`, `RequiredBy=` or `UpheldBy=` in `[Install]`, naming
