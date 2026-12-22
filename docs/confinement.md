@@ -32,20 +32,21 @@ the 100.
   namespace, because `apps.<name>.network` is off by default
   ([security-tradeoffs.md 6.5](security-tradeoffs/06-host-exposure.md#65-network-control-a-private-namespace-through-pasta)).
 - **About a third of the 100 apps get the whole home directory or more.**
-  About 35 of the 100 apps (about 45 % of those measured) get `home` or
+  About 35 of the 100 apps (over two in five of those measured) get `home` or
   `host`, most of them writable. About 25 get the whole host, and the
   report marks each of them `CHECK: not meaningfully sandboxed`: through
   `/run/host/root` they reach the raw session bus and other sockets in the
   runtime directory
   ([security-tradeoffs.md 6.2](security-tradeoffs/06-host-exposure.md#62-filesystemshost-and-host-root)).
 - **`strictness = "narrowed"` removes these grants.** With it, no
-  measured app keeps the whole host or `home`. About 45 % of the measured
+  measured app keeps the whole host or `home`. Over two in five of the measured
   apps get `xdg-documents` and `xdg-download` instead. Two of them, PDF
   Arranger and Gear Lever, are Python GTK apps, which show the
   FileChooser portal's client code through the GObject introspection
   typelibs they load. The figures do not say
-  whether those apps still work as before: the app matrix's narrowed run
-  answers that.
+  whether those apps still work as before. The app matrix's narrowed run
+  only shows that an app starts and shows its window; an app that manages
+  files in a fixed folder of the home directory loses that folder.
 - **Few apps reach no files.** About 1 in 10 measured apps has no grant
   in the home directory and none of the host's (`host`, `host-os`,
   `host-etc`) beyond its own data in `~/.var/app`. Only a handful have

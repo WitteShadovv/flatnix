@@ -10590,6 +10590,40 @@ class FileChooserPortalDetection(unittest.TestCase):
             os.unlink(self.store + h + f"-gtk4/lib/girepository-1.0/X{i:03}.typelib")
         self.assertEqual(self.fc(script), (None, False))
 
+    def test_typelib_library_bound(self):
+        """At most MAX_TYPELIB_LIBS libraries of one typelib are followed
+        (the search is then incomplete); names of missing files do not
+        count against the bound."""
+        h = "c" * 16 + "d" * 16
+        g = "f" * 16 + "0" * 16  # the marked library's own package
+        lib = self.put(g + "-gtk4/lib/libgtk-4.so.1", _elf64(rodata=self.MARK), 0o644)
+        fill = [
+            self.put(h + f"-fill/lib/libfill{i}.so.1", _elf64(rodata=b"\0"), 0o644)
+            for i in range(D.MAX_TYPELIB_LIBS)
+        ]
+        script, _ = self.gi_app(self.typelib(",".join(fill + [lib])))
+        self.assertEqual(self.fc(script), (None, False))
+        # missing libraries before it: skipped, not counted
+        missing = [self.store + h + f"-none/lib/libnone{i}.so.1" for i in range(D.MAX_TYPELIB_LIBS)]
+        script, _ = self.gi_app(self.typelib(",".join(missing + [lib])))
+        tl = self.store + h + "-gtk4/lib/girepository-1.0/Gtk-4.0.typelib"
+        self.assertEqual(self.fc(script), ([script, tl, lib], True))
+
+    def test_typelib_outside_store_not_read(self):
+        """A typelib in a named directory that resolves outside the store
+        (a symlink) is not read."""
+        h = "c" * 16 + "d" * 16
+        g = "f" * 16 + "0" * 16
+        lib = self.put(g + "-gtk4/lib/libgtk-4.so.1", _elf64(rodata=self.MARK), 0o644)
+        outside = os.path.join(self.tmp.name, "outside.typelib")
+        with open(outside, "wb") as f:
+            f.write(self.typelib(lib))
+        script, _ = self.gi_app(None)
+        tdir = self.store + h + "-gtk4/lib/girepository-1.0"
+        os.makedirs(tdir, exist_ok=True)
+        os.symlink(outside, os.path.join(tdir, "Gtk-4.0.typelib"))
+        self.assertEqual(self.fc(script), (None, True))
+
     def test_markers_cached_apart(self):
         """One scanner, both searches: the Wayland result does not answer
         the portal one, nor the other way round."""

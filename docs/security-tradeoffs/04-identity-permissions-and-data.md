@@ -879,12 +879,16 @@ the fields of each entry.
   `org.freedesktop.portal.FileChooser` (GTK 3 and 4, Qt's
   `xdgdesktopportal` platform theme, Chromium, Electron), found by the same
   search the X11 policy uses for Wayland support. For this signal the
-  search also reads the GObject introspection typelibs in the directories
-  an app's wrapper names (`GI_TYPELIB_PATH`) and follows the library each
-  typelib loads, so a Python or JavaScript GTK app, which loads GTK only
-  through its typelib, shows the signal too. It follows only absolute
-  store paths, the form nixpkgs writes into typelibs; the X11 policy's
-  search does not read typelibs. A grant that an
+  search also reads the GObject introspection typelibs (`*.typelib`) in
+  every store directory under `lib/` that an app's wrapper names, such as
+  the entries of `GI_TYPELIB_PATH`, except directories of the wrapper's
+  own package, and follows the library each typelib loads. A Python or
+  JavaScript GTK app, which loads GTK only through its typelib, shows the
+  signal too. It follows only absolute store paths, the form nixpkgs
+  writes into typelibs. Typelibs are read under bounds of their own (128
+  per directory, 16 MiB each, 8 libraries each), apart from the byte
+  budget of the rest of the search; real typelibs are far smaller. The
+  X11 policy's search does not read typelibs. A grant that an
   `apps.<name>.permissions` adds, or that an
   `apps.<name>.acknowledgedBroadGrants` lists, is never narrowed. A grant
   whose key an `apps.<name>.permissions` sets itself, whether it grants
@@ -903,9 +907,9 @@ the fields of each entry.
   leave no app with `home` or the whole host once the typelibs are
   followed ([confinement.md](../confinement.md)). The kept grants are
   rare: of the roughly 4,200 apps in the Flathub database, about 20 have
-  `host-os` and fewer than 10 the whole `xdg-config`, `xdg-data`,
-  `~/.config` or `~/.local/share`, and no app of the matrix has any of
-  them. `host-os` holds the host's programs and libraries, which no user
+  `host-os` and about 10 the whole `xdg-config`, `xdg-data`,
+  `~/.config` or `~/.local/share`, and no measured app of the matrix has
+  any of them. `host-os` holds the host's programs and libraries, which no user
   directory replaces; the others hold settings and data of other
   programs, which the FileChooser portal does not hand over. A rule for
   them would need apps to test it with, so they stay kept.
@@ -916,8 +920,9 @@ the fields of each entry.
   `apps.<name>.permissions` grants or revokes itself gets no replacements. Nothing the app controls can widen its sandbox through it. The
   signal is the app's own code, so an app can avoid narrowing by not
   carrying the portal's client code; it then keeps the grant it has
-  without the option. A typelib the app's own package or wrapper
-  supplies can likewise point the search at any library in the store; it
+  without the option. A typelib in a directory the app's wrapper
+  names, outside the wrapper's own package, can likewise point the search
+  at any library in the store; it
   can only make the app look as if it could use the portal, which
   narrows it, and never widens anything. A GObject introspection app
   calls the portal only through dialogs that use it: GTK 4's
@@ -925,7 +930,10 @@ the fields of each entry.
   `GtkFileChooserNative` do, a plain `GtkFileChooserDialog` does not. The cost is breakage. Apps that find files on their
   own lose the files they could reach before: photo and music libraries
   that scan folders, editors and IDEs that open a folder by path,
-  recent-file lists and command-line arguments that name host paths. The
+  recent-file lists and command-line arguments that name host paths, and
+  apps that manage files in a fixed folder of the home directory (an
+  AppImage manager that moves AppImages into its own folder and writes
+  launchers to `~/.local/share/applications` loses both). The
   signal shows that the app can call the portal, not that every dialog of
   it does: a GTK 3 app that uses its own file dialog instead of the
   portal's shows only the files of its sandbox. The document portal can
@@ -981,7 +989,8 @@ the fields of each entry.
   `eval-narrowing` (the default leaves every wrapper's spec unchanged; the
   options reach it). The app matrix's narrowed mode, run locally in its
   VM for the two Python GTK apps of the matrix (PDF Arranger and Gear
-  Lever): both start and show the same window as without the option,
+  Lever): both start and show the same window as without the option
+  (which shows that they start, not that every feature works),
   and the matrix's check of the home directory finds none of its canary
   files in their sandbox (without the option it finds three, through
   `host`); the generated figures are in
