@@ -1400,13 +1400,21 @@ symlink is replaced by the file).
   make the file that member's. Files of excluded members, and a
   passthrough member's own files that start no sandboxed program, stay
   as they are. A launch file that links out of the store is
-  removed with the other links out of the store (above). A final
-  fail-closed sweep over small text files in `share/`,
-  `etc/` and `lib/**/native-messaging-hosts` removes anything with an
-  `Exec*=`/`TryExec=` line that names a sandboxed group's store path (e.g.
-  thumbnailers with an absolute `Exec`). Browser native-messaging manifests
-  whose `"path"` is a group bin are pointed at the wrapper script; others
-  are removed. Removals are listed in the manifest's `swept` and the
+  removed with the other links out of the store (above). In `etc/` and
+  `share/` a sandboxed group exports only what `EXPORT_ALLOWLIST` names
+  (`wrap.py`; [security-tradeoffs 6.8](security-tradeoffs/06-host-exposure.md#68-what-a-sandboxed-app-exports-to-the-host-an-allowlist)):
+  the trees of the launch points above, where only the files flatnix
+  rewrote stay, the unit directories, and icons, metainfo and man pages
+  as they are. Every other file of the group there is removed (thumbnailers,
+  toolkit settings, default-handler lists, portal preferences, GSettings
+  schemas, translations and so on). A final fail-closed sweep over small
+  text files in `share/`, `etc/` and `lib/**/native-messaging-hosts`
+  removes anything with an `Exec*=`/`TryExec=` line that names a
+  sandboxed group's store path, and every file of a sandboxed group in
+  `etc/` or `share/` (but its unit directories) with any such line that
+  nothing rewrote. Browser native-messaging manifests whose `"path"` is a
+  group bin are pointed at the wrapper script; others are removed.
+  Removals are listed in the manifest's `exports` or `swept` and the
   profile's `match.dropped`.
 * `Icon=` is kept. Icons are read on the host side.
 * **Chromium/Electron apps** (a program the group runs carries Chromium's
