@@ -93,7 +93,13 @@ popular.json (generated) + apps.json (curated)
   the X11 policy included, so X11 apps get what users get) and the session
   of `tests/vm/common.nix`.
 - Added to the session: PipeWire and WirePlumber with a null sink,
-  gnome-keyring (the Secret portal answers instead of timing out), the
+  gnome-keyring with the `login` keyring unlocked as the default
+  collection, as a desktop login leaves it (the Secret portal answers
+  instead of timing out, and storing a secret opens no create-a-keyring
+  prompt), NetworkManager on the system bus, a camera (a `v4l2loopback`
+  device fed a test pattern, which WirePlumber offers as a PipeWire video
+  source; its camera monitors run without a logind seat, which the
+  lingering test user lacks), the
   accessibility bus (without it every GTK app asks for `org.a11y.Bus` on
   the session bus, which its proxy hides), `grim` and `swaymsg` on the
   system path, the default fonts, the Adwaita and hicolor icon themes, and
@@ -275,6 +281,12 @@ entry's command name, which corroborates the ID.
 
 After the fixtures, the self-test boots the VM, writes a file to `/var`,
 reboots and checks that the file is gone: every boot starts on a new disk.
+
+After the fixtures it boots the image once more and checks what a desktop
+provides and the image must too: the Secret Service's default collection
+exists and is unlocked, NetworkManager answers on the system bus, and
+`/dev/video0` opens for the user and shows up in PipeWire as a
+`Video/Source` node. A missing piece fails the self-test.
 
 The pure parts (signatures, the proxy log parser, the Flathub comparison,
 the build gate, shard packing, verdicts, the comparison with a baseline,
@@ -1023,6 +1035,11 @@ Different:
   real hardware.
 - sway, not GNOME or Plasma: no StatusNotifier host and only the GTK
   portal backend. Apps that start to the tray need a skip or a hint.
+- A test pattern instead of a real camera, and a keyring unlocked with a
+  fixed test password: enough for an app to find a camera and store a secret, not a
+  test of either.
+- No Steam installation, no accounts, no game libraries: apps built
+  around another program's data stop at their own error message.
 - No network: login, update and store screens show errors. The test
   checks that the app starts and stays up, not that it is usable.
 - The app is not in the system profile, so what the system builds from

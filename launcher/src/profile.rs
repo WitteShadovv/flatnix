@@ -271,10 +271,11 @@ pub fn escape_bus_name(app_id: &str) -> Option<&'static str> {
 }
 
 /// [+] Whether the policy key `granted` (`NAME` or `NAME.*`) covers
-/// `name`, a name below it, or lies below `name`; a KDBusService instance
-/// name `<name>-<pid>` (KDBusService::Multiple, Konsole's default) and the
-/// names below it count as below `name` (lib/mkprofile
-/// `context._bus_name_covers`).
+/// `name`, a name below it, or lies below `name`; an instance name of
+/// `name` (a KDBusService instance name `<name>-<pid>`,
+/// KDBusService::Multiple, Konsole's default, or `<name><32 hex digits>`,
+/// Terminator's per-display name) and the names below it count as below
+/// `name` (lib/mkprofile `context._bus_name_covers`).
 pub fn bus_name_covers(granted: &str, name: &str) -> bool {
     let wild = granted.strip_suffix(".*");
     let pre = wild.unwrap_or(granted);
@@ -282,9 +283,13 @@ pub fn bus_name_covers(granted: &str, name: &str) -> bool {
     if wild.is_some() && (name == pre || below(name, pre)) {
         return true;
     }
-    if let Some(r) = pre.strip_prefix(name).and_then(|r| r.strip_prefix('-')) {
-        let digits = r.split('.').next().unwrap_or("");
-        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+    if let Some(r) = pre.strip_prefix(name) {
+        let first = r.split('.').next().unwrap_or("");
+        let pid = first
+            .strip_prefix('-')
+            .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+        let md5 = first.len() == 32 && first.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if pid || md5 {
             return true;
         }
     }
@@ -621,6 +626,14 @@ pub struct Options {
     /// namespace, as in Flatpak.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<String>,
+    /// [+] Sound access (`apps.<name>.audio`, docs/configuration.md "Audio:
+    /// playback only"; run/sockets.rs): `playback-only` binds the socket of
+    /// flatnix's playback-only PulseAudio server in place of the session's
+    /// for `sockets=pulseaudio`, never `/dev/snd`, and masks `/dev/snd`
+    /// under `devices=all`. Absent = the profile's sound access, as in
+    /// Flatpak.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<String>,
     /// [+] Desktop notifications for D-Bus names the session bus proxy
     /// refused (`notifyBlocked`, docs/roadmap-v2.md 6.3, run/notify.rs).
     /// Absent = false.
@@ -699,6 +712,10 @@ impl Limits {
 /// [+] `options.network` values (run/netns.rs); absent means the host's
 /// network namespace.
 pub const NETWORK_MODES: [&str; 2] = ["no-loopback", "no-lan"];
+
+/// [+] The `options.audio` value (run/sockets.rs); absent means the
+/// profile's sound access.
+pub const AUDIO_PLAYBACK_ONLY: &str = "playback-only";
 
 /// `options.ioUring` values (the first is the default).
 pub const IO_URING_MODES: [&str; 2] = ["allow", "deny"];
@@ -1023,6 +1040,14 @@ impl Profile {
                 return Err("options.network needs tools.pasta".into());
             }
         }
+        if let Some(a) = &o.audio {
+            if a != AUDIO_PLAYBACK_ONLY {
+                return Err(format!("invalid options.audio {:?} (playback-only)", a));
+            }
+            if self.cli.is_some() {
+                return Err("options.audio is for apps, not cli profiles".into());
+            }
+        }
         if let Some(why) = context::x11_policy_conflict(&self.permissions.context.sockets, &o.x11) {
             return Err(format!(
                 "{} (permissions.context.sockets {:?})",
@@ -1268,6 +1293,24 @@ mod tests {
         assert!(!Profile::from_json(&v.to_string()).unwrap().options.runtime_overrides);
         v["options"]["runtimeOverrides"] = serde_json::json!(true);
         assert!(Profile::from_json(&v.to_string()).unwrap().options.runtime_overrides);
+    }
+
+    #[test]
+    fn audio_mode_round_trip() {
+        // absent (the default): the profile's sound access, not written back
+        let p = Profile::from_json(EX1).unwrap();
+        assert_eq!(p.options.audio, None);
+        let back = serde_json::to_string(&p).unwrap();
+        assert!(!back.contains("\"audio\""), "{}", back);
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        v["options"]["audio"] = serde_json::json!(AUDIO_PLAYBACK_ONLY);
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        assert_eq!(p.options.audio.as_deref(), Some("playback-only"));
+        assert_eq!(Profile::from_json(&serde_json::to_string(&p).unwrap()).unwrap(), p);
+        for bad in ["full", "record", "", "none"] {
+            v["options"]["audio"] = serde_json::json!(bad);
+            assert!(Profile::from_json(&v.to_string()).is_err(), "{:?}", bad);
+        }
     }
 
     #[test]

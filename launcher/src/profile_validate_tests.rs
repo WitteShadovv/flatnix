@@ -566,8 +566,9 @@ fn own_grants_of_portal_and_a11y_names_are_refused() {
     }
 }
 
-/// Escape names cover their KDBusService instance names `<name>-<pid>`
-/// (KDBusService::Multiple; Konsole's default).
+/// Escape names cover their instance names: KDBusService's `<name>-<pid>`
+/// (KDBusService::Multiple; Konsole's default) and Terminator's
+/// `<name><32 hex digits>`.
 #[test]
 fn escape_names_cover_kdbusservice_instances() {
     for (id, name) in [
@@ -577,6 +578,16 @@ fn escape_names_cover_kdbusservice_instances() {
         ("org.gnome.Nautilus", "org.gnome.Nautilus"),
         ("org.xfce.FileManager", "org.xfce.FileManager"),
         ("org.gnome.Terminal", "org.gnome.Terminal"),
+        // Terminator's per-display name: the MD5 hex digest of the display
+        ("net.tenshu.Terminator2", "net.tenshu.Terminator2"),
+        (
+            "net.tenshu.Terminator20123456789abcdef0123456789abcdef",
+            "net.tenshu.Terminator2",
+        ),
+        ("io.elementary.terminal", "io.elementary.terminal"),
+        // apps that embed Konsole's KPart
+        ("org.kde.dolphin-77", "org.kde.dolphin"),
+        ("org.kde.kate-77", "org.kde.kate"),
     ] {
         assert_eq!(escape_bus_name(id), Some(name), "{}", id);
     }
@@ -585,6 +596,10 @@ fn escape_names_cover_kdbusservice_instances() {
         "org.kde.konsole-x",
         "org.kde.konsole-",
         "org.gnome.NautilusX",
+        "net.tenshu.Terminator20123456789abcdef0123456789abcde",
+        "net.tenshu.Terminator20123456789ABCDEF0123456789ABCDEF",
+        "net.tenshu.Terminator20123456789abcdef0123456789abcdef0",
+        "org.kde.katepart",
     ] {
         assert_eq!(escape_bus_name(id), None, "{}", id);
     }

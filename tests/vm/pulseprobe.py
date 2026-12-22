@@ -21,6 +21,22 @@ application.name=NAME), SET_SINK_MUTE on SINK (management access: needs
 write permission on the sink's node) and a record stream from SINK's monitor
 (how much audio arrives). It prints one line `PROBE <json>` and keeps the
 connection open for HOLD seconds, so that the host can inspect the client.
+
+`pulseprobe.py control NAME SINK SINK_INPUT` (apps.<name>.audio =
+"playback-only", docs/security-tradeoffs.md 6.7) connects from the
+sandbox's own root, claims every property that could widen its access
+(media.category=Manager, unrestricted access, a Flatpak client), and tries
+the commands pactl has no verb for: KILL_SINK_INPUT on another app's
+stream SINK_INPUT, and SET_DEFAULT_SINK to SINK. It prints one line
+`PROBE <json>` with each answer.
+
+`pulseprobe.py remote NAME PATH [HOLD]` (the same server) listens on the
+socket file PATH and on PATH-manager, connects from the sandbox's own root
+and names PATH as the PipeWire server in its client properties, with the
+manager intention. It prints one line `PROBE <json>` with how many
+connections arrived on either socket within a few seconds (the server must
+connect to PipeWire's own socket, never to one the client names) and keeps
+its client for HOLD seconds, so that the host can inspect it.
 """
 
 import errno
@@ -36,6 +52,14 @@ CMD_ERROR, CMD_REPLY = 0, 2
 CMD_CREATE_RECORD_STREAM, CMD_DELETE_RECORD_STREAM = 5, 6
 CMD_AUTH, CMD_SET_CLIENT_NAME = 8, 9
 CMD_SET_SINK_MUTE = 39
+CMD_SET_DEFAULT_SINK, CMD_KILL_SINK_INPUT = 44, 49
+CLAIMS = {
+    "media.category": "Manager",
+    "pipewire.client.access": "unrestricted",
+    "pipewire.access": "unrestricted",
+    "pipewire.sec.flatpak": "true",
+    "flatnix.audio": "full",
+}
 VERSION = 13  # proplists, no shared memory
 INVALID = 0xFFFFFFFF
 PULSE_DIR = "/run/flatpak/pulse"
@@ -225,8 +249,72 @@ def child(mode: str, name: str, sink: str, hold: float, out_fd: int) -> None:
         time.sleep(hold)  # keep the client for the host to inspect
 
 
+def control(name: str, sink: str, sink_input: int) -> dict:
+    facts: dict = {"mode": "control"}
+    try:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.connect(f"{PULSE_DIR}/native")
+        pa = Pulse(sock)
+        facts["auth"] = answer(*pa.request(CMD_AUTH, u32(VERSION) + arbitrary(bytes(256))))
+        facts["client_name"] = answer(
+            *pa.request(CMD_SET_CLIENT_NAME, proplist({"application.name": name, **CLAIMS}))
+        )
+        facts["kill_sink_input"] = answer(*pa.request(CMD_KILL_SINK_INPUT, u32(sink_input)))
+        facts["set_default_sink"] = answer(*pa.request(CMD_SET_DEFAULT_SINK, string(sink)))
+        sock.close()
+    except Exception as e:  # reported to the host, which decides
+        facts["exception"] = f"{type(e).__name__}: {e}"
+    return facts
+
+
+def remote(name: str, path: str, hold: float) -> None:
+    facts: dict = {"mode": "remote", "connections": 0}
+    listeners = []
+    sock = None
+    try:
+        for p in (path, f"{path}-manager"):
+            if os.path.exists(p):
+                os.unlink(p)
+            lst = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            lst.bind(p)
+            lst.listen(4)
+            lst.setblocking(False)
+            listeners.append(lst)
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.connect(f"{PULSE_DIR}/native")
+        pa = Pulse(sock)
+        facts["auth"] = answer(*pa.request(CMD_AUTH, u32(VERSION) + arbitrary(bytes(256))))
+        props = {"application.name": name, "remote.name": path, "remote.intention": "manager"}
+        try:
+            facts["client_name"] = answer(
+                *pa.request(CMD_SET_CLIENT_NAME, proplist(props), timeout=8.0)
+            )
+        except TimeoutError:
+            facts["client_name"] = "timeout"
+        deadline = time.monotonic() + 3.0
+        while (left := deadline - time.monotonic()) > 0:
+            ready = select.select(listeners, [], [], left)[0]
+            for lst in ready:
+                conn, _ = lst.accept()
+                facts["connections"] += 1
+                conn.close()
+        facts["stage"] = "done"
+    except Exception as e:  # reported to the host, which decides
+        facts["exception"] = f"{type(e).__name__}: {e}"
+    print("PROBE " + json.dumps(facts, sort_keys=True), flush=True)
+    if sock is not None and facts.get("stage") == "done":
+        time.sleep(hold)  # keep the client for the host to inspect
+
+
 def main() -> int:
     mode, name, sink = sys.argv[1], sys.argv[2], sys.argv[3]
+    if mode == "remote":
+        remote(name, sink, float(sys.argv[4]) if len(sys.argv) > 4 else 0.0)
+        return 0
+    if mode == "control":
+        report = control(name, sink, int(sys.argv[4]))
+        print("PROBE " + json.dumps(report, sort_keys=True), flush=True)
+        return 0
     hold = float(sys.argv[4]) if len(sys.argv) > 4 else 60.0
     if mode not in ("genuine", "claim", "hidden", "forged"):
         print(f"unknown mode {mode}", file=sys.stderr)

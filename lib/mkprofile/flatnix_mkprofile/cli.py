@@ -24,6 +24,7 @@ from . import fhs as fhs_mod
 from .appid import CONFIRMING_SIGNALS
 from .context import (
     HOST_ROOT_FILESYSTEMS,
+    IDENTITY_DEVICE_REPLACEMENT,
     ContextError,
     compositor_ipc_filesystem,
     is_valid_app_id,
@@ -1098,18 +1099,30 @@ def identity_check(g):
         return None
     opt = g.get("identityConfirmOption") or "apps.<name>.appId"
     app_id = g.get("appId")
-    # a flatnix.lib argument (Plan.option_name) is no attribute path
-    confirm = f'{opt} "{app_id}"' if " argument " in opt else f'{opt} = "{app_id}";'
+    # a flatnix.lib function's argument (Plan.option_name: "<function>
+    # argument appId", maybe "or <overrides attribute path>")
+    confirm = " or ".join(f'{o} = "{app_id}";' for o in opt.split(" or "))
+    if " argument " in opt:
+        confirm = "the " + confirm
     signals = ", ".join(g.get("identitySignals") or []) or "none"
+    # wrap.py unconfirmed_id_layer gives the GPU in place of --device=all
+    devices = (
+        f" --device=all became --device={IDENTITY_DEVICE_REPLACEMENT} (the GPU only): game"
+        " controllers and other input devices may stop working until the app ID is"
+        " confirmed;"
+        if "--device=all" in withheld
+        else ""
+    )
     return (
         "CHECK: app ID {a} not confirmed ({m} match; signals: {s}; {n} needed): broad"
-        " grants withheld: {w}; if this package is {a}, confirm it with {c}"
+        " grants withheld: {w};{d} if this package is {a}, confirm it with {c}"
         " (docs/security-tradeoffs.md 4.11)".format(
             a=app_id,
             m=g.get("method") or "?",
             s=signals,
             n=CONFIRMING_SIGNALS,
             w=" ".join(withheld),
+            d=devices,
             c=confirm,
         )
     )

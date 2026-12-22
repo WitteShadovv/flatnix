@@ -958,6 +958,13 @@ class DbLayer(unittest.TestCase):
             "org.gnome.Ptyxis",
             "org.gnome.Console",
             "org.xfce.Terminal5",
+            "org.guake3.RemoteControl",
+            "com.gexperts.Tilix",
+            "net.tenshu.Terminator2",
+            "io.elementary.terminal",
+            # apps that embed Konsole's KPart (its sessions' runCommand)
+            "org.kde.dolphin",
+            "org.kde.kate",
         )
         for n in names:
             self.assertIn(n, C.ESCAPE_BUS_NAMES, n)
@@ -971,7 +978,17 @@ class DbLayer(unittest.TestCase):
                     self.assertEqual([d["value"] for d in dropped], [f"{grant}={pol}"])
         # KDBusService::Multiple instance names (<name>-<pid>): Konsole's
         # default
-        for grant in ("org.kde.konsole-1234", "org.kde.konsole-1234.*", "org.kde.yakuake-7"):
+        # and Terminator's per-display name <name><MD5 hex of the display>
+        md5 = "0123456789abcdef" * 2
+        for grant in (
+            "org.kde.konsole-1234",
+            "org.kde.konsole-1234.*",
+            "org.kde.yakuake-7",
+            "org.kde.dolphin-42",
+            "org.kde.kate-42.*",
+            "net.tenshu.Terminator2" + md5,
+            "net.tenshu.Terminator2" + md5 + ".*",
+        ):
             ctx = C.Context()
             ctx.session_bus[grant] = "talk"
             C.strip_escape_grants(ctx, [])
@@ -987,6 +1004,10 @@ class DbLayer(unittest.TestCase):
             "org.kde.konsole-",
             "org.gnome.NautilusPreviewer",
             "org.xfce.Terminal",
+            "net.tenshu.Terminator2" + md5[:-1],
+            "net.tenshu.Terminator2" + md5.upper(),
+            "org.kde.katepart",
+            "io.elementary.terminalx",
         ):
             ctx = C.Context()
             ctx.session_bus[keep] = "talk"
@@ -2402,6 +2423,22 @@ class IdentitySignals(unittest.TestCase):
         res = self.r(desktop_ids=["weird.desktop"], programs=["weird-bin"])
         self.assertEqual(self.sig(res), ("org.example.Good", "alias", ["id", "program"], False))
 
+    def test_end_of_life_rename_counts_the_old_ids_signals(self):
+        # a package that ships the new ID and declares the old one
+        # (`replaces`, fixture: org.example.Old -> org.example.New): the
+        # signals that name the old ID count for the renamed one
+        rename = [("metainfo", "org.example.New"), ("replaces", "org.example.Old")]
+        # the new ID alone is one signal; the program `old` names the old ID
+        res = self.r(metainfo_cands=rename, programs=["other"])
+        self.assertEqual((res["matched"], res["method"]), (False, "synthesized"))
+        res = self.r(metainfo_cands=rename, programs=["old"])
+        self.assertEqual(self.sig(res), ("org.example.New", "metainfo", ["id", "program"], False))
+        self.assertEqual(res["eolRebasedFrom"], "org.example.Old")
+        res = self.r(metainfo_cands=rename, programs=["old"], pname="old")
+        self.assertEqual(
+            self.sig(res), ("org.example.New", "metainfo", ["id", "program", "pname"], True)
+        )
+
     def test_override_is_confirmed(self):
         # the user's appId needs no signal, in the database or not
         for app_id in ("org.example.Good", "org.not.InDb"):
@@ -2519,6 +2556,35 @@ class UnconfirmedIdGrants(unittest.TestCase):
         self.assertIn("signals: id, program; 3 needed", line)
         self.assertIn("withheld: --filesystem=home;", line)
         self.assertIn('security.flatnix.apps.evil-notes.appId = "dev.zed.Zed";', line)
+        # no device withheld: no word of devices
+        self.assertNotIn("--device=dri", line)
+        # --device=all withheld: the GPU in its place, and what stops working
+        line = CLI.identity_check(dict(g, identityWithheld=["--filesystem=home", "--device=all"]))
+        self.assertIn(
+            "--device=all became --device=dri (the GPU only): game controllers and other"
+            " input devices may stop working until the app ID is confirmed;",
+            line,
+        )
+        # a flatnix.lib argument reads as one, with the override it also takes
+        line = CLI.identity_check(
+            dict(g, identityConfirmOption="flatnix.lib.wrapPackage argument appId")
+        )
+        self.assertIn(
+            'confirm it with the flatnix.lib.wrapPackage argument appId = "dev.zed.Zed"; (docs/',
+            line,
+        )
+        line = CLI.identity_check(
+            dict(
+                g,
+                identityConfirmOption="flatnix.lib.wrapPackage argument appId or"
+                " overrides.evil-notes.appId",
+            )
+        )
+        self.assertIn(
+            'confirm it with the flatnix.lib.wrapPackage argument appId = "dev.zed.Zed";'
+            ' or overrides.evil-notes.appId = "dev.zed.Zed"; (docs/',
+            line,
+        )
         self.assertIsNone(CLI.identity_check(dict(g, identityWithheld=[])))
         self.assertIsNone(CLI.identity_check(dict(g, passthrough="disabled")))
 
@@ -7175,6 +7241,152 @@ class MultiarchGrants(unittest.TestCase):
         self.assertEqual(out.count("multiarch seccomp filter is on"), 1)
 
 
+class AudioPlaybackOnlyLayer(unittest.TestCase):
+    """build_permissions: with apps.<name>.audio = "playback-only", the
+    nix-audio:playback-only layer withholds the session's sound server
+    sockets that lower layers grant, and a grant that still reaches the
+    server after every layer is a build error (docs/configuration.md,
+    "Audio: playback only"; docs/security-tradeoffs.md 6.7)."""
+
+    FLATHUB = {
+        "arches": ["x86_64", "aarch64"],
+        "context": {
+            "devices": ["all"],
+            "filesystems": ["xdg-download", "xdg-run/pipewire-0:ro", "xdg-run/pulse/native"],
+            "sockets": ["pulseaudio", "wayland"],
+        },
+    }
+
+    def build(self, audio, overrides=None, entry=None):
+        from types import SimpleNamespace
+
+        overrides = dict(overrides or {})
+        if audio is not None:
+            overrides["fake"] = dict(overrides.get("fake") or {}, audio=audio)
+        p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
+        if entry is not None:
+            # a confirmed match: an unconfirmed one withholds the
+            # identity-gated grants first (docs/security-tradeoffs.md 4.11)
+            g.res = {"matched": True, "confirmed": True, "method": "flathub"}
+            p.db = SimpleNamespace(entry=lambda _id: entry, arch="x86_64")
+        _source, layers, perms, _env, ctx = p.build_permissions(g)
+        return g, layers, perms["context"], ctx
+
+    def test_flathub_grants_withheld(self):
+        from flatnix_mkprofile.wrap import AUDIO_PLAYBACK_LAYER
+
+        g, layers, pctx, ctx = self.build("playback-only", entry=self.FLATHUB)
+        for fs in ("xdg-run/pipewire-0", "xdg-run/pulse/native"):
+            self.assertEqual(ctx.filesystems[fs], C.MODE_NONE)
+            self.assertIn("!" + fs, pctx["filesystems"])
+        self.assertEqual(layers, ["flathub:org.example.Fake", AUDIO_PLAYBACK_LAYER])
+        # the socket and devices=all stay in the profile: the launcher binds
+        # the playback-only server's socket and masks /dev/snd
+        self.assertIn("pulseaudio", pctx["sockets"])
+        self.assertIn("all", pctx["devices"])
+        reasons = {d["value"]: d["reason"] for d in g.dropped if d["kind"] == "filesystem"}
+        self.assertIn("playback-only", reasons["xdg-run/pipewire-0"])
+
+    def test_full_unchanged(self):
+        _g0, layers0, pctx0, _ = self.build("full", entry=self.FLATHUB)
+        self.assertEqual(layers0, ["flathub:org.example.Fake"])
+        self.assertIn("xdg-run/pipewire-0:ro", pctx0["filesystems"])
+
+    def test_no_grant_no_layer(self):
+        entry = {"arches": ["x86_64"], "context": {"sockets": ["pulseaudio"]}}
+        _g0, layers0, pctx0, _ = self.build("full", entry=entry)
+        _g, layers, pctx, _ = self.build("playback-only", entry=entry)
+        self.assertEqual(layers, layers0)
+        self.assertEqual(pctx, pctx0)
+
+    def test_grants_that_reach_the_server_are_refused(self):
+        from flatnix_mkprofile.wrap import BuildError
+
+        # (xdg-run, /run/user/<uid> and /run themselves are refused for
+        # every app: they hold flatnix's instance state)
+        for fs in (
+            "host",
+            "host-root:ro",
+            "/run/pulse/native",
+            "/var/run/pulse",
+        ):
+            with self.subTest(fs=fs):
+                entry = {"arches": ["x86_64"], "context": {"filesystems": [fs]}}
+                with self.assertRaises(BuildError) as cm:
+                    self.build("playback-only", entry=entry)
+                self.assertIn("playback-only", str(cm.exception))
+                # unchanged without the option
+                self.build("full", entry=entry)
+        # a grant the user adds back after the withholding layer
+        with self.assertRaises(BuildError):
+            self.build(
+                "playback-only",
+                entry=self.FLATHUB,
+                overrides={"fake": {"permissions": ["--filesystem=xdg-run/pipewire-0"]}},
+            )
+        # removed by the user: builds
+        self.build(
+            "playback-only",
+            entry={"arches": ["x86_64"], "context": {"filesystems": ["host"]}},
+            overrides={"fake": {"permissions": ["--nofilesystem=host"]}},
+        )
+
+    def test_sound_server_fs(self):
+        from flatnix_mkprofile.wrap import Plan
+
+        for fs in (
+            "host",
+            "host-root",
+            "xdg-run",
+            "xdg-run/pulse",
+            "xdg-run/pulse/native",
+            "xdg-run/pipewire-0",
+            "xdg-run/pipewire-0-manager",
+            "xdg-run/flatnix-pulse-playback",
+            "/run/user/1000/pulse",
+            "/var/run/user/1000/pipewire-0",
+            "/run",
+            "/run/user",
+            "/run/pulse",
+        ):
+            self.assertTrue(Plan.sound_server_fs(fs), fs)
+        for fs in (
+            "home",
+            "xdg-run/speech-dispatcher",
+            "xdg-run/pipewirex",
+            "xdg-run/gvfsd",
+            "/run/udev",
+            "/run/pulseaudio-other",
+            "xdg-download",
+        ):
+            self.assertFalse(Plan.sound_server_fs(fs), fs)
+
+    def test_audio_option(self):
+        from types import SimpleNamespace
+
+        from flatnix_mkprofile.wrap import AUDIO_MODES, BuildError, Plan
+
+        class P(Plan):
+            def __init__(self, entries):
+                self.entries = entries
+                self.spec = {"profileDefaults": {"options": {}}}
+
+            def override_entries(self, g):
+                return self.entries
+
+        g = SimpleNamespace(app_id="org.x.A")
+        self.assertEqual(AUDIO_MODES[0], "full")
+        self.assertEqual(P([]).audio(g), "full")
+        self.assertEqual(P([("a", {"audio": None})]).audio(g), "full")
+        self.assertEqual(P([("org.x.A", {"audio": "playback-only"})]).audio(g), "playback-only")
+        self.assertEqual(
+            P([("org.x.A", {"audio": "playback-only"}), ("a", {"audio": "full"})]).audio(g), "full"
+        )
+        for bad in ("none", "record", "", True):
+            with self.assertRaises(BuildError, msg=repr(bad)):
+                P([("a", {"audio": bad})]).audio(g)
+
+
 class UsernsPipewireLayer(unittest.TestCase):
     """build_permissions: with apps.<name>.allowUserNamespaces, the
     nix-userns:pipewire layer withholds the PipeWire sockets that the
@@ -10569,7 +10781,6 @@ class ExportAllowlist(unittest.TestCase):
     def test_what_is_exported(self):
         keep = {
             "share/icons/hicolor/48x48/apps/org.example.App.png": "png",
-            "share/icons/hicolor/index.theme": "[Icon Theme]\n",
             "share/pixmaps/app.png": "png",
             "share/metainfo/org.example.App.metainfo.xml": "<component/>\n",
             "share/appdata/org.example.App.appdata.xml": "<component/>\n",
@@ -10598,6 +10809,58 @@ class ExportAllowlist(unittest.TestCase):
             self.assertIn("/run/flatnix-run --profile ", self.written(p, rel) or "", rel)
         for top in ("bin", "share", "etc", "share/applications", "share/icons"):
             self.assertFalse(self.gone(p, top), top)
+
+    def test_icons_only_images(self):
+        # share/icons keeps icon images only: an index.theme can make a
+        # theme the host's default or cursor theme ("default" is the
+        # cursor theme of libXcursor and most compositors), cursors and
+        # caches are parsed by host programs
+        keep = (
+            "share/icons/hicolor/48x48/apps/org.example.App.png",
+            "share/icons/hicolor/scalable/apps/org.example.App.svg",
+            "share/icons/hicolor/scalable/apps/org.example.App-symbolic.SVGZ",
+            "share/icons/hicolor/32x32/apps/org.example.App.xpm",
+            "share/icons/org.example.App.png",
+        )
+        drop = (
+            "share/icons/hicolor/index.theme",
+            "share/icons/default/index.theme",
+            "share/icons/Evil/cursors/left_ptr",
+            "share/icons/Evil/index.theme",
+            "share/icons/hicolor/icon-theme.cache",
+            "share/icons/hicolor/48x48/apps/x.png.so",
+        )
+        for rel in keep + drop:
+            self.put(rel, "[Icon Theme]\nInherits=Evil\n" if rel.endswith(".theme") else "x")
+        # an excluded member's index.theme stays (the user's choice)
+        tool_theme = "share/icons/ToolTheme/index.theme"
+        self.link(tool_theme, self.put(tool_theme, "[Icon Theme]\n", root=self.tool))
+        p, g = self.plan(exclude=["tool"])
+        for rel in keep:
+            self.assertFalse(self.gone(p, rel), rel)
+        for rel in drop:
+            self.assertTrue(self.gone(p, rel), rel)
+        self.assertFalse(self.gone(p, tool_theme))
+        self.assertEqual(len([d for d in g.dropped if d["value"] == "share/icons"]), 1)
+
+    def test_libexec_is_not_exported(self):
+        # NixOS puts <profile>/libexec on LIBEXEC_PATH: a host program that
+        # runs a helper from there would run the group's program unsandboxed
+        self.put("libexec/app/helper", "#!/bin/sh\n", mode=0o755)
+        self.put("libexec/app-daemon", "#!/bin/sh\n", mode=0o755)
+        p, g = self.plan(full=False)
+        p.plan_host_loaded()
+        self.assertTrue(self.gone(p, "libexec"))
+        self.assertIn("libexec", {d["value"] for d in g.dropped})
+        self.assertFalse(self.gone(p, "bin/app"))
+
+    def test_libexec_of_an_excluded_member_stays(self):
+        self.put("libexec/app-daemon", "#!/bin/sh\n", mode=0o755)
+        self.link("libexec/tool-helper", self.put("libexec/tool-helper", "", root=self.tool))
+        p, _g = self.plan(exclude=["tool"], full=False)
+        p.plan_host_loaded()
+        self.assertTrue(self.gone(p, "libexec/app-daemon"))
+        self.assertFalse(self.gone(p, "libexec/tool-helper"))
 
     def test_thumbnailers_are_not_exported(self):
         # a thumbnailer's Exec runs on the host (tumbler starts it as it
@@ -10732,7 +10995,7 @@ class ExportAllowlist(unittest.TestCase):
             self.assertFalse(any(t == a or t.startswith(a + "/") for a in trees), t)
         for t, how in W.EXPORT_ALLOWLIST:
             self.assertTrue(t.startswith(("etc/", "share/")), t)
-            self.assertIn(how, ("rewritten", "units", "data"), t)
+            self.assertIn(how, ("rewritten", "units", "data", "images"), t)
 
 
 class ForeignWrappers(unittest.TestCase):
