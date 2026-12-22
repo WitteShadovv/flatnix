@@ -1386,6 +1386,13 @@ class SandboxTest(unittest.TestCase):
             self.report(self.proc(), zombie), "org.example.App", [], True, "/nix/store/x-app-1", 10
         )
         self.assertEqual((fails, warns), ([], []))
+        # nor is one its parent is reaping (X, dead: a moment before the
+        # /proc entry goes)
+        dead = {**host, "status": {"State": "X (dead)"}, "exe": None}
+        _, fails, warns = sandbox.evaluate(
+            self.report(self.proc(), dead), "org.example.App", [], True, "/nix/store/x-app-1", 10
+        )
+        self.assertEqual((fails, warns), ([], []))
 
     def test_raw_wayland_socket(self):
         raw = self.proc(wayland={"display": "wayland-1", "inside": "1:9", "securityContext": False})

@@ -4073,6 +4073,14 @@ in
     ) "eval-graphics-32bit: unexpected warnings: ${toString on.config.warnings}";
     evalCheck "eval-graphics-32bit" on.config.system.build.toplevel.drvPath;
 }
+// lib.optionalAttrs (pkgs.stdenv.hostPlatform.isx86_64 || pkgs.stdenv.hostPlatform.isAarch64) {
+  # The 16 Flatpak filters are byte-identical to what nixpkgs' `flatpak run`
+  # hands to bwrap, with the same libseccomp (seccomp/tests/flatpak-parity.nix).
+  seccomp-flatpak-parity = pkgs.callPackage (root + "/seccomp/tests/flatpak-parity.nix") {
+    filters = p.seccomp-filters;
+    generator = p.seccomp-gen;
+  };
+}
 // import ./eval/extra-binds.nix {
   inherit
     pkgs
