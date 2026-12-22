@@ -688,7 +688,8 @@ nixpkgs' `electron` (Chromium 156, which picks its Ozone platform from
 `XDG_SESSION_TYPE` alone) with `replacePermissions` `[ipc, x11]` (the shape
 of Flathub's `dev.ftb.ftb-app`), started with `DISPLAY=:0` in the Wayland
 session: its profile has `sockets = ["x11"]`, the `nix-electron:program`
-layer and `ELECTRON_DISABLE_SANDBOX=1`; it maps an Xwayland window (`shell`
+layer and `ELECTRON_DISABLE_SANDBOX=1`; it maps a viewable window with its title
+on sway's Xwayland (`xwininfo` on `:0`; a view sway makes of it has `shell`
 `xwayland`), logs `--ozone-platform=x11`, and its browser process has the
 app's `/.flatpak-info` and seccomp; the host's and the user manager's
 `XDG_SESSION_TYPE` are `wayland` (otherwise Chromium would pick X11 on its
@@ -708,10 +709,16 @@ with `requestSingleInstanceLock()` false and the first gets
 2 in its namespace in every run) stays behind, and the next launch (started
 once sway has dropped the killed instance's window) gets the lock, replaces
 the link with its own (newer than a file written after the kill) and shows
-its window (Electron's `ready-to-show`). Whether that window also appears in
-sway's tree is logged, not asserted: the subtest before shows the Xwayland
-window, and sway mapping a new X11 window right after an X client was
-killed is up to Xwayland and the compositor, not the sandbox. Skipped in
+its window (Electron's `ready-to-show`), viewable on Xwayland.
+
+In both subtests, sway's view of the X11 window is logged, not asserted.
+wlroots sometimes never pairs a mapped X11 window with its Wayland
+surface, so sway never makes a view of it: about 1 in 100 starts on CI,
+first starts and restarts alike. The window is then viewable, has
+`WM_STATE` Normal and is in `_NET_CLIENT_LIST_STACKING`, but never in
+`_NET_CLIENT_LIST`, and a repaint by the app does not change that. This is
+the compositor's behaviour, not the sandbox's; the log line starts with
+`WARNING (not a failure)` and has the root window's client lists. Skipped in
 `vm-electron-inner-sandbox`. Needs 4 GiB guest RAM.
 
 ### `vm-electron-inner-sandbox`
