@@ -627,3 +627,121 @@ the fields of each entry.
   desktop entry and D-Bus service in the system profile and the icon
   themes of the user profile; lib test `gnome-calculator` checks that the
   man page is exported.
+
+## 6.9 Sound, print and agent sockets: only checked sockets are bound
+
+- **What.** Flatpak binds the sound, print and agent sockets by path,
+  after a check that the path exists. Two things decide that path that an
+  app may be able to change. First, the user's client configuration:
+  `default-server` in `~/.config/pulse/client.conf` and the files it
+  `.include`s, the legacy `~/.pulse` runtime link, `ServerName` in
+  `~/.cups/client.conf`. Second, a symlink planted where the socket is
+  expected: an app with a writable `xdg-run/keyring`, `xdg-run/gnupg` or
+  `xdg-run/pulse` can replace the ssh-agent, gpg-agent or sound socket
+  there with a link to another socket, such as the unfiltered session
+  bus. Either way the next app with the same grant receives that socket.
+  flatnix checks each of these sockets before binding it: the sound
+  socket (`sockets=pulseaudio`), the print socket (`sockets=cups`), the
+  ssh agent (`sockets=ssh-auth`), pcscd (`sockets=pcsc`) and gpg-agent
+  (`sockets=gpg-agent`).
+  - The directory part of the path is resolved (`/var/run` is `/run`);
+    the last component is not: if it is a symlink, the socket is refused.
+  - A path that comes from a client configuration, from the legacy
+    `~/.pulse` link or from `$XDG_RUNTIME_DIR/pulse` must be directly in a
+    socket directory of its service: `$XDG_RUNTIME_DIR/pulse` or
+    `/run/pulse` for sound, `/run/cups` for printing.
+  - The file must be a Unix socket owned by you or root (in `/run/pulse`,
+    `/run/cups` and `/run/pcscd`, by any owner: only root creates those
+    directories, and a system-wide PulseAudio runs as `pulse`).
+  - It is opened with `O_PATH` and `O_NOFOLLOW`, component by component
+    along the resolved path, and bound by that file descriptor
+    (`--ro-bind-fd`): a component swapped for a symlink after the check
+    makes the open fail, and bwrap mounts the socket that was checked.
+
+  A socket that fails a check is not bound: the launcher warns and falls
+  back to the default socket (`$XDG_RUNTIME_DIR/pulse/native`,
+  `/run/pulse/native`, `/run/cups/cups.sock`), or binds nothing (ssh
+  agent, pcscd, gpg-agent). It never binds what the refused path points
+  to. `.include` is followed at most four levels deep, only to absolute
+  paths of regular files owned by you or root, and never into `~/.var` or
+  the apps' runtime directories. A client configuration that is not such
+  a file (a FIFO, a file of another user, more than 64 KiB) is ignored.
+
+  These may still name a socket in any directory, with the symlink,
+  type, owner and descriptor checks: your session's variables
+  (`PULSE_SERVER`, `PULSE_RUNTIME_PATH`, `CUPS_SERVER`, `SSH_AUTH_SOCK`,
+  `PCSCLITE_CSOCK_NAME`), which no app can set; root's own
+  `/etc/pulse/client.conf` and `/etc/cups/client.conf` (not the files
+  they `.include`); and the gpg-agent socket `gpgconf` reports.
+
+  Still bound by path, as under Flatpak: the X11 socket
+  (`/tmp/.X11-unix/X<n>`, from `DISPLAY`), the Wayland socket (from
+  `WAYLAND_DISPLAY`, in the runtime directory), `$XDG_RUNTIME_DIR/gssproxy`,
+  and the systemd journal and resolved sockets in `/run/systemd`. Their
+  paths come from the session or are fixed, in directories that only
+  root or a grant of the whole runtime directory
+  ([6.3](#63-grants-you-add-writable-home-and-runtime-directory-grants))
+  can write.
+
+  The Flathub filter treats the client configuration directories as
+  host-escape locations: writable Flathub grants of `xdg-config/pulse`
+  (or `~/.config/pulse`), `~/.pulse` and `~/.cups` are dropped
+  ([4.3](04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub));
+  no Flathub app in the snapshot asks for them. Writable Flathub grants of
+  `xdg-run/keyring`, `xdg-run/gnupg` and `xdg-run/pulse` (below or at
+  them, also as `/run/user/<uid>/...`) are kept read-only, which still
+  lets the app connect to the sockets there: about 35 apps (under 1 % of
+  Flathub) are affected, nearly all of them through `xdg-run/keyring`.
+  `match.dropped` lists each such grant with the reason `kept read-only`;
+  it is not a report `CHECK`.
+- **Why.** A socket that one app can redirect for another is a way out of
+  the sandbox that Flatpak's threat model leaves to the file permissions
+  of the home and runtime directories. flatnix's apps often get home,
+  configuration or runtime-directory grants (their Flathub entries, your
+  `apps.<name>.permissions`), so the launcher does not trust what those
+  files name or what a symlink there points to.
+- **Risk.** A setup that names a sound or print socket outside the
+  directories above in your own client configuration (a socket in your
+  home directory) loses that socket in the sandbox, with a warning at
+  each launch. A session variable that names a symlink to the socket
+  (`SSH_AUTH_SOCK=~/.ssh/agent.sock` linking to the real one) is refused
+  the same way: name the socket itself. An app whose Flathub entry wants
+  to write `xdg-run/keyring` or `xdg-run/gnupg` (to start its own agent
+  there) cannot. A remote sound server (`tcp:` in `default-server`) is
+  passed on as before, for apps with the network: an app that can write
+  the file can send other apps' sound to a server of its choosing. An app
+  that may write one of the socket directories can still delete the
+  socket there, or put its own listening socket in its place, which the
+  next app then talks to; that gives it what the other app sends to the
+  agent, not a way out of the sandbox.
+- **Default.** On; there is no option.
+- **Who is affected.** Apps with `sockets=pulseaudio`, `cups`,
+  `ssh-auth`, `pcsc` or `gpg-agent` on a host whose configuration names a
+  socket outside the directories above, or through a symlink; the
+  launcher's warning names the socket and why it was refused. For the
+  read-only grants: `flatnix permissions <appId>` shows
+  `xdg-run/keyring:ro` and the like.
+- **How to decide.** Nothing to decide for the usual setups. For a
+  socket elsewhere, ask whether every app that can write your client
+  configuration should choose the socket for the others.
+- **Recommended.** Keep sound and print sockets in their standard
+  directories. To use a socket elsewhere, name it, not a symlink to it,
+  in the session's environment (`PULSE_SERVER=unix:/path`,
+  `CUPS_SERVER=/path`), which no app can change, or in root's
+  `/etc/pulse/client.conf` or `/etc/cups/client.conf`. Grant a runtime
+  socket directory writable (`--filesystem=xdg-run/gnupg`) only to an app
+  you trust with every other app's agent.
+- **Evidence.** `launcher/src/run/sockets.rs` and its unit tests
+  (`pulse_config_cannot_name_another_socket`,
+  `pulse_runtime_symlink_is_not_followed`,
+  `session_variable_symlink_is_not_followed`,
+  `gpg_agent_socket_is_checked`, `pulse_legacy_runtime_link_is_checked`,
+  `pulse_include_is_bounded`, `pulse_relative_include_is_not_followed`,
+  `config_fifo_does_not_block`, `cups_config_cannot_name_another_socket`,
+  `open_host_socket_checks`, `system_config_is_trusted`); `vm-sockets` (a
+  `client.conf` naming the session bus still reaches the sound server)
+  and `vm-host-services` (the same for `~/.cups/client.conf`; a
+  `CUPS_SERVER` symlink is refused); the Flathub filter in
+  `lib/tests/test_mkprofile.py` (`test_host_socket_dirs_kept_read_only`).
+  The race between the check and the mount is closed by the descriptor
+  bind; no test swaps a component during a launch.

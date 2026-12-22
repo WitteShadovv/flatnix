@@ -407,9 +407,13 @@ then `<appId>`, first from `/etc/flatnix/overrides` and then from
 Whatever this option says, `$XDG_DATA_HOME/flatnix/overrides` is hidden
 from every sandbox and never exported. A tmpfs covers it wherever an export
 would show it, also at the app's own `$XDG_DATA_HOME` when an
-`xdg-data/<sub>` grant mirrors a parent of it there. An app with read-write
-`home` or `xdg-data` can still rename a parent directory and plant files
-(roadmap-v2.md §5, "Limit of the mask").
+`xdg-data/<sub>` grant mirrors a parent of it there, below
+`/run/host/root`, and below an `extraBinds` or cli `binds` entry of a
+parent. A cli project root at, in or above it is refused. Each parent directory the sandbox can write is bound over
+itself, so it cannot be renamed to plant a fresh directory. A symbolic link
+on the path inside a writable directory can still be replaced
+(roadmap-v2.md §5, "Limit of the mask"). The directory must be owned by
+the user or root and must not be writable by group or others.
 
 ### Spawn
 

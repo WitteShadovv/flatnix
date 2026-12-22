@@ -510,6 +510,37 @@ class DbLayer(unittest.TestCase):
         )
         self.assertTrue(all(d["reason"].startswith("host-escape grant") for d in dropped))
 
+    def test_host_socket_dirs_kept_read_only(self):
+        # the runtime directories that hold sockets the launcher gives other
+        # apps (keyring and gpg agents, the sound server): a writable
+        # Flathub grant is kept read-only (connect() works through it), so
+        # the app cannot replace a socket there
+        for fs in (
+            "xdg-run/keyring",
+            "xdg-run/gnupg",
+            "xdg-run/pulse",
+            "xdg-run/pulse/native",
+            "/run/user/1000/keyring",
+        ):
+            for mode in (C.MODE_RW, C.MODE_CREATE):
+                dropped = []
+                entry = {"context": {"filesystems": [C.unparse_filesystem_flags(fs, mode)]}}
+                ctx = C.strip_escape_grants(C.load_db_entry(entry, dropped), dropped)
+                self.assertEqual(ctx.filesystems.get(fs), C.MODE_RO, (fs, mode))
+                self.assertEqual(len(dropped), 1, dropped)
+                self.assertTrue(dropped[0]["reason"].startswith(f"kept read-only as {fs}:ro"))
+                self.assertFalse(dropped[0]["reason"].startswith("host-escape grant"))
+        for fs in (
+            "xdg-run/keyring:ro",
+            "xdg-run/gnupg:ro",
+            "xdg-run/keyringx",
+            "xdg-run/pipewire-0",
+        ):
+            dropped = []
+            entry = {"context": {"filesystems": [fs]}}
+            C.strip_escape_grants(C.load_db_entry(entry, dropped), dropped)
+            self.assertEqual(dropped, [], fs)
+
     def test_escape_grants_parent_directories(self):
         # a writable parent of an autostart/systemd/shell start-up location
         # is that location too (whole xdg-config, xdg-data, ~/.local are
@@ -557,6 +588,15 @@ class DbLayer(unittest.TestCase):
             "xdg-config/MangoHud",
             "xdg-config/pipewire",
             "~/bin",
+            # client configurations that name the sound and print sockets
+            "xdg-config/pulse",
+            "~/.config/pulse/client.conf",
+            "~/.pulse",
+            "~/.cups",
+            "~/.cups/client.conf",
+            # retargets xdg-download, xdg-documents, ... of every app
+            "xdg-config/user-dirs.dirs",
+            "~/.config/user-dirs.dirs",
         ):
             for mode in (C.MODE_RW, C.MODE_CREATE):
                 self.assertIsNotNone(C.escape_filesystem_reason(fs, mode), (fs, mode))
@@ -813,6 +853,7 @@ class DbLayer(unittest.TestCase):
         "xdg-config/MangoHud",
         "xdg-config/pipewire",
         "xdg-config/wireplumber",
+        "xdg-config/pulse",
         "xdg-config/chromium",
         "xdg-config/google-chrome",
         "xdg-config/BraveSoftware",
@@ -837,6 +878,8 @@ class DbLayer(unittest.TestCase):
         "~/.kshrc",
         "~/.zshrc",
         "~/bin",
+        "~/.pulse",
+        "~/.cups",
     )
     STEAM_ROOTS = ("xdg-data/Steam", "~/.steam", "~/.steam/steam", "~/.steam/root")
 
@@ -3803,6 +3846,102 @@ class FhsMode(unittest.TestCase):
         q = self.plan(None)
         q.fhs_programs = {launch: [prog]}
         self.assertEqual(q.group_programs(G()), [launch, bare, "/nix/store/x-plain/bin/plain"])
+
+    def test_group_engine_follows_runscript(self):
+        # spawn.md 6.5: in FHS mode the engine detection (which sets the
+        # chromiumSandbox handling) starts from what each launcher's
+        # runScript runs, as group_programs does, not from the bubblewrap
+        # script; its fallback for a vendor build's host started by a
+        # relative path also reads the packages those programs are in.
+        # Outside FHS mode nothing changes.
+        from flatnix_mkprofile.wrap import SELF
+
+        launch = "/nix/store/" + "l" * 32 + "-app-bwrap/bin/app"
+        bare = "/nix/store/" + "b" * 32 + "-other-bwrap/bin/other"
+        prog_root = "/nix/store/" + "p" * 32 + "-app"
+        prog = prog_root + "/bin/app"
+        own = "/nix/store/" + "o" * 32 + "-app-fhs"
+
+        class It:
+            def __init__(self, real, exec_path=None):
+                self.path = self.real = real
+                self.exec_path = exec_path
+
+        class G:
+            def __init__(self):
+                self.owners = {SELF}
+                self.bins = [It(launch), It(bare)]
+                self.desktops = [It(None, launch)]
+                self.autostart = []
+                self.engine = False
+
+        def plan(fhs_env):
+            p = self.plan(fhs_env)
+            p.fhs_programs = {launch: [prog], bare: []}
+            p.orig, p.oti, p.scanner = {"out": own}, ["out"], None
+            return p
+
+        calls = []
+
+        def detect(progs, roots, scanner):
+            calls.append((progs, roots))
+            return None
+
+        with mock.patch.object(W.engine_mod, "detect", detect):
+            self.assertIsNone(plan({"rootfs": "/r"}).group_engine(G()))
+            plan(None).group_engine(G())
+        self.assertEqual(calls[0], ([prog, bare], [own, prog_root]))
+        self.assertEqual(calls[1], ([launch, bare], [own]))
+
+    def test_component_signals_follow_runscript(self):
+        # architecture.md 5.1.1: in FHS mode the privileged-Wayland-client
+        # signal (A1) of the package's own launchers reads what their
+        # runScripts run, not the bubblewrap scripts; outside FHS mode, and
+        # for other owners, the programs are the owner's own
+        import stat
+
+        from flatnix_mkprofile.wrap import SELF
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = os.path.realpath(tmp)
+            old = W.STORE
+            W.STORE = store
+            try:
+                pkg = store + "/" + "a" * 32 + "-app-fhs"
+                os.makedirs(pkg + "/bin")
+                launch = pkg + "/bin/app"
+                with open(launch, "w") as fh:
+                    fh.write("#!/bin/sh\nexec bwrap\n")
+                os.chmod(launch, stat.S_IRWXU)
+                prog = store + "/" + "p" * 32 + "-app/bin/app"
+                entry_exec = store + "/" + "e" * 32 + "-other/bin/other"
+
+                class It:
+                    exec_path = launch
+
+                scanned = []
+
+                class Scanner:
+                    def scan(self, progs, libraries=True):
+                        scanned.append(list(progs))
+                        return []
+
+                def plan(fhs_env):
+                    p = self.plan(fhs_env)
+                    p.fhs_programs = {launch: [prog]}
+                    p.orig, p.oti, p.self_roots = {"out": pkg}, ["out"], {pkg}
+                    p.items, p.scanner = [], Scanner()
+                    return p
+
+                self.assertEqual(plan({"rootfs": "/r"}).component_signals(SELF, [It()]), [])
+                plan(None).component_signals(SELF, [It()])
+                other = It()
+                other.exec_path = entry_exec
+                plan({"rootfs": "/r"}).component_signals(SELF, [other])
+                # outside FHS mode the list is as before (the bin and the entry)
+                self.assertEqual(scanned, [[prog], [launch, launch], [prog, entry_exec]])
+            finally:
+                W.STORE = old
 
     def test_fhs_root_lib(self):
         # wayland-only.md 2.6: in FHS mode a library name the RUNPATH does

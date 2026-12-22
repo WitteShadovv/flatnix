@@ -2,8 +2,8 @@
 //
 //! Inspecting installed flatnix apps: the `flatnix` command (`flatnix list`,
 //! `flatnix info`, `flatnix report`, `flatnix check`; bin/flatnix.rs) and
-//! the flatpak shim's answers to `flatpak list` and `flatpak info` for
-//! flatnix apps (bin/flatpak-shim.rs) share this code. Apps are found through the app
+//! the flatpak shim's answers to `flatpak list`, `flatpak info` and
+//! `flatpak ps` for flatnix apps (bin/flatpak-shim.rs) share this code. Apps are found through the app
 //! indexes (shim.rs `indexed_apps`, `lookup_in`), under the same rules as
 //! the shim's `flatpak run`; permissions come from run/info.rs, the code
 //! behind `flatnix-run --show-permissions` and `--file-access`.
@@ -902,6 +902,73 @@ pub fn format_check(found: &[Shadow]) -> String {
         ));
     }
     out
+}
+
+// ---------------------------------------------------------------------------
+// the flatpak shim's answer to `flatpak ps` (no real flatpak installed)
+
+/// The columns `flatpak ps` knows that the shim can answer.
+const PS_COLUMNS: &[&str] = &[
+    "instance",
+    "pid",
+    "child-pid",
+    "application",
+    "arch",
+    "branch",
+    "runtime",
+];
+
+/// `flatpak ps [--columns=FIELD,...]`: one tab-separated line per instance.
+pub fn ps(args: &[OsString], runtime_dir: &str, header: bool) -> Result<String, String> {
+    let mut cols: Vec<String> = ["instance", "pid", "application", "runtime"].map(String::from).to_vec();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].to_str().ok_or("invalid argument")?;
+        let spec = if let Some(s) = a.strip_prefix("--columns=") {
+            Some(s.to_string())
+        } else if a == "--columns" {
+            i += 1;
+            Some(
+                args.get(i)
+                    .and_then(|s| s.to_str())
+                    .ok_or("--columns needs a value")?
+                    .to_string(),
+            )
+        } else if shim::is_global_flag(&args[i]) {
+            None
+        } else {
+            return Err(format!("ps: unsupported argument {} (no real flatpak installed)", a));
+        };
+        if let Some(s) = spec {
+            cols = s.split(',').filter(|c| !c.is_empty()).map(str::to_string).collect();
+            if let Some(bad) = cols.iter().find(|c| !PS_COLUMNS.contains(&c.as_str())) {
+                return Err(format!("ps: unknown column {} (known: {})", bad, PS_COLUMNS.join(",")));
+            }
+        }
+        i += 1;
+    }
+    let mut out = String::new();
+    if header {
+        out.push_str(&cols.join("\t"));
+        out.push('\n');
+    }
+    for inst in shim::list_instances(runtime_dir) {
+        let row: Vec<String> = cols
+            .iter()
+            .map(|c| match c.as_str() {
+                "instance" => inst.id.clone(),
+                "pid" => inst.pid.map(|p| p.to_string()).unwrap_or_default(),
+                "child-pid" => inst.child_pid.to_string(),
+                "application" => inst.app.clone(),
+                "arch" => inst.arch.clone(),
+                "branch" => inst.branch.clone(),
+                _ => inst.runtime.clone(),
+            })
+            .collect();
+        out.push_str(&row.join("\t"));
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

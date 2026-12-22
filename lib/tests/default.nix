@@ -1251,6 +1251,32 @@ let
       exec = "fake-fhs-vendor";
     };
   };
+  # Engine and desktop-component detection in FHS mode (issue 183): a
+  # buildFHSEnv whose runScript is the FHS path of a program the root links
+  # to its package. fake-fhs-electron: the vendor Electron build above,
+  # whose script starts its host by a relative path (the large-program
+  # fallback reads the package the runScript program is in);
+  # fake-fhs-browser: a Chromium host reached through the wrapper's exec
+  # chain; fake-fhs-panel: a privileged Wayland client (architecture.md
+  # 5.1.1). Before, the detections read only the bubblewrap script.
+  fakeFhsRun =
+    name: id: pkg: prog:
+    pkgs.buildFHSEnv {
+      inherit name;
+      targetPkgs = _: [ pkg ];
+      runScript = "/bin/${prog}";
+      extraInstallCommands = desktop {
+        inherit id;
+        exec = name;
+      };
+    };
+  fakeFhsElectron =
+    fakeFhsRun "fake-fhs-electron" "io.example.FakeFhsElectron" fakeElectronBundled
+      "elbundled";
+  fakeFhsBrowser =
+    fakeFhsRun "fake-fhs-browser" "io.example.FakeFhsBrowser" fakeChromium
+      "fakebrowser";
+  fakeFhsPanel = fakeFhsRun "fake-fhs-panel" "io.example.FakeFhsPanel" fakePanel "fake-panel";
   fakeX11DefaultOnly =
     x11BackendWrap "fake-x11default" "io.example.X11Default" pkgs.makeWrapper
       "--set-default GDK_BACKEND x11";
@@ -2772,6 +2798,21 @@ let
         innerSandboxDisabled = [ "ELECTRON_DISABLE_SANDBOX=1" ];
       };
     };
+    # ... also behind an FHS launcher whose runScript is that script's path
+    # in the FHS root (spawn.md 6.5): the detection follows the runScript,
+    # and the package it is in counts for the large-program fallback
+    electron-fhs-runscript = check "electron-fhs-runscript" (w fakeFhsElectron) fakeFhsElectron {
+      decision = "wrapped";
+      groups."io.example.FakeFhsElectron" = {
+        layers = [
+          "strict"
+          "nix-electron:program"
+        ];
+        permissions.environment = electronEnv;
+        chromiumKind = "electron";
+        innerSandboxDisabled = [ "ELECTRON_DISABLE_SANDBOX=1" ];
+      };
+    };
     # ... and a shared runtime reached through the wrapper chain
     electron-exec-chain = check "electron-exec-chain" (w fakeElectronApp) fakeElectronApp {
       decision = "wrapped";
@@ -2878,6 +2919,38 @@ let
             innerSandboxDisabled = [ ];
             closureIncludes = [ "${fl.zypak}" ];
           };
+        };
+    # ... and in FHS mode, through the runScript (spawn.md 6.5): zypak in
+    # front of the launcher's script, which execs the runScript
+    chromium-zypak-fhs =
+      check "chromium-zypak-fhs"
+        (fl.wrapPackage {
+          package = fakeFhsBrowser;
+          chromiumSandbox = "zypak";
+        })
+        fakeFhsBrowser
+        {
+          decision = "wrapped";
+          groups."io.example.FakeFhsBrowser" = {
+            layers = [
+              "strict"
+              "nix-zypak:program"
+            ];
+            permissions.environment.ZYPAK_SANDBOX_FILENAME = "fake-suid-helper";
+            extraArgs = [ ];
+            wrapper = [ "${fl.zypak}/bin/flatnix-zypak-launch" ];
+            options.spawn = "sandbox";
+            chromiumKind = "chromium";
+            innerSandbox = "zypak";
+            closureIncludes = [ "${fl.zypak}" ];
+          };
+        };
+    # the library default for browsers (unsandboxed-app) passes an FHS
+    # browser through as any other: its own bubblewrap script runs
+    chromium-fhs-default-unsandboxed =
+      check "chromium-fhs-default-unsandboxed" (w fakeFhsBrowser) fakeFhsBrowser
+        {
+          decision = "passthrough";
         };
     # the global default for browsers, as the module passes it
     chromium-zypak-global =
@@ -5063,6 +5136,10 @@ let
     # --- desktop components (architecture.md 5.1.1) -----------------------
     # Detected: left unsandboxed as a whole (passthrough symlinks).
     component-panel = check "component-panel" (w fakePanel) fakePanel { decision = "passthrough"; };
+    # ... also behind an FHS launcher whose runScript runs it (issue 183)
+    component-fhs-panel = check "component-fhs-panel" (w fakeFhsPanel) fakeFhsPanel {
+      decision = "passthrough";
+    };
     # A launcher entry that starts the panel with its own arguments: not
     # the panel's own command, so sandboxed as the launcher's own app.
     component-entry = check "component-entry" (w fakePanelEntry) fakePanelEntry {
@@ -5136,6 +5213,9 @@ let
       in
       pkgs.runCommand "flatnix-lib-components" { nativeBuildInputs = [ pkgs.jq ]; } ''
         jq -e '.decision == "passthrough" and .reason == "desktop-component"' ${r fakePanel}
+        # FHS mode: the program the launcher's runScript runs in the root
+        # (issue 183), not the bubblewrap script
+        jq -e '.decision == "passthrough" and .reason == "desktop-component" and (.desktopComponents.detected[0].evidence[0] | startswith("Wayland layer-shell+window-management (zwlr_foreign_toplevel_manager_v1 zwlr_layer_shell_v1 in fake-panel-1.0/bin/fake-panel (another package) -> "))' ${r fakeFhsPanel}
         # the chain from the package's own program; its own library counts in full
         jq -e '.desktopComponents.detected[0].evidence == ["Wayland layer-shell+window-management (zwlr_foreign_toplevel_manager_v1 zwlr_layer_shell_v1 in bin/fake-panel -> libexec/fake-panel -> lib/libfake-panel.so)"]' ${r fakePanel}
         jq -e '.decision == "wrapped" and .launcherOnly and .groups[0].appId == "io.example.PanelEntry"' ${r fakePanelEntry}
