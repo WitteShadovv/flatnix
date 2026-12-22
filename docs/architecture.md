@@ -42,7 +42,8 @@ code is cited by file and function at that commit (`common/flatpak-run.c`,
    the instance directory under `$XDG_RUNTIME_DIR/.flatpak/` and a real
    `/.flatpak-info`, starts `xdg-dbus-proxy` in its own `bwrap`, creates the
    Wayland security context (engine `org.flatpak`) and the document portal
-   mount, and passes Flatpak's seccomp filter, byte-identical to Flatpak's.
+   mount, and passes Flatpak's seccomp filter (byte-identical on x86_64
+   and aarch64, checked in CI; §7).
    Then it executes `bwrap`, which mounts only the store paths the app
    needs.
 
@@ -53,18 +54,28 @@ code is cited by file and function at that commit (`common/flatpak-run.c`,
 `security.flatnix.enable = true` makes every GUI application installed through
 `environment.systemPackages`, `users.users.*.packages` or Home Manager
 `home.packages` start in a bubblewrap sandbox that is equivalent to
-`flatpak run`:
+`flatpak run` in its mechanics:
 
 * the same `bwrap` namespaces, mount layout and argument order;
-* Flatpak's seccomp filter, byte-identical;
+* Flatpak's seccomp filter, byte-identical on x86_64 and aarch64 (checked
+  in CI by `seccomp-flatpak-parity`, §7);
 * a D-Bus proxy (session, system and a11y buses) running in its own `bwrap`
   that carries the same `/.flatpak-info`;
 * a full `/.flatpak-info`, plus a real instance directory in
   `$XDG_RUNTIME_DIR/.flatpak/<numeric id>/`, so xdg-desktop-portal, mutter or
   gnome-shell and `flatpak ps` treat the app as a Flatpak;
 * per-app data in `~/.var/app/<appId>`;
-* permissions taken from the app's Flathub build metadata;
-* the strict profile for apps without a Flathub match.
+* permissions taken from the app's Flathub build metadata, written for
+  Flathub's build and applied to the nixpkgs one;
+* the strict profile for wrapped apps without a Flathub match.
+
+Not every GUI application is wrapped. System and desktop components, the
+built-in excludes (terminals, editors and IDEs, file managers and others)
+and anything installed or started outside those package lists run
+unsandboxed
+([What stays unsandboxed](flatpak-comparison.md#what-stays-unsandboxed)).
+The app ID comes from strings the package ships, not from a signed remote
+(§5.2).
 
 The applications themselves are not rebuilt. flatnix adds one small wrapper
 derivation per package.
@@ -86,7 +97,9 @@ flatnix cannot, so it applies these rules (§5.2, §5.3, §5.4):
 * A Flathub entry is adopted only when a second signal of the package
   (its program names, package name or homepage) corroborates it, and its
   broad grants (the home directory, the host, `--device=all`) only when
-  three signals do or the user set the ID. An ID that belongs to a Flathub
+  three signals do or the user set the ID. The signals come from the same
+  package as the ID, so this stops accidental matches, not a package built
+  to look like another app. An ID that belongs to a Flathub
   app is never taken as a package's own ID. A package's own ID must not lie in a reserved
   bus-name namespace (`org.freedesktop` and others, §5.2) or above a
   Flathub ID. At launch, an ID that only the package claims is refused
@@ -570,7 +583,7 @@ and 5 instead of by leaving binaries unwrapped.
 
 A desktop component is part of the session itself: a bar, shell, dock,
 launcher, notification daemon, OSD, lock screen, display configuration tool,
-on-screen keyboard or portal backend. It needs what a Flatpak-equivalent
+on-screen keyboard or portal backend. It needs what a Flatpak-style
 sandbox withholds by design (the compositor hides the privileged Wayland
 globals from security-context clients; the D-Bus proxy lets no app own
 session-infrastructure names), so sandboxing it only breaks it. The
@@ -1995,7 +2008,7 @@ B  --unshare-user --disable-userns   (only if bwrap is not setuid; else nothing)
    tzdata: --ro-bind <realpath /etc/zoneinfo> /usr/share/zoneinfo
            --symlink ../usr/share/zoneinfo/<TZ> /etc/localtime ; --ro-bind-data /etc/timezone "<TZ>\n"   [=]
            --symlink ../usr/share/zoneinfo /etc/zoneinfo                                   [+ nix glibc TZDIR default]
-   --seccomp <fd of <filtersDir>/<name>.bpf>                                               [=] (byte-identical filter)
+   --seccomp <fd of <filtersDir>/<name>.bpf>                                               [=] (Flatpak's filter, byte-identical, §1)
        [+] options.ioUring = deny: --add-seccomp-fd <that fd> --add-seccomp-fd <fd of <filtersDir>/stacked/no-io-uring.bpf> instead (§6.5)
    monitor: try org.freedesktop.Flatpak.SessionHelper.RequestSession → as Flatpak          [≈]
             [+] only the helper's own paths are used: monitor = <runtime dir>/.flatpak-helper/monitor
@@ -2850,7 +2863,7 @@ X server's abstract socket stays reachable. Dry runs print the decision as
 `--new-session`; `TIOCSTI`/`TIOCLINUX` are blocked by seccomp instead), and
 since 1.18.4 it first moves itself into a new process group so that
 `kill(0, sig)` from the sandbox cannot reach processes outside it
-(CVE-2026-97029). A process that changes its group and then execs `bwrap`
+([CVE-2026-97029](https://github.com/flatpak/flatpak/security/advisories/GHSA-f3p8-vr7v-gxf2)). A process that changes its group and then execs `bwrap`
 breaks the usual process contract with its caller:
 
 * `timeout`, a shell without job control or a terminal's ^C signal the
@@ -3377,7 +3390,7 @@ wrapper's `exec` line names it) for such an app.
 | ALSA configuration | different | `/etc/alsa` files and the closures behind them (e.g. PipeWire's), read-only, and only with sound access: `sockets=pulseaudio`, `devices=all`, a `host`/`xdg-run[/...]`/`/run/...` filesystem or any `extraBinds` (§6.4). Flatpak's runtimes always carry an ALSA configuration; an app without sound access gets none here. It could not reach a sound server or `/dev/snd` anyway, so only ALSA's own error message changes |
 | end-of-life apps, eol-rebase | exact (data migration), different (notices) | a renamed app gets the new ID once (§5.2); `~/.var/app/<old>` is moved and symlinked at launch as Flatpak does, except when the old ID is an installed Flatpak (§6.1). Flatpak prints EOL notices at install and update time; flatnix puts them in the report (`docs/updates.md` §3) |
 | permission changes on update | different | no "Proceed?" prompt, because a declarative switch has no point at which to ask. Activation lists the sandboxes that widened or narrowed, `flatnix-permissions-diff` compares any two generations, and an optional evaluation-time baseline check covers the Flathub layer (`docs/updates.md` §2) |
-| app ID matching | flatnix-only | Flathub IDs come from metainfo, desktop IDs and a curated alias table, each corroborated by a second signal of the package (program names, pname, homepage); no guessing (§5.2). Broad grants need three signals or the user's `appId` (§5.2, *Confirmed IDs*). Flatpak binds an ID to the signed remote; flatnix cannot, so host-escape grants are never taken from the database (§5.3) and a package's own ID never takes over an installed Flatpak's (§5.2) |
+| app ID matching | flatnix-only | Flathub IDs come from metainfo, desktop IDs and a curated alias table, each corroborated by a second signal of the package (program names, pname, homepage); no guessing (§5.2). Broad grants need three signals or the user's `appId` (§5.2, *Confirmed IDs*). Flatpak binds an ID to the signed remote; flatnix cannot, so a finite list of host-escape grants is never taken from the database (§5.3; `host` and some code-loading write grants stay applied) and a package's own ID never takes over an installed Flatpak's (§5.2) |
 | what a package exports to the host | stricter | Flatpak exports desktop files, D-Bus services, icons, metainfo, MIME packages, search providers and KRunner plugins only. flatnix also keeps a package's user units (all commands through the launcher, no `.wants` links) and drops shell scripts and plugins that host programs load (§5.4). What it exports goes through Flatpak's export rules (key allowlists, MIME rewriting, search providers off by default, KRunner filter), slightly stricter (§5.4.1) |
 | Flatpak override files | restrictions only | grants in them are ignored; a broken file aborts the launch as in Flatpak, an unreadable one too (Flatpak: ignored) (§6.11) |
 | `flatpak info --show-permissions`, `--file-access` | same output | `flatnix-run --show-permissions` / `--file-access`, with every override applied (§6.16) |

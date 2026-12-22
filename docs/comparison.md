@@ -74,13 +74,15 @@ Each row is explained below, with sources.
 - **flatnix** reads the vendored Flathub permission database
   (`db/flathub-permissions.json`, `db/README.md`) and matches a package to
   a Flathub app ID through its metainfo, desktop file IDs and the alias
-  table `lib/data/aliases.json`. A match is adopted only when the
-  package's program names agree with it. Unknown apps get the strict
-  profile: a window and the GPU, no network, no host files, no bus names
-  ([Different from Flatpak](flatpak-comparison.md#different-from-flatpak)). Flathub grants that run code on the
-  host are not taken ([What a package can claim](flatpak-comparison.md#what-a-package-can-claim)). The weak point: Flathub's
+  table `lib/data/aliases.json`. A match is adopted only when a second
+  signal of the package (its program names, package name or homepage)
+  agrees with it, and its broad grants need three signals or your
+  `apps.<name>.appId`. All these signals come from the package itself.
+  Unknown wrapped apps get the strict profile: a window and the GPU, no network, no host files, no bus names
+  ([Different from Flatpak](flatpak-comparison.md#different-from-flatpak)). A finite list of Flathub grants that run code on the
+  host is not taken ([What a package can claim](flatpak-comparison.md#what-a-package-can-claim)). The weak point: Flathub's
   permissions were written for Flathub's build, not for the nixpkgs one
-  ([`flatpak-comparison.md`](flatpak-comparison.md), "Summary verdict").
+  ([`flatpak-comparison.md`](flatpak-comparison.md#summary)).
 - **nixpak**: what you write in the app's configuration. `contrib/presets`
   holds presets for seven apps ([contrib/presets][np-presets]).
 - **nix-bwrapper**: what you write, with presets (`desktop`, `devshell`).
@@ -496,7 +498,7 @@ It puts the app on Flatpak's seccomp filter for those `--allow` flags.
 
 Both share one weakness: Flathub's permissions were written for Flathub's
 build of the app, not for the nixpkgs one
-([`flatpak-comparison.md`](flatpak-comparison.md), "Summary verdict").
+([`flatpak-comparison.md`](flatpak-comparison.md#summary)).
 
 ## Where the others are stronger
 
