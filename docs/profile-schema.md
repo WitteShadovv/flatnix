@@ -269,8 +269,8 @@ The launcher does not check this; the modules and the library use matching
 | `bwrap` | the bwrap executable. If it is setuid, `--unshare-user --disable-userns` is left out (Flatpak's `flatpak_bwrap_is_unprivileged`) |
 | `xdgDbusProxy` | the xdg-dbus-proxy executable |
 | `waylandSecurityContext` | `"builtin"` |
-| `nixStore` | used only for `hostClosures.fallback = "nix-store"`; may be null. NixOS: `/run/current-system/sw/bin/nix-store`; otherwise a store path |
-| `gpgconf` | used for the `gpg-agent` socket; may be null. NixOS: `/run/current-system/sw/bin/gpgconf`; otherwise a store path |
+| `nixStore` | used only for `hostClosures.fallback = "nix-store"`; may be null. NixOS: `/run/current-system/sw/bin/nix-store`; otherwise a store path by default; a user-set `tools.nixStore` can be any absolute path |
+| `gpgconf` | used for the `gpg-agent` socket; may be null. NixOS: `/run/current-system/sw/bin/gpgconf`; otherwise a store path by default; a user-set `tools.gpgconf` can be any absolute path |
 | `pasta` | [+] a store path of `pasta` (passt); present only with `options.network`, which needs it |
 
 A tool path that does not exist is treated like null. The launcher never

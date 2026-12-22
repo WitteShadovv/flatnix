@@ -803,11 +803,47 @@ the fields of each entry.
   two of the four fields (its programs and package name are named after
   the project, its homepage another URL) loses its broad grants until you
   confirm it, and may not open files outside the directories it keeps.
+- **What an unconfirmed match still keeps.** Only the grants listed
+  under What are withheld. A package that two signals tie to a Flathub
+  app still gets that app's other grants, sensitive ones included. In the
+  database snapshot (about 4200 entries), about 400 entries ask for at
+  least one of these:
+  - `--device=input`, raw keyboard, mouse and controller input (about 50);
+    with `--device=all` it is the device most likely to be missed
+  - the `ssh-auth` socket, which lets the app use your SSH keys through
+    the agent (about 90), and the `gpg-agent` socket (about 30)
+  - credential paths: `~/.ssh` (about 10, read-only: a writable grant is
+    dropped as a host escape, 4.3), `~/.gnupg` (likewise, about 15),
+    `~/.kube` and `~/.aws` (fewer than 5 each), and `xdg-run/keyring`
+    (about 30)
+  - `~/.var/app` or a directory in it: other apps' data (about 90; the
+    parts that are host escapes aside, 4.3)
+  - `/media`, `/run/media` (about 150 each) and `/mnt` (about 70):
+    removable and mounted drives
+  - `--device=kvm` and `--device=usb` (one or two apps each).
+  These are not gated by the app ID today; whether they should be is an
+  open decision. If an app you do not trust asks for one, revoke it in
+  `apps.<name>.permissions` (for example `"--nosocket=ssh-auth"`) or pin
+  the strict profile's ID with `apps.<name>.appId`.
+- **An entry keyed by app ID applies to the ID, not to a package.** An
+  `apps."<appId>"` entry (architecture.md 5.9) applies to every package
+  whose resolved ID is `<appId>`: one that two signals tie to that
+  Flathub app, confirmed or not, and one whose own, non-Flathub ID it is
+  (4.4). A package that poses as the app therefore also gets the
+  permissions and every other setting you gave the real app there, and its `permissions` merge after the
+  `nix-unconfirmed-id` layer, so a grant you gave there is not withheld.
+  Key per-app settings that add access by package name
+  (`apps.<pname>`), which only that package matches.
 - **Default.** Two signals adopt, three confirm; no global switch. The
   report marks each unconfirmed app that lost a grant with
   `CHECK: app ID <id> not confirmed (<method> match; signals: <list>; 3
   needed): broad grants withheld: <grants>; if this package is <id>,
-  confirm it with apps.<name>.appId = "<id>";`. The manifest has
+  confirm it with apps.<name>.appId = "<id>";`. When `--device=all` was
+  withheld it adds `--device=all became --device=dri (the GPU only): game
+  controllers and other input devices may stop working until the app ID
+  is confirmed;`. For a `flatnix.lib` call it names the function's
+  argument, for example `the flatnix.lib.wrapPackage argument appId =
+  "<id>";`. The manifest has
   `identitySignals`, `identityConfirmed` and `identityWithheld`.
 - **Who is affected.** Earlier releases adopted an alias hit without a
   second signal and kept the broad grants of every match. An app that
