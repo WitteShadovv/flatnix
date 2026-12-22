@@ -9,8 +9,10 @@
 { pkgs }:
 let
   # Python (lib/mkprofile, db, tests); jsonschema for the schema tests,
-  # PyGObject for the tests that check against GLib itself.
+  # PyGObject for the tests that check against GLib itself; brotli for
+  # the alias checker's packages.json.br reader (db/tests/test_check_aliases.py).
   python = pkgs.python3.withPackages (ps: [
+    ps.brotli
     ps.jsonschema
     ps.pygobject3
   ]);

@@ -387,11 +387,11 @@ in
                      "org.freedesktop.DBus.Properties.Get org.freedesktop.background.Monitor BackgroundApps")
               machine.wait_until_succeeds(as_alice(f"{mon} | grep -F {APP} | grep -F 'flatnix bg1'"), timeout=60)
               alice(f"flatpak kill {APP}")
-              machine.wait_until_fails(as_alice(f"{PS} | grep -F {APP}"), timeout=30)
+              machine.wait_until_succeeds(as_alice(no_match(PS, APP, fixed=True)), timeout=30)
               # the portal kills a background app without the permission
               set_bg_permission("no")
               hold("bg2")
-              machine.wait_until_fails(as_alice(f"{PS} | grep -F {APP}"), timeout=90)
+              machine.wait_until_succeeds(as_alice(no_match(PS, APP, fixed=True)), timeout=90)
               set_bg_permission("yes")
               sh(f"touch {DATA}/release-bg1 {DATA}/release-bg2")
 
@@ -468,7 +468,7 @@ in
               alice(f"systemctl --user reset-failed {unit} || true")
               since = sh("date +%s").strip()
               alice(f"systemctl --user start {unit} || true")
-              machine.wait_until_fails(as_alice(f"systemctl --user is-active {unit}"), timeout=60)
+              machine.wait_until_succeeds(as_alice(unit_stopped(unit)), timeout=60)
               status = alice(f"systemctl --user show -P ExecMainStatus {unit}").strip()
               check(status == "125", f"{name}: {unit} exited {status}, not refused (125)")
               # (matched by uid: a process this short-lived may be logged
