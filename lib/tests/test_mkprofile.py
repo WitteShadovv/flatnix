@@ -2423,6 +2423,22 @@ class IdentitySignals(unittest.TestCase):
         res = self.r(desktop_ids=["weird.desktop"], programs=["weird-bin"])
         self.assertEqual(self.sig(res), ("org.example.Good", "alias", ["id", "program"], False))
 
+    def test_end_of_life_rename_counts_the_old_ids_signals(self):
+        # a package that ships the new ID and declares the old one
+        # (`replaces`, fixture: org.example.Old -> org.example.New): the
+        # signals that name the old ID count for the renamed one
+        rename = [("metainfo", "org.example.New"), ("replaces", "org.example.Old")]
+        # the new ID alone is one signal; the program `old` names the old ID
+        res = self.r(metainfo_cands=rename, programs=["other"])
+        self.assertEqual((res["matched"], res["method"]), (False, "synthesized"))
+        res = self.r(metainfo_cands=rename, programs=["old"])
+        self.assertEqual(self.sig(res), ("org.example.New", "metainfo", ["id", "program"], False))
+        self.assertEqual(res["eolRebasedFrom"], "org.example.Old")
+        res = self.r(metainfo_cands=rename, programs=["old"], pname="old")
+        self.assertEqual(
+            self.sig(res), ("org.example.New", "metainfo", ["id", "program", "pname"], True)
+        )
+
     def test_override_is_confirmed(self):
         # the user's appId needs no signal, in the database or not
         for app_id in ("org.example.Good", "org.not.InDb"):
@@ -2540,6 +2556,35 @@ class UnconfirmedIdGrants(unittest.TestCase):
         self.assertIn("signals: id, program; 3 needed", line)
         self.assertIn("withheld: --filesystem=home;", line)
         self.assertIn('security.flatnix.apps.evil-notes.appId = "dev.zed.Zed";', line)
+        # no device withheld: no word of devices
+        self.assertNotIn("--device=dri", line)
+        # --device=all withheld: the GPU in its place, and what stops working
+        line = CLI.identity_check(dict(g, identityWithheld=["--filesystem=home", "--device=all"]))
+        self.assertIn(
+            "--device=all became --device=dri (the GPU only): game controllers and other"
+            " input devices may stop working until the app ID is confirmed;",
+            line,
+        )
+        # a flatnix.lib argument reads as one, with the override it also takes
+        line = CLI.identity_check(
+            dict(g, identityConfirmOption="flatnix.lib.wrapPackage argument appId")
+        )
+        self.assertIn(
+            'confirm it with the flatnix.lib.wrapPackage argument appId = "dev.zed.Zed"; (docs/',
+            line,
+        )
+        line = CLI.identity_check(
+            dict(
+                g,
+                identityConfirmOption="flatnix.lib.wrapPackage argument appId or"
+                " overrides.evil-notes.appId",
+            )
+        )
+        self.assertIn(
+            'confirm it with the flatnix.lib.wrapPackage argument appId = "dev.zed.Zed";'
+            ' or overrides.evil-notes.appId = "dev.zed.Zed"; (docs/',
+            line,
+        )
         self.assertIsNone(CLI.identity_check(dict(g, identityWithheld=[])))
         self.assertIsNone(CLI.identity_check(dict(g, passthrough="disabled")))
 

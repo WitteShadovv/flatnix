@@ -3470,9 +3470,6 @@ in
         touch $out
       '';
 
-  # docs/updates.md 1, 2 (evaluation only): the database age warning and
-  # the permissionChanges.baseline check, and the date arithmetic behind
-  # the age.
   # The host-side tools a profile runs (`tools.nixStore` for the host
   # closure fallback, `tools.gpgconf` for the gpg-agent socket) are paths
   # that exist where the configuration is used: /run/current-system/sw on
@@ -3553,6 +3550,9 @@ in
     assert lib.assertMsg (hits == [ ]) "eval-no-impure-builtins: ${lib.concatStringsSep ", " hits}";
     evalCheck "eval-no-impure-builtins" (toString (builtins.length files));
 
+  # docs/updates.md 1, 2 (evaluation only): the database age warning and
+  # the permissionChanges.baseline check, and the date arithmetic behind
+  # the age.
   eval-updates =
     let
       glue = import (root + "/modules/wrap.nix") {
