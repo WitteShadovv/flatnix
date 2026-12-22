@@ -43,7 +43,12 @@ confirmed by a later run and recorded in `tests/apps/expected.json`:
   starts and gets WARN `dbus-denials`;
 - a [later targeted run](https://github.com/WitteShadovv/flatnix/actions/runs/50991295256) of ONLYOFFICE,
   PPSSPP, OrcaSlicer and ProtonUp-Qt on top of that change gives all four
-  the verdicts above.
+  the verdicts above;
+- Proton VPN (`com.protonvpn.www`): PASS in a targeted run of seven apps
+  on the test VM once it has an unlocked keyring, NetworkManager and a
+  camera ([#216](https://github.com/WitteShadovv/flatnix/pull/216)). In
+  the same run the Chromium browsers lose WARN `foreign-window`; their
+  verdicts stay WARN.
 
 Still FAIL in `expected.json`: Zoom (`us.zoom.Zoom`; the default X11
 policy withholds the X11 it needs, and
