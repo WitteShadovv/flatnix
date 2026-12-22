@@ -11803,6 +11803,129 @@ class FileChooserPortalDetection(unittest.TestCase):
         script = self.put(h[::-1] + "-app/bin/app", f"#!/bin/sh\nexec {prog}\n".encode())
         self.assertEqual(self.fc(script), (None, True))
 
+    def gi_app(self, typelib_data, name="Gtk-4.0.typelib", script_dirs=None):
+        """A Python GTK app as nixpkgs wraps it: a wrapper script that sets
+        GI_TYPELIB_PATH and execs a Python script; GTK only in a typelib."""
+        h = "c" * 16 + "d" * 16
+        tdir = self.store + h + "-gtk4/lib/girepository-1.0"
+        if typelib_data is not None:
+            self.put(h + "-gtk4/lib/girepository-1.0/" + name, typelib_data, 0o644)
+        py = self.put("e" * 32 + "-python3/bin/python3", _elf64(rodata=b"\0"))
+        inner = self.put(h[::-1] + "-app/bin/.app-wrapped", f"#!{py}\nimport gi\n".encode())
+        dirs = script_dirs if script_dirs is not None else tdir
+        script = self.put(
+            h[::-1] + "-app/bin/app",
+            f"#!/bin/sh\nexport GI_TYPELIB_PATH={dirs}\nexec {inner}\n".encode(),
+        )
+        return script, h
+
+    def gtk_lib(self, h, mark=True):
+        return self.put(
+            h + "-gtk4/lib/libgtk-4.so.1",
+            _elf64(rodata=self.MARK if mark else b"\0"),
+            0o644,
+        )
+
+    def typelib(self, *libs):
+        return D.TYPELIB_MAGIC + b"\0" * 16 + b"\0".join(x.encode() for x in libs) + b"\0"
+
+    def test_gobject_introspection_typelib(self):
+        """A Python or JavaScript GTK app loads GTK through its typelib,
+        which names the library by its absolute store path (as nixpkgs
+        writes it); the wrapper names the typelib's directory."""
+        h = "c" * 16 + "d" * 16
+        lib = self.gtk_lib(h)
+        script, _ = self.gi_app(self.typelib(lib))
+        tl = self.store + h + "-gtk4/lib/girepository-1.0/Gtk-4.0.typelib"
+        self.assertEqual(self.fc(script), ([script, tl, lib], True))
+        # GTK without the portal's client code: no signal
+        self.gtk_lib(h, mark=False)
+        self.assertEqual(self.fc(script), (None, True))
+
+    def test_typelib_not_for_x11_policy(self):
+        """The X11 policy's search does not follow typelibs: its result
+        stays as before for GObject introspection apps."""
+        h = "c" * 16 + "d" * 16
+        lib = self.put(h + "-gtk4/lib/libgtk-4.so.1", _elf64(rodata=b"\0xdg_wm_base\0"), 0o644)
+        script, _ = self.gi_app(self.typelib(lib))
+        s = D.ExecScanner(store=self.store)
+        self.assertEqual(s.wayland_window([script]), (None, True))
+
+    def test_typelib_names_only_followed_when_valid(self):
+        """Only files with the typelib header count, only absolute store
+        paths of existing shared objects are followed, and a relative
+        name (upstream's form) is not resolved."""
+        h = "c" * 16 + "d" * 16
+        lib = self.gtk_lib(h)
+        # no typelib header
+        script, _ = self.gi_app(b"GOBJ-not-a-typelib\0" + lib.encode() + b"\0")
+        self.assertEqual(self.fc(script), (None, True))
+        # a relative name, a missing library, a path outside the store
+        script, _ = self.gi_app(
+            self.typelib(
+                "libgtk-4.so.1", self.store + h + "-gtk4/lib/libnone.so.1", "/usr/lib/libgtk-4.so.1"
+            )
+        )
+        self.assertEqual(self.fc(script), (None, True))
+        # not named *.typelib
+        script, _ = self.gi_app(self.typelib(lib), name="Gtk-4.0.data")
+        os.unlink(self.store + h + "-gtk4/lib/girepository-1.0/Gtk-4.0.typelib")
+        self.assertEqual(self.fc(script), (None, True))
+        # several libraries, comma-separated: each is followed
+        other = self.put(h + "-gtk4/lib/libother.so.0", _elf64(rodata=b"\0"), 0o644)
+        script, _ = self.gi_app(self.typelib(other + "," + lib))
+        tl = self.store + h + "-gtk4/lib/girepository-1.0/Gtk-4.0.typelib"
+        self.assertEqual(self.fc(script), ([script, tl, lib], True))
+
+    def test_typelib_bounds_cut_the_search(self):
+        """More typelibs than MAX_TYPELIBS in one directory, or a typelib
+        past MAX_TYPELIB_BYTES, mark the search incomplete."""
+        h = "c" * 16 + "d" * 16
+        self.gtk_lib(h, mark=False)
+        script, _ = self.gi_app(self.typelib())
+        for i in range(D.MAX_TYPELIBS):
+            self.put(h + f"-gtk4/lib/girepository-1.0/X{i:03}.typelib", self.typelib(), 0o644)
+        self.assertEqual(self.fc(script), (None, False))
+        big = self.typelib() + b"\0" * (D.MAX_TYPELIB_BYTES + 1)
+        script, _ = self.gi_app(big)
+        for i in range(D.MAX_TYPELIBS):
+            os.unlink(self.store + h + f"-gtk4/lib/girepository-1.0/X{i:03}.typelib")
+        self.assertEqual(self.fc(script), (None, False))
+
+    def test_typelib_library_bound(self):
+        """At most MAX_TYPELIB_LIBS libraries of one typelib are followed
+        (the search is then incomplete); names of missing files do not
+        count against the bound."""
+        h = "c" * 16 + "d" * 16
+        g = "f" * 16 + "0" * 16  # the marked library's own package
+        lib = self.put(g + "-gtk4/lib/libgtk-4.so.1", _elf64(rodata=self.MARK), 0o644)
+        fill = [
+            self.put(h + f"-fill/lib/libfill{i}.so.1", _elf64(rodata=b"\0"), 0o644)
+            for i in range(D.MAX_TYPELIB_LIBS)
+        ]
+        script, _ = self.gi_app(self.typelib(",".join(fill + [lib])))
+        self.assertEqual(self.fc(script), (None, False))
+        # missing libraries before it: skipped, not counted
+        missing = [self.store + h + f"-none/lib/libnone{i}.so.1" for i in range(D.MAX_TYPELIB_LIBS)]
+        script, _ = self.gi_app(self.typelib(",".join(missing + [lib])))
+        tl = self.store + h + "-gtk4/lib/girepository-1.0/Gtk-4.0.typelib"
+        self.assertEqual(self.fc(script), ([script, tl, lib], True))
+
+    def test_typelib_outside_store_not_read(self):
+        """A typelib in a named directory that resolves outside the store
+        (a symlink) is not read."""
+        h = "c" * 16 + "d" * 16
+        g = "f" * 16 + "0" * 16
+        lib = self.put(g + "-gtk4/lib/libgtk-4.so.1", _elf64(rodata=self.MARK), 0o644)
+        outside = os.path.join(self.tmp.name, "outside.typelib")
+        with open(outside, "wb") as f:
+            f.write(self.typelib(lib))
+        script, _ = self.gi_app(None)
+        tdir = self.store + h + "-gtk4/lib/girepository-1.0"
+        os.makedirs(tdir, exist_ok=True)
+        os.symlink(outside, os.path.join(tdir, "Gtk-4.0.typelib"))
+        self.assertEqual(self.fc(script), (None, True))
+
     def test_markers_cached_apart(self):
         """One scanner, both searches: the Wayland result does not answer
         the portal one, nor the other way round."""

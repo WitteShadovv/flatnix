@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "description": "Grant rules for strictness = \"narrowed\" (docs/security-tradeoffs.md 4.14). Keyed by the broad Flathub filesystem grant, never by app. `rules`: the grant is revoked and replaced by the filesystems in `replace`, in the grant's own mode (read-only stays read-only), when the app shows the signal in `requires`. `kept`: grants with no rule yet, and why. Together they name every broad filesystem grant (lib/mkprofile context.py BROAD_FILESYSTEMS); lib/tests/test_mkprofile.py checks that, and that every replacement is a narrow directory in the home directory. A grant the user adds, or acknowledges with apps.<name>.acknowledgedBroadGrants, is never narrowed.",
   "signals": {
-    "file-chooser-portal": "a program of the app, or a library or plugin it loads, carries the client code of org.freedesktop.portal.FileChooser (GTK 3 and 4, Qt's xdgdesktopportal platform theme, Chromium, Electron): files the user picks reach the app through the document portal"
+    "file-chooser-portal": "a program of the app, or a library or plugin it loads (also through a GObject introspection typelib its wrapper puts on GI_TYPELIB_PATH), carries the client code of org.freedesktop.portal.FileChooser (GTK 3 and 4, Qt's xdgdesktopportal platform theme, Chromium, Electron): files the user picks reach the app through the document portal"
   },
   "rules": {
     "home": {
