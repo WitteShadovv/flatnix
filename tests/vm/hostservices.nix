@@ -232,10 +232,15 @@ in
 
 
       def bind_source(n: str, dest: str, env: str = "") -> str | None:
-          """Source of the `--ro-bind SRC dest` in app n's dry run, or None."""
+          """Real path of the host socket bound at dest in app n's dry run
+          (`--ro-bind-fd {fd:socket:SRC} dest`), or None."""
           run, prof, _ = wrapper_script(app(n))
           argv = json.loads(alice(f"{env} {run} --profile {prof} --print-bwrap-args=json -- true"))["bwrap"]
-          return next((argv[i + 1] for i in range(len(argv) - 2) if argv[i] == "--ro-bind" and argv[i + 2] == dest), None)
+          for i in range(len(argv) - 2):
+              if argv[i] == "--ro-bind-fd" and argv[i + 2] == dest:
+                  m = re.fullmatch(r"\{fd:socket:(.*)\}", argv[i + 1])
+                  return m.group(1) if m else argv[i + 1]
+          return None
 
 
       ids = {n: read_json(wrapper_script(app(n))[1])["appId"] for n in ("plain", "cups", "pcsc", "shm", "shm2", "usbvnd", "usbvnd2", "usbdev", "usbhide", "devusb")}
@@ -261,11 +266,25 @@ in
               machine.wait_until_succeeds("grep -l FLATNIX-VMTEST-PRINT-1 /var/spool/cups/d*", timeout=30)
 
           with subtest("cups: CUPS_SERVER names the socket that is bound"):
-              sh("ln -sfn /run/cups/cups.sock /run/vmtest-cups.sock")
+              # the same socket at a second path (a bind mount, not a
+              # symlink: a symlink in CUPS_SERVER is refused, below)
+              sh("touch /run/vmtest-cups.sock && mount --bind /run/cups/cups.sock /run/vmtest-cups.sock")
+              # the bind is of the checked socket itself (its real path)
               src = bind_source("cups", "/var/run/cups/cups.sock")
-              check(src == "/var/run/cups/cups.sock", f"cups: default bind source {src}")
+              check(src == "/run/cups/cups.sock", f"cups: default bind source {src}")
               src = bind_source("cups", "/var/run/cups/cups.sock", "CUPS_SERVER=/run/vmtest-cups.sock")
               check(src == "/run/vmtest-cups.sock", f"cups (CUPS_SERVER): bind source {src}")
+              # a symlink named by CUPS_SERVER is not followed: the default
+              # socket is bound instead
+              sh("ln -sfn /run/cups/cups.sock /run/vmtest-cups-link.sock")
+              src = bind_source("cups", "/var/run/cups/cups.sock", "CUPS_SERVER=/run/vmtest-cups-link.sock")
+              check(src == "/run/cups/cups.sock", f"cups (CUPS_SERVER symlink): bind source {src}")
+              # a client.conf (an app may write ~/.cups) cannot name a
+              # socket outside /run/cups: the default is bound instead
+              alice(f"mkdir -p {HOME}/.cups && echo 'ServerName {RUNTIME}/bus' > {HOME}/.cups/client.conf")
+              src = bind_source("cups", "/var/run/cups/cups.sock")
+              check(src == "/run/cups/cups.sock", f"cups (client.conf naming the session bus): bind source {src}")
+              alice(f"rm -r {HOME}/.cups")
               check(bind_source("plain", "/var/run/cups/cups.sock") is None, "plain: CUPS socket bound")
               out = inside_ok("cups", "lpstat -H; echo FLATNIX-VMTEST-PRINT-2 | lp -d vmtest", "CUPS_SERVER=/run/vmtest-cups.sock")
               check(out.splitlines()[0] == "/var/run/cups/cups.sock", f"cups (CUPS_SERVER): {out!r}")

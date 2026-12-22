@@ -6,50 +6,9 @@
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
 
+use flatnix::run::messages::{render_dry, HELP_EXTRA, USAGE};
 use flatnix::run::{self, Options, Outcome, PrintFormat};
 use flatnix::util::{Error, EXIT_USAGE};
-
-const USAGE: &str = "usage:
-  flatnix-run --profile <profile.json> [--file-forwarding] [--project <dir>] [--ephemeral] [--] [<cmd> [<arg>...]]
-  flatnix-run --ephemeral [--] <appId> [<arg>...]
-  flatnix-run --profile <profile.json> --print-bwrap-args[=lines|json] [--with-proxy] [--] [<cmd> [<arg>...]]
-  flatnix-run --show-permissions [--file-access <path>] (--profile <profile.json> | <appId>)
-  flatnix-run --file-access <path> (--profile <profile.json> | <appId>)
-  flatnix-run --check-profile <profile.json>...
-  flatnix-run --version | --help
-";
-
-// --help only: USAGE plus what a user debugging an app needs
-// (docs/troubleshooting.md, "Debugging commands").
-const HELP_EXTRA: &str = "
-options:
-  --profile <profile.json>         the app's profile (the wrappers pass it)
-  --file-forwarding                export @@ ... @@ files via the document portal
-  --project <dir>                  cli profiles: this launch's project directory
-  --ephemeral                      a fresh, memory-backed ~/.var/app/<appId> for this
-                                   run only, deleted at exit (not a security boundary)
-  --print-bwrap-args[=lines|json]  print the bwrap argv instead of running
-  --with-proxy                     with --print-bwrap-args: the proxy argv too
-  --show-permissions               print the effective permissions (a keyfile)
-  --file-access <path>             print hidden, read-only or read-write
-  --check-profile <profile.json>   validate profiles and exit
-  --version                        print the version and exit
-
-environment:
-  FLATNIX_DEBUG=1                         log every launcher decision to stderr
-                                          (any value but empty, 0, false, no or off)
-  FLATNIX_LOG_DBUS=session,system,a11y    log the D-Bus traffic the proxy filters
-  FLATNIX_AUDIT=1                         at exit, print the permission lines for what
-                                          the session bus proxy refused (grants nothing)
-
-exit status:
-  125  bad profile, bad command line or refused command
-  126  sandbox setup failed (D-Bus proxy, instance directory, bwrap)
-  127  command not found
-  otherwise the app's own exit status (128+N when it died of signal N)
-
-The full interface: docs/interfaces.md in the flatnix repository.
-";
 
 enum Mode {
     Run(Options),
@@ -194,59 +153,10 @@ fn parse(args: &[OsString]) -> Result<Mode, Error> {
     Ok(Mode::Run(o))
 }
 
-fn json_str(v: &[String]) -> serde_json::Value {
-    serde_json::Value::Array(v.iter().map(|s| serde_json::Value::String(s.clone())).collect())
-}
-
 /// Report a launcher error and exit with its status.
 fn fail(e: &Error) -> ! {
     flatnix::error(&e.to_string());
     std::process::exit(e.code);
-}
-
-/// What `--print-bwrap-args` prints (docs/interfaces.md 2.2).
-fn render_dry(d: &run::DryRun, format: Option<PrintFormat>, with_proxy: bool) -> String {
-    match format {
-        Some(PrintFormat::Json) => {
-            let env: serde_json::Map<String, serde_json::Value> = d
-                .env
-                .iter()
-                .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
-                .collect();
-            let landlock = match &d.landlock {
-                Some(p) => serde_json::json!({
-                    "abi": p.abi,
-                    "scoped": run::landlock::scope_names(p.scoped),
-                }),
-                None => serde_json::Value::Null,
-            };
-            let j = serde_json::json!({
-                "bwrap": json_str(&d.bwrap),
-                "proxy": d.proxy.as_ref().map(|p| json_str(p)).unwrap_or(serde_json::Value::Null),
-                "env": env,
-                "landlock": landlock,
-                "network": d.network.as_ref().map(|p| json_str(p)).unwrap_or(serde_json::Value::Null),
-            });
-            serde_json::to_string_pretty(&j).unwrap_or_default() + "\n"
-        }
-        _ => {
-            let mut out = String::new();
-            let mut line = |a: &str| {
-                out.push_str(a);
-                out.push('\n');
-            };
-            for a in &d.bwrap {
-                line(a);
-            }
-            if with_proxy {
-                line("----proxy----");
-                for a in d.proxy.iter().flatten() {
-                    line(a);
-                }
-            }
-            out
-        }
-    }
 }
 
 fn main() {

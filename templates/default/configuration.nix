@@ -15,6 +15,16 @@
 
   security.flatnix.enable = true;
 
+  # flatnix's binary cache. It has the launcher only for the nixpkgs
+  # revisions flatnix's CI builds; with another revision the launcher is
+  # compiled locally (docs/configuration.md, "When the cache hits").
+  nix.settings = {
+    extra-substituters = [ "https://flatnix.cachix.org" ];
+    extra-trusted-public-keys = [
+      "flatnix.cachix.org-1:aDLX6uPyn/DTGDF1jkF57T3enlXIj9NCMOYDjrR9988="
+    ];
+  };
+
   # Sandboxed apps open and save files through xdg-desktop-portal.
   xdg.portal = {
     enable = true;
@@ -36,8 +46,18 @@
     initialPassword = "demo";
   };
 
-  virtualisation.vmVariant.virtualisation = {
-    memorySize = 4096;
-    cores = 2;
+  virtualisation.vmVariant = {
+    virtualisation = {
+      memorySize = 4096;
+      cores = 2;
+      # sway does not start on QEMU's default display device (-vga std)
+      qemu.options = [
+        "-vga none"
+        "-device virtio-gpu-pci"
+      ];
+    };
+    # and needs wlroots' software renderer in the VM, as NixOS's own sway
+    # test sets it (nixos/tests/sway.nix)
+    environment.variables.WLR_RENDERER = "pixman";
   };
 }

@@ -311,7 +311,7 @@ derivation, `multiArch`, and the package's bwrap options.
   `wayland-preferred` and without an `apps.<name>.x11`, the FHS-mode group
   then keeps the `x11` it declares next to `wayland` without the X11
   client detection: manifest action `kept-fhs-declared`, profile
-  `options.x11 = "flatpak"`, report `CHECK: X11 kept (fhs.x11 = declared)`
+  `options.x11 = "flatpak"`, report `NOTE: X11 kept (fhs.x11 = declared)`
   (docs/security-tradeoffs.md 2.4).
 
 ### Apps with user namespaces
