@@ -489,8 +489,10 @@ app:
 
 A rule applies only when the app can use the FileChooser portal: one of its
 programs, or a library or plugin it loads, carries the portal's client code
-(GTK 3 and 4, Qt's portal platform theme, Chromium, Electron). Without that
-signal the app keeps its grant. A grant you add with `permissions`, or list
+(GTK 3 and 4, Qt's portal platform theme, Chromium, Electron). A Python or
+JavaScript GTK app counts too: the search follows the GObject
+introspection typelibs its wrapper puts on `GI_TYPELIB_PATH` to GTK. Without
+that signal the app keeps its grant. A grant you add with `permissions`, or list
 in `acknowledgedBroadGrants`, is never narrowed, and `broadGrantsCheck`
 treats a narrowed grant as resolved. When your `permissions` set the
 grant's key themselves, granting it again or revoking it

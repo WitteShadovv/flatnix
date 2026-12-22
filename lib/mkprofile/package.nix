@@ -20,6 +20,8 @@ let
     fileset = lib.fileset.unions [
       ./flatnix_mkprofile
       ../data/escape-bus-names.json
+      # host-escape locations (context.py PERSIST_LOCATIONS)
+      ../data/host-exec-locations.json
       # strictness = "narrowed" (narrowing.py)
       ../data/narrowing.json
     ];
@@ -44,7 +46,8 @@ runCommand "flatnix-mkprofile-${version}"
     cp -r ${src}/mkprofile/flatnix_mkprofile $out/lib/flatnix-mkprofile/
     chmod u+w $out/lib/flatnix-mkprofile/flatnix_mkprofile
     mkdir $out/lib/flatnix-mkprofile/flatnix_mkprofile/data
-    cp ${src}/data/escape-bus-names.json ${src}/data/narrowing.json \
+    cp ${src}/data/escape-bus-names.json ${src}/data/host-exec-locations.json \
+      ${src}/data/narrowing.json \
       $out/lib/flatnix-mkprofile/flatnix_mkprofile/data/
     cat > $out/bin/flatnix-mkprofile <<EOF
     #!${python3}/bin/python3 -IB

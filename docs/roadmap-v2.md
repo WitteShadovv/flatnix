@@ -576,7 +576,10 @@ engine.
   names `host-os` and the `xdg-config`, `xdg-data` and `~/.local` family
   as kept, each with its reason. The signal is the FileChooser portal's
   interface name in the app's programs or the libraries and plugins they
-  load (`ExecScanner.file_chooser_portal`, the search the X11 policy uses).
+  load (`ExecScanner.file_chooser_portal`, the search the X11 policy uses,
+  which for this signal also follows the GObject introspection typelibs a
+  wrapper puts on `GI_TYPELIB_PATH`, so Python and JavaScript GTK apps
+  show it).
   The table holds no per-app exceptions. User and acknowledged grants are
   never narrowed, a replacement never lowers a grant the entry already
   has, `broadGrantsCheck` treats a narrowed grant as resolved, and the
@@ -587,9 +590,7 @@ engine.
   (the default leaves every spec unchanged). The app matrix runs with the
   rules through `scripts/app-matrix --strictness narrowed`
   (`appMatrixNarrowed`); CI does not run that mode.
-- **What remains.** The signal misses apps that load their toolkit only
-  through GObject introspection (Python and JavaScript GTK apps keep their
-  grant; following the typelibs they load would find it). A full matrix
+- **What remains.** A full matrix
   run under `"narrowed"` compared with the
   default run, whose result decides whether the rules stay as they are
   and whether rules for `host-os` and the `xdg-config` family are worth

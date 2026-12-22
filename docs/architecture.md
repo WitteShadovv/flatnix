@@ -1071,7 +1071,8 @@ reason.
 * **Host-escape grants** (layer 1 only, the Flathub entry; overrides
   are the user's explicit choice). Removed (context.py
   `ESCAPE_BUS_NAMES`, read from `lib/data/escape-bus-names.json`, and
-  `PERSIST_LOCATIONS`):
+  `PERSIST_LOCATIONS`, read from `lib/data/host-exec-locations.json`, which
+  says for each group why its contents run):
   * session-bus `talk` or `own` of a name, of a name below it, or of a
     wildcard covering it: `org.freedesktop.Flatpak` (Development.HostCommand,
     `flatpak-spawn --host`), `org.freedesktop.systemd1` (transient units),
@@ -1128,7 +1129,8 @@ reason.
     `.xsession`, `.xsessionrc`, `.pam_environment`), `.local/bin` (on
     `PATH` in many setups), `.gitconfig` (pager, fsmonitor, hooks path),
     `.ssh` (`ProxyCommand`, `Match exec`) and `.gnupg` (`pinentry-program`).
-    A grant of `~/.local` reaches `.local/bin` and is removed too.
+    A grant of `~/.local` reaches `.local/bin` but is a whole base
+    directory: it is kept and reported as a broad grant, like `home`.
     Also (context.py `PERSIST_LOCATIONS`, `_PERSIST_ANYWHERE_RE`): in
     `xdg-config`: `autostart-scripts`, `uwsm`, `gtk-3.0` and `xsettingsd`
     (gtk-modules), `dconf` (enabled shell extensions), `gnupg`,
@@ -1150,7 +1152,46 @@ reason.
     app's `~/.var/app/<id>`: native-messaging manifests
     (`NativeMessagingHosts`, `native-messaging-hosts`); and the Steam
     client's own tree (`xdg-data/Steam`, `~/.steam`, `~/.steam/steam`,
-    `root`, `debian-installation`; not its library subdirectories).
+    `root`, `debian-installation`, whole or one of the client's own
+    directories in it such as `ubuntu12_32`, `ubuntu12_64`, `package`,
+    `bin` and `steam.sh`; not its library subdirectories).
+    Also the configuration that programs flatnix leaves unsandboxed run as
+    code (excludes, §5.1), and toolchain locations: in the home directory,
+    editor files and directories (`.vimrc`, `.gvimrc`, `.exrc`, `.vim`,
+    `.emacs`, `.emacs.el`, `.emacs.d`, `.doom.d`, `.spacemacs`, `.vscode`,
+    `.vscode-oss`, `.cursor`), `.wezterm.lua`, `.tmux.conf`, `.screenrc`,
+    `.gdbinit`, `.xmonad`, `.xbindkeysrc`, `.xfce4`, `.cinnamon`,
+    `.bash_aliases`, `.oh-my-zsh`, `.local/lib` (Python's user
+    site-packages: `.pth` files run at every interpreter start),
+    `.ipython`, `.cargo`, `.npmrc` and `.mailcap`; in `xdg-config`:
+    editors and IDEs (`nvim`, `vim`, `emacs`, `doom`, `kak`, `micro`,
+    `helix`, `zed`, `Code`, `Code - OSS`, `VSCodium`, `Cursor`,
+    `sublime-text`, `sublime-text-3`, `JetBrains`, `Google/AndroidStudio*`,
+    `lapce-*`), terminals and multiplexers (`kitty`, `alacritty`, `foot`,
+    `wezterm`, `ghostty`, `tmux`, `rio`, `contour`, `terminator`), file
+    managers' custom actions (`Thunar`, `ranger`, `lf`, `nnn`, `yazi`,
+    `mc`, `caja/scripts`), more window managers, panels,
+    notification and hotkey daemons (`awesome`, `qtile`, `bspwm`, `sxhkd`,
+    `herbstluftwm`, `kanshi`, `swayidle`, `waybar`, `polybar`, `dunst`,
+    `mako`, `rofi`, `xfce4`, `lxqt`, `lxsession`, `kglobalshortcutsrc`,
+    `khotkeysrc`), shells (`nushell`, `xonsh`, `powershell`, `direnv`,
+    `zsh`, `starship.toml`) and `containers` (OCI hooks); in `xdg-data`:
+    `konsole` (profiles name the command), `JetBrains`, `zed` and
+    `lapce-*` (IDE and editor plugins) and file managers' actions and
+    scripts (`nemo/actions`, `nemo/scripts`, `file-manager/actions`).
+  * writable grants of another app's data directory (context.py
+    `other_app_data`): all of them at once (`~/.var`, `~/.var/app` or
+    `~/.var/cli`), one whole (`~/.var/app/<id>`, or a command-line
+    sandbox's private home `~/.var/cli/<name>`), and a path in one that,
+    read as that app's home (`config/` its `xdg-config`, `data/` its
+    `xdg-data`, anything else persisted from its home; a cli home as it
+    is), is a location of the lists above or one of that app's whole base
+    directories. That app runs the
+    code and configuration there with its own grants; flatnix's Steam
+    runs its client from `~/.var/app/com.valvesoftware.Steam`
+    (`.local/share/Steam`, `data/Steam`, `.steam`). A path below such a
+    location that holds data, such as
+    `~/.var/app/com.valvesoftware.Steam/data/Steam/steamapps`, stays.
 
   A dropped bus-name wildcard leaves the tray names it covers
   (context.py `TRAY_BUS_NAMES`: `org.kde.StatusNotifierWatcher=talk` and
@@ -1187,7 +1228,16 @@ reason.
   integration writes native-messaging manifests; GTK 3 theming tools and
   Inkscape (`gtk-3.0`); MangoHud front ends; `sway` and WiVRn
   configuration tools. Compositor IPC sockets drop a grant of 2 apps, both
-  of Hyprland's. Default: dropped. How to choose: re-grant one only
+  of Hyprland's. The editor, terminal and toolchain locations and
+  the rule for other apps' data directories drop a grant of about 50 more
+  apps. Examples: backup, cleanup and Flatpak management tools (Vorta,
+  Pika Backup, Déjà Dup, Kopia, BleachBit, Warehouse, Flatsweep) lose
+  `~/.var/app`; Steam tools (Protontricks, ProtonPlus, ProtonUp-Qt,
+  Heroic, ludusavi, AdwSteamGtk) lose Steam's data directory or its
+  client tree in it; theming tools (Add Water, Gradience) lose writes to
+  Flatpak browsers' profiles; Birdtray loses Thunderbird's profile; the
+  Moonlight installer loses Discord's data directory; WezTerm loses its
+  own `xdg-config/wezterm`. Default: dropped. How to choose: re-grant one only
   for a package you trust, for example
   `apps.<name>.permissions = [ "--own-name=org.kde.*" ]` or
   `[ "--filesystem=~/.gnupg:create" ]`. Evidence: the vendored
