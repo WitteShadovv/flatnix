@@ -436,9 +436,11 @@ nix shell --impure --expr 'with (builtins.getFlake "nixpkgs").legacyPackages.${b
 ## Checking the alias table
 
 `lib/data/aliases.json` maps nixpkgs names (a pname, a desktop file, a
-program in `bin/`) to Flathub app IDs. The builder takes such an ID without
-corroboration, so a wrong entry gives a package another app's permissions
-and its `~/.var/app` directory. `check_aliases.py` checks every entry:
+program in `bin/`) to Flathub app IDs. The builder takes such an ID when
+a second signal of the package names the same app (a program name, the
+package name, the homepage or one of its IDs), so a wrong entry still
+gives a package that agrees with it another app's permissions and its
+`~/.var/app` directory. `check_aliases.py` checks every entry:
 
 - **flathub**: the target is on Flathub, is not end of life and was not
   renamed (`eolRebase`). The source is the OSTree summary, as for the

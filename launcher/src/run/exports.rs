@@ -74,12 +74,22 @@ pub struct Exports {
     /// [+] exports bound from an fd instead of their path: path -> (fd role,
     /// fd; `None` in a dry run).
     bind_fds: HashMap<String, (String, Option<OwnedFd>)>,
+    /// [+] real paths of the directories [`Exports::add_path_hidden`] hid:
+    /// also hidden below /run/host/root.
+    hidden: Vec<String>,
 }
 
 fn path_is_dir_nofollow(path: &str) -> bool {
     util::lstat(path)
         .map(|s| util::is_type(&s, libc::S_IFDIR))
         .unwrap_or(false)
+}
+
+/// [+] The parent directories of absolute path `path`, outermost first,
+/// without `/` and without `path` itself.
+fn parent_dirs(path: &str) -> Vec<String> {
+    let comps: Vec<&str> = path.split('/').filter(|c| !c.is_empty()).collect();
+    (1..comps.len()).map(|n| format!("/{}", comps[..n].join("/"))).collect()
 }
 
 fn path_is_symlink(path: &str) -> bool {
@@ -292,6 +302,22 @@ impl Exports {
             // [+] I5: the store stays closure-only even through host-root.
             if util::is_dir("/nix") {
                 bw.add(&["--tmpfs", "/run/host/root/nix"]);
+            }
+            // [+] What add_path_hidden hid stays hidden here too, its
+            // parents pinned (bound over themselves) where the bind is
+            // writable: all pins first, parents before children, so that
+            // no pin covers a mask.
+            let hidden: Vec<&String> = self.hidden.iter().filter(|h| path_is_dir_nofollow(h)).collect();
+            if self.host_root == FsMode::ReadWrite as i32 {
+                let mut pins: Vec<String> = hidden.iter().flat_map(|h| parent_dirs(h)).collect();
+                pins.sort();
+                pins.dedup();
+                for p in pins {
+                    bw.add(&["--bind", &p, &format!("/run/host/root{}", p)]);
+                }
+            }
+            for h in hidden {
+                bw.add(&["--tmpfs", &format!("/run/host/root{}", h)]);
             }
             // [+] I3: the recursive bind carries $XDG_RUNTIME_DIR along;
             // the guarded dirs (other instances' info files, D-Bus proxy
@@ -547,6 +573,46 @@ impl Exports {
         self.expose(FAKE_MODE_TMPFS, path, 0)
     }
 
+    /// [+] Hide `path` (as [`Exports::add_path_tmpfs`]) so that it stays
+    /// hidden. A tmpfs only covers the directory it is mounted on: a
+    /// sandbox that can write one of its parent directories could rename
+    /// that parent (a parent of a mount point is not busy) and create a
+    /// fresh directory at `path` on the host, below the mask, where the
+    /// launcher later reads it. So every parent the sandbox can write is
+    /// bound over itself: a mount point cannot be renamed or removed
+    /// (EBUSY), and inside the sandbox's user namespace it cannot be
+    /// unmounted either. Below /run/host/root (`host-root`) the directory
+    /// is hidden, and its parents pinned, the same way. Call it after the
+    /// grants: the parents are pinned by what the grants make writable.
+    pub fn add_path_hidden(&mut self, path: &str) -> Result<(), ExportError> {
+        self.add_path_tmpfs(path)?;
+        let Some(real) = util::realpath(path).filter(|r| path_is_dir_nofollow(r)) else {
+            return Ok(());
+        };
+        for parent in parent_dirs(&real) {
+            if !self.hash.contains_key(&parent)
+                && self.path_get_mode(&parent) == FsMode::ReadWrite
+                && path_is_dir_nofollow(&parent)
+            {
+                self.expose(FsMode::ReadWrite as i32, &parent, 0)?;
+            }
+        }
+        if !self.hidden.contains(&real) {
+            self.hidden.push(real);
+        }
+        Ok(())
+    }
+
+    /// [+] Hide `path` below /run/host/root only (where the sandbox does
+    /// not see it at its own path).
+    pub fn hide_below_host_root(&mut self, path: &str) {
+        if let Some(real) = util::realpath(path).filter(|r| path_is_dir_nofollow(r)) {
+            if !self.hidden.contains(&real) {
+                self.hidden.push(real);
+            }
+        }
+    }
+
     pub fn add_path_expose_or_hide(&mut self, mode: FsMode, path: &str) -> Result<(), ExportError> {
         if mode == FsMode::None {
             self.add_path_tmpfs(path)
@@ -791,6 +857,131 @@ mod tests {
         assert!(e.path_is_visible(&format!("{}/Downloads", home)));
         assert!(!e.path_is_visible(&ov));
         assert!(!e.path_is_visible(&home));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A hidden directory stays hidden: every parent the sandbox can
+    /// write is bound over itself before the mask, so that it cannot be
+    /// renamed to plant a fresh directory at the hidden path on the host
+    /// (a parent of a mount point is not busy, the mount point is).
+    #[test]
+    fn hidden_dirs_pin_their_writable_parents() {
+        let d = tmpdir("pin");
+        let home = format!("{}/home", d);
+        let share = format!("{}/.local/share", home);
+        let ov = format!("{}/flatnix/overrides", share);
+        std::fs::create_dir_all(&ov).unwrap();
+        let args = |e: &mut Exports| {
+            let mut bw = Bwrap::new(true);
+            e.append_bwrap_args(&mut bw, None);
+            bw.render_dry()
+        };
+        let pos = |a: &[String], op: &str, p: &str| {
+            a.windows(3)
+                .position(|w| w[0] == op && w[1] == p && w[2] == p)
+                .or_else(|| a.windows(2).position(|w| w[0] == op && w[1] == p))
+        };
+        // home writable: .local, .local/share and flatnix pinned, then the mask
+        let mut e = Exports::new(vec![]);
+        e.add_path_expose(FsMode::ReadWrite, &home).unwrap();
+        e.add_path_hidden(&ov).unwrap();
+        let a = args(&mut e);
+        let mask = pos(&a, "--tmpfs", &ov).unwrap_or_else(|| panic!("{:?}", a));
+        let mut last = pos(&a, "--bind", &home).unwrap();
+        for p in [format!("{}/.local", home), share.clone(), format!("{}/flatnix", share)] {
+            let i = pos(&a, "--bind", &p).unwrap_or_else(|| panic!("{} not pinned: {:?}", p, a));
+            assert!(last < i && i < mask, "{} out of order: {:?}", p, a);
+            last = i;
+        }
+        // the effective modes did not change
+        assert_eq!(e.path_get_mode(&share), FsMode::ReadWrite);
+        assert!(!e.path_is_visible(&ov));
+        // a grant of the data directory itself: only what is below it
+        let mut e = Exports::new(vec![]);
+        e.add_path_expose(FsMode::ReadWrite, &share).unwrap();
+        e.add_path_hidden(&ov).unwrap();
+        let a = args(&mut e).join(" ");
+        assert!(a.contains(&format!("--bind {0}/flatnix {0}/flatnix", share)), "{}", a);
+        assert!(!a.contains(&format!("--bind {0}/.local {0}/.local ", home)), "{}", a);
+        // read-only parents cannot be renamed: nothing to pin; a read-only
+        // grant below a writable one is left alone
+        let mut e = Exports::new(vec![]);
+        e.add_path_expose(FsMode::ReadOnly, &home).unwrap();
+        e.add_path_hidden(&ov).unwrap();
+        let a = args(&mut e).join(" ");
+        assert!(!a.contains("--bind "), "{}", a);
+        let mut e = Exports::new(vec![]);
+        e.add_path_expose(FsMode::ReadWrite, &home).unwrap();
+        e.add_path_expose(FsMode::ReadOnly, &format!("{}/.local", home))
+            .unwrap();
+        e.add_path_hidden(&ov).unwrap();
+        let a = args(&mut e).join(" ");
+        assert!(a.contains(&format!("--ro-bind {0}/.local {0}/.local", home)), "{}", a);
+        assert!(!a.contains(&format!("--bind {0} {0}", share)), "{}", a);
+        // not visible at all: nothing pinned
+        let mut e = Exports::new(vec![]);
+        e.add_path_hidden(&ov).unwrap();
+        let a = args(&mut e).join(" ");
+        assert!(!a.contains("--bind "), "{}", a);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Below a host-root grant the hidden directories are masked as well,
+    /// and where it is writable their parents are pinned (all pins before
+    /// any mask).
+    #[test]
+    fn hidden_dirs_stay_hidden_below_host_root() {
+        let d = tmpdir("pinroot");
+        let ov = format!("{}/home/.local/share/flatnix/overrides", d);
+        let other = format!("{}/home/.var/app", d);
+        std::fs::create_dir_all(&ov).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        for mode in [FsMode::ReadWrite, FsMode::ReadOnly] {
+            let mut e = Exports::new(vec![]);
+            e.host_root = mode as i32;
+            e.add_path_hidden(&other).unwrap();
+            e.hide_below_host_root(&ov);
+            e.hide_below_host_root(&format!("{}/missing", d));
+            let mut bw = Bwrap::new(true);
+            e.append_bwrap_args(&mut bw, None);
+            let a = bw.render_dry();
+            let s = a.join(" ");
+            let tmpfs: Vec<usize> = a
+                .iter()
+                .enumerate()
+                .filter(|(_, x)| *x == "--tmpfs")
+                .map(|(i, _)| i)
+                .collect();
+            for h in [&ov, &other] {
+                assert!(s.contains(&format!("--tmpfs /run/host/root{}", h)), "{}", s);
+            }
+            assert!(!s.contains("missing"), "{}", s);
+            let pin = |p: &str| format!("--bind {0} /run/host/root{0}", p);
+            if mode == FsMode::ReadWrite {
+                let mut prev = 0;
+                for p in [
+                    format!("{}/home", d),
+                    format!("{}/home/.local", d),
+                    format!("{}/home/.local/share/flatnix", d),
+                    format!("{}/home/.var", d),
+                ] {
+                    let i = s.find(&pin(&p)).unwrap_or_else(|| panic!("{} not pinned: {}", p, s));
+                    assert!(i > prev, "{}", s);
+                    prev = i;
+                }
+                let last_pin = a.iter().rposition(|x| x == "--bind").unwrap();
+                assert!(
+                    tmpfs
+                        .iter()
+                        .filter(|i| a[*i + 1].contains("/home/"))
+                        .all(|i| *i > last_pin),
+                    "{}",
+                    s
+                );
+            } else {
+                assert!(!s.contains(&pin(&format!("{}/home", d))), "{}", s);
+            }
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

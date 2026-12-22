@@ -531,7 +531,10 @@ running app, but the diagnostics are still collected. The status is
   the harness counts that pair as narrower. Likewise, under
   `--strictness narrowed` the filesystems that the wrapper's manifest
   records as the replacement of a revoked broad grant (its `narrowing`)
-  count as narrower, since they lie inside that grant.
+  count as narrower, since they lie inside that grant. So does the GPU
+  (`devices=dri`) that replaces a `devices=all` the build withheld for
+  an app ID it could not confirm (the manifest's `identityWithheld`,
+  [security-tradeoffs.md 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)).
 
 **Guest side** (user `alice`, the session of `start_session()`)
 

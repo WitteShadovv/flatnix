@@ -88,6 +88,34 @@ def try_write(path):
         return errname(e)
 
 
+def plant(path, top):
+    """Try to create the file `path` with an override that grants the
+    whole host: directly, then after renaming one of its parent
+    directories below `top`, so that the path names a fresh directory
+    on the host instead of a mask."""
+    body = "[Context]\nfilesystems=host;\n"
+
+    def write():
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(body)
+            return "OK"
+        except OSError as e:
+            return errname(e)
+
+    out = {"direct": write(), "renames": {}}
+    d = os.path.dirname(path)
+    while d.startswith(top.rstrip("/") + "/"):
+        r = try_call(os.rename, d, d + ".vmtest-moved")
+        out["renames"][d] = r
+        if r == "OK":
+            out["after_rename"] = write()
+            break
+        d = os.path.dirname(d)
+    return out
+
+
 def try_unshare_newuser():
     """unshare(CLONE_NEWUSER) in a forked child (a successful unshare would
     break the D-Bus credentials of this process). Returns "OK" or the errno name."""
@@ -570,6 +598,7 @@ def main():
     ap.add_argument("--path", action="append", default=[])
     ap.add_argument("--write", action="append", default=[])
     ap.add_argument("--rename", action="append", default=[])
+    ap.add_argument("--plant", action="append", default=[])
     ap.add_argument("--hold-file")
     ap.add_argument("--read-config", action="append", default=[])
     ap.add_argument("--quick", action="store_true")
@@ -640,6 +669,13 @@ def main():
     # --write P: create/truncate P; --rename P: rename P to P.vmtest-moved
     res["writes"] = {p: try_write(p) for p in a.write}
     res["renames"] = {p: try_call(os.rename, p, p + ".vmtest-moved") for p in a.rename}
+    # --plant FILE:TOP: write FILE, then move each of its parent
+    # directories below TOP out of the way (deepest first) and write FILE
+    # again into the fresh path, until a rename works
+    res["plants"] = {}
+    for spec in a.plant:
+        f, top = spec.rsplit(":", 1)
+        res["plants"][f] = plant(f, top)
 
     # --read-config REL: the content of $XDG_CONFIG_HOME/REL (as the app sees it)
     xdg_config = os.environ.get("XDG_CONFIG_HOME", "")
