@@ -246,7 +246,8 @@ entry's command name, which corroborates the ID.
 | `good`: a GTK 4 window with content | `org.gnome.Calculator` (Wayland) | PASS, `shell: xdg_shell`, no warning |
 | `x11`: the same | `com.daidouji.oneko` (X11 only) | PASS, `shell: xwayland`; the sandbox is found through the app's scope, not the window's PID |
 | `noisy`: prints `Gtk-CRITICAL` and a Python traceback, works | Calculator | WARN `stderr` (`gtk-critical`, `python-traceback`) |
-| `dbus`: calls a session bus name its proxy hides | Calculator | WARN `dbus-denials` naming `org.flatnix.HostSecret` |
+| `dbus`: calls a session bus name its proxy hides, and the DynamicLauncher portal | Calculator | WARN `dbus-denials` for `org.freedesktop.portal.Desktop` (Flatpak's proxy allows every portal interface; flatnix's refuses DynamicLauncher by default); `org.flatnix.HostSecret` listed as a denial Flatpak makes too |
+| `dbusparity`: only the call to the hidden name | Calculator | PASS, with `org.flatnix.HostSecret` in `dbusDenials` (`flatpak: refuses`) |
 | `crash`: maps a window, then SIGSEGV after 3 s | Calculator | FAIL `crashed`, cause `environment`, also on its retry in a fresh boot (2 attempts) |
 | `exit`: exits 1 before mapping | Calculator | FAIL `launch`, cause `environment` |
 | `nowindow`: runs, never maps a window | Calculator | FAIL `window`, cause `environment` |
@@ -427,6 +428,10 @@ as well; a default plan has no `strictness`.
 - `warnings[].kind`: `stderr`, `dbus-denials`, `coredump`, `oom`,
   `wider-than-flathub`, `broad-grant`, `outside-sandbox`, `flaky`,
   `unclean-teardown`, `old-app-id`, `foreign-window`, `message-box`.
+  `dbus-denials` counts only the denials Flatpak's proxy would not make.
+- `dbusDenials[]`: `{dest, member, verdict, count, flatpak}`, `verdict`
+  `denied` or `hidden` as the proxy logged it, `flatpak` `refuses`,
+  `allows` or `unknown` (6, D3).
 - Logs are capped at 256 KiB each (head and tail kept). The merged
   `results.json` is `{schemaVersion, run: {the plan's header, the
   popular.json source and fetchedAt, start and end, counts per status},
@@ -624,7 +629,38 @@ running app, but the diagnostics are still collected. The status is
   - D2 `coredumpctl --json=short` since the launch;
   - D3 the proxy log: the app's messages the proxy's filter dropped,
     grouped by destination, member and verdict, with counts (section 11
-    has the log's format);
+    has the log's format). Each message is compared with the rules
+    Flatpak's proxy would get for the same app (`flatpak` in
+    `dbusDenials`; `tests/apps/appmatrix/flatpakbus.py`):
+    - `refuses`: Flatpak's proxy would drop it too. flatnix is not
+      narrower than Flatpak there, so it is no warning; the report lists
+      these calls for information (8.1);
+    - `allows`: Flatpak's proxy would let it through. flatnix is narrower
+      than Flatpak, by design (the DynamicLauncher portal, Spawn access
+      `none`, the host-escape names) or by mistake, and the app gets WARN
+      `dbus-denials`;
+    - `unknown`: the log lacks what the verdict depends on: a call to a
+      unique name (`:1.42`), a bus method whose verdict depends on its
+      argument (`RequestName`, `AddMatch`, `StartServiceByName`, ...), a
+      message without a destination, or an app without Flathub
+      permissions. Counted as `allows`.
+
+    Flatpak's rules are the app's Flathub bus policy, as
+    `flatnix-permissions-diff` reads it for check P4 (`sessionBus`,
+    `systemBus`, the architecture's overrides applied; Flatpak takes no
+    bus policy from the runtime), plus the rules Flatpak gives every app
+    (`lib/data/flatpak-proxy-rules.json`: `--own=<appId>.*`, its MPRIS
+    names, `--call=org.freedesktop.portal.*=*`, the accessibility bus's
+    `--call` rules) and xdg-dbus-proxy's handling of calls to the bus
+    itself. A message is matched as xdg-dbus-proxy matches it: the
+    highest policy of the names that cover the destination, `own` or
+    `talk` allow every call, a `--call` rule allows the interface, member
+    and object path it names. The log does not say which bus a line
+    belongs to, so a message counts as refused only when none of
+    Flatpak's buses would allow it, and `sockets=session-bus` or
+    `system-bus` in the Flathub entry (no proxy) allows everything. The
+    comparison changes only the verdict of the matrix, never what an app
+    may do;
   - D4 the kernel log's out-of-memory kills.
 - **T teardown**: `swaymsg kill` on the app's views, then stop the unit
   and the flatnix scopes (SIGTERM, SIGKILL after 5 s). Remove
@@ -864,8 +900,11 @@ thumbnails inlined as base64 JPEG of about 10 KB each), in this order:
    (`guess` marked), status, category and reason, cause, launch to window
    (s), shell (Wayland or X11), warnings (kinds with counts), thumbnail
    (HTML only; a link to the full screenshot in the artifact).
-4. SKIPs grouped by reason, with the `why`.
-5. Apps in the live Flathub top 100 that are not in `popular.json` (the
+4. D-Bus calls Flatpak's proxy refuses too: the denials with `flatpak`
+   `refuses`, per destination and member, with the apps and the number of
+   messages (information, not a warning).
+5. SKIPs grouped by reason, with the `why`.
+6. Apps in the live Flathub top 100 that are not in `popular.json` (the
    report job fetches page 1 once; information only).
 
 ### 8.2 Comparison with the baseline
@@ -880,8 +919,8 @@ Per app ID:
   too (`cause` `environment`): it is listed apart, under "New failures
   that happen without flatnix too", and does not fail the run, so one app that breaks on its
   own does not turn the weekly run red and freeze its baseline;
-- new warning kinds: a new signature or a new denied destination, counts
-  ignored;
+- new warning kinds: a new signature or a new denied destination that
+  Flatpak's proxy would not refuse (6, D3), counts ignored;
 - slower: `launchToWindowMs` more than twice and more than 5 s over the
   baseline (information, not a regression);
 - improvements, new apps, removed apps.

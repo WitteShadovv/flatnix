@@ -57,6 +57,9 @@ let
   pyLib = pkgs.runCommand "flatnix-app-matrix-py" { } ''
     mkdir -p $out
     cp -r ${./appmatrix} $out/appmatrix
+    chmod u+w $out/appmatrix
+    # Flatpak's fixed proxy rules, which appmatrix.flatpakbus reads
+    cp ${../../lib/data/flatpak-proxy-rules.json} $out/appmatrix/flatpak-proxy-rules.json
   '';
 
   # ---- the self-test's fixture apps (./fixtures/amfixture.py)
@@ -99,10 +102,22 @@ let
         "gtk-critical"
       ];
     };
+    # a denial Flatpak's proxy makes too is listed, not a warning; one it
+    # would not make (the DynamicLauncher portal) is (docs/app-matrix.md 6)
     dbus.expect = {
       status = "warn";
       warnings = [ "dbus-denials" ];
+      denied = [
+        "org.flatnix.HostSecret"
+        "org.freedesktop.portal.Desktop"
+      ];
+      parity = [ "org.flatnix.HostSecret" ];
+      narrower = [ "org.freedesktop.portal.Desktop" ];
+    };
+    dbusparity.expect = {
+      status = "pass";
       denied = [ "org.flatnix.HostSecret" ];
+      parity = [ "org.flatnix.HostSecret" ];
     };
     crash = {
       retry = true;

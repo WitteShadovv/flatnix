@@ -112,7 +112,8 @@ def check_wrapper(
 ) -> dict[str, Any]:
     """{"failure": (category, reason) | None, "warnings": [...],
     "profile": {...}, "command": [...], "control": [...] | None,
-    "zypak": bool, "sandboxAppId": the ID the app runs with}. `db_path`:
+    "zypak": bool, "sandboxAppId": the ID the app runs with,
+    "flathubBus": the D-Bus part of its Flathub permissions (flathub_bus)}. `db_path`:
     the flathub-permissions.json the wrapper was built with; `arch`: the
     Flatpak arch of its entries."""
     hints = hints or {}
@@ -235,11 +236,12 @@ def check_wrapper(
     res["sandboxAppId"] = sandbox_id
 
     # P4: compared with the Flathub entry, by flatnix's own tool
-    d, err = flathub_comparison(wrapper, sandbox_id, launch[0], db_path, arch, run)
+    d, err, flathub = flathub_comparison(wrapper, sandbox_id, launch[0], db_path, arch, run)
     if d is None:
         res["failure"] = ("profile", f"flatnix-permissions-diff: {err}")
         return res
     narrowed_replacements(d, group)
+    res["flathubBus"] = flathub_bus(flathub)
     res["profile"]["diffVsFlathub"] = d
     if d["wider"]:
         res["warnings"].append(
@@ -276,9 +278,23 @@ def narrowed_replacements(d: dict[str, list[str]], group: dict[str, Any]) -> Non
     d["wider"] = keep
 
 
+def flathub_bus(flathub: dict[str, Any] | None) -> dict[str, Any] | None:
+    """What decides Flatpak's D-Bus proxy rules in Flathub permissions: the
+    bus policies and the sockets that replace a proxy
+    (flatpakbus.flatpak_rules)."""
+    if flathub is None:
+        return None
+    sockets = (flathub.get("context") or {}).get("sockets") or []
+    return {
+        "context": {"sockets": sorted(s for s in sockets if s in ("session-bus", "system-bus"))},
+        "sessionBus": dict(flathub.get("sessionBus") or {}),
+        "systemBus": dict(flathub.get("systemBus") or {}),
+    }
+
+
 def flathub_comparison(
     wrapper: str, app_id: str, launcher: str, db_path: str, arch: str, run: Run
-) -> tuple[dict[str, list[str]] | None, str]:
+) -> tuple[dict[str, list[str]] | None, str, dict[str, Any] | None]:
     """Check P4: the wrapper's permissions against its Flathub entry.
 
     `flatnix-permissions-diff --write-manifest` writes the manifest a NixOS
@@ -287,7 +303,8 @@ def flathub_comparison(
     entry's arch overrides applied). The comparison is the same tool's
     `--json OLD NEW`, with OLD the same entry whose permissions are the
     Flathub ones; it labels every change widen, narrow or other.
-    -> ({"wider", "narrower", "other"}, "") or (None, why)."""
+    -> ({"wider", "narrower", "other"}, "", the Flathub permissions) or
+    (None, why, None)."""
     tool = os.path.join(os.path.dirname(launcher), "flatnix-permissions-diff")
     with tempfile.TemporaryDirectory(prefix="flatnix-app-matrix-") as tmp:
         roots = os.path.join(tmp, "roots")
@@ -299,15 +316,15 @@ def flathub_comparison(
             [tool, "--write-manifest", new, "--roots", roots, "--db", db_path, "--arch", arch]
         )
         if rc != 0:
-            return None, out[-300:]
+            return None, out[-300:], None
         try:
             with open(new, encoding="utf-8") as f:
                 manifest = json.load(f)
         except (OSError, ValueError) as e:
-            return None, f"unreadable manifest ({e.__class__.__name__})"
+            return None, f"unreadable manifest ({e.__class__.__name__})", None
         entry = (manifest.get("apps") or {}).get(app_id)
         if not entry or "flathub" not in entry:
-            return None, f"the manifest has no Flathub permissions for {app_id}"
+            return None, f"the manifest has no Flathub permissions for {app_id}", None
         mine = {**entry}
         mine.pop("flathub")
         theirs = {**mine, "permissions": entry["flathub"]}
@@ -316,9 +333,9 @@ def flathub_comparison(
                 json.dump({**manifest, "apps": {app_id: e}}, f)
         rc, out = run([tool, "--json", old, new])
         if rc != 0:
-            return None, out[-300:]
+            return None, out[-300:], None
         try:
             changes = json.loads(out)
         except ValueError:
-            return None, f"not JSON: {out[:200]}"
-    return diag.flathub_diff(changes), ""
+            return None, f"not JSON: {out[:200]}", None
+    return diag.flathub_diff(changes), "", entry["flathub"]

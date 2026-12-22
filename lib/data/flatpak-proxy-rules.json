@@ -1,0 +1,40 @@
+{
+  "description": "The xdg-dbus-proxy rules that Flatpak gives every app whatever its metadata says, and how xdg-dbus-proxy treats calls to the bus itself. The app matrix (tests/apps/appmatrix/flatpakbus.py, docs/app-matrix.md 6 D3) adds an app's own Flathub bus policy to these rules to tell a D-Bus call that Flatpak's proxy would refuse as well from one that only flatnix refuses. `{appId}` stands for the app's ID. Only rules that let the app send a message are listed: the --broadcast rules concern signals the app receives, which the proxy log never reports as denied. tests/apps/test_appmatrix.py checks every rule against Flatpak's arguments in tests/proxy_parity.py (written from Flatpak's source) and against flatnix's port in launcher/src/run/proxy.rs.",
+  "source": "Flatpak 1.19.5: common/flatpak-run-dbus.c (flatpak_run_add_session_dbus_args, flatpak_run_add_a11y_dbus_args) and common/flatpak-context.c (flatpak_context_add_bus_filters); xdg-dbus-proxy 0.1.6: flatpak-proxy.c (get_dbus_method_handler)",
+  "buses": {
+    "session": [
+      "--own={appId}.*",
+      "--own=org.mpris.MediaPlayer2.{appId}.*",
+      "--call=org.freedesktop.portal.*=*"
+    ],
+    "system": [],
+    "a11y": [
+      "--call=org.a11y.atspi.Registry=org.a11y.atspi.Socket.Embed@/org/a11y/atspi/accessible/root",
+      "--call=org.a11y.atspi.Registry=org.a11y.atspi.Socket.Unembed@/org/a11y/atspi/accessible/root",
+      "--call=org.a11y.atspi.Registry=org.a11y.atspi.Registry.GetRegisteredEvents@/org/a11y/atspi/registry",
+      "--call=org.a11y.atspi.Registry=org.a11y.atspi.DeviceEventController.GetKeystrokeListeners@/org/a11y/atspi/registry/deviceeventcontroller",
+      "--call=org.a11y.atspi.Registry=org.a11y.atspi.DeviceEventController.GetDeviceEventListeners@/org/a11y/atspi/registry/deviceeventcontroller",
+      "--call=org.a11y.atspi.Registry=org.a11y.atspi.DeviceEventController.NotifyListenersSync@/org/a11y/atspi/registry/deviceeventcontroller",
+      "--call=org.a11y.atspi.Registry=org.a11y.atspi.DeviceEventController.NotifyListenersAsync@/org/a11y/atspi/registry/deviceeventcontroller",
+      "--call={appId}.Sandboxed.*=org.a11y.atspi.Socket.Embedded"
+    ]
+  },
+  "busDriver": {
+    "name": "org.freedesktop.DBus",
+    "interface": "org.freedesktop.DBus",
+    "passInterfaces": ["org.freedesktop.DBus.Introspectable"],
+    "pass": ["Hello", "RemoveMatch", "GetId", "ListNames", "ListActivatableNames", "NameHasOwner", "GetNameOwner"],
+    "byArgument": [
+      "AddMatch",
+      "RequestName",
+      "ReleaseName",
+      "ListQueuedOwners",
+      "StartServiceByName",
+      "GetConnectionUnixProcessID",
+      "GetConnectionCredentials",
+      "GetAdtAuditSessionData",
+      "GetConnectionSELinuxSecurityContext",
+      "GetConnectionUnixUser"
+    ]
+  }
+}

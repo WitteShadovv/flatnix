@@ -34,9 +34,37 @@ def _warn_keys(r: dict[str, Any]) -> set[str]:
         if w.get("kind") == "flaky":
             continue
         keys.add(f"{w.get('kind')}:{w.get('signature') or ''}".rstrip(":"))
+    # a denial Flatpak's proxy makes too is information, not a warning
     for d in r.get("dbusDenials") or []:
-        keys.add(f"dbus:{d.get('dest')}")
+        if d.get("flatpak") != "refuses":
+            keys.add(f"dbus:{d.get('dest')}")
     return keys
+
+
+def parity_denials(doc: dict[str, Any]) -> list[dict[str, Any]]:
+    """The D-Bus denials of every tested app that Flatpak's proxy would make
+    as well (appmatrix.flatpakbus): per destination and member, the apps
+    and the number of messages, most apps first."""
+    by: dict[tuple[str, str], dict[str, Any]] = {}
+    for r in doc.get("apps") or []:
+        for d in r.get("dbusDenials") or []:
+            if d.get("flatpak") != "refuses":
+                continue
+            row = by.setdefault(
+                (d["dest"], d["member"]),
+                {"dest": d["dest"], "member": d["member"], "apps": [], "count": 0},
+            )
+            if r["appId"] not in row["apps"]:
+                row["apps"].append(r["appId"])
+            row["count"] += d["count"]
+    return sorted(by.values(), key=lambda x: (-len(x["apps"]), x["dest"], x["member"]))
+
+
+PARITY_TITLE = "D-Bus calls Flatpak's proxy refuses too"
+PARITY_NOTE = (
+    "Information, not a warning: under the same Flathub permissions Flatpak's "
+    "proxy would refuse these calls as well (docs/app-matrix.md 6, D3)."
+)
 
 
 def compare(baseline: dict[str, Any] | None, current: dict[str, Any]) -> dict[str, Any]:
@@ -252,6 +280,18 @@ def render_md(
             f"| {_launch(r)} | {_shell(r)} | {_md(_warnings(r))} |"
         )
     lines.append("")
+    parity = parity_denials(doc)
+    if parity:
+        lines += [f"## {PARITY_TITLE}", "", PARITY_NOTE, "", "| call | apps | messages |"]
+        lines.append("|---|---|---|")
+        for p in parity[:30]:
+            lines.append(
+                f"| `{p['dest']}` {_md(p['member'])} | {len(p['apps'])}: "
+                f"{_md(', '.join(p['apps']))} | {p['count']} |"
+            )
+        if len(parity) > 30:
+            lines.append(f"\n{len(parity) - 30} more in results.json (`dbusDenials`).")
+        lines.append("")
     skips = [r for r in doc["apps"] if r["status"] == "skip"]
     if skips:
         lines += ["## Skipped", ""]
@@ -356,5 +396,18 @@ def render_html(doc: dict[str, Any], diff: dict[str, Any], base: str, roots: dic
             f"<td>{_shell(r)}</td><td>{e(_warnings(r))}<br>{links}</td>"
             f"<td>{_thumb(r, base, roots)}</td></tr>"
         )
-    out.append("</table></body></html>")
+    out.append("</table>")
+    parity = parity_denials(doc)
+    if parity:
+        out.append(
+            f"<h2>{e(PARITY_TITLE)}</h2><p>{e(PARITY_NOTE)}</p>"
+            "<table><tr><th>call</th><th>apps</th><th>messages</th></tr>"
+        )
+        out += [
+            f"<tr><td><code>{e(p['dest'])}</code> {e(p['member'])}</td>"
+            f"<td>{len(p['apps'])}: {e(', '.join(p['apps']))}</td><td>{p['count']}</td></tr>"
+            for p in parity
+        ]
+        out.append("</table>")
+    out.append("</body></html>")
     return "\n".join(out) + "\n"

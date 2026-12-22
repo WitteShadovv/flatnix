@@ -120,7 +120,8 @@
           "dest": {"type": "string"},
           "member": {"type": "string"},
           "verdict": {"enum": ["denied", "hidden"]},
-          "count": {"type": "integer", "minimum": 1}
+          "count": {"type": "integer", "minimum": 1},
+          "flatpak": {"enum": ["refuses", "allows", "unknown"]}
         }
       }
     },

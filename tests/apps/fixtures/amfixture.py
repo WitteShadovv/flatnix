@@ -9,7 +9,13 @@ the verdict each must get).
   noisy     the same, plus a Gtk-CRITICAL line and a
             Python traceback on stderr                  -> WARN stderr
   dbus      the same, plus a call to a session bus name
-            the proxy hides                             -> WARN dbus-denials
+            the proxy hides, as Flatpak's would, and a
+            call to the DynamicLauncher portal, which
+            Flatpak's proxy allows and flatnix's refuses
+            by default                                  -> WARN dbus-denials
+  dbusparity the same, with only the call that Flatpak's
+            proxy refuses as well                       -> PASS, the denial
+                                                           listed
   crash     a window, then SIGSEGV after 3 s            -> FAIL crashed
   exit      exits 1 before any window                   -> FAIL launch
   nowindow  runs and never maps a window                -> FAIL window
@@ -100,6 +106,27 @@ def hidden_call() -> None:
         print(f"amfixture: HostSecret refused: {e.message}", file=sys.stderr)
 
 
+def launcher_call() -> None:
+    # the DynamicLauncher portal: Flatpak lets every app call every portal
+    # interface; flatnix refuses this one unless options.dynamicLauncher
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        bus.call_sync(
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.DynamicLauncher",
+            "GetIcon",
+            GLib.Variant("(s)", ("amfixture.desktop",)),
+            None,
+            Gio.DBusCallFlags.NONE,
+            3000,
+            None,
+        )
+        print("amfixture: DynamicLauncher answered", file=sys.stderr)
+    except GLib.Error as e:
+        print(f"amfixture: DynamicLauncher refused: {e.message}", file=sys.stderr)
+
+
 def main() -> None:
     win = Gtk.Window(title=f"amfixture {MODE}", default_width=640, default_height=400)
     if MODE == "dialog":
@@ -122,8 +149,10 @@ def main() -> None:
     win.present()
     if MODE == "noisy":
         GLib.idle_add(lambda: noisy() or False)
-    if MODE == "dbus":
+    if MODE in ("dbus", "dbusparity"):
         GLib.idle_add(lambda: hidden_call() or False)
+    if MODE == "dbus":
+        GLib.idle_add(lambda: launcher_call() or False)
     if MODE == "crash":
         GLib.timeout_add_seconds(3, lambda: os.kill(os.getpid(), signal.SIGSEGV) or False)
     loop = GLib.MainLoop()

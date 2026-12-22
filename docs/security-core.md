@@ -332,6 +332,7 @@ them does not widen a sandbox by itself.
 | `launcher/src/run/info.rs` | `--show-permissions` and `--file-access`: prints what a launch would apply |
 | `launcher/src/run/notify.rs` | notifications of blocked actions, from the proxy's log |
 | `lib/default.nix` | the library's entry point; passes options to `wrapPackage.nix` and `wrapCli.nix`. It also exports `strictContext`, the documented strict context (IPC, Wayland with fallback X11, DRI), as a plain value: nothing in flatnix applies it, but a configuration that passes it on grants what it lists |
+| `lib/data/flatpak-proxy-rules.json` | Flatpak's fixed D-Bus proxy rules, which the app matrix compares its proxy logs with; neither the builder nor the launcher reads it |
 | `lib/mkprofile/package.nix` | packaging of the builder |
 | `lib/mkprofile/flatnix_mkprofile/__init__.py` | the version string |
 | `lib/mkprofile/flatnix_mkprofile/cli.py` | subcommand dispatch, the profile checks for the tests, and the report, which flags grants but changes none |

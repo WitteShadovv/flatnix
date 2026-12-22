@@ -77,6 +77,16 @@ only python3.
   `kept.<grant>` why a broad grant has no rule. Keyed by grant, never by
   app. The builder package installs it next to the module, and its build
   fails when the table does not validate (`narrowing.validate`).
+- `data/flatpak-proxy-rules.json`: `{ buses, busDriver }`, the
+  xdg-dbus-proxy rules Flatpak gives every app whatever its metadata says
+  (its own and its MPRIS names, the portals, the accessibility bus) and
+  how the proxy treats calls to the bus itself. Not read by the builder:
+  the app matrix uses it to tell a D-Bus denial that Flatpak's proxy makes
+  too from one that only flatnix makes
+  ([app-matrix.md 6](../docs/app-matrix.md#6-per-app-checks), D3).
+  `tests/apps/test_appmatrix.py` checks each rule against Flatpak's
+  arguments in `tests/proxy_parity.py` and flatnix's port in
+  `launcher/src/run/proxy.rs`.
 
 The builder reads the Flathub database files at build time
 (`share/flatnix/{flathub-permissions,desktop-id-index,flathub-permissions.meta}.json`,
