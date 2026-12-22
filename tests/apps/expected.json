@@ -3,7 +3,7 @@
   "source": {
     "run": "https://github.com/WitteShadovv/flatnix/actions/runs/50369698157",
     "date": "2026-12-18",
-    "notes": "docs/app-matrix-results.md: the verdict per app of this run; update an entry in the pull request that changes it. Zoom, PPSSPP, OrcaSlicer, the Epic Games Launcher and Thunderbird ESR follow the weekly run of 2026-12-20 (actions/runs/50600799874); ONLYOFFICE follows a targeted run of the change that keeps its X11 (FHS runScripts in the X11 detection); ONLYOFFICE, RetroArch, PrimeHack and ProtonUp-Qt follow a targeted run of the change that withholds the broad grants of unconfirmed app IDs (actions/runs/50948070308)"
+    "notes": "docs/app-matrix-results.md: the verdict per app of this run; update an entry in the pull request that changes it. Zoom, PPSSPP, OrcaSlicer, the Epic Games Launcher and Thunderbird ESR follow the weekly run of 2026-12-20 (actions/runs/50600799874); ONLYOFFICE follows a targeted run of the change that keeps its X11 (FHS runScripts in the X11 detection); ONLYOFFICE, RetroArch, PrimeHack and ProtonUp-Qt follow a targeted run of the change that withholds the broad grants of unconfirmed app IDs (actions/runs/50948070308); ONLYOFFICE, PPSSPP, OrcaSlicer and ProtonUp-Qt are confirmed on top of that change by actions/runs/50991295256"
   },
   "apps": {
     "org.mozilla.firefox": {"verdict": "warn", "warnings": ["dbus-denials"]},
