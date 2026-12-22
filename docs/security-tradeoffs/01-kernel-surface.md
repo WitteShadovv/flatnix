@@ -395,7 +395,7 @@ the fields of each entry.
 ## 1.3 Seccomp: the multiarch filter and i386
 
 - **What.** flatnix passes Flatpak's seccomp filters, byte-identical on
-  x86_64. Flatpak's `multiarch` filter (for 32-bit code) does not filter
+  x86_64 and aarch64. Flatpak's `multiarch` filter (for 32-bit code) does not filter
   socket families: `AF_ALG`, `AF_VSOCK`, `AF_PACKET` and others reach the
   kernel. The filter also allows `modify_ldt`, which every other filter
   answers with `EPERM` (`seccomp/tests/run.sh` checks both cases). Four

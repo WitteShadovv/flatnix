@@ -342,7 +342,9 @@ runtime and app (no files and no `ldconfig`, so Flatpak skips its library
 cache), installs them from a local OSTree repository, and runs
 `tests/compare-with-flatpak.sh`. That script runs `flatpak run` once per
 combination with `FLATPAK_BWRAP` pointing at a fake `bwrap` that saves the
-file passed to `--seccomp` and exits.
+file passed to `--seccomp` and exits. A second `--seccomp` or an
+`--add-seccomp-fd` makes the fake `bwrap` refuse, so a filter Flatpak
+stacks on top cannot pass unchecked.
 
 When it fails, the log names every filter that differs and the flatpak and
 libseccomp versions. A flatpak update that changes `setup_seccomp()` needs

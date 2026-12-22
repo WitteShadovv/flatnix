@@ -31,6 +31,11 @@ def scan(a):
     while i < len(a):
         if a[i] == "--args":
             scan(os.read(int(a[i + 1]), 1 << 20).decode().split("\0")); i += 2; continue
+        if a[i] == "--add-seccomp-fd" or (a[i] == "--seccomp" and os.path.exists(out)):
+            # a stacked or second filter would go unchecked: refuse it
+            if os.path.exists(out):
+                os.unlink(out)
+            sys.exit("fakebwrap: " + a[i] + " seen; only one --seccomp is compared")
         if a[i] == "--seccomp":
             d = b""
             while (c := os.read(int(a[i + 1]), 65536)):
