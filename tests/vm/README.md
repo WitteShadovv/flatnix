@@ -1683,9 +1683,19 @@ fast machine and fails on a slow or busy CI runner, and a longer sleep only
 makes the failure rarer and every run slower. Wait on what the next step
 needs instead:
 
-- a shell condition: `machine.wait_until_succeeds(cmd, timeout=...)` or
-  `machine.wait_until_fails(...)` (a file, a socket, a process, a journal
-  line, a unit state);
+- a shell condition: `machine.wait_until_succeeds(cmd, timeout=...)` (a
+  file, a socket, a process, a journal line, a unit state). A condition
+  that something is gone must not pass when the command that looks
+  fails: `! cmd | grep -q x`, `! pgrep ...` and
+  `machine.wait_until_fails(cmd)` are true on any error of `cmd` or
+  `pgrep` (no bus, no IPC socket, a bad pattern). Match the answer that
+  says "gone" instead, with the shell conditions of `helpers.py`:
+  `no_match(cmd, pattern)` (`cmd` succeeds and prints no matching line),
+  `no_process(args)`, `unit_stopped(unit)` (inactive or failed) and
+  `unlocked(path)`; `tests/vm/test_waits.py` runs each against stand-in
+  commands that fail. `just hygiene` flags `wait_until_fails` unless a
+  `# wait-fails-ok: <reason>` comment says why any failure is the
+  expected answer;
 - a condition read in the test script (a parsed `swaymsg -t get_tree`, a
   process list): `wait_for(fn, timeout, interval)` in `helpers.py` returns
   the first truthy value of `fn()`, or the last value on a timeout, so the
