@@ -23,6 +23,7 @@ struct Fake {
     reports: Vec<(String, String)>,
     manifests: Vec<(String, String)>,
     shadows: Vec<String>,
+    mtimes: BTreeMap<String, u64>,
 }
 
 impl Fake {
@@ -91,6 +92,9 @@ impl Host for Fake {
     }
     fn shadows(&self) -> Vec<String> {
         self.shadows.clone()
+    }
+    fn mtime(&self, path: &str) -> Option<u64> {
+        self.mtimes.get(path).copied()
     }
 }
 
@@ -621,6 +625,49 @@ fn spawn_yielded_is_read_from_the_field() {
     assert_eq!(spawn(&f).status, Status::Pass);
 }
 
+// --- desktop components
+
+#[test]
+fn desktop_components_states() {
+    let mut f = Fake::default();
+    assert_eq!(desktop_components(&f).status, Status::Skip);
+    f.reports = vec![(
+        "/nix/store/x-report/report.json".into(),
+        serde_json::json!({ "sandboxedComponents": [], "unsandboxedComponents": [] }).to_string(),
+    )];
+    assert_eq!(desktop_components(&f).status, Status::Pass);
+    // the default: sandboxed, named with the exclude entry that exempts it;
+    // a Home Manager section's are found too, each once
+    let bar = serde_json::json!({ "owner": "fake-bar-1.0", "pname": "fake-bar", "evidence": ["x"] });
+    let osd = serde_json::json!({ "owner": "osd-2", "pname": "osd", "evidence": ["y"] });
+    f.reports = vec![(
+        "/nix/store/x-report/report.json".into(),
+        serde_json::json!({
+            "sandboxedComponents": [bar],
+            "unsandboxedComponents": [],
+            "sections": [{ "label": "Home Manager user a", "report": { "sandboxedComponents": [bar, osd] } }],
+        })
+        .to_string(),
+    )];
+    let i = desktop_components(&f);
+    assert_eq!(i.status, Status::Warn, "{:?}", i);
+    assert!(i.detail.ends_with("fake-bar-1.0, osd-2"), "{:?}", i);
+    assert!(has_fix(&i, r#"exclude = [ "fake-bar" "osd" ]"#), "{:?}", i);
+    // desktopComponents = "unsandboxed": the escape is named
+    f.reports = vec![(
+        "/nix/store/x-report/report.json".into(),
+        serde_json::json!({ "sandboxedComponents": [], "unsandboxedComponents": [bar] }).to_string(),
+    )];
+    let i = desktop_components(&f);
+    assert_eq!(i.status, Status::Warn);
+    assert!(
+        i.detail.contains("UNSANDBOXED") && i.detail.ends_with("fake-bar-1.0"),
+        "{:?}",
+        i
+    );
+    assert!(has_fix(&i, "security.flatnix.exclude"));
+}
+
 // --- flatnix check
 
 #[test]
@@ -666,12 +713,13 @@ fn run_and_format() {
             "X server on TCP",
             "Flathub database",
             "Spawn portal",
+            "desktop components",
             "unsandboxed copies"
         ]
     );
     let out = format(&items);
     assert!(out.starts_with("PASS  user namespaces: "), "{}", out);
-    assert!(out.ends_with("9 passed, 0 warnings, 0 failed, 2 skipped\n"), "{}", out);
+    assert!(out.ends_with("9 passed, 0 warnings, 0 failed, 3 skipped\n"), "{}", out);
 
     f.userns = Some("unshare(CLONE_NEWUSER) failed".into());
     let items = run(&f);
@@ -679,4 +727,84 @@ fn run_and_format() {
     let out = format(&items);
     assert!(out.contains("FAIL  user namespaces: "), "{}", out);
     assert!(out.contains("\n      fix: "), "{}", out);
+}
+
+// --- recent failed starts (advice.rs logs)
+
+const LF: &str = "/run/user/1000/.flatnix/last-failure";
+
+fn failure_log(app: &str, advice: bool) -> String {
+    let mut s = format!(
+        "flatnix-run 0.1.0: failed start of {}\nend: the app exited with status 127 0.2 s after the start\ncommand: /nix/store/x/bin/app\n",
+        app
+    );
+    if advice {
+        s.push_str("likely cause: the program was not found\ntry: apps.app.fhs = true (docs/apps.md)\n");
+    }
+    s.push_str("--- launcher messages (the app's own output is not included) ---\nflatnix-run: debug: x\n");
+    s
+}
+
+#[test]
+fn failed_starts_are_listed_newest_first_with_their_advice() {
+    let mut f = Fake::default()
+        .env("XDG_RUNTIME_DIR", "/run/user/1000")
+        .file(
+            &format!("{}/org.example.Old.log", LF),
+            &failure_log("org.example.Old", false),
+        )
+        .file(
+            &format!("{}/org.example.New.log", LF),
+            &failure_log("org.example.New", true),
+        )
+        // not a log: a temporary file of write_log, another name
+        .file(&format!("{}/.org.example.X.1.tmp", LF), "partial")
+        .file(&format!("{}/notes.txt", LF), "x");
+    f.now = 100_000;
+    f.mtimes
+        .insert(format!("{}/org.example.Old.log", LF), 100_000 - 3 * 3600);
+    f.mtimes.insert(format!("{}/org.example.New.log", LF), 100_000 - 120);
+    let v = failed_starts(&f);
+    assert_eq!(
+        v.iter().map(|s| s.app_id.as_str()).collect::<Vec<_>>(),
+        ["org.example.New", "org.example.Old"]
+    );
+    let out = format_failed_starts(&v);
+    assert!(out.starts_with("\nRecent failed starts"), "{}", out);
+    assert!(
+        out.contains("  org.example.New, 2 min ago: try apps.app.fhs = true (docs/apps.md)\n"),
+        "{}",
+        out
+    );
+    assert!(
+        out.contains(
+            "  org.example.Old, 3 h ago: the app exited with status 127 0.2 s after the start; no likely cause known\n"
+        ),
+        "{}",
+        out
+    );
+    assert!(
+        out.contains(&format!("      log: {}/org.example.New.log\n", LF)),
+        "{}",
+        out
+    );
+    // the launcher's messages are in the log, not here
+    assert!(!out.contains("debug"), "{}", out);
+}
+
+#[test]
+fn no_failed_starts_prints_nothing() {
+    let f = Fake::default().env("XDG_RUNTIME_DIR", "/run/user/1000");
+    assert!(failed_starts(&f).is_empty());
+    assert_eq!(format_failed_starts(&[]), "");
+    // no runtime directory: nothing to read, no error
+    assert!(failed_starts(&Fake::default()).is_empty());
+}
+
+#[test]
+fn a_log_that_is_not_one_is_skipped() {
+    let f = Fake::default()
+        .env("XDG_RUNTIME_DIR", "/run/user/1000")
+        .file(&format!("{}/org.example.App.log", LF), "garbage\n");
+    assert!(failed_starts(&f).is_empty());
 }

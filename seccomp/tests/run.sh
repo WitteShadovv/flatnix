@@ -347,9 +347,24 @@ else fails=$((fails + 1)); echo "FAIL unshare -U under userns.bpf"; fi
 if "${BWRAP[@]}" --seccomp 3 unshare -Ur chroot / true 3<"$filters/nsnomount.bpf"; then
   passes=$((passes + 1)); echo "  unshare -Ur chroot / under nsnomount.bpf: works"
 else fails=$((fails + 1)); echo "FAIL unshare -Ur chroot / under nsnomount.bpf"; fi
-if "${BWRAP[@]}" --seccomp 3 unshare -Urm mount -t tmpfs none /tmp 3<"$filters/devel-nsnomount.bpf" 2>/dev/null; then
-  fails=$((fails + 1)); echo "FAIL unshare -Urm mount -t tmpfs succeeded under devel-nsnomount.bpf"
-else passes=$((passes + 1)); echo "  unshare -Urm mount -t tmpfs under devel-nsnomount.bpf: refused"; fi
+# devel-nsnomount: the user+mount namespace itself is allowed (the control;
+# --propagation unchanged, else unshare's own mount(MS_PRIVATE) on / is
+# refused first), so the refusal after it is the mount's, with the
+# filter's EPERM (mount(8) exits 32), and not a namespace that could not
+# be made
+nsm=(unshare -Urm --propagation unchanged)
+if "${BWRAP[@]}" --seccomp 3 "${nsm[@]}" true 3<"$filters/devel-nsnomount.bpf"; then
+  passes=$((passes + 1)); echo "  unshare -Urm true under devel-nsnomount.bpf: works"
+else fails=$((fails + 1)); echo "FAIL unshare -Urm true under devel-nsnomount.bpf (the control of the mount refusal)"; fi
+"${BWRAP[@]}" --seccomp 3 "${nsm[@]}" mount -t tmpfs none /tmp 3<"$filters/devel-nsnomount.bpf" 2>/dev/null
+rc=$?
+if [[ $rc == 32 ]]; then
+  passes=$((passes + 1)); echo "  unshare -Urm mount -t tmpfs under devel-nsnomount.bpf: refused (mount exit 32)"
+else fails=$((fails + 1)); echo "FAIL unshare -Urm mount -t tmpfs under devel-nsnomount.bpf: exit $rc (want 32, a refused mount)"; fi
+mnt_got=$("${BWRAP[@]}" --seccomp 3 "${PY[@]}" ns_mount 3<"$filters/devel-nsnomount.bpf" 2>&1)
+if [[ $mnt_got == "ns_mount EPERM" ]]; then
+  passes=$((passes + 1)); echo "  mount(2) in a new user+mount namespace under devel-nsnomount.bpf: EPERM"
+else fails=$((fails + 1)); echo "FAIL mount(2) in a new user+mount namespace under devel-nsnomount.bpf: $mnt_got (want ns_mount EPERM)"; fi
 if "${BWRAP[@]}" --seccomp 3 unshare -Urm mount -t tmpfs none /tmp 3<"$filters/userns.bpf"; then
   passes=$((passes + 1)); echo "  unshare -Urm mount -t tmpfs under userns.bpf: works"
 else fails=$((fails + 1)); echo "FAIL unshare -Urm mount -t tmpfs under userns.bpf"; fi

@@ -263,14 +263,52 @@ pub fn escape_bus_names() -> &'static [String] {
 /// the app would reach the shell (mirrors `appid.escape_bus_name` in
 /// lib/mkprofile).
 pub fn escape_bus_name(app_id: &str) -> Option<&'static str> {
-    let in_tree = |name: &str, top: &str| {
-        name.strip_prefix(top)
-            .is_some_and(|r| r.is_empty() || r.starts_with('.'))
-    };
+    let subtree = format!("{}.*", app_id);
     escape_bus_names()
         .iter()
-        .find(|n| in_tree(n, app_id) || in_tree(app_id, n))
+        .find(|n| bus_name_covers(&subtree, n))
         .map(String::as_str)
+}
+
+/// [+] Whether the policy key `granted` (`NAME` or `NAME.*`) covers
+/// `name`, a name below it, or lies below `name`; an instance name of
+/// `name` (a KDBusService instance name `<name>-<pid>`,
+/// KDBusService::Multiple, Konsole's default, or `<name><32 hex digits>`,
+/// Terminator's per-display name) and the names below it count as below
+/// `name` (lib/mkprofile `context._bus_name_covers`).
+pub fn bus_name_covers(granted: &str, name: &str) -> bool {
+    let wild = granted.strip_suffix(".*");
+    let pre = wild.unwrap_or(granted);
+    let below = |n: &str, top: &str| n.strip_prefix(top).is_some_and(|r| r.starts_with('.'));
+    if wild.is_some() && (name == pre || below(name, pre)) {
+        return true;
+    }
+    if let Some(r) = pre.strip_prefix(name) {
+        let first = r.split('.').next().unwrap_or("");
+        let pid = first
+            .strip_prefix('-')
+            .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+        let md5 = first.len() == 32 && first.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if pid || md5 {
+            return true;
+        }
+    }
+    pre == name || below(pre, name)
+}
+
+/// [+] Session-bus names that no layer may own (lib/mkprofile
+/// `context.REFUSED_OWN_NAMES`): the portals', their backends' and the
+/// accessibility bus launcher's. The owner would answer in the service's
+/// place: the launcher asks `org.freedesktop.portal.Documents` for the
+/// mount it binds into the sandbox and `org.a11y.Bus` for the bus it
+/// proxies, and xdg-desktop-portal calls its backends for the files the
+/// user picks.
+pub const REFUSED_OWN_NAMES: &[&str] = &["org.freedesktop.portal", "org.freedesktop.impl.portal", "org.a11y.Bus"];
+
+/// [+] The `REFUSED_OWN_NAMES` entry that owning `granted` (a name or a
+/// `NAME.*` wildcard) would cover, if any.
+pub fn refused_own_name(granted: &str) -> Option<&'static str> {
+    REFUSED_OWN_NAMES.iter().copied().find(|n| bus_name_covers(granted, n))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -578,8 +616,9 @@ pub struct Options {
     /// docs/configuration.md, "Resource limits"). Absent = no limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<Limits>,
-    /// [+] Per-app network control (`apps.<name>.network`,
-    /// docs/configuration.md, "Network control"; run/netns.rs): a private
+    /// [+] Per-app network control (`apps.<name>.network`, for a cli
+    /// profile `cli.<name>.networkMode`; docs/configuration.md, "Network
+    /// control"; run/netns.rs): a private
     /// network namespace connected through `tools.pasta` instead of the
     /// host's, when the app has the network. `no-loopback` (no host
     /// loopback, no host abstract sockets) or `no-lan` (also no private,
@@ -587,6 +626,14 @@ pub struct Options {
     /// namespace, as in Flatpak.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<String>,
+    /// [+] Sound access (`apps.<name>.audio`, docs/configuration.md "Audio:
+    /// playback only"; run/sockets.rs): `playback-only` binds the socket of
+    /// flatnix's playback-only PulseAudio server in place of the session's
+    /// for `sockets=pulseaudio`, never `/dev/snd`, and masks `/dev/snd`
+    /// under `devices=all`. Absent = the profile's sound access, as in
+    /// Flatpak.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<String>,
     /// [+] Desktop notifications for D-Bus names the session bus proxy
     /// refused (`notifyBlocked`, docs/roadmap-v2.md 6.3, run/notify.rs).
     /// Absent = false.
@@ -665,6 +712,10 @@ impl Limits {
 /// [+] `options.network` values (run/netns.rs); absent means the host's
 /// network namespace.
 pub const NETWORK_MODES: [&str; 2] = ["no-loopback", "no-lan"];
+
+/// [+] The `options.audio` value (run/sockets.rs); absent means the
+/// profile's sound access.
+pub const AUDIO_PLAYBACK_ONLY: &str = "playback-only";
 
 /// `options.ioUring` values (the first is the default).
 pub const IO_URING_MODES: [&str; 2] = ["allow", "deny"];
@@ -985,11 +1036,16 @@ impl Profile {
             if !NETWORK_MODES.contains(&n.as_str()) {
                 return Err(format!("invalid options.network {:?} (no-loopback or no-lan)", n));
             }
-            if self.cli.is_some() {
-                return Err("options.network is for apps, not cli profiles".into());
-            }
             if t.pasta.is_none() {
                 return Err("options.network needs tools.pasta".into());
+            }
+        }
+        if let Some(a) = &o.audio {
+            if a != AUDIO_PLAYBACK_ONLY {
+                return Err(format!("invalid options.audio {:?} (playback-only)", a));
+            }
+            if self.cli.is_some() {
+                return Err("options.audio is for apps, not cli profiles".into());
             }
         }
         if let Some(why) = context::x11_policy_conflict(&self.permissions.context.sockets, &o.x11) {
@@ -1001,6 +1057,17 @@ impl Profile {
         for n in &o.extra_env_passthrough {
             if !is_valid_env_name(n) {
                 return Err(format!("invalid options.extraEnvPassthrough entry {:?}", n));
+            }
+        }
+        for (name, pol) in &self.permissions.session_bus {
+            if pol == "own" {
+                if let Some(n) = refused_own_name(name) {
+                    return Err(format!(
+                        "permissions.sessionBus: the app may not own {} (it covers {}, which only the \
+                         host's portals and accessibility bus may own)",
+                        name, n
+                    ));
+                }
             }
         }
         for f in &self.permissions.context.filesystems {
@@ -1226,6 +1293,24 @@ mod tests {
         assert!(!Profile::from_json(&v.to_string()).unwrap().options.runtime_overrides);
         v["options"]["runtimeOverrides"] = serde_json::json!(true);
         assert!(Profile::from_json(&v.to_string()).unwrap().options.runtime_overrides);
+    }
+
+    #[test]
+    fn audio_mode_round_trip() {
+        // absent (the default): the profile's sound access, not written back
+        let p = Profile::from_json(EX1).unwrap();
+        assert_eq!(p.options.audio, None);
+        let back = serde_json::to_string(&p).unwrap();
+        assert!(!back.contains("\"audio\""), "{}", back);
+        let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
+        v["options"]["audio"] = serde_json::json!(AUDIO_PLAYBACK_ONLY);
+        let p = Profile::from_json(&v.to_string()).unwrap();
+        assert_eq!(p.options.audio.as_deref(), Some("playback-only"));
+        assert_eq!(Profile::from_json(&serde_json::to_string(&p).unwrap()).unwrap(), p);
+        for bad in ["full", "record", "", "none"] {
+            v["options"]["audio"] = serde_json::json!(bad);
+            assert!(Profile::from_json(&v.to_string()).is_err(), "{:?}", bad);
+        }
     }
 
     #[test]

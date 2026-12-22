@@ -66,8 +66,9 @@ the fields of each entry.
   - Flathub's permissions were written for the Flathub build, not for the
     nixpkgs build that flatnix sandboxes with them.
   - Flatpak binds an app ID to the remote that signed the app. flatnix
-    cannot, so it adopts an ID from metainfo and desktop IDs only when the
-    package's own program names or homepage corroborate it (4.4, 4.11).
+    cannot, so it adopts an ID from metainfo, desktop IDs or the alias
+    table only when a second signal of the package corroborates it, and
+    applies the broad grants only for a confirmed ID (4.4, 4.11).
   - Only Flathub's stable branch is covered, not flathub-beta.
 - **Default.** The vendored snapshot of the flatnix revision you use
   (`security.flatnix.database`).
@@ -134,8 +135,11 @@ the fields of each entry.
   sandbox is no stronger than those grants. Without
   `broadGrantsCheck`, an update that adds such a grant to an app you
   already use passes without stopping anything (4.8).
-- **Default.** Applied. The report lists each such app under
-  `broadGrants`. It marks `host` and `host-root`, in any mode, with
+- **Default.** Applied when the app ID is confirmed: the user set it,
+  or three signals of the package name the app (4.11). An app whose ID is
+  not confirmed keeps its other Flathub grants without these, and its
+  `--device=all` becomes `--device=dri`. The report lists each app that
+  keeps one under `broadGrants`. It marks `host` and `host-root`, in any mode, with
   `CHECK: not meaningfully sandboxed` (6.2). It marks a writable `home`,
   `xdg-config`, `xdg-data`, `~/.config`, `~/.local` or `~/.local/share`
   with `NOTE: write access to your home ... can run code outside the
@@ -196,12 +200,32 @@ the fields of each entry.
 
 ## 4.3 Host-escape grants are not taken from Flathub
 
-- **What.** flatnix drops grants in the database that amount to running
-  code on the host:
+- **What.** flatnix drops a finite list of grants in the database that
+  run code on the host; other grants that do so stay applied (see Risk):
   - talking to `org.freedesktop.Flatpak` (`flatpak-spawn --host`) or
     `org.freedesktop.systemd1`;
   - desktop-shell and compositor services;
-  - the unfiltered `session-bus` and `system-bus` sockets;
+  - file managers whose D-Bus API runs programs or copies and moves any
+    file the user can write: Nautilus (`org.gnome.Nautilus`, its
+    `FileOperations2`), Nemo (`org.Nemo`), Thunar (`org.xfce.Thunar`,
+    `org.xfce.FileManager` with `Execute` and `Launch`);
+  - terminals whose D-Bus API runs commands: GNOME Terminal, Konsole,
+    Yakuake, Ptyxis, GNOME Console, xfce4-terminal, Guake, Tilix,
+    Terminator (`net.tenshu.Terminator2`) and elementary Terminal
+    (`io.elementary.terminal`), and the apps that embed Konsole's
+    terminal part, whose sessions serve Konsole's `runCommand` on the
+    app's own connection: Dolphin (`org.kde.dolphin`, its terminal
+    panel) and Kate (`org.kde.kate`, its terminal plugin).
+    A name also covers its instance names: KDBusService's `<name>-<pid>`,
+    which is how Konsole, Dolphin and Kate register by default, and
+    Terminator's per-display `<name><32 hex digits>` (the MD5 digest of
+    the display name);
+  - the unfiltered `session-bus` and `system-bus` sockets, and filesystem
+    grants that reach the same sockets or the compositor's and the
+    accessibility bus's directly, in any mode: `xdg-run/bus`,
+    `xdg-run/wayland-*` and `xdg-run/at-spi`, also spelled
+    `/run/user/<uid>/...`. They bypass the D-Bus proxy and the Wayland
+    security context;
   - container and VM engine sockets;
   - compositor IPC sockets in any mode, read-only included, because
     `connect()` works on a read-only bind: Hyprland's
@@ -211,10 +235,34 @@ the fields of each entry.
   - write access to locations whose contents host programs run or load:
     autostart, systemd and D-Bus service directories, `~/.local/bin`,
     shell start-up files, browser native-messaging manifests, Steam's tree,
-    or a directory between one of them and its base directory, such as
-    `xdg-config/systemd`. A grant of a whole base directory (`home`,
-    `xdg-config`, `xdg-data`, `~/.local`) is kept and reported as a broad
-    grant instead (4.2).
+    the configuration of programs flatnix leaves unsandboxed that they run
+    as code (editors and IDEs such as `~/.config/nvim`, `~/.vim`,
+    `~/.emacs.d`, `~/.config/Code`, `~/.config/VSCodium`, `~/.config/zed`,
+    `~/.config/helix`, `~/.config/sublime-text` and `~/.config/JetBrains`,
+    terminals, multiplexers, file managers' custom actions, window
+    managers and hotkey daemons), Python's user site-packages
+    (`~/.local/lib`) and `~/.cargo`, or a directory between one of them
+    and its base directory, such as `xdg-config/systemd`. A grant of a
+    whole base directory (`home`, `xdg-config`, `xdg-data`, `~/.local`) is
+    kept and reported as a broad grant instead (4.2). The list, with the
+    reason for each group, is `lib/data/host-exec-locations.json`;
+  - write access to other apps' data directories: all of them
+    (`~/.var/app` or `~/.var`), one whole (`~/.var/app/<id>`), or a path in
+    one that is one of the locations above in that app's home
+    (`config/` is its `xdg-config`, `data/` its `xdg-data`), for example
+    Steam's client in `~/.var/app/com.valvesoftware.Steam/data/Steam` or
+    a Flatpak Firefox profile in `~/.var/app/org.mozilla.firefox/.mozilla`.
+    That app runs what is there with its own grants, and flatnix's Steam
+    runs its client from Steam's data directory. A path below such a
+    location that holds data, such as Steam's `steamapps` library, stays.
+    Steam's client counts whole or by one of its own directories
+    (`ubuntu12_32`, `ubuntu12_64`, `package`, `bin`, `steam.sh` and
+    similar), wherever Steam's tree is;
+  - write access to the private homes of flatnix's command-line sandboxes
+    (`~/.var/cli`, one whole `~/.var/cli/<name>`, or a path in one that is
+    one of the locations above in that home, such as
+    `~/.var/cli/<name>/.bashrc`): the tool runs what is there with its own
+    grants.
 
   A dropped bus-name wildcard that covers the tray names leaves them in
   place, at most at the wildcard's policy: `org.kde.*=own` becomes
@@ -227,17 +275,46 @@ the fields of each entry.
   dot, so `org.kde.StatusNotifierItem-*` cannot be granted and the names
   are listed one by one.
 
+  `org.freedesktop.IBus` is not on the list: ibus-daemon owns it on the
+  session bus only so that others can follow its lifetime, and serves
+  its API, `RegisterComponent` included, on its own bus
+  (`bus/server.c`).
+
   This is a denylist of known mechanisms, so it cannot be complete. Grants
   of the other names those desktop processes own on the same connection
-  are narrowed at launch instead (4.9).
+  are narrowed at launch instead (4.9). Known writable grants it keeps
+  without a flag, although a host program runs what is written there:
+  - `xdg-config/cosmic`, which about 20 apps built on libcosmic grant
+    because they keep their own settings in it. The COSMIC desktop runs
+    custom keyboard shortcuts stored there. Dropping it would break those
+    apps' settings;
+  - the configuration of a few host tools that run commands from it:
+    `~/.kube` (credential plugins), `~/.aws` (`credential_process`),
+    `xdg-config/espanso`, Wine prefixes in `~/.wine` and `xdg-data/umu`,
+    each granted by a handful of apps that manage it;
+  - code other apps run from their data directories below the locations
+    above, such as Lutris's and Bottles' runners, Heroic's tools, Steam's
+    `compatibilitytools.d` and mpv's scripts;
+  - Snap's per-app homes (`~/snap/<name>`), and any of these locations
+    spelled as an absolute path in the home directory
+    (`/home/<user>/.bashrc`). No app in the database uses either
+    spelling for a location the list covers.
 - **Why.** Each of these grants lets the app run code on the host, outside
-  any sandbox. A package can claim a Flathub identity by naming its
+  any sandbox, or in another app's sandbox with that app's grants. A package can claim a Flathub identity by naming its
   program after the entry's command (4.4), so whatever the database grants
   that identity would run on the host.
 - **Risk.** Security: grants of other locations that a particular host
-  program loads code from stay applied (4.2, 6.3). Breakage: apps lose
+  program loads code from stay applied (4.2, 6.3), and so do `host` and
+  `host-root`, which reach the raw session and system buses (6.2). Breakage: apps lose
   features the Flathub build has, for example browser integration of
-  password managers and GNOME extension managers. An app that granted its
+  password managers and GNOME extension managers. Backup, cleanup and
+  Flatpak management tools lose `~/.var/app`, so they cannot back up or
+  restore Flatpak apps' data; Steam tools such as Protontricks and
+  ProtonUp-Qt cannot install compatibility tools into Steam's data
+  directory; theming tools cannot write to Flatpak browsers' profiles; a desktop
+  settings backup tool cannot restore `~/.cinnamon` or `~/.xfce4`.
+  A dropped grant is dropped whole: read access to the same path goes
+  too. An app that granted its
   tray with `org.kde.*` keeps it only when the tray item comes from the
   app's first process and is among its first four. A tray item that
   another process registers, such as a helper the app starts, gets a
@@ -256,11 +333,33 @@ the fields of each entry.
   This comes on top of the older Flatpak, container-socket and autostart,
   systemd and shell cases. Compositor IPC sockets: 2 apps grant Hyprland's
   (`xdg-run/hypr`, one read-only), none sway's, niri's or i3's. The loss
-  matters only on Hyprland.
+  matters only on Hyprland. The file-manager and terminal names, added
+  later, remove a grant of 3 apps: 2 audio players' `org.xfce.FileManager`
+  and a video player's `org.gnome.Nautilus` (they lose "show in folder"
+  through Thunar's or Nautilus's own interface; the standard
+  `org.freedesktop.FileManager1`, which all three also have, stays, 4.9).
+  No Flathub app grants a terminal's name directly; KDE apps'
+  `org.kde.*` wildcards covered them already. Terminator, elementary
+  Terminal, Dolphin and Kate, added after the #211 and #212 reviews,
+  remove no grant: no Flathub app grants one of their names, and the
+  wildcards that cover them (`org.kde.*`) were already dropped. Kate
+  and Dolphin are Flathub apps and keep their own `<appId>.*`, as
+  Nautilus does. The raw-socket filesystems
+  remove a grant of 1 app (a D-Bus debugger's `xdg-run/at-spi`); none
+  grants `xdg-run/bus` or a Wayland socket.
+  The editor, terminal and toolchain locations and the rule for other
+  apps' data directories, also added later, drop a grant of about 50 more
+  apps, most of them for `~/.var/app` (about 20)
+  or Steam's data directory (about 20).
   [architecture.md §5.3](../architecture.md#53-permission-merge-mkprofile)
   has both lists, with examples of affected apps. The report of your
   configuration lists the apps it affects.
-- **How to decide.** Re-grant one only for a package you trust.
+- **How to decide.** Re-grant one only for a package you trust. For a
+  tool that manages another app's data, prefer the narrowest path it
+  needs, for example
+  `--filesystem=~/.var/app/com.valvesoftware.Steam/data/Steam/compatibilitytools.d:create`
+  rather than Steam's whole data directory, or `~/.var/app:ro` for a
+  backup tool that only reads.
 - **Recommended.** The default. For a tray icon that the kept names do not
   cover, grant only the tray item's name, for example
   `apps.<name>.permissions = [ "--own-name=org.kde.StatusNotifierItem-2-1" ]`
@@ -272,6 +371,11 @@ the fields of each entry.
   Unit tests in `lib/tests/test_mkprofile.py` (`test_escape_grants`,
   `test_escape_grants_parent_directories`,
   `test_escape_grants_compositor_ipc`, `test_compositor_ipc_regrant`,
+  `test_escape_grants_other_apps_data`,
+  `test_escape_grants_code_run_by_unsandboxed_programs`,
+  `test_host_exec_locations_table`,
+  `test_escape_grants_file_managers_and_terminals`,
+  `test_escape_grants_raw_sockets`,
   `test_escape_grants_whole_database`,
   `test_escape_grants_keep_tray_names`,
   `test_flathub_escape_grants_cover_desktop_shells`). Check:
@@ -283,8 +387,9 @@ the fields of each entry.
 ## 4.4 App IDs that only the package chose
 
 - **What.** A package names its own desktop and metainfo IDs. flatnix
-  adopts a Flathub entry only when the package's program names or homepage
-  corroborate it (4.11), and never takes a Flathub app's ID as a package's own ID. It never
+  adopts a Flathub entry only when a second signal of the package
+  corroborates it (4.11), and never takes a Flathub app's ID as a
+  package's own ID. It never
   takes an own ID in the `org.freedesktop`, `org.a11y`, `org.mpris`,
   `org.gtk` or `org.flatnix` namespaces, or one above a Flathub ID. Nor
   does it take one whose subtree covers a desktop shell's or compositor's
@@ -480,13 +585,17 @@ the fields of each entry.
   well as restrict.
 - **Why.** It lets you change an app's permissions without a rebuild, as
   `flatpak override` does. It is off by default because of the risk below.
-- **Risk.** The user directory is hidden from every sandbox. But an app
-  with read-write `home` or `xdg-data` can replace a parent directory and
-  plant a file there that grants itself more at its next launch. This is
-  no larger than the broad grant itself: with it the app can already write
-  locations the host runs code from (4.2), such as shell start-up files
-  under `home`, or `dbus-1/services`, `systemd/user` and `applications`
-  under `xdg-data`.
+- **Risk.** The user directory is hidden from every sandbox, also below
+  `/run/host/root` and below binds of a parent (`extraBinds`, cli
+  `binds`), and the parent directories that a sandbox can write
+  are bound over themselves, so the app cannot rename one and plant a
+  fresh directory ([roadmap-v2.md §5](../roadmap-v2.md)). The mask does
+  not hold if a component of the path is a symbolic link inside a
+  directory the app can write: the app can replace the link. And an app
+  with read-write `home` or `xdg-data` can still write locations the host
+  runs code from (4.2), such as shell start-up files under `home`, or
+  `dbus-1/services`, `systemd/user` and `applications` under `xdg-data`.
+  From there it can reach the override directory outside any sandbox.
   But grants from these files are made at launch, after the build, so they
   bypass the host-escape filter (4.3), the report and `warnBroadGrants`: a
   file can make grants that flatnix never takes from Flathub, such as
@@ -524,10 +633,23 @@ the fields of each entry.
   `flatnix info <appId> --show-permissions`.
 - **Evidence.** [roadmap-v2.md §5](../roadmap-v2.md) ("Limit of the mask").
   Check: `vm-strict` ("runtime overrides: user files apply, bad ones abort",
-  "runtime overrides: a home app cannot see or write the directory");
+  "runtime overrides: a home app cannot see or write the directory", which
+  also tries to rename each parent and to write through a writable
+  `/run/host/root`);
   `report-runtime-overrides` (the NOTE and the `CHECK` with it on, neither
   with it off). Unit tests in `lib/tests/test_mkprofile.py`
-  (`RuntimeOverridePlanters`).
+  (`RuntimeOverridePlanters`), `launcher/src/run/exports.rs`
+  (`hidden_dirs_pin_their_writable_parents`,
+  `hidden_dirs_stay_hidden_below_host_root`),
+  `launcher/src/run/refusal_tests.rs`
+  (`override_dir_parents_pinned_below_parent_binds`,
+  `missing_hidden_dirs_are_created_when_the_sandbox_could_create_them`),
+  `launcher/tests/run_refusals_cli.rs`
+  (`extra_bind_of_a_parent_masks_the_override_dir`,
+  `cli_bind_of_a_parent_masks_the_override_dir`,
+  `cli_project_root_never_shows_a_hidden_dir`), `launcher/src/run/cli.rs`
+  (`c1_refusals`) and
+  `launcher/src/overrides.rs` (`refuses_a_directory_others_can_write`).
 
 ## 4.8 Permission changes on update: shown, not prompted
 
@@ -603,7 +725,12 @@ the fields of each entry.
   `org.gnome.Mutter.IdleMonitor`, `org.freedesktop.ScreenSaver` and
   `com.canonical.Unity` on Plasma, `org.freedesktop.Notifications` on
   Plasma and Cinnamon, `org.cinnamon.ScreenSaver` and
-  `org.kde.kglobalaccel`. It applies whoever wrote the grant. The app's
+  `org.kde.kglobalaccel`. It also covers the file managers Nautilus,
+  Nemo, Thunar and Dolphin, which serve `org.freedesktop.FileManager1` on
+  the connection of their own name (4.3): a grant of `FileManager1` reaches
+  only `/org/freedesktop/FileManager1` (`ShowItems`, `ShowFolders`,
+  `ShowItemProperties` and the standard interfaces), whichever program
+  owns it. It applies whoever wrote the grant. The app's
   implicit `--own=<appId>.*` cannot be narrowed, so an app ID that covers
   one of these names, or lies below one of the shells' own names, is
   refused at launch. This is stricter than Flatpak, which passes the
@@ -622,6 +749,32 @@ the fields of each entry.
   `own` of one of these names becomes `see`. An app whose ID covers one
   of these names (for example `org.kde.klipper`) does not start (exit
   status 126) until it gets another `apps.<name>.appId`.
+
+  Security, `FileManager1` on Nautilus: what stays reachable still makes
+  the host file manager parse files the app names. Nautilus opens a
+  regular file passed to `ShowFolders`, or the parent of a URI passed to
+  `ShowItems` when that parent is a regular file (`file:///…/a.zip/x`),
+  by showing its folder and, in browse mode, activating it
+  (`src/nautilus-freedesktop-dbus.c`; `nautilus-window-slot.c`,
+  `handle_regular_file_if_needed`). When the file is an archive whose
+  default handler is Nautilus itself (`nautilus_mime_file_extracts`, the
+  case on GNOME without an archive manager), activating it extracts it
+  into its folder. So an app that can write an archive somewhere on the
+  host gets it parsed by the host's archive libraries (gnome-autoar,
+  libarchive) outside any sandbox, with the extracted files written next
+  to it. An app can also name an archive that is already on the host,
+  outside its grants, and have it extracted into a directory the app
+  itself cannot write. Flatpak passes the same calls (it gives
+  `FileManager1` talk to the whole connection). flatnix does not narrow
+  further: xdg-dbus-proxy filters by method and object path, not by
+  argument, and both `ShowFolders` and `ShowItems` reach this path, so
+  the only narrower rule is no `FileManager1` at all, which would break
+  "show in folder" in about 95 apps (Who is affected). To avoid it,
+  remove the grant for an app
+  (`apps.<name>.permissions = [ "--no-talk-name=org.freedesktop.FileManager1" ]`),
+  The archive is then still read on the host by whichever app is the
+  archives' default handler: an archive manager such as File Roller,
+  once installed, opens it instead of Nautilus extracting it.
 - **Default.** On, for every app and whoever wrote the grant (Flathub,
   `apps.<name>.permissions`, override files), whichever process owns the
   name at run time.
@@ -629,7 +782,12 @@ the fields of each entry.
   that is narrowed, mostly `org.freedesktop.Notifications` (392) and
   `org.freedesktop.ScreenSaver` (115), then
   `org.gnome.Mutter.IdleMonitor` (30), `com.canonical.Unity` (17) and
-  `org.cinnamon.ScreenSaver` (8). None has a wildcard above one of these
+  `org.cinnamon.ScreenSaver` (8). Since `org.freedesktop.FileManager1`
+  joined the table, about 95 apps have a narrowed grant of it (about 60
+  of them had no narrowed grant before), most of them browsers and chat
+  clients with "show in folder"; one file manager
+  that owns `FileManager1` keeps only `see` of it and can no longer serve
+  it to other programs. None has a wildcard above one of these
   names, and no Flathub app ID is refused. One app's `org.Cinnamon` grant
   is removed by 4.3. Notifications, idle inhibition, idle time, global
   shortcuts and the other services keep working, because their clients
@@ -702,48 +860,140 @@ the fields of each entry.
 
 ## 4.11 A Flathub ID the package ships: what corroborates it
 
-- **What.** A package that ships a Flathub app's desktop or metainfo ID
-  gets that app's identity and Flathub permissions only when a second
-  signal agrees (architecture.md §5.2, *Corroboration*). Either one of its
-  program names is the app's command, a binary the desktop-ID index lists
-  for it, or the last component of the ID, or its `meta.homepage` is the
-  homepage Flathub lists for the app. Program names are compared without
-  case, a leading `.`, wrapper and launcher suffixes, and word separators
-  (`-`, `_`, `.`): `orca-slicer` is `OrcaSlicer`, `epic-games-launcher` is
-  `EpicGamesLauncher`. A homepage alone, without the app's ID in the
-  package, adopts nothing; it stays a candidate in the report.
-- **Why.** The ID is the package's own claim. A program name that
-  differs from the app's only in spelling, or a homepage that is the
-  app's, shows that the package is that app. Without these, apps such as
-  ProtonUp-Qt (`protonup-qt`, which ships `net.davidotek.pupgui2`) and
-  OrcaSlicer got a synthesised ID and the strict profile instead of their
-  Flathub permissions and `~/.var/app/<id>`.
-- **Risk.** Both signals come from the package: its files and its Nix
-  expression. A package can ship another app's desktop file and copy that
-  app's homepage, and then gets its identity and Flathub permissions, as
-  it already could by naming a program after the app's command.
-  Corroboration only stops accidental matches: a plugin, a launcher or a
-  fork that ships another app's desktop file under its own name and its
-  own homepage. The grants that let an app run code on the host are never
-  taken from Flathub (4.3), whatever the match.
-- **Default.** As described; no switch.
-- **Who is affected.** Packages that ship their Flathub ID while their
-  programs are named after the project rather than the ID. They now get
-  the Flathub entry, its permissions and its `~/.var/app/<id>`, where
-  before they got `org.flatnix.<pname>` and the strict profile. Data in
-  `~/.var/app/org.flatnix.<pname>` is not moved; copy it over if you
-  used the app before.
+- **What.** A package gets a Flathub app's identity and permissions from
+  strings it controls, so flatnix counts the signals that name the app
+  (architecture.md §5.2, *Corroboration* and *Confirmed IDs*), each once:
+  - `id`: one of its metainfo, launchable, provides or desktop IDs is the
+    app's, directly or through a curated `byDesktopId` alias;
+  - `program`: one of its program names (desktop `Exec` programs, `bin/*`,
+    `meta.mainProgram`) is the app's command, a binary the desktop-ID
+    index lists for it or the last component of its ID, or a curated
+    `byBinary` alias;
+  - `pname`: its Nix package name is a curated `byPname` alias of the app,
+    or one of those names;
+  - `homepage`: its `meta.homepage` is the homepage Flathub lists.
+
+  Names are compared without case, a leading `.`, wrapper and launcher
+  suffixes, and word separators: `orca-slicer` is `OrcaSlicer`. Two signals
+  adopt the match: the one that found it and one more. A desktop ID alone,
+  a curated alias alone, or a homepage alone adopts nothing; it stays a
+  candidate in the report. Three signals *confirm* it, as does an
+  `apps.<name>.appId` you set. An adopted but unconfirmed match keeps its
+  Flathub permissions except the broad ones: `home`, `host`, `host-os`,
+  `host-root`, `host-etc`, `xdg-config`, `xdg-data`, `~/.config`,
+  `~/.local` and `~/.local/share` in any mode, and `--device=all`, which
+  becomes `--device=dri`.
+- **Why.** The ID, the program names and the package name are the
+  package's own claim. Without a second signal, any package that ships
+  `com.visualstudio.code.desktop`, or that is named like a curated alias,
+  would get that app's identity. Without the third, a package that ships
+  a Flathub app's desktop file and names its program after the app's
+  command gets that app's write access to your home directory, and can
+  plant code in `~/.config/nvim`, `~/.bashrc` or an autostart entry.
+  In the database snapshot about 1000 Flathub apps grant `home` or `host`
+  writable, about 800 `--device=all`, and about 1700 (two in five) at
+  least one of the withheld grants. A program name
+  that differs only in spelling, a package name or a homepage that is the
+  app's, shows that the package probably is that app: without them, apps
+  such as ProtonUp-Qt and OrcaSlicer got a synthesised ID and the strict
+  profile.
+- **Which signals count as independent.** Each signal is a separate field
+  that someone sets on its own: the IDs and program names come with the
+  upstream sources, the package name and homepage are written in the Nix
+  expression. Any three of the four include one of the Nix expression's,
+  so a desktop file and a binary name in a tarball are not enough for the
+  broad grants. A `pname` alias and a program of the same name count
+  twice, because the packager chose one and upstream the other.
+- **Risk.** All four signals come from the package. A package written to
+  pose as an app sets all four: a matching desktop file, binary, `pname`
+  and `homepage` cost nothing to write, and it then gets the app's
+  identity and broad grants, as before. What changes is that the claim
+  has to be in the Nix expression, where a reviewer reads it, and that a
+  fork, plugin or launcher that ships another app's desktop file and
+  program name under its own package name and homepage no longer gets
+  that app's home or host access by accident. The curated alias table
+  says which package names belong to which app; it does not check that a
+  package with that name is that program. The grants that let an app run
+  code on the host are never taken from Flathub (4.3), whatever the match.
+  The other way round, a real app whose package differs from Flathub's in
+  two of the four fields (its programs and package name are named after
+  the project, its homepage another URL) loses its broad grants until you
+  confirm it, and may not open files outside the directories it keeps.
+- **What an unconfirmed match still keeps.** Only the grants listed
+  under What are withheld. A package that two signals tie to a Flathub
+  app still gets that app's other grants, sensitive ones included. In the
+  database snapshot (about 4200 entries), about 400 entries ask for at
+  least one of these:
+  - `--device=input`, raw keyboard, mouse and controller input (about 50);
+    with `--device=all` it is the device most likely to be missed
+  - the `ssh-auth` socket, which lets the app use your SSH keys through
+    the agent (about 90), and the `gpg-agent` socket (about 30)
+  - credential paths: `~/.ssh` (about 10, read-only: a writable grant is
+    dropped as a host escape, 4.3), `~/.gnupg` (likewise, about 15),
+    `~/.kube` and `~/.aws` (fewer than 5 each), and `xdg-run/keyring`
+    (about 30)
+  - `~/.var/app` or a directory in it: other apps' data (about 90; the
+    parts that are host escapes aside, 4.3)
+  - `/media`, `/run/media` (about 150 each) and `/mnt` (about 70):
+    removable and mounted drives
+  - `--device=kvm` and `--device=usb` (one or two apps each).
+  These are not gated by the app ID today; whether they should be is an
+  open decision. If an app you do not trust asks for one, revoke it in
+  `apps.<name>.permissions` (for example `"--nosocket=ssh-auth"`) or pin
+  the strict profile's ID with `apps.<name>.appId`.
+- **An entry keyed by app ID applies to the ID, not to a package.** An
+  `apps."<appId>"` entry (architecture.md 5.9) applies to every package
+  whose resolved ID is `<appId>`: one that two signals tie to that
+  Flathub app, confirmed or not, and one whose own, non-Flathub ID it is
+  (4.4). A package that poses as the app therefore also gets the
+  permissions and every other setting you gave the real app there, and its `permissions` merge after the
+  `nix-unconfirmed-id` layer, so a grant you gave there is not withheld.
+  Key per-app settings that add access by package name
+  (`apps.<pname>`), which only that package matches.
+- **Default.** Two signals adopt, three confirm; no global switch. The
+  report marks each unconfirmed app that lost a grant with
+  `CHECK: app ID <id> not confirmed (<method> match; signals: <list>; 3
+  needed): broad grants withheld: <grants>; if this package is <id>,
+  confirm it with apps.<name>.appId = "<id>";`. When `--device=all` was
+  withheld it adds `--device=all became --device=dri (the GPU only): game
+  controllers and other input devices may stop working until the app ID
+  is confirmed;`. For a `flatnix.lib` call it names the function's
+  argument, for example `the flatnix.lib.wrapPackage argument appId =
+  "<id>";`. The manifest has
+  `identitySignals`, `identityConfirmed` and `identityWithheld`.
+- **Who is affected.** Earlier releases adopted an alias hit without a
+  second signal and kept the broad grants of every match. An app that
+  only an alias names now gets the strict profile; one that two signals
+  name loses its broad grants. Of the 80 measured apps of the app
+  matrix (Flathub's 100 most installed), 4 lose a grant: 3 their `host`
+  grant (one read-only), 3 `--device=all`; none lost its match
+  ([confinement.md](../confinement.md)). Apps that need every device
+  node, such as emulators that read game controllers, need their ID
+  confirmed for that.
 - **How to decide.** Is the matched ID the app you installed? The report
-  shows the ID and `method` for every group. Pin another ID, or the
-  strict profile's synthesised one, with `apps.<name>.appId`.
-- **Recommended.** The default.
-- **Evidence.** `lib/mkprofile/flatnix_mkprofile/appid.py`
-  `Database.corroborated`; `lib/tests/test_mkprofile.py`
-  `test_corroboration_homepage_and_spelling` (another homepage, a
-  homepage without the ID, near-miss names) and `RealPackageIdentity`
-  (ProtonUp-Qt and OrcaSlicer with the real database). The app matrix
-  (docs/app-matrix.md) checks the app IDs of the 100 most installed
-  Flathub apps.
+  shows the ID, `method` and the signals for every group. If it is, and
+  you want it to have Flathub's broad grants, set the line its `CHECK`
+  gives, for example `apps.example-editor.appId = "org.example.Editor";`. If it is
+  not, pin another ID or the strict profile's synthesised one with
+  `apps.<name>.appId`. An `acknowledgedBroadGrants` entry does not
+  confirm an ID: it accepts a grant, not the package's claim to be the
+  app. You can also grant only what the app needs, for example
+  `apps.<name>.permissions = [ "--filesystem=xdg-documents" ];`, and leave
+  the ID unconfirmed.
+- **Recommended.** The default. Confirm the IDs of the apps you know need
+  their broad grants, after checking that the package is the app.
+- **Evidence.** `lib/mkprofile/flatnix_mkprofile/appid.py` (`SIGNALS`,
+  `CONFIRMING_SIGNALS`, `_resolve`), `wrap.py` `unconfirmed_id_layer`;
+  `lib/tests/test_mkprofile.py`: `IdentitySignals` (each step, alias hits
+  by package name, desktop ID and binary, overrides),
+  `UnconfirmedIdGrants` (every gated grant in any mode, conditional
+  devices, a grant the user gives again, the report line),
+  `PosingAsAFlathubApp` (a package that ships `dev.zed.Zed.desktop` and a
+  `zed` program gets the ID but not `home`; with `appId` or three signals
+  it keeps it), `test_corroboration_homepage_and_spelling` and
+  `RealPackageIdentity` (ProtonUp-Qt, OrcaSlicer and others with the real
+  database). The app matrix (docs/app-matrix.md) checks the app IDs of the
+  100 most installed Flathub apps.
 
 ## 4.12 Ephemeral runs keep portal documents and grants
 
@@ -878,9 +1128,17 @@ the fields of each entry.
   programs, or a library or plugin it loads, carries the client code of
   `org.freedesktop.portal.FileChooser` (GTK 3 and 4, Qt's
   `xdgdesktopportal` platform theme, Chromium, Electron), found by the same
-  search the X11 policy uses for Wayland support. An app that loads its
-  toolkit only through GObject introspection (a Python or JavaScript GTK
-  app) shows no such signal and keeps its grant. A grant that an
+  search the X11 policy uses for Wayland support. For this signal the
+  search also reads the GObject introspection typelibs (`*.typelib`) in
+  every store directory under `lib/` that an app's wrapper names, such as
+  the entries of `GI_TYPELIB_PATH`, except directories of the wrapper's
+  own package, and follows the library each typelib loads. A Python or
+  JavaScript GTK app, which loads GTK only through its typelib, shows the
+  signal too. It follows only absolute store paths, the form nixpkgs
+  writes into typelibs. Typelibs are read under bounds of their own (128
+  per directory, 16 MiB each, 8 libraries each), apart from the byte
+  budget of the rest of the search; real typelibs are far smaller. The
+  X11 policy's search does not read typelibs. A grant that an
   `apps.<name>.permissions` adds, or that an
   `apps.<name>.acknowledgedBroadGrants` lists, is never narrowed. A grant
   whose key an `apps.<name>.permissions` sets itself, whether it grants
@@ -895,7 +1153,16 @@ the fields of each entry.
   app carries the client code, but only GTK 3's native file chooser uses
   the portal, and GTK 3 apps are the most likely to break. Narrowing each app by hand
   (4.2) takes a decision per app; the rules make one decision for all of
-  them, which the user can undo per app.
+  them, which the user can undo per app. In the app matrix the rules
+  leave no measured app with `home` or the whole host once the typelibs are
+  followed ([confinement.md](../confinement.md)). The kept grants are
+  rare: of the roughly 4,200 apps in the Flathub database, about 20 have
+  `host-os` and about 10 the whole `xdg-config`, `xdg-data`,
+  `~/.config` or `~/.local/share`, and no measured app of the matrix has
+  any of them. `host-os` holds the host's programs and libraries, which no user
+  directory replaces; the others hold settings and data of other
+  programs, which the FileChooser portal does not hand over. A rule for
+  them would need apps to test it with, so they stay kept.
 - **Risk.** Narrowing only removes access: the narrowed profile reaches no
   path that the same configuration reaches without the option, a
   read-only grant stays read-only, a replacement that the entry already
@@ -903,10 +1170,20 @@ the fields of each entry.
   `apps.<name>.permissions` grants or revokes itself gets no replacements. Nothing the app controls can widen its sandbox through it. The
   signal is the app's own code, so an app can avoid narrowing by not
   carrying the portal's client code; it then keeps the grant it has
-  without the option. The cost is breakage. Apps that find files on their
+  without the option. A typelib in a directory the app's wrapper
+  names, outside the wrapper's own package, can likewise point the search
+  at any library in the store; it
+  can only make the app look as if it could use the portal, which
+  narrows it, and never widens anything. A GObject introspection app
+  calls the portal only through dialogs that use it: GTK 4's
+  `GtkFileDialog` and `GtkFileChooserNative` and GTK 3's
+  `GtkFileChooserNative` do, a plain `GtkFileChooserDialog` does not. The cost is breakage. Apps that find files on their
   own lose the files they could reach before: photo and music libraries
   that scan folders, editors and IDEs that open a folder by path,
-  recent-file lists and command-line arguments that name host paths. The
+  recent-file lists and command-line arguments that name host paths, and
+  apps that manage files in a fixed folder of the home directory (an
+  AppImage manager that moves AppImages into its own folder and writes
+  launchers to `~/.local/share/applications` loses both). The
   signal shows that the app can call the portal, not that every dialog of
   it does: a GTK 3 app that uses its own file dialog instead of the
   portal's shows only the files of its sandbox. The document portal can
@@ -917,6 +1194,9 @@ the fields of each entry.
   point either directory at any other path; from its next start, the
   replacement reaches that path. Narrowing then protects little, as under
   Flatpak, though the app gains nothing the original grant did not give.
+  A writable Flathub grant of `xdg-config/user-dirs.dirs` itself is
+  dropped as a host-escape grant
+  ([4.3](#43-host-escape-grants-are-not-taken-from-flathub)).
   The report still marks such a grant as narrowed; check the
   `not narrowed` lines for a writable `xdg-config` or `~/.config`. With
   `documentPortal = false` the files the user picks do not reach the app.
@@ -952,13 +1232,23 @@ the fields of each entry.
   revokes, a replacement never lowering a grant, only removal compared
   with the default mode under the same `apps.<name>.permissions`,
   global and per-app values, `broadGrantsCheck`, the report's lines) and
-  `FileChooserPortalDetection`. Checks: `lib-tests` `narrowing` (a real
+  `FileChooserPortalDetection` (also the typelib path: a wrapper that sets
+  `GI_TYPELIB_PATH`, a typelib that names GTK by its store path, invalid
+  typelibs and names ignored, the bounds, and the X11 policy's search
+  unchanged). Checks: `lib-tests` `narrowing` (a real
   build of GNOME Text Editor, whose Flathub `host` grant becomes
   `xdg-documents` and `xdg-download` with GTK 4 as the evidence; a grant
   the configuration adds stays; the default profile keeps `host`) and
   `eval-narrowing` (the default leaves every wrapper's spec unchanged; the
-  options reach it). No VM test opens a file through the portal under the
-  option yet.
+  options reach it). The app matrix's narrowed mode, run locally in its
+  VM for the two Python GTK apps of the matrix (PDF Arranger and Gear
+  Lever): both start and show the same window as without the option
+  (which shows that they start, not that every feature works),
+  and the matrix's check of the home directory finds none of its canary
+  files in their sandbox (without the option it finds three, through
+  `host`); the generated figures are in
+  [confinement.md](../confinement.md). CI does not run that mode, and no
+  VM test opens a file through the portal under the option yet.
 
 ## 4.15 The permissions viewer prints Nix, it changes nothing
 
@@ -1029,7 +1319,8 @@ the fields of each entry.
   `.github/actions/permissions-diff` builds the permissions manifest of a
   configuration at a pull request's base and head and writes the
   `flatnix-permissions-diff` result to the job summary; with
-  `fail-on-widen` it fails the job when an app is new or widened. A
+  `fail-on-widen` it fails the job when an app is new, widened, or lost
+  its sandbox while its package stays installed (updates.md 2.2). A
   `baseline` input compares with a reviewed manifest in the repository
   instead, read at the base commit. The optional
   `.github/actions/permissions-diff-comment` posts the report as a pull
@@ -1215,3 +1506,68 @@ the fields of each entry.
   with it on, the system default and lock of the app ID's own path in
   the sandbox and none for the `migrate-path`, the user's
   value copied once and not again, the app's writes kept out of dconf).
+
+## 4.18 Secret Service access: every unlocked password, as under Flatpak
+
+- **What.** About 230 of the roughly 4,200 Flathub entries (about 5 %)
+  grant `--talk-name=org.freedesktop.secrets`, the Secret Service API
+  that GNOME Keyring, KeePassXC and KWallet serve; 2 of them own it (the
+  password managers Enpass and KeePassXC). About 50 grant a KWallet name
+  (`org.kde.kwalletd`, `kwalletd5`, `kwalletd6`), about 10 of them without
+  the Secret Service. Of the 100 apps of the app matrix, 13 grant it,
+  among them the Chromium-family browsers, Visual Studio Code, Obsidian,
+  Signal and VLC. flatnix applies these grants as Flatpak does. The
+  report marks every app that keeps one, from any layer, with
+  `NOTE: Secret Service access (<name>=talk): can read every password
+  stored in your unlocked keyrings, not only its own`, and an app that
+  owns the name with `NOTE: provides the Secret Service`. The manifest
+  records them as `secretService`; `flatnix info --show-permissions`
+  adds the same as a comment after the permissions.
+- **Why.** The Secret Service has no idea of which client stored which
+  secret. A client that may talk to it can list the items of every
+  collection and read the secret of each one in an unlocked collection,
+  usually the login keyring, which unlocks when you log in. That covers
+  the passwords, tokens and keys every other program stored there:
+  browsers' cookie encryption keys, mail and chat accounts, Wi-Fi and VPN
+  secrets that some desktops keep there, Git credentials. KWallet asks
+  once per application before it opens a wallet, but the application
+  name it asks about is the one the client sends. Apps need the grant
+  to keep their own logins, which is why Flathub grants it, and taking
+  it away from an app that uses it logs it out at every start or makes it
+  store the password in plain text. It is a NOTE, not a CHECK: Flatpak
+  gives the same access, and the service runs no code for its caller (it
+  is not a host-escape name, 4.3).
+- **Risk.** A compromised or hostile app with the grant reads every
+  secret in your unlocked keyrings while it runs, and can change or delete
+  them. A locked collection asks you to unlock it (a prompt the app can
+  trigger). A sandbox does not limit this; only the service could, and
+  GNOME Keyring does not. KeePassXC can ask before it hands out each
+  entry when its Secret Service integration is set to confirm access.
+  The keyring's own sockets (`xdg-run/keyring`: the SSH agent and the
+  control socket) are a separate grant, kept read-only (6.9).
+- **Default.** The Flathub grant is kept; the report says so.
+- **Who is affected.** Everyone who has an app with the grant installed
+  and keeps passwords in a keyring: on GNOME and KDE, nearly everyone.
+- **How to decide.** Keep it for apps that log in to something and that
+  you trust with all your stored passwords (a browser, a mail client).
+  Revoke it from apps that do not need to store a password (a media
+  player, an editor without accounts): they then fall back to their own
+  storage or ask again. Apps built on libsecret can also use the Secret
+  portal instead, which gives each app a secret of its own, if the host
+  runs a portal backend that implements it (GNOME Keyring's does).
+- **Recommended.** Revoke it per app where it is not needed:
+  ```nix
+  security.flatnix.apps.vlc.permissions = [
+    "--no-talk-name=org.freedesktop.secrets"
+    "--no-talk-name=org.kde.kwalletd6"
+  ];
+  ```
+  Lock the keyring when you do not need it, and keep high-value secrets
+  in a password manager that confirms each access.
+- **Evidence.** The counts come from `db/flathub-permissions.json`
+  (`sessionBus` entries) and `tests/apps/apps.json`.
+  `lib/tests/test_mkprofile.py` `SecretService` (the names a grant
+  reaches, wildcards included; the Flathub grant kept, recorded, revoked
+  by `--no-talk-name` and added by the configuration; the report's NOTE
+  lines; the launcher's list equal to the report's);
+  `launcher/src/run/info.rs` `secret_service_grants_are_marked`.

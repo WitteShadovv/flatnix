@@ -170,11 +170,16 @@ pub fn query(path: &str, timeout: Duration) -> Result<Hello, String> {
 /// How long the launcher waits for the proxy's answer.
 pub const START_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// The launch error when the proxy of cli entry `name` failed.
+/// The launch error when the proxy of cli entry `name` failed. It names
+/// what to check, never `nixDaemonTrust = "inherit"`: for a user in
+/// `trusted-users` that setting is root-equivalent, and a launch error is
+/// no place to suggest it (docs/cli-sandbox.md 5.9 has it with its warning).
 pub fn refusal(name: &str, why: &str) -> String {
     format!(
-        "allowNixDaemon: {}; refusing to start (cli.{}.nixDaemonTrust = \"inherit\" connects to the \
-         daemon directly, with your own trust)",
+        "allowNixDaemon: {}; refusing to start cli.{} without its untrusted Nix daemon proxy: \
+         check that the host's nix-daemon is running (systemctl status nix-daemon.socket), that \
+         bubblewrap can create user and network namespaces here, and see FLATNIX_DEBUG=1 for the \
+         proxy's command line and errors (docs/cli-sandbox.md 5.9)",
         why, name
     )
 }
@@ -726,6 +731,17 @@ pub(crate) mod tests {
             t.join().unwrap();
             let _ = std::fs::remove_dir_all(&d);
         }
+    }
+
+    /// The refusal says what to check and never suggests the
+    /// root-equivalent `nixDaemonTrust = "inherit"`.
+    #[test]
+    fn the_refusal_suggests_no_root_equivalent_setting() {
+        let m = refusal("dev", "the proxy did not start within 20 s");
+        assert!(m.contains("the proxy did not start within 20 s"), "{}", m);
+        assert!(m.contains("refusing to start cli.dev"), "{}", m);
+        assert!(m.contains("nix-daemon") && m.contains("FLATNIX_DEBUG=1"), "{}", m);
+        assert!(!m.contains("inherit") && !m.contains("nixDaemonTrust"), "{}", m);
     }
 
     #[test]

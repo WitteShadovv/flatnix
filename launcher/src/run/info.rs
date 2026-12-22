@@ -95,6 +95,7 @@ pub fn info(path: &str, show: bool, file_access_target: Option<&str>) -> Result<
     if show {
         out.push_str(&render_permissions(&ctx));
         out.push_str(&render_options(&profile));
+        out.push_str(&render_secret_service(&ctx));
         out.push_str(&render_ignored(&ignored));
     }
     if let Some(t) = file_access_target {
@@ -105,9 +106,9 @@ pub fn info(path: &str, show: bool, file_access_target: Option<&str>) -> Result<
 }
 
 /// [+] The warning a launch prints when `profile`'s ID is also an installed
-/// Flatpak's (run/mod.rs same_id_flatpak_notice), on stderr.
+/// Flatpak's (run/messages.rs same_id_flatpak_notice), on stderr.
 fn warn_same_id_flatpak(profile: &Profile, h: &Host) {
-    if let Some(n) = same_id_flatpak_notice(profile, &flatpak_installations(&h.data_home)) {
+    if let Some(n) = messages::same_id_flatpak_notice(profile, &flatpak_installations(&h.data_home)) {
         crate::warn(&n);
     }
 }
@@ -162,6 +163,57 @@ pub fn render_options(profile: &Profile) -> String {
             s.push('\n');
         }
         s.push_str(&format!("# Resource limits: {}\n", parts.join(" ")));
+    }
+    s
+}
+
+/// The password stores of the session: the Secret Service API and KWallet
+/// (docs/security-tradeoffs.md 4.18). lib/mkprofile/flatnix_mkprofile/
+/// context.py SECRET_SERVICE_NAMES keeps the same list for the report (a
+/// unit test there compares them).
+const SECRET_SERVICE_NAMES: [&str; 4] = [
+    "org.freedesktop.secrets",
+    "org.kde.kwalletd",
+    "org.kde.kwalletd5",
+    "org.kde.kwalletd6",
+];
+
+/// [+] A keyfile comment after the permissions for each session bus grant
+/// that reaches a password store (talk or own of a SECRET_SERVICE_NAMES
+/// name, or of a wildcard that covers one): neither service tells one
+/// client's secrets from another's. Nothing when there is none.
+pub fn render_secret_service(ctx: &Context) -> String {
+    let mut s = String::new();
+    for (name, pol) in &ctx.session_bus {
+        if *pol < Policy::Talk {
+            continue;
+        }
+        let hit = match name.strip_suffix('*') {
+            Some(prefix) if prefix.ends_with('.') => SECRET_SERVICE_NAMES.iter().any(|n| n.starts_with(prefix)),
+            _ => SECRET_SERVICE_NAMES.contains(&name.as_str()),
+        };
+        if !hit {
+            continue;
+        }
+        if s.is_empty() {
+            s.push('\n');
+        }
+        if *pol == Policy::Own {
+            s.push_str(&format!(
+                "# Secret Service: {}=own: while the app runs, the passwords other apps store go to it \
+                 (as under Flatpak; docs/security-tradeoffs.md 4.18)\n",
+                name
+            ));
+        } else {
+            s.push_str(&format!(
+                "# Secret Service: {}={}: can read every password stored in your unlocked keyrings, \
+                 not only its own (as under Flatpak); --no-talk-name={} revokes it \
+                 (docs/security-tradeoffs.md 4.18)\n",
+                name,
+                pol.as_str(),
+                name
+            ));
+        }
     }
     s
 }
@@ -494,6 +546,46 @@ mod tests {
         let none = file_argument_hints(&args, &home, &home, &mode, &|p: &str| p.starts_with(&d));
         assert_eq!(none, vec![]);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn secret_service_grants_are_marked() {
+        let mut c = Context::new();
+        for a in [
+            "--talk-name=org.freedesktop.secrets",
+            "--talk-name=org.freedesktop.Notifications",
+            "--own-name=org.kde.kwalletd6",
+        ] {
+            c.apply_finish_arg(a).unwrap();
+        }
+        // see is not enough to call it
+        c.session_bus.insert("org.kde.kwalletd5".into(), Policy::See);
+        let s = render_secret_service(&c);
+        assert!(
+            s.contains(
+                "# Secret Service: org.freedesktop.secrets=talk: can read every password stored in your \
+                 unlocked keyrings, not only its own (as under Flatpak); \
+                 --no-talk-name=org.freedesktop.secrets revokes it"
+            ),
+            "{}",
+            s
+        );
+        assert!(
+            s.contains("# Secret Service: org.kde.kwalletd6=own: while the app runs"),
+            "{}",
+            s
+        );
+        assert!(!s.contains("kwalletd5") && !s.contains("Notifications"), "{}", s);
+        // every line a keyfile comment
+        assert!(s.lines().all(|l| l.is_empty() || l.starts_with('#')), "{}", s);
+        // a wildcard that covers one
+        let mut w = Context::new();
+        w.apply_finish_arg("--talk-name=org.freedesktop.*").unwrap();
+        assert!(render_secret_service(&w).contains("org.freedesktop.*=talk"));
+        let mut none = Context::new();
+        none.apply_finish_arg("--talk-name=org.freedesktop.secretsX").unwrap();
+        none.apply_finish_arg("--talk-name=org.gnome.*").unwrap();
+        assert_eq!(render_secret_service(&none), "");
     }
 
     #[test]

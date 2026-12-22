@@ -93,4 +93,9 @@ if [[ $bad -ne 0 ]]; then
   exit 1
 fi
 rm -rf "$raw"
+# the launcher these flatnix captures were taken with (launcher_stamp.py
+# --check: CI warns once launcher/src changes after them)
+if [[ ${#flatnix[@]} -gt 0 && "$out" == "$here/reference" ]]; then
+  python3 -I "$here/launcher_stamp.py" --write
+fi
 ls -l "$out" >&2

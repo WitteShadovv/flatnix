@@ -26,6 +26,7 @@ let
       (root + "/tests/probe/scrub.py")
       (root + "/tests/probe/test_scrub.py")
       (root + "/tests/probe/parity-allow.json")
+      (root + "/tests/probe/parity-allow-vm.json")
       (lib.fileset.fileFilter (f: f.hasExt "json") (root + "/tests/probe/reference"))
     ];
   };
@@ -341,6 +342,7 @@ in
               (root + "/lib/mkprofile/flatnix_mkprofile/context.py")
               (root + "/lib/mkprofile/flatnix_mkprofile/unichar.py")
               (root + "/lib/data/escape-bus-names.json")
+              (root + "/lib/data/host-exec-locations.json")
             ];
           }
         }/. .
@@ -511,10 +513,26 @@ in
     ) "eval-nixos: /etc/flatnix/host.json missing";
     evalCheck "eval-nixos" cfg.system.build.toplevel.drvPath;
 
-  # security.flatnix.desktopComponents reaches every wrapper's spec.
+  # security.flatnix.desktopComponents reaches every wrapper's spec; the
+  # default is "sandboxed" (detected components are sandboxed), and the
+  # old default "unsandboxed" still leaves them unwrapped.
   eval-desktop-components =
     let
       ro = mkSystem {
+        security.flatnix = {
+          enable = true;
+          desktopComponents = "sandboxed";
+        };
+      };
+      unsb = mkSystem {
+        security.flatnix = {
+          enable = true;
+          desktopComponents = "unsandboxed";
+        };
+      };
+      # the deprecated name of "sandboxed": it works, and the wrappers get
+      # the new name (its warning: eval-warnings)
+      old = mkSystem {
         security.flatnix = {
           enable = true;
           desktopComponents = "report-only";
@@ -566,19 +584,25 @@ in
       && (byName ul "flatnix-eval-other.desktop").flatnixSpec ? launcherOverrides
     ) "eval-desktop-components: userLaunchers is not applied by store path";
     assert lib.assertMsg (
-      enabled.config.security.flatnix.desktopComponents == "unsandboxed"
-      && (specOf enabled).desktopComponents == "unsandboxed"
-    ) "eval-desktop-components: default is not unsandboxed";
+      enabled.config.security.flatnix.desktopComponents == "sandboxed"
+      && (specOf enabled).desktopComponents == "sandboxed"
+    ) "eval-desktop-components: default is not sandboxed";
     assert lib.assertMsg (
-      (specOf ro).desktopComponents == "report-only"
-    ) "eval-desktop-components: report-only is not passed to the wrappers";
+      (specOf unsb).desktopComponents == "unsandboxed"
+    ) "eval-desktop-components: unsandboxed is not passed to the wrappers";
+    assert lib.assertMsg (
+      (specOf old).desktopComponents == "sandboxed"
+    ) "eval-desktop-components: report-only is not passed on as sandboxed";
+    assert lib.assertMsg (
+      (specOf ro).desktopComponents == "sandboxed"
+    ) "eval-desktop-components: sandboxed is not passed to the wrappers";
     assert lib.assertMsg (
       !(builtins.tryEval bad.config.security.flatnix.desktopComponents).success
     ) "eval-desktop-components: an invalid value is accepted";
     assert lib.assertMsg (
       enabled.config.system.build.flatnixReport.flatnix.sections == [ ]
     ) "eval-desktop-components: report sections without Home Manager";
-    evalCheck "eval-desktop-components" (specOf ro).desktopComponents;
+    evalCheck "eval-desktop-components" (specOf unsb).desktopComponents;
 
   # The eval-time check of apps.<name>.permissions (interfaces.md 5.3): the
   # options the build-time parser accepts, and no others.
@@ -1729,6 +1753,27 @@ in
       # the report's entries as the module hands them to its builder
       reportEntries = s: s.config.system.build.flatnixCliReport.flatnix.entries;
       grantsIn = s: n: (lib.findFirst (x: x.name == n) { grants = [ ]; } (reportEntries s)).grants;
+      # cli.<name>.networkMode (docs/cli-sandbox.md 5.7): the wrapper's
+      # spec carries it and pasta, the report names the mode; without
+      # network = true it is an assertion
+      netSys =
+        extra:
+        mkSystem {
+          security.flatnix = {
+            enable = true;
+            cli.agent = {
+              package = tool;
+              networkMode = "no-lan";
+            }
+            // extra;
+          };
+        };
+      netWrapper =
+        lib.findFirst (x: (x.flatnixCli.name or null) == "agent") null
+          (netSys { network = true; }).config.environment.systemPackages;
+      netAssertions =
+        lib.filter (a: !a.assertion && lib.hasInfix "networkMode" a.message)
+          (netSys { }).config.assertions;
       # nixStore = "all" alone (no daemon) is flagged in the report
       storeAllReport = lib.concatStringsSep ", " (
         grantsIn (mkSystem {
@@ -2014,6 +2059,15 @@ in
         && lib.elem "CHECK: nix-daemon with your own Nix trust" (grantsIn sys "devi")
       )
       "eval-cli: the report's nix-daemon labels: dev ${builtins.toJSON (grantsIn sys "dev")}, devi ${builtins.toJSON (grantsIn sys "devi")}";
+    assert lib.assertMsg (
+      netWrapper.flatnix.networkMode == "no-lan"
+      && lib.hasSuffix "/bin/pasta" netWrapper.flatnix.profileDefaults.tools.pasta
+      && lib.elem "network (no-lan)" (grantsIn (netSys { network = true; }) "agent")
+      && !(wrapper.flatnix.profileDefaults.tools ? pasta)
+    ) "eval-cli: cli.<name>.networkMode does not reach the wrapper, pasta or the report";
+    assert lib.assertMsg (
+      builtins.length netAssertions == 1
+    ) "eval-cli: networkMode without network = true is not an assertion";
     assert lib.assertMsg (lib.hasInfix "CHECK: whole /nix/store" storeAllReport)
       "eval-cli: nixStore = \"all\" without the daemon is not flagged in the report: ${storeAllReport}";
     assert lib.assertMsg (
@@ -2055,6 +2109,7 @@ in
         name = "offnet";
         permissions = [ "--filesystem=xdg-run/pipewire-0" ];
         network = true;
+        networkMode = null;
         allowSshAgent = false;
         allowUserNamespaces = false;
         options.landlock = "off";
@@ -3169,7 +3224,9 @@ in
     pkgs.runCommand "flatnix-spawn-report-test" { } ''
       cat ${r}/report.txt
       awk -f ${../lib/tests/report-entries.awk} ${r}/report.txt > entries.txt
-      head -n 1 entries.txt | grep -qx 'Spawn: off (Flatpak enabled, see warning)'
+      # the summary, the apps likely not to start, then the Spawn line
+      head -n 1 entries.txt | grep -q '^Summary: '
+      sed -n 3p entries.txt | grep -qx 'Spawn (apps starting sandboxed helper processes): off (Flatpak enabled, see warning)'
       [ "$(grep -c 'CHECK: Spawn access' entries.txt)" = 1 ]
       grep 'CHECK: Spawn access sandbox but Spawn is off (Flatpak enabled, see warning)' entries.txt | grep -q swayimg
       grep -q '"available": false' ${r}/report.json
@@ -3177,9 +3234,10 @@ in
 
       cat ${on}/report.txt
       awk -f ${../lib/tests/report-entries.awk} ${on}/report.txt > on.txt
-      head -n 1 on.txt | grep -qx 'Spawn: on (flatnix-flatpak-portal.service), default access sandbox (every app without apps.<name>.spawn)'
-      [ "$(grep -c 'CHECK: Spawn access all (apps.<name>.spawn)' on.txt)" = 1 ]
-      grep 'CHECK: Spawn access all (apps.<name>.spawn)' on.txt | grep -q swayimg
+      sed -n 3p on.txt | grep -qx 'Spawn (apps starting sandboxed helper processes): on (flatnix-flatpak-portal.service), default access sandbox (every app without apps.<name>.spawn)'
+      # relaunching through Spawn is the same under Flatpak: a NOTE
+      [ "$(grep -c 'NOTE: Spawn access all (apps.swayimg.spawn)' on.txt)" = 1 ]
+      grep 'NOTE: Spawn access all (apps.swayimg.spawn)' on.txt | grep -q swayimg
       [ "$(grep -c 'CHECK: Spawn with allowUserNamespaces' on.txt)" = 1 ]
       grep 'CHECK: Spawn with allowUserNamespaces' on.txt | grep -q swayimg
       (! grep -q 'but Spawn is' on.txt)
@@ -3188,9 +3246,12 @@ in
     '';
 
   # A stock system (documentation on, no extra packages) with flatnix
-  # enabled: the report keeps its layout (header, summary, sections) and
-  # the only header line it drops is the database age, which depends on
-  # the nixpkgs date.
+  # enabled: the report keeps its layout (summary, header, sections), the
+  # only header line it drops is the database age, which depends on the
+  # nixpkgs date, and it has no CHECK at all: NixOS's own `nixos-help`
+  # (a script that opens the manual through the URL opener) gets a NOTE,
+  # not the unknown app's CHECK (docs/troubleshooting.md, "What the report
+  # looks like").
   report-stock-system =
     let
       sys = nixpkgs.lib.nixosSystem {
@@ -3213,15 +3274,24 @@ in
     pkgs.runCommand "flatnix-report-stock-system-test" { } ''
       cat ${r}/report.txt
       awk -f ${../lib/tests/report-entries.awk} ${r}/report.txt > entries.txt
-      grep -Eqx 'Summary: sandboxed [0-9]+( \([0-9]+ need a look\))?, not sandboxed [0-9]+( \([0-9]+ need a look\))?, skipped [0-9]+ \(no GUI entry\)' entries.txt
-      # Header: everything before the summary line, minus the database
-      # line and its own age CHECK, has no CHECK or NOTE.
-      sed -n '1,/^Summary: /p' entries.txt \
+      head -n 1 entries.txt | grep -Eqx 'Summary: sandboxed [0-9]+, not sandboxed [0-9]+, skipped [0-9]+ \(no GUI entry\)'
+      sed -n 2p entries.txt | grep -qx 'Likely not to start: none'
+      # Header: everything before the legend, minus the database line and
+      # its own age CHECK, has no CHECK or NOTE.
+      sed -n '1,/^Legend:/p' entries.txt \
         | grep -v '^Flathub database' | grep -v '^ *(CHECK: older than' > header.txt
       if grep -E 'CHECK|NOTE' header.txt; then
         echo "a stock system's report header has CHECK or NOTE lines" >&2
         exit 1
       fi
+      # no CHECK in the packages and sections below the legend: a clean
+      # system needs no decision
+      if sed -n '/^=== /,$p' entries.txt | grep 'CHECK'; then
+        echo "a stock system's report has CHECK lines" >&2
+        exit 1
+      fi
+      # the app ID depends on the nixpkgs (nixos-help, nixos-manual_desktop)
+      grep -Eq 'org\.flatnix\.nixos-[a-z_-]+ .*NOTE: unknown app on the strict profile, but it only hands links and files to your other apps' entries.txt
       touch $out
     '';
 
@@ -3248,12 +3318,13 @@ in
       cat ${off}/report.txt
       awk -f ${../lib/tests/report-entries.awk} ${off}/report.txt > off.txt
       [ "$(grep -c 'DynamicLauncher' off.txt)" = 1 ]
-      grep 'CHECK: DynamicLauncher portal reachable (apps.<name>.dynamicLauncher)' off.txt \
+      grep 'CHECK: DynamicLauncher portal reachable (apps.swayimg.dynamicLauncher)' off.txt \
         | grep 'the flatpak shim is off: the launchers it installs do not start' | grep -q swayimg
       cat ${on}/report.txt
       awk -f ${../lib/tests/report-entries.awk} ${on}/report.txt > on.txt
       [ "$(grep -c 'DynamicLauncher' on.txt)" = 1 ]
-      grep 'CHECK: DynamicLauncher portal reachable (apps.<name>.dynamicLauncher)' on.txt \
+      # every Flatpak app reaches the portal: a NOTE while the shim is on
+      grep 'NOTE: DynamicLauncher portal reachable (apps.swayimg.dynamicLauncher)' on.txt \
         | grep -q swayimg
       (! grep -q 'flatpak shim is off' on.txt)
       python3 -I - ${off}/report.json ${on}/report.json <<'PY'
@@ -3309,14 +3380,14 @@ in
     pkgs.runCommand "flatnix-report-user-home-grants-test" { nativeBuildInputs = [ pkgs.python3 ]; } ''
       cat ${r}/report.txt
       awk -f ${../lib/tests/report-entries.awk} ${r}/report.txt > entries.txt
-      [ "$(grep -c 'CHECK: writable home grant' entries.txt)" = 1 ]
-      grep 'CHECK: writable home grant added by security.flatnix.apps.swayimg.extraBinds (/home/alice/x); security.flatnix.apps.swayimg.permissions (~/.local/share/example:create /home/alice/.local/bin)' \
+      [ "$(grep -c 'NOTE: writable home grant' entries.txt)" = 1 ]
+      grep 'NOTE: writable home grant added by security.flatnix.apps.swayimg.extraBinds (/home/alice/x); security.flatnix.apps.swayimg.permissions (~/.local/share/example:create /home/alice/.local/bin)' \
         entries.txt | grep -q org.flatnix.swayimg
-      [ "$(grep -c 'CHECK: runtime-directory grant' entries.txt)" = 1 ]
-      grep 'CHECK: runtime-directory grant added by security.flatnix.apps.swayimg.permissions (xdg-run/example:ro)' \
+      [ "$(grep -c 'NOTE: runtime-directory grant' entries.txt)" = 1 ]
+      grep 'NOTE: runtime-directory grant added by security.flatnix.apps.swayimg.permissions (xdg-run/example:ro)' \
         entries.txt | grep -q org.flatnix.swayimg
-      [ "$(grep -c 'CHECK: compositor IPC socket: runs programs outside any sandbox' entries.txt)" = 1 ]
-      grep 'CHECK: compositor IPC socket: runs programs outside any sandbox; added by security.flatnix.apps.swayimg.permissions (xdg-run/hypr)' \
+      [ "$(grep -c 'NOTE: compositor IPC socket: runs programs outside any sandbox' entries.txt)" = 1 ]
+      grep 'NOTE: compositor IPC socket: runs programs outside any sandbox; added by security.flatnix.apps.swayimg.permissions (xdg-run/hypr)' \
         entries.txt | grep -q org.flatnix.swayimg
       [ "$(grep -c 'CHECK: not meaningfully sandboxed' entries.txt)" = 1 ]
       grep 'CHECK: not meaningfully sandboxed: host-root:ro reaches the raw session bus' \
@@ -3366,7 +3437,7 @@ in
       cat ${r}/report.txt
       [ "$(grep -c '^NOTE: runtimeOverrides is on:' ${r}/report.txt)" = 1 ]
       awk -f ${../lib/tests/report-entries.awk} ${r}/report.txt > entries.txt
-      grep -A1 '^CHECK: these apps can write $XDG_DATA_HOME/flatnix/overrides' entries.txt \
+      grep -A1 '^NOTE: these apps can write $XDG_DATA_HOME/flatnix/overrides' entries.txt \
         | grep 'org.flatnix.swayimg' | grep -q 'xdg-data$'
       grep -q '"runtimeOverrides": true' ${r}/report.json
       (! grep -q 'runtimeOverrides is on' ${off}/report.txt)
@@ -3430,6 +3501,86 @@ in
         [ "$(cat ${userFailure}/testBuildFailure.exit)" = 1 ]
         touch $out
       '';
+
+  # The host-side tools a profile runs (`tools.nixStore` for the host
+  # closure fallback, `tools.gpgconf` for the gpg-agent socket) are paths
+  # that exist where the configuration is used: /run/current-system/sw on
+  # NixOS (kept as before), store paths in standalone Home Manager, whose
+  # host has no /run/current-system (lib/wrapPackage.nix defaultTools).
+  eval-host-tools =
+    let
+      toolsOf =
+        pkgsList:
+        (lib.findFirst (x: lib.getName x == "gnome-calculator") null pkgsList)
+        .flatnixSpec.profileDefaults.tools;
+      hm = toolsOf hmPkgs;
+      hmGpg =
+        toolsOf
+          (hmStub.extendModules {
+            modules = [
+              {
+                options.programs.gpg = {
+                  enable = lib.mkOption { default = false; };
+                  package = lib.mkOption { default = pkgs.gnupg; };
+                };
+                config.programs.gpg.enable = true;
+              }
+            ];
+          }).config.home.packages;
+      nixos =
+        toolsOf
+          (mkSystem {
+            security.flatnix.enable = true;
+            environment.systemPackages = [ pkgs.gnome-calculator ];
+          }).config.environment.systemPackages;
+      inStore = v: lib.hasPrefix "${builtins.storeDir}/" v;
+    in
+    assert lib.assertMsg (
+      inStore hm.nixStore && lib.hasSuffix "/bin/nix-store" hm.nixStore
+    ) "eval-host-tools: standalone Home Manager nixStore: ${hm.nixStore}";
+    assert lib.assertMsg (
+      inStore hm.gpgconf && lib.hasSuffix "/bin/gpgconf" hm.gpgconf
+    ) "eval-host-tools: standalone Home Manager gpgconf: ${hm.gpgconf}";
+    assert lib.assertMsg (
+      hmGpg.gpgconf == "${pkgs.gnupg}/bin/gpgconf"
+    ) "eval-host-tools: programs.gpg.package is not used: ${hmGpg.gpgconf}";
+    assert lib.assertMsg (
+      nixos.nixStore == "/run/current-system/sw/bin/nix-store"
+      && nixos.gpgconf == "/run/current-system/sw/bin/gpgconf"
+    ) "eval-host-tools: NixOS tools changed: ${builtins.toJSON nixos}";
+    evalCheck "eval-host-tools" (hm.nixStore + " " + hm.gpgconf);
+
+  # Pure evaluation must not depend on the host or the clock: no module or
+  # library file reads the time, the environment or the evaluating system
+  # (a pure and an impure evaluation of a configuration give the same
+  # result).
+  eval-no-impure-builtins =
+    let
+      files =
+        lib.filter (f: lib.hasSuffix ".nix" (toString f) && !(lib.hasInfix "/lib/tests/" (toString f)))
+          (
+            lib.filesystem.listFilesRecursive (root + "/lib")
+            ++ lib.filesystem.listFilesRecursive (root + "/modules")
+          );
+      banned = [
+        "currentTime"
+        "getEnv"
+        "currentSystem"
+      ];
+      hits = lib.concatMap (
+        f:
+        let
+          text = builtins.readFile f;
+        in
+        map (b: "${lib.removePrefix (toString root + "/") (toString f)}: ${b}") (
+          # builtins.split searches; lib.hasInfix (a `.*x.*` match)
+          # overflows the regex engine's stack on a large file
+          lib.filter (b: builtins.length (builtins.split b text) > 1) banned
+        )
+      ) files;
+    in
+    assert lib.assertMsg (hits == [ ]) "eval-no-impure-builtins: ${lib.concatStringsSep ", " hits}";
+    evalCheck "eval-no-impure-builtins" (toString (builtins.length files));
 
   # docs/updates.md 1, 2 (evaluation only): the database age warning and
   # the permissionChanges.baseline check, and the date arithmetic behind
@@ -3548,8 +3699,16 @@ in
           apps.gnome-calculator.permissions = [ "--unshare=network" ];
         };
       };
+      # swayimg still installed, but excluded: its sandbox is gone
+      bare = mkSystem {
+        security.flatnix = {
+          enable = true;
+          exclude = [ "swayimg" ];
+        };
+      };
       m1 = enabled.config.system.build.flatnixPermissions;
       m2 = wider.config.system.build.flatnixPermissions;
+      m3 = bare.config.system.build.flatnixPermissions;
       tool = "${enabled.config.security.flatnix.package}/bin/flatnix-permissions-diff";
     in
     pkgs.runCommand "flatnix-permission-changes-test" { nativeBuildInputs = [ pkgs.jq ]; } ''
@@ -3567,6 +3726,14 @@ in
       (! ${tool} --exit-code ${m1} ${m2} >/dev/null)
       ${tool} --exit-code ${m2} ${m2}
       ${tool} --json ${m1} ${m2} | jq -e 'map(.status) | sort == ["narrowed", "widened"]'
+      # a sandbox that disappears while the package stays installed: the
+      # widest change, not a removal
+      jq -e '.unsandboxed | index("swayimg")' ${m3}
+      (! jq -e '.unsandboxed | index("swayimg")' ${m1})
+      ${tool} ${m1} ${m3} | tee bare.txt
+      grep -E '^  org\.flatnix\..*swayimg.*: SANDBOX REMOVED$' bare.txt
+      (! ${tool} --exit-code ${m1} ${m3} >/dev/null)
+      ${tool} --json ${m1} ${m3} | jq -e 'map(.status) == ["unsandboxed"]'
       touch $out
     '';
 
@@ -4072,6 +4239,14 @@ in
       on.config.warnings == [ ]
     ) "eval-graphics-32bit: unexpected warnings: ${toString on.config.warnings}";
     evalCheck "eval-graphics-32bit" on.config.system.build.toplevel.drvPath;
+}
+// lib.optionalAttrs (pkgs.stdenv.hostPlatform.isx86_64 || pkgs.stdenv.hostPlatform.isAarch64) {
+  # The 16 Flatpak filters are byte-identical to what nixpkgs' `flatpak run`
+  # hands to bwrap, with the same libseccomp (seccomp/tests/flatpak-parity.nix).
+  seccomp-flatpak-parity = pkgs.callPackage (root + "/seccomp/tests/flatpak-parity.nix") {
+    filters = p.seccomp-filters;
+    generator = p.seccomp-gen;
+  };
 }
 // import ./eval/extra-binds.nix {
   inherit

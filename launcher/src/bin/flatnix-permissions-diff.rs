@@ -9,7 +9,7 @@ use flatnix::permdiff;
 const USAGE: &str = "usage:
   flatnix-permissions-diff [--json] [--exit-code] OLD [NEW]
   flatnix-permissions-diff --activation OLD NEW
-  flatnix-permissions-diff --write-manifest OUT --roots FILE [--db FILE --arch ARCH] [--db-generated DATE]
+  flatnix-permissions-diff --write-manifest OUT --roots FILE [--installed FILE] [--db FILE --arch ARCH] [--db-generated DATE]
   flatnix-permissions-diff --version | --help
 
 OLD and NEW are permission manifests, NixOS systems (etc/flatnix/permissions.json,
@@ -18,7 +18,8 @@ Home Manager generations (flatnix-permissions.json). NEW defaults to
 /run/current-system.
 
   --json        machine-readable output
-  --exit-code   exit 1 when an app was added or widened its permissions
+  --exit-code   exit 1 when an app was added, widened its permissions or
+                lost its sandbox (still installed, now unsandboxed)
   --activation  for activation scripts: silent when OLD has no manifest or
                 nothing changed; never fails
 ";
@@ -34,6 +35,7 @@ fn write_manifest(args: &[String]) -> i32 {
     let mut db = None;
     let mut arch = None;
     let mut generated = None;
+    let mut installed = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || {
@@ -47,6 +49,7 @@ fn write_manifest(args: &[String]) -> i32 {
             "--db" => db = Some(val()),
             "--arch" => arch = Some(val()),
             "--db-generated" => generated = Some(val()),
+            "--installed" => installed = Some(val()),
             _ => die(&format!("unknown argument {}\n{}", a, USAGE)),
         }
     }
@@ -68,6 +71,7 @@ fn write_manifest(args: &[String]) -> i32 {
         &roots,
         db_value.as_ref().map(|v| (v, arch.as_str())),
         generated.as_deref(),
+        installed.as_deref(),
     )
     .unwrap_or_else(|e| die(&e));
     let text = serde_json::to_string_pretty(&m).unwrap_or_else(|e| die(&e.to_string()));
@@ -173,7 +177,7 @@ fn main() {
     if exit_code
         && diffs
             .iter()
-            .any(|d| d.kind == permdiff::Kind::Added || (d.kind == permdiff::Kind::Changed && d.widened()))
+            .any(|d| d.kind == permdiff::Kind::Added || (d.kind != permdiff::Kind::Removed && d.widened()))
     {
         std::process::exit(1);
     }

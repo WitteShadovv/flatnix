@@ -93,7 +93,13 @@ popular.json (generated) + apps.json (curated)
   the X11 policy included, so X11 apps get what users get) and the session
   of `tests/vm/common.nix`.
 - Added to the session: PipeWire and WirePlumber with a null sink,
-  gnome-keyring (the Secret portal answers instead of timing out), the
+  gnome-keyring with the `login` keyring unlocked as the default
+  collection, as a desktop login leaves it (the Secret portal answers
+  instead of timing out, and storing a secret opens no create-a-keyring
+  prompt), NetworkManager on the system bus, a camera (a `v4l2loopback`
+  device fed a test pattern, which WirePlumber offers as a PipeWire video
+  source; its camera monitors run without a logind seat, which the
+  lingering test user lacks), the
   accessibility bus (without it every GTK app asks for `org.a11y.Bus` on
   the session bus, which its proxy hides), `grim` and `swaymsg` on the
   system path, the default fonts, the Adwaita and hicolor icon themes, and
@@ -102,6 +108,19 @@ popular.json (generated) + apps.json (curated)
 - 4096 MiB of memory and 4 cores (over the session module's 2048 MiB and
   2 cores); `virtualisation.graphics = false`, so QEMU never opens a window
   on the host.
+- An 8 GiB disk for `/home`, `/tmp` and `/var` (`virtualisation.diskSize`).
+  A NixOS test VM's default is 1 GiB, less than one browser or Electron
+  app writes to its cache and configuration: in a shard with several of
+  them the disk filled within the first minutes, and every later app of
+  the shard ended in ERROR. The image is a sparse qcow2 and starts
+  small, but the guest's drive has no discard, so files the guest
+  deletes do not shrink it: within one boot (up to 20 apps) it can grow
+  to the full 8 GiB in `--vm-dir` (section 4). The teardown keeps the
+  guest's own free space (section 6, T), not the image's size.
+- Core dumps are logged, not stored (`Storage=none`, `ProcessSizeMax=0`
+  in `coredump.conf`): `coredumpctl` still lists every crash for check D2,
+  but no core of hundreds of MiB is written, and a dying app is not kept
+  alive while its core is read.
 - No app in `environment.systemPackages`. The image does not depend on the
   app list, so it changes only when flatnix or nixpkgs does.
 - `checks.<system>.vm-app-matrix` is the image with the harness's
@@ -162,8 +181,13 @@ runs it. Subcommands:
   `--vm-lock` a lock file shared with other VM runs, `--min-free-gib`
   host memory left free besides the VM's 4 GiB, `--gc-below-gib` collects
   garbage (outside the run's own roots) when the store's disk gets
-  short, `--keep` opens the driver's interactive shell instead (run
-  `test_script()` there; the VM stays up afterwards).
+  short, `--vm-dir` (default `/var/tmp`, or `APP_MATRIX_VM_DIR`) the
+  directory on disk for the driver's state, removed after the run. The
+  test driver would keep the guest's disk image under `XDG_RUNTIME_DIR`,
+  on a desktop a tmpfs of a few GiB that the guest's 8 GiB disk outgrows:
+  the guest then gets I/O errors instead of a full disk. `--keep` opens
+  the driver's interactive shell instead (run `test_script()` there; the
+  VM stays up afterwards).
 - `report --results DIR... [--plan plan.json] [--baseline results.json]
   [--expected tests/apps/expected.json [--strict-warn]] [--out DIR]
   [--fail-on regression|never] [--live]` merges and renders the results
@@ -246,13 +270,24 @@ entry's command name, which corroborates the ID.
 | `good`: a GTK 4 window with content | `org.gnome.Calculator` (Wayland) | PASS, `shell: xdg_shell`, no warning |
 | `x11`: the same | `com.daidouji.oneko` (X11 only) | PASS, `shell: xwayland`; the sandbox is found through the app's scope, not the window's PID |
 | `noisy`: prints `Gtk-CRITICAL` and a Python traceback, works | Calculator | WARN `stderr` (`gtk-critical`, `python-traceback`) |
-| `dbus`: calls a session bus name its proxy hides | Calculator | WARN `dbus-denials` naming `org.flatnix.HostSecret` |
+| `dbus`: calls a session bus name its proxy hides, and the DynamicLauncher portal | Calculator | WARN `dbus-denials` for `org.freedesktop.portal.Desktop` (Flatpak's proxy allows every portal interface; flatnix's refuses DynamicLauncher by default); `org.flatnix.HostSecret` listed as a denial Flatpak makes too |
+| `dbusparity`: only the call to the hidden name | Calculator | PASS, with `org.flatnix.HostSecret` in `dbusDenials` (`flatpak: refuses`) |
 | `crash`: maps a window, then SIGSEGV after 3 s | Calculator | FAIL `crashed`, cause `environment`, also on its retry in a fresh boot (2 attempts) |
 | `exit`: exits 1 before mapping | Calculator | FAIL `launch`, cause `environment` |
 | `nowindow`: runs, never maps a window | Calculator | FAIL `window`, cause `environment` |
 | `blank`: maps a single-colour window | Calculator | FAIL `blank`, cause `environment` |
 | `dialog`: maps only an error message box with the app_id `zenity` | Calculator | FAIL `window`, cause `environment`: a message box is not the app's window |
 | `x11only`: insists on X11, which a Wayland app's profile does not grant | Calculator | FAIL `launch`, cause `flatnix` |
+| `bigdata`: writes 1.25 GiB to its cache, then as `good` | Calculator | PASS: more than a test VM's default disk, and the fixtures after it start on a reset home |
+
+After the fixtures, the self-test boots the VM, writes a file to `/var`,
+reboots and checks that the file is gone: every boot starts on a new disk.
+
+After the fixtures it boots the image once more and checks what a desktop
+provides and the image must too: the Secret Service's default collection
+exists and is unlocked, NetworkManager answers on the system bus, and
+`/dev/video0` opens for the user and shows up in PipeWire as a
+`Video/Source` node. A missing piece fails the self-test.
 
 The pure parts (signatures, the proxy log parser, the Flathub comparison,
 the build gate, shard packing, verdicts, the comparison with a baseline,
@@ -425,8 +460,13 @@ as well; a default plan has no `strictness`.
   `unknown` (no control run possible, or the control runs of the two
   attempts disagree).
 - `warnings[].kind`: `stderr`, `dbus-denials`, `coredump`, `oom`,
-  `wider-than-flathub`, `broad-grant`, `outside-sandbox`, `flaky`,
-  `unclean-teardown`, `old-app-id`, `foreign-window`, `message-box`.
+  `wider-than-flathub`, `broad-grant`, `outside-sandbox`,
+  `sandbox-unverified`, `flaky`, `unclean-teardown`, `old-app-id`,
+  `foreign-window`, `message-box`. `dbus-denials` counts only the denials
+  Flatpak's proxy would not make.
+- `dbusDenials[]`: `{dest, member, verdict, count, flatpak}`, `verdict`
+  `denied` or `hidden` as the proxy logged it, `flatpak` `refuses`,
+  `allows` or `unknown` (6, D3).
 - Logs are capped at 256 KiB each (head and tail kept). The merged
   `results.json` is `{schemaVersion, run: {the plan's header, the
   popular.json source and fetchedAt, start and end, counts per status},
@@ -526,7 +566,10 @@ running app, but the diagnostics are still collected. The status is
   the harness counts that pair as narrower. Likewise, under
   `--strictness narrowed` the filesystems that the wrapper's manifest
   records as the replacement of a revoked broad grant (its `narrowing`)
-  count as narrower, since they lie inside that grant.
+  count as narrower, since they lie inside that grant. So does the GPU
+  (`devices=dri`) that replaces a `devices=all` the build withheld for
+  an app ID it could not confirm (the manifest's `identityWithheld`,
+  [security-tradeoffs.md 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)).
 
 **Guest side** (user `alice`, the session of `start_session()`)
 
@@ -539,7 +582,13 @@ running app, but the diagnostics are still collected. The status is
   `systemd-run --user --unit=am-<n> --property=Type=exec`, stdout and
   stderr to files, and `FLATNIX_LOG_DBUS=session,system,a11y`. The clock
   starts here. The unit exiting before a window is FAIL `launch`, with the
-  last lines of stderr.
+  last lines of stderr (the last 240 characters, so the app's final error
+  line survives the report's 300-character cut). flatnix-run's own lines
+  after a failed start, its guess at the cause and the path of its log,
+  are left out: the guess quotes messages such as `cannot open display`
+  that the app may never have printed, and quoted as the reason it hid
+  the app's own error. So is its notice of a first start (the launch that
+  creates `~/.var/app/<id>`, as every launch in the matrix does).
 - **W window**: `get_tree` over sway's IPC every 0.5 s. The first view
   that was not there before the launch counts (one app at a time, no other
   views in the session), if a process of the launch drew it: for a Wayland
@@ -591,7 +640,10 @@ running app, but the diagnostics are still collected. The status is
     `$XDG_RUNTIME_DIR/wayland-*`) are checked instead (`guessed` in
     `sandbox.dbus` and `sandbox.wayland`), and failing that another
     process of the app. When no process gives either, `sandbox.unverified`
-    lists `dbus` or `wayland`;
+    lists `dbus` or `wayland` and the result is WARN `sandbox-unverified`
+    (never a plain PASS). When appcheck.py cannot stat the host's own bus
+    or Wayland socket (`hostBus`, `hostWayland`), X5 and X6 would compare
+    against nothing: the app is an ERROR (`infra`), not judged;
   - the process that drew the app's Wayland view (sway has its PID from
     the socket) running outside the sandbox is a FAIL, whatever its
     program;
@@ -617,23 +669,84 @@ running app, but the diagnostics are still collected. The status is
     faults and core dumps, C++ `terminate called`, Rust panics, Java
     exceptions, Chromium `FATAL:` and `GPU process isn't usable`, missing
     shared libraries, no display, Wayland protocol errors, and lines
-    starting `bwrap:` or `flatnix-run:`, and SDL failing to initialise.
+    starting `bwrap:` or `flatnix-run:` (also with the app ID,
+    `flatnix-run[<id>]:`), and SDL failing to initialise. flatnix-run's
+    failed-start lines are not scanned (see L above), nor its notice of
+    a first start, which every app of a run gets: each starts with an
+    empty `~/.var/app/<id>`.
     The context signatures (no display, `bwrap:`, `flatnix-run:`, SDL)
     are also quoted in the FAIL reason
-    when no window appeared;
+    when no window appeared, at most 100 characters of them and only
+    those the stderr tail does not already show, ahead of that tail, so
+    the app's last error line still ends the reason;
   - D2 `coredumpctl --json=short` since the launch;
   - D3 the proxy log: the app's messages the proxy's filter dropped,
     grouped by destination, member and verdict, with counts (section 11
-    has the log's format);
+    has the log's format). Each message is compared with the rules
+    Flatpak's proxy would get for the same app (`flatpak` in
+    `dbusDenials`; `tests/apps/appmatrix/flatpakbus.py`):
+    - `refuses`: Flatpak's proxy would drop it too. flatnix is not
+      narrower than Flatpak there, so it is no warning; the report lists
+      these calls for information (8.1);
+    - `allows`: Flatpak's proxy would let it through. flatnix is narrower
+      than Flatpak, by design (the DynamicLauncher portal, Spawn access
+      `none`, the host-escape names) or by mistake, and the app gets WARN
+      `dbus-denials`;
+    - `unknown`: the log lacks what the verdict depends on: a call to a
+      unique name (`:1.42`), a bus method whose verdict depends on its
+      argument (`RequestName`, `AddMatch`, `StartServiceByName`, ...), a
+      message without a destination, or an app without Flathub
+      permissions. Counted as `allows`.
+
+    Flatpak's rules are the app's Flathub bus policy, as
+    `flatnix-permissions-diff` reads it for check P4 (`sessionBus`,
+    `systemBus`, the architecture's overrides applied; Flatpak takes no
+    bus policy from the runtime), plus the rules Flatpak gives every app
+    (`lib/data/flatpak-proxy-rules.json`: `--own=<appId>.*`, its MPRIS
+    names, `--call=org.freedesktop.portal.*=*`, the accessibility bus's
+    `--call` rules) and xdg-dbus-proxy's handling of calls to the bus
+    itself. A message is matched as xdg-dbus-proxy matches it: the
+    highest policy of the names that cover the destination, `own` or
+    `talk` allow every call, a `--call` rule allows the interface, member
+    and object path it names. The log does not say which bus a line
+    belongs to, so a message counts as refused only when none of
+    Flatpak's buses would allow it, and `sockets=session-bus` or
+    `system-bus` in the Flathub entry (no proxy) allows everything. The
+    Flathub database does not record an app's accessibility bus policy
+    (`[Accessibility Bus Policy]`), so a call that only such a grant
+    would allow counts as refused. The
+    comparison changes only the verdict of the matrix, never what an app
+    may do;
   - D4 the kernel log's out-of-memory kills.
 - **T teardown**: `swaymsg kill` on the app's views, then stop the unit
-  and the flatnix scopes (SIGTERM, SIGKILL after 5 s). Remove
-  `~/.var/app/<appId>`, the canaries and alice's files in `/tmp`. The
-  health check wants no window left, no process with a `/.flatpak-info`
-  left, sway answering and the user manager running. A failed health check
+  and the flatnix scopes (SIGTERM, SIGKILL after 5 s). Check the guest's
+  free disk space first: less than 256 MiB left on the filesystem of
+  `/home`, `/tmp` or `/var` makes the result ERROR `guest-disk-full`
+  (with a note when the app's output says `No space left on device`),
+  and the VM reboots before the next app. A FAIL already recorded stays
+  a FAIL, with `guest-disk-full` as one more reason and no control run
+  (`cause` unknown): a sandbox violation stands even when the app then
+  fills the disk, and another FAIL is retried in a fresh boot anyway.
+  A full disk during the control run likewise keeps the sandboxed run's
+  FAIL and makes `cause` unknown. Then reset alice's home: every
+  path down to three levels (`~/.var/app/<id>`, `~/.cache/<name>`,
+  `~/.config/<name>`, `~/.local/share/<name>`, the canaries) that the
+  session did not have when it started is deleted, which covers a control
+  run's files outside `~/.var/app` too. Also deleted: alice's files in
+  `/tmp` and `/var/tmp`, the logs and screenshots already copied to the
+  host, and stored core dumps. The same reset runs before the app and
+  between its run and its control run. The health check wants no window
+  left, no process with a `/.flatpak-info` left, sway answering and the user manager running. A failed health check
   is WARN `unclean-teardown` and reboots the VM (`machine.crash()`, boot,
   session, about 25 s on the runner) before the next app. Every 20 apps
-  the VM reboots regardless.
+  the VM reboots regardless. Every boot, the first one, a reboot and the
+  retry boot, starts on a new, empty disk image: the driver deletes the
+  previous one, so a reboot after a failure never inherits a full disk.
+  A harness step that fails with `No space left on device` (the session's
+  own fixtures, the canaries) is ERROR `guest-disk-full` as well, not
+  `harness: ...`; it is retried like every other ERROR, and when the
+  report's gate fails on too many ERRORs it says how many of them came
+  from a full disk.
 - **C control run** (only after a FAIL in `launch`, `window`, `crashed` or
   `blank`): the same L, W, A and S steps with the app's own command from
   after flatnix-run's `--`, in the same session. For an FHS app that
@@ -864,8 +977,11 @@ thumbnails inlined as base64 JPEG of about 10 KB each), in this order:
    (`guess` marked), status, category and reason, cause, launch to window
    (s), shell (Wayland or X11), warnings (kinds with counts), thumbnail
    (HTML only; a link to the full screenshot in the artifact).
-4. SKIPs grouped by reason, with the `why`.
-5. Apps in the live Flathub top 100 that are not in `popular.json` (the
+4. D-Bus calls Flatpak's proxy refuses too: the denials with `flatpak`
+   `refuses`, per destination and member, with the apps and the number of
+   messages (information, not a warning).
+5. SKIPs grouped by reason, with the `why`.
+6. Apps in the live Flathub top 100 that are not in `popular.json` (the
    report job fetches page 1 once; information only).
 
 ### 8.2 Comparison with the baseline
@@ -880,8 +996,8 @@ Per app ID:
   too (`cause` `environment`): it is listed apart, under "New failures
   that happen without flatnix too", and does not fail the run, so one app that breaks on its
   own does not turn the weekly run red and freeze its baseline;
-- new warning kinds: a new signature or a new denied destination, counts
-  ignored;
+- new warning kinds: a new signature or a new denied destination that
+  Flatpak's proxy would not refuse (6, D3), counts ignored;
 - slower: `launchToWindowMs` more than twice and more than 5 s over the
   baseline (information, not a regression);
 - improvements, new apps, removed apps.
@@ -966,6 +1082,11 @@ Different:
   real hardware.
 - sway, not GNOME or Plasma: no StatusNotifier host and only the GTK
   portal backend. Apps that start to the tray need a skip or a hint.
+- A test pattern instead of a real camera, and a keyring unlocked with a
+  fixed test password: enough for an app to find a camera and store a secret, not a
+  test of either.
+- No Steam installation, no accounts, no game libraries: apps built
+  around another program's data stop at their own error message.
 - No network: login, update and store screens show errors. The test
   checks that the app starts and stays up, not that it is usable.
 - The app is not in the system profile, so what the system builds from
@@ -982,6 +1103,7 @@ Different:
 |---|---|
 | slow first frame (llvmpipe, virtiofs) | 60 or 90 s window timeout, hints with a reason, 3 screenshot tries, the retry in a fresh boot; launch time is never a pass criterion |
 | state leaking between apps in one VM | per-app teardown with a health check, a reboot when it fails, a reboot every 20 apps, the retry of every FAIL in a fresh boot |
+| the guest's disk filling up (browser and Electron caches, core dumps) | an 8 GiB disk, alice's home reset to its state at boot after every app, core dumps not stored, a new disk image on every boot, ERROR `guest-disk-full` for the one app the disk filled in, retried |
 | a new host path not visible in the guest | the guest never looks up a path before the host realised it |
 | re-exec, single-instance hand-over, launchers | the app is found by its unit and flatnix scope, not by a PID |
 | splash or update windows | any view counts; hints with a reason; a skip if it never settles |

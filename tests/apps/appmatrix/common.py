@@ -70,6 +70,7 @@ WARNING_KINDS = (
     "wider-than-flathub",
     "broad-grant",
     "outside-sandbox",
+    "sandbox-unverified",
     "flaky",
     "unclean-teardown",
     "old-app-id",

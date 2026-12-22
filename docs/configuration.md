@@ -50,6 +50,12 @@ Flathub, name its ID:
 security.flatnix.apps.myapp.appId = "org.example.MyApp";
 ```
 
+**Confirm an app's ID.** An app that flatnix matched to Flathub but whose
+ID it could not confirm runs without Flathub's broad grants, and the
+report says `CHECK: app ID <id> not confirmed`. If the package is that
+app, set the line the report gives
+([Confirming an app ID](#confirming-an-app-id)).
+
 **Leave one app unsandboxed.** `apps.<name>.enable = false`, or list it in
 `exclude`.
 
@@ -74,14 +80,14 @@ security.flatnix.apps.myapp.appId = "org.example.MyApp";
 | `exclude` | `[ ]` | Never wrap these (package names or packages). |
 | `useBuiltinExcludes` | `true` | Apply the curated list `lib/data/excludes.json`. |
 | `extraPackagesToWrap` | `[ ]` | Wrap and install these, ignoring the heuristics, the built-in excludes, `passthru.flatnixSkip` and the shape of a wrapper made elsewhere (but not `exclude`). |
-| `desktopComponents` | `"unsandboxed"` | Detected desktop components: `unsandboxed`, or `report-only` to sandbox them anyway. |
+| `desktopComponents` | `"sandboxed"` | Detected desktop components (bars, launchers, notification daemons): `sandboxed` sandboxes them and lists them in the report; `unsandboxed` leaves them all unwrapped. To run one you trust unsandboxed, list it in `exclude`. `report-only` is the deprecated name of `sandboxed`. See [security-tradeoffs.md 5.1](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals). |
 | `userLaunchers` | `[ ]` | Launcher packages your configuration wrote, trusted like the configuration. Home Manager's `xdg.desktopEntries` are recognised without this. |
 | `warnBroadGrants` | `false` | One informational warning that lists the apps that keep a broad Flathub filesystem grant, such as `home`, `host` or the whole `xdg-config`. |
 | `broadGrantsCheck` | `"off"` | `"error"` fails the build of every app that keeps a broad Flathub filesystem grant you have not acknowledged. See [Narrowing broad grants](#narrowing-broad-grants). |
 | `cves.enable` | `false` | Install `flatnix cves`, which lists known vulnerabilities in each app's package closure next to its broad grants (vulnix, on request only). `cves.package` picks vulnix. See [cves.md](cves.md). |
 | `strictness` | `"flathub"` | `"narrowed"` replaces broad Flathub filesystem grants by narrow ones, by the rules in `lib/data/narrowing.json`. See [Narrowing by rule](#narrowing-by-rule-strictness--narrowed). |
 | `permissionOrigins` | `false` | Record in each profile what every permission layer set, so that `flatnix permissions <appId>` shows where each permission comes from. Changes no permission. See [Where a permission comes from](#where-a-permission-comes-from). |
-| `databaseMaxAgeDays` | `90` | Warn when the Flathub database is this many days older than the nixpkgs you build with. Needs impure evaluation (the current time). `null` turns it off. See [Updates](updates.md). |
+| `databaseMaxAgeDays` | `90` | Warn when the Flathub database is this many days older than the nixpkgs you build with (evaluation never reads the clock; `flatnix doctor` checks the same limit against the current date). `null` turns it off. See [Updates](updates.md). |
 | `permissionChanges.onActivation` | `true` | Print the sandboxes a new generation widens, narrows, adds or removes when it is activated. |
 | `permissionChanges.baseline` | `null` | A reviewed copy of `/etc/flatnix/permissions.json`. Evaluation warns when an app's Flathub permissions differ from it. |
 | `permissionChanges.baselineCheck` | `"warn"` | `warn`, or `error` (a failed assertion) for a difference from the baseline. |
@@ -181,6 +187,7 @@ See [Theming](desktop-integration.md#theming).
 | `warnHostX11Exposure` | `true` | Warn when sshd forwards X11 (`services.openssh.settings.X11Forwarding`) or `services.xserver.displayManager.xserverArgs` leave TCP on (`-listen tcp`): sandboxed apps with the network can reach X11 over TCP ([Security trade-offs 2.2](security-tradeoffs/02-display.md#22-x11-over-tcp)). |
 | `homeManager.enable` | `true` | Add the Home Manager module to `home-manager.sharedModules`. |
 | `extraHostClosureRoots` | `[ ]` | Extra roots for `/etc/flatnix/host.json`. |
+| `audio.playbackOnlyServer.enable` | `true` when an `apps.<name>.audio` is `"playback-only"` | Run the playback-only PulseAudio server for every user ([Audio: playback only](#audio-playback-only)). Set it for apps that only Home Manager sets to `"playback-only"`. |
 
 ### Packages and read-only options
 
@@ -267,7 +274,7 @@ The per-app options:
 | Option | Default | Meaning |
 |---|---|---|
 | `enable` | `true` | `false` leaves the app unwrapped. |
-| `appId` | `null` | Force the app ID (only for package-name keys). |
+| `appId` | `null` | Force the app ID (only for package-name keys). A Flathub ID set here is confirmed: the app gets the entry's broad grants too ([Confirming an app ID](#confirming-an-app-id)). |
 | `permissions` | `[ ]` | Flatpak finish-args, applied in order on top of the Flathub or strict permissions ([Permission syntax](#permission-syntax)). |
 | `replacePermissions` | `false` | Start from an empty context instead of the Flathub entry or the strict profile. |
 | `extraBinds` | `[ ]` | Extra bind mounts, not written to `/.flatpak-info` ([Extra binds](#extra-binds)). Prefer `--filesystem=` permissions, which portals understand. |
@@ -286,6 +293,7 @@ The per-app options:
 | `ephemeral` | `false` | Every instance starts with a fresh, empty `~/.var/app/<appId>` that is deleted at exit ([Ephemeral runs](#ephemeral-runs)). |
 | `limits` | `{ }` | Memory, CPU, I/O and task limits of the app's systemd scope ([Resource limits](#resource-limits)). |
 | `network` | `null` | `"no-loopback"` or `"no-lan"`: a private network namespace through pasta, without the host's loopback (and LAN) ([Network control](#network-control)). `null` or `"host"`: the host's namespace. |
+| `audio` | `null` | `"playback-only"`: the app plays sound through a separate, restricted PulseAudio server, but cannot record, see microphones or control other streams, and gets no `/dev/snd` (NixOS with PipeWire; [Audio: playback only](#audio-playback-only)). `null` or `"full"`: the profile's sound access, as in Flatpak. |
 
 In Home Manager inside NixOS, these entries are merged over the NixOS
 `security.flatnix.apps`; a Home Manager entry replaces a NixOS entry of the
@@ -359,11 +367,42 @@ destination: they hold the runtime directory's `.flatpak` and `.dbus-proxy`
 directories, which a bind does not mask. Use `--filesystem=host`, which
 masks them, or bind the directories the app needs.
 
+### Confirming an app ID
+
+flatnix takes an app's Flathub identity, and with it the app's Flathub
+permissions, from what the package says about itself. It counts four
+signals, each once: the package ships the app's desktop or metainfo ID
+(`id`), one of its programs is named like the app's command (`program`),
+its Nix package name is the app's (`pname`, also through the curated alias
+table), and its `meta.homepage` is the one Flathub lists (`homepage`). Two
+signals match the app. Three *confirm* it, as does an `apps.<name>.appId`
+you set. A match that is not confirmed keeps Flathub's permissions without
+the broad ones: `home`, `host`, `host-os`, `host-root`, `host-etc`, the
+whole `xdg-config`, `xdg-data`, `~/.config`, `~/.local` and
+`~/.local/share`, in any mode, and `--device=all`, which becomes
+`--device=dri`. The report then says, for example:
+
+```text
+CHECK: app ID org.example.Editor not confirmed (desktop-id match; signals: id, homepage; 3
+  needed): broad grants withheld: --filesystem=home; if this package is org.example.Editor,
+  confirm it with security.flatnix.apps.example-editor.appId = "org.example.Editor";
+  (docs/security-tradeoffs.md 4.11)
+```
+
+Check that the package is the app (its source, its homepage), then set
+that line. All signals come from the package, so a package written to pose
+as an app can still collect three; confirming is your statement that it
+is the app. `acknowledgedBroadGrants` does not confirm an ID. If you do
+not want the broad grants anyway, leave the ID unconfirmed and add the
+directories the app needs with `apps.<name>.permissions`. See
+[security-tradeoffs.md 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it).
+
 ### Narrowing broad grants
 
 About a quarter of Flathub's apps have a broad filesystem grant: `home`,
 `host`, `host-os`, `host-root`, or the whole `xdg-config`, `xdg-data` or
-`~/.local`. flatnix applies them as Flatpak does. Each of them, when
+`~/.local`. flatnix applies them as Flatpak does when the app's ID is
+confirmed ([Confirming an app ID](#confirming-an-app-id)). Each of them, when
 writable, equals running code outside the sandbox: `home`, `host` and
 `host-root` let the app change your shell start-up files and the scripts
 on your `PATH`, and the whole `xdg-config`, `xdg-data` or `~/.local` lets
@@ -452,8 +491,10 @@ app:
 
 A rule applies only when the app can use the FileChooser portal: one of its
 programs, or a library or plugin it loads, carries the portal's client code
-(GTK 3 and 4, Qt's portal platform theme, Chromium, Electron). Without that
-signal the app keeps its grant. A grant you add with `permissions`, or list
+(GTK 3 and 4, Qt's portal platform theme, Chromium, Electron). A Python or
+JavaScript GTK app counts too: the search follows the GObject
+introspection typelibs its wrapper puts on `GI_TYPELIB_PATH` to GTK. Without
+that signal the app keeps its grant. A grant you add with `permissions`, or list
 in `acknowledgedBroadGrants`, is never narrowed, and `broadGrantsCheck`
 treats a narrowed grant as resolved. When your `permissions` set the
 grant's key themselves, granting it again or revoking it
@@ -481,7 +522,10 @@ matrix can run with the rules
 ### Where a permission comes from
 
 `flatnix permissions <appId>` lists an app's permissions as finish-args,
-one per line, each with where it comes from:
+one per line, each with where it comes from. Like `flatnix info` and
+`flatnix cves`, it also takes the package or program name of an installed
+app (`flatnix permissions gnome-text-editor`), and suggests the closest
+app ID for a name it does not know:
 
 ```console
 $ flatnix permissions org.gnome.TextEditor
@@ -791,7 +835,7 @@ security.flatnix.apps = {
 |---|---|---|
 | `null`, `"host"` (default) | everything the host reaches, as under Flatpak | |
 | `"no-loopback"` | the internet, the LAN, DNS through the host's resolver | services on the host's loopback, the host's abstract Unix sockets, the host's own addresses |
-| `"no-lan"` | the internet, DNS through the host's resolver | the above, and `10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `169.254/16`, `fc00::/7`, `fe80::/10`, `fec0::/10`, multicast |
+| `"no-lan"` | the internet, DNS through the host's resolver | the above, and `10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `169.254/16`, `fc00::/7`, `fe80::/10`, `fec0::/10`, multicast, and every network the host's interfaces are on at launch (the global IPv6 `/64` of your home network, a public IPv4 subnet) |
 
 How it works:
 
@@ -816,8 +860,13 @@ How it works:
   dnsmasq). The host's `search`, `domain` and `options` lines are kept,
   so short names resolve as on the host.
 - `no-lan` refuses the ranges above with `EACCES` (`Permission denied`)
-  through routing rules in the namespace, except port 53 on the two
-  resolver addresses. The app has no capability there and cannot remove
+  through routing rules in the namespace. The host's own networks come
+  from the kernel's address list at launch: with IPv6, devices at home
+  usually have public addresses in the router's `/64`, which no fixed
+  range names. Prefixes shorter than `/8` (IPv4) or `/32` (IPv6) are left
+  out. A network the host joins after the launch (a VPN that connects
+  later) is not covered until the app restarts. Port 53 on the two
+  resolver addresses stays open. The app has no capability there and cannot remove
   them. The rules need policy routing in the kernel, which common
   distribution kernels have; with IPv6 but no IPv6 policy routing, the
   app gets IPv4 only.
@@ -833,7 +882,8 @@ The option applies only when the app has the network. An app without it
 already has a namespace of its own with only a loopback; if a runtime
 override later grants the network, the option applies then. Spawn
 sub-sandboxes of the app get no network, and a relaunch through Spawn
-gets its own private namespace. CLI sandboxes do not have this option.
+gets its own private namespace. CLI sandboxes have the same modes as
+`cli.<name>.networkMode` ([cli-sandbox.md §5.7](cli-sandbox.md#57-network)).
 
 What stops working:
 
@@ -857,6 +907,75 @@ The trade-offs are in
 [security-tradeoffs.md 6.5](security-tradeoffs/06-host-exposure.md#65-network-control-a-private-namespace-through-pasta).
 To see what a launch would run: `flatnix-run --profile <profile>
 --print-bwrap-args=json -- true` lists pasta's arguments under `network`.
+
+### Audio: playback only
+
+An app whose profile has the PulseAudio socket (`sockets=pulseaudio`,
+which most media players, browsers and games get from their Flathub
+entry) can play sound, but also record from every microphone and from
+what other apps play, and control other apps' streams, as under Flatpak
+([security-tradeoffs.md 6.7](security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket)).
+`audio = "playback-only"` lets such an app play, and nothing more:
+
+```nix
+security.flatnix.apps = {
+  # plays music, never needs the microphone
+  somemusicplayer.audio = "playback-only";
+  somegame.audio = "playback-only";
+};
+```
+
+On NixOS this turns on `security.flatnix.audio.playbackOnlyServer`: a
+second `pipewire-pulse` for every user, started on first use, with its
+socket at `$XDG_RUNTIME_DIR/flatnix-pulse-playback/native`. The app gets
+that socket at the usual place (`/run/flatpak/pulse/native`) in place of
+the session's. The server plays into your session's PipeWire graph, so
+the sound comes out of the same devices and shows up in your volume
+control like any other stream. Every client of this server is
+restricted, whatever it says about itself:
+
+| The app can | The app cannot |
+|---|---|
+| play on any output device, through the PulseAudio protocol | record from any source: microphones, and the monitors of outputs (what other apps play) |
+| list the output devices (with their monitors) and other apps' playback streams with their properties | see microphones or capture streams; they are not listed |
+| | change the volume or mute of a device or the default output, or mute, move or end another app's stream |
+| | load modules, or claim to be a sound manager (`media.category=Manager`) |
+| | open the sound cards directly: it gets no `/dev/snd`, also not with `devices=all` |
+
+Grants of PipeWire's own socket (`xdg-run/pipewire-0`) that come from the
+app's Flathub entry are withheld, and listed with their reason by
+`flatnix permissions <appId>`. A grant that would reach the session's sound
+server another way, such as `--filesystem=host`, `xdg-run` itself or
+`xdg-run/pulse`, is a build error that names it: remove it, or keep the
+full socket for this app.
+
+What it needs and what changes:
+
+- PipeWire with WirePlumber (`services.pipewire.enable`,
+  `services.pipewire.wireplumber.enable`); a build error says so
+  otherwise. The original PulseAudio server is not supported.
+- The NixOS module runs the server. In Home Manager inside NixOS, set
+  `security.flatnix.audio.playbackOnlyServer.enable = true` in the NixOS
+  configuration when only Home Manager sets `audio`; without it Home
+  Manager warns, and the app starts without sound. Standalone Home Manager
+  cannot run the server.
+- Without the server's socket (the server is off, or failed) the app gets
+  no sound server at all, never the session's socket, and the launcher
+  warns.
+- Apps that record (calls, recorders, voice chat, browsers used for
+  meetings) lose the microphone: keep them on the full socket.
+- Apps that use ALSA directly, without the PulseAudio plugin, have no
+  sound, since `/dev/snd` is withheld.
+- All apps with `"playback-only"` share the one server: they see each
+  other's playback streams, as they see every other app's, but cannot
+  change them.
+
+Spawn sub-sandboxes of the app get the same treatment. CLI sandboxes do
+not have this option. `null` or `"full"` (the default) keep the profile's
+sound access as under Flatpak. The design, the threats it covers and what
+it leaves open are in
+[security-tradeoffs.md 6.7](security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket)
+and [roadmap-v2.md §6.18](roadmap-v2.md#618-audio-isolation).
 
 ## Packages installed through other options
 
@@ -1093,7 +1212,7 @@ Grant Spawn per app. The report marks every app with
 `apps.<name>.spawn = "all"` with a `CHECK`, and every app that combines
 Spawn with `allowUserNamespaces` with another, because its requests that
 join the app's pid namespace are refused. `spawn.defaultAccess = "all"`
-gives an evaluation warning, and the report's `Spawn:` line names any
+gives an evaluation warning, and the report's Spawn line names any
 default access other than `none`
 ([security-tradeoffs.md §3.3](security-tradeoffs/03-portals-and-process-creation.md#33-spawn-access-none-by-default-all-for-relaunches-steam)).
 
@@ -1110,7 +1229,7 @@ activation prints the warning and succeeds.
 
 flatnix apps that start processes through Spawn then cannot (their Spawn
 calls fail). Other apps and real Flatpak apps are unaffected. The report
-says `Spawn: off (Flatpak enabled, see warning)` and marks the apps that ask
+says `Spawn (apps starting sandboxed helper processes): off (Flatpak enabled, see warning)` and marks the apps that ask
 for Spawn.
 
 You have two choices:
@@ -1186,11 +1305,38 @@ has a `home-manager` input, add
 `flake.lock` has one Home Manager; without one, `follows = "";` keeps the
 entry out of your `flake.lock`.
 
+## Without flakes
+
+flatnix is documented and tested as a flake. The NixOS module itself is a
+plain file, `modules/nixos.nix`, that needs no flake inputs, so a
+configuration without flakes can import it from a fetched copy of the
+repository:
+
+```nix
+# configuration.nix
+let
+  flatnix = fetchTarball {
+    url = "https://github.com/WitteShadovv/flatnix/archive/v0.1.0.tar.gz";
+    # sha256 = "...";  # pin it: Nix prints the hash on the first build
+  };
+in
+{
+  imports = [ "${flatnix}/modules/nixos.nix" ];
+  security.flatnix.enable = true;
+}
+```
+
+niv and npins work the same way: import `modules/nixos.nix` from the
+fetched source. Only evaluation of such a configuration is checked, by
+hand; CI does not test it. The library (`lib/`) and the Home Manager
+module (`modules/home-manager.nix`) are plain files as well, but no
+non-flake use of them has been tried.
+
 ## Binary cache
 
 CI pushes flatnix's own build outputs (the launcher, the seccomp filters,
-the wrapper builder) to a public Cachix cache, so you need not compile the
-Rust launcher yourself:
+zypak, the wrapper builder) to a public Cachix cache, so that you need not
+compile them yourself, as far as your nixpkgs matches:
 
 ```nix
 # configuration.nix
@@ -1211,15 +1357,47 @@ sudo nixos-rebuild switch --flake .#myhost \
   --option extra-trusted-public-keys flatnix.cachix.org-1:aDLX6uPyn/DTGDF1jkF57T3enlXIj9NCMOYDjrR9988=
 ```
 
-The cache holds builds against the nixpkgs revisions CI uses: this flake's
-`flake.lock` (nixos-unstable) and the revision of the NixOS release CI
-tests, current when CI last ran ([Platforms and NixOS releases](compatibility.md#platforms-and-nixos-releases)).
-The modules build the launcher, the seccomp filters and zypak
-from your system's `pkgs`, so you get cache hits only when your nixpkgs
-revision is one of these, with or without `inputs.nixpkgs.follows`. To
-always get cache hits, remove that `follows` and take the packages from
-flatnix's own outputs. This adds a second glibc and its dependencies to
-your closure:
+Nix uses a substituter from the command line only for root and for users
+in `nix.settings.trusted-users`. Run as your own user (for example
+`nixos-rebuild build-vm` without `sudo`), the `--option` lines are ignored
+with a warning unless you are trusted.
+
+### When the cache hits
+
+The modules build the launcher, the seccomp filters and zypak from your
+system's `pkgs`. A store path is in the cache only if CI built it from
+the same nixpkgs revision. CI builds two (`.github/workflows/ci.yml`,
+`scripts/ci-build`):
+
+- **The flake's own `flake.lock`** (nixos-unstable), on every pull request,
+  push to `main` and daily run. flatnix's lock is updated about once a
+  month (`.github/dependabot.yml`), so it
+  is usually older than the nixos-unstable you update to. With
+  `inputs.nixpkgs.follows = "nixpkgs"`, as in the quick start, your
+  nixpkgs is your own lock's, and on nixos-unstable the cache rarely hits.
+- **The head of the NixOS release CI tests** (currently nixos-26.11,
+  [Platforms and NixOS releases](compatibility.md#platforms-and-nixos-releases)),
+  resolved at the start of each run, and once a day by the scheduled run.
+  If your lock points at the same commit of that release branch, the cache
+  hits; the branch moves a few times a week, so a lock that is a day or
+  two old often matches and an older one often does not.
+
+What does not hit is built locally on the first rebuild:
+
+- the launcher, `flatnix-run` with its sibling programs (Rust): the
+  largest part, a few minutes on a typical desktop;
+- zypak (C++) and the seccomp filter generator (C, with libseccomp),
+  shorter;
+- the Flathub database, `flatnix-migrate` and the wrapper builder, which
+  copy files or are Python scripts and need no compiler.
+
+The wrappers, their profiles, the app index and the report are small and
+always built locally (`preferLocalBuild`), cache or not
+([`performance.md`](performance.md)).
+
+To always get cache hits, drop `inputs.nixpkgs.follows` and take the
+packages from flatnix's own outputs, which are built from its own lock.
+This adds a second glibc and its dependencies to your closure:
 
 ```nix
 # in a module in flake.nix, such as the one in the README's quick start,
@@ -1230,8 +1408,6 @@ security.flatnix = {
   zypakPackage = flatnix.packages.${pkgs.stdenv.hostPlatform.system}.zypak;
 };
 ```
-
-The wrappers themselves are small and always built locally.
 
 The flake declares no `nixConfig`: Nix would ask whether to trust it on
 every `nix develop`, which hangs non-interactive callers such as direnv,
@@ -1372,7 +1548,7 @@ The report marks every writable grant into your home directory (`home`,
 `host`, `host-root`, `~/...`, `xdg-*` except `xdg-run`, and absolute
 paths under `/home`, `/root` or `/var/home`, or `/var` itself) that
 `apps.<name>.permissions` or `apps.<name>.extraBinds` add, with
-`CHECK: writable home grant added by security.flatnix.apps.<name>...`. It lists them under
+`NOTE: writable home grant added by security.flatnix.apps.<name>...`. It lists them under
 "Writable home grants added by this configuration" (`userHomeGrants` in
 `report.json`).
 
@@ -1391,7 +1567,7 @@ The report also marks every grant into the runtime directory
 (`xdg-run/<x>`, `/run/user/<uid>/<x>`, an `extraBinds` source in
 `$XDG_RUNTIME_DIR`) that `apps.<name>.permissions` or
 `apps.<name>.extraBinds` add, read-only ones included, with
-`CHECK: runtime-directory grant added by security.flatnix.apps.<name>...`. `host` and
+`NOTE: runtime-directory grant added by security.flatnix.apps.<name>...`. `host` and
 `host-root` count too, in any mode: they bind the host's `/`, your runtime
 directory included, at `/run/host/root`. Their row shows
 `CHECK: not meaningfully sandboxed` for them in place of this line and the
@@ -1405,7 +1581,7 @@ them. A service that starts programs on request is a way out of the
 sandbox. A compositor's IPC socket is one: Hyprland's (`xdg-run/hypr`),
 sway's (`xdg-run/sway-ipc.*`), niri's (`xdg-run/niri.*`) and i3's
 (`xdg-run/i3`) get
-`CHECK: compositor IPC socket: runs programs outside any sandbox` instead
+`NOTE: compositor IPC socket: runs programs outside any sandbox` instead
 of the generic line.
 
 ### What to do with a marked grant

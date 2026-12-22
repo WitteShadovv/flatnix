@@ -513,8 +513,136 @@ pub fn documents_mount_point(s: &mut Session) -> Option<String> {
     }
 }
 
-/// a11y bus address: `AT_SPI_BUS_ADDRESS`, else `org.a11y.Bus.GetAddress`.
-pub fn a11y_address(s: &mut Session) -> Option<String> {
+/// The document portal's mount point to bind into the sandbox: the
+/// `GetMountPoint` reply, if `checked_doc_mount_point` accepts it for one of
+/// `runtime_dirs` (`$XDG_RUNTIME_DIR` as set, the portal's
+/// g_get_user_runtime_dir, then resolved); a refusal is a warning and no
+/// mount. [+] The reply comes from whoever owns the portal's name. A dry
+/// run (`dry`) prints the bind unchecked: it looks at no mount.
+pub fn document_mount(s: &mut Session, runtime_dirs: &[&str], uid: u32, dry: bool) -> Option<String> {
+    let mp = documents_mount_point(s)?;
+    if dry {
+        return Some(mp);
+    }
+    let mut first = None;
+    for rt in runtime_dirs {
+        match checked_doc_mount_point(&mp, rt, uid) {
+            Ok(()) => return Some(mp),
+            Err(e) => {
+                first.get_or_insert(e);
+            }
+        }
+    }
+    crate::warn(&format!(
+        "document portal mount refused: {}; the app cannot open or receive host files",
+        first.unwrap_or_else(|| "no runtime directory".into())
+    ));
+    None
+}
+
+/// FUSE's `statfs` type (linux/magic.h `FUSE_SUPER_MAGIC`).
+const FUSE_SUPER_MAGIC: i64 = 0x6573_5546;
+
+/// [+] The document portal's mount point, as `GetMountPoint` returned it,
+/// is bound into the sandbox only if it is the user's own FUSE mount at
+/// `$XDG_RUNTIME_DIR/doc` (where xdg-document-portal mounts it): the reply
+/// comes from whoever owns `org.freedesktop.portal.Documents`.
+pub fn checked_doc_mount_point(mp: &str, runtime_dir: &str, uid: u32) -> Result<(), String> {
+    let want = format!("{}/doc", runtime_dir.trim_end_matches('/'));
+    if mp.trim_end_matches('/') != want {
+        return Err(format!("{:?} is not $XDG_RUNTIME_DIR/doc ({})", mp, want));
+    }
+    let cp = util::cpath(std::path::Path::new(&want)).map_err(|e| e.to_string())?;
+    // SAFETY: valid C string; O_PATH|O_NOFOLLOW opens the entry itself, so
+    // a symlink in its place is not followed (fstatfs then reports the
+    // runtime directory's file system, not FUSE)
+    let fd = unsafe {
+        libc::open(
+            cp.as_ptr(),
+            libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_DIRECTORY,
+        )
+    };
+    if fd < 0 {
+        return Err(format!("{}: {}", want, std::io::Error::last_os_error()));
+    }
+    // SAFETY: fresh fd we own.
+    let fd = unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd) };
+    let raw = std::os::fd::AsRawFd::as_raw_fd(&fd);
+    // SAFETY: zeroed structs are valid for fstatfs/fstat to fill.
+    let mut sfs: libc::statfs = unsafe { std::mem::zeroed() };
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: valid fd and out-pointers.
+    if unsafe { libc::fstatfs(raw, &mut sfs) } != 0 || unsafe { libc::fstat(raw, &mut st) } != 0 {
+        return Err(format!("{}: {}", want, std::io::Error::last_os_error()));
+    }
+    if sfs.f_type as i64 != FUSE_SUPER_MAGIC {
+        return Err(format!("{} is not a FUSE mount", want));
+    }
+    if st.st_uid != uid {
+        return Err(format!("{} belongs to uid {}, not {}", want, st.st_uid, uid));
+    }
+    Ok(())
+}
+
+/// `%XX`-decoding of a D-Bus address value (dbus-specification
+/// "Server Addresses"); None for a malformed escape or non-UTF-8 result.
+fn dbus_address_unescape(v: &str) -> Option<String> {
+    let b = v.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let h = v.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(h, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// [+] The accessibility bus address that `org.a11y.Bus.GetAddress`
+/// returned is proxied only if it is at-spi-bus-launcher's socket: one
+/// `unix:` address whose `path` is a file directly in
+/// `$XDG_RUNTIME_DIR/at-spi` (at-spi2-core bus/at-spi-bus-launcher.c), with
+/// no other key but `guid`. The reply comes from whoever owns
+/// `org.a11y.Bus`. Returns the address as given.
+pub fn checked_a11y_address(addr: &str, runtime_dir: &str) -> Result<String, String> {
+    let bad = |why: &str| Err(format!("accessibility bus address {:?} refused: {}", addr, why));
+    let Some(rest) = addr.strip_prefix("unix:") else {
+        return bad("not a unix: address");
+    };
+    if addr.contains(';') {
+        return bad("more than one address");
+    }
+    let mut path = None;
+    for kv in rest.split(',') {
+        match kv.split_once('=') {
+            Some(("path", v)) if path.is_none() => path = Some(v),
+            Some(("guid", _)) => {}
+            _ => return bad("only path and guid are allowed"),
+        }
+    }
+    let Some(p) = path.and_then(dbus_address_unescape) else {
+        return bad("no valid path");
+    };
+    let dir = format!("{}/at-spi", runtime_dir.trim_end_matches('/'));
+    let Some(file) = p.strip_prefix(&format!("{}/", dir)) else {
+        return bad("not in $XDG_RUNTIME_DIR/at-spi");
+    };
+    if file.is_empty() || file.contains('/') || file == "." || file == ".." {
+        return bad("not a file directly in $XDG_RUNTIME_DIR/at-spi");
+    }
+    Ok(addr.to_string())
+}
+
+/// a11y bus address: `AT_SPI_BUS_ADDRESS` (the caller's environment), else
+/// `org.a11y.Bus.GetAddress`, which must name at-spi-bus-launcher's socket
+/// in one of `runtime_dirs` (`$XDG_RUNTIME_DIR` as set and resolved;
+/// `checked_a11y_address`).
+pub fn a11y_address(s: &mut Session, runtime_dirs: &[&str]) -> Option<String> {
     if let Ok(v) = std::env::var("AT_SPI_BUS_ADDRESS") {
         if !v.is_empty() {
             return Some(v);
@@ -530,7 +658,20 @@ pub fn a11y_address(s: &mut Session) -> Option<String> {
         vec![],
         TIMEOUT,
     ) {
-        Ok(m) => m.body.first().and_then(|v| v.as_str()).map(|s| s.to_string()),
+        Ok(m) => {
+            let addr = m.body.first().and_then(|v| v.as_str()).unwrap_or("");
+            let mut checked = runtime_dirs.iter().map(|d| checked_a11y_address(addr, d));
+            match checked
+                .find(Result::is_ok)
+                .unwrap_or_else(|| checked_a11y_address(addr, runtime_dirs[0]))
+            {
+                Ok(a) => Some(a),
+                Err(e) => {
+                    crate::warn(&format!("{}; the app gets no accessibility bus", e));
+                    None
+                }
+            }
+        }
         Err(e) => {
             if !e.is_service_unknown() {
                 crate::warn(&format!("Can't find a11y bus: {}", e));

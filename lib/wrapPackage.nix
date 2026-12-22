@@ -49,11 +49,17 @@ let
     xdgUtils
   ];
 
+  # Host-side tools the launcher runs: store paths from `pkgs`, so they
+  # exist wherever the wrapper does (also on a host without NixOS, where
+  # /run/current-system is absent). The NixOS module and Home Manager
+  # inside NixOS pass the system's own (modules/common-options.nix
+  # nixosTools), as before. Never a PATH lookup: the launcher runs them on
+  # the host, outside the sandbox.
   defaultTools = {
     bwrap = "${pkgs.bubblewrap}/bin/bwrap";
     xdgDbusProxy = "${pkgs.xdg-dbus-proxy}/bin/xdg-dbus-proxy";
-    nixStore = "/run/current-system/sw/bin/nix-store";
-    gpgconf = "/run/current-system/sw/bin/gpgconf";
+    nixStore = "${pkgs.nix}/bin/nix-store";
+    gpgconf = "${pkgs.gnupg}/bin/gpgconf";
   };
 
   defaultOptions = {
@@ -109,6 +115,10 @@ let
     # docs/configuration.md, "Network control": null (the host's network
     # namespace) or a mode; in the spec only when set (see specEntry)
     network = null;
+    # docs/configuration.md, "Audio: playback only": null (the profile's
+    # sound access, as in Flatpak) or a mode; in the spec only when set
+    # (see specEntry)
+    audio = null;
     # null: the global options.notifyBlocked (in the spec only when set,
     # see specEntry)
     notifyBlocked = null;
@@ -163,13 +173,14 @@ let
     ephemeral = a.ephemeral || b.ephemeral;
     limits = a.limits // b.limits;
     network = if b.network != null then b.network else a.network;
+    audio = if b.audio != null then b.audio else a.audio;
     notifyBlocked = if b.notifyBlocked != null then b.notifyBlocked else a.notifyBlocked;
   };
 
   # An entry as the spec carries it: without an empty
   # acknowledgedBroadGrants, a null strictness, ephemeral = false, empty
-  # limits, network = null or notifyBlocked = null, so that the defaults
-  # leave every wrapper's spec as it was.
+  # limits, network = null, audio = null or notifyBlocked = null, so that
+  # the defaults leave every wrapper's spec as it was.
   specEntry =
     e:
     builtins.removeAttrs e (
@@ -178,6 +189,7 @@ let
       ++ lib.optional (!(e.ephemeral or false)) "ephemeral"
       ++ lib.optional (e.limits or { } == { }) "limits"
       ++ lib.optional ((e.network or null) == null) "network"
+      ++ lib.optional ((e.audio or null) == null) "audio"
       ++ lib.optional ((e.notifyBlocked or null) == null) "notifyBlocked"
     );
 
@@ -642,8 +654,9 @@ let
       permissionOrigins = true;
     }
     // {
-      # architecture.md 5.1.1: "unsandboxed" or "report-only"
-      desktopComponents = cfg.desktopComponents or "unsandboxed";
+      # architecture.md 5.1.1: "sandboxed" (sandboxed, the default) or
+      # "unsandboxed"
+      desktopComponents = cfg.desktopComponents or "sandboxed";
       force = force || (cfg.force or false);
       useBuiltinExcludes = cfg.useBuiltinExcludes or true;
       appIdOverride = pnameEntry.appId;
@@ -888,9 +901,10 @@ let
       ephemeral ? false,
       limits ? { },
       network ? null,
+      audio ? null,
       notifyBlocked ? null,
       policy ? "strict",
-      desktopComponents ? "unsandboxed",
+      desktopComponents ? "sandboxed",
       force ? false,
       userLauncher ? false,
       overrides ? { },
@@ -942,6 +956,7 @@ let
           ephemeral
           limits
           network
+          audio
           notifyBlocked
           ;
         enable = true;
@@ -1003,7 +1018,7 @@ let
         options = args.options or { };
         hostClosures = args.hostClosures or defaultHostClosures;
         tools = args.tools or { };
-        desktopComponents = args.desktopComponents or "unsandboxed";
+        desktopComponents = args.desktopComponents or "sandboxed";
         chromiumSandbox = args.chromiumSandboxDefaults or { };
         fhs = args.fhs or { };
         broadGrantsCheck = args.broadGrantsCheck or "off";
@@ -1032,6 +1047,7 @@ let
         ephemeral = args.ephemeral or false;
         limits = args.limits or { };
         network = args.network or null;
+        audio = args.audio or null;
         notifyBlocked = args.notifyBlocked or null;
         enable = true;
       };
@@ -1065,7 +1081,7 @@ let
       cfg = {
         overrides = args.overrides or { };
         policy = args.policy or "strict";
-        desktopComponents = args.desktopComponents or "unsandboxed";
+        desktopComponents = args.desktopComponents or "sandboxed";
         origin.direct = "flatnix.lib.resolveAppId";
       }
       // userLauncherCfg args;

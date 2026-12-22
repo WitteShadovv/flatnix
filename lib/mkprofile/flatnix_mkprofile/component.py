@@ -3,13 +3,13 @@
 # Desktop-component detection (architecture.md 5.1.1). A desktop component
 # is a program that is part of the session itself (bar, shell, launcher,
 # notification daemon, lock screen, portal backend, screen reader, ...): it
-# needs privileges that a Flatpak-equivalent sandbox withholds by design, so
+# needs privileges that a Flatpak-style sandbox withholds by design, so
 # it cannot work sandboxed at all. The signals are generic capabilities
 # (Wayland protocol and D-Bus interface names, session units), never program
 # names. They are package-controlled: a package can declare itself a
 # component, exactly as it can ship a wayland-sessions file (system
 # component). The report lists every component with its evidence, and
-# `desktopComponents = "report-only"` keeps them sandboxed.
+# `desktopComponents = "sandboxed"` keeps them sandboxed.
 
 import mmap
 import os
@@ -160,6 +160,18 @@ MAX_NAMED_DIRS = 64  # library directories followed out of one wrapper
 # PYTHONPATH all point under lib/); share/ and bin/ directories are not
 # walked.
 LIB_DIR_NAMES = frozenset(("lib", "lib32", "lib64", "libexec"))
+# GObject introspection (strictness = "narrowed" only): a Python or
+# JavaScript GTK app loads its toolkit through a typelib, not through
+# DT_NEEDED, and its wrapper names the typelib directories
+# (GI_TYPELIB_PATH). A typelib starts with TYPELIB_MAGIC and names the
+# shared library it loads; nixpkgs' gobject-introspection writes it as an
+# absolute store path (/nix/store/...-gtk4-.../lib/libgtk-4.so.1), which
+# is the only form followed.
+TYPELIB_MAGIC = b"GOBJ\nMETADATA\r\n\x1a"
+TYPELIB_SUFFIX = ".typelib"
+MAX_TYPELIBS = 128  # typelibs read per named directory
+MAX_TYPELIB_BYTES = 16 * 1024 * 1024  # read per typelib
+MAX_TYPELIB_LIBS = 8  # shared libraries followed per typelib
 # makeBinaryWrapper embeds the command that generated its C code; its first
 # argument is the binary wrapper's one exec target.
 CWRAPPER_RE = re.compile(rb"makeCWrapper '(" + PATH_RE.pattern + rb")'")
@@ -199,6 +211,27 @@ X11_BACKEND_VARS = {
     "ELECTRON_OZONE_PLATFORM_HINT": (",", frozenset(("x11",))),  # Electron
 }
 _BACKEND_NAMES = "|".join(X11_BACKEND_VARS).encode()
+# X11 forced in a program's own code (docs/wayland-only.md 2.6): a Qt
+# program that sets QT_QPA_PLATFORM to Qt's xcb platform itself before Qt
+# starts (setenv("QT_QPA_PLATFORM", "xcb", 1), putenv("QT_QPA_PLATFORM=xcb"))
+# uses X11 whatever Wayland plugin it ships, as with a wrapper that sets it.
+# The evidence is in the .rodata of a program (an ELF file with PT_INTERP):
+# the assignment as one C string, or the variable's name as a C string with
+# the C string `xcb` (options after a colon allowed) starting at most
+# QT_XCB_NEAR bytes before or after it. QtGui reads the same variable and
+# keeps its default platform name `xcb` next to it, so a library is no
+# evidence, and neither is a program that carries QtGui's own platform
+# selection (Qt linked in statically), which also reads
+# QT_QPA_PLATFORM_PLUGIN_PATH. It counts only when Qt's xcb platform plugin
+# (QT_XCB_PLUGIN) is in the program's package or in the package of a
+# library in its DT_NEEDED list: without it, Qt cannot use X11.
+QT_PLATFORM_VAR = "QT_QPA_PLATFORM"
+QT_PLATFORM_ASSIGN_RE = re.compile(rb"(?<=\0)QT_QPA_PLATFORM=(xcb(?::[^\0;]*)?)\0")
+QT_PLATFORM_NAME_RE = re.compile(rb"(?<=\0)QT_QPA_PLATFORM\0")
+QT_XCB_RE = re.compile(rb"(?<=\0)(xcb(?::[^\0;]*)?)\0")
+QT_XCB_NEAR = 64  # bytes between the starts of the two strings
+QT_OWN_SELECTION = b"QT_QPA_PLATFORM_PLUGIN_PATH"
+QT_XCB_PLUGIN = ("platforms", "libqxcb.so")  # <plugin dir>/platforms/libqxcb.so
 # What a wrapper's default (`${NAME:-x11}`, --set-default) leaves: the
 # value the variable already has, if any; else the session's environment
 # decides, which the build cannot know.
@@ -596,8 +629,13 @@ class ExecScanner:
         # (marker, realpath) -> (marker found, dlopen names, a bound cut it)
         self._window = {}
         self._plugin_cache = {}  # (store root, own) -> (files, cut)
+        # a typelib's shared library (an absolute store path; the library
+        # names of one typelib are separated by commas)
+        self._typelib_lib_re = self._path_re
+        self._typelib_cache = {}  # directory -> _typelib_libs result
         self._imports = {}  # realpath -> X11_CONNECT_SYMBOLS it imports
         self._compat = {}  # (realpath, machine) -> compat_program result
+        self._qt_xcb = {}  # realpath -> qt_xcb_in_code result
         self.files = 0
         self._budget = 0
         # the programs the last scan reached through exec targets only
@@ -761,10 +799,12 @@ class ExecScanner:
     def file_chooser_portal(self, entries, root_lib=None):
         """(chain, complete) for strictness = "narrowed": marker_chain with
         FILE_CHOOSER_PORTAL_MARKER, the first file that can call the
-        FileChooser portal."""
-        return self.marker_chain(entries, FILE_CHOOSER_PORTAL_MARKER, root_lib)
+        FileChooser portal. Also follows the typelibs of the directories a
+        wrapper names (typelibs=True): a Python or JavaScript GTK app
+        loads its toolkit that way."""
+        return self.marker_chain(entries, FILE_CHOOSER_PORTAL_MARKER, root_lib, typelibs=True)
 
-    def marker_chain(self, entries, marker, root_lib=None):
+    def marker_chain(self, entries, marker, root_lib=None, typelibs=False):
         """(chain, complete): `chain` is [real, ...] from
         one of `entries` (the app's programs) to the first file that has
         `marker` in its .rodata, None
@@ -798,7 +838,13 @@ class ExecScanner:
         root's ld.so.cache), not in a RUNPATH: a DT_NEEDED or dlopen() name
         the RUNPATH does not resolve is looked up with it, and a DT_NEEDED
         name it does not resolve either cuts the search short (a library
-        the search cannot see; wayland-only.md 2.6)."""
+        the search cannot see; wayland-only.md 2.6).
+
+        `typelibs` (strictness = "narrowed" only; the X11 policy does not
+        use it, so its result is unchanged): a directory a wrapper names
+        that holds GObject introspection typelibs (GI_TYPELIB_PATH) has
+        the shared library each typelib loads searched too, with the
+        typelib in the chain (_typelib_libs)."""
         seen, roots, queued = set(), [], set()
         budget = MAX_SCAN_BYTES
         cut = False
@@ -832,6 +878,11 @@ class ExecScanner:
                     if SO_NAME_RE.search(p):
                         queue.append((p, depth, False, chain))
                         continue
+                    if typelibs:
+                        found, short = self._typelib_libs(p)
+                        cut = cut or short
+                        for tl, lib in found:
+                            queue.append((lib, depth, False, chain + (tl,)))
                     key = (p, False) if p == self._store_root(p) else (p, "dir")
                     if key not in queued:
                         queued.add(key)
@@ -849,6 +900,53 @@ class ExecScanner:
             files, short = self._package_files(root, own)
             cut = cut or short
             queue = [(p, 0, False, chain) for p in files]
+
+    def _typelib_libs(self, path):
+        """([(typelib, shared library)], cut): the shared libraries that
+        the GObject introspection typelibs directly in the directory
+        `path` load, as absolute store paths that are files, in name
+        order. Only files with TYPELIB_MAGIC count; at most MAX_TYPELIBS
+        typelibs of at most MAX_TYPELIB_BYTES each, and MAX_TYPELIB_LIBS
+        libraries per typelib, are read (`cut` when a bound left one
+        out). A name that is not an absolute store path is not followed:
+        nixpkgs writes absolute ones."""
+        hit = self._typelib_cache.get(path)
+        if hit is not None:
+            return hit
+        out, cut = [], False
+        try:
+            names = sorted(n for n in os.listdir(path) if n.endswith(TYPELIB_SUFFIX))
+        except OSError:
+            names = []
+        if len(names) > MAX_TYPELIBS:
+            names, cut = names[:MAX_TYPELIBS], True
+        for n in names:
+            real = os.path.realpath(os.path.join(path, n))
+            if not real.startswith(self.store):
+                continue
+            try:
+                with open(real, "rb") as f:
+                    if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                        continue
+                    data = f.read(MAX_TYPELIB_BYTES + 1)
+            except OSError:
+                continue
+            if not data.startswith(TYPELIB_MAGIC):
+                continue
+            if len(data) > MAX_TYPELIB_BYTES:
+                data, cut = data[:MAX_TYPELIB_BYTES], True
+            libs = []
+            for m in self._typelib_lib_re.finditer(data):
+                p = m.group(0).decode("ascii", "replace")
+                if p in libs or not SO_NAME_RE.search(p) or not os.path.isfile(p):
+                    continue
+                if len(libs) >= MAX_TYPELIB_LIBS:
+                    cut = True
+                    break
+                libs.append(p)
+            out += [(real, p) for p in libs]
+        self._typelib_cache[path] = (out, cut)
+        return out, cut
 
     def _store_root(self, path):
         """The package tree (store root) of `path`."""
@@ -1068,6 +1166,83 @@ class ExecScanner:
                 if hit is not None and x11_only_value(name, hit[0]):
                     return list(chain), hit[1], name, hit[0]
         return None
+
+    def x11_forced_in_code(self, entries):
+        """(chain, program, "QT_QPA_PLATFORM=<value>") for the X11 policy,
+        or None: a program at the end of the wrapper chain of one of
+        `entries` (as in x11_forced) selects Qt's xcb platform in its own
+        code (qt_xcb_in_code) and Qt's xcb platform plugin is in its
+        package or in the package of a library in its DT_NEEDED list
+        (_ships_qt_xcb). Positive evidence only: a chain the bound cuts, a
+        file it cannot read or a plugin a package bound leaves out gives
+        nothing."""
+        seen = set()
+        queue = [(p, 0, ()) for p in entries]
+        while queue:
+            path, depth, via = queue.pop(0)
+            real = os.path.realpath(path)
+            if real in seen or not real.startswith(self.store):
+                continue
+            seen.add(real)
+            if len(seen) > MAX_WINDOW_FILES:
+                return None
+            chain = via + (real,)
+            refs = self._wrapper_targets(real)[0]
+            if refs:
+                if depth < MAX_CHAIN:
+                    queue += [(r, depth + 1, chain) for r in refs]
+                continue
+            value = self._qt_xcb_value(real)
+            if value is not None and self._ships_qt_xcb(real):
+                return list(chain), real, f"{QT_PLATFORM_VAR}={value}"
+        return None
+
+    def _qt_xcb_value(self, real):
+        """The xcb value (qt_xcb_in_code) a program sets, or None; cached.
+        A file larger than MAX_FILE_BYTES is not read (no evidence), as in
+        the other scans."""
+        if real in self._qt_xcb:
+            return self._qt_xcb[real]
+        value = None
+        try:
+            small = os.path.getsize(real) <= MAX_FILE_BYTES
+        except OSError:
+            small = False
+        if small and elf_interp(real) is not None:
+            try:
+                with open(real, "rb") as f:
+                    mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+            except (OSError, ValueError):
+                mm = None
+            if mm is not None:
+                with mm:
+                    info = self._elf.get(real)
+                    if info is None:
+                        info = self._elf[real] = parse_elf(mm) or ([], [], None)
+                    value = qt_xcb_in_code(mm, info[2])
+        self._qt_xcb[real] = value
+        return value
+
+    def _ships_qt_xcb(self, real):
+        """True when Qt's xcb platform plugin (QT_XCB_PLUGIN) is in the
+        package of the program `real` (its own files, as x11_client
+        searches them) or under lib/ of the package of a library in its
+        DT_NEEDED list (qtbase's plugins)."""
+
+        def has(files):
+            return any(
+                os.path.basename(p) == QT_XCB_PLUGIN[1]
+                and os.path.basename(os.path.dirname(p)) == QT_XCB_PLUGIN[0]
+                for p in files
+            )
+
+        if has(self._package_files(self._store_root(real), True)[0]):
+            return True
+        needed, runpath, _ranges = self._elf.get(real) or ([], [], None)
+        roots = dict.fromkeys(
+            self._store_root(lib) for lib in self._resolve_needed(real, needed, runpath, self.store)
+        )
+        return any(has(self._package_files(root, False)[0]) for root in roots)
 
     def _wrapper_data(self, real):
         """(contents, is a script) of a wrapper script or a binary wrapper
@@ -1322,6 +1497,45 @@ def wrapper_backend_env(data, script):
         else:
             out.append((m.group(2).decode(), DEFAULT))
     return out
+
+
+def qt_xcb_in_code(mm, ranges):
+    """The value (`xcb`, `xcb:<options>`) to which the ELF image `mm` sets
+    QT_QPA_PLATFORM in its own code, or None (docs/wayland-only.md 2.6):
+    in its .rodata (`ranges`, [(offset, size)]; None: the whole file), the
+    C string QT_QPA_PLATFORM=xcb, or the C string QT_QPA_PLATFORM with the
+    C string xcb starting at most QT_XCB_NEAR bytes before or after it.
+    None for a binary wrapper (its makeCWrapper command is what counts,
+    wrapper_backend_env) and for a file that carries QtGui's own platform
+    selection (QT_OWN_SELECTION)."""
+    spans = [(0, len(mm))] if ranges is None else ranges
+    found = None
+    for off, size in spans:
+        data = b"\0" + mm[off : off + size]
+        if b"makeCWrapper '" in data or QT_OWN_SELECTION in data:
+            return None
+        if found is not None:
+            continue
+        m = QT_PLATFORM_ASSIGN_RE.search(data)
+        if m:
+            found = m.group(1)
+            continue
+        for name in QT_PLATFORM_NAME_RE.finditer(data):
+            lo = max(0, name.start() - QT_XCB_NEAR)
+            hi = name.start() + QT_XCB_NEAR
+            near = []
+            for x in QT_XCB_RE.finditer(data, lo):
+                if x.start() > hi:
+                    break
+                near.append(x)
+            if near:
+                found = min(near, key=lambda x: abs(x.start() - name.start())).group(1)
+                break
+    if found is None:
+        return None
+    if ranges is not None and (mm.find(b"makeCWrapper '") >= 0 or mm.find(QT_OWN_SELECTION) >= 0):
+        return None
+    return found.decode("utf-8", "replace")
 
 
 def x11_only_value(name, value):

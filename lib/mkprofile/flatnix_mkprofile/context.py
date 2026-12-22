@@ -885,6 +885,10 @@ def parse_finish_args(args, refuse=True):
                 raise ContextError(f"missing value for {a}")
             i += 1
             value = args[i]
+        if name == "own-name" and refuse:
+            reason = refused_own_name_reason(value)
+            if reason:
+                raise ContextError(f"refused --own-name={value}: {reason}")
         if name in ("filesystem", "nofilesystem") and refuse:
             fs, _m = parse_filesystem(value, name == "nofilesystem", strict=True)
             reason = refused_filesystem_reason(fs)
@@ -1132,6 +1136,39 @@ ESCAPE_BUS_NAMES = tuple(e["name"] for e in _ESCAPE_BUS_DATA["names"])
 TRAY_BUS_NAMES = {"org.kde.StatusNotifierWatcher": "talk"} | {
     f"org.kde.StatusNotifierItem-2-{n}": "own" for n in range(1, 5)
 }
+# The password stores of the session (security-tradeoffs.md 4.18): the
+# Secret Service API and KWallet. Neither tells one client's secrets from
+# another's: a client that may talk to them can read every secret in an
+# unlocked collection (KWallet asks per application name, which the client
+# states itself). Not an escape: the grant stays as under Flatpak, and the
+# report says what it gives (manifest `secretService`, a NOTE).
+# launcher/src/run/info.rs SECRET_SERVICE_NAMES keeps the same list for
+# `flatnix info --show-permissions` (a unit test compares them).
+SECRET_SERVICE_NAMES = (
+    "org.freedesktop.secrets",
+    "org.kde.kwalletd",
+    "org.kde.kwalletd5",
+    "org.kde.kwalletd6",
+)
+
+
+def secret_service_grants(session_bus):
+    """`name=policy` of the session bus grants (name -> policy) that reach
+    a password store: talk or own of a SECRET_SERVICE_NAMES name, or of a
+    wildcard `<prefix>.*` that covers one; sorted."""
+    out = []
+    for name, pol in sorted((session_bus or {}).items()):
+        if pol not in ("talk", "own"):
+            continue
+        if name.endswith(".*"):
+            hit = any(s.startswith(name[:-1]) for s in SECRET_SERVICE_NAMES)
+        else:
+            hit = name in SECRET_SERVICE_NAMES
+        if hit:
+            out.append(f"{name}={pol}")
+    return out
+
+
 ESCAPE_SOCKETS = ("session-bus", "system-bus")
 # container/VM engine sockets (root- or user-equivalent on the host) and the
 # user manager's private socket
@@ -1145,124 +1182,50 @@ _ESCAPE_FS_RE = re.compile(
 # and i3's (`exec`, i3/ipc-socket.<pid>) start host programs on request.
 # connect() works through a read-only bind, so every mode counts.
 _COMPOSITOR_IPC_RE = re.compile(r"^(xdg-run|/run/user/[0-9]+)/((hypr|i3)(/|$)|sway-ipc\.|niri\.)")
+# the raw sockets of the session bus ($XDG_RUNTIME_DIR/bus), the compositor
+# (wayland-<n>) and the accessibility bus (at-spi/bus_<display>): a grant
+# reaches them past the D-Bus proxy and the Wayland security context, as
+# --socket=session-bus does (ESCAPE_SOCKETS). Any mode: connect() works
+# through a read-only bind.
+_RAW_SOCKET_RE = re.compile(r"^(xdg-run|/run/user/[0-9]+)/(bus|wayland-[^/]*|at-spi)(/|$)")
+
+
 # Writable host locations whose contents host programs execute or load
 # later, by base directory: a grant of one of them, of something below one,
 # or of a directory between the base and one of them is an escape. (A grant
 # of a whole base directory, xdg-config or xdg-data or home, is reported as
-# a broad grant instead: BROAD_FILESYSTEMS.)
-PERSIST_LOCATIONS = {
-    "home": (
-        # shell, X and PAM start-up files
-        ".bashrc",
-        ".bash_profile",
-        ".bash_login",
-        ".bash_logout",
-        ".profile",
-        ".zshrc",
-        ".zprofile",
-        ".zshenv",
-        ".zlogin",
-        ".zlogout",
-        ".xprofile",
-        ".xinitrc",
-        ".xsession",
-        ".xsessionrc",
-        ".pam_environment",
-        # on PATH in many setups
-        ".local/bin",
-        # git's pager/fsmonitor/hooksPath, ssh's ProxyCommand/Match exec,
-        # gpg-agent's pinentry-program
-        ".gitconfig",
-        ".ssh",
-        ".gnupg",
-        # more shell start-up files, programs on PATH in many setups
-        ".bashrc.d",
-        ".kshrc",
-        ".mkshrc",
-        "bin",
-        # browser and mail client profiles (extensions, native-messaging
-        # manifests, user.js)
-        ".mozilla",
-        ".librewolf",
-        ".waterfox",
-        ".floorp",
-        ".thunderbird",
-        # window manager configuration with exec lines
-        ".i3",
-    ),
-    "xdg-config": (
-        "autostart",
-        "systemd",
-        "environment.d",
-        "plasma-workspace",
-        "git",
-        "fish",
-        "autostart-scripts",
-        "uwsm",
-        # GTK 3 settings (gtk-modules), xsettingsd, dconf (enabled shell
-        # extensions)
-        "gtk-3.0",
-        "xsettingsd",
-        "dconf",
-        "gnupg",
-        # compositor and window manager configuration with exec lines
-        "sway",
-        "niri",
-        "hypr",
-        "labwc",
-        "river",
-        "i3",
-        "openbox",
-        "wayfire.ini",
-        # audio, VR and overlay configuration that runs programs or loads
-        # libraries
-        "pipewire",
-        "wireplumber",
-        "openxr",
-        "openvr",
-        "MangoHud",
-        "libinput-gestures.conf",
-        # browser profiles (extensions, native-messaging manifests)
-        "chromium",
-        "chrome",
-        "google-chrome*",
-        "BraveSoftware",
-        "microsoft-edge*",
-        "vivaldi*",
-        "opera*",
-        "mozilla",
-        "librewolf",
-    ),
-    "xdg-data": (
-        "applications",
-        "systemd",
-        # session-bus activation files
-        "dbus-1",
-        "gnome-shell/extensions",
-        # Flatpak's user installation: exports and overrides
-        "flatpak",
-        "kservices5",
-        "kservices6",
-        "kio/servicemenus",
-        "plasma",
-        "kwin",
-        "nautilus/scripts",
-        # shell and file manager extensions, shell completions
-        "gnome-shell",
-        "cinnamon",
-        "nautilus-python",
-        "bash-completion",
-        "zsh",
-    ),
-}
+# a broad grant instead: BROAD_FILESYSTEMS.) The curated table, with the
+# reason for each group, is lib/data/host-exec-locations.json.
+def _data_file(name):
+    """lib/data/<name>: the installed package has it next to this module, a
+    source tree two levels up."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for p in (
+        os.path.join(here, "data", name),
+        os.path.join(here, "..", "..", "data", name),
+    ):
+        if os.path.isfile(p):
+            return p
+    raise RuntimeError(name + " not found next to " + here)
+
+
+HOST_EXEC_LOCATIONS_FILE = _data_file("host-exec-locations.json")
+with open(HOST_EXEC_LOCATIONS_FILE, encoding="utf-8") as _f:
+    _HOST_EXEC_DATA = json.load(_f)
+PERSIST_LOCATIONS = {"home": (), "xdg-config": (), "xdg-data": ()}
+for _g in _HOST_EXEC_DATA["locations"]:
+    PERSIST_LOCATIONS[_g["base"]] += tuple(_g["paths"])
 
 # Grants that reach a location the host runs code from wherever they are:
 # native-messaging manifests (also under another app's ~/.var/app/<id>),
-# and the Steam client's own tree (steam.sh and the client), not its
-# libraries.
+# and the Steam client's own tree (steam.sh and the client), whole or one
+# of the client's own directories in it, not its libraries (steamapps,
+# userdata, compatibilitytools.d).
 _PERSIST_ANYWHERE_RE = re.compile(
     r"^(.*/)?(NativeMessagingHosts|native-messaging-hosts)(/|$)"
-    r"|^((xdg-data|~/\.local/share)/Steam|~/\.steam(/(steam|root|debian-installation))?)\Z"
+    r"|^((xdg-data|~/\.local/share)/Steam|~/\.steam(/(steam|root|debian-installation))?)"
+    r"(/(ubuntu12_32|ubuntu12_64|linux32|linux64|bin|bin32|bin64|package|steam\.sh"
+    r"|steamrt64|steamui|clientui)(/.*)?)?\Z"
 )
 
 
@@ -1328,11 +1291,23 @@ def bus_policy(ctx, name):
     return best
 
 
+# An instance suffix: KDBusService::Multiple's `-<pid>`, or the MD5 hex
+# digest of the display that Terminator appends to its name
+# (terminatorlib/ipc.py)
+_INSTANCE_SUFFIX_RE = re.compile(r"(-[0-9]+|[0-9a-f]{32})(\.|\Z)")
+
+
 def _bus_name_covers(granted, name):
     """True if the policy key `granted` (a name or a `prefix.*` wildcard)
-    applies to `name`, to one of its sub-names, or lies below `name`."""
+    applies to `name`, to one of its sub-names, or lies below `name`. An
+    instance name of `name` (a KDBusService instance name `<name>-<pid>`,
+    KDBusService::Multiple, Konsole's default, or `<name><32 hex digits>`,
+    Terminator's per-display name) and the names below it count as below
+    `name`."""
     pre = granted[:-2] if granted.endswith(".*") else granted
     if granted.endswith(".*") and (name == pre or name.startswith(pre + ".")):
+        return True
+    if pre.startswith(name) and _INSTANCE_SUFFIX_RE.match(pre, len(name)):
         return True
     return pre == name or pre.startswith(name + ".")
 
@@ -1343,6 +1318,21 @@ def compositor_ipc_filesystem(fs):
     if fs.startswith("/"):
         fs = canonical_host_path(fs)
     return bool(_COMPOSITOR_IPC_RE.match(fs))
+
+
+# Runtime directories that hold sockets the launcher gives other apps (the
+# keyring's and gpg-agent's ssh agent, gpg-agent, the sound server): a
+# writable Flathub grant would let the app replace such a socket; it is kept
+# read-only, which still lets the app connect (security-tradeoffs.md 6.9).
+_HOST_SOCKET_DIR_RE = re.compile(r"^(xdg-run|/run/user/[0-9]+)/(keyring|gnupg|pulse)(/|$)")
+
+
+def host_socket_dir_filesystem(fs):
+    """True if filesystem `fs` is one of _HOST_SOCKET_DIR_RE's directories
+    or below one."""
+    if fs.startswith("/"):
+        fs = canonical_host_path(fs)
+    return bool(_HOST_SOCKET_DIR_RE.match(fs))
 
 
 def escape_filesystem_reason(fs, mode):
@@ -1356,12 +1346,83 @@ def escape_filesystem_reason(fs, mode):
         return "container/VM engine or systemd user manager socket"
     if compositor_ipc_filesystem(fs):
         return "compositor IPC socket: runs programs outside any sandbox"
+    if _RAW_SOCKET_RE.match(fs):
+        return "session bus, Wayland or accessibility bus socket: reaches the service unfiltered"
     if mode != MODE_RO:
         loc = persist_location(fs)
         if loc:
             return f"writable location whose contents the host runs or loads ({loc})"
         if _PERSIST_ANYWHERE_RE.match(fs):
             return "writable location whose contents the host runs or loads"
+        app = other_app_data(fs)
+        if app is not None:
+            where, inner = app
+            where = where or "every app's data directory"
+            if inner is None or inner in BROAD_FILESYSTEMS:
+                return (
+                    f"another app's data directory ({where}): code and configuration"
+                    " that app runs with its own grants"
+                )
+            if escape_filesystem_reason(inner, mode):
+                return (
+                    f"another app's data directory ({where}): {inner} in its home,"
+                    " whose contents that app runs or loads"
+                )
+    return None
+
+
+def other_app_data(fs):
+    """For a grant in ~/.var, where every app keeps its data directory
+    (`~/.var/app/<id>`) and every cli sandbox its private home
+    (`~/.var/cli/<name>`): (that directory, the path as that app's home
+    names it). The directory is None for ~/.var, ~/.var/app or ~/.var/cli
+    itself, the path None for the whole directory of one app. Flatpak's
+    layout: `config/` is the app's xdg-config, `data/` its xdg-data,
+    anything else is persisted from its home (`--persist`, e.g.
+    `.local/share/Steam`); a cli home is the tool's $HOME as it is. None if
+    `fs` is not in ~/.var/app or ~/.var/cli."""
+    hr = _home_relative(fs)
+    if hr is None or hr[0] != "home":
+        return None
+    parts = [p for p in hr[1].split("/") if p not in ("", ".")]
+    if not parts or parts[0] != ".var":
+        return None
+    if len(parts) == 1 or (parts[1] in ("app", "cli") and len(parts) == 2):
+        return None, None
+    if parts[1] not in ("app", "cli"):
+        return None
+    where, rest = f"~/.var/{parts[1]}/{parts[2]}", parts[3:]
+    if not rest:
+        return where, None
+    if parts[1] == "app":
+        head = {"config": "xdg-config", "data": "xdg-data"}.get(rest[0])
+        if head is not None:
+            return where, "/".join([head] + rest[1:])
+    return where, "~/" + "/".join(rest)
+
+
+# Session-bus names that no app may own, in any layer: a portal's, a
+# portal backend's and the accessibility bus launcher's. The app that owns
+# one answers in the service's place: the launcher asks
+# org.freedesktop.portal.Documents for the mount it binds into the
+# sandbox and org.a11y.Bus for the bus it proxies (launcher/src/run/
+# portal.rs), and xdg-desktop-portal calls its backends for the files the
+# user picks. The launcher refuses such a grant as well
+# (launcher/src/profile.rs REFUSED_OWN_NAMES).
+REFUSED_OWN_NAMES = ("org.freedesktop.portal", "org.freedesktop.impl.portal", "org.a11y.Bus")
+
+
+def refused_own_name_reason(granted):
+    """Why owning the session-bus policy key `granted` (a name or a
+    `prefix.*` wildcard) is refused, or None: it covers, is or lies below
+    a name of REFUSED_OWN_NAMES."""
+    for n in REFUSED_OWN_NAMES:
+        if _bus_name_covers(granted, n):
+            return (
+                f"owning {granted} would let the app answer in place of {n}"
+                + (".*" if n != "org.a11y.Bus" else "")
+                + " (portals, portal backends and the accessibility bus are the host's)"
+            )
     return None
 
 
@@ -1385,6 +1446,16 @@ def strip_escape_grants(ctx, dropped):
     kept = {}
     for name in list(ctx.session_bus):
         pol = ctx.session_bus[name]
+        if pol == "own" and refused_own_name_reason(name):
+            del ctx.session_bus[name]
+            dropped.append(
+                {
+                    "kind": "bus-name",
+                    "value": f"{name}={pol}",
+                    "reason": "refused: " + refused_own_name_reason(name),
+                }
+            )
+            continue
         if pol in ("talk", "own") and any(_bus_name_covers(name, n) for n in ESCAPE_BUS_NAMES):
             del ctx.session_bus[name]
             d = note("bus-name", f"{name}={pol}", "runs commands or code on the host")
@@ -1415,6 +1486,20 @@ def strip_escape_grants(ctx, dropped):
         if r:
             del ctx.filesystems[fs]
             note("filesystem", unparse_filesystem_flags(fs, mode), r)
+        elif mode in (MODE_RW, MODE_CREATE) and host_socket_dir_filesystem(fs):
+            # narrowed, not dropped: no report CHECK (wrap.py counts only
+            # "host-escape grant" reasons)
+            ctx.filesystems[fs] = MODE_RO
+            dropped.append(
+                {
+                    "kind": "filesystem",
+                    "value": unparse_filesystem_flags(fs, mode),
+                    "reason": "kept read-only as "
+                    + unparse_filesystem_flags(fs, MODE_RO)
+                    + ": a writable directory of host sockets that other apps are given;"
+                    " grant it writable with apps.<name>.permissions",
+                }
+            )
     return ctx
 
 
@@ -1443,6 +1528,19 @@ BROAD_FILESYSTEMS = (
     "~/.local",
     "~/.local/share",
 )
+
+
+# The grants of a Flathub entry that need a confirmed app ID
+# (docs/security-tradeoffs.md 4.11, wrap.py withhold_unconfirmed): the
+# broad filesystems and the host's /etc, in any mode (a read-only grant
+# still exposes every key and token in the tree), and --device=all (the
+# `all` device, not every device: dri, kvm, usb, input and the rest stay
+# as the entry grants them).
+IDENTITY_GATED_FILESYSTEMS = BROAD_FILESYSTEMS + ("host-etc",)
+IDENTITY_GATED_DEVICES = ("all",)
+# what replaces a withheld --device=all: the GPU, which `all` includes and
+# most apps that ask for `all` use
+IDENTITY_DEVICE_REPLACEMENT = "dri"
 
 
 def broad_filesystem_grants(ctx, keys=BROAD_FILESYSTEMS):

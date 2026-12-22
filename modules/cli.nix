@@ -39,6 +39,7 @@ let
         protectHostExecuted
         homePerProject
         network
+        networkMode
         portals
         env
         envPassthrough
@@ -94,7 +95,9 @@ let
 
   grantsOf =
     n: e:
-    lib.optional e.network "network"
+    lib.optional e.network (
+      if e.networkMode == null || e.networkMode == "host" then "network" else "network (${e.networkMode})"
+    )
     ++ lib.optional e.portals "portals"
     ++ lib.optional e.allowNixDaemon (
       if e.nixDaemonTrust == "inherit" then
@@ -150,6 +153,7 @@ let
           inherit (e)
             permissions
             network
+            networkMode
             allowSshAgent
             allowUserNamespaces
             ;
@@ -189,6 +193,10 @@ in
         lib.optional (e.package == null && e.programs != null) {
           assertion = false;
           message = "security.flatnix.cli.${n}: `programs` needs a `package`.";
+        }
+        ++ lib.optional (!e.network && e.networkMode != null && e.networkMode != "host") {
+          assertion = false;
+          message = "security.flatnix.cli.${n}: networkMode = \"${e.networkMode}\" needs network = true.";
         }
       ) entries
     );

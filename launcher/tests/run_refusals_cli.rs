@@ -289,6 +289,27 @@ fn extra_bind_of_a_parent_masks_the_override_dir() {
     assert_eq!(e.access(&format!("{}/x", share)), "read-write");
     assert_eq!(e.access(&ov), "hidden");
     assert_eq!(e.access(&format!("{}/{}", ov, APP)), "hidden");
+    // a read-write bind further up: the directories between it and the
+    // override directory are pinned (each bound over itself) after the
+    // bind and before the mask, so the app cannot rename one of them away
+    let local = e.p("home/.local");
+    let flatnix = format!("{}/flatnix", share);
+    e.profile(|v| {
+        v["permissions"]["extraBinds"] = json!([{ "src": "~/.local", "dest": "~/.local", "mode": "rw" }]);
+    });
+    let a = e.args(&[]);
+    let bind = find(&a, &["--bind", &local, &local]).expect("the bind");
+    let pin1 = find(&a, &["--bind", &share, &share]).expect("the pin of share");
+    let pin2 = find(&a, &["--bind", &flatnix, &flatnix]).expect("the pin of flatnix");
+    let mask = find(&a, &["--tmpfs", &ov]).expect("the mask");
+    assert!(bind < pin1 && pin1 < pin2 && pin2 < mask, "{:?}", a);
+    // a read-only one needs no pins
+    e.profile(|v| {
+        v["permissions"]["extraBinds"] = json!([{ "src": "~/.local", "dest": "~/.local", "mode": "ro" }]);
+    });
+    let a = e.args(&[]);
+    assert!(find(&a, &["--tmpfs", &ov]).is_some(), "{:?}", a);
+    assert!(find(&a, &["--bind", &share, &share]).is_none(), "{:?}", a);
     // bound elsewhere: masked at the destination
     e.profile(|v| {
         v["permissions"]["extraBinds"] = json!([{ "src": "~/.local/share", "dest": "/srv/share", "mode": "ro" }]);
@@ -299,6 +320,93 @@ fn extra_bind_of_a_parent_masks_the_override_dir() {
         "{:?}",
         a
     );
+}
+
+/// The bwrap arguments of a cli dry run from `dir`, or its output when it
+/// fails.
+fn cli_dry(e: &Env, dir: &str) -> Result<Vec<String>, Output> {
+    let prof = e.p("profile.json");
+    let o = e
+        .cmd(&["--profile", &prof, "--print-bwrap-args=json"])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    if !o.status.success() {
+        return Err(o);
+    }
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    Ok(v["bwrap"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap().to_string())
+        .collect())
+}
+
+/// A cli `binds` entry of a parent of the runtime override directory gets
+/// the same pins and mask as an extraBinds entry: else the tool could
+/// write `flatnix/overrides/global`, which every app reads on its next
+/// launch. With and without readOnly paths, read-write and read-only.
+#[test]
+fn cli_bind_of_a_parent_masks_the_override_dir() {
+    let Some(e) = Env::new("climask") else { return };
+    let proj = e.p("home/proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(e.p("home/.local/share/keep")).unwrap();
+    let share = e.p("home/.local/share");
+    for (bind, pinned) in [
+        (
+            json!({ "src": "~/.local/share", "dest": "/srv/share", "mode": "rw" }),
+            true,
+        ),
+        (
+            json!({ "src": "~/.local/share", "dest": "/srv/share", "mode": "rw", "readOnly": ["keep"] }),
+            true,
+        ),
+        (
+            json!({ "src": "~/.local/share", "dest": "/srv/share", "mode": "ro" }),
+            false,
+        ),
+    ] {
+        e.cli_profile(|v| v["cli"]["binds"] = json!([bind.clone()]));
+        let a = cli_dry(&e, &proj).unwrap_or_else(|o| panic!("{}: {}", bind, stderr(&o)));
+        let bound = a
+            .iter()
+            .rposition(|x| x == "/srv/share")
+            .unwrap_or_else(|| panic!("{}: no bind: {:?}", bind, a));
+        let mask = find(&a, &["--tmpfs", "/srv/share/flatnix/overrides"])
+            .unwrap_or_else(|| panic!("{}: no mask: {:?}", bind, a));
+        assert!(mask > bound, "{}: {:?}", bind, a);
+        let pin = find(&a, &["--bind", &format!("{}/flatnix", share), "/srv/share/flatnix"]);
+        assert_eq!(pin.is_some(), pinned, "{}: {:?}", bind, a);
+        if let Some(p) = pin {
+            assert!(bound < p && p < mask, "{}: {:?}", bind, a);
+        }
+    }
+}
+
+/// A cli project root at, in or above a directory every sandbox hides
+/// (the runtime override directory, Flatpak's user directory) is refused:
+/// the root is bound read-write below the exports that hide them.
+#[test]
+fn cli_project_root_never_shows_a_hidden_dir() {
+    let Some(e) = Env::new("cliroot") else { return };
+    e.cli_profile(|_| {});
+    for rel in [
+        "home/.local",
+        "home/.local/share",
+        "home/.local/share/flatnix",
+        "home/.local/share/flatnix/overrides",
+        "fp-user",
+        "fp-user/overrides",
+    ] {
+        let dir = e.p(rel);
+        let o = cli_dry(&e, &dir).expect_err(rel);
+        refused(&o, 125, "refusing project root", rel);
+    }
+    let ok = e.p("home/.local/share/proj");
+    std::fs::create_dir_all(&ok).unwrap();
+    assert!(cli_dry(&e, &ok).is_ok());
 }
 
 /// Every extraBinds rule refuses the launch with 125 and says why; an
@@ -550,6 +658,89 @@ fn var_dirs_hidden_when_visible() {
         assert!(hides(&a, &cli), "{}: {:?}", fs, a);
         assert_eq!(hides(&a, &apps), apps_hidden, "{}: {:?}", fs, a);
     }
+}
+
+/// Flatpak's own user installation (~/.local/share/flatpak, or
+/// $FLATPAK_USER_DIR) is hidden whenever a grant shows it, as Flatpak's
+/// include_default_dirs hides it: it holds every installed app's
+/// overrides and exported files.
+#[test]
+fn flatpak_user_dir_hidden_when_visible() {
+    let Some(e) = Env::new("fpuser") else { return };
+    let home = e.home();
+    let default_dir = format!("{}/.local/share/flatpak", home);
+    let custom_dir = format!("{}/fp-custom", home);
+    std::fs::create_dir_all(&default_dir).unwrap();
+    std::fs::create_dir_all(&custom_dir).unwrap();
+    for fs in [json!(["home"]), json!(["home:ro"]), json!(["xdg-data"])] {
+        e.profile(|v| v["permissions"]["context"]["filesystems"] = fs.clone());
+        // the default location: $XDG_DATA_HOME/flatpak
+        let o = e
+            .cmd(&["--profile", &e.p("profile.json"), "--print-bwrap-args=json"])
+            .env_remove("FLATPAK_USER_DIR")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}: {}", fs, stderr(&o));
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        let a: Vec<String> = v["bwrap"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap().to_string())
+            .collect();
+        assert!(find(&a, &["--tmpfs", &default_dir]).is_some(), "{}: {:?}", fs, a);
+        assert_eq!(e.access(&format!("{}/overrides/x", default_dir)), "hidden", "{}", fs);
+    }
+    // $FLATPAK_USER_DIR moves it, and the hiding with it
+    e.profile(|v| v["permissions"]["context"]["filesystems"] = json!(["home"]));
+    let o = e
+        .cmd(&["--profile", &e.p("profile.json"), "--print-bwrap-args=json"])
+        .env("FLATPAK_USER_DIR", &custom_dir)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let a: Vec<String> = v["bwrap"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap().to_string())
+        .collect();
+    assert!(find(&a, &["--tmpfs", &custom_dir]).is_some(), "{:?}", a);
+}
+
+/// The base of every GUI sandbox (architecture.md 6.1, 6.2): its own user
+/// namespace with nested ones refused, its own PID namespace, its own IPC
+/// namespace unless shared=ipc, and /.flatpak-info as read-only data.
+#[test]
+fn base_argv_of_a_default_profile() {
+    let Some(e) = Env::new("base") else { return };
+    let a = e.args(&[]);
+    assert!(find(&a, &["--unshare-user", "--disable-userns"]).is_some(), "{:?}", a);
+    assert!(
+        a.iter().filter(|x| *x == "--unshare-user").count() == 1,
+        "--unshare-user without --disable-userns: {:?}",
+        a
+    );
+    assert!(find(&a, &["--unshare-pid"]).is_some(), "{:?}", a);
+    assert!(find(&a, &["--unshare-ipc"]).is_some(), "{:?}", a);
+    assert!(find(&a, &["--unshare-net"]).is_some(), "{:?}", a);
+    assert!(
+        a.windows(3)
+            .any(|w| w[0] == "--ro-bind-data" && w[2] == "/.flatpak-info"),
+        "/.flatpak-info is not read-only data: {:?}",
+        a
+    );
+    // nothing binds anything else over it afterwards
+    let last = a.iter().rposition(|x| x == "/.flatpak-info").unwrap();
+    assert_eq!(a[last - 2], "--ro-bind-data", "{:?}", a);
+    // shared=ipc and shared=network keep the host's namespaces, and only those
+    e.profile(|v| v["permissions"]["context"]["shared"] = json!(["ipc", "network"]));
+    let a = e.args(&[]);
+    assert!(find(&a, &["--unshare-ipc"]).is_none(), "{:?}", a);
+    assert!(find(&a, &["--unshare-net"]).is_none(), "{:?}", a);
+    assert!(find(&a, &["--unshare-user", "--disable-userns"]).is_some(), "{:?}", a);
+    assert!(find(&a, &["--unshare-pid"]).is_some(), "{:?}", a);
 }
 
 /// A missing or broken seccomp filter stops the launch (126) before bwrap;
@@ -1146,6 +1337,72 @@ fn network_option_private_namespace() {
     assert!(d["network"].is_null());
     assert!(a.contains(&"--unshare-net".to_string()));
     assert!(!a.contains(&"--block-fd".to_string()));
+}
+
+/// [+] `cli.<name>.networkMode` (docs/cli-sandbox.md 5.7): a cli profile
+/// with the network and `options.network` takes the code path of apps: a
+/// private namespace held until pasta has connected it, the synthesised
+/// resolv.conf, pasta's argv in the dry run. Without the option, the
+/// host's namespace as before.
+#[test]
+fn cli_network_mode_private_namespace() {
+    let Some(e) = Env::new("cli-network") else { return };
+    let pasta = e.s.b_exe.clone();
+    let proj = e.p("home/proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let run = |network: Option<&str>| -> Value {
+        let pasta = pasta.clone();
+        let network = network.map(str::to_string);
+        e.cli_profile(move |v| {
+            v["permissions"]["context"]["shared"] = json!(["network"]);
+            if let Some(n) = network {
+                v["options"]["network"] = json!(n);
+                v["tools"]["pasta"] = json!(pasta);
+            }
+        });
+        let prof = e.p("profile.json");
+        let o = e
+            .cmd(&["--profile", &prof, "--print-bwrap-args=json"])
+            .current_dir(&proj)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", stderr(&o));
+        serde_json::from_slice(&o.stdout).unwrap()
+    };
+    let strs = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .map(|a| a.iter().map(|x| x.as_str().unwrap().to_string()).collect())
+            .unwrap_or_default()
+    };
+    let host = run(None);
+    assert!(host["network"].is_null());
+    assert!(!strs(&host["bwrap"]).contains(&"--unshare-net".to_string()));
+    for mode in ["no-loopback", "no-lan"] {
+        let d = run(Some(mode));
+        let a = strs(&d["bwrap"]);
+        assert!(a.contains(&"--unshare-net".to_string()), "{}", mode);
+        assert!(
+            find(&a, &["--block-fd", "{fd:net-block}"]).is_some(),
+            "{}: {:?}",
+            mode,
+            a
+        );
+        assert!(find(&a, &["--json-status-fd", "{fd:net-status}"]).is_some(), "{}", mode);
+        assert!(
+            find(&a, &["--ro-bind-data", "{fd:resolv-conf}", "/etc/resolv.conf"]).is_some(),
+            "{}: {:?}",
+            mode,
+            a
+        );
+        let p = strs(&d["network"]);
+        assert_eq!(p.first(), Some(&pasta), "{}", mode);
+        assert!(
+            find(&p, &["--map-host-loopback", "none"]).is_some(),
+            "{}: {:?}",
+            mode,
+            p
+        );
+    }
 }
 
 /// Host theming in an ephemeral run mounts the host's toolkit configuration

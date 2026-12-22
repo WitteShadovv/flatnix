@@ -82,6 +82,7 @@ let
       ephemeral
       limits
       network
+      audio
       notifyBlocked
       ;
     extraBinds = map (b: {
@@ -128,8 +129,11 @@ let
       else
         throw "security.flatnix: refused extraBinds:\n  ${lib.concatStringsSep "\n  " bindErrors}";
     policy = cfg.defaultPolicy;
+    # "report-only" is the deprecated name of "sandboxed": the wrappers get
+    # the new one
+    desktopComponents =
+      if cfg.desktopComponents == "report-only" then "sandboxed" else cfg.desktopComponents;
     inherit (cfg)
-      desktopComponents
       broadGrantsCheck
       strictness
       permissionOrigins
@@ -202,8 +206,8 @@ let
       };
     }
     // {
-      # docs/updates.md 1 (reproducible: no current time)
-      databaseAge = databaseAgeWith false;
+      # docs/updates.md 1
+      inherit databaseAge;
       # no self opt-out CHECK for flatnix's own packages
       ownPackages = map outPathOf (ownPackages ++ [ permissionsDiffTool ]);
     };
@@ -339,7 +343,7 @@ let
   # Updates and the Flathub DB (docs/updates.md). Pure evaluation has no
   # clock: the reference date is the date of the nixpkgs the packages come
   # from (the nixpkgs flake writes it into lib.trivial.versionSuffix,
-  # ".YYYYMMDD.<rev>"), or the current time in an impure evaluation.
+  # ".YYYYMMDD.<rev>"), in a pure and an impure evaluation alike.
 
   # Days since 1970-01-01 of "YYYY-MM-DD..." or "YYYYMMDD" (days_from_civil,
   # http://howardhinnant.github.io/date_algorithms.html), or null.
@@ -385,24 +389,15 @@ let
     ]
   );
   nixpkgsDay = if nixpkgsDate == null then null else daysOf (builtins.head nixpkgsDate);
-  # Only in an impure evaluation (`builtins.currentTime` is absent in pure mode).
-  nowDay = if builtins ? currentTime then builtins.currentTime / 86400 else null;
   dbMeta = cfg.database.meta' or { };
   dbGenerated = dbMeta.generated or null;
-  # The age of the database against a reference date. `impure`: also use
-  # the current time (the warning; the report stays reproducible and uses
-  # the nixpkgs date only).
-  databaseAgeWith =
-    impure:
+  # The age of the database against the nixpkgs date: the same in a pure
+  # and an impure evaluation (no clock). The age against the current time
+  # is `flatnix doctor`'s, at run time (launcher/src/doctor.rs).
+  databaseAge =
     let
-      useNow = impure && nowDay != null && (nixpkgsDay == null || nowDay >= nixpkgsDay);
       ref =
-        if useNow then
-          {
-            day = nowDay;
-            source = "the current time";
-          }
-        else if nixpkgsDay != null then
+        if nixpkgsDay != null then
           {
             day = nixpkgsDay;
             source = "the date of the nixpkgs you build with";
@@ -423,7 +418,7 @@ let
         else if dbGenerated == null then
           "the database has no generation date"
         else
-          "pure evaluation of a nixpkgs without a date in lib.trivial.versionSuffix";
+          "a nixpkgs without a date in lib.trivial.versionSuffix";
       stale = days != null && maxDays != null && days > maxDays;
     };
 
@@ -810,9 +805,8 @@ in
     zypakByDefault
     ;
 
-  # docs/updates.md 1: the database age for the warning (with the current
-  # time in an impure evaluation).
-  databaseAge = databaseAgeWith true;
+  # docs/updates.md 1: the database age (report and warning).
+  inherit databaseAge;
   # docs/updates.md 2: [ "appId: change ..." ] against permissionChanges.baseline.
   inherit baselineChanges;
   # the date arithmetic (tests/flake-checks.nix eval-updates)
@@ -822,7 +816,7 @@ in
   updateWarnings =
     manifestPath:
     let
-      age = databaseAgeWith true;
+      age = databaseAge;
     in
     lib.optional age.stale ''
       security.flatnix: the Flathub permission database was generated
@@ -862,16 +856,35 @@ in
         else
           map (o: p.${o} or p) (u.meta.outputsToInstall or [ (builtins.head (u.outputs or [ "out" ])) ]);
       roots = lib.unique (map toString (lib.concatMap outs wrappers));
+      # Every installed package by name, with its outputs when it is a
+      # flatnix wrapper: the tool records those with no profile as
+      # `unsandboxed`, so that an app whose sandbox disappears (excluded, a
+      # build-time passthrough) counts as a widening, not as uninstalled.
+      # Names only for the others: they are never built for the manifest.
+      installedLine =
+        p:
+        let
+          isWrapper = isCliWrapper p || isOwnWrapper p;
+          name = builtins.unsafeDiscardStringContext (
+            lib.getName (if isWrapper then p.unwrapped or p else p)
+          );
+        in
+        lib.concatStringsSep "\t" ([ name ] ++ lib.optionals isWrapper (map toString (outs p)));
+      installed = lib.unique (map installedLine (lib.filter lib.isDerivation packages));
     in
     pkgs.runCommand "flatnix-permissions.json"
       {
         roots = lib.concatStringsSep "\n" roots + "\n";
-        passAsFile = [ "roots" ];
+        installed = lib.concatStringsSep "\n" installed + "\n";
+        passAsFile = [
+          "roots"
+          "installed"
+        ];
         preferLocalBuild = true;
         allowSubstitutes = false;
       }
       ''
-        ${cfg.package}/bin/flatnix-permissions-diff --write-manifest "$out" --roots "$rootsPath" \
+        ${cfg.package}/bin/flatnix-permissions-diff --write-manifest "$out" --roots "$rootsPath" --installed "$installedPath" \
           --db ${cfg.database}/share/flatnix/flathub-permissions.json --arch ${broadArch} \
           ${lib.optionalString (dbGenerated != null) "--db-generated ${lib.escapeShellArg dbGenerated}"}
       '';

@@ -1,5 +1,5 @@
 {
-  "description": "Session bus names whose services run code or inject input on the host for their caller. lib/mkprofile drops grants of them from the Flathub layer (context.py ESCAPE_BUS_NAMES, security-tradeoffs.md 4.3) and refuses an app ID that only the package chose when its subtree <id>.* covers one of them or the ID lies below one (appid.py, 4.4); the launcher refuses such a profile when it is loaded (launcher/src/profile.rs). A desktop shell's names that launcher/src/run/proxy.rs SHARED_CONNECTIONS lists as shell names must be here (a launcher unit test checks). tests/proxy_parity.py keeps its own copy (ESCAPE_REFERENCE): for a name added here and not there, a Flathub grant of it that lib/mkprofile drops fails the proxy-parity check.",
+  "description": "Session bus names whose services run code, inject input or write anywhere in the home directory on the host for their caller. An entry also covers its instance names: KDBusService's <name>-<pid> (KDBusService::Multiple) and Terminator's per-display <name><32 hex digits>. lib/mkprofile drops grants of them from the Flathub layer (context.py ESCAPE_BUS_NAMES, security-tradeoffs.md 4.3) and refuses an app ID that only the package chose when its subtree <id>.* covers one of them or the ID lies below one (appid.py, 4.4); the launcher refuses such a profile when it is loaded (launcher/src/profile.rs). A desktop shell's names that launcher/src/run/proxy.rs SHARED_CONNECTIONS lists as shell names must be here (a launcher unit test checks). tests/proxy_parity.py keeps its own copy (ESCAPE_REFERENCE): for a name added here and not there, a Flathub grant of it that lib/mkprofile drops fails the proxy-parity check.",
   "names": [
     {
       "name": "org.freedesktop.Flatpak",
@@ -48,6 +48,74 @@
     {
       "name": "org.kde.krunner",
       "why": "KRunner runs commands"
+    },
+    {
+      "name": "org.gnome.Nautilus",
+      "why": "Nautilus (GNOME Files): org.gnome.Nautilus.FileOperations2 on /org/gnome/Nautilus/FileOperations2 copies, moves and renames any file the user can write (src/nautilus-dbus-manager.c). It serves org.freedesktop.FileManager1 on the same connection (launcher/src/run/proxy.rs SHARED_CONNECTIONS)"
+    },
+    {
+      "name": "org.Nemo",
+      "why": "Nemo: org.Nemo.FileOperations on /org/Nemo copies and moves any file (libnemo-private/nemo-dbus-manager.c); org.freedesktop.FileManager1 on the same connection"
+    },
+    {
+      "name": "org.xfce.Thunar",
+      "why": "Thunar's application name; its connection serves org.xfce.FileManager (thunar/thunar-application.c)"
+    },
+    {
+      "name": "org.xfce.FileManager",
+      "why": "Thunar: org.xfce.FileManager.Execute and Launch on /org/xfce/FileManager run programs, CopyTo/MoveInto write anywhere (thunar/thunar-dbus-service-infos.xml); org.freedesktop.FileManager1 on the same connection"
+    },
+    {
+      "name": "org.gnome.Terminal",
+      "why": "GNOME Terminal: org.gnome.Terminal.Terminal0.Exec and org.freedesktop.Terminal1.LaunchCommand run commands (src/terminal-gdbus.xml)"
+    },
+    {
+      "name": "org.kde.konsole",
+      "why": "Konsole: org.kde.konsole.Session.runCommand and sendText on /Sessions/<n> (src/session/Session.h); by default each Konsole owns org.kde.konsole-<pid> (KDBusService::Multiple), which this entry covers"
+    },
+    {
+      "name": "org.kde.yakuake",
+      "why": "Yakuake: /yakuake/sessions runCommand (app/sessionstack.h)"
+    },
+    {
+      "name": "org.gnome.Ptyxis",
+      "why": "Ptyxis: a GApplication with G_APPLICATION_HANDLES_COMMAND_LINE; its remote command line (org.gtk.Application.CommandLine) takes -x COMMAND (src/ptyxis-application.c)"
+    },
+    {
+      "name": "app.devsuite.Ptyxis",
+      "why": "Ptyxis as Flathub builds it, as org.gnome.Ptyxis (runs host shells through Flatpak)"
+    },
+    {
+      "name": "org.gnome.Console",
+      "why": "GNOME Console (kgx): G_APPLICATION_HANDLES_COMMAND_LINE, the remote command line takes a command (src/kgx-application.c)"
+    },
+    {
+      "name": "org.xfce.Terminal5",
+      "why": "xfce4-terminal: org.xfce.Terminal5.Launch on /org/xfce/Terminal processes a full command line, -x COMMAND included (terminal/terminal-gdbus.c)"
+    },
+    {
+      "name": "org.guake3.RemoteControl",
+      "why": "Guake: execute_command on /org/guake3/RemoteControl (guake/dbusiface.py)"
+    },
+    {
+      "name": "com.gexperts.Tilix",
+      "why": "Tilix: HANDLES_COMMAND_LINE GApplication, the remote command line takes -e COMMAND (source/gx/tilix/application.d)"
+    },
+    {
+      "name": "net.tenshu.Terminator2",
+      "why": "Terminator: new_window_cmdline and new_tab_cmdline on /net/tenshu/Terminator2 take the options of a command line, -x/-e COMMAND included (terminatorlib/ipc.py). It owns net.tenshu.Terminator2<MD5 of the display name>, which this entry covers, or this name without a display"
+    },
+    {
+      "name": "io.elementary.terminal",
+      "why": "elementary Terminal: HANDLES_COMMAND_LINE GApplication, the remote command line takes -e and -x COMMAND (src/Application.vala command_line)"
+    },
+    {
+      "name": "org.kde.dolphin",
+      "why": "Dolphin: its terminal panel embeds Konsole's KPart, whose sessions register /Sessions/<n> with org.kde.konsole.Session.runCommand and sendText on Dolphin's connection (konsole src/session/Session.cpp). Dolphin registers org.kde.dolphin-<pid> (KDBusService::Multiple) and serves org.freedesktop.FileManager1 on the same connection (launcher/src/run/proxy.rs SHARED_CONNECTIONS)"
+    },
+    {
+      "name": "org.kde.kate",
+      "why": "Kate: its terminal panel (addons/konsole) embeds Konsole's KPart, whose sessions register /Sessions/<n> with runCommand and sendText on Kate's connection; Kate registers org.kde.kate-<pid> (KDBusService::Multiple)"
     }
   ]
 }

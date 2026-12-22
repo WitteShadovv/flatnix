@@ -22,6 +22,9 @@ from .context import (
     BROAD_FILESYSTEMS,
     ENV_NAME_RE,
     HOST_ROOT_FILESYSTEMS,
+    IDENTITY_DEVICE_REPLACEMENT,
+    IDENTITY_GATED_DEVICES,
+    IDENTITY_GATED_FILESYSTEMS,
     LANDLOCK_MODES,
     MODE_NONE,
     X11_MODES,
@@ -39,6 +42,7 @@ from .context import (
     refused_filesystem_reason,
     runtime_dir_grants,
     runtime_override_dir_grants,
+    secret_service_grants,
     strict_context,
     unparse_filesystem_flags,
     verify_dbus_name,
@@ -119,8 +123,14 @@ UNIT_HARMLESS_DIRS = ("/run/current-system/sw/bin/", "/bin/", "/usr/bin/")
 # Plasma packages, Nemo's actions, search helpers and extensions, Cinnamon
 # applets, desklets and extensions. Flatpak exports none of these; for a
 # sandboxed group they are removed from the wrapper (the app itself runs
-# from its original store paths and keeps them).
+# from its original store paths and keeps them). libexec/ is removed whole:
+# NixOS puts <profile>/libexec on LIBEXEC_PATH, and a host program that
+# looks a helper up there would run the group's program outside the
+# sandbox; the wrapper's launch scripts and rewritten entries name the
+# original store paths, not the wrapper's libexec/ (security-tradeoffs.md
+# 6.8).
 HOST_LOADED_TREES = (
+    "libexec",
     "share/fish",
     "share/bash-completion",
     "etc/bash_completion.d",
@@ -282,6 +292,73 @@ EXTRA_KEYFILE_FORMATS = {
     "share/contractor": "contractor",
     "share/kglobalaccel": "desktop",
 }
+# The export allowlist (security-tradeoffs.md 6.8), after Flatpak's
+# exports (flatpak_export_dir: desktop entries, icons, D-Bus services, MIME
+# packages, AppStream metadata, search providers, KRunner plugins) and the
+# launch formats flatnix rewrites besides them. Unsandboxed host programs
+# read etc/ and share/ of every profile (XDG_CONFIG_DIRS, XDG_DATA_DIRS):
+# toolkit settings that name modules to load, default handlers, portal
+# preferences, GSettings defaults, thumbnailers, editor runtime paths. So a
+# sandboxed group's wrapper keeps only these trees there; everything else
+# in etc/ and share/ is removed (plan_export_allowlist). The app runs from
+# its original store paths and keeps all of it. How a tree is kept:
+#   rewritten  only the files that flatnix wrote there (rewritten and
+#              checked: plan_rewrites, plan_exports, plan_launchfiles);
+#              any other file of the group below it is removed
+#   units      systemd user units: rewritten or checked by rewrite_unit,
+#              plan_unit_dep_links and plan_unit_dropin_aliases
+#   data       kept as they are: images, AppStream metadata, man pages
+#   images     only icon image files (ICON_IMAGE_SUFFIXES); the rest, such
+#              as index.theme (which can change the host's default and
+#              cursor theme), cursors and caches, is removed
+# Other top-level directories (bin/, lib/, ...) are not affected here:
+# bin/ holds the launch scripts, lib/ is handled by HOST_LOADED_TREES and
+# the sweep.
+EXPORT_ALLOWLIST = (
+    ("share/applications", "rewritten"),
+    ("etc/xdg/autostart", "rewritten"),
+    ("share/dbus-1/services", "rewritten"),
+    ("share/mime/packages", "rewritten"),
+    ("share/gnome-shell/search-providers", "rewritten"),
+    ("share/krunner/dbusplugins", "rewritten"),
+    ("share/kio/servicemenus", "rewritten"),
+    ("share/kservices5", "rewritten"),
+    ("share/kservices6/ServiceMenus", "rewritten"),
+    ("share/file-manager/actions", "rewritten"),
+    ("share/contractor", "rewritten"),
+    ("share/kglobalaccel", "rewritten"),
+    ("share/systemd/user", "units"),
+    ("etc/xdg/systemd/user", "units"),
+    ("share/icons", "images"),
+    ("share/pixmaps", "data"),
+    ("share/metainfo", "data"),
+    ("share/appdata", "data"),
+    ("share/man", "data"),
+)
+EXPORT_TOPS = ("etc", "share")
+# The icon image formats of the Icon Theme Specification (and svgz, which
+# GTK and Qt read): all that a sandboxed group exports in share/icons. Like
+# Flatpak, which exports an app's icons and nothing else of its icon
+# directory, no index.theme, cursor theme or icon cache leaves the sandbox.
+ICON_IMAGE_SUFFIXES = (".png", ".svg", ".svgz", ".xpm")
+EXPORT_DROP_REASON = (
+    "not exported: host programs read etc/ and share/ outside the sandbox"
+    " (export allowlist, security-tradeoffs.md 6.8)"
+)
+
+
+def export_rule(rel):
+    """How the wrapper treats `rel` below etc/ or share/: the EXPORT_ALLOWLIST
+    tree that holds it (and how it is kept), "descend" for a directory above
+    an allowlisted tree, or None (not exported)."""
+    for tree, how in EXPORT_ALLOWLIST:
+        if rel == tree or rel.startswith(tree + "/"):
+            return tree, how
+    if any(tree.startswith(rel + "/") for tree, _how in EXPORT_ALLOWLIST):
+        return "descend"
+    return None
+
+
 # Trees of a sandboxed group's wrapper in which no link may point outside
 # the store (plan_outside_links): host programs read launch points, exports
 # and units there, and what is outside the store is decided after the
@@ -290,14 +367,14 @@ OUTSIDE_LINK_TREES = ("bin", "sbin", "etc", "lib", "share")
 # _walk_tree: entries it visits at most before the build fails (fail closed:
 # links to sibling directories can make the paths below a tree exponential)
 WALK_MAX = 2_000_000
-# share/thumbnailers/*.thumbnailer is left to the sweep: a thumbnailer whose
-# Exec names a sandboxed group's store path is removed (Flatpak does not
-# export thumbnailers either; host thumbnailers run them inside their own
-# bwrap, where the launcher cannot nest). Bare program names resolve through
-# PATH to the wrapper scripts.
+# share/thumbnailers is not on the export allowlist (Flatpak does not
+# export thumbnailers either: host thumbnailers run their Exec as it is, or
+# inside their own bwrap, where the launcher cannot nest).
 # Generic fail-closed sweep: small text files under these trees that name a
 # sandboxed group's store path in an Exec=/TryExec= line or a JSON "path"
-# (browser native-messaging hosts) are rewritten or removed.
+# (browser native-messaging hosts) are rewritten or removed, and a file of
+# a sandboxed group in etc/ or share/ (but its unit directories) with any
+# Exec=/TryExec= line that nothing rewrote is removed.
 SWEEP_TREES = ("share", "etc", "lib")
 SWEEP_SKIP = {
     "share/icons",
@@ -401,6 +478,23 @@ def parse_limit(field, v, where):
 # apps.<name>.network (docs/configuration.md, "Network control"): the first
 # is the default (the host's network namespace, no `options.network`)
 NETWORK_MODES = ("host", "no-loopback", "no-lan")
+# apps.<name>.audio (docs/configuration.md, "Audio: playback only"): the
+# first is the default (the profile's sound access, no `options.audio`)
+AUDIO_MODES = ("full", "playback-only")
+# The layer that withholds, from an app with audio = "playback-only", every
+# grant of the session's sound server sockets in the runtime directory that
+# a lower layer (the Flathub entry, flatnix's overrides) makes: PipeWire's
+# own sockets (pipewire-0, pipewire-0-manager, ...), the PulseAudio
+# directory and the playback-only server's directory, as xdg-run/... or
+# /run/user/<uid>/....
+AUDIO_PLAYBACK_SOCKET_RE = re.compile(
+    r"(?:xdg-run|(?:/var)?/run/user/[0-9]+)/(?:pipewire-[^/]*|pulse(?:/.*)?|flatnix-pulse-playback(?:/.*)?)"
+)
+AUDIO_PLAYBACK_LAYER = "nix-audio:playback-only"
+AUDIO_PLAYBACK_REASON = (
+    'withheld: audio = "playback-only" (the session\'s sound server records and'
+    " controls every stream)"
+)
 # hardening.ioUring (docs/security-tradeoffs.md 1.5): the first is the default
 IO_URING_MODES = ("allow", "deny")
 # Launcher-only packages (architecture.md 5.1.2): nothing but desktop
@@ -453,10 +547,66 @@ FHS_MULTIARCH_LAYER = "nix-fhs:multiarch"
 # grant them again. The PulseAudio socket is not one of them.
 USERNS_PIPEWIRE_SOCKET_RE = re.compile(r"(?:xdg-run|(?:/var)?/run/user/[0-9]+)/pipewire-[^/]*")
 USERNS_PIPEWIRE_LAYER = "nix-userns:pipewire"
+# docs/security-tradeoffs.md 4.11: a Flathub match that the user did not
+# pin (apps.<name>.appId) and that fewer than appid.CONFIRMING_SIGNALS
+# signals name keeps its Flathub grants but the identity-gated ones
+# (context.IDENTITY_GATED_FILESYSTEMS, IDENTITY_GATED_DEVICES). The layer
+# comes right after the generated layers that widen; apps.<name>.permissions
+# merge after it and can grant them again.
+UNCONFIRMED_ID_LAYER = "nix-unconfirmed-id"
+UNCONFIRMED_ID_REASON = (
+    "withheld: the app ID is not confirmed (docs/security-tradeoffs.md 4.11); set"
+    " apps.<name>.appId to confirm it"
+)
 USERNS_PIPEWIRE_REASON = (
     "withheld: allowUserNamespaces (the app could hide or forge its identity towards"
     " PipeWire); grant it again in apps.<name>.permissions"
 )
+
+
+def unconfirmed_id_layer(ctx):
+    """(layer, withheld) for a Flathub match whose app ID is not confirmed
+    (docs/security-tradeoffs.md 4.11): the layer revokes each identity-gated
+    grant of `ctx` (IDENTITY_GATED_FILESYSTEMS in any mode, and
+    IDENTITY_GATED_DEVICES, conditional ones too) and gives the GPU
+    (IDENTITY_DEVICE_REPLACEMENT) in place of --device=all, under the same
+    conditions, when `ctx` does not grant it already. Only removes access:
+    `all` includes the GPU. withheld: the revoked grants as finish-args;
+    (None, []) when there is none."""
+    withheld, args = [], []
+    for key in IDENTITY_GATED_FILESYSTEMS:
+        mode = ctx.filesystems.get(key, MODE_NONE)
+        if mode != MODE_NONE:
+            withheld.append("--filesystem=" + unparse_filesystem_flags(key, mode))
+            args.append("--nofilesystem=" + key)
+    for dev in IDENTITY_GATED_DEVICES:
+        p = ctx.devices.table.get(dev)
+        if p is None or not (p.allowed or p.conditionals):
+            continue
+        withheld.append("--device=" + dev)
+        args.append("--nodevice=" + dev)
+        rep = IDENTITY_DEVICE_REPLACEMENT
+        if ctx.devices.allows_unconditionally(rep):
+            continue
+        if p.allowed:
+            args.append("--device=" + rep)
+        else:
+            args += [f"--device-if={rep}:{c}" for c in p.conditionals]
+    if not args:
+        return None, []
+    return parse_finish_args(args), withheld
+
+
+def still_granted(ctx, grant):
+    """Whether `ctx` grants the finish-arg `grant` of unconfirmed_id_layer
+    (--filesystem=<key>[:mode] in any mode, --device=<name>, also
+    conditionally)."""
+    opt, _, val = grant.partition("=")
+    if opt == "--device":
+        p = ctx.devices.table.get(val)
+        return bool(p and (p.allowed or p.conditionals))
+    key = val.rsplit(":", 1)[0] if val.endswith((":ro", ":rw", ":create")) else val
+    return ctx.filesystems.get(key, MODE_NONE) != MODE_NONE
 
 
 def multiarch_layer(ctx):
@@ -590,6 +740,24 @@ def fhs_ld_so_conf(fhs_env):
 def store_name(root):
     base = os.path.basename(root)
     return base.split("-", 1)[1] if "-" in base else base
+
+
+def component_mode(spec):
+    """The spec's `desktopComponents` (architecture.md 5.1.1): "sandboxed"
+    (the default) sandboxes and reports desktop components, "unsandboxed"
+    leaves them unwrapped. "report-only" is the deprecated name of
+    "sandboxed" (before 0.3); the modules pass the new name, so only
+    library callers still give it, and they get a warning."""
+    mode = spec.get("desktopComponents") or "sandboxed"
+    if mode == "report-only":
+        log(
+            'warning: desktopComponents = "report-only" is deprecated: it is now'
+            ' called "sandboxed", the default; the old name works until a later release'
+        )
+        mode = "sandboxed"
+    if mode not in ("unsandboxed", "sandboxed"):
+        raise BuildError(f"desktopComponents: unknown mode {mode!r}")
+    return mode
 
 
 def parse_drv_name(name):
@@ -870,6 +1038,58 @@ def bwrap_launcher(path):
     return None
 
 
+# A program that only hands a link or a file to the desktop's URL opener,
+# such as NixOS's `nixos-help` (a script that opens the manual in a
+# browser): a shell script that names `xdg-open` (xdg-utils; inside the
+# sandbox flatpak-xdg-utils' one, which asks the OpenURI portal) or the
+# `$BROWSER` convention. Generic signals only, never a package name.
+URL_OPENER_RE = re.compile(r"(?<![\w./-])xdg-open(?![\w.-])|\$\{?BROWSER\b")
+SHELLS = frozenset(("sh", "bash", "dash", "zsh", "ksh", "mksh"))
+
+
+def _shell_script(text):
+    """Whether `text` starts with a shebang line that runs a shell, by
+    path or through `env`."""
+    if not text.startswith("#!"):
+        return False
+    words = text[2:].split("\n", 1)[0].split()
+    if words and os.path.basename(words[0]) == "env":
+        words = [w for w in words[1:] if not w.startswith("-")]
+    return bool(words) and os.path.basename(words[0]) in SHELLS
+
+
+def url_opener(programs, own_roots, name=_short):
+    """docs/troubleshooting.md, "What the report looks like": evidence
+    ([str], one per program) that every program in `programs` is a small
+    shell script that hands its target to a URL opener (URL_OPENER_RE) and
+    runs no other program of its own package (a path under one of
+    `own_roots`: a wrapper that starts the real app), else None. A
+    compiled program, any other script or a file that cannot be read
+    means an app of its own: None. The report then says NOTE, not CHECK,
+    for the strict profile of such a package: nothing of its own runs in
+    the sandbox, and the opener reaches the host's apps through the
+    OpenURI portal, which the strict profile allows."""
+    out = []
+    for p in programs:
+        real = os.path.realpath(p)
+        text = _small_text(real)
+        if text is None or not _shell_script(text):
+            return None
+        found = list(
+            dict.fromkeys(m.group(0).replace("{", "") for m in URL_OPENER_RE.finditer(text))
+        )
+        if not found:
+            return None
+        if any(r + "/" in text for r in own_roots):
+            return None
+        out.append(
+            "{} is a shell script that hands its target to a URL opener ({})".format(
+                name(p), ", ".join(found)
+            )
+        )
+    return out or None
+
+
 # ---------------------------------------------------------------------------
 
 
@@ -998,9 +1218,15 @@ class Group:
         # apps.<name>.allowUserNamespaces (opt-in only; docs/apps.md,
         # "Firefox-based browsers"): profile options.userNamespaces
         self.userns = False
+        # apps.<name>.audio (opt-in only; docs/configuration.md, "Audio:
+        # playback only"): profile options.audio
+        self.audio = "full"
         # PipeWire socket grants (USERNS_PIPEWIRE_SOCKET_RE) that the
         # nix-userns:pipewire layer withheld and no later layer granted again
         self.userns_withheld = []
+        # identity-gated grants (UNCONFIRMED_ID_LAYER) the layer withheld
+        # and no later layer granted again: finish-args, for the report
+        self.identity_withheld = []
         self.engine = False  # engine.Engine or None once detected
         self.evidence = []  # why a launcher entry got its decision
         # launcher entries that start another tool's bubblewrap
@@ -1097,9 +1323,9 @@ class Plan:
         # runs (fhs.init_programs), for the build-time detections
         self.fhs_programs = {}
         # desktop components (architecture.md 5.1.1)
-        self.component_mode = spec.get("desktopComponents") or "unsandboxed"
-        if self.component_mode not in ("unsandboxed", "report-only"):
-            raise BuildError(f"desktopComponents: unknown mode {self.component_mode!r}")
+        # "sandboxed" (the default) sandboxes them and reports them;
+        # "unsandboxed" leaves them unwrapped
+        self.component_mode = component_mode(spec)
         self.scanner = scanner or comp_mod.ExecScanner()
         self.components = {}  # owner -> [evidence]
         # `apps.<pname>` entries of other packages, for the targets of a
@@ -1671,10 +1897,23 @@ class Plan:
             )
             log(
                 "warning: {} is a desktop component ({}); it stays UNSANDBOXED"
-                ' (desktopComponents = "report-only" or extraPackagesToWrap'
+                ' (desktopComponents = "unsandboxed"; "sandboxed" or extraPackagesToWrap'
                 " sandboxes it)".format(self.pkg["name"], "; ".join(self.components[SELF]))
             )
             return self._passthrough("desktop-component")
+        if self.component_mode != "unsandboxed" and not self.force:
+            # the default: sandboxed, and the build output says how to
+            # exempt a component the user trusts
+            for owner, ev in sorted(self.components.items(), key=lambda kv: str(kv[0])):
+                name = self.pkg["name"] if owner == SELF else store_name(owner)
+                log(
+                    "warning: {} is a desktop component ({}); it is SANDBOXED"
+                    " (desktopComponents = {}) and may not work. If it is your panel,"
+                    ' launcher or notification daemon and you trust it, exclude = [ "{}" ]'
+                    " runs it unsandboxed".format(
+                        name, "; ".join(ev), self.component_mode, parse_drv_name(name)[0]
+                    )
+                )
         rest = [it for it in qual if not self.owner_excluded(it.owner)]
         if not rest and not self.force:
             # an aggregate whose entries all belong to components it holds
@@ -1945,6 +2184,10 @@ class Plan:
         bin_names = {fn for fn, _p in bins}
         progs = [p for _fn, p in bins if is_executable_file(p)]
         progs += [it.exec_path for it in entries if it.exec_path]
+        if owner == SELF and getattr(self, "fhs_env", None) is not None:
+            # FHS mode: the package's bubblewrap scripts never run in the
+            # sandbox; what their runScripts run does (group_programs)
+            progs = list(dict.fromkeys(self.fhs_followed(progs)[0]))
         hits = self.scanner.scan(progs)
         fams, used = comp_mod.wayland_signal(hits, own)
         if len(fams) >= comp_mod.MIN_FAMILIES:
@@ -2671,8 +2914,9 @@ class Plan:
                 + exec_names
                 + ([main_prog] if main_prog else [])
             )
+            # the pname is a signal of its own (appid.SIGNALS)
             program_names = (
-                exec_names + [b.name for b in g.bins] + ([main_prog] if main_prog else []) + [pname]
+                exec_names + [b.name for b in g.bins] + ([main_prog] if main_prog else [])
             )
             g.res = appid_mod.resolve(
                 self.db,
@@ -2793,6 +3037,38 @@ class Plan:
             list(reversed(self.override_entries(g))), "network", NETWORK_MODES, NETWORK_MODES[0]
         )
 
+    def audio(self, g):
+        """`apps.<name>.audio`: the last entry that sets it (app ID, then
+        package name entry), else "full". Opt-in only: there is no global
+        option."""
+        return self.app_option(
+            list(reversed(self.override_entries(g))), "audio", AUDIO_MODES, AUDIO_MODES[0]
+        )
+
+    @staticmethod
+    def sound_server_fs(path):
+        """Whether a granted filesystem path (no suffix) reaches the session's
+        sound server past the playback-only socket: `host` and `host-root`
+        (the runtime directory under /run/host/root), the runtime directory
+        itself (`xdg-run`, `/run/user/<uid>`, and `/run` or `/run/user`
+        above it), PipeWire's sockets (`pipewire-*`), the PulseAudio
+        directory and the playback-only server's directory in it, and
+        `/run/pulse` (a system-wide PulseAudio). Other paths under the
+        runtime directory or `/run` do not count."""
+        if path in ("host", "host-root"):
+            return True
+        if path == "/var/run" or path.startswith("/var/run/"):
+            path = path[len("/var") :]
+        m = re.fullmatch(r"(?:xdg-run|/run/user/[0-9]+)(?:/(.*))?", path)
+        if m:
+            rest = (m.group(1) or "").rstrip("/")
+            return not rest or (
+                re.fullmatch(r"pipewire-[^/]*|pulse(?:/.*)?|flatnix-pulse-playback(?:/.*)?", rest)
+                is not None
+            )
+        p = path.rstrip("/")
+        return p in ("/run", "/run/user") or p == "/run/pulse" or p.startswith("/run/pulse/")
+
     def ephemeral(self, g):
         """`apps.<name>.ephemeral`: true when an entry that applies to the
         group (app ID or package name key) sets it. Opt-in only."""
@@ -2881,6 +3157,13 @@ class Plan:
             return cls._holds_socket(path[len("/run/") :].rstrip("/"), cls._IDENTITY_RUN_SOCKETS)
         return False
 
+    @staticmethod
+    def secret_service(g):
+        """The group's grants of the Secret Service and KWallet
+        (context.secret_service_grants), from the final context."""
+        ctx = getattr(g, "ctx", None)
+        return secret_service_grants(ctx.session_bus) if ctx is not None else []
+
     @classmethod
     def userns_identity_grants(cls, profile, wayland_security_context=None):
         """Grants of a profile through which the app connects directly to a
@@ -2919,6 +3202,8 @@ class Plan:
     def build_permissions(self, g):
         dropped = g.dropped
         entries = self.override_entries(g)
+        # apps.<name>.audio (docs/configuration.md, "Audio: playback only")
+        g.audio = self.audio(g)
         replace = any(e.get("replacePermissions") for _k, e in entries)
         dconf = {}
         flathub_broad = set()
@@ -2969,6 +3254,15 @@ class Plan:
             ctx.merge(layer)
             layers.append("nix-own-id:" + v)
             record(layers[-1], layer)
+        # docs/security-tradeoffs.md 4.11: before narrowing and the user's
+        # layers, after every layer that the claimed identity brings
+        identity_withheld = []
+        if source == "flathub" and not g.res.get("confirmed"):
+            layer, identity_withheld = unconfirmed_id_layer(ctx)
+            if layer is not None:
+                ctx.merge(layer)
+                layers.append(UNCONFIRMED_ID_LAYER)
+                record(layers[-1], layer)
         if self.is_fhs_group(g) and self.fhs_env.get("multiArch"):
             # i386 programs of the FHS root (and its 32-bit ldconfig) need
             # the multiarch seccomp filter (seccomp/README.md)
@@ -3020,6 +3314,23 @@ class Plan:
                 layer = parse_finish_args(["--nofilesystem=" + fs for fs in withheld])
                 ctx.merge(layer)
                 layers.append(USERNS_PIPEWIRE_LAYER)
+                record(layers[-1], layer)
+        # apps.<name>.audio = "playback-only" (docs/configuration.md, "Audio:
+        # playback only"): the session's sound server sockets that a lower
+        # layer grants; any mode counts (connect() works through a read-only
+        # bind). After every generated layer, before the user's apps.<name>
+        # layers; a grant they add is a build error below
+        audio_withheld = []
+        if g.audio == "playback-only" and not g.passthrough:
+            audio_withheld = sorted(
+                fs
+                for fs, m in ctx.filesystems.items()
+                if m != MODE_NONE and AUDIO_PLAYBACK_SOCKET_RE.fullmatch(fs)
+            )
+            if audio_withheld:
+                layer = parse_finish_args(["--nofilesystem=" + fs for fs in audio_withheld])
+                ctx.merge(layer)
+                layers.append(AUDIO_PLAYBACK_LAYER)
                 record(layers[-1], layer)
         extra_binds = []
         passthrough_env = []
@@ -3129,9 +3440,42 @@ class Plan:
         g.userns_withheld = [
             fs for fs in withheld if ctx.filesystems.get(fs, MODE_NONE) == MODE_NONE
         ]
+        # ... the identity-gated grants that no apps.<name>.permissions
+        # granted again (the report's CHECK)
+        g.identity_withheld = [x for x in identity_withheld if not still_granted(ctx, x)]
+        dropped.extend(
+            {
+                "kind": "device" if x.startswith("--device=") else "filesystem",
+                "value": x.split("=", 1)[1],
+                "reason": UNCONFIRMED_ID_REASON,
+            }
+            for x in g.identity_withheld
+        )
         dropped.extend(
             {"kind": "filesystem", "value": fs, "reason": USERNS_PIPEWIRE_REASON}
             for fs in g.userns_withheld
+        )
+        # apps.<name>.audio = "playback-only": no grant that reaches the
+        # session's sound server may remain, whichever layer made it
+        # (docs/security-tradeoffs.md 6.7)
+        if g.audio == "playback-only":
+            reach = sorted(
+                fs
+                for fs, m in ctx.filesystems.items()
+                if m != MODE_NONE and self.sound_server_fs(fs)
+            )
+            if reach:
+                raise BuildError(
+                    '{}: audio = "playback-only", but these grants reach the session\'s sound'
+                    " server, which records and controls every stream: {}; remove them"
+                    ' (permissions = [ "--nofilesystem=<grant>" ]), or set audio = "full"'.format(
+                        g.app_id, ", ".join(reach)
+                    )
+                )
+        dropped.extend(
+            {"kind": "filesystem", "value": fs, "reason": AUDIO_PLAYBACK_REASON}
+            for fs in audio_withheld
+            if ctx.filesystems.get(fs, MODE_NONE) == MODE_NONE
         )
         # ... and the writable home grants the user added that are still
         # writable after every layer (docs/configuration.md, "Sharing data
@@ -3358,8 +3702,9 @@ class Plan:
         a Wayland window (component.ExecScanner.wayland_window over its bins
         and the Exec targets of its entries), and the X11-only evidence:
         an X11 backend that the app's environment `env` (the context's) or
-        a wrapper forces (ExecScanner.x11_forced), whatever that search
-        found; else, only when it found none and was
+        a wrapper forces (ExecScanner.x11_forced), or that a program sets
+        in its own code (ExecScanner.x11_forced_in_code), whatever that
+        search found; else, only when it found none and was
         complete, whether one of them is an X11 client
         (ExecScanner.x11_client)."""
         progs = self.group_programs(g)
@@ -3378,6 +3723,8 @@ class Plan:
                 forced = self.scanner.x11_forced(
                     [it.exec_path], {**base, **assigns}, source=it.path
                 )
+        # ... or a program that selects Qt's xcb platform in its own code
+        in_code = None if forced is not None else self.scanner.x11_forced_in_code(progs)
         if forced is not None:
             path, setter, var, value = forced
             x11 = {
@@ -3385,6 +3732,14 @@ class Plan:
                 # None: the app's own environment
                 "program": name(setter) if setter else None,
                 "setting": f"{var}={value}",
+            }
+        elif in_code is not None:
+            path, prog, setting = in_code
+            x11 = {
+                "evidence": " -> ".join(name(p) for p in path),
+                "program": name(prog),
+                "setting": setting,
+                "inCode": True,
             }
         elif chain is None and complete:
             hit = self.scanner.x11_client(progs)
@@ -3416,9 +3771,23 @@ class Plan:
         progs = [it.path for it in g.bins]
         progs += [it.exec_path for it in g.desktops + g.autostart if it.exec_path]
         if self.is_fhs_group(g):
-            fhs = getattr(self, "fhs_programs", {})
-            progs = [q for p in progs for q in (fhs.get(os.path.realpath(p)) or [p])]
+            progs = self.fhs_followed(progs)[0]
         return list(dict.fromkeys(progs))
+
+    def fhs_followed(self, progs):
+        """FHS mode (architecture.md 5.10): `progs` with each of the
+        package's bubblewrap scripts replaced by the store programs its
+        runScript runs inside the FHS root (fhs.init_programs), or kept
+        when none is found; and the store roots of the programs put in
+        their place. Callers apply it to the package's own programs in FHS
+        mode only (group_programs, group_engine, component_signals)."""
+        fhs = getattr(self, "fhs_programs", {})
+        out, roots = [], []
+        for p in progs:
+            ran = fhs.get(os.path.realpath(p))
+            out += ran or [p]
+            roots += [store_root(q) for q in ran or ()]
+        return out, [r for r in dict.fromkeys(roots) if r]
 
     def program_name(self, p):
         """A store path for the report: relative to the package when it is
@@ -3539,11 +3908,22 @@ class Plan:
     def group_engine(self, g):
         """The browser engine the group's programs run (engine.py, cached):
         its executables and the Exec targets of its entries, through their
-        wrapper chains, then the large programs of its own outputs."""
+        wrapper chains, then the large programs of its own outputs. In FHS
+        mode a bubblewrap script (it never runs in the sandbox) is the
+        programs its runScript runs, as in group_programs, and the packages
+        those programs are in count as the group's own outputs for the
+        large-program fallback (docs/spawn.md 6.5): `runScript =
+        "/bin/<name>"` of a vendor build is a script of the vendor package
+        that starts its host by a relative path."""
         if g.engine is False:
             progs = [it.real for it in g.bins]
             progs += [it.exec_path for it in g.desktops if it.exec_path]
-            g.engine = engine_mod.detect(progs, self.owner_paths(g), self.scanner)
+            roots = self.owner_paths(g)
+            if self.is_fhs_group(g):
+                progs, ran = self.fhs_followed(progs)
+                roots = roots + [r for r in ran if r not in roots]
+            progs = list(dict.fromkeys(progs))
+            g.engine = engine_mod.detect(progs, roots, self.scanner)
         return g.engine
 
     def engine_evidence(self, g):
@@ -4105,6 +4485,13 @@ class Plan:
                 opts["ephemeral"] = True
             else:
                 opts.pop("ephemeral", None)
+            # [+] opt-in only, absent for "full" (docs/configuration.md,
+            # "Audio: playback only"): the launcher binds the playback-only
+            # server's socket and never /dev/snd
+            if g.audio == "playback-only":
+                opts["audio"] = "playback-only"
+            else:
+                opts.pop("audio", None)
             # [+] opt-in, absent when off (docs/configuration.md,
             # "Notifications for refused D-Bus names")
             if self.notify_blocked(g):
@@ -4363,6 +4750,7 @@ class Plan:
         self.plan_unit_dep_links()
         self.plan_unit_dropin_aliases()
         self.plan_host_loaded()
+        self.plan_export_allowlist()
         self.sweep()
         self.plan_outside_links()
 
@@ -5110,27 +5498,10 @@ class Plan:
                 if rel.startswith(HOST_LOADED_PREFIXES) and rel not in tops:
                     tops.append(rel)
             for top in tops:
-                p = os.path.join(base, top)
-                if os.path.isdir(p):
-                    files = [q for q in _walk_tree(p) if not os.path.isdir(q)]
-                else:
-                    files = [p]
-                owners = {(self.owner_of(f) or SELF) for f in files} or {self.owner_of(p) or SELF}
-                # an owner no group claims (a store path joined into the
-                # package) counts as the package's own (fail closed)
-                keep = {ow for ow in owners if self._unsandboxed_owner(ow)}
-                groups = [self._sandboxed_owner_group(ow) for ow in owners - keep]
-                groups = [x for x in groups if x is not None]
-                if not groups:
+                g, n = self._remove_owned(o, top)
+                if g is None:
                     continue
-                g = groups[0]
-                if not keep:
-                    self.tree_removes.setdefault(o, []).append(top)
-                else:
-                    for f in files:
-                        if (self.owner_of(f) or SELF) not in keep:
-                            self.add_remove(o, os.path.relpath(f, base))
-                log(f"{top}: removing host-loaded files of {g.app_id} ({len(files)} files)")
+                log(f"{top}: removing host-loaded files of {g.app_id} ({n} files)")
                 g.dropped.append(
                     {
                         "kind": "other",
@@ -5141,6 +5512,134 @@ class Plan:
                 self.swept.append(
                     {"output": o, "file": top, "action": "removed", "appId": g.app_id}
                 )
+
+    def _remove_owned(self, o, top):
+        """Remove the files below `top` (a path of output `o`, a tree or a
+        file) that sandboxed groups own: the whole tree when no excluded or
+        passthrough member has a file there, else file by file. An owner no
+        group claims (a store path joined into the package) counts as the
+        package's own (fail closed). Returns (the first such group or None,
+        the number of files below `top`)."""
+        base = self.orig[o]
+        p = os.path.join(base, top)
+        if os.path.isdir(p):
+            files = [q for q in _walk_tree(p) if not os.path.isdir(q)]
+        else:
+            files = [p]
+        owners = {(self.owner_of(f) or SELF) for f in files} or {self.owner_of(p) or SELF}
+        keep = {ow for ow in owners if self._unsandboxed_owner(ow)}
+        groups = [self._sandboxed_owner_group(ow) for ow in owners - keep]
+        groups = [x for x in groups if x is not None]
+        if not groups:
+            return None, len(files)
+        if not keep:
+            self.tree_removes.setdefault(o, []).append(top)
+        else:
+            for f in files:
+                if (self.owner_of(f) or SELF) not in keep:
+                    self.add_remove(o, os.path.relpath(f, base))
+        return groups[0], len(files)
+
+    def plan_export_allowlist(self):
+        """Remove from etc/ and share/ every file of a sandboxed group that
+        EXPORT_ALLOWLIST does not keep (security-tradeoffs.md 6.8): trees
+        not on it as a whole, and in a "rewritten" tree each file that no
+        earlier step wrote. Files of excluded and passthrough members
+        stay."""
+        if not any(not g.passthrough for g in self.groups):
+            return
+        for o in self.oti:
+            base = self.orig[o]
+            written = {os.path.normpath(w[0]) for w in self.writes.get(o, [])}
+            written |= self.passthrough_rels(o)
+            gone = [os.path.normpath(r) for r in self.removes.get(o, [])]
+            gone += [os.path.normpath(r) for r in self.tree_removes.get(o, [])]
+
+            def is_gone(rel, gone=gone):
+                return any(rel == r or rel.startswith(r + "/") for r in gone)
+
+            stack = list(EXPORT_TOPS)
+            while stack:
+                d = stack.pop()
+                for fn in self._listdir(os.path.join(base, d)):
+                    rel = d + "/" + fn
+                    if is_gone(rel):
+                        continue
+                    rule = export_rule(rel)
+                    p = os.path.join(base, rel)
+                    if rule == "descend" and os.path.isdir(p):
+                        stack.append(rel)
+                        continue
+                    if rule is None or rule == "descend":
+                        g, n = self._remove_owned(o, rel)
+                        if g is not None:
+                            self._record_unexported(g, o, rel, EXPORT_DROP_REASON, n)
+                        continue
+                    _tree, how = rule
+                    if how == "images":
+                        self._plan_icon_images(o, rel, p, is_gone)
+                        continue
+                    if how != "rewritten":
+                        continue
+                    left = []
+                    files = [q for q in _walk_tree(p) if not os.path.isdir(q)]
+                    for f in files if os.path.isdir(p) else [p]:
+                        frel = os.path.relpath(f, base)
+                        if frel in written or is_gone(frel):
+                            continue
+                        g = self._sandboxed_owner_group(self.owner_of(f) or SELF)
+                        if g is None:
+                            continue
+                        self.add_remove(o, frel)
+                        left.append((g, frel))
+                    if left:
+                        why = (
+                            "not exported: nothing rewrote it"
+                            " (export allowlist, security-tradeoffs.md 6.8)"
+                        )
+                        self._record_unexported(left[0][0], o, rel, why, len(left))
+
+    def _plan_icon_images(self, o, rel, p, is_gone):
+        """In share/icons (`rel`, at `p`), remove each file of a sandboxed
+        group that is not an icon image (ICON_IMAGE_SUFFIXES)."""
+        base = self.orig[o]
+        left = []
+        files = [q for q in _walk_tree(p) if not os.path.isdir(q)] if os.path.isdir(p) else [p]
+        for f in files:
+            frel = os.path.relpath(f, base)
+            if is_gone(frel) or f.lower().endswith(ICON_IMAGE_SUFFIXES):
+                continue
+            g = self._sandboxed_owner_group(self.owner_of(f) or SELF)
+            if g is None:
+                continue
+            self.add_remove(o, frel)
+            left.append((g, frel))
+        if left:
+            why = (
+                "not exported: share/icons keeps only icon images; index.theme,"
+                " cursors and caches change the host's themes"
+                " (export allowlist, security-tradeoffs.md 6.8)"
+            )
+            self._record_unexported(left[0][0], o, rel, why, len(left))
+
+    def passthrough_rels(self, o):
+        """The paths in output `o` of the desktop entries, autostart
+        entries, D-Bus services, launch files and units of passthrough
+        groups (a launcher entry of an aggregate): left as they are."""
+        return {
+            os.path.normpath(it.rel)
+            for g in self.groups
+            if g.passthrough
+            for it in g.desktops + g.autostart + g.services + g.launchfiles + g.units
+            if it.output == o
+        }
+
+    def _record_unexported(self, g, o, rel, why, n):
+        log(f"{rel}: removing {n} file(s) of {g.app_id}: {why}")
+        g.dropped.append({"kind": "other", "value": rel, "reason": why})
+        self.exports.append(
+            {"output": o, "file": rel, "action": "removed", "appId": g.app_id, "detail": why}
+        )
 
     def plan_outside_links(self):
         """Remove every link of a sandboxed group in OUTSIDE_LINK_TREES that
@@ -5254,6 +5753,16 @@ class Plan:
                 rp = os.path.realpath(os.path.join(base, rel))
                 if rp.startswith(base + "/"):
                     handled.add(os.path.relpath(rp, base))
+            # trees already removed as a whole (plan_host_loaded,
+            # plan_export_allowlist, a single file included)
+            tree_gone = [os.path.normpath(r) for r in self.tree_removes.get(o, [])]
+            # left as they are by the strict rule below (a launcher entry);
+            # the store-path rule still applies to them
+            passthrough = self.passthrough_rels(o)
+
+            def is_gone(rel, tree_gone=tree_gone):
+                return any(rel == r or rel.startswith(r + "/") for r in tree_gone)
+
             for tree in SWEEP_TREES:
                 top = os.path.join(base, tree)
                 if not os.path.isdir(top):
@@ -5261,7 +5770,12 @@ class Plan:
                 for dirpath, dirnames, filenames in os.walk(top, followlinks=True):
                     reld = os.path.relpath(dirpath, base)
                     depth = reld.count("/")
-                    if reld in SWEEP_SKIP or depth > 6 or (tree == "lib" and depth > 3):
+                    if (
+                        reld in SWEEP_SKIP
+                        or depth > 6
+                        or (tree == "lib" and depth > 3)
+                        or is_gone(reld)
+                    ):
                         dirnames[:] = []
                         continue
                     dirnames.sort()
@@ -5272,7 +5786,7 @@ class Plan:
                         continue
                     for fn in sorted(filenames):
                         rel = os.path.join(reld, fn)
-                        if rel in handled:
+                        if rel in handled or is_gone(rel):
                             continue
                         p = os.path.join(dirpath, fn)
                         real = os.path.realpath(p)
@@ -5289,9 +5803,25 @@ class Plan:
                                 data = f.read()
                         except OSError:
                             continue
-                        if b"/nix/store/" not in data or b"\0" in data:
+                        if b"\0" in data:
                             continue
                         text = data.decode("utf-8", "replace")
+                        own = (
+                            self._sandboxed_owner_group(self.owner_of(p) or SELF)
+                            if tree != "lib"
+                            and rel not in passthrough
+                            and not any(reld == u or reld.startswith(u + "/") for u in UNIT_DIRS)
+                            else None
+                        )
+                        if own is not None and SWEEP_EXEC_RE.search(text):
+                            # fail closed: an Exec line of the group's that
+                            # nothing rewrote, whatever program it names
+                            self._sweep_remove(
+                                own, o, rel, "Exec line that flatnix did not rewrite"
+                            )
+                            continue
+                        if b"/nix/store/" not in data:
+                            continue
                         hit = None
                         for line in SWEEP_EXEC_RE.findall(text):
                             for ref in store_refs(line):
@@ -5531,9 +6061,24 @@ class Plan:
                 "sourceProvenance": src_prov,
                 "provenance": source_provenance(src_prov),
                 "broadGrants": list(g.broad_grants),
+                # docs/security-tradeoffs.md 4.11: the signals that name a
+                # Flathub match, whether its ID is confirmed, and the
+                # identity-gated grants withheld for want of it (report
+                # CHECK, with the line that confirms it)
+                "identitySignals": list((g.res or {}).get("signals") or []),
+                "identityConfirmed": bool((g.res or {}).get("confirmed")),
+                "identityWithheld": [] if g.passthrough else list(g.identity_withheld),
+                # the option that confirms it: the group's package-name entry
+                # (the appId override is read from there, resolve_group)
+                "identityConfirmOption": self.option_name(self.group_pname(g), "appId")
+                if g.identity_withheld and not g.passthrough
+                else None,
                 # host/host-root grants from any layer (report CHECK: not
                 # meaningfully sandboxed)
                 "hostGrants": list(g.host_grants),
+                # grants that reach the session's password stores
+                # (security-tradeoffs.md 4.18; report NOTE)
+                "secretService": [] if g.passthrough else self.secret_service(g),
                 # the multiarch seccomp filter and the layers that granted
                 # it (seccomp/README.md; the report says CHECK); null: off
                 "multiarch": {"from": list(g.multiarch_from)}
@@ -5567,6 +6112,13 @@ class Plan:
                 "launcherTargets": list(g.launcher_targets),
                 "evidence": list(g.evidence),
                 "otherBubblewrap": [] if g.passthrough else list(g.other_bwrap),
+                # programs that only hand a link to a URL opener (report
+                # NOTE instead of the unknown app's CHECK), or None
+                "urlOpener": (
+                    None
+                    if g.passthrough or not g.owners
+                    else url_opener(self.group_programs(g), self.group_roots(g), self.program_name)
+                ),
                 # the `apps.<pname>` key that applies to the group
                 "pname": self.group_pname(g) if g.owners else None,
                 # profile options.spawn (docs/spawn.md 5.1); null: none
@@ -5645,6 +6197,10 @@ class Plan:
                 "detected": [
                     {
                         "owner": self.pkg["name"] if o == SELF else store_name(o),
+                        # the name `exclude` takes to exempt it
+                        "pname": parse_drv_name(self.pkg["name"] if o == SELF else store_name(o))[
+                            0
+                        ],
                         "evidence": ev,
                         "sandboxed": self.decision == "wrapped"
                         and any(o in g.owners for g in self.groups if not g.passthrough),

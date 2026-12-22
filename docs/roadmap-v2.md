@@ -416,21 +416,52 @@ format, so Flatpak's documentation and any key-file editor apply.
   directory, or Flatpak's user directory, is refused, and for a parent
   (`xdg-data/flatnix`) a tmpfs covers the directory at the mirrored path
   too.
-- **Limit of the mask.** An app with read-write `home` (or `xdg-data`) can
-  still rename a parent of the directory (`~/.local/share/flatnix`; only
-  the mount point itself is busy) and create a new `overrides` directory
-  that the next launch reads. Flatpak has the same limit for
-  `~/.local/share/flatpak`. Such an app can equally write
-  `~/.config/autostart` or `~/.bashrc`, so this is not a new escape, but it
-  means the mask protects against reading and casual writes, not against a
-  hostile app with home write access. `filesystems=host-root`
-  (`/run/host/root`) is not masked either. The mask only covers flatnix
-  sandboxes. A real Flatpak app with `home` or `xdg-data` access (Flatpak
-  does not know this directory) and any unsandboxed program can write it.
-  Both can already reach host code execution through `~/.bashrc` or
-  `~/.local/share/systemd/user`, so this is not a new escape either. The
-  mask follows the launch's `$XDG_DATA_HOME`: a launch with a different
-  value masks a different directory.
+- **Parents are pinned.** A tmpfs covers only the directory it is
+  mounted on, and a parent of a mount point can be renamed. So an app with
+  read-write `home` (or `xdg-data`) could rename `~/.local/share/flatnix`
+  (or `~/.local`), create a new `overrides` directory on the host and plant
+  a file that the next launch reads. To stop this, every parent of the
+  directory that the sandbox can write is bound over itself before the
+  mask. A mount point cannot be renamed or removed (`EBUSY`), and the
+  sandbox cannot unmount it. The same applies to Flatpak's user directory
+  (`$XDG_DATA_HOME/flatpak`, which holds the portal permission store and
+  Flatpak's override files) and to `~/.var/app` and `~/.var/cli`. The
+  launcher also creates the Flatpak user directory, `~/.var/app` and
+  `~/.var/cli` when one is missing and the sandbox could create it, so
+  that the mask has something to cover. A read-write `extraBinds` entry or
+  cli `binds` entry of a parent gets the same binds and mask at its
+  destination. A cli project root at, in or above the override directory
+  or Flatpak's user directory is refused, because the root is bound
+  read-write after the masks. One visible effect: an app with read-write
+  `home` can no longer rename or remove `~/.local`, `~/.local/share`,
+  `~/.local/share/flatnix` or `~/.var` (they return `EBUSY`).
+- **`host-root`.** `filesystems=host-root` (and `host`, which implies it)
+  binds the host's `/` at `/run/host/root`. These directories are masked
+  there too, and where that bind is writable their parents are pinned the
+  same way.
+- **Limit of the mask.** Pinning works on directories. If a component of
+  `$XDG_DATA_HOME/flatnix/overrides` is a symbolic link inside a directory
+  the app can write (for example, a user who made
+  `~/.local/share/flatnix` a link), the app can replace the link with a
+  real directory. The mask follows the link's target, and the launcher
+  would then read the new directory. Keep these components real
+  directories. An `extraBinds` or cli `binds` entry that covers Flatpak's
+  user directory is not masked (it is the admin's choice, and Flatpak
+  front ends may need it), and when that directory is missing the
+  launcher does not create it for such a bind. The mask only covers
+  flatnix sandboxes. A real Flatpak app
+  with `home` or `xdg-data` access (Flatpak does not know this directory)
+  and any unsandboxed program can write it. Both can already reach host
+  code execution through `~/.bashrc` or `~/.local/share/systemd/user`, so
+  this is not a new escape. An app with read-write `home` can do the same,
+  so the risk in
+  [4.7](security-tradeoffs/04-identity-permissions-and-data.md#47-runtimeoverrides-experimental)
+  stays. The mask follows the launch's `$XDG_DATA_HOME`: a launch with a
+  different value masks a different directory.
+- **The reader checks the directory.** The override directory must be
+  owned by the user or root and must not be writable by group or others,
+  like the files in it. Each file is checked again after it is opened
+  (no symbolic link, no FIFO).
 - `.flatpak-info` records the context derived from the overrides, because
   it is written from the merged context. `[Instance] extra-args` is not
   used for it; Flatpak does not use it either, as overrides are not
@@ -504,8 +535,8 @@ subcommand, and Flatpak-directory compatibility.
 ## 6. Further ideas (batch 2)
 
 This section collects design notes for features that are not implemented,
-and (6.17) the follow-ups of the first batch. 6.18 lists options for
-audio isolation.
+and (6.17) the follow-ups of the first batch. 6.18 is the design of
+audio isolation, of which the opt-in playback-only level is built.
 None changes a default as proposed: each is opt-in, or only adds
 information to the report or a separate command. Options that would
 change a default later are listed as decisions. The established defaults stay as
@@ -545,7 +576,10 @@ engine.
   names `host-os` and the `xdg-config`, `xdg-data` and `~/.local` family
   as kept, each with its reason. The signal is the FileChooser portal's
   interface name in the app's programs or the libraries and plugins they
-  load (`ExecScanner.file_chooser_portal`, the search the X11 policy uses).
+  load (`ExecScanner.file_chooser_portal`, the search the X11 policy uses,
+  which for this signal also follows the GObject introspection typelibs a
+  wrapper puts on `GI_TYPELIB_PATH`, so Python and JavaScript GTK apps
+  show it).
   The table holds no per-app exceptions. User and acknowledged grants are
   never narrowed, a replacement never lowers a grant the entry already
   has, `broadGrantsCheck` treats a narrowed grant as resolved, and the
@@ -556,9 +590,7 @@ engine.
   (the default leaves every spec unchanged). The app matrix runs with the
   rules through `scripts/app-matrix --strictness narrowed`
   (`appMatrixNarrowed`); CI does not run that mode.
-- **What remains.** The signal misses apps that load their toolkit only
-  through GObject introspection (Python and JavaScript GTK apps keep their
-  grant; following the typelibs they load would find it). A full matrix
+- **What remains.** A full matrix
   run under `"narrowed"` compared with the
   default run, whose result decides whether the rules stay as they are
   and whether rules for `host-os` and the `xdg-config` family are worth
@@ -1347,8 +1379,8 @@ follows.
     forks.
 
   The byte comparison of the aarch64 seccomp filters with Flatpak's
-  (`seccomp/tests/compare-with-flatpak.sh`) needs a Flatpak with one app
-  installed but no VM, so it can run on the arm64 runner now.
+  needs no VM and already runs on the arm64 runner
+  (`seccomp-flatpak-parity`).
 - **Default.** Not applicable.
 - **Security trade-offs.** A self-hosted runner that ran code from fork
   pull requests would give strangers a machine; hence pushes only, and
@@ -1492,7 +1524,7 @@ the `vm-electron` restart subtest and the app matrix's expected verdicts.
     keyfile).
   - `flatnix doctor` reads the report's `spawn.yielded` (the read-only
     option `security.flatnix.spawn.yielded`, set by the NixOS module)
-    instead of matching the text of the `Spawn:` line.
+    instead of matching the text of the Spawn line.
   - `vm-electron` fails when the window of the app restarted after
     SIGKILL never appears. The wait for the killed instance's window to
     go makes the restarted window appear reliably.
@@ -1511,13 +1543,22 @@ the `vm-electron` restart subtest and the app matrix's expected verdicts.
   detection follows the FHS runScript). Zoom exits before a window after two segfaults. ProtonUp-Qt
   now gets its Flathub ID but fails at launch with status 127: its
   `bin/protonup-qt` script cannot find `bin/.protonup-qt-wrapped`, which
-  looks like a fault in how flatnix wraps the package; not investigated
-  yet. All three are recorded with notes in `expected.json` and
-  [app-matrix-results.md](app-matrix-results.md#the-failures). PPSSPP and
-  OrcaSlicer do better than recorded; their entries are left to the
-  changes that fixed them.
+  looks like a fault in how flatnix wraps the package (fixed since: the
+  profile's `fhs.launcherInits` links the bubblewrap script to its
+  launcher's init in the sandbox). PPSSPP and OrcaSlicer do better than
+  recorded. A
+  [targeted run](https://github.com/WitteShadovv/flatnix/actions/runs/50942323744)
+  gives WARN to ONLYOFFICE, PPSSPP, ProtonUp-Qt and OrcaSlicer, and a
+  [later one](https://github.com/WitteShadovv/flatnix/actions/runs/50991295256), with the broad grants of
+  unconfirmed IDs withheld, gives ONLYOFFICE PASS. `expected.json`
+  records those verdicts, and Zoom with notes, as does
+  [app-matrix-results.md](app-matrix-results.md#the-failures).
 
 ### 6.18 Audio isolation
+
+Status: option B below is built as the opt-in `apps.<name>.audio =
+"playback-only"` ([configuration.md, "Audio: playback only"](configuration.md#audio-playback-only));
+the others are not.
 
 - **Problem.** An app with the PulseAudio socket can play, record from
   every source (microphones included), see other apps' streams and, by
@@ -1525,69 +1566,109 @@ the `vm-electron` restart subtest and the app matrix's expected verdicts.
   ([trade-off 6.7](security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket)).
   With the socket it also gets the sound cards' nodes (`/dev/snd`), as
   under Flatpak, through which it reaches a card past the sound server.
-  The only choice today is the whole socket or none. Nothing below is
-  built; these are options, not plans with a date.
-- **Design.** Every option has to withhold `/dev/snd` from an app on the
-  restricted level, both the bind that comes with the socket and the one
-  in `devices=all`: as long as the app can open the card's capture and
-  mixer devices, no filter in front of the sound server isolates the
-  microphone. Apps that use ALSA directly would then need the ALSA
-  plugin for PulseAudio or PipeWire. Three options, which could be
-  combined:
-  1. A filtering proxy for the PulseAudio native protocol, started per
-     app like xdg-dbus-proxy. The app gets the proxy's socket in place of
-     the server's. The proxy forwards playback and the commands a player
-     needs, and refuses, per app, record streams, changes to objects that
-     are not the app's own (volume, mute, moving streams, default
-     devices), module loading and the listing of other clients' streams.
-     It would work with any server, PipeWire or PulseAudio, and would not
-     depend on the server identifying the app. Costs: the protocol is
-     large and versioned, the proxy is a new parser of untrusted input
-     (it needs fuzzing like the launcher's other parsers), and each
-     instance adds a process and a hop for every audio packet. A proxy
-     for PipeWire's native protocol, for apps that use `pipewire-0`, would
-     be a second, larger piece of work.
-  2. Access control in the server. PipeWire keeps permissions per client
-     and object, and WirePlumber decides them; `pipewire-pulse` already
-     identifies a Flatpak client and its app ID. A WirePlumber policy
-     shipped by the NixOS module could deny the clients of the app IDs
-     you put on the restricted level the source nodes (microphones and
-     monitors) and write access to other apps' nodes; every other client
-     keeps today's access. This needs no proxy, but it works
-     only on PipeWire hosts with WirePlumber, depends on the server's
-     identification (which `allowUserNamespaces` can defeat,
-     [1.1](security-tradeoffs/01-kernel-surface.md#11-appsnameallowusernamespaces)),
-     and has to handle `media.category=Manager`, which any client can
-     claim today. PipeWire's security-context interface, through which a
-     sandbox can attach an app's identity to a socket, would make the
-     identification independent of `/.flatpak-info`; whether
-     `pipewire-pulse` honours it has to be checked.
-  3. Microphone access through a portal: the app plays through a
-     restricted socket and asks a portal for a recording stream, as the
-     Camera portal does for the camera, with a dialog and a stored
-     permission. xdg-desktop-portal has no such portal for audio today;
-     this depends on upstream work and on apps adopting it.
+  Without an opt-in the only choice is the whole socket or none.
+- **Threats.** An app that wants to (1) record the microphone, (2) record
+  what other apps play (a call) through an output's monitor, (3) learn
+  what other apps play from their stream properties, (4) mute, move, end
+  or turn up other apps' streams and devices, or change the default
+  devices, (5) load modules that record or forward sound (loopback, RTP,
+  tunnels), (6) do any of this past the sound server through `/dev/snd`
+  (capture devices, the mixer), or (7) reach the session's server another
+  way: PipeWire's native socket, a grant of the runtime directory, a TCP
+  listener.
+- **What the stack offers.** Researched against PipeWire 1.6 and
+  WirePlumber 0.5:
+  - PipeWire keeps permissions per client and object (read, write,
+    execute, metadata, link). The `access` module sets a client's access
+    from the socket it connected to (`access.socket`), or in the older
+    legacy mode from `/.flatpak-info` or the client's own
+    `pipewire.client.access`. Anything but `unrestricted` waits for the
+    session manager. WirePlumber 0.5 assigns permission managers from
+    `access.rules`, matched on the client's properties; the managers'
+    rules give permissions per object class.
+  - `pipewire-pulse` makes one PipeWire connection per PulseAudio client
+    and passes the client's properties to it. It identifies a Flatpak
+    client by the peer's `/.flatpak-info` (`pipewire.client.access =
+    "flatpak"`, the app ID, `media.category = Manager` with
+    `devices=all`), which an app with user namespaces can hide or forge
+    ([1.1](security-tradeoffs/01-kernel-surface.md#11-appsnameallowusernamespaces)).
+    Its `pulse.rules` apply per client, after the client's own
+    properties, and also when the client changes them later; their
+    quirks `block-record-stream`, `block-sink-volume` and
+    `block-source-volume` are checked in the command handlers.
+    `pulse.allow-module-loading` turns module loading off for a server.
+  - PipeWire's security-context interface creates a listening socket
+    whose clients carry properties the sandbox chose, as Flatpak and
+    `pw-container` do for the native protocol, and as the Wayland
+    security context does for the display. `pipewire-pulse` has no such
+    interface: its clients are identified only by credentials and
+    `/.flatpak-info`. The peer's credentials (uid, pid) and cgroup say
+    nothing a sandboxed app cannot share with an unsandboxed process of
+    the same user, so they do not identify the app either; the socket it
+    was given does.
+  - xdg-desktop-portal has a Camera portal that hands out a PipeWire
+    remote restricted to cameras, after a dialog. It has no portal for
+    the microphone or for playback, and WirePlumber's portal permission
+    manager knows only the camera role. Flatpak itself has no grant finer
+    than the whole PulseAudio socket.
+- **Options.**
+  - A. A filtering proxy for the PulseAudio native protocol per app,
+    like xdg-dbus-proxy. Works with any server; costs a new parser of a
+    large, versioned protocol for untrusted input (fuzzing, its own
+    sandbox), a process and a hop per audio packet. Not built.
+  - B. A separate `pipewire-pulse` per user whose every client is
+    restricted, and whose socket replaces the session's for the apps on
+    the playback-only level. The identity is the socket, which the app
+    cannot change. Built: enforced by `pipewire-pulse` (quirks, no
+    modules, no manager claim) and by WirePlumber (a permission manager
+    that hides sources and capture streams and makes other objects
+    read-only), with `/dev/snd` and PipeWire's socket withheld by the
+    launcher and the profile builder. Needs PipeWire with WirePlumber and
+    a NixOS module to run the server.
+  - C. Rules in the session's own server keyed on the app ID that
+    `pipewire-pulse` reads from `/.flatpak-info`. No second server, but
+    the identification can be defeated by an app with user namespaces,
+    and the rules would also apply to a real Flatpak install of the same
+    app. Rejected in favour of B.
+  - D. A per-app security context for PipeWire's native socket, for apps
+    that need `pipewire-0`: the app's socket would carry a restricted
+    access and its app ID. Not built; with B such apps keep the full
+    socket or none.
+  - E. Recording through a portal with a dialog, as the Camera portal
+    does for cameras. Needs a new portal upstream and apps that use it.
+    Not built.
+- **What is enforceable.** With B: (1), (2), (5), (6), (7) for the
+  PulseAudio socket, PipeWire's socket and file grants are refused; (4)
+  is refused for devices and other apps' streams. (3) stays: other
+  apps' playback streams remain visible, because the permission rules
+  cannot tell the app's own stream from another's, and a hidden own
+  stream cannot play. A TCP listener of the session's server stays
+  reachable with the network. Asking before recording (E) is not possible
+  without upstream changes.
 - **Default.** Unchanged: the socket as the profile says, as under
-  Flatpak. A restricted mode would be opt-in per app (for example a
-  `playback` level next to the full socket), because Flathub's profiles
+  Flatpak. `"playback-only"` is opt-in per app; Flathub's profiles
   assume the full socket and recording apps would break.
-- **Security trade-offs.** Option 1 adds a process that parses untrusted
-  input outside the app's sandbox, so it must run sandboxed itself, as
-  the D-Bus proxy does. Option 2 changes the session's sound policy for
-  the app IDs on the restricted level, which includes a real Flatpak
-  install of the same app, and trusts the server's identification of the
-  client. Withholding `/dev/snd` breaks apps that use ALSA without a
-  plugin. Each would extend entry 6.7.
-- **Decisions.** Which option first; whether the restricted level hides
-  other apps' streams or only refuses recording and control; how an app
-  that records (a call, a recorder) is allowed; whether real PulseAudio
-  hosts are supported.
-- **Tests.** In `vm-sockets`: an app under the restricted level plays
-  into the null sink, gets no recording from the virtual microphone or a
-  monitor, cannot mute the sink even when it claims `Manager`, does not
-  see a host player's stream, and has no `/dev/snd`, also with
-  `devices=all`; an app with the full socket behaves as today. Fuzz targets for a proxy's parser.
-- **Size.** L for option 1 or 2; option 3 depends on upstream.
+- **Security trade-offs.** B adds a second `pipewire-pulse` per user,
+  socket-activated, with a read-only view of the system and the home
+  directory, a private `/tmp` and Unix sockets only; it parses untrusted
+  input as the session's server does. A playback-only app's sound depends on it:
+  without its socket the app gets no sound server, never the session's.
+  Withholding `/dev/snd` breaks apps that use ALSA without a plugin.
+  Entry 6.7 lists what B enforces and leaves open.
+- **Decisions.** Taken: B first; other apps' playback streams stay
+  visible; recording apps keep the full socket; only PipeWire with
+  WirePlumber, on NixOS. Open: whether to build D for native PipeWire
+  clients, and whether a global default level is wanted after a release
+  cycle.
+- **Tests.** `vm-sockets`, subtest "audio = playback-only: plays; no
+  recording, no control, no /dev/snd" (playback from a restricted client;
+  no recording from the virtual microphone or a monitor, also when the
+  app claims to be an unrestricted sound manager or a Flatpak client; no
+  volume, mute or end of a device or a host player's stream; no module
+  loading; no change of the default output; no microphone listed; no `/dev/snd` under `devices=all`; no
+  `pipewire-0`; an app with the full socket behaves as before). Launcher
+  and profile builder unit tests; `eval-option-plumbing`.
+- **Size.** B: M, built. A: L. D: M. E: upstream.
 
 ## Open questions
 

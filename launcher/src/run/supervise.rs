@@ -5,7 +5,7 @@
 //!
 //! Flatpak 1.18.4+ puts bwrap in a new process group before it execs it, so
 //! that `kill(0, sig)` from inside the sandbox cannot reach processes outside
-//! it (CVE-2026-97029). Done in a process that then execs bwrap, that move
+//! it (CVE-2026-97029, GHSA-f3p8-vr7v-gxf2). Done in a process that then execs bwrap, that move
 //! takes the sandbox out of its caller's process group: `timeout`, a shell
 //! without job control or a terminal's ^C signal the caller's group and miss
 //! the sandbox; the outer bwrap (the caller's only child) dies of a direct
@@ -411,6 +411,11 @@ pub fn run(l: Launch) -> Error {
         *w = l.watch.take();
     }
     let advice = l.advice.take();
+    // [+] the first start's notice (notice.rs), now that the sandbox runs:
+    // its notification is sent from a thread and never delays the app
+    if let Some(f) = advice.as_ref().filter(|f| f.first_start && !f.cli) {
+        super::notice::spawn_first_start(f.real_rt.clone(), f.app_id.clone());
+    }
     // [+] audit mode: read the proxy's log from now on (after the fork:
     // no fork happens while the reader thread runs)
     let audit = l.audit.take().map(|a| a.start());
@@ -664,27 +669,8 @@ fn proxy_died(w: &super::proxy::Watch) {
         crate::debug("the D-Bus proxy's bwrap exited, but the proxy still listens");
         return;
     }
-    crate::warn_journal(&proxy_died_message(&w.sockets));
+    crate::warn_journal(&super::messages::proxy_died_message(&w.sockets));
     w.remove_stale_sockets();
-}
-
-/// The buses a proxy served, from its socket names
-/// (`<bus>-bus-proxy-XXXXXX`, proxy::ProxyArgs).
-fn proxy_died_message(sockets: &[String]) -> String {
-    let buses: Vec<&str> = sockets
-        .iter()
-        .filter_map(|s| s.rsplit('/').next()?.split_once("-bus-proxy-").map(|(b, _)| b))
-        .collect();
-    format!(
-        "the D-Bus proxy exited while the app is running; the app has lost its bus connections ({}) \
-         and cannot reconnect. It keeps running without bus access (it never falls back to the \
-         host's bus). Restart the app to get its buses back.",
-        if buses.is_empty() {
-            "none".to_string()
-        } else {
-            buses.join(", ")
-        }
-    )
 }
 
 /// `kill(p, sig)` for every process in process group `pgid` except the
@@ -775,16 +761,6 @@ mod tests {
         );
         assert!(NIX_PROXY.lock().unwrap().is_none());
         let _ = std::fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn proxy_death_message_names_the_buses() {
-        let m = proxy_died_message(&[
-            "/run/user/1000/.dbus-proxy/session-bus-proxy-AbC123".into(),
-            "/run/user/1000/.dbus-proxy/a11y-bus-proxy-x-bus-proxy-Z".into(),
-        ]);
-        assert!(m.contains("(session, a11y)"), "{}", m);
-        assert!(m.contains("never falls back"), "{}", m);
     }
 
     #[test]

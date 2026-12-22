@@ -407,6 +407,18 @@ let
       ''`defaultPolicy = "unsandboxed"`''
     ]
     [
+      "desktopComponents unsandboxed"
+      { security.flatnix.desktopComponents = "unsandboxed"; }
+      { }
+      ''`desktopComponents = "unsandboxed"`''
+    ]
+    [
+      "desktopComponents report-only (deprecated name)"
+      { security.flatnix.desktopComponents = "report-only"; }
+      { security.flatnix.desktopComponents = "sandboxed"; }
+      ''`desktopComponents = "report-only"` is deprecated''
+    ]
+    [
       "package opts itself out (flatnixSkip)"
       { environment.systemPackages = [ optOut ]; }
       {
@@ -580,8 +592,12 @@ let
 
   # useBuiltinExcludes = false also wraps the excluded app; the default
   # leaves it unwrapped
-  boxes =
-    extra: byName (on ({ environment.systemPackages = [ pkgs.gnome-boxes ]; } // extra)) "gnome-boxes";
+  boxesSys = extra: on ({ environment.systemPackages = [ pkgs.gnome-boxes ]; } // extra);
+  boxes = extra: byName (boxesSys extra) "gnome-boxes";
+  # the permissions manifest's installed list (flatnix-permissions-diff
+  # --installed): an excluded package by name alone, a wrapper with its
+  # outputs, so that a sandbox that disappears is a widening
+  installedLines = sys: lib.splitString "\n" sys.config.system.build.flatnixPermissions.installed;
   unsandboxed = on { security.flatnix.defaultPolicy = "unsandboxed"; };
 
   # ------------------------------------------------------------- hmStub
@@ -679,6 +695,16 @@ let
       "defaultPolicy unsandboxed"
       { security.flatnix.defaultPolicy = "unsandboxed"; }
       ''`defaultPolicy = "unsandboxed"`''
+    ]
+    [
+      "desktopComponents unsandboxed"
+      { security.flatnix.desktopComponents = "unsandboxed"; }
+      ''`desktopComponents = "unsandboxed"`''
+    ]
+    [
+      "desktopComponents report-only (deprecated name)"
+      { security.flatnix.desktopComponents = "report-only"; }
+      ''`desktopComponents = "report-only"` is deprecated''
     ]
     [
       "package opts itself out (flatnixSkip)"
@@ -867,6 +893,14 @@ in
         security.flatnix.useBuiltinExcludes = false;
       })
     ) "eval-warnings: useBuiltinExcludes does not decide whether gnome-boxes is wrapped";
+    assert lib.assertMsg (
+      lib.elem "gnome-boxes" (installedLines (boxesSys { }))
+      && lib.any (lib.hasPrefix "gnome-boxes\t/nix/store/") (
+        installedLines (boxesSys {
+          security.flatnix.useBuiltinExcludes = false;
+        })
+      )
+    ) "eval-warnings: the permissions manifest does not list an excluded app as installed unsandboxed";
     assert lib.assertMsg (
       (byName unsandboxed "swayimg").flatnixSpec.policy == "unsandboxed"
     ) "eval-warnings: defaultPolicy does not reach the wrapper spec";

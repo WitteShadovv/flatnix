@@ -17,7 +17,10 @@ the fields of each entry.
   connection (`org.freedesktop.portal.Desktop`,
   `org.freedesktop.background.Monitor`, or a wildcard over them) is lowered
   to `see` with a warning at launch. An app ID that covers one of those
-  names does not start (exit 126). The rule composes with the Spawn rule
+  names does not start (exit 126). An `own` grant of any name in
+  `org.freedesktop.portal.*`, and an app ID in that namespace, are refused
+  whatever the options say
+  ([9](09-smaller-trade-offs.md#9-smaller-trade-offs)). The rule composes with the Spawn rule
   of 3.3: the option opens the DynamicLauncher interface only, so an app
   with `dynamicLauncher = true` and Spawn access `none` reaches
   DynamicLauncher but still gets `AccessDenied` for `Spawn` and
@@ -184,7 +187,8 @@ the fields of each entry.
     through a wildcard such as `org.freedesktop.portal.*`) is lowered to
     `see` with a warning at launch, and an app ID that covers the name
     does not start (exit 126). No app in the Flathub database has such a
-    grant.
+    grant. An `own` grant of a portal name is refused with any Spawn
+    access ([9](09-smaller-trade-offs.md#9-smaller-trade-offs)).
   - `sandbox`: sub-sandboxes, each strictly narrower than the caller: no
     home, no app data, no D-Bus, and only the display, sound and devices
     the caller has and asks for.
@@ -209,16 +213,16 @@ the fields of each entry.
   `apps.<name>.spawn` cannot reach Spawn or SpawnSignal through its D-Bus
   proxy. Every widening shows up where you look for it:
   - The report marks each app whose `apps.<name>.spawn` is `all` with
-    `CHECK: Spawn access all (apps.<name>.spawn): the app can relaunch
+    `NOTE: Spawn access all (apps.<name>.spawn): the app can relaunch
     itself with a /usr and /app of its choosing; a sub-process that
     confined itself can start an unconfined copy`.
   - `spawn.defaultAccess = "all"` gives an evaluation warning that names
     the level and says that it applies to every app without its own
-    `apps.<name>.spawn`. The report's `Spawn:` line then reads
-    `Spawn: <status>, default access all (every app without
+    `apps.<name>.spawn`. The report's Spawn line then reads
+    `Spawn (apps starting sandboxed helper processes): <status>, default access all (every app without
     apps.<name>.spawn)`, and the apps are not marked one by one, so the
     report stays readable. `"sandbox"` gives no warning, because a
-    sub-sandbox is strictly narrower than its caller; the `Spawn:` line
+    sub-sandbox is strictly narrower than its caller; the Spawn line
     still names it.
   - An app with Spawn access (`sandbox` or `all`) and
     `allowUserNamespaces` (1.1) is marked with `CHECK: Spawn with

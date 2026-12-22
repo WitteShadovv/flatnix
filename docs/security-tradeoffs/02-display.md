@@ -13,7 +13,10 @@ the fields of each entry.
   connection call, or its own environment, its desktop entry's `Exec`
   line or a wrapper it runs sets a toolkit's backend variable to X11 only
   (`SDL_VIDEODRIVER=x11`, `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`,
-  `ELECTRON_OZONE_PLATFORM_HINT=x11`). Every unclear case loses X11. The
+  `ELECTRON_OZONE_PLATFORM_HINT=x11`), or a Qt program it runs sets
+  `QT_QPA_PLATFORM=xcb` in its own code and Qt's xcb platform plugin is
+  there (the strings `QT_QPA_PLATFORM` and `xcb` next to each other in the
+  program's read-only data). Every unclear case loses X11. The
   policy never adds a grant, and apps that declare only X11 keep it.
   The opt-in `fhs.x11 = "declared"` (2.4) lets FHS apps keep their
   declared X11 without this evidence.
@@ -25,7 +28,14 @@ the fields of each entry.
   the X11 it declared, as under Flatpak. The same holds for a package or
   a Flathub manifest that sets a backend variable to X11: the app keeps
   the X11 it declared even if it carries Wayland code, and even if the
-  variable belongs to a toolkit it does not use. For an app that shares the
+  variable belongs to a toolkit it does not use. The in-code Qt rule is
+  the weakest of these signals: it reads two strings next to each other,
+  not the call that sets the variable, so it cannot see a condition around
+  that call, and two strings that happen to be close together in a program
+  that never sets the variable would count. It skips Qt libraries and
+  programs with Qt linked in, whose own code keeps these strings together,
+  and it needs Qt's xcb plugin. A false match keeps only the X11 the app
+  declared, which Flatpak would give it. For an app that shares the
   network, withholding X11 holds only while Landlock's abstract-socket
   scope applies (1.2): Linux 6.12 or later, Landlock in `lsm=`, and a
   `bwrap` that is not setuid. Without it the X server's abstract socket
@@ -56,17 +66,20 @@ the fields of each entry.
   `environment` (`GDK_BACKEND=x11`, `ELECTRON_OZONE_PLATFORM_HINT=x11`);
   in nixpkgs a349d4b, the wrappers of ppsspp (`SDL_VIDEODRIVER=x11`) and
   viber (`QT_QPA_PLATFORM=xcb`) and the launch script of cura-appimage
-  force it for three more. With `x11 = "deny"` none do; apps with the network then need
+  force it for three more, and Zoom's launcher sets `QT_QPA_PLATFORM=xcb`
+  in its own code. With `x11 = "deny"` none do; apps with the network then need
   Landlock (1.2). When X11 came only from `fallback-x11` while a
   `wayland-N` socket in `$XDG_RUNTIME_DIR` accepts a connection, the app
   keeps X11 and the launcher warns, naming the socket and how to import
   `WAYLAND_DISPLAY`; under `x11 = "flatpak"` or `XDG_SESSION_TYPE=x11` it
   only logs this with `FLATNIX_DEBUG=1`.
 - **Who is affected.** The report marks every app whose X11 grant was
-  rewritten with `CHECK: x11 -> fallback-x11` or `CHECK: X11 removed`. Apps
-  that keep X11 are marked `CHECK: X11 app` or `CHECK: X11 kept`; the
-  `CHECK: X11 kept` line names the X11 connection call or the backend
-  setting and where it is set.
+  rewritten with `x11 -> fallback-x11` (a `NOTE` when the build found
+  Wayland client code, else a `CHECK`) or `CHECK: X11 removed`. Apps
+  that keep X11 are marked `NOTE: X11 app` or `NOTE: X11 kept`; the
+  `NOTE: X11 kept` line names the X11 connection call or the backend
+  setting and where it is set. Keeping the X11 an app declares is what
+  Flatpak does, so these are `NOTE`s.
   Apps started from an activation environment without `WAYLAND_DISPLAY`
   on sway, Hyprland or another compositor that listens on `wayland-1`
   print `warning: a Wayland compositor is running (wayland-1) but
@@ -109,7 +122,10 @@ the fields of each entry.
   environment and an `Exec` line that force an X11 backend keep X11, also
   behind an FHS launcher whose runScript names the wrapper by its path in
   the root, a default or a list that names Wayland does not;
-  `x11-detect-fhs-root-lib`: an FHS program that imports `XOpenDisplay`
+  `x11-detect-forced-in-code`: a program that calls
+  `setenv("QT_QPA_PLATFORM", "xcb", 1)` keeps X11 when its package ships
+  Qt's xcb plugin, and `x11-detect-forced-in-code-no-plugin`: not without
+  it; `x11-detect-fhs-root-lib`: an FHS program that imports `XOpenDisplay`
   and links Wayland window code from the root's `/usr/lib` does not keep
   X11); `vm-landlock`
   (a network app without X11 gets `EPERM` on the X server's abstract
@@ -203,8 +219,8 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
     apps, Home Manager users' apps or cli sandboxes on the host.
     `security.flatnix.warnHostX11Exposure = false` silences that warning.
   - The build report still marks apps with the network and home or host
-    access `CHECK: X11 withheld, but network + home access`, because the
-    build cannot see the host; the CHECK points at the launch-time warning.
+    access `NOTE: X11 withheld, but network + home access`, because the
+    build cannot see the host; the NOTE points at the launch-time warning.
 - **False positives.** A port in that range is weak evidence on its own:
   TensorBoard listens on 6006 by default and Go's pprof often on 6060. The
   launcher therefore says "an X server listens on TCP …" only when display
@@ -469,8 +485,8 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   needs its own `apps.steam.x11 = "flatpak"` (7.2).
 - **Who is affected.** Only configurations that set `fhs.x11 = "declared"`,
   and in them only FHS apps that declare `wayland` and `x11` without
-  `fallback-x11`. The report marks each one with `CHECK: X11 kept
-  (fhs.x11 = declared)`, and with `CHECK: X11 + network: abstract-socket
+  `fallback-x11`. The report marks each one with `NOTE: X11 kept
+  (fhs.x11 = declared)`, and with `NOTE: X11 + network: abstract-socket
   scoping off` when it also has the network. The manifest's
   `x11.action` is `kept-fhs-declared`.
 - **How to decide.** Count the FHS apps you run that declare X11 next to

@@ -59,8 +59,9 @@ command-line sandboxes' own model in [cli-sandbox.md
   user is not a flatnix vulnerability.
 - **Semi-trusted data:** the Flathub permission database. Its refresh
   checks Flathub's signature, but Flathub's grants are package metadata
-  written by app maintainers, so grants that run code on the host are
-  never taken from it ([security-tradeoffs.md
+  written by app maintainers, so a finite list of grants that run code
+  on the host is never taken from it; others, such as `host`, are applied
+  as Flathub declares them ([security-tradeoffs.md
   4.1](security-tradeoffs/04-identity-permissions-and-data.md#41-the-flathub-database-trust-model),
   [4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)).
 - **Goal:** an app gets about the confinement it would have as the
@@ -278,7 +279,9 @@ on this list.
 - **Every entry of [security-tradeoffs.md](security-tradeoffs.md)** is an
   accepted risk with its default and its evidence.
 - **Package-controlled signals.** Five decisions rest on what a package
-  declares: system components, desktop components, Chromium-family
+  declares: system components, desktop components (reported and
+  sandboxed by default; unsandboxed only with `desktopComponents =
+  "unsandboxed"`), Chromium-family
   engine detection, `passthru.flatnixSkip = true`, and files with the
   shape of a flatnix wrapper (`already-wrapped`, recorded as
   `foreignWrappers`) ([architecture.md

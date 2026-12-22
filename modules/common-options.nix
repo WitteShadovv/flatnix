@@ -357,6 +357,15 @@ let
   # file capabilities, so the eval-time rule is: a lexically clean store
   # path (or null = flatnix default). A store symlink to a setuid wrapper
   # is still possible; the launcher must stat() the resolved binary.
+  # The host tools of a NixOS system (lib/wrapPackage.nix defaultTools):
+  # the system profile's nix-store and gpgconf, root-owned and present on
+  # every NixOS host. Used by the NixOS module and by Home Manager inside
+  # NixOS; standalone Home Manager uses store paths instead.
+  nixosTools = {
+    nixStore = "/run/current-system/sw/bin/nix-store";
+    gpgconf = "/run/current-system/sw/bin/gpgconf";
+  };
+
   normalisePath =
     s:
     let
@@ -667,6 +676,33 @@ let
             Without it the sandbox has loopback only.
           '';
         };
+        networkMode = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "host"
+              "no-loopback"
+              "no-lan"
+            ]
+          );
+          default = null;
+          example = "no-lan";
+          description = ''
+            Network control with `network = true`, as `apps.<name>.network`
+            for apps. `null` or `"host"`: the host's network namespace.
+            `"no-loopback"`: a private network namespace connected to the
+            outside through `pasta` (passt): the internet and the LAN, but
+            not the host's loopback (`127.0.0.1`, `::1`, so no local
+            databases, dev servers or admin interfaces) nor its abstract
+            Unix sockets, and no port of the tool is reachable from outside.
+            `"no-lan"`: as `"no-loopback"`, and no private, link-local,
+            shared-address or multicast destination, nor any network the
+            host's interfaces are on at launch (a public IPv4 subnet, a
+            global IPv6 /64). DNS goes to the host's resolver. Off by
+            default. Login callbacks to `127.0.0.1` and LAN services break;
+            an error without `network = true`. See docs/cli-sandbox.md 5.7
+            and docs/security-tradeoffs.md 6.5.
+          '';
+        };
         portals = mkOption {
           type = types.bool;
           default = false;
@@ -866,7 +902,11 @@ let
             attribute name `${name}` is a package name (`lib.getName`). The
             ID is used for `~/.var/app/<appId>`, `/.flatpak-info` and portal
             permissions, and its Flathub permissions are used if it is in the
-            database (otherwise the strict profile).
+            database (otherwise the strict profile). An ID set here is
+            confirmed: the app also gets the entry's broad grants (`home`,
+            `host`, `--device=all` and the like), which a match that the
+            package's own signals do not confirm goes without. See "A Flathub
+            ID the package ships" in `docs/security-tradeoffs.md` (4.11).
           '';
         };
         enable = mkOption {
@@ -1227,12 +1267,45 @@ let
             of the app is reachable from outside. `"no-lan"`: as
             `"no-loopback"`, and no private, link-local, shared-address or
             multicast destination either (`10/8`, `172.16/12`, `192.168/16`,
-            `100.64/10`, `169.254/16`, `fc00::/7`, `fe80::/10`, multicast).
+            `100.64/10`, `169.254/16`, `fc00::/7`, `fe80::/10`, multicast),
+            nor any network the host's interfaces are on at launch (a global
+            IPv6 /64, a public IPv4 subnet).
             DNS goes to the host's resolver. Off by default. LAN discovery
             (mDNS, printers, casting) and login callbacks to `127.0.0.1`
             break; Spawn sub-sandboxes of the app get no network. See
             docs/configuration.md, "Network control", and
             docs/security-tradeoffs.md 6.5.
+          '';
+        };
+        audio = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "full"
+              "playback-only"
+            ]
+          );
+          default = null;
+          example = "playback-only";
+          description = ''
+            Sound access of an app whose profile has the PulseAudio socket
+            (`sockets=pulseaudio`). `null` or `"full"`: the session's
+            PulseAudio socket and the sound cards' nodes (`/dev/snd`), as
+            in Flatpak (docs/security-tradeoffs.md 6.7). `"playback-only"`:
+            the app gets the socket of a separate PipeWire PulseAudio
+            server that flatnix's NixOS module runs per user
+            (`security.flatnix.audio.playbackOnlyServer`). On it the app
+            plays sound, but cannot record from any source (microphones
+            and monitors), change the volume of devices, load modules, or
+            change, move or end what is not its own; it sees no
+            microphones. It never gets `/dev/snd`, also not with
+            `devices=all`, and a build error names any grant that reaches
+            the session's sound server another way (`host`, `host-root`,
+            the runtime directory, `xdg-run/pulse`). Grants of PipeWire's
+            own socket (`xdg-run/pipewire-*`) from the app's profile are
+            withheld. Needs PipeWire with WirePlumber; without the
+            server's socket the app has no sound. Off by default. See
+            docs/configuration.md, "Audio: playback only", and
+            docs/security-tradeoffs.md 6.7.
           '';
         };
       };
@@ -1286,6 +1359,7 @@ in
     bindErrors
     appBindErrors
     toolErrors
+    nixosTools
     ;
 
   # Read-only options that the modules declare next to `options` (kept here
@@ -1367,8 +1441,11 @@ in
               "`environment.systemPackages` and `users.users.<name>.packages`"
             else
               "`home.packages`"
-          } in a Flatpak-equivalent bubblewrap sandbox. Packages are wrapped,
-          not rebuilt.
+          } in a bubblewrap sandbox built like Flatpak's. Packages are
+          wrapped, not rebuilt. The built-in excludes (`exclude`) and
+          desktop components (`desktopComponents`) stay unsandboxed by
+          default, and so does anything installed or started outside these
+          lists.
         '';
       }
       // dflt [ "enable" ] false null
@@ -1420,16 +1497,29 @@ in
     desktopComponents = mkOption (
       {
         type = types.enum [
+          "sandboxed"
           "unsandboxed"
+          # deprecated name of "sandboxed" (since: 0.3.0); it
+          # works and warns (modules/nixos.nix, modules/home-manager.nix)
+          # for the deprecation window of CONTRIBUTING.md
           "report-only"
         ];
         description = ''
           What to do with a desktop component: a package that is part of
           the session itself (bar, shell, launcher, notification daemon,
-          lock screen, display tool and others) and cannot work in a
-          Flatpak-equivalent sandbox. `unsandboxed` leaves it unwrapped;
-          `report-only` sandboxes it anyway. Either way the report lists it
-          with the evidence.
+          lock screen, display tool and others) and may not work in a
+          Flatpak-style sandbox. `sandboxed` (the default) sandboxes
+          it like any other app and only reports it; `unsandboxed` leaves
+          every detected component unwrapped. Either way the report lists
+          it with the evidence, and the build output names it.
+
+          To run one component you trust unsandboxed (your panel, launcher
+          or notification daemon), list it in `exclude` instead of setting
+          `unsandboxed` for all of them: the report's
+          "Sandboxed: desktop components" section names the `exclude` entry
+          for each one. Many common bars, shells, launchers and
+          notification daemons are already among the built-in excludes
+          (`useBuiltinExcludes`).
 
           A desktop component is detected from generic signals, never from
           program names (see "Desktop components" in
@@ -1445,12 +1535,14 @@ in
           for `org.freedesktop.Notifications`,
           `org.kde.StatusNotifierWatcher`, `org.freedesktop.ScreenSaver`,
           `org.a11y.Bus` or `org.freedesktop.impl.portal.*`. The package
-          declares these signals itself, so a malicious package could use
-          them to stay unsandboxed (as it could ship a session file to be
-          taken for a system component). Check the report's list.
+          declares these signals itself, so with `unsandboxed` any package
+          could use them to escape the sandbox; with `sandboxed` they only
+          put it on the report's list (docs/security-tradeoffs.md 5.1).
+          Before 0.3 the default was `unsandboxed`, and `sandboxed` was
+          called `report-only`; that name still works, with a warning.
         '';
       }
-      // dflt [ "desktopComponents" ] "unsandboxed" null
+      // dflt [ "desktopComponents" ] "sandboxed" null
     );
 
     userLaunchers = mkOption {
@@ -1527,7 +1619,9 @@ in
           (`report.json`, `report.txt`) lists every app after app ID
           resolution, and `broadGrantsCheck` checks every app at build time.
           Grants listed in `apps.<name>.acknowledgedBroadGrants` are left
-          out.
+          out. It may list a grant of a curated alias that the build
+          withholds because the package's signals do not confirm the app ID
+          (`docs/security-tradeoffs.md` 4.11; the report has the result).
         '';
       }
       // dflt [ "warnBroadGrants" ] false null
@@ -1656,14 +1750,15 @@ in
         description = ''
           Warn at evaluation time when the Flathub permission database
           (`database`) was generated more than this many days before the
-          reference date: the date of the nixpkgs you build with (from
-          `lib.trivial.versionSuffix`, set by the nixpkgs flake), or the
-          current time in an impure evaluation, whichever is later. A
-          database that old no longer describes the apps you install:
+          date of the nixpkgs you build with (from
+          `lib.trivial.versionSuffix`, set by the nixpkgs flake). Evaluation
+          never reads the clock, so a pure and an impure evaluation agree;
+          `flatnix doctor` checks the same limit against the current date at
+          run time. A database that old no longer describes the apps you install:
           permissions Flathub added or removed since then are missing. The
           report (${if isNixOS then "`system.build.flatnixReport`" else "`home.flatnixReport`"})
           always shows when the database was generated. Without a reference
-          date (pure evaluation of a nixpkgs that is not a flake) nothing is
+          date (a nixpkgs that is not a flake) nothing is
           checked. `null` turns the check off. See `docs/updates.md`.
         '';
       }
@@ -1848,7 +1943,8 @@ in
           X11 gives an app the input and windows of every other X11
           client, and together with the network it turns Landlock's
           abstract-socket scope off. The report marks each app that keeps
-          X11 this way with `CHECK: X11 kept (fhs.x11 = declared)`.
+          X11 this way with `NOTE: X11 kept (fhs.x11 = declared)`
+          (the same as under Flatpak).
         '';
       }
       // dflt [ "fhs" "x11" ] "policy" null
@@ -1936,7 +2032,7 @@ in
           session has a Wayland display. Its `x11` grant becomes
           `fallback-x11`, so it still gets X11 on a session without Wayland.
           Only an X11-only client keeps its X11 as declared (report
-          `CHECK: X11 kept`). That needs all three: nothing the app runs
+          `NOTE: X11 kept`). That needs all three: nothing the app runs
           carries xdg-shell client code, that search was complete, and a
           program it runs, a file of that program's package or a library it
           links directly imports an X11 connection call (`XOpenDisplay`,

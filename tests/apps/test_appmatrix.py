@@ -35,8 +35,10 @@ from appmatrix import (  # noqa: E402
     common,
     confinement,
     diag,
+    disk,
     expected,
     flathub,
+    flatpakbus,
     gate,
     mapping,
     prepare,
@@ -233,6 +235,124 @@ class SignatureTest(unittest.TestCase):
         )
         self.assertEqual(diag.scan_log(quiet, self.sigs()), [])
 
+    # what flatnix-run prints after a failed start (launcher/src/run/advice.rs,
+    # after_exit): a guess that quotes app messages, and the log's path
+    HINT = (
+        "flatnix-run[org.example.App]: the app exited with status 1 0.4 s after the "
+        'start. Likely cause: if it printed "cannot open display", it needs X11, which '
+        "the X11 policy (wayland-preferred) does not give it. Try: apps.<name>.x11 = "
+        '"flatpak" (docs/apps.md, "Apps that need X11").\n'
+        "flatnix-run[org.example.App]: launcher log of this start: "
+        "/run/user/1000/.flatnix/last-failure/org.example.App.log\n"
+    )
+    APP_ERROR = (
+        "Traceback (most recent call last):\n"
+        '  File "/nix/store/x-app/bin/.app-wrapped", line 39, in <module>\n'
+        "    import gi\n"
+        "ModuleNotFoundError: No module named 'gi'\n"
+    )
+
+    def test_failed_start_hint_is_not_the_apps_output(self):
+        # the hint quotes "cannot open display": no no-display warning, and
+        # no context sample that would become the FAIL reason
+        w = {x["signature"]: x for x in diag.scan_log(self.APP_ERROR + self.HINT, self.sigs())}
+        self.assertEqual(set(w), {"python-traceback"})
+
+    def test_launcher_lines_with_the_app_id_match_the_launcher_signature(self):
+        line = "flatnix-run[org.example.App]: cannot set up the sandbox: no such profile"
+        w = {x["signature"]: x for x in diag.scan_log(f"{line}\n{self.HINT}", self.sigs())}
+        self.assertEqual(set(w), {"flatnix-run"})
+        self.assertEqual(w["flatnix-run"]["sample"], line)
+        self.assertEqual(w["flatnix-run"]["count"], 1)
+
+    def test_stderr_reason_ends_with_the_apps_own_error(self):
+        r = diag.stderr_reason(self.APP_ERROR + self.HINT)
+        self.assertTrue(r.endswith("ModuleNotFoundError: No module named 'gi'"), r)
+        self.assertNotIn("Likely cause", r)
+        self.assertNotIn("launcher log", r)
+        self.assertLessEqual(len(r), diag.REASON_CHARS)
+
+    def test_stderr_reason_keeps_the_end_of_a_long_log(self):
+        text = "".join(f"line {i} " + "x" * 80 + "\n" for i in range(50)) + "Fatal: last\n"
+        r = diag.stderr_reason(text)
+        self.assertTrue(r.startswith("..."), r)
+        self.assertTrue(r.endswith("Fatal: last"), r)
+        self.assertLessEqual(len(r), diag.REASON_CHARS)
+
+    def test_fail_reason_keeps_the_apps_error_after_a_launcher_warning(self):
+        # a launcher warning tagged with the app ID is a context signature;
+        # quoted alone as the FAIL reason it would hide the app's own error
+        warn = "flatnix-run[org.example.App]: Can't get document portal: no such name"
+        text = f"{warn}\n" + self.APP_ERROR + self.HINT
+        ctx = [w["sample"] for w in diag.scan_log(text, self.sigs()) if w.get("context")]
+        self.assertEqual(ctx, [warn])
+        r = diag.fail_reason(ctx, text)
+        self.assertTrue(r.endswith("ModuleNotFoundError: No module named 'gi'"), r)
+        self.assertIn("document portal", r)
+        self.assertLessEqual(len(r), diag.REASON_CHARS)
+
+    def test_fail_reason_keeps_context_from_far_above_the_tail(self):
+        # a context line that scrolled out of the stderr tail is still quoted
+        warn = "bwrap: Can't bind mount /oldroot/x on /newroot/x: No such file"
+        text = warn + "\n" + "".join(f"noise {i} " + "y" * 60 + "\n" for i in range(40))
+        r = diag.fail_reason([warn], text)
+        self.assertTrue(r.startswith("bwrap: Can't bind"), r)
+        self.assertTrue(r.endswith("y" * 10), r)
+        self.assertLessEqual(len(r), diag.REASON_CHARS)
+
+    def test_fail_reason_without_context_is_the_stderr_tail(self):
+        text = self.APP_ERROR + self.HINT
+        self.assertEqual(diag.fail_reason([], text), diag.stderr_reason(text))
+        self.assertEqual(diag.fail_reason([], ""), "")
+
+    def test_failed_start_lines_follow_the_launcher(self):
+        # diag._FAILED_START matches the wording of after_exit: a changed
+        # message there must change the pattern too
+        path = os.path.join(HERE, "..", "..", "launcher", "src", "run", "advice.rs")
+        with open(path, encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn('"the app {} {:.1} s after the start"', src)
+        self.assertIn('"launcher log of this start: {}"', src)
+
+    # notice::first_start_line, as flatnix-run's warn() prints it
+    FIRST_START = (
+        "flatnix-run[org.example.App]: warning: first start of org.example.App in the "
+        "sandbox: its settings and data live in ~/.var/app/org.example.App and start "
+        "empty; `flatnix-migrate org.example.App` copies your existing settings there "
+        "(docs/migrating.md)\n"
+    )
+
+    def test_first_start_notice_is_not_a_warning(self):
+        # every matrix start is a first start (a fresh home): the notice is
+        # flatnix's own, not the app's, and must not make a PASS a WARN
+        self.assertEqual(diag.scan_log(self.FIRST_START, self.sigs()), [])
+
+    def test_first_start_notice_keeps_other_launcher_lines(self):
+        line = "flatnix-run[org.example.App]: cannot set up the sandbox: no such profile"
+        w = diag.scan_log(self.FIRST_START + line + "\n", self.sigs())
+        self.assertEqual([(x["signature"], x["sample"]) for x in w], [("flatnix-run", line)])
+
+    def test_first_start_notice_is_not_a_fail_reason(self):
+        r = diag.stderr_reason(self.APP_ERROR + self.FIRST_START)
+        self.assertTrue(r.endswith("ModuleNotFoundError: No module named 'gi'"), r)
+        self.assertNotIn("first start", r)
+
+    def test_first_start_notice_follows_the_launcher(self):
+        # diag._FAILED_START matches the wording of notice::first_start_line
+        path = os.path.join(HERE, "..", "..", "launcher", "src", "run", "notice.rs")
+        with open(path, encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn('"first start of {} in the sandbox: ', src)
+        self.assertIn("warn(&first_start_line(", src)
+        with open(
+            os.path.join(HERE, "..", "..", "launcher", "src", "lib.rs"), encoding="utf-8"
+        ) as f:
+            self.assertIn('"{}: warning: {}", tag(), msg', f.read())
+
+    def test_stderr_reason_of_only_the_hint_or_nothing(self):
+        self.assertEqual(diag.stderr_reason(""), "")
+        self.assertEqual(diag.stderr_reason(self.HINT), "")
+
     def test_ids_unique_and_generic(self):
         doc = common.load_json(os.path.join(HERE, "signatures.json"))
         ids = [s["id"] for s in doc["signatures"]]
@@ -304,6 +424,272 @@ class ProxyLogTest(unittest.TestCase):
     def test_empty_member_and_interface(self):
         d = diag.parse_proxy_log("C2: -> org.a.B call .Ping at /\n*DENIED* (ping)\n")
         self.assertEqual(d[0]["member"], "Ping")
+
+
+# ------------------------------------------------- D-Bus parity with Flatpak
+
+REPO = os.path.dirname(os.path.dirname(HERE))
+RULES = flatpakbus.load_rules()
+FB = flatpakbus
+APP = "org.example.Browser"
+# a fixture app's Flathub bus policy: a talk grant, a wildcard, an own
+# grant, a see grant, a none entry and a system bus name
+FLATHUB = {
+    "context": {"sockets": ["wayland", "x11"]},
+    "sessionBus": {
+        "org.a11y.Bus": "talk",
+        "org.gtk.vfs.*": "talk",
+        "org.mpris.MediaPlayer2.browser.*": "own",
+        "org.example.Seen": "see",
+        "org.example.Off": "none",
+    },
+    "systemBus": {"org.freedesktop.NetworkManager": "talk"},
+}
+
+
+def verdict(dest, member, path="/", flathub=FLATHUB, app_id=APP):
+    return flatpakbus.classifier(flathub, app_id, RULES)(dest, member, path)
+
+
+class FlatpakRulesTableTest(unittest.TestCase):
+    """lib/data/flatpak-proxy-rules.json against Flatpak's arguments."""
+
+    def test_buses_and_rules_parse(self):
+        self.assertEqual(set(RULES["buses"]), set(FB.BUSES))
+        for bus, args in RULES["buses"].items():
+            for a in args:
+                with self.subTest(bus=bus, rule=a):
+                    r = FB.parse_rule(a, APP)
+                    self.assertGreaterEqual(r.policy, FB.TALK)
+                    self.assertNotIn("{", r.name)
+
+    def test_rules_are_flatpaks(self):
+        # tests/proxy_parity.py writes Flatpak's argv from Flatpak's source
+        # (`{app_id}` in its f-strings); launcher/src/run/proxy.rs is
+        # flatnix's port of it (`{}` in its format! strings)
+        with open(os.path.join(REPO, "tests", "proxy_parity.py"), encoding="utf-8") as f:
+            reference = f.read()
+        with open(os.path.join(REPO, "launcher", "src", "run", "proxy.rs"), encoding="utf-8") as f:
+            port = f.read()
+        for bus, args in RULES["buses"].items():
+            for a in args:
+                with self.subTest(bus=bus, rule=a):
+                    self.assertIn(f'"{a.replace("{appId}", "{app_id}")}"', reference)
+                    self.assertIn(f'"{a.replace("{appId}", "{}")}"', port)
+
+    def test_rules_are_complete(self):
+        # the other direction: every rule Flatpak gives an app with no bus
+        # policy of its own is in the table. A missing rule would make
+        # classify() say `refuses` for a call Flatpak allows and so hide
+        # a real narrowing. --broadcast rules concern signals the app
+        # receives and are left out on purpose (see the table's description).
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "proxy_parity", os.path.join(REPO, "tests", "proxy_parity.py")
+        )
+        parity = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parity)
+        ref = parity.flatpak_args({}, "{appId}")
+        self.assertEqual(set(ref), set(RULES["buses"]))
+        for bus, args in ref.items():
+            want = [
+                a for a in (args or []) if a.startswith(("--own=", "--talk=", "--see=", "--call="))
+            ]
+            with self.subTest(bus=bus):
+                self.assertEqual(sorted(RULES["buses"][bus]), sorted(want))
+
+    def test_bus_driver_lists(self):
+        drv = RULES["busDriver"]
+        self.assertEqual(set(drv["pass"]) & set(drv["byArgument"]), set())
+        self.assertEqual(drv["name"], "org.freedesktop.DBus")
+
+    def test_driver_copies_the_table(self):
+        # the VM driver's copy of the appmatrix package carries the table
+        with open(os.path.join(HERE, "vm.nix"), encoding="utf-8") as f:
+            vm = f.read()
+        self.assertIn(f"lib/data/{FB.RULES_FILE}}} $out/appmatrix/{FB.RULES_FILE}", vm)
+
+    def test_parse_rule(self):
+        r = FB.parse_rule("--call=a.b.*=org.x.Iface.Meth@/p/*", APP)
+        self.assertEqual(
+            (r.name, r.subtree, r.interface, r.member, r.path, r.path_subtree),
+            ("a.b", True, "org.x.Iface", "Meth", "/p", True),
+        )
+        r = FB.parse_rule("--call=a.b=org.x.Iface.*", APP)
+        self.assertEqual((r.interface, r.member, r.path), ("org.x.Iface", None, None))
+        r = FB.parse_rule("--call=a.b=*", APP)
+        self.assertEqual((r.interface, r.member), (None, None))
+        r = FB.parse_rule("--own={appId}.*", APP)
+        self.assertEqual((r.name, r.subtree, r.policy), (APP, True, FB.OWN))
+        for bad in ("--talk", "talk=a.b", "--frob=a.b", "--call=a.b"):
+            with self.assertRaises(ValueError, msg=bad):
+                FB.parse_rule(bad, APP)
+
+
+class FlatpakParityTest(unittest.TestCase):
+    """classify(): would Flatpak's proxy refuse the call too?"""
+
+    def test_calls_flatpak_refuses_too(self):
+        # the most frequent denials of the weekly run, with names the app's
+        # Flathub metadata does not grant
+        for dest, member in (
+            ("org.gnome.Mutter.IdleMonitor", "org.gnome.Mutter.IdleMonitor.GetIdletime"),
+            ("org.freedesktop.RealtimeKit1", "org.freedesktop.DBus.Properties.Get"),
+            ("org.freedesktop.login1", "org.freedesktop.login1.Manager.Inhibit"),
+            ("org.gnome.Mutter.DisplayConfig", "org.gnome.Mutter.DisplayConfig.GetCurrentState"),
+            # a see grant shows the name, it does not allow calls
+            ("org.example.Seen", "org.example.Seen.Get"),
+            # none adds no rule
+            ("org.example.Off", "org.example.Off.Get"),
+            # a wildcard covers the name and the names below it, not others
+            ("org.gtk.vfsx", "org.gtk.vfsx.Get"),
+            # the app's own subtree is not someone else's
+            ("org.example.BrowserX", "org.x.Y"),
+        ):
+            with self.subTest(dest=dest):
+                self.assertEqual(verdict(dest, member), FB.REFUSES)
+
+    def test_calls_flatpak_allows(self):
+        for dest, member, path in (
+            # granted on Flathub, so flatnix is narrower if it refuses
+            ("org.a11y.Bus", "org.freedesktop.DBus.Properties.Get", "/org/a11y/bus"),
+            ("org.gtk.vfs", "org.gtk.vfs.Mount.Get", "/"),
+            ("org.gtk.vfs.Daemon", "org.gtk.vfs.Mount.Get", "/"),
+            ("org.mpris.MediaPlayer2.browser.instance2", "org.x.Y", "/"),
+            # the system bus grant (the log does not name the bus)
+            ("org.freedesktop.NetworkManager", "org.freedesktop.DBus.Properties.Get", "/"),
+            # Flatpak's own rules: the app's subtree and its MPRIS names
+            (APP, "org.x.Y", "/"),
+            (f"{APP}.Helper", "org.x.Y", "/"),
+            (f"org.mpris.MediaPlayer2.{APP}.instance1", "org.x.Y", "/"),
+            # every portal interface, DynamicLauncher included
+            (
+                "org.freedesktop.portal.Desktop",
+                "org.freedesktop.portal.DynamicLauncher.GetIcon",
+                "/org/freedesktop/portal/desktop",
+            ),
+            ("org.freedesktop.portal.Flatpak", "org.freedesktop.portal.Flatpak.Spawn", "/"),
+            # the accessibility bus's call rules
+            (
+                "org.a11y.atspi.Registry",
+                "org.a11y.atspi.Socket.Embed",
+                "/org/a11y/atspi/accessible/root",
+            ),
+            (f"{APP}.Sandboxed.x", "org.a11y.atspi.Socket.Embedded", "/any"),
+        ):
+            with self.subTest(dest=dest, member=member):
+                self.assertEqual(verdict(dest, member, path), FB.ALLOWS)
+
+    def test_call_rules_check_member_and_path(self):
+        reg = "org.a11y.atspi.Registry"
+        self.assertEqual(
+            verdict(reg, "org.a11y.atspi.Socket.Embed", "/org/a11y/atspi/other"), FB.REFUSES
+        )
+        self.assertEqual(
+            verdict(reg, "org.a11y.atspi.Socket.Frob", "/org/a11y/atspi/accessible/root"),
+            FB.REFUSES,
+        )
+        self.assertEqual(verdict(reg, "org.freedesktop.DBus.Properties.Get", "/"), FB.REFUSES)
+        # the Sandboxed rule names one interface and member, on any path
+        self.assertEqual(
+            verdict("org.other.App.Sandboxed.x", "org.a11y.atspi.Socket.Embedded"), FB.REFUSES
+        )
+
+    def test_bus_driver(self):
+        bus = "org.freedesktop.DBus"
+        self.assertEqual(
+            verdict(bus, "org.freedesktop.DBus.UpdateActivationEnvironment"), FB.REFUSES
+        )
+        self.assertEqual(verdict(bus, "org.freedesktop.DBus.BecomeMonitor"), FB.REFUSES)
+        self.assertEqual(verdict(bus, "org.freedesktop.DBus.NoSuchMethod"), FB.REFUSES)
+        self.assertEqual(verdict(bus, "org.freedesktop.DBus.Properties.Get"), FB.REFUSES)
+        self.assertEqual(verdict(bus, "org.freedesktop.DBus.Peer.Ping"), FB.REFUSES)
+        self.assertEqual(verdict(bus, "org.freedesktop.DBus.Introspectable.Introspect"), FB.ALLOWS)
+        self.assertEqual(verdict(bus, "org.freedesktop.DBus.Hello"), FB.ALLOWS)
+        # the verdict depends on the argument, which the log leaves out
+        for m in ("AddMatch", "RequestName", "StartServiceByName", "GetConnectionUnixUser"):
+            self.assertEqual(verdict(bus, f"org.freedesktop.DBus.{m}"), FB.UNKNOWN, m)
+
+    def test_unknown(self):
+        self.assertEqual(verdict(":1.42", "org.x.Y"), FB.UNKNOWN)
+        self.assertEqual(verdict("(no dest)", "org.x.Signal.Changed"), FB.UNKNOWN)
+        self.assertEqual(verdict("", "org.x.Y"), FB.UNKNOWN)
+        # no Flathub permissions to compare with: never a parity verdict
+        self.assertEqual(verdict("org.gnome.Mutter.IdleMonitor", "a.b.C", flathub=None), FB.UNKNOWN)
+
+    def test_unfiltered_bus(self):
+        # sockets=session-bus or system-bus: Flatpak starts no proxy there
+        for sock in ("session-bus", "system-bus"):
+            fh = {**FLATHUB, "context": {"sockets": [sock]}}
+            self.assertEqual(
+                verdict("org.gnome.Mutter.IdleMonitor", "a.b.C", flathub=fh), FB.ALLOWS
+            )
+
+    def test_split_member(self):
+        self.assertEqual(FB.split_member("org.x.Iface.Meth"), ("org.x.Iface", "Meth"))
+        self.assertEqual(FB.split_member("Ping"), (None, "Ping"))
+        self.assertEqual(FB.split_member("(null).Ping"), (None, "Ping"))
+
+    def test_member_without_interface(self):
+        # a call rule with an interface never matches a call without one
+        self.assertEqual(
+            verdict("org.a11y.atspi.Registry", "Embed", "/org/a11y/atspi/accessible/root"),
+            FB.REFUSES,
+        )
+        # a talk grant matches every call
+        self.assertEqual(verdict("org.a11y.Bus", "(null).Ping"), FB.ALLOWS)
+
+    def test_proxy_log_classified(self):
+        cls = flatpakbus.classifier(FLATHUB, APP, RULES)
+        d = diag.parse_proxy_log(data("proxy-log-synthetic.txt"), cls)
+        by_dest = {x["dest"]: x for x in d}
+        self.assertEqual(by_dest["org.flatnix.HostSecret"]["flatpak"], FB.REFUSES)
+        self.assertEqual(by_dest["org.flatnix.HostSecret"]["count"], 2)
+        self.assertEqual(by_dest["org.freedesktop.Notifications"]["flatpak"], FB.REFUSES)
+        self.assertEqual(by_dest["(no dest)"]["flatpak"], FB.UNKNOWN)
+        self.assertEqual([x["dest"] for x in diag.narrower_denials(d)], ["(no dest)"])
+        # the recorded capture of the `dbus` fixture, under its Flathub
+        # entry (org.gnome.Calculator: no bus policy)
+        cls = flatpakbus.classifier({"sessionBus": {}}, "org.gnome.Calculator", RULES)
+        d = diag.parse_proxy_log(data("proxy-log-recorded.txt"), cls)
+        self.assertEqual({x["dest"]: x["flatpak"] for x in d}["org.flatnix.HostSecret"], FB.REFUSES)
+        for x in d:
+            self.assertIn(x["flatpak"], FB.VERDICTS)
+
+    def test_same_member_split_by_path(self):
+        log = (
+            "C1: -> org.a11y.atspi.Registry call org.a11y.atspi.Socket.Embed "
+            "at /org/a11y/atspi/accessible/root\n*DENIED* (ping)\n"
+            "C2: -> org.a11y.atspi.Registry call org.a11y.atspi.Socket.Embed at /x\n"
+            "*DENIED* (ping)\n"
+        )
+        d = diag.parse_proxy_log(log, flatpakbus.classifier(FLATHUB, APP, RULES))
+        self.assertEqual(sorted(x["flatpak"] for x in d), [FB.ALLOWS, FB.REFUSES])
+        # unclassified, the two are one entry, as before
+        self.assertEqual(diag.parse_proxy_log(log)[0]["count"], 2)
+        self.assertNotIn("flatpak", diag.parse_proxy_log(log)[0])
+
+    def test_unclassified_denials_are_narrower(self):
+        d = [{"dest": "a.B", "member": "m", "verdict": "denied", "count": 1}]
+        self.assertEqual(diag.narrower_denials(d), d)
+
+    def test_flathub_bus(self):
+        self.assertIsNone(profilecheck.flathub_bus(None))
+        self.assertEqual(
+            profilecheck.flathub_bus(
+                {
+                    "context": {"sockets": ["x11", "session-bus"], "shared": ["network"]},
+                    "sessionBus": {"a.B": "talk"},
+                    "policy": {"x": {}},
+                }
+            ),
+            {
+                "context": {"sockets": ["session-bus"]},
+                "sessionBus": {"a.B": "talk"},
+                "systemBus": {},
+            },
+        )
 
 
 # ------------------------------------------------------------------- gate
@@ -787,6 +1173,10 @@ class ProfileCheckTest(unittest.TestCase):
         self.assertNotIn("@@u", job["command"])
         self.assertEqual(job["control"], ["/nix/store/x-app-1/bin/app", "--new-window", "--x"])
         self.assertEqual(job["appRoot"], "/nix/store/x-app-1")
+        # the bus part of its Flathub permissions, for step D3 (flatpakbus)
+        self.assertEqual(
+            job["flathubBus"], {"context": {"sockets": []}, "sessionBus": {}, "systemBus": {}}
+        )
         self.assertEqual(job["windowTimeout"], common.WINDOW_TIMEOUT_S)
         self.assertTrue(job["network"])
         self.assertEqual(res["profile"]["diffVsFlathub"]["narrower"], ["- sockets=x11"])
@@ -852,6 +1242,36 @@ class ProfileCheckTest(unittest.TestCase):
         _, res, _ = self.job(w, tools=FakeTools(diff=diff))
         self.assertEqual(res["profile"]["diffVsFlathub"]["wider"], ["+ filesystems=xdg-music"])
         self.assertEqual(res["warnings"][0]["kind"], "wider-than-flathub")
+
+    def test_unconfirmed_id_gpu_is_not_wider(self):
+        """An unconfirmed app ID (security-tradeoffs.md 4.11): the GPU that
+        replaces a withheld devices=all lies inside it, not wider; without
+        the build's record it still warns."""
+        w = fake_wrapper(self.tmp.name, "org.example.App")
+        diff = [
+            {
+                "app": "org.example.App",
+                "changes": [
+                    {"direction": "widen", "change": "+ devices=dri"},
+                    {"direction": "narrow", "change": "- devices=all"},
+                ],
+            }
+        ]
+        _, res, _ = self.job(w, tools=FakeTools(diff=diff))
+        self.assertEqual(res["profile"]["diffVsFlathub"]["wider"], ["+ devices=dri"])
+        man = os.path.join(w, "nix-support", "flatnix-manifest.json")
+        with open(man) as f:
+            m = json.load(f)
+        m["groups"][0]["identityWithheld"] = ["--filesystem=host", "--device=all"]
+        with open(man, "w") as f:
+            json.dump(m, f)
+        _, res, _ = self.job(w, tools=FakeTools(diff=diff))
+        d = res["profile"]["diffVsFlathub"]
+        self.assertEqual(d["wider"], [])
+        self.assertIn(
+            "+ devices=dri (in place of devices=all: app ID not confirmed)", d["narrower"]
+        )
+        self.assertEqual(res["warnings"], [])
 
     def test_mapping_failure(self):
         w = fake_wrapper(self.tmp.name, "org.example.Other", source="synthesized")
@@ -1083,9 +1503,110 @@ class SandboxTest(unittest.TestCase):
         )
         self.assertEqual(fails, [])
         self.assertEqual(found["unverified"], ["dbus", "wayland"])
-        found, _, _ = sandbox.evaluate(
+        # never a plain PASS: X5 and X6 did not run
+        found, _, warns = sandbox.evaluate(
+            self.report(blind), "org.example.App", [], True, None, 10
+        )
+        self.assertEqual(warns, [{"kind": "sandbox-unverified", "sample": "dbus, wayland"}])
+        found, _, warns = sandbox.evaluate(
             self.report(self.proc()), "org.example.App", [], True, None, 10
         )
+        self.assertNotIn("unverified", found)
+        self.assertEqual(warns, [])
+
+    def test_missing_host_sockets_are_a_harness_error(self):
+        # without the host's bus or Wayland socket X5 and X6 compare with
+        # nothing (None == None): an ERROR, never a verdict
+        for key in ("hostBus", "hostWayland"):
+            report = self.report(self.proc())
+            report[key] = None
+            with self.assertRaisesRegex(sandbox.HarnessError, key):
+                sandbox.evaluate(report, "org.example.App", [], True, None, 10)
+
+    def test_positive_control_a_real_process_outside_any_sandbox(self):
+        """The detectors fire on a real violation: appcheck.py reads a live
+        child of this test, which runs in the host's namespaces with the
+        host's bus and Wayland socket and sees a canary of its home. Only
+        its /.flatpak-info is faked (no sandbox to put one in), so that it
+        counts as a process of the app; everything else is read from /proc
+        by appcheck.py itself. A second child, the app's own program
+        without any /.flatpak-info, runs outside the sandbox."""
+        import argparse
+        import signal
+        import subprocess
+
+        import appcheck
+
+        with tempfile.TemporaryDirectory() as d:
+            home = os.path.join(d, "home")
+            os.makedirs(os.path.join(home, ".ssh"))
+            with open(os.path.join(home, ".ssh", "id_canary"), "w") as f:
+                f.write("CANARY")
+            run = os.path.join(d, "run")
+            os.makedirs(run)
+            for name in ("bus", "wayland-1"):
+                open(os.path.join(run, name), "w").close()
+            app_root = os.path.join(d, "app")
+            os.makedirs(app_root)
+            env = {
+                "XDG_RUNTIME_DIR": run,
+                "DBUS_SESSION_BUS_ADDRESS": f"unix:path={run}/bus",
+                "WAYLAND_DISPLAY": "wayland-1",
+            }
+            # each child waits on its stdin; closed at the end
+            kids = [
+                subprocess.Popen(
+                    [sys.executable, "-I", "-c", "import sys; sys.stdin.read()"],
+                    stdin=subprocess.PIPE,
+                    env=env,
+                )
+                for _ in range(2)
+            ]
+            try:
+                app, own = kids
+                info = "[Application]\nname=org.example.App\n"
+                real_read = appcheck.read
+
+                def read(path, mode="r"):
+                    if path == f"/proc/{app.pid}/root/.flatpak-info":
+                        return info
+                    return real_read(path, mode)
+
+                args = argparse.Namespace(home=home, canary=[".ssh/id_canary"])
+                with unittest.mock.patch.object(appcheck, "read", read):
+                    procs = [appcheck.inspect(app.pid, args, set())]
+                o = appcheck.inspect(own.pid, args, set())
+                # the app's own program: its exe below the app's root
+                o["exe"] = f"{app_root}/bin/app"
+                procs.append(o)
+                report = {
+                    "procs": procs,
+                    "ref": {"ns": appcheck.ns_of(os.getpid())},
+                    "hostBus": appcheck.ident(f"{run}/bus"),
+                    "hostWayland": appcheck.ident(f"{run}/wayland-1"),
+                }
+                self.assertTrue(procs[0]["sandboxed"])
+                found, fails, _ = sandbox.evaluate(
+                    report, "org.example.App", [], False, app_root, None
+                )
+            finally:
+                for k in kids:
+                    k.stdin.close()
+                    k.wait(timeout=30)
+                    self.assertNotEqual(k.returncode, -signal.SIGKILL)
+        text = "\n".join(fails)
+        for want in (
+            "shares the host's user namespace",
+            "shares the host's mnt namespace",
+            "shares the host's pid namespace",
+            "network namespace without network access",
+            "~/.ssh/id_canary is visible without a filesystem grant",
+            "the session bus inside is the host's own bus socket",
+            "a session bus without an xdg-dbus-proxy",
+            "connected to the compositor's own Wayland socket",
+            "the app's own program runs outside the sandbox",
+        ):
+            self.assertIn(want, text)
         self.assertNotIn("unverified", found)
 
     def test_window_of_an_unsandboxed_process(self):
@@ -1294,6 +1815,150 @@ def res(app_id, status, category=None, rank=1, **kw):
     return r
 
 
+class DiskTest(unittest.TestCase):
+    """The guest's disk during a run (appmatrix/disk.py): a full disk is one
+    infrastructure cause, and the reset between apps leaves only what the
+    session had when it started."""
+
+    DF = (
+        "Filesystem     1048576-blocks  Used Available Capacity Mounted on\n"
+        "/dev/vda                 7934  7801       0     100% /\n"
+        "/dev/vda                 7934  7801       0     100% /\n"
+        "tmpfs                    2000    10    1990       1% /run\n"
+    )
+
+    def test_parse_df(self):
+        self.assertEqual(disk.parse_df(self.DF), {"/": 0, "/run": 1990})
+        self.assertEqual(disk.parse_df(""), {})
+        self.assertEqual(disk.parse_df("garbage\nmore garbage here\n"), {})
+
+    def test_short_of_space(self):
+        self.assertEqual(disk.short_of_space({"/": 0, "/run": 1990}), ["/ (0 MiB free)"])
+        self.assertEqual(disk.short_of_space({"/": disk.MIN_FREE_MIB}), [])
+        self.assertEqual(disk.short_of_space({}), [])
+
+    def test_enospc_in_text(self):
+        self.assertTrue(disk.mentions_enospc("echo: write error: No space left on device"))
+        self.assertTrue(disk.mentions_enospc("OSError: [Errno 28] ENOSPC"))
+        self.assertFalse(disk.mentions_enospc("command failed with status 1"))
+
+    def test_disk_full_error_is_one_cause_and_retried(self):
+        # the cascade of the weekly run: the harness's own write fails
+        why = disk.harness_error(
+            Exception(
+                "command `echo PRIVATE-KEY > ~/.ssh/id_vmtest` failed: "
+                "write error: No space left on device"
+            )
+        )
+        self.assertTrue(why.startswith(R.DISK_FULL_ERROR), why)
+        r = R.error(R.new({"appId": "a"}), why)
+        self.assertTrue(R.wants_retry(r))
+        other = disk.harness_error(RuntimeError("sway does not answer"))
+        self.assertEqual(other, "harness: RuntimeError: sway does not answer")
+
+    def test_full_disk_alone_is_a_retried_error(self):
+        r = R.new({"appId": "a"})
+        R.disk_full(r, "/ (3 MiB free)")
+        R.finalize(r)
+        self.assertEqual(r["status"], "error")
+        self.assertTrue(R.had_full_disk(r))
+        self.assertTrue(R.wants_retry(r))
+
+    def test_full_disk_keeps_a_sandbox_violation(self):
+        """An app that fills the guest's disk after a sandbox violation does
+        not turn the violation into a retried ERROR a clean retry replaces."""
+        first = R.new({"appId": "a"})
+        first["attempts"] = 1
+        R.fail(first, "security", "read the canary ~/.ssh/id_canary")
+        R.disk_full(first, "/ (3 MiB free)")
+        R.finalize(first)
+        self.assertEqual((first["status"], first["category"]), ("fail", "security"))
+        self.assertTrue(R.had_full_disk(first))
+        self.assertFalse(R.wants_retry(first))
+        second = R.finalize(R.new({"appId": "a"}))
+        final = R.merge_retry(first, second)
+        self.assertEqual((final["status"], final["category"]), ("fail", "security"))
+
+    def test_full_disk_keeps_a_recorded_fail(self):
+        # the control run's disk check after the sandboxed run's FAIL
+        r = R.new({"appId": "a"})
+        R.fail(r, "window", "no window within 60 s")
+        R.disk_full(r, "/home (10 MiB free)")
+        R.finalize(r)
+        self.assertEqual((r["status"], r["category"]), ("fail", "window"))
+        self.assertIn(f"{R.DISK_FULL_ERROR}: /home (10 MiB free)", r["reasons"])
+        self.assertTrue(R.wants_retry(r))
+
+    def test_report_names_a_full_disk_once(self):
+        def err(i, why):
+            r = R.error(R.new({"appId": str(i)}), why)
+            r["attempts"] = 1
+            return r
+
+        cur = report.merge(
+            [err(i, f"{R.DISK_FULL_ERROR}: / (0 MiB free)") for i in range(3)]
+            + [err(9, "harness: x")],
+            {},
+        )
+        why = report.exit_status(report.compare(None, cur), cur, "never")
+        self.assertEqual(len(why), 1)
+        self.assertIn("3 of them: the guest's disk was full", why[0])
+
+    def test_home_reset(self):
+        """The reset deletes what appeared since the snapshot, down to three
+        levels (an app's data under ~/.var/app/<id>, ~/.cache/<x>,
+        ~/.local/share/<x>), and keeps the session's own files."""
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = os.path.join(tmp, "home dir")
+            lst = os.path.join(tmp, "home.list")
+
+            def mk(rel, text="x"):
+                path = os.path.join(home, rel)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+
+            for rel in (
+                ".ssh/id_vmtest",
+                "secret.txt",
+                ".var/app/org.other.App/secret",
+                ".local/state/wireplumber/default-nodes",
+            ):
+                mk(rel)
+            subprocess.run(["sh", "-c", disk.home_snapshot_cmd(home, lst)], check=True)
+            for rel in (
+                ".ssh/id_canary",
+                ".var/app/org.example.Big/cache/blob",
+                ".cache/chromium/x",
+                ".config/Signal/Local State",
+                ".local/share/Steam/ubuntu12_32/steam",
+                "Documents/canary.txt",
+                "new top",
+                "line\nbreak",
+                ".local/state/wireplumber/restore-stream",
+            ):
+                mk(rel)
+            subprocess.run(["sh", "-c", disk.home_reset_cmd(home, lst)], check=True)
+            left = sorted(
+                os.path.relpath(os.path.join(d, f), home) for d, _, fs in os.walk(home) for f in fs
+            )
+            self.assertEqual(
+                left,
+                [
+                    ".local/state/wireplumber/default-nodes",
+                    # deeper than three levels in a directory the session had
+                    ".local/state/wireplumber/restore-stream",
+                    ".ssh/id_vmtest",
+                    ".var/app/org.other.App/secret",
+                    "secret.txt",
+                ],
+            )
+            for gone in (".cache", ".config", ".local/share", "Documents"):
+                self.assertFalse(os.path.exists(os.path.join(home, gone)), gone)
+
+
 class ReportTest(unittest.TestCase):
     def test_compare(self):
         base = report.merge(
@@ -1362,6 +2027,62 @@ class ReportTest(unittest.TestCase):
         )
         self.assertEqual(
             report.compare(base, cur)["newWarnings"], [{"appId": "a", "kinds": ["dbus:x.Z"]}]
+        )
+
+    def test_parity_denial_is_not_a_new_warning(self):
+        # a denial Flatpak's proxy makes too is information (flatpakbus)
+        base = report.merge([res("a", "pass")], {})
+        deny = {"member": "m", "verdict": "hidden", "count": 1}
+        cur = report.merge(
+            [
+                res(
+                    "a",
+                    "warn",
+                    dbusDenials=[
+                        {"dest": "x.Parity", "flatpak": "refuses", **deny},
+                        {"dest": "x.Narrower", "flatpak": "allows", **deny},
+                        {"dest": "x.Unknown", "flatpak": "unknown", **deny},
+                    ],
+                )
+            ],
+            {},
+        )
+        self.assertEqual(
+            report.compare(base, cur)["newWarnings"],
+            [{"appId": "a", "kinds": ["dbus:x.Narrower", "dbus:x.Unknown"]}],
+        )
+
+    def test_parity_denials_listed(self):
+        deny = {"member": "a.B.Get", "verdict": "hidden", "flatpak": "refuses"}
+        doc = report.merge(
+            [
+                res("a", "pass", dbusDenials=[{"dest": "x.P", "count": 2, **deny}]),
+                res(
+                    "b",
+                    "warn",
+                    dbusDenials=[
+                        {"dest": "x.P", "count": 3, **deny},
+                        {"dest": "x.Q", "count": 1, **deny},
+                        {"dest": "x.N", "count": 1, **{**deny, "flatpak": "allows"}},
+                    ],
+                ),
+            ],
+            {},
+        )
+        rows = report.parity_denials(doc)
+        self.assertEqual(
+            [(r["dest"], r["apps"], r["count"]) for r in rows],
+            [("x.P", ["a", "b"], 5), ("x.Q", ["b"], 1)],
+        )
+        diff = report.compare(None, doc)
+        md = report.render_md(doc, diff)
+        self.assertIn(report.PARITY_TITLE, md)
+        self.assertIn("| `x.P` a.B.Get | 2: a, b | 5 |", md)
+        self.assertNotIn("x.N", md)
+        page = report.render_html(doc, diff, "/nonexistent", {})
+        self.assertIn("x.Q", page)
+        self.assertNotIn(
+            report.PARITY_TITLE, report.render_md(report.merge([res("c", "pass")], {}), diff)
         )
 
     def test_app_no_longer_sandboxed_is_a_regression(self):
@@ -2226,6 +2947,26 @@ class DriverArgvTest(unittest.TestCase):
             with open(os.path.join(driver, "bin", "nixos-test-driver"), "w") as f:
                 f.write('#! /bin/bash\nexec /x "$@"\n')
             self.assertNotIn("--config", cli.driver_argv(driver, "/s.py", out, 5000))
+
+    def test_vm_state_on_disk_not_in_the_runtime_dir(self):
+        """nixpkgs' driver keeps the guest's disk image and the shared
+        directory under XDG_RUNTIME_DIR, on a desktop a small tmpfs that the
+        guest's disk outgrows (the guest then sees I/O errors). The run
+        points it at a fresh directory under --vm-dir and removes it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = {"XDG_RUNTIME_DIR": "/run/user/1000", "PATH": "/bin"}
+            with cli.vm_state_dir(tmp) as state:
+                env = cli.driver_env(base, "/out/job.json", state)
+                self.assertTrue(os.path.isdir(state))
+                self.assertEqual(os.path.dirname(state), tmp)
+                with open(os.path.join(state, "machine.qcow2"), "w") as f:
+                    f.write("x")
+            self.assertEqual(env["XDG_RUNTIME_DIR"], state)
+            self.assertEqual(env["APP_MATRIX_JOB"], "/out/job.json")
+            self.assertEqual(env["PATH"], "/bin")
+            self.assertEqual(base["XDG_RUNTIME_DIR"], "/run/user/1000")
+            self.assertFalse(os.path.exists(state))
+            self.assertEqual(os.listdir(tmp), [])
 
 
 class ReportCommandTest(unittest.TestCase):

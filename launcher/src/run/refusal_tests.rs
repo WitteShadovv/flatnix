@@ -220,6 +220,40 @@ fn override_dir_masked_below_parent_binds() {
     );
 }
 
+/// The directories between such a bind and the mask are bound over
+/// themselves (at the destination), so that none can be renamed to plant a
+/// fresh override directory on the host.
+#[test]
+fn override_dir_parents_pinned_below_parent_binds() {
+    let d = tmp("pin");
+    let d = d.0.as_str();
+    let h = host(d);
+    let home = format!("{}/home", d);
+    let share = format!("{}/.local/share", home);
+    symlink(&share, format!("{}/share-link", d)).unwrap();
+    std::fs::create_dir_all(format!("{}/Documents", home)).unwrap();
+    let pair = |s: String, t: &str| (s, t.to_string());
+    assert_eq!(
+        overrides_pins_below(&h, &home, "/srv/h/"),
+        vec![
+            pair(format!("{}/.local", home), "/srv/h/.local"),
+            pair(share.clone(), "/srv/h/.local/share"),
+            pair(format!("{}/flatnix", share), "/srv/h/.local/share/flatnix"),
+        ]
+    );
+    assert_eq!(
+        overrides_pins_below(&h, &format!("{}/share-link", d), "/s"),
+        vec![pair(format!("{}/flatnix", share), "/s/flatnix")]
+    );
+    // the bind is the directory's parent: nothing between them
+    assert_eq!(overrides_pins_below(&h, &format!("{}/flatnix", share), "/x"), vec![]);
+    assert_eq!(overrides_pins_below(&h, &format!("{}/Documents", home), "/x"), vec![]);
+    assert_eq!(
+        overrides_pins_below(&h, &format!("{}/flatnix/overrides", share), "/x"),
+        vec![]
+    );
+}
+
 /// The persist-path walk: creates each level below the directory, never
 /// leaves it through `..` or a symbolic link, and never follows one.
 #[test]
@@ -295,6 +329,41 @@ fn export_guard_covers_both_runtime_dirs() {
         for rt in [&h.real_rt, &h.runtime_dir] {
             let p = format!("{}/{}", rt, e);
             assert!(g.contains(&p), "{} not in {:?}", p, g);
+        }
+    }
+}
+
+/// A hidden directory that does not exist gets no mask, so export_context
+/// creates Flatpak's user directory and ~/.var/cli when the sandbox could
+/// create them (a read-write `home` or `xdg-data`), and only then.
+#[test]
+fn missing_hidden_dirs_are_created_when_the_sandbox_could_create_them() {
+    if std::env::var_os("FLATPAK_USER_DIR").is_some() {
+        crate::test_skip("FLATPAK_USER_DIR is set: the test would create directories there");
+        return;
+    }
+    for (fs, created) in [
+        ("home", true),
+        ("xdg-data", true),
+        ("home:ro", false),
+        ("~/Documents", false),
+    ] {
+        let d = tmp(&format!("create-{}", fs.replace(['/', ':', '~'], "_")));
+        let h = host(&d.0);
+        std::fs::create_dir_all(format!("{}/Documents", h.home)).unwrap();
+        let mut ctx = Context::default();
+        let (path, mode) = crate::context::parse_filesystem(fs, false).unwrap();
+        ctx.filesystems.push((path, mode));
+        let mut ex = Exports::new(export_guard(&h));
+        let special = host::user_special_dirs(&h.config_home, &h.home);
+        export_context(&ctx, &mut ex, &h, &special, None, &[], false, true);
+        let flatpak = format!("{}/flatpak", h.data_home);
+        let cli = format!("{}/.var/cli", h.home);
+        assert_eq!(util::is_dir(&flatpak), created, "{}: {}", fs, flatpak);
+        // ~/.var/cli only where the whole home is writable
+        assert_eq!(util::is_dir(&cli), fs == "home", "{}: {}", fs, cli);
+        if created {
+            assert_eq!(ex.path_get_mode(&flatpak), FsMode::None, "{}", fs);
         }
     }
 }

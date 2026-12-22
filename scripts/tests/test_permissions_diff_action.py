@@ -8,7 +8,9 @@ and permissions-diff-comment, docs/updates.md 2.4).
 run.sh runs against a throwaway git repository with two commits and a stub
 `nix` that "builds" a flake attribute by naming a fixture file in the
 commit's tree. The comparison uses the real flatnix-permissions-diff when
-it is built (FLATNIX_PERMISSIONS_DIFF, or launcher/target/debug after
+it is built (FLATNIX_PERMISSIONS_DIFF, which `just unit-scripts` builds
+and sets, so that the test never depends on an earlier build; a named
+binary that is missing is an error; or launcher/target/debug after
 `cargo test`) and a stub with canned output otherwise. comment.sh runs
 against a stub `gh`. Nothing here talks to GitHub or builds with Nix.
 """
@@ -89,6 +91,9 @@ CANNED = [
 def real_tool():
     env = os.environ.get("FLATNIX_PERMISSIONS_DIFF")
     if env:
+        # named, so it must be there: `just unit-scripts` builds it first
+        if not os.access(env, os.X_OK):
+            raise SystemExit(f"FLATNIX_PERMISSIONS_DIFF={env} is not an executable")
         return Path(env)
     p = ROOT / "launcher" / "target" / "debug" / "flatnix-permissions-diff"
     return p if p.exists() else None
@@ -185,12 +190,38 @@ class Render(unittest.TestCase):
                 )
             )
         )
-        self.assertIn("| 1 | 1 | 1 | 0 | 0 | 0 |", md)
+        self.assertIn("| 1 | 0 | 1 | 1 | 0 | 0 | 0 |", md)
         self.assertIn("| 3 | error |", md)
         self.assertIn("org.a.A (a-1 -> a-2): WIDENED\n    + shared=network", md)
         self.assertIn("org.b.B (b-1): narrowed", md)
         self.assertIn("No sandbox permission changes.", md)
         self.assertIn("the base does not build", md)
+
+    def test_a_sandbox_that_disappears_is_a_widening(self):
+        gone = [
+            {
+                "app": "org.a.A",
+                "status": "unsandboxed",
+                "oldPackage": "a-1",
+                "newPackage": None,
+                "renamedFrom": None,
+                "changes": [
+                    {
+                        "direction": "widen",
+                        "change": "! sandbox removed: a is installed unsandboxed",
+                    }
+                ],
+            }
+        ]
+        r = render.validate(report([{"name": "one", "diff": gone}]))
+        self.assertTrue(render.widens(r["configurations"][0]["diff"]))
+        md = render.markdown(r)
+        self.assertIn("| # | Sandbox removed | Widened |", md)
+        self.assertIn("| 1 | 1 | 0 | 0 | 0 | 0 | 0 |", md)
+        self.assertIn("org.a.A (a-1): SANDBOX REMOVED", md)
+        # a plain removal (uninstalled) is not
+        removed = [dict(gone[0], status="removed", changes=[])]
+        self.assertFalse(render.widens(render.validate_diff(removed, "d")))
 
     def test_long_reports_are_cut_within_the_limit(self):
         many = [
@@ -519,6 +550,19 @@ class Run(unittest.TestCase):
             CONFIGURATIONS="sys", BASE="", DEFAULT_BASE=self.base, FAIL_ON_WIDEN="true"
         )
         self.assertEqual(r.returncode, 1, r.stderr)
+
+    @unittest.skipUnless(real_tool(), "flatnix-permissions-diff is not built")
+    def test_real_tool_sandbox_removed_fails(self):
+        # org.a.A's package is still installed, but no longer sandboxed
+        m = manifest({"org.b.B": entry("b-1", {"context": {"sockets": ["wayland"]}})})
+        m["unsandboxed"] = ["a"]
+        self.commit({"sys.json": m})
+        r = self.run_action(CONFIGURATIONS="sys", FAIL_ON_WIDEN="true")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(self.outputs()["widened"], "true")
+        statuses = {d["app"]: d["status"] for d in self.report()["configurations"][0]["diff"]}
+        self.assertEqual(statuses["org.a.A"], "unsandboxed")
+        self.assertIn("SANDBOX REMOVED", (self.t / "summary").read_text())
 
     @unittest.skipUnless(real_tool(), "flatnix-permissions-diff is not built")
     def test_real_tool_narrowing_only(self):

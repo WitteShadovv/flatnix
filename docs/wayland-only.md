@@ -163,7 +163,7 @@ grant and adds nothing.
   §6.6 step 6). This is not a toolkit setting: it describes the sandbox,
   applies to every app, and is what Chromium 157 does itself.
 * **No upgrade of x11-only apps.** An x11-only app keeps X11 under
-  `wayland-preferred` (report `CHECK: X11 app`) and has no display under
+  `wayland-preferred` (report `NOTE: X11 app`) and has no display under
   `deny`, whatever its runtime. The user grants Wayland with
   `apps.<name>.permissions = [ "--socket=wayland" ]`; the policy then
   rewrites its `x11` like any other app's.
@@ -215,7 +215,7 @@ skips §2.6; security-tradeoffs.md 2.4), `denied` or `no-display`.
 `detection` holds the result of §2.6 where it ran.
 `cli.py` prints:
 
-* `CHECK: X11 app: can read input of other X11 apps; consider a
+* `NOTE: X11 app: can read input of other X11 apps; consider a
   Wayland-capable alternative or x11 = "deny"` (under `wayland-preferred`,
   `action = kept-x11-only`);
 * `CHECK: X11 denied and no Wayland socket: the app will not start` (under
@@ -223,31 +223,37 @@ skips §2.6; security-tradeoffs.md 2.4), `denied` or `no-display`.
 * `CHECK: fallback-x11 without wayland: no display on a Wayland session`
   (`no-display` under the other policies);
 * `NOTE: X11 denied (x11 = deny)` for an app that keeps `wayland`;
-* `CHECK: x11 -> fallback-x11 (wayland-preferred): …` for rewritten apps,
-  with the file that showed Wayland window code (§2.6). User-granted `x11`
-  is included: since such an app may need X11, this is a `CHECK`, not a
-  `NOTE` (§8.5);
+* `NOTE: x11 -> fallback-x11 (wayland-preferred): …` for rewritten apps,
+  with the file that showed Wayland window code (§2.6): the app most
+  likely opens a Wayland window. Without that search, and for an `x11`
+  the user granted, it is a `CHECK`: such an app may need X11 (§8.5);
 * `CHECK: X11 removed (wayland-preferred): no Wayland window code found,
   but …` for a rewritten app where §2.6 found neither Wayland window code
   nor X11-only evidence, or could not complete its search;
-* `CHECK: X11 kept: <program> uses X11 (imports <symbol>) and has no
+* `NOTE: X11 kept: <program> uses X11 (imports <symbol>) and has no
   Wayland client code: …` when §2.6 kept the X11 of an app that declares
   Wayland;
-* `CHECK: X11 withheld, but landlock = off with the network: the X
+* `NOTE: X11 withheld, but landlock = off with the network: the X
   server's abstract socket stays reachable` when the policy withholds X11
   from an app with `shared=network` and its `landlock` is `off`;
-* `CHECK: landlock = off with the network: …` (manifest `x11.network`)
+* `NOTE: landlock = off with the network: …` (manifest `x11.network`)
   for every other app with `shared=network` and `landlock = "off"`,
   whatever its X11 policy and also without X11: no IPC scopes, so the
   host's abstract unix sockets stay reachable, as under Flatpak;
-* `CHECK: X11 withheld, but network + home access: …` (manifest
+* `NOTE: X11 withheld, but network + home access: …` (manifest
   `x11.tcpWithHome`) when the policy withholds X11 from an app with
   `shared=network` and `filesystems=home` or `host`: an X server that
   listens on TCP stays reachable, and the app can read the X authority
   cookie (§8.8). The launcher warns at start when it finds a listener on
   TCP ports 6000 to 6063;
-* `CHECK: X11 + network: abstract-socket scoping off (Landlock scopes
-  signals only)` from §3.3.
+* `NOTE: X11 + network: abstract-socket scoping off (Landlock scopes
+  signals only; Flatpak scopes neither)` from §3.3.
+
+What is the same as under Flatpak (X11 an app declares and keeps, no
+Landlock scoping) is a `NOTE`; what may leave the app without a window is
+a `CHECK`, and `X11 denied`, `fallback-x11 without wayland` and
+`X11 removed` also put the app on the report's `Likely not to start:`
+line.
 
 ### 2.6 X11 client detection
 
@@ -292,7 +298,9 @@ The app keeps its X11 if and only if one of these holds:
 
 * **Forced X11.** Its environment or a wrapper it runs *forces an X11
   backend* (see "X11 forced by a wrapper or the app's environment"
-  below), whatever Wayland code the app carries.
+  below), or a program it runs selects Qt's xcb platform in its own code
+  and Qt's xcb platform plugin is there (see "X11 forced in a program's
+  own code" below), whatever Wayland code the app carries.
 * **X11-only client.** All three of:
   1. *no Wayland window code* is found in what it runs (the search below),
   2. that search was *complete*: no bound of it left anything out, and
@@ -302,12 +310,14 @@ The app keeps its X11 if and only if one of these holds:
 
 Then the manifest's action is `kept-x11-client`, and the profile's
 `options.x11` is `flatpak`, so the launcher's own policy pass and its
-consistency check keep X11 too. The report says `CHECK: X11 kept:
+consistency check keep X11 too. The report says `NOTE: X11 kept:
 <program> uses X11 (imports <symbol>) and has no Wayland client code`, or
-`CHECK: X11 kept: <wrapper> sets <NAME>=<value>, which selects X11
+`NOTE: X11 kept: <wrapper> sets <NAME>=<value>, which selects X11
 whatever Wayland code the app has`. `<wrapper>` is the desktop entry when
 the value comes from its `Exec` line, and `the app's environment` when it
-comes from the profile.
+comes from the profile. For a program that sets it in its own code, the
+line names the program and says `sets QT_QPA_PLATFORM=xcb in its own
+code`.
 
 Otherwise the action is `fallback` (X11 becomes `fallback-x11`) and the
 report's `CHECK` says why:
@@ -366,8 +376,11 @@ bounded like the desktop-component scan of architecture.md §5.1.1:
    its package. A word with a shell expansion, a name the root does not
    have, or a target outside the store leaves the launcher as it is, which
    gives no evidence. The search for a FileChooser portal client
-   (security-tradeoffs.md 4.14) and for 32-bit programs (1.3) start from
-   the same programs.
+   (security-tradeoffs.md 4.14) and for 32-bit programs (1.3), the
+   Chromium/Electron engine detection ([spawn.md](spawn.md) §6.5) and the
+   privileged-Wayland-client signal of the desktop-component detection
+   (architecture.md §5.1.1) start from the same programs
+   (security-tradeoffs.md 7.4).
 2. The `DT_NEEDED` closure of every ELF file reached, plus the libraries an
    ELF file names for `dlopen()` in its `.rodata` (`lib*.so[.N]`, also as a
    store path) that resolve in its own `RUNPATH` (sdl2-compat loads
@@ -511,8 +524,56 @@ in the FHS root (item 1), so a wrapper of that program counts as it does
 outside FHS mode; the launcher's own `/etc/profile` sets no backend
 variable. Programs that select the backend in their own code
 (`gdk_set_allowed_backends()`, `SDL_SetHint()`), from a file they read, or
-through `bwrap --setenv` inside a buildFHSEnv are not seen; such apps lose
-X11 as before and need `apps.<name>.x11 = "flatpak"`.
+through `bwrap --setenv` inside a buildFHSEnv are not seen, except for the
+Qt case of the next section; such apps lose X11 as before and need
+`apps.<name>.x11 = "flatpak"`.
+
+#### X11 forced in a program's own code
+
+A Qt program can select the platform itself before Qt starts:
+`setenv("QT_QPA_PLATFORM", "xcb", 1)` or `putenv("QT_QPA_PLATFORM=xcb")`.
+It then uses X11 whatever Wayland plugin it ships, as with a wrapper that
+sets the variable. Zoom's launcher does this. `ExecScanner.x11_forced_in_code`
+and `qt_xcb_in_code` in `component.py` count it as forced X11 when all of
+these hold for the program at the end of a chain of item 1 of the search
+(the chain of the previous section):
+
+1. it is a program, an ELF file with a program interpreter (`PT_INTERP`),
+   and not a binary wrapper (whose `makeCWrapper` command is read as in the
+   previous section);
+2. its `.rodata` holds the C string `QT_QPA_PLATFORM=xcb`, or the C string
+   `QT_QPA_PLATFORM` with the C string `xcb` starting at most 64 bytes
+   before or after it. Options after a colon (`xcb:nomitshm`) are allowed;
+   a list (`xcb;wayland`), another platform, or `xcb` inside a longer
+   string (`libxcb.so.1`, `xcb_connect`) do not count;
+3. it does not carry QtGui's own platform selection. QtGui reads the same
+   variable and keeps its default platform name `xcb` next to it, so a Qt
+   library would always match. Libraries are excluded by 1, and a program
+   with Qt linked in statically by the C string `QT_QPA_PLATFORM_PLUGIN_PATH`,
+   which QtGui reads in the same place;
+4. Qt's xcb platform plugin (`platforms/libqxcb.so`) is in the program's
+   package (its own files, eight levels down) or under `lib/` of the
+   package of a library in its `DT_NEEDED` list (qtbase). Without the
+   plugin Qt cannot use X11, and the setting says nothing.
+
+A program larger than 256 MiB (the per-file bound below) is not read and
+gives no evidence.
+
+The manifest records it like a wrapper's setting, with `"inCode": true`.
+What the build cannot see is whether the program sets the variable only
+under a condition (when it is unset, or on some sessions): it counts as
+unconditional, like an assignment in a branch of a wrapper script. Other
+toolkits' selection in code (`gdk_set_allowed_backends()`,
+`SDL_SetHint()`) is not detected: it is a function call with an argument,
+not a variable and a value the build can pair up.
+
+Over the programs of one Nix store that hold the string `QT_QPA_PLATFORM`
+(about a hundred files: nixpkgs builds and a few vendor builds), the rule
+matched Zoom's launcher and main program, VirtualBox's frontend, kwin_x11
+and KDE helpers built for X11 (xembedsniproxy, gmenudbusmenuproxy,
+kaccess, ksmserver, tastenbrett). It matched no Qt library and no program that only reads the
+variable (qmlplugindump, kwin_wayland, qhelpgenerator, gpg). This is a
+sample, not a measurement over nixpkgs.
 
 #### Bounds
 
@@ -561,6 +622,14 @@ toolkit the program may not use: `GDK_BACKEND=x11` in front of a Qt
 program keeps X11 although Qt would pick Wayland. That is a second
 fail-open case. It keeps only the X11 the app declared, and the package's
 or the Flathub manifest's author chose to force X11 for it.
+
+Qt's xcb platform selected in a program's own code is a third. The
+program may set it only under a condition the build cannot see, or the two
+strings may be close together for another reason in a program that never
+sets the variable. The rule asks for a program, not a library, without
+QtGui's own selection code, and for Qt's xcb plugin, so a Qt program that
+merely reads the variable does not match. A match keeps only the X11 the
+app declared.
 
 The detection is not a boundary against a package that wants X11. The
 package decides its own content, so a program that imports `XOpenDisplay`
@@ -754,8 +823,8 @@ and the app has `shared=network`, the launcher scopes signals only for
 that app and logs why. Such an app can already reach the X server through
 its bound path socket, so the only thing it keeps is access to other host
 abstract sockets. Under `wayland-preferred` these are the x11-only network
-apps (584 on Flathub), and they already carry the X11 `CHECK`. The report
-says `CHECK: X11 + network: abstract-socket scoping off (Landlock scopes
+apps (584 on Flathub), and they already carry the X11 `NOTE`. The report
+says `NOTE: X11 + network: abstract-socket scoping off (Landlock scopes
 signals only)`.
 
 Remote and TCP displays are unaffected, because they do not use abstract

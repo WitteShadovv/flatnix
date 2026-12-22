@@ -96,6 +96,8 @@ pub trait Host {
     fn manifests(&self) -> Vec<(String, String)>;
     /// The lines of `flatnix check`: unsandboxed copies that come first.
     fn shadows(&self) -> Vec<String>;
+    /// A file's modification time, seconds since the epoch.
+    fn mtime(&self, path: &str) -> Option<u64>;
 }
 
 /// The database age above which `flatnix doctor` warns, in days, when no
@@ -116,6 +118,7 @@ pub fn run(h: &dyn Host) -> Vec<Item> {
     v.push(x11_tcp(h));
     v.push(database(h));
     v.push(spawn(h));
+    v.push(desktop_components(h));
     v.push(shadows(h));
     v
 }
@@ -140,6 +143,95 @@ pub fn format(items: &[Item]) -> String {
         c(Status::Fail),
         c(Status::Skip)
     ));
+    out
+}
+
+/// A failed start the launcher kept a log of (run/advice.rs): in
+/// `$XDG_RUNTIME_DIR/.flatnix/last-failure/<appId>.log`, one per app, the
+/// last one; the runtime directory is emptied at logout.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FailedStart {
+    pub app_id: String,
+    pub log: String,
+    /// Seconds since the failed start, when the log's time is known.
+    pub age: Option<u64>,
+    /// The log's `try:` line, else how the app ended.
+    pub advice: String,
+}
+
+/// The failed starts logged for this user, newest first.
+pub fn failed_starts(h: &dyn Host) -> Vec<FailedStart> {
+    let Some(rt) = h.env("XDG_RUNTIME_DIR").filter(|r| r.starts_with('/')) else {
+        return vec![];
+    };
+    let dir = format!(
+        "{}/{}/{}",
+        rt.trim_end_matches('/'),
+        crate::run::advice::LOG_DIR[0],
+        crate::run::advice::LOG_DIR[1]
+    );
+    let mut v: Vec<FailedStart> = h
+        .list_dir(&dir)
+        .into_iter()
+        .filter_map(|name| {
+            let app_id = name
+                .strip_suffix(".log")
+                .filter(|id| crate::context::is_valid_app_id(id))?;
+            let log = format!("{}/{}", dir, name);
+            let text = h.read(&log)?;
+            let first = text.lines().next()?;
+            if !first.starts_with("flatnix-run ") || !first.ends_with(&format!(": failed start of {}", app_id)) {
+                return None;
+            }
+            let line = |key: &str| {
+                text.lines()
+                    .take_while(|l| !l.starts_with("--- "))
+                    .find_map(|l| l.strip_prefix(key))
+                    .map(str::to_string)
+            };
+            let advice = match (line("try: "), line("end: ")) {
+                (Some(t), _) => format!("try {}", t),
+                (None, Some(e)) => format!("{}; no likely cause known", e),
+                (None, None) => "no likely cause known".to_string(),
+            };
+            Some(FailedStart {
+                app_id: app_id.to_string(),
+                age: h.mtime(&log).map(|t| h.now().saturating_sub(t)),
+                log,
+                advice,
+            })
+        })
+        .collect();
+    v.sort_by_key(|f| (f.age.unwrap_or(u64::MAX), f.app_id.clone()));
+    v
+}
+
+fn ago(secs: u64) -> String {
+    match secs {
+        0..=59 => format!("{} s ago", secs),
+        60..=3599 => format!("{} min ago", secs / 60),
+        3600..=86399 => format!("{} h ago", secs / 3600),
+        _ => format!("{} d ago", secs / 86400),
+    }
+}
+
+/// The failed starts after the items: one line each with its advice, and
+/// the log's path; nothing when there are none.
+pub fn format_failed_starts(v: &[FailedStart]) -> String {
+    if v.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "\nRecent failed starts (the launcher's log of each app's last failed start; \
+         `journalctl -t flatnix-run` has the rest):\n",
+    );
+    for f in v {
+        match f.age {
+            Some(a) => out.push_str(&format!("  {}, {}: {}\n", f.app_id, ago(a), f.advice)),
+            None => out.push_str(&format!("  {}: {}\n", f.app_id, f.advice)),
+        }
+        out.push_str(&format!("      log: {}\n", f.log));
+    }
     out
 }
 
@@ -923,6 +1015,85 @@ pub fn spawn(h: &dyn Host) -> Item {
 }
 
 // ---------------------------------------------------------------------------
+// Desktop components (docs/security-tradeoffs/05-what-stays-unsandboxed.md
+// 5.1): sandboxed by default, which may break a real panel or launcher;
+// unsandboxed only with `desktopComponents = "unsandboxed"`.
+
+const COMPONENTS: &str = "desktop components";
+
+/// `key`'s entries in a report.json and in its appended sections (the Home
+/// Manager users' reports): `(owner, name for exclude)`.
+fn report_components(v: &Value, key: &str, out: &mut Vec<(String, String)>) {
+    for c in v.get(key).and_then(Value::as_array).into_iter().flatten() {
+        let Some(owner) = c.get("owner").and_then(Value::as_str) else {
+            continue;
+        };
+        let pname = c.get("pname").and_then(Value::as_str).unwrap_or(owner);
+        let e = (owner.to_string(), pname.to_string());
+        if !out.contains(&e) {
+            out.push(e);
+        }
+    }
+    for s in v.get("sections").and_then(Value::as_array).into_iter().flatten() {
+        if let Some(r) = s.get("report") {
+            report_components(r, key, out);
+        }
+    }
+}
+
+pub fn desktop_components(h: &dyn Host) -> Item {
+    let mut sandboxed = Vec::new();
+    let mut unsandboxed = Vec::new();
+    let mut any = false;
+    for (_, t) in h.reports() {
+        let Ok(v) = serde_json::from_str::<Value>(&t) else {
+            continue;
+        };
+        any = true;
+        report_components(&v, "sandboxedComponents", &mut sandboxed);
+        report_components(&v, "unsandboxedComponents", &mut unsandboxed);
+    }
+    if !any {
+        return item(Status::Skip, COMPONENTS, "no installed flatnix report", None);
+    }
+    let owners = |v: &[(String, String)]| v.iter().map(|(o, _)| o.as_str()).collect::<Vec<_>>().join(", ");
+    if !unsandboxed.is_empty() {
+        return item(
+            Status::Warn,
+            COMPONENTS,
+            format!(
+                "UNSANDBOXED by package-declared signals (desktopComponents = \"unsandboxed\"): {}",
+                owners(&unsandboxed)
+            ),
+            Some(
+                "remove desktopComponents = \"unsandboxed\" and list only the components you trust in \
+                 security.flatnix.exclude; `flatnix report` shows the evidence (docs/security-tradeoffs.md 5.1)"
+                    .into(),
+            ),
+        );
+    }
+    if !sandboxed.is_empty() {
+        let names = sandboxed
+            .iter()
+            .map(|(_, p)| format!("\"{}\"", p))
+            .collect::<Vec<_>>()
+            .join(" ");
+        return item(
+            Status::Warn,
+            COMPONENTS,
+            format!("sandboxed, they may not work: {}", owners(&sandboxed)),
+            Some(format!(
+                "if one is your panel, launcher or notification daemon and you trust it, list it in \
+                 security.flatnix.exclude (exclude = [ {} ] for all of them) and rebuild: it then runs \
+                 unsandboxed; `flatnix report` shows the evidence (docs/security-tradeoffs.md 5.1)",
+                names
+            )),
+        );
+    }
+    item(Status::Pass, COMPONENTS, "the installed reports list none", None)
+}
+
+// ---------------------------------------------------------------------------
 // imperative installs (flatnix check)
 
 const SHADOWS: &str = "unsandboxed copies";
@@ -1148,6 +1319,12 @@ impl Host for System<'_> {
             .filter_map(|p| self.store_file(p))
             .filter(|(p, _)| seen.insert(crate::util::realpath(p).unwrap_or_default()))
             .collect()
+    }
+    fn mtime(&self, path: &str) -> Option<u64> {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(path)
+            .ok()
+            .and_then(|m| u64::try_from(m.mtime()).ok())
     }
     fn shadows(&self) -> Vec<String> {
         let search = crate::inspect::SearchPath::from_env(&|k| std::env::var(k).ok());
