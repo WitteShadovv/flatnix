@@ -2585,8 +2585,10 @@ class ConfinementTest(unittest.TestCase):
         self.assertTrue(f["notMeaningfullySandboxed"])
         self.assertEqual(
             sorted(confinement.check_kind(c) for c in f["checks"]),
-            ["host-escape grants not applied", "not meaningfully sandboxed"],
+            ["host-escape grants not applied"],
         )
+        # a host grant is the same as under Flatpak: a NOTE
+        self.assertIn("not meaningfully sandboxed", [confinement.check_kind(c) for c in f["notes"]])
 
     def test_confined_app(self):
         prof = conf_profile(sockets=["wayland", "x11", "fallback-x11"], devices=["dri"])
