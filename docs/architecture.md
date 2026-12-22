@@ -1123,13 +1123,17 @@ reason.
     `niri`, `hypr`, `labwc`, `river`, `i3`, `openbox`, `wayfire.ini`),
     configs that run programs or load libraries (`pipewire`,
     `wireplumber`, `openxr`, `openvr`, `MangoHud`,
-    `libinput-gestures.conf`) and browser profiles (`chromium`, `chrome`,
+    `libinput-gestures.conf`), the PulseAudio client configuration
+    (`pulse`, which names the socket other apps get), `user-dirs.dirs`
+    (where every app's `xdg-download`, `xdg-documents` and the like
+    point) and browser profiles (`chromium`, `chrome`,
     `google-chrome*`, `BraveSoftware`, `microsoft-edge*`, `vivaldi*`,
     `opera*`, `mozilla`, `librewolf`); in `xdg-data`: `gnome-shell`,
     `cinnamon`, `nautilus-python`, shell completions (`bash-completion`,
     `zsh`); in the home directory: `.bashrc.d`, `.kshrc`, `.mkshrc`,
-    `bin`, `.i3` and browser and mail profiles (`.mozilla`, `.librewolf`,
-    `.waterfox`, `.floorp`, `.thunderbird`); anywhere, also under another
+    `bin`, `.i3`, the PulseAudio and CUPS client configurations
+    (`.pulse`, `.cups`) and browser and mail profiles (`.mozilla`,
+    `.librewolf`, `.waterfox`, `.floorp`, `.thunderbird`); anywhere, also under another
     app's `~/.var/app/<id>`: native-messaging manifests
     (`NativeMessagingHosts`, `native-messaging-hosts`); and the Steam
     client's own tree (`xdg-data/Steam`, `~/.steam`, `~/.steam/steam`,
@@ -1139,6 +1143,14 @@ reason.
   (context.py `TRAY_BUS_NAMES`: `org.kde.StatusNotifierWatcher=talk` and
   `org.kde.StatusNotifierItem-2-1` to `-2-4` `=own`), at most at its own
   policy; the dropped entry lists them as `kept`.
+
+  Writable grants of `xdg-run/keyring`, `xdg-run/gnupg` and
+  `xdg-run/pulse` (at or below them, also as `/run/user/<uid>/...`;
+  context.py `_HOST_SOCKET_DIR_RE`) are kept read-only instead: those
+  directories hold the agent and sound sockets the launcher gives other
+  apps, and connect() works through a read-only bind. The `match.dropped`
+  entry's reason starts with `kept read-only`, so the report shows no
+  `CHECK` for it (security-tradeoffs.md 6.9).
 
   The reason starts with `host-escape grant`. The manifest lists the
   dropped grants as `escapeGrantsDropped` and the tray names kept as

@@ -510,6 +510,37 @@ class DbLayer(unittest.TestCase):
         )
         self.assertTrue(all(d["reason"].startswith("host-escape grant") for d in dropped))
 
+    def test_host_socket_dirs_kept_read_only(self):
+        # the runtime directories that hold sockets the launcher gives other
+        # apps (keyring and gpg agents, the sound server): a writable
+        # Flathub grant is kept read-only (connect() works through it), so
+        # the app cannot replace a socket there
+        for fs in (
+            "xdg-run/keyring",
+            "xdg-run/gnupg",
+            "xdg-run/pulse",
+            "xdg-run/pulse/native",
+            "/run/user/1000/keyring",
+        ):
+            for mode in (C.MODE_RW, C.MODE_CREATE):
+                dropped = []
+                entry = {"context": {"filesystems": [C.unparse_filesystem_flags(fs, mode)]}}
+                ctx = C.strip_escape_grants(C.load_db_entry(entry, dropped), dropped)
+                self.assertEqual(ctx.filesystems.get(fs), C.MODE_RO, (fs, mode))
+                self.assertEqual(len(dropped), 1, dropped)
+                self.assertTrue(dropped[0]["reason"].startswith(f"kept read-only as {fs}:ro"))
+                self.assertFalse(dropped[0]["reason"].startswith("host-escape grant"))
+        for fs in (
+            "xdg-run/keyring:ro",
+            "xdg-run/gnupg:ro",
+            "xdg-run/keyringx",
+            "xdg-run/pipewire-0",
+        ):
+            dropped = []
+            entry = {"context": {"filesystems": [fs]}}
+            C.strip_escape_grants(C.load_db_entry(entry, dropped), dropped)
+            self.assertEqual(dropped, [], fs)
+
     def test_escape_grants_parent_directories(self):
         # a writable parent of an autostart/systemd/shell start-up location
         # is that location too (whole xdg-config, xdg-data, ~/.local are
@@ -557,6 +588,15 @@ class DbLayer(unittest.TestCase):
             "xdg-config/MangoHud",
             "xdg-config/pipewire",
             "~/bin",
+            # client configurations that name the sound and print sockets
+            "xdg-config/pulse",
+            "~/.config/pulse/client.conf",
+            "~/.pulse",
+            "~/.cups",
+            "~/.cups/client.conf",
+            # retargets xdg-download, xdg-documents, ... of every app
+            "xdg-config/user-dirs.dirs",
+            "~/.config/user-dirs.dirs",
         ):
             for mode in (C.MODE_RW, C.MODE_CREATE):
                 self.assertIsNotNone(C.escape_filesystem_reason(fs, mode), (fs, mode))
@@ -813,6 +853,7 @@ class DbLayer(unittest.TestCase):
         "xdg-config/MangoHud",
         "xdg-config/pipewire",
         "xdg-config/wireplumber",
+        "xdg-config/pulse",
         "xdg-config/chromium",
         "xdg-config/google-chrome",
         "xdg-config/BraveSoftware",
@@ -837,6 +878,8 @@ class DbLayer(unittest.TestCase):
         "~/.kshrc",
         "~/.zshrc",
         "~/bin",
+        "~/.pulse",
+        "~/.cups",
     )
     STEAM_ROOTS = ("xdg-data/Steam", "~/.steam", "~/.steam/steam", "~/.steam/root")
 
