@@ -544,6 +544,15 @@ documentation to the new name.
   the form `SKIPPED <test>: <reason>`, and on an entry there that
   did not skip, unless it is marked `?` (a skip that depends on the
   runner) (`scripts/check-ci-skips.py`).
+- A Python unit test skips with unittest's `skipTest` or `skipUnless`.
+  `just unit` runs each Python test file through `scripts/pyunit.py`,
+  which prints every skip as `SKIPPED <file>::<Class>.<test>: <reason>`,
+  so the same allow-list covers it. A skip in `setUpClass` skips the
+  whole class and prints one line, `<file>::<Class>.setUpClass`; an
+  allow-list entry for it uses that name. The CI check also fails on a unittest
+  summary (`OK (skipped=N)`) that counts more skips than `SKIPPED` lines
+  came before it: a Python test file added to `just unit` without the
+  wrapper.
 - Code that exists in both the launcher and the Python builder is tested
   against one shared fixture under `tests/fixtures/` that both test suites
   read (`flatpak-vectors.json`, `size-format.json`).
