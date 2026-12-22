@@ -75,7 +75,7 @@ tested (`vm-home-manager-standalone`). What it needs:
   restriction for every program on the machine, not just for flatnix.
 - **An xdg-desktop-portal with a backend for your desktop.** Without the
   document portal, apps on the strict profile cannot open files, and the
-  launcher warns at start-up ([Quick start](../README.md#quick-start)).
+  launcher warns at start-up ([`flatnix doctor`](troubleshooting.md#run-flatnix-doctor-first); [Standalone Home Manager](configuration.md#standalone-home-manager)).
 - **Drivers and fonts.** Without `/etc/flatnix/host.json` the launcher
   computes the host closures with `nix-store -qR` and caches them ([Standalone Home Manager](configuration.md#standalone-home-manager)). The GPU drivers come from
   `/run/opengl-driver`, which other distributions usually do not have;
@@ -151,7 +151,7 @@ Firefox's own content sandbox and `allowUserNamespaces` are explained in
 
 ## How do I turn it off for one app?
 
-Any of these ([Configuring apps](../README.md#configuring-apps)):
+Any of these ([Common tasks](configuration.md#common-tasks)):
 
 ```nix
 security.flatnix.apps.gimp.enable = false;   # by package name

@@ -238,6 +238,27 @@ in
   launcher-probe = p.flatnix-run-probe;
   inherit (p) mkprofile; # the build imports the CLI once
   inherit (p) options-doc;
+  # Every component has the project version (docs/releasing.md 1.1): the
+  # packages read VERSION, and the launcher's Cargo.toml, whose copy cargo
+  # needs, matches it (`just hygiene` checks the other copies,
+  # scripts/version.py).
+  eval-versions =
+    let
+      version = lib.fileContents (root + "/VERSION");
+      got = {
+        "flatnix-run" = p.flatnix-run.version;
+        "flatnix-run-probe" = p.flatnix-run-probe.version;
+        "flatnix-mkprofile" = lib.getVersion p.mkprofile;
+        "flatnix-migrate" = lib.getVersion p.flatnix-migrate;
+        "flatnix-seccomp-gen" = lib.head (lib.splitString "-flatpak." p.seccomp-gen.version);
+        "launcher/Cargo.toml" = (lib.importTOML (root + "/launcher/Cargo.toml")).package.version;
+      };
+      wrong = lib.filterAttrs (_: v: v != version) got;
+    in
+    assert lib.assertMsg (
+      wrong == { }
+    ) "eval-versions: VERSION is ${version}, but: ${builtins.toJSON wrong}";
+    evalCheck "eval-versions" version;
 
   # ------------------------------------------------------------- seccomp
   # The 48 filters (16 Flatpak, 16 flatnix-only userns, 16 flatnix-only nsnomount), then tests/run.sh's behavioural checks of every filter

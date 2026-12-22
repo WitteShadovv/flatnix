@@ -23,6 +23,31 @@ fine.
 code is cited by file and function at that commit (`common/flatpak-run.c`,
 `common/flatpak-run-dbus.c`, `common/flatpak-context.c`).
 
+## Overview
+
+1. **At evaluation time** the module hooks the package-list options with an
+   `apply` that replaces each package with a wrapper derivation. There is no
+   import-from-derivation (IFD). Packages without a GUI get a wrapper too,
+   and the builder turns it into plain symlinks.
+2. **At build time** the wrapper builder, `flatnix-mkprofile`, classifies
+   the package (GUI app, terminal tool, system or desktop component,
+   launcher or bundle). It resolves the Flathub app ID from metainfo,
+   desktop file IDs and a curated alias table, merges the Flathub
+   permissions with your overrides, and writes a JSON profile and the app's
+   store closure. It rewrites every launch point (`bin/*`, `.desktop` files,
+   D-Bus services, systemd user units, autostart entries) to go through the
+   launcher. What the host reads from the wrapper, such as desktop entries
+   and D-Bus service files, is filtered by Flatpak's export rules (§5.4.1).
+3. **At launch** the launcher, `flatnix-run`, reads the profile. It sets up
+   the instance directory under `$XDG_RUNTIME_DIR/.flatpak/` and a real
+   `/.flatpak-info`, starts `xdg-dbus-proxy` in its own `bwrap`, creates the
+   Wayland security context (engine `org.flatpak`) and the document portal
+   mount, and passes Flatpak's seccomp filter, byte-identical to Flatpak's.
+   Then it executes `bwrap`, which mounts only the store paths the app
+   needs.
+
+§3 shows the data flow, and §7 is the parity table with Flatpak.
+
 ## 1. Goal and threat model
 
 `security.flatnix.enable = true` makes every GUI application installed through

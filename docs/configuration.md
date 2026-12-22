@@ -1146,7 +1146,28 @@ On NixOS with `interceptFlatpakPortal` the unit is `flatpak-portal`.
 Standalone Home Manager always uses `flatnix-flatpak-portal`. Instead of
 restarting it, you can wait until the portal exits by itself.
 
-## Standalone Home Manager
+## Home Manager
+
+Inside NixOS nothing else is needed. When Home Manager's NixOS module is
+imported, flatnix adds its Home Manager module to
+`home-manager.sharedModules`, and it inherits the NixOS settings.
+
+### Standalone Home Manager
+
+Import the module in your Home Manager configuration:
+
+```nix
+homeConfigurations.me = home-manager.lib.homeManagerConfiguration {
+  modules = [ flatnix.homeManagerModules.default { security.flatnix.enable = true; } ];
+  # ...
+};
+```
+
+On a distribution other than NixOS, check the host requirements first:
+unprivileged user namespaces, which Ubuntu 23.10 and later restrict
+([trade-off 1.4](security-tradeoffs/01-kernel-surface.md#14-host-requirement-unprivileged-user-namespaces)
+compares the two ways to allow them), and an xdg-desktop-portal
+([FAQ](faq.md#does-it-work-with-home-manager-on-another-distribution)).
 
 Standalone Home Manager has no `/etc/flatnix/host.json`. The launcher then
 computes host closures (GPU drivers, fonts) with `nix-store -qR` the first
@@ -1155,6 +1176,67 @@ time and caches them in `$XDG_RUNTIME_DIR/.flatnix/cache`.
 Standalone Home Manager cannot see whether the system runs
 xdg-desktop-portal. The launcher warns at start-up when the document portal
 is missing.
+
+### The `home-manager` flake input
+
+flatnix's flake input `home-manager` is used only by its own `checks`, and
+Nix never downloads it for a configuration that uses flatnix. If your flake
+has a `home-manager` input, add
+`inputs.flatnix.inputs.home-manager.follows = "home-manager";` so that your
+`flake.lock` has one Home Manager; without one, `follows = "";` keeps the
+entry out of your `flake.lock`.
+
+## Binary cache
+
+CI pushes flatnix's own build outputs (the launcher, the seccomp filters,
+the wrapper builder) to a public Cachix cache, so you need not compile the
+Rust launcher yourself:
+
+```nix
+# configuration.nix
+nix.settings = {
+  extra-substituters = [ "https://flatnix.cachix.org" ];
+  extra-trusted-public-keys = [
+    "flatnix.cachix.org-1:aDLX6uPyn/DTGDF1jkF57T3enlXIj9NCMOYDjrR9988="
+  ];
+};
+```
+
+`nix.settings` takes effect only after a rebuild. For the first rebuild,
+pass the cache on the command line:
+
+```sh
+sudo nixos-rebuild switch --flake .#myhost \
+  --option extra-substituters https://flatnix.cachix.org \
+  --option extra-trusted-public-keys flatnix.cachix.org-1:aDLX6uPyn/DTGDF1jkF57T3enlXIj9NCMOYDjrR9988=
+```
+
+The cache holds builds against the nixpkgs revisions CI uses: this flake's
+`flake.lock` (nixos-unstable) and the revision of the NixOS release CI
+tests, current when CI last ran ([Platforms and NixOS releases](compatibility.md#platforms-and-nixos-releases)).
+The modules build the launcher, the seccomp filters and zypak
+from your system's `pkgs`, so you get cache hits only when your nixpkgs
+revision is one of these, with or without `inputs.nixpkgs.follows`. To
+always get cache hits, remove that `follows` and take the packages from
+flatnix's own outputs. This adds a second glibc and its dependencies to
+your closure:
+
+```nix
+# in a module in flake.nix, such as the one in the README's quick start,
+# where `flatnix` and `pkgs` are in scope
+security.flatnix = {
+  package = flatnix.packages.${pkgs.stdenv.hostPlatform.system}.flatnix-run;
+  seccompFilters = flatnix.packages.${pkgs.stdenv.hostPlatform.system}.seccomp-filters;
+  zypakPackage = flatnix.packages.${pkgs.stdenv.hostPlatform.system}.zypak;
+};
+```
+
+The wrappers themselves are small and always built locally.
+
+The flake declares no `nixConfig`: Nix would ask whether to trust it on
+every `nix develop`, which hangs non-interactive callers such as direnv,
+and it ignores substituters from a flake unless you are in
+`trusted-users`.
 
 ## Moving existing app data
 
@@ -1168,7 +1250,8 @@ would under Flatpak:
 | `$XDG_CACHE_HOME` | `~/.var/app/<appId>/cache` |
 | `$XDG_STATE_HOME` | `~/.var/app/<appId>/.local/state` |
 
-So every app starts empty the first time it runs sandboxed. What it wrote
+A Flathub Flatpak with the same app ID uses the same directory. So every
+app starts empty the first time it runs sandboxed. What it wrote
 to `~/.config/<x>` before is still there, but the app no longer sees it.
 flatnix does not move or share that data by itself. `flatnix-migrate`,
 installed with the module, copies the parts you choose:

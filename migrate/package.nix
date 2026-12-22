@@ -12,7 +12,9 @@
   indexes ? [ "/etc/flatnix/apps.json" ],
 }:
 let
-  version = "0.1.0";
+  # the project version (VERSION; flatnix_migrate.py keeps a copy that
+  # scripts/version.py checks)
+  version = lib.fileContents ../VERSION;
   src = lib.fileset.toSource {
     root = ./.;
     fileset = lib.fileset.unions [
