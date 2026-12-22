@@ -41,7 +41,7 @@ The comparison with Flatpak alone, feature by feature, is in
 | NixOS `programs.*` modules | packages those modules add to `environment.systemPackages` are wrapped | none; use the wrapped package yourself | none; use the wrapped package yourself | none | `wrappedBinaries` | `services.flatpak` |
 | CLI and TUI tools | opt-in, `security.flatnix.cli.<name>` | yes | yes (devshell preset) | yes | yes | Flatpak apps only |
 | Licence | GPL-3.0-or-later | EUPL-1.2 | GPL-3.0 | GPL-3.0 | GPL-2.0 | LGPL-2.1-or-later (nix-flatpak: Apache-2.0) |
-| Maturity | 0.1, young, one author, first release 0.1.0, no outside security review | since 2022 | since 2024, semantic-version releases | since 2025 | first release 2014 | years of field use |
+| Maturity | 0.2, young, one author, first release 0.1.0, no outside security review | since 2022 | since 2024, semantic-version releases | since 2025 | first release 2014 | years of field use |
 
 Each row is explained below, with sources.
 
@@ -253,7 +253,7 @@ read the input of every other X11 app on that server.
 
 ### Maintainers, licence, maturity
 
-- **flatnix**: version 0.1, young, one author, first release 0.1.0, no
+- **flatnix**: version 0.2, young, one author, first release 0.1.0, no
   outside security review.
   The VM tests run on x86_64 only; aarch64 is built but has not been run
   on hardware ([Platforms and NixOS releases](compatibility.md#platforms-and-nixos-releases); [Summary](flatpak-comparison.md#summary) in the Flatpak comparison).
@@ -294,7 +294,7 @@ rows are the same.
 | NixOS `programs.*` modules | packages those modules add to `environment.systemPackages` are wrapped | none; a flake-parts module that builds wrapped programs | `programs.sbox` installs the command | every NixOS module works inside the guest |
 | CLI and TUI tools | opt-in, `security.flatnix.cli.<name>` | yes, its main use | yes, its main use | yes, inside the guest |
 | Licence | GPL-3.0-or-later | GPL-3.0 | MIT (stated in the README) | MIT |
-| Maturity | 0.1, young, one author, first release 0.1.0, no outside security review | since 2025, no releases | since 2026, no releases, NixOS VM tests | since 2021, last tagged release 0.5.0 in 2024 |
+| Maturity | 0.2, young, one author, first release 0.1.0, no outside security review | since 2025, no releases | since 2026, no releases, NixOS VM tests | since 2021, last tagged release 0.5.0 in 2024 |
 
 ### sandnix
 
