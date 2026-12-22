@@ -26,6 +26,7 @@ let
       (root + "/tests/probe/scrub.py")
       (root + "/tests/probe/test_scrub.py")
       (root + "/tests/probe/parity-allow.json")
+      (root + "/tests/probe/parity-allow-vm.json")
       (lib.fileset.fileFilter (f: f.hasExt "json") (root + "/tests/probe/reference"))
     ];
   };

@@ -459,8 +459,8 @@ as well; a default plan has no `strictness`.
   `unknown` (no control run possible, or the control runs of the two
   attempts disagree).
 - `warnings[].kind`: `stderr`, `dbus-denials`, `coredump`, `oom`,
-  `wider-than-flathub`, `broad-grant`, `outside-sandbox`, `flaky`,
-  `unclean-teardown`, `old-app-id`, `foreign-window`, `message-box`.
+  `wider-than-flathub`, `broad-grant`, `outside-sandbox`,
+  `sandbox-unverified`, `flaky`, `unclean-teardown`, `old-app-id`, `foreign-window`, `message-box`.
 - Logs are capped at 256 KiB each (head and tail kept). The merged
   `results.json` is `{schemaVersion, run: {the plan's header, the
   popular.json source and fetchedAt, start and end, counts per status},
@@ -633,7 +633,10 @@ running app, but the diagnostics are still collected. The status is
     `$XDG_RUNTIME_DIR/wayland-*`) are checked instead (`guessed` in
     `sandbox.dbus` and `sandbox.wayland`), and failing that another
     process of the app. When no process gives either, `sandbox.unverified`
-    lists `dbus` or `wayland`;
+    lists `dbus` or `wayland` and the result is WARN `sandbox-unverified`
+    (never a plain PASS). When appcheck.py cannot stat the host's own bus
+    or Wayland socket (`hostBus`, `hostWayland`), X5 and X6 would compare
+    against nothing: the app is an ERROR (`infra`), not judged;
   - the process that drew the app's Wayland view (sway has its PID from
     the socket) running outside the sandbox is a FAIL, whatever its
     program;

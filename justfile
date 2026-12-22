@@ -293,7 +293,8 @@ unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps unit-be
 unit-scripts:
     python3 -I -B scripts/pyunit.py scripts/tests/test_doc_tools.py
     python3 -I -B scripts/pyunit.py scripts/tests/test_version.py
-    python3 -I -B scripts/pyunit.py scripts/tests/test_permissions_diff_action.py
+    cargo build --quiet --manifest-path launcher/Cargo.toml --bin flatnix-permissions-diff
+    FLATNIX_PERMISSIONS_DIFF={{ justfile_directory() }}/launcher/target/debug/flatnix-permissions-diff python3 -I -B scripts/pyunit.py scripts/tests/test_permissions_diff_action.py
     python3 -I -B scripts/pyunit.py scripts/tests/test_security_core.py
     python3 -I -B scripts/pyunit.py scripts/tests/test_compare_bwrap_args.py
 
@@ -314,7 +315,7 @@ unit-launcher:
 unit-lib:
     python3 -I -B scripts/pyunit.py lib/tests/test_mkprofile.py lib/mkprofile lib/tests/fixtures/db db/flathub-permissions.json
     python3 -I -B scripts/pyunit.py lib/tests/test_pathchars.py lib/mkprofile --require-glib
-    python3 -I -B scripts/pyunit.py lib/tests/test_builder_negatives.py lib/mkprofile tests/fixtures/flatpak-vectors.json
+    FLATNIX_REQUIRE_GLIB=1 python3 -I -B scripts/pyunit.py lib/tests/test_builder_negatives.py lib/mkprofile tests/fixtures/flatpak-vectors.json
 
 # The app matrix's planner, parsers, verdicts and comparison, on recorded
 # inputs (tests/apps/README.md; no network, no Nix, no VM).

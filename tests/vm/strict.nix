@@ -192,7 +192,10 @@ in
               check(res["home_write"] == "OK", f"$HOME not writable (tmpfs expected): {res['home_write']}")
               sh(f"test ! -e {HOME}/.flatnix-vmtest-written")
               entries = res["paths"][HOME].get("entries", [])
-              check(set(entries) <= {".var"}, f"unexpected entries in sandbox $HOME: {entries}")
+              # .local: ~/.local/share/flatpak (start_session made it) is
+              # hidden as an empty directory, as Flatpak does (--dir when
+              # its parent is not mapped); nothing of the real one shows
+              check(set(entries) <= {".var", ".local"}, f"unexpected entries in sandbox $HOME: {entries}")
               sh(f"test -f {HOME}/.var/app/{APP}/data/vmtest-written")
 
           with subtest("a failing D-Bus proxy stops the launch (I1)"):
@@ -290,7 +293,9 @@ in
               check(("--unshare-ipc", []) in ops, "!ipc from the override file not applied")
               check(("--unshare-net", []) in ops, "network granted by an override file")
               check(f"Flatpak overrides for {APP} restrict" in err, f"no notice: {err}")
-              alice(f"rm -rf {HOME}/.local/share/flatpak")
+              # back to start_session's state (check_var_hidden's canary)
+              alice(f"rm -rf {HOME}/.local/share/flatpak && mkdir {HOME}/.local/share/flatpak "
+                    f"&& echo FLATPAK > {HOME}/.local/share/flatpak/vmtest-canary")
 
           with subtest("runtime overrides: user files apply, bad ones abort"):
               check(prof["options"].get("runtimeOverrides") is True, f"options {prof['options']}")
@@ -331,7 +336,9 @@ in
                   st, _ = machine.execute(as_alice(f"{cmd} >/dev/null 2>/tmp/fpov.err"))
                   err = sh("cat /tmp/fpov.err")
                   check(st == 125 and f"{ov}/global: line 3" in err, f"{cmd}: broken override accepted: exit {st}: {err}")
-              alice(f"rm -rf {HOME}/.local/share/flatpak")
+              # back to start_session's state (check_var_hidden's canary)
+              alice(f"rm -rf {HOME}/.local/share/flatpak && mkdir {HOME}/.local/share/flatpak "
+                    f"&& echo FLATPAK > {HOME}/.local/share/flatpak/vmtest-canary")
 
           with subtest("runtime overrides: a home app cannot see or write the directory"):
               HBIN = f"/etc/profiles/per-user/{CFG['user']}/bin/flatnix-vmtest-homeovr-check"
@@ -405,7 +412,9 @@ in
               st, _ = machine.execute(as_alice(f"{orun} --profile {oprof_path} --print-bwrap-args >/dev/null 2>/tmp/ownid.err"))
               err = sh("cat /tmp/ownid.err")
               check(st == 126 and "belongs to the Flatpak installed" in err, f"exit {st}: {err}")
-              alice(f"rm -rf {HOME}/.local/share/flatpak")
+              # back to start_session's state (check_var_hidden's canary)
+              alice(f"rm -rf {HOME}/.local/share/flatpak && mkdir {HOME}/.local/share/flatpak "
+                    f"&& echo FLATPAK > {HOME}/.local/share/flatpak/vmtest-canary")
 
           with subtest("a package-chosen app ID: foreign bus names below it are refused"):
               OBIN = f"/etc/profiles/per-user/{CFG['user']}/bin/flatnix-vmtest-ownid-check"

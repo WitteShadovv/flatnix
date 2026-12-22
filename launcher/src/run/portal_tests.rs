@@ -510,6 +510,15 @@ fn body_str(s: &str) -> Vec<u8> {
     b.0
 }
 
+/// An `ay` body: the bytes and a trailing NUL (a GLib bytestring).
+fn body_bytestring(s: &str) -> Vec<u8> {
+    let mut b = W(Vec::new());
+    b.u32(s.len() as u32 + 1);
+    b.0.extend_from_slice(s.as_bytes());
+    b.0.push(0);
+    b.0
+}
+
 fn body_names(v: &[String]) -> Vec<u8> {
     let mut items = W(Vec::new());
     for n in v {
@@ -525,6 +534,12 @@ impl FakeBus {
     /// Serve one client on a socket in `dir`; returns a Session connected
     /// to it. The serving thread ends when the client goes away.
     pub(super) fn session(self, dir: &str) -> Session {
+        self.session_with(dir, Vec::new())
+    }
+
+    /// `session`, and a reply of signature `.1` with body `.2` to each
+    /// method call named `.0` (GetMountPoint, GetAddress, ...).
+    pub(super) fn session_with(self, dir: &str, replies: Vec<(&'static str, &'static str, Vec<u8>)>) -> Session {
         use std::io::{Read, Write};
         let path = format!("{}/bus", dir);
         let _ = std::fs::remove_file(&path);
@@ -553,6 +568,10 @@ impl FakeBus {
                             Some("Hello") => wire(m.serial, None, "s", &body_str(":1.7")),
                             Some("ListNames") => names(&self.names),
                             Some("ListActivatableNames") => names(&self.activatable),
+                            Some(x) if replies.iter().any(|r| r.0 == x) => {
+                                let r = replies.iter().find(|r| r.0 == x).unwrap();
+                                wire(m.serial, None, r.1, &r.2)
+                            }
                             // GetConnectionUnixProcessID: the owner
                             // cannot be told
                             _ => wire(
@@ -856,4 +875,42 @@ fn a11y_address_must_be_the_launchers_socket() {
     ] {
         assert!(checked_a11y_address(addr, rt).is_err(), "{}", addr);
     }
+}
+
+/// The launcher's own use of the two checks above (run/mod.rs binds what
+/// `document_mount` returns and proxies what `a11y_address` returns): a
+/// reply from whoever owns the portal's or the a11y bus's name is used only
+/// when the check accepts it.
+#[test]
+fn document_mount_and_a11y_address_use_the_checks() {
+    let Some(d) = short_tmp("dm1") else { return };
+    let rt = d.0.clone();
+    std::fs::create_dir_all(format!("{}/doc", rt)).unwrap();
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    let bus = || FakeBus {
+        names: ok_names(&[]),
+        activatable: ok_names(&[]),
+    };
+    // GetMountPoint names $XDG_RUNTIME_DIR/doc, a plain directory, then
+    // the host's root: neither is bound
+    for mp in [format!("{}/doc", rt), "/".to_string()] {
+        let mut s = bus().session_with(&rt, vec![("GetMountPoint", "ay", body_bytestring(&mp))]);
+        assert_eq!(document_mount(&mut s, &[&rt], uid, false), None, "{}", mp);
+        // a dry run binds the reply unchecked (it looks at no mount)
+        let mut s = bus().session_with(&rt, vec![("GetMountPoint", "ay", body_bytestring(&mp))]);
+        assert_eq!(document_mount(&mut s, &[&rt], uid, true), Some(mp.clone()));
+    }
+    // GetAddress names the session bus, not at-spi-bus-launcher's socket
+    let bad = format!("unix:path={}/bus", rt);
+    let good = format!("unix:path={}/at-spi/bus_0", rt);
+    // AT_SPI_BUS_ADDRESS (the caller's environment) would win: not set here
+    if std::env::var_os("AT_SPI_BUS_ADDRESS").is_some() {
+        crate::test_skip("AT_SPI_BUS_ADDRESS is set; the GetAddress half");
+        return;
+    }
+    let mut s = bus().session_with(&rt, vec![("GetAddress", "s", body_str(&bad))]);
+    assert_eq!(a11y_address(&mut s, &["/nonexistent", &rt]), None);
+    let mut s = bus().session_with(&rt, vec![("GetAddress", "s", body_str(&good))]);
+    assert_eq!(a11y_address(&mut s, &["/nonexistent", &rt]), Some(good));
 }

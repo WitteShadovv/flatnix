@@ -76,6 +76,7 @@ path = [
   "modules/deprecated-options.json",
   "tests/probe/reference/**",
   "tests/probe/parity-allow.json",
+  "tests/probe/parity-allow-vm.json",
   "seccomp/tests/golden-x86_64.json",
   "db/tests/fixtures/aliascheck.json",
 ]
