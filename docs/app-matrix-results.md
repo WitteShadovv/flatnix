@@ -1,7 +1,11 @@
 # App matrix: results
 
-Whether Flathub's most popular apps start and run under flatnix, and why
-the ones that fail do. Read it to see if an app you use was tested.
+Whether Flathub's most popular apps start under flatnix, and why the ones
+that fail do. Read it to see if an app you use was tested. PASS and WARN
+mean that the app, in a headless sway session in a VM, showed a window
+that is not blank and stayed up for 10 s while the sandbox checks held
+([What a PASS means](app-matrix.md#2-what-a-pass-means)). They do not
+mean that the app's features work.
 
 The latest full run of the app matrix ([`app-matrix.md`](app-matrix.md))
 over Flathub's 100 most installed apps, on 2026-12-18, on GitHub Actions:
@@ -12,29 +16,39 @@ database of 2026-12-14). The weekly workflow keeps newer results in its
 `app-matrix-results` artifact; this file is the record of where the
 matrix started.
 
-Some failures of this run are fixed since. The tables below still show
-them as the run recorded them, and each row in
-[The failures](#the-failures) says what changed: Zoom
-([#133](https://github.com/WitteShadovv/flatnix/pull/133)), PPSSPP ([#136](https://github.com/WitteShadovv/flatnix/pull/136)), ONLYOFFICE
-([#132](https://github.com/WitteShadovv/flatnix/pull/132)), and the app-ID mapping of ProtonUp-Qt, the Epic Games
-Launcher, OrcaSlicer and Thunderbird ESR ([#135](https://github.com/WitteShadovv/flatnix/pull/135)).
-The [weekly run of 2026-12-20](https://github.com/WitteShadovv/flatnix/actions/runs/50600799874) confirms the fixes for the Epic Games Launcher and Thunderbird
-ESR (both WARN, `dbus-denials`; `tests/apps/expected.json` records that
-now). In that run ONLYOFFICE, Zoom and ProtonUp-Qt got past the step that
-failed here but failed later; their rows say how. ONLYOFFICE's later failure is fixed
-too ([#178](https://github.com/WitteShadovv/flatnix/pull/178)), and so is
-ProtonUp-Qt's (`fhs.launcherInits`). A
-[targeted run of 2026-12-22](https://github.com/WitteShadovv/flatnix/actions/runs/50942323744)
-on `development` gives WARN to all four of ONLYOFFICE, PPSSPP, ProtonUp-Qt
-and OrcaSlicer. Since then flatnix withholds the broad grants of an app ID
-that too few signals confirm, and a
-[targeted run of that state](https://github.com/WitteShadovv/flatnix/actions/runs/50991295256)
-gives PASS to ONLYOFFICE, WARN `broad-grant` to PPSSPP and OrcaSlicer and
-WARN `dbus-denials` to ProtonUp-Qt; `tests/apps/expected.json` records
-that now. A
-[run on nixos-unstable](https://github.com/WitteShadovv/flatnix/actions/runs/50942338785)
-gives PPSSPP WARN there too. Zoom needs X11 that the default X11 policy
-withholds.
+The tables below show this run as it recorded it. Changes made since
+are in each row of [The failures](#the-failures). Only these are
+confirmed by a later run and recorded in `tests/apps/expected.json`:
+
+- the Epic Games Launcher (`com.epicgames.launcher`) and Thunderbird ESR
+  (`org.mozilla.thunderbird_esr`): WARN `dbus-denials` in the
+  [weekly run of 2026-12-20](https://github.com/WitteShadovv/flatnix/actions/runs/50600799874)
+  ([#135](https://github.com/WitteShadovv/flatnix/pull/135));
+- PPSSPP (`org.ppsspp.PPSSPP`) and OrcaSlicer
+  (`com.orcaslicer.OrcaSlicer`): WARN `broad-grant` in the same weekly
+  run. PPSSPP keeps the `x11` it declares and opens its window on
+  Xwayland ([#136](https://github.com/WitteShadovv/flatnix/pull/136));
+  OrcaSlicer gets its Flathub ID from the desktop file ID it ships;
+- ONLYOFFICE (`org.onlyoffice.desktopeditors`): its window opens in a
+  targeted run of one app
+  ([#132](https://github.com/WitteShadovv/flatnix/pull/132),
+  [#178](https://github.com/WitteShadovv/flatnix/pull/178)). No full run
+  has confirmed it yet;
+- a [targeted run of four apps](https://github.com/WitteShadovv/flatnix/actions/runs/50948070308)
+  after broad Flathub grants began to need a confirmed app ID
+  ([#203](https://github.com/WitteShadovv/flatnix/pull/203)): ONLYOFFICE,
+  RetroArch (`org.libretro.RetroArch`) and PrimeHack
+  (`io.github.shiiion.primehack`) PASS, because the broad grant they were
+  flagged for is now withheld; ProtonUp-Qt (`net.davidotek.pupgui2`)
+  starts and gets WARN `dbus-denials`;
+- a [later targeted run](https://github.com/WitteShadovv/flatnix/actions/runs/50991295256) of ONLYOFFICE,
+  PPSSPP, OrcaSlicer and ProtonUp-Qt on top of that change gives all four
+  the verdicts above.
+
+Still FAIL in `expected.json`: Zoom (`us.zoom.Zoom`; the default X11
+policy withholds the X11 it needs, and
+[#133](https://github.com/WitteShadovv/flatnix/pull/133) fixed an earlier
+step).
 
 Earlier full runs, for comparison:
 [50285436696](https://github.com/WitteShadovv/flatnix/actions/runs/50285436696)
@@ -56,10 +70,14 @@ fixed) and
   RealtimeKit or the accessibility bus, and 7 had a window of another
   program open during the test (`foreign-window`: the keyring's password
   prompt for the Chromium browsers, a portal's "Open With" dialog).
-- No sandbox violation in any app. The sandbox checks covered every
-  tested app, the 12 Chromium and Electron apps included: their
-  environment is unreadable, so their session bus and Wayland socket
-  were read at the standard paths in their root (`guessed`).
+- No sandbox check failed. For the 12 Chromium and Electron apps, two
+  checks were inferred: their environment is unreadable, so the D-Bus
+  proxy check (X5) and the Wayland security-context check (X6) looked at
+  the sockets at the standard paths in their root (`guessed`), not at
+  the ones the app connected to. The other checks (app ID, seccomp and
+  no-new-privileges, namespaces, canary files) were read directly, as
+  were all checks for the other apps
+  ([app-matrix.md §6](app-matrix.md#6-per-app-checks)).
 - Compared with the run before: Steam and Protontricks are FAIL now. They
   had passed on a message box (zenity and yad error dialogs), which the
   harness no longer takes for the app's window. Minder is WARN
@@ -72,9 +90,9 @@ fixed) and
 |---|---|---|---|
 | Steam | FAIL window | flatnix (the default Spawn access) | Steam's bootstrap sees `/.flatpak-info`, takes the Flatpak path and checks `flatpak-spawn -vv true`. The proxy refuses `org.freedesktop.portal.Flatpak.Spawn` (in `dbusDenials`), because `spawn.defaultAccess` is `none`, so Steam shows only the error box "The unofficial Steam Flatpak app requires a working D-Bus session bus and flatpak-portal service". This is the documented default: Steam needs `apps.steam.spawn = "all"` and `apps.steam.x11 = "flatpak"` ([`spawn.md`](spawn.md) D10 for the Spawn access, [`compatibility.md`](compatibility.md) for both; the `vm-steam-fhs` test runs it so), and the matrix tests defaults. The control run could not start the package's inner script outside its FHS root (`exec: steam: not found`, status 127), so the recorded cause `environment` is wrong; the harness now records `unknown` for such a control run. |
 | ONLYOFFICE | FAIL launch | flatnix | `bwrap: execvp .../onlyoffice-desktopeditors-10.0.0/bin/onlyoffice-desktopeditors: No such file or directory` on both attempts; the same command without flatnix opens its window. The package is a `buildFHSEnv` launcher and flatnix wraps it in FHS mode: the wrapper's `bin/onlyoffice-desktopeditors` runs flatnix's FHS launcher, but the package's desktop entries name the package's own launcher by its store path (nixpkgs writes that path into them), and flatnix rewrote them to run that bubblewrap script inside the sandbox, where it is not available. The profile's default command named it too. Fixed since this run: desktop entries and the default command that name one of the package's bubblewrap scripts by path now run the launcher's script in the sandbox (lib-test `fhs-absolute-exec`, `vm-fhs-env`). In the weekly run of 2026-12-20 it fails later: `QXcbConnection: Could not connect to display`. Its Flathub entry lists `x11`, the `wayland-preferred` policy turns that into `fallback-x11`, and its Qt connects only through xcb. Fixed since: its runScript is `/bin/onlyoffice-desktopeditors` inside the FHS root, and the X11 detection searched the package's bubblewrap script instead of that program, whose wrapper sets `QT_QPA_PLATFORM=xcb`. The detection now follows the runScript into the root, so ONLYOFFICE keeps the `x11` it declares (report: `CHECK: X11 kept: ... sets QT_QPA_PLATFORM=xcb ...`; lib-test `x11-detect-forced-fhs`); a targeted matrix run opens its window on Xwayland (WARN `broad-grant`; PASS since its unconfirmed ID no longer gets the broad grants). |
-| PPSSPP | FAIL launch | flatnix (the default X11 policy) | `Unable to initialize SDL: x11 not available` on both attempts; without flatnix it starts. Its Flathub entry lists `x11` and `wayland`, the `wayland-preferred` policy turns `x11` into `fallback-x11`, and this SDL build asks for X11. Fixed since this run: nixpkgs' wrapper sets `SDL_VIDEODRIVER=x11`, and the X11 detection now keeps the declared X11 when a toolkit's backend variable selects X11 only, so PPSSPP keeps `x11` (report: `CHECK: X11 kept: ... sets SDL_VIDEODRIVER=x11 ...`; lib-test `x11-detect-forced`; a targeted matrix run opens its window). |
+| PPSSPP | FAIL launch | flatnix (the default X11 policy) | `Unable to initialize SDL: x11 not available` on both attempts; without flatnix it starts. Its Flathub entry lists `x11` and `wayland`, the `wayland-preferred` policy turns `x11` into `fallback-x11`, and this SDL build asks for X11. Fixed since this run: nixpkgs' wrapper sets `SDL_VIDEODRIVER=x11`, and the X11 detection now keeps the declared X11 when a toolkit's backend variable selects X11 only, so PPSSPP keeps `x11` (report: `CHECK: X11 kept: ... sets SDL_VIDEODRIVER=x11 ...`; lib-test `x11-detect-forced`; a targeted matrix run opens its window). The weekly run of 2026-12-20 confirms it: WARN `broad-grant`, its window on Xwayland. |
 | Zoom | FAIL profile | flatnix | flatnix-run rejects the profile flatnix-mkprofile wrote: `unknown field kept` in `match.dropped`. flatnix-mkprofile records there which tray names it kept from a bus-name wildcard it dropped; the launcher's profile reader does not know the field, so the app cannot start at all. Fixed since this run: the launcher and the profile schema read `kept`, so the 16 apps in the database with such a wildcard start again (lib-test `escape-tray-names`). In the weekly run of 2026-12-20 the profile is accepted, but Zoom exits with status 0 before a window after two segfaults, while it opens its window without flatnix. The cause is the default X11 policy: its launcher picks Qt's `xcb` platform in its own code although the package ships Qt's Wayland plugin, so the build finds no evidence for X11 and `wayland-preferred` turns its `x11` into `fallback-x11`. That is a documented limitation ([Apps that need X11](apps.md#apps-that-need-x11)): a targeted matrix run with `fhs.x11 = "declared"` opened its window through Xwayland (WARN). The narrower fix is `apps.zoom.x11 = "flatpak"`. |
-| ProtonUp-Qt, Epic Games Launcher, OrcaSlicer | FAIL mapping | flatnix's alias table | the wrapper got a strict profile with a synthesized ID (`org.flatnix.protonup-qt` and so on): nothing in the package names its Flathub ID, and `lib/data/aliases.json` has no entry for it. A user gets the strict profile instead of Flathub's permissions. Fixed since this run: ProtonUp-Qt and OrcaSlicer do ship their Flathub ID; a shipped ID is now also corroborated by the package's `meta.homepage` and by program names compared without `-`, `_` and `.` ([trade-off 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)). The Epic Games Launcher has an alias now. In the weekly run of 2026-12-20 ProtonUp-Qt gets its Flathub ID but fails at launch with status 127: the package's `bin/protonup-qt` script cannot find its `bin/.protonup-qt-wrapped` (`No such file or directory`). This was a fault in flatnix's FHS mode, not in the app: the nixpkgs package is an `appimageTools` FHS package whose launcher is wrapped again with `wrapProgram`, so `bin/protonup-qt` execs `bin/.protonup-qt-wrapped`, a link to the package's bubblewrap script, which FHS mode keeps out of the sandbox. Fixed since this run: the profile's `fhs.launcherInits` maps each bubblewrap script to its launcher's init, and the launcher links one to the other in the sandbox (`vm-fhs-env` covers shell and binary wrappers). A [targeted run of 2026-12-22](https://github.com/WitteShadovv/flatnix/actions/runs/50942323744) confirms both fixes: ProtonUp-Qt is WARN (`dbus-denials`) and OrcaSlicer WARN (`broad-grant`). |
+| ProtonUp-Qt, Epic Games Launcher, OrcaSlicer | FAIL mapping | flatnix's alias table | the wrapper got a strict profile with a synthesized ID (`org.flatnix.protonup-qt` and so on): nothing in the package names its Flathub ID, and `lib/data/aliases.json` has no entry for it. A user gets the strict profile instead of Flathub's permissions. Fixed since this run: ProtonUp-Qt and OrcaSlicer do ship their Flathub ID; a shipped ID is now also corroborated by the package's `meta.homepage` and by program names compared without `-`, `_` and `.` ([trade-off 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)). The Epic Games Launcher has an alias now. In the weekly run of 2026-12-20 OrcaSlicer gets `com.orcaslicer.OrcaSlicer` from the desktop file ID it ships (WARN `broad-grant`). In the weekly run of 2026-12-20 ProtonUp-Qt gets its Flathub ID but fails at launch with status 127: the package's `bin/protonup-qt` script cannot find its `bin/.protonup-qt-wrapped` (`No such file or directory`). This was a fault in flatnix's FHS mode, not in the app: the nixpkgs package is an `appimageTools` FHS package whose launcher is wrapped again with `wrapProgram`, so `bin/protonup-qt` execs `bin/.protonup-qt-wrapped`, a link to the package's bubblewrap script, which FHS mode keeps out of the sandbox. Fixed since this run: the profile's `fhs.launcherInits` maps each bubblewrap script to its launcher's init, and the launcher links one to the other in the sandbox (`vm-fhs-env` covers shell and binary wrappers). A [targeted run](https://github.com/WitteShadovv/flatnix/actions/runs/50948070308) since opens its window (WARN `dbus-denials`). |
 | Thunderbird ESR | FAIL mapping | flatnix's alias table | `thunderbird-esr` has the pname of `thunderbird`, so it gets `org.mozilla.thunderbird`. Both have the same Flathub permissions; only the app ID differs. Fixed since this run: the alias lookup tries `<pname>@<release line>` first (`thunderbird@esr` for version `153.9.0esr`), so it gets `org.mozilla.thunderbird_esr`. |
 | Protontricks | FAIL window | environment | its only window is a yad message box, "Steam installation directory could not be found"; the control run without flatnix shows the same. The test VM has no Steam installation. |
 | Proton VPN | FAIL window | environment | no window within 60 s on both attempts, with and without flatnix: the test VM's keyring has no login collection, so it asks to create one (the keyring's password prompt opens), and it finds no NetworkManager. |

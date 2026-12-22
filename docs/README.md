@@ -104,7 +104,7 @@ For contributors, and for readers who want to know how a feature works.
 - [`roadmap-v2.md`](roadmap-v2.md): the `flatpak` shim, portals that write
   `flatpak run`, and runtime overrides.
 - [`app-matrix.md`](app-matrix.md): the app matrix, which tests whether
-  Flathub's most installed apps start and run under flatnix: its checks,
+  Flathub's most installed apps start under flatnix: its checks,
   verdicts, data formats, CI and what a PASS means.
 - [`examples/`](examples/): example profiles, which the `profile-schema`
   check validates against the schema, and an example `host.json`.
