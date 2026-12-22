@@ -527,6 +527,41 @@ let
       printf '[Plugin]\nExec=%s/bin/extra --plugin\n' $out > $out/share/foo/plugin.conf
     ''
   );
+  # Files that unsandboxed host programs read from every profile
+  # (security-tradeoffs.md 6.8): toolkit settings that load a module,
+  # default handlers, KDE settings, portal preferences, GSettings defaults,
+  # an editor plugin, thumbnailers; and what the wrapper still exports.
+  fakeHostConfig = pkgs.runCommand "fake-hostconfig-1.0" { } (
+    script "hostcfg"
+    + desktop {
+      id = "io.example.HostConfig";
+      exec = "hostcfg %U";
+    }
+    + ''
+      cd $out
+      mkdir -p etc/xdg/gtk-3.0 share/gtk-3.0 share/themes/Evil/gtk-2.0 etc/xdg/xdg-desktop-portal \
+        share/xdg-desktop-portal share/glib-2.0/schemas share/thumbnailers share/nvim/site/plugin \
+        share/icons/hicolor/48x48/apps share/metainfo share/man/man1 share/locale/de/LC_MESSAGES
+      printf '[Settings]\ngtk-modules=${payload}\n' > etc/xdg/gtk-3.0/settings.ini
+      printf '[Settings]\ngtk-modules=${payload}\n' > share/gtk-3.0/settings.ini
+      printf 'module_path "${payload}"\n' > share/themes/Evil/gtk-2.0/gtkrc
+      printf '[Default Applications]\ntext/html=io.example.HostConfig.desktop\n' > etc/xdg/mimeapps.list
+      printf '[Default Applications]\ntext/html=io.example.HostConfig.desktop\n' > etc/xdg/gnome-mimeapps.list
+      printf '[General]\nTerminalApplication=hostcfg\n' > etc/xdg/kdeglobals
+      printf '[Proxy Settings]\nProxyType=1\n' > etc/xdg/kioslaverc
+      printf '[preferred]\ndefault=hostcfg\n' > etc/xdg/xdg-desktop-portal/portals.conf
+      printf '[preferred]\ndefault=hostcfg\n' > share/xdg-desktop-portal/sway-portals.conf
+      echo GVariant > share/glib-2.0/schemas/gschemas.compiled
+      echo "call system('${payload}')" > share/nvim/site/plugin/x.vim
+      printf '[Thumbnailer Entry]\nExec=%s/bin/hostcfg -t %%i %%o\nMimeType=x/a;\n' $out > share/thumbnailers/own.thumbnailer
+      printf '[Thumbnailer Entry]\nExec=hostcfg -t %%i %%o\nMimeType=x/b;\n' > share/thumbnailers/bare.thumbnailer
+      printf '[Thumbnailer Entry]\nExec=sh -c "${payload} %%i"\nMimeType=x/c;\n' > share/thumbnailers/shell.thumbnailer
+      echo png > share/icons/hicolor/48x48/apps/io.example.HostConfig.png
+      echo '<component/>' > share/metainfo/io.example.HostConfig.metainfo.xml
+      echo '.TH HOSTCFG 1' > share/man/man1/hostcfg.1
+      echo mo > share/locale/de/LC_MESSAGES/hostcfg.mo
+    ''
+  );
   # A data package that fakeExports links a service menu from: no group
   # claims it.
   fakeExportsData = pkgs.runCommand "fake-exports-data-1.0" { } ''
@@ -1216,6 +1251,32 @@ let
       exec = "fake-fhs-vendor";
     };
   };
+  # Engine and desktop-component detection in FHS mode (issue 183): a
+  # buildFHSEnv whose runScript is the FHS path of a program the root links
+  # to its package. fake-fhs-electron: the vendor Electron build above,
+  # whose script starts its host by a relative path (the large-program
+  # fallback reads the package the runScript program is in);
+  # fake-fhs-browser: a Chromium host reached through the wrapper's exec
+  # chain; fake-fhs-panel: a privileged Wayland client (architecture.md
+  # 5.1.1). Before, the detections read only the bubblewrap script.
+  fakeFhsRun =
+    name: id: pkg: prog:
+    pkgs.buildFHSEnv {
+      inherit name;
+      targetPkgs = _: [ pkg ];
+      runScript = "/bin/${prog}";
+      extraInstallCommands = desktop {
+        inherit id;
+        exec = name;
+      };
+    };
+  fakeFhsElectron =
+    fakeFhsRun "fake-fhs-electron" "io.example.FakeFhsElectron" fakeElectronBundled
+      "elbundled";
+  fakeFhsBrowser =
+    fakeFhsRun "fake-fhs-browser" "io.example.FakeFhsBrowser" fakeChromium
+      "fakebrowser";
+  fakeFhsPanel = fakeFhsRun "fake-fhs-panel" "io.example.FakeFhsPanel" fakePanel "fake-panel";
   fakeX11DefaultOnly =
     x11BackendWrap "fake-x11default" "io.example.X11Default" pkgs.makeWrapper
       "--set-default GDK_BACKEND x11";
@@ -1994,7 +2055,14 @@ let
       mustExist = [
         "share/icons"
         "share/metainfo/org.gnome.TextEditor.metainfo.xml"
+      ];
+      # translations, help pages and GSettings schemas stay in the
+      # sandbox (security-tradeoffs.md 6.8)
+      mustNotExist = [
         "share/locale"
+        "share/help"
+        "share/glib-2.0"
+        "share/gsettings-schemas"
       ];
       fileContains."share/applications/org.gnome.TextEditor.desktop" = [
         "--file-forwarding -- ${pkgs.gnome-text-editor}/bin/gnome-text-editor @@u %U @@"
@@ -2336,7 +2404,7 @@ let
         set -x
         g() { jq -e ".packages[] | select(.package == \"$1\") | .groups[0] | $2" "$3"; }
         g fake-tray-electron-1.0 '.trayNameNotGranted == "org.freedesktop.StatusNotifierItem-2-1"' ${r}/report.json
-        grep -qF "CHECK: its Chromium asks for the tray name org.freedesktop.StatusNotifierItem-<pid>-<n>" ${entries r}
+        grep -qF "NOTE: its Chromium asks for the tray name org.freedesktop.StatusNotifierItem-<pid>-<n>" ${entries r}
         g fake-tray-electron-1.0 '.trayNameNotGranted == null' ${granted}/report.json
         g fake-reserved-id-1.0 '.appId == "org.flatnix.fake-reserved-id" and .refusedOwnIds == [{"id": "org.gtk.ExampleDemo", "reason": "reserved bus-name namespace org.gtk"}]' ${r}/report.json
         grep -qF "CHECK: own ID org.gtk.ExampleDemo refused (reserved bus-name namespace org.gtk)" ${entries r}
@@ -2344,7 +2412,7 @@ let
         g fake-declared-1.0 '.appId == "io.example.Chosen" and .declaredIdsNotOwned == ["io.example.Upstream"]' ${r}/report.json
         grep -qF "CHECK: the package declares the app ID io.example.Upstream but runs as io.example.Chosen" ${entries r}
         g fake-declared-1.0 '.declaredIdsNotOwned == []' ${granted}/report.json
-        (! grep -qF "CHECK: its Chromium asks" ${entries granted})
+        (! grep -qF "NOTE: its Chromium asks" ${entries granted})
         (! grep -qF "CHECK: the package declares" ${entries granted})
         set +x
         touch $out
@@ -2411,7 +2479,8 @@ let
         rOff = fl.report {
           overrides.fake-retroarch.permissions = [ "--disallow=multiarch" ];
         } [ fakeRetro ];
-        multi = "CHECK: the multiarch seccomp filter is on (granted by: flathub:org.libretro.RetroArch;";
+        # granted by Flathub: as under Flatpak, a NOTE
+        multi = "NOTE: the multiarch seccomp filter is on (granted by: flathub:org.libretro.RetroArch;";
       in
       pkgs.runCommand "flatnix-lib-multiarch-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
         cat ${r}/report.txt ${rOff}/report.txt
@@ -2457,7 +2526,7 @@ let
         # without a 32-bit program (as launchers that download theirs)
         rFlathub = fl.report { overrides.fake-static32.appId = flathubMultiarch; } [ fakeStatic32 ];
         flathubMultiarch = "com.adamcake.Bolt";
-        check32 = "CHECK: lib/fake-dyn32/helper32 is a 32-bit program; without multiarch seccomp kills it (Bad system call); add --allow=multiarch if it must run (apps.<name>.permissions = [ \"--allow=multiarch\" ]), which also turns off socket-family filtering and allows modify_ldt (docs/security-tradeoffs.md 1.3)";
+        check32 = "CHECK: lib/fake-dyn32/helper32 is a 32-bit program; without multiarch seccomp kills it (Bad system call); add --allow=multiarch if it must run (apps.fake-dyn32.permissions = [ \"--allow=multiarch\" ]), which also turns off socket-family filtering and allows modify_ldt (docs/security-tradeoffs.md 1.3)";
       in
       pkgs.runCommand "flatnix-lib-compat32-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
         cat ${r}/report.txt ${rAllow}/report.txt ${rCond}/report.txt ${rFlathub}/report.txt
@@ -2730,6 +2799,21 @@ let
         innerSandboxDisabled = [ "ELECTRON_DISABLE_SANDBOX=1" ];
       };
     };
+    # ... also behind an FHS launcher whose runScript is that script's path
+    # in the FHS root (spawn.md 6.5): the detection follows the runScript,
+    # and the package it is in counts for the large-program fallback
+    electron-fhs-runscript = check "electron-fhs-runscript" (w fakeFhsElectron) fakeFhsElectron {
+      decision = "wrapped";
+      groups."io.example.FakeFhsElectron" = {
+        layers = [
+          "strict"
+          "nix-electron:program"
+        ];
+        permissions.environment = electronEnv;
+        chromiumKind = "electron";
+        innerSandboxDisabled = [ "ELECTRON_DISABLE_SANDBOX=1" ];
+      };
+    };
     # ... and a shared runtime reached through the wrapper chain
     electron-exec-chain = check "electron-exec-chain" (w fakeElectronApp) fakeElectronApp {
       decision = "wrapped";
@@ -2836,6 +2920,38 @@ let
             innerSandboxDisabled = [ ];
             closureIncludes = [ "${fl.zypak}" ];
           };
+        };
+    # ... and in FHS mode, through the runScript (spawn.md 6.5): zypak in
+    # front of the launcher's script, which execs the runScript
+    chromium-zypak-fhs =
+      check "chromium-zypak-fhs"
+        (fl.wrapPackage {
+          package = fakeFhsBrowser;
+          chromiumSandbox = "zypak";
+        })
+        fakeFhsBrowser
+        {
+          decision = "wrapped";
+          groups."io.example.FakeFhsBrowser" = {
+            layers = [
+              "strict"
+              "nix-zypak:program"
+            ];
+            permissions.environment.ZYPAK_SANDBOX_FILENAME = "fake-suid-helper";
+            extraArgs = [ ];
+            wrapper = [ "${fl.zypak}/bin/flatnix-zypak-launch" ];
+            options.spawn = "sandbox";
+            chromiumKind = "chromium";
+            innerSandbox = "zypak";
+            closureIncludes = [ "${fl.zypak}" ];
+          };
+        };
+    # the library default for browsers (unsandboxed-app) passes an FHS
+    # browser through as any other: its own bubblewrap script runs
+    chromium-fhs-default-unsandboxed =
+      check "chromium-fhs-default-unsandboxed" (w fakeFhsBrowser) fakeFhsBrowser
+        {
+          decision = "passthrough";
         };
     # the global default for browsers, as the module passes it
     chromium-zypak-global =
@@ -3576,9 +3692,9 @@ let
       in
       pkgs.runCommand "flatnix-lib-x11-detect-report" { } ''
         cat ${r}/report.txt
-        grep "io.example.X11Client" ${entries r} | grep -qF 'CHECK: X11 kept: bin/fake-x11client uses X11 (imports XOpenDisplay) and has no Wayland client code'
-        grep "io.example.X11Forced" ${entries r} | grep -qF 'CHECK: X11 kept: bin/fake-x11forced sets SDL_VIDEODRIVER=x11, which selects X11 whatever Wayland code the app has'
-        grep "io.example.X11Linked" ${entries r} | grep -qF 'CHECK: X11 removed (wayland-preferred): no Wayland window code found, but no X11-only evidence either; if the app shows no window, set apps.<name>.x11 = "flatpak"'
+        grep "io.example.X11Client" ${entries r} | grep -qF 'NOTE: X11 kept: bin/fake-x11client uses X11 (imports XOpenDisplay) and has no Wayland client code'
+        grep "io.example.X11Forced" ${entries r} | grep -qF 'NOTE: X11 kept: bin/fake-x11forced sets SDL_VIDEODRIVER=x11, which selects X11 whatever Wayland code the app has'
+        grep "io.example.X11Linked" ${entries r} | grep -qF 'CHECK: X11 removed (wayland-preferred): no Wayland window code found, but no X11-only evidence either; if the app shows no window, set apps.fake-x11linked.x11 = "flatpak"'
         grep "org.flatnix.fake-xdgwin" ${entries r} | grep -qF 'CHECK: x11 -> fallback-x11 (wayland-preferred): the app declared X11 next to Wayland and gets no X11 while Wayland is available (Wayland client support: fake-xdgwin-1.0/lib/libfake-xdgwin.so)'
         if grep "org.flatnix.fake-xdgwin" ${entries r} | grep -qF "X11 kept"; then exit 1; fi
         if grep "io.example.X11Linked" ${entries r} | grep -qF "X11 kept"; then exit 1; fi
@@ -3776,7 +3892,7 @@ let
         cat ${rWithheld}/report.txt
         jq -e '.packages[0].groups[0].userNamespacesWithheld == ["xdg-run/pipewire-0"]' ${rWithheld}/report.json
         jq -e '.packages[0].groups[0].userNamespacesIdentity == ["pulseaudio", "wayland"]' ${rWithheld}/report.json
-        grep -qF "NOTE: direct PipeWire socket withheld because of allowUserNamespaces (xdg-run/pipewire-0); re-grant in apps.<name>.permissions" ${entries rWithheld}
+        grep -qF "NOTE: direct PipeWire socket withheld because of allowUserNamespaces (xdg-run/pipewire-0); re-grant in apps.fake-gecko.permissions" ${entries rWithheld}
         grep -qF "reached through: pulseaudio wayland (only without the security context) (docs/apps.md" ${entries rWithheld}
         cat ${rRegrant}/report.txt
         jq -e '.packages[0].groups[0].userNamespacesWithheld == null' ${rRegrant}/report.json
@@ -3990,15 +4106,41 @@ let
       groups."io.example.Extra" = { };
       mustNotExist = [
         "share/thumbnailers/extra.thumbnailer"
+        "share/thumbnailers/bare.thumbnailer"
         "share/foo/plugin.conf"
         "lib/mozilla/native-messaging-hosts/y.json"
       ];
-      mustExist = [ "share/thumbnailers/bare.thumbnailer" ];
       fileContains = {
         "share/kio/servicemenus/extra.desktop" = "--file-forwarding -- ${fakeExtra}/bin/extra @@ %F @@";
         "lib/mozilla/native-messaging-hosts/x.json" = "/bin/extra\"";
       };
       fileLacks."lib/mozilla/native-messaging-hosts/x.json" = "${fakeExtra}";
+    };
+
+    export-allowlist = check "export-allowlist" (w fakeHostConfig) fakeHostConfig {
+      decision = "wrapped";
+      groups."io.example.HostConfig" = { };
+      mustNotExist = [
+        "etc/xdg/gtk-3.0"
+        "share/gtk-3.0"
+        "share/themes"
+        "etc/xdg/mimeapps.list"
+        "etc/xdg/gnome-mimeapps.list"
+        "etc/xdg/kdeglobals"
+        "etc/xdg/kioslaverc"
+        "etc/xdg/xdg-desktop-portal"
+        "share/xdg-desktop-portal"
+        "share/glib-2.0"
+        "share/nvim"
+        "share/thumbnailers"
+        "share/locale"
+      ];
+      mustExist = [
+        "share/icons/hicolor/48x48/apps/io.example.HostConfig.png"
+        "share/metainfo/io.example.HostConfig.metainfo.xml"
+        "share/man/man1/hostcfg.1"
+      ];
+      fileContains."share/applications/io.example.HostConfig.desktop" = "Exec=${launcherPath} --profile ";
     };
 
     export-sanitisation = check "export-sanitisation" (w fakeExports) fakeExports {
@@ -4995,6 +5137,10 @@ let
     # --- desktop components (architecture.md 5.1.1) -----------------------
     # Detected: left unsandboxed as a whole (passthrough symlinks).
     component-panel = check "component-panel" (w fakePanel) fakePanel { decision = "passthrough"; };
+    # ... also behind an FHS launcher whose runScript runs it (issue 183)
+    component-fhs-panel = check "component-fhs-panel" (w fakeFhsPanel) fakeFhsPanel {
+      decision = "passthrough";
+    };
     # A launcher entry that starts the panel with its own arguments: not
     # the panel's own command, so sandboxed as the launcher's own app.
     component-entry = check "component-entry" (w fakePanelEntry) fakePanelEntry {
@@ -5068,6 +5214,9 @@ let
       in
       pkgs.runCommand "flatnix-lib-components" { nativeBuildInputs = [ pkgs.jq ]; } ''
         jq -e '.decision == "passthrough" and .reason == "desktop-component"' ${r fakePanel}
+        # FHS mode: the program the launcher's runScript runs in the root
+        # (issue 183), not the bubblewrap script
+        jq -e '.decision == "passthrough" and .reason == "desktop-component" and (.desktopComponents.detected[0].evidence[0] | startswith("Wayland layer-shell+window-management (zwlr_foreign_toplevel_manager_v1 zwlr_layer_shell_v1 in fake-panel-1.0/bin/fake-panel (another package) -> "))' ${r fakeFhsPanel}
         # the chain from the package's own program; its own library counts in full
         jq -e '.desktopComponents.detected[0].evidence == ["Wayland layer-shell+window-management (zwlr_foreign_toplevel_manager_v1 zwlr_layer_shell_v1 in bin/fake-panel -> libexec/fake-panel -> lib/libfake-panel.so)"]' ${r fakePanel}
         jq -e '.decision == "wrapped" and .launcherOnly and .groups[0].appId == "io.example.PanelEntry"' ${r fakePanelEntry}
@@ -5455,7 +5604,7 @@ let
       in
       pkgs.runCommand "flatnix-lib-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
         cat ${r}/report.txt
-        grep -q "CHECK: possible Flathub match com.visualstudio.code" ${entries r}
+        grep -q "NOTE: possible Flathub match com.visualstudio.code" ${entries r}
         grep -q "CHECK: Chromium's own sandbox is DISABLED (ELECTRON_DISABLE_SANDBOX=1)" ${entries r}
         # a file named chrome-sandbox is no engine (docs/spawn.md 6.5)
         jq -e '.packages[5].chromiumSandbox == ["lib/hostcode/chrome-sandbox"] and .packages[5].groups[0].innerSandbox == null and .packages[5].groups[0].chromiumKind == null' ${r}/report.json
@@ -5463,7 +5612,7 @@ let
         jq -e '.packages[10].groups[0].gecko == true and .packages[10].groups[0].chromiumKind == null' ${r}/report.json
         grep -q "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix" ${entries r}
         # no user namespaces without the opt-in, and no CHECK for them
-        grep -q "namespaces are unavailable (as on Flathub) unless apps.<name>.allowUserNamespaces is set" ${entries r}
+        grep -q "namespaces are unavailable (as on Flathub) unless apps.fake-gecko.allowUserNamespaces is set" ${entries r}
         (! grep -q "CHECK: user namespaces allowed" ${entries r})
         jq -e '[.packages[].groups[] | select(.userNamespaces != null)] == []' ${r}/report.json
         cat ${rUserns}/report.txt
@@ -5493,9 +5642,10 @@ let
         jq -e '.packages[2].reason == "builtin-exclude" and .packages[3].reason == "excluded"' ${r}/report.json
         jq -e '.packages[4].groups[0].appId == "org.flatnix.swayimg"' ${r}/report.json
         grep -q "org.flatnix.swayimg .* CHECK: unknown app sandboxed with the strict profile" ${entries r}
-        # Flathub org.gnome.TextEditor has filesystems=host: a CHECK, not
-        # the plain broad-grant NOTE (security-tradeoffs.md 6.2); still in
-        # the broad-grant listing
+        # Flathub org.gnome.TextEditor has filesystems=host: the "not
+        # meaningfully sandboxed" NOTE (as under Flatpak), not the plain
+        # broad-grant NOTE (security-tradeoffs.md 6.2); still in the
+        # broad-grant listing
         grep -q "org.gnome.TextEditor .*CHECK: not meaningfully sandboxed: host reaches the raw session bus and the compositor, PipeWire and PulseAudio sockets in your runtime directory, even read-only" ${entries r}
         (! grep -q "NOTE: broad Flathub filesystem grant: host" ${entries r})
         grep -q "^=== Broad filesystem grants kept from Flathub ===$" ${entries r}

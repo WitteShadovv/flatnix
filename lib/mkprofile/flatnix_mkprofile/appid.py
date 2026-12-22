@@ -143,6 +143,27 @@ def alias_keys(pname, version, desktop_ids, programs):
     return list(dict.fromkeys(keys))
 
 
+# Identity signals (architecture.md 5.2, docs/security-tradeoffs 4.11): the
+# fields of a package that can point at a Flathub app ID, each counted once.
+# `id`: one of its metainfo, launchable, provides or desktop IDs names the
+# app (exactly, or through a byDesktopId alias); `program`: one of its
+# program names (desktop Exec programs, bin/*, meta.mainProgram) is the
+# app's command, a binary the desktop-ID index lists for it or the last
+# component of its ID, or a byBinary alias; `pname`: its Nix package name is
+# a byPname alias of the app (also as <pname>@<release line>) or such a
+# name; `homepage`: its meta.homepage is the app's. The first two come from
+# the upstream sources, the last two from the Nix expression. All four are
+# the package's own: they make a false claim harder, never impossible.
+SIGNALS = ("id", "program", "pname", "homepage")
+# which signal a hit of each alias table is
+ALIAS_SIGNAL = {"byPname": "pname", "byDesktopId": "id", "byBinary": "program"}
+# a Flathub match is adopted with two signals (the one that names the ID
+# and one more); its broad grants (context.IDENTITY_GATED_FILESYSTEMS and
+# IDENTITY_GATED_DEVICES) need three, or an explicit apps.<name>.appId.
+# Any three of the four include one from the Nix expression.
+CONFIRMING_SIGNALS = 3
+
+
 def normalize_homepage(url):
     if not url or not isinstance(url, str):
         return None
@@ -299,20 +320,18 @@ class Database:
                 return True
         return False
 
-    def corroborated(self, app_id, names, homepage=None):
-        """A Flathub match by desktop/metainfo ID is only adopted when the
-        package agrees with the Flathub app in a second signal: one of its
-        program names is the app's command, a binary the index lists for
-        it, or the last ID component (word separators aside: orca-slicer
-        is OrcaSlicer), or its meta.homepage is the app's homepage. The IDs
-        alone are chosen by the package: without this, any package that
-        ships e.g. com.visualstudio.code.desktop would get that app's
-        identity and grants."""
+    def homepage_matches(self, app_id, homepage):
+        """The package's meta.homepage is the one the desktop-ID index
+        lists for `app_id` (normalised: no scheme, www. or trailing /)."""
         home = normalize_homepage(homepage)
-        if home and home == normalize_homepage(
+        return bool(home) and home == normalize_homepage(
             ((self.index.get("apps") or {}).get(app_id) or {}).get("homepage")
-        ):
-            return True
+        )
+
+    def names_match(self, app_id, names):
+        """One of `names` is the app's command, a binary the desktop-ID
+        index lists for it, or the last component of its ID (_prog_forms:
+        case, wrapper suffixes and word separators aside)."""
         want = set()
         for n in names:
             if n:
@@ -327,6 +346,17 @@ class Database:
             if app_id in (apps or []):
                 have |= _prog_forms(b)
         return bool(want & have)
+
+    def corroborated(self, app_id, names, homepage=None):
+        """A Flathub match by desktop/metainfo ID is only adopted when the
+        package agrees with the Flathub app in a second signal: one of its
+        program names is the app's command, a binary the index lists for
+        it, or the last ID component (word separators aside: orca-slicer
+        is OrcaSlicer), or its meta.homepage is the app's homepage. The IDs
+        alone are chosen by the package: without this, any package that
+        ships e.g. com.visualstudio.code.desktop would get that app's
+        identity and grants."""
+        return self.homepage_matches(app_id, homepage) or self.names_match(app_id, names)
 
     # -- heuristic indices ---------------------------------------------------
 
@@ -528,18 +558,31 @@ def _resolve(
     adopt=True,
 ):
     """architecture.md 5.2. Returns dict(appId, method, matched(bool),
-    eolRebasedFrom, heuristicCandidates).
+    eolRebasedFrom, heuristicCandidates, signals, confirmed).
 
     program_names: the group's executable names (desktop Exec programs,
-    bins, mainProgram) and pname. Steps 2-3 adopt a Flathub ID only when
-    these corroborate it (Database.corroborated); None disables the check
-    (unit tests of the plain ID rules).
+    bins, mainProgram), not the pname. Steps 2-4 adopt a Flathub ID only
+    when a second signal (SIGNALS) names it too: for steps 2 and 3 any
+    signal but `id`, for an alias hit any signal but the alias table's own
+    (ALIAS_SIGNAL). None disables the check (unit tests of the plain ID
+    rules).
+
+    signals: the SIGNALS that name the adopted Flathub ID (or its renamed
+    one, eolRebasedFrom); confirmed: the ID is the user's (step 1) or
+    CONFIRMING_SIGNALS of them name it. The builder withholds the broad
+    grants of an unconfirmed match (wrap.py withhold_unconfirmed).
 
     adopt=False skips steps 2-4 (no Flathub identity from the package's own
     files): the entries of a launcher-only package that do not repeat an
     app's own commands (wrap.py launcher_groups). Their names would only
     corroborate another package's program."""
-    res = {"eolRebasedFrom": None, "eolRebaseNotFollowed": None, "heuristicCandidates": []}
+    res = {
+        "eolRebasedFrom": None,
+        "eolRebaseNotFollowed": None,
+        "heuristicCandidates": [],
+        "signals": [],
+        "confirmed": False,
+    }
     uncorroborated = set()
     # the package's own IDs, in order, for Database.eol_identity
     declared = [strip_desktop(c) for _k, c in metainfo_cands] + [
@@ -547,10 +590,36 @@ def _resolve(
     ]
     # `replaces` names an earlier ID, never the package's identity
     metainfo_ids = [(k, c) for k, c in metainfo_cands if k != "replaces"]
+    al = db.aliases or {}
 
-    def adopt_hit(found, method):
+    def lookup_kind(kind, cand):
+        return "desktop" if kind == "provides" and cand.endswith(".desktop") else "metainfo"
+
+    def signals_of(app_id):
+        """The SIGNALS that name `app_id`."""
+        out = set()
+        if not app_id:
+            return out
+        if any(db.lookup(c, lookup_kind(k, c)) == app_id for k, c in metainfo_ids) or any(
+            db.lookup(d, "desktop") == app_id for d in desktop_ids
+        ):
+            out.add("id")
+        for table, key in alias_keys:
+            if (al.get(table) or {}).get(key) == app_id:
+                out.add(ALIAS_SIGNAL[table])
+        if program_names and db.names_match(app_id, program_names):
+            out.add("program")
+        if pname and db.names_match(app_id, [pname]):
+            out.add("pname")
+        if db.homepage_matches(app_id, homepage):
+            out.add("homepage")
+        return out
+
+    def adopt_hit(found, method, by):
         app_id, old, kept = db.eol_identity(found, declared)
-        if not ok(app_id, old):
+        sig = signals_of(app_id) | signals_of(old)
+        if program_names is not None and not (sig - {by}):
+            uncorroborated.add(app_id)
             return False
         res.update(
             appId=app_id,
@@ -558,49 +627,32 @@ def _resolve(
             matched=True,
             eolRebasedFrom=old,
             eolRebaseNotFollowed=kept,
+            signals=[x for x in SIGNALS if x in sig],
+            confirmed=len(sig) >= CONFIRMING_SIGNALS,
         )
         return True
 
-    def ok(found, original=None):
-        if program_names is None:
-            return True
-        if db.corroborated(found, program_names, homepage) or (
-            original and db.corroborated(original, program_names, homepage)
-        ):
-            return True
-        uncorroborated.add(found)
-        return False
-
-    # step 1
+    # step 1: the user's
     if override_id:
         found, _eol = (override_id, None) if db.has(override_id) else (None, None)
-        res.update(appId=override_id, method="override", matched=found is not None)
+        res.update(appId=override_id, method="override", matched=found is not None, confirmed=True)
         return res
     # step 2
     for kind, cand in metainfo_ids if adopt else ():
-        found = db.lookup(
-            cand, "desktop" if kind == "provides" and cand.endswith(".desktop") else "metainfo"
-        )
-        if found and adopt_hit(found, "launchable" if kind == "launchable" else "metainfo"):
+        found = db.lookup(cand, lookup_kind(kind, cand))
+        if found and adopt_hit(found, "launchable" if kind == "launchable" else "metainfo", "id"):
             return res
     # step 3
     for d in desktop_ids if adopt else ():
         found = db.lookup(d, "desktop")
-        if found and adopt_hit(found, "desktop-id"):
+        if found and adopt_hit(found, "desktop-id", "id"):
             return res
-    # step 4: curated aliases
-    al = db.aliases or {}
+    # step 4: curated aliases. The table is curated, its keys are not: the
+    # package chooses its pname, desktop IDs and program names, so a hit
+    # needs a second signal like steps 2 and 3
     for table, key in alias_keys if adopt else ():
         target = (al.get(table) or {}).get(key)
-        if target and db.has(target):
-            found, old, kept = db.eol_identity(target, declared)
-            res.update(
-                appId=found,
-                method="alias",
-                matched=True,
-                eolRebasedFrom=old,
-                eolRebaseNotFollowed=kept,
-            )
+        if target and db.has(target) and adopt_hit(target, "alias", ALIAS_SIGNAL[table]):
             return res
     # step 5: heuristic and prefix matches are *candidates only*. Adopting
     # them would give an unrelated package another app's identity

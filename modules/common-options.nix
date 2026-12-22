@@ -357,6 +357,15 @@ let
   # file capabilities, so the eval-time rule is: a lexically clean store
   # path (or null = flatnix default). A store symlink to a setuid wrapper
   # is still possible; the launcher must stat() the resolved binary.
+  # The host tools of a NixOS system (lib/wrapPackage.nix defaultTools):
+  # the system profile's nix-store and gpgconf, root-owned and present on
+  # every NixOS host. Used by the NixOS module and by Home Manager inside
+  # NixOS; standalone Home Manager uses store paths instead.
+  nixosTools = {
+    nixStore = "/run/current-system/sw/bin/nix-store";
+    gpgconf = "/run/current-system/sw/bin/gpgconf";
+  };
+
   normalisePath =
     s:
     let
@@ -866,7 +875,11 @@ let
             attribute name `${name}` is a package name (`lib.getName`). The
             ID is used for `~/.var/app/<appId>`, `/.flatpak-info` and portal
             permissions, and its Flathub permissions are used if it is in the
-            database (otherwise the strict profile).
+            database (otherwise the strict profile). An ID set here is
+            confirmed: the app also gets the entry's broad grants (`home`,
+            `host`, `--device=all` and the like), which a match that the
+            package's own signals do not confirm goes without. See "A Flathub
+            ID the package ships" in `docs/security-tradeoffs.md` (4.11).
           '';
         };
         enable = mkOption {
@@ -1286,6 +1299,7 @@ in
     bindErrors
     appBindErrors
     toolErrors
+    nixosTools
     ;
 
   # Read-only options that the modules declare next to `options` (kept here
@@ -1367,8 +1381,11 @@ in
               "`environment.systemPackages` and `users.users.<name>.packages`"
             else
               "`home.packages`"
-          } in a Flatpak-equivalent bubblewrap sandbox. Packages are wrapped,
-          not rebuilt.
+          } in a bubblewrap sandbox built like Flatpak's. Packages are
+          wrapped, not rebuilt. The built-in excludes (`exclude`) and
+          desktop components (`desktopComponents`) stay unsandboxed by
+          default, and so does anything installed or started outside these
+          lists.
         '';
       }
       // dflt [ "enable" ] false null
@@ -1427,7 +1444,7 @@ in
           What to do with a desktop component: a package that is part of
           the session itself (bar, shell, launcher, notification daemon,
           lock screen, display tool and others) and cannot work in a
-          Flatpak-equivalent sandbox. `unsandboxed` leaves it unwrapped;
+          Flatpak-style sandbox. `unsandboxed` leaves it unwrapped;
           `report-only` sandboxes it anyway. Either way the report lists it
           with the evidence.
 
@@ -1527,7 +1544,9 @@ in
           (`report.json`, `report.txt`) lists every app after app ID
           resolution, and `broadGrantsCheck` checks every app at build time.
           Grants listed in `apps.<name>.acknowledgedBroadGrants` are left
-          out.
+          out. It may list a grant of a curated alias that the build
+          withholds because the package's signals do not confirm the app ID
+          (`docs/security-tradeoffs.md` 4.11; the report has the result).
         '';
       }
       // dflt [ "warnBroadGrants" ] false null
@@ -1656,14 +1675,15 @@ in
         description = ''
           Warn at evaluation time when the Flathub permission database
           (`database`) was generated more than this many days before the
-          reference date: the date of the nixpkgs you build with (from
-          `lib.trivial.versionSuffix`, set by the nixpkgs flake), or the
-          current time in an impure evaluation, whichever is later. A
-          database that old no longer describes the apps you install:
+          date of the nixpkgs you build with (from
+          `lib.trivial.versionSuffix`, set by the nixpkgs flake). Evaluation
+          never reads the clock, so a pure and an impure evaluation agree;
+          `flatnix doctor` checks the same limit against the current date at
+          run time. A database that old no longer describes the apps you install:
           permissions Flathub added or removed since then are missing. The
           report (${if isNixOS then "`system.build.flatnixReport`" else "`home.flatnixReport`"})
           always shows when the database was generated. Without a reference
-          date (pure evaluation of a nixpkgs that is not a flake) nothing is
+          date (a nixpkgs that is not a flake) nothing is
           checked. `null` turns the check off. See `docs/updates.md`.
         '';
       }
@@ -1848,7 +1868,8 @@ in
           X11 gives an app the input and windows of every other X11
           client, and together with the network it turns Landlock's
           abstract-socket scope off. The report marks each app that keeps
-          X11 this way with `CHECK: X11 kept (fhs.x11 = declared)`.
+          X11 this way with `NOTE: X11 kept (fhs.x11 = declared)`
+          (the same as under Flatpak).
         '';
       }
       // dflt [ "fhs" "x11" ] "policy" null
@@ -1936,7 +1957,7 @@ in
           session has a Wayland display. Its `x11` grant becomes
           `fallback-x11`, so it still gets X11 on a session without Wayland.
           Only an X11-only client keeps its X11 as declared (report
-          `CHECK: X11 kept`). That needs all three: nothing the app runs
+          `NOTE: X11 kept`). That needs all three: nothing the app runs
           carries xdg-shell client code, that search was complete, and a
           program it runs, a file of that program's package or a library it
           links directly imports an X11 connection call (`XOpenDisplay`,

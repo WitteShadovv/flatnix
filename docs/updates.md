@@ -26,7 +26,7 @@ Which checks are applied to the downloaded data itself is described in
 
 **What.** The report (`flatnix report`, or the build attribute
 `system.build.flatnixReport`, Home Manager: `home.flatnixReport`) has a
-line like this at the top, below the `Spawn:` line:
+line like this at the top, below the Spawn line:
 
 ```
 Flathub database: generated 2026-12-14T23:18:11Z (4199 apps); 5 days older than 2026-12-19 (the date
@@ -41,13 +41,15 @@ Evaluation warns when the database was generated more than
 `security.flatnix.databaseMaxAgeDays` days (default 90) before the
 reference date.
 
-**Reference date.** Pure evaluation (flakes) has no clock. The reference is
-the date of the nixpkgs you build with: the nixpkgs flake records it in
-`lib.trivial.versionSuffix` (`.YYYYMMDD.<rev>`). In an impure evaluation
-(`--impure`, or channels without flakes) the current time is used when it is
-later. The report always uses the nixpkgs date, so it stays reproducible. A
-nixpkgs that is not a flake and is evaluated purely gives no reference date.
-The report then says "age unknown" and nothing is checked.
+**Reference date.** Evaluation never reads the clock, so a pure and an
+impure evaluation (`--impure`, or channels without flakes) give the same
+warnings and the same report. The reference is the date of the nixpkgs you
+build with: the nixpkgs flake records it in `lib.trivial.versionSuffix`
+(`.YYYYMMDD.<rev>`). A nixpkgs that is not a flake gives no reference date.
+The report then says "age unknown" and nothing is checked at evaluation.
+The age against the current date is checked at run time: `flatnix doctor`
+warns when the installed database is older than the same limit
+([Troubleshooting](troubleshooting.md)).
 
 **Risk.** A database that is much older than the apps you install no longer
 describes them. Permissions that Flathub added after the snapshot (an app
@@ -81,6 +83,8 @@ with nixpkgs (`nix flake update`).
 nixpkgs it is tested with. The date arithmetic is tested against known dates
 (`daysOf`, `dateOf` in `modules/wrap.nix`). `lib/tests/test_mkprofile.py`
 `UpdateTrust.test_database_lines` tests the report lines.
+`eval-no-impure-builtins` fails when a module or library file reads the
+clock, the environment or the evaluating system.
 
 ## 2. Permission changes between generations
 

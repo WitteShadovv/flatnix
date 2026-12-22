@@ -115,7 +115,7 @@ the fields of each entry.
   - `x11 = "flatpak"` gives it X11, with the input of the other X11
     clients. Together with the network, Landlock then scopes only signals,
     so every abstract Unix socket of the host stays reachable from the
-    sandbox (1.2); the report says `CHECK: X11 + network: abstract-socket
+    sandbox (1.2); the report says `NOTE: X11 + network: abstract-socket
     scoping off`.
   - `devel` and `multiarch` add kernel attack surface: `ptrace` and
     `perf_event_open` inside the sandbox, the 32-bit syscall ABI for
@@ -244,3 +244,65 @@ the fields of each entry.
   `other-bubblewrap-wrapped`. Check: `vm-compat` (the detected package
   stays wrapped and its own bubblewrap does not start; with
   `enable = false` it runs in its own sandbox only).
+
+## 7.4 FHS packages: engine and desktop-component detection read the program the runScript runs
+
+- **What.** In FHS mode a package's launchers are bubblewrap scripts that
+  never run in the sandbox (7.1). The build looks at the program each
+  launcher's runScript runs inside the FHS root instead
+  ([wayland-only.md](../wayland-only.md) §2.6, "Where it is searched"). The X11, FileChooser
+  portal and 32-bit detections already did. The Chromium/Electron engine
+  detection, which selects the `chromiumSandbox` handling (3.4), and the
+  privileged-Wayland-client signal of the desktop-component detection
+  (5.1) now do as well. The packages those programs are in count as the
+  package's own outputs for the engine detection's large-program fallback
+  ([spawn.md](../spawn.md) §6.5), because a vendor build's runScript is
+  often a script of the vendor package that starts its binary by a
+  relative path. The same engine detection also marks a Gecko program
+  reached through the runScript; that only sets the manifest's `gecko`
+  field and adds the Gecko note to the build report.
+- **Why.** The same program should get the same handling whether nixpkgs
+  ships it directly or behind a `buildFHSEnv` launcher. The bubblewrap
+  script carries no signal of its own. Read alone, it would leave an FHS
+  Electron app with no Flathub base app wrapped without zypak and without
+  `ELECTRON_DISABLE_SANDBOX`, so it would die at start in Chromium's
+  sandbox setup, and an FHS desktop component would be sandboxed and
+  break.
+- **Risk.** The signals are declared by the package, as outside FHS mode
+  (3.4, 5.1). An FHS package whose runScript program carries them is now
+  handled like that program outside FHS mode:
+  - a Chromium-family browser is not wrapped under
+    `chromiumSandbox.browsers = "unsandboxed-app"` (the default without
+    Spawn, and the library default). Its own bubblewrap script then runs
+    on the host;
+  - a desktop component is not wrapped under the default
+    `desktopComponents = "unsandboxed"`.
+
+  This gives a malicious package nothing new: it could already carry the
+  same signals without a `buildFHSEnv` launcher. With Spawn available (the
+  module default), browsers and Electron apps get `zypak` and stay
+  wrapped. A package whose engine lives in a shared library (CEF in
+  `libcef`, Qt WebEngine) is still not detected by its programs, in FHS
+  mode as outside it.
+- **Default.** On: there is no option. The settings of 3.4 and 5.1 decide
+  what a detection leads to.
+- **Who is affected.** `buildFHSEnv` packages whose runScript runs a
+  Chromium, Electron or privileged Wayland client program. The manifest's
+  `engine` field and the report's desktop-component evidence name the
+  program reached through the runScript.
+- **How to decide.** As in 3.4 and 5.1. Without Spawn, set
+  `chromiumSandbox.browsers = "disabled"` so that no package, FHS or not,
+  stays unwrapped by claiming to be a browser; with packages from sources
+  you do not fully trust, set `desktopComponents = "report-only"`.
+- **Recommended.** Make Spawn available and keep the defaults; follow the
+  recommendations of 3.4 and 5.1.
+- **Evidence.** `lib/mkprofile/flatnix_mkprofile/wrap.py`
+  (`Plan.fhs_followed`, `Plan.group_engine`, `Plan.component_signals`);
+  unit tests `FhsMode` (`test_group_engine_follows_runscript`,
+  `test_component_signals_follow_runscript`); lib checks
+  `electron-fhs-runscript`, `chromium-zypak-fhs`,
+  `chromium-fhs-default-unsandboxed`, `component-fhs-panel` and
+  `flatnix-lib-components`. Check: `vm-zypak` (an element-desktop behind a
+  `buildFHSEnv` launcher with no Flathub base app gets its kind from the
+  program its runScript runs, runs with zypak, and its renderers are in
+  Spawn sub-sandboxes).

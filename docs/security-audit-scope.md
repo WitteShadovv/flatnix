@@ -59,8 +59,9 @@ command-line sandboxes' own model in [cli-sandbox.md
   user is not a flatnix vulnerability.
 - **Semi-trusted data:** the Flathub permission database. Its refresh
   checks Flathub's signature, but Flathub's grants are package metadata
-  written by app maintainers, so grants that run code on the host are
-  never taken from it ([security-tradeoffs.md
+  written by app maintainers, so a finite list of grants that run code
+  on the host is never taken from it; others, such as `host`, are applied
+  as Flathub declares them ([security-tradeoffs.md
   4.1](security-tradeoffs/04-identity-permissions-and-data.md#41-the-flathub-database-trust-model),
   [4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)).
 - **Goal:** an app gets about the confinement it would have as the

@@ -24,9 +24,75 @@ def load_signatures(doc: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+# The lines flatnix-run prints after a failed start (after_exit in
+# launcher/src/run/advice.rs): its guess at the cause, which quotes app
+# messages such as "cannot open display", and the path of its log. They
+# are not the app's output: matched as such, the guess became the FAIL
+# reason and hid the app's own error. The first-start notice
+# (first_start_line in launcher/src/run/notice.rs) is flatnix's too: every
+# matrix start is a first start, so matched as a launcher warning it made
+# every PASS a WARN.
+_FAILED_START = re.compile(
+    r"^flatnix-run(\[[^\]\s]*\])?: "
+    r"(the app .* s after the start\b|launcher log of this start: "
+    r"|(warning: )?first start of \S+ in the sandbox: )"
+)
+# the most of the stderr tail a FAIL reason quotes: the report cuts the
+# joined reasons at 300 characters, and the last line is the one to keep
+REASON_CHARS = 240
+
+
+def _app_lines(text: str) -> list[str]:
+    return [ln for ln in text.splitlines() if not _FAILED_START.match(ln)]
+
+
+def stderr_reason(text: str, limit: int = REASON_CHARS) -> str:
+    """The end of a failed start's stderr for its FAIL reason: the last
+    non-empty lines, without flatnix-run's failed-start lines, joined with
+    " | " and cut from the front to `limit` characters ("..." marks a cut).
+    Only the lines that can fit are joined, so a huge log costs no more."""
+    lines: list[str] = []
+    size = 0
+    for ln in reversed(text.splitlines()):
+        ln = ln.strip()
+        if not ln or _FAILED_START.match(ln):
+            continue
+        lines.append(ln)
+        size += len(ln) + 3
+        if size > limit:
+            break
+    out = " | ".join(reversed(lines))
+    if len(out) > limit:
+        out = "..." + out[-(limit - 3) :]
+    return out
+
+
+# the most of the reason that context lines may take before the stderr tail
+CONTEXT_CHARS = 100
+
+
+def fail_reason(ctx: list[str], text: str) -> str:
+    """The FAIL reason of a start without a window: the context samples
+    (scan_log's `context` warnings) that the stderr tail does not already
+    show, then the stderr tail, so the app's last error line always ends
+    it. At most REASON_CHARS characters."""
+    tail = stderr_reason(text)
+    extra = [c.strip() for c in ctx if c.strip() and c.strip() not in tail]
+    if not extra:
+        return tail
+    head = "; ".join(extra)
+    if len(head) > CONTEXT_CHARS:
+        head = head[: CONTEXT_CHARS - 3] + "..."
+    if not tail:
+        return head
+    return f"{head}; {stderr_reason(text, REASON_CHARS - len(head) - 2)}"
+
+
 def scan_log(text: str, sigs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """One warning per signature that matches: {"kind": "stderr",
-    "signature", "count", "sample"} (the first matching line)."""
+    "signature", "count", "sample"} (the first matching line).
+    flatnix-run's failed-start lines are not scanned."""
+    text = "\n".join(_app_lines(text))
     out = []
     for s in sigs:
         hits = list(s["re"].finditer(text))

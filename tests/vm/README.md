@@ -252,10 +252,13 @@ Flatpak with that ID exists in `~/.local/share/flatpak/app`.
 With `runtimeOverrides = true` (roadmap-v2.md section 5): a user `<appId>`
 override granting the network and a user `global` override with `!ipc` both
 apply, a group-writable override file aborts the launch, and an app with
-`filesystems=home` plus an explicit `xdg-data/flatnix/overrides:create`
-grant (refused with a warning) sees `$XDG_DATA_HOME/flatnix/overrides`
-empty, cannot rename it, and its writes there never reach the host; the
-directory is 0700. That app also sees only its own `~/.var/app` entry and an
+`filesystems=home` and a writable `host-root` plus an explicit
+`xdg-data/flatnix/overrides:create` grant (refused with a warning) sees
+`$XDG_DATA_HOME/flatnix/overrides` empty, cannot rename it, and its writes
+there never reach the host; the directory is 0700. It cannot plant a file
+in this directory or in `~/.local/share/flatpak/overrides` by renaming a
+parent directory (each is pinned by a bind over itself) or by writing
+through `/run/host/root`. That app also sees only its own `~/.var/app` entry and an
 empty `~/.var/cli` (C3).
 
 The D-Bus proxy fails closed (I1): with `tools.xdgDbusProxy` replaced by a
@@ -994,9 +997,9 @@ logs `x11: policy=… has-wayland=… allowed=… live-wayland=…`.
 app: `fallback-x11;if:wayland:has-wayland`, no X11 but the Wayland socket on
 a Wayland session, X11 without one; its `deny` variant keeps Wayland.
 
-`report.txt` has `CHECK: X11 app` for `xo`, the `CHECK: x11 -> fallback-x11`
-with the user-granted hint for `wx` and `condwl` and the "will not start"
-`CHECK` for the denied x11-only app.
+`report.txt` has `NOTE: X11 app` for `xo`, the `CHECK: x11 -> fallback-x11`
+with the user-granted hint for `wx`, the `x11 -> fallback-x11` line for
+`condwl` and the "will not start" `CHECK` for the denied x11-only app.
 
 A hand-edited profile with `x11` next to `wayland` under `wayland-preferred`
 is refused by `--check-profile` and at launch (exit 125).
@@ -1680,9 +1683,19 @@ fast machine and fails on a slow or busy CI runner, and a longer sleep only
 makes the failure rarer and every run slower. Wait on what the next step
 needs instead:
 
-- a shell condition: `machine.wait_until_succeeds(cmd, timeout=...)` or
-  `machine.wait_until_fails(...)` (a file, a socket, a process, a journal
-  line, a unit state);
+- a shell condition: `machine.wait_until_succeeds(cmd, timeout=...)` (a
+  file, a socket, a process, a journal line, a unit state). A condition
+  that something is gone must not pass when the command that looks
+  fails: `! cmd | grep -q x`, `! pgrep ...` and
+  `machine.wait_until_fails(cmd)` are true on any error of `cmd` or
+  `pgrep` (no bus, no IPC socket, a bad pattern). Match the answer that
+  says "gone" instead, with the shell conditions of `helpers.py`:
+  `no_match(cmd, pattern)` (`cmd` succeeds and prints no matching line),
+  `no_process(args)`, `unit_stopped(unit)` (inactive or failed) and
+  `unlocked(path)`; `tests/vm/test_waits.py` runs each against stand-in
+  commands that fail. `just hygiene` flags `wait_until_fails` unless a
+  `# wait-fails-ok: <reason>` comment says why any failure is the
+  expected answer;
 - a condition read in the test script (a parsed `swaymsg -t get_tree`, a
   process list): `wait_for(fn, timeout, interval)` in `helpers.py` returns
   the first truthy value of `fn()`, or the last value on a timeout, so the
