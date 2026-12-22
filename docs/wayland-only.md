@@ -370,8 +370,11 @@ bounded like the desktop-component scan of architecture.md §5.1.1:
    its package. A word with a shell expansion, a name the root does not
    have, or a target outside the store leaves the launcher as it is, which
    gives no evidence. The search for a FileChooser portal client
-   (security-tradeoffs.md 4.14) and for 32-bit programs (1.3) start from
-   the same programs.
+   (security-tradeoffs.md 4.14) and for 32-bit programs (1.3), the
+   Chromium/Electron engine detection ([spawn.md](spawn.md) §6.5) and the
+   privileged-Wayland-client signal of the desktop-component detection
+   (architecture.md §5.1.1) start from the same programs
+   (security-tradeoffs.md 7.4).
 2. The `DT_NEEDED` closure of every ELF file reached, plus the libraries an
    ELF file names for `dlopen()` in its `.rodata` (`lib*.so[.N]`, also as a
    store path) that resolve in its own `RUNPATH` (sdl2-compat loads

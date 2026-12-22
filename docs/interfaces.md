@@ -348,6 +348,12 @@ zypak and FHS mode add.
       "broadGrants": ["host"],         // broad filesystems of the Flathub entry kept (home, host, host-os,
                                        // host-root, whole xdg-config, xdg-data, ~/.local)
                                        // after the overrides (informational, architecture.md 5.3)
+      "identitySignals": ["id", "program", "pname", "homepage"],
+                                       // the signals that name the Flathub match (architecture.md 5.2)
+      "identityConfirmed": true,       // three signals or an explicit appId
+      "identityWithheld": [],          // identity-gated grants withheld for an unconfirmed ID, as finish-args
+      "identityConfirmOption": null,   // the option that confirms it, when something was withheld
+                                       // (report CHECK: app ID <id> not confirmed; security-tradeoffs.md 4.11)
       "hostGrants": ["host"],          // host and host-root grants of any layer, any mode, after the overrides
                                        // (report CHECK: not meaningfully sandboxed; security-tradeoffs.md 6.2)
       "provenance": "unknown",         // meta.sourceProvenance as the report shows it: source (every value
@@ -487,7 +493,7 @@ zypak and FHS mode add.
                                   #   x11 ? "wayland-preferred"; landlock ? "auto"; ioUring ? "allow"; extraEnvPassthrough ? [ ];
                                   #   dynamicLauncher ? false; spawn ? null; dconf ? false; }
     , hostClosures ? { index = [ "/etc/flatnix/host.json" ]; fallback = "nix-store"; }
-    , tools ? { }                 # { nixStore ? "/run/current-system/sw/bin/nix-store"; gpgconf ? "/run/current-system/sw/bin/gpgconf"; bwrap ? ...; xdgDbusProxy ? ...; }
+    , tools ? { }                 # { nixStore ? "${pkgs.nix}/bin/nix-store"; gpgconf ? "${pkgs.gnupg}/bin/gpgconf"; bwrap ? ...; xdgDbusProxy ? ...; }
     , chromiumSandboxDefaults ? { }  # { browsers ? "unsandboxed-app"; electron ? "disabled"; } (6.5)
     , fhs ? { }                   # { enable ? true; x11 ? "policy"; }: FHS mode for buildFHSEnv packages (architecture.md 5.10);
                                   #   x11 = "declared": FHS apps keep their declared X11 (security-tradeoffs.md 2.4)
@@ -689,7 +695,7 @@ Spawn and Chromium sandboxing are in §6.5.
 | `strictness` | enum `"flathub"` `"narrowed"` | `"flathub"` | `"narrowed"`: the builder replaces the broad Flathub filesystem grants that a rule of `lib/data/narrowing.json` covers (`home`, `host`, `host-root` -> `xdg-documents`, `xdg-download` in the grant's mode) when the app carries the FileChooser portal's client code; never a grant of the overrides or one that `acknowledgedBroadGrants` lists (security-tradeoffs.md 4.14) |
 | `broadGrantsCheck` | enum `"off"` `"error"` | `"off"` | `"error"`: the builder fails for a broad Flathub filesystem grant that survives the overrides and that no `apps.*.acknowledgedBroadGrants` of the group lists, after build-time app ID resolution; passthrough groups are not checked (security-tradeoffs.md 4.2) |
 | `permissionOrigins` | bool | `false` | record in each profile what every permission layer set (`match.layerGrants`), for `flatnix permissions`; informational, the launcher never reads it; changing it rebuilds every wrapper (security-tradeoffs.md 4.15) |
-| `databaseMaxAgeDays` | nullOr positive int | `90` | warn when the Flathub database is more than this many days older than the nixpkgs date (`lib.trivial.versionSuffix`; in an impure evaluation, the current time when later); `null` turns it off (updates.md §1) |
+| `databaseMaxAgeDays` | nullOr positive int | `90` | warn when the Flathub database is more than this many days older than the nixpkgs date (`lib.trivial.versionSuffix`; never the clock, also in an impure evaluation; `flatnix doctor` checks it against the current date); `null` turns it off (updates.md §1) |
 | `permissionChanges.onActivation` | bool | `true` | print the permission changes against the running generation on activation (updates.md §2.2) |
 | `permissionChanges.baseline` | nullOr path | `null` | a permission manifest; evaluation compares its `flathub` sections with the current database (updates.md §2.3) |
 | `permissionChanges.baselineCheck` | enum `"warn"` `"error"` | `"warn"` | a difference from the baseline is a warning or a failed assertion |
@@ -938,7 +944,10 @@ Inside NixOS, its defaults come from `osConfig.security.flatnix` and
 `hostClosures.index` is `[ ]` with the fallback `hostClosureFallback`
 (default `nix-store`), `tools.nixStore` is
 `"${config.nix.package or pkgs.nix}/bin/nix-store"`, and `tools.gpgconf`
-comes from `programs.gpg.package` when `programs.gpg.enable` is set.
+comes from `programs.gpg.package` when `programs.gpg.enable` is set, else
+`"${pkgs.gnupg}/bin/gpgconf"` (there is no `/run/current-system` to use).
+The NixOS module and Home Manager inside NixOS use
+`/run/current-system/sw/bin/{nix-store,gpgconf}`.
 
 The Home Manager module links the permission manifest as
 `<generation>/flatnix-permissions.json` (`home.extraBuilderCommands`) and

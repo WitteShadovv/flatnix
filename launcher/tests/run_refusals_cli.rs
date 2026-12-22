@@ -289,6 +289,27 @@ fn extra_bind_of_a_parent_masks_the_override_dir() {
     assert_eq!(e.access(&format!("{}/x", share)), "read-write");
     assert_eq!(e.access(&ov), "hidden");
     assert_eq!(e.access(&format!("{}/{}", ov, APP)), "hidden");
+    // a read-write bind further up: the directories between it and the
+    // override directory are pinned (each bound over itself) after the
+    // bind and before the mask, so the app cannot rename one of them away
+    let local = e.p("home/.local");
+    let flatnix = format!("{}/flatnix", share);
+    e.profile(|v| {
+        v["permissions"]["extraBinds"] = json!([{ "src": "~/.local", "dest": "~/.local", "mode": "rw" }]);
+    });
+    let a = e.args(&[]);
+    let bind = find(&a, &["--bind", &local, &local]).expect("the bind");
+    let pin1 = find(&a, &["--bind", &share, &share]).expect("the pin of share");
+    let pin2 = find(&a, &["--bind", &flatnix, &flatnix]).expect("the pin of flatnix");
+    let mask = find(&a, &["--tmpfs", &ov]).expect("the mask");
+    assert!(bind < pin1 && pin1 < pin2 && pin2 < mask, "{:?}", a);
+    // a read-only one needs no pins
+    e.profile(|v| {
+        v["permissions"]["extraBinds"] = json!([{ "src": "~/.local", "dest": "~/.local", "mode": "ro" }]);
+    });
+    let a = e.args(&[]);
+    assert!(find(&a, &["--tmpfs", &ov]).is_some(), "{:?}", a);
+    assert!(find(&a, &["--bind", &share, &share]).is_none(), "{:?}", a);
     // bound elsewhere: masked at the destination
     e.profile(|v| {
         v["permissions"]["extraBinds"] = json!([{ "src": "~/.local/share", "dest": "/srv/share", "mode": "ro" }]);
@@ -299,6 +320,93 @@ fn extra_bind_of_a_parent_masks_the_override_dir() {
         "{:?}",
         a
     );
+}
+
+/// The bwrap arguments of a cli dry run from `dir`, or its output when it
+/// fails.
+fn cli_dry(e: &Env, dir: &str) -> Result<Vec<String>, Output> {
+    let prof = e.p("profile.json");
+    let o = e
+        .cmd(&["--profile", &prof, "--print-bwrap-args=json"])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    if !o.status.success() {
+        return Err(o);
+    }
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    Ok(v["bwrap"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap().to_string())
+        .collect())
+}
+
+/// A cli `binds` entry of a parent of the runtime override directory gets
+/// the same pins and mask as an extraBinds entry: else the tool could
+/// write `flatnix/overrides/global`, which every app reads on its next
+/// launch. With and without readOnly paths, read-write and read-only.
+#[test]
+fn cli_bind_of_a_parent_masks_the_override_dir() {
+    let Some(e) = Env::new("climask") else { return };
+    let proj = e.p("home/proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(e.p("home/.local/share/keep")).unwrap();
+    let share = e.p("home/.local/share");
+    for (bind, pinned) in [
+        (
+            json!({ "src": "~/.local/share", "dest": "/srv/share", "mode": "rw" }),
+            true,
+        ),
+        (
+            json!({ "src": "~/.local/share", "dest": "/srv/share", "mode": "rw", "readOnly": ["keep"] }),
+            true,
+        ),
+        (
+            json!({ "src": "~/.local/share", "dest": "/srv/share", "mode": "ro" }),
+            false,
+        ),
+    ] {
+        e.cli_profile(|v| v["cli"]["binds"] = json!([bind.clone()]));
+        let a = cli_dry(&e, &proj).unwrap_or_else(|o| panic!("{}: {}", bind, stderr(&o)));
+        let bound = a
+            .iter()
+            .rposition(|x| x == "/srv/share")
+            .unwrap_or_else(|| panic!("{}: no bind: {:?}", bind, a));
+        let mask = find(&a, &["--tmpfs", "/srv/share/flatnix/overrides"])
+            .unwrap_or_else(|| panic!("{}: no mask: {:?}", bind, a));
+        assert!(mask > bound, "{}: {:?}", bind, a);
+        let pin = find(&a, &["--bind", &format!("{}/flatnix", share), "/srv/share/flatnix"]);
+        assert_eq!(pin.is_some(), pinned, "{}: {:?}", bind, a);
+        if let Some(p) = pin {
+            assert!(bound < p && p < mask, "{}: {:?}", bind, a);
+        }
+    }
+}
+
+/// A cli project root at, in or above a directory every sandbox hides
+/// (the runtime override directory, Flatpak's user directory) is refused:
+/// the root is bound read-write below the exports that hide them.
+#[test]
+fn cli_project_root_never_shows_a_hidden_dir() {
+    let Some(e) = Env::new("cliroot") else { return };
+    e.cli_profile(|_| {});
+    for rel in [
+        "home/.local",
+        "home/.local/share",
+        "home/.local/share/flatnix",
+        "home/.local/share/flatnix/overrides",
+        "fp-user",
+        "fp-user/overrides",
+    ] {
+        let dir = e.p(rel);
+        let o = cli_dry(&e, &dir).expect_err(rel);
+        refused(&o, 125, "refusing project root", rel);
+    }
+    let ok = e.p("home/.local/share/proj");
+    std::fs::create_dir_all(&ok).unwrap();
+    assert!(cli_dry(&e, &ok).is_ok());
 }
 
 /// Every extraBinds rule refuses the launch with 125 and says why; an
