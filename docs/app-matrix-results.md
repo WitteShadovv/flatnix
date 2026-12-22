@@ -22,9 +22,14 @@ The [weekly run of 2026-12-20](https://github.com/WitteShadovv/flatnix/actions/r
 ESR (both WARN, `dbus-denials`; `tests/apps/expected.json` records that
 now). ONLYOFFICE, Zoom and ProtonUp-Qt get past the step that failed here but
 still fail later; their rows say how. ONLYOFFICE's later failure is fixed
-too ([#178](https://github.com/WitteShadovv/flatnix/pull/178)), and a
-targeted run gives it WARN; the next weekly run will confirm it. Zoom
-needs X11 that the default X11 policy withholds.
+too ([#178](https://github.com/WitteShadovv/flatnix/pull/178)), and so is
+ProtonUp-Qt's (`fhs.launcherInits`). A
+[targeted run of 2026-12-22](https://github.com/WitteShadovv/flatnix/actions/runs/50942323744)
+on `development` gives WARN to all four of ONLYOFFICE, PPSSPP, ProtonUp-Qt
+and OrcaSlicer, and `tests/apps/expected.json` records that now; a
+[run on nixos-unstable](https://github.com/WitteShadovv/flatnix/actions/runs/50942338785)
+gives PPSSPP WARN there too. Zoom needs X11 that the default X11 policy
+withholds.
 
 Earlier full runs, for comparison:
 [50285436696](https://github.com/WitteShadovv/flatnix/actions/runs/50285436696)
