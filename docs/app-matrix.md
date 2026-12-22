@@ -106,9 +106,11 @@ popular.json (generated) + apps.json (curated)
   A NixOS test VM's default is 1 GiB, less than one browser or Electron
   app writes to its cache and configuration: in a shard with several of
   them the disk filled within the first minutes, and every later app of
-  the shard ended in ERROR. The image is a sparse qcow2, so the host's
-  disk holds only what the guest writes, and the teardown keeps that to
-  about one app's data (section 6, T).
+  the shard ended in ERROR. The image is a sparse qcow2 and starts
+  small, but the guest's drive has no discard, so files the guest
+  deletes do not shrink it: within one boot (up to 20 apps) it can grow
+  to the full 8 GiB in `--vm-dir` (section 4). The teardown keeps the
+  guest's own free space (section 6, T), not the image's size.
 - Core dumps are logged, not stored (`Storage=none`, `ProcessSizeMax=0`
   in `coredump.conf`): `coredumpctl` still lists every crash for check D2,
   but no core of hundreds of MiB is written, and a dying app is not kept
@@ -177,8 +179,9 @@ runs it. Subcommands:
   directory on disk for the driver's state, removed after the run. The
   test driver would keep the guest's disk image under `XDG_RUNTIME_DIR`,
   on a desktop a tmpfs of a few GiB that the guest's 8 GiB disk outgrows:
-  the guest then gets I/O errors instead of a full disk, `--keep` opens the driver's interactive shell instead (run
-  `test_script()` there; the VM stays up afterwards).
+  the guest then gets I/O errors instead of a full disk. `--keep` opens
+  the driver's interactive shell instead (run `test_script()` there; the
+  VM stays up afterwards).
 - `report --results DIR... [--plan plan.json] [--baseline results.json]
   [--expected tests/apps/expected.json [--strict-warn]] [--out DIR]
   [--fail-on regression|never] [--live]` merges and renders the results
@@ -650,15 +653,20 @@ running app, but the diagnostics are still collected. The status is
   free disk space first: less than 256 MiB left on the filesystem of
   `/home`, `/tmp` or `/var` makes the result ERROR `guest-disk-full`
   (with a note when the app's output says `No space left on device`),
-  and the VM reboots before the next app. Then reset alice's home: every
+  and the VM reboots before the next app. A FAIL already recorded stays
+  a FAIL, with `guest-disk-full` as one more reason and no control run
+  (`cause` unknown): a sandbox violation stands even when the app then
+  fills the disk, and another FAIL is retried in a fresh boot anyway.
+  A full disk during the control run likewise keeps the sandboxed run's
+  FAIL and makes `cause` unknown. Then reset alice's home: every
   path down to three levels (`~/.var/app/<id>`, `~/.cache/<name>`,
   `~/.config/<name>`, `~/.local/share/<name>`, the canaries) that the
   session did not have when it started is deleted, which covers a control
   run's files outside `~/.var/app` too. Also deleted: alice's files in
   `/tmp` and `/var/tmp`, the logs and screenshots already copied to the
   host, and stored core dumps. The same reset runs before the app and
-  between its run and its control run. The health check wants no window left, no process with a `/.flatpak-info`
-  left, sway answering and the user manager running. A failed health check
+  between its run and its control run. The health check wants no window
+  left, no process with a `/.flatpak-info` left, sway answering and the user manager running. A failed health check
   is WARN `unclean-teardown` and reboots the VM (`machine.crash()`, boot,
   session, about 25 s on the runner) before the next app. Every 20 apps
   the VM reboots regardless. Every boot, the first one, a reboot and the

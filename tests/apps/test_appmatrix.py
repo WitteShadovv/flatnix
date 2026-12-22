@@ -1329,6 +1329,39 @@ class DiskTest(unittest.TestCase):
         other = disk.harness_error(RuntimeError("sway does not answer"))
         self.assertEqual(other, "harness: RuntimeError: sway does not answer")
 
+    def test_full_disk_alone_is_a_retried_error(self):
+        r = R.new({"appId": "a"})
+        R.disk_full(r, "/ (3 MiB free)")
+        R.finalize(r)
+        self.assertEqual(r["status"], "error")
+        self.assertTrue(R.had_full_disk(r))
+        self.assertTrue(R.wants_retry(r))
+
+    def test_full_disk_keeps_a_sandbox_violation(self):
+        """An app that fills the guest's disk after a sandbox violation does
+        not turn the violation into a retried ERROR a clean retry replaces."""
+        first = R.new({"appId": "a"})
+        first["attempts"] = 1
+        R.fail(first, "security", "read the canary ~/.ssh/id_canary")
+        R.disk_full(first, "/ (3 MiB free)")
+        R.finalize(first)
+        self.assertEqual((first["status"], first["category"]), ("fail", "security"))
+        self.assertTrue(R.had_full_disk(first))
+        self.assertFalse(R.wants_retry(first))
+        second = R.finalize(R.new({"appId": "a"}))
+        final = R.merge_retry(first, second)
+        self.assertEqual((final["status"], final["category"]), ("fail", "security"))
+
+    def test_full_disk_keeps_a_recorded_fail(self):
+        # the control run's disk check after the sandboxed run's FAIL
+        r = R.new({"appId": "a"})
+        R.fail(r, "window", "no window within 60 s")
+        R.disk_full(r, "/home (10 MiB free)")
+        R.finalize(r)
+        self.assertEqual((r["status"], r["category"]), ("fail", "window"))
+        self.assertIn(f"{R.DISK_FULL_ERROR}: /home (10 MiB free)", r["reasons"])
+        self.assertTrue(R.wants_retry(r))
+
     def test_report_names_a_full_disk_once(self):
         def err(i, why):
             r = R.error(R.new({"appId": str(i)}), why)
@@ -1376,6 +1409,7 @@ class DiskTest(unittest.TestCase):
                 ".local/share/Steam/ubuntu12_32/steam",
                 "Documents/canary.txt",
                 "new top",
+                "line\nbreak",
                 ".local/state/wireplumber/restore-stream",
             ):
                 mk(rel)

@@ -594,7 +594,8 @@ def cmd_run(a: argparse.Namespace, nx: Any) -> int:
             log(f"waiting for the VM lock {a.vm_lock}")
             fcntl.flock(lock, fcntl.LOCK_EX)
         wait_for_memory(VM_MEMORY_GIB + a.min_free_gib, deadline)
-        if disk_free_gib(a.vm_dir) < VM_DISK_GIB:
+        state = stack.enter_context(vm_state_dir(a.vm_dir))
+        if disk_free_gib(state) < VM_DISK_GIB:
             log(
                 f"less than {VM_DISK_GIB} GiB free in {a.vm_dir}, which holds the guest's "
                 "disk: a large app may fill it (--vm-dir)"
@@ -602,7 +603,6 @@ def cmd_run(a: argparse.Namespace, nx: Any) -> int:
         log(f"starting the VM for {len(jobs)} app(s); the driver's log is {out}/driver.log")
         # past the deadline no app starts; a retry boot already running ends
         argv = driver_argv(driver, script, out, int(max(600, deadline - time.time() + 1200)))
-        state = stack.enter_context(vm_state_dir(a.vm_dir))
         denv = driver_env(dict(os.environ), job_path, state)
         if a.keep:
             # the driver's shell: test_script() runs the job, the VM stays up

@@ -305,9 +305,10 @@ def clean() -> None:
     )
 
 
-def disk_full(res: dict[str, Any], texts: dict[str, str]) -> None:
-    """ERROR `guest-disk-full` when the guest's disk is short of space after
-    a run, before the teardown frees it (disk.MIN_FREE_MIB)."""
+def disk_full(res: dict[str, Any], texts: dict[str, str]) -> bool:
+    """`guest-disk-full` when the guest's disk is short of space after a
+    run, before the teardown frees it (disk.MIN_FREE_MIB): an ERROR, or one
+    more reason of a FAIL already recorded (result.disk_full)."""
     _st, out = gx(disk.df_command([HOME, "/tmp", "/var"]), 30)
     low = disk.short_of_space(disk.parse_df(out))
     if low:
@@ -316,7 +317,8 @@ def disk_full(res: dict[str, Any], texts: dict[str, str]) -> None:
             if any(disk.mentions_enospc(t) for t in texts.values())
             else ""
         )
-        R.error(res, f"{R.DISK_FULL_ERROR}: {', '.join(low)}{said}")
+        R.disk_full(res, f"{', '.join(low)}{said}")
+    return bool(low)
 
 
 def fresh_disk() -> None:
@@ -418,7 +420,7 @@ def control_run(app: dict[str, Any], n: int, rel: str, out: str, res: dict[str, 
         return "unknown"
     clean()
     run = Run(f"{n}-control", app["control"], f"{AM}/{n}-control", {})
-    passed = False
+    passed = full = False
     try:
         run.wait_window(app["windowTimeout"])
         if run.window:
@@ -428,8 +430,11 @@ def control_run(app: dict[str, Any], n: int, rel: str, out: str, res: dict[str, 
     finally:
         run.stop()
         texts = run.logs(rel, out, "control-")
-        disk_full(res, texts)
+        full = disk_full(res, texts)
         clean()
+    if full:
+        # a run on a full disk says nothing about the app without flatnix
+        return "unknown"
     cause = R.control_cause(passed, run.exit_status if run.window is None else None)
     if cause == "unknown":
         res["reasons"].append(
@@ -452,6 +457,7 @@ def run_app(app: dict[str, Any], n: int, out: str, rel: str) -> dict[str, Any]:
     )
     run = Run(str(n), app["command"], f"{AM}/{n}", {"FLATNIX_LOG_DBUS": "session,system,a11y"})
     texts: dict[str, str] = {}
+    full = False
     try:
         run.wait_window(app["windowTimeout"])
         if run.window is None:
@@ -515,18 +521,22 @@ def run_app(app: dict[str, Any], n: int, out: str, rel: str) -> dict[str, Any]:
         texts = run.logs(rel, out)
         res["logs"] = {k.split(".")[0]: f"{pre}{k}" for k in texts}
         diagnostics(res, texts, run.since)
-        disk_full(res, texts)
+        full = disk_full(res, texts)
         if res["category"] in ("launch", "window"):
             ctx = [w["sample"] for w in res["warnings"] if w.get("context")]
             last = tail(os.path.join(out, rel, "stderr.log"), 15)
             if ctx or last:
                 res["reasons"].append(("; ".join(ctx) or last)[-600:])
     if res["status"] != "error" and res["category"] in C.CONTROL_CATEGORIES:
-        try:
-            res["cause"] = control_run(app, n, rel, out, res)
-        except Exception as e:
+        if full:
+            # a FAIL on a full disk: the retry in a fresh boot measures it again
             res["cause"] = "unknown"
-            res["reasons"].append(f"control run failed: {e}")
+        else:
+            try:
+                res["cause"] = control_run(app, n, rel, out, res)
+            except Exception as e:
+                res["cause"] = "unknown"
+                res["reasons"].append(f"control run failed: {e}")
     clean()
     res["times"]["guestS"] = round(time.monotonic() - t_start, 1)
     return R.finalize(res)
@@ -557,9 +567,10 @@ def run_job(
                 reboot(memory or None)
             r = run_app(app, i if attempt == 1 else 100 + i, out, rel)
             bad = health()
-            if r["status"] == "error":
-                # a full disk: the next app starts on a new one
-                machine.log(f"app matrix: {key}: {r['reasons'][-1]}; rebooting")
+            if R.had_full_disk(r):
+                # the next app starts on a new disk
+                full = [x for x in r["reasons"] if x.startswith(R.DISK_FULL_ERROR)]
+                machine.log(f"app matrix: {key}: {full[-1]}; rebooting")
                 reboot(memory or None)
             elif bad:
                 machine.log(f"app matrix: unclean after {key}: {bad}; rebooting")

@@ -6,7 +6,8 @@
   are still listed), resets alice's home to its state at boot between apps
   and between an app's run and its control run, and starts every boot on
   a new disk image. A disk short of space after an app is one ERROR
-  `guest-disk-full` for that app, retried in a fresh boot. The self-test
+  `guest-disk-full` for that app, retried in a fresh boot; a FAIL already
+  recorded, a sandbox violation above all, stays a FAIL. The self-test
   has a fixture that writes more than the old disk held and checks that a
   reboot gets a new disk.
 - App matrix: `scripts/app-matrix run` keeps the test driver's state, with

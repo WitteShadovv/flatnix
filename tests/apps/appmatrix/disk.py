@@ -57,7 +57,7 @@ def harness_error(e: BaseException) -> str:
 def home_snapshot_cmd(home: str, listing: str) -> str:
     """Record the paths under `home`, `DEPTH` levels down."""
     h, lst = shlex.quote(home), shlex.quote(listing)
-    return f"find {h} -mindepth 1 -maxdepth {DEPTH} | LC_ALL=C sort > {lst}"
+    return f"find {h} -mindepth 1 -maxdepth {DEPTH} -print0 | LC_ALL=C sort -z > {lst}"
 
 
 def home_reset_cmd(home: str, listing: str) -> str:
@@ -65,7 +65,7 @@ def home_reset_cmd(home: str, listing: str) -> str:
     snapshot does not list (whatever an app or a control run left)."""
     h, lst = shlex.quote(home), shlex.quote(listing)
     return (
-        f"find {h} -mindepth 1 -maxdepth {DEPTH} | LC_ALL=C sort "
-        f"| LC_ALL=C comm -13 {lst} - | tr '\\n' '\\0' "
+        f"find {h} -mindepth 1 -maxdepth {DEPTH} -print0 | LC_ALL=C sort -z "
+        f"| LC_ALL=C comm -z -13 {lst} - "
         "| xargs -0 -r rm -rf --one-file-system --"
     )

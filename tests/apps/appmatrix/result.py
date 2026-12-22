@@ -101,6 +101,23 @@ BUDGET_ERROR = "shard-time-budget"
 DISK_FULL_ERROR = "guest-disk-full"
 
 
+def disk_full(res: dict[str, Any], where: str) -> dict[str, Any]:
+    """A full guest disk after a run (appmatrix.disk): ERROR
+    `guest-disk-full`, retried in a fresh boot. A FAIL already recorded
+    stays a FAIL with the full disk as one more reason: an app that fills
+    the disk after a sandbox violation must not turn the violation into an
+    ERROR that a clean retry replaces."""
+    why = f"{DISK_FULL_ERROR}: {where}"
+    if res["status"] is None and res["category"] is not None:
+        res["reasons"].append(why)
+        return res
+    return error(res, why)
+
+
+def had_full_disk(res: dict[str, Any]) -> bool:
+    return any(r.startswith(DISK_FULL_ERROR) for r in res.get("reasons") or [])
+
+
 def wants_retry(res: dict[str, Any]) -> bool:
     """Whether a result gets a second attempt in a freshly booted VM: every
     FAIL but the deterministic ones (mapping, profile, build) and a sandbox
