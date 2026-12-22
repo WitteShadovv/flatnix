@@ -1347,8 +1347,8 @@ follows.
     forks.
 
   The byte comparison of the aarch64 seccomp filters with Flatpak's
-  (`seccomp/tests/compare-with-flatpak.sh`) needs a Flatpak with one app
-  installed but no VM, so it can run on the arm64 runner now.
+  needs no VM and already runs on the arm64 runner
+  (`seccomp-flatpak-parity`).
 - **Default.** Not applicable.
 - **Security trade-offs.** A self-hosted runner that ran code from fork
   pull requests would give strangers a machine; hence pushes only, and

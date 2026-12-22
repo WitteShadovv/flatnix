@@ -344,7 +344,8 @@ runner, so differences between machines go unseen. It takes a few minutes, most 
 second time. When it fails, Nix keeps the second build as
 `<output>.check`; `diffoscope <output> <output>.check` shows what differs.
 The seccomp filters are also compared with recorded hashes
-(`seccomp-golden`).
+(`seccomp-golden`) and with the filters of nixpkgs' Flatpak
+(`seccomp-flatpak-parity`).
 
 ## 7. Rolling back
 
