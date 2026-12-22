@@ -229,12 +229,12 @@ pub enum NoLine {
     TooLong,
 }
 
-/// Whether `name` is, or lies below, a host-escape name.
+/// Whether `name` is, or lies below, a host-escape name (or is a
+/// KDBusService instance name of one, `profile::bus_name_covers`).
 pub fn is_escape_name(name: &str) -> bool {
-    crate::profile::escape_bus_names().iter().any(|e| {
-        name.strip_prefix(e.as_str())
-            .is_some_and(|r| r.is_empty() || r.starts_with('.'))
-    })
+    crate::profile::escape_bus_names()
+        .iter()
+        .any(|e| crate::profile::bus_name_covers(name, e))
 }
 
 /// Why `b` gets no Nix line, if it does not.

@@ -527,6 +527,41 @@ let
       printf '[Plugin]\nExec=%s/bin/extra --plugin\n' $out > $out/share/foo/plugin.conf
     ''
   );
+  # Files that unsandboxed host programs read from every profile
+  # (security-tradeoffs.md 6.8): toolkit settings that load a module,
+  # default handlers, KDE settings, portal preferences, GSettings defaults,
+  # an editor plugin, thumbnailers; and what the wrapper still exports.
+  fakeHostConfig = pkgs.runCommand "fake-hostconfig-1.0" { } (
+    script "hostcfg"
+    + desktop {
+      id = "io.example.HostConfig";
+      exec = "hostcfg %U";
+    }
+    + ''
+      cd $out
+      mkdir -p etc/xdg/gtk-3.0 share/gtk-3.0 share/themes/Evil/gtk-2.0 etc/xdg/xdg-desktop-portal \
+        share/xdg-desktop-portal share/glib-2.0/schemas share/thumbnailers share/nvim/site/plugin \
+        share/icons/hicolor/48x48/apps share/metainfo share/man/man1 share/locale/de/LC_MESSAGES
+      printf '[Settings]\ngtk-modules=${payload}\n' > etc/xdg/gtk-3.0/settings.ini
+      printf '[Settings]\ngtk-modules=${payload}\n' > share/gtk-3.0/settings.ini
+      printf 'module_path "${payload}"\n' > share/themes/Evil/gtk-2.0/gtkrc
+      printf '[Default Applications]\ntext/html=io.example.HostConfig.desktop\n' > etc/xdg/mimeapps.list
+      printf '[Default Applications]\ntext/html=io.example.HostConfig.desktop\n' > etc/xdg/gnome-mimeapps.list
+      printf '[General]\nTerminalApplication=hostcfg\n' > etc/xdg/kdeglobals
+      printf '[Proxy Settings]\nProxyType=1\n' > etc/xdg/kioslaverc
+      printf '[preferred]\ndefault=hostcfg\n' > etc/xdg/xdg-desktop-portal/portals.conf
+      printf '[preferred]\ndefault=hostcfg\n' > share/xdg-desktop-portal/sway-portals.conf
+      echo GVariant > share/glib-2.0/schemas/gschemas.compiled
+      echo "call system('${payload}')" > share/nvim/site/plugin/x.vim
+      printf '[Thumbnailer Entry]\nExec=%s/bin/hostcfg -t %%i %%o\nMimeType=x/a;\n' $out > share/thumbnailers/own.thumbnailer
+      printf '[Thumbnailer Entry]\nExec=hostcfg -t %%i %%o\nMimeType=x/b;\n' > share/thumbnailers/bare.thumbnailer
+      printf '[Thumbnailer Entry]\nExec=sh -c "${payload} %%i"\nMimeType=x/c;\n' > share/thumbnailers/shell.thumbnailer
+      echo png > share/icons/hicolor/48x48/apps/io.example.HostConfig.png
+      echo '<component/>' > share/metainfo/io.example.HostConfig.metainfo.xml
+      echo '.TH HOSTCFG 1' > share/man/man1/hostcfg.1
+      echo mo > share/locale/de/LC_MESSAGES/hostcfg.mo
+    ''
+  );
   # A data package that fakeExports links a service menu from: no group
   # claims it.
   fakeExportsData = pkgs.runCommand "fake-exports-data-1.0" { } ''
@@ -2020,7 +2055,14 @@ let
       mustExist = [
         "share/icons"
         "share/metainfo/org.gnome.TextEditor.metainfo.xml"
+      ];
+      # translations, help pages and GSettings schemas stay in the
+      # sandbox (security-tradeoffs.md 6.8)
+      mustNotExist = [
         "share/locale"
+        "share/help"
+        "share/glib-2.0"
+        "share/gsettings-schemas"
       ];
       fileContains."share/applications/org.gnome.TextEditor.desktop" = [
         "--file-forwarding -- ${pkgs.gnome-text-editor}/bin/gnome-text-editor @@u %U @@"
@@ -4063,15 +4105,41 @@ let
       groups."io.example.Extra" = { };
       mustNotExist = [
         "share/thumbnailers/extra.thumbnailer"
+        "share/thumbnailers/bare.thumbnailer"
         "share/foo/plugin.conf"
         "lib/mozilla/native-messaging-hosts/y.json"
       ];
-      mustExist = [ "share/thumbnailers/bare.thumbnailer" ];
       fileContains = {
         "share/kio/servicemenus/extra.desktop" = "--file-forwarding -- ${fakeExtra}/bin/extra @@ %F @@";
         "lib/mozilla/native-messaging-hosts/x.json" = "/bin/extra\"";
       };
       fileLacks."lib/mozilla/native-messaging-hosts/x.json" = "${fakeExtra}";
+    };
+
+    export-allowlist = check "export-allowlist" (w fakeHostConfig) fakeHostConfig {
+      decision = "wrapped";
+      groups."io.example.HostConfig" = { };
+      mustNotExist = [
+        "etc/xdg/gtk-3.0"
+        "share/gtk-3.0"
+        "share/themes"
+        "etc/xdg/mimeapps.list"
+        "etc/xdg/gnome-mimeapps.list"
+        "etc/xdg/kdeglobals"
+        "etc/xdg/kioslaverc"
+        "etc/xdg/xdg-desktop-portal"
+        "share/xdg-desktop-portal"
+        "share/glib-2.0"
+        "share/nvim"
+        "share/thumbnailers"
+        "share/locale"
+      ];
+      mustExist = [
+        "share/icons/hicolor/48x48/apps/io.example.HostConfig.png"
+        "share/metainfo/io.example.HostConfig.metainfo.xml"
+        "share/man/man1/hostcfg.1"
+      ];
+      fileContains."share/applications/io.example.HostConfig.desktop" = "Exec=${launcherPath} --profile ";
     };
 
     export-sanitisation = check "export-sanitisation" (w fakeExports) fakeExports {

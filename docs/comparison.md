@@ -31,7 +31,7 @@ The comparison with Flatpak alone, feature by feature, is in
 | What it sandboxes | nixpkgs packages | nixpkgs packages | nixpkgs packages | nixpkgs packages and any executable | any executable | Flatpak builds, usually from Flathub |
 | Opt-in or automatic | automatic for every GUI package in the declarative package lists; per-app opt-out | opt-in per package | opt-in per package | opt-in per package | opt-in per binary | every installed Flatpak |
 | Where permissions come from | the Flathub permission database, matched by app ID; a strict default profile for unknown apps | your configuration; a few presets | your configuration and presets; optionally a Flatpak manifest per app | your configuration (combinators) | firejail's per-program profiles, or its default profile | the app's manifest, reviewed on Flathub |
-| seccomp | Flatpak's filters, byte-identical on x86_64 | not found | a filter ported from Flatpak's | none by default; you can add your own filter | firejail's default filter when `--seccomp` is set | yes |
+| seccomp | Flatpak's filters, byte-identical on x86_64 and aarch64 | not found | a filter ported from Flatpak's | none by default; you can add your own filter | firejail's default filter when `--seccomp` is set | yes |
 | D-Bus filtering | `xdg-dbus-proxy`, Flatpak's rules | `xdg-dbus-proxy`, per name and per method | `xdg-dbus-proxy`, per name and per method | `xdg-dbus-proxy`, per name and per method | `xdg-dbus-proxy` (`--dbus-user=filter`) | `xdg-dbus-proxy` |
 | Portal identity | Flatpak's full `/.flatpak-info` and instance directory; Wayland security context | a generated `/.flatpak-info`; no Wayland security context | a minimal `/.flatpak-info`; no Wayland security context | not found | not found | native |
 | `/nix/store` | only the app's closure | the whole store by default; closure only as an option | the whole store | only the closure | the host filesystem, narrowed by the profile | none, except through `filesystems=host` |
@@ -284,7 +284,7 @@ rows are the same.
 | What it sandboxes | nixpkgs packages | any program you name, on Linux and macOS | an interactive shell in the current project directory, and everything started from it | a whole NixOS system in a virtual machine |
 | Opt-in or automatic | automatic for every GUI package in the declarative package lists; per-app opt-out | opt-in per program | you type `sbox`; `direnv-sandbox` can enter it when you change into a project | one VM per definition |
 | Where permissions come from | the Flathub permission database, matched by app ID; a strict default profile for unknown apps | your configuration: feature flags, paths, four reusable modules | one configuration for every sandbox, plus command-line flags | the guest's NixOS configuration and the shares, volumes and interfaces you declare |
-| seccomp | Flatpak's filters, byte-identical on x86_64 | not found | not found | not applicable: the app runs on the guest's own kernel |
+| seccomp | Flatpak's filters, byte-identical on x86_64 and aarch64 | not found | not found | not applicable: the app runs on the guest's own kernel |
 | D-Bus filtering | `xdg-dbus-proxy`, Flatpak's rules | none; `features.dbus` grants the session bus socket with no filter | no bus socket is mounted | the guest has its own buses; nothing from the host |
 | Portal identity | Flatpak's full `/.flatpak-info` and instance directory; Wayland security context | not found | not found; the Wayland socket is passed directly | not applicable: the host's portals are not reachable |
 | `/nix/store` | only the app's closure | the whole `/nix` by default | the whole `/nix`, read-only | the guest's own store image, or the host's whole store shared read-only |
@@ -458,8 +458,9 @@ It puts the app on Flatpak's seccomp filter for those `--allow` flags.
   override syntax ([Per-app overrides](configuration.md#per-app-overrides)).
 - **No database.** Nothing large is vendored and nothing has to match a
   package to a Flathub entry: you name the manifest. flatnix's matching
-  can go wrong, which is why a match from the app's own IDs is adopted
-  only when the package's program names or homepage corroborate it, and a refresh lists every changed mapping
+  can go wrong, which is why a match is adopted only when a second signal
+  of the package corroborates it, its broad grants are applied only with a
+  third or the user's `appId`, and a refresh lists every changed mapping
   for review ([`db/README.md`](../db/README.md#what-is-verified-and-what-is-not)).
 - **Separate X11 server.** nix-bwrapper's `xwayland-satellite` per
   sandbox, described [above](#x11-isolation), applies to imported apps

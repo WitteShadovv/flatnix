@@ -1988,9 +1988,27 @@ fn prepare_full(
     let mut doc_portal_available = false;
     if opts_p.document_portal {
         if let Some(mp) = portal::documents_mount_point(&mut session) {
-            bw.add(&["--bind", &format!("{}/by-app/{}", mp, app_id), "/run/flatpak/doc"]);
-            bw.add_runtime_dir_member("doc");
-            doc_portal_available = true;
+            // [+] the reply comes from whoever owns the portal's name: bind
+            // only the user's own FUSE mount at $XDG_RUNTIME_DIR/doc
+            let checked = if dry {
+                Ok(())
+            } else {
+                // $XDG_RUNTIME_DIR as set (the portal's g_get_user_runtime_dir)
+                // or resolved
+                portal::checked_doc_mount_point(&mp, &h.runtime_dir, h.uid)
+                    .or_else(|e| portal::checked_doc_mount_point(&mp, &h.real_rt, h.uid).map_err(|_| e))
+            };
+            match checked {
+                Ok(()) => {
+                    bw.add(&["--bind", &format!("{}/by-app/{}", mp, app_id), "/run/flatpak/doc"]);
+                    bw.add_runtime_dir_member("doc");
+                    doc_portal_available = true;
+                }
+                Err(e) => crate::warn(&format!(
+                    "document portal mount refused: {}; the app cannot open or receive host files",
+                    e
+                )),
+            }
         }
     }
 
@@ -2461,7 +2479,7 @@ fn prepare_full(
     let notify_dbus = notify_dbus && session_logged;
     proxy::add_system_dbus_args(&mut bw, &mut px, sockets, &ctx, log_bus("system"))?;
     if opts_p.a11y_bus && !is_cli {
-        let addr = portal::a11y_address(&mut session);
+        let addr = portal::a11y_address(&mut session, &[&h.runtime_dir, &h.real_rt]);
         proxy::add_a11y_dbus_args(&mut bw, &mut px, &ctx, &app_id, addr, log_bus("a11y"))?;
     }
 
