@@ -520,7 +520,10 @@ matrix can run with the rules
 ### Where a permission comes from
 
 `flatnix permissions <appId>` lists an app's permissions as finish-args,
-one per line, each with where it comes from:
+one per line, each with where it comes from. Like `flatnix info` and
+`flatnix cves`, it also takes the package or program name of an installed
+app (`flatnix permissions gnome-text-editor`), and suggests the closest
+app ID for a name it does not know:
 
 ```console
 $ flatnix permissions org.gnome.TextEditor
@@ -1132,7 +1135,7 @@ Grant Spawn per app. The report marks every app with
 `apps.<name>.spawn = "all"` with a `CHECK`, and every app that combines
 Spawn with `allowUserNamespaces` with another, because its requests that
 join the app's pid namespace are refused. `spawn.defaultAccess = "all"`
-gives an evaluation warning, and the report's `Spawn:` line names any
+gives an evaluation warning, and the report's Spawn line names any
 default access other than `none`
 ([security-tradeoffs.md §3.3](security-tradeoffs/03-portals-and-process-creation.md#33-spawn-access-none-by-default-all-for-relaunches-steam)).
 
@@ -1149,7 +1152,7 @@ activation prints the warning and succeeds.
 
 flatnix apps that start processes through Spawn then cannot (their Spawn
 calls fail). Other apps and real Flatpak apps are unaffected. The report
-says `Spawn: off (Flatpak enabled, see warning)` and marks the apps that ask
+says `Spawn (apps starting sandboxed helper processes): off (Flatpak enabled, see warning)` and marks the apps that ask
 for Spawn.
 
 You have two choices:
@@ -1225,11 +1228,38 @@ has a `home-manager` input, add
 `flake.lock` has one Home Manager; without one, `follows = "";` keeps the
 entry out of your `flake.lock`.
 
+## Without flakes
+
+flatnix is documented and tested as a flake. The NixOS module itself is a
+plain file, `modules/nixos.nix`, that needs no flake inputs, so a
+configuration without flakes can import it from a fetched copy of the
+repository:
+
+```nix
+# configuration.nix
+let
+  flatnix = fetchTarball {
+    url = "https://github.com/WitteShadovv/flatnix/archive/v0.1.0.tar.gz";
+    # sha256 = "...";  # pin it: Nix prints the hash on the first build
+  };
+in
+{
+  imports = [ "${flatnix}/modules/nixos.nix" ];
+  security.flatnix.enable = true;
+}
+```
+
+niv and npins work the same way: import `modules/nixos.nix` from the
+fetched source. Only evaluation of such a configuration is checked, by
+hand; CI does not test it. The library (`lib/`) and the Home Manager
+module (`modules/home-manager.nix`) are plain files as well, but no
+non-flake use of them has been tried.
+
 ## Binary cache
 
 CI pushes flatnix's own build outputs (the launcher, the seccomp filters,
-the wrapper builder) to a public Cachix cache, so you need not compile the
-Rust launcher yourself:
+zypak, the wrapper builder) to a public Cachix cache, so that you need not
+compile them yourself, as far as your nixpkgs matches:
 
 ```nix
 # configuration.nix
@@ -1250,15 +1280,47 @@ sudo nixos-rebuild switch --flake .#myhost \
   --option extra-trusted-public-keys flatnix.cachix.org-1:aDLX6uPyn/DTGDF1jkF57T3enlXIj9NCMOYDjrR9988=
 ```
 
-The cache holds builds against the nixpkgs revisions CI uses: this flake's
-`flake.lock` (nixos-unstable) and the revision of the NixOS release CI
-tests, current when CI last ran ([Platforms and NixOS releases](compatibility.md#platforms-and-nixos-releases)).
-The modules build the launcher, the seccomp filters and zypak
-from your system's `pkgs`, so you get cache hits only when your nixpkgs
-revision is one of these, with or without `inputs.nixpkgs.follows`. To
-always get cache hits, remove that `follows` and take the packages from
-flatnix's own outputs. This adds a second glibc and its dependencies to
-your closure:
+Nix uses a substituter from the command line only for root and for users
+in `nix.settings.trusted-users`. Run as your own user (for example
+`nixos-rebuild build-vm` without `sudo`), the `--option` lines are ignored
+with a warning unless you are trusted.
+
+### When the cache hits
+
+The modules build the launcher, the seccomp filters and zypak from your
+system's `pkgs`. A store path is in the cache only if CI built it from
+the same nixpkgs revision. CI builds two (`.github/workflows/ci.yml`,
+`scripts/ci-build`):
+
+- **The flake's own `flake.lock`** (nixos-unstable), on every pull request,
+  push to `main` and daily run. flatnix's lock is updated about once a
+  month (`.github/dependabot.yml`), so it
+  is usually older than the nixos-unstable you update to. With
+  `inputs.nixpkgs.follows = "nixpkgs"`, as in the quick start, your
+  nixpkgs is your own lock's, and on nixos-unstable the cache rarely hits.
+- **The head of the NixOS release CI tests** (currently nixos-26.11,
+  [Platforms and NixOS releases](compatibility.md#platforms-and-nixos-releases)),
+  resolved at the start of each run, and once a day by the scheduled run.
+  If your lock points at the same commit of that release branch, the cache
+  hits; the branch moves a few times a week, so a lock that is a day or
+  two old often matches and an older one often does not.
+
+What does not hit is built locally on the first rebuild:
+
+- the launcher, `flatnix-run` with its sibling programs (Rust): the
+  largest part, a few minutes on a typical desktop;
+- zypak (C++) and the seccomp filter generator (C, with libseccomp),
+  shorter;
+- the Flathub database, `flatnix-migrate` and the wrapper builder, which
+  copy files or are Python scripts and need no compiler.
+
+The wrappers, their profiles, the app index and the report are small and
+always built locally (`preferLocalBuild`), cache or not
+([`performance.md`](performance.md)).
+
+To always get cache hits, drop `inputs.nixpkgs.follows` and take the
+packages from flatnix's own outputs, which are built from its own lock.
+This adds a second glibc and its dependencies to your closure:
 
 ```nix
 # in a module in flake.nix, such as the one in the README's quick start,
@@ -1269,8 +1331,6 @@ security.flatnix = {
   zypakPackage = flatnix.packages.${pkgs.stdenv.hostPlatform.system}.zypak;
 };
 ```
-
-The wrappers themselves are small and always built locally.
 
 The flake declares no `nixConfig`: Nix would ask whether to trust it on
 every `nix develop`, which hangs non-interactive callers such as direnv,
@@ -1411,7 +1471,7 @@ The report marks every writable grant into your home directory (`home`,
 `host`, `host-root`, `~/...`, `xdg-*` except `xdg-run`, and absolute
 paths under `/home`, `/root` or `/var/home`, or `/var` itself) that
 `apps.<name>.permissions` or `apps.<name>.extraBinds` add, with
-`CHECK: writable home grant added by security.flatnix.apps.<name>...`. It lists them under
+`NOTE: writable home grant added by security.flatnix.apps.<name>...`. It lists them under
 "Writable home grants added by this configuration" (`userHomeGrants` in
 `report.json`).
 
@@ -1430,7 +1490,7 @@ The report also marks every grant into the runtime directory
 (`xdg-run/<x>`, `/run/user/<uid>/<x>`, an `extraBinds` source in
 `$XDG_RUNTIME_DIR`) that `apps.<name>.permissions` or
 `apps.<name>.extraBinds` add, read-only ones included, with
-`CHECK: runtime-directory grant added by security.flatnix.apps.<name>...`. `host` and
+`NOTE: runtime-directory grant added by security.flatnix.apps.<name>...`. `host` and
 `host-root` count too, in any mode: they bind the host's `/`, your runtime
 directory included, at `/run/host/root`. Their row shows
 `CHECK: not meaningfully sandboxed` for them in place of this line and the
@@ -1444,7 +1504,7 @@ them. A service that starts programs on request is a way out of the
 sandbox. A compositor's IPC socket is one: Hyprland's (`xdg-run/hypr`),
 sway's (`xdg-run/sway-ipc.*`), niri's (`xdg-run/niri.*`) and i3's
 (`xdg-run/i3`) get
-`CHECK: compositor IPC socket: runs programs outside any sandbox` instead
+`NOTE: compositor IPC socket: runs programs outside any sandbox` instead
 of the generic line.
 
 ### What to do with a marked grant

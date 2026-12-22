@@ -30,14 +30,17 @@ use flatnix::util::{Error, EXIT_USAGE};
 const USAGE: &str = "usage:
   flatnix list [--columns=COLUMN,...]
   flatnix info [--show-permissions] [--file-access PATH] [-r|--show-ref] [-l|--show-location]
-               [--show-runtime] <appId>
-  flatnix permissions [--nix] <appId>
+               [--show-runtime] <app>
+  flatnix permissions [--nix] <app>
   flatnix report [--json]
   flatnix check
   flatnix doctor
-  flatnix cves [--json] [--mirror URL] [appId...]
+  flatnix cves [--json] [--mirror URL] [app...]
   flatnix run [--app-id ID] [--print-wrapper] <installable> [-- ARGS...]
   flatnix --version | --help
+
+<app>: an app ID (org.gnome.TextEditor), or the package or program name
+of an installed app (gnome-text-editor); `flatnix list` shows them.
 ";
 
 const HELP_EXTRA: &str = "
@@ -68,7 +71,9 @@ const HELP_EXTRA: &str = "
            security context, the PipeWire and PulseAudio sockets, an X
            server on TCP, the Flathub database's age, Spawn next to a
            system Flatpak, and `check`. One PASS, WARN, FAIL or SKIP line
-           per item, with the fix. It changes nothing and starts no app.
+           per item, with the fix; then the apps that failed to start
+           recently, each with the launcher's advice and its log. It
+           changes nothing and starts no app.
   cves     known vulnerabilities (CVEs) in each app's package closure,
            next to the app's broad grants; vulnix matches them locally
            against the NVD feed, which it downloads (--mirror: from
@@ -117,7 +122,59 @@ fn warn(m: String) {
 /// finds it), else from `$XDG_DATA_DIRS` (as `flatnix-run
 /// --show-permissions` does; a wrapper installed in a profile the indexes
 /// do not cover). Either way it must resolve into the store.
-fn find(cfg: &CommandConfig, app_id: &str) -> Result<(String, flatnix::profile::Profile), Error> {
+///
+/// `name` may be a package or program name of an installed app as well
+/// (inspect::resolve); a name of no app gets the closest installed app ID
+/// as "did you mean".
+fn find(cfg: &CommandConfig, name: &str) -> Result<(String, flatnix::profile::Profile), Error> {
+    // an app ID is looked up as such first (indexes, then $XDG_DATA_DIRS):
+    // a program that happens to carry an installed app's ID as its name
+    // never takes its place
+    let mut not_found = None;
+    if flatnix::context::is_valid_app_id(name) {
+        match find_id(cfg, name) {
+            Err(e) if e.code == 1 && e.msg.starts_with("no flatnix app") => not_found = Some(e.msg),
+            r => return r,
+        }
+    }
+    let user = shim::user_name();
+    // the indexes' warnings come once, from find_id's lookup
+    let apps = inspect::installed_names(&cfg.indexes, &cfg.store_dir, user.as_deref(), &mut |_| {});
+    match inspect::resolve(name, &apps) {
+        inspect::Resolved::App(id) => {
+            if id != name {
+                eprintln!("flatnix: {} is {}", name, id);
+            }
+            find_id(cfg, &id)
+        }
+        inspect::Resolved::Ambiguous(ids) => Err(Error {
+            code: 1,
+            msg: format!(
+                "{} is a name of more than one installed app ({}); give the app ID",
+                name,
+                ids.join(", ")
+            ),
+        }),
+        inspect::Resolved::Unknown(s) => {
+            let hint = s.map(|id| format!("did you mean {}? ", id)).unwrap_or_default();
+            Err(Error {
+                code: 1,
+                msg: match not_found {
+                    // the app ID's own message, which names where it looked
+                    Some(m) => m.replacen("; `flatnix list`", &format!("; {}`flatnix list`", hint), 1),
+                    None => format!(
+                        "no flatnix app installed for you is called {} (by app ID, package or program name); \
+                         {}`flatnix list` shows the installed ones",
+                        name, hint
+                    ),
+                },
+            })
+        }
+    }
+}
+
+/// `find` for an app ID.
+fn find_id(cfg: &CommandConfig, app_id: &str) -> Result<(String, flatnix::profile::Profile), Error> {
     let user = shim::user_name();
     match shim::lookup_in(&cfg.indexes, &cfg.store_dir, app_id, user.as_deref(), &mut warn) {
         Lookup::Found(path, p) => return Ok((path, *p)),
@@ -246,6 +303,45 @@ fn run_imperative(cfg: &CommandConfig, rest: &[OsString]) -> ! {
     std::process::exit(1);
 }
 
+/// Whether `flatnix <cmd> <rest>` asks for the help: `--help` or `-h`
+/// among a known command's options, before a `--` and not as the value of
+/// an option that takes one (`--file-access -h`).
+fn wants_help(cmd: &str, rest: &[OsString]) -> bool {
+    const COMMANDS: &[&str] = &[
+        "list",
+        "info",
+        "permissions",
+        "report",
+        "check",
+        "doctor",
+        "cves",
+        "run",
+    ];
+    const VALUED: &[&str] = &[
+        "--file-access",
+        "--arch",
+        "--installation",
+        "--columns",
+        "--mirror",
+        "--app-id",
+    ];
+    if !COMMANDS.contains(&cmd) {
+        return false;
+    }
+    let mut prev: Option<&str> = None;
+    for a in rest {
+        let a = a.to_str();
+        if a == Some("--") {
+            return false;
+        }
+        if matches!(a, Some("--help" | "-h")) && !prev.is_some_and(|p| VALUED.contains(&p)) {
+            return true;
+        }
+        prev = a;
+    }
+    false
+}
+
 fn main() {
     flatnix::set_program("flatnix");
     flatnix::set_debug_from_env();
@@ -262,11 +358,17 @@ fn main() {
         }
         _ => (CommandConfig::default(), &all[..]),
     };
+    // bare `flatnix`, and `--help` or `-h` after a subcommand (before a
+    // `--` that ends its options): the help, exit status 0
     let Some(cmd) = args.first().and_then(|a| a.to_str()) else {
-        eprint!("{}", USAGE);
-        std::process::exit(EXIT_USAGE);
+        emit(&format!("{}{}", USAGE, HELP_EXTRA));
+        return;
     };
     let rest = &args[1..];
+    if wants_help(cmd, rest) {
+        emit(&format!("{}{}", USAGE, HELP_EXTRA));
+        return;
+    }
     match cmd {
         "--version" | "-V" => emit(&format!("flatnix {}\n", flatnix::VERSION)),
         "--help" | "-h" | "help" => emit(&format!("{}{}", USAGE, HELP_EXTRA)),
@@ -287,7 +389,7 @@ fn main() {
             emit(&out);
         }
         "info" => {
-            let req = match inspect::parse_info("flatnix", rest) {
+            let req = match inspect::parse_info_named("flatnix", rest) {
                 Ok(r) => r,
                 Err(e) => usage_error(&e),
             };
@@ -373,8 +475,13 @@ fn main() {
             if !rest.is_empty() {
                 usage_error("flatnix doctor: takes no arguments");
             }
-            let items = doctor::run(&doctor::System::new(&cfg));
-            emit(&doctor::format(&items));
+            let sys = doctor::System::new(&cfg);
+            let items = doctor::run(&sys);
+            emit(&format!(
+                "{}{}",
+                doctor::format(&items),
+                doctor::format_failed_starts(&doctor::failed_starts(&sys))
+            ));
             if doctor::failed(&items) {
                 std::process::exit(1);
             }
@@ -413,7 +520,9 @@ fn main() {
                 let mut apps = Vec::new();
                 for id in &req.app_ids {
                     match find(&cfg, id) {
-                        Ok((_, prof)) => apps.push(cves::App::of(id, &prof)),
+                        // a name and the app ID of one app: scanned once
+                        Ok((_, prof)) if apps.iter().any(|a: &cves::App| a.app_id == prof.app_id) => {}
+                        Ok((_, prof)) => apps.push(cves::App::of(&prof.app_id, &prof)),
                         Err(e) => die(e.code, &e.msg),
                     }
                 }
