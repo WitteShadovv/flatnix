@@ -3505,7 +3505,9 @@ in
           text = builtins.readFile f;
         in
         map (b: "${lib.removePrefix (toString root + "/") (toString f)}: ${b}") (
-          lib.filter (b: lib.hasInfix b text) banned
+          # builtins.split searches; lib.hasInfix (a `.*x.*` match)
+          # overflows the regex engine's stack on a large file
+          lib.filter (b: builtins.length (builtins.split b text) > 1) banned
         )
       ) files;
     in
