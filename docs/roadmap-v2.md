@@ -426,10 +426,15 @@ format, so Flatpak's documentation and any key-file editor apply.
   sandbox cannot unmount it. The same applies to Flatpak's user directory
   (`$XDG_DATA_HOME/flatpak`, which holds the portal permission store and
   Flatpak's override files) and to `~/.var/app` and `~/.var/cli`. The
-  launcher also creates the Flatpak user directory when it is missing and
-  the sandbox could create it, so that the mask has something to cover. A
-  read-write `extraBinds` of a parent gets the same binds at its
-  destination.
+  launcher also creates the Flatpak user directory, `~/.var/app` and
+  `~/.var/cli` when one is missing and the sandbox could create it, so
+  that the mask has something to cover. A read-write `extraBinds` entry or
+  cli `binds` entry of a parent gets the same binds and mask at its
+  destination. A cli project root at, in or above the override directory
+  or Flatpak's user directory is refused, because the root is bound
+  read-write after the masks. One visible effect: an app with read-write
+  `home` can no longer rename or remove `~/.local`, `~/.local/share`,
+  `~/.local/share/flatnix` or `~/.var` (they return `EBUSY`).
 - **`host-root`.** `filesystems=host-root` (and `host`, which implies it)
   binds the host's `/` at `/run/host/root`. These directories are masked
   there too, and where that bind is writable their parents are pinned the
@@ -440,7 +445,11 @@ format, so Flatpak's documentation and any key-file editor apply.
   `~/.local/share/flatnix` a link), the app can replace the link with a
   real directory. The mask follows the link's target, and the launcher
   would then read the new directory. Keep these components real
-  directories. The mask only covers flatnix sandboxes. A real Flatpak app
+  directories. An `extraBinds` or cli `binds` entry that covers Flatpak's
+  user directory is not masked (it is the admin's choice, and Flatpak
+  front ends may need it), and when that directory is missing the
+  launcher does not create it for such a bind. The mask only covers
+  flatnix sandboxes. A real Flatpak app
   with `home` or `xdg-data` access (Flatpak does not know this directory)
   and any unsandboxed program can write it. Both can already reach host
   code execution through `~/.bashrc` or `~/.local/share/systemd/user`, so

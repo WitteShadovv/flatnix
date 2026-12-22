@@ -867,6 +867,22 @@ fn overrides_pins_below(h: &Host, src: &str, dest: &str) -> Vec<(String, String)
         .collect()
 }
 
+/// [+] After a bind of `src` at `dest` (an extraBinds or a cli `binds`
+/// entry): when `src` is a parent of the runtime override directory, pin
+/// the directories between them (a writable bind only) and mask the
+/// directory itself, as export_context does below a filesystem grant.
+fn mask_overrides_below(bw: &mut Bwrap, h: &Host, src: &str, dest: &str, writable: bool) {
+    let Some(mask) = overrides_mask_below(h, src, dest) else {
+        return;
+    };
+    if writable {
+        for (s, d) in overrides_pins_below(h, src, dest) {
+            bw.add(&["--bind", &s, &d]);
+        }
+    }
+    bw.add(&["--tmpfs", &mask]);
+}
+
 /// What cli mode computed before the sandbox is assembled.
 struct CliState {
     project: cli::Project,
@@ -899,7 +915,14 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
     let home_real = util::realpath(&h.home).unwrap_or_else(|| h.home.clone());
     // opened once: the checks and bwrap's mount see the same directory
     let root_fd = cli::open_root(&project.root).map_err(Error::usage)?;
-    let refused = cli::refuse_root(&project.root, &home_real, &h.real_rt)
+    // [+] judged by where they are or would be created
+    let hidden = [
+        realpath_existing_prefix(&format!("{}/flatnix/overrides", h.data_home)),
+        realpath_existing_prefix(
+            &std::env::var("FLATPAK_USER_DIR").unwrap_or_else(|_| format!("{}/flatpak", h.data_home)),
+        ),
+    ];
+    let refused = cli::refuse_root(&project.root, &home_real, &h.real_rt, &hidden)
         .or_else(|| cli::refuse_shared_root(&root_fd, &project.root));
     if let Some(why) = refused {
         let hint = if project.root == home_real && !c.project.root_markers.is_empty() {
@@ -2689,14 +2712,7 @@ fn prepare_full(
         } else {
             bw.add(&[opt, &src, &dest]);
         }
-        if let Some(mask) = overrides_mask_below(&h, &src, &dest) {
-            if b.mode != "ro" {
-                for (s, d) in overrides_pins_below(&h, &src, &dest) {
-                    bw.add(&["--bind", &s, &d]);
-                }
-            }
-            bw.add(&["--tmpfs", &mask]);
-        }
+        mask_overrides_below(&mut bw, &h, &src, &dest, b.mode != "ro");
     }
     if let Some(pd) = &probe {
         bw.add(&["--ro-bind", pd, pd]);
@@ -2788,6 +2804,7 @@ fn prepare_full(
                 } else {
                     bw.add(&[opt, src, dest]);
                 }
+                mask_overrides_below(&mut bw, &h, src, dest, !ro);
                 continue;
             }
             // readOnly (docs/cli-sandbox.md 5.5): the walk of
@@ -2839,6 +2856,7 @@ fn prepare_full(
                     cli::Mount::EmptyRo { path } => bw.add(&["--tmpfs", path, "--remount-ro", path]),
                 }
             }
+            mask_overrides_below(&mut bw, &h, src, dest, true);
         }
         if cfg.nix_daemon {
             let sock_dir = nixdaemon::HOST_SOCKET_DIR;
@@ -4352,9 +4370,6 @@ fn add_font_args(bw: &mut Bwrap, h: &Host) {
     bw.add_data("fonts-conf", conf.as_bytes(), "/run/flatnix/fonts.conf");
 }
 
-/// `realpath` of the longest existing ancestor of `path`, with the
-/// remaining components appended (and `.`/`..` folded lexically). For a path
-/// that exists this is its `realpath`.
 /// [+] Whether a sandbox with these exports could create the missing
 /// `path` on the host: its nearest existing parent is writable inside, at
 /// its own path or below a writable /run/host/root.
@@ -4372,6 +4387,9 @@ fn can_create_on_host(ex: &Exports, path: &str) -> bool {
     ex.path_get_mode(&p) == FsMode::ReadWrite
 }
 
+/// `realpath` of the longest existing ancestor of `path`, with the
+/// remaining components appended (and `.`/`..` folded lexically). For a path
+/// that exists this is its `realpath`.
 fn realpath_existing_prefix(path: &str) -> String {
     if let Some(r) = util::realpath(path) {
         return r;
@@ -4576,6 +4594,15 @@ fn export_context(
     } else {
         (&apps_dir, &cli_dir)
     };
+    // [+] Created when the sandbox could create them: a missing directory
+    // gets no mask, so an app could create ~/.var/cli/<name> before the
+    // first cli launch, seed that private home and read what the tool
+    // later stores there (C3); ~/.var/app the same for other apps.
+    for d in [always, if_visible] {
+        if do_create && !util::exists(d) && can_create_on_host(ex, d) && util::mkdir_p(d, 0o700).is_err() {
+            crate::debug(&format!("Unable to create directory {}", d));
+        }
+    }
     if let Err(e) = ex.add_path_hidden(always) {
         log(FsMode::None, always, &e);
     }

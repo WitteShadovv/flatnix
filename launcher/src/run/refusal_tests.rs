@@ -332,3 +332,38 @@ fn export_guard_covers_both_runtime_dirs() {
         }
     }
 }
+
+/// A hidden directory that does not exist gets no mask, so export_context
+/// creates Flatpak's user directory and ~/.var/cli when the sandbox could
+/// create them (a read-write `home` or `xdg-data`), and only then.
+#[test]
+fn missing_hidden_dirs_are_created_when_the_sandbox_could_create_them() {
+    if std::env::var_os("FLATPAK_USER_DIR").is_some() {
+        crate::test_skip("FLATPAK_USER_DIR is set: the test would create directories there");
+        return;
+    }
+    for (fs, created) in [
+        ("home", true),
+        ("xdg-data", true),
+        ("home:ro", false),
+        ("~/Documents", false),
+    ] {
+        let d = tmp(&format!("create-{}", fs.replace(['/', ':', '~'], "_")));
+        let h = host(&d.0);
+        std::fs::create_dir_all(format!("{}/Documents", h.home)).unwrap();
+        let mut ctx = Context::default();
+        let (path, mode) = crate::context::parse_filesystem(fs, false).unwrap();
+        ctx.filesystems.push((path, mode));
+        let mut ex = Exports::new(export_guard(&h));
+        let special = host::user_special_dirs(&h.config_home, &h.home);
+        export_context(&ctx, &mut ex, &h, &special, None, &[], false, true);
+        let flatpak = format!("{}/flatpak", h.data_home);
+        let cli = format!("{}/.var/cli", h.home);
+        assert_eq!(util::is_dir(&flatpak), created, "{}: {}", fs, flatpak);
+        // ~/.var/cli only where the whole home is writable
+        assert_eq!(util::is_dir(&cli), fs == "home", "{}: {}", fs, cli);
+        if created {
+            assert_eq!(ex.path_get_mode(&flatpak), FsMode::None, "{}", fs);
+        }
+    }
+}

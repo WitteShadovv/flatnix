@@ -6,6 +6,10 @@
   before the mask, so it cannot be renamed. It also masks the directory
   below `/run/host/root`. The same applies to Flatpak's user directory
   (which holds the portal permission store), `~/.var/app` and
-  `~/.var/cli`. The launcher creates Flatpak's user directory when a
-  sandbox could otherwise create it. The override reader also refuses an
-  override directory that group or others can write.
+  `~/.var/cli`. The launcher creates Flatpak's user directory,
+  `~/.var/app` and `~/.var/cli` when a sandbox could otherwise create
+  them. A cli `binds` entry of a parent of the override directory gets the
+  same pins and mask as an `extraBinds` entry, and a cli project root at,
+  in or above the override directory or Flatpak's user directory is
+  refused. The override reader also refuses an override directory that
+  group or others can write.

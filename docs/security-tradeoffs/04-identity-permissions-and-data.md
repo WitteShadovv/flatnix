@@ -481,7 +481,8 @@ the fields of each entry.
 - **Why.** It lets you change an app's permissions without a rebuild, as
   `flatpak override` does. It is off by default because of the risk below.
 - **Risk.** The user directory is hidden from every sandbox, also below
-  `/run/host/root`, and the parent directories that a sandbox can write
+  `/run/host/root` and below binds of a parent (`extraBinds`, cli
+  `binds`), and the parent directories that a sandbox can write
   are bound over themselves, so the app cannot rename one and plant a
   fresh directory ([roadmap-v2.md §5](../roadmap-v2.md)). The mask does
   not hold if a component of the path is a symbolic link inside a
@@ -536,7 +537,13 @@ the fields of each entry.
   (`hidden_dirs_pin_their_writable_parents`,
   `hidden_dirs_stay_hidden_below_host_root`),
   `launcher/src/run/refusal_tests.rs`
-  (`override_dir_parents_pinned_below_parent_binds`) and
+  (`override_dir_parents_pinned_below_parent_binds`,
+  `missing_hidden_dirs_are_created_when_the_sandbox_could_create_them`),
+  `launcher/tests/run_refusals_cli.rs`
+  (`extra_bind_of_a_parent_masks_the_override_dir`,
+  `cli_bind_of_a_parent_masks_the_override_dir`,
+  `cli_project_root_never_shows_a_hidden_dir`), `launcher/src/run/cli.rs`
+  (`c1_refusals`) and
   `launcher/src/overrides.rs` (`refuses_a_directory_others_can_write`).
 
 ## 4.8 Permission changes on update: shown, not prompted
