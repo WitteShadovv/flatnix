@@ -1674,7 +1674,7 @@ let
 
   w = p: fl.wrapPackage { package = p; };
   # desktop components left unsandboxed (the default before 0.2)
-  wu = fl.mkWrapFn { desktopComponents = "unsandboxed"; };
+  wcu = fl.mkWrapFn { desktopComponents = "unsandboxed"; };
   # a launcher package the configuration wrote (security.flatnix.userLaunchers)
   wu =
     p:
@@ -5003,7 +5003,7 @@ let
     };
     # desktopComponents = "unsandboxed": left unsandboxed as a whole
     # (passthrough symlinks).
-    component-unsandboxed = check "component-unsandboxed" (wu fakePanel) fakePanel {
+    component-unsandboxed = check "component-unsandboxed" (wcu fakePanel) fakePanel {
       decision = "passthrough";
     };
     # `exclude` exempts one component (it then runs unsandboxed).
@@ -5033,10 +5033,10 @@ let
           decision = "wrapped";
           groups."io.example.SiApp".source = "strict";
         };
-    component-session-unit = check "component-session-unit" (wu fakeSessionUnit) fakeSessionUnit {
+    component-session-unit = check "component-session-unit" (wcu fakeSessionUnit) fakeSessionUnit {
       decision = "passthrough";
     };
-    component-notifier = check "component-notifier" (wu fakeNotifier) fakeNotifier {
+    component-notifier = check "component-notifier" (wcu fakeNotifier) fakeNotifier {
       decision = "passthrough";
     };
     # Not components: wrapped as before.
