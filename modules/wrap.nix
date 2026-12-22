@@ -855,16 +855,35 @@ in
         else
           map (o: p.${o} or p) (u.meta.outputsToInstall or [ (builtins.head (u.outputs or [ "out" ])) ]);
       roots = lib.unique (map toString (lib.concatMap outs wrappers));
+      # Every installed package by name, with its outputs when it is a
+      # flatnix wrapper: the tool records those with no profile as
+      # `unsandboxed`, so that an app whose sandbox disappears (excluded, a
+      # build-time passthrough) counts as a widening, not as uninstalled.
+      # Names only for the others: they are never built for the manifest.
+      installedLine =
+        p:
+        let
+          isWrapper = isCliWrapper p || isOwnWrapper p;
+          name = builtins.unsafeDiscardStringContext (
+            lib.getName (if isWrapper then p.unwrapped or p else p)
+          );
+        in
+        lib.concatStringsSep "\t" ([ name ] ++ lib.optionals isWrapper (map toString (outs p)));
+      installed = lib.unique (map installedLine (lib.filter lib.isDerivation packages));
     in
     pkgs.runCommand "flatnix-permissions.json"
       {
         roots = lib.concatStringsSep "\n" roots + "\n";
-        passAsFile = [ "roots" ];
+        installed = lib.concatStringsSep "\n" installed + "\n";
+        passAsFile = [
+          "roots"
+          "installed"
+        ];
         preferLocalBuild = true;
         allowSubstitutes = false;
       }
       ''
-        ${cfg.package}/bin/flatnix-permissions-diff --write-manifest "$out" --roots "$rootsPath" \
+        ${cfg.package}/bin/flatnix-permissions-diff --write-manifest "$out" --roots "$rootsPath" --installed "$installedPath" \
           --db ${cfg.database}/share/flatnix/flathub-permissions.json --arch ${broadArch} \
           ${lib.optionalString (dbGenerated != null) "--db-generated ${lib.escapeShellArg dbGenerated}"}
       '';

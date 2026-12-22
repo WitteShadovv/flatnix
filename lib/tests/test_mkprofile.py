@@ -7048,6 +7048,113 @@ class HostGrants(unittest.TestCase):
         )
 
 
+class SecretService(unittest.TestCase):
+    """Grants of the Secret Service (org.freedesktop.secrets) and KWallet:
+    an app that may talk to them can read every secret in an unlocked
+    collection, not only its own (as under Flatpak). The manifest records
+    them (`secretService`) and the report says so in a NOTE
+    (security-tradeoffs.md 4.18)."""
+
+    def build(self, session_bus=None, overrides=None):
+        from types import SimpleNamespace
+
+        p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
+        if session_bus is not None:
+            g.res = {"matched": True, "confirmed": True, "method": "flathub"}
+            entry = {"context": {}, "sessionBus": session_bus}
+            p.db = SimpleNamespace(entry=lambda _id: entry, arch="x86_64")
+        g.ctx = p.build_permissions(g)[4]
+        return p, g
+
+    def test_grants(self):
+        from flatnix_mkprofile.context import secret_service_grants
+
+        self.assertEqual(
+            secret_service_grants(
+                {
+                    "org.freedesktop.secrets": "talk",
+                    "org.kde.kwalletd6": "talk",
+                    "org.freedesktop.Notifications": "talk",
+                    "org.kde.kwalletd5": "see",
+                }
+            ),
+            ["org.freedesktop.secrets=talk", "org.kde.kwalletd6=talk"],
+        )
+        # a wildcard that covers one counts; one that does not, not
+        self.assertEqual(
+            secret_service_grants(
+                {"org.freedesktop.*": "talk", "org.kde.StatusNotifierItem-2-1": "own"}
+            ),
+            ["org.freedesktop.*=talk"],
+        )
+        self.assertEqual(secret_service_grants({"org.freedesktop.secretsX": "talk"}), [])
+        self.assertEqual(secret_service_grants({}), [])
+
+    def test_flathub_grant_kept_and_recorded(self):
+        p, g = self.build({"org.freedesktop.secrets": "talk"})
+        self.assertEqual(g.ctx.session_bus.get("org.freedesktop.secrets"), "talk")
+        self.assertEqual(p.secret_service(g), ["org.freedesktop.secrets=talk"])
+        # revoked by the configuration: gone
+        p, g = self.build(
+            {"org.freedesktop.secrets": "talk"},
+            overrides={"fake": {"permissions": ["--no-talk-name=org.freedesktop.secrets"]}},
+        )
+        self.assertEqual(p.secret_service(g), [])
+        # added by the configuration: recorded as well
+        p, g = self.build(
+            overrides={"fake": {"permissions": ["--talk-name=org.freedesktop.secrets"]}}
+        )
+        self.assertEqual(p.secret_service(g), ["org.freedesktop.secrets=talk"])
+
+    def lines(self, **g):
+        from flatnix_mkprofile.cli import GROUP_KEYS, _row_lines
+
+        self.assertIn("secretService", GROUP_KEYS)
+        g = {"appId": "org.example.Fake", "method": "flathub", "source": "flathub"} | g
+        r = {"package": "fake-1.0", "pname": "fake", "decision": "wrapped", "reason": None}
+        return "\n".join(_row_lines(r | {"groups": [g]}))
+
+    def test_report(self):
+        out = self.lines(secretService=["org.freedesktop.secrets=talk"])
+        self.assertIn(
+            "NOTE: Secret Service access (org.freedesktop.secrets=talk): can read every"
+            " password stored in your unlocked keyrings, not only its own (as under Flatpak)",
+            out,
+        )
+        self.assertIn("--no-talk-name=org.freedesktop.secrets", out)
+        self.assertIn("security-tradeoffs.md 4.18", out)
+        self.assertNotIn("CHECK: Secret", out)
+        # KWallet: the same line, its own name to revoke
+        out = self.lines(secretService=["org.kde.kwalletd6=talk"])
+        self.assertIn("NOTE: Secret Service access (org.kde.kwalletd6=talk)", out)
+        self.assertIn("--no-talk-name=org.kde.kwalletd6", out)
+        # owning it: the app is the keyring other apps store in
+        out = self.lines(secretService=["org.freedesktop.secrets=own"])
+        self.assertIn("NOTE: provides the Secret Service (org.freedesktop.secrets=own)", out)
+        for off in (
+            {},
+            {"secretService": []},
+            {"secretService": ["org.freedesktop.secrets=talk"], "passthrough": "excluded"},
+        ):
+            self.assertNotIn("Secret Service", self.lines(**off))
+
+    def test_launcher_knows_the_same_names(self):
+        # flatnix info --show-permissions marks the same names
+        # (launcher/src/run/info.rs SECRET_SERVICE_NAMES)
+        import re
+
+        from flatnix_mkprofile.context import SECRET_SERVICE_NAMES
+
+        here = os.path.dirname(os.path.abspath(__file__))
+        rs = os.path.join(here, "..", "..", "launcher", "src", "run", "info.rs")
+        if not os.path.isfile(rs):
+            self.skipTest("not run from a source tree")
+        with open(rs) as f:
+            src = f.read()
+        block = src.split("const SECRET_SERVICE_NAMES", 1)[1].split("= [", 1)[1].split("]", 1)[0]
+        self.assertEqual(sorted(re.findall(r'"([^"]+)"', block)), sorted(SECRET_SERVICE_NAMES))
+
+
 class MultiarchGrants(unittest.TestCase):
     """build_permissions: the layers that turn the multiarch seccomp filter
     on (a matched Flathub entry, nix-overrides, an FHS multi-arch root,

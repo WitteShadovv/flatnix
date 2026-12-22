@@ -105,7 +105,11 @@ profiles of the generation's wrappers. It reads the wrappers of
 GUI apps and CLI sandboxes alike. Per app it records the merged
 permissions and options that the launcher applies, the base layer
 (`flathub`, `strict`, `empty`), the package name and, when the package
-sets it, its `meta.sourceProvenance`. For apps based on a
+sets it, its `meta.sourceProvenance`. It also lists, by name
+(`unsandboxed`), the installed packages that have no flatnix sandbox:
+packages that are excluded, wrappers that passed the package through
+unwrapped (a build-time passthrough) and everything flatnix does not
+wrap. For apps based on a
 Flathub entry it also records that entry's own permissions (`flathub`),
 which the baseline check (2.3) uses. Store paths are replaced by
 `/nix/store/<path>`: they change on every update and never widen a sandbox,
@@ -160,6 +164,16 @@ The rules:
   attribute shows `~ sourceProvenance: fromSource -> (unset)`. Only the
   `lib.sourceTypes` names are shown; any other value shows as `(other)`.
 
+- **Sandbox removed** (`SANDBOX REMOVED`, `unsandboxed` in `--json`): an
+  app is gone from the sandboxed apps, but its package is still installed
+  without a sandbox, because it was added to `exclude`, an update made
+  flatnix pass it through unwrapped, or flatnix stopped wrapping it. This
+  is the widest change there is. It counts as widened for `--exit-code`
+  and the GitHub Action (2.4), and these apps are listed first. The
+  package is matched by its `pname` (`lib.getName`). A new manifest
+  written by an older flatnix has no `unsandboxed` list; the app is then
+  only "removed".
+
 Apps that were added or removed are listed as such. An app that Flathub
 renamed (section 3) is compared with its entry under the old ID. A version
 bump alone is not a change. Nothing is printed when nothing changed, on the
@@ -172,7 +186,7 @@ The same comparison works for any two generations, or before you switch:
 nixos-rebuild build && flatnix-permissions-diff /run/current-system ./result
 flatnix-permissions-diff /nix/var/nix/profiles/system-41-link /nix/var/nix/profiles/system-42-link
 flatnix-permissions-diff --json OLD NEW        # machine-readable
-flatnix-permissions-diff --exit-code OLD NEW   # exit 1 if an app was added or widened
+flatnix-permissions-diff --exit-code OLD NEW   # exit 1 if an app was added, widened or lost its sandbox
 ```
 
 `flatnix-permissions-diff` is installed with `security.flatnix.enable`.
@@ -243,7 +257,10 @@ and `error` mode. `permission-changes` builds two systems and diffs their
 manifests: one app widened, one narrowed, `--exit-code` and `--json`.
 `launcher/src/permdiff.rs` and `launcher/tests/permissions_diff_cli.rs`
 hold the unit tests (classification, store-path normalisation,
-`archOverrides`, renamed apps, activation mode).
+`archOverrides`, renamed apps, activation mode, an app whose sandbox
+disappears while its package stays installed). `tests/eval/warnings.nix`
+checks that an excluded app is in the manifest's list of unsandboxed
+packages.
 
 ### 2.4 In pull requests to your configuration (GitHub Action, optional)
 
@@ -276,7 +293,7 @@ jobs:
             homeConfigurations.me.activationPackage
           # the flatnix that the configuration already builds
           tool: nixosConfigurations.laptop.config.security.flatnix.package
-          # fail-on-widen: "true"   # fail when an app is new or widened
+          # fail-on-widen: "true"   # fail when an app is new, widened or unsandboxed
 ```
 
 Pin every action in the job to a commit, this one and the third-party
@@ -289,7 +306,7 @@ ones alike: a tag can be moved. The inputs:
 | `path` | `.` | where the repository is checked out |
 | `base-ref` | the pull request's base | the commit to compare with (on `push`, the commit before); when the checkout is GitHub's merge commit of the pull request (the default of `actions/checkout`), its first parent, the base branch as it is now |
 | `baseline` | none | compare with this manifest file instead of building the base (below) |
-| `fail-on-widen` | `false` | fail the job when an app is new or widened, as `--exit-code` |
+| `fail-on-widen` | `false` | fail the job when an app is new, widened or lost its sandbox, as `--exit-code` |
 | `tool` | flatnix-run, built from the action's own source | a flake attribute whose output has `bin/flatnix-permissions-diff` |
 | `upload-report` | `false` | upload the report as an artifact, for the comment (below) |
 
