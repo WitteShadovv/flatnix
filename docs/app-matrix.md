@@ -627,7 +627,9 @@ running app, but the diagnostics are still collected. The status is
     failed-start lines are not scanned (see L above).
     The context signatures (no display, `bwrap:`, `flatnix-run:`, SDL)
     are also quoted in the FAIL reason
-    when no window appeared;
+    when no window appeared, at most 100 characters of them and only
+    those the stderr tail does not already show, ahead of that tail, so
+    the app's last error line still ends the reason;
   - D2 `coredumpctl --json=short` since the launch;
   - D3 the proxy log: the app's messages the proxy's filter dropped,
     grouped by destination, member and verdict, with counts (section 11

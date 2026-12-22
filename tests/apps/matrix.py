@@ -481,9 +481,9 @@ def run_app(app: dict[str, Any], n: int, out: str, rel: str) -> dict[str, Any]:
         diagnostics(res, texts, run.since)
         if res["category"] in ("launch", "window"):
             ctx = [w["sample"] for w in res["warnings"] if w.get("context")]
-            last = diag.stderr_reason(texts.get("stderr.log", ""))
-            if ctx or last:
-                res["reasons"].append(("; ".join(ctx) or last)[-600:])
+            reason = diag.fail_reason(ctx, texts.get("stderr.log", ""))
+            if reason:
+                res["reasons"].append(reason)
     if res["category"] in C.CONTROL_CATEGORIES:
         try:
             res["cause"] = control_run(app, n, rel, out, res)

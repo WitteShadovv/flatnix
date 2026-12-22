@@ -1049,7 +1049,8 @@ To tell such a failure from one that flatnix causes:
   name a cause, such as a missing X11 display, that has nothing to do
   with the app's own error, for example a Python `ModuleNotFoundError`.
 - Start the package's program once without flatnix, for example with
-  `nix run nixpkgs#<attribute>` from the same nixpkgs revision. That run
+  `nix run github:NixOS/nixpkgs/<rev>#<attribute>`, where `<rev>` is the
+  nixpkgs revision your system is built from (its `flake.lock`). That run
   is not sandboxed, so do it only with a package you would trust
   unsandboxed. If it fails the same way, report the bug to nixpkgs, not
   to flatnix.

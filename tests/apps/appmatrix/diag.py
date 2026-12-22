@@ -42,15 +42,46 @@ def _app_lines(text: str) -> list[str]:
     return [ln for ln in text.splitlines() if not _FAILED_START.match(ln)]
 
 
-def stderr_reason(text: str) -> str:
+def stderr_reason(text: str, limit: int = REASON_CHARS) -> str:
     """The end of a failed start's stderr for its FAIL reason: the last
     non-empty lines, without flatnix-run's failed-start lines, joined with
-    " | " and cut from the front to REASON_CHARS ("..." marks a cut)."""
-    lines = [ln.strip() for ln in _app_lines(text) if ln.strip()]
-    out = " | ".join(lines)
-    if len(out) > REASON_CHARS:
-        out = "..." + out[-(REASON_CHARS - 3) :]
+    " | " and cut from the front to `limit` characters ("..." marks a cut).
+    Only the lines that can fit are joined, so a huge log costs no more."""
+    lines: list[str] = []
+    size = 0
+    for ln in reversed(text.splitlines()):
+        ln = ln.strip()
+        if not ln or _FAILED_START.match(ln):
+            continue
+        lines.append(ln)
+        size += len(ln) + 3
+        if size > limit:
+            break
+    out = " | ".join(reversed(lines))
+    if len(out) > limit:
+        out = "..." + out[-(limit - 3) :]
     return out
+
+
+# the most of the reason that context lines may take before the stderr tail
+CONTEXT_CHARS = 100
+
+
+def fail_reason(ctx: list[str], text: str) -> str:
+    """The FAIL reason of a start without a window: the context samples
+    (scan_log's `context` warnings) that the stderr tail does not already
+    show, then the stderr tail, so the app's last error line always ends
+    it. At most REASON_CHARS characters."""
+    tail = stderr_reason(text)
+    extra = [c.strip() for c in ctx if c.strip() and c.strip() not in tail]
+    if not extra:
+        return tail
+    head = "; ".join(extra)
+    if len(head) > CONTEXT_CHARS:
+        head = head[: CONTEXT_CHARS - 3] + "..."
+    if not tail:
+        return head
+    return f"{head}; {stderr_reason(text, REASON_CHARS - len(head) - 2)}"
 
 
 def scan_log(text: str, sigs: list[dict[str, Any]]) -> list[dict[str, Any]]:

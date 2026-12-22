@@ -277,6 +277,32 @@ class SignatureTest(unittest.TestCase):
         self.assertTrue(r.endswith("Fatal: last"), r)
         self.assertLessEqual(len(r), diag.REASON_CHARS)
 
+    def test_fail_reason_keeps_the_apps_error_after_a_launcher_warning(self):
+        # a launcher warning tagged with the app ID is a context signature;
+        # quoted alone as the FAIL reason it would hide the app's own error
+        warn = "flatnix-run[org.example.App]: Can't get document portal: no such name"
+        text = f"{warn}\n" + self.APP_ERROR + self.HINT
+        ctx = [w["sample"] for w in diag.scan_log(text, self.sigs()) if w.get("context")]
+        self.assertEqual(ctx, [warn])
+        r = diag.fail_reason(ctx, text)
+        self.assertTrue(r.endswith("ModuleNotFoundError: No module named 'gi'"), r)
+        self.assertIn("document portal", r)
+        self.assertLessEqual(len(r), diag.REASON_CHARS)
+
+    def test_fail_reason_keeps_context_from_far_above_the_tail(self):
+        # a context line that scrolled out of the stderr tail is still quoted
+        warn = "bwrap: Can't bind mount /oldroot/x on /newroot/x: No such file"
+        text = warn + "\n" + "".join(f"noise {i} " + "y" * 60 + "\n" for i in range(40))
+        r = diag.fail_reason([warn], text)
+        self.assertTrue(r.startswith("bwrap: Can't bind"), r)
+        self.assertTrue(r.endswith("y" * 10), r)
+        self.assertLessEqual(len(r), diag.REASON_CHARS)
+
+    def test_fail_reason_without_context_is_the_stderr_tail(self):
+        text = self.APP_ERROR + self.HINT
+        self.assertEqual(diag.fail_reason([], text), diag.stderr_reason(text))
+        self.assertEqual(diag.fail_reason([], ""), "")
+
     def test_failed_start_lines_follow_the_launcher(self):
         # diag._FAILED_START matches the wording of after_exit: a changed
         # message there must change the pattern too
