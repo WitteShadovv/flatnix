@@ -440,6 +440,27 @@ shows that the database profile applies) but has no pulse socket, no
 `PULSE_SERVER` and no `/dev/snd`, and `pactl` and `parec` fail, also with
 `PULSE_SERVER` naming the host socket.
 
+Playback only (docs/configuration.md "Audio: playback only", trade-off
+6.7): the NixOS module runs the playback-only `pipewire-pulse` for alice.
+An app with `audio = "playback-only"`, whose Flathub-style entry declares
+the socket, `devices=all` and `xdg-run/pipewire-0`, gets the playback-only
+server's socket, no `pipewire-0` and no `/dev/snd` entries. `parec` from
+the virtual microphone and from the null sink's monitor gives no data,
+also with `PULSE_PROP` claiming `media.category=Manager`, unrestricted
+access, a Flatpak client and `flatnix.audio=full`; `pactl` fails to change
+the sink's volume or mute, to mute, change the volume of, move (to a
+second null sink) or end a host player's stream and to load a module, and
+the host sees none of it happen; `pulseprobe.py control`, with the same
+claims, cannot end the host player's stream or change the default output;
+the microphone is not listed. `pulseprobe.py remote` names a socket of its
+own in its client properties; nothing connects to it, and its PipeWire
+client is restricted, on `pipewire-0`, with
+`pipewire.access.effective = "flatnix-playback-only"`. `paplay` inside plays a tone into the null sink and exits 0, and
+the host sees the stream with `pipewire.client.access = "restricted"` and
+`flatnix.audio = "playback-only"`. The Flathub-style app with the full
+socket records from the microphone and, through `pulseprobe.py control`,
+ends the host player's stream.
+
 PulseAudio and app identity (docs/apps.md "Firefox-based browsers", Cost
 2): two apps with `allowUserNamespaces` and `--socket=pulseaudio`, one with
 `--device=all` and one with `--device=dri`, run `pulseprobe.py` in three
@@ -1661,7 +1682,7 @@ manager's `PATH`, which finds the shim).
 | `listener.py` | a TCP and abstract-socket listener in the host network namespace |
 | `a11ycheck.py` | `vm-sockets`: a JSON report of what an accessibility bus allows (inside: the proxied `$AT_SPI_BUS_ADDRESS`; host control: the real bus), and a host owner of a name on that bus |
 | `sharedconn.py` | `vm-sockets`: a host owner of several of a desktop shell's names on one session-bus connection, answering a method on each of its objects |
-| `pulseprobe.py` | `vm-sockets`: connects to the PulseAudio socket from the sandbox's root, a chroot without `.flatpak-info` or one with a forged file, speaks the minimal native protocol (AUTH, SET_CLIENT_NAME, SET_SINK_MUTE, a record stream) and prints a JSON report, then holds the connection for host-side inspection |
+| `pulseprobe.py` | `vm-sockets`: connects to the PulseAudio socket from the sandbox's root, a chroot without `.flatpak-info` or one with a forged file, speaks the minimal native protocol (AUTH, SET_CLIENT_NAME, SET_SINK_MUTE, a record stream) and prints a JSON report, then holds the connection for host-side inspection; `control` mode: with every claim of more access, KILL_SINK_INPUT on another app's stream and SET_DEFAULT_SINK; `remote` mode: names a socket of its own as its PipeWire server and reports whether anything connects there |
 | `hostcheck.py` | host-side helpers: fcntl lock test, store roots of icon-farm symlink targets, store roots of `realpath`, store roots of every symlink hop |
 | `helpers.py` | the test-script prelude: session start-up plus host control run, wrapper and profile parsing, and the shared assertions |
 | `stub-module.nix` | an option-only stand-in for `modules/nixos.nix`, to evaluate the tests and run their session preconditions without the real module. With it, nothing is sandboxed |
