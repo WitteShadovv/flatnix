@@ -17,6 +17,7 @@ confinement  build the apps' wrappers and a report with only them, under
 """
 
 import argparse
+import contextlib
 import datetime
 import fcntl
 import glob
@@ -27,9 +28,10 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -57,6 +59,8 @@ MATRIX_MD = "matrix.md"
 CONFINEMENT_MD = "confinement.md"
 # the VM's memory (tests/apps/vm.nix)
 VM_MEMORY_GIB = 4
+# the guest's disk (virtualisation.diskSize of tests/apps/vm.nix)
+VM_DISK_GIB = 8
 # B1: realising an app's closure; B2: building its wrapper
 REALISE_TIMEOUT_S = 600
 WRAP_TIMEOUT_S = 300
@@ -456,6 +460,26 @@ def driver_argv(driver: str, script: str, out: str, timeout_s: int) -> list[str]
     return argv
 
 
+@contextlib.contextmanager
+def vm_state_dir(parent: str) -> Iterator[str]:
+    """A new directory under `parent` for the driver's state (the guest's
+    disk image, the shared directory), removed afterwards."""
+    os.makedirs(parent, exist_ok=True)
+    path = tempfile.mkdtemp(prefix="app-matrix-vm-", dir=parent)
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def driver_env(env: dict[str, str], job_path: str, state_dir: str) -> dict[str, str]:
+    """The driver's environment. nixpkgs' test driver keeps its state under
+    XDG_RUNTIME_DIR (else TMPDIR): on a desktop a tmpfs of a few GiB, which
+    the guest's disk (up to 8 GiB, tests/apps/vm.nix) outgrows, and the
+    guest then sees I/O errors instead of a full disk."""
+    return {**env, "APP_MATRIX_JOB": job_path, "XDG_RUNTIME_DIR": state_dir}
+
+
 def finish(path: str, res: dict[str, Any], env: dict[str, Any]) -> dict[str, Any]:
     t = res["times"]
     t["totalS"] = round(sum(t.get(k) or 0 for k in ("realiseS", "wrapS", "guestS")), 1)
@@ -564,15 +588,22 @@ def cmd_run(a: argparse.Namespace, nx: Any) -> int:
     job_path = os.path.join(out, "job.json")
     write_json(job_path, {"apps": jobs, "deadline": deadline, "retry": not a.no_retry})
     lock = open(a.vm_lock, "a") if a.vm_lock else None
+    stack = contextlib.ExitStack()
     try:
         if lock:
             log(f"waiting for the VM lock {a.vm_lock}")
             fcntl.flock(lock, fcntl.LOCK_EX)
         wait_for_memory(VM_MEMORY_GIB + a.min_free_gib, deadline)
+        if disk_free_gib(a.vm_dir) < VM_DISK_GIB:
+            log(
+                f"less than {VM_DISK_GIB} GiB free in {a.vm_dir}, which holds the guest's "
+                "disk: a large app may fill it (--vm-dir)"
+            )
         log(f"starting the VM for {len(jobs)} app(s); the driver's log is {out}/driver.log")
         # past the deadline no app starts; a retry boot already running ends
         argv = driver_argv(driver, script, out, int(max(600, deadline - time.time() + 1200)))
-        denv = {**os.environ, "APP_MATRIX_JOB": job_path}
+        state = stack.enter_context(vm_state_dir(a.vm_dir))
+        denv = driver_env(dict(os.environ), job_path, state)
         if a.keep:
             # the driver's shell: test_script() runs the job, the VM stays up
             subprocess.run([*argv, "--interactive"], env=denv, check=False)
@@ -590,6 +621,7 @@ def cmd_run(a: argparse.Namespace, nx: Any) -> int:
                 except subprocess.TimeoutExpired:
                     log("the driver ran past the shard's budget and was stopped")
     finally:
+        stack.close()
         if lock:
             lock.close()
     for j in jobs:
@@ -904,6 +936,11 @@ def parser() -> argparse.ArgumentParser:
         "--min-free-gib", type=float, default=0, help="host memory to leave free besides the VM's"
     )
     p.add_argument("--gc-below-gib", type=float, default=0, help="collect garbage below this")
+    p.add_argument(
+        "--vm-dir",
+        default=os.environ.get("APP_MATRIX_VM_DIR") or "/var/tmp",
+        help="a directory on disk for the VM's state: the guest's disk image grows up to 8 GiB",
+    )
     p.add_argument("--max-jobs", type=int, default=None)
     p.add_argument("--parallel", type=int, default=2, help="apps realised at once on the host")
     p.add_argument("--no-retry", action="store_true", help="no second attempt in a fresh boot")

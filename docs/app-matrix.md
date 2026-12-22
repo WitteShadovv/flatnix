@@ -173,7 +173,11 @@ runs it. Subcommands:
   `--vm-lock` a lock file shared with other VM runs, `--min-free-gib`
   host memory left free besides the VM's 4 GiB, `--gc-below-gib` collects
   garbage (outside the run's own roots) when the store's disk gets
-  short, `--keep` opens the driver's interactive shell instead (run
+  short, `--vm-dir` (default `/var/tmp`, or `APP_MATRIX_VM_DIR`) the
+  directory on disk for the driver's state, removed after the run. The
+  test driver would keep the guest's disk image under `XDG_RUNTIME_DIR`,
+  on a desktop a tmpfs of a few GiB that the guest's 8 GiB disk outgrows:
+  the guest then gets I/O errors instead of a full disk, `--keep` opens the driver's interactive shell instead (run
   `test_script()` there; the VM stays up afterwards).
 - `report --results DIR... [--plan plan.json] [--baseline results.json]
   [--expected tests/apps/expected.json [--strict-warn]] [--out DIR]

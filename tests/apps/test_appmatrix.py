@@ -2331,6 +2331,26 @@ class DriverArgvTest(unittest.TestCase):
                 f.write('#! /bin/bash\nexec /x "$@"\n')
             self.assertNotIn("--config", cli.driver_argv(driver, "/s.py", out, 5000))
 
+    def test_vm_state_on_disk_not_in_the_runtime_dir(self):
+        """nixpkgs' driver keeps the guest's disk image and the shared
+        directory under XDG_RUNTIME_DIR, on a desktop a small tmpfs that the
+        guest's disk outgrows (the guest then sees I/O errors). The run
+        points it at a fresh directory under --vm-dir and removes it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = {"XDG_RUNTIME_DIR": "/run/user/1000", "PATH": "/bin"}
+            with cli.vm_state_dir(tmp) as state:
+                env = cli.driver_env(base, "/out/job.json", state)
+                self.assertTrue(os.path.isdir(state))
+                self.assertEqual(os.path.dirname(state), tmp)
+                with open(os.path.join(state, "machine.qcow2"), "w") as f:
+                    f.write("x")
+            self.assertEqual(env["XDG_RUNTIME_DIR"], state)
+            self.assertEqual(env["APP_MATRIX_JOB"], "/out/job.json")
+            self.assertEqual(env["PATH"], "/bin")
+            self.assertEqual(base["XDG_RUNTIME_DIR"], "/run/user/1000")
+            self.assertFalse(os.path.exists(state))
+            self.assertEqual(os.listdir(tmp), [])
+
 
 class ReportCommandTest(unittest.TestCase):
     def setUp(self):

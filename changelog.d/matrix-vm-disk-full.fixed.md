@@ -9,3 +9,8 @@
   `guest-disk-full` for that app, retried in a fresh boot. The self-test
   has a fixture that writes more than the old disk held and checks that a
   reboot gets a new disk.
+- App matrix: `scripts/app-matrix run` keeps the test driver's state, with
+  the guest's disk image, in a new directory under `--vm-dir` (default
+  `/var/tmp`) and removes it afterwards. The driver would use
+  `XDG_RUNTIME_DIR`, on a desktop a tmpfs of a few GiB, where the guest
+  got I/O errors once its disk grew past that.
