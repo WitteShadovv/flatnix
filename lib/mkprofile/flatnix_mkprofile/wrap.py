@@ -401,6 +401,23 @@ def parse_limit(field, v, where):
 # apps.<name>.network (docs/configuration.md, "Network control"): the first
 # is the default (the host's network namespace, no `options.network`)
 NETWORK_MODES = ("host", "no-loopback", "no-lan")
+# apps.<name>.audio (docs/configuration.md, "Audio: playback only"): the
+# first is the default (the profile's sound access, no `options.audio`)
+AUDIO_MODES = ("full", "playback-only")
+# The layer that withholds, from an app with audio = "playback-only", every
+# grant of the session's sound server sockets in the runtime directory that
+# a lower layer (the Flathub entry, flatnix's overrides) makes: PipeWire's
+# own sockets (pipewire-0, pipewire-0-manager, ...), the PulseAudio
+# directory and the playback-only server's directory, as xdg-run/... or
+# /run/user/<uid>/....
+AUDIO_PLAYBACK_SOCKET_RE = re.compile(
+    r"(?:xdg-run|(?:/var)?/run/user/[0-9]+)/(?:pipewire-[^/]*|pulse(?:/.*)?|flatnix-pulse-playback(?:/.*)?)"
+)
+AUDIO_PLAYBACK_LAYER = "nix-audio:playback-only"
+AUDIO_PLAYBACK_REASON = (
+    'withheld: audio = "playback-only" (the session\'s sound server records and'
+    " controls every stream)"
+)
 # hardening.ioUring (docs/security-tradeoffs.md 1.5): the first is the default
 IO_URING_MODES = ("allow", "deny")
 # Launcher-only packages (architecture.md 5.1.2): nothing but desktop
@@ -998,6 +1015,9 @@ class Group:
         # apps.<name>.allowUserNamespaces (opt-in only; docs/apps.md,
         # "Firefox-based browsers"): profile options.userNamespaces
         self.userns = False
+        # apps.<name>.audio (opt-in only; docs/configuration.md, "Audio:
+        # playback only"): profile options.audio
+        self.audio = "full"
         # PipeWire socket grants (USERNS_PIPEWIRE_SOCKET_RE) that the
         # nix-userns:pipewire layer withheld and no later layer granted again
         self.userns_withheld = []
@@ -2793,6 +2813,38 @@ class Plan:
             list(reversed(self.override_entries(g))), "network", NETWORK_MODES, NETWORK_MODES[0]
         )
 
+    def audio(self, g):
+        """`apps.<name>.audio`: the last entry that sets it (app ID, then
+        package name entry), else "full". Opt-in only: there is no global
+        option."""
+        return self.app_option(
+            list(reversed(self.override_entries(g))), "audio", AUDIO_MODES, AUDIO_MODES[0]
+        )
+
+    @staticmethod
+    def sound_server_fs(path):
+        """Whether a granted filesystem path (no suffix) reaches the session's
+        sound server past the playback-only socket: `host` and `host-root`
+        (the runtime directory under /run/host/root), the runtime directory
+        itself (`xdg-run`, `/run/user/<uid>`, and `/run` or `/run/user`
+        above it), PipeWire's sockets (`pipewire-*`), the PulseAudio
+        directory and the playback-only server's directory in it, and
+        `/run/pulse` (a system-wide PulseAudio). Other paths under the
+        runtime directory or `/run` do not count."""
+        if path in ("host", "host-root"):
+            return True
+        if path == "/var/run" or path.startswith("/var/run/"):
+            path = path[len("/var") :]
+        m = re.fullmatch(r"(?:xdg-run|/run/user/[0-9]+)(?:/(.*))?", path)
+        if m:
+            rest = (m.group(1) or "").rstrip("/")
+            return not rest or (
+                re.fullmatch(r"pipewire-[^/]*|pulse(?:/.*)?|flatnix-pulse-playback(?:/.*)?", rest)
+                is not None
+            )
+        p = path.rstrip("/")
+        return p in ("/run", "/run/user") or p == "/run/pulse" or p.startswith("/run/pulse/")
+
     def ephemeral(self, g):
         """`apps.<name>.ephemeral`: true when an entry that applies to the
         group (app ID or package name key) sets it. Opt-in only."""
@@ -2919,6 +2971,8 @@ class Plan:
     def build_permissions(self, g):
         dropped = g.dropped
         entries = self.override_entries(g)
+        # apps.<name>.audio (docs/configuration.md, "Audio: playback only")
+        g.audio = self.audio(g)
         replace = any(e.get("replacePermissions") for _k, e in entries)
         dconf = {}
         flathub_broad = set()
@@ -3020,6 +3074,23 @@ class Plan:
                 layer = parse_finish_args(["--nofilesystem=" + fs for fs in withheld])
                 ctx.merge(layer)
                 layers.append(USERNS_PIPEWIRE_LAYER)
+                record(layers[-1], layer)
+        # apps.<name>.audio = "playback-only" (docs/configuration.md, "Audio:
+        # playback only"): the session's sound server sockets that a lower
+        # layer grants; any mode counts (connect() works through a read-only
+        # bind). After every generated layer, before the user's apps.<name>
+        # layers; a grant they add is a build error below
+        audio_withheld = []
+        if g.audio == "playback-only" and not g.passthrough:
+            audio_withheld = sorted(
+                fs
+                for fs, m in ctx.filesystems.items()
+                if m != MODE_NONE and AUDIO_PLAYBACK_SOCKET_RE.fullmatch(fs)
+            )
+            if audio_withheld:
+                layer = parse_finish_args(["--nofilesystem=" + fs for fs in audio_withheld])
+                ctx.merge(layer)
+                layers.append(AUDIO_PLAYBACK_LAYER)
                 record(layers[-1], layer)
         extra_binds = []
         passthrough_env = []
@@ -3132,6 +3203,28 @@ class Plan:
         dropped.extend(
             {"kind": "filesystem", "value": fs, "reason": USERNS_PIPEWIRE_REASON}
             for fs in g.userns_withheld
+        )
+        # apps.<name>.audio = "playback-only": no grant that reaches the
+        # session's sound server may remain, whichever layer made it
+        # (docs/security-tradeoffs.md 6.7)
+        if g.audio == "playback-only":
+            reach = sorted(
+                fs
+                for fs, m in ctx.filesystems.items()
+                if m != MODE_NONE and self.sound_server_fs(fs)
+            )
+            if reach:
+                raise BuildError(
+                    '{}: audio = "playback-only", but these grants reach the session\'s sound'
+                    " server, which records and controls every stream: {}; remove them"
+                    ' (permissions = [ "--nofilesystem=<grant>" ]), or set audio = "full"'.format(
+                        g.app_id, ", ".join(reach)
+                    )
+                )
+        dropped.extend(
+            {"kind": "filesystem", "value": fs, "reason": AUDIO_PLAYBACK_REASON}
+            for fs in audio_withheld
+            if ctx.filesystems.get(fs, MODE_NONE) == MODE_NONE
         )
         # ... and the writable home grants the user added that are still
         # writable after every layer (docs/configuration.md, "Sharing data
@@ -4105,6 +4198,13 @@ class Plan:
                 opts["ephemeral"] = True
             else:
                 opts.pop("ephemeral", None)
+            # [+] opt-in only, absent for "full" (docs/configuration.md,
+            # "Audio: playback only"): the launcher binds the playback-only
+            # server's socket and never /dev/snd
+            if g.audio == "playback-only":
+                opts["audio"] = "playback-only"
+            else:
+                opts.pop("audio", None)
             # [+] opt-in, absent when off (docs/configuration.md,
             # "Notifications for refused D-Bus names")
             if self.notify_blocked(g):

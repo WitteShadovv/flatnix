@@ -162,6 +162,46 @@ pub fn add_pulseaudio_args(bw: &mut Bwrap, shares: u32, h: &HostDirs) {
     }
 }
 
+/// [+] The socket of flatnix's playback-only PulseAudio server, relative to
+/// the runtime directory (`apps.<name>.audio = "playback-only"`,
+/// docs/configuration.md "Audio: playback only"; the NixOS module's
+/// modules/audio-playback.nix listens there).
+pub const PLAYBACK_ONLY_SOCKET: &str = "flatnix-pulse-playback/native";
+
+/// [+] `add_pulseaudio_args` for `options.audio = "playback-only"`: the
+/// playback-only server's socket in place of the session's, at the same
+/// place and with the same variables, whatever `PULSE_SERVER` or a client
+/// configuration names (never a remote server), and never `/dev/snd`.
+/// Without that socket the app gets no sound server at all: never the
+/// session's socket instead.
+pub fn add_playback_only_pulseaudio_args(bw: &mut Bwrap, h: &HostDirs) {
+    let sock = format!("{}/{}", h.runtime_dir, PLAYBACK_ONLY_SOCKET);
+    bw.unset_env("PULSE_SERVER");
+    if !bw.dry && !util::exists(&sock) {
+        crate::warn(&format!(
+            "audio = \"playback-only\": no playback-only sound server at {}; the app has no sound \
+             (security.flatnix.audio.playbackOnlyServer.enable in the NixOS configuration)",
+            sock
+        ));
+        return;
+    }
+    bw.add_data("pulse-config", b"enable-shm=no\n", "/run/flatpak/pulse/config");
+    bw.add(&["--ro-bind", &sock, "/run/flatpak/pulse/native"]);
+    bw.set_env("PULSE_SERVER", "unix:/run/flatpak/pulse/native");
+    bw.set_env("PULSE_CLIENTCONFIG", "/run/flatpak/pulse/config");
+    bw.add_runtime_dir_member("pulse");
+}
+
+/// [+] `options.audio = "playback-only"` with `devices=all`: an empty
+/// tmpfs over the host's `/dev/snd`, so that the app cannot open a sound
+/// card's capture or mixer devices past the sound server. Called after the
+/// device binds.
+pub fn mask_sound_devices(bw: &mut Bwrap, devices: u32) {
+    if devices & DEVICE_ALL != 0 && util::is_dir("/dev/snd") {
+        bw.add(&["--tmpfs", "/dev/snd"]);
+    }
+}
+
 fn cups_is_socket(s: &str) -> bool {
     s.starts_with('/') && !s.contains(':')
 }
@@ -265,15 +305,33 @@ fn add_gpg_agent_args(bw: &mut Bwrap, gpgconf: Option<&str>, uid: u32) {
 }
 
 /// `flatpak_run_add_socket_args_environment` minus Wayland (handled by the
-/// caller because it needs the instance id and the sync fd).
-pub fn add_socket_args_environment(bw: &mut Bwrap, shares: u32, sockets: u32, h: &HostDirs, gpgconf: Option<&str>) {
+/// caller because it needs the instance id and the sync fd). [+]
+/// `playback_only` (`options.audio = "playback-only"`): the playback-only
+/// server's socket for `pulseaudio`, and `/dev/snd` masked when `devices`
+/// has `all` (the device binds come before).
+pub fn add_socket_args_environment(
+    bw: &mut Bwrap,
+    shares: u32,
+    sockets: u32,
+    h: &HostDirs,
+    gpgconf: Option<&str>,
+    devices: u32,
+    playback_only: bool,
+) {
     super::x11::add_x11_args(bw, sockets & SOCKET_X11 != 0, shares, h.home);
     if sockets & SOCKET_SSH_AUTH != 0 {
         add_ssh_args(bw);
     }
     if sockets & SOCKET_PULSEAUDIO != 0 {
         crate::debug("Allowing pulseaudio access");
-        add_pulseaudio_args(bw, shares, h);
+        if playback_only {
+            add_playback_only_pulseaudio_args(bw, h);
+        } else {
+            add_pulseaudio_args(bw, shares, h);
+        }
+    }
+    if playback_only {
+        mask_sound_devices(bw, devices);
     }
     if sockets & SOCKET_PCSC != 0 {
         add_pcsc_args(bw);
@@ -341,7 +399,7 @@ mod tests {
         let gpgconf = format!("{}/gpgconf", d);
         let run = |sockets: u32, shares: u32| -> (Vec<String>, BTreeMap<String, String>) {
             let mut bw = Bwrap::new(true);
-            add_socket_args_environment(&mut bw, shares, sockets, &h, Some(&gpgconf));
+            add_socket_args_environment(&mut bw, shares, sockets, &h, Some(&gpgconf), 0, false);
             (bw.render_dry(), bw.env.clone())
         };
         let x11_tmpfs = || vec!["--tmpfs".to_string(), "/tmp/.X11-unix".into()];
@@ -462,5 +520,68 @@ mod tests {
         assert_eq!(parse_pulse_server("{abc}unix:/x tcp:host"), (Some("/x".into()), false));
         assert_eq!(parse_pulse_server("tcp:host:4713"), (None, true));
         assert_eq!(parse_pulse_server("bogus"), (None, false));
+    }
+
+    /// [+] `options.audio = "playback-only"` (docs/configuration.md, "Audio:
+    /// playback only"): the playback-only server's socket in place of the
+    /// session's, whatever PULSE_SERVER names, no `/dev/snd` bind, and
+    /// `/dev/snd` masked under `devices=all`; without the socket, no server
+    /// at all. Without the option, unchanged (the test above).
+    #[test]
+    fn playback_only_binds_its_own_socket_and_no_sound_devices() {
+        let d = std::env::temp_dir().join(format!("flatnix-playback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("rt/flatnix-pulse-playback")).unwrap();
+        let d = d.canonicalize().unwrap().to_str().unwrap().to_string();
+        let rt = format!("{}/rt", d);
+        let home = format!("{}/home", d);
+        let h = HostDirs {
+            home: &home,
+            config_home: &home,
+            runtime_dir: &rt,
+            uid: 1000,
+        };
+        let sock = format!("{}/{}", rt, PLAYBACK_ONLY_SOCKET);
+        let run = |devices: u32, dry: bool| -> (Vec<String>, BTreeMap<String, String>) {
+            let mut bw = Bwrap::new(dry);
+            add_playback_only_pulseaudio_args(&mut bw, &h);
+            mask_sound_devices(&mut bw, devices);
+            (bw.render_dry(), bw.env.clone())
+        };
+        let mask = if util::is_dir("/dev/snd") {
+            vec!["--tmpfs".to_string(), "/dev/snd".into()]
+        } else {
+            vec![]
+        };
+        // no socket yet: nothing bound, PULSE_SERVER unset (not dry: the
+        // launcher checks the socket)
+        let (args, env) = run(0, false);
+        assert!(args.is_empty(), "{:?}", args);
+        assert!(!env.contains_key("PULSE_SERVER") && !env.contains_key("PULSE_CLIENTCONFIG"));
+        std::fs::write(&sock, "").unwrap();
+        for devices in [0, DEVICE_DRI, DEVICE_ALL] {
+            let (args, env) = run(devices, false);
+            let mut want: Vec<String> = [
+                "--ro-bind-data",
+                "{fd:pulse-config}",
+                "/run/flatpak/pulse/config",
+                "--ro-bind",
+                &sock,
+                "/run/flatpak/pulse/native",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+            if devices & DEVICE_ALL != 0 {
+                want.extend(mask.clone());
+            }
+            assert_eq!(args, want, "devices {:#x}", devices);
+            assert!(!args.iter().any(|a| a == "--dev-bind"), "{:?}", args);
+            assert_eq!(
+                env.get("PULSE_SERVER").map(String::as_str),
+                Some("unix:/run/flatpak/pulse/native")
+            );
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -82,6 +82,7 @@ let
       ephemeral
       limits
       network
+      audio
       notifyBlocked
       ;
     extraBinds = map (b: {

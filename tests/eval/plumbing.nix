@@ -205,6 +205,7 @@ let
     ephemeral = false;
     limits = { };
     network = null;
+    audio = null;
     notifyBlocked = null;
   };
   badAppDefaults = lib.filterAttrs (n: v: appOpts.${n}.default != v) appDefaults;
@@ -367,6 +368,21 @@ let
   # apps.<name>.network (docs/configuration.md, "Network control"): neither
   # the entry nor pasta in a default spec; both once an entry sets it
   networkSpec = specFull (sysWith [ { apps.swayimg.network = "no-lan"; } ]);
+  # apps.<name>.audio (docs/configuration.md, "Audio: playback only"):
+  # neither the entry nor the playback-only server by default; both once an
+  # entry sets "playback-only"
+  audioSys = sysWith [ { apps.swayimg.audio = "playback-only"; } ];
+  audioSpec = specFull audioSys;
+  playbackServer =
+    sys:
+    let
+      c = sys.config;
+    in
+    {
+      service = c.systemd.user.services ? flatnix-pulse-playback;
+      socket = c.systemd.user.sockets ? flatnix-pulse-playback;
+      wireplumber = c.services.pipewire.wireplumber.extraConfig ? "90-flatnix-playback-only";
+    };
   # permissionOrigins (docs/configuration.md, "Where a permission comes
   # from"): absent from the spec by default (no wrapper is rebuilt)
   originsSpec = specFull (sysWith [ { permissionOrigins = true; } ]);
@@ -436,6 +452,27 @@ in
       networkSpec.overrides.swayimg.network or null == "no-lan"
       && lib.hasSuffix "/bin/pasta" (networkSpec.pasta or "")
     ) "eval-option-plumbing: network does not reach the spec: ${json networkSpec.overrides.swayimg}";
+    assert lib.assertMsg (
+      !(defaultEntry ? audio || otherEntry ? audio)
+      &&
+        playbackServer enabled == {
+          service = false;
+          socket = false;
+          wireplumber = false;
+        }
+    ) "eval-option-plumbing: audio or the playback-only server in a default configuration";
+    assert lib.assertMsg
+      (
+        audioSpec.overrides.swayimg.audio or null == "playback-only"
+        && audioSpec.profileDefaults.options == (specFull enabled).profileDefaults.options
+        &&
+          playbackServer audioSys == {
+            service = true;
+            socket = true;
+            wireplumber = true;
+          }
+      )
+      "eval-option-plumbing: audio does not reach the spec or the server: ${json audioSpec.overrides.swayimg}";
     assert lib.assertMsg (
       !((specFull enabled) ? permissionOrigins) && originsSpec.permissionOrigins or null == true
     ) "eval-option-plumbing: permissionOrigins is in the default spec or does not reach it";

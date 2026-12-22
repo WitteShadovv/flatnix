@@ -1235,6 +1235,37 @@ let
             docs/security-tradeoffs.md 6.5.
           '';
         };
+        audio = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "full"
+              "playback-only"
+            ]
+          );
+          default = null;
+          example = "playback-only";
+          description = ''
+            Sound access of an app whose profile has the PulseAudio socket
+            (`sockets=pulseaudio`). `null` or `"full"`: the session's
+            PulseAudio socket and the sound cards' nodes (`/dev/snd`), as
+            in Flatpak (docs/security-tradeoffs.md 6.7). `"playback-only"`:
+            the app gets the socket of a separate PipeWire PulseAudio
+            server that flatnix's NixOS module runs per user
+            (`security.flatnix.audio.playbackOnlyServer`). On it the app
+            plays sound, but cannot record from any source (microphones
+            and monitors), change the volume of devices, load modules, or
+            change, move or end what is not its own; it sees no
+            microphones. It never gets `/dev/snd`, also not with
+            `devices=all`, and a build error names any grant that reaches
+            the session's sound server another way (`host`, `host-root`,
+            the runtime directory, `xdg-run/pulse`). Grants of PipeWire's
+            own socket (`xdg-run/pipewire-*`) from the app's profile are
+            withheld. Needs PipeWire with WirePlumber; without the
+            server's socket the app has no sound. Off by default. See
+            docs/configuration.md, "Audio: playback only", and
+            docs/security-tradeoffs.md 6.7.
+          '';
+        };
       };
     }
   );

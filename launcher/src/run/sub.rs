@@ -553,7 +553,15 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
         runtime_dir: &h.real_rt,
         uid: h.uid,
     };
-    sockets::add_socket_args_environment(&mut bw, shares, sockets & SUB_SOCKET_MASK, &hd, None);
+    sockets::add_socket_args_environment(
+        &mut bw,
+        shares,
+        sockets & SUB_SOCKET_MASK,
+        &hd,
+        None,
+        devices,
+        profile.options.audio.as_deref() == Some(crate::profile::AUDIO_PLAYBACK_ONLY),
+    );
     // [+] as in a normal launch (architecture.md 6.6 step 6): the host's
     // value may describe displays this sub-sandbox does not get; a value the
     // caller passes explicitly wins, as the app's own does in a launch

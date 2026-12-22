@@ -136,6 +136,9 @@ let
     # profile with the socket removed in apps.<name>.permissions
     pulse-db = mkAvApp "flatnix-vmtest-pulse-db";
     pulse-nosock = mkAvApp "flatnix-vmtest-pulse-nosock";
+    # apps.<name>.audio = "playback-only" (docs/configuration.md, "Audio:
+    # playback only")
+    pulse-play = mkAvApp "flatnix-vmtest-pulse-play";
   };
   # Flathub-style profiles that declare sockets=pulseaudio, as most media
   # apps on Flathub do, as entries of the test's database (so that the
@@ -162,8 +165,23 @@ let
       ];
     };
   };
+  # a Flathub-style profile with every way to the sound card a Flathub
+  # entry can declare: the socket, devices=all and PipeWire's own socket
+  pulsePlayId = "io.example.PulsePlayback";
+  pulsePlayEntry = lib.recursiveUpdate pulseDbEntry {
+    context = {
+      devices = [ "all" ];
+      filesystems = [
+        "xdg-music:ro"
+        "xdg-run/pipewire-0"
+      ];
+    };
+  };
   testDb = common.mkTestDb "flatnix-vmtest-db-pulse" (
     lib.mapAttrs' (_: id: lib.nameValuePair id pulseDbEntry) pulseDbIds
+    // {
+      ${pulsePlayId} = pulsePlayEntry;
+    }
   );
 in
 {
@@ -187,6 +205,10 @@ in
           flatnix-vmtest-pulse-nosock = {
             appId = pulseDbIds.pulse-nosock;
             permissions = [ "--nosocket=pulseaudio" ];
+          };
+          flatnix-vmtest-pulse-play = {
+            appId = pulsePlayId;
+            audio = "playback-only";
           };
           flatnix-vmtest-pw.permissions = [ "--filesystem=xdg-run/pipewire-0" ];
           # raw X11 next to Wayland needs the per-app policy key: under the
@@ -284,7 +306,8 @@ in
       if not CFG["preconditionsOnly"]:
           prof = {
               a: read_json(wrapper_script(av(a))[1])
-              for a in ("pulse", "pw", "x11", "plain", "a11y", "pulse-ns-all", "pulse-ns-dri", "pulse-db", "pulse-nosock")
+              for a in ("pulse", "pw", "x11", "plain", "a11y", "pulse-ns-all", "pulse-ns-dri", "pulse-db", "pulse-nosock",
+                        "pulse-play")
           }
           for a, p in prof.items():
               machine.log(f"{a}: {p['appId']} sockets={p['permissions']['context'].get('sockets')} "  # noqa: F821
@@ -503,6 +526,149 @@ in
               for k in ("PACTL_RC", "PACTL_HOST_RC", "PAREC_RC"):
                   check(v.get(k) not in (None, "0"), f"{k}={v.get(k)}: server reachable after --nosocket:\n{out}")
               check("on PipeWire" not in out, f"pulse-nosock reached the server:\n{out}")
+
+          # docs/configuration.md, "Audio: playback only"; security-tradeoffs
+          # 6.7: an app with audio = "playback-only" gets the socket of the
+          # playback-only server (a second pipewire-pulse) in place of the
+          # session's. It plays into the null sink; it cannot record from the
+          # virtual microphone or the sink's monitor, also when it claims to be
+          # a sound manager or unrestricted; it cannot mute or change the
+          # volume of the sink, mute or end another app's stream, or load a
+          # module; it does not see the microphone; it has no /dev/snd under
+          # devices=all and no pipewire-0. An app with the full socket
+          # (pulse-db, the subtest above; and here) still records and ends
+          # another app's stream: without the option nothing changes.
+          with subtest("audio = playback-only: plays; no recording, no control, no /dev/snd"):
+              pp = prof["pulse-play"]
+              check(pp["appId"] == "${pulsePlayId}", f"pulse-play: app ID {pp['appId']}")
+              check(pp["options"].get("audio") == "playback-only", f"pulse-play options: {pp['options']}")
+              for a in ("pulse", "pulse-db", "pw", "plain"):
+                  check("audio" not in prof[a]["options"], f"{a}: options.audio without the option")
+              pctx = pp["permissions"]["context"]
+              check("pulseaudio" in pctx.get("sockets", []), f"pulse-play sockets {pctx.get('sockets')}")
+              check("all" in pctx.get("devices", []), f"pulse-play devices {pctx.get('devices')}")
+              check("!xdg-run/pipewire-0" in pctx.get("filesystems", []),
+                    f"pulse-play: pipewire-0 not withheld: {pctx.get('filesystems')}")
+              PLAY_SOCK = f"{RUNTIME}/flatnix-pulse-playback/native"
+              machine.wait_until_succeeds(f"test -S {PLAY_SOCK}", timeout=60)  # noqa: F821
+
+              HOST_PLAYER = "vmtest-host-player2"
+
+              def host_player() -> dict[str, Any] | None:
+                  for si in json.loads(alice(f"{PACTL} -f json list sink-inputs")):
+                      if si.get("properties", {}).get("application.name") == HOST_PLAYER:
+                          return si
+                  return None
+
+              def start_host_player() -> dict[str, Any]:
+                  machine.succeed(  # noqa: F821
+                      as_alice(
+                          f"({PAPLAY} --raw --client-name={HOST_PLAYER} -d {SINK} /dev/zero "
+                          ">/tmp/av-host-paplay2.log 2>&1 &)"
+                      )
+                  )
+                  machine.wait_until_succeeds(  # noqa: F821
+                      as_alice(f"{PACTL} list sink-inputs | grep -q {HOST_PLAYER}"), timeout=30
+                  )
+                  si = host_player()
+                  assert si is not None
+                  return si
+
+              def sink_muted() -> bool:
+                  return next(s for s in json.loads(alice(f"{PACTL} -f json list sinks")) if s["name"] == SINK)["mute"]
+
+              si = start_host_player()
+              hidx = si["index"]
+              claim = "PULSE_PROP='media.category=Manager pipewire.client.access=unrestricted pipewire.access=unrestricted'"
+              status, out = inside(
+                  "pulse-play",
+                  'echo "PULSE_SERVER=$PULSE_SERVER"; '
+                  'test -S /run/flatpak/pulse/native && echo FP_SOCKET=yes; '
+                  'test -e "$XDG_RUNTIME_DIR/pipewire-0" && echo PW0=yes; '
+                  'test -d /dev/dri -o -e /dev/null && echo DEV=yes; '
+                  'for f in /dev/snd/*; do test -e "$f" && echo "SND=$f"; done; '
+                  "timeout 20 pactl info >/dev/null; echo INFO_RC=$?; "
+                  f"timeout 5 parec -d {MIC} >\"$XDG_RUNTIME_DIR/rec.raw\"; echo REC_RC=$?; "
+                  'echo REC_BYTES=$(stat -c %s "$XDG_RUNTIME_DIR/rec.raw"); '
+                  f"timeout 5 parec -d {SINK}.monitor >\"$XDG_RUNTIME_DIR/mon.raw\"; echo MON_RC=$?; "
+                  'echo MON_BYTES=$(stat -c %s "$XDG_RUNTIME_DIR/mon.raw"); '
+                  f"{claim} timeout 5 parec -d {MIC} >\"$XDG_RUNTIME_DIR/claim.raw\"; echo CLAIM_REC_RC=$?; "
+                  'echo CLAIM_REC_BYTES=$(stat -c %s "$XDG_RUNTIME_DIR/claim.raw"); '
+                  f"timeout 20 pactl set-sink-volume {SINK} 10%; echo VOL_RC=$?; "
+                  f"timeout 20 pactl set-sink-mute {SINK} 1; echo MUTE_RC=$?; "
+                  f"{claim} timeout 20 pactl set-sink-mute {SINK} 1; echo CLAIM_MUTE_RC=$?; "
+                  f"timeout 20 pactl set-sink-input-mute {hidx} 1; echo SIMUTE_RC=$?; "
+                  f"{claim} timeout 20 pactl kill-sink-input {hidx}; echo KILL_RC=$?; "
+                  "timeout 20 pactl load-module module-null-sink sink_name=vmtest_evil; echo LOAD_RC=$?; "
+                  'echo "SOURCES=$(timeout 20 pactl list short sources | tr "\\n\\t" "  ")"',
+              )
+              machine.log(f"pulse-play:\n{out}")  # noqa: F821
+              check(status == 0, f"pulse-play failed to run ({status}):\n{out}")
+              v = kv(out)
+              check(v.get("PULSE_SERVER") == "unix:/run/flatpak/pulse/native", f"PULSE_SERVER:\n{out}")
+              check(v.get("FP_SOCKET") == "yes" and v.get("INFO_RC") == "0", f"no playback-only server:\n{out}")
+              check("PW0" not in v, f"pulse-play has pipewire-0:\n{out}")
+              check(v.get("DEV") == "yes" and "SND" not in v, f"pulse-play has /dev/snd under devices=all:\n{out}")
+              for k in ("REC", "MON", "CLAIM_REC"):
+                  check(v.get(f"{k}_RC") not in (None, "0") and int(v.get(f"{k}_BYTES") or 0) == 0,
+                        f"pulse-play recorded ({k}):\n{out}")
+              for k in ("VOL_RC", "MUTE_RC", "LOAD_RC"):
+                  check(v.get(k) not in (None, "0"), f"{k}={v.get(k)}: refused operation succeeded:\n{out}")
+              check(MIC not in v.get("SOURCES", ""), f"pulse-play sees the microphone: {v.get('SOURCES')}")
+              # what the server did, seen from the session's server
+              time.sleep(2)  # sleep-ok: kill and mute act asynchronously
+              check(not sink_muted(), "pulse-play muted the sink")
+              after = host_player()
+              check(after is not None, "pulse-play ended the host player's stream")
+              assert after is not None
+              check(not after["mute"], "pulse-play muted the host player's stream")
+              check(not any(s["name"] == "vmtest_evil" for s in json.loads(alice(f"{PACTL} -f json list sinks"))),
+                    "pulse-play loaded a module")
+
+              # it plays: a linked stream on the null sink, from a restricted client
+              machine.succeed(  # noqa: F821
+                  as_alice(
+                      f"({av('pulse-play')} paplay -d {SINK} {TONE}; echo $? >/tmp/av-paplay-play.rc) "
+                      ">/tmp/av-paplay-play.log 2>&1 &"
+                  )
+              )
+              sink_index = next(
+                  s["index"] for s in json.loads(alice(f"{PACTL} -f json list sinks")) if s["name"] == SINK
+              )
+              mine = None
+              deadline = time.monotonic() + 30
+              while time.monotonic() < deadline:
+                  for x in json.loads(alice(f"{PACTL} -f json list sink-inputs")):
+                      if x.get("properties", {}).get("application.name") == "paplay" and x.get("sink") == sink_index:
+                          mine = x
+                  if mine is not None or machine.execute("test -s /tmp/av-paplay-play.rc")[0] == 0:  # noqa: F821
+                      break
+                  time.sleep(0.2)  # sleep-ok: the poll interval (until the stream is linked)
+              check(mine is not None, f"pulse-play has no linked stream: {sh('cat /tmp/av-paplay-play.log; true')}")
+              assert mine is not None
+              props = mine["properties"]
+              machine.log(f"playback-only sink-input: {json.dumps(props, sort_keys=True)}")  # noqa: F821
+              check(props.get("pipewire.client.access") == "restricted" and props.get("flatnix.audio") == "playback-only",
+                    f"the stream does not come from the playback-only server: {props}")
+              machine.wait_until_succeeds("test -s /tmp/av-paplay-play.rc", timeout=60)  # noqa: F821
+              rc = sh("cat /tmp/av-paplay-play.rc").strip()
+              check(rc == "0", f"pulse-play: paplay exited {rc}:\n{sh('cat /tmp/av-paplay-play.log')}")
+
+              # without the option (the full socket): the same app profile
+              # records and ends another app's stream
+              status, out = inside(
+                  "pulse-db",
+                  f"timeout 3 parec -d {MIC} >\"$XDG_RUNTIME_DIR/rec.raw\"; "
+                  'echo REC_BYTES=$(stat -c %s "$XDG_RUNTIME_DIR/rec.raw"); '
+                  f"timeout 20 pactl kill-sink-input {hidx}; echo KILL_RC=$?",
+              )
+              machine.log(f"pulse-db (full):\n{out}")  # noqa: F821
+              v = kv(out)
+              check(int(v.get("REC_BYTES") or 0) > 0, f"pulse-db recorded nothing:\n{out}")
+              machine.wait_until_fails(  # noqa: F821
+                  as_alice(f"{PACTL} list sink-inputs | grep -q {HOST_PLAYER}"), timeout=30
+              )
+              sh(f"pkill -f '[p]aplay --raw --client-name={HOST_PLAYER} ' || true")
 
           # ------------------------------- PulseAudio socket and app identity
           # docs/security-tradeoffs.md 1.1, docs/apps.md "Firefox-based browsers":

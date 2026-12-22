@@ -6229,6 +6229,150 @@ class MultiarchGrants(unittest.TestCase):
         self.assertEqual(out.count("multiarch seccomp filter is on"), 1)
 
 
+class AudioPlaybackOnlyLayer(unittest.TestCase):
+    """build_permissions: with apps.<name>.audio = "playback-only", the
+    nix-audio:playback-only layer withholds the session's sound server
+    sockets that lower layers grant, and a grant that still reaches the
+    server after every layer is a build error (docs/configuration.md,
+    "Audio: playback only"; docs/security-tradeoffs.md 6.7)."""
+
+    FLATHUB = {
+        "arches": ["x86_64", "aarch64"],
+        "context": {
+            "devices": ["all"],
+            "filesystems": ["xdg-download", "xdg-run/pipewire-0:ro", "xdg-run/pulse/native"],
+            "sockets": ["pulseaudio", "wayland"],
+        },
+    }
+
+    def build(self, audio, overrides=None, entry=None):
+        from types import SimpleNamespace
+
+        overrides = dict(overrides or {})
+        if audio is not None:
+            overrides["fake"] = dict(overrides.get("fake") or {}, audio=audio)
+        p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
+        if entry is not None:
+            g.res = {"matched": True, "method": "flathub"}
+            p.db = SimpleNamespace(entry=lambda _id: entry, arch="x86_64")
+        _source, layers, perms, _env, ctx = p.build_permissions(g)
+        return g, layers, perms["context"], ctx
+
+    def test_flathub_grants_withheld(self):
+        from flatnix_mkprofile.wrap import AUDIO_PLAYBACK_LAYER
+
+        g, layers, pctx, ctx = self.build("playback-only", entry=self.FLATHUB)
+        for fs in ("xdg-run/pipewire-0", "xdg-run/pulse/native"):
+            self.assertEqual(ctx.filesystems[fs], C.MODE_NONE)
+            self.assertIn("!" + fs, pctx["filesystems"])
+        self.assertEqual(layers, ["flathub:org.example.Fake", AUDIO_PLAYBACK_LAYER])
+        # the socket and devices=all stay in the profile: the launcher binds
+        # the playback-only server's socket and masks /dev/snd
+        self.assertIn("pulseaudio", pctx["sockets"])
+        self.assertIn("all", pctx["devices"])
+        reasons = {d["value"]: d["reason"] for d in g.dropped if d["kind"] == "filesystem"}
+        self.assertIn("playback-only", reasons["xdg-run/pipewire-0"])
+
+    def test_full_unchanged(self):
+        _g0, layers0, pctx0, _ = self.build("full", entry=self.FLATHUB)
+        self.assertEqual(layers0, ["flathub:org.example.Fake"])
+        self.assertIn("xdg-run/pipewire-0:ro", pctx0["filesystems"])
+
+    def test_no_grant_no_layer(self):
+        entry = {"arches": ["x86_64"], "context": {"sockets": ["pulseaudio"]}}
+        _g0, layers0, pctx0, _ = self.build("full", entry=entry)
+        _g, layers, pctx, _ = self.build("playback-only", entry=entry)
+        self.assertEqual(layers, layers0)
+        self.assertEqual(pctx, pctx0)
+
+    def test_grants_that_reach_the_server_are_refused(self):
+        from flatnix_mkprofile.wrap import BuildError
+
+        # (xdg-run, /run/user/<uid> and /run themselves are refused for
+        # every app: they hold flatnix's instance state)
+        for fs in (
+            "host",
+            "host-root:ro",
+            "/run/pulse/native",
+            "/var/run/pulse",
+        ):
+            with self.subTest(fs=fs):
+                entry = {"arches": ["x86_64"], "context": {"filesystems": [fs]}}
+                with self.assertRaises(BuildError) as cm:
+                    self.build("playback-only", entry=entry)
+                self.assertIn("playback-only", str(cm.exception))
+                # unchanged without the option
+                self.build("full", entry=entry)
+        # a grant the user adds back after the withholding layer
+        with self.assertRaises(BuildError):
+            self.build(
+                "playback-only",
+                entry=self.FLATHUB,
+                overrides={"fake": {"permissions": ["--filesystem=xdg-run/pipewire-0"]}},
+            )
+        # removed by the user: builds
+        self.build(
+            "playback-only",
+            entry={"arches": ["x86_64"], "context": {"filesystems": ["host"]}},
+            overrides={"fake": {"permissions": ["--nofilesystem=host"]}},
+        )
+
+    def test_sound_server_fs(self):
+        from flatnix_mkprofile.wrap import Plan
+
+        for fs in (
+            "host",
+            "host-root",
+            "xdg-run",
+            "xdg-run/pulse",
+            "xdg-run/pulse/native",
+            "xdg-run/pipewire-0",
+            "xdg-run/pipewire-0-manager",
+            "xdg-run/flatnix-pulse-playback",
+            "/run/user/1000/pulse",
+            "/var/run/user/1000/pipewire-0",
+            "/run",
+            "/run/user",
+            "/run/pulse",
+        ):
+            self.assertTrue(Plan.sound_server_fs(fs), fs)
+        for fs in (
+            "home",
+            "xdg-run/speech-dispatcher",
+            "xdg-run/pipewirex",
+            "xdg-run/gvfsd",
+            "/run/udev",
+            "/run/pulseaudio-other",
+            "xdg-download",
+        ):
+            self.assertFalse(Plan.sound_server_fs(fs), fs)
+
+    def test_audio_option(self):
+        from types import SimpleNamespace
+
+        from flatnix_mkprofile.wrap import AUDIO_MODES, BuildError, Plan
+
+        class P(Plan):
+            def __init__(self, entries):
+                self.entries = entries
+                self.spec = {"profileDefaults": {"options": {}}}
+
+            def override_entries(self, g):
+                return self.entries
+
+        g = SimpleNamespace(app_id="org.x.A")
+        self.assertEqual(AUDIO_MODES[0], "full")
+        self.assertEqual(P([]).audio(g), "full")
+        self.assertEqual(P([("a", {"audio": None})]).audio(g), "full")
+        self.assertEqual(P([("org.x.A", {"audio": "playback-only"})]).audio(g), "playback-only")
+        self.assertEqual(
+            P([("org.x.A", {"audio": "playback-only"}), ("a", {"audio": "full"})]).audio(g), "full"
+        )
+        for bad in ("none", "record", "", True):
+            with self.assertRaises(BuildError, msg=repr(bad)):
+                P([("a", {"audio": bad})]).audio(g)
+
+
 class UsernsPipewireLayer(unittest.TestCase):
     """build_permissions: with apps.<name>.allowUserNamespaces, the
     nix-userns:pipewire layer withholds the PipeWire sockets that the
