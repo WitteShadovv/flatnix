@@ -63,6 +63,8 @@ let
       protectHostExecuted ? import ./cli-host-executed.nix,
       homePerProject ? false,
       network ? false,
+      # null, "host", "no-loopback" or "no-lan" (docs/cli-sandbox.md 5.7)
+      networkMode ? null,
       portals ? false,
       binds ? [ ],
       env ? { },
@@ -90,6 +92,7 @@ let
           name
           programs
           network
+          networkMode
           portals
           allowSshAgent
           allowUserNamespaces
@@ -143,7 +146,17 @@ let
         profileDefaults = {
           hostClosures = defaultHostClosures // hostClosures;
           seccomp.filtersDir = "${seccomp-filters}";
-          tools = defaultTools // tools // { waylandSecurityContext = "builtin"; };
+          tools =
+            defaultTools
+            // tools
+            // {
+              waylandSecurityContext = "builtin";
+            }
+            # pasta (passt) only for a private network mode, so that the
+            # default leaves every wrapper's spec as it was
+            // lib.optionalAttrs (network && networkMode != null && networkMode != "host") {
+              pasta = "${pkgs.passt}/bin/pasta";
+            };
           flatpakInfo = {
             runtime = "runtime/org.flatnix.Platform/${flatpakArch}/${lib.trivial.release}";
             branch = "stable";

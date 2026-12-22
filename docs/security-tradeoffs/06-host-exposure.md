@@ -177,7 +177,9 @@ the fields of each entry.
 
 ## 6.5 Network control: a private namespace through pasta
 
-- **What.** With `apps.<name>.network = "no-loopback"` or `"no-lan"`, an
+- **What.** With `apps.<name>.network = "no-loopback"` or `"no-lan"` (for
+  a cli sandbox `cli.<name>.networkMode`, with `network = true`; same
+  code path), an
   app that has the network (`--share=network`) no longer shares the host's
   network namespace. bubblewrap gives it its own, and
   [pasta](https://passt.top/) (passt) connects that namespace to the
@@ -195,7 +197,14 @@ the fields of each entry.
   refuse private (`10/8`, `172.16/12`, `192.168/16`), shared-address
   (`100.64/10`), link-local (`169.254/16`, `fe80::/10`), unique-local
   (`fc00::/7`), site-local (`fec0::/10`) and multicast destinations with
-  `EACCES`, before any route is looked up. Off by default: every app keeps
+  `EACCES`, before any route is looked up. It also refuses every network
+  the host's interfaces are on when the app starts, taken from the
+  kernel's address list: a global IPv6 prefix (usually the `/64` the
+  router advertises, where home devices have public IPv6 addresses) and
+  an IPv4 subnet outside the private ranges (a LAN with public
+  addresses). Prefixes shorter than `/8` (IPv4) or `/32` (IPv6) are left
+  out: no local network is that large, and refusing one would cut the app
+  off much of the internet. Off by default: every app keeps
   the host's namespace, as under Flatpak.
 - **Why.** Under Flatpak an app has the host's network or none. With the
   host's network it can talk to every local service that trusts
@@ -240,10 +249,16 @@ the fields of each entry.
     and printing (CUPS). PipeWire or PulseAudio network modules on the
     host stream wherever they are configured to. Deny those names and
     sockets as well where they matter.
-  - `"no-lan"` is a list of address ranges. A LAN that uses public
-    addresses, IPv6 global addresses of the local network, or a NAT64
-    gateway that maps into the LAN is not covered. Name allowlists, VPN
-    and Tor routing are not part of this version.
+  - `"no-lan"` is the fixed private ranges plus the networks of the
+    host's interfaces at launch. A network the host joins later (a VPN
+    that connects after the app started, a new IPv6 prefix after the
+    router renumbers, another Wi-Fi) is not covered until the app is
+    restarted, as with the host addresses above. A LAN the host is not
+    itself on (a second home subnet behind a router, a public-address
+    network reached through a VPN route rather than an interface
+    address), or a NAT64 gateway that maps into the LAN, is not covered
+    either. Name allowlists, VPN and Tor routing are not part of this
+    version.
   - pasta runs outside the sandbox as your user, one process per
     instance, in the app's systemd scope when `systemdScope` is on. It
     exits about a second after the sandbox; a pid reused within that
@@ -283,28 +298,40 @@ the fields of each entry.
 - **Who is affected.** Only apps with the option set and the network
   granted. An app without the network is unchanged (its namespace has
   only a loopback); the option takes effect if a runtime override later
-  grants the network. CLI sandboxes do not have the option.
+  grants the network. CLI sandboxes get it with `cli.<name>.networkMode`
+  (off by default, needs `network = true`); see
+  [cli-sandbox.md §5.7](../cli-sandbox.md#57-network).
 - **How to decide.** Use `"no-loopback"` for apps that need the internet
   but no local services: browsers you do not develop with, chat clients,
   media players that stream. Use `"no-lan"` for apps that should not see
   your local network at all: untrusted or proprietary clients, apps that
   scan the network. Keep the default for apps that cast, print through
   the network, discover devices, sync with a local server, or log in
-  through a loopback redirect.
+  through a loopback redirect. For a cli sandbox with the network, such
+  as a coding agent, the same choice applies: `"no-lan"` when it needs
+  only its vendor's API and package registries, so that a prompt
+  injection cannot reach your local databases, development servers or
+  home devices; keep the default if it must reach a local service or log
+  in through a callback on `127.0.0.1`.
 - **Recommended.** The default for most apps; `"no-lan"` for the apps you
-  trust least that need only the internet.
+  trust least that need only the internet, and for networked coding
+  agents.
 - **Evidence.** [Network control](../configuration.md#network-control).
   Code: `launcher/src/run/netns.rs` (a unit test checks pasta's arguments
   as an invariant; another adds the rules in a real namespace and checks
-  that private destinations, a host address and a resolver address on a
-  port other than 53 get `EACCES`; others check that a failed set-up or
+  that private destinations, a host address, a device on the host's own
+  network and a resolver address on a port other than 53 get `EACCES`;
+  `no_lan_refuses_the_hosts_own_networks` derives the host's networks
+  from a fake address list; others check that a failed set-up or
   a launcher that dies during it never lets the sandbox run, and that
   IPv6 without rules is never connected). Check: `vm-network` (two VMs:
   the host's loopback listener and abstract socket are refused, a
   wildcard listener of the host is not reached through the host's
   addresses, the LAN works under `"no-loopback"` and gives `EACCES` under
-  `"no-lan"`, as do IPv6 unique-local and site-local addresses, an
-  internet-like address and DNS through a loopback resolver work, the
+  `"no-lan"`, as do IPv6 unique-local and site-local addresses and a
+  neighbour on the host's own public IPv4 subnet and IPv6 /64, an
+  internet-like address behind a router and DNS through a loopback
+  resolver work, the
   app cannot delete or add routing rules, no port of the app is reachable
   from the host, no pasta outlives its sandbox).
 

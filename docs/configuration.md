@@ -835,7 +835,7 @@ security.flatnix.apps = {
 |---|---|---|
 | `null`, `"host"` (default) | everything the host reaches, as under Flatpak | |
 | `"no-loopback"` | the internet, the LAN, DNS through the host's resolver | services on the host's loopback, the host's abstract Unix sockets, the host's own addresses |
-| `"no-lan"` | the internet, DNS through the host's resolver | the above, and `10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `169.254/16`, `fc00::/7`, `fe80::/10`, `fec0::/10`, multicast |
+| `"no-lan"` | the internet, DNS through the host's resolver | the above, and `10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `169.254/16`, `fc00::/7`, `fe80::/10`, `fec0::/10`, multicast, and every network the host's interfaces are on at launch (the global IPv6 `/64` of your home network, a public IPv4 subnet) |
 
 How it works:
 
@@ -860,8 +860,13 @@ How it works:
   dnsmasq). The host's `search`, `domain` and `options` lines are kept,
   so short names resolve as on the host.
 - `no-lan` refuses the ranges above with `EACCES` (`Permission denied`)
-  through routing rules in the namespace, except port 53 on the two
-  resolver addresses. The app has no capability there and cannot remove
+  through routing rules in the namespace. The host's own networks come
+  from the kernel's address list at launch: with IPv6, devices at home
+  usually have public addresses in the router's `/64`, which no fixed
+  range names. Prefixes shorter than `/8` (IPv4) or `/32` (IPv6) are left
+  out. A network the host joins after the launch (a VPN that connects
+  later) is not covered until the app restarts. Port 53 on the two
+  resolver addresses stays open. The app has no capability there and cannot remove
   them. The rules need policy routing in the kernel, which common
   distribution kernels have; with IPv6 but no IPv6 policy routing, the
   app gets IPv4 only.
@@ -877,7 +882,8 @@ The option applies only when the app has the network. An app without it
 already has a namespace of its own with only a loopback; if a runtime
 override later grants the network, the option applies then. Spawn
 sub-sandboxes of the app get no network, and a relaunch through Spawn
-gets its own private namespace. CLI sandboxes do not have this option.
+gets its own private namespace. CLI sandboxes have the same modes as
+`cli.<name>.networkMode` ([cli-sandbox.md §5.7](cli-sandbox.md#57-network)).
 
 What stops working:
 

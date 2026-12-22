@@ -676,6 +676,33 @@ let
             Without it the sandbox has loopback only.
           '';
         };
+        networkMode = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "host"
+              "no-loopback"
+              "no-lan"
+            ]
+          );
+          default = null;
+          example = "no-lan";
+          description = ''
+            Network control with `network = true`, as `apps.<name>.network`
+            for apps. `null` or `"host"`: the host's network namespace.
+            `"no-loopback"`: a private network namespace connected to the
+            outside through `pasta` (passt): the internet and the LAN, but
+            not the host's loopback (`127.0.0.1`, `::1`, so no local
+            databases, dev servers or admin interfaces) nor its abstract
+            Unix sockets, and no port of the tool is reachable from outside.
+            `"no-lan"`: as `"no-loopback"`, and no private, link-local,
+            shared-address or multicast destination, nor any network the
+            host's interfaces are on at launch (a public IPv4 subnet, a
+            global IPv6 /64). DNS goes to the host's resolver. Off by
+            default. Login callbacks to `127.0.0.1` and LAN services break;
+            an error without `network = true`. See docs/cli-sandbox.md 5.7
+            and docs/security-tradeoffs.md 6.5.
+          '';
+        };
         portals = mkOption {
           type = types.bool;
           default = false;
@@ -1240,7 +1267,9 @@ let
             of the app is reachable from outside. `"no-lan"`: as
             `"no-loopback"`, and no private, link-local, shared-address or
             multicast destination either (`10/8`, `172.16/12`, `192.168/16`,
-            `100.64/10`, `169.254/16`, `fc00::/7`, `fe80::/10`, multicast).
+            `100.64/10`, `169.254/16`, `fc00::/7`, `fe80::/10`, multicast),
+            nor any network the host's interfaces are on at launch (a global
+            IPv6 /64, a public IPv4 subnet).
             DNS goes to the host's resolver. Off by default. LAN discovery
             (mDNS, printers, casting) and login callbacks to `127.0.0.1`
             break; Spawn sub-sandboxes of the app get no network. See
