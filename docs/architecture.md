@@ -1011,7 +1011,7 @@ name).
      `.dynsym`; `ExecScanner.x11_client`).
 
    Then the profile's `options.x11` becomes `flatpak` and the report has a
-   `CHECK: X11 kept`. In every other case the grant is rewritten. The layer
+   `NOTE: X11 kept`. In every other case the grant is rewritten. The layer
    only takes grants away: it never adds `wayland` and sets no
    toolkit-specific variables or arguments (an x11-only app gets Wayland
    only from `apps.<name>.permissions`). It runs after the user layer, so an
@@ -1136,7 +1136,7 @@ reason.
   the opt-in module option `warnBroadGrants` repeats them in one
   evaluation warning for app IDs known at evaluation time. The report
   marks `host` and `host-root`, in any mode and from any layer (manifest
-  `hostGrants`), with `CHECK: not meaningfully sandboxed`: their bind of
+  `hostGrants`), with `NOTE: not meaningfully sandboxed`: their bind of
   `/` at `/run/host/root` carries the runtime directory with the raw
   session bus and the compositor, PipeWire and PulseAudio sockets, which
   a read-only bind does not keep the app from connecting to

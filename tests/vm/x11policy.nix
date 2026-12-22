@@ -12,12 +12,12 @@
 #     counts as Wayland, so its x11 becomes fallback-x11 too: on a Wayland
 #     session it gets Wayland and no X11, without Wayland X11 only;
 #   * xo (x11 only): keeps X11, xdpyinfo works, the report has the X11
-#     CHECK;
+#     NOTE (the same as under Flatpak);
 #   * wxx (wayland + x11, its package ships a program that imports
 #     XOpenDisplay and none with Wayland window code: X11-only evidence,
 #     docs/wayland-only.md 2.6): keeps X11 as declared (profile
 #     x11 = "flatpak"), xdpyinfo works on the Wayland session, the report
-#     has the "X11 kept" CHECK naming the program and the symbol;
+#     has the "X11 kept" NOTE naming the program and the symbol;
 #   * wxnc (wayland + x11, a script only: neither Wayland window code nor
 #     X11-only evidence): loses X11 like wx (fail-closed), the report says
 #     "X11 removed". The apps that declare Wayland except wxx and wxnc ship
@@ -29,7 +29,7 @@
 #   * fhs, fhs-wp (buildFHSEnv packages in FHS mode, wayland + x11, a
 #     script only), with the global fhs.x11 = "declared"
 #     (docs/security-tradeoffs.md 2.4): fhs keeps X11 as declared (profile
-#     x11 = "flatpak", the report's "X11 kept (fhs.x11 = declared)" CHECK),
+#     x11 = "flatpak", the report's "X11 kept (fhs.x11 = declared)" NOTE),
 #     fhs-wp loses it through apps.<n>.x11 = "wayland-preferred" (the
 #     per-app key wins); wxnc, the same shape outside FHS mode, still loses
 #     X11, so the option changes nothing for non-FHS apps;
@@ -439,17 +439,22 @@ in
                   n: next((ln for ln in report_entries(rep) if prof[n]["appId"] in ln and "method=" in ln), "")
                   for n in prof
               }
-              check("CHECK: X11 app: can read input of other X11 apps" in lines["xo"], f"xo: {lines['xo']}")
+              check("NOTE: X11 app: can read input of other X11 apps" in lines["xo"], f"xo: {lines['xo']}")
+              # the x11 the user granted: a CHECK although Wayland client code was found
               check("CHECK: x11 -> fallback-x11 (wayland-preferred)" in lines["wx"], f"wx: {lines['wx']}")
-              check("CHECK: x11 -> fallback-x11 (wayland-preferred)" in lines["condwl"], f"condwl: {lines['condwl']}")
+              check("x11 -> fallback-x11 (wayland-preferred)" in lines["condwl"], f"condwl: {lines['condwl']}")
               check("X11 app" not in lines["condwl"], f"condwl: {lines['condwl']}")
               check("NOTE: X11 denied" in lines["deny-condwl"], f"deny-condwl: {lines['deny-condwl']}")
               check("will not start" not in lines["deny-condwl"], f"deny-condwl: {lines['deny-condwl']}")
-              check("apps.<name>.permissions" in lines["wx"], f"wx (user-granted): {lines['wx']}")
+              # the concrete apps.<key>, never the placeholder
+              check(
+                  "the x11 granted in apps." in lines["wx"] and "apps.<name>" not in lines["wx"],
+                  f"wx (user-granted): {lines['wx']}",
+              )
               check("will not start" in lines["deny-xo"], f"deny-xo: {lines['deny-xo']}")
               check("X11" not in lines["flatpak"], f"flatpak: {lines['flatpak']}")
               check(
-                  "CHECK: X11 kept: libexec/x11client uses X11 (imports XOpenDisplay) and has no Wayland client code"
+                  "NOTE: X11 kept: libexec/x11client uses X11 (imports XOpenDisplay) and has no Wayland client code"
                   in lines["wxx"],
                   f"wxx: {lines['wxx']}",
               )
@@ -460,7 +465,7 @@ in
                   f"wxnc: {lines['wxnc']}",
               )
               check("X11 kept" not in lines["wxnc"], f"wxnc: {lines['wxnc']}")
-              check("CHECK: X11 kept (fhs.x11 = declared)" in lines["fhs"], f"fhs: {lines['fhs']}")
+              check("NOTE: X11 kept (fhs.x11 = declared)" in lines["fhs"], f"fhs: {lines['fhs']}")
               check("fallback-x11" not in lines["fhs"], f"fhs: {lines['fhs']}")
               check("X11 kept" not in lines["fhs-wp"], f"fhs-wp: {lines['fhs-wp']}")
               # found in its own package, not through the environment value

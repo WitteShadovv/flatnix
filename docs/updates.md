@@ -26,7 +26,7 @@ Which checks are applied to the downloaded data itself is described in
 
 **What.** The report (`flatnix report`, or the build attribute
 `system.build.flatnixReport`, Home Manager: `home.flatnixReport`) has a
-line like this at the top, below the `Spawn:` line:
+line like this at the top, below the Spawn line:
 
 ```
 Flathub database: generated 2026-12-14T23:18:11Z (4199 apps); 5 days older than 2026-12-19 (the date
