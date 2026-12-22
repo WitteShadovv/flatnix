@@ -276,7 +276,7 @@ def app_figures(
         "notNarrowed": [x.get("grant") for x in narrowing.get("kept") or []],
         "checks": checks,
         "notes": notes,
-        "notMeaningfullySandboxed": any("not meaningfully sandboxed" in c for c in checks),
+        "notMeaningfullySandboxed": any("not meaningfully sandboxed" in c for c in checks + notes),
     }
 
 

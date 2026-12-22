@@ -214,12 +214,15 @@ pub fn error(msg: &str) {
 /// journal is optional: without its socket only stderr gets the line.
 pub fn warn_journal(msg: &str) {
     warn(msg);
+    journal(&format!("{}: warning: {}", tag(), msg));
+}
+
+/// `line` to the systemd journal only (priority `warning`,
+/// `SYSLOG_IDENTIFIER` the program name: `journalctl -t flatnix-run`);
+/// nothing without the journal's socket.
+pub fn journal(line: &str) {
     let prog = PROGRAM.get().map_or("flatnix", String::as_str);
-    let payload = journal_payload(
-        prog,
-        APP_ID.get().map(String::as_str),
-        &format!("{}: warning: {}", tag(), msg),
-    );
+    let payload = journal_payload(prog, APP_ID.get().map(String::as_str), line);
     if let Ok(s) = std::os::unix::net::UnixDatagram::unbound() {
         let _ = s.send_to(&payload, "/run/systemd/journal/socket");
     }

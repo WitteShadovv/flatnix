@@ -1041,7 +1041,7 @@ name).
      `.dynsym`; `ExecScanner.x11_client`).
 
    Then the profile's `options.x11` becomes `flatpak` and the report has a
-   `CHECK: X11 kept`. In every other case the grant is rewritten. The layer
+   `NOTE: X11 kept`. In every other case the grant is rewritten. The layer
    only takes grants away: it never adds `wayland` and sets no
    toolkit-specific variables or arguments (an x11-only app gets Wayland
    only from `apps.<name>.permissions`). It runs after the user layer, so an

@@ -115,7 +115,7 @@ the fields of each entry.
   - `x11 = "flatpak"` gives it X11, with the input of the other X11
     clients. Together with the network, Landlock then scopes only signals,
     so every abstract Unix socket of the host stays reachable from the
-    sandbox (1.2); the report says `CHECK: X11 + network: abstract-socket
+    sandbox (1.2); the report says `NOTE: X11 + network: abstract-socket
     scoping off`.
   - `devel` and `multiarch` add kernel attack surface: `ptrace` and
     `perf_event_open` inside the sandbox, the 32-bit syscall ABI for

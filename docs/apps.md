@@ -648,7 +648,7 @@ security.flatnix.apps.steam = {
   flatpak-portal service". Evaluation warns about this beforehand: the
   warning about multi-arch FHS environments with Spawn access `none` names
   `steam` until `apps.steam.spawn` is set. The report marks Steam with
-  `CHECK: Spawn access all (apps.<name>.spawn)`, as every app with `all`:
+  `NOTE: Spawn access all (apps.<name>.spawn)`, as every app with `all`:
   a relaunch can use a `/usr` of the caller's choosing. That line is
   expected for Steam.
 
@@ -665,7 +665,7 @@ security.flatnix.apps.steam = {
   keeps the change to Steam.
 
 `apps.steam.spawn = "all"` needs Spawn to be available
-(`security.flatnix.spawn.available`, shown as `Spawn:` at the top of the
+(`security.flatnix.spawn.available`, shown in the Spawn line at the top of the
 report). It is by default, but not next to `services.flatpak.enable`; there,
 set `security.flatnix.spawn.interceptFlatpakPortal = true;` (standalone
 Home Manager with a host Flatpak also needs `spawn.realFlatpak`). After
@@ -807,7 +807,7 @@ inside its own sandbox.
   its X11 back. `fhs.x11 = "declared"` (off by default) does the same for
   every FHS app that declares X11; it never adds X11 to an app that did not
   declare it, and the report marks each such app with
-  `CHECK: X11 kept (fhs.x11 = declared)`
+  `NOTE: X11 kept (fhs.x11 = declared)`
   ([Security trade-offs 2.4](security-tradeoffs/02-display.md#24-x11-for-fhs-apps-fhsx11)).
 
 The other game launchers stay in the built-in excludes until each has its
@@ -865,12 +865,12 @@ Only an app the build can show to be an X11-only client keeps its X11
 ([`wayland-only.md` 2.6](wayland-only.md#26-x11-client-detection)). That
 covers X11-only programs such as xterm, st, feh and emacs' Lucid build. The
 report then says
-`CHECK: X11 kept: <program> uses X11 (imports <symbol>) and has no Wayland client code`.
+`NOTE: X11 kept: <program> uses X11 (imports <symbol>) and has no Wayland client code`.
 So does an app whose wrapper, desktop entry `Exec` line or own environment
 sets a toolkit's backend variable to X11 only (`SDL_VIDEODRIVER=x11`,
 `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`,
 `ELECTRON_OZONE_PLATFORM_HINT=x11`), such as nixpkgs' ppsspp. The report
-then says `CHECK: X11 kept: <wrapper> sets <NAME>=<value>, which selects
+then says `NOTE: X11 kept: <wrapper> sets <NAME>=<value>, which selects
 X11 whatever Wayland code the app has`.
 
 Every other app that needs X11 has no window on a Wayland session until you
@@ -967,7 +967,7 @@ an app that can also read the X authority file: one with
 `--filesystem=home` or `host` (`~/.Xauthority`, or wherever `$XAUTHORITY`
 points below the home directory), or with an X server that accepts clients
 without a cookie (`xhost +`, `-ac`). The report marks such apps
-`CHECK: X11 withheld, but network + home access`.
+`NOTE: X11 withheld, but network + home access`.
 
 The build cannot see whether an X server listens on TCP, but the launcher
 can. At start it warns when the app has the network, is not granted X11,

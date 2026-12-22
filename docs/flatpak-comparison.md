@@ -281,7 +281,7 @@ xterm, xeyes, st, feh, mupdf-x11, the default Lucid build of Emacs and
 Octave keep X11 this way. The report says:
 
 ```text
-CHECK: X11 kept: <program> uses X11 (imports <symbol>) and has no Wayland client code
+NOTE: X11 kept: <program> uses X11 (imports <symbol>) and has no Wayland client code
 ```
 
 An app also keeps its X11 when its own environment, its desktop entry's
@@ -290,7 +290,7 @@ only (`SDL_VIDEODRIVER=x11`, `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`,
 `ELECTRON_OZONE_PLATFORM_HINT=x11`), whatever Wayland code it carries:
 
 ```text
-CHECK: X11 kept: <wrapper> sets <NAME>=<value>, which selects X11 whatever Wayland code the app has
+NOTE: X11 kept: <wrapper> sets <NAME>=<value>, which selects X11 whatever Wayland code the app has
 ```
 
 Every unclear case loses X11, so the policy fails closed. That includes
@@ -305,7 +305,7 @@ CHECK: X11 removed (wayland-preferred): no Wayland window code found, but no X11
 The detection never adds X11. A package that declares X11 and carries an
 X11-only client or forces an X11 backend keeps it, as under Flatpak. To enforce the rule for such
 an app, set `apps.<name>.x11 = "wayland-preferred"` or `"deny"`. Apps
-without Wayland keep X11, and the report marks them `CHECK: X11 app`.
+without Wayland keep X11, and the report marks them `NOTE: X11 app`.
 
 The policy only takes grants away. It never adds `wayland` to an app that
 did not ask for it, and it sets no toolkit-specific variables or
@@ -351,7 +351,7 @@ There are two exceptions:
 - An app that is granted a local X11 display and the network gets only the
   signal scope, because libxcb does not fall back from a refused abstract
   X socket to the path one. The report says
-  `CHECK: X11 + network: abstract-socket scoping off (Landlock scopes signals only)`.
+  `NOTE: X11 + network: abstract-socket scoping off (Landlock scopes signals only; Flatpak scopes neither)`.
 - Two instances of one network app cannot reach each other's abstract
   sockets, because each launch is its own Landlock domain. Path sockets,
   which apps normally use for single-instance handling, work.

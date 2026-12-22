@@ -518,7 +518,10 @@ matrix can run with the rules
 ### Where a permission comes from
 
 `flatnix permissions <appId>` lists an app's permissions as finish-args,
-one per line, each with where it comes from:
+one per line, each with where it comes from. Like `flatnix info` and
+`flatnix cves`, it also takes the package or program name of an installed
+app (`flatnix permissions gnome-text-editor`), and suggests the closest
+app ID for a name it does not know:
 
 ```console
 $ flatnix permissions org.gnome.TextEditor
@@ -1130,7 +1133,7 @@ Grant Spawn per app. The report marks every app with
 `apps.<name>.spawn = "all"` with a `CHECK`, and every app that combines
 Spawn with `allowUserNamespaces` with another, because its requests that
 join the app's pid namespace are refused. `spawn.defaultAccess = "all"`
-gives an evaluation warning, and the report's `Spawn:` line names any
+gives an evaluation warning, and the report's Spawn line names any
 default access other than `none`
 ([security-tradeoffs.md §3.3](security-tradeoffs/03-portals-and-process-creation.md#33-spawn-access-none-by-default-all-for-relaunches-steam)).
 
@@ -1147,7 +1150,7 @@ activation prints the warning and succeeds.
 
 flatnix apps that start processes through Spawn then cannot (their Spawn
 calls fail). Other apps and real Flatpak apps are unaffected. The report
-says `Spawn: off (Flatpak enabled, see warning)` and marks the apps that ask
+says `Spawn (apps starting sandboxed helper processes): off (Flatpak enabled, see warning)` and marks the apps that ask
 for Spawn.
 
 You have two choices:
@@ -1409,7 +1412,7 @@ The report marks every writable grant into your home directory (`home`,
 `host`, `host-root`, `~/...`, `xdg-*` except `xdg-run`, and absolute
 paths under `/home`, `/root` or `/var/home`, or `/var` itself) that
 `apps.<name>.permissions` or `apps.<name>.extraBinds` add, with
-`CHECK: writable home grant added by security.flatnix.apps.<name>...`. It lists them under
+`NOTE: writable home grant added by security.flatnix.apps.<name>...`. It lists them under
 "Writable home grants added by this configuration" (`userHomeGrants` in
 `report.json`).
 
@@ -1428,7 +1431,7 @@ The report also marks every grant into the runtime directory
 (`xdg-run/<x>`, `/run/user/<uid>/<x>`, an `extraBinds` source in
 `$XDG_RUNTIME_DIR`) that `apps.<name>.permissions` or
 `apps.<name>.extraBinds` add, read-only ones included, with
-`CHECK: runtime-directory grant added by security.flatnix.apps.<name>...`. `host` and
+`NOTE: runtime-directory grant added by security.flatnix.apps.<name>...`. `host` and
 `host-root` count too, in any mode: they bind the host's `/`, your runtime
 directory included, at `/run/host/root`. Their row shows
 `CHECK: not meaningfully sandboxed` for them in place of this line and the
@@ -1442,7 +1445,7 @@ them. A service that starts programs on request is a way out of the
 sandbox. A compositor's IPC socket is one: Hyprland's (`xdg-run/hypr`),
 sway's (`xdg-run/sway-ipc.*`), niri's (`xdg-run/niri.*`) and i3's
 (`xdg-run/i3`) get
-`CHECK: compositor IPC socket: runs programs outside any sandbox` instead
+`NOTE: compositor IPC socket: runs programs outside any sandbox` instead
 of the generic line.
 
 ### What to do with a marked grant
