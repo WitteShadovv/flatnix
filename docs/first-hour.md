@@ -41,13 +41,22 @@ nix build .#nixosConfigurations.<host>.config.system.build.flatnixReport
 cat result/report.txt
 ```
 
-The top says how many packages are sandboxed and how many need a look.
-Below, `=== Need a look ===` lists the packages with `CHECK` or `NOTE`
-lines. A `CHECK` line names a decision and the option that makes it; a
-`NOTE` is only worth knowing. Many `CHECK` lines on a fresh system are
-Flathub's broad grants (such as home folder access) or grants flatnix
-withheld because they would escape the sandbox; they need no change unless
-the app misbehaves
+The report opens with three lines: how many packages are sandboxed and
+how many need a look, `Likely not to start:` with the apps whose report
+says they may not start or show no window (or `none`), and whether Spawn
+is on. Below, `=== Need a look ===` lists the packages with `CHECK` lines:
+something that may stop the app working, or is weaker than under Flatpak,
+each with the option that changes it. A `NOTE` is only worth knowing: the
+same as under Flatpak, or only possible. Packages with only `NOTE` lines
+are listed under `=== Sandboxed ===`.
+
+On a fresh NixOS system with no apps of your own, the report shows no
+`CHECK` and `Likely not to start: none`: the system's own GUI entry, the
+NixOS manual, gets only a `NOTE`, because it just hands the manual to your
+browser. Your apps' lines come on top. An app that keeps Flathub's `host`
+grant gets `CHECK: not meaningfully sandboxed`, and one that flatnix finds
+no Flathub entry for gets `CHECK: unknown app sandboxed with the strict
+profile`
 ([What the report looks like](troubleshooting.md#what-the-report-looks-like),
 [Reading the report](troubleshooting.md#reading-the-report)).
 
@@ -70,9 +79,10 @@ When an app fails within its first seconds, the launcher prints the likely
 cause and the setting to try, and keeps its own log of that start in
 `$XDG_RUNTIME_DIR/.flatnix/last-failure/<appId>.log`
 ([When an app fails at start](troubleshooting.md#when-an-app-fails-at-start)).
-For an app started from a menu, where nobody reads its output, it shows
-the same advice as a desktop notification. Warnings the launcher logs
-while an app runs are in `journalctl -t flatnix-run`.
+For an app started from a menu, where nobody reads its output, a desktop
+notification says "<appId> did not start in the sandbox" and points to
+`flatnix doctor`, which shows the advice. The advice line also goes to
+the journal: `journalctl -t flatnix-run`.
 
 These three cover most first-hour problems.
 
@@ -90,7 +100,7 @@ security.flatnix.apps.<name>.permissions = [ "--share=network" "--filesystem=xdg
 ```
 
 `<name>` is the package name without its version, such as `gimp`; the
-report's `CHECK` lines name the option. The permissions use
+report's lines name the option with the app's own key. The permissions use
 `flatpak run`'s syntax. The table in
 [When an app misbehaves](troubleshooting.md#when-an-app-misbehaves) maps
 symptoms to grants.
