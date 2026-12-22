@@ -585,23 +585,28 @@ pub const SHARED_CONNECTIONS: &[SharedConnection] = &[
     },
     // File managers that serve org.freedesktop.FileManager1 on their
     // application's connection, next to an API that copies, moves or runs
-    // any file (lib/data/escape-bus-names.json): a grant of FileManager1
-    // keeps only its own object, /org/freedesktop/FileManager1 (ShowItems,
-    // ShowFolders, ShowItemProperties and the standard interfaces; Nemo
-    // and Caja put an object manager there as well).
+    // any file: a grant of FileManager1 keeps only its own object,
+    // /org/freedesktop/FileManager1 (ShowItems, ShowFolders,
+    // ShowItemProperties and the standard interfaces; Nemo and Caja put an
+    // object manager there as well). Their own names are host-escape names
+    // (lib/data/escape-bus-names.json), but not shell names here: the file
+    // manager itself, sandboxed under its own ID (org.gnome.Nautilus is a
+    // Flathub app), owns <appId>.* as under Flatpak, so its app ID is not
+    // refused at launch; one that only the package chose is refused when
+    // the profile is loaded (profile.rs escape_bus_name).
     SharedConnection {
         process: "nautilus main as of 2026-12 (src/nautilus-freedesktop-dbus.c, src/nautilus-dbus-manager.c)",
-        shell_names: &["org.gnome.Nautilus"],
+        shell_names: &[],
         services: &[("org.freedesktop.FileManager1", &["/org/freedesktop/FileManager1"])],
     },
     SharedConnection {
         process: "nemo master as of 2026-12 (src/nemo-freedesktop-dbus.c, libnemo-private/nemo-dbus-manager.c)",
-        shell_names: &["org.Nemo"],
+        shell_names: &[],
         services: &[("org.freedesktop.FileManager1", &["/org/freedesktop/FileManager1"])],
     },
     SharedConnection {
         process: "thunar master as of 2026-12 (thunar/thunar-application.c, thunar/thunar-dbus-service.c)",
-        shell_names: &["org.xfce.Thunar", "org.xfce.FileManager"],
+        shell_names: &[],
         services: &[("org.freedesktop.FileManager1", &["/org/freedesktop/FileManager1"])],
     },
     SharedConnection {
@@ -2241,6 +2246,17 @@ mod tests {
                 assert!(e.msg.contains("appId"), "{}", e.msg);
             }
         }
+        // a file manager under its own ID (a Flathub app) is not refused:
+        // its own names are escape names, not shell names of the table
+        for id in ["org.gnome.Nautilus", "org.Nemo", "org.xfce.Thunar"] {
+            let mut px = ProxyArgs::new(true, "/run/user/1000");
+            px.add_session_filters(&ctx, id, pa(false)).unwrap();
+        }
+        let mut px = ProxyArgs::new(true, "/run/user/1000");
+        let e = px
+            .add_session_filters(&ctx, "org.freedesktop.FileManager1", pa(false))
+            .unwrap_err();
+        assert!(e.msg.contains("appId"), "{}", e.msg);
         // a sibling or a name below one is not covered
         for id in [
             "org.gnome.Mutter.IdleMonitor2",
