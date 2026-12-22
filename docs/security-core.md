@@ -331,6 +331,7 @@ them does not widen a sandbox by itself.
 | `launcher/src/run/audit.rs` | audit mode: reads the proxy's log; the proxy's rules are the same with or without it |
 | `launcher/src/run/info.rs` | `--show-permissions` and `--file-access`: prints what a launch would apply |
 | `launcher/src/run/notify.rs` | notifications of blocked actions, from the proxy's log |
+| `launcher/src/run/notice.rs` | first-start and failed-start notices on the host; grants nothing |
 | `lib/default.nix` | the library's entry point; passes options to `wrapPackage.nix` and `wrapCli.nix`. It also exports `strictContext`, the documented strict context (IPC, Wayland with fallback X11, DRI), as a plain value: nothing in flatnix applies it, but a configuration that passes it on grants what it lists |
 | `lib/mkprofile/package.nix` | packaging of the builder |
 | `lib/mkprofile/flatnix_mkprofile/__init__.py` | the version string |
