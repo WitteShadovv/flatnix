@@ -34,6 +34,7 @@ path = [
   "**/rustfmt.toml",
   "flake.lock",
   "**/Cargo.lock",
+  "VERSION",
 ]
 precedence = "closest"
 SPDX-FileCopyrightText = "flatnix contributors"

@@ -499,7 +499,7 @@ the fields of each entry.
   only for a flagged package whose 32-bit programs you use.
 - **Evidence.** [buildFHSEnv packages](../apps.md#buildfhsenv-packages);
   [32-bit programs outside FHS mode](../apps.md#32-bit-programs-outside-fhs-mode);
-  [Status](../../README.md#status) in the README;
+  [Platforms and NixOS releases](../compatibility.md#platforms-and-nixos-releases);
   [`seccomp/README.md`](../../seccomp/README.md);
   [architecture.md §5.10](../architecture.md#510-fhs-mode-buildfhsenv-packages).
   Checks: `seccomp-filters`; `seccomp-behaviour` (`modify_ldt` returns

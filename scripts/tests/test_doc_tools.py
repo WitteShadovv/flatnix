@@ -394,5 +394,76 @@ Hardening:
         self.assertEqual(CHANGELOG, self.assemble())
 
 
+class Notes(Tree):
+    def test_section_with_absolute_links(self):
+        self.put(
+            "CHANGELOG.md",
+            """\
+            # Changelog
+
+            ## [Unreleased]
+
+            - next.
+
+            ## [0.2.0] - 2027-01-01
+
+            ### Added
+
+            - See [docs/a.md](docs/a.md#x), [the guide](./docs/b.md),
+              [Steam](#steam), ![shot](docs/media/s.png),
+              [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+              [mail](mailto:x@example.org) and `[code](docs/c.md)`.
+            - [ref][r]
+
+            [r]: CONTRIBUTING.md#changelog
+
+            ## [0.1.0] - 2026-01-01
+
+            - old [docs/a.md](docs/a.md).
+            """,
+        )
+        base = "https://github.com/WitteShadovv/flatnix/blob/v0.2.0/"
+        want = f"""\
+### Added
+
+- See [docs/a.md]({base}docs/a.md#x), [the guide]({base}docs/b.md),
+  [Steam]({base}CHANGELOG.md#steam), ![shot]({base}docs/media/s.png),
+  [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+  [mail](mailto:x@example.org) and `[code](docs/c.md)`.
+- [ref][r]
+
+[r]: {base}CONTRIBUTING.md#changelog
+"""
+        self.assertEqual(want, changelog.notes(self.root, "0.2.0"))
+        self.assertEqual(
+            "- old [docs/a.md](https://github.com/WitteShadovv/flatnix/blob/v0.1.0/docs/a.md).\n",
+            changelog.notes(self.root, "0.1.0"),
+        )
+
+    def test_link_left_relative_fails(self):
+        # link forms the rewrite does not handle must stop the notes, not
+        # ship as dead relative links on the release page
+        for item in [
+            '[a](docs/a.md "title")',
+            "[a](<docs/x y.md>)",
+            "[a](docs/a_(b).md)",
+            "a stray ` backtick, then\n  [a](docs/a.md) and `code`",
+        ]:
+            with self.subTest(item=item):
+                self.put("CHANGELOG.md", f"# Changelog\n\n## [0.2.0]\n\n- {item}\n")
+                with self.assertRaises(SystemExit):
+                    changelog.notes(self.root, "0.2.0")
+
+    def test_missing_or_empty_section(self):
+        self.put("CHANGELOG.md", "# Changelog\n\n## [0.2.0] - 2027-01-01\n\n## [0.1.0]\n\n- old.\n")
+        with self.assertRaises(SystemExit):
+            changelog.notes(self.root, "0.3.0")
+        with self.assertRaises(SystemExit):
+            changelog.notes(self.root, "0.2.0")
+        # a prefix of another version is not that version
+        with self.assertRaises(SystemExit):
+            changelog.notes(self.root, "0.1")
+
+
 if __name__ == "__main__":
     unittest.main()

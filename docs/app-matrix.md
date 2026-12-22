@@ -124,10 +124,14 @@ popular.json (generated) + apps.json (curated)
   never evaluate 100 apps. The test's own package set allows unfree
   packages so that the matrix can wrap fetchable unfree apps; the image
   contains nothing unfree and no module or library code changes.
+- `appMatrix.reportFor` is a function from Flathub IDs to the report
+  (`system.build.flatnixReport`) of the image's configuration with only
+  those apps as its packages. `scripts/app-matrix confinement` builds it
+  (3.2); the machine it belongs to is never built.
 - `legacyPackages.<system>.appMatrixNarrowed` is the same with the apps
   wrapped under `security.flatnix.strictness = "narrowed"`
   ([security-tradeoffs.md 4.14](security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed)):
-  its `wrap`, `plan` and `info` (with `strictness = "narrowed"`) differ,
+  its `wrap`, `plan`, `reportFor` and `info` (with `strictness = "narrowed"`) differ,
   the driver, its script and the image are those of `appMatrix`.
 
 ### 3.2 The host command: `scripts/app-matrix`
@@ -166,6 +170,16 @@ runs it. Subcommands:
   (section 8). An app the plan tested but no shard reported is ERROR; an
   app the plan skipped is SKIP with the plan's reason. `--expected`
   compares the run with the expected verdicts (8.3).
+
+- `confinement [--apps ...] [--out DIR] [--doc FILE] [--parallel N]`
+  measures what the apps' profiles grant, under both strictness settings,
+  without a VM: it builds each app's wrapper, reads the profile of the
+  app's group, builds `reportFor` over the apps that were sandboxed, and
+  counts network, filesystem grants, sockets, devices, bus names, withheld
+  host-escape grants and the report's `CHECK` and `NOTE` lines. It writes
+  `confinement.json` and `confinement.md` to `--out`, and with `--doc`
+  replaces the generated part of that file
+  ([`confinement.md`](confinement.md); `just confinement`).
 
 Every store path the host side runs or hands to the guest (driver,
 wrappers, app closures) is held by an `--out-link` under the run directory

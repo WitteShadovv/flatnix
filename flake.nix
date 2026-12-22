@@ -12,7 +12,7 @@
     # the flatnix modules do not need it. Inputs are fetched lazily, so
     # consumers that never evaluate `checks` do not download it; to keep its
     # lock entry out of their flake.lock as well:
-    # `inputs.flatnix.inputs.home-manager.follows = "";` (README.md,
+    # `inputs.flatnix.inputs.home-manager.follows = "";` (docs/configuration.md,
     # "The `home-manager` flake input").
     home-manager = {
       url = "github:nix-community/home-manager";
