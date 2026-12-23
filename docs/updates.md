@@ -514,6 +514,59 @@ entries: a superseded app and a renamed app whose package still ships the
 old ID keep it, a package that declares its old ID is a rename, and a
 successor that does not declare it moves no data.
 
+### 3.3 When an app's ID changes
+
+An app's ID can also change without a Flathub rename: a flatnix update
+changes how a package is matched, a database update adds or drops an
+entry, or you set or remove `apps.<name>.appId`. One case is the upgrade
+from 0.2 to 0.3. Since 0.3.0 a match by the curated alias table needs a
+second signal of the package. An app that only the alias matched then gets
+another ID: its own, or `org.flatnix.<pname>`.
+
+The launcher moves data only for a Flathub rename (3.2). For any other
+change the app starts empty under `~/.var/app/<new>`. Its settings, logins
+and portal permissions stay with the old ID, and `~/.var/app/<old>` is
+left as it was.
+
+**How you see it.** `flatnix-permissions-diff`, and the summary that
+activation prints (2.2), report such an app once, as an app ID change,
+instead of "removed" plus "new app". This happens when the only entry of a
+package goes away and the only new entry is of the same package:
+
+```
+  org.flatnix.example (example-1.2 -> example-1.3, app ID changed from org.example.Example): changed
+      ~ app ID: org.example.Example -> org.flatnix.example. Its data stays in ~/.var/app/org.example.Example, ...
+```
+
+The JSON output (`--json`) has `"renamedFrom": "<old>"` and
+`"idChanged": true`. When a package has several entries before or after
+(launcher entries of their own, or two packages with one ID), no pairing is
+certain, and they stay "removed" and "new app".
+
+**What to do.** Choose one of these:
+
+- Keep the old ID: `security.flatnix.apps.<name>.appId = "<old ID>";`.
+  The app then gets that ID's directory, permission-store entries and, for
+  a Flathub ID, that entry's permissions. For an ID that changed because a
+  match was not confirmed, read the report's `CHECK` line first
+  ([security-tradeoffs.md 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)).
+- Keep the new ID and copy the data. Close the app, then run
+  `flatnix-migrate --from-app-id <old ID> <new ID>`. It prints the plan,
+  asks, and copies everything in `~/.var/app/<old>` into
+  `~/.var/app/<new>`. It never moves anything and never replaces a file
+  without `--force`
+  ([configuration.md](configuration.md#moving-existing-app-data)). Portal
+  permissions (screenshots, location, background and others) are stored
+  by app ID, and nothing copies them: grant them again when the app asks.
+  When the data is where you want it, delete `~/.var/app/<old>` yourself.
+
+**Evidence.** `launcher/src/permdiff.rs`
+(`app_id_change_of_one_package_is_one_record`,
+`app_id_change_needs_a_one_to_one_match`),
+`scripts/tests/test_permissions_diff_action.py`
+(`test_an_app_id_change_is_named_as_one`) and `migrate/tests/test_migrate.py`
+(`FromAppId`).
+
 ## 4. Rolling back
 
 An update of flatnix, of nixpkgs or of the database can break an app, or

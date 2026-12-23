@@ -1441,6 +1441,13 @@ flatnix-migrate --yes example ~/.config/example ~/.local/share/example
 `flatnix-migrate` knows nothing about particular apps. Which paths an app
 uses is up to you: check its documentation, or what it wrote before.
 
+If the app's ID changed (a flatnix or database update, or a changed
+`apps.<name>.appId`), its data is in the old ID's directory.
+`flatnix-migrate --from-app-id <old ID> <app>` copies all of
+`~/.var/app/<old ID>` into the app's directory, with the same plan, the
+same question and the same rules as below. The old directory is left as it
+is ([updates.md 3.3](updates.md#33-when-an-apps-id-changes)).
+
 ### Choosing the app and the paths
 
 The app is named by its app ID, its package name or one of its program
