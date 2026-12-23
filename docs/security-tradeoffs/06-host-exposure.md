@@ -886,3 +886,72 @@ the fields of each entry.
   `lib/tests/test_mkprofile.py` (`test_host_socket_dirs_kept_read_only`).
   The race between the check and the mount is closed by the descriptor
   bind; no test swaps a component during a launch.
+
+## 6.10 Host fonts: system fonts and your Nix profiles' fonts
+
+- **What.** Every app with a display reads, read-only, at every launch:
+  - the host's fontconfig configuration (`/etc/fonts`) and, on NixOS,
+    the font packages it names (`fonts.packages`);
+  - on other distributions, `/usr/share/fonts` at `/run/host/fonts`,
+    `/usr/local/share/fonts` at `/run/host/local-fonts` and the system font
+    cache (`/var/cache/fontconfig`) at `/run/host/fonts-cache`, as Flatpak
+    does;
+  - `~/.local/share/fonts` and `~/.fonts`, and your font cache, as Flatpak
+    does;
+  - the `share/fonts` directory of each of your Nix profiles
+    (`/etc/profiles/per-user/<user>`, `~/.nix-profile`,
+    `$XDG_STATE_HOME/nix/profile`) at `/run/host/profile-fonts/<n>`, with
+    the `share/fonts` directory of every font package it links to at that
+    package's store path. Home Manager installs fonts there
+    (`home.packages`, `fonts.fontconfig`). Flatpak has no equivalent.
+
+  `/run/host/font-dirs.xml` lists them all for fontconfig, each under the
+  path the host knows it by, so the host's font caches apply. Your own
+  fontconfig settings (`~/.config/fontconfig`, where Home Manager writes
+  `fonts.fontconfig.defaultFonts`) are not shared, as in Flatpak: an app
+  reads its own configuration directory.
+- **Why.** Apps show the fonts you installed. Without the system
+  directories, an app on Ubuntu or Fedora has only the fonts of its own
+  closure; without the profile directories, fonts you installed with Home
+  Manager (CJK, emoji, Nerd Fonts) are missing, and an app on another
+  distribution with standalone Home Manager can show boxes or blank text.
+- **Risk.** Every app can list and read these fonts. The list of
+  installed fonts can help identify a machine (browsers limit what web
+  pages can measure, the app itself is not limited). Flatpak exposes the
+  same system and user fonts. The profile fonts add one thing Flatpak does
+  not have: the store paths, so the names and versions, of the font
+  packages in your profiles appear in the sandbox's `/nix/store` and in
+  `/proc/self/mountinfo`. Nothing else of the profile does: the profile's
+  own store path is not mounted, and only links that lead into a store
+  package's `share/fonts` are followed. A profile counts only when it and
+  its `share/fonts` resolve into the store. An app that can write your home
+  directory could point `~/.nix-profile` at another store path; other apps
+  would then see that store path's `share/fonts`, nothing more, and that
+  app can already change what your unsandboxed programs run. System font
+  directories are root's and mounted as they are.
+- **Default.** On; there is no option.
+- **Who is affected.** Every app with a display, and its Spawn
+  sub-sandboxes. CLI sandboxes without a display or GPU get none of the
+  host fonts.
+- **How to decide.** Nothing to switch. If a font, or the fact that it is
+  installed, must stay hidden from apps, do not install it system-wide, in
+  your font directories or in a Nix profile; Flatpak gives no way to hide
+  it either.
+- **Recommended.** The default.
+- **Evidence.** System and user fonts:
+  [Same as Flatpak](../flatpak-comparison.md#same-as-flatpak)
+  (`add_font_path_args` in Flatpak's `flatpak-run.c`). Profile fonts:
+  [architecture.md §6.4](../architecture.md#64-host-closures-etcflatnixhostjson)
+  ("Font farms") and step K of §6.3. Code: `launcher/src/run/fonts.rs`,
+  `launcher/src/run/host.rs` (`Farm::Fonts`). Unit tests:
+  `run::fonts::tests` (`system_fonts_at_flatpak_paths`,
+  `profile_fonts_from_the_store_only`, `remap_dirs_of_host_fonts`),
+  `run::host::tests::farm_dirs_only_fonts`,
+  `run::tests::host_fonts_are_mounted_read_only`. VM test:
+  `vm-home-manager-standalone` and `vm-home-manager-nixos` ("fonts in the
+  profile reach the sandbox, the profile does not": a font from two font
+  packages in `home.packages` is readable at
+  `/run/host/profile-fonts/0`, and neither the profile nor
+  `home-manager-path` is in the sandbox's `/nix/store`). Not tested: a
+  non-NixOS host's `/usr/share/fonts` in a VM (unit tests only), and
+  `fc-list` inside the sandbox.

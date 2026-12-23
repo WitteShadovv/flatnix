@@ -221,10 +221,12 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
     if !s.clear_env {
         bw.env = env::filter_host_env(&env::host_env(), &profile.options.extra_env_passthrough, false);
     }
-    if let Some(la) = std::env::var("LOCALE_ARCHIVE").ok().filter(|_| !s.clear_env) {
-        match env::sandbox_locale_archive(&la, util::realpath) {
-            Some(r) => bw.set_env("LOCALE_ARCHIVE", &r),
-            None => bw.unset_env("LOCALE_ARCHIVE"),
+    for k in env::LOCALE_ARCHIVE_VARS {
+        if let Some(la) = std::env::var(k).ok().filter(|_| !s.clear_env) {
+            match env::sandbox_locale_archive(&la, util::realpath) {
+                Some(r) => bw.set_env(k, &r),
+                None => bw.unset_env(k),
+            }
         }
     }
     bw.set_env("PATH", &profile.command.path.join(":"));
@@ -290,8 +292,9 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
             binds.extend(hc.closure_of(&root));
         }
     }
-    if let Some(la) = bw.env.get("LOCALE_ARCHIVE").cloned() {
-        if let Some(root) = util::store_root(&la) {
+    let host_fonts = host_fonts(&h, &hc, &mut binds);
+    for la in env::LOCALE_ARCHIVE_VARS.iter().filter_map(|k| bw.env.get(*k)) {
+        if let Some(root) = util::store_root(la) {
             binds.insert(root);
         }
     }
@@ -545,6 +548,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
         false,
         &profile.options.wayland_security_context,
         false,
+        &mut None,
     )
     .map_err(Error::setup)?;
     let hd = sockets::HostDirs {
@@ -583,7 +587,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
 
     // ---- late sockets, fonts, GPU ----
     sockets::add_socket_args_late(&mut bw, shares, &h.real_rt);
-    add_font_args(&mut bw, &h);
+    add_font_args(&mut bw, &h, &host_fonts);
     for (host_path, real) in &gpu {
         bw.add(&["--symlink", real, host_path]);
     }

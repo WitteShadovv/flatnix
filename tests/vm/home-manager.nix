@@ -65,6 +65,10 @@ let
       packages = [
         common.strictApp
         otherApp
+        # two font packages: the profile's share/fonts is then a farm of
+        # their share/fonts directories (launcher/src/run/fonts.rs)
+        pkgs.inconsolata
+        pkgs.fira-mono
       ];
     };
     xdg.desktopEntries = {
@@ -226,6 +230,53 @@ in
                   n = int(sh(f"ls -A {RUNTIME}/.flatnix/cache/v2 | wc -l").strip())
                   check(n > 0, "the nix-store fallback cache is empty")
                   machine.log(f"nix-store fallback: {n} cached closures")
+
+          with subtest("fonts in the profile reach the sandbox, the profile does not"):
+              # Home Manager installs fonts in the profile's share/fonts;
+              # the sandbox sees it at /run/host/profile-fonts/0 and the
+              # font packages' share/fonts at their store paths
+              font = sh(
+                  f"cd {PROFILE}/share/fonts && find -L . -type f "
+                  "\\( -name '*.ttf' -o -name '*.otf' \\) | sort | head -1"
+              ).strip()
+              check(font.startswith("./"), f"no font file below {PROFILE}/share/fonts: {font!r}")
+              font = font[2:]
+              pkg = realpath_root(f"{PROFILE}/share/fonts/{font}")
+              check(pkg is not None and pkg != HMP, f"{font} resolves to {pkg}")
+              assert pkg is not None
+              inside = f"/run/host/profile-fonts/0/{font}"
+              resf = run_checker(BIN, f"--path {shlex.quote(inside)}")
+              pi = resf["paths"][inside]
+              check(pi.get("readable") is True, f"{inside}: {pi}")
+              check(
+                  pi.get("realpath", "").startswith(f"{pkg}/share/fonts/"),
+                  f"{inside} resolves to {pi.get('realpath')}",
+              )
+              storef = set(resf["nix_store"])
+              check(pkg.split("/")[3] in storef, f"font package {pkg} missing in the sandbox /nix/store")
+              for root in (realpath_root(PROFILE), HMP):
+                  assert root is not None
+                  check(
+                      root.split("/")[3] not in storef,
+                      f"profile aggregate {root} visible in the sandbox /nix/store",
+                  )
+
+          with subtest("LOCALE_ARCHIVE_2_27 alone (Home Manager elsewhere) keeps the locale"):
+              # Home Manager on other distributions sets only the versioned
+              # name; glibc reads it first
+              la_host = "/run/current-system/sw/lib/locale/locale-archive"
+              la = sh(f"realpath {la_host}").strip()
+              out = alice_run(
+                  f"env -u LOCALE_ARCHIVE LOCALE_ARCHIVE_2_27={la_host} "
+                  + checker_cmd(BIN, f"--path {shlex.quote(la)}"),
+                  "/tmp/vmtest-locale.err",
+              )
+              resl = json.loads(out.strip().splitlines()[-1])
+              check(
+                  resl["env"].get("LOCALE_ARCHIVE_2_27") == la,
+                  f"LOCALE_ARCHIVE_2_27={resl['env'].get('LOCALE_ARCHIVE_2_27')}, want {la}",
+              )
+              check(resl["paths"][la].get("readable") is True, f"{la}: {resl['paths'][la]}")
 
           with subtest("the second app runs under its own app ID"):
               res2 = run_checker(f"{PROFILE}/bin/flatnix-vmtest-hmother-check")
