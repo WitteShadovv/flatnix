@@ -157,6 +157,9 @@ in
   # (time to exec, time to window, launcher and proxy memory) and the
   # portal file chooser in a screenshot (docs/performance.md, scripts/bench).
   vm-bench = mk ./bench.nix { };
+  # The README's demo: a terminal, two sandboxes and an app window, as an
+  # animated GIF and a PNG (scripts/media-demo; not a regression test).
+  vm-demo = mk ./demo.nix { };
 }
 // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 {
   # FHS mode (architecture.md 5.10): buildFHSEnv roots inside the flatnix sandbox,

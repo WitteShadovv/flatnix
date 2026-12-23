@@ -1,0 +1,47 @@
+# Demo media
+
+The files the README and the docs show. Each is the real output of
+flatnix, made by a script in this repository; none is edited by hand.
+
+| File | What it is | Made by |
+|---|---|---|
+| `demo.gif` | the README's animation: a terminal runs a few commands, then GNOME Calculator opens sandboxed next to it | `just demo` (`scripts/media-demo`, the `vm-demo` VM test) |
+| `demo.png` | the last frame of `demo.gif` | the same |
+| `demo.txt` | the terminal's text in `demo.gif` | the same |
+| `report-excerpt.txt` | lines of the report of a desktop-sized configuration | `just media` (`scripts/media`) |
+| `show-permissions.txt` | `flatnix info org.gnome.Calculator --show-permissions` | the same |
+
+## How `demo.gif` is made
+
+[`tests/vm/demo.nix`](../../tests/vm/demo.nix) boots a NixOS VM with
+flatnix on, GNOME Calculator, GNOME Text Editor and the foot terminal, in
+the headless sway session of the VM tests (1280×800, software rendering).
+It creates `~/.ssh/id_ed25519` for the test user `alice` as a one-line
+test file, not a key. foot then runs a fixed script that prints each
+command before it runs it; the output is the commands' own:
+
+- `cat ~/.ssh/id_ed25519` in the terminal, which flatnix leaves
+  unsandboxed (terminals are built-in excludes);
+- the same `cat` inside GNOME Calculator's sandbox and inside GNOME Text
+  Editor's (whose Flathub permissions grant the whole host), through
+  `flatpak run --user --command=bash`, which flatnix's `flatpak` shim
+  serves for flatnix apps (`--user` first, because the shim runs a bare
+  `run --command=…` only as a line a portal wrote)
+  ([The `flatpak` shim](../desktop-integration.md#the-flatpak-shim));
+- the report's lines for GNOME Text Editor;
+- `gnome-calculator`, whose window sway floats at the right.
+
+grim captures the screen about twice a second, and ffmpeg turns the
+frames into a GIF that shows each frame for as long as it was on screen,
+scaled to 1024 pixels wide. The test fails unless what the captions say
+holds: the host read prints the file, the read in GNOME Calculator's
+sandbox fails with "No such file or directory", the read in Text Editor's
+prints it, the report marks Text Editor "not meaningfully sandboxed", and
+Calculator's window opens. `demo.txt` is the terminal's transcript, with its colour codes.
+
+Nothing runs on a real desktop or reads a real home directory. To make
+them again (needs KVM; the build takes a while the first time):
+
+```sh
+just demo
+```
