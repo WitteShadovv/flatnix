@@ -319,10 +319,13 @@ fn resolve_links(path: &str, out: &mut Vec<(String, String)>, budget: &mut u32) 
 
 /// [+] The links of a font farm entry that must exist in the sandbox for it
 /// to resolve there: those in a wrapper package on the way (flatnix wraps
-/// Home Manager's packages; a wrapper's `share`, `share/fonts` or entries
-/// below it link on into the original), as `(link, target)`. Only links at
-/// or below `<store root>/share/<kind>`, or a store root's `share` itself,
-/// and none below `farm` (mounted on its own).
+/// Home Manager's packages, and a wrapper that changes nothing is a link to
+/// the original store path; a wrapper's `share`, `share/fonts` or entries
+/// below it may link on too), as `(link, target)`. Only a store root that
+/// is a link, and links at or below `<store root>/share/<kind>` or a store
+/// root's `share` itself,
+/// and none in the farm's own store path (the profile: mounted on its own,
+/// and its name stays out of the sandbox's /nix/store).
 fn wrapper_links(entry: &str, farm: &str, kind: Farm) -> Vec<(String, String)> {
     let mut all = Vec::new();
     let mut budget = 40;
@@ -333,12 +336,13 @@ fn wrapper_links(entry: &str, farm: &str, kind: Farm) -> Vec<(String, String)> {
         return Vec::new();
     }
     all.into_iter()
-        .filter(|(l, _)| !util::has_path_prefix(l, farm))
+        .filter(|(l, _)| util::store_root(l) != util::store_root(farm))
         .filter(|(l, _)| match util::store_root(l) {
             Some(r) => {
                 kind.dir_of(l).is_some()
                     || l.as_str() == format!("{}{}", r, kind.sub())
                     || l.as_str() == format!("{}/share", r)
+                    || *l == r
             }
             None => false,
         })

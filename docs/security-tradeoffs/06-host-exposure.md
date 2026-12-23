@@ -925,7 +925,9 @@ the fields of each entry.
   profile's `share/fonts` is mounted, at `/run/host/profile-fonts/<n>`
   (`mountinfo` names its source, so the profile's store path name is
   visible, not its other packages), and only links that lead into a store
-  package's `share/fonts` are followed. A profile counts only when it and
+  package's `share/fonts` are followed. Where such a link leads through
+  another package (the flatnix wrapper of a font package), that package's
+  links on the way are recreated, so its store path name is visible too. A profile counts only when it and
   its `share/fonts` resolve into the store. An app that can write your home
   directory could point `~/.nix-profile` at another store path; other apps
   would then see that store path's `share/fonts`, nothing more, and that

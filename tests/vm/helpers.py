@@ -459,9 +459,9 @@ def forbidden_store_roots() -> set[str]:
 def font_link_ok(dst: str, target: str) -> bool:
     """[+] A link of a wrapper package that a profile's font farm leads
     through (launcher/src/run/host.rs `wrapper_links`): the same link on the
-    host, at a store package's share, share/fonts or below."""
+    host, at a store root or its share, share/fonts or below."""
     r = store_root(dst)
-    if not r or not re.fullmatch(r"/share(/fonts(/.*)?)?", dst[len(r) :]):
+    if not r or not re.fullmatch(r"(/share(/fonts(/.*)?)?)?", dst[len(r) :]):
         return False
     return sh(f"readlink {shlex.quote(dst)} || true").strip() == target
 
