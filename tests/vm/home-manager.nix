@@ -95,7 +95,7 @@ let
         security.flatnix = {
           enable = true;
           apps.flatnix-vmtest-strict.envPassthrough = common.probeEnv;
-          # docs/security-tradeoffs.md 4.19: of two files Home Manager
+          # docs/security-tradeoffs.md 4.20: of two files Home Manager
           # writes into the second app's configuration directory, the one
           # granted read-only reaches the app's $XDG_CONFIG_HOME
           apps.flatnix-vmtest-hmother.permissions = [
@@ -260,7 +260,7 @@ in
 
           if MODE == "standalone":
               with subtest("a Home Manager configuration file reaches the app only with a grant of it"):
-                  # docs/security-tradeoffs.md 4.19: the app reads
+                  # docs/security-tradeoffs.md 4.20: the app reads
                   # $XDG_CONFIG_HOME, which is ~/.var/app/<appId>/config; the
                   # file granted with xdg-config/<path>:ro is shown there (the
                   # store file its link leads to, bound in place), the other

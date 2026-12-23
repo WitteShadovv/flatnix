@@ -379,8 +379,8 @@ rebuild:
 |---|---|---|
 | admin global | `/etc/flatnix/overrides/global` | like Flatpak's system overrides |
 | admin app | `/etc/flatnix/overrides/<appId>` | |
-| user global | `$XDG_DATA_HOME/flatnix/overrides/global` | like `flatpak override --user` |
-| user app | `$XDG_DATA_HOME/flatnix/overrides/<appId>` | |
+| user global | `~/.local/share/flatnix/overrides/global` | like `flatpak override --user` |
+| user app | `~/.local/share/flatnix/overrides/<appId>` | |
 
 The layers are merged in that order with `Context::merge`, over the
 profile's already merged permissions and before anything else runs. The
@@ -396,9 +396,14 @@ format, so Flatpak's documentation and any key-file editor apply.
   restriction like `!network` must never be silently ignored.
 - **The sandbox must not reach the directory.** Flatpak masks its own
   directory with a tmpfs when it grants `home`. flatnix does the same for
-  `$XDG_DATA_HOME/flatpak` (`export_filesystems`) and for
-  `$XDG_DATA_HOME/flatnix/overrides`, which it creates with mode 0700 at
-  every launch. The tmpfs is added wherever an export would make the
+  `$XDG_DATA_HOME/flatpak` (`export_filesystems`), for
+  `~/.local/share/flatpak` when that differs, and for
+  `~/.local/share/flatnix/overrides`, which it creates with mode 0700 at
+  every launch. The override directory is below the home directory of the
+  user database, not below the launch's `$HOME` or `$XDG_DATA_HOME`: a
+  launch whose environment differs (a terminal whose shell sets
+  `$XDG_DATA_HOME`) still masks the directory that the next launch
+  reads. The tmpfs is added wherever an export would make the
   directory visible, also while `runtimeOverrides` is off, so a file
   planted then cannot apply later. Without the mask, an app with
   `filesystems=home` could write `global` or its own overrides and grant
@@ -440,7 +445,7 @@ format, so Flatpak's documentation and any key-file editor apply.
   there too, and where that bind is writable their parents are pinned the
   same way.
 - **Limit of the mask.** Pinning works on directories. If a component of
-  `$XDG_DATA_HOME/flatnix/overrides` is a symbolic link inside a directory
+  `~/.local/share/flatnix/overrides` is a symbolic link inside a directory
   the app can write (for example, a user who made
   `~/.local/share/flatnix` a link), the app can replace the link with a
   real directory. The mask follows the link's target, and the launcher
@@ -515,7 +520,7 @@ None of this is implemented. The options studied:
 `--show-permissions` share that function. It runs only when the profile
 has `options.runtimeOverrides = true`. It reads the two default
 directories, `/etc/flatnix/overrides` and
-`$XDG_DATA_HOME/flatnix/overrides`, and merges `global` then `<appId>` from
+`~/.local/share/flatnix/overrides`, and merges `global` then `<appId>` from
 each. Missing files are fine; invalid ones abort the launch.
 
 Implemented: the module option (default off), the tmpfs mask, the refusal

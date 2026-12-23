@@ -489,7 +489,8 @@ hold:
   itself or a cycle as its `unwrapped` is wrapped), or `p` is one
   of the module's cli sandbox wrappers (`knownWrappers`, by store path),
   or wrapping `p.unwrapped` with one of `knownWrapFns` gives `p` (Home
-  Manager inside NixOS passes the NixOS module's wrap function).
+  Manager inside NixOS passes the NixOS module's wrap function, the NixOS
+  module those of its Home Manager users).
   The attribute alone is the package's own and proves nothing: any other
   element is wrapped. The builder passes it through (`already-wrapped`)
   when it has the shape of a wrapper (the marker check of rule 4 below),
@@ -773,8 +774,9 @@ else is classified as any other (rule 5), and the report says why.
    whose default command is its entry's (`flatpak run <appId>` without
    `--command` runs that entry's command, and `flatnix info` warns of it).
    Otherwise the app index records the app ID as ambiguous and `flatnix
-   info` refuses, as for two packages: a package cannot win the lookup with
-   a file name that sorts first. A profile that names another app ID is
+   info` refuses: a package cannot win the lookup with a file name that
+   sorts first. (Two packages whose own profiles name one app ID fail the
+   build instead, §6.15.) A profile that names another app ID is
    refused.
 4. Glue that the configuration wrote: the configuration wrote the entry,
    and the target is a store path without an app identity that holds one
@@ -2118,7 +2120,7 @@ H  flatpak_run_add_environment_args port, same internal order:                  
      $HOME handling (see below); persist (--bind-fd); ~/.var/app hide + bind; xdg-user-dirs data;
      xdg-data/xdg-config/xdg-cache <sub> grants also at ~/.var/app/<id>/{data,config,cache}/<sub>, as Flatpak [≈]:
        [+] the source's realpath must stay in its XDG base directory (or the store), outside and not
-       above the runtime directory, and not in a path the exports hide ($XDG_DATA_HOME/flatnix/overrides,
+       above the runtime directory, and not in a path the exports hide (~/.local/share/flatnix/overrides,
        Flatpak's user directory); a hidden path below the source gets a --tmpfs at the mirrored path
      host theming (§6.13) [+]: --tmpfs ~/.var/app/<id>/config/<gtk-3.0|gtk-4.0|qt dir>, one bind of each
        resolved entry (--ro-bind of a store path, --ro-bind-fd of anything else), --remount-ro (or one
@@ -3282,8 +3284,8 @@ Decision per invocation (argv without argv[0]):
 2. Lookup in the indexes the configuration names, in order: the calling
    user's section (`getpwuid(getuid())`), then `apps`. An index or profile
    whose realpath is not in the store is not used (the index is ignored
-   with a warning; a profile is refused, exit 125). `null` (two packages
-   claim the ID), a profile of another app ID or a cli profile: 125. Nothing
+   with a warning; a profile is refused, exit 125). `null` (launcher
+   entries for the ID whose sandboxes differ, §5.1.2), a profile of another app ID or a cli profile: 125. Nothing
    in a writable directory is read, `$XDG_DATA_DIRS` is not searched.
 3. A flatnix app whose ID a real Flatpak installation also has
    (`$FLATPAK_USER_DIR`/`$XDG_DATA_HOME/flatpak`, `$FLATPAK_SYSTEM_DIR`/
@@ -3322,6 +3324,33 @@ flatnix-migrate), built from the installed packages'
 `home.packages`); standalone Home Manager indexes the packages before the
 shim inside the `home.packages` `apply` (no self-reference) and puts
 `/etc/flatnix/apps.json` second.
+
+One app ID belongs to one installed package per list, as in a Flatpak
+installation: `apps` and each `users.<name>` section of the NixOS index,
+and standalone Home Manager's `home.packages`. When the own profiles
+(`<appId>.profile.json`) of two packages of one list name one app ID, the
+index build fails, naming the packages (by derivation name and
+`lib.getName`, the `apps.<name>` key) and an `apps.<name>.appId` line for
+each package but one: the ID with the package name appended, less a
+leading copy of the ID's last component (`firefox-esr` next to
+`org.mozilla.firefox`: `org.mozilla.firefox.esr`). Packages with one
+package name get the advice to install one under another `pname` instead.
+`system-path` (`environment.extraSetup`) and Home Manager's `home-path`
+(`home.extraProfileCommands`) refer to the index, so this message comes
+before their own collisions on the two packages' files. IDs that the
+configuration sets (`apps.<name>.appId`, a `wrapPackage` `appId`) are
+checked at evaluation too (`modules/wrap.nix` `explicitAppIdClashes`, an
+assertion in both modules with the same text): local-only launcher
+packages and `userLaunchers`, which take another app's identity, are not
+counted there, nor IDs whose `apps.<appId>.enable` is false. Launcher
+entries' profiles (`<appId>@<desktop ID>`, §5.1.2) never conflict with
+the app's own profile; packages left unsandboxed ship no profile; CLI
+sandbox profiles are skipped. The system's and a user's list may each
+hold one package of an app ID (a system and a per-user installation in
+Flatpak's terms). The report's `CHECK: one app ID for several packages`
+spans all lists and lists the IDs without a Flathub match. Readers of the
+index still refuse an app ID recorded as `null` (launcher entries for one
+app whose sandboxes differ).
 
 Security: the shim runs with the caller's rights and only chooses between
 flatnix-run with a store profile and the real flatpak. An app that can
@@ -3450,9 +3479,11 @@ to `environment.pathsToLink`, so the profiles of wrappers in
 `environment.systemPackages` and `users.users.<name>.packages` (also Home
 Manager's `useUserPackages`) are linked into the system and per-user
 profiles; standalone Home Manager links all of `share` anyway. Those
-profiles are built with `ignoreCollisions`: if two installed packages carry
-the same app ID, the lookup sees one of them, so pass `--profile` (the
-wrapper's `exec` line names it) for such an app.
+profiles are built with `ignoreCollisions`, but one list cannot hold two
+packages with one app ID (§6.15). The system's and a user's profile can
+each hold one: the first directory in `$XDG_DATA_DIRS` wins, which in
+NixOS's usual order is the user's. Pass `--profile` (the wrapper's `exec`
+line names it) to choose the other.
 
 ## 7. Parity table: what is exact and what is different
 

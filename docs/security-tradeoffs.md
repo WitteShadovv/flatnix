@@ -71,8 +71,9 @@ Each numbered section is a page of its own.
   - [4.16 Permission diffs in pull requests: a report, not a gate](security-tradeoffs/04-identity-permissions-and-data.md#416-permission-diffs-in-pull-requests-a-report-not-a-gate)
   - [4.17 dconf defaults, locks and `migrate-path`](security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path)
   - [4.18 Secret Service access: every unlocked password, as under Flatpak](security-tradeoffs/04-identity-permissions-and-data.md#418-secret-service-access-every-unlocked-password-as-under-flatpak)
-  - [4.19 Configuration written outside the sandbox is not read](security-tradeoffs/04-identity-permissions-and-data.md#419-configuration-written-outside-the-sandbox-is-not-read)
-  - [4.20 Home Manager `apps` entries replace NixOS ones](security-tradeoffs/04-identity-permissions-and-data.md#420-home-manager-apps-entries-replace-nixos-ones)
+  - [4.19 One package per app ID](security-tradeoffs/04-identity-permissions-and-data.md#419-one-package-per-app-id)
+  - [4.20 Configuration written outside the sandbox is not read](security-tradeoffs/04-identity-permissions-and-data.md#420-configuration-written-outside-the-sandbox-is-not-read)
+  - [4.21 Home Manager `apps` entries replace NixOS ones](security-tradeoffs/04-identity-permissions-and-data.md#421-home-manager-apps-entries-replace-nixos-ones)
 - [5. What stays unsandboxed](security-tradeoffs/05-what-stays-unsandboxed.md#5-what-stays-unsandboxed)
   - [5.1 Desktop components, detected by package-controlled signals](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals)
   - [5.2 System components](security-tradeoffs/05-what-stays-unsandboxed.md#52-system-components)
@@ -135,8 +136,9 @@ Options are under `security.flatnix`.
 | permission diffs in a configuration repository's pull requests | off (a GitHub Action you add) | `permissions-diff` action inputs `fail-on-widen`, `baseline`, `upload-report` | [4.16](security-tradeoffs/04-identity-permissions-and-data.md#416-permission-diffs-in-pull-requests-a-report-not-a-gate) |
 | dconf defaults, locks and `migrate-path` | off | `dconf.enable` | [4.17](security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path) |
 | Secret Service and KWallet grants (read every unlocked password) | kept as in Flatpak, `NOTE` in the report (about 230 Flathub entries) | `apps.<name>.permissions` with `--no-talk-name=org.freedesktop.secrets` | [4.18](security-tradeoffs/04-identity-permissions-and-data.md#418-secret-service-access-every-unlocked-password-as-under-flatpak) |
-| configuration files Home Manager or NixOS writes for a sandboxed app (`programs.*`, `xdg.configFile`, `environment.etc` policies) | not shown to the app; an evaluation warning lists them | `apps.<name>.permissions` (`xdg-config/<path>:ro`), `apps.<name>.extraBinds`, `warnIgnoredConfig` | [4.19](security-tradeoffs/04-identity-permissions-and-data.md#419-configuration-written-outside-the-sandbox-is-not-read) |
-| a Home Manager `apps.<key>` next to a NixOS one | replaces it as a whole; evaluation names the lost NixOS settings | repeat them in the Home Manager entry | [4.20](security-tradeoffs/04-identity-permissions-and-data.md#420-home-manager-apps-entries-replace-nixos-ones) |
+| two packages with one app ID in one list | an error (0.4; the 0.3.x branch warns after 0.3.1) | `apps.<name>.appId` for one of them | [4.19](security-tradeoffs/04-identity-permissions-and-data.md#419-one-package-per-app-id) |
+| configuration files Home Manager or NixOS writes for a sandboxed app (`programs.*`, `xdg.configFile`, `environment.etc` policies) | not shown to the app; an evaluation warning lists them | `apps.<name>.permissions` (`xdg-config/<path>:ro`), `apps.<name>.extraBinds`, `warnIgnoredConfig` | [4.20](security-tradeoffs/04-identity-permissions-and-data.md#420-configuration-written-outside-the-sandbox-is-not-read) |
+| a Home Manager `apps.<key>` next to a NixOS one | replaces it as a whole; evaluation names the lost NixOS settings | repeat them in the Home Manager entry | [4.21](security-tradeoffs/04-identity-permissions-and-data.md#421-home-manager-apps-entries-replace-nixos-ones) |
 | resource limits of an app's scope | none | `apps.<name>.limits` | [9](security-tradeoffs/09-smaller-trade-offs.md#9-smaller-trade-offs) |
 | `flatnix cves` (vulnix runs unsandboxed; its cache is kept out of every app's reach) | off | `cves.enable` | [9](security-tradeoffs/09-smaller-trade-offs.md#9-smaller-trade-offs) |
 | notifications for refused D-Bus names | off | `notifyBlocked`, `apps.<name>.notifyBlocked` | [9](security-tradeoffs/09-smaller-trade-offs.md#9-smaller-trade-offs) |

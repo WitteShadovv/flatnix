@@ -29,7 +29,8 @@
   cliWrappers ? [ ],
   # Wrap functions of another configuration whose wrappers the hooks leave
   # alone (lib/wrapPackage.nix genuineWrapper): Home Manager inside NixOS
-  # passes the NixOS module's `security.flatnix.wrapPackage`.
+  # passes the NixOS module's `security.flatnix.wrapPackage`, the NixOS
+  # module those of its Home Manager users.
   knownWrapFns ? [ ],
   # The store paths of Home Manager's environments (`home.path` of every
   # user) that the hooks leave alone, or null: the exact name
@@ -938,6 +939,164 @@ in
     candidates:
     lib.unique (map lib.getName (lib.filter (flatnixLib.isClaimedWrapper wrapCfg) candidates));
 
+  # One package per app ID (docs/architecture.md 6.15), as far as evaluation
+  # knows it: the GUI wrappers of `packages` (one installation's list) whose
+  # app ID is set explicitly (`apps.<name>.appId`, a wrapPackage `appId`),
+  # grouped by that ID, where more than one package has it. Launcher-only
+  # packages (local-only builds, `userLaunchers`) take another app's
+  # identity and are not counted, nor is an ID whose `apps.<appId>.enable`
+  # is false (its groups pass through unsandboxed). IDs resolved at build
+  # time (Flathub matches, aliases, desktop IDs) are checked by the app
+  # index (modules/app-index.py), which fails the build with the same
+  # message. [ { appId; packages = [ { name; pname; } ]; } ]
+  explicitAppIdClashes =
+    packages:
+    let
+      idOf =
+        p:
+        if
+          lib.isDerivation p
+          && (p.flatnixWrapped or false)
+          && !(p ? flatnixCli)
+          && (p.flatnixSpec.appIdOverride or null) != null
+        then
+          p.flatnixSpec.appIdOverride
+        else
+          null;
+      u = p: p.unwrapped or p;
+      launcherOnly =
+        p:
+        ((u p).preferLocalBuild or false) && ((u p).allowSubstitutes or true) == false
+        || (p.flatnixSpec.package.userLauncher or null) != null;
+      counted = lib.filter (
+        p:
+        let
+          id = idOf p;
+        in
+        id != null && !(launcherOnly p) && ((apps.${id} or { }).enable or true)
+      ) packages;
+      # one entry per store path (a package listed twice is one package)
+      byId = lib.mapAttrs (
+        _: ps: lib.attrValues (lib.listToAttrs (map (p: lib.nameValuePair (outPathOf p) p) ps))
+      ) (lib.groupBy idOf counted);
+      entry = p: {
+        name = builtins.unsafeDiscardStringContext (u p).name;
+        pname = builtins.unsafeDiscardStringContext (lib.getName (u p));
+      };
+      clashes = lib.mapAttrsToList (appId: ps: {
+        inherit appId;
+        packages = lib.sort (a: b: a.name < b.name) (map entry ps);
+      }) (lib.filterAttrs (_: ps: builtins.length ps > 1) byId);
+      # A list whose wrappers throw (a refused bind, a bad tool path) has an
+      # assertion or error of its own for that; this check then reports
+      # nothing rather than replace that message with the throw.
+      checked = builtins.tryEval (builtins.deepSeq clashes clashes);
+    in
+    if checked.success then checked.value else [ ];
+
+  # The message for one entry of explicitAppIdClashes, in `where` (the
+  # list's option). The same text as modules/app-index.py conflict_message.
+  appIdClashMessage =
+    where: c:
+    let
+      keywords = [
+        "assert"
+        "else"
+        "if"
+        "in"
+        "inherit"
+        "let"
+        "or"
+        "rec"
+        "then"
+        "with"
+      ];
+      nixAttr =
+        n:
+        if builtins.match "[A-Za-z_][A-Za-z0-9_'-]*" n != null && !(builtins.elem n keywords) then
+          n
+        else
+          builtins.toJSON n;
+      lastOf = id: lib.toLower (lib.last (lib.splitString "." id));
+      # modules/app-index.py suggested_app_id
+      suggested =
+        pname:
+        let
+          last = lastOf c.appId;
+          n0 = lib.toLower pname;
+          ll = builtins.stringLength last;
+          stripped =
+            if
+              lib.hasPrefix last n0
+              && builtins.stringLength n0 > ll + 1
+              && builtins.elem (builtins.substring ll 1 n0) [
+                "-"
+                "_"
+                "."
+              ]
+            then
+              builtins.substring (ll + 1) (builtins.stringLength n0) n0
+            else
+              n0;
+          n1 = lib.concatMapStrings (ch: if builtins.match "[a-z0-9_]" ch != null then ch else "_") (
+            lib.stringToCharacters stripped
+          );
+          n = if n1 == "" || builtins.match "[0-9].*" n1 != null then "_" + n1 else n1;
+          s = "${c.appId}.${n}";
+        in
+        # modules/app-index.py is_valid_app_id
+        if
+          builtins.stringLength s <= 255
+          &&
+            builtins.match "[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+\\.[A-Za-z_-][A-Za-z0-9_-]*" s
+            != null
+        then
+          s
+        else
+          null;
+      keep = lib.findFirst (
+        h: lib.toLower h.pname == lastOf c.appId
+      ) (builtins.head c.packages) c.packages;
+      others = lib.filter (h: h != keep) c.packages;
+      pnames = map (h: h.pname) c.packages;
+      isShared = h: builtins.length (lib.filter (n: n == h.pname) pnames) > 1;
+      shared = lib.unique (map (h: h.pname) (lib.filter isShared others));
+      fixes = lib.concatMap (
+        h:
+        let
+          s = suggested h.pname;
+        in
+        lib.optional (s != null) "  security.flatnix.apps.${nixAttr h.pname}.appId = \"${s}\";"
+      ) (lib.filter (h: !(isShared h)) others);
+    in
+    lib.concatStringsSep "\n" (
+      [
+        "security.flatnix: the app ID ${c.appId} belongs to more than one installed package in ${where}:"
+      ]
+      ++ map (h: "  ${h.name} (security.flatnix.apps.${nixAttr h.pname})") c.packages
+      ++ [
+        "Like Flatpak, flatnix installs one package per app ID. The app ID names the data directory (~/.var/app/${c.appId}), the portal permissions, the desktop file and the sandbox profile, so these packages would share them and one profile would silently win."
+      ]
+      ++ (
+        if fixes != [ ] then
+          [ "Keep one of them, or give the others an app ID of their own:" ]
+          ++ fixes
+          ++ [
+            "An app ID that is not in the Flathub database starts from the strict profile: add what the app needs with security.flatnix.apps.<name>.permissions."
+          ]
+        else
+          [ "Keep one of them." ]
+      )
+      ++
+        lib.optional (lib.length (lib.unique (map (h: h.name) c.packages)) < lib.length c.packages)
+          "Packages with one name are usually one app listed twice, for example by a programs.<name>.enable option and in a package list, or in users.users.<name>.packages and in home.packages: remove one of them."
+      ++ map (
+        p:
+        "Packages with one package name (${p}) share security.flatnix.apps.${nixAttr p}. To keep more than one, install the others under a package name of their own, e.g. (<package> // { pname = \"${p}-<variant>\"; }), and set security.flatnix.apps.\"${p}-<variant>\".appId = \"${c.appId}.<variant>\";"
+      ) shared
+      ++ [ "See docs/troubleshooting.md, \"Two packages with one app ID\"." ]
+    );
+
   # Names among `candidates` (originals) that stay unwrapped only because of
   # the built-in excludes, in categories Flathub normally sandboxes.
   builtinExcludedApps =
@@ -1101,7 +1260,7 @@ in
     };
 
   # Configuration that the configuration writes for a sandboxed app where
-  # the app does not read it (docs/security-tradeoffs.md 4.19): the app's
+  # the app does not read it (docs/security-tradeoffs.md 4.20): the app's
   # $XDG_CONFIG_HOME and $XDG_DATA_HOME are ~/.var/app/<appId>/config and
   # data, its persistent directories (Flathub's `--persist=.mozilla`) are
   # under ~/.var/app/<appId> too, and its /etc is the sandbox's own. Matched
@@ -1276,7 +1435,7 @@ in
       the file's directory must exist in ~/.var/app/<appId>/config).
       This does not suit files the app writes itself, such as a browser
       profile. See "A sandboxed app ignores my configuration" in
-      docs/troubleshooting.md, and docs/security-tradeoffs.md 4.19. Set `security.flatnix.warnIgnoredConfig = false` to silence this.
+      docs/troubleshooting.md, and docs/security-tradeoffs.md 4.20. Set `security.flatnix.warnIgnoredConfig = false` to silence this.
     '';
 
   # The file sources of environment.etc and home.file entries: `text`, and

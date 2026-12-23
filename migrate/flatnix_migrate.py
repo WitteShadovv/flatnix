@@ -7,6 +7,7 @@
 # ~/.var/app/<appId>, as under Flatpak. This copies chosen host paths there.
 #
 #   flatnix-migrate [-n | -y] [-f] [--to DEST] APP PATH...
+#   flatnix-migrate [-n | -y] [-f] --from-app-id OLD_ID APP
 #   flatnix-migrate --list
 #   flatnix-migrate --help | --version
 #
@@ -24,6 +25,11 @@
 #   $XDG_CACHE_HOME/<x>   (~/.cache)        -> ~/.var/app/<id>/cache/<x>
 #   $XDG_STATE_HOME/<x>   (~/.local/state)  -> ~/.var/app/<id>/.local/state/<x>
 #   ~/<x>, if the app's profile persists it (--persist=<x>) -> ~/.var/app/<id>/<x>
+#
+# --from-app-id OLD_ID copies the app's directory under an earlier app ID,
+# ~/.var/app/OLD_ID, into ~/.var/app/<id>, entry by entry: for an app whose
+# ID changed between flatnix versions (docs/updates.md, "When an app's ID
+# changes"; flatnix-permissions-diff names such changes).
 #
 # It copies, never moves and never binds: the host copy stays as it is. It
 # prints the plan first and copies only after a "y" on a terminal (or with
@@ -619,6 +625,24 @@ def human(n):
     return str(n)
 
 
+def from_app_id_jobs(old_id, app, home):
+    """The jobs of --from-app-id: each entry of ~/.var/app/OLD_ID to the
+    same name in the app's directory."""
+    if old_id == app.app_id:
+        raise MigrateError(f"{old_id} is the app's current ID: nothing to copy")
+    old_dir = os.path.join(os.path.realpath(home), ".var", "app", old_id)
+    try:
+        st = os.lstat(old_dir)
+    except FileNotFoundError:
+        raise MigrateError(f"~/.var/app/{old_id} does not exist") from None
+    if not stat.S_ISDIR(st.st_mode):
+        raise MigrateError(f"~/.var/app/{old_id} is not a directory (a link is not followed)")
+    names = sorted(os.listdir(old_dir))
+    if not names:
+        raise MigrateError(f"~/.var/app/{old_id} is empty: nothing to copy")
+    return [Job(os.path.join(old_dir, n), n) for n in names]
+
+
 def print_plan(app, jobs, plans, home):
     print(f"flatnix-migrate: {app.app_id}")
     for job, c in zip(jobs, plans, strict=True):
@@ -671,6 +695,12 @@ def main(argv=None):
         metavar="DEST",
         help="destination below ~/.var/app/<appId> (e.g. config/foo), for one PATH",
     )
+    ap.add_argument(
+        "--from-app-id",
+        metavar="OLD_ID",
+        help="copy the app's directory under an earlier app ID, ~/.var/app/OLD_ID, into"
+        " ~/.var/app/<appId> (no PATH)",
+    )
     ap.add_argument("--config", help=argparse.SUPPRESS)
     ap.add_argument("app", nargs="?", help="app ID, or package or program name")
     ap.add_argument("paths", nargs="*", metavar="PATH", help="host files or directories to copy")
@@ -684,7 +714,14 @@ def main(argv=None):
         if a.list:
             list_apps(config)
             return 0
-        if not a.app or not a.paths:
+        if a.from_app_id is not None:
+            if a.paths or a.to is not None:
+                ap.error("--from-app-id takes no PATH and no --to")
+            if not APP_ID_RE.match(a.from_app_id):
+                ap.error(f"--from-app-id: not an app ID: {a.from_app_id!r}")
+            if not a.app:
+                ap.error("give the app (its current ID, package or program name)")
+        elif not a.app or not a.paths:
             ap.error("give an app and at least one PATH (or --list)")
         if a.to is not None and len(a.paths) != 1:
             ap.error("--to needs exactly one PATH")
@@ -695,7 +732,7 @@ def main(argv=None):
             raise MigrateError(f"HOME is not absolute: {home!r}")
         app = resolve_app(a.app, config, home)
         app_dir = os.path.join(os.path.realpath(home), ".var", "app", app.app_id)
-        jobs = []
+        jobs = [] if a.from_app_id is None else from_app_id_jobs(a.from_app_id, app, home)
         for p in a.paths:
             src = source_path(p)
             if is_below(app_dir, src) or is_below(src, app_dir):

@@ -1596,7 +1596,7 @@ in
         entry is applied last. Changing an app ID keyed entry rebuilds every
         wrapper (they are tiny).
         ${lib.optionalString (!isNixOS)
-          "Inside NixOS these are merged over `osConfig.security.flatnix.apps`: the Home Manager entry replaces a NixOS entry of the same key as a whole, and evaluation warns about each NixOS setting that is lost that way (docs/security-tradeoffs.md 4.20)."
+          "Inside NixOS these are merged over `osConfig.security.flatnix.apps`: the Home Manager entry replaces a NixOS entry of the same key as a whole, and evaluation warns about each NixOS setting that is lost that way (docs/security-tradeoffs.md 4.21)."
         }
       '';
     };
@@ -1645,7 +1645,7 @@ in
           entry. A file that a grant brings to where the app reads it is not
           listed (`--filesystem=xdg-config/<path>`, `xdg-data/<path>`,
           `~/<path>`, or an `extraBinds` source). See
-          `docs/security-tradeoffs.md` 4.19.
+          `docs/security-tradeoffs.md` 4.20.
         '';
       }
       // dflt [ "warnIgnoredConfig" ] true null
@@ -2155,7 +2155,7 @@ in
           Experimental (see "Per-user permission overrides (`flatpak
           override`, Flatseal)" in docs/roadmap-v2.md): at every launch, merge
           `/etc/flatnix/overrides/{global,<appId>}` and
-          `$XDG_DATA_HOME/flatnix/overrides/{global,<appId>}` (the
+          `~/.local/share/flatnix/overrides/{global,<appId>}` (the
           `flatpak override` keyfile format) over the profile's permissions.
           The files can grant as well as restrict. The user directory is
           hidden from every sandbox whether or not this is enabled; an app

@@ -3,7 +3,7 @@
 # Checks with the real Home Manager (imported by tests/home-manager.nix):
 #
 #   eval-ignored-config     configuration written for a sandboxed app where it
-#                           does not read it (docs/security-tradeoffs.md 4.19):
+#                           does not read it (docs/security-tradeoffs.md 4.20):
 #                           Home Manager's xdg.configFile and programs.mpv into
 #                           ~/.config/mpv, programs.firefox into Firefox's
 #                           persistent ~/.mozilla, NixOS's
@@ -17,7 +17,7 @@
 #   eval-home-manager-shadowed-apps
 #                           inside NixOS, a Home Manager `apps.<key>` entry that
 #                           replaces a NixOS entry with settings it does not
-#                           repeat (docs/security-tradeoffs.md 4.20) is named
+#                           repeat (docs/security-tradeoffs.md 4.21) is named
 #                           with the key and each lost setting; repeating them,
 #                           setting a scalar explicitly, or a key NixOS does
 #                           not have gives no warning.

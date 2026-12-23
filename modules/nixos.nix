@@ -178,6 +178,15 @@ let
     # report only (modules/wrap.nix reportCfg): no wrapper depends on it
     reportHost = if landlockOldKernel then { landlockOldKernel = kernelVersion; } else null;
     cliWrappers = lib.attrValues cliGlue.wrapped;
+    # The Home Manager users' wrap functions: a wrapper one of them made
+    # (`config.home-manager.users.<n>.security.flatnix.wrapPackage pkgs.x`
+    # in environment.systemPackages) is that user's configuration's, not a
+    # foreign one (lib/wrapPackage.nix genuineWrapper).
+    knownWrapFns = lib.mapAttrsToList (_: u: u.security.flatnix.wrapPackage) (
+      lib.filterAttrs (
+        _: u: u ? security && u.security ? flatnix && u.security.flatnix ? wrapPackage
+      ) hmUsers
+    );
     # useUserPackages puts each user's `home.path` in users.users.<n>.packages
     homeManagerPaths = lib.mapAttrsToList (
       _: u: builtins.unsafeDiscardStringContext (toString u.home.path)
@@ -363,12 +372,37 @@ let
   appIndex = import ./app-index.nix { inherit lib pkgs; };
   appIndexFile = appIndex.index {
     apps = config.environment.systemPackages;
+    label = "environment.systemPackages";
     users = lib.zipAttrsWith (_: lib.concatLists) (
       lib.mapAttrsToList (n: u: {
         ${u.name} = u.packages ++ (hmUsers.${n}.home.packages or [ ]);
       }) config.users.users
     );
   };
+  # Explicit app ID clashes per user (users.users.<n>.packages with Home
+  # Manager's home.packages, one list as in the app index). Only those with
+  # a package of users.users.<n>.packages: the Home Manager module asserts
+  # on its own list.
+  appIdUserClashes = lib.concatLists (
+    lib.mapAttrsToList (
+      n: u:
+      let
+        own = map (p: builtins.unsafeDiscardStringContext (p.unwrapped or p).name) (
+          lib.filter lib.isDerivation u.packages
+        );
+      in
+      map
+        (c: {
+          assertion = false;
+          message = glue.appIdClashMessage "the packages of user ${u.name} (users.users.${n}.packages, home-manager.users.${n}.home.packages)" c;
+        })
+        (
+          lib.filter (c: lib.any (h: builtins.elem h.name own) c.packages) (
+            glue.explicitAppIdClashes (u.packages ++ (hmUsers.${n}.home.packages or [ ]))
+          )
+        )
+    ) config.users.users
+  );
   # Their reports, appended to system.build.flatnixReport (one section per
   # user that loads the flatnix Home Manager module).
   hmReports = lib.mapAttrsToList (n: u: {
@@ -599,7 +633,7 @@ let
   # environment.etc files (NixOS `programs.*` policies too, such as
   # programs.chromium.extraOpts) for a sandboxed app, whose /etc is the
   # sandbox's own (wrap.nix ignoredConfigFiles, docs/security-tradeoffs.md
-  # 4.19). flatnix's own files are never an app's.
+  # 4.20). flatnix's own files are never an app's.
   ignoredConfig = lib.optionals cfg.warnIgnoredConfig (
     glue.ignoredConfigFiles {
       packages = hookedPackages;
@@ -698,16 +732,25 @@ in
     # and the report of this configuration (system.build.flatnixReport,
     # text only) that `flatnix report` prints.
     (mkIf (cfg.enable || hmEnabled) {
-      environment.etc = {
-        "flatnix/wrap.nix" = lib.mkIf imperativeRunOn { source = glue.imperativeRunFile; };
-        "flatnix/apps.json".source = appIndexFile;
-        "flatnix/report.txt".source = "${config.system.build.flatnixReport}/report.txt";
-        "flatnix/report.json".source = "${config.system.build.flatnixReport}/report.json";
+      environment = {
+        etc = {
+          "flatnix/wrap.nix" = lib.mkIf imperativeRunOn { source = glue.imperativeRunFile; };
+          "flatnix/apps.json".source = appIndexFile;
+          "flatnix/report.txt".source = "${config.system.build.flatnixReport}/report.txt";
+          "flatnix/report.json".source = "${config.system.build.flatnixReport}/report.json";
+        };
+        # One package per app ID (docs/architecture.md 6.15): the index
+        # fails the build when two packages of one list share an app ID.
+        # system-path refers to it, so that this message comes before
+        # anything that builds from both packages.
+        extraSetup = ''
+          : flatnix app index ${appIndexFile}
+        '';
+        systemPackages = [
+          migratePackage
+          commandPackage
+        ];
       };
-      environment.systemPackages = [
-        migratePackage
-        commandPackage
-      ];
     })
 
     # docs/security-tradeoffs.md 2.2: X11 over TCP opened by host options.
@@ -852,7 +895,14 @@ in
         assertion = false;
         message = "security.flatnix: refused bind: ${e}";
       }) glue.bindErrors
-      ++ glue.updateAssertions "/etc/flatnix/permissions.json";
+      ++ glue.updateAssertions "/etc/flatnix/permissions.json"
+      # One package per app ID (docs/architecture.md 6.15): the IDs set
+      # explicitly; the app index checks the resolved ones at build time.
+      ++ map (c: {
+        assertion = false;
+        message = glue.appIdClashMessage "environment.systemPackages" c;
+      }) (glue.explicitAppIdClashes config.environment.systemPackages)
+      ++ appIdUserClashes;
 
       warnings =
         glue.updateWarnings "/etc/flatnix/permissions.json"

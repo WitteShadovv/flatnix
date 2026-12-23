@@ -236,7 +236,7 @@ pub fn list(
     for (id, p) in shim::indexed_apps(indexes, store_dir, user, warn) {
         let Some(p) = p else {
             warn(format!(
-                "{} is provided by more than one installed package; not listed",
+                "{} has more than one sandbox in the app index (launcher entries whose sandboxes differ); not listed",
                 id
             ));
             continue;

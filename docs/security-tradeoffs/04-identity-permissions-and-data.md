@@ -581,8 +581,14 @@ the fields of each entry.
 
 - **What.** With `runtimeOverrides = true` the launcher reads
   `flatpak override`-style files from `/etc/flatnix/overrides` and
-  `$XDG_DATA_HOME/flatnix/overrides` at each launch. These can grant as
-  well as restrict.
+  `~/.local/share/flatnix/overrides` at each launch. These can grant as
+  well as restrict. The user directory is below the home directory of the
+  user database (passwd), whatever `$HOME` and `$XDG_DATA_HOME` say.
+  Every launch masks that one place, so a terminal launch whose shell sets
+  another `$XDG_DATA_HOME` cannot leave it writable for an app. Up to
+  0.3.1 the directory followed the launch's `$XDG_DATA_HOME`. Files left
+  in `$XDG_DATA_HOME/flatnix/overrides` under another value are no longer
+  applied, and each launch names them in a warning.
 - **Why.** It lets you change an app's permissions without a rebuild, as
   `flatpak override` does. It is off by default because of the risk below.
 - **Risk.** The user directory is hidden from every sandbox, also below
@@ -606,17 +612,18 @@ the fields of each entry.
   including grants flatnix never takes from Flathub, the report shows the
   build-time permissions, and `flatnix info <appId> --show-permissions`
   shows what a launch gets. Below the NOTE, a `CHECK` lists the wrapped
-  apps whose read-write grants reach `$XDG_DATA_HOME/flatnix/overrides`
+  apps whose read-write grants reach `~/.local/share/flatnix/overrides`
   (`home`, `host`, `host-root`, `~/.local`, `xdg-data`, `~/.local/share`,
   `xdg-data/flatnix` or its `overrides`, the same directories spelled as
   absolute paths in `/home/<user>`, `/var/home/<user>` or `/root`, the
   directories above them (`/home`, `/var/home`, `/var`), or a read-write
   `extraBinds` of one of them), since they can plant a file there.
   `report.json` has `runtimeOverrides` at the top level and
-  `overrideDirGrants` per group. The `CHECK` cannot see a home directory
-  outside these places, an `$XDG_DATA_HOME` other than
-  `~/.local/share`, or a symlink that leads into the directory: these are
-  only known on the running system. It covers sandboxed GUI apps. A CLI
+  `overrideDirGrants` per group. An `xdg-data` grant is listed even though
+  it reaches the directory only while `$XDG_DATA_HOME` is `~/.local/share`.
+  The `CHECK` cannot see a home directory outside these places, or a
+  symlink that leads into the directory: these are only known on the
+  running system. It covers sandboxed GUI apps. A CLI
   sandbox (`security.flatnix.cli`) with a read-write `binds` entry of one
   of these directories, or started with one of them as its project, can
   plant a file as well: the report's CLI section lists each `bind ... rw`.
@@ -643,7 +650,12 @@ the fields of each entry.
   `hidden_dirs_stay_hidden_below_host_root`),
   `launcher/src/run/refusal_tests.rs`
   (`override_dir_parents_pinned_below_parent_binds`,
-  `missing_hidden_dirs_are_created_when_the_sandbox_could_create_them`),
+  `missing_hidden_dirs_are_created_when_the_sandbox_could_create_them`,
+  `override_and_flatpak_dirs_hidden_whatever_xdg_data_home`,
+  `runtime_overrides_read_below_the_passwd_home_only`,
+  `var_dirs_below_the_passwd_home_hidden_whatever_home`),
+  `launcher/tests/run_info_cli.rs`
+  (`runtime_overrides_below_xdg_data_home_are_not_applied`),
   `launcher/tests/run_refusals_cli.rs`
   (`extra_bind_of_a_parent_masks_the_override_dir`,
   `cli_bind_of_a_parent_masks_the_override_dir`,
@@ -1572,7 +1584,94 @@ the fields of each entry.
   lines; the launcher's list equal to the report's);
   `launcher/src/run/info.rs` `secret_service_grants_are_marked`.
 
-## 4.19 Configuration written outside the sandbox is not read
+## 4.19 One package per app ID
+
+- **What.** One app ID belongs to one installed package in each list, as
+  in a Flatpak installation. The lists are `environment.systemPackages`,
+  one user's `users.users.<name>.packages` with that user's Home Manager
+  `home.packages`, and a standalone Home Manager's `home.packages`. Two
+  packages whose sandboxes get one app ID fail the evaluation, when
+  `apps.<name>.appId` (or a `wrapPackage` `appId`) gives them the ID, or
+  the build of the app index, when flatnix found the ID itself (a
+  Flathub match, the alias table, the package's own desktop or metainfo
+  ID). The message names the packages and an `apps.<name>.appId` line
+  for each but one (the one whose package name is the ID's last
+  component, else the first). Launcher entries that start an installed
+  app under its identity (5.3), packages left unsandboxed and CLI
+  sandboxes do not count. The system's list and a user's list may each
+  hold one package of an app ID.
+- **Why.** The app ID is the sandbox's identity: it names
+  `~/.var/app/<appId>`, `$XDG_RUNTIME_DIR/app/<appId>`, the portal
+  permission store's entries, `/.flatpak-info`, the desktop file alias
+  and the profile that `flatpak run`, `flatnix info` and the app index
+  look up. Two packages under one ID share all of that, and only one of
+  them can be what a lookup by app ID finds.
+- **Risk.** Before 0.4, flatnix accepted such a pair. Each wrapper ran
+  its own profile, but both read and wrote one data directory (two
+  versions of one browser on one browser profile, for example) and
+  shared every permission granted through a portal. On NixOS
+  `system-path` ignores collisions, so the system profile's
+  `share/flatnix/<appId>.profile.json` was one of the two, silently: a
+  lookup by app ID (`flatnix-run --show-permissions <appId>`) could
+  describe the other package's sandbox. The app index recorded the ID as
+  ambiguous, so `flatpak run <appId>` refused it. Home Manager's
+  `home-path` failed on the colliding desktop file or profile with a
+  message that did not say why.
+  The check itself narrows nothing and widens nothing. Its cost is a
+  configuration that built before and now fails. The fix that keeps both
+  packages starts the second one with an empty `~/.var/app/<new ID>` and,
+  for an ID that Flathub does not know, the strict profile, so it loses
+  the Flathub permissions it had through the shared ID until you grant
+  them with `apps.<name>.permissions`. A Flathub app installed both
+  system-wide and in a user's list still shares its data directory, as
+  Flatpak's system and per-user installations of one app do.
+- **Default.** An error since 0.4. The 0.3.x branch only warns, from its
+  release after 0.3.1 on: at evaluation for IDs the configuration sets,
+  and on activation for IDs found at build time. 0.3.1 and earlier said
+  nothing outside the app index's build log.
+- **Who is affected.** Configurations with two builds of one app in one
+  list: one app listed twice (an option such as `programs.firefox.enable`
+  installs its own build, and the package is in `environment.systemPackages`
+  too), two versions, a `-bin` and a source build, packages that the
+  alias table maps to one Flathub app (such as several frontends of one
+  emulator), and nixpkgs' `firefox` and `firefox-esr` (both have the
+  package name `firefox` and match `org.mozilla.firefox`). Home Manager
+  cannot install those two Firefox builds together anyway: they collide
+  on `lib/firefox` without flatnix too.
+- **How to decide.** Do you need both builds? If not, keep one. If you
+  do, decide which one keeps the app ID (and its data and Flathub
+  permissions), and give the other its own ID with the line the message
+  prints. Packages with one package name need one of them installed under
+  another `pname` first
+  ([Two packages with one app ID](../troubleshooting.md#two-packages-with-one-app-id)).
+- **Recommended.** One package per app. For a second build:
+  ```nix
+  security.flatnix.apps.example-editor-nightly = {
+    appId = "org.example.Editor.nightly";
+    permissions = [ "--share=network" ];
+  };
+  ```
+- **Evidence.** `modules/app-index.py` (the build check and its message),
+  `modules/wrap.nix` `explicitAppIdClashes` and `appIdClashMessage` (the
+  evaluation check), `modules/nixos.nix` and `modules/home-manager.nix`
+  (the assertions, and `environment.extraSetup` and
+  `home.extraProfileCommands`, which make the profiles depend on the
+  index). Checks: `eval-app-id-clashes` (explicit IDs fail in NixOS, a
+  user's list and Home Manager, with the line that separates them;
+  distinct IDs, `apps.<appId>.enable = false`, a package left unsandboxed,
+  a launcher-only package, a renamed package and a system and a user
+  package do not; the profiles depend on the index) and `app-id-clashes`
+  (two packages that resolve to one ID at build time fail the index of
+  the system, of a user and of Home Manager, and build with the printed
+  line; the suggested IDs; packages named only by their store path, quoted
+  attribute names, one package name twice, a launcher profile and one
+  profile reached twice). nixpkgs' `firefox` with `firefox-esr` was
+  checked by hand against the error, not in CI: the wrappers need both
+  browsers' closures. The report's `CHECK: one app ID for several
+  packages` spans all lists, so it can name a system and a user package
+  that are allowed.
+
+## 4.20 Configuration written outside the sandbox is not read
 
 - **What.** A sandboxed app reads its configuration from
   `~/.var/app/<appId>`: its `$XDG_CONFIG_HOME` and `$XDG_DATA_HOME` point
@@ -1648,7 +1747,7 @@ the fields of each entry.
   warns and skips it), and the other is not there. Not tested: that Chromium
   applies a policy bound from `/etc/chromium`.
 
-## 4.20 Home Manager `apps` entries replace NixOS ones
+## 4.21 Home Manager `apps` entries replace NixOS ones
 
 - **What.** Inside NixOS, the Home Manager module's `apps` is the NixOS
   `apps` with the Home Manager entries on top (`//`): an entry of the same

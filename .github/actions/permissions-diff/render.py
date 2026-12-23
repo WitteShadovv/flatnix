@@ -101,6 +101,8 @@ def validate_diff(diff, what):
                 "newPackage": _opt_str(d.get("newPackage"), f"{w}.newPackage"),
                 "renamedFrom": _opt_str(d.get("renamedFrom"), f"{w}.renamedFrom"),
                 "changes": cs,
+                # an app ID change of one package, not a Flathub rename
+                **({"idChanged": True} if d.get("idChanged") is True else {}),
             }
         )
     return out
@@ -185,7 +187,8 @@ def text_lines(diff):
     for d in diff:
         old, new = d["oldPackage"], d["newPackage"]
         pkg = f"{old} -> {new}" if old and new and old != new else (new or old or "?")
-        renamed = f", renamed from {d['renamedFrom']}" if d["renamedFrom"] else ""
+        how = "app ID changed from" if d.get("idChanged") else "renamed from"
+        renamed = f", {how} {d['renamedFrom']}" if d["renamedFrom"] else ""
         lines.append(clean(f"{d['app']} ({pkg}{renamed}): {LABELS[d['status']]}"))
         lines.extend("    " + clean(c["change"]) for c in d["changes"])
     return lines

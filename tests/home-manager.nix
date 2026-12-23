@@ -36,7 +36,9 @@
 #                                 firefox and vesktop, NixOS's firefox) gives
 #                                 the same result as the plain package, and a
 #                                 wrapper of the NixOS module in home.packages
-#                                 is a known wrapper, not a foreign one.
+#                                 (and of the HM module in the system
+#                                 packages) is a known wrapper, not a foreign
+#                                 one.
 #   eval-home-manager-inherit,    tests/eval/home-manager.nix: what the
 #   eval-home-manager-guards      injected module inherits from NixOS, the
 #                                 per-user setuid-bwrap guard and warnings.
@@ -540,6 +542,11 @@ in
                   package = w pkgs.firefox-esr;
                   policies.DisableTelemetry = true;
                 };
+                # a wrapper of alice's Home Manager module in the system
+                # packages: known, not a foreign one
+                environment.systemPackages = lib.optional wrapped (
+                  config.home-manager.users.alice.security.flatnix.wrapPackage pkgs.feh
+                );
                 home-manager.users.alice =
                   { config, osConfig, ... }:
                   let
@@ -572,6 +579,11 @@ in
       inHome = cfg: n: lib.findFirst (x: lib.getName x == n) null cfg.home.packages;
       imv = inHome hmA "imv";
       reportEntry = lib.findFirst (e: e.pname == "imv") null hmA.home.flatnixReport.flatnix.report;
+      inSystem = cfg: n: lib.findFirst (x: lib.getName x == n) null cfg.environment.systemPackages;
+      feh = inSystem a "feh";
+      sysReportEntry = lib.findFirst (
+        e: e.pname == "feh"
+      ) null a.system.build.flatnixReport.flatnix.report;
     in
     # HM programs.firefox: finalPackage is a wrapper of the overridden
     # firefox, the very package (policies included) of the plain case
@@ -606,6 +618,17 @@ in
         && reportEntry.evalReason == "already-wrapped"
       )
       "eval-home-manager-wrappers: the NixOS module's wrapper in home.packages is not passed through as known";
+    # the reverse: a wrapper of Home Manager's module in the system
+    # packages is known, left as it is
+    assert lib.assertMsg
+      (
+        isWrapped feh
+        && feh.drvPath == (hmA.security.flatnix.wrapPackage pkgs.feh).drvPath
+        && feh.drvPath != (a.security.flatnix.wrapPackage pkgs.feh).drvPath
+        && sysReportEntry != null
+        && sysReportEntry.evalReason == "already-wrapped"
+      )
+      "eval-home-manager-wrappers: Home Manager's wrapper in environment.systemPackages is not passed through as known";
     # (the warning about the Firefox profiles and policies the sandboxed
     # Firefox does not read is eval-ignored-config's)
     assert lib.assertMsg (

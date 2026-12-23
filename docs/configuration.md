@@ -109,7 +109,7 @@ app, set the line the report gives
 | `documentPortal` | `true` | The document portal mount and file forwarding. |
 | `a11yBus` | `true` | Proxy the accessibility bus. |
 | `hostClosureFallback` | `"nix-store"` | What the launcher does with a host store path that is missing from `host.json`: `nix-store` runs `nix-store -qR` once and caches the result, `none` binds the path alone. |
-| `runtimeOverrides` | `false` | Experimental: read `flatpak override`-style files from `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch. |
+| `runtimeOverrides` | `false` | Experimental: read `flatpak override`-style files from `/etc/flatnix/overrides` and `~/.local/share/flatnix/overrides` at launch. |
 | `notifyBlocked` | `false` | A desktop notification when the session bus proxy refuses an app a D-Bus name, with the Nix line that would grant it. Per app: `apps.<name>.notifyBlocked`. See [Notifications for refused D-Bus names](#notifications-for-refused-d-bus-names). |
 | `dconf.enable` | `false` | The host's dconf defaults and locks for each app's own settings path (and the `paths` of its `[X-DConf]` entry) at `/etc/glib-2.0/settings`, and on an app's first start a copy of the user's values under its `migrate-path`, as Flatpak does. See [trade-off 4.17](security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path). |
 
@@ -300,7 +300,7 @@ In Home Manager inside NixOS, these entries are merged over the NixOS
 `security.flatnix.apps`; a Home Manager entry replaces a NixOS entry of the
 same key as a whole. Evaluation names the NixOS settings that are lost that
 way; repeat them in the Home Manager entry to keep them
-([trade-off 4.20](security-tradeoffs/04-identity-permissions-and-data.md#420-home-manager-apps-entries-replace-nixos-ones)).
+([trade-off 4.21](security-tradeoffs/04-identity-permissions-and-data.md#421-home-manager-apps-entries-replace-nixos-ones)).
 
 To see what an app finally gets, after the Flathub entry, your Nix options
 and all override files, see
@@ -399,6 +399,39 @@ is the app. `acknowledgedBroadGrants` does not confirm an ID. If you do
 not want the broad grants anyway, leave the ID unconfirmed and add the
 directories the app needs with `apps.<name>.permissions`. See
 [security-tradeoffs.md 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it).
+
+### One package per app ID
+
+As in a Flatpak installation, one app ID belongs to one installed package.
+The app ID names the app's data directory (`~/.var/app/<appId>`), its
+portal permissions, its desktop file and its sandbox profile. Two packages
+with one ID in `environment.systemPackages`, in one user's packages
+(`users.users.<name>.packages` and that user's Home Manager
+`home.packages`), or in a standalone Home Manager's `home.packages` make
+the evaluation fail (an ID set with `apps.<name>.appId`) or the build fail
+(an ID flatnix found itself), with a message that names both packages and
+the line to add. The system's list and a user's list may each hold the
+app, as Flatpak allows a system and a per-user installation. Launcher
+entries that start an installed app under its identity, packages left
+unsandboxed and CLI sandboxes do not count.
+
+Give a second build its own ID:
+
+```nix
+security.flatnix.apps.example-editor-nightly = {
+  appId = "org.example.Editor.nightly";
+  # not a Flathub ID: the strict profile, plus what the app needs
+  permissions = [ "--share=network" "--filesystem=xdg-documents" ];
+};
+```
+
+It then keeps its data in `~/.var/app/org.example.Editor.nightly`. When
+both packages have one package name (`lib.getName`), such as nixpkgs'
+`firefox` and `firefox-esr`, `apps.<name>` cannot tell them apart; install
+one under a name of its own, `(pkgs.firefox-esr // { pname = "firefox-esr"; })`,
+and use that name. See
+[Two packages with one app ID](troubleshooting.md#two-packages-with-one-app-id)
+and [security-tradeoffs.md 4.19](security-tradeoffs/04-identity-permissions-and-data.md#419-one-package-per-app-id).
 
 ### Narrowing broad grants
 
@@ -1026,7 +1059,11 @@ Inside NixOS, a wrapper of the NixOS module
 (`osConfig.security.flatnix.wrapPackage pkgs.foo`) in Home Manager's
 `home.packages` is installed as it is, with the system's settings. Home
 Manager does not warn about it or wrap it again. Use Home Manager's own
-`config.security.flatnix.wrapPackage` for the user's settings.
+`config.security.flatnix.wrapPackage` for the user's settings. The same
+holds the other way round: a wrapper of a user's Home Manager module
+(`config.home-manager.users.<name>.security.flatnix.wrapPackage pkgs.foo`)
+in `environment.systemPackages` is installed as it is, with that user's
+settings, for every user of the system.
 
 ### Raw store paths
 
@@ -1469,6 +1506,13 @@ flatnix-migrate --yes example ~/.config/example ~/.local/share/example
 
 `flatnix-migrate` knows nothing about particular apps. Which paths an app
 uses is up to you: check its documentation, or what it wrote before.
+
+If the app's ID changed (a flatnix or database update, or a changed
+`apps.<name>.appId`), its data is in the old ID's directory.
+`flatnix-migrate --from-app-id <old ID> <app>` copies all of
+`~/.var/app/<old ID>` into the app's directory, with the same plan, the
+same question and the same rules as below. The old directory is left as it
+is ([updates.md 3.3](updates.md#33-when-an-apps-id-changes)).
 
 ### Choosing the app and the paths
 

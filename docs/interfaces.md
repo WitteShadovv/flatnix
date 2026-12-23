@@ -379,7 +379,7 @@ zypak and FHS mode add.
                                        // from: "security.flatnix.apps.<key>.<sub>" (NixOS and Home Manager
                                        // modules), "overrides.<key>.<sub>" or "flatnix.lib.wrapPackage argument
                                        // <sub>" (library callers), "apps.<key>.<sub>" without an origin
-      "overrideDirGrants": [],         // read-write grants and extraBinds that reach $XDG_DATA_HOME/flatnix/overrides
+      "overrideDirGrants": [],         // read-write grants and extraBinds that reach ~/.local/share/flatnix/overrides
                                        // (report CHECK with runtimeOverrides on, security-tradeoffs.md 4.7)
       "innerSandboxDisabled": [],      // how the profile turns Chromium's own sandbox off: "ELECTRON_DISABLE_SANDBOX=1", "--no-sandbox" (architecture.md 8.3)
       "hostTheming": true,             // options.hostTheming of the profile (null for passthrough groups)
@@ -560,6 +560,8 @@ zypak and FHS mode add.
   # options.systemdScope. Returns the
   # wrapper (hiPrio; passthru flatnixWrapped and
   # flatnixCli = { name; appId; profile; shellPath; }).
+  # override / overrideAttrs / overrideDerivation (when the package has them) override the
+  # original and wrap the result again with the same arguments (cli-sandbox.md, Outputs).
   wrapCli = { name, package ? null, programs ? null, ... }: <derivation>;
   # flatnix-shell for an attrset name -> wrapCli result.
   mkCliShell = { entries, default ? null }: <derivation>;
@@ -709,7 +711,7 @@ Spawn and Chromium sandboxing are in §6.5.
 | `exclude` | listOf (either str package) | `[ ]` | never wrap (str = pname; a package is compared by `lib.getName`) |
 | `useBuiltinExcludes` | bool | `true` | apply `lib/data/excludes.json` |
 | `warnBroadGrants` | bool | `false` | one informational warning listing wrapped packages whose eval-time app ID (`apps.<pname>.appId` or a `byPname` alias) has a broad Flathub filesystem grant that no override revokes or `acknowledgedBroadGrants` lists: `home`, `host`, `host-os`, `host-root`, or the whole `xdg-config`, `xdg-data` or `~/.local` |
-| `warnIgnoredConfig` | bool | `true` | one warning listing the configuration files of a wrapped app that looks graphical which the app does not read: NixOS `environment.etc` targets below `<name>/`, Home Manager `home.file` targets below `$XDG_CONFIG_HOME/<name>/`, `$XDG_DATA_HOME/<name>/` or `.<name>/`, where `<name>` is the package name, `meta.mainProgram`, the last component of an eval-time app ID or a persistent directory of its Flathub entry; a file brought to where the app reads it by `xdg-config/<path>`, `xdg-data/<path>` or `~/<path>`, or by an `extraBinds` source, is left out (security-tradeoffs.md 4.19) |
+| `warnIgnoredConfig` | bool | `true` | one warning listing the configuration files of a wrapped app that looks graphical which the app does not read: NixOS `environment.etc` targets below `<name>/`, Home Manager `home.file` targets below `$XDG_CONFIG_HOME/<name>/`, `$XDG_DATA_HOME/<name>/` or `.<name>/`, where `<name>` is the package name, `meta.mainProgram`, the last component of an eval-time app ID or a persistent directory of its Flathub entry; a file brought to where the app reads it by `xdg-config/<path>`, `xdg-data/<path>` or `~/<path>`, or by an `extraBinds` source, is left out (security-tradeoffs.md 4.20) |
 | `strictness` | enum `"flathub"` `"narrowed"` | `"flathub"` | `"narrowed"`: the builder replaces the broad Flathub filesystem grants that a rule of `lib/data/narrowing.json` covers (`home`, `host`, `host-root` -> `xdg-documents`, `xdg-download` in the grant's mode) when the app carries the FileChooser portal's client code; never a grant of the overrides or one that `acknowledgedBroadGrants` lists (security-tradeoffs.md 4.14) |
 | `broadGrantsCheck` | enum `"off"` `"error"` | `"off"` | `"error"`: the builder fails for a broad Flathub filesystem grant that survives the overrides and that no `apps.*.acknowledgedBroadGrants` of the group lists, after build-time app ID resolution; passthrough groups are not checked (security-tradeoffs.md 4.2) |
 | `permissionOrigins` | bool | `false` | record in each profile what every permission layer set (`match.layerGrants`), for `flatnix permissions`; informational, the launcher never reads it; changing it rebuilds every wrapper (security-tradeoffs.md 4.15) |
@@ -732,7 +734,7 @@ Spawn and Chromium sandboxing are in §6.5.
 | `a11yBus` | bool | `true` | profile option: proxy the accessibility bus (`false` = Flatpak's `no-a11y-bus`) |
 | `cves.enable` | bool | `false` | put vulnix into the `flatnix` command's configuration, which turns on `flatnix cves` (docs/cves.md); its cache is `$XDG_RUNTIME_DIR/.flatnix/vulnix`. Home Manager inside NixOS follows the NixOS setting |
 | `cves.package` | package | `pkgs.vulnix` | the vulnix `flatnix cves` runs |
-| `runtimeOverrides` | bool | `false` | profile option, experimental: merge `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch ([roadmap-v2.md section 5](roadmap-v2.md#5-per-user-permission-overrides-flatpak-override-flatseal)) |
+| `runtimeOverrides` | bool | `false` | profile option, experimental: merge `/etc/flatnix/overrides` and `~/.local/share/flatnix/overrides` at launch ([roadmap-v2.md section 5](roadmap-v2.md#5-per-user-permission-overrides-flatpak-override-flatseal)) |
 | `dconf.enable` | bool | `false` | profile `options.dconf` (absent when false): the host's dconf defaults and locks at `/etc/glib-2.0/settings` and the one-time `migrate-path` copy ([security-tradeoffs.md 4.17](security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path)) |
 | `hostTheming` | bool | `true` | profile option: show the host's GTK themes, `~/.themes`, `~/.icons` and toolkit configuration read-only (architecture.md 6.13) |
 | `hardening.readOnlyRoot` | bool | `true` | profile `options.readOnlyRoot` |
@@ -884,7 +886,11 @@ for the others.
 
 App IDs land in `sharedAppIds` when two unmatched packages have the same
 `pname`, or when a package claims another package's own ID. Such packages
-share `~/.var/app/<appId>` and their portal permissions.
+share `~/.var/app/<appId>` and their portal permissions. The report spans
+all package lists; within one list the modules refuse any shared app ID,
+a Flathub match too ([architecture.md §6.15](architecture.md#615-the-flatpak-shim-launchersrcshimrs-modulesflatpak-shimnix)),
+so the list names packages of different lists (the system's and a
+user's), where one Flathub app is allowed in each.
 `unsandboxedComponents` and `unsandboxedLaunchers` are described in
 architecture.md §5.1.1 and §5.1.2.
 

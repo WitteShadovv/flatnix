@@ -207,7 +207,7 @@ let
   # Files written by home.file (xdg.configFile, xdg.dataFile and most
   # `programs.*` end up there) into a sandboxed app's configuration
   # directories, which the app does not read (wrap.nix ignoredConfigFiles,
-  # docs/security-tradeoffs.md 4.19). Targets are relative to the home.
+  # docs/security-tradeoffs.md 4.20). Targets are relative to the home.
   relHome =
     dir: fallback:
     let
@@ -231,7 +231,7 @@ let
   # and the Home Manager entry drops, for each such key: list items and
   # attribute values of the NixOS entry that the Home Manager entry lacks,
   # and other values that differ from the default when the Home Manager
-  # entry neither repeats nor sets them (docs/security-tradeoffs.md 4.20).
+  # entry neither repeats nor sets them (docs/security-tradeoffs.md 4.21).
   appDefaults =
     options.security.flatnix.apps.type.nestedTypes.elemType.merge
       [ "security" "flatnix" "apps" "<default>" ]
@@ -319,10 +319,23 @@ let
   # of a NixOS host with flatnix. Built from the (wrapped) packages before
   # them, so nothing refers to itself.
   appIndex = import ./app-index.nix { inherit lib pkgs; };
+  indexOf =
+    wrapped:
+    appIndex.index {
+      apps = wrapped;
+      label = "home.packages";
+    };
   indexesFor = wrapped: [
-    "${appIndex.index { apps = wrapped; }}"
+    "${indexOf wrapped}"
     "/etc/flatnix/apps.json"
   ];
+  # the index of this configuration's wrapped packages (those before
+  # flatnix's own, as `applyPackages` passes them to indexesFor)
+  ownIndex =
+    let
+      ps = config.home.packages;
+    in
+    indexOf (lib.take (builtins.length ps - builtins.length (ownFor [ ])) ps);
 
   # The `flatpak` shim (docs/architecture.md 6.15). Inside NixOS the NixOS
   # module installs it for every user and indexes home.packages. Standalone
@@ -529,6 +542,13 @@ in
             extraBuilderCommands = ''
               ln -s ${glue.permissionsManifest config.home.packages} $out/flatnix-permissions.json
             '';
+            # One package per app ID (docs/architecture.md 6.15): the index
+            # fails the build when two packages share an app ID. home-path
+            # refers to it, so that this message comes before buildEnv's
+            # collision on their files. The same index as the shim's.
+            extraProfileCommands = ''
+              : flatnix app index ${ownIndex}
+            '';
             activation.flatnixPermissions = lib.mkIf cfg.permissionChanges.onActivation {
               after = [ "linkGeneration" ];
               before = [ ];
@@ -540,6 +560,14 @@ in
             };
           };
 
+          # One package per app ID (docs/architecture.md 6.15): the IDs set
+          # explicitly; the app index checks the resolved ones at build time.
+          assertions = map (c: {
+            assertion = false;
+            message = glue.appIdClashMessage "home.packages" c;
+          }) (glue.explicitAppIdClashes config.home.packages);
+        }
+        {
           # Forces type checking of every `apps.*` entry (values are lazy).
           assertions = [
             {
@@ -678,7 +706,7 @@ in
               `apps.<key>.permissions = osConfig.security.flatnix.apps.<key>.permissions ++ [ ... ];`,
               or set a value of your own there (a scalar set there counts as this
               user's choice; list items and attributes are named until the entry
-              repeats them). See docs/security-tradeoffs.md 4.20.
+              repeats them). See docs/security-tradeoffs.md 4.21.
             ''
             ++ lib.optional (fhsDisabledApps != [ ]) (glue.fhsDisabledWarning "`home.packages`" fhsDisabledApps)
             ++ lib.optional (fhsSpawnNoneApps != [ ]) (glue.fhsSpawnNoneWarning fhsSpawnNoneApps)
