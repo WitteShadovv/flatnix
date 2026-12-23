@@ -338,7 +338,7 @@ or later (`LICENSE`), with no warranty. Parts are ported from Flatpak
 (LGPL-2.1-or-later) and distributed under GPL-3.0-or-later, as section 3
 of the LGPL-2.1 permits
 ([Code derived from Flatpak](CONTRIBUTING.md#code-derived-from-flatpak)).
-The NixOS template in `templates/default/` is under MIT-0.
+The flake templates in `templates/` are under MIT-0.
 
 Not affiliated with or endorsed by Flathub, the Flatpak project or the
 NixOS Foundation.
