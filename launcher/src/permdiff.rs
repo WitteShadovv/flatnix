@@ -151,6 +151,9 @@ pub fn build_manifest(
     db_generated: Option<&str>,
     installed: Option<&str>,
 ) -> Result<Value, String> {
+    // the apps' own profiles (`<id>.profile.json`) before the launcher
+    // entries' (`<id>@<entry>.profile.json`), so that an app's own sandbox
+    // takes the plain key whatever the paths are
     let mut files = BTreeSet::new();
     for r in roots {
         let dir = format!("{}/share/flatnix", r.trim_end_matches('/'));
@@ -158,14 +161,14 @@ pub fn build_manifest(
         for ent in rd.flatten() {
             let name = ent.file_name().to_string_lossy().into_owned();
             if name.ends_with(".profile.json") {
-                files.insert(format!("{}/{}", dir, name));
+                files.insert((name.contains('@'), format!("{}/{}", dir, name)));
             }
         }
     }
     // the same profile reached through several roots counts once
     let mut seen = BTreeSet::new();
     let mut apps = Map::new();
-    for f in files {
+    for (_, f) in files {
         let real = std::fs::canonicalize(&f)
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or(f.clone());
@@ -1336,6 +1339,50 @@ mod tests {
         assert_eq!(l, m);
         assert!(load(d.to_str().unwrap()).unwrap().is_none());
         assert!(load(root.join("share/flatnix/org.a.A.profile.json").to_str().unwrap()).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Launcher entries that take an app's identity ship their own profiles
+    /// (`<appId>@<desktop ID>.profile.json`): the same sandbox counts once,
+    /// a different one is kept apart, never merged into the app's.
+    #[test]
+    fn build_manifest_launcher_profiles() {
+        let d = std::env::temp_dir().join(format!("flatnix-permdiff-launch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let prof = |shared: &str| {
+            json!({
+                "appId": "org.a.A",
+                "match": {"source": "strict", "method": "metainfo", "package": {"name": "a-1"}},
+                "permissions": {"context": {"shared": [shared]}},
+                "options": {},
+                "storeClosure": "/nix/store/whatever"
+            })
+        };
+        let mut roots = vec![];
+        for (dir, file, shared) in [
+            ("0-l3", "org.a.A@three", "network"),
+            ("app", "org.a.A", "ipc"),
+            ("l1", "org.a.A@one", "ipc"),
+            ("l2", "org.a.A@two", "ipc"),
+        ] {
+            let r = d.join(dir);
+            std::fs::create_dir_all(r.join("share/flatnix")).unwrap();
+            std::fs::write(
+                r.join(format!("share/flatnix/{}.profile.json", file)),
+                prof(shared).to_string(),
+            )
+            .unwrap();
+            roots.push(r.to_str().unwrap().to_string());
+        }
+        let m = build_manifest(&roots, None, None, None).unwrap();
+        let apps = m["apps"].as_object().unwrap();
+        assert_eq!(apps.len(), 2, "{:?}", apps.keys());
+        assert_eq!(apps["org.a.A"]["permissions"]["context"]["shared"], json!(["ipc"]));
+        assert_eq!(
+            apps["org.a.A (a-1)"]["permissions"]["context"]["shared"],
+            json!(["network"])
+        );
+        assert!(has_profile(&roots[0]));
         let _ = std::fs::remove_dir_all(&d);
     }
 }
