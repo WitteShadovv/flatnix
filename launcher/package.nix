@@ -10,9 +10,12 @@
 # and pass (CONTRIBUTING.md, "Tests"). `requireSeccompFilters = true` (the
 # flake sets it) makes them fail instead when `seccompFilters` is missing,
 # so that a build which stopped passing the filters does not skip them.
+# The dry-run launches and the runtime-override tests also need
+# nss_wrapper (FLATNIX_TEST_NSS_WRAPPER, set in preCheck below).
 {
   lib,
   rustPlatform,
+  nss_wrapper,
   withProbeHook ? false,
   seccompFilters ? null,
   requireSeccompFilters ? false,
@@ -55,13 +58,18 @@ rustPlatform.buildRustPackage {
   checkFeatures = lib.optional withProbeHook "probe-hook";
 
   doCheck = true;
-  preCheck =
-    lib.optionalString (seccompFilters != null) ''
-      export FLATNIX_TEST_SECCOMP_FILTERS=${seccompFilters}
-    ''
-    + lib.optionalString requireSeccompFilters ''
-      export FLATNIX_TEST_REQUIRE_SECCOMP_FILTERS=1
-    '';
+  # nss_wrapper gives the launcher under test a user database entry with
+  # the test's home directory (launcher/tests/common/mod.rs passwd_home):
+  # the runtime override directory is below that home, whatever $HOME says.
+  preCheck = ''
+    export FLATNIX_TEST_NSS_WRAPPER=${nss_wrapper}/lib/libnss_wrapper.so
+  ''
+  + lib.optionalString (seccompFilters != null) ''
+    export FLATNIX_TEST_SECCOMP_FILTERS=${seccompFilters}
+  ''
+  + lib.optionalString requireSeccompFilters ''
+    export FLATNIX_TEST_REQUIRE_SECCOMP_FILTERS=1
+  '';
 
   passthru = {
     inherit withProbeHook;

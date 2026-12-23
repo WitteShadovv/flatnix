@@ -5953,12 +5953,13 @@ class UserHomeGrants(unittest.TestCase):
 class RuntimeOverridePlanters(unittest.TestCase):
     """security-tradeoffs.md 4.7: with runtimeOverrides on, the report says
     that launch-time files can grant past it, and lists the wrapped apps
-    whose writable grants reach $XDG_DATA_HOME/flatnix/overrides (they can
+    whose writable grants reach ~/.local/share/flatnix/overrides (they can
     plant such a file)."""
 
     NOTE = (
         "NOTE: runtimeOverrides is on: files in /etc/flatnix/overrides and"
-        " $XDG_DATA_HOME/flatnix/overrides (~/.local/share/flatnix/overrides) can grant"
+        " ~/.local/share/flatnix/overrides (in the home directory of the user database,"
+        " whatever $HOME and $XDG_DATA_HOME are) can grant"
         " at launch, including grants flatnix never takes from Flathub"
         " (security-tradeoffs.md 4.3); this report shows the build-time permissions:"
         " check an app's effective ones with flatnix-run --show-permissions <appId>"
@@ -6068,7 +6069,7 @@ class RuntimeOverridePlanters(unittest.TestCase):
             lines,
         )
         text = "\n".join(lines)
-        self.assertIn("can write $XDG_DATA_HOME/flatnix/overrides", text)
+        self.assertIn("can write ~/.local/share/flatnix/overrides", text)
         for other in ("narrow", "excluded", "plain"):
             self.assertNotIn(other, text)
         # on, and no app can plant a file: the NOTE alone

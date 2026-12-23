@@ -72,6 +72,11 @@ pkgs.mkShell {
   # back in front.
   FLATNIX_PYTHON_BIN = "${python}/bin";
 
+  # The launcher tests give the launcher a user database entry with their
+  # own home directory through nss_wrapper (launcher/tests/common/mod.rs
+  # passwd_home): the runtime override directory is below that home.
+  FLATNIX_TEST_NSS_WRAPPER = "${pkgs.nss_wrapper}/lib/libnss_wrapper.so";
+
   # A fresh clone has no git hooks: install them on first entry. Not in CI
   # (GitHub Actions sets CI=true): installing them clones and pip-installs the
   # hook environments, which the lint job does not need.
