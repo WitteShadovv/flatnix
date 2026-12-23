@@ -46,6 +46,7 @@ from appmatrix import (  # noqa: E402
     report,
     sandbox,
     shards,
+    testedapps,
 )
 from appmatrix import result as R  # noqa: E402
 
@@ -3615,6 +3616,127 @@ class ConfinementCommandTest(unittest.TestCase):
             with self.assertRaises(SystemExit) as cm:
                 quiet(cli.main, argv, nx=nx)
             self.assertIn("the report did not build", str(cm.exception.code))
+
+
+# -------------------------------------------------------------- tested-apps
+
+
+class TestedAppsTest(unittest.TestCase):
+    """docs/tested-apps.md (scripts/app-matrix tested-apps)."""
+
+    POPULAR = {
+        "fetchedAt": "2026-12-18T10:25:50Z",
+        "apps": [
+            {"rank": 1, "appId": "org.example.Works", "name": "Works"},
+            {"rank": 2, "appId": "org.example.Warns", "name": "Warns | Pipe"},
+            {"rank": 3, "appId": "org.example.Known", "name": "Known"},
+            {"rank": 4, "appId": "org.example.Excluded", "name": "Excluded"},
+            {"rank": 5, "appId": "org.example.Broken", "name": "Broken"},
+            {"rank": 6, "appId": "org.example.NoVm", "name": "NoVm"},
+        ],
+    }
+    APPS = {"apps": {"org.example.Works": {"attr": "works"}}}
+
+    def expected(self, **extra):
+        apps = {
+            "org.example.Works": {"verdict": "pass"},
+            "org.example.Warns": {"verdict": "warn", "warnings": ["broad-grant", "dbus-denials"]},
+            "org.example.Known": {
+                "verdict": "fail",
+                "detail": "window",
+                "category": "known-issue",
+                "link": "docs/compatibility.md",
+                "why": "needs a setting",
+            },
+            "org.example.Excluded": {
+                "verdict": "skip",
+                "detail": "not-sandboxed",
+                "category": "known-issue",
+                "link": "lib/data/excludes.json",
+                "why": "a builtin exclude",
+            },
+            "org.example.Broken": {
+                "verdict": "fail",
+                "detail": "launch",
+                "category": "not-flatnix",
+                "why": "fails without flatnix too",
+            },
+            "org.example.NoVm": {
+                "verdict": "fail",
+                "detail": "blank",
+                "category": "environment",
+                "why": "no camera",
+            },
+        }
+        apps.update(extra)
+        return {
+            "source": {"run": "https://example.invalid/run/1", "date": "2026-12-18"},
+            "apps": apps,
+        }
+
+    def rows(self, page):
+        return {
+            line.split("`")[1]: line.split(" | ")[3]
+            for line in page.splitlines()
+            if line.startswith("| ") and "<br>`" in line
+        }
+
+    def test_labels_and_links(self):
+        page = testedapps.render(self.expected(), self.POPULAR, self.APPS)
+        self.assertEqual(
+            self.rows(page),
+            {
+                "org.example.Works": "starts",
+                "org.example.Warns": "starts, with warnings",
+                "org.example.Known": "known issue",
+                "org.example.Excluded": "not sandboxed by default",
+                "org.example.Broken": "fails without flatnix too",
+                "org.example.NoVm": "not tested",
+            },
+        )
+        self.assertIn("Warns \\| Pipe", page)
+        self.assertIn("[details](compatibility.md)", page)
+        self.assertIn("[details](../lib/data/excludes.json)", page)
+        self.assertIn("(#broad-grant)", page)
+        self.assertIn("### `broad-grant`", page)
+        self.assertNotIn("### `coredump`", page)
+        self.assertIn("](security-tradeoffs/04-", page)
+        self.assertNotIn("](docs/", page)
+        self.assertIn("5 of the 6 apps were launched", page)
+        self.assertIn("No app in this list has one.", page)
+
+    def test_a_security_failure_is_not_denied(self):
+        breach = {
+            "verdict": "fail",
+            "detail": "security",
+            "category": "known-issue",
+            "link": "https://example.invalid/1",
+            "why": "a canary was visible",
+        }
+        page = testedapps.render(
+            self.expected(**{"org.example.Works": breach}), self.POPULAR, self.APPS
+        )
+        self.assertNotIn("No app in this list has one.", page)
+
+    def test_a_warning_without_plain_words_is_an_error(self):
+        warn = {"verdict": "warn", "warnings": ["brand-new-kind"]}
+        with self.assertRaisesRegex(ValueError, "brand-new-kind"):
+            testedapps.render(self.expected(**{"org.example.Works": warn}), self.POPULAR, self.APPS)
+
+    def test_every_recorded_warning_has_plain_words(self):
+        real = common.load_json(os.path.join(HERE, "expected.json"))
+        self.assertEqual(testedapps.unknown_warnings(real), [])
+
+    def test_check_finds_a_stale_page(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "tested-apps.md")
+            self.assertEqual(quiet(cli.main, ["tested-apps", "--out", out]), 0)
+            self.assertEqual(quiet(cli.main, ["tested-apps", "--out", out, "--check"]), 0)
+            with open(out, "a", encoding="utf-8") as f:
+                f.write("edited by hand\n")
+            self.assertEqual(quiet(cli.main, ["tested-apps", "--out", out, "--check"]), 1)
+            os.remove(out)
+            self.assertEqual(quiet(cli.main, ["tested-apps", "--out", out, "--check"]), 1)
 
 
 if __name__ == "__main__":
