@@ -105,6 +105,9 @@ impl Drop for Env {
 impl Env {
     fn new(name: &str) -> Option<Env> {
         let s = store()?;
+        // the user database's home is the test's (`cmd`): the runtime
+        // override directory the launch masks and reads is below it
+        common::nss_wrapper("a whole dry-run launch")?;
         let root = std::env::temp_dir().join(format!("flatnix-refusals-cli-{}-{}", name, std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for d in [
@@ -206,6 +209,7 @@ impl Env {
             .env("XDG_DATA_DIRS", self.p("share"))
             .env("FLATPAK_USER_DIR", self.p("fp-user"))
             .env("FLATPAK_SYSTEM_DIR", self.p("fp-sys"));
+        common::passwd_home(&mut c, &self.root, &self.home());
         c
     }
 

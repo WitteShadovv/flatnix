@@ -409,6 +409,76 @@ class Copy(Env):
         self.assertIn("does not exist", err)
 
 
+class FromAppId(Env):
+    """--from-app-id OLD: the app's directory under an earlier app ID (an ID
+    that changed between flatnix versions, docs/updates.md) is copied into
+    its directory under the current one, entry by entry."""
+
+    def setUp(self):
+        super().setUp()
+        self.mk(".var/app/org.old.Editor/config/editor/settings.ini", "old", 0o600)
+        self.mk(".var/app/org.old.Editor/data/editor/db", "db")
+        self.mk(".var/app/org.old.Editor/.mozilla/x", "persisted")
+        os.symlink("/etc/passwd", self.h(".var/app/org.old.Editor/config/link"))
+
+    def test_plan_then_copy(self):
+        rc, out, err = self.run_main("-n", "--from-app-id", "org.old.Editor", "editor")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("copy ~/.var/app/org.old.Editor/config", out)
+        self.assertIn("-> ~/.var/app/org.example.Editor/config", out)
+        self.assertIn("-> ~/.var/app/org.example.Editor/.mozilla", out)
+        self.assertFalse(os.path.exists(self.app_dir()))
+        rc, out, err = self.run_main("-y", "--from-app-id", "org.old.Editor", "editor")
+        self.assertEqual(rc, 0, out + err)
+        d = self.app_dir()
+        self.assertEqual(self.read(d + "/config/editor/settings.ini"), "old")
+        self.assertEqual(stat.S_IMODE(os.stat(d + "/config/editor/settings.ini").st_mode), 0o600)
+        self.assertEqual(self.read(d + "/data/editor/db"), "db")
+        self.assertEqual(self.read(d + "/.mozilla/x"), "persisted")
+        self.assertEqual(os.readlink(d + "/config/link"), "/etc/passwd")
+        # copied, not moved
+        self.assertEqual(self.read(".var/app/org.old.Editor/config/editor/settings.ini"), "old")
+
+    def test_files_the_new_id_already_has_need_force(self):
+        self.mk(".var/app/org.example.Editor/config/editor/settings.ini", "new")
+        rc, out, err = self.run_main("-y", "--from-app-id", "org.old.Editor", "editor")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("EXISTS: ~/.var/app/org.example.Editor/config/editor/settings.ini", out)
+        self.assertEqual(self.read(".var/app/org.example.Editor/config/editor/settings.ini"), "new")
+        self.assertFalse(os.path.exists(self.app_dir() + "/data"), "copied in part")
+        rc, out, err = self.run_main("-y", "-f", "--from-app-id", "org.old.Editor", "editor")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.read(".var/app/org.example.Editor/config/editor/settings.ini"), "old")
+
+    def test_refusals(self):
+        for old, want in (
+            ("org.example.Editor", "is the app's current ID"),
+            ("org.missing.App", "~/.var/app/org.missing.App does not exist"),
+        ):
+            rc, _out, err = self.run_main("-n", "--from-app-id", old, "editor")
+            self.assertEqual(rc, 1, old)
+            self.assertIn(want, err, old)
+        os.makedirs(self.h(".var/app/org.empty.App"))
+        rc, _, err = self.run_main("-n", "--from-app-id", "org.empty.App", "editor")
+        self.assertEqual(rc, 1)
+        self.assertIn("is empty", err)
+        # a link in place of the old directory is not followed
+        os.makedirs(self.h("elsewhere/config"))
+        os.symlink(self.h("elsewhere"), self.h(".var/app/org.linked.App"))
+        rc, _, err = self.run_main("-n", "--from-app-id", "org.linked.App", "editor")
+        self.assertEqual(rc, 1)
+        self.assertIn("is not a directory", err)
+        # not an app ID, PATHs or --to: a bad command line
+        for args in (
+            ("--from-app-id", "../x", "editor"),
+            ("--from-app-id", "org.old.Editor", "editor", self.h("x")),
+            ("--from-app-id", "org.old.Editor", "--to", "config", "editor"),
+        ):
+            with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(io.StringIO()):
+                self.run_main(*args)
+            self.assertEqual(cm.exception.code, M.EXIT_USAGE, args)
+
+
 class Races(Env):
     """What the copy does when the source or the destination changes
     between the plan and the copy (or during it): it stops with an error

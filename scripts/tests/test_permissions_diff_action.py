@@ -223,6 +223,26 @@ class Render(unittest.TestCase):
         removed = [dict(gone[0], status="removed", changes=[])]
         self.assertFalse(render.widens(render.validate_diff(removed, "d")))
 
+    def test_an_app_id_change_is_named_as_one(self):
+        moved = [
+            {
+                "app": "org.flatnix.foo",
+                "status": "changed",
+                "oldPackage": "foo-1",
+                "newPackage": "foo-2",
+                "renamedFrom": "org.example.Foo",
+                "idChanged": True,
+                "changes": [{"direction": "other", "change": "~ app ID: org.example.Foo -> x"}],
+            }
+        ]
+        r = render.validate(report([{"name": "one", "diff": moved}]))
+        md = render.markdown(r)
+        self.assertIn("org.flatnix.foo (foo-1 -> foo-2, app ID changed from org.example.Foo)", md)
+        # a Flathub rename (and a tool that does not set the field) stays one
+        eol = [{k: v for k, v in moved[0].items() if k != "idChanged"}]
+        md = render.markdown(render.validate(report([{"name": "one", "diff": eol}])))
+        self.assertIn("renamed from org.example.Foo", md)
+
     def test_long_reports_are_cut_within_the_limit(self):
         many = [
             dict(

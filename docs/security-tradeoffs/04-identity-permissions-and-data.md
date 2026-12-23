@@ -581,8 +581,14 @@ the fields of each entry.
 
 - **What.** With `runtimeOverrides = true` the launcher reads
   `flatpak override`-style files from `/etc/flatnix/overrides` and
-  `$XDG_DATA_HOME/flatnix/overrides` at each launch. These can grant as
-  well as restrict.
+  `~/.local/share/flatnix/overrides` at each launch. These can grant as
+  well as restrict. The user directory is below the home directory of the
+  user database (passwd), whatever `$HOME` and `$XDG_DATA_HOME` say.
+  Every launch masks that one place, so a terminal launch whose shell sets
+  another `$XDG_DATA_HOME` cannot leave it writable for an app. Up to
+  0.3.1 the directory followed the launch's `$XDG_DATA_HOME`. Files left
+  in `$XDG_DATA_HOME/flatnix/overrides` under another value are no longer
+  applied, and each launch names them in a warning.
 - **Why.** It lets you change an app's permissions without a rebuild, as
   `flatpak override` does. It is off by default because of the risk below.
 - **Risk.** The user directory is hidden from every sandbox, also below
@@ -606,17 +612,18 @@ the fields of each entry.
   including grants flatnix never takes from Flathub, the report shows the
   build-time permissions, and `flatnix info <appId> --show-permissions`
   shows what a launch gets. Below the NOTE, a `CHECK` lists the wrapped
-  apps whose read-write grants reach `$XDG_DATA_HOME/flatnix/overrides`
+  apps whose read-write grants reach `~/.local/share/flatnix/overrides`
   (`home`, `host`, `host-root`, `~/.local`, `xdg-data`, `~/.local/share`,
   `xdg-data/flatnix` or its `overrides`, the same directories spelled as
   absolute paths in `/home/<user>`, `/var/home/<user>` or `/root`, the
   directories above them (`/home`, `/var/home`, `/var`), or a read-write
   `extraBinds` of one of them), since they can plant a file there.
   `report.json` has `runtimeOverrides` at the top level and
-  `overrideDirGrants` per group. The `CHECK` cannot see a home directory
-  outside these places, an `$XDG_DATA_HOME` other than
-  `~/.local/share`, or a symlink that leads into the directory: these are
-  only known on the running system. It covers sandboxed GUI apps. A CLI
+  `overrideDirGrants` per group. An `xdg-data` grant is listed even though
+  it reaches the directory only while `$XDG_DATA_HOME` is `~/.local/share`.
+  The `CHECK` cannot see a home directory outside these places, or a
+  symlink that leads into the directory: these are only known on the
+  running system. It covers sandboxed GUI apps. A CLI
   sandbox (`security.flatnix.cli`) with a read-write `binds` entry of one
   of these directories, or started with one of them as its project, can
   plant a file as well: the report's CLI section lists each `bind ... rw`.
@@ -643,7 +650,12 @@ the fields of each entry.
   `hidden_dirs_stay_hidden_below_host_root`),
   `launcher/src/run/refusal_tests.rs`
   (`override_dir_parents_pinned_below_parent_binds`,
-  `missing_hidden_dirs_are_created_when_the_sandbox_could_create_them`),
+  `missing_hidden_dirs_are_created_when_the_sandbox_could_create_them`,
+  `override_and_flatpak_dirs_hidden_whatever_xdg_data_home`,
+  `runtime_overrides_read_below_the_passwd_home_only`,
+  `var_dirs_below_the_passwd_home_hidden_whatever_home`),
+  `launcher/tests/run_info_cli.rs`
+  (`runtime_overrides_below_xdg_data_home_are_not_applied`),
   `launcher/tests/run_refusals_cli.rs`
   (`extra_bind_of_a_parent_masks_the_override_dir`,
   `cli_bind_of_a_parent_masks_the_override_dir`,

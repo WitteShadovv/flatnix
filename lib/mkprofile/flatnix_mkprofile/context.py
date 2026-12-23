@@ -1623,8 +1623,10 @@ def writable_home_grants(ctx):
 def reaches_runtime_override_dir(fs):
     """True if a writable grant of filesystem `fs` (parse_filesystem's
     spelling, or an extraBinds source) is, or contains,
-    $XDG_DATA_HOME/flatnix/overrides, where `runtimeOverrides` reads its
-    user files (security-tradeoffs.md 4.7). The launcher hides that
+    ~/.local/share/flatnix/overrides, where `runtimeOverrides` reads its
+    user files (security-tradeoffs.md 4.7; the home directory of the user
+    database, whatever $XDG_DATA_HOME is). `xdg-data` grants count as they
+    reach it with the default $XDG_DATA_HOME. The launcher hides that
     directory in every sandbox, but an app that can write it or a parent
     can replace a parent and plant a file there. Absolute paths count when
     they are, or contain, that directory of a home directory that

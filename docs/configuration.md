@@ -108,7 +108,7 @@ app, set the line the report gives
 | `documentPortal` | `true` | The document portal mount and file forwarding. |
 | `a11yBus` | `true` | Proxy the accessibility bus. |
 | `hostClosureFallback` | `"nix-store"` | What the launcher does with a host store path that is missing from `host.json`: `nix-store` runs `nix-store -qR` once and caches the result, `none` binds the path alone. |
-| `runtimeOverrides` | `false` | Experimental: read `flatpak override`-style files from `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch. |
+| `runtimeOverrides` | `false` | Experimental: read `flatpak override`-style files from `/etc/flatnix/overrides` and `~/.local/share/flatnix/overrides` at launch. |
 | `notifyBlocked` | `false` | A desktop notification when the session bus proxy refuses an app a D-Bus name, with the Nix line that would grant it. Per app: `apps.<name>.notifyBlocked`. See [Notifications for refused D-Bus names](#notifications-for-refused-d-bus-names). |
 | `dconf.enable` | `false` | The host's dconf defaults and locks for each app's own settings path (and the `paths` of its `[X-DConf]` entry) at `/etc/glib-2.0/settings`, and on an app's first start a copy of the user's values under its `migrate-path`, as Flatpak does. See [trade-off 4.17](security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path). |
 
@@ -1466,6 +1466,13 @@ flatnix-migrate --yes example ~/.config/example ~/.local/share/example
 
 `flatnix-migrate` knows nothing about particular apps. Which paths an app
 uses is up to you: check its documentation, or what it wrote before.
+
+If the app's ID changed (a flatnix or database update, or a changed
+`apps.<name>.appId`), its data is in the old ID's directory.
+`flatnix-migrate --from-app-id <old ID> <app>` copies all of
+`~/.var/app/<old ID>` into the app's directory, with the same plan, the
+same question and the same rules as below. The old directory is left as it
+is ([updates.md 3.3](updates.md#33-when-an-apps-id-changes)).
 
 ### Choosing the app and the paths
 
