@@ -1,9 +1,6 @@
 # flatnix
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/media/logo-dark.svg">
-  <img alt="flatnix" src="docs/media/logo-light.svg" width="270">
-</picture>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/logo-dark.svg"><img alt="flatnix" src="docs/media/logo-light.svg" width="270"></picture></p>
 
 [![CI](https://github.com/WitteShadovv/flatnix/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/WitteShadovv/flatnix/actions/workflows/ci.yml?query=branch%3Amain)
 [![Flathub database update](https://github.com/WitteShadovv/flatnix/actions/workflows/db-update.yml/badge.svg)](https://github.com/WitteShadovv/flatnix/actions/workflows/db-update.yml)
@@ -342,3 +339,6 @@ or later (`LICENSE`), with no warranty. Parts are ported from Flatpak
 of the LGPL-2.1 permits
 ([Code derived from Flatpak](CONTRIBUTING.md#code-derived-from-flatpak)).
 The NixOS template in `templates/default/` is under MIT-0.
+
+Not affiliated with or endorsed by Flathub, the Flatpak project or the
+NixOS Foundation.
