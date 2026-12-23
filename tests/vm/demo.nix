@@ -14,14 +14,18 @@
 #     through flatnix's shim) and inside GNOME Text Editor's, whose Flathub
 #     permissions grant `host`;
 #   * the report's lines for GNOME Text Editor;
-#   * then GNOME Calculator itself, sandboxed, next to the terminal.
-# grim captures the screen about twice a second; ffmpeg turns the frames
-# into an animated GIF with each frame's real duration. The test copies the
-# GIF, the last frame (PNG) and the terminal's transcript to its output.
-# The checks make sure the demo shows what its captions say: the host read
-# prints the file, the read in Calculator's sandbox fails, the read in Text
-# Editor's prints it, the report marks Text Editor "not meaningfully
-# sandboxed", and Calculator's window opens.
+#   * then, on a cleared screen, GNOME Calculator itself, sandboxed, and
+#     `flatnix info org.gnome.Calculator --show-permissions`.
+# Both apps are started once before the recording, so that the launcher's
+# one-time first-start notice is not in it. grim captures the screen about
+# twice a second; ffmpeg turns the frames into an animated GIF at the
+# screen's size (1280x800) with each frame's real duration. The test copies
+# the GIF, the last frame (PNG) and the terminal's transcript to its
+# output. The checks make sure the demo shows what its captions say: the
+# host read prints the file, the read in Calculator's sandbox fails, the
+# read in Text Editor's prints it, the report marks Text Editor "not
+# meaningfully sandboxed", Calculator's window opens and flatnix info
+# prints its permissions, and the launcher printed nothing of its own.
 {
   pkgs,
   flatnixModule,
@@ -57,19 +61,26 @@ let
     note "foot is a terminal, which flatnix leaves unsandboxed:"
     step "cat ~/.ssh/id_ed25519"
     note "the same file from inside GNOME Calculator's sandbox:"
-    step "flatpak run --user --command=bash ${calcId} -c 'cat ~/.ssh/id_ed25519'"
+    # `; echo` keeps bash's own status 0: the launcher's start-failure
+    # advice is for apps, not for a command that printed its error
+    step "flatpak run --user --command=bash ${calcId} -c 'cat ~/.ssh/id_ed25519; echo \"exit status \$?\"'"
     note "GNOME Text Editor's Flathub permissions grant the whole host," \
       "as they do for about 20 of Flathub's 100 most installed apps:"
     step "flatpak run --user --command=bash ${editorId} -c 'cat ~/.ssh/id_ed25519'"
     note "the report flags it:"
-    step "flatnix report | grep -A10 '^    ${editorId} '"
+    step "flatnix report | grep -A2 '^    ${editorId} '"
+    sleep 2
+    clear
+    note "GNOME Calculator, sandboxed, and the permissions it runs with:"
     # not through step: a background app would keep tee's pipe open
     printf '\033[1;32m$\033[0m \033[1m%s\033[0m\n' "gnome-calculator &"
     sleep 1.5
     gnome-calculator > /dev/null 2>&1 &
     # the test touches /tmp/demo.window once the window is up
     for _ in $(seq 240); do [ -e /tmp/demo.window ] && break; sleep 0.5; done
-    sleep 4
+    sleep 1
+    step "flatnix info ${calcId} --show-permissions"
+    sleep 2
     touch /tmp/demo.done
     exec sleep infinity
   '';
@@ -118,8 +129,12 @@ in
               # the app's window floats at the right, over the terminal
               alice(
                   f"{SWAYMSG} 'for_window [app_id=\"${calcId}\"] "
-                  "\"floating enable, resize set 420 560, move position 830 200\"'"
+                  "\"floating enable, move position 840 110\"'"
               )
+              # one start of each app before the recording, so that the
+              # launcher's one-time first-start notice is not in it
+              for app in ("${calcId}", "${editorId}"):
+                  alice(f"flatpak run --user --command=true {app}")
               sh("rm -rf /tmp/frames /tmp/demo.done /tmp/demo.window && mkdir -m 0777 /tmp/frames")
               alice(
                   f"{SWAYMSG} exec '{FOOT} -o font=monospace:size=11 ${demoScript}'"
@@ -142,7 +157,7 @@ in
               machine.sleep(1)
 
               machine.log(sh("cat /tmp/demo.transcript"))
-              out = {i: sh(f"cat /tmp/demo.step{i}") for i in range(1, 5)}
+              out = {i: sh(f"cat /tmp/demo.step{i}") for i in range(1, 6)}
               check("not a real key" in out[1], f"the host read did not print the file: {out[1]}")
               check(
                   f"{HOME}/.ssh/id_ed25519: No such file or directory" in out[2] and "not a real key" not in out[2],
@@ -150,6 +165,10 @@ in
               )
               check("not a real key" in out[3], f"the read in Text Editor's sandbox did not print the file: {out[3]}")
               check("not meaningfully sandboxed" in out[4], f"the report does not flag Text Editor: {out[4]}")
+              check("[Context]" in out[5], f"flatnix info printed no permissions: {out[5]}")
+              # neither the launcher's first-start notice nor its start-failure
+              # advice: both apps were started once before the recording
+              check("flatnix-run[" not in sh("cat /tmp/demo.transcript"), "the launcher printed a notice")
 
               # ffmpeg's concat list: each frame for as long as it was on screen,
               # the last one for 4 s more
@@ -164,7 +183,7 @@ in
               sh("cat > /tmp/frames.txt <<'EOF'\n" + "\n".join(lines) + "\nEOF")
               sh(
                   f"{FFMPEG} -loglevel error -f concat -safe 0 -i /tmp/frames.txt "
-                  "-vf 'scale=1024:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=64:stats_mode=diff[p];"
+                  "-vf 'split[a][b];[a]palettegen=max_colors=64:stats_mode=diff[p];"
                   "[b][p]paletteuse=dither=none:diff_mode=rectangle' -fps_mode vfr -loop 0 /tmp/demo.gif"
               )
               sh(f"cp /tmp/frames/{frames[-1]} /tmp/demo.png && cp /tmp/demo.transcript /tmp/demo.txt")
