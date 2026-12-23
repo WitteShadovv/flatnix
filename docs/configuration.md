@@ -1000,6 +1000,31 @@ systemd.user.services.myapp.serviceConfig.ExecStart =
   "${config.security.flatnix.wrapPackage pkgs.myapp}/bin/myapp";
 ```
 
+A wrapper can be a module's `package`. Modules such as Home Manager's and
+NixOS's `programs.firefox`, `programs.thunderbird` and `programs.vesktop`
+call `package.override` or `package.overrideAttrs` to apply their
+settings. On a wrapper these override the original package and wrap the
+result again, with the same settings. The module's settings (Firefox
+policies, for example) reach the app, and the result is still sandboxed.
+The package's own functions that make a variant of it, such as
+`withAddons` (Home Manager's `programs.anki`) or `withPackages`, also
+return a wrapper. Some of these modules also put the package into the
+package lists, where it is already wrapped:
+
+```nix
+programs.firefox = {
+  enable = true;
+  package = config.security.flatnix.wrapPackage pkgs.firefox;
+  policies.DisableTelemetry = true;
+};
+```
+
+Inside NixOS, a wrapper of the NixOS module
+(`osConfig.security.flatnix.wrapPackage pkgs.foo`) in Home Manager's
+`home.packages` is installed as it is, with the system's settings. Home
+Manager does not warn about it or wrap it again. Use Home Manager's own
+`config.security.flatnix.wrapPackage` for the user's settings.
+
 ### Raw store paths
 
 Starting a program by its store path bypasses the wrapper. This includes a

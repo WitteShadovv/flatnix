@@ -131,6 +131,10 @@ let
           gpgconf = "${config.programs.gpg.package}/bin/gpgconf";
         };
     cliWrappers = lib.attrValues cliGlue.wrapped;
+    # Inside NixOS, the NixOS module's wrappers
+    # (`osConfig.security.flatnix.wrapPackage pkgs.x` in home.packages) are
+    # the system configuration's, not foreign ones.
+    knownWrapFns = lib.optional (insideNixOS && osCfg ? wrapPackage) osCfg.wrapPackage;
     # home.packages never holds a Home Manager environment
     homeManagerPaths = [ ];
     # the packages `applyPackages` appends (the `flatpak` shim,

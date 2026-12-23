@@ -1878,6 +1878,23 @@ let
           r = wrapFn x;
         in
         r.flatnixWrapped or false && lib.isDerivation (r.unwrapped or null) && same r.unwrapped x;
+      wrappedAgain' =
+        cfg: x:
+        let
+          r = fl.mkWrapFn cfg x;
+        in
+        r.flatnixWrapped or false && lib.isDerivation (r.unwrapped or null) && same r.unwrapped x;
+      foreignOverridable = fl.wrapPackage {
+        package = te;
+        permissions = [ "--share=network" ];
+      };
+      # a package with passthru functions, one of which makes a variant
+      withVariant = pkgs.hello.overrideAttrs (prev: {
+        passthru = (prev.passthru or { }) // {
+          withGreeting = g: pkgs.writeShellScriptBin "hello" "echo ${g}";
+          greetingOf = g: g + "!";
+        };
+      });
       # report entries (evalReason, selfOptOut) of `ps` under `cfg`
       entries = cfg: ps: (fl.report cfg ps).flatnix.report;
       optOut = cfg: (builtins.head (entries cfg [ skip ])).selfOptOut or false;
@@ -1976,6 +1993,54 @@ let
             ? "org.gnome.TextEditor";
         "overrides of other pnames are not passed" =
           !((fl.mkWrapFn { overrides.other.permissions = [ ]; } te).flatnixSpec.overrides ? other);
+        # override, overrideAttrs and passthru variants of a wrapper
+        # (docs/configuration.md, "Packages from other options") wrap the
+        # overridden original again, with the same settings
+        "override of a wrapper is a wrapper of the overridden package" =
+          let
+            o = wte.override { };
+          in
+          o.flatnixWrapped && same o.unwrapped (te.override { }) && same o (wrapFn (te.override { }));
+        "override keeps the argument names" =
+          lib.functionArgs wte.override == lib.functionArgs te.override
+          && lib.functionArgs wte.override != { };
+        "overrideAttrs of a wrapper is a wrapper" =
+          let
+            f = _: { FLATNIX_TEST = "1"; };
+            r = foreignOverridable.overrideAttrs f;
+          in
+          r.flatnixWrapped
+          && same r.unwrapped (te.overrideAttrs f)
+          # the direct arguments stay
+          && !(same r.unwrapped te)
+          && r.flatnixSpec.overrides.${te.pname}.permissions == [ "--share=network" ];
+        "an override that says flatnixSkip is still wrapped" =
+          (wte.overrideAttrs { passthru.flatnixSkip = true; }).flatnixWrapped or false;
+        "a passthru variant of a wrapper is a wrapper" =
+          let
+            r = (wrapFn withVariant).withGreeting "hi";
+          in
+          r.flatnixWrapped && same r.unwrapped (withVariant.withGreeting "hi");
+        "a passthru function's other results are left alone" =
+          (wrapFn withVariant).greetingOf "hi" == "hi!";
+        "an output-specified wrapper's override keeps the output" =
+          let
+            r = evOut.overrideAttrs { FLATNIX_TEST = "1"; };
+          in
+          r.flatnixWrapped && r.outputSpecified && r.outputName == "out";
+        # Home Manager inside NixOS: wrappers the NixOS module made
+        "a wrapper of knownWrapFns is identity" =
+          let
+            sys = fl.mkWrapFn { overrides."org.flatnix.eval.Sys".permissions = [ "--share=network" ]; };
+            w = sys te;
+          in
+          same (fl.mkWrapFn { knownWrapFns = [ sys ]; } w) w
+          && !(claims { knownWrapFns = [ sys ]; } w)
+          && claims { } w
+          && (builtins.head (entries { knownWrapFns = [ sys ]; } [ w ])).evalReason == "already-wrapped";
+        "a forged wrapper is not made known by knownWrapFns" = wrappedAgain' {
+          knownWrapFns = [ wrapFn ];
+        } forgedWrapped;
       };
       failed = lib.attrNames (lib.filterAttrs (_: v: !v) results);
     in
