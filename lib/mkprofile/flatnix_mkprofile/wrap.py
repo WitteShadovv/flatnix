@@ -4316,15 +4316,20 @@ class Plan:
         home.path) refuses two files of one name. The desktop ID is unique
         in such an environment (share/applications/<id> would collide
         too); one with other characters than [A-Za-z0-9._-] gets them
-        replaced and a short hash of the ID appended."""
+        replaced and a short hash of the ID appended, and one that would make
+        the file name too long is replaced by a hash."""
         if not g.launcher or g.primary is None:
             return g.app_id
         ent = g.primary.desktop_id
         if ent.endswith(".desktop"):
             ent = ent[: -len(".desktop")]
         safe = re.sub(r"[^A-Za-z0-9._-]", "_", ent).lstrip(".") or "_"
+        digest = hashlib.sha256(g.primary.desktop_id.encode()).hexdigest()
         if safe != ent:
-            safe += "-" + hashlib.sha256(g.primary.desktop_id.encode()).hexdigest()[:8]
+            safe += "-" + digest[:8]
+        # file names are at most 255 bytes, `.profile.json` included
+        if len(g.app_id) + 1 + len(safe) + len(".profile.json") > 255:
+            safe = digest[:16]
         return g.app_id + "@" + safe
 
     def primary_output(self):

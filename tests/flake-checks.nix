@@ -2383,13 +2383,28 @@ in
         app = out("a-app", [("org.a.A", "org.a.A")])
         l1 = out("l1", [("org.a.A@one", "org.a.A"), ("org.b.B@one", "org.b.B"), ("org.c.C@x", "org.c.C")])
         l2 = out("l2", [("org.b.B@two", "org.b.B"), ("org.d.D@", "org.d.D"), ("org.e.E@x", "org.x.X")])
-        json.dump({"flatnix": {"storeDir": store, "apps": [app, l1, l2]}}, open("attrs.json", "w"))
+        # entries that differ only in their own command: one sandbox
+        for n in ("l3", "l4"):
+            d = os.path.join(store, n, "share/flatnix")
+            os.makedirs(d)
+            open(os.path.join(d, "c"), "w").write("/x\n" if n == "l3" else "/x\n")
+            json.dump({"appId": "org.f.F", "command": {"default": [n]}, "storeClosure": os.path.join(d, "c"), "match": {"desktopFiles": [n]}}, open(os.path.join(d, "org.f.F@" + n + ".profile.json"), "w"))
+        # the same, but another closure: two sandboxes
+        for n, c in (("l5", "/x\n"), ("l6", "/y\n")):
+            d = os.path.join(store, n, "share/flatnix")
+            os.makedirs(d)
+            open(os.path.join(d, "c"), "w").write(c)
+            json.dump({"appId": "org.g.G", "storeClosure": os.path.join(d, "c")}, open(os.path.join(d, "org.g.G@" + n + ".profile.json"), "w"))
+        outs = [app, l1, l2] + [os.path.join(store, n) for n in ("l3", "l4", "l5", "l6")]
+        json.dump({"flatnix": {"storeDir": store, "apps": outs}}, open("attrs.json", "w"))
         subprocess.run([sys.executable, "-I", sys.argv[1], "attrs.json", "idx.json"], check=True)
         apps = json.load(open("idx.json"))["apps"]
         assert apps == {
             "org.a.A": os.path.join(app, "share/flatnix/org.a.A.profile.json"),
-            "org.b.B": None,
+            "org.b.B": os.path.join(l1, "share/flatnix/org.b.B@one.profile.json"),
             "org.c.C": os.path.join(l1, "share/flatnix/org.c.C@x.profile.json"),
+            "org.f.F": os.path.join(store, "l3/share/flatnix/org.f.F@l3.profile.json"),
+            "org.g.G": None,
         }, apps
         PY
         echo "$cfg" > cfg.json

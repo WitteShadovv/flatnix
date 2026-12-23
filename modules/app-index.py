@@ -17,8 +17,9 @@
 # null: readers refuse it rather than choosing. The profiles of launcher
 # entries that take an app's identity (<appId>@<desktop ID>.profile.json,
 # docs/architecture.md 5.1.2) count only for an app id that no profile of
-# its own (<appId>.profile.json) has in the section, and then by the same
-# rule: one is indexed, several are null.
+# its own (<appId>.profile.json) has in the section, and only if they all
+# hold the same sandbox (sandbox_key; launcher/src/run/info.rs does the
+# same): the first by realpath is indexed, else the app id is null.
 
 import json
 import os
@@ -39,8 +40,27 @@ def in_store(store, path):
     return path.startswith(store.rstrip("/") + "/")
 
 
+def sandbox_key(profile):
+    """A launcher entry's profile without what is the entry's own (its
+    default command, desktop files and closure path), plus its closure's
+    contents, or None if the closure cannot be read."""
+    p = json.loads(json.dumps(profile))
+    closure = p.pop("storeClosure", None)
+    p.get("command", {}).pop("default", None)
+    p.get("match", {}).pop("desktopFiles", None)
+    text = ""
+    if isinstance(closure, str):
+        try:
+            with open(closure, encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            return None
+    return json.dumps([p, text], sort_keys=True)
+
+
 def scan(store, outputs, warn):
     own, launch = {}, {}  # app id -> set of profile realpaths
+    keys = {}  # launcher profile realpath -> sandbox_key
     for out in outputs:
         d = os.path.join(out, "share/flatnix")
         if not os.path.isdir(d):
@@ -67,17 +87,25 @@ def scan(store, outputs, warn):
             if "cli" in profile:
                 continue
             (launch if at else own).setdefault(app_id, set()).add(real)
+            if at:
+                keys[real] = sandbox_key(profile)
     found = {}
     for app_id, reals in sorted({**launch, **own}.items()):
         if len(reals) == 1:
             found[app_id] = next(iter(reals))
+        elif (
+            app_id not in own
+            and None not in {keys[r] for r in reals}
+            and len({keys[r] for r in reals}) == 1
+        ):
+            found[app_id] = sorted(reals)[0]
         elif app_id in own:
             warn(f"{app_id} is provided by more than one package; recorded as ambiguous")
             found[app_id] = None
         else:
             warn(
-                f"{app_id} is installed only through launcher entries with profiles of their"
-                " own; recorded as ambiguous"
+                f"{app_id} is installed only through launcher entries whose sandboxes"
+                " differ; recorded as ambiguous"
             )
             found[app_id] = None
     return found

@@ -126,8 +126,9 @@ permissions come first.
 Both options take the app from `--profile` or from an app ID, which the
 launcher looks up as `flatnix/<appId>.profile.json` in `$XDG_DATA_DIRS`
 and `/run/current-system/sw/share`, or, if no directory has one, as the
-first `flatnix/<appId>@*.profile.json` (a launcher entry's profile,
-architecture.md §5.1.2) of the first directory that has any. The profile
+`flatnix/<appId>@*.profile.json` (launcher entries' profiles,
+architecture.md §5.1.2) of the first directory that has any, when they
+all hold the same sandbox. The profile
 must resolve into the Nix store. No other option is accepted with them. They create nothing on the
 host. A broken override file exits with 125, as it does for a launch
 (architecture.md §6.11, §6.16).

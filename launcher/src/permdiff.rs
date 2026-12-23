@@ -151,6 +151,9 @@ pub fn build_manifest(
     db_generated: Option<&str>,
     installed: Option<&str>,
 ) -> Result<Value, String> {
+    // the apps' own profiles (`<id>.profile.json`) before the launcher
+    // entries' (`<id>@<entry>.profile.json`), so that an app's own sandbox
+    // takes the plain key whatever the paths are
     let mut files = BTreeSet::new();
     for r in roots {
         let dir = format!("{}/share/flatnix", r.trim_end_matches('/'));
@@ -158,14 +161,14 @@ pub fn build_manifest(
         for ent in rd.flatten() {
             let name = ent.file_name().to_string_lossy().into_owned();
             if name.ends_with(".profile.json") {
-                files.insert(format!("{}/{}", dir, name));
+                files.insert((name.contains('@'), format!("{}/{}", dir, name)));
             }
         }
     }
     // the same profile reached through several roots counts once
     let mut seen = BTreeSet::new();
     let mut apps = Map::new();
-    for f in files {
+    for (_, f) in files {
         let real = std::fs::canonicalize(&f)
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or(f.clone());
@@ -1357,10 +1360,10 @@ mod tests {
         };
         let mut roots = vec![];
         for (dir, file, shared) in [
+            ("0-l3", "org.a.A@three", "network"),
             ("app", "org.a.A", "ipc"),
             ("l1", "org.a.A@one", "ipc"),
             ("l2", "org.a.A@two", "ipc"),
-            ("l3", "org.a.A@three", "network"),
         ] {
             let r = d.join(dir);
             std::fs::create_dir_all(r.join("share/flatnix")).unwrap();
@@ -1379,7 +1382,7 @@ mod tests {
             apps["org.a.A (a-1)"]["permissions"]["context"]["shared"],
             json!(["network"])
         );
-        assert!(has_profile(&roots[1]));
+        assert!(has_profile(&roots[0]));
         let _ = std::fs::remove_dir_all(&d);
     }
 }
