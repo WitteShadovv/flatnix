@@ -1707,8 +1707,12 @@ def cmd_report(argv):
     # One app ID used by sandboxed groups of different packages: they share
     # ~/.var/app/<id>, $XDG_RUNTIME_DIR/app/<id> and the portals' permissions.
     # Two unmatched packages with the same pname get the same synthesized ID;
-    # a package can also claim another's own ID. Two builds of one Flathub app
-    # (both corroborated) are expected.
+    # a package can also claim another's own ID. Within one package list
+    # the modules refuse any shared ID, Flathub ones included (one package
+    # per app ID, modules/app-index.py, docs/architecture.md 6.15); the
+    # report spans the lists (the system's and the users'), where one
+    # Flathub app in two of them is allowed, as a Flatpak installed
+    # system-wide and per user. So Flathub matches are left out here.
     by_id = {}
     for r in rows:
         if not wraps(r):
