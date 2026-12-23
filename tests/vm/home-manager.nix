@@ -246,14 +246,20 @@ in
               assert pkg is not None
               # the profile's index depends on which other profiles have fonts
               insides = [f"/run/host/profile-fonts/{n}/{font}" for n in range(3)]
-              resf = run_checker(
-                  BIN, " ".join(f"--path {shlex.quote(p)}" for p in insides + ["/run/host/profile-fonts"])
+              diag = ["/run/host/profile-fonts", "/run/host/profile-fonts/0", f"/run/host/profile-fonts/0/{font.split('/')[0]}"]
+              out = alice_run(
+                  "FLATNIX_DEBUG=1 "
+                  + checker_cmd(BIN, " ".join(f"--path {shlex.quote(p)}" for p in insides + diag)),
+                  "/tmp/vmtest-fonts.err",
               )
+              resf = json.loads(out.strip().splitlines()[-1])
+              machine.log(sh("grep -a 'host fonts\\|font-farm\\|farm' /tmp/vmtest-fonts.err || true"))
+              machine.log(sh(f"ls -la {PROFILE}/share/fonts {PROFILE}/share/fonts/* | head -20"))
               found = [p for p in insides if resf["paths"][p].get("readable") is True]
               check(
                   len(found) == 1,
                   f"{font} not under /run/host/profile-fonts: "
-                  f"{ {p: resf['paths'][p] for p in insides + ['/run/host/profile-fonts']} }",
+                  f"{ {p: resf['paths'][p] for p in insides + diag} }",
               )
               inside = found[0]
               pi = resf["paths"][inside]
