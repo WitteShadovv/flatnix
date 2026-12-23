@@ -12,9 +12,14 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+mod common;
+
 const BIN: &str = env!("CARGO_BIN_EXE_flatnix-run");
 const EXAMPLE: &str = include_str!("../../docs/examples/org.gnome.TextEditor.profile.json");
 const APP: &str = "org.gnome.TextEditor";
+/// The user's runtime override directory, below the test's home (which
+/// the user database names, common::passwd_home), relative to the root.
+const USER_OV: &str = "home/.local/share/flatnix/overrides";
 
 /// Tests run in parallel threads. A child forked by another thread while a
 /// pipe's read end is still open would hold it until it execs, so the
@@ -78,6 +83,7 @@ impl Env {
             "fp-user/overrides",
             "fp-sys/overrides",
             "data/flatnix/overrides",
+            "home/.local/share/flatnix/overrides",
         ] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
@@ -128,6 +134,9 @@ impl Env {
             .env("XDG_DATA_DIRS", self.p("share"))
             .env("FLATPAK_USER_DIR", self.p("fp-user"))
             .env("FLATPAK_SYSTEM_DIR", self.p("fp-sys"));
+        // the user database's home is the test's: the runtime override
+        // directory is below it (`USER_OV`), not below $XDG_DATA_HOME
+        common::passwd_home(&mut c, &self.root, &self.home());
         c
     }
 
@@ -307,12 +316,12 @@ fn flatpak_override_grants_warning_is_capped() {
 /// one the Flatpak override files ask for.
 #[test]
 fn flatpak_override_grants_are_compared_after_runtime_overrides() {
+    if common::nss_wrapper("runtime overrides below the test's home").is_none() {
+        return; // skip-ok: common::nss_wrapper reported the skip
+    }
     let e = Env::new("fpgrants-rt");
     e.profile(|v| v["options"]["runtimeOverrides"] = serde_json::json!(true));
-    e.put(
-        &format!("data/flatnix/overrides/{}", APP),
-        "[Context]\nshared=network;\n",
-    );
+    e.put(&format!("{}/{}", USER_OV, APP), "[Context]\nshared=network;\n");
     e.put("fp-user/overrides/global", "[Context]\nshared=network;\n");
     let o = e.show();
     assert!(o.status.success(), "{}", stderr(&o));
@@ -371,9 +380,12 @@ fn flatpak_override_cannot_grant_through_a_conditional() {
 /// (security-tradeoffs.md 4.6).
 #[test]
 fn flatpak_override_restriction_cannot_undo_the_x11_policy() {
+    if common::nss_wrapper("runtime overrides below the test's home").is_none() {
+        return; // skip-ok: common::nss_wrapper reported the skip
+    }
     let e = Env::new("fpx11policy");
     e.profile(|v| v["options"]["runtimeOverrides"] = serde_json::json!(true));
-    e.put(&format!("data/flatnix/overrides/{}", APP), "[Context]\nsockets=x11;\n");
+    e.put(&format!("{}/{}", USER_OV, APP), "[Context]\nsockets=x11;\n");
     let o = e.show();
     assert!(o.status.success(), "{}", stderr(&o));
     assert!(stdout(&o).contains("sockets=fallback-x11;wayland;\n"), "{}", stdout(&o));
@@ -438,10 +450,13 @@ fn malformed_flatpak_override_fails_closed() {
 
 #[test]
 fn runtime_overrides_are_included_and_fail_closed() {
+    if common::nss_wrapper("runtime overrides below the test's home").is_none() {
+        return; // skip-ok: common::nss_wrapper reported the skip
+    }
     let e = Env::new("runtime");
     e.profile(|v| v["options"]["runtimeOverrides"] = serde_json::json!(true));
     e.put(
-        &format!("data/flatnix/overrides/{}", APP),
+        &format!("{}/{}", USER_OV, APP),
         "[Context]\nshared=network;\nfilesystems=!host;~/Notes:ro;\n",
     );
     let o = e.show();
@@ -458,7 +473,7 @@ fn runtime_overrides_are_included_and_fail_closed() {
     let out = stdout(&e.show());
     assert!(out.contains("shared=ipc;\n"), "{}", out);
     // a broken runtime override aborts
-    e.put("data/flatnix/overrides/global", "[Context\nshared=!ipc;\n");
+    e.put(&format!("{}/global", USER_OV), "[Context\nshared=!ipc;\n");
     let o = e.show();
     assert_eq!(o.status.code(), Some(125));
     assert!(stderr(&o).contains("permission overrides:"), "{}", stderr(&o));
@@ -466,6 +481,42 @@ fn runtime_overrides_are_included_and_fail_closed() {
     e.profile(|_| {});
     let o = e.show();
     assert!(o.status.success(), "{}", stderr(&o));
+}
+
+/// The user's runtime override directory is below the home directory of
+/// the user database, not below `$XDG_DATA_HOME`: a terminal launch whose
+/// `$XDG_DATA_HOME` differs masks only its own, so an app could have
+/// written a file there for the next launch to apply. Such a file is named,
+/// with where the directory is, and not applied.
+#[test]
+fn runtime_overrides_below_xdg_data_home_are_not_applied() {
+    if common::nss_wrapper("runtime overrides below the test's home").is_none() {
+        return; // skip-ok: common::nss_wrapper reported the skip
+    }
+    let e = Env::new("runtime-xdg");
+    e.profile(|v| v["options"]["runtimeOverrides"] = serde_json::json!(true));
+    e.put(
+        &format!("data/flatnix/overrides/{}", APP),
+        "[Context]\nshared=network;\nfilesystems=~/Planted;\n",
+    );
+    let o = e.show();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let (out, err) = (stdout(&o), stderr(&o));
+    assert!(out.contains("shared=ipc;\n"), "{}", out);
+    assert!(!out.contains("Planted"), "{}", out);
+    let ignored = format!("{}/{}", e.p("data/flatnix/overrides").display(), APP);
+    let ov = e.p(USER_OV);
+    assert!(
+        err.contains(&format!("not applying {}", ignored)) && err.contains(ov.to_str().unwrap()),
+        "{}",
+        err
+    );
+    // a file in the right place applies, and the old one is still named
+    e.put(&format!("{}/{}", USER_OV, APP), "[Context]\nshared=network;\n");
+    let o = e.show();
+    assert!(stdout(&o).contains("shared=ipc;network;\n"), "{}", stdout(&o));
+    assert!(!stdout(&o).contains("Planted"), "{}", stdout(&o));
+    assert!(stderr(&o).contains("not applying"), "{}", stderr(&o));
 }
 
 #[test]

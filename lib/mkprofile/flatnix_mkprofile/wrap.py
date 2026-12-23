@@ -6122,7 +6122,7 @@ class Plan:
                 "eol": self.eol_notice(g),
                 "userHomeGrants": list(g.user_home_grants),
                 "runtimeDirGrants": list(g.runtime_dir_grants),
-                # writable grants that reach $XDG_DATA_HOME/flatnix/overrides
+                # writable grants that reach ~/.local/share/flatnix/overrides
                 # (the report lists them while runtimeOverrides is on)
                 "overrideDirGrants": [] if g.passthrough else list(g.override_dir_grants),
                 "innerSandboxDisabled": self.inner_sandbox_disabled(g),

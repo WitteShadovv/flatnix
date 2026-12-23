@@ -719,7 +719,8 @@ def runtime_override_lines(on, rows):
         return []
     lines = [
         "NOTE: runtimeOverrides is on: files in /etc/flatnix/overrides and"
-        " $XDG_DATA_HOME/flatnix/overrides (~/.local/share/flatnix/overrides) can grant"
+        " ~/.local/share/flatnix/overrides (in the home directory of the user database,"
+        " whatever $HOME and $XDG_DATA_HOME are) can grant"
         " at launch, including grants flatnix never takes from Flathub"
         " (security-tradeoffs.md 4.3); this report shows the build-time permissions:"
         " check an app's effective ones with flatnix-run --show-permissions <appId>"
@@ -733,7 +734,7 @@ def runtime_override_lines(on, rows):
     ]
     if planters:
         lines.append(
-            "NOTE: these apps can write $XDG_DATA_HOME/flatnix/overrides (or a directory"
+            "NOTE: these apps can write ~/.local/share/flatnix/overrides (or a directory"
             " above it) and so plant a file there that grants them more at their next launch"
             " (as with Flatpak's overrides):"
         )

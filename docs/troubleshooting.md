@@ -528,7 +528,7 @@ The report opens with these lines, then a blank line:
   follows when it is too old ([Database age](updates.md#1-database-age)).
 - With `runtimeOverrides` on: `NOTE: runtimeOverrides is on: ...`, because
   override files read at launch can grant more than the report shows, and
-  `NOTE: these apps can write $XDG_DATA_HOME/flatnix/overrides ...` with
+  `NOTE: these apps can write ~/.local/share/flatnix/overrides ...` with
   one line per app that could plant such a file
   ([trade-off 4.7](security-tradeoffs/04-identity-permissions-and-data.md#47-runtimeoverrides-experimental)).
 
