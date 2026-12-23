@@ -6,7 +6,7 @@ flatnix, made by a script in this repository; none is edited by hand.
 | File | What it is | Made by |
 |---|---|---|
 | `demo.gif` | the README's animation: a terminal runs a few commands, then GNOME Calculator opens sandboxed next to its permissions | `just demo` (`scripts/media-demo`, the `vm-demo` VM test) |
-| `demo.png` | the last frame of `demo.gif` | the same |
+| `demo.png` | a still from `demo.gif`: the reads and the report, before Calculator opens | the same |
 | `demo.txt` | the terminal's text in `demo.gif` | the same |
 | `report-excerpt.txt` | lines of the report of a desktop-sized configuration | `just media` (`scripts/media`) |
 | `show-permissions.txt` | `flatnix info org.gnome.Calculator --show-permissions` | the same |
@@ -42,7 +42,8 @@ from an app that failed to start, adds its start-failure advice.
 
 grim captures the screen about twice a second, and ffmpeg turns the
 frames into a GIF at the screen's size that shows each frame for as long
-as it was on screen. The test fails unless what the captions say
+as it was on screen (about 37 seconds), and takes a still of the screen
+before it clears it for Calculator (`demo.png`). The test fails unless what the captions say
 holds: the host read prints the file, the read in GNOME Calculator's
 sandbox fails with "No such file or directory", the read in Text Editor's
 prints it, the report marks Text Editor "not meaningfully sandboxed",

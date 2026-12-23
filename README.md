@@ -41,8 +41,9 @@ meaningfully sandboxed. Then GNOME Calculator opens, sandboxed, next to
 the output of flatnix info org.gnome.Calculator --show-permissions](docs/media/demo.gif)
 
 <sub>A scripted terminal session, recorded unedited in a NixOS VM test
-([how](docs/media/README.md)); the key is a test file, and `flatpak run`
-is flatnix's shim, which starts the app with its own profile. [Still image](docs/media/demo.png),
+([how](docs/media/README.md)); the key is a test file, each app had been
+started once before, and `flatpak run` is flatnix's shim, which starts
+the app with its own profile. [Still image](docs/media/demo.png),
 [text](docs/media/demo.txt).</sub>
 
 ## Is it for you?
@@ -95,8 +96,11 @@ echo secret > ~/secret.txt
 cat ~/secret.txt        # prints: the terminal is not sandboxed
 # `flatpak` is flatnix's stand-in command (no Flatpak is installed):
 # it runs bash in GNOME Calculator's sandbox
-flatpak run --user --command=bash org.gnome.Calculator -c 'cat ~/secret.txt'
+flatpak run --user --command=bash org.gnome.Calculator \
+  -c 'cat ~/secret.txt; echo "exit status $?"'
 #   cat: /home/demo/secret.txt: No such file or directory
+#   (without the echo, the launcher adds advice meant for apps that
+#   fail to start)
 flatnix report          # what flatnix did with each package
 gnome-calculator        # the sandboxed sample app
 ```

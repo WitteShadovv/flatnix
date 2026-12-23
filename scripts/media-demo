@@ -26,5 +26,6 @@ for f in demo.gif demo.png; do
     install -m 0644 "$out/$f" "docs/media/$f"
 done
 # the transcript without the terminal's colour and screen-clearing codes
-sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' "$out/demo.txt" > docs/media/demo.txt
+# and the blank lines at its end
+printf '%s\n' "$(sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g; s/[[:blank:]]+$//' "$out/demo.txt")" > docs/media/demo.txt
 ls -l docs/media/demo.* >&2

@@ -1636,7 +1636,7 @@ a foot terminal in the headless sway session runs a fixed script of real
 commands (a test file read on the host and inside two sandboxes, the
 report's lines for one app), then GNOME Calculator opens next to
 `flatnix info org.gnome.Calculator --show-permissions`. grim captures the screen and ffmpeg makes `demo.gif`; the
-test writes it, the last frame (`demo.png`) and the terminal's
+test writes it, a still of the reads and the report (`demo.png`) and the terminal's
 transcript (`demo.txt`) to its output. Its checks make sure the demo
 shows what its captions say: the host read prints the file, the read
 inside GNOME Calculator's sandbox fails, the read inside GNOME Text
