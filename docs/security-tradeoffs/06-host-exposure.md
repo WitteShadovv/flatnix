@@ -592,7 +592,7 @@ the fields of each entry.
     which this option withholds; native PipeWire clients get no
     playback-only path;
   - runtime override files (`/etc/flatnix/overrides`,
-    `$XDG_DATA_HOME/flatnix/overrides`, `options.runtimeOverrides`) are
+    `~/.local/share/flatnix/overrides`, `options.runtimeOverrides`) are
     merged at launch and are not checked against this option: a grant of
     `xdg-run/pulse` or `xdg-run/pipewire-0` written there reaches the
     session's server. Only you or the administrator can write them (no

@@ -22,7 +22,7 @@
 #     override files are applied, a bad one aborts the launch, and an app
 #     with home access and a writable host-root (and an explicit grant of
 #     the directory) can neither see nor change
-#     $XDG_DATA_HOME/flatnix/overrides, nor plant a file there or in
+#     ~/.local/share/flatnix/overrides, nor plant a file there or in
 #     Flatpak's overrides by renaming a parent or through /run/host/root,
 #     nor see other apps' ~/.var/app or the cli sandboxes' ~/.var/cli (C3);
 #   * the D-Bus proxy fails closed (I1): a proxy that exits stops the launch
