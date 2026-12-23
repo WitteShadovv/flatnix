@@ -998,7 +998,24 @@ in
   appIdClashMessage =
     where: c:
     let
-      nixAttr = n: if builtins.match "[A-Za-z_][A-Za-z0-9_'-]*" n != null then n else builtins.toJSON n;
+      keywords = [
+        "assert"
+        "else"
+        "if"
+        "in"
+        "inherit"
+        "let"
+        "or"
+        "rec"
+        "then"
+        "with"
+      ];
+      nixAttr =
+        n:
+        if builtins.match "[A-Za-z_][A-Za-z0-9_'-]*" n != null && !(builtins.elem n keywords) then
+          n
+        else
+          builtins.toJSON n;
       lastOf = id: lib.toLower (lib.last (lib.splitString "." id));
       # modules/app-index.py suggested_app_id
       suggested =
@@ -1026,7 +1043,16 @@ in
           n = if n1 == "" || builtins.match "[0-9].*" n1 != null then "_" + n1 else n1;
           s = "${c.appId}.${n}";
         in
-        if builtins.stringLength s <= 255 then s else null;
+        # modules/app-index.py is_valid_app_id
+        if
+          builtins.stringLength s <= 255
+          &&
+            builtins.match "[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+\\.[A-Za-z_-][A-Za-z0-9_-]*" s
+            != null
+        then
+          s
+        else
+          null;
       keep = lib.findFirst (
         h: lib.toLower h.pname == lastOf c.appId
       ) (builtins.head c.packages) c.packages;
@@ -1060,6 +1086,9 @@ in
         else
           [ "Keep one of them." ]
       )
+      ++
+        lib.optional (lib.length (lib.unique (map (h: h.name) c.packages)) < lib.length c.packages)
+          "Packages with one name are usually one app listed twice, for example by a programs.<name>.enable option and in a package list, or in users.users.<name>.packages and in home.packages: remove one of them."
       ++ map (
         p:
         "Packages with one package name (${p}) share security.flatnix.apps.${nixAttr p}. To keep more than one, install the others under a package name of their own, e.g. (<package> // { pname = \"${p}-<variant>\"; }), and set security.flatnix.apps.\"${p}-<variant>\".appId = \"${c.appId}.<variant>\";"

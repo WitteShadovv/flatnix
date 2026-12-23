@@ -173,6 +173,22 @@ let
       user = [ fakefoxEsr ];
     };
   };
+  # one app listed twice: two store paths of one name
+  sameName = sys {
+    apps.fakefox.appId = "io.example.fakefox";
+    packages = [
+      fakefox
+      (fake "fakefox-1.0" "fakefox-again")
+    ];
+  };
+  # an ID with a hyphen in its last component: no valid ID to suggest
+  hyphen = sys {
+    apps = {
+      fakefox.appId = "io.example.fake-fox";
+      fakefox-esr.appId = "io.example.fake-fox";
+    };
+    packages = both;
+  };
   samePname = sys {
     apps.fakefox.appId = "io.example.fakefox";
     packages = [
@@ -229,6 +245,20 @@ in
       in
       builtins.length ms == 1 && lib.hasInfix samePnameText (builtins.head ms)
     ) "eval-app-id-clashes: one package name: ${showList (clashMessages samePname.config)}";
+    assert lib.assertMsg (
+      let
+        ms = clashMessages sameName.config;
+      in
+      builtins.length ms == 1 && lib.hasInfix "usually one app listed twice" (builtins.head ms)
+    ) "eval-app-id-clashes: one name: ${showList (clashMessages sameName.config)}";
+    assert lib.assertMsg (
+      let
+        ms = clashMessages hyphen.config;
+      in
+      builtins.length ms == 1
+      && lib.hasInfix "Keep one of them." (builtins.head ms)
+      && !(lib.hasInfix ".appId = " (builtins.head ms))
+    ) "eval-app-id-clashes: hyphen: ${showList (clashMessages hyphen.config)}";
     assert lib.assertMsg (
       !(builtins.tryEval sysClash.config.system.build.toplevel.drvPath).success
     ) "eval-app-id-clashes: the system with a clash evaluates";
@@ -294,6 +324,8 @@ in
             ("org.example.App", "7zip", "org.example.App._7zip"),
             ("org.example.App", "app", "org.example.App.app"),
             ("org.example." + "a" * 240, "other-app", None),
+            # a hyphen only in the last component
+            ("com.example.Foo-Bar", "other", None),
         ]:
             got = ai.suggested_app_id(app_id, pname)
             assert got == want, (app_id, pname, got)
@@ -328,6 +360,18 @@ in
         assert "  app-1.0 (security.flatnix.apps.app)\n  app-2.0 (security.flatnix.apps.app)" in r.stderr, r.stderr
         assert "Keep one of them.\nPackages with one package name (app) share security.flatnix.apps.app." in r.stderr, r.stderr
         assert '(<package> // { pname = "app-<variant>"; }), and set security.flatnix.apps."app-<variant>".appId = "org.a.App.<variant>";' in r.stderr, r.stderr
+        # one name twice (one app listed twice), a keyword as a name
+        r = run([a, b], {a: {"name": "app-1.0", "pname": "app"}, b: {"name": "app-1.0", "pname": "app"}})
+        assert r.returncode == 1 and r.stderr.count("  app-1.0 (security.flatnix.apps.app)") == 2, r.stderr
+        assert "usually one app listed twice" in r.stderr, r.stderr
+        r = run([c, d], {c: {"name": "with-1.0", "pname": "with"}, d: {"name": "other-1.0", "pname": "other"}})
+        assert '  with-1.0 (security.flatnix.apps."with")' in r.stderr, r.stderr
+        # every section's conflicts at once, each named by the package
+        # that brought it (not an aggregate that links it too)
+        json.dump({"flatnix": {"storeDir": store, "apps": [a, b], "users": {"u": [os.path.join(store, "hash6-env"), c, d]}, "packages": {}}}, open("attrs.json", "w"))
+        r = subprocess.run([sys.executable, "-I", sys.argv[1], "attrs.json", "idx.json"], capture_output=True, text=True)
+        assert r.returncode == 1 and "org.a.App belongs" in r.stderr and "org.c.C belongs" in r.stderr, r.stderr
+        assert "  c.d-1.0\n" in r.stderr and "env" not in r.stderr, r.stderr
         # a name that needs quotes, one from the store path only (no appId
         # line without a package name)
         r = run([c, d], {c: {"name": "c.d-1.0", "pname": "c.d"}})

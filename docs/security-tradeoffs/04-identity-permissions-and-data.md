@@ -1582,8 +1582,9 @@ the fields of each entry.
   `apps.<name>.appId` (or a `wrapPackage` `appId`) gives them the ID, or
   the build of the app index, when flatnix found the ID itself (a
   Flathub match, the alias table, the package's own desktop or metainfo
-  ID). The message names both packages and an `apps.<name>.appId` line
-  for each one but the first. Launcher entries that start an installed
+  ID). The message names the packages and an `apps.<name>.appId` line
+  for each but one (the one whose package name is the ID's last
+  component, else the first). Launcher entries that start an installed
   app under its identity (5.3), packages left unsandboxed and CLI
   sandboxes do not count. The system's list and a user's list may each
   hold one package of an app ID.
@@ -1612,11 +1613,14 @@ the fields of each entry.
   them with `apps.<name>.permissions`. A Flathub app installed both
   system-wide and in a user's list still shares its data directory, as
   Flatpak's system and per-user installations of one app do.
-- **Default.** An error since 0.4. 0.3.x warns at evaluation for IDs the
-  configuration sets, and the app index warns in its build log for IDs
-  found at build time.
+- **Default.** An error since 0.4. The 0.3.x branch only warns, from its
+  release after 0.3.1 on: at evaluation for IDs the configuration sets,
+  and on activation for IDs found at build time. 0.3.1 and earlier said
+  nothing outside the app index's build log.
 - **Who is affected.** Configurations with two builds of one app in one
-  list: two versions, a `-bin` and a source build, packages that the
+  list: one app listed twice (an option such as `programs.firefox.enable`
+  installs its own build, and the package is in `environment.systemPackages`
+  too), two versions, a `-bin` and a source build, packages that the
   alias table maps to one Flathub app (such as several frontends of one
   emulator), and nixpkgs' `firefox` and `firefox-esr` (both have the
   package name `firefox` and match `org.mozilla.firefox`). Home Manager

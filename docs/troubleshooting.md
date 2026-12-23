@@ -440,7 +440,11 @@ identity (they hold no app of their own), packages left unsandboxed
 To fix it:
 
 - **Keep one package.** Usually two builds of one app were installed by
-  accident (two versions, a `-bin` and a source build).
+  accident (two versions, a `-bin` and a source build). Two packages of
+  one name are usually one app listed twice: by an option that installs
+  it (`programs.firefox.enable` installs its own Firefox build) and again
+  in `environment.systemPackages`, or in both `users.users.<name>.packages`
+  and that user's `home.packages`. Remove the second listing.
 - **Give the other its own app ID**, with the line the message prints.
   That app then has its own `~/.var/app/<new ID>`, which starts empty, and
   since such an ID is normally not on Flathub, the strict profile: grant

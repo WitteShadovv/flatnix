@@ -144,8 +144,10 @@ The shim checks every `flatpak run` it serves for a flatnix app:
   `/etc/flatnix/apps.json`: system packages for everyone,
   `users.users.<name>.packages` and Home Manager packages for that user.
   Standalone Home Manager has an index in the store. The index and every
-  profile must resolve into `/nix/store`. An app ID that two packages
-  provide is refused.
+  profile must resolve into `/nix/store`. An app ID that only launcher
+  entries with different sandboxes provide is refused; two packages with
+  one app ID in one list fail the build
+  ([troubleshooting.md](troubleshooting.md#two-packages-with-one-app-id)).
 - `--command=<cmd>` must be a program name or an absolute path (no `.` or
   `..`), and it must be in the app's own closure, as for any flatnix
   launch. The arguments after the app ID are only the sandboxed command's

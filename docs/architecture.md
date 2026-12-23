@@ -3283,8 +3283,8 @@ Decision per invocation (argv without argv[0]):
 2. Lookup in the indexes the configuration names, in order: the calling
    user's section (`getpwuid(getuid())`), then `apps`. An index or profile
    whose realpath is not in the store is not used (the index is ignored
-   with a warning; a profile is refused, exit 125). `null` (two packages
-   claim the ID), a profile of another app ID or a cli profile: 125. Nothing
+   with a warning; a profile is refused, exit 125). `null` (launcher
+   entries for the ID whose sandboxes differ, §5.1.2), a profile of another app ID or a cli profile: 125. Nothing
    in a writable directory is read, `$XDG_DATA_DIRS` is not searched.
 3. A flatnix app whose ID a real Flatpak installation also has
    (`$FLATPAK_USER_DIR`/`$XDG_DATA_HOME/flatpak`, `$FLATPAK_SYSTEM_DIR`/

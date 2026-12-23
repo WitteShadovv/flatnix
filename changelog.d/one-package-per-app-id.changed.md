@@ -17,7 +17,9 @@
   ([docs/troubleshooting.md](docs/troubleshooting.md#two-packages-with-one-app-id),
   [docs/security-tradeoffs/04-identity-permissions-and-data.md 4.19](docs/security-tradeoffs/04-identity-permissions-and-data.md#419-one-package-per-app-id)).
   **Upgrading:** if the build stops with `the app ID <id> belongs to more
-  than one installed package`, keep one of the packages, or add the line
+  than one installed package`, keep one of the packages (an app listed
+  twice, for example by `programs.firefox.enable` and again in
+  `environment.systemPackages`, used to build), or add the line
   the message prints for the other, for example
   `security.flatnix.apps.example-editor-nightly.appId = "org.example.Editor.nightly";`.
   That package then starts with an empty `~/.var/app/<new ID>` and, with

@@ -72,11 +72,14 @@ def store_root(store, path):
     return store.rstrip("/") + "/" + rest.split("/", 1)[0]
 
 
-def package_of(store, packages, real):
-    """(name, pname) of the package whose output holds the profile `real`:
-    from the configuration's package list, else from the store path name
-    (a package inside an aggregate); pname is None when unknown."""
+def package_of(store, packages, real, outs):
+    """(name, pname) of the package that brought the profile `real`: the
+    listed output that is its store path if there is one (an aggregate such
+    as home-manager-path links it too), else the first listed output it was
+    found in, named from the configuration's package list, else from its
+    store path name; pname is None when unknown."""
     root = store_root(store, real)
+    root = root if root in outs else sorted(outs)[0]
     p = packages.get(root)
     if isinstance(p, dict) and isinstance(p.get("name"), str):
         pname = p.get("pname")
@@ -101,8 +104,11 @@ def suggested_app_id(app_id, pname):
     return s if is_valid_app_id(s) else None
 
 
+NIX_KEYWORDS = {"assert", "else", "if", "in", "inherit", "let", "or", "rec", "then", "with"}
+
+
 def nix_attr(name):
-    return name if NIX_IDENT_RE.match(name) else json.dumps(name)
+    return name if NIX_IDENT_RE.match(name) and name not in NIX_KEYWORDS else json.dumps(name)
 
 
 def keeper(app_id, holders):
@@ -156,6 +162,13 @@ def conflict_message(app_id, holders, where):
         )
     else:
         lines.append("Keep one of them.")
+    names = [n for n, _p in holders]
+    if len(set(names)) < len(names):
+        lines.append(
+            "Packages with one name are usually one app listed twice, for example"
+            " by a programs.<name>.enable option and in a package list, or in"
+            " users.users.<name>.packages and in home.packages: remove one of them."
+        )
     for p in shared:
         lines.append(
             f"Packages with one package name ({p}) share security.flatnix.apps.{nix_attr(p)}."
@@ -167,13 +180,13 @@ def conflict_message(app_id, holders, where):
     return "\n".join(lines)
 
 
-class Conflict(Exception):
-    pass
-
-
-def scan(store, outputs, warn, packages=None, where="the installed packages"):
+def scan(store, outputs, warn, packages=None, where="the installed packages", conflicts=None):
+    """The section's index; the messages of its app ids that two packages'
+    own profiles claim are appended to `conflicts`."""
     packages = packages or {}
+    conflicts = [] if conflicts is None else conflicts
     own, launch = {}, {}  # app id -> set of profile realpaths
+    found_in = {}  # profile realpath -> the listed outputs it was found in
     keys = {}  # launcher profile realpath -> sandbox_key
     for out in outputs:
         d = os.path.join(out, "share/flatnix")
@@ -201,15 +214,18 @@ def scan(store, outputs, warn, packages=None, where="the installed packages"):
             if "cli" in profile:
                 continue
             (launch if at else own).setdefault(app_id, set()).add(real)
+            found_in.setdefault(real, set()).add(out)
             if at:
                 keys[real] = sandbox_key(profile)
-    conflicts = [
-        conflict_message(app_id, sorted({package_of(store, packages, r) for r in reals}), where)
+    conflicts += [
+        conflict_message(
+            app_id,
+            sorted(package_of(store, packages, r, found_in[r]) for r in reals),
+            where,
+        )
         for app_id, reals in sorted(own.items())
         if len(reals) > 1
     ]
-    if conflicts:
-        raise Conflict("\n\n".join(conflicts))
     found = {}
     for app_id, reals in sorted({**launch, **own}.items()):
         if len(reals) == 1:
@@ -220,6 +236,8 @@ def scan(store, outputs, warn, packages=None, where="the installed packages"):
             and len({keys[r] for r in reals}) == 1
         ):
             found[app_id] = sorted(reals)[0]
+        elif app_id in own:
+            found[app_id] = None  # a conflict above: the build fails
         else:
             warn(
                 f"{app_id} is installed only through launcher entries whose sandboxes"
@@ -238,23 +256,24 @@ def main(argv):
         print(f"flatnix app index: {msg}", file=sys.stderr)
 
     packages = attrs.get("packages") or {}
-    try:
-        index = {
-            "schemaVersion": 1,
-            "apps": scan(
-                store,
-                attrs.get("apps", []),
-                warn,
-                packages,
-                attrs.get("appsLabel") or "the installed packages",
-            ),
-            "users": {
-                user: scan(store, outputs, warn, packages, f"the packages of user {user}")
-                for user, outputs in sorted(attrs.get("users", {}).items())
-            },
-        }
-    except Conflict as e:
-        print(f"error: flatnix: {e}", file=sys.stderr)
+    conflicts = []
+    index = {
+        "schemaVersion": 1,
+        "apps": scan(
+            store,
+            attrs.get("apps", []),
+            warn,
+            packages,
+            attrs.get("appsLabel") or "the installed packages",
+            conflicts,
+        ),
+        "users": {
+            user: scan(store, outputs, warn, packages, f"the packages of user {user}", conflicts)
+            for user, outputs in sorted(attrs.get("users", {}).items())
+        },
+    }
+    if conflicts:
+        sys.stderr.write("".join(f"error: flatnix: {c}\n" for c in conflicts))
         sys.exit(1)
     index["users"] = {u: a for u, a in index["users"].items() if a}
     with open(argv[2], "w", encoding="utf-8") as f:

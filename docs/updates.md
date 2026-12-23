@@ -501,8 +501,11 @@ see which app IDs the other wrappers use. If one package keeps the old ID
 (it ships the old ID, or you pinned it) and another package is a rename
 to the new ID, the second one moves the first one's `~/.var/app/<old>` at
 its first launch (when `~/.var/app/<new>` does not exist yet) and is given
-access to it, so both share one data directory. Give every package that
-provides the app the same ID.
+access to it, so both share one data directory. Install one package per
+app; one list cannot hold two packages with one app ID
+([troubleshooting.md](troubleshooting.md#two-packages-with-one-app-id)).
+If you need both, give the second an ID of its own that is neither the
+old nor the new one.
 
 **Evidence.** The unit tests in `launcher/src/run/appdata.rs` cover moving
 the directory, the relative symlink, an existing new directory, a dangling
