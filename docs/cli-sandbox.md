@@ -1580,6 +1580,14 @@ alone: the module passes their store paths to it (the `flatnixWrapped`
 attribute alone would not count, security-tradeoffs.md 5.6). `exclude`, the built-in excludes
 and `apps.*` do not apply to CLI sandboxes.
 
+A `wrapCli` result can be a module's `package`. Its `override`,
+`overrideAttrs` and `overrideDerivation` (when the package has them)
+override the original package and wrap the result again with the same
+entry, so a module that calls `package.override` gets a sandbox, not the
+plain tool. `override` keeps the argument names of the original's.
+`lib.lowPrio` and `lib.setPrio` on a wrapper give a wrapper with that
+priority.
+
 Priority only decides inside one profile. On NixOS the per-user profiles
 (`/etc/profiles/per-user/$USER`, filled by `users.users.<u>.packages` and
 Home Manager's `useUserPackages`), `~/.nix-profile` and

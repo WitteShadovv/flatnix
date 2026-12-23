@@ -51,7 +51,7 @@ let
   # the package elsewhere in the profile) with passthru `profile` (the
   # profile path, for flatnix-shell) and `shellPath`.
   wrapCli =
-    {
+    args@{
       name,
       package ? null,
       programs ? null,
@@ -182,7 +182,58 @@ let
         flatnix = spec;
       };
       appId = "org.flatnix.cli.${name}";
+      # `override`, `overrideAttrs` and `overrideDerivation` of the wrapper
+      # (docs/cli-sandbox.md, Outputs): a module that takes the wrapper as
+      # its `package` and calls `package.override` gets the overridden
+      # original wrapped again with the same entry, never the plain
+      # package. What the overridden package says about itself
+      # (flatnixSkip, its name) changes nothing: wrapCli reads neither.
+      # `override` keeps the original's argument names (lib.functionArgs),
+      # which modules read to choose what to pass. Each is evaluated only
+      # when used.
+      # lib.setPrio, lowPrio and hiPrio call `overrideAttrs` to change
+      # meta.priority: a priority the override gives the package becomes
+      # the wrapper's.
+      rewrap =
+        p:
+        let
+          w = wrapCli (
+            args
+            // {
+              package =
+                if
+                  (package.outputSpecified or false) && !(p.outputSpecified or false) && p ? ${package.outputName}
+                then
+                  p.${package.outputName}
+                else
+                  p;
+            }
+          );
+          prio = p.meta.priority or null;
+        in
+        if prio != null && prio != (package.meta.priority or null) then
+          w
+          // {
+            meta = w.meta // {
+              priority = prio;
+            };
+          }
+        else
+          w;
+      overriders = lib.optionalAttrs (package != null) (
+        lib.optionalAttrs (package ? override) {
+          override = lib.mirrorFunctionArgs package.override (a: rewrap (package.override a));
+        }
+        // lib.optionalAttrs (package ? overrideAttrs) {
+          overrideAttrs = f: rewrap (package.overrideAttrs f);
+        }
+        // lib.optionalAttrs (package ? overrideDerivation) {
+          overrideDerivation = f: rewrap (package.overrideDerivation f);
+        }
+      );
     in
+    # the overriders after hiPrio: lib.addMetaAttrs calls a package's
+    # overrideAttrs when it has one
     lib.hiPrio (
       drv
       // {
@@ -196,7 +247,8 @@ let
           description = "${package.name or name} in a flatnix cli sandbox";
         };
       }
-    );
+    )
+    // overriders;
 
   # flatnix-shell [-s NAME] [DIR] [-- CMD...] for a set of wrapCli results
   # (docs/cli-sandbox.md 5.11): a generated script, no host state. --help

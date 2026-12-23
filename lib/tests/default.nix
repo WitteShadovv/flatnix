@@ -1902,6 +1902,15 @@ let
           deprecated = throw "deprecated";
         };
       });
+      # a cli sandbox wrapper (lib/wrapCli.nix) of `p` with one entry's settings
+      cliOf =
+        p:
+        fl.wrapCli {
+          name = "eval-cli";
+          package = p;
+          network = true;
+        };
+      cliW = cliOf pkgs.hello;
       # report entries (evalReason, selfOptOut) of `ps` under `cfg`
       entries = cfg: ps: (fl.report cfg ps).flatnix.report;
       optOut = cfg: (builtins.head (entries cfg [ skip ])).selfOptOut or false;
@@ -2074,6 +2083,51 @@ let
         "a forged wrapper is not made known by knownWrapFns" = wrappedAgain' {
           knownWrapFns = [ wrapFn ];
         } forgedWrapped;
+        # override, overrideAttrs and overrideDerivation of a cli sandbox
+        # wrapper (docs/cli-sandbox.md, Outputs) wrap the overridden
+        # original again, with the same entry
+        "a cli wrapper's override is a cli wrapper of the overridden package" =
+          let
+            o = cliW.override { };
+          in
+          o.flatnixCli.name == "eval-cli" && same o (cliOf (pkgs.hello.override { }));
+        "a cli wrapper's override keeps the argument names" =
+          lib.functionArgs cliW.override == lib.functionArgs pkgs.hello.override
+          && lib.functionArgs cliW.override != { };
+        "a cli wrapper's overrideAttrs is a cli wrapper" =
+          let
+            f = _: { FLATNIX_TEST = "1"; };
+            r = cliW.overrideAttrs f;
+          in
+          same r (cliOf (pkgs.hello.overrideAttrs f))
+          && !(same r cliW)
+          && r.flatnixCli.appId == "org.flatnix.cli.eval-cli"
+          # the entry's settings and hiPrio stay
+          && r.drvAttrs.flatnix.network
+          && r.meta.priority == cliW.meta.priority;
+        "a cli wrapper's overrideDerivation is a cli wrapper" =
+          let
+            f = _: { FLATNIX_TEST = "1"; };
+          in
+          same (cliW.overrideDerivation f) (cliOf (pkgs.hello.overrideDerivation f));
+        "an override that says flatnixSkip is still a cli wrapper" =
+          (cliW.overrideAttrs { passthru.flatnixSkip = true; }) ? flatnixCli;
+        "an output-specified cli wrapper's override keeps the output" =
+          let
+            f = _: { FLATNIX_TEST = "1"; };
+          in
+          same ((cliOf pkgs.curl.dev).overrideAttrs f) (cliOf (pkgs.curl.overrideAttrs f).dev);
+        "lowPrio of a cli wrapper is a cli wrapper with that priority" =
+          let
+            r = lib.lowPrio cliW;
+          in
+          r ? flatnixCli && r.meta.priority == 10 && same r cliW;
+        "lowPrio of a wrapper is a wrapper with that priority" =
+          let
+            r = lib.lowPrio wte;
+          in
+          r.flatnixWrapped && r.meta.priority == 10 && same r wte;
+        "a shell-only cli wrapper has no override" = !(fl.wrapCli { name = "eval-shell"; } ? override);
       };
       failed = lib.attrNames (lib.filterAttrs (_: v: !v) results);
     in
