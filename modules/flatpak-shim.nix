@@ -159,7 +159,14 @@ rec {
   # the systemd user manager's PATH finds (systemd-xdg-autostart-generator
   # and xdg-desktop-portal resolve the portal-written lines with it) must
   # be a shim; with a real flatpak there, the lines reach it without the
-  # shim's checks.
+  # shim's checks. Every command here is a builtin, a Home Manager function
+  # or a store path: Home Manager's activation PATH has no systemd
+  # (`home.emptyActivationPath`, stateVersion 22.11 and later), and a bare
+  # `systemctl` behind `command -v` skipped this check silently
+  # (tests/activation-commands.py checks every flatnix snippet). systemctl
+  # talks to the user manager over D-Bus, so nixpkgs' works with a
+  # distribution's systemd; without a user manager it fails and the check is
+  # skipped.
   hmActivationCheck =
     {
       yieldWarning ? null,
@@ -191,8 +198,8 @@ rec {
       fi
     ''
     + ''
-      if [ -z "$flatnixHostFlatpak" ] && command -v systemctl >/dev/null \
-        && flatnixMgrPath=$(systemctl --user show-environment 2>/dev/null | ${pkgs.gnused}/bin/sed -n 's/^PATH=//p') \
+      if [ -z "$flatnixHostFlatpak" ] \
+        && flatnixMgrPath=$(${pkgs.systemd}/bin/systemctl --user show-environment 2>/dev/null | ${pkgs.gnused}/bin/sed -n 's/^PATH=//p') \
         && [ -n "$flatnixMgrPath" ]; then
         flatnixMgrFlatpak=
         IFS=: read -r -a flatnixDirs <<< "$flatnixMgrPath"

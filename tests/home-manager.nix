@@ -20,6 +20,18 @@
 #   eval-home-manager-firefox     Home Manager's programs.firefox puts its
 #                                 finalPackage into home.packages, where it is
 #                                 wrapped and matched to org.mozilla.firefox.
+#   activation-commands           every command in flatnix's Home Manager
+#                                 and NixOS activation snippets is a
+#                                 builtin, a function, a store path or on
+#                                 the PATH that the pinned Home Manager and
+#                                 nixpkgs give activation
+#                                 (tests/activation-commands.py); the
+#                                 scanner refuses the bare `systemctl` the
+#                                 shim check once used.
+#   eval-ignored-config,          tests/eval/ignored-config.nix: config
+#   eval-home-manager-shadowed-apps  files a sandboxed app does not read,
+#                                 and NixOS `apps` settings a Home Manager
+#                                 entry drops, are warned about.
 #   eval-home-manager-wrappers    a wrapper as programs.<x>.package (HM's
 #                                 firefox and vesktop, NixOS's firefox) gives
 #                                 the same result as the plain package, and a
@@ -181,6 +193,51 @@ let
       }
     ];
   };
+
+  # Every branch of flatnix's activation snippets: the defaults (the shim
+  # yields to a host flatpak, Spawn not set explicitly) and the opposite
+  # choices (the shim dispatches, spawn.enable set explicitly).
+  standaloneChoices = home-manager.lib.homeManagerConfiguration {
+    inherit pkgs;
+    modules = [
+      self.homeManagerModules.default
+      hmUser
+      {
+        home.username = "alice";
+        home.homeDirectory = "/home/alice";
+        security.flatnix = {
+          enable = true;
+          flatpakShim.enable = true;
+          spawn.enable = true;
+        };
+      }
+    ];
+  };
+  # a NixOS system with nothing but flatnix (its activation script is the
+  # context: the PATH that nixpkgs gives `system.activationScripts`)
+  nixosOnly = nixpkgs.lib.nixosSystem {
+    modules = [
+      (import ./shared-pkgs.nix pkgs)
+      self.nixosModules.default
+      {
+        boot.isContainer = true;
+        networking.hostName = "flatnix-activation";
+        system.stateVersion = "26.05";
+        security.flatnix.enable = true;
+      }
+    ];
+  };
+  notIgnoredConfig = lib.filter (w: !lib.hasInfix "most likely do not read them" w);
+  flatnixOnly = lib.filterAttrs (n: _: lib.hasPrefix "flatnix" n);
+  hmSnippets =
+    prefix: c:
+    lib.mapAttrs' (n: a: lib.nameValuePair "${prefix}${n}" a.data) (flatnixOnly c.home.activation);
+  nixosSnippets = lib.mapAttrs (_: a: if builtins.isString a then a else a.text) (
+    flatnixOnly (removeAttrs nixosOnly.config.system.activationScripts [ "script" ])
+  );
+  hmActivate = "${standalone.activationPackage}/activate";
+  activationSpec =
+    contexts: pkgs.writeText "flatnix-activation-commands.json" (builtins.toJSON contexts);
 
   byName = list: n: lib.findFirst (x: lib.getName x == n) null list;
   launcherOf = list: lib.findFirst (x: lib.hasPrefix "calc-launcher" (x.name or "")) null list;
@@ -404,6 +461,61 @@ in
     ) "eval-home-manager-firefox: failed assertions: ${toString (failed cfg)}";
     evalCheck "eval-home-manager-firefox" w.drvPath;
 
+  # Every command word of flatnix's activation snippets can be found when
+  # the snippet runs (tests/activation-commands.py): standalone Home Manager
+  # with the defaults and with the opposite choices, Home Manager inside
+  # NixOS, and NixOS. Then the scanner's own test: the bare `systemctl`
+  # that the shim's user-manager check once used (behind `command -v`, so
+  # the warning never showed) is refused.
+  activation-commands =
+    let
+      contexts = [
+        {
+          name = "home-manager standalone";
+          kind = "home-manager";
+          script = hmActivate;
+          snippets =
+            hmSnippets "defaults: " standalone.config
+            // hmSnippets "choices: " standaloneChoices.config
+            // hmSnippets "inside NixOS: " nixos.config.home-manager.users.alice;
+        }
+        {
+          name = "nixos";
+          kind = "nixos";
+          script = pkgs.writeText "nixos-activation-script" nixosOnly.config.system.activationScripts.script;
+          snippets = nixosSnippets;
+        }
+      ];
+      bareSystemctl = [
+        {
+          name = "self-test";
+          kind = "home-manager";
+          script = hmActivate;
+          snippets.flatnixFlatpakShim = ''
+            if command -v systemctl >/dev/null \
+              && p=$(systemctl --user show-environment 2>/dev/null | ${pkgs.gnused}/bin/sed -n 's/^PATH=//p'); then
+              warnEcho "$p"
+            fi
+          '';
+        }
+      ];
+    in
+    pkgs.runCommand "flatnix-activation-commands"
+      {
+        nativeBuildInputs = [ pkgs.python3 ];
+        SHFMT_BIN = "${pkgs.shfmt}/bin/shfmt";
+        BASH_BIN = "${pkgs.bash}/bin/bash";
+      }
+      ''
+        python3 ${./activation-commands.py} ${activationSpec contexts}
+        if python3 ${./activation-commands.py} ${activationSpec bareSystemctl} 2> self-test; then
+          echo "the scanner accepts a bare systemctl" >&2
+          exit 1
+        fi
+        cat self-test
+        grep -q '`systemctl` is not on the activation PATH' self-test
+        touch $out
+      '';
   # `programs.<x>.package = config.security.flatnix.wrapPackage pkgs.<x>`
   # (docs/configuration.md, "Packages from other options"): Home Manager's
   # programs.firefox and programs.vesktop, and NixOS's programs.firefox,
@@ -517,11 +629,15 @@ in
         && sysReportEntry.evalReason == "already-wrapped"
       )
       "eval-home-manager-wrappers: Home Manager's wrapper in environment.systemPackages is not passed through as known";
+    # (the warning about the Firefox profiles and policies the sandboxed
+    # Firefox does not read is eval-ignored-config's)
     assert lib.assertMsg (
-      hmA.warnings == [ ] && failed hmA == [ ]
+      notIgnoredConfig hmA.warnings == [ ] && failed hmA == [ ]
     ) "eval-home-manager-wrappers: HM warnings: ${toString hmA.warnings} ${toString (failed hmA)}";
     assert lib.assertMsg (
-      lib.filter (w: !lib.hasInfix "`desktopComponents = \"unsandboxed\"`" w) a.warnings == [ ]
+      lib.filter (w: !lib.hasInfix "`desktopComponents = \"unsandboxed\"`" w) (
+        notIgnoredConfig a.warnings
+      ) == [ ]
     ) "eval-home-manager-wrappers: NixOS warnings: ${toString a.warnings}";
     evalCheck "eval-home-manager-wrappers" (
       hmA.programs.firefox.finalPackage.drvPath + " " + a.programs.firefox.finalPackage.drvPath
@@ -561,6 +677,15 @@ in
     '';
 }
 // import ./eval/home-manager.nix {
+  inherit
+    pkgs
+    self
+    nixpkgs
+    home-manager
+    evalCheck
+    ;
+}
+// import ./eval/ignored-config.nix {
   inherit
     pkgs
     self

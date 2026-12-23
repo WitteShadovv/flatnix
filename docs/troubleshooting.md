@@ -259,6 +259,74 @@ for Evolution. The grant shares the host's data with the sandboxed app; the
 alternative is to leave the app unsandboxed with
 `apps.<name>.enable = false`, which shares everything else as well.
 
+### A sandboxed app ignores my configuration
+
+A sandboxed app does not read the configuration files of your home or of
+the host's `/etc`, as under Flatpak:
+
+- its `$XDG_CONFIG_HOME` and `$XDG_DATA_HOME` are
+  `~/.var/app/<appId>/config` and `~/.var/app/<appId>/data`, so it does not
+  read `~/.config/<app>` or `~/.local/share/<app>`;
+- the persistent directories of its Flathub entry (`--persist`, such as
+  Firefox's `.mozilla` and Thunderbird's `.thunderbird`) are under
+  `~/.var/app/<appId>` too;
+- its `/etc` is the sandbox's own small one, without the host's
+  `/etc/<app>` ([Different from Flatpak](flatpak-comparison.md#different-from-flatpak)).
+
+So the files that Home Manager's `programs.*` modules, `xdg.configFile`,
+`xdg.dataFile` and `home.file` write, and the NixOS `environment.etc`
+files (also the browser policies of `programs.chromium.extraOpts` and
+`programs.firefox.policies`), have no effect on the sandboxed app.
+Evaluation warns about such files:
+
+```text
+security.flatnix: this configuration writes files for these sandboxed apps
+where they most likely do not read them:
+  mpv-with-scripts: ~/.config/mpv/mpv.conf
+```
+
+The warning matches files by name only: the first directory below
+`~/.config`, `~/.local/share`, `~` (`.<name>`) or `/etc` must be a name of
+a wrapped app (its package name, `meta.mainProgram`, the last component of
+an app ID known at evaluation time, or a persistent directory of its Flathub
+entry). It misses a directory named otherwise, and it may name a file the
+app does not read anyway.
+
+To have the app read a file, grant that file read-only where the app reads
+it. Grant the file itself, not its directory: the files Home Manager writes
+are links into the Nix store, and the sandbox does not show the store paths
+behind the links of a granted directory. The file is shown only when its
+directory exists in `~/.var/app/<appId>/config` (or `data`): an app usually
+creates it on its first start, and until then the launcher skips the grant
+with `warning: Unable to resolve bind mount destination parent directory
+...`. Create it yourself (`mkdir -p ~/.var/app/<appId>/config/mpv`) if the
+app needs the file on its first start.
+
+```nix
+# Home Manager: shown at ~/.var/app/<appId>/config/mpv/mpv.conf
+security.flatnix.apps.mpv-with-scripts.permissions = [
+  "--filesystem=xdg-config/mpv/mpv.conf:ro"
+];
+
+# NixOS: /etc/chromium (with the store files behind its links)
+security.flatnix.apps.chromium.extraBinds = [
+  { src = "/etc/chromium"; mode = "ro"; }
+];
+```
+
+`vm-home-manager-standalone` checks the first form: of two files Home
+Manager writes into a test app's configuration directory, the granted one
+is in the app's `$XDG_CONFIG_HOME` once its directory exists there, and the
+other is not. The second form is
+how Firefox's policies are bound ([Does it work with
+`programs.firefox`?](faq.md#does-it-work-with-programsfirefox), where
+Firefox reads them from `/app/etc/firefox`); that Chromium reads its
+policies from `/etc/chromium` in the sandbox is not tested. A read-only
+grant does not suit files the app writes itself, such as a browser
+profile: leave those to the app. `security.flatnix.warnIgnoredConfig =
+false` turns the warning off. The trade-off is
+[4.20](security-tradeoffs/04-identity-permissions-and-data.md#420-configuration-written-outside-the-sandbox-is-not-read).
+
 ## When an app fails at start
 
 When an app ends within 10 seconds of its start with a non-zero exit

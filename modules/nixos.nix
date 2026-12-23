@@ -630,6 +630,18 @@ let
   rawRefs = glue.rawReferences (
     hookedPackages ++ lib.concatMap (u: u.home.packages or [ ]) (lib.attrValues hmUsers)
   ) rawSources;
+  # environment.etc files (NixOS `programs.*` policies too, such as
+  # programs.chromium.extraOpts) for a sandboxed app, whose /etc is the
+  # sandbox's own (wrap.nix ignoredConfigFiles, docs/security-tradeoffs.md
+  # 4.20). flatnix's own files are never an app's.
+  ignoredConfig = lib.optionals cfg.warnIgnoredConfig (
+    glue.ignoredConfigFiles {
+      packages = hookedPackages;
+      etcFiles = lib.filter (t: !(lib.hasPrefix "flatnix/" t)) (
+        lib.mapAttrsToList (n: e: e.target or n) (lib.filterAttrs (_: e: e.enable) etc)
+      );
+    }
+  );
 
 in
 {
@@ -917,6 +929,7 @@ in
           `flatnix.homeManagerModules.default` into those configurations or set
           `homeManager.enable = true`.
         ''
+        ++ lib.optional (ignoredConfig != [ ]) (glue.ignoredConfigWarning ignoredConfig)
         ++ lib.optional (rawRefs.sandboxed != [ ]) ''
           security.flatnix: these programs are started by store path, bypassing the
           sandbox wrapper of the package that is installed sandboxed:
