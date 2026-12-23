@@ -560,6 +560,8 @@ zypak and FHS mode add.
   # options.systemdScope. Returns the
   # wrapper (hiPrio; passthru flatnixWrapped and
   # flatnixCli = { name; appId; profile; shellPath; }).
+  # override / overrideAttrs / overrideDerivation (when the package has them) override the
+  # original and wrap the result again with the same arguments (cli-sandbox.md, Outputs).
   wrapCli = { name, package ? null, programs ? null, ... }: <derivation>;
   # flatnix-shell for an attrset name -> wrapCli result.
   mkCliShell = { entries, default ? null }: <derivation>;

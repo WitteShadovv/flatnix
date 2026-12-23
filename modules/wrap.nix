@@ -29,7 +29,8 @@
   cliWrappers ? [ ],
   # Wrap functions of another configuration whose wrappers the hooks leave
   # alone (lib/wrapPackage.nix genuineWrapper): Home Manager inside NixOS
-  # passes the NixOS module's `security.flatnix.wrapPackage`.
+  # passes the NixOS module's `security.flatnix.wrapPackage`, the NixOS
+  # module those of its Home Manager users.
   knownWrapFns ? [ ],
   # The store paths of Home Manager's environments (`home.path` of every
   # user) that the hooks leave alone, or null: the exact name

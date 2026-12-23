@@ -241,7 +241,8 @@ let
   # elsewhere that the caller vouches for (the modules' cli sandboxes).
   # `cfg.knownWrapFns` are other configurations' wrap functions that the
   # caller vouches for (Home Manager inside NixOS: the NixOS module's
-  # `security.flatnix.wrapPackage`): a wrapper one of them makes of its
+  # `security.flatnix.wrapPackage`; NixOS: its Home Manager users'): a
+  # wrapper one of them makes of its
   # `unwrapped` is known too, by the same drvPath and outPath test.
   # Any other element marked flatnixWrapped is wrapped like every package.
   # The builder cannot tell a wrapper made elsewhere from a package that

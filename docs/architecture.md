@@ -489,7 +489,8 @@ hold:
   itself or a cycle as its `unwrapped` is wrapped), or `p` is one
   of the module's cli sandbox wrappers (`knownWrappers`, by store path),
   or wrapping `p.unwrapped` with one of `knownWrapFns` gives `p` (Home
-  Manager inside NixOS passes the NixOS module's wrap function).
+  Manager inside NixOS passes the NixOS module's wrap function, the NixOS
+  module those of its Home Manager users).
   The attribute alone is the package's own and proves nothing: any other
   element is wrapped. The builder passes it through (`already-wrapped`)
   when it has the shape of a wrapper (the marker check of rule 4 below),

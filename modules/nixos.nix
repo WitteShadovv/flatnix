@@ -178,6 +178,15 @@ let
     # report only (modules/wrap.nix reportCfg): no wrapper depends on it
     reportHost = if landlockOldKernel then { landlockOldKernel = kernelVersion; } else null;
     cliWrappers = lib.attrValues cliGlue.wrapped;
+    # The Home Manager users' wrap functions: a wrapper one of them made
+    # (`config.home-manager.users.<n>.security.flatnix.wrapPackage pkgs.x`
+    # in environment.systemPackages) is that user's configuration's, not a
+    # foreign one (lib/wrapPackage.nix genuineWrapper).
+    knownWrapFns = lib.mapAttrsToList (_: u: u.security.flatnix.wrapPackage) (
+      lib.filterAttrs (
+        _: u: u ? security && u.security ? flatnix && u.security.flatnix ? wrapPackage
+      ) hmUsers
+    );
     # useUserPackages puts each user's `home.path` in users.users.<n>.packages
     homeManagerPaths = lib.mapAttrsToList (
       _: u: builtins.unsafeDiscardStringContext (toString u.home.path)

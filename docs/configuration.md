@@ -1056,7 +1056,11 @@ Inside NixOS, a wrapper of the NixOS module
 (`osConfig.security.flatnix.wrapPackage pkgs.foo`) in Home Manager's
 `home.packages` is installed as it is, with the system's settings. Home
 Manager does not warn about it or wrap it again. Use Home Manager's own
-`config.security.flatnix.wrapPackage` for the user's settings.
+`config.security.flatnix.wrapPackage` for the user's settings. The same
+holds the other way round: a wrapper of a user's Home Manager module
+(`config.home-manager.users.<name>.security.flatnix.wrapPackage pkgs.foo`)
+in `environment.systemPackages` is installed as it is, with that user's
+settings, for every user of the system.
 
 ### Raw store paths
 
