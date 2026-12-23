@@ -66,9 +66,9 @@ numbers.
 | Seccomp | 3 | about 900 |
 | Builder | 13 | about 10,100 |
 | Curated data | 6 | about 900 |
-| Module guards | 7 | about 5,300 |
+| Module guards | 8 | about 5,500 |
 | Flathub database | 3 | about 1,100 |
-| **Total** | 79 | about 38,700 |
+| **Total** | 80 | about 39,300 |
 <!-- security-core: end -->
 
 That is about three quarters of the code under `launcher/src/`, `lib/`,
@@ -263,6 +263,7 @@ package is unwrapped only for a reason recorded in the report.
 | `modules/cli.nix` | which CLI sandboxes are built, from their options |
 | `modules/spawn.nix` | the Spawn wiring and the minimum safe `flatpak-portal` version |
 | `modules/flatpak-shim.nix` | the shim installed ahead of any real `flatpak` and the real one it passes others to |
+| `modules/audio-playback.nix` | what a client of the playback-only sound server may do (`apps.<name>.audio`): its `pipewire-pulse` rules and WirePlumber permissions |
 <!-- security-core: end -->
 
 ### 3.8 Flathub database
@@ -337,6 +338,7 @@ them does not widen a sandbox by itself.
 | `launcher/src/run/notify.rs` | notifications of blocked actions, from the proxy's log |
 | `launcher/src/run/notice.rs` | first-start and failed-start notices on the host; grants nothing |
 | `lib/default.nix` | the library's entry point; passes options to `wrapPackage.nix` and `wrapCli.nix`. It also exports `strictContext`, the documented strict context (IPC, Wayland with fallback X11, DRI), as a plain value: nothing in flatnix applies it, but a configuration that passes it on grants what it lists |
+| `lib/data/flatpak-proxy-rules.json` | Flatpak's fixed D-Bus proxy rules, which the app matrix compares its proxy logs with; neither the builder nor the launcher reads it |
 | `lib/mkprofile/package.nix` | packaging of the builder |
 | `lib/mkprofile/flatnix_mkprofile/__init__.py` | the version string |
 | `lib/mkprofile/flatnix_mkprofile/cli.py` | subcommand dispatch, the profile checks for the tests, and the report, which flags grants but changes none |

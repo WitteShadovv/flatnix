@@ -105,7 +105,11 @@ profiles of the generation's wrappers. It reads the wrappers of
 GUI apps and CLI sandboxes alike. Per app it records the merged
 permissions and options that the launcher applies, the base layer
 (`flathub`, `strict`, `empty`), the package name and, when the package
-sets it, its `meta.sourceProvenance`. For apps based on a
+sets it, its `meta.sourceProvenance`. It also lists, by name
+(`unsandboxed`), the installed packages that have no flatnix sandbox:
+packages that are excluded, wrappers that passed the package through
+unwrapped (a build-time passthrough) and everything flatnix does not
+wrap. For apps based on a
 Flathub entry it also records that entry's own permissions (`flathub`),
 which the baseline check (2.3) uses. Store paths are replaced by
 `/nix/store/<path>`: they change on every update and never widen a sandbox,
@@ -160,6 +164,16 @@ The rules:
   attribute shows `~ sourceProvenance: fromSource -> (unset)`. Only the
   `lib.sourceTypes` names are shown; any other value shows as `(other)`.
 
+- **Sandbox removed** (`SANDBOX REMOVED`, `unsandboxed` in `--json`): an
+  app is gone from the sandboxed apps, but its package is still installed
+  without a sandbox, because it was added to `exclude`, an update made
+  flatnix pass it through unwrapped, or flatnix stopped wrapping it. This
+  is the widest change there is. It counts as widened for `--exit-code`
+  and the GitHub Action (2.4), and these apps are listed first. The
+  package is matched by its `pname` (`lib.getName`). A new manifest
+  written by an older flatnix has no `unsandboxed` list; the app is then
+  only "removed".
+
 Apps that were added or removed are listed as such. An app that Flathub
 renamed (section 3) is compared with its entry under the old ID. A version
 bump alone is not a change. Nothing is printed when nothing changed, on the
@@ -172,7 +186,7 @@ The same comparison works for any two generations, or before you switch:
 nixos-rebuild build && flatnix-permissions-diff /run/current-system ./result
 flatnix-permissions-diff /nix/var/nix/profiles/system-41-link /nix/var/nix/profiles/system-42-link
 flatnix-permissions-diff --json OLD NEW        # machine-readable
-flatnix-permissions-diff --exit-code OLD NEW   # exit 1 if an app was added or widened
+flatnix-permissions-diff --exit-code OLD NEW   # exit 1 if an app was added, widened or lost its sandbox
 ```
 
 `flatnix-permissions-diff` is installed with `security.flatnix.enable`.
@@ -243,7 +257,10 @@ and `error` mode. `permission-changes` builds two systems and diffs their
 manifests: one app widened, one narrowed, `--exit-code` and `--json`.
 `launcher/src/permdiff.rs` and `launcher/tests/permissions_diff_cli.rs`
 hold the unit tests (classification, store-path normalisation,
-`archOverrides`, renamed apps, activation mode).
+`archOverrides`, renamed apps, activation mode, an app whose sandbox
+disappears while its package stays installed). `tests/eval/warnings.nix`
+checks that an excluded app is in the manifest's list of unsandboxed
+packages.
 
 ### 2.4 In pull requests to your configuration (GitHub Action, optional)
 
@@ -276,7 +293,7 @@ jobs:
             homeConfigurations.me.activationPackage
           # the flatnix that the configuration already builds
           tool: nixosConfigurations.laptop.config.security.flatnix.package
-          # fail-on-widen: "true"   # fail when an app is new or widened
+          # fail-on-widen: "true"   # fail when an app is new, widened or unsandboxed
 ```
 
 Pin every action in the job to a commit, this one and the third-party
@@ -289,7 +306,7 @@ ones alike: a tag can be moved. The inputs:
 | `path` | `.` | where the repository is checked out |
 | `base-ref` | the pull request's base | the commit to compare with (on `push`, the commit before); when the checkout is GitHub's merge commit of the pull request (the default of `actions/checkout`), its first parent, the base branch as it is now |
 | `baseline` | none | compare with this manifest file instead of building the base (below) |
-| `fail-on-widen` | `false` | fail the job when an app is new or widened, as `--exit-code` |
+| `fail-on-widen` | `false` | fail the job when an app is new, widened or lost its sandbox, as `--exit-code` |
 | `tool` | flatnix-run, built from the action's own source | a flake attribute whose output has `bin/flatnix-permissions-diff` |
 | `upload-report` | `false` | upload the report as an artifact, for the comment (below) |
 
@@ -484,8 +501,11 @@ see which app IDs the other wrappers use. If one package keeps the old ID
 (it ships the old ID, or you pinned it) and another package is a rename
 to the new ID, the second one moves the first one's `~/.var/app/<old>` at
 its first launch (when `~/.var/app/<new>` does not exist yet) and is given
-access to it, so both share one data directory. Give every package that
-provides the app the same ID.
+access to it, so both share one data directory. Install one package per
+app; one list cannot hold two packages with one app ID
+([troubleshooting.md](troubleshooting.md#two-packages-with-one-app-id)).
+If you need both, give the second an ID of its own that is neither the
+old nor the new one.
 
 **Evidence.** The unit tests in `launcher/src/run/appdata.rs` cover moving
 the directory, the relative symlink, an existing new directory, a dangling
@@ -496,6 +516,59 @@ installed Flatpak of the old ID, dry runs and invalid IDs.
 entries: a superseded app and a renamed app whose package still ships the
 old ID keep it, a package that declares its old ID is a rename, and a
 successor that does not declare it moves no data.
+
+### 3.3 When an app's ID changes
+
+An app's ID can also change without a Flathub rename: a flatnix update
+changes how a package is matched, a database update adds or drops an
+entry, or you set or remove `apps.<name>.appId`. One case is the upgrade
+from 0.2 to 0.3. Since 0.3.0 a match by the curated alias table needs a
+second signal of the package. An app that only the alias matched then gets
+another ID: its own, or `org.flatnix.<pname>`.
+
+The launcher moves data only for a Flathub rename (3.2). For any other
+change the app starts empty under `~/.var/app/<new>`. Its settings, logins
+and portal permissions stay with the old ID, and `~/.var/app/<old>` is
+left as it was.
+
+**How you see it.** `flatnix-permissions-diff`, and the summary that
+activation prints (2.2), report such an app once, as an app ID change,
+instead of "removed" plus "new app". This happens when the only entry of a
+package goes away and the only new entry is of the same package:
+
+```
+  org.flatnix.example (example-1.2 -> example-1.3, app ID changed from org.example.Example): changed
+      ~ app ID: org.example.Example -> org.flatnix.example. Its data stays in ~/.var/app/org.example.Example, ...
+```
+
+The JSON output (`--json`) has `"renamedFrom": "<old>"` and
+`"idChanged": true`. When a package has several entries before or after
+(launcher entries of their own, or two packages with one ID), no pairing is
+certain, and they stay "removed" and "new app".
+
+**What to do.** Choose one of these:
+
+- Keep the old ID: `security.flatnix.apps.<name>.appId = "<old ID>";`.
+  The app then gets that ID's directory, permission-store entries and, for
+  a Flathub ID, that entry's permissions. For an ID that changed because a
+  match was not confirmed, read the report's `CHECK` line first
+  ([security-tradeoffs.md 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)).
+- Keep the new ID and copy the data. Close the app, then run
+  `flatnix-migrate --from-app-id <old ID> <new ID>`. It prints the plan,
+  asks, and copies everything in `~/.var/app/<old>` into
+  `~/.var/app/<new>`. It never moves anything and never replaces a file
+  without `--force`
+  ([configuration.md](configuration.md#moving-existing-app-data)). Portal
+  permissions (screenshots, location, background and others) are stored
+  by app ID, and nothing copies them: grant them again when the app asks.
+  When the data is where you want it, delete `~/.var/app/<old>` yourself.
+
+**Evidence.** `launcher/src/permdiff.rs`
+(`app_id_change_of_one_package_is_one_record`,
+`app_id_change_needs_a_one_to_one_match`),
+`scripts/tests/test_permissions_diff_action.py`
+(`test_an_app_id_change_is_named_as_one`) and `migrate/tests/test_migrate.py`
+(`FromAppId`).
 
 ## 4. Rolling back
 

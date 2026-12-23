@@ -51,7 +51,7 @@ let
   # the package elsewhere in the profile) with passthru `profile` (the
   # profile path, for flatnix-shell) and `shellPath`.
   wrapCli =
-    {
+    args@{
       name,
       package ? null,
       programs ? null,
@@ -63,6 +63,8 @@ let
       protectHostExecuted ? import ./cli-host-executed.nix,
       homePerProject ? false,
       network ? false,
+      # null, "host", "no-loopback" or "no-lan" (docs/cli-sandbox.md 5.7)
+      networkMode ? null,
       portals ? false,
       binds ? [ ],
       env ? { },
@@ -90,6 +92,7 @@ let
           name
           programs
           network
+          networkMode
           portals
           allowSshAgent
           allowUserNamespaces
@@ -143,7 +146,17 @@ let
         profileDefaults = {
           hostClosures = defaultHostClosures // hostClosures;
           seccomp.filtersDir = "${seccomp-filters}";
-          tools = defaultTools // tools // { waylandSecurityContext = "builtin"; };
+          tools =
+            defaultTools
+            // tools
+            // {
+              waylandSecurityContext = "builtin";
+            }
+            # pasta (passt) only for a private network mode, so that the
+            # default leaves every wrapper's spec as it was
+            // lib.optionalAttrs (network && networkMode != null && networkMode != "host") {
+              pasta = "${pkgs.passt}/bin/pasta";
+            };
           flatpakInfo = {
             runtime = "runtime/org.flatnix.Platform/${flatpakArch}/${lib.trivial.release}";
             branch = "stable";
@@ -169,8 +182,55 @@ let
         flatnix = spec;
       };
       appId = "org.flatnix.cli.${name}";
+      # `override`, `overrideAttrs` and `overrideDerivation` of the wrapper
+      # (docs/cli-sandbox.md, Outputs): a module that takes the wrapper as
+      # its `package` and calls `package.override` gets the overridden
+      # original wrapped again with the same entry, never the plain
+      # package. What the overridden package says about itself
+      # (flatnixSkip, its name) changes nothing: wrapCli reads neither.
+      # `override` keeps the original's argument names (lib.functionArgs),
+      # which modules read to choose what to pass. Each is evaluated only
+      # when used.
+      # lib.setPrio, lowPrio and hiPrio call `overrideAttrs` to change
+      # meta.priority: a priority the override gives the package becomes
+      # the wrapper's, kept through later overrides (`flatnixPriority`,
+      # internal). Otherwise the wrapper keeps its own (hiPrio by
+      # default). A priority the package already had is not a change.
+      priority = args.flatnixPriority or null;
+      rewrap =
+        p:
+        let
+          prio = p.meta.priority or null;
+        in
+        wrapCli (
+          args
+          // {
+            package =
+              if
+                (package.outputSpecified or false) && !(p.outputSpecified or false) && p ? ${package.outputName}
+              then
+                p.${package.outputName}
+              else
+                p;
+            flatnixPriority =
+              if prio != null && prio != (package.meta.priority or null) then prio else priority;
+          }
+        );
+      overriders = lib.optionalAttrs (package != null) (
+        lib.optionalAttrs (package ? override) {
+          override = lib.mirrorFunctionArgs package.override (a: rewrap (package.override a));
+        }
+        // lib.optionalAttrs (package ? overrideAttrs) {
+          overrideAttrs = f: rewrap (package.overrideAttrs f);
+        }
+        // lib.optionalAttrs (package ? overrideDerivation) {
+          overrideDerivation = f: rewrap (package.overrideDerivation f);
+        }
+      );
     in
-    lib.hiPrio (
+    # the overriders after setPrio: lib.addMetaAttrs calls a package's
+    # overrideAttrs when it has one
+    lib.setPrio (if priority == null then -10 else priority) (
       drv
       // {
         flatnixWrapped = true;
@@ -183,7 +243,8 @@ let
           description = "${package.name or name} in a flatnix cli sandbox";
         };
       }
-    );
+    )
+    // overriders;
 
   # flatnix-shell [-s NAME] [DIR] [-- CMD...] for a set of wrapCli results
   # (docs/cli-sandbox.md 5.11): a generated script, no host state. --help

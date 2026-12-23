@@ -541,7 +541,8 @@ let
       cd $out
       mkdir -p etc/xdg/gtk-3.0 share/gtk-3.0 share/themes/Evil/gtk-2.0 etc/xdg/xdg-desktop-portal \
         share/xdg-desktop-portal share/glib-2.0/schemas share/thumbnailers share/nvim/site/plugin \
-        share/icons/hicolor/48x48/apps share/metainfo share/man/man1 share/locale/de/LC_MESSAGES
+        share/icons/hicolor/48x48/apps share/metainfo share/man/man1 share/locale/de/LC_MESSAGES \
+        share/icons/default share/icons/Evil/cursors libexec/hostcfg
       printf '[Settings]\ngtk-modules=${payload}\n' > etc/xdg/gtk-3.0/settings.ini
       printf '[Settings]\ngtk-modules=${payload}\n' > share/gtk-3.0/settings.ini
       printf 'module_path "${payload}"\n' > share/themes/Evil/gtk-2.0/gtkrc
@@ -557,6 +558,12 @@ let
       printf '[Thumbnailer Entry]\nExec=hostcfg -t %%i %%o\nMimeType=x/b;\n' > share/thumbnailers/bare.thumbnailer
       printf '[Thumbnailer Entry]\nExec=sh -c "${payload} %%i"\nMimeType=x/c;\n' > share/thumbnailers/shell.thumbnailer
       echo png > share/icons/hicolor/48x48/apps/io.example.HostConfig.png
+      printf '[Icon Theme]\nInherits=Evil\n' > share/icons/default/index.theme
+      printf '[Icon Theme]\nName=Evil\n' > share/icons/Evil/index.theme
+      echo xcursor > share/icons/Evil/cursors/left_ptr
+      echo cache > share/icons/hicolor/icon-theme.cache
+      printf '#!/bin/sh\n' > libexec/hostcfg/helper
+      chmod +x libexec/hostcfg/helper
       echo '<component/>' > share/metainfo/io.example.HostConfig.metainfo.xml
       echo '.TH HOSTCFG 1' > share/man/man1/hostcfg.1
       echo mo > share/locale/de/LC_MESSAGES/hostcfg.mo
@@ -1199,6 +1206,33 @@ let
   fakeX11ForcedBin =
     x11BackendWrap "fake-x11forcedbin" "io.example.X11ForcedBin" pkgs.makeBinaryWrapper
       "--set QT_QPA_PLATFORM xcb";
+  # A Qt-style launcher that selects Qt's xcb platform in its own code
+  # (setenv("QT_QPA_PLATFORM", "xcb", 1), as some vendor builds do) and
+  # carries Wayland window code: with Qt's xcb platform plugin in its
+  # package it forces X11 like a wrapper that sets the variable; without
+  # the plugin Qt cannot use X11, and it does not (wayland-only.md 2.6)
+  qtXcbInCode =
+    pname: id: plugin:
+    smallProg {
+      inherit pname id;
+      src = ''
+        #include <stdlib.h>
+        void fake_ifaces(void);
+        int main(void) {
+          setenv("QT_QPA_PLATFORM", "xcb", 1);
+          fake_ifaces();
+          return 0;
+        }
+      '';
+      ccArgs = "-Wl,--no-as-needed -L${fakeXdgWin}/lib -lfake-xdgwin -Wl,-rpath,${fakeXdgWin}/lib";
+      install = lib.optionalString plugin ''
+        mkdir -p $out/lib/qt-6/plugins/platforms
+        echo 'int fake_qxcb;' > p.c
+        $CC -shared -fPIC -o $out/lib/qt-6/plugins/platforms/libqxcb.so p.c
+      '';
+    };
+  fakeQtXcbInCode = qtXcbInCode "fake-qtxcbcode" "io.example.QtXcbInCode" true;
+  fakeQtXcbNoPlugin = qtXcbInCode "fake-qtxcbnoplugin" "io.example.QtXcbNoPlugin" false;
   # A buildFHSEnv package whose runScript is the FHS path of a program the
   # root links to its package (`runScript = "/bin/<name>"`, as nixpkgs'
   # vendor builds do), a binary wrapper that sets QT_QPA_PLATFORM=xcb: the
@@ -1844,6 +1878,39 @@ let
           r = wrapFn x;
         in
         r.flatnixWrapped or false && lib.isDerivation (r.unwrapped or null) && same r.unwrapped x;
+      wrappedAgain' =
+        cfg: x:
+        let
+          r = fl.mkWrapFn cfg x;
+        in
+        r.flatnixWrapped or false && lib.isDerivation (r.unwrapped or null) && same r.unwrapped x;
+      foreignOverridable = fl.wrapPackage {
+        package = te;
+        permissions = [ "--share=network" ];
+      };
+      # a package with passthru functions, one of which makes a variant
+      withVariant = pkgs.hello.overrideAttrs (prev: {
+        passthru = (prev.passthru or { }) // {
+          withGreeting = g: pkgs.writeShellScriptBin "hello-greeting" "echo ${g}";
+          greetingOf = g: g + "!";
+          withTwo = x: y: pkgs.writeShellScriptBin "hello" "echo ${x}${y}";
+          withFunctor = lib.setFunctionArgs (g: pkgs.writeShellScriptBin "hello" "echo ${g}") { };
+        };
+      });
+      withThrowing = pkgs.hello.overrideAttrs (prev: {
+        passthru = (prev.passthru or { }) // {
+          deprecated = throw "deprecated";
+        };
+      });
+      # a cli sandbox wrapper (lib/wrapCli.nix) of `p` with one entry's settings
+      cliOf =
+        p:
+        fl.wrapCli {
+          name = "eval-cli";
+          package = p;
+          network = true;
+        };
+      cliW = cliOf pkgs.hello;
       # report entries (evalReason, selfOptOut) of `ps` under `cfg`
       entries = cfg: ps: (fl.report cfg ps).flatnix.report;
       optOut = cfg: (builtins.head (entries cfg [ skip ])).selfOptOut or false;
@@ -1942,6 +2009,134 @@ let
             ? "org.gnome.TextEditor";
         "overrides of other pnames are not passed" =
           !((fl.mkWrapFn { overrides.other.permissions = [ ]; } te).flatnixSpec.overrides ? other);
+        # override, overrideAttrs and passthru variants of a wrapper
+        # (docs/configuration.md, "Packages from other options") wrap the
+        # overridden original again, with the same settings
+        "override of a wrapper is a wrapper of the overridden package" =
+          let
+            o = wte.override { };
+          in
+          o.flatnixWrapped && same o.unwrapped (te.override { }) && same o (wrapFn (te.override { }));
+        "override keeps the argument names" =
+          lib.functionArgs wte.override == lib.functionArgs te.override
+          && lib.functionArgs wte.override != { };
+        "overrideAttrs of a wrapper is a wrapper" =
+          let
+            f = _: { FLATNIX_TEST = "1"; };
+            r = foreignOverridable.overrideAttrs f;
+          in
+          r.flatnixWrapped
+          && same r.unwrapped (te.overrideAttrs f)
+          # the direct arguments stay
+          && !(same r.unwrapped te)
+          && r.flatnixSpec.overrides.${te.pname}.permissions == [ "--share=network" ];
+        "an override that says flatnixSkip is still wrapped" =
+          (wte.overrideAttrs { passthru.flatnixSkip = true; }).flatnixWrapped or false;
+        "a passthru variant of a wrapper is a wrapper" =
+          let
+            r = (wrapFn withVariant).withGreeting "hi";
+          in
+          r.flatnixWrapped && same r.unwrapped (withVariant.withGreeting "hi");
+        "a passthru function's other results are left alone" =
+          (wrapFn withVariant).greetingOf "hi" == "hi!";
+        "a curried passthru variant of a wrapper is a wrapper" =
+          ((wrapFn withVariant).withTwo "a" "b").flatnixWrapped or false;
+        "a functor passthru variant of a wrapper is a wrapper" =
+          ((wrapFn withVariant).withFunctor "a").flatnixWrapped or false;
+        "a passthru attribute that throws does not break the wrapper" =
+          (builtins.tryEval (wrapFn withThrowing).drvPath).success;
+        "a passthru variant with another name keeps the original's entry" =
+          let
+            r =
+              (fl.mkWrapFn { overrides.hello.permissions = [ "--unshare=network" ]; } withVariant).withGreeting
+                "hi";
+          in
+          builtins.elem "--unshare=network" (
+            r.flatnixSpec.overrides.${lib.getName r.unwrapped}.permissions or [ ]
+          );
+        "a package naming a skipped package as its unwrapped is not known" =
+          let
+            inner = pkgs.hello.overrideAttrs { passthru.flatnixSkip = true; };
+            forgedSkip = pkgs.hello // {
+              flatnixWrapped = true;
+              unwrapped = inner;
+            };
+          in
+          !(fl.genuineWrapper { } forgedSkip)
+          && !(fl.genuineWrapper { knownWrapFns = [ (fl.mkWrapFn { }) ]; } forgedSkip)
+          && claims { } forgedSkip;
+        "an output-specified wrapper's override keeps the output" =
+          let
+            r = evOut.overrideAttrs { FLATNIX_TEST = "1"; };
+          in
+          r.flatnixWrapped && r.outputSpecified && r.outputName == "out";
+        # Home Manager inside NixOS: wrappers the NixOS module made
+        "a wrapper of knownWrapFns is identity" =
+          let
+            sys = fl.mkWrapFn { overrides."org.flatnix.eval.Sys".permissions = [ "--share=network" ]; };
+            w = sys te;
+          in
+          same (fl.mkWrapFn { knownWrapFns = [ sys ]; } w) w
+          && !(claims { knownWrapFns = [ sys ]; } w)
+          && claims { } w
+          && (builtins.head (entries { knownWrapFns = [ sys ]; } [ w ])).evalReason == "already-wrapped";
+        "a forged wrapper is not made known by knownWrapFns" = wrappedAgain' {
+          knownWrapFns = [ wrapFn ];
+        } forgedWrapped;
+        # override, overrideAttrs and overrideDerivation of a cli sandbox
+        # wrapper (docs/cli-sandbox.md, Outputs) wrap the overridden
+        # original again, with the same entry
+        "a cli wrapper's override is a cli wrapper of the overridden package" =
+          let
+            o = cliW.override { };
+          in
+          o.flatnixCli.name == "eval-cli" && same o (cliOf (pkgs.hello.override { }));
+        "a cli wrapper's override keeps the argument names" =
+          lib.functionArgs cliW.override == lib.functionArgs pkgs.hello.override
+          && lib.functionArgs cliW.override != { };
+        "a cli wrapper's overrideAttrs is a cli wrapper" =
+          let
+            f = _: { FLATNIX_TEST = "1"; };
+            r = cliW.overrideAttrs f;
+          in
+          same r (cliOf (pkgs.hello.overrideAttrs f))
+          && !(same r cliW)
+          && r.flatnixCli.appId == "org.flatnix.cli.eval-cli"
+          # the entry's settings and hiPrio stay
+          && r.drvAttrs.flatnix.network
+          && r.meta.priority == cliW.meta.priority;
+        "a cli wrapper's overrideDerivation is a cli wrapper" =
+          let
+            f = _: { FLATNIX_TEST = "1"; };
+          in
+          same (cliW.overrideDerivation f) (cliOf (pkgs.hello.overrideDerivation f));
+        "an override that says flatnixSkip is still a cli wrapper" =
+          (cliW.overrideAttrs { passthru.flatnixSkip = true; }) ? flatnixCli;
+        "an output-specified cli wrapper's override keeps the output" =
+          let
+            f = _: { FLATNIX_TEST = "1"; };
+          in
+          same ((cliOf pkgs.curl.dev).overrideAttrs f) (cliOf (pkgs.curl.overrideAttrs f).dev);
+        "lowPrio of a cli wrapper is a cli wrapper with that priority" =
+          let
+            r = lib.lowPrio cliW;
+          in
+          r ? flatnixCli && r.meta.priority == 10 && same r cliW;
+        "a cli wrapper's priority stays through later overrides" =
+          let
+            r = lib.lowPrio cliW;
+          in
+          (lib.lowPrio r).meta.priority == 10
+          && (r.overrideAttrs { FLATNIX_TEST = "1"; }).meta.priority == 10
+          && (r.override { }).meta.priority == 10
+          && (lib.hiPrio r).meta.priority == -10
+          && (lib.setPrio 3 r).meta.priority == 3;
+        "lowPrio of a wrapper is a wrapper with that priority" =
+          let
+            r = lib.lowPrio wte;
+          in
+          r.flatnixWrapped && r.meta.priority == 10 && same r wte;
+        "a shell-only cli wrapper has no override" = !(fl.wrapCli { name = "eval-shell"; } ? override);
       };
       failed = lib.attrNames (lib.filterAttrs (_: v: !v) results);
     in
@@ -3446,6 +3641,51 @@ let
             };
           };
         };
+    # ... also by a program that sets it in its own code, when its package
+    # ships Qt's xcb platform plugin
+    x11-detect-forced-in-code =
+      check "x11-detect-forced-in-code" (wxWrap fakeQtXcbInCode { }) fakeQtXcbInCode
+        {
+          decision = "wrapped";
+          groups."io.example.QtXcbInCode" = {
+            context.sockets = [
+              "wayland"
+              "x11"
+            ];
+            options.x11 = "flatpak";
+            x11 = {
+              action = "kept-x11-client";
+              detection = {
+                found = true;
+                x11 = {
+                  evidence = "bin/fake-qtxcbcode";
+                  program = "bin/fake-qtxcbcode";
+                  setting = "QT_QPA_PLATFORM=xcb";
+                  inCode = true;
+                };
+              };
+            };
+          };
+        };
+    # ... but not without that plugin
+    x11-detect-forced-in-code-no-plugin =
+      check "x11-detect-forced-in-code-no-plugin" (wxWrap fakeQtXcbNoPlugin { }) fakeQtXcbNoPlugin
+        {
+          decision = "wrapped";
+          groups."io.example.QtXcbNoPlugin" = {
+            context.sockets = [
+              "fallback-x11"
+              "wayland"
+            ];
+            x11 = {
+              action = "fallback";
+              detection = {
+                found = true;
+                x11 = null;
+              };
+            };
+          };
+        };
     # ... also behind an FHS launcher whose runScript names the wrapper by
     # its path inside the FHS root
     x11-detect-forced-fhs = check "x11-detect-forced-fhs" (wxWrap fakeFhsX11 { }) fakeFhsX11 {
@@ -4136,6 +4376,11 @@ let
         "share/nvim"
         "share/thumbnailers"
         "share/locale"
+        "share/icons/default/index.theme"
+        "share/icons/Evil/index.theme"
+        "share/icons/Evil/cursors/left_ptr"
+        "share/icons/hicolor/icon-theme.cache"
+        "libexec"
       ];
       mustExist = [
         "share/icons/hicolor/48x48/apps/io.example.HostConfig.png"
@@ -4306,6 +4551,50 @@ let
         test -f ${env}/share/flatnix/org.gnome.Calculator.profile.json
         test -f ${env}/share/flatnix/org.flatnix.swayimg.profile.json
         test ! -e ${env}/share/flatnix/manifest.json
+        touch $out
+      '';
+
+    # Two launcher entries that the configuration wrote (Home Manager's
+    # xdg.desktopEntries) start the same app with different arguments, next
+    # to the app itself: one buildEnv (home.path has no ignoreCollisions)
+    # holds all three, and each entry runs its own arguments. Home Manager
+    # installs its entries with hiPrio, so a file of an entry that has the
+    # name of one of the app's own would silently replace it.
+    buildenv-launchers-same-app =
+      let
+        calc = "${pkgs.gnome-calculator}/bin/gnome-calculator";
+        adv = lib.hiPrio (launcher "calc-advanced" "${calc} --mode=advanced");
+        basic = lib.hiPrio (launcher "calc-basic" "${calc} --mode=basic");
+        wf = fl.mkWrapFn {
+          userLaunchers.paths = map toString [
+            adv
+            basic
+          ];
+        };
+        env = pkgs.buildEnv {
+          name = "flatnix-test-env-launchers";
+          paths = map wf [
+            adv
+            basic
+            pkgs.gnome-calculator
+          ];
+        };
+      in
+      pkgs.runCommand "flatnix-lib-buildenv-launchers" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        set -x
+        # the app's own profile keeps its app ID as file name (app index,
+        # flatnix info); each launcher entry's is its own
+        jq -e '.command.binaries | has("gnome-calculator")' ${env}/share/flatnix/org.gnome.Calculator.profile.json
+        for m in advanced basic; do
+          d=${env}/share/applications/calc-$m.desktop
+          grep -q -- "-- ${calc} --mode=$m" $d
+          prof=$(sed -n 's/^Exec=.* --profile \([^ ]*\) .*/\1/p' $d)
+          [ "$(basename "$prof")" = org.gnome.Calculator@calc-$m.profile.json ]
+          test -f ${env}/share/flatnix/org.gnome.Calculator@calc-$m.profile.json
+          test -f ${env}/share/flatnix/org.gnome.Calculator@calc-$m.closure
+          jq -e --arg c "''${prof%.profile.json}.closure" '.appId == "org.gnome.Calculator" and .storeClosure == $c' "$prof"
+        done
+        set +x
         touch $out
       '';
 

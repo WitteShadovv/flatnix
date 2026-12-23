@@ -1,20 +1,20 @@
 # flatnix documentation
 
 A map of the documentation, in the order most readers need it. Installation
-and a quick start are in the [README](../README.md).
+and trying it in a VM are in the [README](../README.md).
 
 ## Start here
 
-- [README](../README.md): what flatnix is, its status and limits,
-  requirements and a quick start. `nix flake init -t github:WitteShadovv/flatnix` gives a
+- [README](../README.md): what flatnix is, who it is for, its status and
+  limits, a demo, trying it in a VM, requirements and installation. `nix flake init -t github:WitteShadovv/flatnix` gives a
   new NixOS system with flatnix, the portals and one sample app.
 - [`first-hour.md`](first-hour.md): one page from installing to undoing:
   the report, `flatnix doctor`, the three most common fixes (a missing
   permission, X11, empty settings) and moving app data.
-- [`faq.md`](faq.md): which desktops and apps have been tested ("Will it
-  work for me?"), and short answers about GPUs, Home Manager on other
-  distributions, browsers, Flatpak next to flatnix, start-up time and
-  trying flatnix on one app.
+- [`faq.md`](faq.md): the project's status, which desktops and apps have
+  been tested, what the sandbox protects against and what not, and short
+  answers about GPUs, Home Manager on other distributions, browsers,
+  Flatpak next to flatnix, start-up time and common problems.
 - [`migrating.md`](migrating.md): moving from unsandboxed apps, nixpak,
   nix-bwrapper, firejail or Flatpak, and undoing flatnix.
 
@@ -49,6 +49,9 @@ and a quick start are in the [README](../README.md).
 - [`compatibility.md`](compatibility.md): the platforms and NixOS
   releases CI tests, and apps known to work, with known issues and the
   evidence.
+- [`tested-apps.md`](tested-apps.md): Flathub's 100 most installed apps,
+  each with a plain verdict (starts, starts with warnings, known issue, not
+  sandboxed, not tested) and what its warnings mean; generated from the app matrix.
 - [`app-matrix-results.md`](app-matrix-results.md): the latest full run of
   the app matrix over Flathub's 100 most installed apps, with the cause of
   each failure.
@@ -79,8 +82,9 @@ and a quick start are in the [README](../README.md).
   untrusted input, how to build and test, and the known open items.
 - [`security-core.md`](security-core.md): the files that decide what a
   sandboxed app can reach, their invariants and their size.
-- [`comparison.md`](comparison.md): flatnix next to nixpak, nix-bwrapper,
-  jail.nix, firejail and Flatpak.
+- [`comparison.md`](comparison.md): flatnix next to no sandbox, nixpak,
+  nix-bwrapper, jail.nix, firejail and Flatpak: features, threat model,
+  maintenance cost, and where the others are stronger.
 - [`cves.md`](cves.md): `flatnix cves`, an opt-in command that lists
   known vulnerabilities in each app's package closure next to its broad
   grants, and what such a list can and cannot tell.
@@ -106,6 +110,8 @@ For contributors, and for readers who want to know how a feature works.
 - [`app-matrix.md`](app-matrix.md): the app matrix, which tests whether
   Flathub's most installed apps start under flatnix: its checks,
   verdicts, data formats, CI and what a PASS means.
+- [`media/`](media/README.md): the demo files the README and the docs
+  show, and how each is made.
 - [`examples/`](examples/): example profiles, which the `profile-schema`
   check validates against the schema, and an example `host.json`.
 

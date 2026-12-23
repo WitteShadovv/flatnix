@@ -292,6 +292,34 @@ FLATPAK_USER_DIR=/var/tmp/x/flatpak ./make-references.sh \
 from the app's metadata (and overrides; a throwaway `FLATPAK_USER_DIR` has
 none), not from the runtime, so one small runtime serves every app.
 
+### How new the references are
+
+`reference/launcher-src.sha256` is a hash of `launcher/src` as it was
+when the flatnix captures were taken; `make-references.sh` writes it
+after a run with `--flatnix`. `launcher_stamp.py --check` fails, naming
+the command above, when `launcher/src` changed since: the committed
+`flatnix-*.json` (and so the flake check `probe-compare`) then describe an
+older launcher. CI runs it as a warning (`--check --warn`, lint job) until
+the references are taken again, since every launcher change would
+otherwise fail CI until someone with a Flatpak installation re-runs the
+capture. What does fail on every run is the fresh capture of vm-sandbox
+(below).
+
+### The VM test's comparison
+
+vm-sandbox captures the probe under flatnix in the VM and holds it to the
+committed Flatpak capture of the same app
+(`reference/flatpak-org.gnome.Calculator.json`) with
+`compare.py --fail-on-more-permissive`: anything MORE PERMISSIVE fails the
+test unless `parity-allow.json` (what PARITY.md explains) or
+`parity-allow-vm.json` explains it. The second list is the VM host's: the
+reference was taken in `controlled-env.sh` (home under `/tmp/<env>`, a
+private bus without services, no portals), the VM runs sway, the portals
+and the user alice. Each of its rules is limited to the change it
+explains (`change`, a regular expression) where that matters, and
+`test_scrub.py` checks that none of them explains a reachable host
+socket, a visible home file, a device or another bus name.
+
 ### Privacy gate
 
 After scrubbing, `make-references.sh` searches the output for the user

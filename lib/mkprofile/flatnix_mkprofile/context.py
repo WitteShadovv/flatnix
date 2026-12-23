@@ -1136,6 +1136,39 @@ ESCAPE_BUS_NAMES = tuple(e["name"] for e in _ESCAPE_BUS_DATA["names"])
 TRAY_BUS_NAMES = {"org.kde.StatusNotifierWatcher": "talk"} | {
     f"org.kde.StatusNotifierItem-2-{n}": "own" for n in range(1, 5)
 }
+# The password stores of the session (security-tradeoffs.md 4.18): the
+# Secret Service API and KWallet. Neither tells one client's secrets from
+# another's: a client that may talk to them can read every secret in an
+# unlocked collection (KWallet asks per application name, which the client
+# states itself). Not an escape: the grant stays as under Flatpak, and the
+# report says what it gives (manifest `secretService`, a NOTE).
+# launcher/src/run/info.rs SECRET_SERVICE_NAMES keeps the same list for
+# `flatnix info --show-permissions` (a unit test compares them).
+SECRET_SERVICE_NAMES = (
+    "org.freedesktop.secrets",
+    "org.kde.kwalletd",
+    "org.kde.kwalletd5",
+    "org.kde.kwalletd6",
+)
+
+
+def secret_service_grants(session_bus):
+    """`name=policy` of the session bus grants (name -> policy) that reach
+    a password store: talk or own of a SECRET_SERVICE_NAMES name, or of a
+    wildcard `<prefix>.*` that covers one; sorted."""
+    out = []
+    for name, pol in sorted((session_bus or {}).items()):
+        if pol not in ("talk", "own"):
+            continue
+        if name.endswith(".*"):
+            hit = any(s.startswith(name[:-1]) for s in SECRET_SERVICE_NAMES)
+        else:
+            hit = name in SECRET_SERVICE_NAMES
+        if hit:
+            out.append(f"{name}={pol}")
+    return out
+
+
 ESCAPE_SOCKETS = ("session-bus", "system-bus")
 # container/VM engine sockets (root- or user-equivalent on the host) and the
 # user manager's private socket
@@ -1258,14 +1291,19 @@ def bus_policy(ctx, name):
     return best
 
 
-_INSTANCE_SUFFIX_RE = re.compile(r"-[0-9]+(\.|\Z)")
+# An instance suffix: KDBusService::Multiple's `-<pid>`, or the MD5 hex
+# digest of the display that Terminator appends to its name
+# (terminatorlib/ipc.py)
+_INSTANCE_SUFFIX_RE = re.compile(r"(-[0-9]+|[0-9a-f]{32})(\.|\Z)")
 
 
 def _bus_name_covers(granted, name):
     """True if the policy key `granted` (a name or a `prefix.*` wildcard)
-    applies to `name`, to one of its sub-names, or lies below `name`. A
-    KDBusService instance name `<name>-<pid>` (KDBusService::Multiple,
-    Konsole's default) and the names below it count as below `name`."""
+    applies to `name`, to one of its sub-names, or lies below `name`. An
+    instance name of `name` (a KDBusService instance name `<name>-<pid>`,
+    KDBusService::Multiple, Konsole's default, or `<name><32 hex digits>`,
+    Terminator's per-display name) and the names below it count as below
+    `name`."""
     pre = granted[:-2] if granted.endswith(".*") else granted
     if granted.endswith(".*") and (name == pre or name.startswith(pre + ".")):
         return True
@@ -1494,8 +1532,10 @@ BROAD_FILESYSTEMS = (
 
 # The grants of a Flathub entry that need a confirmed app ID
 # (docs/security-tradeoffs.md 4.11, wrap.py withhold_unconfirmed): the
-# broad filesystems, the host's /etc, and every device. In any mode: a
-# read-only grant still exposes every key and token in the tree.
+# broad filesystems and the host's /etc, in any mode (a read-only grant
+# still exposes every key and token in the tree), and --device=all (the
+# `all` device, not every device: dri, kvm, usb, input and the rest stay
+# as the entry grants them).
 IDENTITY_GATED_FILESYSTEMS = BROAD_FILESYSTEMS + ("host-etc",)
 IDENTITY_GATED_DEVICES = ("all",)
 # what replaces a withheld --device=all: the GPU, which `all` includes and
@@ -1583,8 +1623,10 @@ def writable_home_grants(ctx):
 def reaches_runtime_override_dir(fs):
     """True if a writable grant of filesystem `fs` (parse_filesystem's
     spelling, or an extraBinds source) is, or contains,
-    $XDG_DATA_HOME/flatnix/overrides, where `runtimeOverrides` reads its
-    user files (security-tradeoffs.md 4.7). The launcher hides that
+    ~/.local/share/flatnix/overrides, where `runtimeOverrides` reads its
+    user files (security-tradeoffs.md 4.7; the home directory of the user
+    database, whatever $XDG_DATA_HOME is). `xdg-data` grants count as they
+    reach it with the default $XDG_DATA_HOME. The launcher hides that
     directory in every sandbox, but an app that can write it or a parent
     can replace a parent and plant a file there. Absolute paths count when
     they are, or contain, that directory of a home directory that

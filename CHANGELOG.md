@@ -7,6 +7,446 @@ git history has the details.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-23
+
+### Fixed
+
+- Several desktop entries that start the same sandboxed app (for example
+  two Home Manager `xdg.desktopEntries` with different arguments) no
+  longer make `home-manager-path` fail with "two given paths contain a
+  conflicting subpath: …/share/flatnix/<appId>.profile.json". A launcher
+  entry that takes an app's identity now ships its profile and closure as
+  `share/flatnix/<appId>@<desktop ID>.profile.json` and `.closure`. Next to
+  the app itself, Home Manager's `hiPrio` had also let an entry's profile
+  silently replace the app's own one in the profile directory, which the
+  app index, `flatnix info` and the permission manifest read. `flatnix
+  info <appId>` and the app index use the launcher entries' profiles when
+  the app has none of its own and they all hold the same sandbox; the
+  permission manifest lists an entry with another sandbox than the app's
+  apart.
+
+## [0.3.0] - 2026-12-22
+
+### Added
+
+- Opt-in `apps.<name>.audio = "playback-only"` (NixOS with PipeWire and
+  WirePlumber): the app gets the socket of a second, restricted
+  `pipewire-pulse` per user in place of the session's, on which it can
+  play but not record from any microphone or monitor, see microphones,
+  change device volumes, mute, move or end other apps' streams, load
+  modules or claim to be a sound manager. It gets no `/dev/snd`, also
+  with `devices=all`; Flathub grants of PipeWire's socket are withheld,
+  and grants that reach the session's sound server another way are a
+  build error. New NixOS option
+  `security.flatnix.audio.playbackOnlyServer.enable`, on when an app uses
+  the level. Its user unit sees the system and the home directory
+  read-only and can use Unix sockets only; the launcher checks its socket
+  as the other sound sockets (the user's own socket, never a symlink). Off by default; the full
+  socket stays as under Flatpak.
+- Docs: `docs/roadmap-v2.md` §6.18 is the audio-isolation design
+  (threats, what PipeWire and WirePlumber can enforce, the options), and
+  trade-off 6.7 describes what playback-only enforces and leaves open.
+- Tests: `vm-sockets` checks that a playback-only app plays and is refused
+  recording, control of other streams and devices, module loading and
+  `/dev/snd`, also when it claims more access, and that an app without the
+  option still records.
+- The report has a section `CHECK: Sandboxed: desktop components`
+  (`sandboxedComponents` in `report.json`) that lists each sandboxed
+  desktop component with its evidence and the `exclude` entry that
+  exempts it, and the build output names each one. `flatnix doctor` has a
+  `desktop components` item that warns about them, and about components
+  left unsandboxed by `desktopComponents = "unsandboxed"`
+  ([Run flatnix doctor first](docs/troubleshooting.md#run-flatnix-doctor-first)).
+- `docs/first-hour.md`: one page from installing flatnix to undoing it, with the report, `flatnix doctor`, the three most common fixes (a missing permission, X11, empty settings) and moving app data.
+- The FAQ answers "Will it work for me?": a table of desktops (sway, other compositors, GNOME, KDE Plasma) and app kinds (Firefox, Chromium and Electron, Steam, X11 apps, NVIDIA, Ubuntu) with what is tested and the setting each needs.
+- `docs/migrating.md` has an "Undoing flatnix" section: turning it off, where the data stays, copying settings back by hand, and the directory shared with a Flatpak of the same app ID.
+- `docs/configuration.md` documents importing the NixOS module without flakes, and says when the binary cache hits and what is compiled on a first rebuild otherwise.
+- A one-time notice on an app's first start (stderr, and a desktop
+  notification when a notification service runs) says that the app starts
+  with empty settings in `~/.var/app/<appId>` and names `flatnix-migrate`.
+  An app started without a terminal that fails at start gets a desktop
+  notification pointing at `flatnix doctor`, and its advice line goes to
+  the journal (`journalctl -t flatnix-run`). Both are rate-limited and
+  sent by the launcher on the host.
+- `flatnix doctor` lists recent failed starts with the launcher's advice
+  and the path of each log.
+- `flatnix info`, `permissions` and `cves` take an installed app's package
+  or program name as well as its app ID, and answer an unknown name with
+  "did you mean <appId>?".
+- `cli.<name>.networkMode` (`"no-loopback"` or `"no-lan"`, with
+  `network = true`; off by default): a cli sandbox, such as a coding
+  agent, gets a private network namespace through `pasta`, the code path
+  of `apps.<name>.network`, so it no longer reaches services on the
+  host's loopback and, with `"no-lan"`, the home network. The report
+  shows the mode (`network (no-lan)`).
+- CI now compares the 16 Flatpak seccomp filters byte for byte with the
+  ones nixpkgs' own `flatpak run` hands to bubblewrap, built with the same
+  libseccomp, on x86_64 and aarch64 (check `seccomp-flatpak-parity`). A
+  flatpak or libseccomp update that makes them differ fails CI and names
+  each filter that differs. Before, this comparison was a manual script
+  that had been run once, on x86_64. `seccomp/README.md` describes what is
+  compared and how.
+- The report marks every app that may talk to the Secret Service
+  (`org.freedesktop.secrets`) or KWallet with
+  `NOTE: Secret Service access (...): can read every password stored in
+  your unlocked keyrings, not only its own (as under Flatpak)`, and an app
+  that owns the name with `NOTE: provides the Secret Service`. The grant
+  itself is unchanged (Flatpak applies it too); about 230 Flathub entries
+  and 13 of the app matrix's 100 apps have it. The manifest records it as
+  `secretService`, `flatnix info --show-permissions` adds a comment, and
+  `docs/security-tradeoffs.md` 4.18 explains the access and the opt-out
+  (`--no-talk-name=org.freedesktop.secrets`).
+
+### Changed
+
+- The app matrix's VM has what a desktop has for apps that look for it:
+  the login keyring unlocked as the default collection, NetworkManager and
+  a test-pattern camera through PipeWire. The self-test checks all three.
+  Proton VPN passes now (it failed with and without flatnix), and Brave,
+  Edge, Chromium and ungoogled-chromium no longer open the keyring's
+  password prompt. Snapshot stays blank with the camera too.
+- **Broad Flathub grants need a confirmed app ID.** A package chose its
+  Flathub identity, and with it that app's permissions, from strings it
+  controls. flatnix now counts four signals of the package that can name a
+  Flathub app, each once: its desktop or metainfo ID, its program names,
+  its Nix package name and its `meta.homepage`. A match by the curated
+  alias table now needs a second signal, like the matches by desktop and
+  metainfo ID. A match that fewer than three signals name, and whose ID
+  you did not set with `apps.<name>.appId`, keeps its Flathub permissions
+  without the broad ones: `home`, `host`, `host-os`, `host-root`,
+  `host-etc`, the whole `xdg-config`, `xdg-data`, `~/.config`, `~/.local`
+  and `~/.local/share`, in any mode, and `--device=all`, which becomes
+  `--device=dri`. The report marks such an app with
+  `CHECK: app ID <id> not confirmed` and the line that confirms it; the
+  manifest has `identitySignals`, `identityConfirmed` and
+  `identityWithheld`
+  ([docs/security-tradeoffs/04-identity-permissions-and-data.md 4.11](docs/security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it),
+  [docs/configuration.md](docs/configuration.md#confirming-an-app-id)).
+  **Migration:** build the report (`system.build.flatnixReport`, Home
+  Manager: `home.flatnixReport`) and read its `CHECK: app ID ... not
+  confirmed` lines. For each app that is the Flathub app it names and
+  needs those grants, set the line the report gives, for example
+  `security.flatnix.apps.example-editor.appId = "org.example.Editor";`;
+  this restores the earlier permissions of that app. An app that an alias
+  alone matched now gets the strict profile and
+  `CHECK: possible Flathub match`; set its `appId` the same way.
+- Launcher: the security-critical core is about 250 lines of code
+  smaller (about 38,100 before, about 37,900 after). Usage and help
+  text, the rendering of `--print-bwrap-args`, the wording of some
+  warnings and the shim's `flatpak ps` moved out of core files, and
+  three functions that only tests called left them. No sandbox changes:
+  the new `just compare-bwrap-args` runs `flatnix-run` from the base
+  branch and from the working tree over a set of profiles and requires
+  the same dry-run arguments, permission output, refusals and messages
+  ([docs/security-core.md §6](docs/security-core.md#6-shrinking-the-core)).
+- **`desktopComponents` defaults to `"sandboxed"`** (was
+  `"unsandboxed"`; `"sandboxed"` is the new name of `"report-only"`). A package that carries desktop-component signals
+  (client code of two kinds of privileged Wayland protocols, a user unit
+  bound to `graphical-session.target`, or a D-Bus service for a
+  session-infrastructure name such as `org.freedesktop.Notifications`) is
+  now sandboxed like any other app and only reported. The package declares
+  these signals itself, so with the old default any package could use
+  them to run without a sandbox. The library functions (`wrapPackage`,
+  `mkWrapFn`, `mkProfile`, `resolveAppId`) take the same default.
+  **Migration:** after the update, read the report's new section
+  `CHECK: Sandboxed: desktop components`, the build output or the
+  `desktop components` line of `flatnix doctor`. A bar, launcher or
+  notification daemon that no longer works there is not a built-in
+  exclude: list the ones you use and trust in `security.flatnix.exclude`
+  (each line names the entry, such as `exclude = [ "mybar" ]`), and they
+  run unsandboxed as before. `desktopComponents = "unsandboxed"` restores
+  the old behaviour for every detected component, and the modules now
+  warn while it is set
+  ([security-tradeoffs.md 5.1](docs/security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals)).
+- The README warns above the quick start that sandboxed apps start with empty settings and points to `flatnix-migrate`, says what to run when an app does not start, and adds the binary cache to the quick-start snippet; the flake template does too. `docs/performance.md` no longer says that the launcher always comes from the binary cache.
+- The bug report template asks for `flatnix doctor`, the launcher log of a failed start and `flatnix --version`.
+- The documentation says precisely what is the same as Flatpak and what is not. The sandbox mechanics (bwrap namespaces and mounts, seccomp, the D-Bus proxy rules) are the same; the app ID comes from strings the package ships, the permissions were written for Flathub's build, and desktop components, the built-in excludes and apps installed outside the package lists stay unsandboxed. The host-escape grants that are withheld are a finite list, and the signals that corroborate an app ID come from the same package as the ID. The app-matrix results list only the fixes a later run confirmed (PPSSPP and OrcaSlicer now WARN in `tests/apps/expected.json`, as in the weekly run of 2026-12-20), say which two sandbox checks were inferred for Chromium and Electron apps, and say that PASS and WARN mean a window that is not blank in headless sway. The README, the flake and package descriptions no longer say "Flatpak-equivalent", and the Flatpak advisories for CVE-2026-97029 and CVE-2026-97027 are linked.
+- `flatnix <command> --help` prints the help and exits 0 (it was a usage
+  error, 125); `flatnix` without arguments prints the help.
+- App matrix: a D-Bus call that the proxy refuses is a `dbus-denials`
+  warning only when Flatpak's proxy would let it through under the app's
+  Flathub permissions, that is, where flatnix is narrower than Flatpak.
+  Each denial in `result.json` says what Flatpak's proxy would do
+  (`flatpak`: `refuses`, `allows` or `unknown`), worked out from the
+  app's Flathub bus policy and the rules Flatpak gives every app
+  (`lib/data/flatpak-proxy-rules.json`), not from app names. The calls
+  that Flatpak refuses as well, such as the accessibility bus's
+  `org.a11y.Bus` properties, RealtimeKit or Mutter's idle monitor without
+  a grant, are listed in the report for information. The sandbox does
+  not change.
+- `strictness = "narrowed"` now also narrows apps that load GTK through
+  GObject introspection (Python and JavaScript GTK apps). The search for
+  the FileChooser portal's client code follows the typelibs in the
+  directories the app's wrapper names (`GI_TYPELIB_PATH`) to the library
+  each one loads. In the app matrix, PDF Arranger and Gear Lever lose
+  `host` under the option; no measured app of the matrix keeps the whole home
+  directory or host any more. The X11 policy's search is unchanged, and the
+  option stays off by default.
+- **Tests that catch more.** vm-sandbox now fails when its fresh probe
+  capture is more permissive than Flatpak's, past the differences
+  `parity-allow.json` and the VM host's `parity-allow-vm.json` explain (it
+  only logged them before), and checks that `~/.local/share/flatpak` is
+  an empty tmpfs. A dry-run test covers the base of every sandbox (its own
+  user namespace without nested ones, PID and IPC namespaces, a read-only
+  `/.flatpak-info`) and the hiding of Flatpak's user installation; the
+  document portal mount and the accessibility bus address are tested
+  where the launcher uses them. The app matrix reports a sandbox whose bus
+  or Wayland socket it could not check as WARN `sandbox-unverified`
+  instead of PASS, an inspection without the host's bus or Wayland socket
+  as ERROR, and a unit test shows its checks failing a real process
+  outside any sandbox. CI warns while the committed probe references are
+  older than `launcher/src` (`tests/probe/launcher_stamp.py`).
+- Docs: `docs/releasing.md` lists the 0.2 release line and its branch
+  `release-0.2.x`, and the README and the comparisons give the version
+  as 0.2.
+- The build report (`system.build.flatnixReport`, `home.flatnixReport`)
+  now opens with the summary line, then `Likely not to start: <keys>` (the
+  apps with a `CHECK` that says they may not start or show no window, or
+  `none`), then the Spawn line, which now says what Spawn is:
+  `Spawn (apps starting sandboxed helper processes): <status>`.
+- `CHECK` is kept for what may stop an app working or is weaker than under
+  Flatpak; what is the same as under Flatpak or only possible is now a
+  `NOTE` (for example kept X11, no Landlock scoping, Spawn access `all`,
+  the DynamicLauncher portal while the shim is on). `host` and
+  `host-root` grants stay a `CHECK`: the app is not meaningfully
+  sandboxed. Packages
+  with only `NOTE` lines no longer count as needing a look
+  (docs/troubleshooting.md, "What the report looks like").
+- Every `CHECK` and `NOTE` line names the concrete `apps.<key>` of its app
+  instead of the placeholder `apps.<name>`.
+- A package whose programs are only small shell scripts that hand their
+  target to `xdg-open` or `$BROWSER`, such as NixOS's `nixos-help`, gets a
+  `NOTE` instead of the unknown app's `CHECK`, so a stock NixOS system's
+  report has no `CHECK`.
+
+### Deprecated
+
+- `desktopComponents = "report-only"` is now called `"sandboxed"`, which
+  says what it does: detected desktop components are sandboxed, and
+  reported. The old name still works and warns; it will be removed after
+  its deprecation window
+  ([CONTRIBUTING.md, Deprecating options](CONTRIBUTING.md#deprecating-options)).
+  Remove the setting (`"sandboxed"` is the default) or write the new name.
+
+### Fixed
+
+- The flake template's VM starts sway: it uses a virtio GPU and wlroots' software renderer, as NixOS's own sway test does, and its comment says how to open a terminal and the sample app.
+- Host-escape filter: a writable Flathub grant of another app's data
+  directory is no longer applied: all of them (`~/.var/app`, `~/.var`,
+  `~/.var/cli`), one whole (`~/.var/app/<id>`, or a command-line
+  sandbox's home `~/.var/cli/<name>`), or a location in one that runs code
+  in that app's home, such as Steam's client in
+  `~/.var/app/com.valvesoftware.Steam` or a Flatpak browser's profile.
+  The filter also covers the configuration that editors, terminals,
+  multiplexers, file managers, window managers and hotkey daemons run as
+  code (`~/.config/nvim`, `~/.vim`, `~/.emacs.d`, `~/.config/Code`,
+  `~/.config/VSCodium`, `~/.config/zed`, `~/.config/helix`,
+  `~/.config/JetBrains`, `~/.tmux.conf`, `~/.config/kitty` and others),
+  one of the Steam client's own directories such as `ubuntu12_32`, Python's
+  user site-packages
+  (`~/.local/lib`) and `~/.cargo`. The list of locations is now the
+  curated table `lib/data/host-exec-locations.json`. About 50 Flathub apps
+  lose a grant, among them backup and Flatpak management tools
+  (`~/.var/app`) and Steam tools (Steam's data directory); the report
+  marks each with `CHECK`, and `apps.<name>.permissions` re-grants it
+  (security-tradeoffs 4.3).
+- FHS mode: the Chromium/Electron/Gecko engine detection (which selects the
+  `chromiumSandbox` handling) and the privileged-Wayland-client signal of
+  the desktop-component detection now read the program each launcher's
+  runScript runs inside the FHS root, as the X11 detection does, instead
+  of the bubblewrap script that never runs in the sandbox. An FHS Electron
+  app without a Flathub base app now gets the `chromiumSandbox.electron`
+  handling (zypak when Spawn is available) instead of dying at start in
+  Chromium's sandbox setup. Like the same programs outside FHS mode, an
+  FHS Chromium browser is now passed through under
+  `chromiumSandbox.browsers = "unsandboxed-app"`, and an FHS privileged
+  Wayland client is a desktop component under
+  `desktopComponents = "unsandboxed"`
+  ([#183](https://github.com/WitteShadovv/flatnix/issues/183);
+  [security-tradeoffs.md 7.4](docs/security-tradeoffs/07-fhs-mode-and-steam.md#74-fhs-packages-engine-and-desktop-component-detection-read-the-program-the-runscript-runs)).
+- **Clearer report line for an unconfirmed app ID.** When the `CHECK: app
+  ID <id> not confirmed` line withholds `--device=all`, it now says that
+  `--device=all` became `--device=dri` and that game controllers and other
+  input devices may stop working until the app ID is confirmed. For an app
+  wrapped by a `flatnix.lib` call it names the function's argument as
+  `the flatnix.lib.wrapPackage argument appId = "<id>";`.
+  [docs/security-tradeoffs/04-identity-permissions-and-data.md 4.11](docs/security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)
+  now lists the sensitive grants an unconfirmed match still keeps (input
+  devices, the SSH and GPG agent sockets, credential paths, other apps'
+  data, mounted drives) and says that an `apps."<appId>"` entry also
+  applies to a package that poses as that app.
+- Host tools outside NixOS: the library's default `tools.nixStore` and
+  `tools.gpgconf` were `/run/current-system/sw/bin/...`, which does not
+  exist on a host without NixOS. They are now store paths from `pkgs`
+  (`nix`, `gnupg`); standalone Home Manager keeps its `nix.package` and
+  `programs.gpg.package` and otherwise uses `pkgs.gnupg`, so the
+  `gpg-agent` socket works there. The NixOS module and Home Manager inside
+  NixOS keep `/run/current-system/sw/bin`. Wrappers built by the library
+  or standalone Home Manager now refer to `gnupg` (and, for the library,
+  `nix`), which enlarges their closure.
+- `databaseMaxAgeDays` no longer reads the clock in an impure evaluation:
+  the warning compares the database with the date of the nixpkgs you build
+  with, as the report already did, so a pure and an impure evaluation give
+  the same result. `flatnix doctor` checks the age against the current
+  date at run time. A new check, `eval-no-impure-builtins`, keeps
+  `currentTime`, `getEnv` and `currentSystem` out of the modules and the
+  library.
+- App matrix: flatnix-run's first-start notice is no longer counted as a
+  launcher warning. Every matrix start is a first start, so the notice
+  turned every PASS into WARN (`stderr` `flatnix-run`) and failed the
+  `vm-app-matrix` fixture check.
+- App matrix: the FAIL reason of a failed start quotes the app's own
+  error again. flatnix-run's lines after a failed start (its guess at the
+  cause and the path of its log) are no longer scanned as app output: the
+  guess quotes `cannot open display`, so it raised a `no-display` warning
+  and became the reason, hiding errors such as Warehouse's
+  `ModuleNotFoundError`. The stderr part of the reason is now its last
+  240 characters, so the final error line survives the report's cut.
+  Context lines (`bwrap:`, `flatnix-run:`, no display, SDL) no longer
+  replace that tail: the ones it does not already show come first, cut
+  to 100 characters, and the app's last error line still ends the
+  reason. The
+  `flatnix-run` signature also matches the launcher's lines that carry
+  the app ID (`flatnix-run[<id>]:`); before, it matched only lines
+  printed before the ID was known.
+- Docs: "When the nixpkgs package itself fails" in docs/apps.md: how to
+  tell a broken nixpkgs package from a flatnix failure, and the two
+  tested apps in that state (Warehouse, chiaki-ng).
+- App matrix: a full guest disk no longer turns the rest of a shard into
+  ERROR. A shard of large browser and Electron apps filled the test VM's
+  default 1 GiB disk within minutes, and because the driver rebooted onto
+  the same disk image, every later app failed the session's first write.
+  The matrix VM now has an 8 GiB sparse disk, stores no core dumps (crashes
+  are still listed), resets alice's home to its state at boot between apps
+  and between an app's run and its control run, and starts every boot on
+  a new disk image. A disk short of space after an app is one ERROR
+  `guest-disk-full` for that app, retried in a fresh boot; a FAIL already
+  recorded, a sandbox violation above all, stays a FAIL. The self-test
+  has a fixture that writes more than the old disk held and checks that a
+  reboot gets a new disk.
+- App matrix: `scripts/app-matrix run` keeps the test driver's state, with
+  the guest's disk image, in a new directory under `--vm-dir` (default
+  `/var/tmp`) and removes it afterwards. The driver would use
+  `XDG_RUNTIME_DIR`, on a desktop a tmpfs of a few GiB, where the guest
+  got I/O errors once its disk grew past that.
+- X11 policy: a Qt program that sets `QT_QPA_PLATFORM=xcb` in its own code
+  now keeps the X11 it declared under the default `x11 = "wayland-preferred"`,
+  as a wrapper that sets the variable already did. The build reads it from
+  the program's read-only data (the string `QT_QPA_PLATFORM=xcb`, or
+  `QT_QPA_PLATFORM` with `xcb` next to it) and counts it only for a
+  program, not a library, without Qt's own platform code linked in, and
+  only when Qt's xcb platform plugin is in its package or in qtbase. Zoom's
+  launcher is such a program: it got no X11 by default and exited before a
+  window. The report says `NOTE: X11 kept: <program> sets
+  QT_QPA_PLATFORM=xcb in its own code`, and the manifest records
+  `"inCode": true` (docs/wayland-only.md 2.6, docs/security-tradeoffs
+  2.1).
+
+### Security
+
+- Host-escape grants: file managers whose D-Bus API copies, moves or runs
+  any file (Nautilus, Nemo, Thunar) and terminals whose D-Bus API runs
+  commands (GNOME Terminal, Konsole, Yakuake, Ptyxis, GNOME Console,
+  xfce4-terminal, Guake, Tilix) join the escape bus names, which Flathub
+  grants no longer reach and block notifications never suggest. An entry
+  now also covers its KDBusService instance names `<name>-<pid>`
+  (Konsole's default). Filesystem grants of the raw session-bus, Wayland
+  and accessibility-bus sockets (`xdg-run/bus`, `xdg-run/wayland-*`,
+  `xdg-run/at-spi`, any mode) are dropped from the Flathub layer like
+  `--socket=session-bus`. Affected in the current database: 4 apps.
+- A grant of `org.freedesktop.FileManager1` reaches only
+  `/org/freedesktop/FileManager1`: Nautilus, Nemo and Thunar serve it on
+  the connection that also carries their file operations.
+- No layer may own a name in `org.freedesktop.portal.*`,
+  `org.freedesktop.impl.portal.*` or `org.a11y.Bus` (or an app ID whose
+  implicit own covers one), and the launcher binds the document portal
+  only when its mount point is the user's own FUSE mount at
+  `$XDG_RUNTIME_DIR/doc`, and proxies the accessibility bus only at
+  at-spi-bus-launcher's socket in `$XDG_RUNTIME_DIR/at-spi`.
+- A sandboxed app's wrapper now exports only an allowlist from `etc/` and
+  `share/`, modelled on Flatpak's exports: the desktop entries, D-Bus
+  services, autostart entries, units and other launch points that flatnix
+  rewrites, plus icons, AppStream metadata and man pages. Before, the
+  wrapper exported everything a package shipped except a list of known
+  host-loaded trees. Files that unsandboxed host programs read from
+  `XDG_CONFIG_DIRS` and `XDG_DATA_DIRS` stayed exported: GTK settings that
+  name a module to load, default-handler lists, KDE settings, portal
+  preferences, compiled GSettings schemas, thumbnailers. Through these an
+  app could run code or change settings outside its sandbox. Translations,
+  help pages, fonts, themes and other data an app package ships are no
+  longer visible to host programs; the app still sees them inside its
+  sandbox. The final sweep also removes any `Exec=` line of a sandboxed
+  app in `etc/` or `share/` that flatnix did not rewrite.
+  ([security trade-offs 6.8](docs/security-tradeoffs/06-host-exposure.md#68-what-a-sandboxed-app-exports-to-the-host-an-allowlist))
+- `no-lan` now also refuses every network the host's interfaces are on
+  at launch, from the kernel's address list: the global IPv6 prefix of
+  the home network (usually a `/64`, where devices have public IPv6
+  addresses no fixed range names) and IPv4 subnets outside the private
+  ranges. Prefixes shorter than `/8` (IPv4) or `/32` (IPv6) are left
+  out; networks the host joins after the launch (a VPN) are not covered
+  until the next launch.
+- The launch error of a failed untrusted Nix daemon proxy (`allowNixDaemon`)
+  no longer suggests `nixDaemonTrust = "inherit"`, which is
+  root-equivalent for a user in `trusted-users`; it says what to check
+  instead (the host's `nix-daemon`, bubblewrap's namespaces,
+  `FLATNIX_DEBUG=1`). The build-time probe error no longer suggests it
+  either.
+- Runtime overrides: a sandboxed app with read-write `home` or `xdg-data`
+  could rename a parent of `$XDG_DATA_HOME/flatnix/overrides` and plant a
+  fresh override file on the host. An app with a writable `host-root` (or
+  `host`) could write it directly through `/run/host/root`. The launcher
+  now binds every parent directory the sandbox can write over itself
+  before the mask, so it cannot be renamed. It also masks the directory
+  below `/run/host/root`. The same applies to Flatpak's user directory
+  (which holds the portal permission store), `~/.var/app` and
+  `~/.var/cli`. The launcher creates Flatpak's user directory,
+  `~/.var/app` and `~/.var/cli` when a sandbox could otherwise create
+  them. A cli `binds` entry of a parent of the override directory gets the
+  same pins and mask as an `extraBinds` entry, and a cli project root at,
+  in or above the override directory or Flatpak's user directory is
+  refused. The override reader also refuses an override directory that
+  group or others can write.
+- `flatnix-permissions-diff`, the activation notice and the
+  permissions-diff GitHub Action now report an app whose sandbox
+  disappears while its package stays installed (it was excluded, an
+  update made flatnix pass it through unwrapped, or flatnix stopped
+  wrapping it) as `SANDBOX REMOVED` (`unsandboxed` in `--json`), listed
+  first and counted as a widening: `--exit-code` exits 1 and
+  `fail-on-widen` fails the job. Before, it was only "removed", like an
+  uninstalled app. The permissions manifest lists the installed packages
+  that have no sandbox (`unsandboxed`) and each app's `pname`. Only the
+  newer manifest needs the list: compared with a new manifest written by
+  an older flatnix, a removal stays "removed".
+- Host-escape bus names: Terminator (`net.tenshu.Terminator2`, also its
+  per-display `<name><MD5 hex>` name) and elementary Terminal
+  (`io.elementary.terminal`) run commands for their caller; Dolphin
+  (`org.kde.dolphin`) and Kate (`org.kde.kate`) embed Konsole's terminal
+  part, whose sessions serve `runCommand` on the app's own connection.
+  No Flathub app loses a grant.
+- A sandboxed app's wrapper exports only icon images in `share/icons`:
+  no `index.theme` (which could change the host's default icon or cursor
+  theme), cursor theme or icon cache. Its `libexec/` is no longer
+  exported (NixOS puts `<profile>/libexec` on `LIBEXEC_PATH`).
+- Documented: on GNOME, `org.freedesktop.FileManager1` `ShowFolders` and
+  `ShowItems` can make Nautilus extract an archive the app names, outside
+  the sandbox (security-tradeoffs 4.9).
+- The sound, print, ssh-agent, pcscd and gpg-agent sockets are checked
+  before they are bound: a symlink in their place is refused (an app
+  with a writable `xdg-run/keyring`, `xdg-run/gnupg` or `xdg-run/pulse`
+  could plant one pointing at the session bus), the file must be a
+  socket owned by the user or root, and it is bound by file descriptor.
+  A socket named by a client configuration in the home directory
+  (`~/.config/pulse/client.conf` and its includes, the legacy `~/.pulse`
+  runtime link, `~/.cups/client.conf`) must also be in
+  `$XDG_RUNTIME_DIR/pulse`, `/run/pulse` or `/run/cups`; otherwise the
+  launcher warns and binds the default socket. Before, as under Flatpak,
+  an app that could write those files or directories could choose the
+  socket other apps received. `.include` is bounded. Writable Flathub
+  grants of `xdg-config/pulse`, `xdg-config/user-dirs.dirs`, `~/.pulse`
+  and `~/.cups` are dropped as host-escape grants, and writable Flathub
+  grants of `xdg-run/keyring`, `xdg-run/gnupg` and `xdg-run/pulse` are
+  kept read-only (about 35 apps) (security-tradeoffs.md 6.9).
+
 ## [0.2.0] - 2026-12-22
 
 ### Added

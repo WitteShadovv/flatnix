@@ -146,6 +146,9 @@ hygiene:
     # changed since the run it records (scripts/check-matrix-results.py)
     python3 -I scripts/check-matrix-results.py --self-test || rc=1
     python3 -I scripts/check-matrix-results.py || rc=1
+    # docs/tested-apps.md is what tests/apps/expected.json renders
+    # (scripts/app-matrix tested-apps, tests/apps/appmatrix/testedapps.py)
+    python3 -I scripts/app-matrix tested-apps --check || rc=1
     # every file under the core's directories is listed in
     # docs/security-core.md as core or outside it, and the sizes the page
     # gives are roughly the measured ones (scripts/security-core.py)
@@ -293,7 +296,8 @@ unit: unit-launcher unit-lib unit-db unit-seccomp unit-migrate unit-apps unit-be
 unit-scripts:
     python3 -I -B scripts/pyunit.py scripts/tests/test_doc_tools.py
     python3 -I -B scripts/pyunit.py scripts/tests/test_version.py
-    python3 -I -B scripts/pyunit.py scripts/tests/test_permissions_diff_action.py
+    cargo build --quiet --manifest-path launcher/Cargo.toml --bin flatnix-permissions-diff
+    FLATNIX_PERMISSIONS_DIFF={{ justfile_directory() }}/launcher/target/debug/flatnix-permissions-diff python3 -I -B scripts/pyunit.py scripts/tests/test_permissions_diff_action.py
     python3 -I -B scripts/pyunit.py scripts/tests/test_security_core.py
     python3 -I -B scripts/pyunit.py scripts/tests/test_compare_bwrap_args.py
 
@@ -314,7 +318,7 @@ unit-launcher:
 unit-lib:
     python3 -I -B scripts/pyunit.py lib/tests/test_mkprofile.py lib/mkprofile lib/tests/fixtures/db db/flathub-permissions.json
     python3 -I -B scripts/pyunit.py lib/tests/test_pathchars.py lib/mkprofile --require-glib
-    python3 -I -B scripts/pyunit.py lib/tests/test_builder_negatives.py lib/mkprofile tests/fixtures/flatpak-vectors.json
+    FLATNIX_REQUIRE_GLIB=1 python3 -I -B scripts/pyunit.py lib/tests/test_builder_negatives.py lib/mkprofile tests/fixtures/flatpak-vectors.json
 
 # The app matrix's planner, parsers, verdicts and comparison, on recorded
 # inputs (tests/apps/README.md; no network, no Nix, no VM).
@@ -397,6 +401,12 @@ bench *args:
 media:
     scripts/media
 
+# The README's demo in docs/media (demo.gif, demo.png, demo.txt) from the
+# vm-demo VM test (needs KVM). Starts no app on the host. FLATNIX_VM_LOCK=<file>
+# runs the VM test under flock.
+demo:
+    scripts/media-demo
+
 # Refresh db/*.json from Flathub, cross-checked against `flatpak remote-info`
 # (a throwaway flatpak user installation; the real ones are not touched).
 db-update *args="--validate":
@@ -435,6 +445,12 @@ app-matrix shards="8":
     done && \
     scripts/app-matrix report --results "$out" --plan "$out/plan.json" --out "$out/report" \
         --fail-on never --summary /dev/null
+
+# docs/tested-apps.md, the app matrix's verdicts in plain words, from
+# tests/apps/expected.json, popular.json and apps.json. `just hygiene`
+# fails when the page is out of date.
+tested-apps:
+    python3 -I scripts/app-matrix tested-apps
 
 # How confined the matrix's apps are (docs/confinement.md): builds each
 # app's wrapper under both strictness settings and a report with only those

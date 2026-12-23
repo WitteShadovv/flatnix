@@ -21,7 +21,7 @@ import traceback
 from typing import Any
 
 from appmatrix import common as C
-from appmatrix import diag, disk, prepare, sandbox
+from appmatrix import diag, disk, flatpakbus, prepare, sandbox
 from appmatrix import result as R
 
 AM = "/tmp/am"
@@ -29,6 +29,8 @@ SWAYMSG = CFG["swaymsg"]
 GRIM = CFG["grim"]
 SIGS = diag.load_signatures(C.load_json(CFG["signatures"]))
 DIALOGS = diag.dialog_programs(C.load_json(CFG["signatures"]))
+# Flatpak's fixed proxy rules (lib/data/flatpak-proxy-rules.json)
+PROXY_RULES = flatpakbus.load_rules()
 # planted before every launch; visible only through a filesystem grant
 CANARIES = (".ssh/id_canary", "Documents/canary.txt", "canary-top")
 SEP = "@@APP-MATRIX@@"
@@ -371,17 +373,25 @@ def inspect(run: Run, app: dict[str, Any]) -> tuple[dict[str, Any], list[str], l
     )
 
 
-def diagnostics(res: dict[str, Any], texts: dict[str, str], since: int) -> None:
+def diagnostics(
+    app: dict[str, Any], res: dict[str, Any], texts: dict[str, str], since: int
+) -> None:
     """Step D: stderr signatures, D-Bus proxy denials, core dumps, OOM kills."""
     res["warnings"] += diag.scan_log("\n".join(texts.values()), SIGS)
-    # the proxy's --log goes to flatnix-run's stdout (diag.parse_proxy_log)
-    res["dbusDenials"] = diag.parse_proxy_log(texts.get("stdout.log", ""))
-    if res["dbusDenials"]:
+    # the proxy's --log goes to flatnix-run's stdout (diag.parse_proxy_log);
+    # each denial is compared with Flatpak's proxy rules for the app, and
+    # only those Flatpak would not make are a warning (flatpakbus)
+    classify = flatpakbus.classifier(
+        app.get("flathubBus"), app.get("sandboxAppId") or app["appId"], PROXY_RULES
+    )
+    res["dbusDenials"] = diag.parse_proxy_log(texts.get("stdout.log", ""), classify)
+    narrower = diag.narrower_denials(res["dbusDenials"])
+    if narrower:
         R.warn(
             res,
             "dbus-denials",
-            count=sum(d["count"] for d in res["dbusDenials"]),
-            sample=", ".join(f"{d['dest']} {d['member']}" for d in res["dbusDenials"][:5]),
+            count=sum(d["count"] for d in narrower),
+            sample=", ".join(f"{d['dest']} {d['member']}" for d in narrower[:5]),
         )
     _st, out = gx(f"coredumpctl --no-pager --json=short --since=@{since} 2>/dev/null || true")
     try:
@@ -472,7 +482,10 @@ def run_app(app: dict[str, Any], n: int, out: str, rel: str) -> dict[str, Any]:
             if not ok:
                 R.fail(res, "crashed", f"{why} within {app['aliveSeconds']} s of its window")
             else:
-                found, fails, warns = inspect(run, app)
+                try:
+                    found, fails, warns = inspect(run, app)
+                except sandbox.HarnessError as e:
+                    return R.error(res, f"harness: {e}")
                 res["sandbox"] = found
                 res["warnings"] += warns
                 for f in fails:
@@ -512,7 +525,7 @@ def run_app(app: dict[str, Any], n: int, out: str, rel: str) -> dict[str, Any]:
         run.stop()
         texts = run.logs(rel, out)
         res["logs"] = {k.split(".")[0]: f"{pre}{k}" for k in texts}
-        diagnostics(res, texts, run.since)
+        diagnostics(app, res, texts, run.since)
         full = disk_full(res, texts)
         if res["category"] in ("launch", "window"):
             ctx = [w["sample"] for w in res["warnings"] if w.get("context")]
@@ -605,6 +618,52 @@ def matrix_main() -> None:
     run_matrix(job["apps"], job.get("deadline"), job.get("retry", True))
 
 
+def desktop_environment() -> list[str]:
+    """What a desktop provides and the image must too (docs/app-matrix.md
+    3.1); the missing pieces, as messages. Apps without these fail or open
+    other programs' windows with and without flatnix."""
+    missing = []
+    # the Secret Service has an unlocked default collection, so storing a
+    # secret does not open the keyring's create-a-keyring prompt
+    secrets = (
+        f"{CFG['gdbus']} call --session --dest org.freedesktop.secrets "
+        "--object-path /org/freedesktop/secrets"
+    )
+    st, out = ax(f"{secrets} --method org.freedesktop.Secret.Service.ReadAlias default 2>&1", 60)
+    path = out.strip().strip("(),").strip().removeprefix("objectpath ").strip("'")
+    if st != 0 or not path.startswith("/org/freedesktop/secrets/collection/"):
+        missing.append(f"no default keyring collection: {out.strip()}")
+    else:
+        st, out = ax(
+            f"{CFG['gdbus']} call --session --dest org.freedesktop.secrets --object-path {path} "
+            "--method org.freedesktop.DBus.Properties.Get "
+            "org.freedesktop.Secret.Collection Locked 2>&1",
+            60,
+        )
+        if st != 0 or "false" not in out:
+            missing.append(f"the default keyring collection {path} is locked: {out.strip()}")
+    # NetworkManager answers on the system bus
+    nm = (
+        f"{CFG['gdbus']} call --system --dest org.freedesktop.NetworkManager "
+        "--object-path /org/freedesktop/NetworkManager "
+        "--method org.freedesktop.DBus.Properties.Get org.freedesktop.NetworkManager Version 2>&1"
+    )
+    # it starts with the system, maybe after the session
+    wait_for(lambda: ax(nm, 30)[0] == 0, timeout=60)
+    st, out = ax(nm, 30)
+    if st != 0:
+        missing.append(f"no NetworkManager on the system bus: {out.strip()}")
+    # a camera: a V4L2 capture device the user can open, which PipeWire
+    # offers as a video source (what the Camera portal hands out)
+    st, out = ax("test -r /dev/video0 && test -w /dev/video0", 30)
+    if st != 0:
+        missing.append("no /dev/video0 the user can open")
+    video = 'grep -q \'"media.class": "Video/Source"\''
+    if not wait_for(lambda: ax(f"{CFG['pwDump']} | {video}", 30)[0] == 0, timeout=60):
+        missing.append("PipeWire has no Video/Source node")
+    return missing
+
+
 def selftest(fixtures: list[dict[str, Any]]) -> None:
     """Each fixture app gets the verdict it was built for (vm.nix)."""
     apps, got = [], {}
@@ -642,7 +701,8 @@ def selftest(fixtures: list[dict[str, Any]]) -> None:
         summary = (
             f"{r['status']} {r['category']} {r['reasons']} cause={r['cause']} "
             f"attempts={r['attempts']} shell={(r['window'] or {}).get('shell')} warnings={kinds} "
-            f"denied={[d['dest'] for d in r['dbusDenials']]}"
+            f"denied={[(d['dest'], d.get('flatpak')) for d in r['dbusDenials']]} "
+            f"samples={[w['sample'] for w in r['warnings'] if w.get('sample')]}"
         )
         with subtest(f"fixture {fx['name']}: expect {exp}"):
             machine.log(f"fixture {fx['name']}: {summary}")
@@ -653,6 +713,14 @@ def selftest(fixtures: list[dict[str, Any]]) -> None:
                 ok = ok and not r["warnings"]
             for dest in exp.get("denied", []):
                 ok = ok and dest in [d["dest"] for d in r["dbusDenials"]]
+            # `parity`: denials Flatpak's proxy makes too (information);
+            # `narrower`: denials it would not make (the WARN)
+            for key, want in (("parity", True), ("narrower", False)):
+                for dest in exp.get(key, []):
+                    ok = ok and any(
+                        d["dest"] == dest and (d.get("flatpak") == "refuses") == want
+                        for d in r["dbusDenials"]
+                    )
             for key in ("cause", "attempts"):
                 if key in exp:
                     ok = ok and r[key] == exp[key]
@@ -660,4 +728,15 @@ def selftest(fixtures: list[dict[str, Any]]) -> None:
                 ok = ok and (r["window"] or {}).get("shell") == exp["shell"]
             if not ok:
                 failures.append(f"{fx['name']}: expected {exp}, got {summary}")
-    check(not failures, "fixtures with the wrong verdict:\n" + "\n".join(failures))
+    with subtest("the image provides a desktop's keyring, NetworkManager and camera"):
+        # run_job leaves the VM off; the checks need a booted session
+        boot()
+        missing = desktop_environment()
+        machine.crash()
+        for m in missing:
+            machine.log(f"environment: {m}")
+        failures += missing
+    check(
+        not failures,
+        "fixtures with the wrong verdict, or what the image lacks:\n" + "\n".join(failures),
+    )

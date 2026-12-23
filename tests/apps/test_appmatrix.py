@@ -38,6 +38,7 @@ from appmatrix import (  # noqa: E402
     disk,
     expected,
     flathub,
+    flatpakbus,
     gate,
     mapping,
     prepare,
@@ -45,6 +46,7 @@ from appmatrix import (  # noqa: E402
     report,
     sandbox,
     shards,
+    testedapps,
 )
 from appmatrix import result as R  # noqa: E402
 
@@ -342,6 +344,11 @@ class SignatureTest(unittest.TestCase):
         with open(path, encoding="utf-8") as f:
             src = f.read()
         self.assertIn('"first start of {} in the sandbox: ', src)
+        self.assertIn("warn(&first_start_line(", src)
+        with open(
+            os.path.join(HERE, "..", "..", "launcher", "src", "lib.rs"), encoding="utf-8"
+        ) as f:
+            self.assertIn('"{}: warning: {}", tag(), msg', f.read())
 
     def test_stderr_reason_of_only_the_hint_or_nothing(self):
         self.assertEqual(diag.stderr_reason(""), "")
@@ -418,6 +425,272 @@ class ProxyLogTest(unittest.TestCase):
     def test_empty_member_and_interface(self):
         d = diag.parse_proxy_log("C2: -> org.a.B call .Ping at /\n*DENIED* (ping)\n")
         self.assertEqual(d[0]["member"], "Ping")
+
+
+# ------------------------------------------------- D-Bus parity with Flatpak
+
+REPO = os.path.dirname(os.path.dirname(HERE))
+RULES = flatpakbus.load_rules()
+FB = flatpakbus
+APP = "org.example.Browser"
+# a fixture app's Flathub bus policy: a talk grant, a wildcard, an own
+# grant, a see grant, a none entry and a system bus name
+FLATHUB = {
+    "context": {"sockets": ["wayland", "x11"]},
+    "sessionBus": {
+        "org.a11y.Bus": "talk",
+        "org.gtk.vfs.*": "talk",
+        "org.mpris.MediaPlayer2.browser.*": "own",
+        "org.example.Seen": "see",
+        "org.example.Off": "none",
+    },
+    "systemBus": {"org.freedesktop.NetworkManager": "talk"},
+}
+
+
+def verdict(dest, member, path="/", flathub=FLATHUB, app_id=APP):
+    return flatpakbus.classifier(flathub, app_id, RULES)(dest, member, path)
+
+
+class FlatpakRulesTableTest(unittest.TestCase):
+    """lib/data/flatpak-proxy-rules.json against Flatpak's arguments."""
+
+    def test_buses_and_rules_parse(self):
+        self.assertEqual(set(RULES["buses"]), set(FB.BUSES))
+        for bus, args in RULES["buses"].items():
+            for a in args:
+                with self.subTest(bus=bus, rule=a):
+                    r = FB.parse_rule(a, APP)
+                    self.assertGreaterEqual(r.policy, FB.TALK)
+                    self.assertNotIn("{", r.name)
+
+    def test_rules_are_flatpaks(self):
+        # tests/proxy_parity.py writes Flatpak's argv from Flatpak's source
+        # (`{app_id}` in its f-strings); launcher/src/run/proxy.rs is
+        # flatnix's port of it (`{}` in its format! strings)
+        with open(os.path.join(REPO, "tests", "proxy_parity.py"), encoding="utf-8") as f:
+            reference = f.read()
+        with open(os.path.join(REPO, "launcher", "src", "run", "proxy.rs"), encoding="utf-8") as f:
+            port = f.read()
+        for bus, args in RULES["buses"].items():
+            for a in args:
+                with self.subTest(bus=bus, rule=a):
+                    self.assertIn(f'"{a.replace("{appId}", "{app_id}")}"', reference)
+                    self.assertIn(f'"{a.replace("{appId}", "{}")}"', port)
+
+    def test_rules_are_complete(self):
+        # the other direction: every rule Flatpak gives an app with no bus
+        # policy of its own is in the table. A missing rule would make
+        # classify() say `refuses` for a call Flatpak allows and so hide
+        # a real narrowing. --broadcast rules concern signals the app
+        # receives and are left out on purpose (see the table's description).
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "proxy_parity", os.path.join(REPO, "tests", "proxy_parity.py")
+        )
+        parity = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parity)
+        ref = parity.flatpak_args({}, "{appId}")
+        self.assertEqual(set(ref), set(RULES["buses"]))
+        for bus, args in ref.items():
+            want = [
+                a for a in (args or []) if a.startswith(("--own=", "--talk=", "--see=", "--call="))
+            ]
+            with self.subTest(bus=bus):
+                self.assertEqual(sorted(RULES["buses"][bus]), sorted(want))
+
+    def test_bus_driver_lists(self):
+        drv = RULES["busDriver"]
+        self.assertEqual(set(drv["pass"]) & set(drv["byArgument"]), set())
+        self.assertEqual(drv["name"], "org.freedesktop.DBus")
+
+    def test_driver_copies_the_table(self):
+        # the VM driver's copy of the appmatrix package carries the table
+        with open(os.path.join(HERE, "vm.nix"), encoding="utf-8") as f:
+            vm = f.read()
+        self.assertIn(f"lib/data/{FB.RULES_FILE}}} $out/appmatrix/{FB.RULES_FILE}", vm)
+
+    def test_parse_rule(self):
+        r = FB.parse_rule("--call=a.b.*=org.x.Iface.Meth@/p/*", APP)
+        self.assertEqual(
+            (r.name, r.subtree, r.interface, r.member, r.path, r.path_subtree),
+            ("a.b", True, "org.x.Iface", "Meth", "/p", True),
+        )
+        r = FB.parse_rule("--call=a.b=org.x.Iface.*", APP)
+        self.assertEqual((r.interface, r.member, r.path), ("org.x.Iface", None, None))
+        r = FB.parse_rule("--call=a.b=*", APP)
+        self.assertEqual((r.interface, r.member), (None, None))
+        r = FB.parse_rule("--own={appId}.*", APP)
+        self.assertEqual((r.name, r.subtree, r.policy), (APP, True, FB.OWN))
+        for bad in ("--talk", "talk=a.b", "--frob=a.b", "--call=a.b"):
+            with self.assertRaises(ValueError, msg=bad):
+                FB.parse_rule(bad, APP)
+
+
+class FlatpakParityTest(unittest.TestCase):
+    """classify(): would Flatpak's proxy refuse the call too?"""
+
+    def test_calls_flatpak_refuses_too(self):
+        # the most frequent denials of the weekly run, with names the app's
+        # Flathub metadata does not grant
+        for dest, member in (
+            ("org.gnome.Mutter.IdleMonitor", "org.gnome.Mutter.IdleMonitor.GetIdletime"),
+            ("org.freedesktop.RealtimeKit1", "org.freedesktop.DBus.Properties.Get"),
+            ("org.freedesktop.login1", "org.freedesktop.login1.Manager.Inhibit"),
+            ("org.gnome.Mutter.DisplayConfig", "org.gnome.Mutter.DisplayConfig.GetCurrentState"),
+            # a see grant shows the name, it does not allow calls
+            ("org.example.Seen", "org.example.Seen.Get"),
+            # none adds no rule
+            ("org.example.Off", "org.example.Off.Get"),
+            # a wildcard covers the name and the names below it, not others
+            ("org.gtk.vfsx", "org.gtk.vfsx.Get"),
+            # the app's own subtree is not someone else's
+            ("org.example.BrowserX", "org.x.Y"),
+        ):
+            with self.subTest(dest=dest):
+                self.assertEqual(verdict(dest, member), FB.REFUSES)
+
+    def test_calls_flatpak_allows(self):
+        for dest, member, path in (
+            # granted on Flathub, so flatnix is narrower if it refuses
+            ("org.a11y.Bus", "org.freedesktop.DBus.Properties.Get", "/org/a11y/bus"),
+            ("org.gtk.vfs", "org.gtk.vfs.Mount.Get", "/"),
+            ("org.gtk.vfs.Daemon", "org.gtk.vfs.Mount.Get", "/"),
+            ("org.mpris.MediaPlayer2.browser.instance2", "org.x.Y", "/"),
+            # the system bus grant (the log does not name the bus)
+            ("org.freedesktop.NetworkManager", "org.freedesktop.DBus.Properties.Get", "/"),
+            # Flatpak's own rules: the app's subtree and its MPRIS names
+            (APP, "org.x.Y", "/"),
+            (f"{APP}.Helper", "org.x.Y", "/"),
+            (f"org.mpris.MediaPlayer2.{APP}.instance1", "org.x.Y", "/"),
+            # every portal interface, DynamicLauncher included
+            (
+                "org.freedesktop.portal.Desktop",
+                "org.freedesktop.portal.DynamicLauncher.GetIcon",
+                "/org/freedesktop/portal/desktop",
+            ),
+            ("org.freedesktop.portal.Flatpak", "org.freedesktop.portal.Flatpak.Spawn", "/"),
+            # the accessibility bus's call rules
+            (
+                "org.a11y.atspi.Registry",
+                "org.a11y.atspi.Socket.Embed",
+                "/org/a11y/atspi/accessible/root",
+            ),
+            (f"{APP}.Sandboxed.x", "org.a11y.atspi.Socket.Embedded", "/any"),
+        ):
+            with self.subTest(dest=dest, member=member):
+                self.assertEqual(verdict(dest, member, path), FB.ALLOWS)
+
+    def test_call_rules_check_member_and_path(self):
+        reg = "org.a11y.atspi.Registry"
+        self.assertEqual(
+            verdict(reg, "org.a11y.atspi.Socket.Embed", "/org/a11y/atspi/other"), FB.REFUSES
+        )
+        self.assertEqual(
+            verdict(reg, "org.a11y.atspi.Socket.Frob", "/org/a11y/atspi/accessible/root"),
+            FB.REFUSES,
+        )
+        self.assertEqual(verdict(reg, "org.freedesktop.DBus.Properties.Get", "/"), FB.REFUSES)
+        # the Sandboxed rule names one interface and member, on any path
+        self.assertEqual(
+            verdict("org.other.App.Sandboxed.x", "org.a11y.atspi.Socket.Embedded"), FB.REFUSES
+        )
+
+    def test_bus_driver(self):
+        bus = "org.freedesktop.DBus"
+        self.assertEqual(
+            verdict(bus, "org.freedesktop.DBus.UpdateActivationEnvironment"), FB.REFUSES
+        )
+        self.assertEqual(verdict(bus, "org.freedesktop.DBus.BecomeMonitor"), FB.REFUSES)
+        self.assertEqual(verdict(bus, "org.freedesktop.DBus.NoSuchMethod"), FB.REFUSES)
+        self.assertEqual(verdict(bus, "org.freedesktop.DBus.Properties.Get"), FB.REFUSES)
+        self.assertEqual(verdict(bus, "org.freedesktop.DBus.Peer.Ping"), FB.REFUSES)
+        self.assertEqual(verdict(bus, "org.freedesktop.DBus.Introspectable.Introspect"), FB.ALLOWS)
+        self.assertEqual(verdict(bus, "org.freedesktop.DBus.Hello"), FB.ALLOWS)
+        # the verdict depends on the argument, which the log leaves out
+        for m in ("AddMatch", "RequestName", "StartServiceByName", "GetConnectionUnixUser"):
+            self.assertEqual(verdict(bus, f"org.freedesktop.DBus.{m}"), FB.UNKNOWN, m)
+
+    def test_unknown(self):
+        self.assertEqual(verdict(":1.42", "org.x.Y"), FB.UNKNOWN)
+        self.assertEqual(verdict("(no dest)", "org.x.Signal.Changed"), FB.UNKNOWN)
+        self.assertEqual(verdict("", "org.x.Y"), FB.UNKNOWN)
+        # no Flathub permissions to compare with: never a parity verdict
+        self.assertEqual(verdict("org.gnome.Mutter.IdleMonitor", "a.b.C", flathub=None), FB.UNKNOWN)
+
+    def test_unfiltered_bus(self):
+        # sockets=session-bus or system-bus: Flatpak starts no proxy there
+        for sock in ("session-bus", "system-bus"):
+            fh = {**FLATHUB, "context": {"sockets": [sock]}}
+            self.assertEqual(
+                verdict("org.gnome.Mutter.IdleMonitor", "a.b.C", flathub=fh), FB.ALLOWS
+            )
+
+    def test_split_member(self):
+        self.assertEqual(FB.split_member("org.x.Iface.Meth"), ("org.x.Iface", "Meth"))
+        self.assertEqual(FB.split_member("Ping"), (None, "Ping"))
+        self.assertEqual(FB.split_member("(null).Ping"), (None, "Ping"))
+
+    def test_member_without_interface(self):
+        # a call rule with an interface never matches a call without one
+        self.assertEqual(
+            verdict("org.a11y.atspi.Registry", "Embed", "/org/a11y/atspi/accessible/root"),
+            FB.REFUSES,
+        )
+        # a talk grant matches every call
+        self.assertEqual(verdict("org.a11y.Bus", "(null).Ping"), FB.ALLOWS)
+
+    def test_proxy_log_classified(self):
+        cls = flatpakbus.classifier(FLATHUB, APP, RULES)
+        d = diag.parse_proxy_log(data("proxy-log-synthetic.txt"), cls)
+        by_dest = {x["dest"]: x for x in d}
+        self.assertEqual(by_dest["org.flatnix.HostSecret"]["flatpak"], FB.REFUSES)
+        self.assertEqual(by_dest["org.flatnix.HostSecret"]["count"], 2)
+        self.assertEqual(by_dest["org.freedesktop.Notifications"]["flatpak"], FB.REFUSES)
+        self.assertEqual(by_dest["(no dest)"]["flatpak"], FB.UNKNOWN)
+        self.assertEqual([x["dest"] for x in diag.narrower_denials(d)], ["(no dest)"])
+        # the recorded capture of the `dbus` fixture, under its Flathub
+        # entry (org.gnome.Calculator: no bus policy)
+        cls = flatpakbus.classifier({"sessionBus": {}}, "org.gnome.Calculator", RULES)
+        d = diag.parse_proxy_log(data("proxy-log-recorded.txt"), cls)
+        self.assertEqual({x["dest"]: x["flatpak"] for x in d}["org.flatnix.HostSecret"], FB.REFUSES)
+        for x in d:
+            self.assertIn(x["flatpak"], FB.VERDICTS)
+
+    def test_same_member_split_by_path(self):
+        log = (
+            "C1: -> org.a11y.atspi.Registry call org.a11y.atspi.Socket.Embed "
+            "at /org/a11y/atspi/accessible/root\n*DENIED* (ping)\n"
+            "C2: -> org.a11y.atspi.Registry call org.a11y.atspi.Socket.Embed at /x\n"
+            "*DENIED* (ping)\n"
+        )
+        d = diag.parse_proxy_log(log, flatpakbus.classifier(FLATHUB, APP, RULES))
+        self.assertEqual(sorted(x["flatpak"] for x in d), [FB.ALLOWS, FB.REFUSES])
+        # unclassified, the two are one entry, as before
+        self.assertEqual(diag.parse_proxy_log(log)[0]["count"], 2)
+        self.assertNotIn("flatpak", diag.parse_proxy_log(log)[0])
+
+    def test_unclassified_denials_are_narrower(self):
+        d = [{"dest": "a.B", "member": "m", "verdict": "denied", "count": 1}]
+        self.assertEqual(diag.narrower_denials(d), d)
+
+    def test_flathub_bus(self):
+        self.assertIsNone(profilecheck.flathub_bus(None))
+        self.assertEqual(
+            profilecheck.flathub_bus(
+                {
+                    "context": {"sockets": ["x11", "session-bus"], "shared": ["network"]},
+                    "sessionBus": {"a.B": "talk"},
+                    "policy": {"x": {}},
+                }
+            ),
+            {
+                "context": {"sockets": ["session-bus"]},
+                "sessionBus": {"a.B": "talk"},
+                "systemBus": {},
+            },
+        )
 
 
 # ------------------------------------------------------------------- gate
@@ -901,6 +1174,10 @@ class ProfileCheckTest(unittest.TestCase):
         self.assertNotIn("@@u", job["command"])
         self.assertEqual(job["control"], ["/nix/store/x-app-1/bin/app", "--new-window", "--x"])
         self.assertEqual(job["appRoot"], "/nix/store/x-app-1")
+        # the bus part of its Flathub permissions, for step D3 (flatpakbus)
+        self.assertEqual(
+            job["flathubBus"], {"context": {"sockets": []}, "sessionBus": {}, "systemBus": {}}
+        )
         self.assertEqual(job["windowTimeout"], common.WINDOW_TIMEOUT_S)
         self.assertTrue(job["network"])
         self.assertEqual(res["profile"]["diffVsFlathub"]["narrower"], ["- sockets=x11"])
@@ -1227,9 +1504,110 @@ class SandboxTest(unittest.TestCase):
         )
         self.assertEqual(fails, [])
         self.assertEqual(found["unverified"], ["dbus", "wayland"])
-        found, _, _ = sandbox.evaluate(
+        # never a plain PASS: X5 and X6 did not run
+        found, _, warns = sandbox.evaluate(
+            self.report(blind), "org.example.App", [], True, None, 10
+        )
+        self.assertEqual(warns, [{"kind": "sandbox-unverified", "sample": "dbus, wayland"}])
+        found, _, warns = sandbox.evaluate(
             self.report(self.proc()), "org.example.App", [], True, None, 10
         )
+        self.assertNotIn("unverified", found)
+        self.assertEqual(warns, [])
+
+    def test_missing_host_sockets_are_a_harness_error(self):
+        # without the host's bus or Wayland socket X5 and X6 compare with
+        # nothing (None == None): an ERROR, never a verdict
+        for key in ("hostBus", "hostWayland"):
+            report = self.report(self.proc())
+            report[key] = None
+            with self.assertRaisesRegex(sandbox.HarnessError, key):
+                sandbox.evaluate(report, "org.example.App", [], True, None, 10)
+
+    def test_positive_control_a_real_process_outside_any_sandbox(self):
+        """The detectors fire on a real violation: appcheck.py reads a live
+        child of this test, which runs in the host's namespaces with the
+        host's bus and Wayland socket and sees a canary of its home. Only
+        its /.flatpak-info is faked (no sandbox to put one in), so that it
+        counts as a process of the app; everything else is read from /proc
+        by appcheck.py itself. A second child, the app's own program
+        without any /.flatpak-info, runs outside the sandbox."""
+        import argparse
+        import signal
+        import subprocess
+
+        import appcheck
+
+        with tempfile.TemporaryDirectory() as d:
+            home = os.path.join(d, "home")
+            os.makedirs(os.path.join(home, ".ssh"))
+            with open(os.path.join(home, ".ssh", "id_canary"), "w") as f:
+                f.write("CANARY")
+            run = os.path.join(d, "run")
+            os.makedirs(run)
+            for name in ("bus", "wayland-1"):
+                open(os.path.join(run, name), "w").close()
+            app_root = os.path.join(d, "app")
+            os.makedirs(app_root)
+            env = {
+                "XDG_RUNTIME_DIR": run,
+                "DBUS_SESSION_BUS_ADDRESS": f"unix:path={run}/bus",
+                "WAYLAND_DISPLAY": "wayland-1",
+            }
+            # each child waits on its stdin; closed at the end
+            kids = [
+                subprocess.Popen(
+                    [sys.executable, "-I", "-c", "import sys; sys.stdin.read()"],
+                    stdin=subprocess.PIPE,
+                    env=env,
+                )
+                for _ in range(2)
+            ]
+            try:
+                app, own = kids
+                info = "[Application]\nname=org.example.App\n"
+                real_read = appcheck.read
+
+                def read(path, mode="r"):
+                    if path == f"/proc/{app.pid}/root/.flatpak-info":
+                        return info
+                    return real_read(path, mode)
+
+                args = argparse.Namespace(home=home, canary=[".ssh/id_canary"])
+                with unittest.mock.patch.object(appcheck, "read", read):
+                    procs = [appcheck.inspect(app.pid, args, set())]
+                o = appcheck.inspect(own.pid, args, set())
+                # the app's own program: its exe below the app's root
+                o["exe"] = f"{app_root}/bin/app"
+                procs.append(o)
+                report = {
+                    "procs": procs,
+                    "ref": {"ns": appcheck.ns_of(os.getpid())},
+                    "hostBus": appcheck.ident(f"{run}/bus"),
+                    "hostWayland": appcheck.ident(f"{run}/wayland-1"),
+                }
+                self.assertTrue(procs[0]["sandboxed"])
+                found, fails, _ = sandbox.evaluate(
+                    report, "org.example.App", [], False, app_root, None
+                )
+            finally:
+                for k in kids:
+                    k.stdin.close()
+                    k.wait(timeout=30)
+                    self.assertNotEqual(k.returncode, -signal.SIGKILL)
+        text = "\n".join(fails)
+        for want in (
+            "shares the host's user namespace",
+            "shares the host's mnt namespace",
+            "shares the host's pid namespace",
+            "network namespace without network access",
+            "~/.ssh/id_canary is visible without a filesystem grant",
+            "the session bus inside is the host's own bus socket",
+            "a session bus without an xdg-dbus-proxy",
+            "connected to the compositor's own Wayland socket",
+            "the app's own program runs outside the sandbox",
+        ):
+            self.assertIn(want, text)
         self.assertNotIn("unverified", found)
 
     def test_window_of_an_unsandboxed_process(self):
@@ -1650,6 +2028,62 @@ class ReportTest(unittest.TestCase):
         )
         self.assertEqual(
             report.compare(base, cur)["newWarnings"], [{"appId": "a", "kinds": ["dbus:x.Z"]}]
+        )
+
+    def test_parity_denial_is_not_a_new_warning(self):
+        # a denial Flatpak's proxy makes too is information (flatpakbus)
+        base = report.merge([res("a", "pass")], {})
+        deny = {"member": "m", "verdict": "hidden", "count": 1}
+        cur = report.merge(
+            [
+                res(
+                    "a",
+                    "warn",
+                    dbusDenials=[
+                        {"dest": "x.Parity", "flatpak": "refuses", **deny},
+                        {"dest": "x.Narrower", "flatpak": "allows", **deny},
+                        {"dest": "x.Unknown", "flatpak": "unknown", **deny},
+                    ],
+                )
+            ],
+            {},
+        )
+        self.assertEqual(
+            report.compare(base, cur)["newWarnings"],
+            [{"appId": "a", "kinds": ["dbus:x.Narrower", "dbus:x.Unknown"]}],
+        )
+
+    def test_parity_denials_listed(self):
+        deny = {"member": "a.B.Get", "verdict": "hidden", "flatpak": "refuses"}
+        doc = report.merge(
+            [
+                res("a", "pass", dbusDenials=[{"dest": "x.P", "count": 2, **deny}]),
+                res(
+                    "b",
+                    "warn",
+                    dbusDenials=[
+                        {"dest": "x.P", "count": 3, **deny},
+                        {"dest": "x.Q", "count": 1, **deny},
+                        {"dest": "x.N", "count": 1, **{**deny, "flatpak": "allows"}},
+                    ],
+                ),
+            ],
+            {},
+        )
+        rows = report.parity_denials(doc)
+        self.assertEqual(
+            [(r["dest"], r["apps"], r["count"]) for r in rows],
+            [("x.P", ["a", "b"], 5), ("x.Q", ["b"], 1)],
+        )
+        diff = report.compare(None, doc)
+        md = report.render_md(doc, diff)
+        self.assertIn(report.PARITY_TITLE, md)
+        self.assertIn("| `x.P` a.B.Get | 2: a, b | 5 |", md)
+        self.assertNotIn("x.N", md)
+        page = report.render_html(doc, diff, "/nonexistent", {})
+        self.assertIn("x.Q", page)
+        self.assertNotIn(
+            report.PARITY_TITLE, report.render_md(report.merge([res("c", "pass")], {}), diff)
         )
 
     def test_app_no_longer_sandboxed_is_a_regression(self):
@@ -3182,6 +3616,127 @@ class ConfinementCommandTest(unittest.TestCase):
             with self.assertRaises(SystemExit) as cm:
                 quiet(cli.main, argv, nx=nx)
             self.assertIn("the report did not build", str(cm.exception.code))
+
+
+# -------------------------------------------------------------- tested-apps
+
+
+class TestedAppsTest(unittest.TestCase):
+    """docs/tested-apps.md (scripts/app-matrix tested-apps)."""
+
+    POPULAR = {
+        "fetchedAt": "2026-12-18T10:25:50Z",
+        "apps": [
+            {"rank": 1, "appId": "org.example.Works", "name": "Works"},
+            {"rank": 2, "appId": "org.example.Warns", "name": "Warns | Pipe"},
+            {"rank": 3, "appId": "org.example.Known", "name": "Known"},
+            {"rank": 4, "appId": "org.example.Excluded", "name": "Excluded"},
+            {"rank": 5, "appId": "org.example.Broken", "name": "Broken"},
+            {"rank": 6, "appId": "org.example.NoVm", "name": "NoVm"},
+        ],
+    }
+    APPS = {"apps": {"org.example.Works": {"attr": "works"}}}
+
+    def expected(self, **extra):
+        apps = {
+            "org.example.Works": {"verdict": "pass"},
+            "org.example.Warns": {"verdict": "warn", "warnings": ["broad-grant", "dbus-denials"]},
+            "org.example.Known": {
+                "verdict": "fail",
+                "detail": "window",
+                "category": "known-issue",
+                "link": "docs/compatibility.md",
+                "why": "needs a setting",
+            },
+            "org.example.Excluded": {
+                "verdict": "skip",
+                "detail": "not-sandboxed",
+                "category": "known-issue",
+                "link": "lib/data/excludes.json",
+                "why": "a builtin exclude",
+            },
+            "org.example.Broken": {
+                "verdict": "fail",
+                "detail": "launch",
+                "category": "not-flatnix",
+                "why": "fails without flatnix too",
+            },
+            "org.example.NoVm": {
+                "verdict": "fail",
+                "detail": "blank",
+                "category": "environment",
+                "why": "no camera",
+            },
+        }
+        apps.update(extra)
+        return {
+            "source": {"run": "https://example.invalid/run/1", "date": "2026-12-18"},
+            "apps": apps,
+        }
+
+    def rows(self, page):
+        return {
+            line.split("`")[1]: line.split(" | ")[3]
+            for line in page.splitlines()
+            if line.startswith("| ") and "<br>`" in line
+        }
+
+    def test_labels_and_links(self):
+        page = testedapps.render(self.expected(), self.POPULAR, self.APPS)
+        self.assertEqual(
+            self.rows(page),
+            {
+                "org.example.Works": "starts",
+                "org.example.Warns": "starts, with warnings",
+                "org.example.Known": "known issue",
+                "org.example.Excluded": "not sandboxed by default",
+                "org.example.Broken": "fails without flatnix too",
+                "org.example.NoVm": "not tested",
+            },
+        )
+        self.assertIn("Warns \\| Pipe", page)
+        self.assertIn("[details](compatibility.md)", page)
+        self.assertIn("[details](../lib/data/excludes.json)", page)
+        self.assertIn("(#broad-grant)", page)
+        self.assertIn("### `broad-grant`", page)
+        self.assertNotIn("### `coredump`", page)
+        self.assertIn("](security-tradeoffs/04-", page)
+        self.assertNotIn("](docs/", page)
+        self.assertIn("5 of the 6 apps were launched", page)
+        self.assertIn("No app in this list has one.", page)
+
+    def test_a_security_failure_is_not_denied(self):
+        breach = {
+            "verdict": "fail",
+            "detail": "security",
+            "category": "known-issue",
+            "link": "https://example.invalid/1",
+            "why": "a canary was visible",
+        }
+        page = testedapps.render(
+            self.expected(**{"org.example.Works": breach}), self.POPULAR, self.APPS
+        )
+        self.assertNotIn("No app in this list has one.", page)
+
+    def test_a_warning_without_plain_words_is_an_error(self):
+        warn = {"verdict": "warn", "warnings": ["brand-new-kind"]}
+        with self.assertRaisesRegex(ValueError, "brand-new-kind"):
+            testedapps.render(self.expected(**{"org.example.Works": warn}), self.POPULAR, self.APPS)
+
+    def test_every_recorded_warning_has_plain_words(self):
+        real = common.load_json(os.path.join(HERE, "expected.json"))
+        self.assertEqual(testedapps.unknown_warnings(real), [])
+
+    def test_check_finds_a_stale_page(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "tested-apps.md")
+            self.assertEqual(quiet(cli.main, ["tested-apps", "--out", out]), 0)
+            self.assertEqual(quiet(cli.main, ["tested-apps", "--out", out, "--check"]), 0)
+            with open(out, "a", encoding="utf-8") as f:
+                f.write("edited by hand\n")
+            self.assertEqual(quiet(cli.main, ["tested-apps", "--out", out, "--check"]), 1)
+            os.remove(out)
+            self.assertEqual(quiet(cli.main, ["tested-apps", "--out", out, "--check"]), 1)
 
 
 if __name__ == "__main__":

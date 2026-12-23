@@ -11,6 +11,8 @@ each one.
   their fixes, refused bus names, services an app links
 - [When an app fails at start](#when-an-app-fails-at-start): the hint
   the launcher prints, the log it keeps and the notices it shows
+- [When the configuration does not build](#when-the-configuration-does-not-build):
+  two packages with one app ID
 - [Reading the report](#reading-the-report): every line of the report and
   what to do about it
 - [Debugging commands](#debugging-commands)
@@ -394,6 +396,76 @@ refused in both modes. When the app
 cannot reach something on your LAN or on the host, that is what the option
 does; set `network = "host"` (or remove it) for that app.
 
+## When the configuration does not build
+
+### Two packages with one app ID
+
+flatnix installs one package per app ID, as Flatpak does in one
+installation. The app ID names the app's data directory
+(`~/.var/app/<appId>`), its portal permissions, its desktop file and its
+sandbox profile, so two packages with one ID would share all of them. On
+NixOS one of their profiles would silently win the lookup by app ID in
+the system profile, while the app index records the ID as ambiguous and
+`flatpak run <appId>` refuses it. Since 0.4 the configuration does not
+build then:
+
+```text
+error: flatnix: the app ID org.example.Editor belongs to more than one installed package in environment.systemPackages:
+  example-editor-2.1 (security.flatnix.apps.example-editor)
+  example-editor-nightly-2.2 (security.flatnix.apps.example-editor-nightly)
+Like Flatpak, flatnix installs one package per app ID. The app ID names the data directory (~/.var/app/org.example.Editor), the portal permissions, the desktop file and the sandbox profile, so these packages would share them and one profile would silently win.
+Keep one of them, or give the others an app ID of their own:
+  security.flatnix.apps.example-editor-nightly.appId = "org.example.Editor.nightly";
+An app ID that is not in the Flathub database starts from the strict profile: add what the app needs with security.flatnix.apps.<name>.permissions.
+See docs/troubleshooting.md, "Two packages with one app ID".
+```
+
+When an `apps.<name>.appId` (or a `wrapPackage` `appId`) gives two
+packages one ID, the evaluation fails with the same text, starting with
+`security.flatnix:`. An ID that flatnix found itself (a Flathub match, the
+alias table, the package's desktop or metainfo ID) is known only when the
+wrappers are built, so the build of the app index fails with it. The
+system profile and Home Manager's profile depend on that index, so its
+message comes before anything else that the two packages would break.
+
+The list is one installation: `environment.systemPackages`, one user's
+`users.users.<name>.packages` together with that user's Home Manager
+`home.packages`, or a standalone Home Manager's `home.packages`. A package
+in the system's list and another with the same app ID in a user's list
+are allowed, as a Flatpak app installed both system-wide and per user.
+Not counted: launcher entries that start an installed app under its
+identity (they hold no app of their own), packages left unsandboxed
+(`apps.<name>.enable = false`, `exclude`), and CLI sandboxes.
+
+To fix it:
+
+- **Keep one package.** Usually two builds of one app were installed by
+  accident (two versions, a `-bin` and a source build). Two packages of
+  one name are usually one app listed twice: by an option that installs
+  it (`programs.firefox.enable` installs its own Firefox build) and again
+  in `environment.systemPackages`, or in both `users.users.<name>.packages`
+  and that user's `home.packages`. Remove the second listing.
+- **Give the other its own app ID**, with the line the message prints.
+  That app then has its own `~/.var/app/<new ID>`, which starts empty, and
+  since such an ID is normally not on Flathub, the strict profile: grant
+  what it needs with `apps.<name>.permissions`
+  ([configuration.md](configuration.md#one-package-per-app-id)). Data the
+  two used to share stays in `~/.var/app/<old ID>`; copy what the other
+  build needs.
+- **Two packages with one package name** (`lib.getName`) cannot be told
+  apart by `apps.<name>`: in nixpkgs `firefox-esr` has the package name
+  `firefox`, as `firefox` has. The message then says to install one of
+  them under a package name of its own, for example
+  `(pkgs.firefox-esr // { pname = "firefox-esr"; })`, which changes
+  nothing about the package but its name in the configuration, and to
+  give it an app ID with `security.flatnix.apps.firefox-esr.appId`. In
+  Home Manager these two Firefox builds cannot be installed together
+  anyway, with or without flatnix: they ship the same files under
+  `lib/firefox`.
+
+The trade-off is
+[security-tradeoffs.md 4.19](security-tradeoffs/04-identity-permissions-and-data.md#419-one-package-per-app-id).
+
 ## Reading the report
 
 The report says what flatnix did with each package: sandboxed or not, the
@@ -528,7 +600,7 @@ The report opens with these lines, then a blank line:
   follows when it is too old ([Database age](updates.md#1-database-age)).
 - With `runtimeOverrides` on: `NOTE: runtimeOverrides is on: ...`, because
   override files read at launch can grant more than the report shows, and
-  `NOTE: these apps can write $XDG_DATA_HOME/flatnix/overrides ...` with
+  `NOTE: these apps can write ~/.local/share/flatnix/overrides ...` with
   one line per app that could plant such a file
   ([trade-off 4.7](security-tradeoffs/04-identity-permissions-and-data.md#47-runtimeoverrides-experimental)).
 
@@ -598,7 +670,7 @@ list every line, grouped by topic, with what to do.
 | `CHECK: unknown app sandboxed with the strict profile (no network, no bus names, no host files)` | No Flathub match, so the app has the strict profile. | Grant what it needs with `apps.<name>.permissions`, or exclude it. If your configuration wrote this launcher, list its package in `security.flatnix.userLaunchers`. |
 | `NOTE: unknown app on the strict profile, but it only hands links and files to your other apps through the OpenURI portal (<evidence>)` | The same, for a package whose programs are only small shell scripts that hand their target to the desktop's URL opener (`xdg-open` or `$BROWSER`) and run no other program of their own package, such as NixOS's `nixos-help`. Inside the sandbox `xdg-open` asks the OpenURI portal, which the strict profile allows, so the link or file opens in your usual app. | Nothing, unless it fails: then grant what it needs with `apps.<name>.permissions`, or exclude it. |
 | `NOTE: possible Flathub match <appIds>` | A Flathub entry may fit, but flatnix never adopts a guess. | Add an alias, or set `apps.<name>.appId`. |
-| `CHECK: app ID <appId> not confirmed (...): broad grants withheld: <grants>` | Two signals of the package matched the Flathub app, but not the three its broad grants need, so the app runs without them. | If the package is that app, set the `apps.<name>.appId` line the report gives ([Confirming an app ID](configuration.md#confirming-an-app-id)); otherwise grant only the directories it needs. |
+| `CHECK: app ID <appId> not confirmed (...): broad grants withheld: <grants>` | Two signals of the package matched the Flathub app, but not the three its broad grants need, so the app runs without them. With `--device=all became --device=dri`, it has the GPU but no other device: game controllers and other input devices may not work. | If the package is that app, set the `apps.<name>.appId` line the report gives ([Confirming an app ID](configuration.md#confirming-an-app-id)); otherwise grant only the directories it needs. |
 | `CHECK: host-escape grants not applied: <grants>` | Flathub grants that flatnix does not take from the database ([What a package can claim](flatpak-comparison.md#what-a-package-can-claim)). | Grant them with `apps.<name>.permissions` if you want Flatpak's behaviour for this app. |
 | `NOTE: tray names kept from the dropped wildcards: <names>` | A dropped wildcard such as `org.kde.*=own` covered the tray names; flatnix keeps those ([security-tradeoffs.md 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)). | Nothing if the tray icon shows. Otherwise find the refused name ([An app fails when it asks for a bus name](#an-app-fails-when-it-asks-for-a-bus-name)) and grant that exact name. |
 | `NOTE: may own its own ID <ID> (Flathub's ID differs only in case)` | The package's own ID differs from its Flathub ID only in case (meld: `org.gnome.Meld` and `org.gnome.meld`). The app may own `<ID>.*` as well, so its single-instance name works ([architecture.md 5.2](architecture.md#52-app-id-resolution-per-group)). | Nothing. |
@@ -609,13 +681,15 @@ list every line, grouped by topic, with what to do.
 | `CHECK: not meaningfully sandboxed: <grant> reaches the raw session bus and the compositor, PipeWire and PulseAudio sockets in your runtime directory, even read-only` | The app keeps a `host` or `host-root` grant, in any mode, from Flathub or from your configuration. It binds the host's `/` with your runtime directory at `/run/host/root` ([security-tradeoffs.md 6.2](security-tradeoffs/06-host-exposure.md#62-filesystemshost-and-host-root)). | Replace it with the directories the app needs. Remove a grant you added; revoke Flathub's: `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ]`. `host:ro` is no safer. |
 | `NOTE: write access to your home (<grants>): can run code outside the sandbox (as under Flatpak)` | The app keeps a writable `home`, `xdg-config` or `xdg-data` grant (or `~/.config`, `~/.local`, `~/.local/share`) of its Flathub entry. It can change shell start-up files, autostart entries and user units. | Narrow it with `apps.<name>.permissions = [ "--nofilesystem=<grant>" ]` (the grant the line names) and the directories the app needs. |
 | `NOTE: broad Flathub filesystem grant: <grants>` | The app keeps another broad grant of its Flathub entry: a read-only `home`, `xdg-config` or `xdg-data`, or `host-os`. flatnix applies these as Flatpak does. | If the app does not need it, revoke each grant listed, by name (`apps.<name>.permissions = [ "--nofilesystem=home" ]` for `home`), and add back the directories it needs. See [security-tradeoffs.md 4.2](security-tradeoffs/04-identity-permissions-and-data.md#42-flathubs-broad-grants-and-warnbroadgrants). |
+| `NOTE: Secret Service access (<name>=talk): can read every password stored in your unlocked keyrings, not only its own (as under Flatpak)` | The app may talk to the Secret Service (`org.freedesktop.secrets`) or KWallet, from its Flathub entry or your configuration. These services do not keep one app's secrets from another's ([security-tradeoffs.md 4.18](security-tradeoffs/04-identity-permissions-and-data.md#418-secret-service-access-every-unlocked-password-as-under-flatpak)). | Nothing if you trust the app with your stored passwords. Otherwise add the `--no-talk-name=<name>` the line gives to `apps.<name>.permissions`; the app then keeps its own logins elsewhere or asks again. |
+| `NOTE: provides the Secret Service (org.freedesktop.secrets=own)` | The app is a password manager that can serve the Secret Service: while it runs, other apps' stored passwords go to it. | Nothing, if that is why you installed it. |
 | `NOTE: narrowed: <grant> -> <replacement>, FileChooser portal (...)` | With `strictness = "narrowed"`, a rule of `lib/data/narrowing.json` replaced this broad Flathub grant; the evidence names the program and the library that carry the FileChooser portal's client code. | If the app no longer finds files it opens by path, add the folders it needs with `apps.<name>.permissions`, or set `apps.<name>.strictness = "flathub"`. See [Narrowing by rule](configuration.md#narrowing-by-rule-strictness--narrowed). |
 | `NOTE: not narrowed: <grant> (<reason>)` | With `strictness = "narrowed"`, this broad grant stays: no rule covers it, the app carries no FileChooser portal client code, you acknowledged it, or your `apps.<name>.permissions` grant it again or revoke it. | Nothing, or narrow it by hand as for `NOTE: broad Flathub filesystem grant`. |
 | `NOTE: writable home grant added by security.flatnix.apps.<name>...` | A writable grant into your home directory that your configuration added. | See [Sharing data with unsandboxed programs](configuration.md#sharing-data-with-unsandboxed-programs). |
 | `NOTE: runtime-directory grant added by security.flatnix.apps.<name>...` | A grant into `$XDG_RUNTIME_DIR` that your configuration added, read-only ones included. A `host` or `host-root` grant carries it too, and gets the `not meaningfully sandboxed` line instead. | The same. |
 | `NOTE: compositor IPC socket: runs programs outside any sandbox; added by security.flatnix.apps.<name>...` | Your configuration grants Hyprland's, sway's, niri's or i3's IPC socket. Flathub's own grants of them are dropped ([security-tradeoffs.md 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)). | Keep it only for a compositor tool you trust as much as an unsandboxed one. |
 | `NOTE: Flathub renamed <old> to <new> ...`, `NOTE: Flathub moved <old> to <new> ...`, `NOTE: end-of-life on Flathub: ...` | Flathub marks the app end-of-life or renamed it. | Nothing, usually. [End-of-life apps and renamed apps](updates.md#3-end-of-life-apps-and-renamed-apps) explains which ID the app keeps and when its data moves. |
-| `CHECK: one app ID for several packages` (a section at the end) | Several packages resolved to one app ID. They share `~/.var/app/<appId>` and portal permissions. | Give one of them an `apps.<name>.appId`. |
+| `CHECK: one app ID for several packages` (a section at the end) | Packages of the report resolved to one app ID that is not a Flathub match. They share `~/.var/app/<appId>` and portal permissions. In one list the configuration does not build ([Two packages with one app ID](#two-packages-with-one-app-id)); the report also lists packages of different lists, such as a system package and a user's. | Give one of them an `apps.<name>.appId`. |
 
 The section "Broad filesystem grants kept from Flathub" at the end lists
 every app with a broad Flathub grant, `host` included.
@@ -908,7 +982,12 @@ Nix store paths the app runs from, nor files the app gets through the
 FileChooser portal. It is not available for CLI sandboxes.
 
 Both commands look the app ID up as `flatnix/<appId>.profile.json` in
-`$XDG_DATA_DIRS` and `/run/current-system/sw/share`. The NixOS module links
+`$XDG_DATA_DIRS` and `/run/current-system/sw/share`. An app that is
+installed only through desktop entries that start it (Home Manager's
+`xdg.desktopEntries`) has a profile per entry,
+`flatnix/<appId>@<entry>.profile.json`; the commands then take the first,
+with a warning, if all hold the same sandbox, and otherwise ask for
+`--profile`. The NixOS module links
 `share/flatnix` into the system and per-user profiles for this.
 `--profile "$P"` names a profile directly, which you need when two
 installed packages carry the same app ID. Both commands only read files.

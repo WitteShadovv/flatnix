@@ -1,4 +1,0 @@
-- `docs/first-hour.md`: one page from installing flatnix to undoing it, with the report, `flatnix doctor`, the three most common fixes (a missing permission, X11, empty settings) and moving app data.
-- The FAQ answers "Will it work for me?": a table of desktops (sway, other compositors, GNOME, KDE Plasma) and app kinds (Firefox, Chromium and Electron, Steam, X11 apps, NVIDIA, Ubuntu) with what is tested and the setting each needs.
-- `docs/migrating.md` has an "Undoing flatnix" section: turning it off, where the data stays, copying settings back by hand, and the directory shared with a Flatpak of the same app ID.
-- `docs/configuration.md` documents importing the NixOS module without flakes, and says when the binary cache hits and what is compiled on a first rebuild otherwise.

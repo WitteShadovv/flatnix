@@ -52,5 +52,7 @@ def job_app(
         "filesystems": pc["profile"].get("filesystems") or [],
         "network": bool(pc["profile"].get("network")),
         "appRoot": store_root((pc["control"] or [None])[0]),
+        # what Flatpak's D-Bus proxy would allow it (step D3, flatpakbus)
+        "flathubBus": pc.get("flathubBus"),
         "result": res,
     }

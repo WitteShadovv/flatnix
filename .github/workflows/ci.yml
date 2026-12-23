@@ -178,6 +178,12 @@ jobs:
           # a test that skips here and is not in scripts/ci-allowed-skips
           # fails the step (CONTRIBUTING.md, "Tests")
           python3 -I scripts/check-ci-skips.py scripts/ci-allowed-skips "$RUNNER_TEMP/unit.log"
+      # a warning, not a failure, while the committed flatnix probe
+      # captures are older than launcher/src (tests/probe/README.md,
+      # "Regenerating the references"); vm-sandbox compares a fresh capture
+      # on every run
+      - name: Probe references as new as the launcher
+        run: python3 -I tests/probe/launcher_stamp.py --check --warn
       # what `nix flake check --no-build` evaluates, in several smaller
       # processes (scripts/flake-eval; one process needs about 12 GiB, close
       # to the runner's 16 GB)

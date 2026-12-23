@@ -504,7 +504,7 @@ fn main() {
                 for (id, p) in shim::indexed_apps(&cfg.indexes, &cfg.store_dir, user.as_deref(), &mut warn) {
                     let Some(p) = p else {
                         warn(format!(
-                            "{} is provided by more than one installed package; not scanned",
+                            "{} has more than one sandbox in the app index (launcher entries whose sandboxes differ); not scanned",
                             id
                         ));
                         continue;

@@ -65,7 +65,7 @@ nix fmt                              # nixfmt
 |---|---|
 | pre-commit | over the staged files: file hygiene, detect-secrets, nixfmt, deadnix, statix, a check for hard-coded store paths, ruff, shellcheck, actionlint, zizmor, cargo fmt, clang-format, and the profile schema |
 | commit-msg | checks that the subject is a Conventional Commit ([Commit messages](#commit-messages)) |
-| pre-push | `just check-changed`: the parts of `just check` that the changed files need. `FLATNIX_FULL_CHECK=1 git push` runs all of `just check` |
+| pre-push | `just check-changed`: the parts of `just check` that the changed files need. `FLATNIX_FULL_CHECK=1 git push` runs all of `just check`; `FLAKE_CHECK_NIX` runs its evaluation on another machine ([Evaluating on another machine](#evaluating-on-another-machine)) |
 
 Do not bypass the hooks with `--no-verify`. CI runs the same checks, plus
 the builds and the VM tests.
@@ -140,7 +140,7 @@ Before pushing a change that cuts across components, run
 | `eval-home-manager-nixos`, `eval-home-manager-standalone`, `home-manager-standalone` | the real Home Manager: as a NixOS module (`useUserPackages`) each package is wrapped on its own and `home-manager-path` passes the NixOS hook untouched; a standalone configuration evaluates without warnings and its `activationPackage` builds |
 | `eval-spawn-modes`, `eval-spawn-portal-version`, `eval-flatpak-shim`, `eval-cli`, `eval-chromium-sandbox`, `eval-allow-userns`, `eval-desktop-components`, `eval-finish-arg-type` | evaluation of the Spawn modes and the required flatpak-portal version, the `flatpak` shim, CLI sandboxes, the Chromium sandbox defaults, `allowUserNamespaces`, `desktopComponents`, and the type check of `apps.<name>.permissions` |
 | `spawn-host-portal-check`, `spawn-portal-conflict`, `spawn-report`, `report-user-home-grants`, `report-home-manager-nixos`, `report-runtime-overrides`, `report-stock-system`, `flatpak-shim-report`, `flatpak-shim-index` | built checks of the report, the Spawn portal set-up and the shim's app index |
-| `eval-programs-modules`, `eval-home-manager-firefox`, `eval-library-without-module`, `template-default` | `programs.firefox` and `programs.thunderbird` (NixOS) and `programs.firefox` (Home Manager) put flatnix wrappers into the package lists; a `flatnix.lib.wrapPackage` wrapper without the module; the flake template evaluates |
+| `eval-programs-modules`, `eval-home-manager-firefox`, `eval-library-without-module`, `template-default`, `template-home-manager`, `examples` | `programs.firefox` and `programs.thunderbird` (NixOS) and `programs.firefox` (Home Manager) put flatnix wrappers into the package lists; a `flatnix.lib.wrapPackage` wrapper without the module; the flake templates evaluate; every file under `examples/` evaluates without warnings, with the apps it names handed to the wrapper builder (`tests/eval/examples.nix`; nothing is built) |
 | `consumer` | a minimal NixOS system that uses the module builds |
 | `vm-*` (alias `nixos-basic` for `vm-sandbox`) | VM tests: real launches under a headless compositor, the probe inside the sandbox, the invariants of `docs/architecture.md` §1 ([`tests/vm/README.md`](tests/vm/README.md)) |
 | `options-doc`, `probe` | the rendered option documentation; the static probe |
@@ -213,6 +213,29 @@ To measure one evaluation:
 scripts/eval-cost one-test eval --raw .#checks.x86_64-linux.vm-basic.drvPath
 scripts/eval-cost flake-check flake check --no-build
 ```
+
+### Evaluating on another machine
+
+The evaluation needs a few GiB of memory (the table above). To run it on
+another machine instead, set `FLAKE_CHECK_NIX` to a command that runs
+`nix` there with the arguments it is given, in a copy of the working
+tree, for example a wrapper that copies the tree to a remote machine
+over SSH and runs `nix "$@"` in it:
+
+```sh
+FLAKE_CHECK_NIX=/path/to/remote-nix git push
+```
+
+`scripts/flake-eval` then runs each of its `nix eval` commands with
+`$FLAKE_CHECK_NIX` (split into words) in place of `nix`; everything else
+the hook runs stays local. Unset, it runs `nix`, as before. As the
+wrapper copies the working tree and not a commit, `scripts/flake-eval`
+refuses to use it unless the tree is clean (no changes, no untracked
+files), and, in the pre-push hook, unless HEAD is the commit being
+pushed: the commit that is evaluated is then the one that is pushed.
+The wrapper's machine must evaluate for the same system (x86_64-linux,
+say), and the copy must hold the tracked files only (a path flake there
+sees every file it is given, where `.#` here sees only what git tracks).
 
 ## Branches
 
@@ -644,6 +667,8 @@ scripts/                CI and pre-push helpers (check-changed, ci-build, ci-doc
 nix/devshell.nix        the development shell (linters, formatters, test runners, git hooks)
 nix/fuzzshell.nix       the fuzzing shell (nix develop .#fuzz: cargo-fuzz, GLib)
 docs/                   design documents, the profile schema, security trade-offs (docs/security-tradeoffs/)
+examples/               copy-paste configurations, evaluated by the `examples` check (examples/README.md)
+templates/              `nix flake init` templates: default (NixOS), home-manager (standalone)
 changelog.d/            changelog fragments, one per pull request (CONTRIBUTING.md, "Changelog")
 VERSION                 the project version, which every component has (docs/releasing.md 1.1)
 ```

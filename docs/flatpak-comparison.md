@@ -94,8 +94,9 @@ confines more. Flatpak is stronger in these places:
 - **Maturity.** Flatpak has years of field use, a private security list, a
   CVE process with a supported-versions table, 35 CVEs handled in NEWS
   (most of them reported by outside researchers), and testing on many
-  architectures and much hardware. flatnix is at 0.2, young, with one author. Its first
-  release is 0.1.0, it has had no outside security review, aarch64 is built but
+  architectures and much hardware. flatnix is at 0.3, experimental, with one author, mostly
+  written with an LLM coding assistant. Its first release, 0.1.0, came out
+  in December 2026, it has had no outside security review, aarch64 is built but
   never run, and some paths have no test (real PulseAudio, real GPUs,
   a desktop's own USB consent dialog).
 
@@ -833,7 +834,7 @@ Abbreviations in the Evidence column:
 | per-app overrides at build time | not applicable | BETTER (declarative) | `security.flatnix.apps.<name>` is checked at evaluation and build. | `opts:409-500`; [Per-app overrides](configuration.md#per-app-overrides) |
 | global (all-app) permissions | `overrides/global` | PARTIAL | No Nix option. The planned `security.flatnix.overrides` is not implemented. | rm2 §5 |
 | Flatpak override files, Flatseal | grants and restrictions, merged at every run | BETTER | Read for every flatnix app ID; only restrictions apply. A malformed file aborts the launch, as in Flatpak; an unreadable one does too (Flatpak treats it as absent). | `run/mod.rs` `apply_overrides`, `apply_flatpak_overrides`; `launcher/tests/run_info_cli.rs`; `tests/vm/strict.nix:135-145`; arch §6.11 |
-| flatnix runtime overrides | not applicable | PARTIAL (experimental, default off) | `runtimeOverrides` grants and restricts from `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides`. Hardened file and directory checks, fails closed. The directory is masked in every flatnix sandbox, also below `/run/host/root` and below `extraBinds` and cli `binds` of a parent, and its writable parent directories are pinned so that they cannot be renamed. A symbolic link on the path inside a writable directory can still be replaced. There is no writer CLI. | `launcher/src/overrides.rs`; `opts:790-803`; rm2 §5 |
+| flatnix runtime overrides | not applicable | PARTIAL (experimental, default off) | `runtimeOverrides` grants and restricts from `/etc/flatnix/overrides` and `~/.local/share/flatnix/overrides`. Hardened file and directory checks, fails closed. The directory is masked in every flatnix sandbox, also below `/run/host/root` and below `extraBinds` and cli `binds` of a parent, and its writable parent directories are pinned so that they cannot be renamed. A symbolic link on the path inside a writable directory can still be replaced. There is no writer CLI. | `launcher/src/overrides.rs`; `opts:790-803`; rm2 §5 |
 | `flatpak override --show/--reset` | yes | MISSING | | `launcher/src/shim.rs:34-38` |
 | per-launch options (`--filesystem`, `--socket`, `--env`, `--sandbox` and others) | `flatpak run` | MISSING (mostly by design) | Permissions are declarative. The `flatpak` shim refuses these options (exit 125). | `launcher/src/bin/flatnix-run.rs:12-23`; `shim.rs` `parse_run_options` |
 | portal permission store | XDP keyed by the app ID from `/.flatpak-info` | HAVE (host portal) | The `Documents.Lookup` and `Add` checks prove the identity. The camera, location and screencast portals are untested. | `XDP:shared/xdp-app-info-flatpak.c:664-701`; `tests/vm/helpers.py:1027-1035` |
@@ -954,4 +955,4 @@ build, and the programs left unsandboxed are in the last rows and in the
 | what is sandboxed | everything installed as a Flatpak | declared packages only, minus the built-in excludes and desktop components; imperative Nix installs and store-path launches bypass | Flatpak stronger |
 | parental controls | yes | no | Flatpak stronger |
 | update visibility | permission prompt | reviewed database pull request upstream; changes listed on activation and by `flatnix-permissions-diff`, no prompt | Flatpak stronger for users |
-| maturity and review | long history, external reports, CVE process | 0.1, young, one author, no external review | Flatpak stronger |
+| maturity and review | long history, external reports, CVE process | 0.3, experimental, one author, mostly LLM-written, no outside review | Flatpak stronger |

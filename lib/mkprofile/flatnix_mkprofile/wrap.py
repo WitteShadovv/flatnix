@@ -6,6 +6,7 @@
 # write profiles/closures, rewrite desktop files, D-Bus services, systemd
 # user units and autostart entries, and write bin/* launch scripts.
 
+import hashlib
 import json
 import os
 import re
@@ -42,6 +43,7 @@ from .context import (
     refused_filesystem_reason,
     runtime_dir_grants,
     runtime_override_dir_grants,
+    secret_service_grants,
     strict_context,
     unparse_filesystem_flags,
     verify_dbus_name,
@@ -122,8 +124,14 @@ UNIT_HARMLESS_DIRS = ("/run/current-system/sw/bin/", "/bin/", "/usr/bin/")
 # Plasma packages, Nemo's actions, search helpers and extensions, Cinnamon
 # applets, desklets and extensions. Flatpak exports none of these; for a
 # sandboxed group they are removed from the wrapper (the app itself runs
-# from its original store paths and keeps them).
+# from its original store paths and keeps them). libexec/ is removed whole:
+# NixOS puts <profile>/libexec on LIBEXEC_PATH, and a host program that
+# looks a helper up there would run the group's program outside the
+# sandbox; the wrapper's launch scripts and rewritten entries name the
+# original store paths, not the wrapper's libexec/ (security-tradeoffs.md
+# 6.8).
 HOST_LOADED_TREES = (
+    "libexec",
     "share/fish",
     "share/bash-completion",
     "etc/bash_completion.d",
@@ -301,6 +309,9 @@ EXTRA_KEYFILE_FORMATS = {
 #   units      systemd user units: rewritten or checked by rewrite_unit,
 #              plan_unit_dep_links and plan_unit_dropin_aliases
 #   data       kept as they are: images, AppStream metadata, man pages
+#   images     only icon image files (ICON_IMAGE_SUFFIXES); the rest, such
+#              as index.theme (which can change the host's default and
+#              cursor theme), cursors and caches, is removed
 # Other top-level directories (bin/, lib/, ...) are not affected here:
 # bin/ holds the launch scripts, lib/ is handled by HOST_LOADED_TREES and
 # the sweep.
@@ -319,13 +330,18 @@ EXPORT_ALLOWLIST = (
     ("share/kglobalaccel", "rewritten"),
     ("share/systemd/user", "units"),
     ("etc/xdg/systemd/user", "units"),
-    ("share/icons", "data"),
+    ("share/icons", "images"),
     ("share/pixmaps", "data"),
     ("share/metainfo", "data"),
     ("share/appdata", "data"),
     ("share/man", "data"),
 )
 EXPORT_TOPS = ("etc", "share")
+# The icon image formats of the Icon Theme Specification (and svgz, which
+# GTK and Qt read): all that a sandboxed group exports in share/icons. Like
+# Flatpak, which exports an app's icons and nothing else of its icon
+# directory, no index.theme, cursor theme or icon cache leaves the sandbox.
+ICON_IMAGE_SUFFIXES = (".png", ".svg", ".svgz", ".xpm")
 EXPORT_DROP_REASON = (
     "not exported: host programs read etc/ and share/ outside the sandbox"
     " (export allowlist, security-tradeoffs.md 6.8)"
@@ -463,6 +479,23 @@ def parse_limit(field, v, where):
 # apps.<name>.network (docs/configuration.md, "Network control"): the first
 # is the default (the host's network namespace, no `options.network`)
 NETWORK_MODES = ("host", "no-loopback", "no-lan")
+# apps.<name>.audio (docs/configuration.md, "Audio: playback only"): the
+# first is the default (the profile's sound access, no `options.audio`)
+AUDIO_MODES = ("full", "playback-only")
+# The layer that withholds, from an app with audio = "playback-only", every
+# grant of the session's sound server sockets in the runtime directory that
+# a lower layer (the Flathub entry, flatnix's overrides) makes: PipeWire's
+# own sockets (pipewire-0, pipewire-0-manager, ...), the PulseAudio
+# directory and the playback-only server's directory, as xdg-run/... or
+# /run/user/<uid>/....
+AUDIO_PLAYBACK_SOCKET_RE = re.compile(
+    r"(?:xdg-run|(?:/var)?/run/user/[0-9]+)/(?:pipewire-[^/]*|pulse(?:/.*)?|flatnix-pulse-playback(?:/.*)?)"
+)
+AUDIO_PLAYBACK_LAYER = "nix-audio:playback-only"
+AUDIO_PLAYBACK_REASON = (
+    'withheld: audio = "playback-only" (the session\'s sound server records and'
+    " controls every stream)"
+)
 # hardening.ioUring (docs/security-tradeoffs.md 1.5): the first is the default
 IO_URING_MODES = ("allow", "deny")
 # Launcher-only packages (architecture.md 5.1.2): nothing but desktop
@@ -1186,6 +1219,9 @@ class Group:
         # apps.<name>.allowUserNamespaces (opt-in only; docs/apps.md,
         # "Firefox-based browsers"): profile options.userNamespaces
         self.userns = False
+        # apps.<name>.audio (opt-in only; docs/configuration.md, "Audio:
+        # playback only"): profile options.audio
+        self.audio = "full"
         # PipeWire socket grants (USERNS_PIPEWIRE_SOCKET_RE) that the
         # nix-userns:pipewire layer withheld and no later layer granted again
         self.userns_withheld = []
@@ -3002,6 +3038,38 @@ class Plan:
             list(reversed(self.override_entries(g))), "network", NETWORK_MODES, NETWORK_MODES[0]
         )
 
+    def audio(self, g):
+        """`apps.<name>.audio`: the last entry that sets it (app ID, then
+        package name entry), else "full". Opt-in only: there is no global
+        option."""
+        return self.app_option(
+            list(reversed(self.override_entries(g))), "audio", AUDIO_MODES, AUDIO_MODES[0]
+        )
+
+    @staticmethod
+    def sound_server_fs(path):
+        """Whether a granted filesystem path (no suffix) reaches the session's
+        sound server past the playback-only socket: `host` and `host-root`
+        (the runtime directory under /run/host/root), the runtime directory
+        itself (`xdg-run`, `/run/user/<uid>`, and `/run` or `/run/user`
+        above it), PipeWire's sockets (`pipewire-*`), the PulseAudio
+        directory and the playback-only server's directory in it, and
+        `/run/pulse` (a system-wide PulseAudio). Other paths under the
+        runtime directory or `/run` do not count."""
+        if path in ("host", "host-root"):
+            return True
+        if path == "/var/run" or path.startswith("/var/run/"):
+            path = path[len("/var") :]
+        m = re.fullmatch(r"(?:xdg-run|/run/user/[0-9]+)(?:/(.*))?", path)
+        if m:
+            rest = (m.group(1) or "").rstrip("/")
+            return not rest or (
+                re.fullmatch(r"pipewire-[^/]*|pulse(?:/.*)?|flatnix-pulse-playback(?:/.*)?", rest)
+                is not None
+            )
+        p = path.rstrip("/")
+        return p in ("/run", "/run/user") or p == "/run/pulse" or p.startswith("/run/pulse/")
+
     def ephemeral(self, g):
         """`apps.<name>.ephemeral`: true when an entry that applies to the
         group (app ID or package name key) sets it. Opt-in only."""
@@ -3090,6 +3158,13 @@ class Plan:
             return cls._holds_socket(path[len("/run/") :].rstrip("/"), cls._IDENTITY_RUN_SOCKETS)
         return False
 
+    @staticmethod
+    def secret_service(g):
+        """The group's grants of the Secret Service and KWallet
+        (context.secret_service_grants), from the final context."""
+        ctx = getattr(g, "ctx", None)
+        return secret_service_grants(ctx.session_bus) if ctx is not None else []
+
     @classmethod
     def userns_identity_grants(cls, profile, wayland_security_context=None):
         """Grants of a profile through which the app connects directly to a
@@ -3128,6 +3203,8 @@ class Plan:
     def build_permissions(self, g):
         dropped = g.dropped
         entries = self.override_entries(g)
+        # apps.<name>.audio (docs/configuration.md, "Audio: playback only")
+        g.audio = self.audio(g)
         replace = any(e.get("replacePermissions") for _k, e in entries)
         dconf = {}
         flathub_broad = set()
@@ -3238,6 +3315,23 @@ class Plan:
                 layer = parse_finish_args(["--nofilesystem=" + fs for fs in withheld])
                 ctx.merge(layer)
                 layers.append(USERNS_PIPEWIRE_LAYER)
+                record(layers[-1], layer)
+        # apps.<name>.audio = "playback-only" (docs/configuration.md, "Audio:
+        # playback only"): the session's sound server sockets that a lower
+        # layer grants; any mode counts (connect() works through a read-only
+        # bind). After every generated layer, before the user's apps.<name>
+        # layers; a grant they add is a build error below
+        audio_withheld = []
+        if g.audio == "playback-only" and not g.passthrough:
+            audio_withheld = sorted(
+                fs
+                for fs, m in ctx.filesystems.items()
+                if m != MODE_NONE and AUDIO_PLAYBACK_SOCKET_RE.fullmatch(fs)
+            )
+            if audio_withheld:
+                layer = parse_finish_args(["--nofilesystem=" + fs for fs in audio_withheld])
+                ctx.merge(layer)
+                layers.append(AUDIO_PLAYBACK_LAYER)
                 record(layers[-1], layer)
         extra_binds = []
         passthrough_env = []
@@ -3361,6 +3455,28 @@ class Plan:
         dropped.extend(
             {"kind": "filesystem", "value": fs, "reason": USERNS_PIPEWIRE_REASON}
             for fs in g.userns_withheld
+        )
+        # apps.<name>.audio = "playback-only": no grant that reaches the
+        # session's sound server may remain, whichever layer made it
+        # (docs/security-tradeoffs.md 6.7)
+        if g.audio == "playback-only":
+            reach = sorted(
+                fs
+                for fs, m in ctx.filesystems.items()
+                if m != MODE_NONE and self.sound_server_fs(fs)
+            )
+            if reach:
+                raise BuildError(
+                    '{}: audio = "playback-only", but these grants reach the session\'s sound'
+                    " server, which records and controls every stream: {}; remove them"
+                    ' (permissions = [ "--nofilesystem=<grant>" ]), or set audio = "full"'.format(
+                        g.app_id, ", ".join(reach)
+                    )
+                )
+        dropped.extend(
+            {"kind": "filesystem", "value": fs, "reason": AUDIO_PLAYBACK_REASON}
+            for fs in audio_withheld
+            if ctx.filesystems.get(fs, MODE_NONE) == MODE_NONE
         )
         # ... and the writable home grants the user added that are still
         # writable after every layer (docs/configuration.md, "Sharing data
@@ -3587,8 +3703,9 @@ class Plan:
         a Wayland window (component.ExecScanner.wayland_window over its bins
         and the Exec targets of its entries), and the X11-only evidence:
         an X11 backend that the app's environment `env` (the context's) or
-        a wrapper forces (ExecScanner.x11_forced), whatever that search
-        found; else, only when it found none and was
+        a wrapper forces (ExecScanner.x11_forced), or that a program sets
+        in its own code (ExecScanner.x11_forced_in_code), whatever that
+        search found; else, only when it found none and was
         complete, whether one of them is an X11 client
         (ExecScanner.x11_client)."""
         progs = self.group_programs(g)
@@ -3607,6 +3724,8 @@ class Plan:
                 forced = self.scanner.x11_forced(
                     [it.exec_path], {**base, **assigns}, source=it.path
                 )
+        # ... or a program that selects Qt's xcb platform in its own code
+        in_code = None if forced is not None else self.scanner.x11_forced_in_code(progs)
         if forced is not None:
             path, setter, var, value = forced
             x11 = {
@@ -3614,6 +3733,14 @@ class Plan:
                 # None: the app's own environment
                 "program": name(setter) if setter else None,
                 "setting": f"{var}={value}",
+            }
+        elif in_code is not None:
+            path, prog, setting = in_code
+            x11 = {
+                "evidence": " -> ".join(name(p) for p in path),
+                "program": name(prog),
+                "setting": setting,
+                "inCode": True,
             }
         elif chain is None and complete:
             hit = self.scanner.x11_client(progs)
@@ -4178,6 +4305,33 @@ class Plan:
 
     # -- writing -----------------------------------------------------------
 
+    @staticmethod
+    def profile_stem(g):
+        """The file name (without .profile.json / .closure) of a group's
+        profile. An app's own wrapper names it by the app ID, which the
+        app index and `flatnix info <appId>` look up. A launcher entry that
+        takes another app's identity (architecture.md 5.1.2) names it
+        `<appId>@<desktop ID>`: the app itself, and other launcher entries
+        for it, ship their own profiles, and buildEnv (Home Manager's
+        home.path) refuses two files of one name. The desktop ID is unique
+        in such an environment (share/applications/<id> would collide
+        too); one with other characters than [A-Za-z0-9._-] gets them
+        replaced and a short hash of the ID appended, and one that would make
+        the file name too long is replaced by a hash."""
+        if not g.launcher or g.primary is None:
+            return g.app_id
+        ent = g.primary.desktop_id
+        if ent.endswith(".desktop"):
+            ent = ent[: -len(".desktop")]
+        safe = re.sub(r"[^A-Za-z0-9._-]", "_", ent).lstrip(".") or "_"
+        digest = hashlib.sha256(g.primary.desktop_id.encode()).hexdigest()
+        if safe != ent:
+            safe += "-" + digest[:8]
+        # file names are at most 255 bytes, `.profile.json` included
+        if len(g.app_id) + 1 + len(safe) + len(".profile.json") > 255:
+            safe = digest[:16]
+        return g.app_id + "@" + safe
+
     def primary_output(self):
         for o in self.oti:
             for g in self.groups:
@@ -4200,6 +4354,7 @@ class Plan:
             or ("/nix/store/" + "0" * 32 + "-placeholder")
         )
         extra_roots = spec.get("closureRoots") or []
+        stems = set()
         for g in self.groups:
             if g.passthrough:
                 continue
@@ -4221,8 +4376,14 @@ class Plan:
             source, layers, perms, env_pass, ctx = self.build_permissions(g)
             g.ctx = ctx
             base = "share/flatnix/" if self.mode == "wrap" else ""
-            g.profile_rel = base + g.app_id + ".profile.json"
-            g.closure_rel = base + g.app_id + ".closure"
+            stem = self.profile_stem(g)
+            if stem in stems:
+                raise BuildError(
+                    f"two sandboxed groups would write the profile {stem}.profile.json"
+                )
+            stems.add(stem)
+            g.profile_rel = base + stem + ".profile.json"
+            g.closure_rel = base + stem + ".closure"
             g.profile_path = os.path.join(pout, g.profile_rel)
             closure_path = os.path.join(pout, g.closure_rel)
             closure_set = set(g.store_closure)
@@ -4359,6 +4520,13 @@ class Plan:
                 opts["ephemeral"] = True
             else:
                 opts.pop("ephemeral", None)
+            # [+] opt-in only, absent for "full" (docs/configuration.md,
+            # "Audio: playback only"): the launcher binds the playback-only
+            # server's socket and never /dev/snd
+            if g.audio == "playback-only":
+                opts["audio"] = "playback-only"
+            else:
+                opts.pop("audio", None)
             # [+] opt-in, absent when off (docs/configuration.md,
             # "Notifications for refused D-Bus names")
             if self.notify_blocked(g):
@@ -5443,6 +5611,9 @@ class Plan:
                             self._record_unexported(g, o, rel, EXPORT_DROP_REASON, n)
                         continue
                     _tree, how = rule
+                    if how == "images":
+                        self._plan_icon_images(o, rel, p, is_gone)
+                        continue
                     if how != "rewritten":
                         continue
                     left = []
@@ -5462,6 +5633,29 @@ class Plan:
                             " (export allowlist, security-tradeoffs.md 6.8)"
                         )
                         self._record_unexported(left[0][0], o, rel, why, len(left))
+
+    def _plan_icon_images(self, o, rel, p, is_gone):
+        """In share/icons (`rel`, at `p`), remove each file of a sandboxed
+        group that is not an icon image (ICON_IMAGE_SUFFIXES)."""
+        base = self.orig[o]
+        left = []
+        files = [q for q in _walk_tree(p) if not os.path.isdir(q)] if os.path.isdir(p) else [p]
+        for f in files:
+            frel = os.path.relpath(f, base)
+            if is_gone(frel) or f.lower().endswith(ICON_IMAGE_SUFFIXES):
+                continue
+            g = self._sandboxed_owner_group(self.owner_of(f) or SELF)
+            if g is None:
+                continue
+            self.add_remove(o, frel)
+            left.append((g, frel))
+        if left:
+            why = (
+                "not exported: share/icons keeps only icon images; index.theme,"
+                " cursors and caches change the host's themes"
+                " (export allowlist, security-tradeoffs.md 6.8)"
+            )
+            self._record_unexported(left[0][0], o, rel, why, len(left))
 
     def passthrough_rels(self, o):
         """The paths in output `o` of the desktop entries, autostart
@@ -5917,6 +6111,9 @@ class Plan:
                 # host/host-root grants from any layer (report CHECK: not
                 # meaningfully sandboxed)
                 "hostGrants": list(g.host_grants),
+                # grants that reach the session's password stores
+                # (security-tradeoffs.md 4.18; report NOTE)
+                "secretService": [] if g.passthrough else self.secret_service(g),
                 # the multiarch seccomp filter and the layers that granted
                 # it (seccomp/README.md; the report says CHECK); null: off
                 "multiarch": {"from": list(g.multiarch_from)}
@@ -5925,7 +6122,7 @@ class Plan:
                 "eol": self.eol_notice(g),
                 "userHomeGrants": list(g.user_home_grants),
                 "runtimeDirGrants": list(g.runtime_dir_grants),
-                # writable grants that reach $XDG_DATA_HOME/flatnix/overrides
+                # writable grants that reach ~/.local/share/flatnix/overrides
                 # (the report lists them while runtimeOverrides is on)
                 "overrideDirGrants": [] if g.passthrough else list(g.override_dir_grants),
                 "innerSandboxDisabled": self.inner_sandbox_disabled(g),

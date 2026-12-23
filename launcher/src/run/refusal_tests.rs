@@ -38,6 +38,7 @@ fn host(d: &str) -> Host {
         user: "u".into(),
         real_name: "U".into(),
         home: format!("{}/home", d),
+        pw_home: format!("{}/home", d),
         runtime_dir: format!("{}/rt-link", d),
         real_rt: format!("{}/rt", d),
         config_home: format!("{}/home/.config", d),
@@ -366,4 +367,194 @@ fn missing_hidden_dirs_are_created_when_the_sandbox_could_create_them() {
             assert_eq!(ex.path_get_mode(&flatpak), FsMode::None, "{}", fs);
         }
     }
+}
+
+/// A host whose launch sets another `$XDG_DATA_HOME` (`<d>/home/.xdg/data`)
+/// than the session: a terminal whose shell start-up file sets it, while
+/// desktop and portal launches get the default.
+fn host_moved_data_home(d: &str) -> Host {
+    let mut h = host(d);
+    h.data_home = format!("{}/home/.xdg/data", d);
+    std::fs::create_dir_all(format!("{}/flatnix/overrides", h.data_home)).unwrap();
+    std::fs::create_dir_all(format!("{}/home/.local/share/flatpak", d)).unwrap();
+    h
+}
+
+/// The runtime override directory and Flatpak's user directory are hidden
+/// at their place below the passwd home whatever the launch's
+/// `$XDG_DATA_HOME`: else an app with home access in a terminal launch
+/// could plant a file there that the next desktop launch applies.
+#[test]
+fn override_and_flatpak_dirs_hidden_whatever_xdg_data_home() {
+    if std::env::var_os("FLATPAK_USER_DIR").is_some() {
+        crate::test_skip("FLATPAK_USER_DIR is set: the test would create directories there");
+        return;
+    }
+    let d = tmp("xdgdata");
+    let h = host_moved_data_home(&d.0);
+    let share = format!("{}/home/.local/share", d.0);
+    let ov = format!("{}/flatnix/overrides", share);
+    for fs in [
+        "home".to_string(),
+        "~/.local".to_string(),
+        "~/.local/share".to_string(),
+        "~/.local/share/flatnix".to_string(),
+        "~/.local/share/flatnix/overrides".to_string(),
+        share.clone(),
+        ov.clone(),
+    ] {
+        let mut ctx = Context::default();
+        let (path, mode) = crate::context::parse_filesystem(&fs, false).unwrap();
+        ctx.filesystems.push((path, mode));
+        let mut ex = Exports::new(export_guard(&h));
+        let special = host::user_special_dirs(&h.config_home, &h.home);
+        export_context(&ctx, &mut ex, &h, &special, None, &[], false, true);
+        assert_eq!(ex.path_get_mode(&ov), FsMode::None, "{}: {}", fs, ov);
+        assert_eq!(ex.path_get_mode(&format!("{}/x", ov)), FsMode::None, "{}", fs);
+        let fp = format!("{}/flatpak", share);
+        assert_eq!(ex.path_get_mode(&fp), FsMode::None, "{}: {}", fs, fp);
+    }
+}
+
+/// The override directory an extraBinds source may not reach is the one
+/// below the passwd home, not the one below the launch's `$XDG_DATA_HOME`.
+#[test]
+fn extra_bind_refuses_the_override_dir_whatever_xdg_data_home() {
+    let d = tmp("xdgdata-bind");
+    let h = host_moved_data_home(&d.0);
+    let ov = format!("{}/home/.local/share/flatnix/overrides", d.0);
+    let e = check(&ov, "/srv/x", "rw", &h).expect_err(&ov);
+    assert!(e.contains("permission override directory"), "{}", e);
+    assert_eq!(
+        overrides_mask_below(&h, &format!("{}/home/.local/share", d.0), "/x"),
+        Some("/x/flatnix/overrides".into())
+    );
+}
+
+/// Runtime overrides are read from the directory below the passwd home
+/// only: a file in `$XDG_DATA_HOME/flatnix/overrides` of another value is
+/// not applied (an app could have written it in a launch that did not mask
+/// that place), and a launch without a passwd home reads only
+/// /etc/flatnix/overrides.
+#[test]
+fn runtime_overrides_read_below_the_passwd_home_only() {
+    let d = tmp("xdgdata-read");
+    let mut h = host_moved_data_home(&d.0);
+    assert_eq!(
+        user_override_dirs(&h),
+        vec![
+            "/etc/flatnix/overrides".to_string(),
+            format!("{}/home/.local/share/flatnix/overrides", d.0)
+        ]
+    );
+    // $HOME does not move it either
+    h.home = format!("{}/elsewhere", d.0);
+    assert_eq!(
+        user_override_dirs(&h)[1],
+        format!("{}/home/.local/share/flatnix/overrides", d.0)
+    );
+    h.pw_home = String::new();
+    assert_eq!(user_override_dirs(&h), vec!["/etc/flatnix/overrides".to_string()]);
+    h.pw_home = "relative".into();
+    assert_eq!(user_override_dirs(&h), vec!["/etc/flatnix/overrides".to_string()]);
+}
+
+/// A file left in the directory below another `$XDG_DATA_HOME` is named
+/// once, with where to move it, rather than ignored in silence.
+#[test]
+fn files_in_the_old_override_dir_are_named() {
+    let d = tmp("xdgdata-notice");
+    let h = host_moved_data_home(&d.0);
+    assert_eq!(ignored_overrides_notice(&h, "org.example.App"), None);
+    std::fs::write(format!("{}/flatnix/overrides/org.example.App", h.data_home), "").unwrap();
+    let n = ignored_overrides_notice(&h, "org.example.App").expect("notice");
+    assert!(
+        n.contains(&format!("{}/flatnix/overrides/org.example.App", h.data_home)),
+        "{}",
+        n
+    );
+    assert!(
+        n.contains(&format!("{}/home/.local/share/flatnix/overrides", d.0)),
+        "{}",
+        n
+    );
+    // another app's file is not this launch's business; `global` is
+    assert_eq!(ignored_overrides_notice(&h, "org.example.Other"), None);
+    std::fs::write(format!("{}/flatnix/overrides/global", h.data_home), "").unwrap();
+    assert!(ignored_overrides_notice(&h, "org.example.Other").is_some());
+    // the default $XDG_DATA_HOME: one directory, nothing to name
+    let d2 = tmp("xdgdata-notice-default");
+    let h2 = host(&d2.0);
+    std::fs::write(format!("{}/flatnix/overrides/global", h2.data_home), "").unwrap();
+    assert_eq!(ignored_overrides_notice(&h2, "org.example.App"), None);
+}
+
+/// With `$HOME` pointing elsewhere than the passwd home, the other apps'
+/// data and the cli homes below the passwd home stay hidden from a grant
+/// that shows it.
+#[test]
+fn var_dirs_below_the_passwd_home_hidden_whatever_home() {
+    let d = tmp("pwhome-var");
+    let mut h = host(&d.0);
+    h.home = format!("{}/other", d.0);
+    std::fs::create_dir_all(&h.home).unwrap();
+    let pw = format!("{}/home", d.0);
+    for p in [".var/app/org.example.Other", ".var/cli/tool"] {
+        std::fs::create_dir_all(format!("{}/{}", pw, p)).unwrap();
+    }
+    let mut ctx = Context::default();
+    let (path, mode) = crate::context::parse_filesystem(&pw, false).unwrap();
+    ctx.filesystems.push((path, mode));
+    let mut ex = Exports::new(export_guard(&h));
+    let special = host::user_special_dirs(&h.config_home, &h.home);
+    export_context(&ctx, &mut ex, &h, &special, None, &[], false, false);
+    assert_eq!(ex.path_get_mode(&pw), FsMode::ReadWrite);
+    for p in [".var/app/org.example.Other", ".var/cli/tool"] {
+        assert_eq!(ex.path_get_mode(&format!("{}/{}", pw, p)), FsMode::None, "{}", p);
+    }
+}
+
+/// The passwd home and `$HOME` may spell one directory differently (a
+/// link such as `/home -> /var/home`): the directories below the passwd
+/// home are hidden wherever the grant's spelling shows them.
+#[test]
+fn hidden_dirs_masked_when_the_passwd_home_is_spelled_through_a_link() {
+    if std::env::var_os("FLATPAK_USER_DIR").is_some() {
+        crate::test_skip("FLATPAK_USER_DIR is set: the test would create directories there");
+        return;
+    }
+    let d = tmp("pwlink");
+    let mut h = host_moved_data_home(&d.0);
+    symlink(&d.0, format!("{}/lnk", d.0)).unwrap();
+    h.pw_home = format!("{}/lnk/home", d.0);
+    let share = format!("{}/home/.local/share", d.0);
+    let mut ctx = Context::default();
+    let (path, mode) = crate::context::parse_filesystem("home", false).unwrap();
+    ctx.filesystems.push((path, mode));
+    let mut ex = Exports::new(export_guard(&h));
+    let special = host::user_special_dirs(&h.config_home, &h.home);
+    export_context(&ctx, &mut ex, &h, &special, None, &[], false, false);
+    assert_eq!(ex.path_get_mode(&h.home), FsMode::ReadWrite);
+    for p in ["flatnix/overrides", "flatpak"] {
+        let p = format!("{}/{}", share, p);
+        assert_eq!(ex.path_get_mode(&p), FsMode::None, "{}", p);
+    }
+}
+
+/// Without a usable passwd home nothing is read from a user directory,
+/// but `$XDG_DATA_HOME/flatnix/overrides` is still masked: a later launch
+/// whose user database answers may read the same place.
+#[test]
+fn override_dir_masked_without_a_passwd_home() {
+    let d = tmp("nopw");
+    let mut h = host(&d.0);
+    h.pw_home = String::new();
+    let ov = format!("{}/flatnix/overrides", h.data_home);
+    let mut ctx = Context::default();
+    let (path, mode) = crate::context::parse_filesystem("home", false).unwrap();
+    ctx.filesystems.push((path, mode));
+    let mut ex = Exports::new(export_guard(&h));
+    let special = host::user_special_dirs(&h.config_home, &h.home);
+    export_context(&ctx, &mut ex, &h, &special, None, &[], false, false);
+    assert_eq!(ex.path_get_mode(&ov), FsMode::None, "{}", ov);
 }

@@ -13,7 +13,10 @@ the fields of each entry.
   connection call, or its own environment, its desktop entry's `Exec`
   line or a wrapper it runs sets a toolkit's backend variable to X11 only
   (`SDL_VIDEODRIVER=x11`, `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`,
-  `ELECTRON_OZONE_PLATFORM_HINT=x11`). Every unclear case loses X11. The
+  `ELECTRON_OZONE_PLATFORM_HINT=x11`), or a Qt program it runs sets
+  `QT_QPA_PLATFORM=xcb` in its own code and Qt's xcb platform plugin is
+  there (the strings `QT_QPA_PLATFORM` and `xcb` next to each other in the
+  program's read-only data). Every unclear case loses X11. The
   policy never adds a grant, and apps that declare only X11 keep it.
   The opt-in `fhs.x11 = "declared"` (2.4) lets FHS apps keep their
   declared X11 without this evidence.
@@ -25,7 +28,14 @@ the fields of each entry.
   the X11 it declared, as under Flatpak. The same holds for a package or
   a Flathub manifest that sets a backend variable to X11: the app keeps
   the X11 it declared even if it carries Wayland code, and even if the
-  variable belongs to a toolkit it does not use. For an app that shares the
+  variable belongs to a toolkit it does not use. The in-code Qt rule is
+  the weakest of these signals: it reads two strings next to each other,
+  not the call that sets the variable, so it cannot see a condition around
+  that call, and two strings that happen to be close together in a program
+  that never sets the variable would count. It skips Qt libraries and
+  programs with Qt linked in, whose own code keeps these strings together,
+  and it needs Qt's xcb plugin. A false match keeps only the X11 the app
+  declared, which Flatpak would give it. For an app that shares the
   network, withholding X11 holds only while Landlock's abstract-socket
   scope applies (1.2): Linux 6.12 or later, Landlock in `lsm=`, and a
   `bwrap` that is not setuid. Without it the X server's abstract socket
@@ -56,7 +66,8 @@ the fields of each entry.
   `environment` (`GDK_BACKEND=x11`, `ELECTRON_OZONE_PLATFORM_HINT=x11`);
   in nixpkgs a349d4b, the wrappers of ppsspp (`SDL_VIDEODRIVER=x11`) and
   viber (`QT_QPA_PLATFORM=xcb`) and the launch script of cura-appimage
-  force it for three more. With `x11 = "deny"` none do; apps with the network then need
+  force it for three more, and Zoom's launcher sets `QT_QPA_PLATFORM=xcb`
+  in its own code. With `x11 = "deny"` none do; apps with the network then need
   Landlock (1.2). When X11 came only from `fallback-x11` while a
   `wayland-N` socket in `$XDG_RUNTIME_DIR` accepts a connection, the app
   keeps X11 and the launcher warns, naming the socket and how to import
@@ -111,7 +122,10 @@ the fields of each entry.
   environment and an `Exec` line that force an X11 backend keep X11, also
   behind an FHS launcher whose runScript names the wrapper by its path in
   the root, a default or a list that names Wayland does not;
-  `x11-detect-fhs-root-lib`: an FHS program that imports `XOpenDisplay`
+  `x11-detect-forced-in-code`: a program that calls
+  `setenv("QT_QPA_PLATFORM", "xcb", 1)` keeps X11 when its package ships
+  Qt's xcb plugin, and `x11-detect-forced-in-code-no-plugin`: not without
+  it; `x11-detect-fhs-root-lib`: an FHS program that imports `XOpenDisplay`
   and links Wayland window code from the root's `/usr/lib` does not keep
   X11); `vm-landlock`
   (a network app without X11 gets `EPERM` on the X server's abstract

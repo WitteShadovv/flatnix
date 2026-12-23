@@ -10,7 +10,7 @@ use flatnix::dbus::{self, Value};
 use flatnix::keyfile::{self, KeyFile};
 use flatnix::profile::Profile;
 use flatnix::shim::{self, Invocation};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
@@ -1341,15 +1341,55 @@ pub fn permdiff(data: &[u8]) {
         return; // a rename is one-way
     }
     let back = pd::diff(&b, &a);
-    let by_key =
-        |d: &[pd::AppDiff]| -> BTreeMap<String, pd::AppDiff> { d.iter().map(|x| (x.key.clone(), x.clone())).collect() };
+    // An app ID change of one package (`id_changed`) pairs the two keys in
+    // one record under the new key; the other way round it is the reverse
+    // change, when the pairing holds that way too (the `unsandboxed` list
+    // is the new manifest's). Both directions agree on its widening, and
+    // the keys it involves are left out of the comparison below.
+    let mut paired: BTreeSet<String> = BTreeSet::new();
+    for (d, other) in [(&fwd, &back), (&back, &fwd)] {
+        for x in d.iter().filter(|x| x.id_changed) {
+            let from = x.renamed_from.clone().expect("an ID change names the old key");
+            if let Some(y) = other
+                .iter()
+                .find(|y| y.id_changed && y.key == from && y.renamed_from.as_deref() == Some(x.key.as_str()))
+            {
+                assert_eq!(
+                    x.widened(),
+                    y.narrowed(),
+                    "{}: {:?} / {:?}",
+                    x.key,
+                    x.changes,
+                    y.changes
+                );
+                assert_eq!(
+                    x.narrowed(),
+                    y.widened(),
+                    "{}: {:?} / {:?}",
+                    x.key,
+                    x.changes,
+                    y.changes
+                );
+            }
+            paired.insert(from);
+            paired.insert(x.key.clone());
+        }
+    }
+    let by_key = |d: &[pd::AppDiff]| -> BTreeMap<String, pd::AppDiff> {
+        d.iter()
+            .filter(|x| !paired.contains(&x.key))
+            .map(|x| (x.key.clone(), x.clone()))
+            .collect()
+    };
     let (f, r) = (by_key(&fwd), by_key(&back));
     assert_eq!(f.keys().collect::<Vec<_>>(), r.keys().collect::<Vec<_>>());
     for (k, x) in &f {
         let y = &r[k];
         match x.kind {
-            pd::Kind::Added => assert_eq!(y.kind, pd::Kind::Removed, "{}", k),
-            pd::Kind::Removed => assert_eq!(y.kind, pd::Kind::Added, "{}", k),
+            // the other way, a removed app is unsandboxed when its package
+            // is in the other manifest's `unsandboxed` list
+            pd::Kind::Added => assert!(matches!(y.kind, pd::Kind::Removed | pd::Kind::Unsandboxed), "{}", k),
+            pd::Kind::Removed | pd::Kind::Unsandboxed => assert_eq!(y.kind, pd::Kind::Added, "{}", k),
             pd::Kind::Changed => {
                 assert_eq!(y.kind, pd::Kind::Changed, "{}", k);
                 assert_eq!(x.widened(), y.narrowed(), "{}: {:?} / {:?}", k, x.changes, y.changes);

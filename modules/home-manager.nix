@@ -29,6 +29,9 @@ let
   osConfig = args.osConfig or null;
   osCfg = if osConfig == null then null else osConfig.security.flatnix or null;
   insideNixOS = osCfg != null;
+  playbackOnlyApps = lib.attrNames (
+    lib.filterAttrs (_: a: (a.audio or null) == "playback-only") config.security.flatnix.apps
+  );
 
   cfg = config.security.flatnix;
 
@@ -128,6 +131,10 @@ let
           gpgconf = "${config.programs.gpg.package}/bin/gpgconf";
         };
     cliWrappers = lib.attrValues cliGlue.wrapped;
+    # Inside NixOS, the NixOS module's wrappers
+    # (`osConfig.security.flatnix.wrapPackage pkgs.x` in home.packages) are
+    # the system configuration's, not foreign ones.
+    knownWrapFns = lib.optional (insideNixOS && osCfg ? wrapPackage) osCfg.wrapPackage;
     # home.packages never holds a Home Manager environment
     homeManagerPaths = [ ];
     # the packages `applyPackages` appends (the `flatpak` shim,
@@ -228,10 +235,23 @@ let
   # of a NixOS host with flatnix. Built from the (wrapped) packages before
   # them, so nothing refers to itself.
   appIndex = import ./app-index.nix { inherit lib pkgs; };
+  indexOf =
+    wrapped:
+    appIndex.index {
+      apps = wrapped;
+      label = "home.packages";
+    };
   indexesFor = wrapped: [
-    "${appIndex.index { apps = wrapped; }}"
+    "${indexOf wrapped}"
     "/etc/flatnix/apps.json"
   ];
+  # the index of this configuration's wrapped packages (those before
+  # flatnix's own, as `applyPackages` passes them to indexesFor)
+  ownIndex =
+    let
+      ps = config.home.packages;
+    in
+    indexOf (lib.take (builtins.length ps - builtins.length (ownFor [ ])) ps);
 
   # The `flatpak` shim (docs/architecture.md 6.15). Inside NixOS the NixOS
   # module installs it for every user and indexes home.packages. Standalone
@@ -438,6 +458,13 @@ in
             extraBuilderCommands = ''
               ln -s ${glue.permissionsManifest config.home.packages} $out/flatnix-permissions.json
             '';
+            # One package per app ID (docs/architecture.md 6.15): the index
+            # fails the build when two packages share an app ID. home-path
+            # refers to it, so that this message comes before buildEnv's
+            # collision on their files. The same index as the shim's.
+            extraProfileCommands = ''
+              : flatnix app index ${ownIndex}
+            '';
             activation.flatnixPermissions = lib.mkIf cfg.permissionChanges.onActivation {
               after = [ "linkGeneration" ];
               before = [ ];
@@ -449,6 +476,14 @@ in
             };
           };
 
+          # One package per app ID (docs/architecture.md 6.15): the IDs set
+          # explicitly; the app index checks the resolved ones at build time.
+          assertions = map (c: {
+            assertion = false;
+            message = glue.appIdClashMessage "home.packages" c;
+          }) (glue.explicitAppIdClashes config.home.packages);
+        }
+        {
           # Forces type checking of every `apps.*` entry (values are lazy).
           assertions = [
             {
@@ -481,6 +516,19 @@ in
 
           warnings =
             lib.optionals ownUpdateChecks (glue.updateWarnings hmManifestPath)
+            # apps.<name>.audio = "playback-only" (docs/configuration.md,
+            # "Audio: playback only"): the server comes from the NixOS module
+            ++
+              lib.optional
+                (playbackOnlyApps != [ ] && !(insideNixOS && (osCfg.audio.playbackOnlyServer.enable or false)))
+                ''
+                  security.flatnix: apps with audio = "playback-only" (${lib.concatStringsSep ", " playbackOnlyApps})
+                  get the socket of flatnix's playback-only PulseAudio server, which
+                  flatnix's NixOS module runs (security.flatnix.audio.playbackOnlyServer.enable
+                  = true in the NixOS configuration). ${
+                    if insideNixOS then "It is off there" else "Without NixOS it is not set up"
+                  }: these apps start without sound.
+                ''
             ++
               # Standalone HM cannot see the system portal configuration, and inside
               # NixOS with flatnix enabled the NixOS module already warns.

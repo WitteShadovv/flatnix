@@ -125,8 +125,11 @@ permissions come first.
 
 Both options take the app from `--profile` or from an app ID, which the
 launcher looks up as `flatnix/<appId>.profile.json` in `$XDG_DATA_DIRS`
-and `/run/current-system/sw/share`. The profile must resolve into the Nix
-store. No other option is accepted with them. They create nothing on the
+and `/run/current-system/sw/share`, or, if no directory has one, as the
+`flatnix/<appId>@*.profile.json` (launcher entries' profiles,
+architecture.md §5.1.2) of the first directory that has any, when they
+all hold the same sandbox. The profile
+must resolve into the Nix store. No other option is accepted with them. They create nothing on the
 host. A broken override file exits with 125, as it does for a launch
 (architecture.md §6.11, §6.16).
 
@@ -358,6 +361,8 @@ zypak and FHS mode add.
                                        // (report CHECK: app ID <id> not confirmed; security-tradeoffs.md 4.11)
       "hostGrants": ["host"],          // host and host-root grants of any layer, any mode, after the overrides
                                        // (report CHECK: not meaningfully sandboxed; security-tradeoffs.md 6.2)
+      "secretService": [],             // talk or own grants that reach the Secret Service or KWallet, as
+                                       // "<name>=<policy>" (report NOTE; security-tradeoffs.md 4.18)
       "provenance": "unknown",         // meta.sourceProvenance as the report shows it: source (every value
                                        // fromSource), binary (any binary type) or unknown (not set, or a group
                                        // of another member package); report NOTE for a binary app with a
@@ -374,7 +379,7 @@ zypak and FHS mode add.
                                        // from: "security.flatnix.apps.<key>.<sub>" (NixOS and Home Manager
                                        // modules), "overrides.<key>.<sub>" or "flatnix.lib.wrapPackage argument
                                        // <sub>" (library callers), "apps.<key>.<sub>" without an origin
-      "overrideDirGrants": [],         // read-write grants and extraBinds that reach $XDG_DATA_HOME/flatnix/overrides
+      "overrideDirGrants": [],         // read-write grants and extraBinds that reach ~/.local/share/flatnix/overrides
                                        // (report CHECK with runtimeOverrides on, security-tradeoffs.md 4.7)
       "innerSandboxDisabled": [],      // how the profile turns Chromium's own sandbox off: "ELECTRON_DISABLE_SANDBOX=1", "--no-sandbox" (architecture.md 8.3)
       "hostTheming": true,             // options.hostTheming of the profile (null for passthrough groups)
@@ -409,6 +414,7 @@ zypak and FHS mode add.
           "x11": null                  // X11-only evidence (action kept-x11-client): a wrapper that forces an X11
                                        // backend, whatever the search found: {"evidence": "bin/ppsspp -> ppsspp-sdl-1.20.4/share/ppsspp/bin/PPSSPPSDL",
                                        //  "program": "bin/ppsspp", "symbol": null, "setting": "SDL_VIDEODRIVER=x11"};
+                                       // a program that sets QT_QPA_PLATFORM=xcb in its own code adds "inCode": true;
                                        // else, only after a complete search found no Wayland window code, an X11
                                        // connection call: {"evidence": "bin/xterm -> xterm-412/bin/.xterm-wrapped",
                                        //  "program": "xterm-412/bin/.xterm-wrapped", "symbol": "XtOpenApplication", "setting": null}
@@ -508,7 +514,7 @@ zypak and FHS mode add.
   # Applies all eval-time identity rules (non-derivation, flatnixSkip, a wrapper made with this cfg,
   # home-manager-path, excludes, apps.<pname>.enable = false; architecture.md 5.1) and selects the
   # relevant `overrides` (architecture.md 5.9). Module-only keys: knownWrappers (store paths of wrappers
-  # to leave alone), homeManagerPaths (store paths of Home Manager environments; without it the exact
+  # to leave alone), knownWrapFns (wrap functions whose wrappers to leave alone), homeManagerPaths (store paths of Home Manager environments; without it the exact
   # name), ownPackages (report: flatnix's own flatnixSkip packages, no selfOptOut CHECK).
   mkWrapFn =
     { overrides ? { }, policy ? "strict", desktopComponents ? "sandboxed", exclude ? [ ]
@@ -539,7 +545,8 @@ zypak and FHS mode add.
   # appends each Home Manager user's): sections = [ { label; report = <report derivation>; } ].
   reportWithSections = cfg: packages: sections: <derivation>;
   # The rules behind the modules' warnings (security-tradeoffs.md 5.6):
-  # a wrapper that `cfg` made (or in cfg.knownWrappers); a package that
+  # a wrapper that `cfg` made (or in cfg.knownWrappers, or made by one of
+  # cfg.knownWrapFns); a package that
   # carries flatnixWrapped, is not one, and would reach the builder; a
   # flatnixSkip package that `exclude` does not list and that is not in
   # cfg.ownPackages.
@@ -553,6 +560,8 @@ zypak and FHS mode add.
   # options.systemdScope. Returns the
   # wrapper (hiPrio; passthru flatnixWrapped and
   # flatnixCli = { name; appId; profile; shellPath; }).
+  # override / overrideAttrs / overrideDerivation (when the package has them) override the
+  # original and wrap the result again with the same arguments (cli-sandbox.md, Outputs).
   wrapCli = { name, package ? null, programs ? null, ... }: <derivation>;
   # flatnix-shell for an attrset name -> wrapCli result.
   mkCliShell = { entries, default ? null }: <derivation>;
@@ -629,8 +638,13 @@ reads:
                         options = { ... }; };
   };
   # merged into the result's top-level attributes, as mkDerivation does:
-  passthru = (package.passthru or { }) // { unwrapped = package; flatnixWrapped = true; flatnixSpec = spec;
-                                            meta = package.meta or { }; };   # outputsToInstall, priority, mainProgram, license preserved
+  # The package's passthru functions (withAddons, withPackages, ...) wrap a derivation they return again;
+  # override / overrideAttrs / overrideDerivation (when the package has them) override the original and wrap
+  # the result again with the same cfg, direct and force (override keeps lib.functionArgs of the original's).
+  passthru = (package.passthru or { }) // <passthru functions, re-wrapping> // { unwrapped = package;
+                                            flatnixWrapped = true; flatnixSpec = spec;
+                                            meta = package.meta or { }; }    # outputsToInstall, priority, mainProgram, license preserved
+             // { override; overrideAttrs; overrideDerivation; };
 }
 ```
 
@@ -658,7 +672,9 @@ $out/
                                     removed (code that host programs load; architecture.md 5.4)
   etc/xdg/autostart/*.desktop       rewritten
   share/flatnix/<appId>.profile.json   one per group
-  share/flatnix/<appId>.closure        one per group
+  share/flatnix/<appId>.closure        one per group; a launcher entry that takes another app's
+                                       identity: <appId>@<desktop ID>.{profile.json,closure}
+                                       (architecture.md 5.1.2, rule 3)
   nix-support/flatnix-manifest.json    classification JSON (section 3), primary output only; also the
                                        "already wrapped" marker (trusted only after verification).
                                        Under nix-support/ so that buildEnv never links it (two wrapped
@@ -717,7 +733,7 @@ Spawn and Chromium sandboxing are in §6.5.
 | `a11yBus` | bool | `true` | profile option: proxy the accessibility bus (`false` = Flatpak's `no-a11y-bus`) |
 | `cves.enable` | bool | `false` | put vulnix into the `flatnix` command's configuration, which turns on `flatnix cves` (docs/cves.md); its cache is `$XDG_RUNTIME_DIR/.flatnix/vulnix`. Home Manager inside NixOS follows the NixOS setting |
 | `cves.package` | package | `pkgs.vulnix` | the vulnix `flatnix cves` runs |
-| `runtimeOverrides` | bool | `false` | profile option, experimental: merge `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch ([roadmap-v2.md section 5](roadmap-v2.md#5-per-user-permission-overrides-flatpak-override-flatseal)) |
+| `runtimeOverrides` | bool | `false` | profile option, experimental: merge `/etc/flatnix/overrides` and `~/.local/share/flatnix/overrides` at launch ([roadmap-v2.md section 5](roadmap-v2.md#5-per-user-permission-overrides-flatpak-override-flatseal)) |
 | `dconf.enable` | bool | `false` | profile `options.dconf` (absent when false): the host's dconf defaults and locks at `/etc/glib-2.0/settings` and the one-time `migrate-path` copy ([security-tradeoffs.md 4.17](security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path)) |
 | `hostTheming` | bool | `true` | profile option: show the host's GTK themes, `~/.themes`, `~/.icons` and toolkit configuration read-only (architecture.md 6.13) |
 | `hardening.readOnlyRoot` | bool | `true` | profile `options.readOnlyRoot` |
@@ -823,7 +839,12 @@ match method, permission source and `provenance=source`, `binary` or
 `unknown` from the package's `meta.sourceProvenance`) with its `CHECK` and
 `NOTE` lines below it. A binary app that keeps a broad Flathub grant or a
 host grant gets `NOTE: binary app (<types>) with broad grants: ...`
-([security-tradeoffs 4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-source-provenance-is-the-package-maintainers-claim)). Lines longer than 100 columns wrap onto continuation lines indented two
+([security-tradeoffs 4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-source-provenance-is-the-package-maintainers-claim)).
+An app that may talk to the Secret Service or KWallet (the group's
+`secretService`) gets `NOTE: Secret Service access (<name>=talk): ...`,
+one that owns the name `NOTE: provides the Secret Service ...`
+([security-tradeoffs 4.18](security-tradeoffs/04-identity-permissions-and-data.md#418-secret-service-access-every-unlocked-password-as-under-flatpak)); `flatnix info --show-permissions`
+adds the same as a `# Secret Service: ...` comment after the permissions. Lines longer than 100 columns wrap onto continuation lines indented two
 columns more. Every later section, appended reports included, has a
 `=== <title> ===` header.
 
@@ -864,7 +885,11 @@ for the others.
 
 App IDs land in `sharedAppIds` when two unmatched packages have the same
 `pname`, or when a package claims another package's own ID. Such packages
-share `~/.var/app/<appId>` and their portal permissions.
+share `~/.var/app/<appId>` and their portal permissions. The report spans
+all package lists; within one list the modules refuse any shared app ID,
+a Flathub match too ([architecture.md §6.15](architecture.md#615-the-flatpak-shim-launchersrcshimrs-modulesflatpak-shimnix)),
+so the list names packages of different lists (the system's and a
+user's), where one Flathub app is allowed in each.
 `unsandboxedComponents` and `unsandboxedLaunchers` are described in
 architecture.md §5.1.1 and §5.1.2.
 
@@ -930,7 +955,11 @@ Home Manager configuration. Its `report.json` is
 - With `enable`, `environment.etc."flatnix/permissions.json".source` (also
   `system.build.flatnixPermissions`) is the permission manifest of the
   hooked package lists, written by `flatnix-permissions-diff
-  --write-manifest`. The activation script `flatnixPermissions`
+  --write-manifest`. Its `--installed` file names every installed
+  package (`lib.getName`) and, for a flatnix wrapper, its outputs; the
+  manifest's `unsandboxed` lists those with no profile, so that an app
+  whose sandbox disappears is a widening, not an uninstall (updates.md
+  §2.2). The activation script `flatnixPermissions`
   (`supportsDryActivation`) compares it with `/run/current-system`'s, and
   `flatnix-permissions-diff` is added to `environment.systemPackages`
   (updates.md §2).

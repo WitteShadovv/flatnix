@@ -28,8 +28,9 @@
 //! connects from the host, so a connection to one of them would reach the
 //! host over its loopback, past its inbound firewall. `no-lan` also refuses
 //! every private, link-local, shared-address and multicast destination
-//! (`LAN4`, `LAN6`) before any route is looked up, except DNS (port 53) to
-//! the resolver addresses. The rules are written by a short-lived child of
+//! (`LAN4`, `LAN6`) and every network the host's interfaces are on at
+//! launch (a global IPv6 /64, a public IPv4 subnet: `Host`) before any
+//! route is looked up, except DNS (port 53) to the resolver addresses. The rules are written by a short-lived child of
 //! the launcher that joins the namespace's owning user namespace (where it
 //! holds every capability, as that namespace's creator); the app holds no
 //! capability there, so it cannot remove them.
@@ -61,7 +62,7 @@ pub enum Mode {
     /// nor its abstract sockets.
     NoLoopback,
     /// As `NoLoopback`, and no private, link-local or multicast
-    /// destinations.
+    /// destinations, nor the networks the host's interfaces are on.
     NoLan,
 }
 
@@ -272,15 +273,121 @@ fn ns_id(fd: RawFd) -> Option<(u64, u64)> {
     (unsafe { libc::fstat(fd, &mut st) } == 0).then_some((st.st_dev, st.st_ino))
 }
 
-/// The host's IPv4 and IPv6 addresses.
-pub type HostAddrs = (Vec<[u8; 4]>, Vec<[u8; 16]>);
+/// The shortest on-link prefixes `no-lan` takes from the host's interfaces
+/// (`Host::from_addrs`): a shorter one is no local network but a
+/// misconfiguration, and refusing it would cut the sandbox off a large part
+/// of the internet.
+pub const MIN_NET4: u8 = 8;
+pub const MIN_NET6: u8 = 32;
 
-/// Every address of the host's interfaces at launch, loopback aside. The
-/// app reaches a host address that is not its own through pasta, which
-/// connects from the host: the host delivers that connection over its
-/// loopback, past an inbound firewall. Both modes refuse them (`host_rules`).
-pub fn host_addrs() -> Result<HostAddrs, String> {
-    let (mut v4, mut v6): (Vec<[u8; 4]>, Vec<[u8; 16]>) = (Vec::new(), Vec::new());
+/// The host's interfaces at launch, loopback aside: their addresses and
+/// the networks they are on.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Host {
+    /// The addresses. The app reaches a host address that is not its own
+    /// through pasta, which connects from the host: the host delivers that
+    /// connection over its loopback, past an inbound firewall. Both modes
+    /// refuse them (`rule_messages`).
+    pub v4: Vec<[u8; 4]>,
+    pub v6: Vec<[u8; 16]>,
+    /// The on-link networks (address and prefix of each interface address,
+    /// host bits cleared) not already inside `LAN4`/`LAN6`: a public
+    /// IPv4 subnet or a global IPv6 prefix (a /64 from the router's
+    /// advertisements) holds the home network's devices as well, with
+    /// addresses no fixed range names. `no-lan` refuses them.
+    pub nets4: Vec<([u8; 4], u8)>,
+    pub nets6: Vec<([u8; 16], u8)>,
+}
+
+fn net4(a: [u8; 4], len: u8) -> [u8; 4] {
+    let m = if len == 0 {
+        0
+    } else {
+        u32::MAX << (32 - len.min(32) as u32)
+    };
+    (u32::from_be_bytes(a) & m).to_be_bytes()
+}
+
+fn net6(a: [u8; 16], len: u8) -> [u8; 16] {
+    let m = if len == 0 {
+        0
+    } else {
+        u128::MAX << (128 - len.min(128) as u32)
+    };
+    (u128::from_be_bytes(a) & m).to_be_bytes()
+}
+
+fn in_lan4(a: [u8; 4], len: u8) -> bool {
+    LAN4.iter().any(|(p, l)| len >= *l && net4(a, *l) == *p)
+}
+
+fn in_lan6(a: [u8; 16], len: u8) -> bool {
+    LAN6.iter().any(|(p, l)| len >= *l && net6(a, *l) == *p)
+}
+
+impl Host {
+    /// From the kernel's address list: each address with its prefix length
+    /// (`None` without a netmask). Loopback addresses are left out; so are
+    /// networks shorter than `MIN_NET4`/`MIN_NET6`, single-address ones
+    /// (the address rule covers them) and those inside a `LAN4`/`LAN6`
+    /// range.
+    pub fn from_addrs(addrs: &[(std::net::IpAddr, Option<u8>)]) -> Host {
+        let mut h = Host::default();
+        for (a, len) in addrs {
+            match a {
+                std::net::IpAddr::V4(a) => {
+                    let o = a.octets();
+                    if o[0] == 127 {
+                        continue;
+                    }
+                    if !h.v4.contains(&o) {
+                        h.v4.push(o);
+                    }
+                    if let Some(l) = *len {
+                        let n = (net4(o, l), l);
+                        if (MIN_NET4..32).contains(&l) && !in_lan4(o, l) && !h.nets4.contains(&n) {
+                            h.nets4.push(n);
+                        }
+                    }
+                }
+                std::net::IpAddr::V6(a) => {
+                    let o = a.octets();
+                    if *a == std::net::Ipv6Addr::LOCALHOST {
+                        continue;
+                    }
+                    if !h.v6.contains(&o) {
+                        h.v6.push(o);
+                    }
+                    if let Some(l) = *len {
+                        let n = (net6(o, l), l);
+                        if (MIN_NET6..128).contains(&l) && !in_lan6(o, l) && !h.nets6.contains(&n) {
+                            h.nets6.push(n);
+                        }
+                    }
+                }
+            }
+        }
+        h
+    }
+}
+
+/// The prefix length of a netmask (its leading one bits).
+fn prefix_len(mask: &[u8]) -> u8 {
+    let mut n = 0u8;
+    for b in mask {
+        n += b.leading_ones() as u8;
+        if *b != 0xff {
+            break;
+        }
+    }
+    n
+}
+
+/// The host's interfaces at launch (`getifaddrs`): `Host::from_addrs` of
+/// every IPv4 and IPv6 address with its netmask. Addresses added later (a
+/// VPN that connects after the launch) are not covered.
+pub fn host_addrs() -> Result<Host, String> {
+    let mut v: Vec<(std::net::IpAddr, Option<u8>)> = Vec::new();
     let mut ifa: *mut libc::ifaddrs = std::ptr::null_mut();
     // SAFETY: getifaddrs fills a list we walk read-only and free once.
     unsafe {
@@ -290,19 +397,20 @@ pub fn host_addrs() -> Result<HostAddrs, String> {
         let mut p = ifa;
         while !p.is_null() {
             let a = (*p).ifa_addr;
+            let m = (*p).ifa_netmask;
             if !a.is_null() {
                 match (*a).sa_family as i32 {
                     libc::AF_INET => {
                         let o = (*(a as *const libc::sockaddr_in)).sin_addr.s_addr.to_ne_bytes();
-                        if o[0] != 127 && !v4.contains(&o) {
-                            v4.push(o);
-                        }
+                        let len = (!m.is_null() && (*m).sa_family as i32 == libc::AF_INET)
+                            .then(|| prefix_len(&(*(m as *const libc::sockaddr_in)).sin_addr.s_addr.to_ne_bytes()));
+                        v.push((std::net::Ipv4Addr::from(o).into(), len));
                     }
                     libc::AF_INET6 => {
                         let o = (*(a as *const libc::sockaddr_in6)).sin6_addr.s6_addr;
-                        if o != std::net::Ipv6Addr::LOCALHOST.octets() && !v6.contains(&o) {
-                            v6.push(o);
-                        }
+                        let len = (!m.is_null() && (*m).sa_family as i32 == libc::AF_INET6)
+                            .then(|| prefix_len(&(*(m as *const libc::sockaddr_in6)).sin6_addr.s6_addr));
+                        v.push((std::net::Ipv6Addr::from(o).into(), len));
                     }
                     _ => {}
                 }
@@ -311,7 +419,7 @@ pub fn host_addrs() -> Result<HostAddrs, String> {
         }
         libc::freeifaddrs(ifa);
     }
-    Ok((v4, v6))
+    Ok(Host::from_addrs(&v))
 }
 
 /// Connect the sandbox to the outside, then let bwrap start the app.
@@ -374,8 +482,8 @@ fn connect(p: &Pending, pgid: libc::pid_t, child_out: &mut Option<libc::pid_t>) 
     // has policy routing and takes IPv6 rules before anything is connected.
     // The prohibit rules can only follow pasta: the kernel checks the
     // gateway of each route pasta adds with a lookup that they would refuse.
-    let (h4, h6) = host_addrs()?;
-    let (before, after) = rule_messages(p.mode, &h4, &h6);
+    let host = host_addrs()?;
+    let (before, after) = rule_messages(p.mode, &host);
     let v6 = add_rules(&userns, &netns, &before)?;
     // pasta closes inherited fds before it opens the paths, so the user
     // namespace is named through this process, which keeps the fd open
@@ -487,9 +595,10 @@ pub fn rule_message(
 /// The rules of a private namespace, each with its address family:
 /// (added before pasta, added after it). Before: the DNS exemptions (port
 /// 53 over UDP and TCP only, `lookup main`, which changes nothing on its
-/// own). After: under `no-lan` one prohibit rule per range; in both modes
-/// one per host address (`host_addrs`).
-pub fn rule_messages(mode: Mode, host4: &[[u8; 4]], host6: &[[u8; 16]]) -> (RuleSet, RuleSet) {
+/// own). After: under `no-lan` one prohibit rule per range and per
+/// on-link network of the host (`Host::nets4`, `Host::nets6`); in both
+/// modes one per host address (`host_addrs`).
+pub fn rule_messages(mode: Mode, host: &Host) -> (RuleSet, RuleSet) {
     let mut before = Vec::new();
     let mut v = Vec::new();
     let mut seq = 1;
@@ -524,11 +633,17 @@ pub fn rule_messages(mode: Mode, host4: &[[u8; 4]], host6: &[[u8; 16]]) -> (Rule
         for (a, l) in LAN6 {
             push(&mut v, libc::AF_INET6, a, *l, FR_ACT_PROHIBIT, RULE_PREF_LAN, None);
         }
+        for (a, l) in &host.nets4 {
+            push(&mut v, libc::AF_INET, a, *l, FR_ACT_PROHIBIT, RULE_PREF_LAN, None);
+        }
+        for (a, l) in &host.nets6 {
+            push(&mut v, libc::AF_INET6, a, *l, FR_ACT_PROHIBIT, RULE_PREF_LAN, None);
+        }
     }
-    for a in host4 {
+    for a in &host.v4 {
         push(&mut v, libc::AF_INET, a, 32, FR_ACT_PROHIBIT, RULE_PREF_LAN, None);
     }
-    for a in host6 {
+    for a in &host.v6 {
         push(&mut v, libc::AF_INET6, a, 128, FR_ACT_PROHIBIT, RULE_PREF_LAN, None);
     }
     (before, v)
@@ -922,8 +1037,13 @@ mod tests {
         // open anything
         let h4 = [[203, 0, 113, 7]];
         let h6 = ["2001:db8::7".parse::<std::net::Ipv6Addr>().unwrap().octets()];
+        let host = Host {
+            v4: h4.to_vec(),
+            v6: h6.to_vec(),
+            ..Host::default()
+        };
         for mode in [Mode::NoLan, Mode::NoLoopback] {
-            let (before, _) = rule_messages(mode, &h4, &h6);
+            let (before, _) = rule_messages(mode, &host);
             assert_eq!(before.len(), 4);
             assert!(before
                 .iter()
@@ -931,22 +1051,85 @@ mod tests {
             assert_eq!(before.iter().filter(|(f, _)| *f == libc::AF_INET6).count(), 2);
         }
         // after it, no-lan: every range, then the host's addresses
-        let (_, after) = rule_messages(Mode::NoLan, &h4, &h6);
+        let (_, after) = rule_messages(Mode::NoLan, &host);
         assert_eq!(after.len(), LAN4.len() + LAN6.len() + 2);
         assert!(after.iter().all(|(_, m)| m[23] == FR_ACT_PROHIBIT));
         // no-loopback: only the host's addresses
-        let (_, nl) = rule_messages(Mode::NoLoopback, &h4, &h6);
+        let (_, nl) = rule_messages(Mode::NoLoopback, &host);
         assert_eq!(nl.len(), 2);
         assert_eq!(
             (nl[0].0, nl[0].1[17], &nl[0].1[32..36]),
             (libc::AF_INET, 32, &h4[0][..])
         );
         assert_eq!((nl[1].0, nl[1].1[17]), (libc::AF_INET6, 128));
-        assert!(rule_messages(Mode::NoLoopback, &[], &[]).1.is_empty());
+        assert!(rule_messages(Mode::NoLoopback, &Host::default()).1.is_empty());
         // the host's addresses never include its loopback
-        let (a4, a6) = host_addrs().unwrap();
-        assert!(a4.iter().all(|a| a[0] != 127));
-        assert!(!a6.contains(&std::net::Ipv6Addr::LOCALHOST.octets()));
+        let real = host_addrs().unwrap();
+        assert!(real.v4.iter().all(|a| a[0] != 127));
+        assert!(!real.v6.contains(&std::net::Ipv6Addr::LOCALHOST.octets()));
+        assert!(real.nets4.iter().all(|(a, _)| a[0] != 127));
+    }
+
+    /// `no-lan` refuses the networks the host's interfaces are on, from a
+    /// fake address list: a global IPv6 /64 and a public IPv4 subnet (home
+    /// devices with addresses no fixed range names), not loopback, not
+    /// ranges `LAN4`/`LAN6` cover already, not implausibly short prefixes.
+    #[test]
+    fn no_lan_refuses_the_hosts_own_networks() {
+        let a = |s: &str, l: Option<u8>| (s.parse::<std::net::IpAddr>().unwrap(), l);
+        let v6 = |s: &str| s.parse::<std::net::Ipv6Addr>().unwrap().octets();
+        let h = Host::from_addrs(&[
+            a("127.0.0.1", Some(8)),
+            a("::1", Some(128)),
+            a("192.168.1.20", Some(24)),
+            a("198.51.100.77", Some(24)),
+            a("203.0.113.9", Some(32)),
+            a("11.1.2.3", Some(4)),
+            a("2001:db8:1:2:aaaa::5", Some(64)),
+            a("2001:db8:1:2::6", Some(64)),
+            a("2001:db8:ffff::1", Some(128)),
+            a("2a00::1", Some(16)),
+            a("fe80::1", Some(64)),
+            a("fd00::1", Some(64)),
+            a("192.0.2.1", None),
+        ]);
+        assert_eq!(
+            h.v4,
+            vec![
+                [192, 168, 1, 20],
+                [198, 51, 100, 77],
+                [203, 0, 113, 9],
+                [11, 1, 2, 3],
+                [192, 0, 2, 1]
+            ]
+        );
+        assert_eq!(h.v6.len(), 6);
+        assert!(!h.v6.contains(&v6("::1")));
+        // 192.168.1.0/24 is in LAN4, /32 is the address itself, /4 is too
+        // short, no netmask means no network
+        assert_eq!(h.nets4, vec![([198, 51, 100, 0], 24)]);
+        // the /64 once, host bits cleared; /128 is the address, /16 too
+        // short, link-local and unique-local are in LAN6
+        assert_eq!(h.nets6, vec![(v6("2001:db8:1:2::"), 64)]);
+        // no-lan: a rule per range, per network and per address
+        let (_, after) = rule_messages(Mode::NoLan, &h);
+        assert_eq!(after.len(), LAN4.len() + LAN6.len() + 2 + h.v4.len() + h.v6.len());
+        let net_rules: Vec<_> = after
+            .iter()
+            .filter(|(f, m)| *f == libc::AF_INET6 && m[17] == 64)
+            .map(|(_, m)| m[32..48].to_vec())
+            .collect();
+        assert_eq!(net_rules, vec![v6("2001:db8:1:2::").to_vec()]);
+        assert!(after
+            .iter()
+            .any(|(f, m)| *f == libc::AF_INET && m[17] == 24 && m[32..36] == [198, 51, 100, 0]));
+        // no-loopback keeps the LAN, the host's own networks included
+        let (_, nl) = rule_messages(Mode::NoLoopback, &h);
+        assert_eq!(nl.len(), h.v4.len() + h.v6.len());
+        assert_eq!(prefix_len(&[255, 255, 255, 0]), 24);
+        assert_eq!(prefix_len(&[255, 255, 254, 0]), 23);
+        assert_eq!(prefix_len(&[0xff; 16]), 128);
+        assert_eq!(prefix_len(&[0; 4]), 0);
     }
 
     /// The rules in a real network namespace: a private destination is
@@ -967,7 +1150,12 @@ mod tests {
         route[4..6].copy_from_slice(&24u16.to_ne_bytes());
         route[6..8].copy_from_slice(&(NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL).to_ne_bytes());
         let mut msgs = vec![(libc::AF_INET, route)];
-        let (before, after) = rule_messages(Mode::NoLan, &[[203, 0, 113, 7]], &[]);
+        let host = Host {
+            v4: vec![[203, 0, 113, 7]],
+            nets4: vec![([198, 51, 100, 0], 24)],
+            ..Host::default()
+        };
+        let (before, after) = rule_messages(Mode::NoLan, &host);
         msgs.extend(before);
         msgs.extend(after);
         let mut buf = vec![0u8; 8192];
@@ -1018,6 +1206,10 @@ mod tests {
                 // the DNS exemption is port 53 only; a host address is refused
                 if probe_port(DNS4, 80) != libc::EACCES || probe([203, 0, 113, 7]) != libc::EACCES {
                     libc::_exit(5);
+                }
+                // a device on the host's own (public) network is refused
+                if probe([198, 51, 100, 9]) != libc::EACCES {
+                    libc::_exit(6);
                 }
                 libc::_exit(0);
             }

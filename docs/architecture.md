@@ -487,7 +487,10 @@ hold:
   wrapping `p.unwrapped` gives `p` itself (same `drvPath` and store path;
   evaluation looks at most one wrapper deep, so a package that names
   itself or a cycle as its `unwrapped` is wrapped), or `p` is one
-  of the module's cli sandbox wrappers (`knownWrappers`, by store path).
+  of the module's cli sandbox wrappers (`knownWrappers`, by store path),
+  or wrapping `p.unwrapped` with one of `knownWrapFns` gives `p` (Home
+  Manager inside NixOS passes the NixOS module's wrap function, the NixOS
+  module those of its Home Manager users).
   The attribute alone is the package's own and proves nothing: any other
   element is wrapped. The builder passes it through (`already-wrapped`)
   when it has the shape of a wrapper (the marker check of rule 4 below),
@@ -752,7 +755,29 @@ else is classified as any other (rule 5), and the report says why.
    group whose entry or program starts the same file). A Home Manager
    entry for `gnome-calculator` is `org.gnome.Calculator` from Flathub,
    whatever the entry is called. No app-ID alias file is written (the
-   target package ships one; two would collide in `buildEnv`).
+   target package ships one; two would collide in `buildEnv`). For the
+   same reason the entry's profile and closure are
+   `share/flatnix/<appId>@<desktop ID>.profile.json` and `.closure`
+   (the desktop ID without `.desktop`; characters other than
+   `[A-Za-z0-9._-]` become `_` and a short hash of the ID is appended),
+   not `<appId>.profile.json`: the app itself and every other entry for
+   it ship their own, and Home Manager installs its entries with `hiPrio`,
+   so an entry's file of the same name would silently replace the app's.
+   The permission manifest (§7, `flatnix-permissions-diff`) reads these
+   profiles like any other: the same sandbox counts once, a different one
+   (an entry that starts another build of the app) is listed apart under
+   `<appId> (<package>)`. The app index (§6.15) and `flatnix info
+   <appId>` take the app's own profile first. For an app without one
+   they take the launcher entries' profiles only if all of them hold the
+   same sandbox (the same profile apart from the entry's default command,
+   desktop files and closure path, and the same closure): then the first,
+   whose default command is its entry's (`flatpak run <appId>` without
+   `--command` runs that entry's command, and `flatnix info` warns of it).
+   Otherwise the app index records the app ID as ambiguous and `flatnix
+   info` refuses: a package cannot win the lookup with a file name that
+   sorts first. (Two packages whose own profiles name one app ID fail the
+   build instead, §6.15.) A profile that names another app ID is
+   refused.
 4. Glue that the configuration wrote: the configuration wrote the entry,
    and the target is a store path without an app identity that holds one
    file or nothing but `bin/`, `sbin/`, `libexec/` (`writeShellScript`,
@@ -1099,9 +1124,13 @@ reason.
     `org.xfce.FileManager` (copy, move or run any file), and the terminals
     `org.gnome.Terminal`, `org.kde.konsole`, `org.kde.yakuake`,
     `org.gnome.Ptyxis`, `app.devsuite.Ptyxis`, `org.gnome.Console`,
-    `org.xfce.Terminal5`, `org.guake3.RemoteControl` and
-    `com.gexperts.Tilix` (run commands). Each also covers its KDBusService
-    instance names `<name>-<pid>` (Konsole's default). A wildcard such as `org.kde.*=own`
+    `org.xfce.Terminal5`, `org.guake3.RemoteControl`,
+    `com.gexperts.Tilix`, `net.tenshu.Terminator2` and
+    `io.elementary.terminal` (run commands), and `org.kde.dolphin` and
+    `org.kde.kate`, whose embedded Konsole part serves `runCommand` on
+    their connection. Each also covers its instance names: KDBusService's
+    `<name>-<pid>` (Konsole's, Dolphin's and Kate's default) and
+    Terminator's per-display `<name><32 hex digits>`. A wildcard such as `org.kde.*=own`
     (15 KDE apps, used for tray icons) or `org.gnome.Shell.Screenshot` is
     removed too. The other names these processes serve on the same
     connection are not removed here: the launcher narrows a grant of one
@@ -2091,7 +2120,7 @@ H  flatpak_run_add_environment_args port, same internal order:                  
      $HOME handling (see below); persist (--bind-fd); ~/.var/app hide + bind; xdg-user-dirs data;
      xdg-data/xdg-config/xdg-cache <sub> grants also at ~/.var/app/<id>/{data,config,cache}/<sub>, as Flatpak [≈]:
        [+] the source's realpath must stay in its XDG base directory (or the store), outside and not
-       above the runtime directory, and not in a path the exports hide ($XDG_DATA_HOME/flatnix/overrides,
+       above the runtime directory, and not in a path the exports hide (~/.local/share/flatnix/overrides,
        Flatpak's user directory); a hidden path below the source gets a --tmpfs at the mirrored path
      host theming (§6.13) [+]: --tmpfs ~/.var/app/<id>/config/<gtk-3.0|gtk-4.0|qt dir>, one bind of each
        resolved entry (--ro-bind of a store path, --ro-bind-fd of anything else), --remount-ro (or one
@@ -2585,6 +2614,7 @@ table, from the processes' sources:
 | plasmashell 6.8.4 | `org.kde.plasmashell` | `org.freedesktop.Notifications`: `/org/freedesktop/Notifications`; `org.kde.JobViewServer`, `org.kde.kuiserver`: `/JobViewServer`, `/org/kde/notificationmanager/jobs/*`; `org.kde.klipper`: `/klipper`; `com.canonical.Unity` (the task manager applet of plasma-desktop 6.8.4, on the default panel): `/Unity`; no paths: `org.kde.kappmenuview`, `org.freedesktop.impl.portal.desktop.plasmanotify` |
 | cinnamon 6.8.4, muffin 6.8.6 in-process (internal screensaver and notification daemon on by default) | `org.Cinnamon`, `org.cinnamon.Muffin.RemoteDesktop` | `org.cinnamon.ScreenSaver`: `/org/cinnamon/ScreenSaver`; `org.cinnamon.Screenshot`: `/org/cinnamon/Screenshot`; `org.cinnamon.Muffin.IdleMonitor`: `/org/cinnamon/Muffin/IdleMonitor/*`; `org.cinnamon.Muffin.DisplayConfig`: `/org/cinnamon/Muffin/DisplayConfig`; `org.cinnamon.Muffin.ScreenCast`: `/org/cinnamon/Muffin/ScreenCast/*`; `org.freedesktop.Notifications`, `org.gtk.MountOperationHandler`, `org.gnome.keyring.SystemPrompter`: as above; `org.gnome.Magnifier`: `/org/gnome/Magnifier/*`; no paths: `org.cinnamon.Muffin.Debug`, `org.gnome.Caribou.Keyboard`, `org.gnome.Panel` |
 | nautilus, nemo and thunar (main branches, December 2026; `g_bus_own_name` on the application's session connection) | none here: their own names (`org.gnome.Nautilus`, `org.Nemo`, `org.xfce.Thunar`, `org.xfce.FileManager`) are host-escape names (§5.3), and a file manager sandboxed under its own ID owns them as under Flatpak | `org.freedesktop.FileManager1`: `/org/freedesktop/FileManager1` (their file operations, `Execute` and `Launch` are on other paths: `/org/gnome/Nautilus/FileOperations2`, `/org/Nemo`, `/org/xfce/FileManager`) |
+| dolphin (main branch, December 2026; `KDBusService::Multiple`, `registerService` in `src/dbusinterface.cpp`) | none here: its own name (`org.kde.dolphin`, `-<pid>`) is a host-escape name (§5.3), and Dolphin sandboxed under its own ID owns it as under Flatpak | `org.freedesktop.FileManager1`: `/org/freedesktop/FileManager1` (its terminal panel's Konsole sessions, `runCommand`, are on `/Sessions/<n>`) |
 
 * Whoever wrote the grant (Flathub metadata, `apps.<name>.permissions`, an
   override file), and on every desktop: the launcher does not ask which
@@ -3254,8 +3284,8 @@ Decision per invocation (argv without argv[0]):
 2. Lookup in the indexes the configuration names, in order: the calling
    user's section (`getpwuid(getuid())`), then `apps`. An index or profile
    whose realpath is not in the store is not used (the index is ignored
-   with a warning; a profile is refused, exit 125). `null` (two packages
-   claim the ID), a profile of another app ID or a cli profile: 125. Nothing
+   with a warning; a profile is refused, exit 125). `null` (launcher
+   entries for the ID whose sandboxes differ, §5.1.2), a profile of another app ID or a cli profile: 125. Nothing
    in a writable directory is read, `$XDG_DATA_DIRS` is not searched.
 3. A flatnix app whose ID a real Flatpak installation also has
    (`$FLATPAK_USER_DIR`/`$XDG_DATA_HOME/flatpak`, `$FLATPAK_SYSTEM_DIR`/
@@ -3294,6 +3324,33 @@ flatnix-migrate), built from the installed packages'
 `home.packages`); standalone Home Manager indexes the packages before the
 shim inside the `home.packages` `apply` (no self-reference) and puts
 `/etc/flatnix/apps.json` second.
+
+One app ID belongs to one installed package per list, as in a Flatpak
+installation: `apps` and each `users.<name>` section of the NixOS index,
+and standalone Home Manager's `home.packages`. When the own profiles
+(`<appId>.profile.json`) of two packages of one list name one app ID, the
+index build fails, naming the packages (by derivation name and
+`lib.getName`, the `apps.<name>` key) and an `apps.<name>.appId` line for
+each package but one: the ID with the package name appended, less a
+leading copy of the ID's last component (`firefox-esr` next to
+`org.mozilla.firefox`: `org.mozilla.firefox.esr`). Packages with one
+package name get the advice to install one under another `pname` instead.
+`system-path` (`environment.extraSetup`) and Home Manager's `home-path`
+(`home.extraProfileCommands`) refer to the index, so this message comes
+before their own collisions on the two packages' files. IDs that the
+configuration sets (`apps.<name>.appId`, a `wrapPackage` `appId`) are
+checked at evaluation too (`modules/wrap.nix` `explicitAppIdClashes`, an
+assertion in both modules with the same text): local-only launcher
+packages and `userLaunchers`, which take another app's identity, are not
+counted there, nor IDs whose `apps.<appId>.enable` is false. Launcher
+entries' profiles (`<appId>@<desktop ID>`, §5.1.2) never conflict with
+the app's own profile; packages left unsandboxed ship no profile; CLI
+sandbox profiles are skipped. The system's and a user's list may each
+hold one package of an app ID (a system and a per-user installation in
+Flatpak's terms). The report's `CHECK: one app ID for several packages`
+spans all lists and lists the IDs without a Flathub match. Readers of the
+index still refuse an app ID recorded as `null` (launcher entries for one
+app whose sandboxes differ).
 
 Security: the shim runs with the caller's rights and only chooses between
 flatnix-run with a store profile and the real flatpak. An app that can
@@ -3413,15 +3470,20 @@ are refused: what they see depends on the project directory.
 The app is named either by `--profile <profile.json>` or by app ID. An app
 ID is looked up as `flatnix/<appId>.profile.json` in `$XDG_DATA_DIRS`
 (absolute entries) and `/run/current-system/sw/share`; the first hit must
-resolve into the Nix store. `$XDG_DATA_HOME` is not searched (every app
+resolve into the Nix store. Without one, the launcher entries' profiles
+for the app (`flatnix/<appId>@<desktop ID>.profile.json`, §5.1.2) are
+taken from the first directory that has any, only if they all hold the
+same sandbox (§5.1.2, rule 3), with a warning. `$XDG_DATA_HOME` is not searched (every app
 with `xdg-data` can write there). The NixOS module adds `/share/flatnix`
 to `environment.pathsToLink`, so the profiles of wrappers in
 `environment.systemPackages` and `users.users.<name>.packages` (also Home
 Manager's `useUserPackages`) are linked into the system and per-user
 profiles; standalone Home Manager links all of `share` anyway. Those
-profiles are built with `ignoreCollisions`: if two installed packages carry
-the same app ID, the lookup sees one of them, so pass `--profile` (the
-wrapper's `exec` line names it) for such an app.
+profiles are built with `ignoreCollisions`, but one list cannot hold two
+packages with one app ID (§6.15). The system's and a user's profile can
+each hold one: the first directory in `$XDG_DATA_DIRS` wins, which in
+NixOS's usual order is the user's. Pass `--profile` (the wrapper's `exec`
+line names it) to choose the other.
 
 ## 7. Parity table: what is exact and what is different
 

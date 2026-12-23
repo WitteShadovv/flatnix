@@ -1,7 +1,8 @@
 # App matrix: results
 
 Whether Flathub's most popular apps start under flatnix, and why the ones
-that fail do. Read it to see if an app you use was tested. PASS and WARN
+that fail do. For a short list in plain words, with the verdicts later
+runs confirmed, see [`tested-apps.md`](tested-apps.md). PASS and WARN
 mean that the app, in a headless sway session in a VM, showed a window
 that is not blank and stayed up for 10 s while the sandbox checks held
 ([What a PASS means](app-matrix.md#2-what-a-pass-means)). They do not
@@ -43,12 +44,22 @@ confirmed by a later run and recorded in `tests/apps/expected.json`:
   starts and gets WARN `dbus-denials`;
 - a [later targeted run](https://github.com/WitteShadovv/flatnix/actions/runs/50991295256) of ONLYOFFICE,
   PPSSPP, OrcaSlicer and ProtonUp-Qt on top of that change gives all four
-  the verdicts above.
+  the verdicts above;
+- Proton VPN (`com.protonvpn.www`): PASS in a targeted run of seven apps
+  on the test VM once it has an unlocked keyring, NetworkManager and a
+  camera ([#216](https://github.com/WitteShadovv/flatnix/pull/216)). In
+  the same run the Chromium browsers lose WARN `foreign-window`; their
+  verdicts stay WARN;
+- Zoom (`us.zoom.Zoom`): its window opens through Xwayland with the
+  defaults in a targeted run of one app, with WARN `wider-than-flathub`,
+  `dbus-denials` and `coredump` (its web view helper aborted). The build
+  now keeps the X11 it declares, because its launcher selects Qt's `xcb`
+  platform in its own code
+  ([#218](https://github.com/WitteShadovv/flatnix/pull/218);
+  [#133](https://github.com/WitteShadovv/flatnix/pull/133) fixed an
+  earlier step). No full run has confirmed it yet.
 
-Still FAIL in `expected.json`: Zoom (`us.zoom.Zoom`; the default X11
-policy withholds the X11 it needs, and
-[#133](https://github.com/WitteShadovv/flatnix/pull/133) fixed an earlier
-step).
+Still FAIL in `expected.json` although a fix has landed since: none.
 
 Earlier full runs, for comparison:
 [50285436696](https://github.com/WitteShadovv/flatnix/actions/runs/50285436696)
@@ -67,7 +78,9 @@ fixed) and
 - Most WARNs are information: 31 apps can see the canary files because
   their Flathub permissions grant `home` or `host` (`broad-grant`), 27
   make D-Bus calls their proxy filters (`dbus-denials`), such as
-  RealtimeKit or the accessibility bus, and 7 had a window of another
+  RealtimeKit or the accessibility bus (since this run, `dbus-denials`
+  counts only calls Flatpak's proxy would let through; see
+  [`app-matrix.md`](app-matrix.md) 6, D3), and 7 had a window of another
   program open during the test (`foreign-window`: the keyring's password
   prompt for the Chromium browsers, a portal's "Open With" dialog).
 - No sandbox check failed. For the 12 Chromium and Electron apps, two
@@ -91,20 +104,57 @@ fixed) and
 | Steam | FAIL window | flatnix (the default Spawn access) | Steam's bootstrap sees `/.flatpak-info`, takes the Flatpak path and checks `flatpak-spawn -vv true`. The proxy refuses `org.freedesktop.portal.Flatpak.Spawn` (in `dbusDenials`), because `spawn.defaultAccess` is `none`, so Steam shows only the error box "The unofficial Steam Flatpak app requires a working D-Bus session bus and flatpak-portal service". This is the documented default: Steam needs `apps.steam.spawn = "all"` and `apps.steam.x11 = "flatpak"` ([`spawn.md`](spawn.md) D10 for the Spawn access, [`compatibility.md`](compatibility.md) for both; the `vm-steam-fhs` test runs it so), and the matrix tests defaults. The control run could not start the package's inner script outside its FHS root (`exec: steam: not found`, status 127), so the recorded cause `environment` is wrong; the harness now records `unknown` for such a control run. |
 | ONLYOFFICE | FAIL launch | flatnix | `bwrap: execvp .../onlyoffice-desktopeditors-10.0.0/bin/onlyoffice-desktopeditors: No such file or directory` on both attempts; the same command without flatnix opens its window. The package is a `buildFHSEnv` launcher and flatnix wraps it in FHS mode: the wrapper's `bin/onlyoffice-desktopeditors` runs flatnix's FHS launcher, but the package's desktop entries name the package's own launcher by its store path (nixpkgs writes that path into them), and flatnix rewrote them to run that bubblewrap script inside the sandbox, where it is not available. The profile's default command named it too. Fixed since this run: desktop entries and the default command that name one of the package's bubblewrap scripts by path now run the launcher's script in the sandbox (lib-test `fhs-absolute-exec`, `vm-fhs-env`). In the weekly run of 2026-12-20 it fails later: `QXcbConnection: Could not connect to display`. Its Flathub entry lists `x11`, the `wayland-preferred` policy turns that into `fallback-x11`, and its Qt connects only through xcb. Fixed since: its runScript is `/bin/onlyoffice-desktopeditors` inside the FHS root, and the X11 detection searched the package's bubblewrap script instead of that program, whose wrapper sets `QT_QPA_PLATFORM=xcb`. The detection now follows the runScript into the root, so ONLYOFFICE keeps the `x11` it declares (report: `CHECK: X11 kept: ... sets QT_QPA_PLATFORM=xcb ...`; lib-test `x11-detect-forced-fhs`); a targeted matrix run opens its window on Xwayland (WARN `broad-grant`; PASS since its unconfirmed ID no longer gets the broad grants). |
 | PPSSPP | FAIL launch | flatnix (the default X11 policy) | `Unable to initialize SDL: x11 not available` on both attempts; without flatnix it starts. Its Flathub entry lists `x11` and `wayland`, the `wayland-preferred` policy turns `x11` into `fallback-x11`, and this SDL build asks for X11. Fixed since this run: nixpkgs' wrapper sets `SDL_VIDEODRIVER=x11`, and the X11 detection now keeps the declared X11 when a toolkit's backend variable selects X11 only, so PPSSPP keeps `x11` (report: `CHECK: X11 kept: ... sets SDL_VIDEODRIVER=x11 ...`; lib-test `x11-detect-forced`; a targeted matrix run opens its window). The weekly run of 2026-12-20 confirms it: WARN `broad-grant`, its window on Xwayland. |
-| Zoom | FAIL profile | flatnix | flatnix-run rejects the profile flatnix-mkprofile wrote: `unknown field kept` in `match.dropped`. flatnix-mkprofile records there which tray names it kept from a bus-name wildcard it dropped; the launcher's profile reader does not know the field, so the app cannot start at all. Fixed since this run: the launcher and the profile schema read `kept`, so the 16 apps in the database with such a wildcard start again (lib-test `escape-tray-names`). In the weekly run of 2026-12-20 the profile is accepted, but Zoom exits with status 0 before a window after two segfaults, while it opens its window without flatnix. The cause is the default X11 policy: its launcher picks Qt's `xcb` platform in its own code although the package ships Qt's Wayland plugin, so the build finds no evidence for X11 and `wayland-preferred` turns its `x11` into `fallback-x11`. That is a documented limitation ([Apps that need X11](apps.md#apps-that-need-x11)): a targeted matrix run with `fhs.x11 = "declared"` opened its window through Xwayland (WARN). The narrower fix is `apps.zoom.x11 = "flatpak"`. |
+| Zoom | FAIL profile | flatnix | flatnix-run rejects the profile flatnix-mkprofile wrote: `unknown field kept` in `match.dropped`. flatnix-mkprofile records there which tray names it kept from a bus-name wildcard it dropped; the launcher's profile reader does not know the field, so the app cannot start at all. Fixed since this run: the launcher and the profile schema read `kept`, so the 16 apps in the database with such a wildcard start again (lib-test `escape-tray-names`). In the weekly run of 2026-12-20 the profile is accepted, but Zoom exits with status 0 before a window after two segfaults, while it opens its window without flatnix. The cause is the default X11 policy: its launcher picks Qt's `xcb` platform in its own code although the package ships Qt's Wayland plugin, so the build finds no evidence for X11 and `wayland-preferred` turns its `x11` into `fallback-x11`. That is a documented limitation ([Apps that need X11](apps.md#apps-that-need-x11)): a targeted matrix run with `fhs.x11 = "declared"` opened its window through Xwayland (WARN). The narrower fix is `apps.zoom.x11 = "flatpak"`. Fixed since: the build reads the `QT_QPA_PLATFORM=xcb` that the launcher sets in its own code and keeps Zoom's declared X11 with the defaults ([wayland-only.md 2.6](wayland-only.md#26-x11-client-detection)); a targeted matrix run with the defaults opened its window through Xwayland (WARN). |
 | ProtonUp-Qt, Epic Games Launcher, OrcaSlicer | FAIL mapping | flatnix's alias table | the wrapper got a strict profile with a synthesized ID (`org.flatnix.protonup-qt` and so on): nothing in the package names its Flathub ID, and `lib/data/aliases.json` has no entry for it. A user gets the strict profile instead of Flathub's permissions. Fixed since this run: ProtonUp-Qt and OrcaSlicer do ship their Flathub ID; a shipped ID is now also corroborated by the package's `meta.homepage` and by program names compared without `-`, `_` and `.` ([trade-off 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)). The Epic Games Launcher has an alias now. In the weekly run of 2026-12-20 OrcaSlicer gets `com.orcaslicer.OrcaSlicer` from the desktop file ID it ships (WARN `broad-grant`). In the weekly run of 2026-12-20 ProtonUp-Qt gets its Flathub ID but fails at launch with status 127: the package's `bin/protonup-qt` script cannot find its `bin/.protonup-qt-wrapped` (`No such file or directory`). This was a fault in flatnix's FHS mode, not in the app: the nixpkgs package is an `appimageTools` FHS package whose launcher is wrapped again with `wrapProgram`, so `bin/protonup-qt` execs `bin/.protonup-qt-wrapped`, a link to the package's bubblewrap script, which FHS mode keeps out of the sandbox. Fixed since this run: the profile's `fhs.launcherInits` maps each bubblewrap script to its launcher's init, and the launcher links one to the other in the sandbox (`vm-fhs-env` covers shell and binary wrappers). A [targeted run](https://github.com/WitteShadovv/flatnix/actions/runs/50948070308) since opens its window (WARN `dbus-denials`). |
 | Thunderbird ESR | FAIL mapping | flatnix's alias table | `thunderbird-esr` has the pname of `thunderbird`, so it gets `org.mozilla.thunderbird`. Both have the same Flathub permissions; only the app ID differs. Fixed since this run: the alias lookup tries `<pname>@<release line>` first (`thunderbird@esr` for version `153.9.0esr`), so it gets `org.mozilla.thunderbird_esr`. |
 | Protontricks | FAIL window | environment | its only window is a yad message box, "Steam installation directory could not be found"; the control run without flatnix shows the same. The test VM has no Steam installation. |
-| Proton VPN | FAIL window | environment | no window within 60 s on both attempts, with and without flatnix: the test VM's keyring has no login collection, so it asks to create one (the keyring's password prompt opens), and it finds no NetworkManager. |
-| Snapshot (Camera) | FAIL blank | environment | the window shows only a spinner on a dark background while it looks for a camera (99.8 % one colour); the control run without flatnix is just as blank. The test VM has no camera. |
+| Proton VPN | FAIL window | environment | no window within 60 s on both attempts, with and without flatnix: the test VM's keyring has no login collection, so it asks to create one (the keyring's password prompt opens), and it finds no NetworkManager. The test VM has both now, with the login keyring unlocked as after a desktop login ([#216](https://github.com/WitteShadovv/flatnix/pull/216)), and a targeted run gives it PASS; the same run drops the keyring prompt from Brave, Edge, Chromium and ungoogled-chromium, whose `foreign-window` warning it was. |
+| Snapshot (Camera) | FAIL blank | environment | the window shows only a spinner on a dark background while it looks for a camera (99.8 % one colour); the control run without flatnix is just as blank. The test VM has no camera. Since [#216](https://github.com/WitteShadovv/flatnix/pull/216) it has one, a test pattern that PipeWire offers as a video source; Snapshot stays blank with and without flatnix and never asks the Camera portal in the test's time, for a reason not yet found. |
 | Warehouse | FAIL launch | the nixpkgs package | `ModuleNotFoundError: No module named 'gi'` with and without flatnix. |
 | chiaki-ng | FAIL build | the nixpkgs package | not in the binary cache, and its own build fails in nixpkgs at this revision (a C compile error in a bundled library). |
 
 RetroArch is WARN `flaky`: its first attempt exited with status 139 (a
 segmentation fault) before a window while the control run without flatnix
 passed, and the retry in a fresh boot passed. In the run before it failed
-both attempts the same way. It needs a reproduction before it can be
-called a flatnix bug or an app bug.
+both attempts the same way.
+
+Reproduced since, and it is RetroArch's crash, not flatnix's. It crashes
+now and then before its window, with and without flatnix, and has done so
+since at least this run:
+
+- Every crash of RetroArch in the test VMs' kernel logs of the runs
+  named here is at the same instruction, offset `0x3a0f8f` of the RetroArch 1.22.2 binary of the
+  nixpkgs lock. That is in `CheckBox::CheckBox(rarch_setting*, QWidget*)`
+  of RetroArch's Qt settings window, which reads a setting's
+  `bool` value through a pointer that is null or not valid yet. The fault
+  addresses differ (`0`, `0x400000002`, `0xfffffffffffff000`), which
+  looks like uninitialized state or a race in RetroArch. The first
+  attempt of this run crashed at the same instruction.
+- The same crash happens in the control run, without flatnix: both
+  control runs of the
+  [v0.3.1 release run](https://github.com/WitteShadovv/flatnix/actions/runs/51371749993)
+  crashed there (so the matrix recorded cause `environment`).
+- Releases 0.3.0 and 0.3.1 both crash there. The v0.3.1 fix
+  ([#233](https://github.com/WitteShadovv/flatnix/pull/233), profile
+  names of launcher entries) does not touch RetroArch: its wrapper derivation is the same at both tags apart
+  from the store paths of `flatnix-mkprofile` and `flatnix-run`, and the
+  matrix starts it with the same `org.libretro.RetroArch.profile.json`.
+- In RetroArch-only runs (`apps=org.libretro.RetroArch`) on 2026-12-23,
+  0.3.0 and `development` failed about as often. In five runs on the
+  tag `v0.3.0`, 2 of 7 attempts crashed. In five runs on `development`
+  (0.3.1 and the 0.3.1 changelog), 1 of 6 attempts crashed and 1 showed
+  no window within 60 s. Earlier the same day, before these runs, all 6
+  attempts of three runs of 0.3.1 failed (5 crashed, 1 showed no window)
+  and one run of 0.3.0 crashed on its first attempt, which first made the
+  release look like the cause. The failures come in clusters, and a
+  single run says little. Why the attempts without a window showed none
+  is not known: their logs show no crash.
+  (The VM collects no backtraces; the function was found from the
+  kernel's `segfault at` line and the binary's symbol table.)
+
+A FAIL of RetroArch in a run counts as a flatnix failure only if its
+log shows a crash somewhere else, or repeated runs fail with flatnix
+where the control run passes.
 
 Minder runs as `com.github.phase1geo.minder`, the ID its package ships;
 Flathub renamed the app to `io.github.phase1geo.minder`. flatnix keeps the

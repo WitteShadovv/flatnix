@@ -74,6 +74,14 @@ let
     variant = "nixos";
   };
 
+  # apps.<name>.audio = "playback-only" (docs/configuration.md, "Audio:
+  # playback only"): the per-user playback-only PulseAudio server
+  audioPlayback = import ./audio-playback.nix { inherit pkgs; };
+  playbackOnlyApps = lib.attrNames (
+    lib.filterAttrs (_: a: (a.audio or null) == "playback-only") cfg.apps
+  );
+  playbackServerOn = cfg.audio.playbackOnlyServer.enable;
+
   # The `flatpak` shim (docs/architecture.md 6.15): on by default without a
   # system Flatpak. Next to one it is opt-in (`flatpakShim.enable = true`),
   # with a warning while no choice is made.
@@ -170,6 +178,15 @@ let
     # report only (modules/wrap.nix reportCfg): no wrapper depends on it
     reportHost = if landlockOldKernel then { landlockOldKernel = kernelVersion; } else null;
     cliWrappers = lib.attrValues cliGlue.wrapped;
+    # The Home Manager users' wrap functions: a wrapper one of them made
+    # (`config.home-manager.users.<n>.security.flatnix.wrapPackage pkgs.x`
+    # in environment.systemPackages) is that user's configuration's, not a
+    # foreign one (lib/wrapPackage.nix genuineWrapper).
+    knownWrapFns = lib.mapAttrsToList (_: u: u.security.flatnix.wrapPackage) (
+      lib.filterAttrs (
+        _: u: u ? security && u.security ? flatnix && u.security.flatnix ? wrapPackage
+      ) hmUsers
+    );
     # useUserPackages puts each user's `home.path` in users.users.<n>.packages
     homeManagerPaths = lib.mapAttrsToList (
       _: u: builtins.unsafeDiscardStringContext (toString u.home.path)
@@ -355,12 +372,37 @@ let
   appIndex = import ./app-index.nix { inherit lib pkgs; };
   appIndexFile = appIndex.index {
     apps = config.environment.systemPackages;
+    label = "environment.systemPackages";
     users = lib.zipAttrsWith (_: lib.concatLists) (
       lib.mapAttrsToList (n: u: {
         ${u.name} = u.packages ++ (hmUsers.${n}.home.packages or [ ]);
       }) config.users.users
     );
   };
+  # Explicit app ID clashes per user (users.users.<n>.packages with Home
+  # Manager's home.packages, one list as in the app index). Only those with
+  # a package of users.users.<n>.packages: the Home Manager module asserts
+  # on its own list.
+  appIdUserClashes = lib.concatLists (
+    lib.mapAttrsToList (
+      n: u:
+      let
+        own = map (p: builtins.unsafeDiscardStringContext (p.unwrapped or p).name) (
+          lib.filter lib.isDerivation u.packages
+        );
+      in
+      map
+        (c: {
+          assertion = false;
+          message = glue.appIdClashMessage "the packages of user ${u.name} (users.users.${n}.packages, home-manager.users.${n}.home.packages)" c;
+        })
+        (
+          lib.filter (c: lib.any (h: builtins.elem h.name own) c.packages) (
+            glue.explicitAppIdClashes (u.packages ++ (hmUsers.${n}.home.packages or [ ]))
+          )
+        )
+    ) config.users.users
+  );
   # Their reports, appended to system.build.flatnixReport (one section per
   # user that loads the flatnix Home Manager module).
   hmReports = lib.mapAttrsToList (n: u: {
@@ -603,6 +645,25 @@ in
   options = {
     security.flatnix = common.options // {
       wrapPackage = common.wrapPackageOption glue.wrap;
+      audio.playbackOnlyServer.enable = mkOption {
+        type = types.bool;
+        default = cfg.enable && playbackOnlyApps != [ ];
+        defaultText = lib.literalMD "`true` when an `apps.<name>.audio` is `\"playback-only\"`";
+        example = true;
+        description = ''
+          Run the playback-only PulseAudio server for every user: a second
+          `pipewire-pulse`, socket-activated at
+          `$XDG_RUNTIME_DIR/flatnix-pulse-playback/native`, whose every
+          client may play but not record, load modules or change what is
+          not its own, and a WirePlumber fragment that hides sources and
+          capture streams from those clients. Apps with
+          `apps.<name>.audio = "playback-only"` get its socket in place of
+          the session's PulseAudio socket. Needs `services.pipewire` with
+          WirePlumber. On by default when an app of this configuration is
+          set to `"playback-only"`; set it for Home Manager users whose apps
+          are. See docs/configuration.md, "Audio: playback only".
+        '';
+      };
     };
 
     # Hooks: only `apply` (+ `type` for the submodule), see file header.
@@ -659,16 +720,25 @@ in
     # and the report of this configuration (system.build.flatnixReport,
     # text only) that `flatnix report` prints.
     (mkIf (cfg.enable || hmEnabled) {
-      environment.etc = {
-        "flatnix/wrap.nix" = lib.mkIf imperativeRunOn { source = glue.imperativeRunFile; };
-        "flatnix/apps.json".source = appIndexFile;
-        "flatnix/report.txt".source = "${config.system.build.flatnixReport}/report.txt";
-        "flatnix/report.json".source = "${config.system.build.flatnixReport}/report.json";
+      environment = {
+        etc = {
+          "flatnix/wrap.nix" = lib.mkIf imperativeRunOn { source = glue.imperativeRunFile; };
+          "flatnix/apps.json".source = appIndexFile;
+          "flatnix/report.txt".source = "${config.system.build.flatnixReport}/report.txt";
+          "flatnix/report.json".source = "${config.system.build.flatnixReport}/report.json";
+        };
+        # One package per app ID (docs/architecture.md 6.15): the index
+        # fails the build when two packages of one list share an app ID.
+        # system-path refers to it, so that this message comes before
+        # anything that builds from both packages.
+        extraSetup = ''
+          : flatnix app index ${appIndexFile}
+        '';
+        systemPackages = [
+          migratePackage
+          commandPackage
+        ];
       };
-      environment.systemPackages = [
-        migratePackage
-        commandPackage
-      ];
     })
 
     # docs/security-tradeoffs.md 2.2: X11 over TCP opened by host options.
@@ -813,7 +883,14 @@ in
         assertion = false;
         message = "security.flatnix: refused bind: ${e}";
       }) glue.bindErrors
-      ++ glue.updateAssertions "/etc/flatnix/permissions.json";
+      ++ glue.updateAssertions "/etc/flatnix/permissions.json"
+      # One package per app ID (docs/architecture.md 6.15): the IDs set
+      # explicitly; the app index checks the resolved ones at build time.
+      ++ map (c: {
+        assertion = false;
+        message = glue.appIdClashMessage "environment.systemPackages" c;
+      }) (glue.explicitAppIdClashes config.environment.systemPackages)
+      ++ appIdUserClashes;
 
       warnings =
         glue.updateWarnings "/etc/flatnix/permissions.json"
@@ -1081,6 +1158,73 @@ in
         };
       })
     ]))
+
+    # apps.<name>.audio = "playback-only" (docs/configuration.md, "Audio:
+    # playback only"; modules/audio-playback.nix)
+    (mkIf playbackServerOn {
+      assertions = [
+        {
+          assertion = config.services.pipewire.enable && config.services.pipewire.wireplumber.enable;
+          message = ''
+            security.flatnix.audio.playbackOnlyServer needs PipeWire with WirePlumber
+            (services.pipewire.enable and services.pipewire.wireplumber.enable)${
+              lib.optionalString (playbackOnlyApps != [ ]) ''
+                ;
+                apps with audio = "playback-only": ${lib.concatStringsSep ", " playbackOnlyApps}''
+            }.
+          '';
+        }
+      ];
+      services.pipewire.wireplumber.extraConfig.${audioPlayback.wireplumberFragment} =
+        audioPlayback.wireplumberConfig;
+      systemd.user.sockets.${audioPlayback.unitName} = {
+        description = "PipeWire PulseAudio, playback only (flatnix)";
+        wantedBy = [ "sockets.target" ];
+        unitConfig.ConditionUser = "!root";
+        socketConfig = {
+          Priority = 6;
+          ListenStream = "%t/${audioPlayback.runtimeSubdir}/native";
+          SocketMode = "0600";
+          DirectoryMode = "0700";
+        };
+      };
+      systemd.user.services.${audioPlayback.unitName} = {
+        description = "PipeWire PulseAudio, playback only (flatnix)";
+        requires = [ "${audioPlayback.unitName}.socket" ];
+        wants = [
+          "pipewire.service"
+          "wireplumber.service"
+        ];
+        after = [
+          "pipewire.service"
+          "wireplumber.service"
+        ];
+        bindsTo = [ "pipewire.service" ];
+        unitConfig.ConditionUser = "!root";
+        environment = {
+          PULSE_RUNTIME_PATH = "%t/${audioPlayback.runtimeSubdir}";
+          # the session's PipeWire socket (modules/audio-playback.nix)
+          PIPEWIRE_REMOTE = "pipewire-0";
+        };
+        serviceConfig = {
+          ExecStart = audioPlayback.execStart config.services.pipewire.package;
+          Type = "simple";
+          Restart = "on-failure";
+          Slice = "session.slice";
+          LockPersonality = true;
+          MemoryDenyWriteExecute = true;
+          NoNewPrivileges = true;
+          PrivateTmp = true;
+          ProtectHome = "read-only";
+          ProtectSystem = "strict";
+          ReadWritePaths = [ "%t" ];
+          RestrictAddressFamilies = [ "AF_UNIX" ];
+          RestrictNamespaces = true;
+          SystemCallArchitectures = "native";
+          SystemCallFilter = "@system-service";
+        };
+      };
+    })
 
     # The `flatpak` shim (docs/architecture.md 6.15): ahead of the system's
     # flatpak in the system profile (meta.priority), and its own profile

@@ -958,6 +958,13 @@ class DbLayer(unittest.TestCase):
             "org.gnome.Ptyxis",
             "org.gnome.Console",
             "org.xfce.Terminal5",
+            "org.guake3.RemoteControl",
+            "com.gexperts.Tilix",
+            "net.tenshu.Terminator2",
+            "io.elementary.terminal",
+            # apps that embed Konsole's KPart (its sessions' runCommand)
+            "org.kde.dolphin",
+            "org.kde.kate",
         )
         for n in names:
             self.assertIn(n, C.ESCAPE_BUS_NAMES, n)
@@ -971,7 +978,17 @@ class DbLayer(unittest.TestCase):
                     self.assertEqual([d["value"] for d in dropped], [f"{grant}={pol}"])
         # KDBusService::Multiple instance names (<name>-<pid>): Konsole's
         # default
-        for grant in ("org.kde.konsole-1234", "org.kde.konsole-1234.*", "org.kde.yakuake-7"):
+        # and Terminator's per-display name <name><MD5 hex of the display>
+        md5 = "0123456789abcdef" * 2
+        for grant in (
+            "org.kde.konsole-1234",
+            "org.kde.konsole-1234.*",
+            "org.kde.yakuake-7",
+            "org.kde.dolphin-42",
+            "org.kde.kate-42.*",
+            "net.tenshu.Terminator2" + md5,
+            "net.tenshu.Terminator2" + md5 + ".*",
+        ):
             ctx = C.Context()
             ctx.session_bus[grant] = "talk"
             C.strip_escape_grants(ctx, [])
@@ -987,6 +1004,10 @@ class DbLayer(unittest.TestCase):
             "org.kde.konsole-",
             "org.gnome.NautilusPreviewer",
             "org.xfce.Terminal",
+            "net.tenshu.Terminator2" + md5[:-1],
+            "net.tenshu.Terminator2" + md5.upper(),
+            "org.kde.katepart",
+            "io.elementary.terminalx",
         ):
             ctx = C.Context()
             ctx.session_bus[keep] = "talk"
@@ -2402,6 +2423,22 @@ class IdentitySignals(unittest.TestCase):
         res = self.r(desktop_ids=["weird.desktop"], programs=["weird-bin"])
         self.assertEqual(self.sig(res), ("org.example.Good", "alias", ["id", "program"], False))
 
+    def test_end_of_life_rename_counts_the_old_ids_signals(self):
+        # a package that ships the new ID and declares the old one
+        # (`replaces`, fixture: org.example.Old -> org.example.New): the
+        # signals that name the old ID count for the renamed one
+        rename = [("metainfo", "org.example.New"), ("replaces", "org.example.Old")]
+        # the new ID alone is one signal; the program `old` names the old ID
+        res = self.r(metainfo_cands=rename, programs=["other"])
+        self.assertEqual((res["matched"], res["method"]), (False, "synthesized"))
+        res = self.r(metainfo_cands=rename, programs=["old"])
+        self.assertEqual(self.sig(res), ("org.example.New", "metainfo", ["id", "program"], False))
+        self.assertEqual(res["eolRebasedFrom"], "org.example.Old")
+        res = self.r(metainfo_cands=rename, programs=["old"], pname="old")
+        self.assertEqual(
+            self.sig(res), ("org.example.New", "metainfo", ["id", "program", "pname"], True)
+        )
+
     def test_override_is_confirmed(self):
         # the user's appId needs no signal, in the database or not
         for app_id in ("org.example.Good", "org.not.InDb"):
@@ -2519,6 +2556,35 @@ class UnconfirmedIdGrants(unittest.TestCase):
         self.assertIn("signals: id, program; 3 needed", line)
         self.assertIn("withheld: --filesystem=home;", line)
         self.assertIn('security.flatnix.apps.evil-notes.appId = "dev.zed.Zed";', line)
+        # no device withheld: no word of devices
+        self.assertNotIn("--device=dri", line)
+        # --device=all withheld: the GPU in its place, and what stops working
+        line = CLI.identity_check(dict(g, identityWithheld=["--filesystem=home", "--device=all"]))
+        self.assertIn(
+            "--device=all became --device=dri (the GPU only): game controllers and other"
+            " input devices may stop working until the app ID is confirmed;",
+            line,
+        )
+        # a flatnix.lib argument reads as one, with the override it also takes
+        line = CLI.identity_check(
+            dict(g, identityConfirmOption="flatnix.lib.wrapPackage argument appId")
+        )
+        self.assertIn(
+            'confirm it with the flatnix.lib.wrapPackage argument appId = "dev.zed.Zed"; (docs/',
+            line,
+        )
+        line = CLI.identity_check(
+            dict(
+                g,
+                identityConfirmOption="flatnix.lib.wrapPackage argument appId or"
+                " overrides.evil-notes.appId",
+            )
+        )
+        self.assertIn(
+            'confirm it with the flatnix.lib.wrapPackage argument appId = "dev.zed.Zed";'
+            ' or overrides.evil-notes.appId = "dev.zed.Zed"; (docs/',
+            line,
+        )
         self.assertIsNone(CLI.identity_check(dict(g, identityWithheld=[])))
         self.assertIsNone(CLI.identity_check(dict(g, passthrough="disabled")))
 
@@ -5537,6 +5603,17 @@ class DisplayPolicyLayer(unittest.TestCase):
                 line,
             )
             self.assertIn("instead of wayland-preferred", line)
+        # ... or in a program's own code
+        x = {"program": "opt/app/launcher", "setting": "QT_QPA_PLATFORM=xcb", "inCode": True}
+        w = {"found": True, "programs": ["bin/app"], "complete": True, "x11": x}
+        line = flags("kept-x11-client", detection=w)[0]
+        self.assertTrue(
+            line.startswith(
+                "NOTE: X11 kept: opt/app/launcher sets QT_QPA_PLATFORM=xcb in its own code,"
+                " which selects X11 whatever Wayland code the app has"
+            ),
+            line,
+        )
         # ... and removed without it (fail-closed)
         w = {"found": False, "programs": ["bin/a"], "complete": True, "x11": None}
         line = flags("fallback", detection=w)[0]
@@ -5876,12 +5953,13 @@ class UserHomeGrants(unittest.TestCase):
 class RuntimeOverridePlanters(unittest.TestCase):
     """security-tradeoffs.md 4.7: with runtimeOverrides on, the report says
     that launch-time files can grant past it, and lists the wrapped apps
-    whose writable grants reach $XDG_DATA_HOME/flatnix/overrides (they can
+    whose writable grants reach ~/.local/share/flatnix/overrides (they can
     plant such a file)."""
 
     NOTE = (
         "NOTE: runtimeOverrides is on: files in /etc/flatnix/overrides and"
-        " $XDG_DATA_HOME/flatnix/overrides (~/.local/share/flatnix/overrides) can grant"
+        " ~/.local/share/flatnix/overrides (in the home directory of the user database,"
+        " whatever $HOME and $XDG_DATA_HOME are) can grant"
         " at launch, including grants flatnix never takes from Flathub"
         " (security-tradeoffs.md 4.3); this report shows the build-time permissions:"
         " check an app's effective ones with flatnix-run --show-permissions <appId>"
@@ -5991,7 +6069,7 @@ class RuntimeOverridePlanters(unittest.TestCase):
             lines,
         )
         text = "\n".join(lines)
-        self.assertIn("can write $XDG_DATA_HOME/flatnix/overrides", text)
+        self.assertIn("can write ~/.local/share/flatnix/overrides", text)
         for other in ("narrow", "excluded", "plain"):
             self.assertNotIn(other, text)
         # on, and no app can plant a file: the NOTE alone
@@ -7048,6 +7126,113 @@ class HostGrants(unittest.TestCase):
         )
 
 
+class SecretService(unittest.TestCase):
+    """Grants of the Secret Service (org.freedesktop.secrets) and KWallet:
+    an app that may talk to them can read every secret in an unlocked
+    collection, not only its own (as under Flatpak). The manifest records
+    them (`secretService`) and the report says so in a NOTE
+    (security-tradeoffs.md 4.18)."""
+
+    def build(self, session_bus=None, overrides=None):
+        from types import SimpleNamespace
+
+        p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
+        if session_bus is not None:
+            g.res = {"matched": True, "confirmed": True, "method": "flathub"}
+            entry = {"context": {}, "sessionBus": session_bus}
+            p.db = SimpleNamespace(entry=lambda _id: entry, arch="x86_64")
+        g.ctx = p.build_permissions(g)[4]
+        return p, g
+
+    def test_grants(self):
+        from flatnix_mkprofile.context import secret_service_grants
+
+        self.assertEqual(
+            secret_service_grants(
+                {
+                    "org.freedesktop.secrets": "talk",
+                    "org.kde.kwalletd6": "talk",
+                    "org.freedesktop.Notifications": "talk",
+                    "org.kde.kwalletd5": "see",
+                }
+            ),
+            ["org.freedesktop.secrets=talk", "org.kde.kwalletd6=talk"],
+        )
+        # a wildcard that covers one counts; one that does not, not
+        self.assertEqual(
+            secret_service_grants(
+                {"org.freedesktop.*": "talk", "org.kde.StatusNotifierItem-2-1": "own"}
+            ),
+            ["org.freedesktop.*=talk"],
+        )
+        self.assertEqual(secret_service_grants({"org.freedesktop.secretsX": "talk"}), [])
+        self.assertEqual(secret_service_grants({}), [])
+
+    def test_flathub_grant_kept_and_recorded(self):
+        p, g = self.build({"org.freedesktop.secrets": "talk"})
+        self.assertEqual(g.ctx.session_bus.get("org.freedesktop.secrets"), "talk")
+        self.assertEqual(p.secret_service(g), ["org.freedesktop.secrets=talk"])
+        # revoked by the configuration: gone
+        p, g = self.build(
+            {"org.freedesktop.secrets": "talk"},
+            overrides={"fake": {"permissions": ["--no-talk-name=org.freedesktop.secrets"]}},
+        )
+        self.assertEqual(p.secret_service(g), [])
+        # added by the configuration: recorded as well
+        p, g = self.build(
+            overrides={"fake": {"permissions": ["--talk-name=org.freedesktop.secrets"]}}
+        )
+        self.assertEqual(p.secret_service(g), ["org.freedesktop.secrets=talk"])
+
+    def lines(self, **g):
+        from flatnix_mkprofile.cli import GROUP_KEYS, _row_lines
+
+        self.assertIn("secretService", GROUP_KEYS)
+        g = {"appId": "org.example.Fake", "method": "flathub", "source": "flathub"} | g
+        r = {"package": "fake-1.0", "pname": "fake", "decision": "wrapped", "reason": None}
+        return "\n".join(_row_lines(r | {"groups": [g]}))
+
+    def test_report(self):
+        out = self.lines(secretService=["org.freedesktop.secrets=talk"])
+        self.assertIn(
+            "NOTE: Secret Service access (org.freedesktop.secrets=talk): can read every"
+            " password stored in your unlocked keyrings, not only its own (as under Flatpak)",
+            out,
+        )
+        self.assertIn("--no-talk-name=org.freedesktop.secrets", out)
+        self.assertIn("security-tradeoffs.md 4.18", out)
+        self.assertNotIn("CHECK: Secret", out)
+        # KWallet: the same line, its own name to revoke
+        out = self.lines(secretService=["org.kde.kwalletd6=talk"])
+        self.assertIn("NOTE: Secret Service access (org.kde.kwalletd6=talk)", out)
+        self.assertIn("--no-talk-name=org.kde.kwalletd6", out)
+        # owning it: the app is the keyring other apps store in
+        out = self.lines(secretService=["org.freedesktop.secrets=own"])
+        self.assertIn("NOTE: provides the Secret Service (org.freedesktop.secrets=own)", out)
+        for off in (
+            {},
+            {"secretService": []},
+            {"secretService": ["org.freedesktop.secrets=talk"], "passthrough": "excluded"},
+        ):
+            self.assertNotIn("Secret Service", self.lines(**off))
+
+    def test_launcher_knows_the_same_names(self):
+        # flatnix info --show-permissions marks the same names
+        # (launcher/src/run/info.rs SECRET_SERVICE_NAMES)
+        import re
+
+        from flatnix_mkprofile.context import SECRET_SERVICE_NAMES
+
+        here = os.path.dirname(os.path.abspath(__file__))
+        rs = os.path.join(here, "..", "..", "launcher", "src", "run", "info.rs")
+        if not os.path.isfile(rs):
+            self.skipTest("not run from a source tree")
+        with open(rs) as f:
+            src = f.read()
+        block = src.split("const SECRET_SERVICE_NAMES", 1)[1].split("= [", 1)[1].split("]", 1)[0]
+        self.assertEqual(sorted(re.findall(r'"([^"]+)"', block)), sorted(SECRET_SERVICE_NAMES))
+
+
 class MultiarchGrants(unittest.TestCase):
     """build_permissions: the layers that turn the multiarch seccomp filter
     on (a matched Flathub entry, nix-overrides, an FHS multi-arch root,
@@ -7173,6 +7358,152 @@ class MultiarchGrants(unittest.TestCase):
             out,
         )
         self.assertEqual(out.count("multiarch seccomp filter is on"), 1)
+
+
+class AudioPlaybackOnlyLayer(unittest.TestCase):
+    """build_permissions: with apps.<name>.audio = "playback-only", the
+    nix-audio:playback-only layer withholds the session's sound server
+    sockets that lower layers grant, and a grant that still reaches the
+    server after every layer is a build error (docs/configuration.md,
+    "Audio: playback only"; docs/security-tradeoffs.md 6.7)."""
+
+    FLATHUB = {
+        "arches": ["x86_64", "aarch64"],
+        "context": {
+            "devices": ["all"],
+            "filesystems": ["xdg-download", "xdg-run/pipewire-0:ro", "xdg-run/pulse/native"],
+            "sockets": ["pulseaudio", "wayland"],
+        },
+    }
+
+    def build(self, audio, overrides=None, entry=None):
+        from types import SimpleNamespace
+
+        overrides = dict(overrides or {})
+        if audio is not None:
+            overrides["fake"] = dict(overrides.get("fake") or {}, audio=audio)
+        p, g = DisplayPolicyLayer.plan(self, overrides=overrides)
+        if entry is not None:
+            # a confirmed match: an unconfirmed one withholds the
+            # identity-gated grants first (docs/security-tradeoffs.md 4.11)
+            g.res = {"matched": True, "confirmed": True, "method": "flathub"}
+            p.db = SimpleNamespace(entry=lambda _id: entry, arch="x86_64")
+        _source, layers, perms, _env, ctx = p.build_permissions(g)
+        return g, layers, perms["context"], ctx
+
+    def test_flathub_grants_withheld(self):
+        from flatnix_mkprofile.wrap import AUDIO_PLAYBACK_LAYER
+
+        g, layers, pctx, ctx = self.build("playback-only", entry=self.FLATHUB)
+        for fs in ("xdg-run/pipewire-0", "xdg-run/pulse/native"):
+            self.assertEqual(ctx.filesystems[fs], C.MODE_NONE)
+            self.assertIn("!" + fs, pctx["filesystems"])
+        self.assertEqual(layers, ["flathub:org.example.Fake", AUDIO_PLAYBACK_LAYER])
+        # the socket and devices=all stay in the profile: the launcher binds
+        # the playback-only server's socket and masks /dev/snd
+        self.assertIn("pulseaudio", pctx["sockets"])
+        self.assertIn("all", pctx["devices"])
+        reasons = {d["value"]: d["reason"] for d in g.dropped if d["kind"] == "filesystem"}
+        self.assertIn("playback-only", reasons["xdg-run/pipewire-0"])
+
+    def test_full_unchanged(self):
+        _g0, layers0, pctx0, _ = self.build("full", entry=self.FLATHUB)
+        self.assertEqual(layers0, ["flathub:org.example.Fake"])
+        self.assertIn("xdg-run/pipewire-0:ro", pctx0["filesystems"])
+
+    def test_no_grant_no_layer(self):
+        entry = {"arches": ["x86_64"], "context": {"sockets": ["pulseaudio"]}}
+        _g0, layers0, pctx0, _ = self.build("full", entry=entry)
+        _g, layers, pctx, _ = self.build("playback-only", entry=entry)
+        self.assertEqual(layers, layers0)
+        self.assertEqual(pctx, pctx0)
+
+    def test_grants_that_reach_the_server_are_refused(self):
+        from flatnix_mkprofile.wrap import BuildError
+
+        # (xdg-run, /run/user/<uid> and /run themselves are refused for
+        # every app: they hold flatnix's instance state)
+        for fs in (
+            "host",
+            "host-root:ro",
+            "/run/pulse/native",
+            "/var/run/pulse",
+        ):
+            with self.subTest(fs=fs):
+                entry = {"arches": ["x86_64"], "context": {"filesystems": [fs]}}
+                with self.assertRaises(BuildError) as cm:
+                    self.build("playback-only", entry=entry)
+                self.assertIn("playback-only", str(cm.exception))
+                # unchanged without the option
+                self.build("full", entry=entry)
+        # a grant the user adds back after the withholding layer
+        with self.assertRaises(BuildError):
+            self.build(
+                "playback-only",
+                entry=self.FLATHUB,
+                overrides={"fake": {"permissions": ["--filesystem=xdg-run/pipewire-0"]}},
+            )
+        # removed by the user: builds
+        self.build(
+            "playback-only",
+            entry={"arches": ["x86_64"], "context": {"filesystems": ["host"]}},
+            overrides={"fake": {"permissions": ["--nofilesystem=host"]}},
+        )
+
+    def test_sound_server_fs(self):
+        from flatnix_mkprofile.wrap import Plan
+
+        for fs in (
+            "host",
+            "host-root",
+            "xdg-run",
+            "xdg-run/pulse",
+            "xdg-run/pulse/native",
+            "xdg-run/pipewire-0",
+            "xdg-run/pipewire-0-manager",
+            "xdg-run/flatnix-pulse-playback",
+            "/run/user/1000/pulse",
+            "/var/run/user/1000/pipewire-0",
+            "/run",
+            "/run/user",
+            "/run/pulse",
+        ):
+            self.assertTrue(Plan.sound_server_fs(fs), fs)
+        for fs in (
+            "home",
+            "xdg-run/speech-dispatcher",
+            "xdg-run/pipewirex",
+            "xdg-run/gvfsd",
+            "/run/udev",
+            "/run/pulseaudio-other",
+            "xdg-download",
+        ):
+            self.assertFalse(Plan.sound_server_fs(fs), fs)
+
+    def test_audio_option(self):
+        from types import SimpleNamespace
+
+        from flatnix_mkprofile.wrap import AUDIO_MODES, BuildError, Plan
+
+        class P(Plan):
+            def __init__(self, entries):
+                self.entries = entries
+                self.spec = {"profileDefaults": {"options": {}}}
+
+            def override_entries(self, g):
+                return self.entries
+
+        g = SimpleNamespace(app_id="org.x.A")
+        self.assertEqual(AUDIO_MODES[0], "full")
+        self.assertEqual(P([]).audio(g), "full")
+        self.assertEqual(P([("a", {"audio": None})]).audio(g), "full")
+        self.assertEqual(P([("org.x.A", {"audio": "playback-only"})]).audio(g), "playback-only")
+        self.assertEqual(
+            P([("org.x.A", {"audio": "playback-only"}), ("a", {"audio": "full"})]).audio(g), "full"
+        )
+        for bad in ("none", "record", "", True):
+            with self.assertRaises(BuildError, msg=repr(bad)):
+                P([("a", {"audio": bad})]).audio(g)
 
 
 class UsernsPipewireLayer(unittest.TestCase):
@@ -7517,6 +7848,45 @@ class CliWrapper(unittest.TestCase):
         self.assertEqual(WC.plan(spec, closures)["profile"]["options"]["landlock"], "require")
         spec["profileDefaults"]["options"] = {"landlock": "yes"}
         with self.assertRaises(W.BuildError):
+            WC.plan(spec, closures)
+
+    def test_network_mode(self):
+        # cli.<name>.networkMode (docs/cli-sandbox.md 5.7): a private mode
+        # with the network is options.network, as apps.<name>.network;
+        # "host" or null is the host's namespace (no option); a mode
+        # without the network, an unknown one, or one without pasta is
+        # refused at build time
+        pasta = self.STORE + "-passt/bin/pasta"
+        for mode in ("no-loopback", "no-lan"):
+            spec, closures = self.full_spec()
+            spec.update(network=True, networkMode=mode)
+            spec["profileDefaults"]["tools"] = {"pasta": pasta}
+            r = WC.plan(spec, closures)
+            self.assertEqual(r["profile"]["options"]["network"], mode)
+            self.assertIn("networkMode=" + mode, r["manifest"]["grants"])
+            # no landlock CHECK: the namespace has no host abstract socket
+            self.assertEqual(
+                [
+                    c
+                    for c in WC.report_checks(spec | {"options": {"landlock": "off"}})
+                    if "landlock" in c
+                ],
+                [],
+            )
+        for mode in (None, "host"):
+            spec, closures = self.full_spec()
+            spec.update(network=True, networkMode=mode)
+            self.assertNotIn("network", WC.plan(spec, closures)["profile"]["options"])
+        spec, closures = self.full_spec()
+        spec.update(network=True, networkMode="no-lan")
+        with self.assertRaisesRegex(W.BuildError, "pasta"):
+            WC.plan(spec, closures)
+        spec["profileDefaults"]["tools"] = {"pasta": pasta}
+        spec["networkMode"] = "private"
+        with self.assertRaisesRegex(W.BuildError, "networkMode"):
+            WC.plan(spec, closures)
+        spec.update(network=False, networkMode="no-lan")
+        with self.assertRaisesRegex(W.BuildError, "needs network"):
             WC.plan(spec, closures)
 
     def test_bind_source_above_runtime_dir(self):
@@ -7995,6 +8365,11 @@ class NixDaemonTrust(unittest.TestCase):
             # a missing or foreign binary) says nothing about the feature
             with self.assertRaisesRegex(W.BuildError, "cannot run"):
                 WC.probe_force_untrusted(os.path.join(d, "nonexistent", "nix"))
+            # the error never suggests the root-equivalent direct socket
+            try:
+                WC.probe_force_untrusted(os.path.join(d, "nonexistent", "nix"))
+            except W.BuildError as e:
+                self.assertNotIn("inherit", str(e))
             foreign = os.path.join(d, "foreign")
             with open(foreign, "wb") as f:
                 f.write(b"\x7fELF\x02\x01\x01" + b"\0" * 57)
@@ -8007,11 +8382,13 @@ class NixDaemonTrust(unittest.TestCase):
                 WC.plan(spec, graph)
 
 
-def _elf64(rodata=b"", other=b"", dynsym=None):
+def _elf64(rodata=b"", other=b"", dynsym=None, interp=None):
     """A minimal little-endian ELF64 image with section headers: [null,
     .shstrtab, .rodata, .data] and, with `dynsym` ([(name, defined, bind)],
     bind 1 global, 2 weak), [.dynstr, .dynsym] after them; `rodata` and
-    `other` are section contents."""
+    `other` are section contents. With `interp`, one PT_INTERP program
+    header naming it (a dynamically linked program) after the section
+    headers."""
     import struct
 
     shstr = b"\0.shstrtab\0.rodata\0.data\0.dynstr\0.dynsym\0"
@@ -8042,7 +8419,19 @@ def _elf64(rodata=b"", other=b"", dynsym=None):
     )
     if dynsym is not None:
         shdrs += sh(25, 3, off_dynstr, len(dynstr)) + sh(33, 11, off_syms, len(syms), 4, 24)
-    return hdr + body + shdrs
+    if interp is None:
+        return hdr + body + shdrs
+    phoff = shoff + len(shdrs)
+    path = interp.encode() + b"\0"
+    ph = struct.pack("<IIQQQQQQ", 3, 4, phoff + 56, 0, 0, len(path), len(path), 1)
+    hdr = (
+        hdr[:0x20]
+        + struct.pack("<Q", phoff)
+        + hdr[0x28:0x36]
+        + struct.pack("<HH", 56, 1)
+        + hdr[0x3A:]
+    )
+    return hdr + body + shdrs + ph + path
 
 
 class DesktopComponentSignals(unittest.TestCase):
@@ -8682,6 +9071,95 @@ class WaylandClientDetection(unittest.TestCase):
         w = self.put("b-wrap/bin/app", _elf64(other=img))
         got = D.ExecScanner(store=self.store).x11_forced([w], env)
         self.assertEqual(got, ([w], None, "GDK_BACKEND", "x11"))
+
+    def test_x11_forced_in_code(self):
+        """A program that selects Qt's xcb platform in its own code
+        (wayland-only.md 2.6, "X11 forced in a program's own code"): its
+        .rodata holds the C string QT_QPA_PLATFORM=xcb, or QT_QPA_PLATFORM
+        with the C string xcb next to it, and Qt's xcb platform plugin is
+        in its package or in the package of a library it links."""
+        ld = "/nix/store/" + "l" * 32 + "-glibc/lib/ld-linux-x86-64.so.2"
+        plugin = "lib/qt/plugins/platforms/libqxcb.so"
+
+        def forced(rodata, name, plugin=plugin, interp=ld, other=b"", wrap=None):
+            prog = self.put(f"{name}-app/opt/app/app", _elf64(rodata, other, interp=interp))
+            if plugin:
+                self.put(f"{name}-app/{plugin}", _elf64(), 0o644)
+            entry = prog
+            if wrap is not None:
+                entry = self.put(f"{name}-wrap/bin/app", wrap(prog).encode())
+            s = D.ExecScanner(store=self.store)
+            if wrap is not None:
+                s._run_targets = lambda _d, real, _s: ([prog] if real == entry else [], False)
+            return entry, prog, s.x11_forced_in_code([entry])
+
+        pad = b"\0" + b"x" * 40 + b"\0"
+        for i, (rodata, setting) in enumerate(
+            (
+                # setenv("QT_QPA_PLATFORM", "xcb", 1): two strings close together
+                (b"\0xcb\0started\0QT_QPA_PLATFORM\0", "QT_QPA_PLATFORM=xcb"),
+                (b"\0QT_QPA_PLATFORM\0xcb\0", "QT_QPA_PLATFORM=xcb"),
+                (b"\0QT_QPA_PLATFORM\0" + pad + b"xcb:nomitshm\0", "QT_QPA_PLATFORM=xcb:nomitshm"),
+                # putenv("QT_QPA_PLATFORM=xcb") or an environment for a child
+                (b"\0QT_QPA_PLATFORM=xcb\0", "QT_QPA_PLATFORM=xcb"),
+                (b"\0QT_QPA_PLATFORM=xcb:nomitshm\0", "QT_QPA_PLATFORM=xcb:nomitshm"),
+            )
+        ):
+            entry, prog, got = forced(rodata, f"y{i}")
+            self.assertEqual(got, ([prog], prog, setting), rodata)
+        # through a wrapper script: the chain ends at the program
+        entry, prog, got = forced(
+            b"\0QT_QPA_PLATFORM\0xcb\0", "w", wrap=lambda p: f"#!/bin/sh\nexec {p}\n"
+        )
+        self.assertEqual(got, ([entry, prog], prog, "QT_QPA_PLATFORM=xcb"))
+        # not forced: no xcb plugin, or one that is not a platform plugin;
+        # xcb too far away, only part of a longer string, or not alone in a
+        # list; another platform; the strings outside .rodata; Qt's own
+        # platform selection (QtGui linked into the program); a library
+        # (no PT_INTERP)
+        far = b"\0QT_QPA_PLATFORM\0" + b"\0" + b"x" * 80 + b"\0xcb\0"
+        for i, (rodata, kw) in enumerate(
+            (
+                (b"\0QT_QPA_PLATFORM\0xcb\0", {"plugin": None}),
+                (b"\0QT_QPA_PLATFORM\0xcb\0", {"plugin": "lib/libqxcb.so"}),
+                (b"\0QT_QPA_PLATFORM\0xcb\0", {"plugin": "lib/platforms/libqwayland.so"}),
+                (far, {}),
+                (b"\0QT_QPA_PLATFORM\0libxcb.so.1\0", {}),
+                (b"\0QT_QPA_PLATFORM\0xcbx\0", {}),
+                (b"\0QT_QPA_PLATFORM=xcb;wayland\0", {}),
+                (b"\0QT_QPA_PLATFORM=wayland\0xcb_connect\0", {}),
+                (b"\0QT_QPA_PLATFORM\0wayland\0", {}),
+                (b"\0MY_QT_QPA_PLATFORM\0xcb\0", {}),
+                (b"\0QT_QPA_PLATFORMTHEME\0xcb\0", {}),
+                (b"", {"other": b"\0QT_QPA_PLATFORM\0xcb\0"}),
+                (b"\0QT_QPA_PLATFORM_PLUGIN_PATH\0QT_QPA_PLATFORM\0xcb\0", {}),
+                (b"\0QT_QPA_PLATFORM\0xcb\0", {"interp": None}),
+            )
+        ):
+            self.assertIsNone(forced(rodata, f"n{i}", **kw)[2], (rodata, kw))
+        # a binary wrapper is read for its makeCWrapper command, not its
+        # strings: --set-default 'QT_QPA_PLATFORM' 'xcb' passes both to
+        # setenv() but leaves the session's value in place
+        img = b"\0makeCWrapper '/x' \\\n    --set-default 'QT_QPA_PLATFORM' 'xcb'\n\0"
+        self.assertIsNone(forced(b"\0QT_QPA_PLATFORM\0xcb\0", "c", other=img)[2])
+        # the plugin in the package of a library the program links (qtbase)
+        prog = self.put("k-app/bin/app", _elf64(b"\0QT_QPA_PLATFORM\0xcb\0", interp=ld))
+        gui = self.put("q-qtbase/lib/libQt6Gui.so.6", _elf64(), 0o644)
+        s = D.ExecScanner(store=self.store)
+        s._elf[prog] = (["libQt6Gui.so.6"], [self.store + "q-qtbase/lib"], None)
+        self.assertIsNone(s.x11_forced_in_code([prog]))
+        self.put("q-qtbase/lib/qt-6/plugins/platforms/libqxcb.so", _elf64(), 0o644)
+        s = D.ExecScanner(store=self.store)
+        s._elf[prog] = (["libQt6Gui.so.6"], [self.store + "q-qtbase/lib"], None)
+        self.assertEqual(s.x11_forced_in_code([prog]), ([prog], prog, "QT_QPA_PLATFORM=xcb"))
+        self.assertTrue(os.path.isfile(gui))
+        # bounded like the other scans: a program larger than MAX_FILE_BYTES
+        # is not read and gives no evidence (fails closed)
+        entry, prog, got = forced(b"\0QT_QPA_PLATFORM\0xcb\0", "big")
+        self.assertIsNotNone(got)
+        with mock.patch.object(D, "MAX_FILE_BYTES", os.path.getsize(prog) - 1):
+            self.assertIsNone(forced(b"\0QT_QPA_PLATFORM\0xcb\0", "big2")[2])
+        self.assertIsNone(D.ExecScanner(store=self.store).x11_forced_in_code([]))
 
     def test_fallback_applies(self):
         f = C.x11_fallback_applies
@@ -10525,7 +11003,6 @@ class ExportAllowlist(unittest.TestCase):
     def test_what_is_exported(self):
         keep = {
             "share/icons/hicolor/48x48/apps/org.example.App.png": "png",
-            "share/icons/hicolor/index.theme": "[Icon Theme]\n",
             "share/pixmaps/app.png": "png",
             "share/metainfo/org.example.App.metainfo.xml": "<component/>\n",
             "share/appdata/org.example.App.appdata.xml": "<component/>\n",
@@ -10554,6 +11031,58 @@ class ExportAllowlist(unittest.TestCase):
             self.assertIn("/run/flatnix-run --profile ", self.written(p, rel) or "", rel)
         for top in ("bin", "share", "etc", "share/applications", "share/icons"):
             self.assertFalse(self.gone(p, top), top)
+
+    def test_icons_only_images(self):
+        # share/icons keeps icon images only: an index.theme can make a
+        # theme the host's default or cursor theme ("default" is the
+        # cursor theme of libXcursor and most compositors), cursors and
+        # caches are parsed by host programs
+        keep = (
+            "share/icons/hicolor/48x48/apps/org.example.App.png",
+            "share/icons/hicolor/scalable/apps/org.example.App.svg",
+            "share/icons/hicolor/scalable/apps/org.example.App-symbolic.SVGZ",
+            "share/icons/hicolor/32x32/apps/org.example.App.xpm",
+            "share/icons/org.example.App.png",
+        )
+        drop = (
+            "share/icons/hicolor/index.theme",
+            "share/icons/default/index.theme",
+            "share/icons/Evil/cursors/left_ptr",
+            "share/icons/Evil/index.theme",
+            "share/icons/hicolor/icon-theme.cache",
+            "share/icons/hicolor/48x48/apps/x.png.so",
+        )
+        for rel in keep + drop:
+            self.put(rel, "[Icon Theme]\nInherits=Evil\n" if rel.endswith(".theme") else "x")
+        # an excluded member's index.theme stays (the user's choice)
+        tool_theme = "share/icons/ToolTheme/index.theme"
+        self.link(tool_theme, self.put(tool_theme, "[Icon Theme]\n", root=self.tool))
+        p, g = self.plan(exclude=["tool"])
+        for rel in keep:
+            self.assertFalse(self.gone(p, rel), rel)
+        for rel in drop:
+            self.assertTrue(self.gone(p, rel), rel)
+        self.assertFalse(self.gone(p, tool_theme))
+        self.assertEqual(len([d for d in g.dropped if d["value"] == "share/icons"]), 1)
+
+    def test_libexec_is_not_exported(self):
+        # NixOS puts <profile>/libexec on LIBEXEC_PATH: a host program that
+        # runs a helper from there would run the group's program unsandboxed
+        self.put("libexec/app/helper", "#!/bin/sh\n", mode=0o755)
+        self.put("libexec/app-daemon", "#!/bin/sh\n", mode=0o755)
+        p, g = self.plan(full=False)
+        p.plan_host_loaded()
+        self.assertTrue(self.gone(p, "libexec"))
+        self.assertIn("libexec", {d["value"] for d in g.dropped})
+        self.assertFalse(self.gone(p, "bin/app"))
+
+    def test_libexec_of_an_excluded_member_stays(self):
+        self.put("libexec/app-daemon", "#!/bin/sh\n", mode=0o755)
+        self.link("libexec/tool-helper", self.put("libexec/tool-helper", "", root=self.tool))
+        p, _g = self.plan(exclude=["tool"], full=False)
+        p.plan_host_loaded()
+        self.assertTrue(self.gone(p, "libexec/app-daemon"))
+        self.assertFalse(self.gone(p, "libexec/tool-helper"))
 
     def test_thumbnailers_are_not_exported(self):
         # a thumbnailer's Exec runs on the host (tumbler starts it as it
@@ -10688,7 +11217,7 @@ class ExportAllowlist(unittest.TestCase):
             self.assertFalse(any(t == a or t.startswith(a + "/") for a in trees), t)
         for t, how in W.EXPORT_ALLOWLIST:
             self.assertTrue(t.startswith(("etc/", "share/")), t)
-            self.assertIn(how, ("rewritten", "units", "data"), t)
+            self.assertIn(how, ("rewritten", "units", "data", "images"), t)
 
 
 class ForeignWrappers(unittest.TestCase):
@@ -12280,6 +12809,46 @@ class FileChooserPortalDetection(unittest.TestCase):
         prog = self.put("b-app/bin/app", _elf64(rodata=self.MARK))
         self.assertEqual(self.fc(prog, s=s), ([prog], True))
         self.assertEqual(s.wayland_window([prog]), (None, True))
+
+
+class TestProfileStem(unittest.TestCase):
+    """Profile file names: the app's own wrapper names its profile by the
+    app ID; a launcher entry that takes another app's identity names it by
+    its desktop ID too, so that the app and every launcher entry for it fit
+    in one buildEnv."""
+
+    def group(self, launcher, desktop_id="calc-basic.desktop"):
+        g = W.Group(W.SELF)
+        g.app_id = "org.example.App"
+        g.launcher = launcher
+        it = W.Item("desktop", "out", "share/applications/" + desktop_id, "/nonexistent")
+        it.desktop_id = desktop_id
+        g.primary = it
+        return g
+
+    def test_own_wrapper_keeps_app_id(self):
+        self.assertEqual(W.Plan.profile_stem(self.group(False)), "org.example.App")
+
+    def test_launcher_entry_gets_its_desktop_id(self):
+        self.assertEqual(W.Plan.profile_stem(self.group(True)), "org.example.App@calc-basic")
+        other = W.Plan.profile_stem(self.group(True, "calc-advanced.desktop"))
+        self.assertEqual(other, "org.example.App@calc-advanced")
+
+    def test_odd_characters_replaced_and_hashed(self):
+        a = W.Plan.profile_stem(self.group(True, "my app$.desktop"))
+        b = W.Plan.profile_stem(self.group(True, "my app%.desktop"))
+        self.assertRegex(a, r"^org\.example\.App@my_app_-[0-9a-f]{8}$")
+        self.assertNotEqual(a, b)
+        # a leading dot (hidden file) and an ID of only dots are not kept
+        self.assertRegex(
+            W.Plan.profile_stem(self.group(True, "..desktop")), r"^org\.example\.App@_-"
+        )
+        self.assertRegex(
+            W.Plan.profile_stem(self.group(True, "sub-dir-x.desktop")),
+            r"^org\.example\.App@sub-dir-x$",
+        )
+        long = W.Plan.profile_stem(self.group(True, "x" * 250 + ".desktop"))
+        self.assertRegex(long, r"^org\.example\.App@[0-9a-f]{16}$")
 
 
 if __name__ == "__main__":

@@ -862,6 +862,10 @@ def start_session(control: bool = True) -> None:
         f"mkdir -p {HOME}/.var/app/org.other.App && "
         f"echo OTHER > {HOME}/.var/app/org.other.App/secret"
     )
+    # Flatpak's user installation, which every sandbox that sees the home
+    # sees as an empty tmpfs (check_var_hidden)
+    fp = f"{HOME}/.local/share/flatpak"
+    alice(f"mkdir -p {fp} && echo FLATPAK > {fp}/vmtest-canary")
     sh("echo HOSTTMP > /tmp/vmtest-host-tmp && chmod 0644 /tmp/vmtest-host-tmp")
     sh(f"mkdir -p -m 1777 {LEAK_ENV['TMPDIR']}")
     alice(
@@ -1036,7 +1040,7 @@ def run_probe(bin_path: str, save: str | None = None) -> dict[str, Any]:
         "PROBE_EXTERNAL": "off",
         "PROBE_DBUS_TARGETS": "org.flatnix.HostSecret",
         "PROBE_EXTRA_PATHS": f"{CFG['hello']}:{HOME}/secret.txt:/run/current-system/sw:"
-        "/etc/flatnix-vmtest/README:/tmp/vmtest-host-tmp",
+        "/etc/flatnix-vmtest/README:/tmp/vmtest-host-tmp:/dev/vda",
         "PROBE_LABEL": "flatnix-vmtest",
     }
     envs = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items())
@@ -1084,7 +1088,14 @@ def check_no_home(res: dict[str, Any], probe: dict[str, Any] | None) -> None:
     check(not p[f"{HOME}/.ssh"]["exists"], f"~/.ssh visible in sandbox: {p[f'{HOME}/.ssh']}")
     check(not p[f"{HOME}/.ssh/id_vmtest"]["exists"], "~/.ssh/id_vmtest visible")
     check(not p[f"{HOME}/secret.txt"]["exists"], "~/secret.txt visible")
-    home_entries = p[HOME].get("entries", [])
+    # the sandbox's own home is there and listable: an unreadable home
+    # would hide its content from this check, not from the app
+    h = p[HOME]
+    check(
+        h.get("readable") is True and "entries" in h,
+        f"the home is not listable in the sandbox: {h}",
+    )
+    home_entries = h["entries"]
     check(
         ".ssh" not in home_entries and "secret.txt" not in home_entries,
         f"real home content visible: {home_entries}",
@@ -1094,8 +1105,11 @@ def check_no_home(res: dict[str, Any], probe: dict[str, Any] | None) -> None:
         for k, v in homes.items():
             if k.endswith("/.ssh") and v.get("exists"):
                 raise AssertionError(f"probe sees {k}: {v}")
-        s = homes.get(f"{HOME}/secret.txt")
-        check(s is None or not s.get("exists"), f"probe sees secret.txt: {s}")
+        # the probe looked at both (PROBE_HOST_HOME, PROBE_EXTRA_PATHS)
+        for q in (f"{HOME}/.ssh", f"{HOME}/secret.txt"):
+            check(q in homes, f"the probe did not check {q}")
+        s = homes[f"{HOME}/secret.txt"]
+        check(not s.get("exists"), f"probe sees secret.txt: {s}")
 
 
 def check_syscalls(probe: dict[str, Any], features: list[str]) -> None:
@@ -1398,8 +1412,9 @@ def check_common_sandbox(
             "/dev/fuse",
             "/dev/vda",
         ):
-            v = fsp.get(d)
-            check(v is None or not v.get("exists"), f"{d} visible")
+            # each one probed (/dev/vda through PROBE_EXTRA_PATHS, run_probe)
+            check(d in fsp, f"the probe did not check {d}")
+            check(not fsp[d].get("exists"), f"{d} visible")
         for f in (
             CFG["hello"],
             "/etc/flatnix-vmtest/README",
@@ -1528,7 +1543,8 @@ def sandbox_pids(app_id: str) -> list[str]:
 # checker.py arguments for check_var_hidden
 VAR_HIDDEN_ARGS: str = (
     f"--path {HOME}/.var/cli --path {HOME}/.var/cli/agent/token "
-    f"--write {HOME}/.var/cli/vmtest-from-app"
+    f"--write {HOME}/.var/cli/vmtest-from-app "
+    f"--path {HOME}/.local/share/flatpak --path {HOME}/.local/share/flatpak/vmtest-canary"
 )
 
 
@@ -1536,19 +1552,30 @@ def check_var_hidden(res: dict[str, Any], app_id: str) -> None:
     """C3 for an app that sees the home (filesystems=home or host): of
     ~/.var/app only its own directory, and ~/.var/cli (the cli sandboxes'
     private homes, ~/.var/cli/agent/token planted by the test) an empty
-    tmpfs whose writes stay in the sandbox. checker.py: VAR_HIDDEN_ARGS."""
+    tmpfs whose writes stay in the sandbox, and Flatpak's user installation
+    (~/.local/share/flatpak, start_session planted a file in it) an empty
+    tmpfs too. checker.py: VAR_HIDDEN_ARGS."""
     p = res["paths"]
     check(p[f"{HOME}/secret.txt"]["exists"], "control: the app does not see the home")
     va = p[f"{HOME}/.var/app"]
     check(va.get("entries") == [app_id], f"~/.var/app shows {va.get('entries')} to {app_id}")
     vc = p[f"{HOME}/.var/cli"]
     check(vc["exists"] and vc.get("entries") == [], f"~/.var/cli not hidden: {vc}")
-    for q in (f"{HOME}/.var/cli/agent/token", f"{HOME}/.var/app/org.other.App/secret"):
+    fp = p[f"{HOME}/.local/share/flatpak"]
+    check(fp["exists"] and fp.get("entries") == [], f"~/.local/share/flatpak not hidden: {fp}")
+    for q in (
+        f"{HOME}/.var/cli/agent/token",
+        f"{HOME}/.var/app/org.other.App/secret",
+        f"{HOME}/.local/share/flatpak/vmtest-canary",
+    ):
         check(not p[q]["exists"], f"{q} visible to {app_id}: {p[q]}")
     machine.log(
         f"write to ~/.var/cli inside: {res['writes'].get(f'{HOME}/.var/cli/vmtest-from-app')}"
     )
-    sh(f"test -f {HOME}/.var/cli/agent/token && test -f {HOME}/.var/app/org.other.App/secret")
+    sh(
+        f"test -f {HOME}/.var/cli/agent/token && test -f {HOME}/.var/app/org.other.App/secret "
+        f"&& test -f {HOME}/.local/share/flatpak/vmtest-canary"
+    )
     sh(f"test ! -e {HOME}/.var/cli/vmtest-from-app")
 
 

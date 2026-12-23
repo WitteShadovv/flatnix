@@ -1,5 +1,5 @@
 {
-  "description": "Session bus names whose services run code, inject input or write anywhere in the home directory on the host for their caller. An entry also covers its KDBusService instance names <name>-<pid> (KDBusService::Multiple). lib/mkprofile drops grants of them from the Flathub layer (context.py ESCAPE_BUS_NAMES, security-tradeoffs.md 4.3) and refuses an app ID that only the package chose when its subtree <id>.* covers one of them or the ID lies below one (appid.py, 4.4); the launcher refuses such a profile when it is loaded (launcher/src/profile.rs). A desktop shell's names that launcher/src/run/proxy.rs SHARED_CONNECTIONS lists as shell names must be here (a launcher unit test checks). tests/proxy_parity.py keeps its own copy (ESCAPE_REFERENCE): for a name added here and not there, a Flathub grant of it that lib/mkprofile drops fails the proxy-parity check.",
+  "description": "Session bus names whose services run code, inject input or write anywhere in the home directory on the host for their caller. An entry also covers its instance names: KDBusService's <name>-<pid> (KDBusService::Multiple) and Terminator's per-display <name><32 hex digits>. lib/mkprofile drops grants of them from the Flathub layer (context.py ESCAPE_BUS_NAMES, security-tradeoffs.md 4.3) and refuses an app ID that only the package chose when its subtree <id>.* covers one of them or the ID lies below one (appid.py, 4.4); the launcher refuses such a profile when it is loaded (launcher/src/profile.rs). A desktop shell's names that launcher/src/run/proxy.rs SHARED_CONNECTIONS lists as shell names must be here (a launcher unit test checks). tests/proxy_parity.py keeps its own copy (ESCAPE_REFERENCE): for a name added here and not there, a Flathub grant of it that lib/mkprofile drops fails the proxy-parity check.",
   "names": [
     {
       "name": "org.freedesktop.Flatpak",
@@ -100,6 +100,22 @@
     {
       "name": "com.gexperts.Tilix",
       "why": "Tilix: HANDLES_COMMAND_LINE GApplication, the remote command line takes -e COMMAND (source/gx/tilix/application.d)"
+    },
+    {
+      "name": "net.tenshu.Terminator2",
+      "why": "Terminator: new_window_cmdline and new_tab_cmdline on /net/tenshu/Terminator2 take the options of a command line, -x/-e COMMAND included (terminatorlib/ipc.py). It owns net.tenshu.Terminator2<MD5 of the display name>, which this entry covers, or this name without a display"
+    },
+    {
+      "name": "io.elementary.terminal",
+      "why": "elementary Terminal: HANDLES_COMMAND_LINE GApplication, the remote command line takes -e and -x COMMAND (src/Application.vala command_line)"
+    },
+    {
+      "name": "org.kde.dolphin",
+      "why": "Dolphin: its terminal panel embeds Konsole's KPart, whose sessions register /Sessions/<n> with org.kde.konsole.Session.runCommand and sendText on Dolphin's connection (konsole src/session/Session.cpp). Dolphin registers org.kde.dolphin-<pid> (KDBusService::Multiple) and serves org.freedesktop.FileManager1 on the same connection (launcher/src/run/proxy.rs SHARED_CONNECTIONS)"
+    },
+    {
+      "name": "org.kde.kate",
+      "why": "Kate: its terminal panel (addons/konsole) embeds Konsole's KPart, whose sessions register /Sessions/<n> with runCommand and sendText on Kate's connection; Kate registers org.kde.kate-<pid> (KDBusService::Multiple)"
     }
   ]
 }

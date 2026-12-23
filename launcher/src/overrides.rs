@@ -16,8 +16,10 @@
 //! each a keyfile with the same `[Context]` / `[Session Bus Policy]` /
 //! `[System Bus Policy]` / `[Environment]` / `[USB Devices]` groups as the app's
 //! `metadata` (flatpak_context_load_metadata). flatnix reads the same layout
-//! from /etc/flatnix/overrides (admin) and $XDG_DATA_HOME/flatnix/overrides
-//! (user) and merges it over the profile's already-merged permissions.
+//! from /etc/flatnix/overrides (admin) and ~/.local/share/flatnix/overrides
+//! (user; the home directory of the user database, whatever `$HOME` and
+//! `$XDG_DATA_HOME` say, so that every launch masks the same directory) and
+//! merges it over the profile's already-merged permissions.
 
 use crate::context::Context;
 use crate::keyfile::{is_glib_key_name, is_glib_space, KeyFile};
@@ -27,12 +29,12 @@ use crate::util;
 /// keeps a hostile same-uid writer from making launches slow).
 const MAX_OVERRIDE_SIZE: u64 = 64 * 1024;
 
-/// The override directories in application order (lowest priority first).
-pub fn default_dirs(data_home: &str) -> Vec<String> {
-    vec![
-        "/etc/flatnix/overrides".to_string(),
-        format!("{}/flatnix/overrides", data_home),
-    ]
+/// The override directories in application order (lowest priority first):
+/// the admin's, then the user's (`None`: none).
+pub fn default_dirs(user: Option<&str>) -> Vec<String> {
+    std::iter::once("/etc/flatnix/overrides".to_string())
+        .chain(user.map(str::to_string))
+        .collect()
 }
 
 /// Read one override file. `Ok(None)` when it does not exist.

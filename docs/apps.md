@@ -871,7 +871,11 @@ sets a toolkit's backend variable to X11 only (`SDL_VIDEODRIVER=x11`,
 `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`,
 `ELECTRON_OZONE_PLATFORM_HINT=x11`), such as nixpkgs' ppsspp. The report
 then says `NOTE: X11 kept: <wrapper> sets <NAME>=<value>, which selects
-X11 whatever Wayland code the app has`.
+X11 whatever Wayland code the app has`. A Qt program that sets
+`QT_QPA_PLATFORM=xcb` in its own code, with Qt's xcb platform plugin in
+its package or in qtbase, keeps X11 the same way; the line then says
+`sets QT_QPA_PLATFORM=xcb in its own code`. Zoom's launcher is such a
+program.
 
 Every other app that needs X11 has no window on a Wayland session until you
 set:
@@ -889,40 +893,24 @@ This applies to:
   `LD_LIBRARY_PATH`, which brings GTK's Wayland code along;
 - apps whose search a bound cut short;
 - apps whose toolkit has a Wayland backend that they do not use. They pick
-  X11 in code, with a default only (`--set-default GDK_BACKEND x11`, which
+  X11 in code (other than Qt's `QT_QPA_PLATFORM`), with a default only
+  (`--set-default GDK_BACKEND x11`, which
   a value in your session overrides), or through `bwrap --setenv` inside a
   buildFHSEnv, or they link a library whose package ships a Wayland window
   backend they do not use.
 
-Zoom (`zoom-us`, `us.zoom.Zoom`) is an example of the last kind. It ships
-Qt's Wayland platform plugin, but its launcher picks Qt's `xcb` platform
-in its own code, so on a Wayland session it runs only through Xwayland.
-Nothing the build can read shows that choice. Under the default policy
-Zoom gets no X11, its main process crashes, and the launcher exits with
-status 0 before any window appears. To run it, give it back the X11 it
-declares:
-
-```nix
-security.flatnix.apps.zoom.x11 = "flatpak";
-```
-
-The key is the package name, `zoom` (`lib.getName` of `zoom-us`); a
-package-name key rebuilds only that wrapper, while an app-ID key such as
-`"us.zoom.Zoom"` works too but rebuilds every wrapper
-([Per-app overrides](configuration.md#per-app-overrides)). Zoom then keeps
-X11 exactly as Flathub grants it, with the X11 risks of
-[Security trade-offs 2.1](security-tradeoffs/02-display.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence).
-
-`fhs.x11 = "declared"` also gives Zoom its X11, because the nixpkgs
-package is a `buildFHSEnv` package, but it is the broader option: it gives
-the declared X11 back to every FHS-mode app, not only Zoom
-([Security trade-offs 2.4](security-tradeoffs/02-display.md#24-x11-for-fhs-apps-fhsx11)).
-
-The regular app matrix runs Zoom only with the defaults, where it exits
-before a window. A separate, targeted matrix run with
-`fhs.x11 = "declared"` opened its window through Xwayland (WARN). That
-option writes the same `x11 = "flatpak"` into the profile as the per-app
-setting, but the per-app setting itself has not been run with Zoom.
+Zoom (`zoom-us`, `us.zoom.Zoom`) ships Qt's Wayland platform plugin, but
+its launcher sets Qt's `xcb` platform in its own code, so on a Wayland
+session it runs only through Xwayland. The build reads that from the
+launcher ([`wayland-only.md` 2.6](wayland-only.md#26-x11-client-detection),
+"X11 forced in a program's own code"), and Zoom keeps the X11 it declares
+with the defaults. The report says `NOTE: X11 kept:
+zoom-<version>/opt/zoom/ZoomLauncher sets QT_QPA_PLATFORM=xcb in its own
+code`. An app matrix run with the defaults opened its window through
+Xwayland. Before this rule, Zoom got no X11, its main process crashed, and
+the launcher exited with status 0 before any window appeared.
+`security.flatnix.apps.zoom.x11 = "flatpak"` gives it the same X11
+explicitly.
 
 The detection reads only what is in the Nix store when the wrapper is
 built. A toolkit or native library that an app downloads at run time (for

@@ -108,7 +108,7 @@ app, set the line the report gives
 | `documentPortal` | `true` | The document portal mount and file forwarding. |
 | `a11yBus` | `true` | Proxy the accessibility bus. |
 | `hostClosureFallback` | `"nix-store"` | What the launcher does with a host store path that is missing from `host.json`: `nix-store` runs `nix-store -qR` once and caches the result, `none` binds the path alone. |
-| `runtimeOverrides` | `false` | Experimental: read `flatpak override`-style files from `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch. |
+| `runtimeOverrides` | `false` | Experimental: read `flatpak override`-style files from `/etc/flatnix/overrides` and `~/.local/share/flatnix/overrides` at launch. |
 | `notifyBlocked` | `false` | A desktop notification when the session bus proxy refuses an app a D-Bus name, with the Nix line that would grant it. Per app: `apps.<name>.notifyBlocked`. See [Notifications for refused D-Bus names](#notifications-for-refused-d-bus-names). |
 | `dconf.enable` | `false` | The host's dconf defaults and locks for each app's own settings path (and the `paths` of its `[X-DConf]` entry) at `/etc/glib-2.0/settings`, and on an app's first start a copy of the user's values under its `migrate-path`, as Flatpak does. See [trade-off 4.17](security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path). |
 
@@ -187,6 +187,7 @@ See [Theming](desktop-integration.md#theming).
 | `warnHostX11Exposure` | `true` | Warn when sshd forwards X11 (`services.openssh.settings.X11Forwarding`) or `services.xserver.displayManager.xserverArgs` leave TCP on (`-listen tcp`): sandboxed apps with the network can reach X11 over TCP ([Security trade-offs 2.2](security-tradeoffs/02-display.md#22-x11-over-tcp)). |
 | `homeManager.enable` | `true` | Add the Home Manager module to `home-manager.sharedModules`. |
 | `extraHostClosureRoots` | `[ ]` | Extra roots for `/etc/flatnix/host.json`. |
+| `audio.playbackOnlyServer.enable` | `true` when an `apps.<name>.audio` is `"playback-only"` | Run the playback-only PulseAudio server for every user ([Audio: playback only](#audio-playback-only)). Set it for apps that only Home Manager sets to `"playback-only"`. |
 
 ### Packages and read-only options
 
@@ -292,6 +293,7 @@ The per-app options:
 | `ephemeral` | `false` | Every instance starts with a fresh, empty `~/.var/app/<appId>` that is deleted at exit ([Ephemeral runs](#ephemeral-runs)). |
 | `limits` | `{ }` | Memory, CPU, I/O and task limits of the app's systemd scope ([Resource limits](#resource-limits)). |
 | `network` | `null` | `"no-loopback"` or `"no-lan"`: a private network namespace through pasta, without the host's loopback (and LAN) ([Network control](#network-control)). `null` or `"host"`: the host's namespace. |
+| `audio` | `null` | `"playback-only"`: the app plays sound through a separate, restricted PulseAudio server, but cannot record, see microphones or control other streams, and gets no `/dev/snd` (NixOS with PipeWire; [Audio: playback only](#audio-playback-only)). `null` or `"full"`: the profile's sound access, as in Flatpak. |
 
 In Home Manager inside NixOS, these entries are merged over the NixOS
 `security.flatnix.apps`; a Home Manager entry replaces a NixOS entry of the
@@ -394,6 +396,39 @@ is the app. `acknowledgedBroadGrants` does not confirm an ID. If you do
 not want the broad grants anyway, leave the ID unconfirmed and add the
 directories the app needs with `apps.<name>.permissions`. See
 [security-tradeoffs.md 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it).
+
+### One package per app ID
+
+As in a Flatpak installation, one app ID belongs to one installed package.
+The app ID names the app's data directory (`~/.var/app/<appId>`), its
+portal permissions, its desktop file and its sandbox profile. Two packages
+with one ID in `environment.systemPackages`, in one user's packages
+(`users.users.<name>.packages` and that user's Home Manager
+`home.packages`), or in a standalone Home Manager's `home.packages` make
+the evaluation fail (an ID set with `apps.<name>.appId`) or the build fail
+(an ID flatnix found itself), with a message that names both packages and
+the line to add. The system's list and a user's list may each hold the
+app, as Flatpak allows a system and a per-user installation. Launcher
+entries that start an installed app under its identity, packages left
+unsandboxed and CLI sandboxes do not count.
+
+Give a second build its own ID:
+
+```nix
+security.flatnix.apps.example-editor-nightly = {
+  appId = "org.example.Editor.nightly";
+  # not a Flathub ID: the strict profile, plus what the app needs
+  permissions = [ "--share=network" "--filesystem=xdg-documents" ];
+};
+```
+
+It then keeps its data in `~/.var/app/org.example.Editor.nightly`. When
+both packages have one package name (`lib.getName`), such as nixpkgs'
+`firefox` and `firefox-esr`, `apps.<name>` cannot tell them apart; install
+one under a name of its own, `(pkgs.firefox-esr // { pname = "firefox-esr"; })`,
+and use that name. See
+[Two packages with one app ID](troubleshooting.md#two-packages-with-one-app-id)
+and [security-tradeoffs.md 4.19](security-tradeoffs/04-identity-permissions-and-data.md#419-one-package-per-app-id).
 
 ### Narrowing broad grants
 
@@ -833,7 +868,7 @@ security.flatnix.apps = {
 |---|---|---|
 | `null`, `"host"` (default) | everything the host reaches, as under Flatpak | |
 | `"no-loopback"` | the internet, the LAN, DNS through the host's resolver | services on the host's loopback, the host's abstract Unix sockets, the host's own addresses |
-| `"no-lan"` | the internet, DNS through the host's resolver | the above, and `10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `169.254/16`, `fc00::/7`, `fe80::/10`, `fec0::/10`, multicast |
+| `"no-lan"` | the internet, DNS through the host's resolver | the above, and `10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `169.254/16`, `fc00::/7`, `fe80::/10`, `fec0::/10`, multicast, and every network the host's interfaces are on at launch (the global IPv6 `/64` of your home network, a public IPv4 subnet) |
 
 How it works:
 
@@ -858,8 +893,13 @@ How it works:
   dnsmasq). The host's `search`, `domain` and `options` lines are kept,
   so short names resolve as on the host.
 - `no-lan` refuses the ranges above with `EACCES` (`Permission denied`)
-  through routing rules in the namespace, except port 53 on the two
-  resolver addresses. The app has no capability there and cannot remove
+  through routing rules in the namespace. The host's own networks come
+  from the kernel's address list at launch: with IPv6, devices at home
+  usually have public addresses in the router's `/64`, which no fixed
+  range names. Prefixes shorter than `/8` (IPv4) or `/32` (IPv6) are left
+  out. A network the host joins after the launch (a VPN that connects
+  later) is not covered until the app restarts. Port 53 on the two
+  resolver addresses stays open. The app has no capability there and cannot remove
   them. The rules need policy routing in the kernel, which common
   distribution kernels have; with IPv6 but no IPv6 policy routing, the
   app gets IPv4 only.
@@ -875,7 +915,8 @@ The option applies only when the app has the network. An app without it
 already has a namespace of its own with only a loopback; if a runtime
 override later grants the network, the option applies then. Spawn
 sub-sandboxes of the app get no network, and a relaunch through Spawn
-gets its own private namespace. CLI sandboxes do not have this option.
+gets its own private namespace. CLI sandboxes have the same modes as
+`cli.<name>.networkMode` ([cli-sandbox.md §5.7](cli-sandbox.md#57-network)).
 
 What stops working:
 
@@ -900,6 +941,75 @@ The trade-offs are in
 To see what a launch would run: `flatnix-run --profile <profile>
 --print-bwrap-args=json -- true` lists pasta's arguments under `network`.
 
+### Audio: playback only
+
+An app whose profile has the PulseAudio socket (`sockets=pulseaudio`,
+which most media players, browsers and games get from their Flathub
+entry) can play sound, but also record from every microphone and from
+what other apps play, and control other apps' streams, as under Flatpak
+([security-tradeoffs.md 6.7](security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket)).
+`audio = "playback-only"` lets such an app play, and nothing more:
+
+```nix
+security.flatnix.apps = {
+  # plays music, never needs the microphone
+  somemusicplayer.audio = "playback-only";
+  somegame.audio = "playback-only";
+};
+```
+
+On NixOS this turns on `security.flatnix.audio.playbackOnlyServer`: a
+second `pipewire-pulse` for every user, started on first use, with its
+socket at `$XDG_RUNTIME_DIR/flatnix-pulse-playback/native`. The app gets
+that socket at the usual place (`/run/flatpak/pulse/native`) in place of
+the session's. The server plays into your session's PipeWire graph, so
+the sound comes out of the same devices and shows up in your volume
+control like any other stream. Every client of this server is
+restricted, whatever it says about itself:
+
+| The app can | The app cannot |
+|---|---|
+| play on any output device, through the PulseAudio protocol | record from any source: microphones, and the monitors of outputs (what other apps play) |
+| list the output devices (with their monitors) and other apps' playback streams with their properties | see microphones or capture streams; they are not listed |
+| | change the volume or mute of a device or the default output, or mute, move or end another app's stream |
+| | load modules, or claim to be a sound manager (`media.category=Manager`) |
+| | open the sound cards directly: it gets no `/dev/snd`, also not with `devices=all` |
+
+Grants of PipeWire's own socket (`xdg-run/pipewire-0`) that come from the
+app's Flathub entry are withheld, and listed with their reason by
+`flatnix permissions <appId>`. A grant that would reach the session's sound
+server another way, such as `--filesystem=host`, `xdg-run` itself or
+`xdg-run/pulse`, is a build error that names it: remove it, or keep the
+full socket for this app.
+
+What it needs and what changes:
+
+- PipeWire with WirePlumber (`services.pipewire.enable`,
+  `services.pipewire.wireplumber.enable`); a build error says so
+  otherwise. The original PulseAudio server is not supported.
+- The NixOS module runs the server. In Home Manager inside NixOS, set
+  `security.flatnix.audio.playbackOnlyServer.enable = true` in the NixOS
+  configuration when only Home Manager sets `audio`; without it Home
+  Manager warns, and the app starts without sound. Standalone Home Manager
+  cannot run the server.
+- Without the server's socket (the server is off, or failed) the app gets
+  no sound server at all, never the session's socket, and the launcher
+  warns.
+- Apps that record (calls, recorders, voice chat, browsers used for
+  meetings) lose the microphone: keep them on the full socket.
+- Apps that use ALSA directly, without the PulseAudio plugin, have no
+  sound, since `/dev/snd` is withheld.
+- All apps with `"playback-only"` share the one server: they see each
+  other's playback streams, as they see every other app's, but cannot
+  change them.
+
+Spawn sub-sandboxes of the app get the same treatment. CLI sandboxes do
+not have this option. `null` or `"full"` (the default) keep the profile's
+sound access as under Flatpak. The design, the threats it covers and what
+it leaves open are in
+[security-tradeoffs.md 6.7](security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket)
+and [roadmap-v2.md §6.18](roadmap-v2.md#618-audio-isolation).
+
 ## Packages installed through other options
 
 flatnix wraps the declarative package lists: `environment.systemPackages`,
@@ -922,6 +1032,35 @@ In NixOS, for a unit that starts an app:
 systemd.user.services.myapp.serviceConfig.ExecStart =
   "${config.security.flatnix.wrapPackage pkgs.myapp}/bin/myapp";
 ```
+
+A wrapper can be a module's `package`. Modules such as Home Manager's and
+NixOS's `programs.firefox`, `programs.thunderbird` and `programs.vesktop`
+call `package.override` or `package.overrideAttrs` to apply their
+settings. On a wrapper these override the original package and wrap the
+result again, with the same settings. The module's settings (Firefox
+policies, for example) reach the app, and the result is still sandboxed.
+The package's own functions that make a variant of it, such as
+`withAddons` (Home Manager's `programs.anki`) or `withPackages`, also
+return a wrapper. Some of these modules also put the package into the
+package lists, where it is already wrapped:
+
+```nix
+programs.firefox = {
+  enable = true;
+  package = config.security.flatnix.wrapPackage pkgs.firefox;
+  policies.DisableTelemetry = true;
+};
+```
+
+Inside NixOS, a wrapper of the NixOS module
+(`osConfig.security.flatnix.wrapPackage pkgs.foo`) in Home Manager's
+`home.packages` is installed as it is, with the system's settings. Home
+Manager does not warn about it or wrap it again. Use Home Manager's own
+`config.security.flatnix.wrapPackage` for the user's settings. The same
+holds the other way round: a wrapper of a user's Home Manager module
+(`config.home-manager.users.<name>.security.flatnix.wrapPackage pkgs.foo`)
+in `environment.systemPackages` is installed as it is, with that user's
+settings, for every user of the system.
 
 ### Raw store paths
 
@@ -1196,7 +1335,8 @@ imported, flatnix adds its Home Manager module to
 
 ### Standalone Home Manager
 
-Import the module in your Home Manager configuration:
+Import the module in your Home Manager configuration, or start from the
+template, `nix flake init -t github:WitteShadovv/flatnix#home-manager`:
 
 ```nix
 homeConfigurations.me = home-manager.lib.homeManagerConfiguration {
@@ -1363,6 +1503,13 @@ flatnix-migrate --yes example ~/.config/example ~/.local/share/example
 
 `flatnix-migrate` knows nothing about particular apps. Which paths an app
 uses is up to you: check its documentation, or what it wrote before.
+
+If the app's ID changed (a flatnix or database update, or a changed
+`apps.<name>.appId`), its data is in the old ID's directory.
+`flatnix-migrate --from-app-id <old ID> <app>` copies all of
+`~/.var/app/<old ID>` into the app's directory, with the same plan, the
+same question and the same rules as below. The old directory is left as it
+is ([updates.md 3.3](updates.md#33-when-an-apps-id-changes)).
 
 ### Choosing the app and the paths
 

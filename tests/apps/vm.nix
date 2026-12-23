@@ -57,6 +57,9 @@ let
   pyLib = pkgs.runCommand "flatnix-app-matrix-py" { } ''
     mkdir -p $out
     cp -r ${./appmatrix} $out/appmatrix
+    chmod u+w $out/appmatrix
+    # Flatpak's fixed proxy rules, which appmatrix.flatpakbus reads
+    cp ${../../lib/data/flatpak-proxy-rules.json} $out/appmatrix/flatpak-proxy-rules.json
   '';
 
   # ---- the self-test's fixture apps (./fixtures/amfixture.py)
@@ -105,10 +108,22 @@ let
         "gtk-critical"
       ];
     };
+    # a denial Flatpak's proxy makes too is listed, not a warning; one it
+    # would not make (the DynamicLauncher portal) is (docs/app-matrix.md 6)
     dbus.expect = {
       status = "warn";
       warnings = [ "dbus-denials" ];
+      denied = [
+        "org.flatnix.HostSecret"
+        "org.freedesktop.portal.Desktop"
+      ];
+      parity = [ "org.flatnix.HostSecret" ];
+      narrower = [ "org.freedesktop.portal.Desktop" ];
+    };
+    dbusparity.expect = {
+      status = "pass";
       denied = [ "org.flatnix.HostSecret" ];
+      parity = [ "org.flatnix.HostSecret" ];
     };
     crash = {
       retry = true;
@@ -181,8 +196,17 @@ let
   fixtures = lib.mapAttrs mkFixture fixtureModes;
   appIdOf = f: (f.flathub or wayland).appId;
 
+  # The keyring a desktop login unlocks. pam_gnome_keyring hands the
+  # login password to gnome-keyring, which unlocks the `login` keyring with
+  # it, or creates it; `default` makes it the Secret Service's default
+  # collection. Without one, the first secret an app stores opens the
+  # create-a-keyring prompt. The VM's user lingers and never logs in, so
+  # vmtest-keyring starts the daemon as PAM would, with a password of the
+  # test (gnome-keyring treats an empty one as none).
+  keyrings = "${common.home}/.local/share/keyrings";
+
   machine =
-    { lib, ... }:
+    { config, lib, ... }:
     {
       imports = [
         flatnixModule
@@ -215,6 +239,11 @@ let
         pipewire = {
           enable = true;
           pulse.enable = true;
+          # WirePlumber starts its camera monitors only on the active
+          # logind seat, and the VM's lingering user has no seat
+          wireplumber.extraConfig."90-vmtest-camera"."wireplumber.profiles".main = {
+            "monitor.camera.seat-monitoring" = "disabled";
+          };
         };
         # the Secret portal answers instead of timing out
         gnome.gnome-keyring.enable = true;
@@ -222,6 +251,54 @@ let
         # asks the session bus for org.a11y.Bus, which its proxy hides
         gnome.at-spi2-core.enable = true;
       };
+      # NetworkManager on the system bus, as on a desktop
+      networking.networkmanager.enable = true;
+      # a camera: a v4l2loopback device fed a test pattern, which PipeWire
+      # (WirePlumber's V4L2 monitor) offers as a video source and the Camera
+      # portal hands out; exclusive_caps makes it a capture-only device once
+      # the feeder writes to it, as browsers expect of a camera
+      boot = {
+        extraModulePackages = [ config.boot.kernelPackages.v4l2loopback ];
+        kernelModules = [ "v4l2loopback" ];
+        extraModprobeConfig = ''
+          options v4l2loopback video_nr=0 exclusive_caps=1 card_label=vmtest-camera
+        '';
+      };
+      systemd = {
+        services.vmtest-camera = {
+          description = "test pattern on /dev/video0 (app matrix)";
+          wantedBy = [ "multi-user.target" ];
+          # before the user's manager starts PipeWire
+          before = [ "systemd-user-sessions.service" ];
+          after = [ "systemd-modules-load.service" ];
+          serviceConfig = {
+            ExecStart =
+              "${pkgs.ffmpeg-headless}/bin/ffmpeg -nostdin -loglevel error -re -f lavfi "
+              + "-i testsrc2=size=640x480:rate=15 -pix_fmt yuyv422 -f v4l2 /dev/video0";
+            Restart = "always";
+            RestartSec = 1;
+          };
+        };
+        user.services.vmtest-keyring = {
+          description = "gnome-keyring, login keyring unlocked (app matrix)";
+          wantedBy = [ "vmtest-session.target" ];
+          before = [ "vmtest-session.target" ];
+          serviceConfig = {
+            # takes over from a daemon D-Bus activated before it
+            Type = "dbus";
+            BusName = "org.freedesktop.secrets";
+            ExecStart = "${pkgs.gnome-keyring}/bin/gnome-keyring-daemon --replace --foreground --unlock --components=secrets";
+            # the login password, read from stdin (VM only); systemd appends a
+            # newline, so the password is "vmtest\n", not "vmtest"
+            StandardInputText = "vmtest";
+          };
+        };
+        user.tmpfiles.users.${common.user}.rules = [
+          "d ${keyrings} 0700 - - -"
+          "f ${keyrings}/default 0600 - - - login"
+        ];
+      };
+      users.users.${common.user}.extraGroups = [ "video" ];
       fonts.enableDefaultPackages = true;
       environment.systemPackages = [
         pkgs.grim
@@ -235,6 +312,7 @@ let
   extraCfg = {
     swaymsg = "${pkgs.sway}/bin/swaymsg";
     grim = "${pkgs.grim}/bin/grim";
+    pwDump = "${pkgs.pipewire}/bin/pw-dump";
     signatures = "${./signatures.json}";
     appcheck = "${./appcheck.py}";
     flathubDb = database;

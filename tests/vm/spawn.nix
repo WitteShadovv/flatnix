@@ -731,19 +731,25 @@ in
           st_rec, out_rec = direct(iid, "")
           alice(f"cat /tmp/vmtest-rec.bak > {rec_path}")
           check(read_json(rec_path)["appId"] == APP, "record not restored")
-          soft(st_rec == 125, f"a record rewritten to another app: {st_rec} {out_rec[-500:]}")
-          for what, args in [
-              ("wrong --parent-pid", (iid, f"--parent-pid={child + 1} --parent-expose-pids")),
-              ("forged instance id", ("4242424242", "")),
-              ("non-numeric instance id", ("../" + iid, "")),
-              ("stale instance", (siid, "")),
+          # each refusal for its own reason (src/spawn/identity.rs), not
+          # only with its exit status: an earlier, unrelated refusal would
+          # exit 125 as well
+          def refused(what: str, st_: int, out_: str, why: str) -> None:
+              soft(st_ == 125 and why in out_, f"{what}: wanted 125 and {why!r}, got {st_} {out_[-500:]}")
+          refused("a record rewritten to another app", st_rec, out_rec, "instance record is for another app")
+          for what, args, why in [
+              ("wrong --parent-pid", (iid, f"--parent-pid={child + 1} --parent-expose-pids"),
+               "--parent-pid is not the caller's sandbox"),
+              ("forged instance id", ("4242424242", ""), "instance 4242424242: "),
+              ("non-numeric instance id", ("../" + iid, ""), "FLATNIX_INSTANCE_ID is malformed"),
+              ("stale instance", (siid, ""), f"instance {siid} is not running"),
           ]:
               st, out = direct(*args)
-              soft(st == 125, f"{what}: {st} {out[-500:]}")
+              refused(what, st, out, why)
           st, out = direct(iid, "", "org.other.App/" + CFG["flatpakArch"] + "/stable")
-          soft(st == 125, f"another app's ref: {st} {out[-500:]}")
+          refused("another app's ref", st, out, "ref app id org.other.App is not the caller's")
           st, out = machine.execute(as_alice(f"{base} {ref} /bin/true 2>&1"))
-          soft(st == 125, f"runtime marker without FLATNIX_INSTANCE_ID: {st} {out[-500:]}")
+          refused("runtime marker without FLATNIX_INSTANCE_ID", st, out, "only one of the flatnix markers")
           # a refusal never falls back to the real flatpak
           soft(machine.execute("test -e /tmp/vmtest-stub.argv")[0] != 0, "a refused request reached the real flatpak")
           sh("pkill -f 'm-hol[d]' || true")

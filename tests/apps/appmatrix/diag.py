@@ -5,6 +5,7 @@ compared with its Flathub entry."""
 
 import collections
 import re
+from collections.abc import Callable
 from typing import Any
 
 # ------------------------------------------------------------------ stderr
@@ -119,14 +120,18 @@ def scan_log(text: str, sigs: list[dict[str, Any]]) -> list[dict[str, Any]]:
 # (print_outgoing_header in flatpak-proxy.c):
 #   C<serial>: -> <dest> call <interface>.<member> at <path>
 #   C<serial>: -> <dest> signal <interface>.<member> at <path>
-_OUT = re.compile(r"^C-?\d+: -> (\(no dest\)|\S+) (call|signal) (\S*) at \S*\s*$")
+_OUT = re.compile(r"^C-?\d+: -> (\(no dest\)|\S+) (call|signal) (\S*) at (\S*)\s*$")
 # the filter's verdict on the message just printed: *DENIED* (the name is
 # visible, the call is not allowed) or *HIDDEN* (the name is not even
 # visible), with " (ping)" when the proxy answers the app with an error
 _VERDICT = re.compile(r"^\*(DENIED|HIDDEN)\*")
 
+# (dest, "<interface>.<member>", path) -> what Flatpak's proxy would do
+# (appmatrix.flatpakbus.classify)
+Classify = Callable[[str, str, str], str]
 
-def parse_proxy_log(text: str) -> list[dict[str, Any]]:
+
+def parse_proxy_log(text: str, classify: Classify | None = None) -> list[dict[str, Any]]:
     """The app's D-Bus messages that xdg-dbus-proxy's filter dropped.
 
     FLATNIX_LOG_DBUS=session,system,a11y makes flatnix-run pass --log for
@@ -138,23 +143,34 @@ def parse_proxy_log(text: str) -> list[dict[str, Any]]:
     app's own output. The log does not say which bus a line belongs to.
 
     Returns [{"dest", "member", "verdict", "count"}], most frequent first;
-    `member` is "<interface>.<member>" (no interface: just the member)."""
-    counts: collections.Counter[tuple[str, str, str]] = collections.Counter()
-    last: tuple[str, str] | None = None
+    `member` is "<interface>.<member>" (no interface: just the member).
+    With `classify`, each entry also has `flatpak`: whether Flatpak's proxy
+    would refuse the message too (flatpakbus.classify, per message: one
+    destination and member can give two entries when their object paths
+    are judged apart)."""
+    counts: collections.Counter[tuple[str, str, str, str]] = collections.Counter()
+    last: tuple[str, str, str] | None = None
     for line in text.splitlines():
         m = _OUT.match(line)
         if m:
-            last = (m.group(1), m.group(3).lstrip("."))
+            last = (m.group(1), m.group(3).lstrip("."), m.group(4))
             continue
         v = _VERDICT.match(line)
         if v and last:
-            counts[(last[0], last[1], v.group(1).lower())] += 1
+            fp = classify(*last) if classify else ""
+            counts[(last[0], last[1], v.group(1).lower(), fp)] += 1
         # a verdict belongs to the message printed right before it
         last = None
     return [
-        {"dest": d, "member": m, "verdict": v, "count": n}
-        for (d, m, v), n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        {"dest": d, "member": m, "verdict": v, "count": n, **({"flatpak": fp} if fp else {})}
+        for (d, m, v, fp), n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
     ]
+
+
+def narrower_denials(denials: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The denials Flatpak's proxy would not make (all of them when they
+    were not classified): flatnix is narrower than Flatpak there."""
+    return [d for d in denials if d.get("flatpak") != "refuses"]
 
 
 # ----------------------------------------------------------------- pixels

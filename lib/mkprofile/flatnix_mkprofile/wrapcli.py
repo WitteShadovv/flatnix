@@ -288,8 +288,8 @@ def probe_force_untrusted(nix, timeout=120):
         except OSError as e:
             raise BuildError(
                 f"{nix} cannot run on the build machine ({e}), so it cannot be probed"
-                " for an untrusted daemon proxy; build with a Nix that runs here, or"
-                ' set nixDaemonTrust = "inherit" to keep the direct socket'
+                " for an untrusted daemon proxy; build with a Nix that runs here"
+                " (docs/cli-sandbox.md 5.9)"
             ) from None
         try:
             p.stdin.write(NIX_HELLO)
@@ -500,6 +500,9 @@ def plan(spec, graph, nix_probe=None):
     io_uring = (defaults.get("options") or {}).get("ioUring") or "allow"
     if io_uring not in ("allow", "deny"):
         raise BuildError(f"options.ioUring: {io_uring!r} is not one of allow, deny")
+    net_mode = private_network_mode(spec)
+    if net_mode and not (defaults.get("tools") or {}).get("pasta"):
+        raise BuildError(f"cli.{name}.networkMode: {net_mode!r} needs tools.pasta")
     pkgm = {"name": pkg["name"] if pkg else "flatnix-cli-" + name, "outputs": {}}
     if pkg:
         for k in ("pname", "version"):
@@ -551,6 +554,10 @@ def plan(spec, graph, nix_probe=None):
             # the stacked no-io-uring.bpf (hardening.ioUring or
             # cli.<name>.ioUring; docs/security-tradeoffs.md 1.5); absent = allow
             **({"ioUring": "deny"} if io_uring == "deny" else {}),
+            # cli.<name>.networkMode: a private network namespace through
+            # pasta, the code path of apps.<name>.network
+            # (docs/cli-sandbox.md 5.7); absent = the host's namespace
+            **({"network": net_mode} if net_mode else {}),
         },
         "cli": {
             "name": name,
@@ -599,12 +606,32 @@ def plan(spec, graph, nix_probe=None):
     }
 
 
+NETWORK_MODES = ("host", "no-loopback", "no-lan")
+
+
+def private_network_mode(spec):
+    """The entry's private network mode ("no-loopback" or "no-lan") with
+    `network`, else None (the host's namespace, or no network)."""
+    mode = spec.get("networkMode")
+    if mode is None or mode == "host":
+        return None
+    if mode not in NETWORK_MODES:
+        raise BuildError(
+            f"cli.{spec['name']}.networkMode: {mode!r} is not one of {', '.join(NETWORK_MODES)}"
+        )
+    if not spec.get("network"):
+        raise BuildError(f"cli.{spec['name']}.networkMode: {mode!r} needs network = true")
+    return mode
+
+
 def grants(spec, nix_store):
     c = spec["cli"]
     g = []
     for k in ("network", "portals", "allowSshAgent", "allowUserNamespaces"):
         if spec.get(k):
             g.append(k)
+    if private_network_mode(spec):
+        g.append("networkMode=" + spec["networkMode"])
     for k in ("allowNixDaemon", "inheritPath", "homePerProject"):
         if c.get(k):
             g.append(k)
@@ -633,7 +660,10 @@ def report_checks(spec):
             " commits and tags)"
         )
     landlock = (spec.get("options") or {}).get("landlock") or "auto"
-    if "network" in granted["shared"] and landlock == "off":
+    # a private network mode has neither the host's abstract sockets nor
+    # its loopback
+    private = spec.get("networkMode") not in (None, "host")
+    if "network" in granted["shared"] and landlock == "off" and not private:
         out.append(
             "CHECK: landlock = off with the network (host abstract sockets, the X"
             " server's among them, are reachable)"

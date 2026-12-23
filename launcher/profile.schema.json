@@ -478,7 +478,8 @@
             "tasksMax": { "description": "TasksMax=.", "type": "integer", "minimum": 1 }
           }
         },
-        "network": { "enum": ["no-loopback", "no-lan"], "description": "apps.<name>.network (docs/configuration.md, Network control): with the network, the app gets its own network namespace connected to the internet through tools.pasta, without the host's loopback and abstract sockets (no-loopback), and also without private, link-local and multicast destinations (no-lan). Needs tools.pasta. Absent = the host's network namespace, as in Flatpak." },
+        "network": { "enum": ["no-loopback", "no-lan"], "description": "apps.<name>.network or cli.<name>.networkMode (docs/configuration.md, Network control; docs/cli-sandbox.md 5.7): with the network, the app gets its own network namespace connected to the internet through tools.pasta, without the host's loopback and abstract sockets (no-loopback), and also without private, link-local and multicast destinations nor the networks of the host's interfaces (no-lan). Needs tools.pasta. Absent = the host's network namespace, as in Flatpak." },
+        "audio": { "enum": ["playback-only"], "description": "apps.<name>.audio (docs/configuration.md, Audio: playback only): for sockets=pulseaudio the launcher binds the socket of flatnix's playback-only PulseAudio server ($XDG_RUNTIME_DIR/flatnix-pulse-playback/native) in place of the session's, never /dev/snd, and masks /dev/snd under devices=all. Without that socket the app gets no sound server. Absent = the profile's sound access, as in Flatpak." },
         "extraEnvPassthrough": {
           "type": "array",
           "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }

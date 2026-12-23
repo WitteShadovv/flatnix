@@ -200,6 +200,13 @@
         path = ./templates/default;
         description = "A NixOS system with flatnix, xdg-desktop-portal and a sample app";
       };
+      # `nix flake init -t github:WitteShadovv/flatnix#home-manager`: standalone
+      # Home Manager with flatnix and one sample app (checked by
+      # `template-home-manager`).
+      templates.home-manager = {
+        path = ./templates/home-manager;
+        description = "Standalone Home Manager with flatnix and a sample app";
+      };
 
       # The development shell: linters, formatters, test runners and the git
       # hooks (nix/devshell.nix, CONTRIBUTING.md).

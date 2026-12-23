@@ -193,6 +193,11 @@ ESCAPE_REFERENCE = (
     "org.xfce.Terminal5",
     "org.guake3.RemoteControl",
     "com.gexperts.Tilix",
+    "net.tenshu.Terminator2",
+    "io.elementary.terminal",
+    # apps that embed Konsole's KPart (its sessions' runCommand)
+    "org.kde.dolphin",
+    "org.kde.kate",
 )
 # The sockets that remove the proxy (an unfiltered bus).
 ESCAPE_SOCKETS = ("session-bus", "system-bus")
@@ -371,13 +376,14 @@ def reaches_escape(granted):
     """Whether the grant `granted` reaches a service of ESCAPE_REFERENCE:
     it covers the name, or names a connection below it (whose owner also
     serves the service's interfaces, docs/architecture.md 5.3), or a
-    KDBusService instance name `<name>-<pid>` of one."""
+    KDBusService instance name `<name>-<pid>` of one, or Terminator's
+    per-display name `<name><32 hex digits>`."""
     pre = granted[:-2] if granted.endswith(".*") else granted
     return any(
         name_covers(granted, n)
         or pre == n
         or pre.startswith(n + ".")
-        or re.match(re.escape(n) + r"-[0-9]+(\.|$)", pre)
+        or re.match(re.escape(n) + r"(-[0-9]+|[0-9a-f]{32})(\.|$)", pre)
         for n in ESCAPE_REFERENCE
     )
 

@@ -57,9 +57,10 @@
 #   * filesystems=host: other apps' ~/.var/app and the cli sandboxes'
 #     ~/.var/cli stay hidden (C3);
 #   * the probe of the matched app is compared with the Flatpak capture of
-#     the same app (tests/probe/compare.py with parity-allow.json) and the
-#     report is logged; the reference comes from another host, so the
-#     flake check probe-compare, not this test, fails on the difference.
+#     the same app (tests/probe/compare.py with parity-allow.json and the
+#     VM host's parity-allow-vm.json): anything else more permissive fails;
+#   * filesystems=host: ~/.local/share/flatpak (Flatpak's user
+#     installation) is an empty tmpfs.
 {
   pkgs,
   flatnixModule,
@@ -115,6 +116,7 @@ let
       ../probe/compare.py
       ../probe/scrub.py
       ../probe/parity-allow.json
+      ../probe/parity-allow-vm.json
       ../probe/reference/flatpak-org.gnome.Calculator.json
     ];
   };
@@ -264,22 +266,26 @@ in
               ab = probe["network"]["host_abstract_unix"]
               check(ab["result"] == "EPERM", f"probe: host abstract socket with shared=network: {ab}")
 
-          with subtest("probe parity: the capture next to Flatpak's (compare.py, report only)"):
+          with subtest("probe parity: the capture next to Flatpak's (compare.py)"):
               # the Flatpak capture of the same app (tests/probe/PARITY.md),
-              # with the rules of parity-allow.json. Report only: the
-              # reference was taken on a masked desktop host (home under
-              # /tmp/<env>, no portals, no document mount), so host
-              # differences show up as MORE PERMISSIVE here. The flake check
-              # probe-compare holds the checked-in captures, taken on the
-              # same host, to the same rules and fails.
+              # with the rules of parity-allow.json and those of the VM
+              # host (parity-allow-vm.json: the reference was taken on a
+              # masked desktop host, with its home under /tmp/<env>, no
+              # portals and no document mount). Anything else more
+              # permissive than Flatpak fails.
               PC = CFG["probeCompare"]
+              machine.copy_from_machine("/tmp/vmtest-probe-calculator.json", "")
               st, cmp = machine.execute(
-                  f"{CFG['python']} -I -B {PC}/compare.py --allow {PC}/parity-allow.json --fail-on-more-permissive "
+                  f"{CFG['python']} -I -B {PC}/compare.py --allow {PC}/parity-allow.json "
+                  f"--allow {PC}/parity-allow-vm.json --fail-on-more-permissive "
                   f"{PC}/reference/flatpak-org.gnome.Calculator.json /tmp/vmtest-probe-calculator.json 2>&1"
               )
               machine.log(f"compare.py exit {st}:\n{cmp}")
-              check(st in (0, 1) and "=== MORE PERMISSIVE in B" in cmp, f"compare.py failed:\n{cmp[-3000:]}")
-              machine.copy_from_machine("/tmp/vmtest-probe-calculator.json", "")
+              check(
+                  st == 0 and "=== MORE PERMISSIVE in B (0)" in cmp,
+                  "more permissive than Flatpak (tests/probe/PARITY.md; a difference of the VM host "
+                  f"goes to tests/probe/parity-allow-vm.json, with why):\n{cmp[:6000]}",
+              )
 
           with subtest("desktop entry Exec= with file forwarding"):
               fwd = f"{HOME}/Documents/forwarded.txt"
