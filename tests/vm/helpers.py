@@ -474,6 +474,19 @@ def allowed_store_paths(profile: dict[str, Any]) -> set[str]:
             f"{HOME}/.local/share/icons {HOME}/.icons"
         ).split()
     )
+    # [+] Font farms of the user's profiles (launcher/src/run/fonts.rs): the
+    # font packages they link to are bound (their share/fonts), never the
+    # profile itself, which is mounted at /run/host/profile-fonts/<n>
+    for prof in (
+        f"/etc/profiles/per-user/{CFG['user']}",
+        f"{HOME}/.nix-profile",
+        f"{HOME}/.local/state/nix/profile",
+    ):
+        own = realpath_root(prof)
+        roots = set(
+            sh(f"{CFG['hostcheck']} icon-roots {shlex.quote(prof + '/share/fonts')}").split()
+        )
+        allowed |= roots - {own}
     # The launcher binds realpath(LOCALE_ARCHIVE); alice's value is usually
     # /run/current-system/sw/lib/locale/locale-archive (not a store path).
     la = alice("printenv LOCALE_ARCHIVE || true").strip()
@@ -765,6 +778,9 @@ def check_bwrap_argv(
         elif src.startswith("/nix/store/"):
             r = store_root(src)
             theme = re.fullmatch(r"/run/host/profile-share/\d+/icons/([^/]+)", dst)
+            # [+] a profile's font directory (launcher/src/run/fonts.rs): its
+            # share/fonts only, never the rest of the profile
+            profile_fonts = re.fullmatch(r"/run/host/profile-fonts/\d+", dst)
             # host theming (architecture.md 6.13): one theme directory, one
             # configuration file or directory entry resolved into the store
             host_theme = re.fullmatch(
@@ -776,7 +792,9 @@ def check_bwrap_argv(
                 r"(gtk-3\.0|gtk-4\.0|qt5ct|qt6ct|Kvantum)(/.+)?",
                 dst,
             )
-            if host_theme is not None and theme is None:
+            if profile_fonts is not None:
+                check(src == f"{r}/share/fonts", f"profile font bind is not a share/fonts: {where}")
+            elif host_theme is not None and theme is None:
                 check(r not in farm_roots, f"host theming bind of a profile: {where}")
             elif theme is not None:
                 # an icon theme of the user's profile: one theme directory of
