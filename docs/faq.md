@@ -152,7 +152,8 @@ flatnix, xdg-desktop-portal and one sample app (gnome-calculator). Try it
 as a VM:
 
 ```sh
-nixos-rebuild build-vm --flake .#flatnix-demo && ./result/bin/run-*-vm
+nix build .#nixosConfigurations.flatnix-demo.config.system.build.vm
+./result/bin/run-flatnix-demo-vm
 ```
 
 The comments in its `flake.nix` say how to log in and how to adapt it to
