@@ -2122,6 +2122,15 @@ let
             r = lib.lowPrio cliW;
           in
           r ? flatnixCli && r.meta.priority == 10 && same r cliW;
+        "a cli wrapper's priority stays through later overrides" =
+          let
+            r = lib.lowPrio cliW;
+          in
+          (lib.lowPrio r).meta.priority == 10
+          && (r.overrideAttrs { FLATNIX_TEST = "1"; }).meta.priority == 10
+          && (r.override { }).meta.priority == 10
+          && (lib.hiPrio r).meta.priority == -10
+          && (lib.setPrio 3 r).meta.priority == 3;
         "lowPrio of a wrapper is a wrapper with that priority" =
           let
             r = lib.lowPrio wte;

@@ -193,33 +193,29 @@ let
       # when used.
       # lib.setPrio, lowPrio and hiPrio call `overrideAttrs` to change
       # meta.priority: a priority the override gives the package becomes
-      # the wrapper's.
+      # the wrapper's, kept through later overrides (`flatnixPriority`,
+      # internal). Otherwise the wrapper keeps its own (hiPrio by
+      # default). A priority the package already had is not a change.
+      priority = args.flatnixPriority or null;
       rewrap =
         p:
         let
-          w = wrapCli (
-            args
-            // {
-              package =
-                if
-                  (package.outputSpecified or false) && !(p.outputSpecified or false) && p ? ${package.outputName}
-                then
-                  p.${package.outputName}
-                else
-                  p;
-            }
-          );
           prio = p.meta.priority or null;
         in
-        if prio != null && prio != (package.meta.priority or null) then
-          w
+        wrapCli (
+          args
           // {
-            meta = w.meta // {
-              priority = prio;
-            };
+            package =
+              if
+                (package.outputSpecified or false) && !(p.outputSpecified or false) && p ? ${package.outputName}
+              then
+                p.${package.outputName}
+              else
+                p;
+            flatnixPriority =
+              if prio != null && prio != (package.meta.priority or null) then prio else priority;
           }
-        else
-          w;
+        );
       overriders = lib.optionalAttrs (package != null) (
         lib.optionalAttrs (package ? override) {
           override = lib.mirrorFunctionArgs package.override (a: rewrap (package.override a));
@@ -232,9 +228,9 @@ let
         }
       );
     in
-    # the overriders after hiPrio: lib.addMetaAttrs calls a package's
+    # the overriders after setPrio: lib.addMetaAttrs calls a package's
     # overrideAttrs when it has one
-    lib.hiPrio (
+    lib.setPrio (if priority == null then -10 else priority) (
       drv
       // {
         flatnixWrapped = true;

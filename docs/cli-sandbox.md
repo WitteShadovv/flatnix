@@ -1586,7 +1586,10 @@ override the original package and wrap the result again with the same
 entry, so a module that calls `package.override` gets a sandbox, not the
 plain tool. `override` keeps the argument names of the original's.
 `lib.lowPrio` and `lib.setPrio` on a wrapper give a wrapper with that
-priority.
+priority. Only the module's own entries are known to the GUI hook by
+store path: a `wrapCli` result of your own, overridden or not, in a
+hooked package list gets the warning about packages that say they are
+flatnix wrappers (security-tradeoffs.md 5.6), and stays sandboxed.
 
 Priority only decides inside one profile. On NixOS the per-user profiles
 (`/etc/profiles/per-user/$USER`, filled by `users.users.<u>.packages` and
