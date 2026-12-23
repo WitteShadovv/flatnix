@@ -397,6 +397,39 @@ not want the broad grants anyway, leave the ID unconfirmed and add the
 directories the app needs with `apps.<name>.permissions`. See
 [security-tradeoffs.md 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it).
 
+### One package per app ID
+
+As in a Flatpak installation, one app ID belongs to one installed package.
+The app ID names the app's data directory (`~/.var/app/<appId>`), its
+portal permissions, its desktop file and its sandbox profile. Two packages
+with one ID in `environment.systemPackages`, in one user's packages
+(`users.users.<name>.packages` and that user's Home Manager
+`home.packages`), or in a standalone Home Manager's `home.packages` get a
+warning, at evaluation for an ID set with `apps.<name>.appId`, on
+activation for an ID flatnix found itself, that names both packages and
+the line to add. flatnix 0.4 makes this an error. The system's list and a user's list may each hold the
+app, as Flatpak allows a system and a per-user installation. Launcher
+entries that start an installed app under its identity, packages left
+unsandboxed and CLI sandboxes do not count.
+
+Give a second build its own ID:
+
+```nix
+security.flatnix.apps.example-editor-nightly = {
+  appId = "org.example.Editor.nightly";
+  # not a Flathub ID: the strict profile, plus what the app needs
+  permissions = [ "--share=network" "--filesystem=xdg-documents" ];
+};
+```
+
+It then keeps its data in `~/.var/app/org.example.Editor.nightly`. When
+both packages have one package name (`lib.getName`), such as nixpkgs'
+`firefox` and `firefox-esr`, `apps.<name>` cannot tell them apart; install
+one under a name of its own, `(pkgs.firefox-esr // { pname = "firefox-esr"; })`,
+and use that name. See
+[Two packages with one app ID](troubleshooting.md#two-packages-with-one-app-id)
+and [security-tradeoffs.md 4.19](security-tradeoffs/04-identity-permissions-and-data.md#419-one-package-per-app-id).
+
 ### Narrowing broad grants
 
 About a quarter of Flathub's apps have a broad filesystem grant: `home`,

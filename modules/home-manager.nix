@@ -231,10 +231,23 @@ let
   # of a NixOS host with flatnix. Built from the (wrapped) packages before
   # them, so nothing refers to itself.
   appIndex = import ./app-index.nix { inherit lib pkgs; };
+  indexOf =
+    wrapped:
+    appIndex.index {
+      apps = wrapped;
+      label = "home.packages";
+    };
   indexesFor = wrapped: [
-    "${appIndex.index { apps = wrapped; }}"
+    "${indexOf wrapped}"
     "/etc/flatnix/apps.json"
   ];
+  # the index of this configuration's wrapped packages (those before
+  # flatnix's own, as `applyPackages` passes them to indexesFor)
+  ownIndex =
+    let
+      ps = config.home.packages;
+    in
+    indexOf (lib.take (builtins.length ps - builtins.length (ownFor [ ])) ps);
 
   # The `flatpak` shim (docs/architecture.md 6.15). Inside NixOS the NixOS
   # module installs it for every user and indexes home.packages. Standalone
@@ -441,6 +454,18 @@ in
             extraBuilderCommands = ''
               ln -s ${glue.permissionsManifest config.home.packages} $out/flatnix-permissions.json
             '';
+            # One package per app ID (docs/architecture.md 6.15): the
+            # warnings of the index (the same as the shim's) about two
+            # packages with one app ID, on every activation (flatnix 0.4
+            # fails the build instead). Inside NixOS the system's index
+            # covers home.packages and its activation prints them.
+            activation.flatnixAppIds = lib.mkIf (!insideNixOS) {
+              after = [ "linkGeneration" ];
+              before = [ ];
+              data = ''
+                cat ${ownIndex.warnings} >&2 || true
+              '';
+            };
             activation.flatnixPermissions = lib.mkIf cfg.permissionChanges.onActivation {
               after = [ "linkGeneration" ];
               before = [ ];
@@ -452,6 +477,13 @@ in
             };
           };
 
+          # One package per app ID (docs/architecture.md 6.15): the IDs set
+          # explicitly; the app index warns about the resolved ones.
+          warnings = map (glue.appIdClashMessage "home.packages") (
+            glue.explicitAppIdClashes config.home.packages
+          );
+        }
+        {
           # Forces type checking of every `apps.*` entry (values are lazy).
           assertions = [
             {
