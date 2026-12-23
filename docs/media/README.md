@@ -1,4 +1,6 @@
-# Logo and social preview
+# Media
+
+The logo, the social preview, and the demo output the docs show.
 
 | File | What it is |
 | --- | --- |
@@ -7,8 +9,9 @@
 | `social-preview.png` | 1280×640 image for the repository's social preview (link cards). |
 | `src/` | Sources. Edit these, not the generated files. |
 | `render.sh` | `docs/media/render.sh`: regenerates the files above from `src/`. |
+| `report-excerpt.txt`, `show-permissions.txt` | Demo output of flatnix's own tools, made by `scripts/media` (`just media`). |
 
-## Regenerate
+## Regenerate the logo and the preview
 
 ```sh
 docs/media/render.sh
@@ -16,8 +19,8 @@ docs/media/render.sh
 
 It needs Nix with flakes. It takes `resvg`, `usvg` and the Inter font
 from this flake's pinned nixpkgs and ignores the fonts installed on your
-machine, so for one `flake.lock` the output does not depend on the
-machine that renders it.
+machine, so for one `flake.lock` a fresh render should match the
+committed files. Nothing checks this automatically.
 
 ## Use in Markdown
 
