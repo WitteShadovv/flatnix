@@ -1571,3 +1571,86 @@ the fields of each entry.
   by `--no-talk-name` and added by the configuration; the report's NOTE
   lines; the launcher's list equal to the report's);
   `launcher/src/run/info.rs` `secret_service_grants_are_marked`.
+
+## 4.19 One package per app ID
+
+- **What.** One app ID belongs to one installed package in each list, as
+  in a Flatpak installation. The lists are `environment.systemPackages`,
+  one user's `users.users.<name>.packages` with that user's Home Manager
+  `home.packages`, and a standalone Home Manager's `home.packages`. Two
+  packages whose sandboxes get one app ID fail the evaluation, when
+  `apps.<name>.appId` (or a `wrapPackage` `appId`) gives them the ID, or
+  the build of the app index, when flatnix found the ID itself (a
+  Flathub match, the alias table, the package's own desktop or metainfo
+  ID). The message names both packages and an `apps.<name>.appId` line
+  for each one but the first. Launcher entries that start an installed
+  app under its identity (5.3), packages left unsandboxed and CLI
+  sandboxes do not count. The system's list and a user's list may each
+  hold one package of an app ID.
+- **Why.** The app ID is the sandbox's identity: it names
+  `~/.var/app/<appId>`, `$XDG_RUNTIME_DIR/app/<appId>`, the portal
+  permission store's entries, `/.flatpak-info`, the desktop file alias
+  and the profile that `flatpak run`, `flatnix info` and the app index
+  look up. Two packages under one ID share all of that, and only one of
+  them can be what a lookup by app ID finds.
+- **Risk.** Before 0.4, flatnix accepted such a pair. Each wrapper ran
+  its own profile, but both read and wrote one data directory (two
+  versions of one browser on one browser profile, for example) and
+  shared every permission granted through a portal. On NixOS
+  `system-path` ignores collisions, so the system profile's
+  `share/flatnix/<appId>.profile.json` was one of the two, silently: a
+  lookup by app ID (`flatnix-run --show-permissions <appId>`) could
+  describe the other package's sandbox. The app index recorded the ID as
+  ambiguous, so `flatpak run <appId>` refused it. Home Manager's
+  `home-path` failed on the colliding desktop file or profile with a
+  message that did not say why.
+  The check itself narrows nothing and widens nothing. Its cost is a
+  configuration that built before and now fails. The fix that keeps both
+  packages starts the second one with an empty `~/.var/app/<new ID>` and,
+  for an ID that Flathub does not know, the strict profile, so it loses
+  the Flathub permissions it had through the shared ID until you grant
+  them with `apps.<name>.permissions`. A Flathub app installed both
+  system-wide and in a user's list still shares its data directory, as
+  Flatpak's system and per-user installations of one app do.
+- **Default.** An error since 0.4. 0.3.x warns at evaluation for IDs the
+  configuration sets, and the app index warns in its build log for IDs
+  found at build time.
+- **Who is affected.** Configurations with two builds of one app in one
+  list: two versions, a `-bin` and a source build, packages that the
+  alias table maps to one Flathub app (such as several frontends of one
+  emulator), and nixpkgs' `firefox` and `firefox-esr` (both have the
+  package name `firefox` and match `org.mozilla.firefox`). Home Manager
+  cannot install those two Firefox builds together anyway: they collide
+  on `lib/firefox` without flatnix too.
+- **How to decide.** Do you need both builds? If not, keep one. If you
+  do, decide which one keeps the app ID (and its data and Flathub
+  permissions), and give the other its own ID with the line the message
+  prints. Packages with one package name need one of them installed under
+  another `pname` first
+  ([Two packages with one app ID](../troubleshooting.md#two-packages-with-one-app-id)).
+- **Recommended.** One package per app. For a second build:
+  ```nix
+  security.flatnix.apps.example-editor-nightly = {
+    appId = "org.example.Editor.nightly";
+    permissions = [ "--share=network" ];
+  };
+  ```
+- **Evidence.** `modules/app-index.py` (the build check and its message),
+  `modules/wrap.nix` `explicitAppIdClashes` and `appIdClashMessage` (the
+  evaluation check), `modules/nixos.nix` and `modules/home-manager.nix`
+  (the assertions, and `environment.extraSetup` and
+  `home.extraProfileCommands`, which make the profiles depend on the
+  index). Checks: `eval-app-id-clashes` (explicit IDs fail in NixOS, a
+  user's list and Home Manager, with the line that separates them;
+  distinct IDs, `apps.<appId>.enable = false`, a package left unsandboxed,
+  a launcher-only package, a renamed package and a system and a user
+  package do not; the profiles depend on the index) and `app-id-clashes`
+  (two packages that resolve to one ID at build time fail the index of
+  the system, of a user and of Home Manager, and build with the printed
+  line; the suggested IDs; packages named only by their store path, quoted
+  attribute names, one package name twice, a launcher profile and one
+  profile reached twice). nixpkgs' `firefox` with `firefox-esr` was
+  checked by hand against the error, not in CI: the wrappers need both
+  browsers' closures. The report's `CHECK: one app ID for several
+  packages` spans all lists, so it can name a system and a user package
+  that are allowed.
