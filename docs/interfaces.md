@@ -514,7 +514,7 @@ zypak and FHS mode add.
   # Applies all eval-time identity rules (non-derivation, flatnixSkip, a wrapper made with this cfg,
   # home-manager-path, excludes, apps.<pname>.enable = false; architecture.md 5.1) and selects the
   # relevant `overrides` (architecture.md 5.9). Module-only keys: knownWrappers (store paths of wrappers
-  # to leave alone), homeManagerPaths (store paths of Home Manager environments; without it the exact
+  # to leave alone), knownWrapFns (wrap functions whose wrappers to leave alone), homeManagerPaths (store paths of Home Manager environments; without it the exact
   # name), ownPackages (report: flatnix's own flatnixSkip packages, no selfOptOut CHECK).
   mkWrapFn =
     { overrides ? { }, policy ? "strict", desktopComponents ? "sandboxed", exclude ? [ ]
@@ -545,7 +545,8 @@ zypak and FHS mode add.
   # appends each Home Manager user's): sections = [ { label; report = <report derivation>; } ].
   reportWithSections = cfg: packages: sections: <derivation>;
   # The rules behind the modules' warnings (security-tradeoffs.md 5.6):
-  # a wrapper that `cfg` made (or in cfg.knownWrappers); a package that
+  # a wrapper that `cfg` made (or in cfg.knownWrappers, or made by one of
+  # cfg.knownWrapFns); a package that
   # carries flatnixWrapped, is not one, and would reach the builder; a
   # flatnixSkip package that `exclude` does not list and that is not in
   # cfg.ownPackages.
@@ -635,8 +636,13 @@ reads:
                         options = { ... }; };
   };
   # merged into the result's top-level attributes, as mkDerivation does:
-  passthru = (package.passthru or { }) // { unwrapped = package; flatnixWrapped = true; flatnixSpec = spec;
-                                            meta = package.meta or { }; };   # outputsToInstall, priority, mainProgram, license preserved
+  # The package's passthru functions (withAddons, withPackages, ...) wrap a derivation they return again;
+  # override / overrideAttrs / overrideDerivation (when the package has them) override the original and wrap
+  # the result again with the same cfg, direct and force (override keeps lib.functionArgs of the original's).
+  passthru = (package.passthru or { }) // <passthru functions, re-wrapping> // { unwrapped = package;
+                                            flatnixWrapped = true; flatnixSpec = spec;
+                                            meta = package.meta or { }; }    # outputsToInstall, priority, mainProgram, license preserved
+             // { override; overrideAttrs; overrideDerivation; };
 }
 ```
 

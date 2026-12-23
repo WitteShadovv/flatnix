@@ -1,7 +1,8 @@
 # App matrix: results
 
 Whether Flathub's most popular apps start under flatnix, and why the ones
-that fail do. Read it to see if an app you use was tested. PASS and WARN
+that fail do. For a short list in plain words, with the verdicts later
+runs confirmed, see [`tested-apps.md`](tested-apps.md). PASS and WARN
 mean that the app, in a headless sway session in a VM, showed a window
 that is not blank and stayed up for 10 s while the sandbox checks held
 ([What a PASS means](app-matrix.md#2-what-a-pass-means)). They do not
@@ -115,8 +116,45 @@ fixed) and
 RetroArch is WARN `flaky`: its first attempt exited with status 139 (a
 segmentation fault) before a window while the control run without flatnix
 passed, and the retry in a fresh boot passed. In the run before it failed
-both attempts the same way. It needs a reproduction before it can be
-called a flatnix bug or an app bug.
+both attempts the same way.
+
+Reproduced since, and it is RetroArch's crash, not flatnix's. It crashes
+now and then before its window, with and without flatnix, and has done so
+since at least this run:
+
+- Every crash of RetroArch in the test VMs' kernel logs of the runs
+  named here is at the same instruction, offset `0x3a0f8f` of the RetroArch 1.22.2 binary of the
+  nixpkgs lock. That is in `CheckBox::CheckBox(rarch_setting*, QWidget*)`
+  of RetroArch's Qt settings window, which reads a setting's
+  `bool` value through a pointer that is null or not valid yet. The fault
+  addresses differ (`0`, `0x400000002`, `0xfffffffffffff000`), which
+  looks like uninitialized state or a race in RetroArch. The first
+  attempt of this run crashed at the same instruction.
+- The same crash happens in the control run, without flatnix: both
+  control runs of the
+  [v0.3.1 release run](https://github.com/WitteShadovv/flatnix/actions/runs/51371749993)
+  crashed there (so the matrix recorded cause `environment`).
+- Releases 0.3.0 and 0.3.1 both crash there. The v0.3.1 fix
+  ([#233](https://github.com/WitteShadovv/flatnix/pull/233), profile
+  names of launcher entries) does not touch RetroArch: its wrapper derivation is the same at both tags apart
+  from the store paths of `flatnix-mkprofile` and `flatnix-run`, and the
+  matrix starts it with the same `org.libretro.RetroArch.profile.json`.
+- In RetroArch-only runs (`apps=org.libretro.RetroArch`) on 2026-12-23,
+  0.3.0 and `development` failed about as often. In five runs on the
+  tag `v0.3.0`, 2 of 7 attempts crashed. In five runs on `development`
+  (0.3.1 and the 0.3.1 changelog), 1 of 6 attempts crashed and 1 showed
+  no window within 60 s. Earlier the same day, before these runs, all 6
+  attempts of three runs of 0.3.1 failed (5 crashed, 1 showed no window)
+  and one run of 0.3.0 crashed on its first attempt, which first made the
+  release look like the cause. The failures come in clusters, and a
+  single run says little. Why the attempts without a window showed none
+  is not known: their logs show no crash.
+  (The VM collects no backtraces; the function was found from the
+  kernel's `segfault at` line and the binary's symbol table.)
+
+A FAIL of RetroArch in a run counts as a flatnix failure only if its
+log shows a crash somewhere else, or repeated runs fail with flatnix
+where the control run passes.
 
 Minder runs as `com.github.phase1geo.minder`, the ID its package ships;
 Flathub renamed the app to `io.github.phase1geo.minder`. flatnix keeps the

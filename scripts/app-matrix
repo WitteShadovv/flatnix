@@ -10,6 +10,7 @@
 #   scripts/app-matrix run  [--apps ...]         test one shard (or the apps named) in a VM
 #   scripts/app-matrix report --results DIR...   results.json, matrix.md, matrix.html
 #   scripts/app-matrix confinement               what the apps' profiles grant (no VM)
+#   scripts/app-matrix tested-apps [--check]     docs/tested-apps.md from expected.json
 #
 # Standard library only; the code is the appmatrix package in tests/apps.
 import os
