@@ -1,5 +1,7 @@
 # flatnix
 
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/logo-dark.svg"><img alt="flatnix" src="docs/media/logo-light.svg" width="270"></picture></p>
+
 [![CI](https://github.com/WitteShadovv/flatnix/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/WitteShadovv/flatnix/actions/workflows/ci.yml?query=branch%3Amain)
 [![Flathub database update](https://github.com/WitteShadovv/flatnix/actions/workflows/db-update.yml/badge.svg)](https://github.com/WitteShadovv/flatnix/actions/workflows/db-update.yml)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
@@ -336,4 +338,7 @@ or later (`LICENSE`), with no warranty. Parts are ported from Flatpak
 (LGPL-2.1-or-later) and distributed under GPL-3.0-or-later, as section 3
 of the LGPL-2.1 permits
 ([Code derived from Flatpak](CONTRIBUTING.md#code-derived-from-flatpak)).
-The NixOS template in `templates/default/` is under MIT-0.
+The flake templates in `templates/` are under MIT-0.
+
+Not affiliated with or endorsed by Flathub, the Flatpak project or the
+NixOS Foundation.
