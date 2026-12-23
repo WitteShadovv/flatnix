@@ -37,8 +37,8 @@ each app.
 prints; inside GNOME Calculator's sandbox it is "No such file or
 directory"; inside GNOME Text Editor's sandbox, whose Flathub permissions
 grant the whole host, it prints, and the report flags Text Editor as not
-meaningfully sandboxed. GNOME Calculator then opens, sandboxed, over the
-right of the terminal](docs/media/demo.gif)
+meaningfully sandboxed. Then GNOME Calculator opens, sandboxed, next to
+the output of flatnix info org.gnome.Calculator --show-permissions](docs/media/demo.gif)
 
 <sub>A scripted terminal session, recorded unedited in a NixOS VM test
 ([how](docs/media/README.md)); the key is a test file, and `flatpak run`

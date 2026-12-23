@@ -5,7 +5,7 @@ flatnix, made by a script in this repository; none is edited by hand.
 
 | File | What it is | Made by |
 |---|---|---|
-| `demo.gif` | the README's animation: a terminal runs a few commands, then GNOME Calculator opens sandboxed next to it | `just demo` (`scripts/media-demo`, the `vm-demo` VM test) |
+| `demo.gif` | the README's animation: a terminal runs a few commands, then GNOME Calculator opens sandboxed next to its permissions | `just demo` (`scripts/media-demo`, the `vm-demo` VM test) |
 | `demo.png` | the last frame of `demo.gif` | the same |
 | `demo.txt` | the terminal's text in `demo.gif` | the same |
 | `report-excerpt.txt` | lines of the report of a desktop-sized configuration | `just media` (`scripts/media`) |
@@ -30,15 +30,24 @@ command before it runs it; the output is the commands' own:
   `run --command=…` only as a line a portal wrote)
   ([The `flatpak` shim](../desktop-integration.md#the-flatpak-shim));
 - the report's lines for GNOME Text Editor;
-- `gnome-calculator`, whose window sway floats at the right.
+- on a cleared screen, `gnome-calculator`, whose window sway floats at
+  the right, and `flatnix info org.gnome.Calculator --show-permissions`.
+
+Both apps are started once before the recording (`flatpak run --user
+--command=true`), so that the launcher's one-time notice about an app's
+first start, which says that its settings start empty, is not in it. The
+Calculator read ends in `; echo "exit status $?"`, so that bash itself
+exits with 0: otherwise the launcher, which cannot tell a command's error
+from an app that failed to start, adds its start-failure advice.
 
 grim captures the screen about twice a second, and ffmpeg turns the
-frames into a GIF that shows each frame for as long as it was on screen,
-scaled to 1024 pixels wide. The test fails unless what the captions say
+frames into a GIF at the screen's size that shows each frame for as long
+as it was on screen. The test fails unless what the captions say
 holds: the host read prints the file, the read in GNOME Calculator's
 sandbox fails with "No such file or directory", the read in Text Editor's
-prints it, the report marks Text Editor "not meaningfully sandboxed", and
-Calculator's window opens. `demo.txt` is the terminal's transcript, with its colour codes.
+prints it, the report marks Text Editor "not meaningfully sandboxed",
+Calculator's window opens, `flatnix info` prints its permissions, and the
+launcher printed nothing of its own. `demo.txt` is the terminal's transcript, with its colour codes.
 
 Nothing runs on a real desktop or reads a real home directory. To make
 them again (needs KVM; the build takes a while the first time):
