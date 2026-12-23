@@ -1,5 +1,5 @@
-- The README says up front that flatnix is experimental LLM-ware (mostly
-  written with LLM coding assistants), says who it is for and who should use something else,
+- The README says up front that flatnix is experimental and
+  written mostly by LLM coding agents, directed, reviewed and tested by one maintainer, says who it is for and who should use something else,
   starts with a demo recorded in a NixOS VM test (`vm-demo`, `just demo`;
   [docs/media/README.md](docs/media/README.md)), has a "Try it in a VM"
   path that works on any Linux with Nix and KVM, and summarises the app

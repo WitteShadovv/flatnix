@@ -26,10 +26,10 @@ each app.
   saved inside the sandbox stays in `~/.var/app`.
 
 > [!WARNING]
-> **Experimental LLM-ware.** Most of flatnix's code, tests and
-> documentation were written with LLM coding assistants, directed by one
-> maintainer. Version 0.3, no outside security review, and CI tests only
-> a headless sway session in a VM, not real desktops or hardware. Treat it
+> **Experimental.** Written mostly by LLM coding agents, directed,
+> reviewed and tested by one maintainer. Version 0.3, no outside
+> security review, and CI tests only a headless sway session in a VM, not
+> real desktops or hardware. Treat it
 > as an extra layer, not as a reviewed security boundary: it is only as
 > tight as Flathub's permissions, and about 30 of Flathub's 100 most
 > installed apps (40 % of the 80 measured) get the whole home directory or
@@ -229,17 +229,17 @@ see [`docs/configuration.md`](docs/configuration.md).
 | Network | the host's | the host's, or none; opt-in per app, a private one through `pasta` | nixpak: on, `pasta` optional; nix-bwrapper: own namespace (its desktop preset shares the host's); jail.nix: none by default | the host's by default; `--net=none`, bridges or macvlan | the host's, or none |
 | X11 | the host's X server | the host's X server; withheld on Wayland unless the build finds the app needs it | nixpak: the host's; nix-bwrapper: an `xwayland-satellite` per sandbox; jail.nix: either | Xephyr, Xpra, Xvfb or untrusted Xorg | the host's X server; withheld on Wayland for `fallback-x11` apps |
 | Portal identity | none | Flatpak's `/.flatpak-info` and instance directory | a generated `/.flatpak-info` (nixpak, nix-bwrapper); not found (jail.nix) | not found | native |
-| Maturity | — | 0.3, experimental, mostly LLM-written, one maintainer, no outside review | nixpak since 2022, nix-bwrapper 2024, jail.nix 2025 | since 2014 | years of field use, outside security research |
+| Maturity | — | 0.3, experimental, mostly written by LLM agents, one maintainer, no outside review | nixpak since 2022, nix-bwrapper 2024, jail.nix 2025 | since 2014 | years of field use, outside security research |
 
 [`docs/comparison.md`](docs/comparison.md) has every row, with sources,
 and [where the others are stronger](docs/comparison.md#where-the-others-are-stronger).
 
 ## Status and limits
 
-flatnix is experimental LLM-ware: most of its code, tests and
-documentation were written with LLM coding assistants, directed by one
-maintainer. It is at version 0.3, has had no outside security review, and
-options and defaults may change in any minor release before 1.0
+flatnix is experimental. Its code, tests and documentation were
+written mostly by LLM coding agents, directed, reviewed and tested by
+one maintainer. It is at version 0.3, has had no outside security
+review, and options and defaults may change in any minor release before 1.0
 ([What state is flatnix in?](docs/faq.md#what-state-is-flatnix-in-is-it-ready-for-daily-use),
 [Has it been audited?](docs/faq.md#has-it-been-audited-is-it-safe),
 [What it protects against](docs/faq.md#what-does-it-protect-against-and-what-not)).
