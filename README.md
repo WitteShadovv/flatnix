@@ -5,19 +5,23 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Binary cache: flatnix.cachix.org](https://img.shields.io/badge/cachix-flatnix-blue.svg)](https://flatnix.cachix.org)
 
-The sandbox `flatpak run` builds (bubblewrap, xdg-dbus-proxy and Flatpak's
-seccomp filters), with Flathub's permissions, for the GUI apps you install
-with Nix.
+Run the GUI apps you install with Nix in a port of the sandbox
+`flatpak run` builds, with Flathub's permissions, by setting one option.
 
 A GUI app from nixpkgs runs with your full user rights: it can read
 `~/.ssh`, talk to any service on your session bus and use the network.
-Turn on one option, `security.flatnix.enable`, and the graphical apps in
-your NixOS or Home Manager package lists start in such a sandbox, with
-the permissions Flathub lists for each app. flatnix's own launcher builds
-it; Flatpak need not be installed, and your packages are not rebuilt. An
-app Flathub does not know gets a strict profile: a window and the GPU, no
-network, and files only through the file chooser. Turning it off again
-is one line and deletes nothing.
+With `security.flatnix.enable = true`, the graphical apps in your NixOS
+or Home Manager package lists start in bubblewrap with xdg-dbus-proxy and
+Flatpak's seccomp filters, and with the permissions Flathub lists for
+each app.
+
+- **No Flatpak needed.** flatnix's own launcher builds the sandbox around
+  the nixpkgs build; nothing is rebuilt.
+- **Unknown apps are confined too.** An app Flathub does not know gets a
+  strict profile: on Wayland, a window and the GPU, no network, and files
+  only through the file chooser.
+- **Easy to undo.** One line turns it off and deletes nothing; what apps
+  saved inside the sandbox stays in `~/.var/app`.
 
 > [!WARNING]
 > **Experimental, LLM-written software.** flatnix's code, tests and
@@ -25,20 +29,20 @@ is one line and deletes nothing.
 > maintainer. Version 0.3, no outside security review, and CI tests only
 > a headless sway session in a VM, not real desktops or hardware. Treat it
 > as an extra layer, not as a reviewed security boundary: it is only as
-> tight as Flathub's permissions, and about a third of Flathub's 100 most
-> installed apps get the whole home directory or more
-> ([Status and limits](#status-and-limits)).
+> tight as Flathub's permissions, and about 30 of Flathub's 100 most
+> installed apps (40 % of the 80 measured) get the whole home directory or
+> more ([Status and limits](#status-and-limits)).
 
 ![A terminal reads a test file, ~/.ssh/id_ed25519: on the host it
 prints; inside GNOME Calculator's sandbox it is "No such file or
 directory"; inside GNOME Text Editor's sandbox, whose Flathub permissions
 grant the whole host, it prints, and the report flags Text Editor as not
-meaningfully sandboxed. GNOME Calculator then opens, sandboxed, next to
-the terminal](docs/media/demo.gif)
+meaningfully sandboxed. GNOME Calculator then opens, sandboxed, over the
+right of the terminal](docs/media/demo.gif)
 
 <sub>A scripted terminal session, recorded unedited in a NixOS VM test
 ([how](docs/media/README.md)); the key is a test file, and `flatpak run`
-is flatnix's shim. [Still image](docs/media/demo.png),
+is flatnix's shim, which starts the app with its own profile. [Still image](docs/media/demo.png),
 [text](docs/media/demo.txt).</sub>
 
 ## Is it for you?
@@ -68,8 +72,8 @@ Look elsewhere if:
 ## Try it in a VM
 
 Without touching your system. On any x86_64 Linux with Nix (flakes
-enabled) and KVM (on aarch64, change `hostPlatform` in the template's
-`flake.nix`):
+enabled) and KVM (on aarch64, edit `hostPlatform` in `flake.nix` after
+`nix flake init`):
 
 ```sh
 mkdir flatnix-demo && cd flatnix-demo
@@ -87,8 +91,10 @@ terminal is not sandboxed; compare it with the sample app's sandbox:
 ```sh
 echo secret > ~/secret.txt
 cat ~/secret.txt        # prints: the terminal is not sandboxed
-# flatnix's flatpak shim runs bash in GNOME Calculator's sandbox
+# `flatpak` is flatnix's stand-in command (no Flatpak is installed):
+# it runs bash in GNOME Calculator's sandbox
 flatpak run --user --command=bash org.gnome.Calculator -c 'cat ~/secret.txt'
+#   cat: /home/demo/secret.txt: No such file or directory
 flatnix report          # what flatnix did with each package
 gnome-calculator        # the sandboxed sample app
 ```
@@ -185,19 +191,18 @@ see [`docs/configuration.md`](docs/configuration.md).
 ## How well it works
 
 - **Apps start, mostly.** A CI job starts Flathub's 100 most installed
-  apps under flatnix in a VM. In the last full run (December 2026), 80
-  were tested; the other 20 have no nixpkgs package, no window of their
-  own or a build the matrix skips, or are left unsandboxed by flatnix's
-  defaults. 15 passed, 52
-  opened their window with warnings (most often a broad Flathub grant, or
-  D-Bus calls the proxy refused) and 13 failed. 8 of the failures were
-  flatnix's own: 7 have a fix since, checked in later weekly or targeted runs, and Steam
-  needs per-app settings; the other 5 were the app's or the test VM's
+  apps under flatnix in a VM. In the recorded full run of 18 December 2026, 67 of
+  the 80 it could test opened their window (15 without warnings) and 13
+  failed. 8 of the failures were flatnix's: 7 have a fix since, and each
+  of those apps started in a later weekly or targeted run; Steam does not
+  start with the defaults (it needs `apps.steam.spawn = "all"` and
+  `apps.steam.x11 = "flatpak"`). The other 5 were the
+  nixpkgs package's or the test VM's
   ([results](docs/app-matrix-results.md)). A window is not a working
   feature set ([what a PASS means](docs/app-matrix.md#2-what-a-pass-means)).
 - **How confined.** Counted from the same apps' profiles: about 85 % of
-  those measured keep the network, as under Flatpak, and about a third of
-  the 100 get the whole home directory or more, because Flathub grants it
+  those measured keep the network, as under Flatpak, and about 30 of the
+  100 get the whole home directory or more, because Flathub grants it
   ([confinement](docs/confinement.md)). The opt-in
   `strictness = "narrowed"` takes those grants away.
 - **What it costs.** In a small VM a warm start takes about 50 to 75 ms
@@ -209,7 +214,7 @@ see [`docs/configuration.md`](docs/configuration.md).
 | | plain nixpkgs | flatnix | nixpak, nix-bwrapper, jail.nix | firejail | Flatpak |
 |---|---|---|---|---|---|
 | Sandboxes | nothing | the GUI packages in the package lists, automatically, minus the built-in excludes | each package you wrap | each binary you list (`wrappedBinaries`) | Flatpak builds |
-| Permissions from | your user's rights | Flathub's database, written for Flathub's build; strict for unknown apps | your configuration | firejail's profiles | the app's manifest, reviewed on Flathub |
+| Permissions from | your user's rights | Flathub's database, written for Flathub's build; strict for unknown apps | your configuration | firejail's profiles | the app's manifest, checked when submitted to Flathub |
 | seccomp | none | Flatpak's filters | nixpak: not found; nix-bwrapper: ported from Flatpak's; jail.nix: your own filter | optional | yes |
 | D-Bus filtering | none | per bus name (Flatpak's rules) | per name and per method | per name (`--dbus-user=filter`) | per bus name |
 | Network | the host's | the host's, or none; opt-in per app, a private one through `pasta` | nixpak: on, `pasta` optional; nix-bwrapper: own namespace (its desktop preset shares the host's); jail.nix: none by default | the host's by default; `--net=none`, bridges or macvlan | the host's, or none |
@@ -224,32 +229,35 @@ and [where the others are stronger](docs/comparison.md#where-the-others-are-stro
 
 CI tests `x86_64-linux` on nixos-unstable and the current NixOS release,
 in a headless sway session; other desktops are untested, and
-`aarch64-linux` is built but untested on hardware
+`aarch64-linux` is evaluated, with its seccomp filters generated, but
+not run
 ([Will it work for me?](docs/faq.md#will-it-work-for-me),
 [Platforms](docs/compatibility.md#platforms-and-nixos-releases)).
 
 - **No stronger than the permissions.** Broad Flathub grants such as
-  `--filesystem=home` or `--socket=x11` pass through by default, as under
-  Flatpak, and the report marks them. A writable `home` or `host` also
+  `--filesystem=home` or `--filesystem=host` pass through by default, as
+  under Flatpak, and the report marks them. A writable `home` or `host` also
   lets an app plant autostart entries or shell start-up files, which run
   outside the sandbox. flatnix drops a list of known host-escape grants
   (such as `org.freedesktop.Flatpak` or a writable `~/.ssh`), but that
   list is not complete, and read-only key folders and the SSH agent
-  socket pass through when Flathub grants them. The opt-in `security.flatnix.strictness = "narrowed"` replaces
-  `home`, `host` and `host-root` with the Documents and Downloads folders
-  and the file chooser, for apps that can use it
+  socket pass through when Flathub grants them. The opt-in
+  `security.flatnix.strictness = "narrowed"` replaces `home`, `host` and
+  `host-root` with the Documents and Downloads folders and the file
+  chooser, for apps that can use it
   ([Narrowing by rule](docs/configuration.md#narrowing-by-rule-strictness--narrowed),
   [trade-off 4.3](docs/security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)).
 - **Not Flathub's build, and not Flathub's identity.** The permissions
   were reviewed for Flathub's build; flatnix gives them to the nixpkgs
   build, and works out the app ID from what the package itself declares.
-  Broad grants (`home`, `host`, all devices) need three matching signals
+  Broad grants (`home`, `host`, all devices and similar) need three matching signals
   or your `apps.<name>.appId`; other sensitive grants (the SSH and GPG
-  agents, input devices, removable drives) need only two
+  agents, input devices, removable drives) need only the two that any
+  match needs
   ([trade-off 4.11](docs/security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)).
 - **Apps look like Flatpaks.** Portals and `flatpak ps` see them as
-  Flatpaks, so apps also take their Flatpak code paths (Steam needs
-  per-app settings), and next to a real Flatpak of the same app ID, the
+  Flatpaks, so apps also take their Flatpak code paths (Steam does not
+  start with the defaults), and next to a real Flatpak of the same app ID, the
   document portal asks that Flatpak
   ([trade-off 6.4](docs/security-tradeoffs/06-host-exposure.md#64-the-document-portal-asks-the-installed-flatpak)).
 - **Audio is not isolated.** About two thirds of the apps measured get
@@ -258,17 +266,20 @@ in a headless sway session; other desktops are untested, and
   takes the socket away; the opt-in `apps.<name>.audio = "playback-only"`
   (NixOS with PipeWire and WirePlumber) leaves only playback
   ([trade-off 6.7](docs/security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket)).
-- **X11 sessions.** On a session without Wayland every app, even one
-  with the strict profile, gets the host's X server, and X11 apps can read
-  each other's input and screen
-  ([X11 policy](docs/flatpak-comparison.md#x11-policy)).
+- **Display.** On a session without Wayland, every app that asks for X11,
+  and every app with the strict profile, gets the host's X server (unless
+  you set `apps.<name>.x11 = "deny"`), and X11 apps can read each
+  other's input and screen
+  ([X11 policy](docs/flatpak-comparison.md#x11-policy)). GNOME's
+  compositor has no Wayland security context, so there apps get the raw
+  Wayland socket, as under Flatpak
+  ([trade-off 2.3](docs/security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
 - **Not everything is sandboxed.** Imperative installs (`nix profile`,
   `nix run`), raw store paths, system components, the built-in excludes
   and what you exclude run with your full rights
   ([What stays unsandboxed](docs/flatpak-comparison.md#what-stays-unsandboxed)).
 - **Out of scope** ([threat model](docs/flatpak-comparison.md#threat-model)):
-  kernel exploits, X11 apps reading each other's input, malicious code in
-  nixpkgs itself.
+  kernel exploits and malicious code in nixpkgs itself.
 - **Known gaps** ([list](docs/flatpak-comparison.md#known-gaps),
   [not implemented](docs/flatpak-comparison.md#not-implemented)): dconf
   `migrate-path` needs the opt-in `dconf.enable`; no i386 seccomp filters;

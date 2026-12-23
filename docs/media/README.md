@@ -25,7 +25,8 @@ command before it runs it; the output is the commands' own:
 - the same `cat` inside GNOME Calculator's sandbox and inside GNOME Text
   Editor's (whose Flathub permissions grant the whole host), through
   `flatpak run --user --command=bash`, which flatnix's `flatpak` shim
-  serves for flatnix apps (`--user` first, because the shim runs a bare
+  serves for flatnix apps with the profile the app's own launcher uses,
+  looked up in flatnix's app index (`--user` first, because the shim runs a bare
   `run --command=…` only as a line a portal wrote)
   ([The `flatpak` shim](../desktop-integration.md#the-flatpak-shim));
 - the report's lines for GNOME Text Editor;

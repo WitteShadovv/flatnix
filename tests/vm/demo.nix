@@ -59,15 +59,17 @@ let
     note "the same file from inside GNOME Calculator's sandbox:"
     step "flatpak run --user --command=bash ${calcId} -c 'cat ~/.ssh/id_ed25519'"
     note "GNOME Text Editor's Flathub permissions grant the whole host," \
-      "as for about 1 in 5 of Flathub's 100 most installed apps:"
+      "as they do for about 20 of Flathub's 100 most installed apps:"
     step "flatpak run --user --command=bash ${editorId} -c 'cat ~/.ssh/id_ed25519'"
     note "the report flags it:"
-    step "flatnix report | grep -A6 '^    ${editorId} '"
+    step "flatnix report | grep -A10 '^    ${editorId} '"
     # not through step: a background app would keep tee's pipe open
     printf '\033[1;32m$\033[0m \033[1m%s\033[0m\n' "gnome-calculator &"
     sleep 1.5
     gnome-calculator > /dev/null 2>&1 &
-    sleep 8
+    # the test touches /tmp/demo.window once the window is up
+    for _ in $(seq 240); do [ -e /tmp/demo.window ] && break; sleep 0.5; done
+    sleep 4
     touch /tmp/demo.done
     exec sleep infinity
   '';
@@ -116,12 +118,11 @@ in
               # the app's window floats at the right, over the terminal
               alice(
                   f"{SWAYMSG} 'for_window [app_id=\"${calcId}\"] "
-                  "floating enable, resize set 420 560, move position 830 200'"
+                  "\"floating enable, resize set 420 560, move position 830 200\"'"
               )
-              sh("rm -rf /tmp/frames /tmp/demo.done && mkdir -m 0777 /tmp/frames")
+              sh("rm -rf /tmp/frames /tmp/demo.done /tmp/demo.window && mkdir -m 0777 /tmp/frames")
               alice(
-                  f"{SWAYMSG} exec '{FOOT} -o font=monospace:size=11 -o colors.background=1e1e2e "
-                  "-o colors.foreground=e6e6e6 ${demoScript}'"
+                  f"{SWAYMSG} exec '{FOOT} -o font=monospace:size=11 ${demoScript}'"
               )
               machine.wait_until_succeeds(as_alice(f"{SWAYMSG} -t get_tree | grep -q '\"app_id\": \"foot\"'"), timeout=30)
               # frames, named by their capture time in ns, until the script ends
@@ -132,7 +133,11 @@ in
                   )
                   + " >/tmp/frames.log 2>&1 &"
               )
-              machine.wait_for_file("/tmp/demo.done", timeout=240)
+              machine.wait_until_succeeds(
+                  as_alice(f"{SWAYMSG} -t get_tree | grep -q '\"app_id\": \"${calcId}\"'"), timeout=300
+              )
+              sh("touch /tmp/demo.window")
+              machine.wait_for_file("/tmp/demo.done", timeout=60)
               # sleep-ok: the capture loop writes its last frame
               machine.sleep(1)
 
@@ -145,8 +150,6 @@ in
               )
               check("not a real key" in out[3], f"the read in Text Editor's sandbox did not print the file: {out[3]}")
               check("not meaningfully sandboxed" in out[4], f"the report does not flag Text Editor: {out[4]}")
-              tree = alice(f"{SWAYMSG} -t get_tree")
-              check('"${calcId}"' in tree, "GNOME Calculator's window is not open")
 
               # ffmpeg's concat list: each frame for as long as it was on screen,
               # the last one for 4 s more
