@@ -138,6 +138,10 @@ pub fn filter_host_env(host: &BTreeMap<String, String>, extra: &[String], probe:
 pub fn sandbox_locale_archive(value: &str, realpath: impl Fn(&str) -> Option<String>) -> Option<String> {
     let r = realpath(value)?;
     crate::util::store_root(&r)?;
+    // [+] only a locale archive: its store root is bound
+    if crate::util::basename(&r) != "locale-archive" {
+        return None;
+    }
     Some(r)
 }
 
@@ -376,6 +380,12 @@ mod tests {
         );
         assert_eq!(sandbox_locale_archive("/home/u/archive", rp), None);
         assert_eq!(sandbox_locale_archive("/missing", rp), None);
+        // a store path that is not a locale archive: its root is not bound
+        let rp2 = |p: &str| Some(p.to_string());
+        assert_eq!(
+            sandbox_locale_archive("/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system", rp2), // pragma: allowlist secret
+            None
+        );
     }
 
     /// [+] Home Manager on a non-NixOS host sets only `LOCALE_ARCHIVE_2_27`

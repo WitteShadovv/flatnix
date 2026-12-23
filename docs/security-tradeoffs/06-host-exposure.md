@@ -921,8 +921,10 @@ the fields of each entry.
   same system and user fonts. The profile fonts add one thing Flatpak does
   not have: the store paths, so the names and versions, of the font
   packages in your profiles appear in the sandbox's `/nix/store` and in
-  `/proc/self/mountinfo`. Nothing else of the profile does: the profile's
-  own store path is not mounted, and only links that lead into a store
+  `/proc/self/mountinfo`. Nothing else of the profile does: only the
+  profile's `share/fonts` is mounted, at `/run/host/profile-fonts/<n>`
+  (`mountinfo` names its source, so the profile's store path name is
+  visible, not its other packages), and only links that lead into a store
   package's `share/fonts` are followed. A profile counts only when it and
   its `share/fonts` resolve into the store. An app that can write your home
   directory could point `~/.nix-profile` at another store path; other apps

@@ -11,7 +11,8 @@
 //! (`~/.nix-profile`) can choose a store path's font directory and nothing
 //! else. A profile's font directory is mounted at
 //! /run/host/profile-fonts/<n>, never at its store path, so the profile's
-//! own store path stays out of the sandbox's /nix/store; the font
+//! contents stay out of the sandbox's /nix/store (its name still shows in
+//! /proc/self/mountinfo, as the system profile's does for icons); the font
 //! packages its links point at are bound at their store paths, `share/fonts`
 //! only (`HostClosures::farm_dirs_of`).
 

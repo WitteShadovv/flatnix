@@ -221,10 +221,17 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
     if !s.clear_env {
         bw.env = env::filter_host_env(&env::host_env(), &profile.options.extra_env_passthrough, false);
     }
+    // [+] The store roots to bind come from flatnix-spawn's own
+    // environment, never from the caller's `s.env` applied below: those
+    // would let the app choose a store root for its sub-sandbox.
+    let mut locale_roots: BTreeSet<String> = BTreeSet::new();
     for k in env::LOCALE_ARCHIVE_VARS {
         if let Some(la) = std::env::var(k).ok().filter(|_| !s.clear_env) {
             match env::sandbox_locale_archive(&la, util::realpath) {
-                Some(r) => bw.set_env(k, &r),
+                Some(r) => {
+                    locale_roots.extend(util::store_root(&r));
+                    bw.set_env(k, &r);
+                }
                 None => bw.unset_env(k),
             }
         }
@@ -293,11 +300,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
         }
     }
     let host_fonts = host_fonts(&h, &hc, &mut binds);
-    for la in env::LOCALE_ARCHIVE_VARS.iter().filter_map(|k| bw.env.get(*k)) {
-        if let Some(root) = util::store_root(la) {
-            binds.insert(root);
-        }
-    }
+    binds.extend(locale_roots);
     for p in &binds {
         add_store_bind(&mut bw, p, &binds);
     }
