@@ -266,10 +266,17 @@ in
                   # (its link leads into the store), the other one is not
                   check(CFG["ignoredWarned"], "evaluation does not warn about exactly the ungranted file")
                   cdir = f"{HOME}/.var/app/{app2}/config/flatnix-vmtest-hmother"
-                  res3 = run_checker(
-                      f"{PROFILE}/bin/flatnix-vmtest-hmother-check",
-                      f"--path {cdir}/granted.conf --path {cdir}/ignored.conf",
-                  )
+                  paths = f"--path {cdir}/granted.conf --path {cdir}/ignored.conf"
+                  # the mirror needs its directory in ~/.var/app/<appId>/config
+                  # (an app creates it on its first start): without it the
+                  # launcher skips the grant with a warning
+                  sh(f"rm -rf {cdir}")
+                  res3 = run_checker(f"{PROFILE}/bin/flatnix-vmtest-hmother-check", paths)
+                  check(not res3["paths"][f"{cdir}/granted.conf"]["exists"], "granted file shown without its directory")
+                  err = sh("cat /tmp/vmtest-checker.err")
+                  check("Unable to resolve bind mount destination parent directory" in err, f"no warning: {err}")
+                  alice(f"mkdir -p {cdir}")
+                  res3 = run_checker(f"{PROFILE}/bin/flatnix-vmtest-hmother-check", paths)
                   g = res3["paths"][f"{cdir}/granted.conf"]
                   check(g["exists"] and g.get("readable"), f"the granted file is not readable in the sandbox: {g}")
                   check(g["realpath"].startswith("/nix/store/"), f"the granted file: {g}")

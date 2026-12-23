@@ -1264,7 +1264,8 @@ in
       where the app reads it${
         if fixes != [ ] then ", for example\n  ${lib.concatStringsSep "\n  " fixes}\n" else " "
       }(for a file in the home, a grant of its directory is not enough: Home
-      Manager's links lead into the store, which the sandbox does not show).
+      Manager's links lead into the store, which the sandbox does not show;
+      the file's directory must exist in ~/.var/app/<appId>/config).
       This does not suit files the app writes itself, such as a browser
       profile. See "A sandboxed app ignores my configuration" in
       docs/troubleshooting.md, and docs/security-tradeoffs.md 4.19. Set `security.flatnix.warnIgnoredConfig = false` to silence this.

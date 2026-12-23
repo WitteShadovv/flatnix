@@ -293,7 +293,12 @@ app does not read anyway.
 To have the app read a file, grant that file read-only where the app reads
 it. Grant the file itself, not its directory: the files Home Manager writes
 are links into the Nix store, and the sandbox does not show the store paths
-behind the links of a granted directory.
+behind the links of a granted directory. The file is shown only when its
+directory exists in `~/.var/app/<appId>/config` (or `data`): an app usually
+creates it on its first start, and until then the launcher skips the grant
+with `warning: Unable to resolve bind mount destination parent directory
+...`. Create it yourself (`mkdir -p ~/.var/app/<appId>/config/mpv`) if the
+app needs the file on its first start.
 
 ```nix
 # Home Manager: shown at ~/.var/app/<appId>/config/mpv/mpv.conf
@@ -309,7 +314,8 @@ security.flatnix.apps.chromium.extraBinds = [
 
 `vm-home-manager-standalone` checks the first form: of two files Home
 Manager writes into a test app's configuration directory, the granted one
-is in the app's `$XDG_CONFIG_HOME` and the other is not. The second form is
+is in the app's `$XDG_CONFIG_HOME` once its directory exists there, and the
+other is not. The second form is
 how Firefox's policies are bound ([Does it work with
 `programs.firefox`?](faq.md#does-it-work-with-programsfirefox), where
 Firefox reads them from `/app/etc/firefox`); that Chromium reads its

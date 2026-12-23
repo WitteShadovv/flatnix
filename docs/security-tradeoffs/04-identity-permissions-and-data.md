@@ -1621,7 +1621,9 @@ the fields of each entry.
   (or `xdg-data/<path>`) for a file in the home, the file itself and not
   its directory, since Home Manager's links lead into the store and the
   sandbox does not show the store paths behind the links of a granted
-  directory. For `/etc`, a read-only `extraBinds` of the directory, which
+  directory. The file is shown only once its directory exists in
+  `~/.var/app/<appId>/config` (the app usually creates it on its first
+  start; until then the launcher skips the grant with a warning). For `/etc`, a read-only `extraBinds` of the directory, which
   is re-created with the store files behind it (architecture.md §6.11);
   the path the app reads inside can differ (Firefox reads
   `/app/etc/firefox`, [FAQ](../faq.md#does-it-work-with-programsfirefox)).
@@ -1642,7 +1644,8 @@ the fields of each entry.
   `warnIgnoredConfig = false` give none. `vm-home-manager-standalone`: of
   two Home Manager files in a test app's configuration directory, the one
   granted with `xdg-config/<path>:ro` is readable in the app's
-  `$XDG_CONFIG_HOME` and the other is not there. Not tested: that Chromium
+  `$XDG_CONFIG_HOME` once its directory exists there (before, the launch
+  warns and skips it), and the other is not there. Not tested: that Chromium
   applies a policy bound from `/etc/chromium`.
 
 ## 4.20 Home Manager `apps` entries replace NixOS ones
