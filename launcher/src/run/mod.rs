@@ -4652,7 +4652,7 @@ mod tests {
 
     /// [+] Host fonts: a non-NixOS host's system fonts at Flatpak's
     /// /run/host/fonts and its font cache at /run/host/fonts-cache, a
-    /// profile's font directory at /run/host/profile-fonts/<n>, all
+    /// profile's font directory at `/run/host/profile-fonts/<n>`, all
     /// read-only.
     #[test]
     fn host_fonts_are_mounted_read_only() {

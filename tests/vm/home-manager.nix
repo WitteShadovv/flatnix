@@ -239,14 +239,17 @@ in
               alice_run("FLATNIX_DEBUG=1 " + checker_cmd(BIN, "--quick"), "/tmp/vmtest-fonts.err")
               lines = sh("grep -a 'host fonts: ' /tmp/vmtest-fonts.err || true")
               machine.log(lines)
+              # the profile Home Manager installs into: the per-user one with
+              # useUserPackages (nixos), ~/.nix-profile (standalone)
+              prof_link = f"{HOME}/.nix-profile" if MODE == "standalone" else f"/etc/profiles/per-user/{CFG['user']}"
               m = re.search(
-                  r"host fonts: (\S+) -> (/run/host/profile-fonts/\d+) \(as " + re.escape(HOME) + r"/\.nix-profile/share/fonts\)",
+                  r"host fonts: (\S+) -> (/run/host/profile-fonts/\d+) \(as " + re.escape(prof_link) + r"/share/fonts\)",
                   lines,
               )
-              check(m is not None, f"no profile font directory for ~/.nix-profile: {lines!r}")
+              check(m is not None, f"no profile font directory for {prof_link}: {lines!r}")
               assert m is not None
               src, dest = m.group(1), m.group(2)
-              machine.log(alice(f"realpath {HOME}/.nix-profile/share/fonts; ls -la {src}"))
+              machine.log(alice(f"realpath {prof_link}/share/fonts; ls -la {src}"))
               font = sh(
                   f"cd {src} && find -L . -type f "
                   "\\( -name '*.ttf' -o -name '*.otf' \\) | sort | head -1"

@@ -10,7 +10,7 @@
 //! `share/fonts` resolve into the immutable store, so a user-writable link
 //! (`~/.nix-profile`) can choose a store path's font directory and nothing
 //! else. A profile's font directory is mounted at
-//! /run/host/profile-fonts/<n>, never at its store path, so the profile's
+//! `/run/host/profile-fonts/<n>`, never at its store path, so the profile's
 //! contents stay out of the sandbox's /nix/store (its name still shows in
 //! /proc/self/mountinfo, as the system profile's does for icons); the font
 //! packages its links point at are bound at their store paths, `share/fonts`
@@ -83,7 +83,7 @@ pub fn profile_candidates(user: &str, home: &str, state_home: &str) -> Vec<Strin
 }
 
 /// The `share/fonts` directories of `profiles` that resolve into the store
-/// (each real path once), at /run/host/profile-fonts/<n>.
+/// (each real path once), at `/run/host/profile-fonts/<n>`.
 pub fn profile_font_dirs(
     profiles: &[String],
     realpath: impl Fn(&str) -> Option<String>,
@@ -221,7 +221,7 @@ mod tests {
 
     /// Home Manager's fonts (`~/.nix-profile/share/fonts`, the per-user
     /// profile): the store directory behind each, at
-    /// /run/host/profile-fonts/<n>, known to fontconfig by the profile path.
+    /// `/run/host/profile-fonts/<n>`, known to fontconfig by the profile path.
     #[test]
     fn profile_fonts_from_the_store_only() {
         let hm = format!("/nix/store/{}-home-manager-path", H);
