@@ -7,6 +7,7 @@
   the app itself, Home Manager's `hiPrio` had also let an entry's profile
   silently replace the app's own one in the profile directory, which the
   app index, `flatnix info` and the permission manifest read. `flatnix
-  info <appId>` uses a launcher entry's profile when the app has none of
-  its own; the permission manifest lists an entry with another sandbox
-  than the app's apart.
+  info <appId>` and the app index use the launcher entries' profiles when
+  the app has none of its own and they all hold the same sandbox; the
+  permission manifest lists an entry with another sandbox than the app's
+  apart.

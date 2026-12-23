@@ -12846,6 +12846,8 @@ class TestProfileStem(unittest.TestCase):
             W.Plan.profile_stem(self.group(True, "sub-dir-x.desktop")),
             r"^org\.example\.App@sub-dir-x$",
         )
+        long = W.Plan.profile_stem(self.group(True, "x" * 250 + ".desktop"))
+        self.assertRegex(long, r"^org\.example\.App@[0-9a-f]{16}$")
 
 
 if __name__ == "__main__":

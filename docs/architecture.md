@@ -764,10 +764,16 @@ else is classified as any other (rule 5), and the report says why.
    profiles like any other: the same sandbox counts once, a different one
    (an entry that starts another build of the app) is listed apart under
    `<appId> (<package>)`. The app index (§6.15) and `flatnix info
-   <appId>` take the app's own profile first. The app index takes a
-   launcher entry's profile only for an app without one, if there is only
-   one (several are recorded as ambiguous, as for two packages);
-   `flatnix info` takes the first and names the others.
+   <appId>` take the app's own profile first. For an app without one
+   they take the launcher entries' profiles only if all of them hold the
+   same sandbox (the same profile apart from the entry's default command,
+   desktop files and closure path, and the same closure): then the first,
+   whose default command is its entry's (`flatpak run <appId>` without
+   `--command` runs that entry's command, and `flatnix info` warns of it).
+   Otherwise the app index records the app ID as ambiguous and `flatnix
+   info` refuses, as for two packages: a package cannot win the lookup with
+   a file name that sorts first. A profile that names another app ID is
+   refused.
 4. Glue that the configuration wrote: the configuration wrote the entry,
    and the target is a store path without an app identity that holds one
    file or nothing but `bin/`, `sbin/`, `libexec/` (`writeShellScript`,
@@ -3435,8 +3441,8 @@ ID is looked up as `flatnix/<appId>.profile.json` in `$XDG_DATA_DIRS`
 (absolute entries) and `/run/current-system/sw/share`; the first hit must
 resolve into the Nix store. Without one, the launcher entries' profiles
 for the app (`flatnix/<appId>@<desktop ID>.profile.json`, §5.1.2) are
-taken: the first by name in the first directory that has any, with a
-warning that names the others. `$XDG_DATA_HOME` is not searched (every app
+taken from the first directory that has any, only if they all hold the
+same sandbox (§5.1.2, rule 3), with a warning. `$XDG_DATA_HOME` is not searched (every app
 with `xdg-data` can write there). The NixOS module adds `/share/flatnix`
 to `environment.pathsToLink`, so the profiles of wrappers in
 `environment.systemPackages` and `users.users.<name>.packages` (also Home

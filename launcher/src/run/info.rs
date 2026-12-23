@@ -11,6 +11,7 @@
 //! were not applied, as keyfile comments. Nothing is created on the host.
 
 use super::*;
+use serde_json::{json, Value};
 
 /// Where to find a profile by app ID: `$XDG_DATA_DIRS` (absolute entries
 /// only), then the system profile. `$XDG_DATA_HOME` is not searched, as in
@@ -57,41 +58,57 @@ pub fn find_profile(app_id: &str, dirs: &[String], in_store: &dyn Fn(&str) -> bo
     }
     // No profile of the app's own wrapper: the profiles of launcher entries
     // that take its identity (`<app_id>@<desktop ID>.profile.json`,
-    // lib/mkprofile wrap.py profile_stem), the first directory that has
-    // one decides. They hold the app's sandbox; each starts the entry's own
-    // command by default.
+    // lib/mkprofile wrap.py profile_stem); the first directory that has any
+    // decides. They are taken only if they all hold the same sandbox
+    // (launcher_sandbox_key), as the app index does (modules/app-index.py):
+    // a package cannot win the lookup with a name that sorts first.
     let prefix = format!("{}@", app_id);
     for d in dirs {
         let fd = format!("{}/flatnix", d);
         let Ok(rd) = std::fs::read_dir(&fd) else { continue };
         let mut names: Vec<String> = rd
             .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.starts_with(&prefix) && n.ends_with(".profile.json"))
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| {
+                n.strip_prefix(&prefix)
+                    .and_then(|r| r.strip_suffix(".profile.json"))
+                    .is_some_and(|entry| !entry.is_empty())
+            })
             .collect();
         if names.is_empty() {
             continue;
         }
         names.sort();
-        let p = format!("{}/{}", fd, names[0]);
-        let Some(real) = util::realpath(&p) else {
-            continue;
-        };
-        if !in_store(&real) || !util::is_regular(&real) {
-            return Err(Error::usage(format!(
-                "{} resolves to {}, which is not a file in the Nix store",
-                p, real
-            )));
+        let mut first: Option<(String, Value)> = None;
+        for n in &names {
+            let p = format!("{}/{}", fd, n);
+            let real = util::realpath(&p).unwrap_or_default();
+            if real.is_empty() || !in_store(&real) || !util::is_regular(&real) {
+                return Err(Error::usage(format!(
+                    "{} resolves to {}, which is not a file in the Nix store",
+                    p, real
+                )));
+            }
+            let key = launcher_sandbox_key(&real, app_id).map_err(|e| Error::usage(format!("{}: {}", p, e)))?;
+            match &first {
+                None => first = Some((real, key)),
+                Some((_, k)) if *k == key => {}
+                Some(_) => {
+                    return Err(Error::usage(format!(
+                        "{} is installed only through launcher entries whose sandboxes differ: {}; \
+                         pass --profile <profile.json>",
+                        app_id,
+                        names.join(", ")
+                    )))
+                }
+            }
         }
-        if names.len() > 1 {
-            crate::warn(&format!(
-                "{} is installed only through launcher entries, each with its own profile: {}; \
-                 using {} (pass --profile <profile.json> for another)",
-                app_id,
-                names.join(", "),
-                names[0]
-            ));
-        }
+        let (real, _) = first.expect("names is not empty");
+        crate::warn(&format!(
+            "{} has no profile of its own; using the profile of launcher entry {} \
+             (its default command is that entry's command)",
+            app_id, names[0]
+        ));
         return Ok(real);
     }
     // the directories name the user's home: only in debug output
@@ -456,6 +473,32 @@ pub fn file_argument_hint_text(h: &HiddenArg) -> String {
     )
 }
 
+/// What makes a launcher entry's profile its sandbox: the profile without
+/// the entry's own command (`command.default`), its desktop files and the
+/// path of its closure file, plus that closure's contents. Errors if the
+/// profile does not parse or names another app ID.
+fn launcher_sandbox_key(real: &str, app_id: &str) -> std::result::Result<Value, String> {
+    let text = std::fs::read_to_string(real).map_err(|e| e.to_string())?;
+    let mut v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    if v.get("appId").and_then(Value::as_str) != Some(app_id) {
+        return Err(format!("its appId is not {}", app_id));
+    }
+    let closure = match v.get("storeClosure").and_then(Value::as_str) {
+        Some(c) => std::fs::read_to_string(c).map_err(|e| format!("{}: {}", c, e))?,
+        None => String::new(),
+    };
+    if let Some(o) = v.as_object_mut() {
+        o.remove("storeClosure");
+        if let Some(c) = o.get_mut("command").and_then(Value::as_object_mut) {
+            c.remove("default");
+        }
+        if let Some(m) = o.get_mut("match").and_then(Value::as_object_mut) {
+            m.remove("desktopFiles");
+        }
+    }
+    Ok(json!({"profile": v, "closure": closure}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -523,27 +566,41 @@ mod tests {
         let d = d.to_str().unwrap().to_string();
         let fd = format!("{}/a/flatnix", d);
         std::fs::create_dir_all(&fd).unwrap();
-        for n in [
-            "org.example.App@b-entry",
-            "org.example.App@a-entry",
-            "org.example.AppTwo@x",
-        ] {
-            std::fs::write(format!("{}/{}.profile.json", fd, n), "{}").unwrap();
-        }
+        let write = |n: &str, id: &str, arg: &str, closure: &str| {
+            let c = format!("{}/{}.closure", fd, n);
+            std::fs::write(&c, closure).unwrap();
+            let v = json!({"appId": id, "storeClosure": c,
+                           "command": {"default": ["/x/app", arg], "path": []},
+                           "match": {"desktopFiles": [format!("{}.desktop", n)]},
+                           "permissions": {}});
+            std::fs::write(format!("{}/{}.profile.json", fd, n), v.to_string()).unwrap();
+        };
+        write("org.example.App@b-entry", "org.example.App", "b", "/s/x\n");
+        write("org.example.App@a-entry", "org.example.App", "a", "/s/x\n");
+        write("org.example.AppTwo@x", "org.example.AppTwo", "", "");
+        // an empty entry name is no launcher profile
+        std::fs::write(format!("{}/org.example.App@.profile.json", fd), "{}").unwrap();
         let dirs = vec![format!("{}/a", d)];
-        // only launcher profiles: the first by name
+        // only launcher profiles, the same sandbox: the first by name
         let got = find_profile("org.example.App", &dirs, &|_| true).unwrap();
         assert!(got.ends_with("/org.example.App@a-entry.profile.json"), "{}", got);
+        // another app ID that starts the same is not taken
+        assert!(find_profile("org.example.Ap", &dirs, &|_| true).is_err());
+        // outside the store: refused, not skipped
+        let e = find_profile("org.example.App", &dirs, &|_| false).unwrap_err();
+        assert!(e.msg.contains("not a file in the Nix store"), "{}", e.msg);
+        // a different sandbox (another closure): refused, whatever sorts first
+        write("org.example.App@0-other", "org.example.App", "a", "/s/y\n");
+        let e = find_profile("org.example.App", &dirs, &|_| true).unwrap_err();
+        assert!(e.msg.contains("whose sandboxes differ"), "{}", e.msg);
+        // a profile that names another app ID: refused
+        write("org.example.App@0-other", "org.example.Evil", "a", "/s/x\n");
+        let e = find_profile("org.example.App", &dirs, &|_| true).unwrap_err();
+        assert!(e.msg.contains("appId is not org.example.App"), "{}", e.msg);
         // the app's own profile wins over them
         std::fs::write(format!("{}/org.example.App.profile.json", fd), "{}").unwrap();
         let got = find_profile("org.example.App", &dirs, &|_| true).unwrap();
         assert!(got.ends_with("/org.example.App.profile.json"), "{}", got);
-        // another app ID that starts the same is not taken
-        assert!(find_profile("org.example.Ap", &dirs, &|_| true).is_err());
-        // outside the store: refused, not skipped
-        std::fs::remove_file(format!("{}/org.example.App.profile.json", fd)).unwrap();
-        let e = find_profile("org.example.App", &dirs, &|_| false).unwrap_err();
-        assert!(e.msg.contains("not a file in the Nix store"), "{}", e.msg);
         let _ = std::fs::remove_dir_all(&d);
     }
 

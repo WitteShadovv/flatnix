@@ -913,8 +913,9 @@ Both commands look the app ID up as `flatnix/<appId>.profile.json` in
 `$XDG_DATA_DIRS` and `/run/current-system/sw/share`. An app that is
 installed only through desktop entries that start it (Home Manager's
 `xdg.desktopEntries`) has a profile per entry,
-`flatnix/<appId>@<entry>.profile.json`; the commands then take the first
-and warn which others there are. The NixOS module links
+`flatnix/<appId>@<entry>.profile.json`; the commands then take the first,
+with a warning, if all hold the same sandbox, and otherwise ask for
+`--profile`. The NixOS module links
 `share/flatnix` into the system and per-user profiles for this.
 `--profile "$P"` names a profile directly, which you need when two
 installed packages carry the same app ID. Both commands only read files.
