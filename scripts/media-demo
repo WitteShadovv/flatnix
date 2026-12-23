@@ -22,7 +22,9 @@ nix build --no-link --impure --max-jobs "$jobs" --expr "($expr).driver"
 run=()
 [ -z "${FLATNIX_VM_LOCK:-}" ] || run=(flock "$FLATNIX_VM_LOCK")
 out=$("${run[@]}" nix build -L --no-link --print-out-paths --impure --max-jobs "$jobs" --expr "$expr")
-for f in demo.gif demo.png demo.txt; do
+for f in demo.gif demo.png; do
     install -m 0644 "$out/$f" "docs/media/$f"
 done
+# the transcript without the terminal's colour and screen-clearing codes
+sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' "$out/demo.txt" > docs/media/demo.txt
 ls -l docs/media/demo.* >&2

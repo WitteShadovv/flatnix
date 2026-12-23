@@ -1,0 +1,30 @@
+# foot is a terminal, which flatnix leaves unsandboxed:
+$ cat ~/.ssh/id_ed25519
+not a real key: a test file in the VM, readable only by alice
+
+# the same file from inside GNOME Calculator's sandbox:
+$ flatpak run --user --command=bash org.gnome.Calculator -c 'cat ~/.ssh/id_ed25519; echo "exit status $?"'
+cat: /home/alice/.ssh/id_ed25519: No such file or directory
+exit status 1
+
+# GNOME Text Editor's Flathub permissions grant the whole host,
+# as they do for about 20 of Flathub's 100 most installed apps:
+$ flatpak run --user --command=bash org.gnome.TextEditor -c 'cat ~/.ssh/id_ed25519'
+not a real key: a test file in the VM, readable only by alice
+
+# the report flags it:
+$ flatnix report | grep -A2 '^    org.gnome.TextEditor '
+    org.gnome.TextEditor                     method=metainfo    source=flathub provenance=unknown
+        CHECK: not meaningfully sandboxed: host reaches the raw session bus and the compositor,
+          PipeWire and PulseAudio sockets in your runtime directory, even read-only (as under
+
+# GNOME Calculator, sandboxed, and the permissions it runs with:
+$ gnome-calculator &
+$ flatnix info org.gnome.Calculator --show-permissions
+[Context]
+shared=ipc;network;
+sockets=fallback-x11;wayland;
+devices=dri;
+
+[X-DConf]
+migrate-path=/org/gnome/calculator/

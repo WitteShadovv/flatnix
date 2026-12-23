@@ -47,7 +47,7 @@ holds: the host read prints the file, the read in GNOME Calculator's
 sandbox fails with "No such file or directory", the read in Text Editor's
 prints it, the report marks Text Editor "not meaningfully sandboxed",
 Calculator's window opens, `flatnix info` prints its permissions, and the
-launcher printed nothing of its own. `demo.txt` is the terminal's transcript, with its colour codes.
+launcher printed nothing of its own. `demo.txt` is the terminal's transcript, without its colour codes.
 
 Nothing runs on a real desktop or reads a real home directory. To make
 them again (needs KVM; the build takes a while the first time):

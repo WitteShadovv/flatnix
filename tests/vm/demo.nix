@@ -20,8 +20,8 @@
 # one-time first-start notice is not in it. grim captures the screen about
 # twice a second; ffmpeg turns the frames into an animated GIF at the
 # screen's size (1280x800) with each frame's real duration. The test copies
-# the GIF, the last frame (PNG) and the terminal's transcript to its
-# output. The checks make sure the demo shows what its captions say: the
+# the GIF, a still of the screen with the reads and the report (PNG) and
+# the terminal's transcript to its output. The checks make sure the demo shows what its captions say: the
 # host read prints the file, the read in Calculator's sandbox fails, the
 # read in Text Editor's prints it, the report marks Text Editor "not
 # meaningfully sandboxed", Calculator's window opens and flatnix info
@@ -64,12 +64,14 @@ let
     # `; echo` keeps bash's own status 0: the launcher's start-failure
     # advice is for apps, not for a command that printed its error
     step "flatpak run --user --command=bash ${calcId} -c 'cat ~/.ssh/id_ed25519; echo \"exit status \$?\"'"
-    note "GNOME Text Editor's Flathub permissions grant the whole host," \
+    note "GNOME Text Editor's Flathub permissions grant the whole host (host)," \
       "as they do for about 20 of Flathub's 100 most installed apps:"
-    step "flatpak run --user --command=bash ${editorId} -c 'cat ~/.ssh/id_ed25519'"
+    step "flatpak run --user --command=bash ${editorId} -c 'cat ~/.ssh/id_ed25519; echo \"exit status \$?\"'"
     note "the report flags it:"
-    step "flatnix report | grep -A2 '^    ${editorId} '"
-    sleep 2
+    step "flatnix report | grep -A5 '^    ${editorId} '"
+    # the test takes the still image (demo.png) now
+    touch /tmp/demo.contrast
+    sleep 3
     clear
     note "GNOME Calculator, sandboxed, and the permissions it runs with:"
     # not through step: a background app would keep tee's pipe open
@@ -135,9 +137,9 @@ in
               # launcher's one-time first-start notice is not in it
               for app in ("${calcId}", "${editorId}"):
                   alice(f"flatpak run --user --command=true {app}")
-              sh("rm -rf /tmp/frames /tmp/demo.done /tmp/demo.window && mkdir -m 0777 /tmp/frames")
+              sh("rm -rf /tmp/frames /tmp/demo.done /tmp/demo.window /tmp/demo.contrast /tmp/demo.png && mkdir -m 0777 /tmp/frames")
               alice(
-                  f"{SWAYMSG} exec '{FOOT} -o font=monospace:size=11 ${demoScript}'"
+                  f"{SWAYMSG} exec '{FOOT} -o font=monospace:size=14 ${demoScript}'"
               )
               machine.wait_until_succeeds(as_alice(f"{SWAYMSG} -t get_tree | grep -q '\"app_id\": \"foot\"'"), timeout=30)
               # frames, named by their capture time in ns, until the script ends
@@ -148,6 +150,11 @@ in
                   )
                   + " >/tmp/frames.log 2>&1 &"
               )
+              # the still image: the screen with the reads and the report
+              machine.wait_for_file("/tmp/demo.contrast", timeout=240)
+              # sleep-ok: the terminal draws the report's lines (no event for that)
+              machine.sleep(1)
+              alice(f"{GRIM} -l 1 /tmp/demo.png")
               machine.wait_until_succeeds(
                   as_alice(f"{SWAYMSG} -t get_tree | grep -q '\"app_id\": \"${calcId}\"'"), timeout=300
               )
@@ -186,7 +193,7 @@ in
                   "-vf 'split[a][b];[a]palettegen=max_colors=64:stats_mode=diff[p];"
                   "[b][p]paletteuse=dither=none:diff_mode=rectangle' -fps_mode vfr -loop 0 /tmp/demo.gif"
               )
-              sh(f"cp /tmp/frames/{frames[-1]} /tmp/demo.png && cp /tmp/demo.transcript /tmp/demo.txt")
+              sh("cp /tmp/demo.transcript /tmp/demo.txt")
               for f in ("demo.gif", "demo.png", "demo.txt"):
                   machine.copy_from_machine(f"/tmp/{f}")
     '';
