@@ -294,7 +294,14 @@ the fields of each entry.
   package's own variant functions (`withAddons`, `withPackages`, ...)
   wrap their result again with the wrapper's settings, without these
   rules: an overridden package that sets `passthru.flatnixSkip`, or takes
-  an excluded name, is still wrapped.
+  an excluded name, is still wrapped. A variant with another name
+  (`anki-with-addons`) keeps the `apps.<name>` entry of the original's
+  name, so narrowing settings stay. Because that entry then counts as the
+  wrapper's own, Home Manager may warn about such a variant in
+  `home.packages` as a wrapper it did not make.
+
+  A package that names a skipped or excluded package as its `unwrapped`
+  is not taken for a wrapper of it.
 
   The builder then looks at the files of every package it gets. A package
   that ships flatnix's build-time marker
@@ -353,7 +360,9 @@ the fields of each entry.
   through unchanged, with the warning and the `CHECK` above. A NixOS
   wrapper in Home Manager's `home.packages` (inside NixOS) is not: it is
   installed as it is, with the system's settings, not the user's, and the
-  report lists it as already wrapped.
+  report lists it as already wrapped. Home Manager's diagnostics (broad
+  grants, desktop components) do not cover it, and the NixOS ones do not
+  read `home.packages`.
 - **How to decide.** For each package that a warning or a `CHECK` names:
   if you know why it opts out or where the wrapper comes from, and you
   want it as it is, list it in `exclude`. To sandbox it with your

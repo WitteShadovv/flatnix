@@ -1891,8 +1891,15 @@ let
       # a package with passthru functions, one of which makes a variant
       withVariant = pkgs.hello.overrideAttrs (prev: {
         passthru = (prev.passthru or { }) // {
-          withGreeting = g: pkgs.writeShellScriptBin "hello" "echo ${g}";
+          withGreeting = g: pkgs.writeShellScriptBin "hello-greeting" "echo ${g}";
           greetingOf = g: g + "!";
+          withTwo = x: y: pkgs.writeShellScriptBin "hello" "echo ${x}${y}";
+          withFunctor = lib.setFunctionArgs (g: pkgs.writeShellScriptBin "hello" "echo ${g}") { };
+        };
+      });
+      withThrowing = pkgs.hello.overrideAttrs (prev: {
+        passthru = (prev.passthru or { }) // {
+          deprecated = throw "deprecated";
         };
       });
       # report entries (evalReason, selfOptOut) of `ps` under `cfg`
@@ -2023,6 +2030,32 @@ let
           r.flatnixWrapped && same r.unwrapped (withVariant.withGreeting "hi");
         "a passthru function's other results are left alone" =
           (wrapFn withVariant).greetingOf "hi" == "hi!";
+        "a curried passthru variant of a wrapper is a wrapper" =
+          ((wrapFn withVariant).withTwo "a" "b").flatnixWrapped or false;
+        "a functor passthru variant of a wrapper is a wrapper" =
+          ((wrapFn withVariant).withFunctor "a").flatnixWrapped or false;
+        "a passthru attribute that throws does not break the wrapper" =
+          (builtins.tryEval (wrapFn withThrowing).drvPath).success;
+        "a passthru variant with another name keeps the original's entry" =
+          let
+            r =
+              (fl.mkWrapFn { overrides.hello.permissions = [ "--unshare=network" ]; } withVariant).withGreeting
+                "hi";
+          in
+          builtins.elem "--unshare=network" (
+            r.flatnixSpec.overrides.${lib.getName r.unwrapped}.permissions or [ ]
+          );
+        "a package naming a skipped package as its unwrapped is not known" =
+          let
+            inner = pkgs.hello.overrideAttrs { passthru.flatnixSkip = true; };
+            forgedSkip = pkgs.hello // {
+              flatnixWrapped = true;
+              unwrapped = inner;
+            };
+          in
+          !(fl.genuineWrapper { } forgedSkip)
+          && !(fl.genuineWrapper { knownWrapFns = [ (fl.mkWrapFn { }) ]; } forgedSkip)
+          && claims { } forgedSkip;
         "an output-specified wrapper's override keeps the output" =
           let
             r = evOut.overrideAttrs { FLATNIX_TEST = "1"; };

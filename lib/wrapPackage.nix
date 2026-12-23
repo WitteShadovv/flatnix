@@ -256,19 +256,33 @@ let
       || (
         let
           u = p.unwrapped or null;
+          # `wrap` made a wrapper of `u`, and it is `p`. Not when `wrap`
+          # leaves `u` as it is (a skipped or excluded package): passthru
+          # does not change a drvPath, so a package that only names a
+          # skipped package as its `unwrapped` would match it.
           madeBy =
             wrap:
             let
               w = wrap u;
             in
-            p.drvPath == w.drvPath && outPathOf p == outPathOf w;
+            (w.flatnixWrapped or false)
+            && w.drvPath != u.drvPath
+            && p.drvPath == w.drvPath
+            && outPathOf p == outPathOf w;
         in
         lib.isDerivation u
         # At most one wrapper below: wrapping `u` asks the same of
         # u.unwrapped, so a package that names itself, or a cycle, as its
         # `unwrapped` would never finish evaluating.
         && !((u.flatnixWrapped or false) && (u.unwrapped.flatnixWrapped or false))
-        && lib.any madeBy ([ (mkWrapFn cfg) ] ++ (cfg.knownWrapFns or [ ]))
+        && (
+          madeBy (mkWrapFn cfg)
+          # Another configuration's wrap function is never asked about a
+          # package named like Home Manager's environment: the NixOS
+          # module's answer needs every user's home.path, which depends on
+          # the list being hooked here (infinite recursion).
+          || ((u.name or "") != "home-manager-path" && lib.any madeBy (cfg.knownWrapFns or [ ]))
+        )
       )
     );
 
@@ -850,16 +864,40 @@ let
       # (`withAddons`, `withPackages`, ...: Home Manager's programs.anki
       # calls `cfg.package.withAddons`): a derivation they return is
       # wrapped the same way. Anything else they return is left as is.
-      passthruFns = lib.mapAttrs (
-        _: f:
+      # Curried functions are followed to their last argument. Each value
+      # is looked at only when it is used: a passthru attribute that throws
+      # (a deprecated alias) does not break the wrapper.
+      rewrapResults =
+        f:
         lib.mirrorFunctionArgs f (
           a:
           let
             r = f a;
           in
-          if lib.isDerivation r then rewrap r else r
-        )
-      ) (lib.filterAttrs (_: builtins.isFunction) (package.passthru or { }));
+          if lib.isDerivation r then
+            rewrapVariant r
+          else if lib.isFunction r then
+            rewrapResults r
+          else
+            r
+        );
+      # A variant with another name (anki-with-addons) keeps the entry of
+      # the original's name (apps.anki): otherwise its settings, narrowing
+      # ones too, would not apply to it.
+      origEntry = normEntry ((cfg.overrides or { }).${lib.getName package} or emptyEntry);
+      rewrapVariant =
+        p:
+        if lib.getName p == lib.getName package || origEntry == emptyEntry then
+          rewrap p
+        else
+          mkWrapper cfg wrapFn {
+            inherit force;
+            package = p;
+            direct = mergeEntry origEntry (normEntry direct);
+          };
+      passthruFns = lib.mapAttrs (_: v: if lib.isFunction v then rewrapResults v else v) (
+        package.passthru or { }
+      );
       oti = outputsToInstallOf package;
       built = builtOutputsOf package;
       propagated = map (p: {
