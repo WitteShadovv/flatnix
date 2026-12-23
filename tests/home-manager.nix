@@ -546,3 +546,12 @@ in
     evalCheck
     ;
 }
+// import ./eval/examples.nix {
+  inherit
+    pkgs
+    self
+    nixpkgs
+    home-manager
+    evalCheck
+    ;
+}
