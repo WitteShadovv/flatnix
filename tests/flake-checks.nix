@@ -2368,6 +2368,30 @@ in
         hm = json.load(open(sys.argv[2]))
         assert "org.gnome.Calculator" in hm["apps"], hm
         PY
+        # launcher entries' profiles (<appId>@<desktop ID>.profile.json,
+        # docs/architecture.md 5.1.2): only for an app without a profile of
+        # its own, and one alone; never under another app ID
+        python3 -I - ${root + "/modules/app-index.py"} <<'PY'
+        import json, os, subprocess, sys
+        store = os.path.join(os.environ["TMPDIR"], "store")
+        def out(name, files):
+            d = os.path.join(store, name, "share/flatnix")
+            os.makedirs(d)
+            for f, app_id in files:
+                json.dump({"appId": app_id}, open(os.path.join(d, f + ".profile.json"), "w"))
+            return os.path.join(store, name)
+        app = out("a-app", [("org.a.A", "org.a.A")])
+        l1 = out("l1", [("org.a.A@one", "org.a.A"), ("org.b.B@one", "org.b.B"), ("org.c.C@x", "org.c.C")])
+        l2 = out("l2", [("org.b.B@two", "org.b.B"), ("org.d.D@", "org.d.D"), ("org.e.E@x", "org.x.X")])
+        json.dump({"flatnix": {"storeDir": store, "apps": [app, l1, l2]}}, open("attrs.json", "w"))
+        subprocess.run([sys.executable, "-I", sys.argv[1], "attrs.json", "idx.json"], check=True)
+        apps = json.load(open("idx.json"))["apps"]
+        assert apps == {
+            "org.a.A": os.path.join(app, "share/flatnix/org.a.A.profile.json"),
+            "org.b.B": None,
+            "org.c.C": os.path.join(l1, "share/flatnix/org.c.C@x.profile.json"),
+        }, apps
+        PY
         echo "$cfg" > cfg.json
         export HOME=$TMPDIR/home
         mkdir -p $HOME/.config/gnome-calculator

@@ -14,7 +14,11 @@
 # Only profiles whose realpath is in the store, that parse, carry the app id
 # of their file name and are not command-line sandboxes are indexed. An app
 # id that two different profiles claim in the same section is recorded as
-# null: readers refuse it rather than choosing.
+# null: readers refuse it rather than choosing. The profiles of launcher
+# entries that take an app's identity (<appId>@<desktop ID>.profile.json,
+# docs/architecture.md 5.1.2) count only for an app id that no profile of
+# its own (<appId>.profile.json) has in the section, and then by the same
+# rule: one is indexed, several are null.
 
 import json
 import os
@@ -36,8 +40,7 @@ def in_store(store, path):
 
 
 def scan(store, outputs, warn):
-    found = {}
-    conflicts = set()
+    own, launch = {}, {}  # app id -> set of profile realpaths
     for out in outputs:
         d = os.path.join(out, "share/flatnix")
         if not os.path.isdir(d):
@@ -45,8 +48,8 @@ def scan(store, outputs, warn):
         for name in sorted(os.listdir(d)):
             if not name.endswith(SUFFIX):
                 continue
-            app_id = name[: -len(SUFFIX)]
-            if not is_valid_app_id(app_id):
+            app_id, at, entry = name[: -len(SUFFIX)].partition("@")
+            if not is_valid_app_id(app_id) or (at and not entry):
                 continue
             real = os.path.realpath(os.path.join(d, name))
             if not in_store(store, real) or not os.path.isfile(real):
@@ -63,13 +66,21 @@ def scan(store, outputs, warn):
                 continue
             if "cli" in profile:
                 continue
-            if app_id in found and found[app_id] != real:
-                conflicts.add(app_id)
-            found.setdefault(app_id, real)
-    for app_id in sorted(conflicts):
-        warn(f"{app_id} is provided by more than one package; recorded as ambiguous")
-        found[app_id] = None
-    return dict(sorted(found.items()))
+            (launch if at else own).setdefault(app_id, set()).add(real)
+    found = {}
+    for app_id, reals in sorted({**launch, **own}.items()):
+        if len(reals) == 1:
+            found[app_id] = next(iter(reals))
+        elif app_id in own:
+            warn(f"{app_id} is provided by more than one package; recorded as ambiguous")
+            found[app_id] = None
+        else:
+            warn(
+                f"{app_id} is installed only through launcher entries with profiles of their"
+                " own; recorded as ambiguous"
+            )
+            found[app_id] = None
+    return found
 
 
 def main(argv):

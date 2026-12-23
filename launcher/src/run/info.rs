@@ -55,6 +55,45 @@ pub fn find_profile(app_id: &str, dirs: &[String], in_store: &dyn Fn(&str) -> bo
         }
         return Ok(real);
     }
+    // No profile of the app's own wrapper: the profiles of launcher entries
+    // that take its identity (`<app_id>@<desktop ID>.profile.json`,
+    // lib/mkprofile wrap.py profile_stem), the first directory that has
+    // one decides. They hold the app's sandbox; each starts the entry's own
+    // command by default.
+    let prefix = format!("{}@", app_id);
+    for d in dirs {
+        let fd = format!("{}/flatnix", d);
+        let Ok(rd) = std::fs::read_dir(&fd) else { continue };
+        let mut names: Vec<String> = rd
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(&prefix) && n.ends_with(".profile.json"))
+            .collect();
+        if names.is_empty() {
+            continue;
+        }
+        names.sort();
+        let p = format!("{}/{}", fd, names[0]);
+        let Some(real) = util::realpath(&p) else {
+            continue;
+        };
+        if !in_store(&real) || !util::is_regular(&real) {
+            return Err(Error::usage(format!(
+                "{} resolves to {}, which is not a file in the Nix store",
+                p, real
+            )));
+        }
+        if names.len() > 1 {
+            crate::warn(&format!(
+                "{} is installed only through launcher entries, each with its own profile: {}; \
+                 using {} (pass --profile <profile.json> for another)",
+                app_id,
+                names.join(", "),
+                names[0]
+            ));
+        }
+        return Ok(real);
+    }
     // the directories name the user's home: only in debug output
     crate::debug(&format!("no flatnix/{}.profile.json in {}", app_id, dirs.join(":")));
     Err(Error::usage(format!(
@@ -474,6 +513,37 @@ mod tests {
         assert!(!e.msg.contains(&d), "{}", e.msg);
         let e = find_profile("../../etc/passwd", &dirs, &|_| true).unwrap_err();
         assert!(e.msg.contains("not an app ID"), "{}", e.msg);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn find_profile_falls_back_to_launcher_entries() {
+        let d = std::env::temp_dir().join(format!("flatnix-info-launch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let d = d.to_str().unwrap().to_string();
+        let fd = format!("{}/a/flatnix", d);
+        std::fs::create_dir_all(&fd).unwrap();
+        for n in [
+            "org.example.App@b-entry",
+            "org.example.App@a-entry",
+            "org.example.AppTwo@x",
+        ] {
+            std::fs::write(format!("{}/{}.profile.json", fd, n), "{}").unwrap();
+        }
+        let dirs = vec![format!("{}/a", d)];
+        // only launcher profiles: the first by name
+        let got = find_profile("org.example.App", &dirs, &|_| true).unwrap();
+        assert!(got.ends_with("/org.example.App@a-entry.profile.json"), "{}", got);
+        // the app's own profile wins over them
+        std::fs::write(format!("{}/org.example.App.profile.json", fd), "{}").unwrap();
+        let got = find_profile("org.example.App", &dirs, &|_| true).unwrap();
+        assert!(got.ends_with("/org.example.App.profile.json"), "{}", got);
+        // another app ID that starts the same is not taken
+        assert!(find_profile("org.example.Ap", &dirs, &|_| true).is_err());
+        // outside the store: refused, not skipped
+        std::fs::remove_file(format!("{}/org.example.App.profile.json", fd)).unwrap();
+        let e = find_profile("org.example.App", &dirs, &|_| false).unwrap_err();
+        assert!(e.msg.contains("not a file in the Nix store"), "{}", e.msg);
         let _ = std::fs::remove_dir_all(&d);
     }
 

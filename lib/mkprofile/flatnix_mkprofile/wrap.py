@@ -6,6 +6,7 @@
 # write profiles/closures, rewrite desktop files, D-Bus services, systemd
 # user units and autostart entries, and write bin/* launch scripts.
 
+import hashlib
 import json
 import os
 import re
@@ -4304,6 +4305,28 @@ class Plan:
 
     # -- writing -----------------------------------------------------------
 
+    @staticmethod
+    def profile_stem(g):
+        """The file name (without .profile.json / .closure) of a group's
+        profile. An app's own wrapper names it by the app ID, which the
+        app index and `flatnix info <appId>` look up. A launcher entry that
+        takes another app's identity (architecture.md 5.1.2) names it
+        `<appId>@<desktop ID>`: the app itself, and other launcher entries
+        for it, ship their own profiles, and buildEnv (Home Manager's
+        home.path) refuses two files of one name. The desktop ID is unique
+        in such an environment (share/applications/<id> would collide
+        too); one with other characters than [A-Za-z0-9._-] gets them
+        replaced and a short hash of the ID appended."""
+        if not g.launcher or g.primary is None:
+            return g.app_id
+        ent = g.primary.desktop_id
+        if ent.endswith(".desktop"):
+            ent = ent[: -len(".desktop")]
+        safe = re.sub(r"[^A-Za-z0-9._-]", "_", ent).lstrip(".") or "_"
+        if safe != ent:
+            safe += "-" + hashlib.sha256(g.primary.desktop_id.encode()).hexdigest()[:8]
+        return g.app_id + "@" + safe
+
     def primary_output(self):
         for o in self.oti:
             for g in self.groups:
@@ -4326,6 +4349,7 @@ class Plan:
             or ("/nix/store/" + "0" * 32 + "-placeholder")
         )
         extra_roots = spec.get("closureRoots") or []
+        stems = set()
         for g in self.groups:
             if g.passthrough:
                 continue
@@ -4347,8 +4371,14 @@ class Plan:
             source, layers, perms, env_pass, ctx = self.build_permissions(g)
             g.ctx = ctx
             base = "share/flatnix/" if self.mode == "wrap" else ""
-            g.profile_rel = base + g.app_id + ".profile.json"
-            g.closure_rel = base + g.app_id + ".closure"
+            stem = self.profile_stem(g)
+            if stem in stems:
+                raise BuildError(
+                    f"two sandboxed groups would write the profile {stem}.profile.json"
+                )
+            stems.add(stem)
+            g.profile_rel = base + stem + ".profile.json"
+            g.closure_rel = base + stem + ".closure"
             g.profile_path = os.path.join(pout, g.profile_rel)
             closure_path = os.path.join(pout, g.closure_rel)
             closure_set = set(g.store_closure)
