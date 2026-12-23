@@ -84,17 +84,17 @@ backend (`tests/vm/common.nix`), and so does the weekly
 | Setup | Status | What you need |
 |---|---|---|
 | sway | VM-tested: every VM test and the app matrix run in it | `xdg.portal` with a backend, as in the [Quick start](../README.md#quick-start) |
-| Hyprland, niri, labwc, river and other compositors besides sway | Untested. They offer the Wayland security context, as sway does ([Firefox-based browsers](apps.md#firefox-based-browsers), "Wayland") | `xdg.portal` with a backend, as for sway |
+| Hyprland, niri, labwc, river and other compositors besides sway | Untested. They offer the Wayland security context, as sway does ([Firefox-based browsers](apps.md#firefox-based-browsers), "Wayland"); which privileged globals (screen capture, virtual input) each hides from sandboxed apps is its own choice and is checked only for sway (`vm-wayland`) | `xdg.portal` with a backend, as for sway |
 | GNOME (Mutter) | Untested | Nothing beyond `security.flatnix.enable`: GNOME sets up the portal. Mutter has no Wayland security context, so apps get the raw Wayland socket and `flatnix doctor` warns ([trade-off 2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)). Keep `wayland.securityContext` at `"auto"` |
-| KDE Plasma (KWin) | Untested. KWin offers the security context | Nothing beyond `security.flatnix.enable`: Plasma sets up the portal |
+| KDE Plasma (KWin) | Untested. KWin offers the security context; which globals it hides from sandboxed apps is not tested | Nothing beyond `security.flatnix.enable`: Plasma sets up the portal |
 | Firefox | VM-tested, headless (`vm-userns`, `vm-compat`) | Nothing. For `programs.firefox.policies`, one `extraBinds` entry ([below](#does-it-work-with-programsfirefox)). By default Gecko's own content sandbox runs without its user namespace and `chroot`, as on Flathub; `apps.firefox.allowUserNamespaces` brings them back at a cost ([Gecko's content sandbox](apps.md#geckos-content-sandbox), [trade-off 1.1](security-tradeoffs/01-kernel-surface.md#11-appsnameallowusernamespaces)) |
 | Chromium and Electron apps | VM-tested with a window, without GPU (`vm-zypak`, `vm-electron`) | Nothing, as long as Spawn is available (the default). Electron older than 38 needs its own Wayland flag or `apps.<name>.x11 = "flatpak"` ([Known issues by kind](compatibility.md#known-issues-by-kind)) |
 | Steam, Proton | Partly: `vm-steam-fhs` tests only the offline bootstrap; no login, no games, no Proton | `apps.steam.spawn = "all"` and `apps.steam.x11 = "flatpak"` ([Steam](apps.md#steam)); next to `services.flatpak` also `spawn.interceptFlatpakPortal = true`. `spawn = "all"` lets Steam start copies of itself with settings it chooses ([trade-off 3.3](security-tradeoffs/03-portals-and-process-creation.md#33-spawn-access-none-by-default-all-for-relaunches-steam)) |
 | Apps that need X11 but whose X11 use the build cannot detect (Java, Tk, the Steam client) | Known issue under the default X11 policy | `apps.<name>.x11 = "flatpak"` ([Apps that need X11](apps.md#apps-that-need-x11)) |
 | NVIDIA | Untested: only Mesa's software renderers are tested ([below](#does-my-gpu-work-what-about-nvidia)) | Nothing known; the device nodes and `/run/opengl-driver` are bound as for any GPU |
-| Ubuntu 23.10 and later (standalone Home Manager) | Untested; AppArmor restricts user namespaces, and no app starts until they are allowed | An AppArmor profile for the store `bwrap` (recommended), or the sysctl ([trade-off 1.4](security-tradeoffs/01-kernel-surface.md#14-host-requirement-unprivileged-user-namespaces)) |
+| Ubuntu 23.10 and later (standalone Home Manager) | Untested; AppArmor restricts user namespaces, and no app starts until they are allowed | An AppArmor profile for the store `bwrap` (recommended; trade-off 1.4 has an example), or, as a fallback, the sysctl that lifts the restriction for every program ([trade-off 1.4](security-tradeoffs/01-kernel-surface.md#14-host-requirement-unprivileged-user-namespaces)) |
 
-GNOME, the most common desktop, is untested, and its compositor offers no
+GNOME is untested, and its compositor offers no
 Wayland security context, so on GNOME every app talks to the compositor
 with the same rights as an unsandboxed one
 ([trade-off 2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
@@ -114,7 +114,8 @@ Two lists:
   too, not tested) and what a warning means. "Starts"
   means the app showed a window that is not blank and stayed up for 10 s
   in a VM while the sandbox checks held; it does not mean every feature
-  works ([What a PASS means](app-matrix.md#2-what-a-pass-means)).
+  works ([What "starts" means](tested-apps.md#tested-apps), and the matrix's
+  [definition](app-matrix.md#2-what-a-pass-means)).
 - [`compatibility.md`](compatibility.md): apps checked by hand or by a VM
   test, with notes and the settings some of them need.
 
@@ -199,8 +200,11 @@ tested (`vm-home-manager-standalone`). What it needs:
 
 - **Unprivileged user namespaces.** bwrap cannot start without them. On
   NixOS the module checks this; elsewhere nothing checks it for you.
-  Ubuntu 24.04 restricts them through AppArmor; `CONTRIBUTING.md` notes
-  `sysctl kernel.apparmor_restrict_unprivileged_userns=0`, which lifts the
+  Ubuntu 23.10 and later restrict them through AppArmor. The recommended
+  way is an AppArmor profile that allows `userns` for the store `bwrap`;
+  [trade-off 1.4](security-tradeoffs/01-kernel-surface.md#14-host-requirement-unprivileged-user-namespaces)
+  has an example. The fallback,
+  `sysctl kernel.apparmor_restrict_unprivileged_userns=0`, lifts the
   restriction for every program on the machine, not just for flatnix.
 - **An xdg-desktop-portal with a backend for your desktop.** Without the
   document portal, apps on the strict profile cannot open files, and the
@@ -219,7 +223,8 @@ copy of the repository ([Without flakes](configuration.md#without-flakes)).
 
 With a warm cache, about 50 to 75 ms more than running the program
 directly; with empty caches, about 0.3 s more; the first launch after a
-reboot can take up to about a second. Most of it is bwrap setting up one
+reboot can take up to under a second, and on real hardware it can be
+slower. Most of it is bwrap setting up one
 mount per store path. Evaluating a system with flatnix costs roughly 10 %
 more CPU time and memory than without it, and adds about 15 MiB to the
 system closure plus a few dozen small derivations built in seconds.
@@ -240,7 +245,9 @@ copies the parts you choose, after showing its plan
 No outside security review has been done. What exists instead:
 
 - The sandbox mechanics follow Flatpak's: the seccomp filters are
-  byte-identical to Flatpak's, checked in CI, and the D-Bus proxy rules
+  byte-identical to Flatpak's when both use the same libseccomp, checked
+  in CI on x86_64 and aarch64 ([`seccomp/README.md`](../seccomp/README.md)),
+  and the D-Bus proxy rules
   are Flatpak's ([Summary](flatpak-comparison.md#summary)).
 - Every place where flatnix accepts a risk or departs from Flatpak is in
   [`security-tradeoffs.md`](security-tradeoffs.md), with its default, a
@@ -255,9 +262,12 @@ No outside security review has been done. What exists instead:
   unless a grant covers them ([app-matrix.md §6](app-matrix.md#6-per-app-checks)).
 
 Tests written by the same author are not a review. Treat flatnix as a
-layer that makes an app's access to your files, buses and network much
-narrower than running it directly, not as a boundary against a
-determined attacker. To report a vulnerability, follow
+layer that narrows an app's access to your files, buses and network
+compared with running it directly, not as a boundary against a
+determined attacker. How much it narrows depends on the app's Flathub
+permissions: of Flathub's 100 most installed apps, about 85 % keep the
+network and about 30 can read the home folder
+([`confinement.md`](confinement.md)). To report a vulnerability, follow
 [`SECURITY.md`](../SECURITY.md#reporting-a-vulnerability), not a public
 issue.
 
@@ -282,7 +292,10 @@ It does not protect against
   6.12 or later, Landlock in `lsm=`); otherwise it can reach the X server's
   abstract socket, as under Flatpak
   ([trade-off 2.1](security-tradeoffs/02-display.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence),
-  [1.2](security-tradeoffs/01-kernel-surface.md#12-landlock-ipc-scoping-is-best-effort));
+  [1.2](security-tradeoffs/01-kernel-surface.md#12-landlock-ipc-scoping-is-best-effort)).
+  This covers the X server's Unix sockets only: an X server that listens
+  on TCP, as with `ssh -X` forwarding, is reachable by any app with the
+  network ([trade-off 2.2](security-tradeoffs/02-display.md#22-x11-over-tcp));
 - a compositor without the Wayland security context (GNOME): there the app
   gets the raw Wayland socket
   ([trade-off 2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket));
@@ -290,6 +303,12 @@ It does not protect against
 - programs flatnix does not sandbox: imperative installs, the built-in
   excludes (terminals, editors, file managers), desktop components you
   exclude ([What stays unsandboxed](flatpak-comparison.md#what-stays-unsandboxed));
+- packages that ship a system-component file (a polkit action, a system
+  unit, a session file, a portal backend): they stay unsandboxed by
+  default, and the package author controls that signal, so a package can
+  ship such a file to stay unsandboxed. The report flags them;
+  `extraPackagesToWrap` forces one into the sandbox
+  ([trade-off 5.2](security-tradeoffs/05-what-stays-unsandboxed.md#52-system-components));
 - other processes running as your user: they are trusted, and an
   unsandboxed program can still read the app's data in `~/.var/app`.
 
@@ -303,13 +322,18 @@ you grant what is missing. An app whose nixpkgs build needs less keeps
 the wider grant.
 
 The alternative is to write every app's permissions yourself, as nixpak
-and the other wrappers do. flatnix's bet is that Flathub's list, reviewed
-when an app is submitted and kept up to date by its maintainers, is a
-better default than none. Two rules
+and the other wrappers do. flatnix's bet is that Flathub's list, which
+Flathub's reviewers check when an app is submitted
+([Flathub submission docs](https://docs.flathub.org/docs/for-app-authors/submission)),
+is a better default than none. Two rules
 apply on top:
 
-- grants that amount to running code on the host are never taken from
-  Flathub ([trade-off 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub));
+- a listed set of grants that run code on the host is not taken from
+  Flathub ([trade-off 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)).
+  A writable grant of a whole base directory (`home`, `xdg-config`,
+  `xdg-data`, `~/.local`) is still applied and
+  can still plant code that the host runs, such as an autostart file; the
+  report lists it as a broad grant;
 - the match between a package and a Flathub app needs two signals from
   the package, and its broad grants need three or your `apps.<name>.appId`
   ([trade-off 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)).
@@ -571,7 +595,7 @@ sandboxed in that case.
    and more, and lists the apps that failed to start recently with the
    launcher's advice ([Run flatnix doctor first](troubleshooting.md#run-flatnix-doctor-first)).
 2. Read `journalctl -t flatnix-run`. For an app that ends within 10 s of
-   its start, the launcher prints the likely cause and the setting to try
+   its start with a non-zero exit status or a crash signal, the launcher prints the likely cause and the setting to try
    ([When an app fails at start](troubleshooting.md#when-an-app-fails-at-start)).
 3. Common causes: unprivileged user namespaces are off (Ubuntu 23.10 and
    later restrict them,

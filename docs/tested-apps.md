@@ -18,8 +18,9 @@ is Flathub's ranking of 2026-12-18.
 **What "starts" means.** In a NixOS VM with a headless sway
 session, no GPU and no network, the app showed a window that is not
 blank and stayed up for 10 seconds, and every sandbox check held: it
-ran in its own namespaces, under seccomp and without new privileges,
-behind the D-Bus filter and the Wayland security context, and saw none
+was walled off from the rest of the system (its own namespaces, a
+system-call filter, no way to gain privileges), it reached the session
+bus and the compositor only through flatnix's filters, and it saw none
 of the test files in the home folder that its permissions do not grant
 ([What a PASS means](app-matrix.md#2-what-a-pass-means),
 [the checks](app-matrix.md#6-per-app-checks)). It does not
@@ -55,8 +56,10 @@ which later runs changed what.
 | not tested | 15 | not tested, or it fails in the test VM for a reason that is not flatnix (no Steam install, for one); says nothing either way |
 
 79 of the 100 apps were launched under flatnix in the
-test VM: all but those left unsandboxed, those not built, and those
-whose package or app match failed before a launch.
+test VM. That includes the known issue, and the apps under
+"fails without flatnix too" and "not tested" that failed only after
+their launch. The others had no package, open no window, were not
+built, or are left unsandboxed.
 
 ## Apps
 
@@ -174,39 +177,39 @@ A warning never stands for a failed sandbox check: a failed check is a failure
 
 ### `broad-grant`
 
-The app's Flathub permissions grant `home` or `host` (or a folder that holds the test's files), so the test files planted in the home folder, such as `~/.ssh/id_canary`, were visible to it. flatnix applies the grant as Flatpak does; it is not a sandbox failure. `security.flatnix.strictness = "narrowed"` replaces such grants with narrower ones ([trade-off 4.14](security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed)).
+31 apps. The app's Flathub permissions grant `home` or `host` (or a folder that holds the test's files), so the test files planted in the home folder, such as `~/.ssh/id_canary`, were visible to it. flatnix applies the grant as Flatpak does; it is not a sandbox failure. `security.flatnix.strictness = "narrowed"` replaces such grants with narrower ones ([trade-off 4.14](security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed)).
 
 ### `dbus-denials`
 
-flatnix's D-Bus filter refused calls that Flatpak's filter would let through, or that the log cannot judge. Some are refused on purpose (the DynamicLauncher portal, Spawn, names that run code on the host); others may be flatnix being stricter than it needs to be. The app still ran; a feature behind such a call may not work ([app-matrix.md 6](app-matrix.md#6-per-app-checks), D3). The weekly run's `app-matrix-results` artifact lists the refused calls per app.
+30 apps. flatnix's D-Bus filter refused calls that Flatpak's filter would let through, or that the log cannot judge. Some are refused on purpose (the DynamicLauncher portal, Spawn, names that run code on the host); others may be flatnix being stricter than it needs to be. The app still ran; a feature behind such a call may not work ([app-matrix.md 6](app-matrix.md#6-per-app-checks), D3). In the [weekly run of 2026-12-20](https://github.com/WitteShadovv/flatnix/actions/runs/50600799874) the refused calls included RealtimeKit (a thread's scheduling priority for audio and video), GNOME's idle monitor, the accessibility bus and the portal's app registry; that run's `app-matrix-results` artifact lists them per app.
 
 ### `wider-than-flathub`
 
-flatnix's permissions for the app are wider than its Flathub entry in at least one place, as `flatnix-permissions-diff` reports it. The run's report lists each one ([app-matrix.md 6](app-matrix.md#6-per-app-checks), P4).
+3 apps. flatnix's permissions for the app are wider than its Flathub entry in at least one place, as `flatnix-permissions-diff` reports it. The run's report lists each one ([app-matrix.md 6](app-matrix.md#6-per-app-checks), P4).
 
 ### `old-app-id`
 
-The package still ships the ID Flathub renamed the app from. flatnix keeps that ID with the old entry's permissions ([updates.md 3](updates.md#3-end-of-life-apps-and-renamed-apps)).
+1 app. The package still ships the ID Flathub renamed the app from. flatnix keeps that ID with the old entry's permissions ([updates.md 3](updates.md#3-end-of-life-apps-and-renamed-apps)).
 
 ### `foreign-window`
 
-A window of another program opened during the test, such as the keyring's password prompt or a portal dialog. It was not counted as the app's window.
+2 apps. A window of another program opened during the test, such as the keyring's password prompt or a portal dialog. It was not counted as the app's window.
 
 ### `coredump`
 
-A process of the app crashed and left a core dump during the test, while its window stayed up. Which feature that process served was not tested.
+2 apps. A process of the app crashed and left a core dump during the test, while its window stayed up. Which feature that process served was not tested.
 
 ### `chromium-gpu-unusable`
 
-The app printed `GPU process isn't usable`. The test VM has no GPU, only software rendering; on real hardware this may not happen.
+2 apps. The app printed `GPU process isn't usable`. The test VM has no GPU, only software rendering; on real hardware this may not happen.
 
 ### `gtk-critical`
 
-The app printed a `Gtk-CRITICAL` message. Whether it prints it without flatnix too was not checked.
+1 app. The app printed a `Gtk-CRITICAL` message. Whether it prints it without flatnix too was not checked.
 
 ### `rust-panic`
 
-A thread of the app panicked (`panicked at`), while its window stayed up.
+1 app. A thread of the app panicked (`panicked at`), while its window stayed up.
 
 ## Other words in the notes
 

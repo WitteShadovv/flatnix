@@ -60,9 +60,13 @@ WARNINGS: dict[str, tuple[str, str]] = {
         "purpose (the DynamicLauncher portal, Spawn, names that run code on "
         "the host); others may be flatnix being stricter than it needs to "
         "be. The app still ran; a feature behind such a call may not work "
-        "([app-matrix.md 6](docs/app-matrix.md#6-per-app-checks), D3). The "
-        "weekly run's `app-matrix-results` artifact lists the refused calls "
-        "per app.",
+        "([app-matrix.md 6](docs/app-matrix.md#6-per-app-checks), D3). In the "
+        "[weekly run of 2026-12-20](https://github.com/WitteShadovv/flatnix/"
+        "actions/runs/50600799874) "
+        "the refused calls included RealtimeKit (a thread's scheduling "
+        "priority for audio and video), GNOME's idle monitor, the "
+        "accessibility bus and the portal's app registry; that run's "
+        "`app-matrix-results` artifact lists them per app.",
     ),
     "wider-than-flathub": (
         "gets more than its Flathub permissions",
@@ -264,8 +268,9 @@ def render(expected: dict[str, Any], popular: dict[str, Any], apps: dict[str, An
         '**What "starts" means.** In a NixOS VM with a headless sway',
         "session, no GPU and no network, the app showed a window that is not",
         "blank and stayed up for 10 seconds, and every sandbox check held: it",
-        "ran in its own namespaces, under seccomp and without new privileges,",
-        "behind the D-Bus filter and the Wayland security context, and saw none",
+        "was walled off from the rest of the system (its own namespaces, a",
+        "system-call filter, no way to gain privileges), it reached the session",
+        "bus and the compositor only through flatnix's filters, and it saw none",
         "of the test files in the home folder that its permissions do not grant",
         "([What a PASS means](app-matrix.md#2-what-a-pass-means),",
         "[the checks](app-matrix.md#6-per-app-checks)). It does not",
@@ -296,8 +301,10 @@ def render(expected: dict[str, Any], popular: dict[str, Any], apps: dict[str, An
         *(f"| {lab} | {counts[lab]} | {MEANING[lab]} |" for lab in LABELS),
         "",
         f"{started} of the {len(rows)} apps were launched under flatnix in the",
-        "test VM: all but those left unsandboxed, those not built, and those",
-        "whose package or app match failed before a launch.",
+        "test VM. That includes the known issue, and the apps under",
+        '"fails without flatnix too" and "not tested" that failed only after',
+        "their launch. The others had no package, open no window, were not",
+        "built, or are left unsandboxed.",
         "",
         "## Apps",
         "",
@@ -316,7 +323,13 @@ def render(expected: dict[str, Any], popular: dict[str, Any], apps: dict[str, An
         "",
     ]
     for w in sorted(used, key=list(WARNINGS).index):
-        out += [f"### `{w}`", "", WARNINGS[w][1].replace("](docs/", "]("), ""]
+        n = sum(w in (e.get("warnings") or []) for e in expected["apps"].values())
+        out += [
+            f"### `{w}`",
+            "",
+            f"{n} app{'s' if n != 1 else ''}. " + WARNINGS[w][1],
+            "",
+        ]
     out += [
         "## Other words in the notes",
         "",
