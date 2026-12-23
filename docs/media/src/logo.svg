@@ -1,11 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- flatnix wordmark. Source file: the text is live and uses Inter.
+<!-- flatnix logo. Source file: the text is live and uses Inter Display SemiBold.
      render.sh outlines it into ../logo-light.svg and ../logo-dark.svg and
      replaces INK and ACCENT with each theme's colours. -->
-<svg xmlns="http://www.w3.org/2000/svg" width="270" height="80" viewBox="9 8 270 80">
-  <!-- Mark: an app window (title bar and body) inside a sandbox boundary. -->
-  <rect x="16" y="16" width="64" height="64" rx="15" fill="none" stroke="ACCENT" stroke-width="6"/>
-  <rect x="31" y="34" width="34" height="7" rx="2" fill="INK"/>
-  <rect x="31" y="44" width="34" height="18" rx="2" fill="INK"/>
-  <text x="100" y="65" font-family="Inter" font-weight="600" font-size="60" letter-spacing="-1" fill="INK">flatnix</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="282" height="78" viewBox="0 0 282 78">
+  <!-- Mark, drawn on a 48-unit grid (3 units = 1 px at 16 px): the app (the
+       accent square) rests inside its own wall, which opens in one place only,
+       away from the app. -->
+  <g transform="translate(5.843 5.843) scale(1.38579)">
+    <path d="M36 6 H42 V42 H6 V6 H27" fill="none" stroke="INK" stroke-width="6"/>
+    <rect x="15" y="24" width="12" height="12" fill="ACCENT"/>
+  </g>
+  <!-- Each glyph placed by hand: tracking -0.005 em, "fl" opened by 1 px, "tn" closed by 1 px. -->
+  <text x="94.2 117.23 131.78 166.09 187.14 223.48 238.03" y="62.38" font-family="Inter Display" font-weight="600" font-size="64" fill="INK">flatnix</text>
 </svg>

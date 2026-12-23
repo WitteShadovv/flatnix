@@ -15,14 +15,14 @@ font_args=(--skip-system-fonts --use-fonts-dir "$fonts")
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# Theme name, ink (text and window), accent (sandbox boundary).
+# Theme name, ink (the name and the wall), accent (the app).
 while read -r theme ink accent; do
   sed -e "s/INK/$ink/g" -e "s/ACCENT/$accent/g" "$here/src/logo.svg" >"$tmp/logo-$theme.svg"
   # usvg turns the text into paths, so the SVG looks the same without Inter.
   "$bin/usvg" "${font_args[@]}" "$tmp/logo-$theme.svg" "$here/logo-$theme.svg"
 done <<'THEMES'
 light #10201F #0E7C72
-dark #F1F5F4 #3CCFBE
+dark #F1F5F4 #4FC2B4
 THEMES
 
 "$bin/resvg" "${font_args[@]}" "$here/src/social-preview.svg" "$here/social-preview.png"
