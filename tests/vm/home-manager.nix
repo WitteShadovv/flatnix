@@ -262,8 +262,9 @@ in
               with subtest("a Home Manager configuration file reaches the app only with a grant of it"):
                   # docs/security-tradeoffs.md 4.19: the app reads
                   # $XDG_CONFIG_HOME, which is ~/.var/app/<appId>/config; the
-                  # file granted with xdg-config/<path>:ro is shown there
-                  # (its link leads into the store), the other one is not
+                  # file granted with xdg-config/<path>:ro is shown there (the
+                  # store file its link leads to, bound in place), the other
+                  # one is not
                   check(CFG["ignoredWarned"], "evaluation does not warn about exactly the ungranted file")
                   cdir = f"{HOME}/.var/app/{app2}/config/flatnix-vmtest-hmother"
                   paths = f"--path {cdir}/granted.conf --path {cdir}/ignored.conf"
@@ -279,7 +280,6 @@ in
                   res3 = run_checker(f"{PROFILE}/bin/flatnix-vmtest-hmother-check", paths)
                   g = res3["paths"][f"{cdir}/granted.conf"]
                   check(g["exists"] and g.get("readable"), f"the granted file is not readable in the sandbox: {g}")
-                  check(g["realpath"].startswith("/nix/store/"), f"the granted file: {g}")
                   check(
                       not res3["paths"][f"{cdir}/ignored.conf"]["exists"],
                       f"the ungranted file is visible: {res3['paths'][f'{cdir}/ignored.conf']}",
