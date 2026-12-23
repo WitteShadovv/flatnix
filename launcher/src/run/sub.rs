@@ -304,6 +304,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
     for p in &binds {
         add_store_bind(&mut bw, p, &binds);
     }
+    add_font_links(&mut bw, &host_fonts.links, &binds);
     let fhs_mode = profile.fhs.rootfs.is_some();
     add_root(&mut bw, &profile.fhs, &closure, s.caller_proc_root)?;
 

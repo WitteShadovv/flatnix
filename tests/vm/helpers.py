@@ -456,6 +456,16 @@ def forbidden_store_roots() -> set[str]:
     return out
 
 
+def font_link_ok(dst: str, target: str) -> bool:
+    """[+] A link of a wrapper package that a profile's font farm leads
+    through (launcher/src/run/host.rs `wrapper_links`): the same link on the
+    host, at a store package's share, share/fonts or below."""
+    r = store_root(dst)
+    if not r or not re.fullmatch(r"/share(/fonts(/.*)?)?", dst[len(r) :]):
+        return False
+    return sh(f"readlink {shlex.quote(dst)} || true").strip() == target
+
+
 def allowed_store_paths(profile: dict[str, Any]) -> set[str]:
     """Upper bound of what the launcher may mount under /nix/store for `profile`
     (architecture.md 6.3 A, 6.4): the group closure, the host closures of
@@ -837,6 +847,7 @@ def check_bwrap_argv(
                     not under(dst, "/nix")
                     or fhs_links.get(dst) == target
                     or launcher_links.get(dst) == target
+                    or font_link_ok(dst, target)
                 ),
                 f"--symlink {target} {dst}",
             )

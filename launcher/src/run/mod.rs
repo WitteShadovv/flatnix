@@ -1643,6 +1643,7 @@ fn prepare_full(
         for p in &binds {
             add_store_bind(&mut bw, p, &binds);
         }
+        add_font_links(&mut bw, &host_fonts.links, &binds);
     }
     crate::debug(&format!("store binds: {} paths", binds.len()));
     let fhs_mode = profile.fhs.rootfs.is_some();
@@ -3492,14 +3493,31 @@ fn state_home(h: &Host) -> String {
 /// the font farms of the user's profiles link to go into `binds` (bound at
 /// their store paths); the farms themselves are mounted in step K.
 fn host_fonts(h: &Host, hc: &HostClosures, binds: &mut BTreeSet<String>) -> fonts::HostFonts {
-    let f = fonts::HostFonts::of_host(&h.user, &h.home, &state_home(h));
+    let mut f = fonts::HostFonts::of_host(&h.user, &h.home, &state_home(h));
+    let mut links = BTreeSet::new();
     for d in f.farms() {
-        binds.extend(hc.farm_dirs_of(&d.src, host::Farm::Fonts));
+        let (dirs, l) = hc.font_farm(&d.src);
+        binds.extend(dirs);
+        links.extend(l);
     }
+    f.links = links.into_iter().collect();
     for d in &f.dirs {
         crate::debug(&format!("host fonts: {} -> {} (as {})", d.src, d.dest, d.as_path));
     }
     f
+}
+
+/// [+] The links of wrapper packages that font farms lead through
+/// (`HostClosures::font_farm`), as `--symlink`, after the store binds: none
+/// that a bound store path already holds.
+fn add_font_links(bw: &mut Bwrap, links: &[(String, String)], binds: &BTreeSet<String>) {
+    let mut done: BTreeSet<&str> = BTreeSet::new();
+    for (link, target) in links {
+        if binds.iter().any(|b| util::has_path_prefix(link, b)) || !done.insert(link) {
+            continue;
+        }
+        bw.add(&["--symlink", target, link]);
+    }
 }
 
 /// [+] The host's Nix profiles (real paths in the store): system, per-user,
@@ -4675,6 +4693,7 @@ mod tests {
                 },
             ],
             cache: Some(cache.clone()),
+            links: Vec::new(),
         };
         let mut bw = Bwrap::new(true);
         add_font_args(&mut bw, &h, &hf);

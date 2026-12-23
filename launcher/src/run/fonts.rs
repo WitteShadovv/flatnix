@@ -126,6 +126,9 @@ pub struct HostFonts {
     pub dirs: Vec<FontDir>,
     /// The system font cache (real path), mounted at /run/host/fonts-cache.
     pub cache: Option<String>,
+    /// Links in wrapper packages that the profiles' font farms lead
+    /// through, `(link, target)`, recreated with `--symlink` (step A).
+    pub links: Vec<(String, String)>,
 }
 
 impl HostFonts {
@@ -143,6 +146,7 @@ impl HostFonts {
         HostFonts {
             dirs,
             cache: system_font_cache(rp, is_dir),
+            links: Vec::new(),
         }
     }
 
@@ -289,6 +293,7 @@ mod tests {
                 },
             ],
             cache: None,
+            links: Vec::new(),
         };
         assert_eq!(
             f.remap_dirs(),
