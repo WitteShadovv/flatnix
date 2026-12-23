@@ -12810,5 +12810,43 @@ class FileChooserPortalDetection(unittest.TestCase):
         self.assertEqual(s.wayland_window([prog]), (None, True))
 
 
+class TestProfileStem(unittest.TestCase):
+    """Profile file names: the app's own wrapper names its profile by the
+    app ID; a launcher entry that takes another app's identity names it by
+    its desktop ID too, so that the app and every launcher entry for it fit
+    in one buildEnv."""
+
+    def group(self, launcher, desktop_id="calc-basic.desktop"):
+        g = W.Group(W.SELF)
+        g.app_id = "org.example.App"
+        g.launcher = launcher
+        it = W.Item("desktop", "out", "share/applications/" + desktop_id, "/nonexistent")
+        it.desktop_id = desktop_id
+        g.primary = it
+        return g
+
+    def test_own_wrapper_keeps_app_id(self):
+        self.assertEqual(W.Plan.profile_stem(self.group(False)), "org.example.App")
+
+    def test_launcher_entry_gets_its_desktop_id(self):
+        self.assertEqual(W.Plan.profile_stem(self.group(True)), "org.example.App@calc-basic")
+        other = W.Plan.profile_stem(self.group(True, "calc-advanced.desktop"))
+        self.assertEqual(other, "org.example.App@calc-advanced")
+
+    def test_odd_characters_replaced_and_hashed(self):
+        a = W.Plan.profile_stem(self.group(True, "my app$.desktop"))
+        b = W.Plan.profile_stem(self.group(True, "my app%.desktop"))
+        self.assertRegex(a, r"^org\.example\.App@my_app_-[0-9a-f]{8}$")
+        self.assertNotEqual(a, b)
+        # a leading dot (hidden file) and an ID of only dots are not kept
+        self.assertRegex(
+            W.Plan.profile_stem(self.group(True, "..desktop")), r"^org\.example\.App@_-"
+        )
+        self.assertRegex(
+            W.Plan.profile_stem(self.group(True, "sub-dir-x.desktop")),
+            r"^org\.example\.App@sub-dir-x$",
+        )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

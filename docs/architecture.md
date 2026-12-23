@@ -752,7 +752,22 @@ else is classified as any other (rule 5), and the report says why.
    group whose entry or program starts the same file). A Home Manager
    entry for `gnome-calculator` is `org.gnome.Calculator` from Flathub,
    whatever the entry is called. No app-ID alias file is written (the
-   target package ships one; two would collide in `buildEnv`).
+   target package ships one; two would collide in `buildEnv`). For the
+   same reason the entry's profile and closure are
+   `share/flatnix/<appId>@<desktop ID>.profile.json` and `.closure`
+   (the desktop ID without `.desktop`; characters other than
+   `[A-Za-z0-9._-]` become `_` and a short hash of the ID is appended),
+   not `<appId>.profile.json`: the app itself and every other entry for
+   it ship their own, and Home Manager installs its entries with `hiPrio`,
+   so an entry's file of the same name would silently replace the app's.
+   The permission manifest (§7, `flatnix-permissions-diff`) reads these
+   profiles like any other: the same sandbox counts once, a different one
+   (an entry that starts another build of the app) is listed apart under
+   `<appId> (<package>)`. The app index (§6.15) and `flatnix info
+   <appId>` take the app's own profile first. The app index takes a
+   launcher entry's profile only for an app without one, if there is only
+   one (several are recorded as ambiguous, as for two packages);
+   `flatnix info` takes the first and names the others.
 4. Glue that the configuration wrote: the configuration wrote the entry,
    and the target is a store path without an app identity that holds one
    file or nothing but `bin/`, `sbin/`, `libexec/` (`writeShellScript`,
@@ -3418,7 +3433,10 @@ are refused: what they see depends on the project directory.
 The app is named either by `--profile <profile.json>` or by app ID. An app
 ID is looked up as `flatnix/<appId>.profile.json` in `$XDG_DATA_DIRS`
 (absolute entries) and `/run/current-system/sw/share`; the first hit must
-resolve into the Nix store. `$XDG_DATA_HOME` is not searched (every app
+resolve into the Nix store. Without one, the launcher entries' profiles
+for the app (`flatnix/<appId>@<desktop ID>.profile.json`, §5.1.2) are
+taken: the first by name in the first directory that has any, with a
+warning that names the others. `$XDG_DATA_HOME` is not searched (every app
 with `xdg-data` can write there). The NixOS module adds `/share/flatnix`
 to `environment.pathsToLink`, so the profiles of wrappers in
 `environment.systemPackages` and `users.users.<name>.packages` (also Home

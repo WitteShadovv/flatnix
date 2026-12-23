@@ -125,8 +125,10 @@ permissions come first.
 
 Both options take the app from `--profile` or from an app ID, which the
 launcher looks up as `flatnix/<appId>.profile.json` in `$XDG_DATA_DIRS`
-and `/run/current-system/sw/share`. The profile must resolve into the Nix
-store. No other option is accepted with them. They create nothing on the
+and `/run/current-system/sw/share`, or, if no directory has one, as the
+first `flatnix/<appId>@*.profile.json` (a launcher entry's profile,
+architecture.md §5.1.2) of the first directory that has any. The profile
+must resolve into the Nix store. No other option is accepted with them. They create nothing on the
 host. A broken override file exits with 125, as it does for a launch
 (architecture.md §6.11, §6.16).
 
@@ -661,7 +663,9 @@ $out/
                                     removed (code that host programs load; architecture.md 5.4)
   etc/xdg/autostart/*.desktop       rewritten
   share/flatnix/<appId>.profile.json   one per group
-  share/flatnix/<appId>.closure        one per group
+  share/flatnix/<appId>.closure        one per group; a launcher entry that takes another app's
+                                       identity: <appId>@<desktop ID>.{profile.json,closure}
+                                       (architecture.md 5.1.2, rule 3)
   nix-support/flatnix-manifest.json    classification JSON (section 3), primary output only; also the
                                        "already wrapped" marker (trusted only after verification).
                                        Under nix-support/ so that buildEnv never links it (two wrapped
