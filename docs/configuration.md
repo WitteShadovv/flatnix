@@ -1273,7 +1273,8 @@ imported, flatnix adds its Home Manager module to
 
 ### Standalone Home Manager
 
-Import the module in your Home Manager configuration:
+Import the module in your Home Manager configuration, or start from the
+template, `nix flake init -t github:WitteShadovv/flatnix#home-manager`:
 
 ```nix
 homeConfigurations.me = home-manager.lib.homeManagerConfiguration {
