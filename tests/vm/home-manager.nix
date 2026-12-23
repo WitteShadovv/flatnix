@@ -244,10 +244,19 @@ in
               pkg = realpath_root(f"{PROFILE}/share/fonts/{font}")
               check(pkg is not None and pkg != HMP, f"{font} resolves to {pkg}")
               assert pkg is not None
-              inside = f"/run/host/profile-fonts/0/{font}"
-              resf = run_checker(BIN, f"--path {shlex.quote(inside)}")
+              # the profile's index depends on which other profiles have fonts
+              insides = [f"/run/host/profile-fonts/{n}/{font}" for n in range(3)]
+              resf = run_checker(
+                  BIN, " ".join(f"--path {shlex.quote(p)}" for p in insides + ["/run/host/profile-fonts"])
+              )
+              found = [p for p in insides if resf["paths"][p].get("readable") is True]
+              check(
+                  len(found) == 1,
+                  f"{font} not under /run/host/profile-fonts: "
+                  f"{ {p: resf['paths'][p] for p in insides + ['/run/host/profile-fonts']} }",
+              )
+              inside = found[0]
               pi = resf["paths"][inside]
-              check(pi.get("readable") is True, f"{inside}: {pi}")
               check(
                   pi.get("realpath", "").startswith(f"{pkg}/share/fonts/"),
                   f"{inside} resolves to {pi.get('realpath')}",
