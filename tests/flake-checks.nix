@@ -145,6 +145,11 @@ let
             type = lib.types.lines;
             default = "";
           };
+          # home-path's dependency on the app index (one package per app ID)
+          extraProfileCommands = lib.mkOption {
+            type = lib.types.lines;
+            default = "";
+          };
           # the host-portal check of the default Spawn mode
           activation = lib.mkOption {
             type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything);
@@ -4096,10 +4101,12 @@ in
     );
 
   # The shim's app index, built: store profiles are indexed by app id (a
-  # system and a per-user section), an app id two packages claim is null
-  # (refused), and profiles of command-line sandboxes, with a wrong appId,
-  # an invalid name or outside the store are not indexed. The shim runs
-  # against it: the duplicate is refused, an unknown id reaches the real
+  # system and a per-user section), an app id that only launcher entries
+  # with different sandboxes hold is null (refused), and profiles of
+  # command-line sandboxes, with a wrong appId, an invalid name or outside
+  # the store are not indexed. Two packages whose own profiles claim one
+  # app id fail the index build (one package per app ID). The shim runs
+  # against it: the null id is refused, an unknown id reaches the real
   # flatpak (none here: 127), nothing runs flatnix-run.
   flatpak-shim-index =
     let
@@ -4126,7 +4133,7 @@ in
         "org.example.A" = example // {
           appId = "org.example.A";
         };
-        "org.example.Dup" = example // {
+        "org.example.Dup@one" = example // {
           appId = "org.example.Dup";
         };
         "org.example.Wrong" = example // {
@@ -4141,7 +4148,7 @@ in
         };
       };
       b = mkApp "flatnix-index-b" {
-        "org.example.Dup" = example // {
+        "org.example.Dup@two" = example // {
           appId = "org.example.Dup";
           storeClosure = "${builtins.storeDir}/00000000000000000000000000000000-other";
         };
@@ -4162,6 +4169,22 @@ in
         ];
         users.alice = [ b ];
       };
+      # two packages with their own profile of one app id
+      own =
+        n:
+        mkApp n {
+          "org.example.Own" = example // {
+            appId = "org.example.Own";
+          };
+        };
+      clash = pkgs.testers.testBuildFailure (
+        (import ../modules/app-index.nix { inherit lib pkgs; }).index {
+          apps = [
+            (own "flatnix-index-own-1")
+            (own "flatnix-index-own-2")
+          ];
+        }
+      );
       shim = wiring.package {
         realFlatpak = null;
         indexes = [ "${index}" ];
@@ -4169,6 +4192,7 @@ in
     in
     pkgs.runCommand "flatnix-flatpak-shim-index" { nativeBuildInputs = [ pkgs.jq ]; } ''
       set -euo pipefail
+      grep -qF 'error: flatnix: the app ID org.example.Own belongs to more than one installed package' ${clash}/testBuildFailure.log
       cat ${index}
       jq -e '.apps == {
         "org.example.A": "${a}/share/flatnix/org.example.A.profile.json",
@@ -4177,7 +4201,7 @@ in
       }' ${index}
       jq -e '.users == { "alice": {
         "org.example.B": "${b}/share/flatnix/org.example.B.profile.json",
-        "org.example.Dup": "${b}/share/flatnix/org.example.Dup.profile.json"
+        "org.example.Dup": "${b}/share/flatnix/org.example.Dup@two.profile.json"
       } }' ${index}
       rc=0; PATH=/nonexistent ${shim}/bin/flatpak run org.example.Dup 2>err || rc=$?
       [ "$rc" = 125 ] && grep -q 'more than one' err || { cat err; echo "duplicate not refused ($rc)"; exit 1; }
@@ -4296,6 +4320,14 @@ in
     ;
 }
 // import ./eval/assertions.nix {
+  inherit
+    pkgs
+    mkSystem
+    hmStub
+    evalCheck
+    ;
+}
+// import ./eval/app-id-clashes.nix {
   inherit
     pkgs
     mkSystem
