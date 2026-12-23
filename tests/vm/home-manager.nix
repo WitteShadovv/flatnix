@@ -247,6 +247,8 @@ in
               assert m is not None
               src, dest = m.group(1), m.group(2)
               machine.log(alice(f"realpath {HOME}/.nix-profile/share/fonts; ls -la {src}"))
+              dry = alice(f"FLATNIX_DEBUG=1 {run_s} --profile {prof_s} --print-bwrap-args 2>&1").splitlines()
+              machine.log("\n".join(x for x in dry if "fonts" in x or "farm" in x))
               font = sh(
                   f"cd {src} && find -L . -type f "
                   "\\( -name '*.ttf' -o -name '*.otf' \\) | sort | head -1"
