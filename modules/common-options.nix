@@ -2131,7 +2131,7 @@ in
           Experimental (see "Per-user permission overrides (`flatpak
           override`, Flatseal)" in docs/roadmap-v2.md): at every launch, merge
           `/etc/flatnix/overrides/{global,<appId>}` and
-          `$XDG_DATA_HOME/flatnix/overrides/{global,<appId>}` (the
+          `~/.local/share/flatnix/overrides/{global,<appId>}` (the
           `flatpak override` keyfile format) over the profile's permissions.
           The files can grant as well as restrict. The user directory is
           hidden from every sandbox whether or not this is enabled; an app

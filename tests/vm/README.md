@@ -255,7 +255,7 @@ override granting the network and a user `global` override with `!ipc` both
 apply, a group-writable override file aborts the launch, and an app with
 `filesystems=home` and a writable `host-root` plus an explicit
 `xdg-data/flatnix/overrides:create` grant (refused with a warning) sees
-`$XDG_DATA_HOME/flatnix/overrides` empty, cannot rename it, and its writes
+`~/.local/share/flatnix/overrides` empty, cannot rename it, and its writes
 there never reach the host; the directory is 0700. It cannot plant a file
 in this directory or in `~/.local/share/flatpak/overrides` by renaming a
 parent directory (each is pinned by a bind over itself) or by writing

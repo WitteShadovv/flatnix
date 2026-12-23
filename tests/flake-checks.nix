@@ -3476,7 +3476,7 @@ in
       cat ${r}/report.txt
       [ "$(grep -c '^NOTE: runtimeOverrides is on:' ${r}/report.txt)" = 1 ]
       awk -f ${../lib/tests/report-entries.awk} ${r}/report.txt > entries.txt
-      grep -A1 '^NOTE: these apps can write $XDG_DATA_HOME/flatnix/overrides' entries.txt \
+      grep -A1 '^NOTE: these apps can write ~/.local/share/flatnix/overrides' entries.txt \
         | grep 'org.flatnix.swayimg' | grep -q 'xdg-data$'
       grep -q '"runtimeOverrides": true' ${r}/report.json
       (! grep -q 'runtimeOverrides is on' ${off}/report.txt)
