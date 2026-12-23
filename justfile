@@ -146,6 +146,9 @@ hygiene:
     # changed since the run it records (scripts/check-matrix-results.py)
     python3 -I scripts/check-matrix-results.py --self-test || rc=1
     python3 -I scripts/check-matrix-results.py || rc=1
+    # docs/tested-apps.md is what tests/apps/expected.json renders
+    # (scripts/app-matrix tested-apps, tests/apps/appmatrix/testedapps.py)
+    python3 -I scripts/app-matrix tested-apps --check || rc=1
     # every file under the core's directories is listed in
     # docs/security-core.md as core or outside it, and the sizes the page
     # gives are roughly the measured ones (scripts/security-core.py)
@@ -436,6 +439,12 @@ app-matrix shards="8":
     done && \
     scripts/app-matrix report --results "$out" --plan "$out/plan.json" --out "$out/report" \
         --fail-on never --summary /dev/null
+
+# docs/tested-apps.md, the app matrix's verdicts in plain words, from
+# tests/apps/expected.json, popular.json and apps.json. `just hygiene`
+# fails when the page is out of date.
+tested-apps:
+    python3 -I scripts/app-matrix tested-apps
 
 # How confined the matrix's apps are (docs/confinement.md): builds each
 # app's wrapper under both strictness settings and a report with only those

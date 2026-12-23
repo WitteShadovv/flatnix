@@ -204,6 +204,14 @@ runs it. Subcommands:
   `confinement.json` and `confinement.md` to `--out`, and with `--doc`
   replaces the generated part of that file
   ([`confinement.md`](confinement.md); `just confinement`).
+- `tested-apps [--out FILE] [--check]` renders
+  [`tested-apps.md`](tested-apps.md) from `expected.json`, `popular.json`
+  and `apps.json`: each app with a plain verdict and its warnings in plain
+  words (`tests/apps/appmatrix/testedapps.py`). No Nix and no VM.
+  `--check` fails when the page differs, and `just hygiene` runs it, so a
+  verdict changed in `expected.json` changes the page in the same pull
+  request (`just tested-apps`). A warning kind without plain words in
+  `testedapps.py` is an error.
 
 Every store path the host side runs or hands to the guest (driver,
 wrappers, app closures) is held by an `--out-link` under the run directory

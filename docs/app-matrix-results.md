@@ -1,7 +1,8 @@
 # App matrix: results
 
 Whether Flathub's most popular apps start under flatnix, and why the ones
-that fail do. Read it to see if an app you use was tested. PASS and WARN
+that fail do. For a short list in plain words, with the verdicts later
+runs confirmed, see [`tested-apps.md`](tested-apps.md). PASS and WARN
 mean that the app, in a headless sway session in a VM, showed a window
 that is not blank and stayed up for 10 s while the sandbox checks held
 ([What a PASS means](app-matrix.md#2-what-a-pass-means)). They do not
