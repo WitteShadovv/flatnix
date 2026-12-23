@@ -1,6 +1,6 @@
-- Fonts: apps now see the fonts that Home Manager installs in your profile
-  (`~/.nix-profile/share/fonts`, `/etc/profiles/per-user/<user>/share/fonts`)
-  and, on other distributions, the system fonts in `/usr/share/fonts` and
+- Fonts: apps now see the fonts in your Nix profiles' `share/fonts`, where
+  standalone Home Manager installs them (`~/.nix-profile/share/fonts`), and,
+  on other distributions, the system fonts in `/usr/share/fonts` and
   `/usr/local/share/fonts` and the system font cache, at Flatpak's
   `/run/host/fonts` paths. Before, these fonts were missing, and an app on
   another distribution with standalone Home Manager could show boxes or

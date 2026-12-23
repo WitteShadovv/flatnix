@@ -902,8 +902,12 @@ the fields of each entry.
     (`/etc/profiles/per-user/<user>`, `~/.nix-profile`,
     `$XDG_STATE_HOME/nix/profile`) at `/run/host/profile-fonts/<n>`, with
     the `share/fonts` directory of every font package it links to at that
-    package's store path. Home Manager installs fonts there
+    package's store path. Standalone Home Manager installs fonts there
     (`home.packages`, `fonts.fontconfig`). Flatpak has no equivalent.
+    Home Manager as a NixOS module with `useUserPackages` does not: NixOS
+    links no `share/fonts` into the per-user profile, so those fonts stay
+    in `home-manager-path`, which the launcher does not read. On NixOS,
+    put fonts apps should see in `fonts.packages`.
 
   `/run/host/font-dirs.xml` lists them all for fontconfig, each under the
   path the host knows it by, so the host's font caches apply. Your own
@@ -952,10 +956,10 @@ the fields of each entry.
   `profile_fonts_from_the_store_only`, `remap_dirs_of_host_fonts`),
   `run::host::tests::farm_dirs_only_fonts`,
   `run::tests::host_fonts_are_mounted_read_only`. VM test:
-  `vm-home-manager-standalone` and `vm-home-manager-nixos` ("fonts in the
-  profile reach the sandbox, the profile does not": a font from two font
-  packages in `home.packages` is readable at
-  `/run/host/profile-fonts/0`, and neither the profile nor
+  `vm-home-manager-standalone` ("fonts in the profile reach the sandbox,
+  the profile does not": a font from two font packages in `home.packages`
+  is readable at `/run/host/profile-fonts/<n>` through the flatnix
+  wrappers of the font packages, and neither the profile nor
   `home-manager-path` is in the sandbox's `/nix/store`). Not tested: a
   non-NixOS host's `/usr/share/fonts` in a VM (unit tests only), and
   `fc-list` inside the sandbox.
