@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- GitHub social preview, 1280x640. render.sh turns it into ../social-preview.png.
+     Centred and stacked, so square and centre crops keep the mark and the name. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
+  <rect width="1280" height="640" fill="#0F1A1A"/>
+  <!-- The mark from logo.svg (centre 48,48), scaled 2.4x around the canvas centre line. -->
+  <g transform="translate(524.8 70) scale(2.4)">
+    <rect x="16" y="16" width="64" height="64" rx="15" fill="none" stroke="#3CCFBE" stroke-width="6"/>
+    <rect x="31" y="34" width="34" height="7" rx="2" fill="#F1F5F4"/>
+    <rect x="31" y="44" width="34" height="18" rx="2" fill="#F1F5F4"/>
+  </g>
+  <g font-family="Inter" text-anchor="middle">
+    <text x="640" y="410" font-weight="600" font-size="120" letter-spacing="-2.5" fill="#F1F5F4">flatnix</text>
+    <text x="640" y="476" font-weight="400" font-size="36" fill="#C7D2D0">Sandboxes nixpkgs GUI apps using Flathub’s permission data</text>
+    <text x="640" y="528" font-weight="400" font-size="30" fill="#9DB0AD">bubblewrap · NixOS module · pre-1.0, experimental</text>
+  </g>
+</svg>
