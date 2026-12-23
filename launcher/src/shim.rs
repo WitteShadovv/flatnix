@@ -436,7 +436,7 @@ pub fn lookup_in(
         };
         let Some(p) = entry else {
             return Lookup::Refused(format!(
-                "{} is provided by more than one installed package ({}); refusing to choose",
+                "{} has more than one sandbox in the app index {} (launcher entries whose sandboxes differ); refusing to choose",
                 app_id, path
             ));
         };

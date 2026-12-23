@@ -883,7 +883,11 @@ for the others.
 
 App IDs land in `sharedAppIds` when two unmatched packages have the same
 `pname`, or when a package claims another package's own ID. Such packages
-share `~/.var/app/<appId>` and their portal permissions.
+share `~/.var/app/<appId>` and their portal permissions. The report spans
+all package lists; within one list the modules refuse any shared app ID,
+a Flathub match too ([architecture.md §6.15](architecture.md#615-the-flatpak-shim-launchersrcshimrs-modulesflatpak-shimnix)),
+so the list names packages of different lists (the system's and a
+user's), where one Flathub app is allowed in each.
 `unsandboxedComponents` and `unsandboxedLaunchers` are described in
 architecture.md §5.1.1 and §5.1.2.
 
