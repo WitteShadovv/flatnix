@@ -2242,7 +2242,9 @@ would list the user's Home Manager / `nix profile` packages under
 
 [+] **Font farms.** The one exception is each profile's `share/fonts`,
 where Home Manager installs fonts: it is walked like an icon farm, and only
-`<package>/share/fonts` of each link target is bound, so the font packages
+`<package>/share/fonts` of each link target is bound (and of each package
+a link passes through on its way, such as the flatnix wrapper of a font
+package, whose links lead on into the original), so the font packages
 of the profile (not its other packages, and not the profile's own store
 path) are listed in the sandbox
 ([security-tradeoffs.md 6.10](security-tradeoffs/06-host-exposure.md#610-host-fonts-system-fonts-and-your-nix-profiles-fonts)).

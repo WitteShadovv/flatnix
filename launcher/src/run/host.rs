@@ -264,6 +264,33 @@ impl<'a> HostClosures<'a> {
     }
 }
 
+/// [+] The symlinks that the farm entry `entry` passes through after its
+/// first hop on the way to its realpath: each with its directory resolved,
+/// so that the `share/<kind>` prefix of a hop is a real directory. At most
+/// 40 hops (the kernel's limit).
+fn link_hops(entry: &str) -> Vec<String> {
+    let mut v = Vec::new();
+    let mut cur = entry.to_string();
+    for _ in 0..40 {
+        let Some(t) = util::readlink(&cur) else { break };
+        let next = if t.starts_with('/') {
+            t
+        } else {
+            format!("{}/{}", util::dirname(&cur), t)
+        };
+        let Some(dir) = util::realpath(&util::dirname(&next)) else {
+            break;
+        };
+        let hop = format!("{}/{}", dir, util::basename(&next));
+        if !util::lstat(&hop).is_some_and(|st| util::is_type(&st, libc::S_IFLNK)) {
+            break;
+        }
+        v.push(hop.clone());
+        cur = hop;
+    }
+    v
+}
+
 fn walk(dir: &str, depth: u32, kind: Farm, dirs: &mut BTreeSet<String>) {
     if depth > 4 {
         return;
@@ -286,6 +313,18 @@ fn walk(dir: &str, depth: u32, kind: Farm, dirs: &mut BTreeSet<String>) {
                         walk(&real, depth + 1, kind, dirs);
                     }
                     dirs.insert(d);
+                    // [+] A wrapper package on the way (flatnix wraps Home
+                    // Manager's packages: its share/fonts/<x> links on into
+                    // the original): the link in it must resolve in the
+                    // sandbox too, so its directory is bound as well.
+                    for hop in link_hops(ps) {
+                        match kind.dir_of(&hop) {
+                            Some(h) if h != hop => {
+                                dirs.insert(h);
+                            }
+                            _ => crate::debug(&format!("farm link {} not below a store {}", hop, kind.sub())),
+                        }
+                    }
                 }
                 None => crate::debug(&format!("farm entry {} not under a store {}", ps, kind.sub())),
             }
@@ -376,6 +415,35 @@ mod tests {
         assert!(!i.dir_ok(&r));
         assert!(!i.dir_ok(&format!("{}/etc", r)));
         assert!(!i.dir_ok(&format!("{}/share/fonts", r)));
+    }
+
+    /// [+] A farm entry that links into a wrapper package whose entry links
+    /// on into the original: the wrapper's link is a hop, the target is not.
+    #[test]
+    fn link_hops_follow_wrapper_links() {
+        let d = std::env::temp_dir().join(format!("flatnix-hops-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for sub in ["farm", "wrap/share/fonts", "orig/share/fonts/opentype"] {
+            std::fs::create_dir_all(d.join(sub)).unwrap();
+        }
+        let d = d.canonicalize().unwrap().to_str().unwrap().to_string();
+        let ln = |t: &str, l: &str| std::os::unix::fs::symlink(t, l).unwrap();
+        ln(
+            &format!("{}/orig/share/fonts/opentype", d),
+            &format!("{}/wrap/share/fonts/opentype", d),
+        );
+        ln(
+            &format!("{}/wrap/share/fonts/opentype", d),
+            &format!("{}/farm/opentype", d),
+        );
+        ln("../orig/share/fonts/opentype", &format!("{}/farm/direct", d));
+        assert_eq!(
+            link_hops(&format!("{}/farm/opentype", d)),
+            vec![format!("{}/wrap/share/fonts/opentype", d)]
+        );
+        assert!(link_hops(&format!("{}/farm/direct", d)).is_empty());
+        assert!(link_hops(&format!("{}/orig", d)).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// [+] A profile's font farm yields only the `share/fonts` directories of
