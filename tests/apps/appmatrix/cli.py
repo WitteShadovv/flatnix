@@ -14,6 +14,8 @@ report   merge the results, compare them with a baseline run and the
 confinement  build the apps' wrappers and a report with only them, under
          both strictness settings, and count what their profiles grant
          (docs/confinement.md); no app is started
+tested-apps  render docs/tested-apps.md from expected.json, popular.json
+         and apps.json (--check: fail if the page differs); no Nix
 """
 
 import argparse
@@ -37,7 +39,7 @@ from typing import Any
 
 from . import confinement as C
 from . import expected as X
-from . import flathub, gate, mapping, prepare, profilecheck, report, shards
+from . import flathub, gate, mapping, prepare, profilecheck, report, shards, testedapps
 from . import nix as N
 from . import result as R
 from .common import (
@@ -973,7 +975,31 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--doc", help="replace the generated part of this Markdown file")
     p.add_argument("--parallel", type=int, default=4, help="wrappers built at once")
     p.add_argument("--max-jobs", type=int, default=None)
+
+    p = sub.add_parser("tested-apps", help="docs/tested-apps.md from expected.json (no Nix, no VM)")
+    p.add_argument("--out", default=str(REPO / "docs" / "tested-apps.md"))
+    p.add_argument("--check", action="store_true", help="fail if --out is not what they render")
     return ap
+
+
+def cmd_tested_apps(a: argparse.Namespace) -> int:
+    page = testedapps.render(
+        load_json(a.expected_table), load_json(a.popular), load_json(a.apps_table)
+    )
+    if a.check:
+        try:
+            with open(a.out, encoding="utf-8") as f:
+                current = f.read()
+        except FileNotFoundError:
+            current = None
+        if current != page:
+            log(f"{a.out} is out of date: run `just tested-apps`")
+            return 1
+        return 0
+    with open(a.out, "w", encoding="utf-8") as f:
+        f.write(page)
+    log(a.out)
+    return 0
 
 
 def main(
@@ -982,6 +1008,8 @@ def main(
     fetch: Callable[[str], Any] | None = None,
 ) -> int:
     a = parser().parse_args(argv)
+    if a.cmd == "tested-apps":
+        return cmd_tested_apps(a)
     nx = nx or N.Nix()
     nx.matrix = N.MATRICES[a.strictness]
     if a.cmd == "update":

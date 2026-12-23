@@ -1,16 +1,28 @@
 # flatnix compared with other sandboxes on NixOS
 
-This page compares flatnix with the other ways to sandbox desktop apps on
-NixOS: nixpak, nix-bwrapper, jail.nix, `programs.firejail` and Flatpak
-(with nix-flatpak to install Flatpaks declaratively). It then compares it
-with three tools of a different kind: sandnix (Landlock instead of
-namespaces), sbox (a sandboxed shell for one project) and microvm.nix
-(virtual machines), and with nix-bwrapper's import of Flatpak manifests,
-the feature closest to what flatnix does. It is meant to help you choose,
-so it also says where the others are stronger.
+This page compares flatnix with the other ways to run desktop apps on
+NixOS: plain nixpkgs packages with no sandbox, nixpak, nix-bwrapper,
+jail.nix, `programs.firejail` and Flatpak (with nix-flatpak to install
+Flatpaks declaratively). It then compares it with three tools of a
+different kind: sandnix (Landlock instead of namespaces), sbox (a
+sandboxed shell for one project) and microvm.nix (virtual machines), and
+with nix-bwrapper's import of Flatpak manifests, the feature closest to
+what flatnix does. It is meant to help you choose, so it also says where
+the others are stronger: see [Where the others are
+stronger](#where-the-others-are-stronger) before you decide.
 
 The comparison with Flatpak alone, feature by feature, is in
 [`flatpak-comparison.md`](flatpak-comparison.md).
+
+## Status of flatnix
+
+flatnix is experimental. Its first release, 0.1.0, came out in December
+2026, and 0.2 and 0.3 followed within days. It has one author and has had
+no outside security review ([releasing.md](releasing.md#11-version-numbers)).
+Most of its code and documentation was written with an LLM coding
+assistant. Until 1.0 a minor release may change options and defaults.
+Weigh that against the years of use behind Flatpak and firejail, and the
+years behind nixpak.
 
 ## How this was checked
 
@@ -24,6 +36,33 @@ The comparison with Flatpak alone, feature by feature, is in
   [landrun][ln-readme]; its behaviour was read from landrun's README at
   the version in this flake's nixpkgs.
 
+## The baseline: plain nixpkgs, no sandbox
+
+A package from nixpkgs, installed the usual way, runs as your user with no
+sandbox. nixpkgs builds it in a sandbox, but does not confine it when it
+runs. It can do whatever your user can:
+
+- read and write every file you can, including `~/.ssh`, your browser
+  profiles and your shell's start-up files;
+- talk to every name on your session bus and the system bus that their
+  policies allow your user, without a filter;
+- connect to your X server, where it can read the input and the windows
+  of every other X11 client
+  ([trade-off 2.1](security-tradeoffs/02-display.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence)),
+  and to the compositor's Wayland socket with no security context;
+- read every path in `/nix/store`, which is world-readable;
+- use your network and every service on your loopback and LAN
+  ([trade-off 6.6](security-tradeoffs/06-host-exposure.md#66-apps-with-the-network-reach-services-on-the-hosts-loopback)
+  describes these for an app with the network);
+- record from the microphone through your sound server
+  ([trade-off 6.7](security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket)).
+
+This is also what flatnix leaves you with for every program it does not
+sandbox ([What stays unsandboxed](flatpak-comparison.md#what-stays-unsandboxed)).
+What plain nixpkgs has for it: nothing to configure, nothing between an
+app and the desktop that can break it, and no added evaluation or launch
+time.
+
 ## Overview
 
 | | flatnix | nixpak | nix-bwrapper | jail.nix | `programs.firejail` | Flatpak (+ nix-flatpak) |
@@ -31,19 +70,181 @@ The comparison with Flatpak alone, feature by feature, is in
 | What it sandboxes | nixpkgs packages | nixpkgs packages | nixpkgs packages | nixpkgs packages and any executable | any executable | Flatpak builds, usually from Flathub |
 | Opt-in or automatic | automatic for every GUI package in the declarative package lists; per-app opt-out | opt-in per package | opt-in per package | opt-in per package | opt-in per binary | every installed Flatpak |
 | Where permissions come from | the Flathub permission database, matched by app ID; a strict default profile for unknown apps | your configuration; a few presets | your configuration and presets; optionally a Flatpak manifest per app | your configuration (combinators) | firejail's per-program profiles, or its default profile | the app's manifest, reviewed on Flathub |
-| seccomp | Flatpak's filters, byte-identical on x86_64 and aarch64 | not found | a filter ported from Flatpak's | none by default; you can add your own filter | firejail's default filter when `--seccomp` is set | yes |
+| seccomp | Flatpak's filters, byte-identical on x86_64 and aarch64 (checked at build time; run on x86_64 only) | not found | a filter ported from Flatpak's | none by default; you can add your own filter | firejail's default filter when `--seccomp` is set | yes |
 | D-Bus filtering | `xdg-dbus-proxy`, Flatpak's rules | `xdg-dbus-proxy`, per name and per method | `xdg-dbus-proxy`, per name and per method | `xdg-dbus-proxy`, per name and per method | `xdg-dbus-proxy` (`--dbus-user=filter`) | `xdg-dbus-proxy` |
-| Portal identity | Flatpak's full `/.flatpak-info` and instance directory; Wayland security context | a generated `/.flatpak-info`; no Wayland security context | a minimal `/.flatpak-info`; no Wayland security context | not found | not found | native |
+| Portal identity | Flatpak's full `/.flatpak-info` and instance directory; Wayland security context where the compositor offers it (not GNOME) | a generated `/.flatpak-info`; no Wayland security context | a minimal `/.flatpak-info`; no Wayland security context | not found | not found | native |
 | `/nix/store` | only the app's closure | the whole store by default; closure only as an option | the whole store | only the closure | the host filesystem, narrowed by the profile | none, except through `filesystems=host` |
-| X11 | the host's X server, withheld by default from apps that declare Wayland; Landlock keeps network apps from the abstract X socket | the host's X server | a separate `xwayland-satellite` per sandbox | the host's X server, or `xwayland-satellite` inside the jail | Xephyr, Xpra, Xvfb or Xorg's untrusted mode | the host's X server |
-| Network | the host's network namespace, or none | on by default; `pasta` for a separate network stack | own namespace by default; the desktop preset shares the host's | none by default | `--net=none` or bridged/macvlan interfaces | the host's network namespace, or none |
+| X11 | the host's X server; hidden from apps that also speak Wayland, for apps with network access only on Linux 6.12+ with Landlock | the host's X server | a separate `xwayland-satellite` per sandbox | the host's X server, or `xwayland-satellite` inside the jail | Xephyr, Xpra, Xvfb or Xorg's untrusted mode | the host's X server; withheld on Wayland only for `fallback-x11` |
+| Network | the host's network namespace, or none; opt-in per app, a private namespace through `pasta` | on by default; `pasta` for a separate network stack | own namespace by default; the desktop preset shares the host's | none by default | `--net=none` or bridged/macvlan interfaces | the host's network namespace, or none |
 | setuid | no setuid helper; refuses a setuid bwrap; nothing inside gains privileges | unprivileged bwrap | unprivileged bwrap | unprivileged bwrap | firejail itself is setuid root | no setuid inside the sandbox |
 | NixOS `programs.*` modules | packages those modules add to `environment.systemPackages` are wrapped | none; use the wrapped package yourself | none; use the wrapped package yourself | none | `wrappedBinaries` | `services.flatpak` |
 | CLI and TUI tools | opt-in, `security.flatnix.cli.<name>` | yes | yes (devshell preset) | yes | yes | Flatpak apps only |
 | Licence | GPL-3.0-or-later | EUPL-1.2 | GPL-3.0 | GPL-3.0 | GPL-2.0 | LGPL-2.1-or-later (nix-flatpak: Apache-2.0) |
-| Maturity | 0.2, young, one author, first release 0.1.0, no outside security review | since 2022 | since 2024, semantic-version releases | since 2025 | first release 2014 | years of field use |
+| Maturity | 0.3, experimental, one author, mostly LLM-written, first release 2026-12, no outside security review | since 2022 | since 2024, semantic-version releases | since 2025 | first release 2014 | years of field use |
 
 Each row is explained below, with sources.
+
+## Where the others are stronger
+
+Read this before you choose flatnix.
+
+- **Reviewed builds and signed identity (Flatpak).** A Flathub app is
+  built from a manifest that reviewers looked at, and its app ID is bound
+  to the signed remote it came from. flatnix applies those permissions to
+  a different build, and it derives the app ID from what the package
+  declares ([Summary](flatpak-comparison.md#summary) in the Flatpak
+  comparison).
+- **Field exposure (Flatpak, firejail, nixpak).** Flatpak's sandbox has
+  years of use, a CVE process and 35 CVEs handled in its NEWS, most of
+  them reported by outside researchers
+  ([Maturity](flatpak-comparison.md#summary) in the Flatpak comparison); firejail has been released
+  since 2014 and nixpak developed since 2022. flatnix is at 0.3, has one
+  author, was mostly written with an LLM coding assistant, and has had no
+  outside review ([Status of flatnix](#status-of-flatnix)).
+- **Nothing to break (plain nixpkgs).** An unsandboxed app has no
+  sandbox that can stop it from working. Under flatnix some apps need a
+  setting (Steam, some X11 apps), and the [app
+  matrix](app-matrix-results.md#the-failures) has found apps that the
+  sandbox broke until flatnix was fixed. The cost is the access listed in
+  [The baseline](#the-baseline-plain-nixpkgs-no-sandbox).
+- **X11 apps (nix-bwrapper, jail.nix).** A separate `xwayland-satellite`
+  per sandbox isolates X11-only apps from each other: by default in
+  nix-bwrapper, with the opt-in `xwayland` combinator in jail.nix. flatnix
+  gives them the host's X server.
+- **Network (sbox).** sbox gives each sandbox its own network stack by
+  default, with port forwards and an optional per-sandbox WireGuard
+  tunnel. flatnix's private namespace is opt-in per app and has no port
+  forwards or tunnel.
+- **Kernel isolation (microvm.nix).** A guest with its own kernel survives
+  a kernel exploit that would break every namespace sandbox on this page,
+  flatnix included, unless it is combined with a hypervisor or
+  virtual-device bug. It costs memory, boot time and desktop integration.
+- **No user namespaces needed (sandnix).** Landlock alone works where
+  unprivileged user namespaces are turned off; flatnix needs them. sandnix
+  also runs on macOS.
+- **Project workflow (sbox).** One command sandboxes a shell with your own
+  tools and the project writable, which suits running untrusted build
+  scripts and coding agents in a project.
+- **Per-method D-Bus rules (nixpak, nix-bwrapper, jail.nix).** flatnix filters by
+  bus name, as Flatpak does.
+- **Control.** nixpak, nix-bwrapper and jail.nix sandbox exactly what you
+  configure. flatnix decides from package metadata which packages are
+  GUI apps, desktop components or launchers ([What stays unsandboxed](flatpak-comparison.md#what-stays-unsandboxed)), and
+  a package can declare signals that leave it unsandboxed (system
+  components; desktop components only with `desktopComponents =
+  "unsandboxed"`). The report lists every such decision.
+
+## Threat model: what each protects against
+
+What an app that is malicious or has been compromised can still do under
+each tool, with that tool's defaults. The rows sum up the sections
+below and their sources; "not checked" means this page has no source for
+it. nixpak, nix-bwrapper and jail.nix are in one column because each
+grants what you configure.
+
+| An app tries to | plain nixpkgs | flatnix | nixpak, nix-bwrapper, jail.nix | `programs.firejail` | Flatpak |
+|---|---|---|---|---|---|
+| read `~/.ssh` or other files in your home | can | only with a `home` or `host` grant (about 30 of the 100 most installed apps); see below for agent sockets | only what you bind | not checked | only with a `home` or `host` grant |
+| read other apps' input and windows through X11 | can, on an X server | an app with X11 can; hidden from more apps than under Flatpak, for apps with network access only with Landlock; an X server on TCP stays reachable | nixpak: the host's X server if you bind it; nix-bwrapper and jail.nix's `xwayland` combinator: a separate X server per sandbox | can, unless you use `--x11=xephyr`, `xpra`, `xvfb` or `xorg` | an app with `--socket=x11` can |
+| call D-Bus services | every name, unfiltered | filtered by bus name with Flatpak's rules; host-escape names from Flathub are not applied | filtered by name and method, as you configure | with `--dbus-user=filter` | filtered by bus name |
+| exploit a kernel bug | can | shared kernel; Flatpak's seccomp filter; io_uring allowed by default | shared kernel; nix-bwrapper has a seccomp filter, nixpak none was found, jail.nix none by default | shared kernel; `--seccomp` filter; firejail itself is setuid root | shared kernel; seccomp filter |
+| send your data over the network | can | about 85 % of the popular apps measured have the host's network, as under Flatpak ([`confinement.md`](confinement.md#summary)); a private namespace without loopback or LAN is opt-in | as you configure; nixpak: on by default | not checked for the default; `--net=none` turns it off | apps with `--share=network` can |
+| record from the microphone | can | an app with the PulseAudio socket can, as under Flatpak ([trade-off 6.7](security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket)) | not checked | not checked | an app with `--socket=pulseaudio` can |
+| capture the screen or inject input through Wayland | can | not under sway (VM-tested); other compositors with the security context decide which globals to hide (untested); can on wlroots compositors without it | as you configure; no security context | not checked | same as flatnix |
+| pose as another app to get its grants and data | not applicable | can, if a package sets all the signals of another app's Flathub ID | not applicable: you name the grants | not applicable | only from a remote you added: an ID is bound to the remote that installed it, and Flathub reviews submissions ([Flathub][fh-submit]) |
+| read passwords from your unlocked keyring | can | an app with a Secret Service grant can, as under Flatpak; about 5 % of Flathub entries have one ([trade-off 4.18](security-tradeoffs/04-identity-permissions-and-data.md#418-secret-service-access-every-unlocked-password-as-under-flatpak)) | only with a grant of the name | not checked | an app with `--talk-name=org.freedesktop.secrets` can |
+
+Details for flatnix:
+
+- **Home and keys.** Even when flatnix cannot confirm an app's Flathub ID
+  and withholds its broad grants, the app keeps the `ssh-auth` socket
+  (about 90 Flathub entries), which lets it use your SSH keys through the
+  agent without reading `~/.ssh`, the `gpg-agent` socket (about 30), and
+  raw input devices (about 50) ([trade-off 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)).
+  The home-folder figure is from [`confinement.md`](confinement.md#summary).
+- **X11.** Flatpak's `fallback-x11` already withholds the X11 socket
+  mount on a Wayland session; with `--share=network` the X server's
+  abstract socket stays reachable. flatnix adds the rewrite of `x11` into
+  `fallback-x11` for the 233 Flathub apps that declare both `wayland` and
+  `x11` without `fallback-x11`, unless the build shows that the app needs
+  X11. For an app with the
+  network this holds only where Landlock's abstract-socket scope applies:
+  Linux 6.12 or later, Landlock in `lsm=` and a bwrap that is not setuid.
+  Otherwise the X server's abstract socket stays reachable, as under
+  Flatpak, and the launcher only warns; `x11 = "deny"` or
+  `landlock = "require"` refuse the launch instead
+  ([trade-off 2.1](security-tradeoffs/02-display.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence)).
+  The X11 policy and Landlock cover the X server's Unix sockets only: an X
+  server that listens on TCP, such as one forwarded with `ssh -X`, stays
+  reachable for every app with the network, even with `x11 = "deny"`
+  ([trade-off 2.2](security-tradeoffs/02-display.md#22-x11-over-tcp)).
+- **Kernel.** Landlock is access control; it does not reduce the kernel
+  code an app can reach. io_uring is allowed by default, as under Flatpak,
+  and operations submitted through it bypass the seccomp filter's argument
+  rules; `hardening.ioUring = "deny"` blocks it
+  ([trade-off 1.5](security-tradeoffs/01-kernel-surface.md#15-io_uring-hardeningiouring)). The `multiarch`
+  filter, which about 50 Flathub entries declare, filters no socket
+  families and allows `modify_ldt`
+  ([trade-off 1.3](security-tradeoffs/01-kernel-surface.md#13-seccomp-the-multiarch-filter-and-i386)).
+  About 3,700 of the about 4,200 Flathub entries, and the strict profile,
+  get the GPU's device nodes, and so the GPU drivers' kernel code.
+- **Wayland.** Without `wp_security_context_v1` (GNOME's Mutter, for
+  example) an app gets the raw Wayland socket, as under Flatpak. On a
+  wlroots compositor that lacks the protocol, that socket offers screen
+  capture, clipboard data control and a virtual keyboard and pointer
+  ([trade-off 2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
+- **Posing as another app.** All the signals that match a package to a
+  Flathub ID come from the package. A package written to pose as an app
+  gets that app's grants, its `~/.var/app/<id>` data (shared with a real
+  Flatpak of the same ID) and the portal permissions stored for that ID
+  ([trade-off 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it),
+  [4.5](security-tradeoffs/04-identity-permissions-and-data.md#45-sharing-varappid-with-a-real-flatpak-of-the-same-id)).
+  The claim is visible in the package's Nix expression.
+
+None of them protects against malicious code in the build itself: they
+confine a program at run time, they do not review it. flatnix trusts
+nixpkgs' build of the app and the Flathub database it vendors
+([trade-off 4.1](security-tradeoffs/04-identity-permissions-and-data.md#41-the-flathub-database-trust-model)).
+Flatpak's apps are built from manifests that Flathub's reviewers looked
+at ([Flathub submission docs][fh-submit]); the reviewers look at the
+manifest, not at every line of the app. Against kernel exploits only a
+virtual machine such as [microvm.nix](#microvmnix) adds a boundary. The
+full model of flatnix, with what it trusts, is in [`SECURITY.md`](../SECURITY.md#threat-model)
+and [Threat model](flatpak-comparison.md#threat-model) in the Flatpak
+comparison.
+
+## Maintenance cost
+
+What each costs you after you set it up.
+
+| | plain nixpkgs | flatnix | nixpak, nix-bwrapper, jail.nix | `programs.firejail` | Flatpak (+ nix-flatpak) |
+|---|---|---|---|---|---|
+| Work per app | none | none for most apps; one setting for some (1) | you write each app's sandbox, or start from a preset or (nix-bwrapper) a manifest you pin | list the binary; firejail's profile for it, or the default profile | none; the app's manifest sets its permissions |
+| What you update | nixpkgs | nixpkgs and the flatnix input, which brings the Flathub database (2) | nixpkgs and the wrapper's input; your own configuration when an app needs new paths; a pinned manifest by hand | nixpkgs, which brings firejail; profiles you wrote yourself | the Flatpaks and their runtimes, outside nixpkgs |
+| What can break on an update | the app itself | an app that changes its wrapper or desktop files; a wrong or lost Flathub match (3) | a sandbox you wrote can miss a path the new version needs; not checked how often | not checked | not checked |
+| Added cost | none | about 10 % more evaluation; 50–75 ms per warm launch (4) | not measured here | not measured here | runtimes, downloaded next to nixpkgs; not measured here |
+
+Notes for flatnix:
+
+1. Steam, apps that need X11 the build cannot detect, and apps whose
+   Flathub ID flatnix cannot confirm
+   ([Will it work for me?](faq.md#will-it-work-for-me)).
+2. flatnix vendors the Flathub permission database and refreshes it by a
+   weekly pull request that a person merges ([`db/README.md`](../db/README.md)).
+3. A nixpkgs package that changes its wrapper or desktop files can stop
+   starting in the sandbox. Flathub's permissions were written for
+   Flathub's build, not for nixpkgs'. The match to a Flathub entry is a
+   heuristic and can give an app the strict profile or the wrong entry.
+4. Evaluation: roughly 10 % more CPU time and memory. Launch: about
+   50–75 ms warm, about 0.3 s cold, and up to under a second for the
+   first launch after boot. A few MiB of memory per app
+   ([`performance.md`](performance.md#results)).
+
+flatnix reports what changed: a refresh that widens an app's permissions
+is listed on activation
+([Permission changes between generations](updates.md#2-permission-changes-between-generations)),
+and the weekly [app matrix](app-matrix-results.md) starts Flathub's most
+installed apps to catch apps that stop working.
 
 ## The rows in detail
 
@@ -141,7 +342,10 @@ Wayland security context.
 - **flatnix** writes the full `/.flatpak-info` and the instance directory
   under `$XDG_RUNTIME_DIR/.flatpak/`, so `flatpak ps` lists the app. It
   connects to the compositor through `wp_security_context_v1` with engine
-  `org.flatpak` ([architecture](architecture.md#overview); `vm-wayland` checks that sway hides its
+  `org.flatpak` where the compositor offers it, and otherwise binds the raw
+  socket, as Flatpak does
+  ([trade-off 2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket);
+  [architecture](architecture.md#overview); `vm-wayland` checks that sway hides its
   privileged globals from the app; `vm-sandbox` checks the document
   portal).
 - **nixpak** writes a `/.flatpak-info` with a default app ID
@@ -176,8 +380,10 @@ read the input of every other X11 app on that server.
 
 - **flatnix** gives an app the host's X server only when it asks for it.
   By default an app that also declares Wayland gets no X11 while a Wayland
-  display exists, and Landlock stops network apps from reaching the X
-  server's abstract socket ([X11 policy](flatpak-comparison.md#x11-policy);
+  display exists. For network apps that holds only where Landlock stops
+  them from reaching the X server's abstract socket (Linux 6.12 or later,
+  [Details for flatnix](#threat-model-what-each-protects-against))
+  ([X11 policy](flatpak-comparison.md#x11-policy);
   [`wayland-only.md`](wayland-only.md); tests `vm-x11-policy`,
   `vm-landlock`). An app that only speaks X11 still shares the host's X
   server.
@@ -191,8 +397,10 @@ read the input of every other X11 app on that server.
   ([bubblewrap.nix][np-bwrap]).
 - **firejail**: `--x11=xephyr`, `xpra`, `xvfb` or `xorg`
   ([firejail(1)][fj-man]).
-- **Flatpak**: the host's X server for `--socket=x11`; network access also
-  reaches abstract sockets such as the X server's
+- **Flatpak**: the host's X server for `--socket=x11`, and for
+  `--socket=fallback-x11` the socket is mounted only without a Wayland
+  session; network access still reaches abstract sockets such as the X
+  server's
   ([sandbox permissions][fp-perms]).
 
 ### Network isolation
@@ -200,13 +408,19 @@ read the input of every other X11 app on that server.
 - **flatnix**, like Flatpak, has two states: the host's network namespace
   (`--share=network`) or none (only `lo`). The strict profile has none
   (`vm-strict`). Landlock keeps network apps away from the host's
-  abstract Unix sockets (`landlock = "auto"`, Linux 6.12 and later). There
-  is no per-app firewall or port filtering.
+  abstract Unix sockets (`landlock = "auto"`, Linux 6.12 and later).
+  Opt-in per app, `apps.<name>.network = "no-loopback"` or `"no-lan"` gives
+  an app with the network its own namespace, connected through `pasta`
+  with no port forwards: it no longer reaches the host's loopback, and
+  with `"no-lan"` no private or link-local address either. DNS to the
+  host's resolver stays open
+  ([trade-off 6.5](security-tradeoffs/06-host-exposure.md#65-network-control-a-private-namespace-through-pasta)).
+  It is off by default, and there is no filter by host name or port.
 - **nixpak** shares the network by default (`bubblewrap.network`). With
   `pasta.enable` the app gets its own network stack through `pasta`, in an
-  isolating or transparent mode ([pasta.nix][np-pasta]).
-  **This is stronger than flatnix** when you want a network that is not
-  the host's.
+  isolating or transparent mode ([pasta.nix][np-pasta]). flatnix's
+  `apps.<name>.network` modes also use `pasta`; this page did not compare
+  the two modes in detail.
 - **nix-bwrapper**: a new network namespace by default
   (`fhsenv.opts.unshareNet`, [fhsenv.nix][nb-fhsenv]); the desktop preset
   turns it off ([desktop.nix][nb-desktop]).
@@ -255,8 +469,10 @@ read the input of every other X11 app on that server.
 
 ### Maintainers, licence, maturity
 
-- **flatnix**: version 0.3, young, one author, first release 0.1.0, no
-  outside security review.
+- **flatnix**: version 0.3, experimental, one author, first release
+  0.1.0 in December 2026 with 0.2 and 0.3 within days, no outside
+  security review, mostly written with an LLM coding
+  assistant ([Status of flatnix](#status-of-flatnix)).
   The VM tests run on x86_64 only; aarch64 is built but has not been run
   on hardware ([Platforms and NixOS releases](compatibility.md#platforms-and-nixos-releases); [Summary](flatpak-comparison.md#summary) in the Flatpak comparison).
 - **nixpak**: GitHub organisation `nixpak`, first commit 2022-06, EUPL-1.2
@@ -268,8 +484,8 @@ read the input of every other X11 app on that server.
 - **firejail**: first release 2014 ([RELNOTES][fj-relnotes]), GPL-2.0
   ([COPYING][fj-copying]).
 - **Flatpak**: years of use on many distributions, a security process with
-  outside reporters ([`flatpak-comparison.md`](flatpak-comparison.md),
-  "Maturity caveat"); LGPL-2.1-or-later. nix-flatpak: first commit 2023-10,
+  outside reporters ([Summary](flatpak-comparison.md#summary) in the
+  Flatpak comparison); LGPL-2.1-or-later. nix-flatpak: first commit 2023-10,
   Apache-2.0 ([nix-flatpak README][nf-readme]).
 
 First-commit dates are from each repository's git history at the commit in
@@ -286,17 +502,17 @@ rows are the same.
 | What it sandboxes | nixpkgs packages | any program you name, on Linux and macOS | an interactive shell in the current project directory, and everything started from it | a whole NixOS system in a virtual machine |
 | Opt-in or automatic | automatic for every GUI package in the declarative package lists; per-app opt-out | opt-in per program | you type `sbox`; `direnv-sandbox` can enter it when you change into a project | one VM per definition |
 | Where permissions come from | the Flathub permission database, matched by app ID; a strict default profile for unknown apps | your configuration: feature flags, paths, four reusable modules | one configuration for every sandbox, plus command-line flags | the guest's NixOS configuration and the shares, volumes and interfaces you declare |
-| seccomp | Flatpak's filters, byte-identical on x86_64 and aarch64 | not found | not found | not applicable: the app runs on the guest's own kernel |
+| seccomp | Flatpak's filters, byte-identical on x86_64 and aarch64 (checked at build time; run on x86_64 only) | not found | not found | not applicable: the app runs on the guest's own kernel |
 | D-Bus filtering | `xdg-dbus-proxy`, Flatpak's rules | none; `features.dbus` grants the session bus socket with no filter | no bus socket is mounted | the guest has its own buses; nothing from the host |
-| Portal identity | Flatpak's full `/.flatpak-info` and instance directory; Wayland security context | not found | not found; the Wayland socket is passed directly | not applicable: the host's portals are not reachable |
+| Portal identity | Flatpak's full `/.flatpak-info` and instance directory; Wayland security context where the compositor offers it (not GNOME) | not found | not found; the Wayland socket is passed directly | not applicable: the host's portals are not reachable |
 | `/nix/store` | only the app's closure | the whole `/nix` by default | the whole `/nix`, read-only | the guest's own store image, or the host's whole store shared read-only |
-| X11 | the host's X server, withheld by default from apps that declare Wayland; Landlock keeps network apps from the abstract X socket | no display handling; Landlock blocks abstract sockets on Linux 6.12 and later, but before Landlock ABI 9 the socket in `/tmp/.X11-unix` stays reachable | no X11 socket is mounted; with `network = "host"` the abstract X socket is reachable if the server listens on it | a virtual GPU; the host's X server is not shared |
-| Network | the host's network namespace, or none | the host's network; without `features.network`, Landlock denies TCP (Linux 6.7 and later) and UDP (Landlock ABI 10) | its own network stack through `pasta` by default; `blocked` or `host`; port forwards; a per-sandbox WireGuard tunnel | none, tap interfaces, or user networking |
+| X11 | the host's X server; hidden from apps that also speak Wayland, for apps with network access only on Linux 6.12+ with Landlock | no display handling; Landlock blocks abstract sockets on Linux 6.12 and later, but before Landlock ABI 9 the socket in `/tmp/.X11-unix` stays reachable | no X11 socket is mounted; with `network = "host"` the abstract X socket is reachable if the server listens on it | a virtual GPU; the host's X server is not shared |
+| Network | the host's network namespace, or none; opt-in, a private namespace through `pasta` | the host's network; without `features.network`, Landlock denies TCP (Linux 6.7 and later) and UDP (Landlock ABI 10) | its own network stack through `pasta` by default; `blocked` or `host`; port forwards; a per-sandbox WireGuard tunnel | none, tap interfaces, or user networking |
 | setuid | no setuid helper; refuses a setuid bwrap; nothing inside gains privileges | no setuid helper; Landlock needs `no_new_privs` | unprivileged bwrap | a hypervisor process on the host; KVM on Linux, except QEMU's slow CPU emulation |
 | NixOS `programs.*` modules | packages those modules add to `environment.systemPackages` are wrapped | none; a flake-parts module that builds wrapped programs | `programs.sbox` installs the command | every NixOS module works inside the guest |
 | CLI and TUI tools | opt-in, `security.flatnix.cli.<name>` | yes, its main use | yes, its main use | yes, inside the guest |
 | Licence | GPL-3.0-or-later | GPL-3.0 | MIT (stated in the README) | MIT |
-| Maturity | 0.2, young, one author, first release 0.1.0, no outside security review | since 2025, no releases | since 2026, no releases, NixOS VM tests | since 2021, last tagged release 0.5.0 in 2024 |
+| Maturity | 0.3, experimental, one author, mostly LLM-written, first release 2026-12, no outside security review | since 2025, no releases | since 2026, no releases, NixOS VM tests | since 2021, last tagged release 0.5.0 in 2024 |
 
 ### sandnix
 
@@ -385,8 +601,8 @@ tool on this page, flatnix included:
 - **Kernel**: the guest has its own kernel. A kernel exploit in the guest
   gives the attacker the guest, and the hypervisor is the next boundary.
   flatnix, like Flatpak and the other tools here, shares the host's
-  kernel; its seccomp filter and Landlock reduce that surface but do not
-  remove it ([`security-tradeoffs/01-kernel-surface.md`](security-tradeoffs/01-kernel-surface.md)).
+  kernel; its seccomp filter reduces that surface but does not remove
+  it ([`security-tradeoffs/01-kernel-surface.md`](security-tradeoffs/01-kernel-surface.md)).
   **Against kernel exploits, a VM is stronger than flatnix.**
 - **Cost**: every VM has a fixed memory allocation, 512 MB by default,
   that can be shrunk with a balloon device, and boots its own system.
@@ -443,7 +659,7 @@ app, from Flathub's signed repository summary, not the manifests
 Manifests can be templated, have their `finish-args` rewritten, or inherit
 from base apps, so the metadata is what Flatpak itself applies. The
 database is vendored, refreshed by a weekly pull request, and holds about
-4,000 apps. flatnix matches each installed GUI package to an entry by its
+4,200 apps. flatnix matches each installed GUI package to an entry by its
 desktop and metainfo IDs and a curated alias table. It applies the entry
 with Flatpak's semantics (devices, sockets, filesystems including
 unsuffixed entries, bus policies, `--allow`, environment), except for
@@ -500,43 +716,10 @@ Both share one weakness: Flathub's permissions were written for Flathub's
 build of the app, not for the nixpkgs one
 ([`flatpak-comparison.md`](flatpak-comparison.md#summary)).
 
-## Where the others are stronger
-
-- **Reviewed builds and signed identity (Flatpak).** A Flathub app is
-  built from a manifest that reviewers looked at, and its app ID is bound
-  to the signed remote it came from. flatnix applies those permissions to
-  a different build, and it derives the app ID from what the package
-  declares ([`flatpak-comparison.md`](flatpak-comparison.md), "Where
-  Flatpak is stronger").
-- **Field exposure (Flatpak).** Flatpak's sandbox has years of use and
-  outside security research. flatnix has one author and no outside review.
-- **X11 apps (nix-bwrapper, jail.nix).** A separate `xwayland-satellite`
-  per sandbox isolates X11-only apps from each other. flatnix gives them
-  the host's X server.
-- **Network (nixpak, sbox).** `pasta` gives an app its own network stack.
-  sbox adds port forwards and a per-sandbox WireGuard tunnel. flatnix has
-  only "the host's network" or "none".
-- **Kernel isolation (microvm.nix).** A guest with its own kernel survives
-  a kernel exploit that would break every namespace sandbox on this page,
-  flatnix included. It costs memory, boot time and desktop integration.
-- **No user namespaces needed (sandnix).** Landlock alone works where
-  unprivileged user namespaces are turned off; flatnix needs them. sandnix
-  also runs on macOS.
-- **Project workflow (sbox).** One command sandboxes a shell with your own
-  tools and the project writable, which suits running untrusted build
-  scripts and coding agents in a project.
-- **Per-method D-Bus rules (nixpak, nix-bwrapper, jail.nix).** flatnix filters by
-  bus name, as Flatpak does.
-- **Control.** nixpak, nix-bwrapper and jail.nix sandbox exactly what you
-  configure. flatnix decides from package metadata which packages are
-  GUI apps, desktop components or launchers ([What stays unsandboxed](flatpak-comparison.md#what-stays-unsandboxed)), and
-  a package can declare signals that leave it unsandboxed (system
-  components; desktop components only with `desktopComponents =
-  "unsandboxed"`). The report lists every such decision.
-
 ## Where flatnix differs from all of them
 
-- It is automatic: no per-app configuration for apps on Flathub.
+- It is automatic: no per-app configuration for most apps matched on
+  Flathub; some need one setting ([Will it work for me?](faq.md#will-it-work-for-me)).
 - It applies Flathub's permissions, with Flatpak's semantics, to nixpkgs
   builds, and uses Flatpak's seccomp filters and instance layout, so
   portals and `flatpak ps` treat the app as a Flatpak. nix-bwrapper's

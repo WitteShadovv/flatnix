@@ -14,9 +14,13 @@ security.flatnix.enable = true;
 
 For a new system, `nix flake init -t github:WitteShadovv/flatnix` writes a
 flake with flatnix, the portals and one sample app, which you can try as a
-VM first ([FAQ](faq.md#how-do-i-start-a-new-system-with-flatnix)). For
-Home Manager see [Home Manager](configuration.md#home-manager), for a
-configuration without flakes [Without flakes](configuration.md#without-flakes).
+VM first ([FAQ](faq.md#how-do-i-start-a-new-system-with-flatnix));
+`#home-manager` writes one for standalone Home Manager. For Home Manager
+see [Home Manager](configuration.md#home-manager), for a configuration
+without flakes [Without flakes](configuration.md#without-flakes).
+[`examples/`](../examples/README.md) has small commented configurations to
+copy from: a few apps, narrowing one app, Home Manager, a flake and a CLI
+sandbox.
 
 The first rebuild may compile the launcher (Rust) for a few minutes: the
 [binary cache](configuration.md#binary-cache) has it only for the nixpkgs

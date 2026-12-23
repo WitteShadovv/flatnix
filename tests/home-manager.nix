@@ -32,6 +32,11 @@
 #   eval-home-manager-shadowed-apps  files a sandboxed app does not read,
 #                                 and NixOS `apps` settings a Home Manager
 #                                 entry drops, are warned about.
+#   eval-home-manager-wrappers    a wrapper as programs.<x>.package (HM's
+#                                 firefox and vesktop, NixOS's firefox) gives
+#                                 the same result as the plain package, and a
+#                                 wrapper of the NixOS module in home.packages
+#                                 is a known wrapper, not a foreign one.
 #   eval-home-manager-inherit,    tests/eval/home-manager.nix: what the
 #   eval-home-manager-guards      injected module inherits from NixOS, the
 #                                 per-user setuid-bwrap guard and warnings.
@@ -220,6 +225,7 @@ let
       }
     ];
   };
+  notIgnoredConfig = lib.filter (w: !lib.hasInfix "most likely do not read them" w);
   flatnixOnly = lib.filterAttrs (n: _: lib.hasPrefix "flatnix" n);
   hmSnippets =
     prefix: c:
@@ -508,6 +514,111 @@ in
         grep -q '`systemctl` is not on the activation PATH' self-test
         touch $out
       '';
+  # `programs.<x>.package = config.security.flatnix.wrapPackage pkgs.<x>`
+  # (docs/configuration.md, "Packages from other options"): Home Manager's
+  # programs.firefox and programs.vesktop, and NixOS's programs.firefox,
+  # call `package.override`. A wrapper re-wraps the overridden original,
+  # so the result is the one of the plain package: the module's settings
+  # (Firefox policies) reach the inner package and the sandbox stays. A
+  # wrapper of the NixOS module (osConfig.security.flatnix.wrapPackage) in
+  # home.packages is passed through as a known wrapper: no claimedWrappers
+  # warning, no report CHECK.
+  eval-home-manager-wrappers =
+    let
+      programs =
+        wrapped:
+        nixos.extendModules {
+          modules = [
+            (
+              { config, pkgs, ... }:
+              let
+                w = if wrapped then config.security.flatnix.wrapPackage else lib.id;
+              in
+              {
+                programs.firefox = {
+                  enable = true;
+                  package = w pkgs.firefox-esr;
+                  policies.DisableTelemetry = true;
+                };
+                home-manager.users.alice =
+                  { config, osConfig, ... }:
+                  let
+                    w = if wrapped then config.security.flatnix.wrapPackage else lib.id;
+                  in
+                  {
+                    programs.firefox = {
+                      enable = true;
+                      package = w pkgs.firefox;
+                      policies.DisableAppUpdate = true;
+                    };
+                    programs.vesktop = {
+                      enable = true;
+                      package = w pkgs.vesktop;
+                      vencord.useSystem = true;
+                    };
+                    home.packages = lib.optional wrapped (osConfig.security.flatnix.wrapPackage pkgs.imv);
+                    # an app ID entry of the user's own: every wrapper the
+                    # user's settings make differs from the system's
+                    security.flatnix.apps."org.flatnix.eval.Other".permissions = [ "--share=network" ];
+                  };
+              }
+            )
+          ];
+        };
+      a = (programs true).config;
+      b = (programs false).config;
+      hmA = a.home-manager.users.alice;
+      hmB = b.home-manager.users.alice;
+      inHome = cfg: n: lib.findFirst (x: lib.getName x == n) null cfg.home.packages;
+      imv = inHome hmA "imv";
+      reportEntry = lib.findFirst (e: e.pname == "imv") null hmA.home.flatnixReport.flatnix.report;
+    in
+    # HM programs.firefox: finalPackage is a wrapper of the overridden
+    # firefox, the very package (policies included) of the plain case
+    assert lib.assertMsg (hmA.programs.firefox.finalPackage.flatnixWrapped or false
+    ) "eval-home-manager-wrappers: HM programs.firefox.finalPackage is not a wrapper";
+    assert lib.assertMsg (
+      hmB.programs.firefox.finalPackage.drvPath != pkgs.firefox.drvPath
+    ) "eval-home-manager-wrappers: HM programs.firefox.policies do not change the package";
+    assert lib.assertMsg (
+      hmA.programs.firefox.finalPackage.unwrapped.drvPath == hmB.programs.firefox.finalPackage.drvPath
+    ) "eval-home-manager-wrappers: HM programs.firefox drops its settings for a wrapper";
+    assert lib.assertMsg ((inHome hmA "firefox").drvPath == (inHome hmB "firefox").drvPath)
+      "eval-home-manager-wrappers: HM programs.firefox with a wrapper gives another home.packages element";
+    # HM programs.vesktop: `package.override { withSystemVencord = ...; }`
+    assert lib.assertMsg
+      (
+        isWrapped (inHome hmA "vesktop") && (inHome hmA "vesktop").drvPath == (inHome hmB "vesktop").drvPath
+      )
+      "eval-home-manager-wrappers: HM programs.vesktop with a wrapper gives another home.packages element";
+    # NixOS programs.firefox
+    assert lib.assertMsg (
+      (a.programs.firefox.finalPackage.flatnixWrapped or false)
+      && a.programs.firefox.finalPackage.unwrapped.drvPath == b.programs.firefox.finalPackage.drvPath
+    ) "eval-home-manager-wrappers: NixOS programs.firefox drops its settings for a wrapper";
+    # the NixOS module's wrapper in home.packages: known, left as it is
+    assert lib.assertMsg
+      (
+        isWrapped imv
+        && imv.drvPath == (a.security.flatnix.wrapPackage pkgs.imv).drvPath
+        && imv.drvPath != (hmA.security.flatnix.wrapPackage pkgs.imv).drvPath
+        && reportEntry != null
+        && reportEntry.evalReason == "already-wrapped"
+      )
+      "eval-home-manager-wrappers: the NixOS module's wrapper in home.packages is not passed through as known";
+    # (the warning about the Firefox profiles and policies the sandboxed
+    # Firefox does not read is eval-ignored-config's)
+    assert lib.assertMsg (
+      notIgnoredConfig hmA.warnings == [ ] && failed hmA == [ ]
+    ) "eval-home-manager-wrappers: HM warnings: ${toString hmA.warnings} ${toString (failed hmA)}";
+    assert lib.assertMsg (
+      lib.filter (w: !lib.hasInfix "`desktopComponents = \"unsandboxed\"`" w) (
+        notIgnoredConfig a.warnings
+      ) == [ ]
+    ) "eval-home-manager-wrappers: NixOS warnings: ${toString a.warnings}";
+    evalCheck "eval-home-manager-wrappers" (
+      hmA.programs.firefox.finalPackage.drvPath + " " + a.programs.firefox.finalPackage.drvPath
+    );
 
   # The activation package builds, with the generation's permission
   # manifest and its comparison on activation (docs/updates.md 2).
@@ -552,6 +663,15 @@ in
     ;
 }
 // import ./eval/ignored-config.nix {
+  inherit
+    pkgs
+    self
+    nixpkgs
+    home-manager
+    evalCheck
+    ;
+}
+// import ./eval/examples.nix {
   inherit
     pkgs
     self

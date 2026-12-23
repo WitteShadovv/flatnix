@@ -239,6 +239,10 @@ let
   # `unwrapped` is this very derivation, by drvPath and by outPath (what is
   # installed). `cfg.knownWrappers` (store paths) are wrappers made
   # elsewhere that the caller vouches for (the modules' cli sandboxes).
+  # `cfg.knownWrapFns` are other configurations' wrap functions that the
+  # caller vouches for (Home Manager inside NixOS: the NixOS module's
+  # `security.flatnix.wrapPackage`): a wrapper one of them makes of its
+  # `unwrapped` is known too, by the same drvPath and outPath test.
   # Any other element marked flatnixWrapped is wrapped like every package.
   # The builder cannot tell a wrapper made elsewhere from a package that
   # only has the shape of one: it passes both through (already-wrapped)
@@ -252,15 +256,33 @@ let
       || (
         let
           u = p.unwrapped or null;
-          w = mkWrapFn cfg u;
+          # `wrap` made a wrapper of `u`, and it is `p`. Not when `wrap`
+          # leaves `u` as it is (a skipped or excluded package): passthru
+          # does not change a drvPath, so a package that only names a
+          # skipped package as its `unwrapped` would match it.
+          madeBy =
+            wrap:
+            let
+              w = wrap u;
+            in
+            (w.flatnixWrapped or false)
+            && w.drvPath != u.drvPath
+            && p.drvPath == w.drvPath
+            && outPathOf p == outPathOf w;
         in
         lib.isDerivation u
         # At most one wrapper below: wrapping `u` asks the same of
         # u.unwrapped, so a package that names itself, or a cycle, as its
         # `unwrapped` would never finish evaluating.
         && !((u.flatnixWrapped or false) && (u.unwrapped.flatnixWrapped or false))
-        && p.drvPath == w.drvPath
-        && outPathOf p == outPathOf w
+        && (
+          madeBy (mkWrapFn cfg)
+          # Another configuration's wrap function is never asked about a
+          # package named like Home Manager's environment: the NixOS
+          # module's answer needs every user's home.path, which depends on
+          # the list being hooked here (infinite recursion).
+          || ((u.name or "") != "home-manager-path" && lib.any madeBy (cfg.knownWrapFns or [ ]))
+        )
       )
     );
 
@@ -807,6 +829,75 @@ let
       force ? false,
     }:
     let
+      # `override`, `overrideAttrs` and `overrideDerivation` of the wrapper
+      # (docs/configuration.md, "Packages from other options"): modules
+      # such as Home Manager's and NixOS's programs.firefox call
+      # `cfg.package.override`. Each overrides the original package and
+      # wraps the result again, with the same settings, so a wrapper never
+      # turns into the plain package. Never through `wrapFn`: what the
+      # overridden package says about itself (flatnixSkip, its name) does
+      # not unwrap it. `override` keeps the original's argument names
+      # (lib.functionArgs), which modules read to choose what to pass.
+      rewrap =
+        p:
+        mkWrapper cfg wrapFn {
+          inherit direct force;
+          package =
+            if
+              (package.outputSpecified or false) && !(p.outputSpecified or false) && p ? ${package.outputName}
+            then
+              p.${package.outputName}
+            else
+              p;
+        };
+      overriders =
+        lib.optionalAttrs (package ? override) {
+          override = lib.mirrorFunctionArgs package.override (a: rewrap (package.override a));
+        }
+        // lib.optionalAttrs (package ? overrideAttrs) {
+          overrideAttrs = f: rewrap (package.overrideAttrs f);
+        }
+        // lib.optionalAttrs (package ? overrideDerivation) {
+          overrideDerivation = f: rewrap (package.overrideDerivation f);
+        };
+      # The package's own passthru functions that make a variant of it
+      # (`withAddons`, `withPackages`, ...: Home Manager's programs.anki
+      # calls `cfg.package.withAddons`): a derivation they return is
+      # wrapped the same way. Anything else they return is left as is.
+      # Curried functions are followed to their last argument. Each value
+      # is looked at only when it is used: a passthru attribute that throws
+      # (a deprecated alias) does not break the wrapper.
+      rewrapResults =
+        f:
+        lib.mirrorFunctionArgs f (
+          a:
+          let
+            r = f a;
+          in
+          if lib.isDerivation r then
+            rewrapVariant r
+          else if lib.isFunction r then
+            rewrapResults r
+          else
+            r
+        );
+      # A variant with another name (anki-with-addons) keeps the entry of
+      # the original's name (apps.anki): otherwise its settings, narrowing
+      # ones too, would not apply to it.
+      origEntry = normEntry ((cfg.overrides or { }).${lib.getName package} or emptyEntry);
+      rewrapVariant =
+        p:
+        if lib.getName p == lib.getName package || origEntry == emptyEntry then
+          rewrap p
+        else
+          mkWrapper cfg wrapFn {
+            inherit force;
+            package = p;
+            direct = mergeEntry origEntry (normEntry direct);
+          };
+      passthruFns = lib.mapAttrs (_: v: if lib.isFunction v then rewrapResults v else v) (
+        package.passthru or { }
+      );
       oti = outputsToInstallOf package;
       built = builtOutputsOf package;
       propagated = map (p: {
@@ -841,12 +932,16 @@ let
         // lib.optionalAttrs (package ? pname) { inherit (package) pname; }
         // lib.optionalAttrs (package ? version) { inherit (package) version; }
       );
-      passthru = (package.passthru or { }) // {
-        unwrapped = package;
-        flatnixWrapped = true;
-        flatnixSpec = spec;
-        meta = package.meta or { };
-      };
+      passthru =
+        (package.passthru or { })
+        // passthruFns
+        // {
+          unwrapped = package;
+          flatnixWrapped = true;
+          flatnixSpec = spec;
+          meta = package.meta or { };
+        }
+        // overriders;
       wrapped = mkResult package built drv passthru;
     in
     if package.outputSpecified or false then wrapped.${package.outputName} else wrapped;

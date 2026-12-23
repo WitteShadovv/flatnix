@@ -27,6 +27,10 @@
   # The module's cli sandbox wrappers (modules/cli.nix): left alone by the
   # hooks, compared by store path (security-tradeoffs.md 5.6).
   cliWrappers ? [ ],
+  # Wrap functions of another configuration whose wrappers the hooks leave
+  # alone (lib/wrapPackage.nix genuineWrapper): Home Manager inside NixOS
+  # passes the NixOS module's `security.flatnix.wrapPackage`.
+  knownWrapFns ? [ ],
   # The store paths of Home Manager's environments (`home.path` of every
   # user) that the hooks leave alone, or null: the exact name
   # `home-manager-path` (lib/wrapPackage.nix isHomeManagerPath).
@@ -146,6 +150,7 @@ let
     inherit (cfg) useBuiltinExcludes;
     inherit extraPackagesToWrap hostClosures;
     knownWrappers = map outPathOf cliWrappers;
+    inherit knownWrapFns;
     fhs = { inherit (cfg.fhs) enable x11; };
     options = {
       inherit (cfg.hardening) readOnlyRoot ioUring;
@@ -216,7 +221,10 @@ let
   # (nixpkgs wrappers that carry their own `passthru.unwrapped`, e.g.
   # mpv-with-scripts, and packages that only claim to be a flatnix wrapper)
   # is itself.
-  isOwnWrapper = flatnixLib.genuineWrapper wrapCfg;
+  isOwnWrapper = flatnixLib.genuineWrapper (wrapCfg // { knownWrapFns = [ ]; });
+  # ... or one of `knownWrapFns` made (the NixOS module's, inside NixOS):
+  # installed with its own profiles, but not these settings' to recompute.
+  isKnownWrapper = flatnixLib.genuineWrapper wrapCfg;
   original = p: if isOwnWrapper p then p.unwrapped else p;
   # GUI wrappers; the module's cli sandbox wrappers (modules/cli.nix) are
   # neither candidates nor wrapped GUI apps for the diagnostics.
@@ -845,7 +853,7 @@ in
   permissionsManifest =
     packages:
     let
-      wrappers = lib.filter (p: lib.isDerivation p && (isCliWrapper p || isOwnWrapper p)) packages;
+      wrappers = lib.filter (p: lib.isDerivation p && (isCliWrapper p || isKnownWrapper p)) packages;
       outs =
         p:
         let
@@ -864,7 +872,7 @@ in
       installedLine =
         p:
         let
-          isWrapper = isCliWrapper p || isOwnWrapper p;
+          isWrapper = isCliWrapper p || isKnownWrapper p;
           name = builtins.unsafeDiscardStringContext (
             lib.getName (if isWrapper then p.unwrapped or p else p)
           );
