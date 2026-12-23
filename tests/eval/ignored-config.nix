@@ -1,0 +1,249 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Checks with the real Home Manager (imported by tests/home-manager.nix):
+#
+#   eval-ignored-config     configuration written for a sandboxed app where it
+#                           does not read it (docs/security-tradeoffs.md 4.19):
+#                           Home Manager's xdg.configFile and programs.mpv into
+#                           ~/.config/mpv, programs.firefox into Firefox's
+#                           persistent ~/.mozilla, NixOS's
+#                           programs.chromium.extraOpts into /etc/chromium are
+#                           named with the app and the file; a read-only grant
+#                           of the file itself (xdg-config/<path>, an
+#                           extraBinds source) silences it, a grant of the
+#                           directory does not; a command-line tool's
+#                           configuration, an unsandboxed app's and
+#                           warnIgnoredConfig = false give no warning.
+#   eval-home-manager-shadowed-apps
+#                           inside NixOS, a Home Manager `apps.<key>` entry that
+#                           replaces a NixOS entry with settings it does not
+#                           repeat (docs/security-tradeoffs.md 4.20) is named
+#                           with the key and each lost setting; repeating them,
+#                           setting a scalar explicitly, or a key NixOS does
+#                           not have gives no warning.
+{
+  pkgs,
+  self,
+  nixpkgs,
+  home-manager,
+  evalCheck,
+}:
+let
+  inherit (pkgs) lib;
+
+  hmWith =
+    extra:
+    (home-manager.lib.homeManagerConfiguration {
+      inherit pkgs;
+      modules = [
+        self.homeManagerModules.default
+        {
+          home = {
+            username = "alice";
+            homeDirectory = "/home/alice";
+            stateVersion = "26.05";
+            enableNixpkgsReleaseCheck = false;
+          };
+          security.flatnix.enable = true;
+        }
+        extra
+      ];
+    }).config;
+  nixosWith =
+    extra:
+    (nixpkgs.lib.nixosSystem {
+      modules = [
+        (import ../shared-pkgs.nix pkgs)
+        self.nixosModules.default
+        home-manager.nixosModules.home-manager
+        {
+          boot.isContainer = true;
+          networking.hostName = "flatnix-ignored-config";
+          system.stateVersion = "26.05";
+          xdg.portal = {
+            enable = true;
+            extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
+            config.common.default = "gtk";
+          };
+          users.users.alice.isNormalUser = true;
+          security.flatnix.enable = true;
+          home-manager = {
+            useUserPackages = true;
+            useGlobalPkgs = true;
+            users.alice.home = {
+              stateVersion = "26.05";
+              enableNixpkgsReleaseCheck = false;
+            };
+          };
+        }
+        extra
+      ];
+    }).config;
+
+  ignoredOf = c: lib.filter (lib.hasInfix "most likely do not read them") c.warnings;
+  # the one warning, or "" without one
+  ignored =
+    c:
+    let
+      w = ignoredOf c;
+    in
+    assert lib.assertMsg (builtins.length w <= 1) "more than one ignored-config warning: ${toString w}";
+    if w == [ ] then "" else builtins.head w;
+  has = infix: c: lib.hasInfix infix (ignored c);
+  none = c: ignored c == "";
+
+  mpvConf = {
+    home.packages = [ pkgs.mpv ];
+    xdg.configFile."mpv/mpv.conf".text = "volume=50\n";
+  };
+  mpvHm = hmWith mpvConf;
+  mpvProgram = hmWith {
+    programs.mpv = {
+      enable = true;
+      config.volume = 50;
+    };
+  };
+  mpvFileGrant = hmWith {
+    imports = [ mpvConf ];
+    security.flatnix.apps.mpv-with-scripts.permissions = [ "--filesystem=xdg-config/mpv/mpv.conf:ro" ];
+  };
+  mpvDirGrant = hmWith {
+    imports = [ mpvConf ];
+    security.flatnix.apps.mpv-with-scripts.permissions = [ "--filesystem=xdg-config/mpv:ro" ];
+  };
+  mpvUnsandboxed = hmWith {
+    imports = [ mpvConf ];
+    security.flatnix.apps.mpv-with-scripts.enable = false;
+  };
+  mpvQuiet = hmWith {
+    imports = [ mpvConf ];
+    security.flatnix.warnIgnoredConfig = false;
+  };
+  cliTool = hmWith {
+    home.packages = [ pkgs.ripgrep ];
+    xdg.configFile."ripgrep/config".text = "--smart-case\n";
+  };
+  firefoxHm = hmWith {
+    programs.firefox = {
+      enable = true;
+      profiles.default.settings."flatnix.eval.marker" = true;
+    };
+  };
+
+  chromiumPolicy = {
+    environment.systemPackages = [ pkgs.chromium ];
+    programs.chromium = {
+      enable = true;
+      extraOpts.BrowserSignin = 0;
+    };
+  };
+  chromiumNixos = nixosWith chromiumPolicy;
+  chromiumBound = nixosWith {
+    imports = [ chromiumPolicy ];
+    security.flatnix.apps.chromium.extraBinds = [
+      {
+        src = "/etc/chromium";
+        mode = "ro";
+      }
+    ];
+  };
+
+  # ------------------------------------------------------------- shadowing
+  shadowWarning = "replace the NixOS entry\nof the same key as a whole";
+  shadowedOf =
+    hmApps:
+    lib.filter (lib.hasInfix shadowWarning)
+      (nixosWith {
+        security.flatnix.apps.gnome-calculator = {
+          appId = "org.gnome.Calculator";
+          permissions = [ "--nofilesystem=home" ];
+          environment.GTK_THEME = "Adwaita";
+        };
+        home-manager.users.alice = {
+          home.packages = [ pkgs.gnome-calculator ];
+          security.flatnix.apps = hmApps;
+        };
+      }).home-manager.users.alice.warnings;
+  shadowed = hmApps: lib.concatStrings (shadowedOf hmApps);
+  addsBind = shadowed {
+    gnome-calculator.extraBinds = [
+      {
+        src = "/run/media";
+        mode = "ro";
+        optional = true;
+      }
+    ];
+  };
+in
+{
+  eval-ignored-config =
+    assert lib.assertMsg (
+      has "mpv-with-scripts: ~/.config/mpv/mpv.conf" mpvHm
+      && has ''apps.mpv-with-scripts.permissions = [ "--filesystem=xdg-config/mpv/mpv.conf:ro" ];'' mpvHm
+    ) "eval-ignored-config: xdg.configFile for mpv: ${ignored mpvHm}";
+    assert lib.assertMsg (has "mpv-with-scripts: ~/.config/mpv/mpv.conf" mpvProgram)
+      "eval-ignored-config: programs.mpv: ${ignored mpvProgram}";
+    assert lib.assertMsg (none mpvFileGrant)
+      "eval-ignored-config: a grant of the file still warns: ${ignored mpvFileGrant}";
+    # the links Home Manager puts in a real directory lead into the store,
+    # which the sandbox does not show: a directory grant is not enough
+    assert lib.assertMsg (has "mpv-with-scripts: ~/.config/mpv/mpv.conf" mpvDirGrant)
+      "eval-ignored-config: a grant of the directory silences the warning";
+    assert lib.assertMsg (
+      none mpvUnsandboxed && none mpvQuiet && none cliTool
+    ) "eval-ignored-config: an unsandboxed app, warnIgnoredConfig = false or a cli tool warns";
+    # Firefox: Flathub's --persist=.mozilla (Home Manager writes the profiles
+    # into ~/.mozilla/firefox or ~/.config/mozilla/firefox)
+    assert lib.assertMsg (
+      has "firefox: ~/" firefoxHm && has "mozilla/firefox/" firefoxHm
+    ) "eval-ignored-config: programs.firefox profiles: ${ignored firefoxHm}";
+    assert lib.assertMsg (
+      has "chromium: /etc/chromium/policies/managed/" chromiumNixos
+      && has ''apps.chromium.extraBinds = [ { src = "/etc/chromium"; mode = "ro"; } ];'' chromiumNixos
+    ) "eval-ignored-config: programs.chromium.extraOpts: ${ignored chromiumNixos}";
+    assert lib.assertMsg (none chromiumBound)
+      "eval-ignored-config: an extraBinds of /etc/chromium still warns: ${ignored chromiumBound}";
+    evalCheck "eval-ignored-config" (ignored mpvHm + ignored chromiumNixos);
+
+  eval-home-manager-shadowed-apps =
+    assert lib.assertMsg
+      (
+        builtins.length (shadowedOf {
+          gnome-calculator.extraBinds = [ ];
+        }) == 1
+        && lib.hasInfix ''apps."gnome-calculator": '' addsBind
+        && lib.hasInfix ''permissions "--nofilesystem=home"'' addsBind
+        && lib.hasInfix ''appId = "org.gnome.Calculator"'' addsBind
+        && lib.hasInfix ''environment.GTK_THEME = "Adwaita"'' addsBind
+        && !(lib.hasInfix "extraBinds" addsBind)
+      )
+      "eval-home-manager-shadowed-apps: a Home Manager entry that drops the NixOS settings: ${addsBind}";
+    # repeated, or the scalar set to a value of the user's own: nothing lost
+    assert lib.assertMsg (
+      shadowedOf {
+        gnome-calculator = {
+          appId = "org.gnome.Calculator";
+          permissions = [
+            "--nofilesystem=home"
+            "--filesystem=xdg-download"
+          ];
+          environment.GTK_THEME = "Adwaita";
+        };
+      } == [ ]
+    ) "eval-home-manager-shadowed-apps: a Home Manager entry that repeats the NixOS settings warns";
+    assert lib.assertMsg (
+      let
+        w = shadowed {
+          gnome-calculator = {
+            appId = "org.gnome.Calculator2";
+            environment.GTK_THEME = "Adwaita";
+          };
+        };
+      in
+      !(lib.hasInfix "appId" w) && lib.hasInfix "--nofilesystem=home" w
+    ) "eval-home-manager-shadowed-apps: an explicit appId is reported, or the permissions are not";
+    assert lib.assertMsg (
+      shadowedOf { swayimg.environment.FOO = "bar"; } == [ ]
+    ) "eval-home-manager-shadowed-apps: a key NixOS does not have warns";
+    evalCheck "eval-home-manager-shadowed-apps" addsBind;
+}

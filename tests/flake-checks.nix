@@ -1532,8 +1532,14 @@ in
       ff = cfg.programs.firefox.finalPackage;
       tb = cfg.programs.thunderbird.package;
     in
+    # the one warning: the policies in /etc, which the sandboxed apps do
+    # not read (docs/security-tradeoffs.md 4.19)
     assert lib.assertMsg (
-      cfg.warnings == [ ]
+      map (
+        w:
+        lib.hasInfix "firefox: /etc/firefox/policies/policies.json" w
+        && lib.hasInfix "thunderbird: /etc/thunderbird/policies/policies.json" w
+      ) cfg.warnings == [ true ]
     ) "eval-programs-modules: unexpected warnings: ${toString cfg.warnings}";
     # the module's own package, not the plain one
     assert lib.assertMsg (

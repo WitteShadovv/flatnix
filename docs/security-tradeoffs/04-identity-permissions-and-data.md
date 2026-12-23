@@ -1571,3 +1571,117 @@ the fields of each entry.
   by `--no-talk-name` and added by the configuration; the report's NOTE
   lines; the launcher's list equal to the report's);
   `launcher/src/run/info.rs` `secret_service_grants_are_marked`.
+
+## 4.19 Configuration written outside the sandbox is not read
+
+- **What.** A sandboxed app reads its configuration from
+  `~/.var/app/<appId>`: its `$XDG_CONFIG_HOME` and `$XDG_DATA_HOME` point
+  there, and so do the persistent directories of its Flathub entry
+  (`.mozilla`, `.thunderbird`). Its `/etc` is the sandbox's own. Files that
+  Home Manager's `programs.*`, `xdg.configFile`, `xdg.dataFile` and
+  `home.file` write, and NixOS `environment.etc` files (the policies of
+  `programs.chromium.extraOpts` and `programs.firefox.policies` among
+  them), therefore have no effect on the sandboxed app. flatnix does not
+  copy or link them into the sandbox. It warns at evaluation time instead
+  (`warnIgnoredConfig`, on by default): the warning names each file below
+  `~/.config/<name>`, `~/.local/share/<name>`, `~/.<name>` or
+  `/etc/<name>` whose `<name>` is a name of a wrapped app that looks
+  graphical, and leaves out a file that a grant brings to where the app
+  reads it.
+- **Why.** The sandbox separates an app's data from the host's as Flatpak
+  does, and the same paths hold the configuration. Showing the host's
+  configuration directories to every app would show it every other
+  program's settings too. A file named in the configuration can be granted
+  on its own, read-only, which keeps the separation. Matching by name, and
+  not by a list of programs and their paths, keeps the warning generic
+  (it uses the package name, `meta.mainProgram`, the last component of an
+  app ID known at evaluation time and the Flathub entry's persistent
+  directories).
+- **Risk.** Functionality silently narrowed: the app runs with its
+  defaults, and you may believe your settings apply. For managed browser
+  policies the result is weaker than intended: a hardening policy, an
+  extension block list or a forced setting in `/etc/chromium/policies` or
+  `/etc/firefox/policies` does not reach the sandboxed browser. The
+  warning can miss a file in a directory named otherwise (Thunderbird's
+  `~/.thunderbird` is only found through its Flathub entry) and can name a
+  file the app does not read anyway.
+- **Default.** Not shown to the app; one evaluation warning lists the
+  files.
+- **Who is affected.** Fully declarative setups: Home Manager users with
+  `programs.mpv`, `programs.zathura`, `programs.qutebrowser`,
+  `programs.firefox.profiles`, `programs.thunderbird.profiles` and the
+  like, and NixOS hosts with browser policies.
+- **How to decide.** For a file the app only reads (settings, policies),
+  grant it. For files the app writes itself (a browser profile), let the
+  app keep its own copy in `~/.var/app/<appId>`, or leave the app
+  unsandboxed (`apps.<name>.enable = false`) if you need Home Manager to
+  manage it.
+- **Recommended.** Grant each file read-only where the app reads it:
+  `apps.<name>.permissions = [ "--filesystem=xdg-config/<path>:ro" ];`
+  (or `xdg-data/<path>`) for a file in the home, the file itself and not
+  its directory, since Home Manager's links lead into the store and the
+  sandbox does not show the store paths behind the links of a granted
+  directory. For `/etc`, a read-only `extraBinds` of the directory, which
+  is re-created with the store files behind it (architecture.md §6.11);
+  the path the app reads inside can differ (Firefox reads
+  `/app/etc/firefox`, [FAQ](../faq.md#does-it-work-with-programsfirefox)).
+  `warnIgnoredConfig = false` turns the warning off.
+  [Troubleshooting](../troubleshooting.md#a-sandboxed-app-ignores-my-configuration)
+  has examples.
+- **Open decision.** flatnix could link the configured files into
+  `~/.var/app/<appId>` itself (an opt-in such as
+  `apps.<name>.mirrorConfig`). That would write into a directory the app
+  can change, and decide for each app which files it may read. It is not
+  built; the warning and the grants above are what there is.
+- **Evidence.** `eval-ignored-config` (tests/eval/ignored-config.nix):
+  `xdg.configFile` and `programs.mpv` into `~/.config/mpv`,
+  `programs.firefox` profiles, `programs.chromium.extraOpts` into
+  `/etc/chromium` are named; a grant of the file or an `extraBinds` of
+  `/etc/chromium` silences the warning, a grant of the directory does not;
+  a command-line tool's configuration, an unsandboxed app and
+  `warnIgnoredConfig = false` give none. `vm-home-manager-standalone`: of
+  two Home Manager files in a test app's configuration directory, the one
+  granted with `xdg-config/<path>:ro` is readable in the app's
+  `$XDG_CONFIG_HOME` and the other is not there. Not tested: that Chromium
+  applies a policy bound from `/etc/chromium`.
+
+## 4.20 Home Manager `apps` entries replace NixOS ones
+
+- **What.** Inside NixOS, the Home Manager module's `apps` is the NixOS
+  `apps` with the Home Manager entries on top (`//`): an entry of the same
+  key replaces the NixOS entry as a whole, it is not merged with it.
+  Evaluation warns for each such key about what the NixOS entry set and
+  the Home Manager entry drops: list items (`permissions`, `extraBinds`,
+  `envPassthrough`, ...) and attributes (`environment`, `limits`) the Home
+  Manager entry lacks, and other settings that differ from the default
+  when the Home Manager entry neither repeats nor sets them. The warning
+  names the key and each lost setting.
+- **Why.** Replacing keeps one rule for every field: what a user writes
+  is what the user's apps get. A deep merge would need a rule per field
+  (are two `permissions` lists concatenated, does a later grant undo an
+  earlier revocation, which `appId` wins?), and the user could not drop a
+  NixOS setting at all.
+- **Risk.** Widening. An administrator's narrowing, such as
+  `apps.firefox.permissions = [ "--nofilesystem=home" ]` or
+  `network = "no-lan"`, is lost for a user who adds anything under
+  the same key, for example `apps.firefox.extraBinds`. The administrator
+  cannot prevent it: a user who controls their Home Manager configuration
+  can set any `apps` entry anyway (Home Manager is not a security boundary
+  against its own user).
+- **Default.** Replaced, with the warning.
+- **Who is affected.** NixOS hosts that set `apps.<key>` and have Home
+  Manager users who set the same key.
+- **How to decide.** If the NixOS settings should apply to the user too,
+  repeat them in the Home Manager entry
+  (`apps.<key>.permissions = osConfig.security.flatnix.apps.<key>.permissions ++ [ ... ];`).
+  If the user should get other values, set them there; a scalar set in the
+  Home Manager entry counts as the user's choice and is not reported, a
+  list item or attribute is reported until the entry repeats it.
+- **Recommended.** Repeat the NixOS settings in the Home Manager entry, as
+  above.
+- **Evidence.** `eval-home-manager-shadowed-apps`
+  (tests/eval/ignored-config.nix): an entry that only adds `extraBinds`
+  is reported with the dropped `permissions`, `appId` and `environment`
+  item; one that repeats them, an explicit `appId` of the user's own and a
+  key NixOS does not have are not. `eval-home-manager-inherit` checks that
+  the entry replaces.

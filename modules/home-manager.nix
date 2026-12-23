@@ -200,6 +200,90 @@ let
     config.home.packages ++ lib.optionals insideNixOS osPackages
   ) rawSources;
 
+  # Files written by home.file (xdg.configFile, xdg.dataFile and most
+  # `programs.*` end up there) into a sandboxed app's configuration
+  # directories, which the app does not read (wrap.nix ignoredConfigFiles,
+  # docs/security-tradeoffs.md 4.19). Targets are relative to the home.
+  relHome =
+    dir: fallback:
+    let
+      h = "${toString (config.home.homeDirectory or "")}/";
+      d = toString dir;
+    in
+    if h != "/" && lib.hasPrefix h d then lib.removePrefix h d else fallback;
+  ignoredConfig = lib.optionals cfg.warnIgnoredConfig (
+    glue.ignoredConfigFiles {
+      packages = config.home.packages;
+      homeFiles = lib.mapAttrsToList (_: f: f.target) (
+        lib.filterAttrs (_: f: f.enable or true) (config.home.file or { })
+      );
+      configDir = relHome (config.xdg.configHome or ".config") ".config";
+      dataDir = relHome (config.xdg.dataHome or ".local/share") ".local/share";
+    }
+  );
+
+  # Inside NixOS an `apps.<key>` entry of Home Manager replaces the NixOS
+  # entry of the same key as a whole (`//` above). What the NixOS entry set
+  # and the Home Manager entry drops, for each such key: list items and
+  # attribute values of the NixOS entry that the Home Manager entry lacks,
+  # and other values that differ from the default when the Home Manager
+  # entry neither repeats nor sets them (docs/security-tradeoffs.md 4.20).
+  appDefaults =
+    options.security.flatnix.apps.type.nestedTypes.elemType.merge
+      [ "security" "flatnix" "apps" "<default>" ]
+      [
+        {
+          file = "<default>";
+          value = { };
+        }
+      ];
+  # the fields of `apps.<key>` that a Home Manager definition sets (all of
+  # them when the entry is wrapped in mkIf, mkMerge or the like)
+  hmSetFields =
+    key:
+    lib.concatMap (
+      d:
+      let
+        e = d.${key} or { };
+      in
+      if e ? _type then builtins.attrNames appDefaults else builtins.attrNames e
+    ) options.security.flatnix.apps.definitions;
+  droppedOf =
+    key:
+    let
+      o = osCfg.apps.${key};
+      h = cfg.apps.${key};
+      explicit = hmSetFields key;
+      show = builtins.toJSON;
+      field =
+        f:
+        let
+          ov = o.${f};
+          hv = h.${f};
+          dv = appDefaults.${f};
+        in
+        if builtins.isList ov then
+          map (x: "${f} ${show x}") (lib.filter (x: !(builtins.elem x hv)) ov)
+        else if builtins.isAttrs ov then
+          lib.mapAttrsToList (k: v: "${f}.${k} = ${show v}") (
+            lib.filterAttrs (k: v: v != (dv.${k} or null) && (hv.${k} or null) != v) ov
+          )
+        else
+          lib.optional (ov != dv && hv != ov && !(builtins.elem f explicit)) "${f} = ${show ov}";
+    in
+    lib.concatMap field (builtins.attrNames appDefaults);
+  shadowedApps = lib.optionals insideNixOS (
+    lib.concatLists (
+      lib.mapAttrsToList (
+        key: _:
+        let
+          d = droppedOf key;
+        in
+        lib.optional (osCfg.apps ? ${key} && d != [ ]) "apps.\"${key}\": ${lib.concatStringsSep "; " d}"
+      ) cfg.apps
+    )
+  );
+
   # security.flatnix.cli.* (docs/cli-sandbox.md): this configuration's own
   # entries (NixOS installs its entries system-wide).
   cliGlue = import ./cli.nix {
@@ -577,6 +661,20 @@ in
               sandbox, and the report marks it CHECK. Add them to
               `security.flatnix.exclude` to acknowledge and silence this warning, or to
               `security.flatnix.extraPackagesToWrap` to wrap them with your settings.
+            ''
+            ++ lib.optional (ignoredConfig != [ ]) (glue.ignoredConfigWarning ignoredConfig)
+            ++ lib.optional (shadowedApps != [ ]) ''
+              security.flatnix: these Home Manager `apps` entries replace the NixOS entry
+              of the same key as a whole, so what the NixOS entry sets below does not
+              apply to this user's apps (a NixOS narrowing such as
+              `--nofilesystem=home` or `network = "no-lan"` is lost, which widens the
+              sandbox):
+                ${lib.concatStringsSep "\n  " shadowedApps}
+              Repeat these settings in the Home Manager entry, e.g.
+              `apps.<key>.permissions = osConfig.security.flatnix.apps.<key>.permissions ++ [ ... ];`,
+              or set a value of your own there (a scalar set there counts as this
+              user's choice; list items and attributes are named until the entry
+              repeats them). See docs/security-tradeoffs.md 4.20.
             ''
             ++ lib.optional (fhsDisabledApps != [ ]) (glue.fhsDisabledWarning "`home.packages`" fhsDisabledApps)
             ++ lib.optional (fhsSpawnNoneApps != [ ]) (glue.fhsSpawnNoneWarning fhsSpawnNoneApps)

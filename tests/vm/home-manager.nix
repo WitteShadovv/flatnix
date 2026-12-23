@@ -31,7 +31,12 @@
 #   file the file is linked again. The `flatpak` shim (architecture.md
 #   6.15) in ~/.nix-profile starts the app (`run --command=…` first, the
 #   portals' form, only as a portal-written line); with a host `flatpak`
-#   in PATH activation warns and the shim hands every call to it.
+#   in PATH activation warns and the shim hands every call to it. The
+#   user manager's PATH warning shows for a PATH without a flatpak and for
+#   one with a flatpak that is not the shim, and not for the real one. Of
+#   two Home Manager files in the second app's configuration directory,
+#   the one granted with `xdg-config/<path>:ro` is in the app's
+#   $XDG_CONFIG_HOME and the other is not (evaluation warns about it).
 {
   pkgs,
   flatnixModule,
@@ -90,10 +95,28 @@ let
         security.flatnix = {
           enable = true;
           apps.flatnix-vmtest-strict.envPassthrough = common.probeEnv;
+          # docs/security-tradeoffs.md 4.19: of two files Home Manager
+          # writes into the second app's configuration directory, the one
+          # granted read-only reaches the app's $XDG_CONFIG_HOME
+          apps.flatnix-vmtest-hmother.permissions = [
+            "--filesystem=xdg-config/flatnix-vmtest-hmother/granted.conf:ro"
+          ];
+        };
+        xdg.configFile = {
+          "flatnix-vmtest-hmother/granted.conf".text = "granted\n";
+          "flatnix-vmtest-hmother/ignored.conf".text = "ignored\n";
         };
       }
     ];
   };
+  # ... and evaluation warns about the other one only
+  ignoredWarning = lib.concatStrings (
+    lib.filter (lib.hasInfix "most likely do not read them") standalone.config.warnings
+  );
+  ignoredWarned =
+    mode == "standalone"
+    && lib.hasInfix "flatnix-vmtest-hmother: ~/.config/flatnix-vmtest-hmother/ignored.conf" ignoredWarning
+    && !(lib.hasInfix "granted.conf" ignoredWarning);
 in
 {
   name = "flatnix-home-manager-${mode}";
@@ -136,6 +159,7 @@ in
       {
         inherit preconditionsOnly mode;
         activation = if mode == "standalone" then "${standalone.activationPackage}" else null;
+        inherit ignoredWarned;
       }
       // common.nodeCfg nodes
     )
@@ -233,6 +257,26 @@ in
               info2 = check_flatpak_info(res2["flatpak_info"], app2)
               check(info2["Application"]["name"] == app2, f"/.flatpak-info names {info2['Application']}")
               check(res2["env"].get("FLATPAK_ID") == app2, f"FLATPAK_ID={res2['env'].get('FLATPAK_ID')}")
+
+          if MODE == "standalone":
+              with subtest("a Home Manager configuration file reaches the app only with a grant of it"):
+                  # docs/security-tradeoffs.md 4.19: the app reads
+                  # $XDG_CONFIG_HOME, which is ~/.var/app/<appId>/config; the
+                  # file granted with xdg-config/<path>:ro is shown there
+                  # (its link leads into the store), the other one is not
+                  check(CFG["ignoredWarned"], "evaluation does not warn about exactly the ungranted file")
+                  cdir = f"{HOME}/.var/app/{app2}/config/flatnix-vmtest-hmother"
+                  res3 = run_checker(
+                      f"{PROFILE}/bin/flatnix-vmtest-hmother-check",
+                      f"--path {cdir}/granted.conf --path {cdir}/ignored.conf",
+                  )
+                  g = res3["paths"][f"{cdir}/granted.conf"]
+                  check(g["exists"] and g.get("readable"), f"the granted file is not readable in the sandbox: {g}")
+                  check(g["realpath"].startswith("/nix/store/"), f"the granted file: {g}")
+                  check(
+                      not res3["paths"][f"{cdir}/ignored.conf"]["exists"],
+                      f"the ungranted file is visible: {res3['paths'][f'{cdir}/ignored.conf']}",
+                  )
 
           def desktop_exec(desktop_id: str) -> str:
               text = sh(f"cat {PROFILE}/share/applications/{desktop_id}.desktop")
@@ -361,6 +405,37 @@ in
                   check("shim for flatnix apps is OFF" not in out, f"warning without a host flatpak:\n{out[-4000:]}")
                   # the user manager's PATH finds the shim (~/.nix-profile/bin
                   # through environment.d): no warning about it
+                  check("systemd user manager's PATH" not in out, f"user manager PATH warning:\n{out[-4000:]}")
+                  # ... and the warning does show when that PATH has no
+                  # flatpak, or a flatpak that is not the shim. Home
+                  # Manager's activation PATH has no systemctl (stateVersion
+                  # 22.11 and later), so a bare `systemctl` here skipped the
+                  # whole check silently.
+                  mgr_path = alice("systemctl --user show-environment | sed -n 's/^PATH=//p'").strip()
+                  check(mgr_path != "", "the user manager has no PATH")
+                  try:
+                      alice("systemctl --user set-environment PATH=/run/vmtest-nofp:/bin")
+                      out = alice(f"{CFG['activation']}/activate 2>&1")
+                      for t in (
+                          "the systemd user manager's PATH (/run/vmtest-nofp:/bin) has no `flatpak`",
+                          "~/.config/environment.d/50-nix-profile.conf",
+                      ):
+                          check(t in out, f"activation output lacks {t!r}:\n{out[-4000:]}")
+                      # a non-shim flatpak only the user manager's PATH finds
+                      # (not the activation's PATH or the shim's fallback
+                      # directories, which the yield check reads first)
+                      fake = "/run/vmtest-fp"
+                      sh(
+                          f"mkdir -p {fake} && printf '#!/bin/sh\\nexit 0\\n' > {fake}/flatpak"
+                          f" && chmod -R a+rX {fake} && chmod 0755 {fake}/flatpak"
+                      )
+                      alice(f"systemctl --user set-environment PATH={fake}:/bin")
+                      out = alice(f"{CFG['activation']}/activate 2>&1")
+                      for t in (f"the systemd user manager's PATH finds {fake}/flatpak as `flatpak`", "not flatnix's shim"):
+                          check(t in out, f"activation output lacks {t!r}:\n{out[-4000:]}")
+                  finally:
+                      alice(f"systemctl --user set-environment {shlex.quote('PATH=' + mgr_path)}")
+                  out = alice(f"{CFG['activation']}/activate 2>&1")
                   check("systemd user manager's PATH" not in out, f"user manager PATH warning:\n{out[-4000:]}")
     '';
 }

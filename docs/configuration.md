@@ -83,6 +83,7 @@ app, set the line the report gives
 | `desktopComponents` | `"sandboxed"` | Detected desktop components (bars, launchers, notification daemons): `sandboxed` sandboxes them and lists them in the report; `unsandboxed` leaves them all unwrapped. To run one you trust unsandboxed, list it in `exclude`. `report-only` is the deprecated name of `sandboxed`. See [security-tradeoffs.md 5.1](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals). |
 | `userLaunchers` | `[ ]` | Launcher packages your configuration wrote, trusted like the configuration. Home Manager's `xdg.desktopEntries` are recognised without this. |
 | `warnBroadGrants` | `false` | One informational warning that lists the apps that keep a broad Flathub filesystem grant, such as `home`, `host` or the whole `xdg-config`. |
+| `warnIgnoredConfig` | `true` | Warn about configuration files that Home Manager (`programs.*`, `xdg.configFile`) or NixOS (`environment.etc`) writes for a sandboxed app where the app does not read them. See [A sandboxed app ignores my configuration](troubleshooting.md#a-sandboxed-app-ignores-my-configuration). |
 | `broadGrantsCheck` | `"off"` | `"error"` fails the build of every app that keeps a broad Flathub filesystem grant you have not acknowledged. See [Narrowing broad grants](#narrowing-broad-grants). |
 | `cves.enable` | `false` | Install `flatnix cves`, which lists known vulnerabilities in each app's package closure next to its broad grants (vulnix, on request only). `cves.package` picks vulnix. See [cves.md](cves.md). |
 | `strictness` | `"flathub"` | `"narrowed"` replaces broad Flathub filesystem grants by narrow ones, by the rules in `lib/data/narrowing.json`. See [Narrowing by rule](#narrowing-by-rule-strictness--narrowed). |
@@ -297,7 +298,9 @@ The per-app options:
 
 In Home Manager inside NixOS, these entries are merged over the NixOS
 `security.flatnix.apps`; a Home Manager entry replaces a NixOS entry of the
-same key.
+same key as a whole. Evaluation names the NixOS settings that are lost that
+way; repeat them in the Home Manager entry to keep them
+([trade-off 4.20](security-tradeoffs/04-identity-permissions-and-data.md#420-home-manager-apps-entries-replace-nixos-ones)).
 
 To see what an app finally gets, after the Flathub entry, your Nix options
 and all override files, see
