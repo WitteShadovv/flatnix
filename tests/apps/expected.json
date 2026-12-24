@@ -34,7 +34,7 @@
     "org.qbittorrent.qBittorrent": {"verdict": "warn", "warnings": ["broad-grant"]},
     "net.davidotek.pupgui2": {"verdict": "warn", "warnings": ["dbus-denials"]},
     "org.gimp.GIMP": {"verdict": "warn", "warnings": ["broad-grant"]},
-    "org.libretro.RetroArch": {"verdict": "pass"},
+    "org.libretro.RetroArch": {"verdict": "pass", "flaky": {"why": "RetroArch 1.22.2 segfaults in its Qt settings window (CheckBox::CheckBox) before its window opens, at 0.3.0 and 0.3.1 alike", "link": "docs/app-matrix-results.md#retroarch-crashes-now-and-then"}},
     "net.lutris.Lutris": {"verdict": "skip", "detail": "not-sandboxed", "category": "known-issue", "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md", "why": "a builtin exclude (lib/data/excludes.json): a buildFHSEnv launcher, excluded until it has a profile check and a VM test"},
     "io.gitlab.librewolf-community": {"verdict": "warn", "warnings": ["dbus-denials"]},
     "io.missioncenter.MissionCenter": {"verdict": "warn", "warnings": ["rust-panic"]},
