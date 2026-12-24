@@ -330,11 +330,11 @@ fields of each entry.
   of the wildcard's `match.dropped` entry.
 - **Who is affected.** The report of your configuration lists the apps it
   affects. [architecture.md
-  §5.3](../architecture.md#53-permission-merge-mkprofile) has both lists of
-  locations, with examples of affected apps. These counts are from the database
-  when each rule was added:
-  - The desktop-shell and compositor bus names and the main list of writable
-    locations cost 82 apps a grant. The second list costs 60 more apps one. It
+  §5.3](../architecture.md#53-permission-merge-mkprofile) lists the bus names
+  and locations, with examples of affected apps. These counts are from the
+  database when each rule was added:
+  - The desktop-shell and compositor bus names and the first set of writable
+    locations cost 82 apps a grant. A later set costs 60 more apps one. It
     has native-messaging manifests, browser profiles, Steam's tree and others.
     The Flatpak, container-socket, autostart, systemd and shell cases come on
     top.

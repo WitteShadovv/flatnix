@@ -1777,7 +1777,7 @@ file.
                "rootMarkers": [],             // file names, set by the user
                "readOnly": [],                // masked when missing
                "readOnlyIfPresent": [ ".git/config", ".git/config.worktree", ".git/hooks",
-                                      ".envrc", ".direnv" ] },  // protectHostExecuted
+                                      ".git/commondir", ".envrc", ".direnv" ] },  // protectHostExecuted
   "sessionBus": false,                        // computed at build time: portals or a sessionBus policy
   "nixStore": "closure",                      // closure | all
   "nixDaemon": false,
