@@ -20,10 +20,12 @@ session, no GPU and no network, the app showed a window that is not
 blank and stayed up for 10 seconds, and every sandbox check held: it
 was walled off from the rest of the system (its own namespaces, a
 system-call filter, no way to gain privileges), it reached the session
-bus and the compositor only through flatnix's filters, and it saw none
+bus only through flatnix's filter, a Wayland app reached the
+compositor only through its security context, and it saw none
 of the test files in the home folder that its permissions do not grant
 ([What a PASS means](app-matrix.md#2-what-a-pass-means),
-[the checks](app-matrix.md#6-per-app-checks)). It does not
+[the checks](app-matrix.md#6-per-app-checks)). An app that ran on X11
+talks to the X server directly, and flatnix does not filter that. It does not
 mean that the app's features work: no files were opened, nothing was
 logged into, nothing was played or printed. GNOME, Plasma, NVIDIA and
 real GPUs are not part of this test

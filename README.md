@@ -188,9 +188,11 @@ Every graphical app in `environment.systemPackages`,
 starts sandboxed. These stay unsandboxed: terminals, file managers,
 IDEs and developer editors (Emacs, Neovim, VS Code) and the other
 [built-in excludes](docs/security-tradeoffs/05-what-stays-unsandboxed.md#54-built-in-excludes-and-defaultpolicy),
-desktop components such as bars and shells, and apps installed or started
-outside those lists
+which include many common bars, shells and launchers, and apps installed or
+started outside those lists
 ([what stays unsandboxed](docs/flatpak-comparison.md#what-stays-unsandboxed)).
+Other desktop components are sandboxed and listed in the report, unless you
+set `desktopComponents = "unsandboxed"`.
 
 Rebuild and start your apps as usual. If you use the cache, pass it once
 on the command line too (the setting takes effect only after this
@@ -249,7 +251,7 @@ see [`docs/configuration.md`](docs/configuration.md).
 | seccomp | none | Flatpak's filters | nixpak: not found; nix-bwrapper: ported from Flatpak's; jail.nix: your own filter | optional | yes |
 | D-Bus filtering | none | per bus name (Flatpak's rules) | per name and per method | per name (`--dbus-user=filter`) | per bus name |
 | Network | the host's | the host's, or none; opt-in per app, a private one through `pasta` | nixpak: on, `pasta` optional; nix-bwrapper: own namespace (its desktop preset shares the host's); jail.nix: none by default | the host's by default; `--net=none`, bridges or macvlan | the host's, or none |
-| X11 | the host's X server | the host's X server; withheld on Wayland unless the build finds the app needs it | nixpak: the host's; nix-bwrapper: an `xwayland-satellite` per sandbox; jail.nix: either | Xephyr, Xpra, Xvfb or untrusted Xorg | the host's X server; withheld on Wayland for `fallback-x11` apps |
+| X11 | the host's X server | the host's X server; withheld on Wayland unless the build finds the app needs it | nixpak: the host's; nix-bwrapper: an `xwayland-satellite` per sandbox; jail.nix: either | the host's X server; `--x11` runs the app in a Xephyr window | the host's X server; withheld on Wayland for `fallback-x11` apps |
 | Portal identity | none | Flatpak's `/.flatpak-info` and instance directory | a generated `/.flatpak-info` (nixpak, nix-bwrapper); not found (jail.nix) | not found | native |
 | Maturity | — | 0.4, experimental, mostly written by LLM agents, one maintainer, no outside review | nixpak since 2022, nix-bwrapper 2024, jail.nix 2025 | since 2014 | years of field use, outside security research |
 
@@ -267,8 +269,8 @@ review, and options and defaults may change in any minor release before 1.0
 [What it protects against](docs/faq.md#what-does-it-protect-against-and-what-not)).
 CI tests `x86_64-linux` on nixos-unstable and nixos-26.11,
 in a headless sway session; other desktops are untested, and
-`aarch64-linux` is evaluated, with its seccomp filters generated, but
-not run
+`aarch64-linux` is built and runs the checks that need no VM, but has not
+been tested on real hardware
 ([Will it work for me?](docs/faq.md#will-it-work-for-me),
 [Platforms](docs/compatibility.md#platforms-and-nixos-releases)).
 

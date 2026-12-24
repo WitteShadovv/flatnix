@@ -5,7 +5,8 @@ which packages are sandboxed, and the global defaults. It starts with
 common tasks, then lists every option.
 
 All options live under `security.flatnix`, with the same names in the NixOS
-module and the Home Manager module. `nix build .#options-doc` renders the
+module and the Home Manager module; options that exist only on NixOS are
+listed separately. `nix build .#options-doc` renders the
 full reference with every option's description.
 
 ## Common tasks
@@ -295,6 +296,7 @@ The per-app options:
 | `limits` | `{ }` | Memory, CPU, I/O and task limits of the app's systemd scope ([Resource limits](#resource-limits)). |
 | `network` | `null` | `"no-loopback"` or `"no-lan"`: a private network namespace through pasta, without the host's loopback (and LAN) ([Network control](#network-control)). `null` or `"host"`: the host's namespace. |
 | `audio` | `null` | `"playback-only"`: the app plays sound through a separate, restricted PulseAudio server, but cannot record, see microphones or control other streams, and gets no `/dev/snd` (NixOS with PipeWire; [Audio: playback only](#audio-playback-only)). `null` or `"full"`: the profile's sound access, as in Flatpak. |
+| `notifyBlocked` | `null` | A desktop notification for refused D-Bus names for this app ([Notifications for refused D-Bus names](#notifications-for-refused-d-bus-names)). `null` uses the global `notifyBlocked`. |
 
 In Home Manager inside NixOS, these entries are merged over the NixOS
 `security.flatnix.apps`; a Home Manager entry replaces a NixOS entry of the
@@ -1280,8 +1282,8 @@ for a relaunch gets exit status 125, with an error that names
 `spawn = "all"`.
 
 Grant Spawn per app. The report marks every app with
-`apps.<name>.spawn = "all"` with a `CHECK`, and every app that combines
-Spawn with `allowUserNamespaces` with another, because its requests that
+`apps.<name>.spawn = "all"` with a `NOTE`, and every app that combines
+Spawn with `allowUserNamespaces` with a `CHECK`, because its requests that
 join the app's pid namespace are refused. `spawn.defaultAccess = "all"`
 gives an evaluation warning, and the report's Spawn line names any
 default access other than `none`
@@ -1388,7 +1390,7 @@ repository:
 # configuration.nix
 let
   flatnix = fetchTarball {
-    url = "https://github.com/WitteShadovv/flatnix/archive/v0.1.0.tar.gz";
+    url = "https://github.com/WitteShadovv/flatnix/archive/v0.3.2.tar.gz"; # use the latest release
     # sha256 = "...";  # pin it: Nix prints the hash on the first build
   };
 in
@@ -1441,8 +1443,9 @@ system's `pkgs`. A store path is in the cache only if CI built it from
 the same nixpkgs revision. CI builds two (`.github/workflows/ci.yml`,
 `scripts/ci-build`):
 
-- **The flake's own `flake.lock`** (nixos-unstable), on every pull request,
-  push to `main` and daily run. flatnix's lock is updated about once a
+- **The flake's own `flake.lock`** (nixos-unstable), on every
+  push to `main`, daily run, and manual run on `main` or `development`.
+  Pull requests build it too, but do not push to this cache. flatnix's lock is updated about once a
   month (`.github/dependabot.yml`), so it
   is usually older than the nixos-unstable you update to. With
   `inputs.nixpkgs.follows = "nixpkgs"`, as in the quick start, your

@@ -1317,7 +1317,8 @@ pub fn qt_conf(data: &[u8]) {
 /// compared with itself): a manifest has no changes against itself; the
 /// report and its JSON form do not panic; store-path normalisation is
 /// idempotent; and comparing the other way round swaps added and removed
-/// apps, and widened and narrowed ones.
+/// apps, and widened and narrowed ones (an app with a change of unknown
+/// direction is widened both ways).
 pub fn permdiff(data: &[u8]) {
     use flatnix::permdiff as pd;
     if let Ok(s) = std::str::from_utf8(data) {
@@ -1341,6 +1342,14 @@ pub fn permdiff(data: &[u8]) {
         return; // a rename is one-way
     }
     let back = pd::diff(&b, &a);
+    let unknown = |x: &pd::AppDiff| x.changes.iter().any(|c| c.dir == pd::Dir::Unknown);
+    let mirrored = |x: &pd::AppDiff, y: &pd::AppDiff| {
+        if unknown(x) || unknown(y) {
+            x.widened() && y.widened()
+        } else {
+            x.widened() == y.narrowed() && x.narrowed() == y.widened()
+        }
+    };
     // An app ID change of one package (`id_changed`) pairs the two keys in
     // one record under the new key; the other way round it is the reverse
     // change, when the pairing holds that way too (the `unsandboxed` list
@@ -1354,22 +1363,7 @@ pub fn permdiff(data: &[u8]) {
                 .iter()
                 .find(|y| y.id_changed && y.key == from && y.renamed_from.as_deref() == Some(x.key.as_str()))
             {
-                assert_eq!(
-                    x.widened(),
-                    y.narrowed(),
-                    "{}: {:?} / {:?}",
-                    x.key,
-                    x.changes,
-                    y.changes
-                );
-                assert_eq!(
-                    x.narrowed(),
-                    y.widened(),
-                    "{}: {:?} / {:?}",
-                    x.key,
-                    x.changes,
-                    y.changes
-                );
+                assert!(mirrored(x, y), "{}: {:?} / {:?}", x.key, x.changes, y.changes);
             }
             paired.insert(from);
             paired.insert(x.key.clone());
@@ -1392,8 +1386,7 @@ pub fn permdiff(data: &[u8]) {
             pd::Kind::Removed | pd::Kind::Unsandboxed => assert_eq!(y.kind, pd::Kind::Added, "{}", k),
             pd::Kind::Changed => {
                 assert_eq!(y.kind, pd::Kind::Changed, "{}", k);
-                assert_eq!(x.widened(), y.narrowed(), "{}: {:?} / {:?}", k, x.changes, y.changes);
-                assert_eq!(x.narrowed(), y.widened(), "{}: {:?} / {:?}", k, x.changes, y.changes);
+                assert!(mirrored(x, y), "{}: {:?} / {:?}", k, x.changes, y.changes);
             }
         }
     }

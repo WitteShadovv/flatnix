@@ -11,8 +11,8 @@ flatnix accepts today, with defaults and recommendations.
 [`docs/roadmap-v2.md`](docs/roadmap-v2.md) has design notes for several
 items.
 [Section 6](docs/roadmap-v2.md#6-further-ideas-batch-2) of it has
-design notes for further, opt-in features that are not listed below
-yet: narrowing broad grants, an audit mode, notifications for blocked
+design notes for further, opt-in features; many are built, and each
+subsection says what remains: narrowing broad grants, an audit mode, notifications for blocked
 actions, per-app network control, `flatnix run`, dconf binds, Steam and
 other FHS apps, provenance and CVE reports, per-app seccomp, a
 permissions viewer, permission diffs in CI, aarch64 VM tests, and test,
@@ -35,22 +35,14 @@ are ordered by the highest priority they contain.
   [`docs/security-audit-scope.md`](docs/security-audit-scope.md). (P1, L)
 - [ ] **aarch64 VM tests and hardware runs**: today aarch64 is built only.
   GitHub's arm64 runners and arm64 cloud servers such as Hetzner's have no
-  KVM, so this needs a self-hosted runner on arm64 hardware, and a byte
-  comparison of the aarch64 seccomp filters ([Platforms and NixOS releases](docs/compatibility.md#platforms-and-nixos-releases);
+  KVM, so this needs a self-hosted runner on arm64 hardware ([Platforms and NixOS releases](docs/compatibility.md#platforms-and-nixos-releases);
   `.github/workflows/ci.yml`). (P1, M)
-- [ ] **Fuzz targets for the parsers still to come**: the proxy log parser
-  of the audit mode and the GVDB reader of the dconf binds, once they
-  exist; the other parsers have targets, and `gshell.rs` is covered by
-  `gshell_glib`
-  ([roadmap-v2.md §6.15](docs/roadmap-v2.md#615-fuzzing-the-remaining-parsers);
-  [`launcher/fuzz/README.md`](launcher/fuzz/README.md)). (P3, S)
 - [ ] **Real-hardware GPU tests**: Intel, AMD, NVIDIA, Mali and `/dev/kfd`.
   Only Mesa software rendering is tested
   ([`tests/vm/README.md`, Not covered](tests/vm/README.md#not-covered)).
   (P2, M)
-- [ ] **Untested forwarding paths**: pcsc, cups, real PulseAudio, real Xorg
-  and remote X11, `per-app-dev-shm`, systemd scope naming and the refusal
-  of a setuid `bwrap`
+- [ ] **Untested forwarding paths**: real PulseAudio, remote X11, the app ID
+  in the systemd scope's name and the refusal of a setuid `bwrap`
   ([`tests/vm/README.md`, Not covered](tests/vm/README.md#not-covered)).
   (P2, M)
 - [ ] **`flatpak enter` test**: `kill` is covered by `vm-background` (the
@@ -85,9 +77,8 @@ are ordered by the highest priority they contain.
 
 ## Project and security process
 
-- [ ] **Releases and support window**: tag v0.1.0, keep a changelog per
-  release, and define which versions get security fixes
-  ([`CHANGELOG.md`](CHANGELOG.md), [`SECURITY.md`](SECURITY.md)). (P1, S)
+- [ ] **Support window**: define which versions get security fixes
+  ([`SECURITY.md`](SECURITY.md)). (P1, S)
 - [ ] **Governance**: a second maintainer, a code of conduct and a public
   advisory history ([`CONTRIBUTING.md`](CONTRIBUTING.md)). (P1, M)
 - [ ] **User documentation**: man pages (`flatnix-run(1)`, options from
@@ -171,10 +162,6 @@ are ordered by the highest priority they contain.
 
 ## Permissions and overrides
 
-- [ ] **`flatpak info --show-permissions` / `--file-access` in the
-  `flatpak` shim**: map the app ID through the shim's index and run
-  `flatnix-run --profile <p> --show-permissions [--file-access <path>]`.
-  `flatnix-run` itself is not on `PATH` (architecture.md §6.16). (P2, S)
 - [ ] **Graduate runtime overrides**: add the `host.json` switch and the
   shim's `override` subcommand with `--show` and `--reset`, and decide on
   compatibility with Flatpak's directory. Then reconsider the default

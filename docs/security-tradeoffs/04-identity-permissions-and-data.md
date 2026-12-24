@@ -113,7 +113,7 @@ the fields of each entry.
 - **What.** flatnix applies Flathub's grants as Flatpak does, including
   `filesystems=home`, `host`, `host-os` and `host-root`, and grants of the
   whole `xdg-config` (`~/.config`), `xdg-data` (`~/.local/share`) or
-  `~/.local`. In the database snapshot 1098 apps (about a quarter) have
+  `~/.local`. In the database snapshot about 1,100 apps (about a quarter) have
   one of these. Two opt-in options help you find and stop them:
   `warnBroadGrants` (an evaluation warning) and `broadGrantsCheck`
   (a build-time check), with `apps.<name>.acknowledgedBroadGrants` to
@@ -328,7 +328,7 @@ the fields of each entry.
 - **Default.** Dropped. The wrapper's manifest
   (`nix-support/flatnix-manifest.json`) lists them as
   `escapeGrantsDropped`, and the report marks the app `CHECK`. The tray
-  names kept are listed as `escapeTrayNamesKept`, with their own `CHECK`,
+  names kept are listed as `escapeTrayNamesKept`, with a `NOTE`,
   and in the profile as `kept` of the wildcard's `match.dropped` entry.
 - **Who is affected.** Counted on the database when the rules were added:
   82 apps lose a grant to the desktop-shell and compositor bus names and
@@ -615,7 +615,7 @@ the fields of each entry.
   `NOTE: runtimeOverrides is on: ...`: the files can grant at launch,
   including grants flatnix never takes from Flathub, the report shows the
   build-time permissions, and `flatnix info <appId> --show-permissions`
-  shows what a launch gets. Below the NOTE, a `CHECK` lists the wrapped
+  shows what a launch gets. Below it, a second `NOTE` lists the wrapped
   apps whose read-write grants reach `~/.local/share/flatnix/overrides`
   (`home`, `host`, `host-root`, `~/.local`, `xdg-data`, `~/.local/share`,
   `xdg-data/flatnix` or its `overrides`, the same directories spelled as
@@ -625,7 +625,7 @@ the fields of each entry.
   `report.json` has `runtimeOverrides` at the top level and
   `overrideDirGrants` per group. An `xdg-data` grant is listed even though
   it reaches the directory only while `$XDG_DATA_HOME` is `~/.local/share`.
-  The `CHECK` cannot see a home directory outside these places, or a
+  This `NOTE` cannot see a home directory outside these places, or a
   symlink that leads into the directory: these are only known on the
   running system. It covers sandboxed GUI apps. A CLI
   sandbox (`security.flatnix.cli`) with a read-write `binds` entry of one
@@ -633,10 +633,10 @@ the fields of each entry.
   plant a file as well: the report's CLI section lists each `bind ... rw`.
 - **Who is affected.** Only users who turn it on.
 - **How to decide.** Turn it on only if no sandboxed app you distrust has
-  read-write `home` or `xdg-data`. With it on, the report's `CHECK` lists
-  those apps.
+  read-write `home` or `xdg-data`. With it on, the report's second `NOTE`
+  lists those apps.
 - **Recommended.** Leave it off. If you turn it on, narrow every app the
-  `CHECK` lists that you do not trust (`apps.<name>.permissions = [
+  second `NOTE` lists that you do not trust (`apps.<name>.permissions = [
   "--nofilesystem=host" "--filesystem=home:ro" ]`, plus
   `--nofilesystem=host-root` for an app with `host-root`, or a narrower
   grant), do not give CLI sandboxes read-write binds of these
@@ -647,7 +647,7 @@ the fields of each entry.
   "runtime overrides: a home app cannot see or write the directory", which
   also tries to rename each parent and to write through a writable
   `/run/host/root`);
-  `report-runtime-overrides` (the NOTE and the `CHECK` with it on, neither
+  `report-runtime-overrides` (both `NOTE`s with it on, neither
   with it off). Unit tests in `lib/tests/test_mkprofile.py`
   (`RuntimeOverridePlanters`), `launcher/src/run/exports.rs`
   (`hidden_dirs_pin_their_writable_parents`,
@@ -1644,8 +1644,8 @@ the fields of each entry.
   them with `apps.<name>.permissions`. A Flathub app installed both
   system-wide and in a user's list still shares its data directory, as
   Flatpak's system and per-user installations of one app do.
-- **Default.** An error since 0.4. The 0.3.x branch only warns, from its
-  release after 0.3.1 on: at evaluation for IDs the configuration sets,
+- **Default.** An error since 0.4. The 0.3.x branch only warns, from
+  0.3.2 on: at evaluation for IDs the configuration sets,
   and on activation for IDs found at build time. 0.3.1 and earlier said
   nothing outside the app index's build log.
 - **Who is affected.** Configurations with two builds of one app in one

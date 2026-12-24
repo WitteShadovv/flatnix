@@ -748,8 +748,8 @@ programs (`niri msg action spawn`, `swaymsg exec`, `hyprctl dispatch
 exec`), which the compositor runs outside any sandbox with your full
 rights. An app that can reach such a socket can leave the sandbox, also
 through a read-only grant, because `connect()` works on a read-only bind.
-flatnix does not refuse such a grant: an `xdg-run/<x>` grant from Flathub
-is applied as it is, and one you add (`apps.<name>.permissions`,
+flatnix leaves such a grant (Hyprland's, sway's, niri's, i3's socket) out
+of the Flathub permissions. One you add (`apps.<name>.permissions`,
 `extraBinds`) is applied and marked in the report (see
 [Sharing data with unsandboxed programs](configuration.md#sharing-data-with-unsandboxed-programs)).
 

@@ -156,7 +156,7 @@ launcher contains a port of it and must not reinterpret them.
   `xdg-run/{.flatpak,.flatpak-helper,.dbus-proxy,.flatnix,flatpak-info}...`.
   The schema enforces this. At launch, after realpath, the launcher also
   refuses any export that resolves under
-  `$XDG_RUNTIME_DIR/{.flatpak,.flatpak-helper,.dbus-proxy}`.
+  `$XDG_RUNTIME_DIR/{.flatpak,.flatpak-helper,.dbus-proxy,.flatnix}`.
 - `environment`: the builder drops values from the Flathub layer that point
   at `/app`, `/usr`, `/lib*`, `/bin`, `/sbin` or `/run/host/` (recorded in
   `match.dropped`). Values from overrides are kept as given.
@@ -312,7 +312,7 @@ Options marked [+] are flatnix additions with no Flatpak equivalent.
 | `dconf` | `false` (absent when false) | [+] the host's dconf defaults and locks for the app's own path and its `[X-DConf] paths` at `/etc/glib-2.0/settings/{defaults,locks}`, and on the first start the user's values under a `migrate-path` that is the app's own to `~/.var/app/<appId>/config/glib-2.0/settings/keyfile` (`flatpak_run_add_dconf_args`); see [trade-off 4.17](security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path) |
 | `limits` | absent (no limits) | [+] `{ memoryMax?, cpuQuota?, ioWeight?, tasksMax? }`, integers (bytes; percent of one CPU; 1-10000; tasks), at least one: `MemoryMax`, `CPUQuotaPerSecUSec` (`cpuQuota` × 10000), `IOWeight` and `TasksMax` of the scope. Needs `systemdScope`; the scope is then created inside `.service` cgroups too, also for Spawn sub-sandboxes, and a launch whose scope cannot be created exits with 126; see [configuration.md, "Resource limits"](configuration.md#resource-limits) |
 | `audio` | absent (the profile's sound access) | [+] `"playback-only"` (`apps.<name>.audio`): for `sockets=pulseaudio` the launcher binds the socket of flatnix's playback-only PulseAudio server (`$XDG_RUNTIME_DIR/flatnix-pulse-playback/native`) at `/run/flatpak/pulse/native` in place of the session's, never `/dev/snd`, and replaces `/dev/snd` with an empty directory under `devices=all`; without that socket the app gets no sound server. Refused in cli profiles; see [configuration.md, "Audio: playback only"](configuration.md#audio-playback-only) |
-| `network` | absent (the host's network namespace) | [+] `"no-loopback"` or `"no-lan"`: with `shared=network`, a private network namespace (`--unshare-net`) that the launcher connects through `tools.pasta` before the app starts (bwrap `--block-fd`, `--json-status-fd`), without the host's loopback or port forwarding, with a synthesised `/etc/resolv.conf`; `no-lan` adds routing rules that refuse private, link-local, shared-address and multicast destinations. Spawn sub-sandboxes get no network. Needs `tools.pasta`; refused in cli profiles; see [configuration.md, "Network control"](configuration.md#network-control) |
+| `network` | absent (the host's network namespace) | [+] `"no-loopback"` or `"no-lan"`: with `shared=network`, a private network namespace (`--unshare-net`) that the launcher connects through `tools.pasta` before the app starts (bwrap `--block-fd`, `--json-status-fd`), without the host's loopback or port forwarding, with a synthesised `/etc/resolv.conf`; `no-lan` adds routing rules that refuse private, link-local, shared-address and multicast destinations. Spawn sub-sandboxes get no network. Needs `tools.pasta`. In cli profiles it comes from `cli.<name>.networkMode`; see [configuration.md, "Network control"](configuration.md#network-control) |
 
 ### Host theming
 
