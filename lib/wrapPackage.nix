@@ -244,6 +244,13 @@ let
   # `security.flatnix.wrapPackage`; NixOS: its Home Manager users'): a
   # wrapper one of them makes of its
   # `unwrapped` is known too, by the same drvPath and outPath test.
+  # A passthru variant of a wrapper with another name (anki-with-addons,
+  # made by `withAddons` of a wrapper of anki) carries the entries of the
+  # names it was made from (`flatnixVariant`, see mkWrapper): it is known
+  # when wrapping its `unwrapped` with those entries gives this very
+  # derivation. `flatnixVariant` is a claim like any other attribute; only
+  # the drvPath and outPath test decides, so a package that only says it
+  # is a variant is not known.
   # Any other element marked flatnixWrapped is wrapped like every package.
   # The builder cannot tell a wrapper made elsewhere from a package that
   # only has the shape of one: it passes both through (already-wrapped)
@@ -257,6 +264,38 @@ let
       || (
         let
           u = p.unwrapped or null;
+          # the wrap function that would make `p` as the variant it says it
+          # is, or null when the claim names no entry these settings have
+          variant = p.flatnixVariant or null;
+          variantWrap =
+            let
+              of = variant.of or null;
+              force = variant.force or null;
+              hasEntry =
+                o:
+                builtins.isString o && (cfg.overrides or { }) ? ${o} && normEntry cfg.overrides.${o} != emptyEntry;
+            in
+            if
+              builtins.isAttrs variant
+              && builtins.isList of
+              && of != [ ]
+              && builtins.length of <= maxVariantDepth
+              && builtins.isBool force
+              && lib.all hasEntry of
+              # rewrapVariant adds a name only for a variant with another
+              # name than the one added
+              && lib.isDerivation u
+              && lib.last of != lib.getName u
+            then
+              x:
+              mkWrapper cfg (mkWrapFn cfg) {
+                package = x;
+                inherit force;
+                direct = variantDirect cfg of;
+                variantOf = of;
+              }
+            else
+              null;
           # `wrap` made a wrapper of `u`, and it is `p`. Not when `wrap`
           # leaves `u` as it is (a skipped or excluded package): passthru
           # does not change a drvPath, so a package that only names a
@@ -278,6 +317,7 @@ let
         && !((u.flatnixWrapped or false) && (u.unwrapped.flatnixWrapped or false))
         && (
           madeBy (mkWrapFn cfg)
+          || (variantWrap != null && madeBy variantWrap)
           # Another configuration's wrap function is never asked about a
           # package named like Home Manager's environment: the NixOS
           # module's answer needs every user's home.path, which depends on
@@ -286,6 +326,18 @@ let
         )
       )
     );
+
+  # The `direct` entry of a passthru variant made from the names `of`, the
+  # first one the original's (mkWrapper rewrapVariant): each name's entry,
+  # merged under the entry before it.
+  variantDirect =
+    cfg: of:
+    builtins.foldl' (
+      d: o: mergeEntry (normEntry ((cfg.overrides or { }).${o} or emptyEntry)) (normEntry d)
+    ) emptyEntry of;
+  # Variants of variants that genuineWrapper follows: a bound on the work a
+  # package's claim can ask for.
+  maxVariantDepth = 8;
 
   # Home Manager's aggregate environment (its members are wrapped by the
   # Home Manager module). `cfg.homeManagerPaths`: the store paths of the
@@ -828,6 +880,9 @@ let
       package,
       direct ? emptyEntry,
       force ? false,
+      # the names whose entries `direct` holds when this is a passthru
+      # variant with another name (rewrapVariant): its `flatnixVariant`
+      variantOf ? [ ],
     }:
     let
       # `override`, `overrideAttrs` and `overrideDerivation` of the wrapper
@@ -842,7 +897,7 @@ let
       rewrap =
         p:
         mkWrapper cfg wrapFn {
-          inherit direct force;
+          inherit direct force variantOf;
           package =
             if
               (package.outputSpecified or false) && !(p.outputSpecified or false) && p ? ${package.outputName}
@@ -884,7 +939,10 @@ let
         );
       # A variant with another name (anki-with-addons) keeps the entry of
       # the original's name (apps.anki): otherwise its settings, narrowing
-      # ones too, would not apply to it.
+      # ones too, would not apply to it. It says which names' entries it
+      # holds (`flatnixVariant`), so that genuineWrapper can make it again
+      # and know it as this configuration's own. variantDirect makes the
+      # same `direct` from those names: the two must stay in step.
       origEntry = normEntry ((cfg.overrides or { }).${lib.getName package} or emptyEntry);
       rewrapVariant =
         p:
@@ -895,6 +953,7 @@ let
             inherit force;
             package = p;
             direct = mergeEntry origEntry (normEntry direct);
+            variantOf = variantOf ++ [ (lib.getName package) ];
           };
       passthruFns = lib.mapAttrs (_: v: if lib.isFunction v then rewrapResults v else v) (
         package.passthru or { }
@@ -940,6 +999,15 @@ let
           unwrapped = package;
           flatnixWrapped = true;
           flatnixSpec = spec;
+          # never the package's own (genuineWrapper)
+          flatnixVariant =
+            if variantOf == [ ] then
+              null
+            else
+              {
+                of = variantOf;
+                inherit force;
+              };
           meta = package.meta or { };
         }
         // overriders;

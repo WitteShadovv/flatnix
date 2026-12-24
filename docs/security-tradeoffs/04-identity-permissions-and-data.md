@@ -1814,12 +1814,18 @@ the fields of each entry.
   (`apps.<key>.permissions = osConfig.security.flatnix.apps.<key>.permissions ++ [ ... ];`).
   If the user should get other values, set them there; a scalar set in the
   Home Manager entry counts as the user's choice and is not reported, a
-  list item or attribute is reported until the entry repeats it.
+  list item or attribute is reported until the entry repeats it. Inside
+  `mkIf`, `mkMerge`, `mkForce` (any `mkOverride`) and `mkOrder` the check
+  looks at what the entry sets: a scalar under a true `mkIf` counts as set,
+  one under a false `mkIf` does not. Only an entry given in another form (a
+  function) counts as setting every scalar.
 - **Recommended.** Repeat the NixOS settings in the Home Manager entry, as
   above.
 - **Evidence.** `eval-home-manager-shadowed-apps`
   (tests/eval/ignored-config.nix): an entry that only adds `extraBinds`
   is reported with the dropped `permissions`, `appId` and `environment`
   item; one that repeats them, an explicit `appId` of the user's own and a
-  key NixOS does not have are not. `eval-home-manager-inherit` checks that
+  key NixOS does not have are not. An entry inside `mkIf`, `mkForce` or
+  `mkMerge` is reported with the dropped `network` and `appId`, unless it
+  sets them. `eval-home-manager-inherit` checks that
   the entry replaces.
