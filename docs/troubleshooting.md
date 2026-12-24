@@ -9,6 +9,7 @@ each one.
 - [Run flatnix doctor first](#run-flatnix-doctor-first): the host checks
 - [When an app misbehaves](#when-an-app-misbehaves): common symptoms and
   their fixes, refused bus names, services an app links
+- [An `apps` or `exclude` entry matches no installed package](#an-apps-or-exclude-entry-matches-no-installed-package)
 - [When an app fails at start](#when-an-app-fails-at-start): the hint
   the launcher prints, the log it keeps and the notices it shows
 - [When the configuration does not build](#when-the-configuration-does-not-build):
@@ -338,6 +339,33 @@ grant does not suit files the app writes itself, such as a browser
 profile: leave those to the app. `security.flatnix.warnIgnoredConfig =
 false` turns the warning off. The trade-off is
 [4.20](security-tradeoffs/04-identity-permissions-and-data.md#420-configuration-written-outside-the-sandbox-is-not-read).
+
+## An `apps` or `exclude` entry matches no installed package
+
+Evaluation compares each `apps.<name>` key without a dot, and each
+`exclude` name, with the package names (`lib.getName`) of the package lists
+flatnix wraps, and warns about those that match none:
+
+```text
+security.flatnix: these `apps.<name>` entries match no installed package
+(keys without a dot are compared with `lib.getName` of each package):
+  apps."gnome-calculatr" (did you mean "gnome-calculator"?)
+```
+
+Usually the name is a typo. Use the package name shown in the report, or
+for `apps` the app ID.
+
+The entry is not always unused: it also applies to a package of that name
+that the configuration wraps with `security.flatnix.wrapPackage` outside
+the package lists. There is no warning where evaluation can see the
+wrapper: in an installed script or other package that refers to it
+directly, and in the places searched for
+[raw store paths](configuration.md#raw-store-paths). It cannot see the
+wrapper of an override (`pkgs.foo.override { ... }`), one that is started
+through a second script, or one in another option, such as a system
+service. The settings apply there all the same. To avoid the warning, use
+the app ID as the key (`apps."io.mpv.Mpv"`): keys with a dot are not
+checked.
 
 ## When an app fails at start
 

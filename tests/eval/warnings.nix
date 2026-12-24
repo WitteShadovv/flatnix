@@ -38,6 +38,16 @@ let
   # case
   notInstalled = pkgs.vlc;
 
+  # a script around an app: no app itself, so never what an entry meant
+  deferred = app: pkgs.writeShellScriptBin "deferred-vlc" "sleep 5; exec ${app}/bin/vlc";
+  # the same, not a text file
+  deferredBuilt = app: pkgs.runCommand "deferred-vlc" { } "mkdir $out; ln -s ${app}/bin $out/";
+  # the same, with the path as plain text (an app fetched when it starts)
+  deferredPlain =
+    app: pkgs.runCommand "deferred-vlc" { app = builtins.unsafeDiscardStringContext app; } "mkdir $out";
+  entry.permissions = [ "--share=network" ];
+  plain = pkgs.runCommand "flatnix-eval-plain-1.0" { } "mkdir $out";
+
   # A module that re-declares environment.systemPackages (no `apply`, so it
   # merges); `_file` is what the warning names.
   foreignDecl = {
@@ -382,6 +392,88 @@ let
       { security.flatnix.apps.gnome-calculator.permissions = [ "--share=network" ]; }
       ''apps."gnome-calculatr" (did you mean "gnome-calculator"?)''
     ]
+    # An entry whose package is only wrapped through wrapPackage applies:
+    # no warning where evaluation can see the wrapper; a script that starts
+    # the plain package is no use of the entry
+    [
+      "apps key of a package wrapped inside a script"
+      {
+        environment.systemPackages = [ (deferred "${notInstalled}") ];
+        security.flatnix.apps.vlc = entry;
+      }
+      (
+        { config, ... }:
+        {
+          environment.systemPackages = [
+            (deferred "${config.security.flatnix.wrapPackage notInstalled}")
+          ];
+          security.flatnix.apps.vlc = entry;
+        }
+      )
+      ''apps."vlc"''
+    ]
+    [
+      "apps key of a package wrapped inside a package that names it without context"
+      {
+        environment.systemPackages = [ (deferredPlain "${notInstalled}") ];
+        security.flatnix.apps.vlc = entry;
+      }
+      (
+        { config, ... }:
+        {
+          environment.systemPackages = [
+            (deferredPlain "${config.security.flatnix.wrapPackage notInstalled}")
+          ];
+          security.flatnix.apps.vlc = entry;
+        }
+      )
+      ''apps."vlc"''
+    ]
+    [
+      "apps key of a package wrapped in a user unit"
+      {
+        systemd.user.services.x.serviceConfig.ExecStart = "${notInstalled}/bin/vlc";
+        security.flatnix.apps.vlc = entry;
+      }
+      (
+        { config, ... }:
+        {
+          systemd.user.services.x.serviceConfig.ExecStart =
+            "${config.security.flatnix.wrapPackage notInstalled}/bin/vlc";
+          security.flatnix.apps.vlc = entry;
+        }
+      )
+      ''apps."vlc"''
+    ]
+    # the hooks wrap these lists with the same settings
+    [
+      "apps key of a D-Bus service package"
+      { security.flatnix.apps.flatnix-eval-plain = entry; }
+      {
+        services.dbus.packages = [ plain ];
+        security.flatnix.apps.flatnix-eval-plain = entry;
+      }
+      ''apps."flatnix-eval-plain"''
+    ]
+    [
+      "exclude of a D-Bus service package"
+      { security.flatnix.exclude = [ "flatnix-eval-optout" ]; }
+      {
+        services.dbus.packages = [ optOut ];
+        security.flatnix.exclude = [ "flatnix-eval-optout" ];
+      }
+      "`exclude` entries match no"
+    ]
+    # `exclude` acknowledges a raw store path of an app that is not installed
+    [
+      "exclude of a program started by store path"
+      { security.flatnix.exclude = [ "vlc" ]; }
+      {
+        security.flatnix.exclude = [ "vlc" ];
+        environment.etc."sway/config".text = "bindsym Mod4+v exec ${notInstalled}/bin/vlc";
+      }
+      "`exclude` entries match no"
+    ]
     [
       "built-in exclude"
       { environment.systemPackages = [ pkgs.gnome-boxes ]; }
@@ -589,6 +681,75 @@ let
     && count "environment.variables.EDITOR -> flameshot" ws == 1
     && count "set-environment" ws == 0
     && count "pam/environment" ws == 0;
+
+  # The warnings about unmatched `apps` and `exclude` entries. An override
+  # wrapped inside a script is a wrapper evaluation cannot tell from the
+  # plain package: the warning may appear, but must hold for it (it names
+  # wrapPackage and claims no missing effect) and not suggest the script.
+  unmatchedWarnings = lib.filter (w: lib.hasInfix "entries match no" w);
+  unmatchedOk =
+    ws:
+    let
+      u = unmatchedWarnings ws;
+      # as one line: the text is wrapped
+      text = lib.replaceStrings [ "\n" ] [ " " ] (lib.concatStrings u);
+    in
+    builtins.length u == 2
+    && lib.all (lib.hasInfix "security.flatnix.wrapPackage") u
+    && builtins.match ".*no +effect.*" text == null
+    && !(lib.hasInfix "deferred-vlc" text);
+  overridden = notInstalled.overrideAttrs { flatnixEval = true; };
+  unmatchedModule = script: wrapPackage: {
+    security.flatnix = {
+      apps.vlc = entry;
+      exclude = [ "flatnix-eval-nowhere" ];
+    };
+    packages = [ (script "${wrapPackage overridden}") ];
+  };
+  unmatchedNixos =
+    script:
+    (on (
+      { config, ... }:
+      let
+        m = unmatchedModule script config.security.flatnix.wrapPackage;
+      in
+      {
+        inherit (m) security;
+        environment.systemPackages = m.packages;
+      }
+    )).config.warnings;
+  unmatchedHm =
+    script:
+    hm (
+      { config, ... }:
+      let
+        m = unmatchedModule script config.security.flatnix.wrapPackage;
+      in
+      {
+        inherit (m) security;
+        home.packages = m.packages;
+      }
+    );
+  # Home Manager: a wrapper inside a script or a configuration file
+  hmWrapped = unmatchedWarnings (
+    hm (
+      { config, ... }:
+      {
+        home.packages = [ (deferred "${config.security.flatnix.wrapPackage notInstalled}") ];
+        security.flatnix.apps.vlc = entry;
+      }
+    )
+    ++ hm (
+      { config, ... }:
+      {
+        home.file."sway-config" = {
+          target = ".config/sway/config";
+          text = "exec ${config.security.flatnix.wrapPackage notInstalled}/bin/vlc";
+        };
+        security.flatnix.apps.vlc = entry;
+      }
+    )
+  );
 
   # useBuiltinExcludes = false also wraps the excluded app; the default
   # leaves it unwrapped
@@ -870,6 +1031,20 @@ in
     assert lib.assertMsg variableLines
       "eval-warnings: NixOS: a variable reported under the files made from it";
     assert lib.assertMsg (hmWrong == [ ]) "eval-warnings: Home Manager stub: ${json hmWrong}";
+    assert lib.assertMsg (
+      hmWrapped == [ ]
+    ) "eval-warnings: Home Manager stub: an apps entry used through wrapPackage: ${toString hmWrapped}";
+    assert lib.assertMsg
+      (lib.all unmatchedOk [
+        (unmatchedNixos deferred)
+        (unmatchedNixos deferredBuilt)
+        (unmatchedNixos deferredPlain)
+        (unmatchedHm deferred)
+        (unmatchedHm deferredBuilt)
+      ])
+      "eval-warnings: unmatched entries: ${
+        toString (unmatchedWarnings (unmatchedNixos deferred ++ unmatchedHm deferred))
+      }";
     assert lib.assertMsg (hmQuiet == [ ]) "eval-warnings: Home Manager stub: ${toString hmQuiet}";
     assert lib.assertMsg (!pkgs.stdenv.hostPlatform.isx86_64 || hmFhsSpawnAcked == 0)
       "eval-warnings: Home Manager stub: apps.<name>.spawn does not silence the multi-arch FHS Spawn warning";
