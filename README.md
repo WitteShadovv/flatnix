@@ -1,14 +1,17 @@
-# flatnix
-
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/logo-dark.svg"><img alt="flatnix" src="docs/media/logo-light.svg" width="270"></picture></p>
 
+# flatnix: Flatpak's sandbox for nixpkgs apps
+
 [![CI](https://github.com/WitteShadovv/flatnix/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/WitteShadovv/flatnix/actions/workflows/ci.yml?query=branch%3Amain)
+[![Status: experimental](https://img.shields.io/badge/status-experimental-orange.svg)](#status-and-limits)
 [![Flathub database update](https://github.com/WitteShadovv/flatnix/actions/workflows/db-update.yml/badge.svg)](https://github.com/WitteShadovv/flatnix/actions/workflows/db-update.yml)
+[![nixpkgs: unstable | 26.11](https://img.shields.io/badge/nixpkgs-unstable%20%7C%2026.11-5277C3.svg?logo=nixos&logoColor=white)](https://github.com/WitteShadovv/flatnix/actions/workflows/ci.yml)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Binary cache: flatnix.cachix.org](https://img.shields.io/badge/cachix-flatnix-blue.svg)](https://flatnix.cachix.org)
 
-Run the GUI apps you install with Nix in a port of the sandbox
-`flatpak run` builds, with Flathub's permissions, by setting one option.
+Set one option, and the GUI apps you install with Nix run in Flatpak's
+sandbox (a port of what `flatpak run` sets up), with the permissions
+Flathub lists for each app.
 
 A GUI app from nixpkgs runs with your full user rights: it can read
 `~/.ssh`, talk to any service on your session bus and use the network.
@@ -31,8 +34,8 @@ each app.
 > security review, and CI tests only a headless sway session in a VM, not
 > real desktops or hardware. Treat it
 > as an extra layer, not as a reviewed security boundary: it is only as
-> tight as Flathub's permissions, and about 30 of Flathub's 100 most
-> installed apps (40 % of the 80 measured) get the whole home directory or
+> tight as Flathub's permissions. Of Flathub's 100 most installed apps, 80
+> could be measured, and 32 of those (40 %) get the whole home directory or
 > more ([Status and limits](#status-and-limits)).
 
 ![A terminal reads a test file, ~/.ssh/id_ed25519: on the host it
@@ -69,6 +72,10 @@ Look elsewhere if:
   ([where the others are stronger](docs/comparison.md#where-the-others-are-stronger));
 - your threat is a kernel exploit or malicious code in nixpkgs: no
   namespace sandbox stops those; a VM (microvm.nix) does more;
+- you want to confine system services and daemons: that is mandatory
+  access control, which
+  [nixos-selinux](https://github.com/WitteShadovv/nixos-selinux), the
+  sister project, adds to NixOS;
 - your desktop runs on X11 only: X11 apps can read each other's input,
   under flatnix as under Flatpak.
 
@@ -101,11 +108,16 @@ cat ~/secret.txt        # prints: the terminal is not sandboxed
 flatpak run --user --command=bash org.gnome.Calculator \
   -c 'cat ~/secret.txt; echo "exit status $?"'
 #   cat: /home/demo/secret.txt: No such file or directory
-#   (without the echo, the launcher adds advice meant for apps that
-#   fail to start)
-flatnix report          # what flatnix did with each package
+#   (the `echo` keeps the exit status 0, so the launcher does not
+#   print its hints for an app that failed to start)
+flatnix report          # what flatnix did with each package: it sandboxed
+                        # gnome-calculator, and the NixOS manual (strict profile)
 gnome-calculator        # the sandboxed sample app
 ```
+
+Without flakes enabled in your `nix.conf`, put
+`--extra-experimental-features 'nix-command flakes'` after each `nix`
+above.
 
 The report alone, without booting anything:
 
@@ -180,7 +192,17 @@ desktop components such as bars and shells, and apps installed or started
 outside those lists
 ([what stays unsandboxed](docs/flatpak-comparison.md#what-stays-unsandboxed)).
 
-Rebuild and start your apps as usual. Then:
+Rebuild and start your apps as usual. If you use the cache, pass it once
+on the command line too (the setting takes effect only after this
+rebuild):
+
+```sh
+sudo nixos-rebuild switch --flake .#myhost \
+  --option extra-substituters https://flatnix.cachix.org \
+  --option extra-trusted-public-keys flatnix.cachix.org-1:aDLX6uPyn/DTGDF1jkF57T3enlXIj9NCMOYDjrR9988=
+```
+
+Then:
 
 - Read the report with `flatnix report`; `CHECK` lines need a look
   ([Reading the report](docs/troubleshooting.md#reading-the-report)).
@@ -210,8 +232,8 @@ see [`docs/configuration.md`](docs/configuration.md).
   feature set ([what a PASS means](docs/app-matrix.md#2-what-a-pass-means)).
   Look up an app you use in [Tested apps](docs/tested-apps.md).
 - **How confined.** Counted from the same apps' profiles: about 85 % of
-  those measured keep the network, as under Flatpak, and about 30 of the
-  100 get the whole home directory or more, because Flathub grants it
+  the 80 measured keep the network, as under Flatpak, and 32 of the 80
+  (40 %) get the whole home directory or more, because Flathub grants it
   ([confinement](docs/confinement.md)). The opt-in
   `strictness = "narrowed"` takes those grants away.
 - **What it costs.** In a small VM a warm start takes about 50 to 75 ms
@@ -243,7 +265,7 @@ review, and options and defaults may change in any minor release before 1.0
 ([What state is flatnix in?](docs/faq.md#what-state-is-flatnix-in-is-it-ready-for-daily-use),
 [Has it been audited?](docs/faq.md#has-it-been-audited-is-it-safe),
 [What it protects against](docs/faq.md#what-does-it-protect-against-and-what-not)).
-CI tests `x86_64-linux` on nixos-unstable and the current NixOS release,
+CI tests `x86_64-linux` on nixos-unstable and nixos-26.11,
 in a headless sway session; other desktops are untested, and
 `aarch64-linux` is evaluated, with its seccomp filters generated, but
 not run

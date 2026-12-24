@@ -143,7 +143,7 @@ grants what you configure.
 
 | An app tries to | plain nixpkgs | flatnix | nixpak, nix-bwrapper, jail.nix | `programs.firejail` | Flatpak |
 |---|---|---|---|---|---|
-| read `~/.ssh` or other files in your home | can | only with a `home` or `host` grant (about 30 of the 100 most installed apps); see below for agent sockets | only what you bind | not checked | only with a `home` or `host` grant |
+| read `~/.ssh` or other files in your home | can | only with a `home` or `host` grant (32 of the 80 of the 100 most installed apps that could be measured); see below for agent sockets | only what you bind | not checked | only with a `home` or `host` grant |
 | read other apps' input and windows through X11 | can, on an X server | an app with X11 can; hidden from more apps than under Flatpak, for apps with network access only with Landlock; an X server on TCP stays reachable | nixpak: the host's X server if you bind it; nix-bwrapper and jail.nix's `xwayland` combinator: a separate X server per sandbox | can, unless you use `--x11=xephyr`, `xpra`, `xvfb` or `xorg` | an app with `--socket=x11` can |
 | call D-Bus services | every name, unfiltered | filtered by bus name with Flatpak's rules; host-escape names from Flathub are not applied | filtered by name and method, as you configure | with `--dbus-user=filter` | filtered by bus name |
 | exploit a kernel bug | can | shared kernel; Flatpak's seccomp filter; io_uring allowed by default | shared kernel; nix-bwrapper has a seccomp filter, nixpak none was found, jail.nix none by default | shared kernel; `--seccomp` filter; firejail itself is setuid root | shared kernel; seccomp filter |

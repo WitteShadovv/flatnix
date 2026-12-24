@@ -7,7 +7,10 @@
     # Yours: the user name and home directory.
     username = "me";
     homeDirectory = "/home/me";
-    stateVersion = "26.05";
+    # The Home Manager release you first used here: 26.11 is the latest
+    # release CI tests. Set it once and never change it later; it is not
+    # the version you run (nixpkgs in flake.nix sets that).
+    stateVersion = "26.11";
 
     packages = [
       # Sandboxed as org.gnome.Calculator, with Flathub's permissions.

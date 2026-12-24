@@ -60,8 +60,8 @@ minor release may still change options and defaults
 ([releasing.md 1.1](releasing.md#11-version-numbers)), and only the latest
 commit of `main` gets fixes ([`SECURITY.md`](../SECURITY.md#supported-versions)).
 
-CI runs the NixOS VM tests on `x86_64-linux`, for nixos-unstable and the
-current NixOS release; `aarch64-linux` is built but has not run on
+CI runs the NixOS VM tests on `x86_64-linux`, for nixos-unstable and
+nixos-26.11; `aarch64-linux` is built but has not run on
 hardware ([Platforms](compatibility.md#platforms-and-nixos-releases)). The
 tests run in a headless sway session without a real GPU, so real GPUs,
 NVIDIA, real PulseAudio and other desktops are untested
@@ -267,7 +267,7 @@ layer that narrows an app's access to your files, buses and network
 compared with running it directly, not as a boundary against a
 determined attacker. How much it narrows depends on the app's Flathub
 permissions: of Flathub's 100 most installed apps, about 85 % keep the
-network and about 30 can read the home folder
+network and 32 of the 80 measured can read the home folder
 ([`confinement.md`](confinement.md)). To report a vulnerability, follow
 [`SECURITY.md`](../SECURITY.md#reporting-a-vulnerability), not a public
 issue.
@@ -355,7 +355,8 @@ for them.
 ## Can a sandboxed app still read my home directory?
 
 If its Flathub entry grants `home` or `host`, yes, as under Flatpak. In
-the app matrix that is about 30 of Flathub's 100 most installed apps
+the app matrix that is 32 of the 80 of Flathub's 100 most installed apps
+that could be measured
 ([`confinement.md`](confinement.md#summary)). The report marks such grants,
 and you can:
 
