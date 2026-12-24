@@ -319,7 +319,7 @@ fn add_dconf_args(bw: &mut Bwrap, ctx: &Context, app_id: &str, h: &Host, app_dir
         Ok(d) => d,
         Err(e) => {
             crate::warn(&format!(
-                "dconf: {}; the app gets no dconf defaults, locks or settings",
+                "dconf: {}. The app gets no dconf defaults, locks or settings",
                 e
             ));
             return;
@@ -470,7 +470,7 @@ pub(crate) fn open_seccomp_filter(path: &str) -> Result<OwnedFd> {
     let size = st.st_size;
     if !util::is_type(&st, libc::S_IFREG) || size <= 0 || size % 8 != 0 {
         return Err(Error::setup(format!(
-            "seccomp filter {}: not a BPF program (a regular file of a non-zero multiple of 8 bytes; {} bytes)",
+            "seccomp filter {}: not a BPF program (a regular file of a non-zero multiple of 8 bytes, {} bytes)",
             path, size
         )));
     }
@@ -1205,7 +1205,7 @@ fn prepare_full(
     let cli_cfg = profile.cli.clone();
     if cli_cfg.is_some() && opts.ephemeral {
         return Err(Error::usage(
-            "--ephemeral is for apps; a cli sandbox keeps its own private home",
+            "--ephemeral is for apps. A cli sandbox keeps its own private home",
         ));
     }
     if cli_cfg.is_none() && opts.project.is_some() {
@@ -1228,7 +1228,7 @@ fn prepare_full(
     if profile.match_.source != "flathub" && profile.match_.method != "override" {
         if let Some(dir) = installed_flatpak(&app_id, &installs) {
             return Err(Error::setup(format!(
-                "app ID {} belongs to the Flatpak installed in {}; refusing to share its data \
+                "app ID {} belongs to the Flatpak installed in {}. Refusing to share its data \
                  (~/.var/app/{}) and permissions with package {} (match {}/{}). Set \
                  security.flatnix.apps.<name>.appId to use another ID",
                 app_id, dir, app_id, profile.match_.package.name, profile.match_.source, profile.match_.method
@@ -1575,7 +1575,7 @@ fn prepare_full(
             }
             for id in &o.skipped_foreign {
                 crate::debug(&format!(
-                    "eol-rebase: {} is installed as a Flatpak; its ~/.var/app/{} is neither moved nor shared",
+                    "eol-rebase: {} is installed as a Flatpak. Its ~/.var/app/{} is neither moved nor shared",
                     id, id
                 ));
             }
@@ -1799,7 +1799,7 @@ fn prepare_full(
     if !usr_ld_dirs.is_empty() && !dry {
         if let Err(why) = relaunch::bwrap_mounts_in_root(&bwrap_path, !bwrap_unprivileged) {
             crate::warn(&format!(
-                "the relaunch shares its loader-cache directory with its caller ({}); \
+                "the relaunch shares its loader-cache directory with its caller ({}). \
                  bubblewrap 0.12 or later is needed to make it private",
                 why
             ));
@@ -2617,8 +2617,8 @@ fn prepare_full(
     let session_logged = px.args.iter().any(|a| a == "--log");
     if auditing && !session_logged {
         crate::warn(
-            "FLATNIX_AUDIT: the app has no filtered session bus (none, or the whole bus is granted); \
-             nothing to audit",
+            "FLATNIX_AUDIT: the app has no filtered session bus (none, or the whole bus is granted). \
+             Nothing to audit",
         );
     }
     let notify_dbus = notify_dbus && session_logged;
@@ -2864,7 +2864,7 @@ fn prepare_full(
                 cli::Mount::At { rel, path, ro } => {
                     let fd = match &root_fd {
                         Some(r) => FdSource::Owned(open_beneath(r.as_raw_fd(), rel, !ro).map_err(|e| {
-                            Error::usage(format!("read-only project path {}: {}; refusing to start", path, e))
+                            Error::usage(format!("read-only project path {}: {}. Refusing to start", path, e))
                         })?),
                         None => FdSource::Dry,
                     };
@@ -2951,7 +2951,7 @@ fn prepare_full(
                     (cli::Mount::At { rel, path, ro }, Some(r)) => {
                         open_beneath(r.as_raw_fd(), rel, !ro).map(FdSource::Owned).map_err(|e| {
                             Error::usage(format!(
-                                "binds {}: read-only path {}: {}; refusing to start",
+                                "binds {}: read-only path {}: {}. Refusing to start",
                                 b.src, path, e
                             ))
                         })
@@ -3458,7 +3458,7 @@ fn user_profile_share_dirs(h: &Host, themes: bool, keys: &BTreeSet<String>) -> V
     ] {
         let Some(r) = util::realpath(&p) else { continue };
         if util::store_root(&r).is_none() {
-            crate::debug(&format!("{} does not resolve into the store; ignored", p));
+            crate::debug(&format!("{} does not resolve into the store. Ignored", p));
             continue;
         }
         let used = util::is_dir(&format!("{}/icons", r))
@@ -3673,7 +3673,7 @@ fn host_profile_roots(h: &Host) -> Vec<String> {
                     v.push(r);
                 }
             }
-            Some(_) => crate::debug(&format!("{} does not resolve into the store; ignored", p)),
+            Some(_) => crate::debug(&format!("{} does not resolve into the store. Ignored", p)),
             None => {}
         }
     }
@@ -3941,7 +3941,7 @@ fn plan_host_config(
                     None => {
                         crate::debug(&format!(
                             "host theming: {}/{} names {}, which is not a file in the store (outside the host's \
-                             profiles and system) or in {}; left as is",
+                             profiles and system) or in {}. Left as is",
                             host_dir, f, p, host_dir
                         ));
                         None
@@ -4013,7 +4013,7 @@ impl ThemeBinds {
         }
         if self.fds_left == 0 {
             crate::warn(&format!(
-                "host theming: more than {} mounts from outside the store; not mounting {}",
+                "host theming: more than {} mounts from outside the store. Not mounting {}",
                 MAX_THEME_FDS, src
             ));
             return false;
@@ -4182,7 +4182,7 @@ fn apply_overrides(ctx: &mut Context, profile: &Profile, h: &Host) -> Result<Vec
     // override file aborts the launch, as in Flatpak.
     let fo = apply_flatpak_overrides(ctx, &flatpak_override_files(app_id, &h.data_home)).map_err(|e| {
         Error::usage(format!(
-            "Flatpak permission overrides: {}; fix or remove the file (flatpak override --reset) to start {}",
+            "Flatpak permission overrides: {}. Fix or remove the file (flatpak override --reset) to start {}",
             e, app_id
         ))
     })?;
@@ -4199,7 +4199,7 @@ fn apply_overrides(ctx: &mut Context, profile: &Profile, h: &Host) -> Result<Vec
     // grant on purpose, not to copy them.
     if !fo.ignored.is_empty() {
         crate::warn(&format!(
-            "Flatpak overrides for {} grant {}; flatnix applies only restrictions from these files, \
+            "Flatpak overrides for {} grant {}. flatnix applies only restrictions from these files, \
              which an app that can write them may have changed: to grant on purpose, use \
              apps.<name>.permissions",
             app_id,
@@ -4315,7 +4315,7 @@ fn add_store_bind(bw: &mut Bwrap, p: &str, all: &BTreeSet<String>) {
         }
     }
     let Some(st) = util::lstat(p) else {
-        crate::debug(&format!("store path {} is missing; not bound", p));
+        crate::debug(&format!("store path {} is missing. Not bound", p));
         return;
     };
     if st.st_mode & libc::S_IFMT == libc::S_IFLNK {

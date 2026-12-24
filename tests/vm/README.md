@@ -354,7 +354,7 @@ sees exactly the host's globals.
 `options.userNamespaces` (its dry run uses the `nsnomount` filter) and
 `waylandSecurityContext = "auto"` starts on the raw socket, sees exactly
 the globals cage offers the host, and prints `flatnix-run[<app ID>]:
-warning: allowUserNamespaces: the compositor has no Wayland security context; a
+warning: allowUserNamespaces: the compositor has no Wayland security context. A
 compromised app can hide or forge its app ID ...` exactly once, next to
 the privileged-globals warning, also without `FLATNIX_DEBUG`. No such
 warning for the same profile without `userNamespaces`, with `"off"`, or

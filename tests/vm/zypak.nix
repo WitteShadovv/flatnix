@@ -270,7 +270,7 @@ in
                           check(any(x.endswith(":program") for x in layers), f"layers {layers}")
                       check(engine.startswith("Chromium setuid-sandbox host"), f"engine {engine}")
                       check(("ELECTRON_DISABLE_SANDBOX" in engine) == electron, f"engine {engine}")
-                      helper = engine.split("; setuid helper ", 1)[1] if "; setuid helper " in engine else ""
+                      helper = engine.split(". Setuid helper ", 1)[1] if ". Setuid helper " in engine else ""
                       check("/" + (a.get("helper") or "chrome-sandbox") + " " in helper + " ", f"engine {engine}")
                   if ZYPAK:
                       check(env.get("ZYPAK_SANDBOX_FILENAME") == a.get("helper"), f"environment {env}")

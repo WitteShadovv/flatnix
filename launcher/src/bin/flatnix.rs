@@ -40,13 +40,13 @@ const USAGE: &str = "usage:
   flatnix --version | --help
 
 <app>: an app ID (org.gnome.TextEditor), or the package or program name
-of an installed app (gnome-text-editor); `flatnix list` shows them.
+of an installed app (gnome-text-editor). `flatnix list` shows them.
 ";
 
 const HELP_EXTRA: &str = "
   list     the flatnix apps installed for you (from the app indexes);
            columns: name,application,version,branch,arch,runtime,ref,installation,profile
-  info     an app's summary; --show-permissions prints the permissions a
+  info     an app's summary. --show-permissions prints the permissions a
            launch applies (as `flatpak info --show-permissions`), and
            --file-access PATH whether the app sees PATH: hidden, read-only
            or read-write (as `flatpak info --file-access`)
@@ -60,22 +60,22 @@ const HELP_EXTRA: &str = "
            configuration: your current entries, and commented out, the
            line that revokes each other grant. It changes nothing.
   report   the flatnix report of the installed configuration (which
-           packages are sandboxed, how and why); --json: report.json
+           packages are sandboxed, how and why). --json: report.json
   check    unsandboxed copies of sandboxed apps and cli tools that come
            first: programs earlier on PATH, desktop entries and session
            D-Bus services earlier in XDG_DATA_HOME and XDG_DATA_DIRS (an
            imperative install in ~/.nix-profile, a per-user package). It
-           only reads files; it starts nothing.
+           only reads files and starts nothing.
   doctor   checks the host for what flatnix needs: user namespaces,
            Landlock, xdg-desktop-portal and its backend, the Wayland
            security context, the PipeWire and PulseAudio sockets, an X
            server on TCP, the Flathub database's age, Spawn next to a
            system Flatpak, and `check`. One PASS, WARN, FAIL or SKIP line
-           per item, with the fix; then the apps that failed to start
+           per item, with the fix. Then the apps that failed to start
            recently, each with the launcher's advice and its log. It
            changes nothing and starts no app.
   cves     known vulnerabilities (CVEs) in each app's package closure,
-           next to the app's broad grants; vulnix matches them locally
+           next to the app's broad grants. Vulnix matches them locally
            against the NVD feed, which it downloads (--mirror: from
            URL). Needs security.flatnix.cves.enable = true. Matching by
            name and version gives false positives and misses bundled
@@ -83,7 +83,7 @@ const HELP_EXTRA: &str = "
   run      builds a flake's package (nixpkgs#hello, .#app) with this
            configuration's flatnix builder and global settings, and runs
            it sandboxed where `nix run` would run it unsandboxed: the
-           strict profile, app ID org.flatnix.run.<pname>; --app-id names
+           strict profile, app ID org.flatnix.run.<pname>. --app-id names
            the app ID (a Flathub entry's permissions with it). It refuses
            to run a program the wrapper does not sandbox. Off unless
            security.flatnix.imperativeRun.enable is set. Evaluating the
@@ -92,8 +92,8 @@ const HELP_EXTRA: &str = "
 
 exit status: 0 on success, 1 when an app or report is not found, `check`
 finds an unsandboxed copy or `doctor` a failed item, 125 on a bad command
-line or profile; `cves`: 2 when an app has a known CVE, 1 when a scan
-failed; `run` exits with the program's status, 1 when it cannot build or
+line or profile. `cves`: 2 when an app has a known CVE, 1 when a scan
+failed. `run` exits with the program's status, 1 when it cannot build or
 will not run it.
 ";
 
@@ -150,7 +150,7 @@ fn find(cfg: &CommandConfig, name: &str) -> Result<(String, flatnix::profile::Pr
         inspect::Resolved::Ambiguous(ids) => Err(Error {
             code: 1,
             msg: format!(
-                "{} is a name of more than one installed app ({}); give the app ID",
+                "{} is a name of more than one installed app ({}). Give the app ID",
                 name,
                 ids.join(", ")
             ),
@@ -161,9 +161,9 @@ fn find(cfg: &CommandConfig, name: &str) -> Result<(String, flatnix::profile::Pr
                 code: 1,
                 msg: match not_found {
                     // the app ID's own message, which names where it looked
-                    Some(m) => m.replacen("; `flatnix list`", &format!("; {}`flatnix list`", hint), 1),
+                    Some(m) => m.replacen(". `flatnix list`", &format!(". {}`flatnix list`", hint), 1),
                     None => format!(
-                        "no flatnix app installed for you is called {} (by app ID, package or program name); \
+                        "no flatnix app installed for you is called {} (by app ID, package or program name). \
                          {}`flatnix list` shows the installed ones",
                         name, hint
                     ),
@@ -188,7 +188,7 @@ fn find_id(cfg: &CommandConfig, app_id: &str) -> Result<(String, flatnix::profil
                 code: 1,
                 msg: if e.msg.starts_with("no flatnix app") {
                     format!(
-                        "no flatnix app {} is installed for you (not in {}, nor in $XDG_DATA_DIRS); \
+                        "no flatnix app {} is installed for you (not in {}, nor in $XDG_DATA_DIRS). \
                          `flatnix list` shows the installed ones",
                         app_id,
                         cfg.indexes.join(", ")
@@ -437,7 +437,7 @@ fn main() {
                 die(
                     1,
                     &format!(
-                        "no flatnix report installed (looked in {}); the modules install it with \
+                        "no flatnix report installed (looked in {}). The modules install it with \
                          security.flatnix.enable",
                         cfg.report_dirs.join(", ")
                     ),
@@ -495,7 +495,7 @@ fn main() {
                 die(
                     EXIT_USAGE,
                     "flatnix cves is not enabled: set security.flatnix.cves.enable = true \
-                     (it installs vulnix; docs/cves.md)",
+                     (it installs vulnix, see docs/cves.md)",
                 );
             };
             let apps: Vec<cves::App> = if req.app_ids.is_empty() {
@@ -504,14 +504,14 @@ fn main() {
                 for (id, p) in shim::indexed_apps(&cfg.indexes, &cfg.store_dir, user.as_deref(), &mut warn) {
                     let Some(p) = p else {
                         warn(format!(
-                            "{} has more than one sandbox in the app index (launcher entries whose sandboxes differ); not scanned",
+                            "{} has more than one sandbox in the app index (launcher entries whose sandboxes differ) and was not scanned",
                             id
                         ));
                         continue;
                     };
                     match shim::check_profile(&cfg.store_dir, &id, &p) {
                         Lookup::Found(_, prof) => apps.push(cves::App::of(&id, &prof)),
-                        Lookup::Refused(e) => warn(format!("{}; not scanned", e)),
+                        Lookup::Refused(e) => warn(format!("{}, not scanned", e)),
                         Lookup::NotFlatnix => {}
                     }
                 }
@@ -531,7 +531,7 @@ fn main() {
             if apps.is_empty() {
                 die(
                     1,
-                    "no flatnix apps are installed for you; `flatnix list` shows the installed ones",
+                    "no flatnix apps are installed for you. `flatnix list` shows the installed ones",
                 );
             }
             if let Some(m) = req.mirror.as_deref().filter(|m| cves::insecure_mirror(m)) {
@@ -542,7 +542,7 @@ fn main() {
             }
             let cache_dir = match cves::open_cache(std::env::var("XDG_RUNTIME_DIR").ok().as_deref()) {
                 Ok(c) => c,
-                Err(e) => die(1, &format!("{}; nothing was scanned (docs/cves.md)", e)),
+                Err(e) => die(1, &format!("{}. Nothing was scanned (see docs/cves.md)", e)),
             };
             let total = apps.len();
             let tty = std::io::stderr().is_terminal();

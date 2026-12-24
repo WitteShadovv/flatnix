@@ -272,7 +272,7 @@ in
               out = alice_run(bw, "/tmp/vmtest-bwrapper.err")
               check("flatpak-info=yes" in out and "ssh=no" in out, f"{bw} is not in flatnix's sandbox: {out}")
               check(
-                  "CHECK: FHS mode; the package's own bubblewrap options are not applied: extraBwrapArgs --tmpfs /home"
+                  "CHECK: FHS mode. The package's own bubblewrap options are not applied: extraBwrapArgs --tmpfs /home"
                   in report,
                   f"no FHS CHECK for the dropped option in the report:\n{report}",
               )

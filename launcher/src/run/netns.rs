@@ -131,7 +131,7 @@ fn ip6(a: &[u8; 16]) -> String {
 /// resolve as they do on the host.
 pub fn resolv_conf(host: &str) -> String {
     let mut s = format!(
-        "# flatnix: private network namespace; pasta forwards these to the host's resolver\n\
+        "# flatnix: private network namespace. pasta forwards these to the host's resolver\n\
          nameserver {}\nnameserver {}\n",
         ip4(&DNS4),
         ip6(&DNS6)

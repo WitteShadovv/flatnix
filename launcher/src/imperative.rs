@@ -84,7 +84,7 @@ pub fn parse(args: &[OsString]) -> Result<Request, Error> {
                 break;
             }
             return Err(usage(format!(
-                "flatnix run: unexpected argument {:?}; the program's arguments follow `--`",
+                "flatnix run: unexpected argument {:?}. The program's arguments follow `--`",
                 a
             )));
         }
@@ -190,7 +190,7 @@ pub fn split_installable(installable: &str, cwd: &Path, home: Option<&Path>) -> 
     })?;
     if abs.is_file() {
         return Err(usage(format!(
-            "flatnix run: {} is a file; give the flake's directory (raw store paths and \
+            "flatnix run: {} is a file. Give the flake's directory (raw store paths and \
              Nix files are not supported)",
             abs.display()
         )));
@@ -215,7 +215,7 @@ pub fn wrap_file(
     let Some(path) = configured else {
         return Err(Error {
             code: 1,
-            msg: "flatnix run is off in this configuration; enable it with \
+            msg: "flatnix run is off in this configuration. Enable it with \
                   security.flatnix.imperativeRun.enable = true (docs/configuration.md, \
                   \"Running a package imperatively\")"
                 .into(),
@@ -225,7 +225,7 @@ pub fn wrap_file(
         return Err(Error {
             code: 1,
             msg: format!(
-                "flatnix run: {} does not exist; rebuild the configuration that enabled \
+                "flatnix run: {} does not exist. Rebuild the configuration that enabled \
                  security.flatnix.imperativeRun.enable",
                 path
             ),
@@ -519,7 +519,7 @@ pub fn find_program(
     let fail = |msg: String| Error {
         code: 1,
         msg: format!(
-            "flatnix run: {}; not running it unsandboxed (see \"Running a package imperatively\" in \
+            "flatnix run: {}. Not running it unsandboxed (see \"Running a package imperatively\" in \
              docs/configuration.md)",
             msg
         ),

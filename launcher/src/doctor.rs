@@ -197,7 +197,7 @@ pub fn failed_starts(h: &dyn Host) -> Vec<FailedStart> {
             };
             let advice = match (line("try: "), line("end: ")) {
                 (Some(t), _) => format!("try {}", t),
-                (None, Some(e)) => format!("{}; no likely cause known", e),
+                (None, Some(e)) => format!("{}. No likely cause known", e),
                 (None, None) => "no likely cause known".to_string(),
             };
             Some(FailedStart {
@@ -228,7 +228,7 @@ pub fn format_failed_starts(v: &[FailedStart]) -> String {
         return String::new();
     }
     let mut out = String::from(
-        "\nRecent failed starts (the launcher's log of each app's last failed start; \
+        "\nRecent failed starts (the launcher's log of each app's last failed start. \
          `journalctl -t flatnix-run` has the rest):\n",
     );
     for f in v {
@@ -274,7 +274,7 @@ pub fn userns(h: &dyn Host) -> Item {
                 err
             ),
             Some(
-                "NixOS: security.allowUserNamespaces = true; elsewhere raise the sysctl \
+                "NixOS: security.allowUserNamespaces = true. Elsewhere raise the sysctl \
                  user.max_user_namespaces above 0 (in /etc/sysctl.d/)"
                     .into(),
             ),
@@ -299,7 +299,7 @@ pub fn userns(h: &dyn Host) -> Item {
             USERNS,
             format!(
                 "AppArmor restricts unprivileged user namespaces \
-                 (kernel.apparmor_restrict_unprivileged_userns = 1; {}): bwrap works only with an \
+                 (kernel.apparmor_restrict_unprivileged_userns = 1, {}): bwrap works only with an \
                  AppArmor profile that allows userns",
                 err
             ),
@@ -343,7 +343,7 @@ pub fn landlock_item(h: &dyn Host) -> Item {
         }
     }
     let lsm_note = match (&lsm, in_lsm) {
-        (Some(l), Some(false)) => format!("; landlock is not in the LSM list ({})", l),
+        (Some(l), Some(false)) => format!(". Landlock is not in the LSM list ({})", l),
         _ => String::new(),
     };
     if let Some(cause) = landlock::missing_cause(&release, abi) {
@@ -520,12 +520,12 @@ pub fn lsm_item(h: &dyn Host) -> Item {
             LSM,
             format!(
                 "{}. {} is a confined domain: the policy may refuse steps of bwrap's sandbox (its user \
-                 namespace, the mounts in it: tmpfs, /proc, bind mounts; --disable-userns's write to \
+                 namespace, the mounts in it: tmpfs, /proc, bind mounts, and --disable-userns's write to \
                  /proc/sys/user), and then apps fail at start",
                 detail, t
             ),
             Some(format!(
-                "nothing to do while apps start; if one fails, `sudo ausearch -m avc -c bwrap` or \
+                "nothing to do while apps start. If one fails, `sudo ausearch -m avc -c bwrap` or \
                  `sudo selinux-why` shows what was refused (see {})",
                 SELINUX_DOCS
             )),
@@ -539,8 +539,8 @@ pub fn lsm_item(h: &dyn Host) -> Item {
 
 const PORTAL: &str = "xdg-desktop-portal";
 const PORTAL_NAME: &str = "org.freedesktop.portal.Desktop";
-const PORTAL_FIX: &str = "NixOS: xdg.portal.enable = true with a backend in xdg.portal.extraPortals; \
-     elsewhere install xdg-desktop-portal and the backend for your desktop";
+const PORTAL_FIX: &str = "NixOS: xdg.portal.enable = true with a backend in xdg.portal.extraPortals. \
+     Elsewhere install xdg-desktop-portal and the backend for your desktop";
 
 pub fn portal(h: &dyn Host) -> Item {
     match h.bus_name(PORTAL_NAME) {
@@ -707,8 +707,8 @@ pub fn portal_backend(h: &dyn Host) -> Item {
     }
     let config_fix = |what: &str| {
         format!(
-            "{}: NixOS: xdg.portal.config.common.default = [ \"{}\" ] (or xdg.portal.config.<desktop>); \
-             elsewhere a portals.conf with [preferred] default={}",
+            "{}: NixOS: xdg.portal.config.common.default = [ \"{}\" ] (or xdg.portal.config.<desktop>). \
+             Elsewhere a portals.conf with [preferred] default={}",
             what, names[0], names[0]
         )
     };
@@ -738,7 +738,7 @@ pub fn portal_backend(h: &dyn Host) -> Item {
                 Status::Pass,
                 BACKEND,
                 format!(
-                    "{} for {} sets no default; per-interface backends apply (installed: {})",
+                    "{} for {} sets no default, so per-interface backends apply (installed: {})",
                     path,
                     desk,
                     names.join(", ")
@@ -767,7 +767,11 @@ pub fn portal_backend(h: &dyn Host) -> Item {
         return item(
             Status::Pass,
             BACKEND,
-            format!("{} for {} (its UseIn=; no portals.conf)", matching.join(", "), desk),
+            format!(
+                "{} for {} (its UseIn=, without a portals.conf)",
+                matching.join(", "),
+                desk
+            ),
             None,
         );
     }
@@ -830,7 +834,7 @@ pub fn wayland_item(h: &dyn Host) -> Item {
     }
     let privileged = wayland::privileged_globals(globals.iter().map(String::as_str));
     let fix = Some(
-        "use a compositor that implements wp_security_context_v1; security.flatnix.wayland.securityContext \
+        "use a compositor that implements wp_security_context_v1. security.flatnix.wayland.securityContext \
          = \"require\" makes apps refuse to start without it (docs/security-tradeoffs/02-display.md 2.3)"
             .to_string(),
     );
@@ -839,7 +843,7 @@ pub fn wayland_item(h: &dyn Host) -> Item {
             Status::Warn,
             WAYLAND,
             format!(
-                "the compositor has no {}; apps get the raw socket, which here offers no privileged \
+                "the compositor has no {}. Apps get the raw socket, which here offers no privileged \
                  global",
                 wayland::SECURITY_CONTEXT_GLOBAL
             ),
@@ -850,7 +854,7 @@ pub fn wayland_item(h: &dyn Host) -> Item {
         Status::Warn,
         WAYLAND,
         format!(
-            "the compositor has no {}; apps get the raw socket, with {}",
+            "the compositor has no {}. Apps get the raw socket, with {}",
             wayland::SECURITY_CONTEXT_GLOBAL,
             privileged.join(", ")
         ),
@@ -894,7 +898,7 @@ pub fn sockets(h: &dyn Host) -> Vec<Item> {
                 "no socket at {}: screen casting and cameras through the portals do not work",
                 pw
             ),
-            Some("NixOS: services.pipewire.enable = true; elsewhere start the PipeWire user service".into()),
+            Some("NixOS: services.pipewire.enable = true. Elsewhere start the PipeWire user service".into()),
         )
     };
     let pulse = match h.env("PULSE_SERVER").filter(|s| !s.is_empty()) {
@@ -911,7 +915,7 @@ pub fn sockets(h: &dyn Host) -> Vec<Item> {
             PULSE,
             format!("no socket at {}: apps get no sound", p),
             Some(
-                "NixOS: services.pipewire.pulse.enable = true (or PulseAudio); elsewhere start \
+                "NixOS: services.pipewire.pulse.enable = true (or PulseAudio). Elsewhere start \
                  pipewire-pulse or PulseAudio"
                     .into(),
             ),
@@ -978,7 +982,7 @@ pub fn x11_tcp(h: &dyn Host) -> Item {
             Status::Warn,
             X11TCP,
             format!(
-                "something listens on the X11 port {}; if it is an X server, every app with the network \
+                "something listens on the X11 port {}. If it is an X server, every app with the network \
                  can reach it",
                 list(&e.weak)
             ),
@@ -1091,7 +1095,7 @@ pub fn database(h: &dyn Host) -> Item {
             Status::Pass,
             DATABASE,
             format!(
-                "generated {} ({} days ago, {}); no age limit (databaseMaxAgeDays = null)",
+                "generated {} ({} days ago, {}), no age limit (databaseMaxAgeDays = null)",
                 date, age, path
             ),
             None,
@@ -1222,7 +1226,7 @@ pub fn desktop_components(h: &dyn Host) -> Item {
             ),
             Some(
                 "remove desktopComponents = \"unsandboxed\" and list only the components you trust in \
-                 security.flatnix.exclude; `flatnix report` shows the evidence (docs/security-tradeoffs.md 5.1)"
+                 security.flatnix.exclude. `flatnix report` shows the evidence (docs/security-tradeoffs.md 5.1)"
                     .into(),
             ),
         );
@@ -1240,7 +1244,7 @@ pub fn desktop_components(h: &dyn Host) -> Item {
             Some(format!(
                 "if one is your panel, launcher or notification daemon and you trust it, list it in \
                  security.flatnix.exclude (exclude = [ {} ] for all of them) and rebuild: it then runs \
-                 unsandboxed; `flatnix report` shows the evidence (docs/security-tradeoffs.md 5.1)",
+                 unsandboxed. `flatnix report` shows the evidence (docs/security-tradeoffs.md 5.1)",
                 names
             )),
         );
@@ -1275,7 +1279,7 @@ pub fn shadows(h: &dyn Host) -> Item {
         SHADOWS,
         format!("{}{}", first, more),
         Some(
-            "remove the imperative install (nix profile remove, nix-env -e) or the per-user package; \
+            "remove the imperative install (nix profile remove, nix-env -e) or the per-user package. \
              `flatnix check` lists every copy"
                 .into(),
         ),
@@ -1329,7 +1333,7 @@ pub fn old_overrides(h: &dyn Host) -> Item {
             Status::Pass,
             OVERRIDES,
             format!(
-                "none in {}, which flatnix does not read; it reads the user's {}",
+                "none in {}, which flatnix does not read. It reads the user's {}",
                 old, reads
             ),
             None,
@@ -1346,12 +1350,12 @@ pub fn old_overrides(h: &dyn Host) -> Item {
         ),
         Some(match &new {
             Some(n) => format!(
-                "check that you wrote each file (an app that could write {} may have), then move it to {}; \
-                 only apps with runtimeOverrides = true read them \
+                "check that you wrote each file (an app that could write {} may have), then move it to {}. \
+                 Only apps with runtimeOverrides = true read them \
                  (docs/security-tradeoffs/04-identity-permissions-and-data.md 4.7)",
                 old, n
             ),
-            None => "give the user a home directory in the user database; until then only \
+            None => "give the user a home directory in the user database. Until then only \
                      /etc/flatnix/overrides is read"
                 .into(),
         }),

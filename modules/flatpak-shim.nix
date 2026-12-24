@@ -92,7 +92,7 @@ rec {
     ''
       security.flatnix: the `flatpak` shim for flatnix apps is OFF: ${why}
       Portals write `flatpak run --command=<cmd> <app id> <args>` command lines
-      for apps; without the shim they reach the real Flatpak, which does not
+      for apps. Without the shim they reach the real Flatpak, which does not
       have flatnix apps:
         - Background portal: flatnix apps that ask to be started at login
           (RequestBackground with autostart) are not started;

@@ -353,7 +353,7 @@ pub fn own_id_bus_checks(s: &mut Session, app_id: &str, who: &str, service_dirs:
     const FIX: &str = "Set security.flatnix.apps.<name>.appId to use another ID";
     let unchecked = |e: String| {
         util::Error::setup(format!(
-            "app ID {} of {}: cannot check the session bus names below it ({}); refusing to \
+            "app ID {} of {}: cannot check the session bus names below it ({}). Refusing to \
              start. Retry once the session bus answers, or set \
              security.flatnix.apps.<name>.appId to use another ID",
             app_id, who, e
@@ -365,7 +365,7 @@ pub fn own_id_bus_checks(s: &mut Session, app_id: &str, who: &str, service_dirs:
     }
     if let Some(name) = foreign_name_in_subtree(s, app_id).map_err(unchecked)? {
         return Err(util::Error::setup(format!(
-            "app ID {} of {} covers the bus name {}, which another program owns; the app could \
+            "app ID {} of {} covers the bus name {}, which another program owns. The app could \
              talk to it as its own. {}",
             app_id, who, name, FIX
         )));
@@ -375,16 +375,16 @@ pub fn own_id_bus_checks(s: &mut Session, app_id: &str, who: &str, service_dirs:
     };
     let why = match a.why {
         Foreign::OtherProgram => {
-            "which the session bus starts as another program; the app could start it and \
+            "which the session bus starts as another program. The app could start it and \
              talk to it as its own"
         }
         Foreign::NoServiceFile => {
             "which the session bus can start, but no service file for it is in the bus's \
-             service directories; it counts as another program's"
+             service directories. It counts as another program's"
         }
         Foreign::Unreadable => {
             "which the session bus can start, but a service file or directory the bus may \
-             take it from cannot be read; it counts as another program's"
+             take it from cannot be read. It counts as another program's"
         }
     };
     Err(util::Error::setup(format!(
@@ -502,7 +502,7 @@ pub fn documents_mount_point(s: &mut Session) -> Option<String> {
                 // the only check standalone Home Manager users get).
                 crate::warn(
                     "the document portal (xdg-desktop-portal) is not available: the app cannot \
-                     open or receive host files; enable xdg.portal (NixOS) or install \
+                     open or receive host files. Enable xdg.portal (NixOS) or install \
                      xdg-desktop-portal",
                 );
             } else {
@@ -534,7 +534,7 @@ pub fn document_mount(s: &mut Session, runtime_dirs: &[&str], uid: u32, dry: boo
         }
     }
     crate::warn(&format!(
-        "document portal mount refused: {}; the app cannot open or receive host files",
+        "document portal mount refused: {}. The app cannot open or receive host files",
         first.unwrap_or_else(|| "no runtime directory".into())
     ));
     None
@@ -667,7 +667,7 @@ pub fn a11y_address(s: &mut Session, runtime_dirs: &[&str]) -> Option<String> {
             {
                 Ok(a) => Some(a),
                 Err(e) => {
-                    crate::warn(&format!("{}; the app gets no accessibility bus", e));
+                    crate::warn(&format!("{}. The app gets no accessibility bus", e));
                     None
                 }
             }
@@ -879,7 +879,7 @@ pub fn enter_scope(
     skip_in_service: bool,
 ) -> crate::util::Result<()> {
     if limits.is_none() && skip_in_service && in_service_cgroup() {
-        crate::debug("already in a .service cgroup; not creating a scope");
+        crate::debug("already in a .service cgroup. Not creating a scope");
         return Ok(());
     }
     match run_in_transient_unit(uid, app_id, instance_id, limits) {

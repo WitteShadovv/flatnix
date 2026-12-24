@@ -462,7 +462,7 @@ fn x11_tcp_port_only_is_softer() {
     );
     let i = x11_tcp(&f);
     assert_eq!(i.status, Status::Warn);
-    assert!(i.detail.contains("if it is an X server"), "{:?}", i);
+    assert!(i.detail.contains("If it is an X server"), "{:?}", i);
 }
 
 // --- database
@@ -999,7 +999,7 @@ fn failed_starts_are_listed_newest_first_with_their_advice() {
     );
     assert!(
         out.contains(
-            "  org.example.Old, 3 h ago: the app exited with status 127 0.2 s after the start; no likely cause known\n"
+            "  org.example.Old, 3 h ago: the app exited with status 127 0.2 s after the start. No likely cause known\n"
         ),
         "{}",
         out

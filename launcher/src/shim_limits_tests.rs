@@ -112,7 +112,7 @@ fn index_refusals() {
     std::fs::create_dir_all(&dir).unwrap();
     let not_file = |p: &std::path::Path| {
         format!(
-            "app index {} is not a regular file of at most 16 MiB; ignored",
+            "app index {} is not a regular file of at most 16 MiB. Ignored",
             p.display()
         )
     };
@@ -153,7 +153,7 @@ fn index_refusals() {
         (
             None,
             vec![format!(
-                "app index {} is not in {} ({}); ignored",
+                "app index {} is not in {} ({}). Ignored",
                 out.display(),
                 c.store_dir,
                 out.display()
@@ -167,7 +167,7 @@ fn index_refusals() {
         load(&dangling),
         (
             None,
-            vec![format!("app index {} does not resolve; ignored", dangling.display())]
+            vec![format!("app index {} does not resolve. Ignored", dangling.display())]
         )
     );
 }
@@ -230,7 +230,7 @@ fn kill_spares_unverified_processes() {
     assert_eq!(
         warns,
         [format!(
-            "instance 123: pid {} is not that instance's sandbox; not killed",
+            "instance 123: pid {} is not that instance's sandbox. Not killed",
             pid
         )]
     );

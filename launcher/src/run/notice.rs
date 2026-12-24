@@ -54,7 +54,7 @@ impl Kind {
 pub fn first_start_line(app_id: &str) -> String {
     format!(
         "first start of {} in the sandbox: its settings and data live in ~/.var/app/{} and start \
-         empty; `flatnix-migrate {}` copies your existing settings there (docs/migrating.md)",
+         empty. `flatnix-migrate {}` copies your existing settings there (docs/migrating.md)",
         app_id, app_id, app_id
     )
 }
@@ -75,7 +75,7 @@ pub fn first_start_text(app_id: &str) -> (String, String) {
 pub fn failed_start_text(app_id: &str, log: Option<&str>) -> (String, String) {
     let mut body = "Run flatnix doctor in a terminal for the likely cause and the fix".to_string();
     match log {
-        Some(l) => body.push_str(&format!("; the launcher's log is {}.", l)),
+        Some(l) => body.push_str(&format!(". The launcher's log is {}.", l)),
         None => body.push('.'),
     }
     (format!("{} did not start in the sandbox", app_id), body)

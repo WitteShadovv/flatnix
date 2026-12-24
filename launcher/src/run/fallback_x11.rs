@@ -93,7 +93,7 @@ pub fn assess(f: &Facts, live: &[String]) -> Hint {
     }
     let list = live.join(", ");
     let advice = "start it from the session environment or import WAYLAND_DISPLAY into the systemd/D-Bus \
-                  activation environment (systemctl --user import-environment WAYLAND_DISPLAY; \
+                  activation environment (systemctl --user import-environment WAYLAND_DISPLAY, \
                   dbus-update-activation-environment --systemd WAYLAND_DISPLAY)";
     let what = match f.wayland_display.filter(|d| !d.is_empty()) {
         None => format!(
@@ -108,7 +108,7 @@ pub fn assess(f: &Facts, live: &[String]) -> Hint {
         ),
     };
     let msg = format!(
-        "{}, so the app gets X11 instead of Wayland (x11 = {}); {}",
+        "{}, so the app gets X11 instead of Wayland (x11 = {}), {}",
         what, f.policy, advice
     );
     if f.policy == "wayland-preferred" && f.session_type != Some("x11") {

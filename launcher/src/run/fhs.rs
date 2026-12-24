@@ -107,7 +107,7 @@ pub fn add_root_args(bw: &mut Bwrap, fhs: &Fhs, closure: &BTreeSet<String>) -> R
         } else if util::is_type(&st, libc::S_IFDIR) {
             bw.add(&["--ro-bind", &src, &dest]);
         } else {
-            crate::debug(&format!("FHS root: /{} is not a directory or link; skipped", name));
+            crate::debug(&format!("FHS root: /{} is not a directory or link. Skipped", name));
         }
     }
     let etc = format!("{}/etc", rootfs);
@@ -194,7 +194,7 @@ pub fn add_glibc_etc_args(bw: &mut Bwrap, fhs: &Fhs, closure: &BTreeSet<String>)
             .map(|st| util::is_type(&st, libc::S_IFDIR))
             .unwrap_or(false)
         {
-            crate::debug(&format!("FHS: {} is not a directory; skipped", g));
+            crate::debug(&format!("FHS: {} is not a directory. Skipped", g));
             continue;
         }
         bw.add(&["--tmpfs", g]);

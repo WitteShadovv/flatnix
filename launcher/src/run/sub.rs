@@ -140,7 +140,7 @@ pub fn check_pid_mode(profile: &Profile, mode: PidMode) -> Result<()> {
     if mode != PidMode::New && profile.user_namespaces() {
         return Err(Error::usage(format!(
             "{}: the app allows user namespaces (allowUserNamespaces), so a sub-instance cannot join \
-             its pid namespace (EXPOSE_PIDS/SHARE_PIDS) with user namespaces disabled; refused",
+             its pid namespace (EXPOSE_PIDS/SHARE_PIDS) with user namespaces disabled. Refused",
             profile.app_id
         )));
     }

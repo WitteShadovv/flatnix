@@ -187,7 +187,7 @@ pub fn refusal(name: &str, why: &str) -> String {
 /// The message printed at each launch when the sandbox reaches the daemon
 /// as a trusted client.
 pub const TRUSTED_WARNING: &str =
-    "allowNixDaemon: you are a trusted Nix user; this tool has root-equivalent access through the daemon";
+    "allowNixDaemon: you are a trusted Nix user. This tool has root-equivalent access through the daemon";
 
 /// What the sandbox gets at /nix/var/nix/daemon-socket.
 #[derive(Debug, PartialEq, Eq)]

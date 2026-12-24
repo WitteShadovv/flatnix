@@ -28,7 +28,7 @@ real GPUs are not part of this test
 **What it does not tell you.** "Starts" is not "well confined". An
 app with [`broad-grant`](#broad-grant) could read files such as
 `~/.ssh` during the test, because its Flathub permissions grant the
-home folder; the checks only make sure that an app sees nothing beyond
+home folder. The checks only make sure that an app sees nothing beyond
 its permissions. Per-app notes, such as Firefox's content sandbox,
 are in [`apps.md`](apps.md) and [`compatibility.md`](compatibility.md).
 
@@ -45,11 +45,11 @@ which later runs changed what.
 | verdict | apps | meaning |
 |---|---|---|
 | starts | 19 | window shown, stayed up, sandbox checks held, nothing to report |
-| starts, with warnings | 56 | the same, with something worth knowing; [What the warnings mean](#what-the-warnings-mean) |
-| known issue | 1 | does not start with the defaults because of flatnix; the row says what to do |
-| not sandboxed by default | 7 | flatnix leaves it unsandboxed on purpose; it runs as without flatnix |
+| starts, with warnings | 56 | the same, with something worth knowing. [What the warnings mean](#what-the-warnings-mean) |
+| known issue | 1 | does not start with the defaults because of flatnix. The row says what to do |
+| not sandboxed by default | 7 | flatnix leaves it unsandboxed on purpose. It runs as without flatnix |
 | fails without flatnix too | 2 | the nixpkgs package fails without flatnix too |
-| not tested | 15 | not tested, or it fails in the test VM for a reason that is not flatnix (no Steam install, for one); says nothing either way |
+| not tested | 15 | not tested, or it fails in the test VM for a reason that is not flatnix (no Steam install, for one). Says nothing either way |
 
 79 of the 100 apps were launched under flatnix in the
 test VM. That includes the known issue, and the apps under
@@ -173,11 +173,11 @@ A warning never stands for a failed sandbox check: a failed check is a failure
 
 ### `broad-grant`
 
-31 apps. The app's Flathub permissions grant `home` or `host` (or a folder that holds the test's files), so the test files planted in the home folder, such as `~/.ssh/id_canary`, were visible to it. flatnix applies the grant as Flatpak does; it is not a sandbox failure. `security.flatnix.strictness = "narrowed"` replaces such grants with narrower ones ([trade-off 4.14](security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed)).
+31 apps. The app's Flathub permissions grant `home` or `host` (or a folder that holds the test's files), so the test files planted in the home folder, such as `~/.ssh/id_canary`, were visible to it. flatnix applies the grant as Flatpak does. It is not a sandbox failure. `security.flatnix.strictness = "narrowed"` replaces such grants with narrower ones ([trade-off 4.14](security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed)).
 
 ### `dbus-denials`
 
-30 apps. flatnix's D-Bus filter refused calls that Flatpak's filter would let through, or that the log cannot judge. Some are refused on purpose (the DynamicLauncher portal, Spawn, names that run code on the host); others may be flatnix being stricter than it needs to be. The app still ran; a feature behind such a call may not work ([app-matrix.md 6](app-matrix.md#6-per-app-checks), D3). In the [weekly run of 2026-12-20](https://github.com/WitteShadovv/flatnix/actions/runs/50600799874) the refused calls included RealtimeKit (a thread's scheduling priority for audio and video), GNOME's idle monitor, the accessibility bus and the portal's app registry; that run's `app-matrix-results` artifact lists them per app.
+30 apps. flatnix's D-Bus filter refused calls that Flatpak's filter would let through, or that the log cannot judge. Some are refused on purpose (the DynamicLauncher portal, Spawn, names that run code on the host). Others may be flatnix being stricter than it needs to be. The app still ran. A feature behind such a call may not work ([app-matrix.md 6](app-matrix.md#6-per-app-checks), D3). In the [weekly run of 2026-12-20](https://github.com/WitteShadovv/flatnix/actions/runs/50600799874) the refused calls included RealtimeKit (a thread's scheduling priority for audio and video), GNOME's idle monitor, the accessibility bus and the portal's app registry. That run's `app-matrix-results` artifact lists them per app.
 
 ### `wider-than-flathub`
 
@@ -197,7 +197,7 @@ A warning never stands for a failed sandbox check: a failed check is a failure
 
 ### `chromium-gpu-unusable`
 
-2 apps. The app printed `GPU process isn't usable`. The test VM has no GPU, only software rendering; on real hardware this may not happen.
+2 apps. The app printed `GPU process isn't usable`. The test VM has no GPU, only software rendering. On real hardware this may not happen.
 
 ### `gtk-critical`
 
@@ -220,7 +220,7 @@ A warning never stands for a failed sandbox check: a failed check is a failure
   uses, such as polkit actions, which flatnix leaves unsandboxed
   ([trade-off 5.2](security-tradeoffs/05-what-stays-unsandboxed.md#52-system-components)).
 - **build gate**: the matrix tests only apps it can fetch from the
-  binary cache or build cheaply; an app that would need a large build
+  binary cache or build cheaply. An app that would need a large build
   is skipped ([app-matrix.md 7.3](app-matrix.md#73-build-gate)).
 - **Spawn**: the portal through which a sandboxed app starts new
   processes. `spawn = "all"` lets an app start a copy of itself with

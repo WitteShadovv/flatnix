@@ -29,13 +29,13 @@ NOT_TESTED = "not tested"
 LABELS = (STARTS, STARTS_WARN, KNOWN, NOT_SANDBOXED, BROKEN, NOT_TESTED)
 MEANING = {
     STARTS: "window shown, stayed up, sandbox checks held, nothing to report",
-    STARTS_WARN: "the same, with something worth knowing;"
+    STARTS_WARN: "the same, with something worth knowing."
     " [What the warnings mean](#what-the-warnings-mean)",
-    KNOWN: "does not start with the defaults because of flatnix; the row says what to do",
-    NOT_SANDBOXED: "flatnix leaves it unsandboxed on purpose; it runs as without flatnix",
+    KNOWN: "does not start with the defaults because of flatnix. The row says what to do",
+    NOT_SANDBOXED: "flatnix leaves it unsandboxed on purpose. It runs as without flatnix",
     BROKEN: "the nixpkgs package fails without flatnix too",
     NOT_TESTED: "not tested, or it fails in the test VM for a reason that is not"
-    " flatnix (no Steam install, for one); says nothing either way",
+    " flatnix (no Steam install, for one). Says nothing either way",
 }
 
 # warning kind or stderr signature -> (short words for the table, the
@@ -47,7 +47,7 @@ WARNINGS: dict[str, tuple[str, str]] = {
         "The app's Flathub permissions grant `home` or `host` (or a folder "
         "that holds the test's files), so the test files planted in the home "
         "folder, such as `~/.ssh/id_canary`, were visible to it. flatnix "
-        "applies the grant as Flatpak does; it is not a sandbox failure. "
+        "applies the grant as Flatpak does. It is not a sandbox failure. "
         '`security.flatnix.strictness = "narrowed"` replaces such grants '
         "with narrower ones "
         "([trade-off 4.14](docs/security-tradeoffs/04-identity-permissions-and-data.md"
@@ -58,14 +58,14 @@ WARNINGS: dict[str, tuple[str, str]] = {
         "flatnix's D-Bus filter refused calls that Flatpak's filter would "
         "let through, or that the log cannot judge. Some are refused on "
         "purpose (the DynamicLauncher portal, Spawn, names that run code on "
-        "the host); others may be flatnix being stricter than it needs to "
-        "be. The app still ran; a feature behind such a call may not work "
+        "the host). Others may be flatnix being stricter than it needs to "
+        "be. The app still ran. A feature behind such a call may not work "
         "([app-matrix.md 6](docs/app-matrix.md#6-per-app-checks), D3). In the "
         "[weekly run of 2026-12-20](https://github.com/WitteShadovv/flatnix/"
         "actions/runs/50600799874) "
         "the refused calls included RealtimeKit (a thread's scheduling "
         "priority for audio and video), GNOME's idle monitor, the "
-        "accessibility bus and the portal's app registry; that run's "
+        "accessibility bus and the portal's app registry. That run's "
         "`app-matrix-results` artifact lists them per app.",
     ),
     "wider-than-flathub": (
@@ -127,7 +127,7 @@ WARNINGS: dict[str, tuple[str, str]] = {
     "chromium-gpu-unusable": (
         "Chromium's GPU process did not start",
         "The app printed `GPU process isn't usable`. The test VM has no GPU, "
-        "only software rendering; on real hardware this may not happen.",
+        "only software rendering. On real hardware this may not happen.",
     ),
     "gtk-critical": (
         "a GTK error message",
@@ -287,7 +287,7 @@ def render(expected: dict[str, Any], popular: dict[str, Any], apps: dict[str, An
         '**What it does not tell you.** "Starts" is not "well confined". An',
         "app with [`broad-grant`](#broad-grant) could read files such as",
         "`~/.ssh` during the test, because its Flathub permissions grant the",
-        "home folder; the checks only make sure that an app sees nothing beyond",
+        "home folder. The checks only make sure that an app sees nothing beyond",
         "its permissions. Per-app notes, such as Firefox's content sandbox,",
         "are in [`apps.md`](apps.md) and [`compatibility.md`](compatibility.md).",
         "",
@@ -351,7 +351,7 @@ def render(expected: dict[str, Any], popular: dict[str, Any], apps: dict[str, An
         "  ([trade-off 5.2](docs/security-tradeoffs/05-what-stays-unsandboxed.md"
         "#52-system-components)).",
         "- **build gate**: the matrix tests only apps it can fetch from the",
-        "  binary cache or build cheaply; an app that would need a large build",
+        "  binary cache or build cheaply. An app that would need a large build",
         "  is skipped ([app-matrix.md 7.3](app-matrix.md#73-build-gate)).",
         "- **Spawn**: the portal through which a sandboxed app starts new",
         '  processes. `spawn = "all"` lets an app start a copy of itself with',

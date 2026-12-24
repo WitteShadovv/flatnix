@@ -708,7 +708,7 @@ in
           `apps.<name>.audio = "playback-only"` get its socket in place of
           the session's PulseAudio socket. Needs `services.pipewire` with
           WirePlumber. On by default when an app of this configuration is
-          set to `"playback-only"`; set it for Home Manager users whose apps
+          set to `"playback-only"`. Set it for Home Manager users whose apps
           are. See docs/configuration.md, "Audio: playback only".
         '';
       };
@@ -918,7 +918,7 @@ in
           assertion = !(sysctlIsZero "kernel.unprivileged_userns_clone");
           message = ''
             security.flatnix: `boot.kernel.sysctl."kernel.unprivileged_userns_clone"`
-            is 0 (hardened kernel); unprivileged bubblewrap cannot work.
+            is 0 (hardened kernel). Unprivileged bubblewrap cannot work.
             Set it to 1.
           '';
         }
@@ -952,7 +952,7 @@ in
         glue.updateWarnings "/etc/flatnix/permissions.json"
         ++ lib.optional (!(config.xdg.portal.enable or false)) ''
           security.flatnix: `xdg.portal.enable` is false. Sandboxed apps reach
-          files, URIs, screenshots, etc. only through xdg-desktop-portal; under
+          files, URIs, screenshots, etc. only through xdg-desktop-portal. Under
           the strict default profile they cannot open or save any file outside
           ~/.var/app/<appId>. Enable `xdg.portal` with a backend (e.g.
           `xdg.portal.extraPortals = [ pkgs.xdg-desktop-portal-gtk ];`).
@@ -1021,7 +1021,7 @@ in
             ${lib.concatStringsSep ", " excludedApps}
           Editors and launchers can be sandboxed by adding them to
           `security.flatnix.extraPackagesToWrap` (administration tools usually
-          need the system bus or devices and do not work sandboxed); add them to
+          need the system bus or devices and do not work sandboxed). Add them to
           `security.flatnix.exclude` to acknowledge and silence this warning.
         ''
         ++ lib.optional (selfOptOuts != [ ]) ''
@@ -1039,7 +1039,7 @@ in
           this configuration did not make:
             ${lib.concatStringsSep ", " claimedWrappers}
           The build passes such a package through unchanged when its files have the
-          shape of a wrapper; its own files, not your configuration, then decide its
+          shape of a wrapper. Its own files, not your configuration, then decide its
           sandbox, and the report marks it CHECK. Add them to
           `security.flatnix.exclude` to acknowledge and silence this warning, or to
           `security.flatnix.extraPackagesToWrap` to wrap them with your settings.
@@ -1056,7 +1056,7 @@ in
           `apps.<name>.permissions = [ "--nofilesystem=home" "--filesystem=xdg-documents" ];`
           (revoking `host` leaves a `home` grant in place), or accept it with
           `apps.<name>.acknowledgedBroadGrants = [ "home" ];`.
-          Only app IDs known at evaluation time are listed; the `broadGrants`
+          Only app IDs known at evaluation time are listed. The `broadGrants`
           section of `system.build.flatnixReport` lists every app, and
           `security.flatnix.broadGrantsCheck = "error"` checks every app at
           build time. Set `security.flatnix.warnBroadGrants = false` to silence
@@ -1077,14 +1077,14 @@ in
         ++ lib.optional (cfg.desktopComponents == "report-only") ''
           security.flatnix: `desktopComponents = "report-only"` is deprecated: it is
           now called "sandboxed", the default. Remove the setting or write
-          `desktopComponents = "sandboxed"`; the old name works until a later
+          `desktopComponents = "sandboxed"`. The old name works until a later
           release.
         ''
         ++ lib.optional (cfg.desktopComponents == "unsandboxed") ''
           security.flatnix: `desktopComponents = "unsandboxed"`: every package
           that carries desktop-component signals (which it declares itself)
           runs without any sandbox. To exempt only the components you trust,
-          remove the setting and list them in `security.flatnix.exclude`; see
+          remove the setting and list them in `security.flatnix.exclude`. See
           `system.build.flatnixReport` for which ones.
         ''
         ++ spawnWiring.defaultAccessWarnings "system.build.flatnixReport";
@@ -1111,7 +1111,7 @@ in
           else if intercept then
             "on (the system Flatpak's flatpak-portal.service runs flatnix-spawn: interceptFlatpakPortal)"
           else if interceptAsked then
-            "on (${spawnWiring.unitName}.service; interceptFlatpakPortal ignored: no services.flatpak.enable)"
+            "on (${spawnWiring.unitName}.service, interceptFlatpakPortal ignored: no services.flatpak.enable)"
           else
             "on (${spawnWiring.unitName}.service)";
       };

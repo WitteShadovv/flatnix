@@ -159,7 +159,7 @@ fn main() {
         }
         Some(cmd) => {
             flatnix::error(&format!(
-                "unknown subcommand {:?}; wrappers and profiles are built by flatnix-mkprofile (lib/mkprofile)\n{}",
+                "unknown subcommand {:?}. Wrappers and profiles are built by flatnix-mkprofile (lib/mkprofile)\n{}",
                 cmd, USAGE
             ));
             2

@@ -294,7 +294,7 @@ class Copy(Env):
         rc, out, err = self.run_main("-y", "editor", self.h(".config/editor"))
         self.assertEqual(rc, 1)
         self.assertIn("EXISTS: ~/.var/app/org.example.Editor/config/editor/settings.ini", out)
-        self.assertIn("nothing copied", err)
+        self.assertIn("Nothing copied", err)
         d = self.app_dir() + "/config/editor"
         self.assertEqual(self.read(d + "/settings.ini"), "app's own")
         self.assertFalse(os.path.exists(d + "/run.sh"), "copied in part")
