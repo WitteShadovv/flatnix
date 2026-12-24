@@ -550,8 +550,8 @@ their profile.
 A call is passed through if `FLATNIX_INSTANCE_ID` is not in the environment
 and `--runtime=org.flatnix.Platform` is not in argv. `flatnix-spawn` then
 strips its own `--flatnix-config=... --` prefix and `execv`s the configured
-real `flatpak` with the remaining argv (argv[0] set to that path), the
-unchanged environ and all inherited fds. It does not parse, log or open
+real `flatpak`. It passes the remaining argv (argv[0] set to that path),
+the unchanged environ and all inherited fds. It does not parse, log or open
 anything else first. Without a configured real flatpak it exits 125. This
 is the only code path real Flatpak apps go through.
 
@@ -584,10 +584,10 @@ ref. Everything after it is argv[1..] verbatim.
 | `--cwd=PATH` | §5.5 |
 | `--command=ARGV0` | §5.5 |
 
-flatnix-spawn exits 125 on any other token, a repeated singleton, a
-malformed fd number, an fd that is not open, or a ref that does not match
-the info file. argv has at most 4096 entries and 1 MiB in total. One token
-is at most 128 KiB.
+flatnix-spawn exits 125 on any other token or a repeated singleton. The
+same goes for a malformed fd number, an fd that is not open, or a ref that
+does not match the info file. argv has at most 4096 entries and 1 MiB in
+total. One token is at most 128 KiB.
 
 New flatpak-portal versions that add options therefore fail closed for
 flatnix callers. Spawn returns a pid, the child exits 125 and
@@ -842,7 +842,7 @@ so the property is transitive. §10 lists the tests.
   `command.default` is used. argv[0] must be non-empty and must not start
   with `-` (defence in depth for CVE-2024-32462). It may be any path.
   `execvp` resolves it inside the sub-instance, whose filesystem is a
-  subset of the caller's, so running "foreign" code there gives nothing the
+  subset of the caller's. Running "foreign" code there gives nothing the
   caller does not have. The store-closure command rule of a normal launch
   (profile-schema.md §2) does not apply to sub-instances.
 * argv goes after `--` into the sealed `--args` memfd of bwrap, never onto
@@ -965,7 +965,7 @@ below a grant would be readable (`vm-spawn`, "exposes show the caller's
 view").
 
 Accepted exposes are mounted by object (`--ro-bind-fd`/`--bind-fd` of the
-verified fd) at `D`, after the tmpfs `$HOME`, so the sub-instance sees them
+verified fd) at `D`, after the tmpfs `$HOME`. The sub-instance sees them
 where the caller does. flatpak-portal's own check (same inode at the
 readlink path from the host) only ignores failures. flatnix's checks fail
 the request.
@@ -1084,11 +1084,11 @@ The relaunch sees what the caller prepared for it, and its pv-adverb writes
 its own cache there. Later containers, the caller or other instances cannot
 replace it.
 
-The bind is used only when bwrap is bubblewrap 0.12 or later and not
-setuid (`bwrap --version`, run once per such relaunch). Otherwise
-flatnix-run warns ("bubblewrap 0.12 or later is needed to make it
-private"), the relaunch shares `D` with its caller, and only the first game
-of a Steam session starts.
+The bind is used only when bwrap is bubblewrap 0.12 or later and not setuid
+(`bwrap --version`, run once per such relaunch). Otherwise flatnix-run
+warns ("bubblewrap 0.12 or later is needed to make it private") and the
+relaunch shares `D` with its caller. Then only the first game of a Steam
+session starts.
 
 **Why.** Since the steamrt3c client container (srt
 `bin/client-container.md`), Steam runs its client in a pressure-vessel
@@ -1202,8 +1202,8 @@ supported nixpkgs.
 * Game 1 (runtime b) does the same and keeps running while game 2
   (runtime a) starts and regenerates.
 * Later programs in the client and in game 1 must still `dlopen` and
-  `dlmopen` their runtime's library through their own cache with the FHS
-  root's Nix glibc loader (as pressure-vessel runs it).
+  `dlmopen` their runtime's library through their own cache. They use the
+  FHS root's Nix glibc loader, as pressure-vessel does.
 * The caller's shared directory must still hold only the links.
 
 The test fails without the private copy. The unit tests are
@@ -1286,10 +1286,10 @@ it can reach is unchanged and equals the caller's:
   with `shared=network` (the host's network namespace, as for the caller).
   Landlock's abstract-socket scope must also not apply. The scope is
   decided as for a fresh launch from the session's `DISPLAY`
-  (wayland-only.md §3.3) and never from the caller's, so a caller cannot
-  lift it. When it applies, the caller's nested X server (created in the
-  caller's Landlock domain) is refused (`EPERM`). So is any other host X
-  server.
+  (wayland-only.md §3.3). The caller's value is never used, so a caller
+  cannot lift it. When it applies, the caller's nested X server (created in
+  the caller's Landlock domain) is refused (`EPERM`). So is any other host
+  X server.
 * A caller-supplied `WAYLAND_DISPLAY` names a socket in the per-app runtime
   directory that the caller and any instance of the app already share.
   Hidden names (`.flatpak`, `.flatnix` and others) and paths are refused,
@@ -1492,11 +1492,12 @@ run in the sandbox. The scanner reads the programs that each launcher's
 runScript runs inside the FHS root instead. They are found as for the X11
 detection ([wayland-only.md](wayland-only.md) §2.6). The packages those
 programs are in count as the group's own outputs for the large-program
-fallback, because `runScript = "/bin/<name>"` of a vendor build is often a
-script of the vendor package that starts its binary by a relative path. A
-launcher whose runScript cannot be followed stays as it is and gives no
-evidence. The bubblewrap script itself carries no signal
-([security-tradeoffs.md 7.4](security-tradeoffs/07-fhs-mode-and-steam.md#74-fhs-packages-engine-and-desktop-component-detection-read-the-program-the-runscript-runs)).
+fallback. The reason is that `runScript = "/bin/<name>"` of a vendor build
+is often a script of the vendor package. It starts its binary by a relative
+path. A launcher whose runScript cannot be followed stays as it is and
+gives no evidence. The bubblewrap script itself carries no signal
+([security-tradeoffs.md
+7.4](security-tradeoffs/07-fhs-mode-and-steam.md#74-fhs-packages-engine-and-desktop-component-detection-read-the-program-the-runscript-runs)).
 
 These rules decide what counts:
 
@@ -1623,8 +1624,8 @@ instance, the proxy, Wayland and seccomp are unchanged.
 ### 7.4 `extraBwrapArgs`, `extraPreBwrapCmds`
 
 flatnix never applies these. They are Nix-configuration strings, but they
-were written for a sandbox that binds the whole host, and a package does
-not pick its own sandbox grants.
+were written for a sandbox that binds the whole host. A package does not
+pick its own sandbox grants.
 
 * Every `extraBwrapArgs` entry is dropped, whatever it is. Which options a
   package sets is package knowledge, so flatnix keeps no list of known or
@@ -1674,23 +1675,21 @@ would also hand the sandbox the host's Steam client (security-tradeoffs.md
 
 ### 7.6 Steam's helpers
 
-* **pressure-vessel** (Steam Linux Runtime, needed by Proton ≥ 5.13 and
-  native games that ask for it) uses Flatpak mode (§1.3). There is one
-  relaunch Spawn per game with `usr-fd`, `EMPTY_APP` and `SHARE_PIDS`
-  (§5.3). It cannot be tested offline, because Steam downloads the runtime
-  (§10.4).
-* **Legacy scout runtime** (`LD_LIBRARY_PATH` runtime, native games, older
+* pressure-vessel (Steam Linux Runtime, needed by Proton ≥ 5.13 and native
+  games that ask for it) uses Flatpak mode (§1.3). There is one relaunch
+  Spawn per game with `usr-fd`, `EMPTY_APP` and `SHARE_PIDS` (§5.3). It
+  cannot be tested offline, because Steam downloads the runtime (§10.4).
+* The legacy scout runtime (`LD_LIBRARY_PATH` runtime, native games, older
   Proton) runs inside the Steam sandbox, without Spawn.
-* **steamwebhelper** (Steam's CEF UI) is Chromium-based and downloaded by
-  Steam. Its own sandbox cannot use user namespaces inside flatnix.
-  flatnix adds no argument for it, such as `-no-cef-sandbox`. Flathub's
-  Steam runs under the same constraints (no user namespaces, Flatpak's
-  seccomp filter, `/.flatpak-info` present), so Valve's Flatpak code path
-  is the one taken. No test covers it, because offline the client never
-  gets that far (§13.2). zypak cannot be applied to a binary that Steam
-  launches itself.
-* **Games and Proton** run in the Steam sandbox (or a relaunch instance)
-  with Steam's permissions, as on Flathub.
+* steamwebhelper (Steam's CEF UI) is Chromium-based and downloaded by
+  Steam. Its own sandbox cannot use user namespaces inside flatnix. flatnix
+  adds no argument for it, such as `-no-cef-sandbox`. Flathub's Steam runs
+  under the same constraints (no user namespaces, Flatpak's seccomp filter,
+  `/.flatpak-info` present), so Valve's Flatpak code path is the one taken.
+  No test covers it, because offline the client never gets that far
+  (§13.2). zypak cannot be applied to a binary that Steam launches itself.
+* Games and Proton run in the Steam sandbox (or a relaunch instance) with
+  Steam's permissions, as on Flathub.
 
 ### 7.7 `steam-run` and other FHS launchers
 
@@ -1758,16 +1757,18 @@ then. With `apps.steam.spawn = "all"` and Spawn on, the report shows the
 
 ### 9.1 Actors and boundaries
 
-* **Caller**: a flatnix sandbox calling Spawn. It is untrusted. So is every
-  byte of the D-Bus call (cwd, argv, fds, envs, flags, options, fd contents
-  and the objects they reference), and any file it can write.
-* **Sub-instance payload**: untrusted (a compromised renderer, a game).
-* **Trusted computing base** (host): flatpak-portal, `flatnix-spawn`, the
-  launcher, bwrap, xdg-dbus-proxy, the Nix configuration, `run-environ`,
-  instance directories and records. The launcher writes the records, and no
-  sandbox can reach them.
-* **Out of scope** (as in architecture.md §1): other host processes of the
-  same user, and what a caller could already do with its own permissions.
+* The caller is a flatnix sandbox calling Spawn. It is untrusted, and so is
+  any file it can write. Every byte of the D-Bus call is untrusted too:
+  cwd, argv, fds, envs, flags, options, fd contents and the objects they
+  reference.
+* The sub-instance payload is untrusted. It may be a compromised renderer
+  or a game.
+* The trusted computing base on the host: flatpak-portal, `flatnix-spawn`,
+  the launcher, bwrap, xdg-dbus-proxy, the Nix configuration,
+  `run-environ`, instance directories and records. The launcher writes the
+  records, and no sandbox can reach them.
+* Out of scope (as in architecture.md §1): other host processes of the same
+  user, and what a caller could already do with its own permissions.
 
 ### 9.2 Goals and invariants
 
@@ -1806,7 +1807,7 @@ then. With `apps.steam.spawn = "all"` and Spawn on, the report shows the
 | CVE | upstream bug | flatnix |
 |---|---|---|
 | CVE-2021-21261 | flatpak-portal passed caller-chosen environment variables to the host-side `flatpak run`, for example `LD_PRELOAD`, leading to host code execution | Upstream portal ≥ 1.8.5/1.10.0 uses `--env-fd`. `flatnix-spawn` never puts caller data into any process environment. bwrap gets an empty envp. The modules assert a portal version with the fix. |
-| CVE-2021-41133 | the seccomp filter allowed the new mount API (`fsopen`, `fsmount`, `move_mount`, `open_tree` and others) and `clone3`, so a sandbox could replace or hide `/.flatpak-info` and be treated as a host process by portals | Sub-instances use the same filters as the app, Flatpak's (byte-identical, checked in CI, narrowed variant only). They get `--disable-userns`/`--assert-userns-disabled`, and `/.flatpak-info` by `--ro-bind-data`. flatnix also checks the instance's `/.flatpak-info` through a pidfd. |
+| CVE-2021-41133 | The seccomp filter allowed the new mount API (`fsopen`, `fsmount`, `move_mount`, `open_tree` and others) and `clone3`. A sandbox could replace or hide `/.flatpak-info` and be treated as a host process by portals. | Sub-instances use the same filters as the app, Flatpak's (byte-identical, checked in CI, narrowed variant only). They get `--disable-userns`/`--assert-userns-disabled`, and `/.flatpak-info` by `--ro-bind-data`. flatnix also checks the instance's `/.flatpak-info` through a pidfd. |
 | CVE-2024-32462 | `flatpak run --command=<x>` with `x` starting with `--` was parsed by bwrap as an option (desktop entries, portals), leading to host code execution | The command and its arguments always follow `--` in the sealed `--args` memfd. Caller strings are never re-serialised into a command line. An argv[0] starting with `-` is refused. |
 | CVE-2021-21381 | file forwarding (`@@`) in `flatpak run` could expose arbitrary files | Sub-instances never use `--file-forwarding`. |
 | CVE-2024-42472 | `--persist` could follow a symlink out of the app directory | Sub-sandboxes have no persist. Relaunches use the existing hardened persist code. |
@@ -1980,29 +1981,28 @@ The configuration has `hardware.graphics.enable32Bit`,
 mode), `apps.steam.spawn = "all"`, `apps.steam.x11 = "flatpak"` and no
 network. The test checks:
 
-* **Profile.** It has app ID `com.valvesoftware.Steam`, an `fhs` section,
+* The profile has app ID `com.valvesoftware.Steam`, an `fhs` section,
   seccomp `devel-multiarch-bluetooth` and `spawn = all` (from
   `apps.steam.spawn`). Steam's two bwrap options are dropped and reported.
   The dry run passes the invariant checker (`check_bwrap_argv`, with the
   FHS exceptions): no host `/etc` beyond the synthesised set, no
   `/.host-etc`, `/dev` bound.
-* **Inside Steam's sandbox.** The app's `/.flatpak-info` is there, the
-  common sandbox checks pass and the `devel-multiarch-bluetooth` filter is
-  in effect. `/dev/input`, `/dev/uinput`, the 32-bit GPU closure and the
+* Inside Steam's sandbox the app's `/.flatpak-info` is there, the common
+  sandbox checks pass and the `devel-multiarch-bluetooth` filter is in
+  effect. `/dev/input`, `/dev/uinput`, the 32-bit GPU closure and the
   root's `ld.so.cache` with 32-bit entries are there. The home directory is
   Steam's data directory and nothing else of the user's.
-* **32-bit.** A 32-bit program whose interpreter is `/lib/ld-linux.so.2`
-  and that has no RPATH runs through the root's `ld.so.cache`.
-* **Steam starts offline.** The bootstrap is unpacked into
+* A 32-bit program whose interpreter is `/lib/ld-linux.so.2` and that has
+  no RPATH runs through the root's `ld.so.cache`.
+* Steam starts offline. The bootstrap is unpacked into
   `~/.var/app/com.valvesoftware.Steam/data/Steam`, and every Steam process
   runs in the sandbox with the app ID, seccomp and NoNewPrivs. Steam's
   `steam-runtime-check-requirements` passes its sub-sandbox check (a
-  relaunch), and the 32-bit client runs and stops at its update without
-  the network. How far the client gets is logged, not asserted.
-* **pressure-vessel-shaped relaunches** through `spawnclient.py` from
-  inside the Steam sandbox. The request is the one pressure-vessel would
-  send: `usr-fd` of a runtime tree in Steam's data, `EMPTY_APP`,
-  `SHARE_PIDS`.
+  relaunch), and the 32-bit client runs and stops at its update without the
+  network. How far the client gets is logged, not asserted.
+* `spawnclient.py` asks for relaunches from inside the Steam sandbox. The
+  request is the one pressure-vessel would send: `usr-fd` of a runtime tree
+  in Steam's data, `EMPTY_APP`, `SHARE_PIDS`.
   * `/usr` is that tree and `/run/parent/usr` is the FHS root's `usr`. The
     tree's `etc` entries are at `/etc`, but never flatnix's own.
   * The relaunch has the same app ID with its own instance and the same pid
@@ -2011,10 +2011,10 @@ network. The test checks:
     network.
   * Bad `usr-fd`s exit 125. So do a `usr-fd` and an `app-fd` of a tree with
     a path below it that Steam's sandbox hides.
-* **A nested display server** in the Steam sandbox (a fake Xwayland on
-  `:43` and a Wayland socket in the runtime directory). A relaunch whose
-  caller passes that `DISPLAY` and `WAYLAND_DISPLAY` reaches it. One
-  without reaches the session's fake `:42` (§5.12 B).
+* The Steam sandbox runs a nested display server (a fake Xwayland on `:43`
+  and a Wayland socket in the runtime directory). A relaunch whose caller
+  passes that `DISPLAY` and `WAYLAND_DISPLAY` reaches it. One without
+  reaches the session's fake `:42` (§5.12 B).
 
 `vm-fhs-env` covers FHS mode without Steam, in a steam-run-style test
 package. A 32-bit program whose interpreter is `/lib/ld-linux.so.2` and
@@ -2077,7 +2077,7 @@ Where the code differs from, or narrows, the design above:
   always emits one.
 * Option fds must be distinct and greater than 2. The env fd, the
   instance-id fd and the expose fds are consumed (closed) before bwrap
-  starts, so the payload inherits only the caller's `fds` map (at most 256
+  starts. So the payload inherits only the caller's `fds` map (at most 256
   fds). With `EXPOSE_PIDS` or `SHARE_PIDS` it also inherits the namespace
   fds bwrap gets for `--userns`, `--userns2` and `--pidns`. bwrap does not
   close them, and upstream Flatpak is the same. The payload cannot use
@@ -2164,7 +2164,7 @@ file and unit (not flatpak's portal), unless the test enables
 | `vm-spawn` | mode A, the default (§10.2) |
 | `vm-spawn-intercept` | mode B (`interceptFlatpakPortal`) |
 | `eval-spawn-modes` | Every row of §2.2's table. The give-way row has no error, nothing wired, `spawn.available = false` and exactly one warning with every part of §2.4's text. The explicit `spawn.enable = true` is an error (`mkDefault true` included). `interceptFlatpakPortal` without `services.flatpak.enable` warns and gives mode A. `realFlatpak` where it is not used warns. The `spawn.defaultAccess` warning comes exactly once for `"all"` and never for `"none"` or `"sandbox"`, and the report gets the level. |
-| `spawn-report` | The report of the give-way row has the Spawn line and one `CHECK` for the app with `apps.<name>.spawn = "sandbox"`. With Spawn on and `spawn.defaultAccess = "sandbox"` it has the default access on the Spawn line, and exactly one `all` `NOTE` and one `allowUserNamespaces` `CHECK`, both on the app that sets them (§5.1). |
+| `spawn-report` | The report of the give-way row has the Spawn line and one `CHECK` for the app with `apps.<name>.spawn = "sandbox"`. With Spawn on and `spawn.defaultAccess = "sandbox"` it has the default access on the Spawn line. It has exactly one `all` `NOTE` and one `allowUserNamespaces` `CHECK`, both on the app that sets them (§5.1). |
 | `eval-home-manager-stub` | the two activation steps (warn, then remove the link, or fail with an explicit `spawn.enable = true`), the ignored settings and the `spawn.defaultAccess = "all"` warning |
 | `lib-tests` (`test_report_spawn_access`, `test_report_spawn_header`) | the report lines of §5.1: the `all` `NOTE` only from `apps.<name>.spawn`, the `allowUserNamespaces` `CHECK`, none for zypak, passthrough groups or Spawn off, and the default access on the Spawn line |
 | `spawn-host-portal-check` | the check step against a foreign service file and flatnix's own (path named verbatim, `&` included) |
@@ -2249,9 +2249,7 @@ paths its wrappers exec, and not the closure. nixpkgs' `chromium` execs
 execs `electron-<ver>/bin/electron`. So `flatnixReport`, which has no
 reference graph, classifies them like the real build. The
 `chromium-own-sandbox` passthrough is decided before the group is wrapped
-(`check_group_policy`). The manifest's group fields are `innerSandbox`
-(`zypak` | `disabled`), `chromiumKind` (`chromium` | `electron`) and
-`gecko`.
+(`check_group_policy`).
 
 **Defaults.** `chromiumSandbox.{browsers,electron}` are `null` (automatic)
 in the modules, and `modules/wrap.nix` resolves them with `zypakByDefault`
@@ -2347,15 +2345,12 @@ How the relaunch is built, and where it differs from §5.3:
   unsets them (`relaunch::apply_caller_display`). `DISPLAY` needs the X11
   grant and a valid display. `WAYLAND_DISPLAY` needs the Wayland grant and
   a plain name in the runtime directory.
-* **`usr-fd`.** See below.
 * **`/run/parent`.** For an FHS caller it has the root's `usr` and `etc`
   (read-only binds of the store paths), and its top-level links rewritten
   as relative `usr/...` links. Any other caller gets an empty
   `/run/parent/usr`. `/run/parent/nix` always links to `/nix`.
   `/run/parent/run/opengl-driver{,-32}` link to the host driver links when
-  the GPU closures are bound. No test checks whether pressure-vessel's
-  graphics-driver capture finds the NixOS drivers this way. That needs a
-  real Steam Linux Runtime and GPU.
+  the GPU closures are bound.
 * **`app-fd` and `EMPTY_APP`.** `app-fd` (checked like `usr-fd`) is
   mounted read-only at `/app`, or `/app` is empty. `/run/parent/app` is an
   empty directory in both cases, because flatnix apps have no `/app`.
@@ -2421,8 +2416,8 @@ works too:
 
 The `ldso` directory is the relaunch's own. It is a private copy of the
 caller's, bound over the shared runtime directory
-(`relaunch::usr_ld_cache_dirs`, `copy_caller_runtime_subdir`, §5.12 A), so
-the next container's cache cannot replace it. This needs bubblewrap 0.12 or
+(`relaunch::usr_ld_cache_dirs`, `copy_caller_runtime_subdir`, §5.12 A). The
+next container's cache cannot replace it. This needs bubblewrap 0.12 or
 later (`relaunch::bwrap_mounts_in_root`). With an older or setuid bwrap,
 flatnix warns and the directory stays shared.
 
@@ -2441,8 +2436,6 @@ Steam (§7.5, §7.8):
   setting Steam gets the default `none` and the D-Bus proxy refuses its
   Spawn requests with `AccessDenied`. Steam needs no `nix-overrides.json`
   entry.
-* Steam's two `extraBwrapArgs` are dropped and reported (`CHECK`). flatnix
-  keeps no list of known options (§7.4).
 * Steam's data follows Flatpak's layout. With `persistent=.` the home
   directory inside is `~/.var/app/com.valvesoftware.Steam`, and
   `XDG_DATA_HOME` is its `data/`. Steam's bootstrap puts the client in
@@ -2467,8 +2460,6 @@ Steam (§7.5, §7.8):
   relaunch takes it from the caller's `run-environ` (Valve's
   steam-for-linux#10554). A session must export `DISPLAY` to the systemd
   and D-Bus activation environment, as for Flathub's Steam.
-* No test covers steamwebhelper, because offline the client never gets
-  that far. flatnix adds no `-no-cef-sandbox` or other argument (§7.6).
 
 Threats specific to relaunches (in addition to §9):
 

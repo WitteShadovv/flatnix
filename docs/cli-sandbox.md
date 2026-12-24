@@ -73,10 +73,10 @@ comes from the options you set.
 > **Warning: the tool can plant code that your host runs by itself.** The
 > project is writable, and some programs on your host run or obey files in
 > it without asking. Examples are a version-control tool's hooks and
-> repository configuration, a `.envrc` that direnv loads on `cd`, and a
-> shell prompt that calls such tools on every `cd`. Whatever the tool
-> writes there runs outside the sandbox. By default flatnix makes the
-> well-known files read-only at the project root
+> repository configuration, or a `.envrc` that direnv loads on `cd`. A
+> shell prompt may call such tools on every `cd`. Whatever the tool writes
+> there runs outside the sandbox. By default flatnix makes the well-known
+> files read-only at the project root
 > ([`protectHostExecuted`](#files-your-host-runs-by-itself-protecthostexecuted)).
 > No list covers files the tool adds or repositories below the project
 > root. See [What the tool can still do](#what-the-tool-can-still-do).
@@ -141,8 +141,8 @@ Some widespread host programs run or obey project files by themselves. A
 tool that writes such a file gets code run outside its sandbox the next
 time you `cd` into the project or run git there. flatnix has one built-in
 list of these files. The list is an exception to the rule of no per-tool
-knowledge (§2), because the files belong to security-critical host
-programs and not to the sandboxed tool. The default:
+knowledge (§2). Its files belong to security-critical host programs and not
+to the sandboxed tool. The default:
 
 | Path | Why |
 |---|---|
@@ -181,8 +181,8 @@ directory is in direnv's whitelist (`prefix` or `exact` in `direnv.toml`).
 Then a new `.envrc` runs on the next `cd` without `direnv allow`. Do not
 whitelist directories where sandboxed tools run.
 
-When the sandbox has exited, the launcher looks at the missing paths again
-and prints one line for each one that appeared while the tool ran:
+When the sandbox has exited, the launcher looks at the missing paths again.
+It prints one line for each path that appeared while the tool ran:
 
 ```
 flatnix-run: .git appeared in /home/me/proj while the tool ran: it is a path of protectHostExecuted, ...
@@ -207,10 +207,10 @@ The check has limits:
   cannot be listed. The launcher says so, and the next launch is refused
   until you restore the permissions.
 
-The paths also apply one level down. A directory directly below the
-project root gets the same protection if it has the first component of an
-entry (`.git`, `.envrc` or `.direnv` by default). Again only existing
-paths are covered. If you start the tool in a directory of checkouts (`cd
+The paths also apply one level down. A directory directly below the project
+root gets the same protection if it has the first component of an entry. By
+default that is `.git`, `.envrc` or `.direnv`. Again only existing paths
+are covered. If you start the tool in a directory of checkouts (`cd
 ~/src`), each `repo/.git/config` and `repo/.git/hooks` is read-only. This
 has side effects:
 
@@ -281,9 +281,9 @@ protects its configuration then.
 ### Read-only paths in a writable bind
 
 You can keep some paths inside a writable bind read-only. Use this for a
-tool's own state directory if programs on your host later run or load
-files from it, such as hooks, plugins or a settings file that defines
-commands:
+tool's own state directory if programs on your host later run or load files
+from it. Examples are hooks, plugins or a settings file that defines
+commands.
 
 ```nix
 binds = [ {
@@ -375,7 +375,7 @@ The NixOS module warns when `users.users.<u>.packages` or a Home Manager
 user's `home.packages` holds a copy of a cli entry's package. It compares
 `lib.getName`, `meta.mainProgram` and the entry's `programs`, and names the
 user and the profile. With `useUserPackages` it also warns about a copy in
-`users.users.<u>.packages` of a Home Manager entry's package, because both
+`users.users.<u>.packages` of a Home Manager entry's package. Both would
 end up in one profile at the same priority. A copy in the wrapper's own
 profile does not warn.
 
@@ -429,10 +429,10 @@ filtering by destination (§10), and macOS.
 ## 2. Rule: no per-tool knowledge
 
 flatnix knows nothing about specific apps or tools. Code, data files and
-module defaults contain no program names, no tool-specific paths (such as
-a tool's dot-directory under `~`), no per-tool flags or presets and no name
-lists. Every behaviour comes from a generic signal or an option you set.
-The CLI sandbox meets this rule as follows.
+module defaults contain no program names, name lists, per-tool flags or
+presets. They also contain no tool-specific paths, such as a tool's
+dot-directory under `~`. Every behaviour comes from a generic signal or an
+option you set. The CLI sandbox meets this rule as follows.
 
 * The tool gets a whole private home as `$HOME` and its XDG directories.
   Wherever it keeps its files, they land there. There is nothing to list
@@ -464,10 +464,9 @@ The exception is `protectHostExecuted`. It has a built-in default list
 (`lib/cli-host-executed.nix`) of project-relative paths that widespread
 host programs run or obey without being asked: `.git/config`,
 `.git/config.worktree`, `.git/hooks`, `.git/commondir`, `.envrc`,
-`.direnv`. The list is
-allowed because these files belong to security-critical programs on the
-host, which the sandbox exists to protect. They do not configure the
-sandboxed tool.
+`.direnv`. The list is allowed because these files belong to
+security-critical programs on the host, which the sandbox exists to
+protect. They do not configure the sandboxed tool.
 
 The list is data in one Nix file. The launcher and the builder only see a
 list of paths ("read-only if present", §5.4). They parse no file format
@@ -589,9 +588,9 @@ reach, so exfiltration is possible. The sandbox does not try to prevent
 it. The host network namespace is shared, as with Flatpak's
 `--share=network`. The tool can also reach:
 
-* Services listening on the host's loopback, such as databases, dev
-  servers and local model servers. A separate network mode (§10) would
-  close the loopback.
+* Services listening on the host's loopback, such as databases, dev servers
+  and local model servers. `networkMode = "no-loopback"` closes the
+  loopback (§5.7).
 * Abstract Unix sockets of the host, for example an X11 server's. Landlock
   scoping (§5.12) closes these where the kernel has it.
 * An X server that listens on TCP (`ssh -X` forwarding on
@@ -612,14 +611,14 @@ close it.
 Host programs run some project files implicitly. Git is the common case.
 The repository's `config` (`core.fsmonitor`, `core.pager`,
 `core.sshCommand`, filter and diff drivers, aliases) and `hooks/*` run
-commands, often from a shell prompt that calls git on every `cd`.
-`protectHostExecuted` (by default) and `projectReadOnly` (§5.4) make such
-files read-only, but only the paths they name. Files the tool adds can
+commands. Often a shell prompt triggers them, because it calls git on every
+`cd`. `protectHostExecuted` (by default) and `projectReadOnly` (§5.4) make
+such files read-only, but only the paths they name. Files the tool adds can
 still get code run on the host. A list of paths cannot cover them. For
 example, masking a missing `commondir` breaks git on the host, which then
 fails to read it. The cases are:
 
-* **A `commondir` file.** Git then loads the configuration and hooks of a
+* With a new `commondir` file, git loads the configuration and hooks of a
   directory the tool made. A new `.git/commondir` at the root or in a
   checkout directly below it is reported when the sandbox exits. The
   existing `commondir` of a linked worktree,
@@ -627,30 +626,30 @@ fails to read it. The cases are:
   tool can affect a worktree outside the project that it cannot even see.
   On its next `git status` that worktree runs the configuration of a
   directory the tool made inside the project.
-* **A `config.worktree` file**, with `extensions.worktreeConfig`.
-* **A nested repository recorded as a gitlink in the index.** A plain `git
-  status` in the user's checkout runs `git status` in it, with its
-  configuration.
-* **A repository in a subdirectory.** It runs when a git-aware prompt shows
-  that directory. A new one with a `.git` directly below the root is
-  reported when the sandbox exits. A deeper one is not. Neither is a
-  directory below the root that the tool turned into a bare repository
-  (`HEAD`, `objects`, `refs`, `config`, no `.git`).
-* **A planted `rebase-merge/git-rebase-todo` with `exec` lines.** It runs
-  on `git rebase --continue`.
-* **Submodules.** In a superproject the submodules' git directories
-  (`.git/modules/*`, with their `config` and `hooks`) and the submodules'
-  `.git` files stay writable. `git status` in the superproject runs `git
-  status` in each submodule. The default does not follow them, since a
-  gitlink reaches the same trigger anyway.
-* **Repositories deeper below the project root.** The entries apply at
-  the root and in up to 32 directories directly below it (§5.4). A
-  repository two levels down (`~/src/group/repo`) keeps a writable
-  `.git/config` and `.git/hooks`. So does any of them when more than 32
-  directories below the root have something to protect. The launcher prints
-  a notice in that second case. `projectRootMarkers` does not help when
-  the root has no marker.
-* **A missing default path** (no `.envrc`, no `.git` yet) can be created
+* Git obeys a new `config.worktree` file if `extensions.worktreeConfig` is
+  on.
+* The tool can record a nested repository as a gitlink in the index. A
+  plain `git status` in your checkout then runs `git status` in it, with
+  its configuration.
+* The configuration of a repository in a subdirectory runs when a git-aware
+  prompt shows that directory. A new repository with a `.git` directly
+  below the root is reported when the sandbox exits. A deeper one is not.
+  Neither is a directory below the root that the tool turned into a bare
+  repository (`HEAD`, `objects`, `refs`, `config`, no `.git`).
+* A planted `rebase-merge/git-rebase-todo` with `exec` lines runs on `git
+  rebase --continue`.
+* In a superproject the submodules' git directories (`.git/modules/*`, with
+  their `config` and `hooks`) and the submodules' `.git` files stay
+  writable. `git status` in the superproject runs `git status` in each
+  submodule. The default does not follow them, since a gitlink reaches the
+  same trigger anyway.
+* The entries apply at the root and in up to 32 directories directly below
+  it (§5.4). A repository two levels down (`~/src/group/repo`) keeps a
+  writable `.git/config` and `.git/hooks`. So does any of them when more
+  than 32 directories below the root have something to protect. The
+  launcher prints a notice in that second case. `projectRootMarkers` does
+  not help when the root has no marker.
+* The tool can create a missing default path, such as `.envrc` or `.git`
   (§5.4). The launcher reports it when the sandbox exits, but a host
   program can run it before then.
 
@@ -677,17 +676,17 @@ example through `pre-commit install`, `git config core.hooksPath` or a
 prompt-injected "add this hook". They do not stop a tool that sets out to
 get around them.
 
-The same holds for a directory you bind read-write (`binds`, §5.5), such
-as a tool's state directory in your real home. If a program on the host
-later runs or loads files from it (hooks, plugins, a settings file that
-defines commands), the tool can change them. The bind's `readOnly` keeps
-the paths you name read-only, with the rules and the limits of
-`projectReadOnly`. A file the tool adds elsewhere in the directory is not
-covered. The launch is refused if the sandbox could also write a
-`readOnly` path through the project root or another writable mount (§5.5).
-The report marks every read-write bind into a home directory (`~/`,
-`/home`, `/root`) with a `CHECK`, with or without `readOnly`. It does the
-same for a writable home grant in `permissions` (§6.1).
+The same holds for a directory you bind read-write (`binds`, §5.5), such as
+a tool's state directory in your real home. The tool can change files there
+that a program on the host later runs or loads, such as hooks, plugins or a
+settings file that defines commands. The bind's `readOnly` keeps the paths
+you name read-only, with the rules and the limits of `projectReadOnly`. A
+file the tool adds elsewhere in the directory is not covered. The launch is
+refused if the sandbox could also write a `readOnly` path through the
+project root or another writable mount (§5.5). The report marks every
+read-write bind into a home directory (`~/`, `/home`, `/root`) with a
+`CHECK`, with or without `readOnly`. It does the same for a writable home
+grant in `permissions` (§6.1).
 
 ### 4.4 Grants that change the model
 
@@ -811,10 +810,10 @@ applies.
 
 The tool can create symbolic links in its project. Say it makes `notes` a
 link to `~/.ssh`. If you later work in `notes`, `realpath(cwd)` would make
-`~/.ssh` the next project. So the launcher refuses to start (exit 125)
-when `$PWD` names the working directory (same inode) through a link that
-is not owned by root and leads out of the directory that holds it. The
-message says to `cd` to the real path or to name the project.
+`~/.ssh` the next project. So the launcher checks whether `$PWD` names the
+working directory (same inode) through a link. It refuses to start (exit
+125) if the link is not owned by root and leads out of the directory that
+holds it. The message says to `cd` to the real path or to name the project.
 `--project DIR` gets the same check on `DIR`.
 
 A link that stays inside its directory (`docs -> real-docs`) is accepted.
@@ -832,10 +831,10 @@ you `cd` in a project a tool has written.
 1. The launcher opens the root once (`O_PATH`) and checks that the kernel
    names the opened directory exactly like the chosen root. Without this,
    another running sandbox that can write the root's parent could swap the
-   directory for a link to `$HOME` between the checks and bwrap's mount.
-   An example is a sandbox started in `~/src/mono` while the next one
-   starts in `~/src/mono/pkg`. A swap is exit 125. A swap after the open
-   changes nothing, because the fd is what is bound.
+   directory for a link to `$HOME`. It could do so between the checks and
+   bwrap's mount. An example is a sandbox started in `~/src/mono` while the
+   next one starts in `~/src/mono/pkg`. A swap is exit 125. A swap after
+   the open changes nothing, because the fd is what is bound.
 2. The launcher runs the C1 check on that directory (§4.5). Two common
    refusals:
    * A home directory that itself has a root marker resolves to `$HOME`.
@@ -878,30 +877,29 @@ The builder passes them to the profile as `project.readOnlyIfPresent` and
 `project.readOnly`. The launcher knows no names. For each entry it walks
 the path from the root (C4):
 
-* **The path is there.** It is bound read-only at itself. If a component
-  on the way is a file and not a directory, that file is bound read-only
-  instead. So when `.git` is a file (a linked worktree, a submodule
-  checkout), `.git/config` protects the `.git` file, and the tool cannot
-  point it at a git directory of its own. The git directory it names is
-  outside the project there and not visible at all (§9.2).
-* **A component cannot be checked**, because a directory on the way is not
-  searchable (`EACCES`) or because of any error other than "does not
-  exist". The launch is refused (exit 125) with the path and the
-  directory's mode, for both options. Otherwise a tool could `chmod 000
-  .git` in one session and have the next one start without any `.git`
-  protection.
-* **A component is missing.** For `projectReadOnly` the first missing one
-  gets an empty read-only directory (`--tmpfs` followed by
-  `--remount-ro`). Neither it nor anything below it can be created. For
-  `protectHostExecuted` the entry is skipped, with no mount even for the
-  directories above it. Its first missing component is checked again at
-  exit.
-* **A symbolic link is on the way.** The launch is refused (exit 125), for
+* If the path exists, it is bound read-only at itself. If a component on
+  the way is a file and not a directory, that file is bound read-only
+  instead. In a linked worktree or a submodule checkout, `.git` is a file.
+  There `.git/config` protects the `.git` file, and the tool cannot point
+  it at a git directory of its own. The git directory it names is outside
+  the project there and not visible at all (§9.2).
+* If a component cannot be checked, the launch is refused (exit 125) with
+  the path and the directory's mode, for both options. This is when a
+  directory on the way is not searchable (`EACCES`), or on any error other
+  than "does not exist". Otherwise a tool could `chmod 000 .git` in one
+  session and have the next one start without any `.git` protection.
+* If a component is missing, it depends on the option. For
+  `projectReadOnly` the first missing one gets an empty read-only directory
+  (`--tmpfs` followed by `--remount-ro`). Neither it nor anything below it
+  can be created. For `protectHostExecuted` the entry is skipped, with no
+  mount even for the directories above it. Its first missing component is
+  checked again at exit.
+* If a symbolic link is on the way, the launch is refused (exit 125), for
   both options. The path cannot be protected, and a launch that silently
   left it writable would fail open. For a `protectHostExecuted` entry the
-  message says that a tool (possibly a sandboxed one) may have planted the
-  link and asks to check and remove it. It does not suggest dropping the
-  entry.
+  message says that a tool, maybe a sandboxed one, may have planted the
+  link. It asks you to check and remove it. It does not suggest dropping
+  the entry.
 
 Every directory above a protected path is bound read-write at itself. That
 changes nothing about access but makes it a mount point. The tool cannot
@@ -922,13 +920,11 @@ writable, so commits work. The configuration and hooks are read-only, and
 inside: `git config`, `git remote add`, setting an upstream branch, `git
 submodule init`.
 
-Not covered is a git directory that the `.git` file names inside the
-project. This is the bare-repository layout (`.bare/` plus a `.git` file
-with `gitdir: ./.bare`, worktrees in subdirectories), or a checkout after
-`git init --separate-git-dir=<directory in the project>`. Its `config` and
-`hooks` stay writable. No notice is printed, because the launcher parses
-no file. With such a layout, add the paths to `projectReadOnly`, for
-example `[ ".bare/config" ".bare/hooks" ]`.
+A git directory inside the project that a `.git` file names is not covered.
+Its `config` and `hooks` stay writable, and no notice is printed, because
+the launcher parses no file. [Files your host runs by
+itself](#files-your-host-runs-by-itself-protecthostexecuted) lists the
+layouts and what to add to `projectReadOnly`.
 
 Missing defaults are not masked, because bubblewrap needs a mount point
 and creates it in the project on the host. It stays there, since removing
@@ -965,8 +961,8 @@ paths of the list. They do not count as directories below the root and are
 not looked into.
 
 A root that cannot be listed refuses the launch (exit 125) with the root's
-mode, whoever owns it. This means that `readdir` fails, or that an entry in
-the root cannot be checked with any error but "does not exist". The tool
+mode, whoever owns it. That is the case if `readdir` fails, or if checking
+an entry in the root fails with any error but "does not exist". The tool
 owns the root and can `chmod 0300` it. A root that can be searched but not
 read still lets host git into `repo/.git`. Without the refusal, a later
 session would leave every repository below the root writable and say
@@ -992,9 +988,8 @@ The costs are:
   large flat data directory, pays it twice.
 * Up to eight more binds per covered directory.
 * The covered directories and their `.git` become mount points. The tool
-  cannot rename or delete those checkouts (`EBUSY`), and `git config` in
-  them fails as at the root. A file cannot be renamed from one of them
-  into another or into the rest of the project (`EXDEV`).
+  cannot rename or delete them (`EBUSY`), rename files between them
+  (`EXDEV`) or run `git config` in them.
 
 #### The check at exit
 
@@ -1034,15 +1029,13 @@ formatting characters appear as `\u{1b}` or `\n`, and bytes that are not
 UTF-8 as `\xff`. When stderr is a terminal, the launcher resets its
 attributes before the lines.
 
-This is detection and not a boundary. A host program can run the file
-while the session is still going, for example a git-aware prompt in another
-terminal. A launcher killed with `SIGKILL` checks nothing. The line does
-not say who created the path. It may have been you or another sandbox on
-the same project.
+This is detection and not a boundary. [Files your host runs by
+itself](#files-your-host-runs-by-itself-protecthostexecuted) lists its
+limits.
 
-The check does not cover files the tool adds elsewhere, such as a gitlink
-or a `commondir` in `.git/worktrees`, or repositories deeper below the
-root. §4.3 lists them.
+It does not cover repositories deeper below the root or files the tool adds
+elsewhere, such as a gitlink or a `commondir` in `.git/worktrees`. §4.3
+lists them.
 
 ### 5.5 Base context, sockets and buses
 
@@ -1211,20 +1204,21 @@ login nor the vendor's API works then. It is for offline tools and for
 network namespace, with DNS from the session helper's monitor or the host
 `resolv.conf` (architecture.md §6.3 B). §4.2 lists what that exposes.
 
-`networkMode` needs `network = true`. The default `null` means the host's
-namespace. The other values give the sandbox a private network namespace
-connected through `pasta`, exactly as `apps.<name>.network` does for apps
-([security-tradeoffs 6.5](security-tradeoffs/06-host-exposure.md#65-network-control-a-private-namespace-through-pasta)):
+`networkMode` needs `network = true`. `null` (the default) and `"host"`
+mean the host's namespace. The other two values give the sandbox a private
+network namespace connected through `pasta`, exactly as
+`apps.<name>.network` does for apps ([security-tradeoffs
+6.5](security-tradeoffs/06-host-exposure.md#65-network-control-a-private-namespace-through-pasta)):
 
 * `"no-loopback"` gives the internet and the LAN. The tool cannot reach
   the host's abstract Unix sockets or its loopback (`127.0.0.1`, `::1`),
   where local databases, development servers, admin interfaces and
   debugging ports listen. No port of the tool is reachable from outside.
-* `"no-lan"` also removes private, link-local, shared-address and
-  multicast destinations. It removes any network the host's interfaces are
-  on when the tool starts, such as a public IPv4 subnet or the global IPv6
-  `/64` of the home network. A network the host joins later (a VPN) is not
-  covered until the next launch.
+* `"no-lan"` also removes private, link-local, shared-address and multicast
+  destinations. The networks the host's interfaces are on when the tool
+  starts are removed too. Examples are a public IPv4 subnet and the global
+  IPv6 `/64` of the home network. A network the host joins later (a VPN) is
+  not covered until the next launch.
 
 ```nix
 security.flatnix.cli.agent = { package = pkgs.my-agent; network = true; networkMode = "no-lan"; };
@@ -1236,7 +1230,6 @@ These things break:
   code, or keep the default for the login.
 * Anything the tool should reach on the host or the LAN, such as a local
   model server or registry.
-* Spawn sub-sandboxes of the tool get no network.
 
 `networkMode` without `network = true` is an evaluation error. `"no-lan"`
 is recommended for a coding agent that needs only its vendor's API and
@@ -1244,10 +1237,10 @@ package registries.
 
 ### 5.8 Tools on `PATH`
 
-`PATH` inside has, in order, the package's `bin` directories (the original
-programs, so a program can call its siblings), then each `extraPackages`
-entry's `bin`, the shell, `coreutils`, `bash`. Everything on it is in the
-closure, as for GUI apps.
+`PATH` inside starts with the package's `bin` directories. They hold the
+original programs, so a program can call its siblings. Then come each
+`extraPackages` entry's `bin`, the shell, `coreutils` and `bash`.
+Everything on it is in the closure, as for GUI apps.
 
 * `extraPackages` (build time) is how a tool gets `git`, `rg` or a
   compiler. You choose them.
@@ -1342,9 +1335,9 @@ answer "not trusted". There are three other outcomes:
   or an implementation without the feature. The entry gets the host's
   socket directly, and the build log says so.
 * The check says nothing about the feature, so the build fails. This
-  happens if there is no answer within 120 seconds, if Nix dies of a
-  signal, or if Nix cannot run on the build machine (a cross build). Build
-  again, or build with a Nix that runs on the build machine.
+  happens if there is no answer within 120 seconds or if Nix dies of a
+  signal. It also happens if Nix cannot run on the build machine (a cross
+  build). Build again, or build with a Nix that runs on the build machine.
 * There is no Nix package to check (`lib.wrapCli` without `nixPackage`).
   The sandbox gets the host's socket and the build log says so.
 
@@ -1379,8 +1372,8 @@ allowNixDaemon: you are a trusted Nix user; this tool has root-equivalent access
 ```
 
 A daemon that does not answer only gets a `FLATNIX_DEBUG` line. The
-launcher reads the daemon's answer to the end of the handshake before it
-hangs up, so the check leaves no error in the daemon's log.
+launcher reads the whole handshake before it hangs up, so the check leaves
+no error in the daemon's log.
 
 The proxy does not change two things. With `nix.settings.sandbox =
 "relaxed"` the daemon honours `__noChroot` for untrusted clients too. And
@@ -1613,8 +1606,8 @@ every GUI app and other entry as it is
 ([security-tradeoffs.md](security-tradeoffs.md) §1.2).
 
 Host theming (`security.flatnix.hostTheming`) is off in every cli profile.
-It shows parts of the host's home (GTK and Qt configuration, theme
-directories), and a CLI sandbox shows nothing of the home beyond what the
+It shows parts of the host's home, such as GTK and Qt configuration and
+theme directories. A CLI sandbox shows nothing of the home beyond what the
 entry grants. The launcher also ignores `hostTheming` for a cli profile, so
 a hand-written profile cannot turn it on.
 
@@ -1688,13 +1681,13 @@ sandboxes.
 A `wrapCli` result can be a module's `package`. Its `override`,
 `overrideAttrs` and `overrideDerivation` (when the package has them)
 override the original package and wrap the result again with the same
-entry. So a module that calls `package.override` gets a sandbox and not
-the plain tool. `override` keeps the argument names of the original's.
+entry. So a module that calls `package.override` gets a sandbox and not the
+plain tool. `override` keeps the argument names of the original's.
 `lib.lowPrio` and `lib.setPrio` on a wrapper give a wrapper with that
-priority. The GUI hook knows only the module's own entries by store path.
-A `wrapCli` result of your own in a hooked package list, overridden or not,
-gets the warning about packages that say they are flatnix wrappers
-(security-tradeoffs.md 5.6). It stays sandboxed.
+priority. The GUI hook knows only the module's own entries by store path. A
+`wrapCli` result of your own in a hooked package list stays sandboxed,
+overridden or not. It gets the warning about packages that say they are
+flatnix wrappers (security-tradeoffs.md 5.6).
 
 Priority only decides inside one profile. On NixOS these come before
 `/run/current-system/sw` on `PATH`:
@@ -1708,8 +1701,8 @@ An unwrapped copy of the tool there, or in `~/.local/bin`, runs instead of
 the sandbox wrapper. flatnix cannot see every place a user installs
 programs, so it does not warn about every copy. This affects you if you
 install the tool both as a NixOS `security.flatnix.cli` entry and in a
-per-user profile, for example through a Home Manager module that enables
-the same tool. [An unsandboxed copy earlier on
+per-user profile. A Home Manager module that enables the same tool does
+that too. [An unsandboxed copy earlier on
 `PATH`](#an-unsandboxed-copy-earlier-on-path) says what to do and which
 copies the module and `flatnix check` find.
 
@@ -2076,23 +2069,26 @@ choose. Nothing then protects that directory's configuration.
 
 The default list (§2, §5.4) is plain paths in one Nix file
 (`lib/cli-host-executed.nix`), passed to the launcher as
-`project.readOnlyIfPresent`. These are not on it:
+`project.readOnlyIfPresent`.
 
-* **`.git` files, `commondir` and submodule git directories are not
-  resolved.** The default protects the `.git` file itself, and a git
-  directory outside the project is invisible. `.git/commondir` is read-only
-  when it exists and reported when it appears. The `commondir` files in
-  `.git/worktrees/*` are not on the list. Inside a superproject the
-  submodules' git directories stay writable (§4.3).
-* **`.gitattributes`, `.git/info/attributes` and `.gitmodules`.**
-  Attributes only select drivers that a configuration defines. Git ignores
-  `update = !command` and refuses `ext::` URLs from `.gitmodules`.
-* **`.vscode/` and other editor files.** Editors ask before they trust a
+The launcher does not follow `.git` files, `commondir` or submodule git
+directories. The default protects the `.git` file itself, and a git
+directory outside the project is invisible. `.git/commondir` is read-only
+when it exists and reported when it appears.
+
+These are not on the list:
+
+* The `commondir` files in `.git/worktrees/*` and the submodules' git
+  directories inside a superproject (§4.3).
+* `.gitattributes`, `.git/info/attributes` and `.gitmodules`. Attributes
+  only select drivers that a configuration defines. Git ignores `update =
+  !command` and refuses `ext::` URLs from `.gitmodules`.
+* `.vscode/` and other editor files. Editors ask before they trust a
   workspace.
-* **`.tool-versions`.** It holds versions and no commands.
-* **Files of less common tools that run project configuration**, such as
-  mise and other version-control systems. Add them to `projectReadOnly`.
-* **Mercurial's `.hg/hgrc`.** See below.
+* `.tool-versions`. It holds versions and no commands.
+* Files of less common tools that run project configuration, such as mise
+  and other version-control systems. Add them to `projectReadOnly`.
+* Mercurial's `.hg/hgrc` (see below).
 
 `hg init` creates no hgrc, so an entry for `.hg/hgrc` would be skipped and
 the tool could write one. In any repository, hg also reads
@@ -2153,11 +2149,10 @@ reaches.
 ---------------------------------------------------------------------------
 ## 10. Not implemented
 
-* **Login callbacks in a private network mode.** `networkMode` (§5.7)
-  forwards no port, so a browser login with a callback on `127.0.0.1` does
-  not work under it. Filtering by destination name is not implemented
-  either.
-* **Sub-sandboxes through the Spawn portal.** Tools could get sub-sandboxes
-  without user namespaces this way. It helps only tools that use the
+* `networkMode` (§5.7) forwards no port, so a browser login with a callback
+  on `127.0.0.1` does not work under it. Filtering by destination name is
+  not implemented either.
+* CLI sandboxes cannot start sub-sandboxes through the Spawn portal. That
+  would work without user namespaces, but only for tools that use the
   portal, and command-line tools do not today.
-* **Landlock filesystem rules** that mirror the bind set (§5.12).
+* There are no Landlock filesystem rules that mirror the bind set (§5.12).
