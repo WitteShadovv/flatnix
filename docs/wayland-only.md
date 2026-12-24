@@ -97,7 +97,7 @@ The per-app key is the only switch.
 `apps.<name>.permissions = [ "--socket=x11" ]` is still subject to the
 policy. To give an app raw X11, set `apps.<name>.x11 = "flatpak"`. When a
 user layer granted `x11` and the policy then rewrote it, the report's
-line says so ("this includes the x11 granted in
+line says so ("This includes the x11 granted in
 apps.<name>.permissions").
 
 ### 2.2 Where the policy is applied
@@ -1261,7 +1261,7 @@ under every `x11` mode, and starts the app anyway.
 * A listener counts as an X server when display n also has
   `/tmp/.X11-unix/X<n>` or `$DISPLAY` names display n over TCP on this
   host. For any other listener (TensorBoard on 6006, pprof on 6060) the
-  warning says "if it is an X server".
+  warning says "If it is an X server".
 * An unreadable table is logged with `FLATNIX_DEBUG=1` and skipped.
 * A listener that starts after the app and an X server on another host are
   not seen.

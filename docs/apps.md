@@ -972,7 +972,7 @@ flatnix-run: warning: X11 is not granted (x11 = deny), but an X server listens o
 
 If display n has no local socket and `$DISPLAY` does not name it, the
 listener may be something else, such as TensorBoard on 6006. The warning
-then says "a service listens on TCP" and "if it is an X server".
+then says "a service listens on TCP" and "If it is an X server".
 
 The check runs once at start and can't see X servers on other hosts. A cli
 sandbox prints the warning once per login session for the same listeners.
