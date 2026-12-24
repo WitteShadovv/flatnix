@@ -95,7 +95,7 @@ only what is missing.
 | `bubblewrap.bind.dev` | none: the host's `/dev` is bound ([build-fhsenv-bubblewrap][nb-fhs]) | `--device=dri` (or `all`, `input`, `kvm`, `usb`), or `extraBinds` with `mode = "dev"` |
 | `bubblewrap.network = true` | `fhsenv.opts.unshareNet = false` | `--share=network` |
 | `bubblewrap.network = false` | `fhsenv.opts.unshareNet = true` | `--unshare=network` |
-| `pasta.*` | none | none: an app has the host's network or none |
+| `pasta.*` | none | `apps.<name>.network = "no-loopback"` or `"no-lan"` starts pasta with fixed settings ([Network control](configuration.md#network-control)) |
 | `bubblewrap.sockets.wayland`, `x11`, `pulse` | `sockets.wayland`, `x11`, `pulseaudio` | `--socket=wayland`, `--socket=x11`, `--socket=pulseaudio` |
 | `bubblewrap.sockets.pipewire` | `sockets.pipewire` | `--filesystem=xdg-run/pipewire-0` |
 | `flatpak.appId` | `app.id` | `apps.<name>.appId` |
