@@ -20,7 +20,8 @@
 #
 # mode = "standalone" (vm-home-manager-standalone): no flatnix NixOS module
 #   at all (Home Manager "on any Linux": no /etc/flatnix/host.json, host
-#   closures through the launcher's nix-store fallback). alice activates a
+#   closures through the launcher's nix-store fallback, which ignores a
+#   ~/.config/nix/nix.conf that breaks alice's own nix). alice activates a
 #   `homeManagerConfiguration` activationPackage herself; the apps in
 #   ~/.nix-profile are wrapper scripts, run sandboxed with the same checks,
 #   and neither ~/.nix-profile nor home-manager-path is visible inside.
@@ -219,6 +220,22 @@ in
                   f"envPassthrough not applied: {prof['options']['extraEnvPassthrough']}",
               )
 
+          if MODE == "standalone":
+              with subtest("the nix-store fallback reads no user nix configuration"):
+                  # A nix.conf an app with an xdg-config grant could write:
+                  # a plugin that cannot load makes every nix command that
+                  # reads it fail (the control), so the fallback below only
+                  # fills its cache if it ignores the file.
+                  alice(
+                      f"mkdir -p {HOME}/.config/nix && "
+                      f"echo 'plugin-files = /nonexistent/flatnix-vmtest-plugin.so' > {HOME}/.config/nix/nix.conf"
+                  )
+                  fonts_root = realpath_root("/etc/fonts")
+                  check(
+                      machine.execute(as_alice(f"{ns} -qR {fonts_root}"))[0] != 0,
+                      "nix-store ignores the user's plugin-files: the control proves nothing",
+                  )
+
           with subtest("app runs sandboxed in the user session"):
               BIN = f"{PROFILE}/bin/flatnix-vmtest-strict-check"
               res = run_checker(BIN)
@@ -250,6 +267,14 @@ in
                   n = int(sh(f"ls -A {RUNTIME}/.flatnix/cache/v2 | wc -l").strip())
                   check(n > 0, "the nix-store fallback cache is empty")
                   machine.log(f"nix-store fallback: {n} cached closures")
+                  r = realpath_root("/etc/fonts")
+                  assert r is not None
+                  cached = f"{RUNTIME}/.flatnix/cache/v2/closures/{r.split('/')[3]}"
+                  check(
+                      machine.execute(f"test -s {cached}")[0] == 0,
+                      f"no cached closure of {r}: the fallback read ~/.config/nix/nix.conf",
+                  )
+                  alice(f"rm -r {HOME}/.config/nix")
 
           with subtest("the second app runs under its own app ID"):
               res2 = run_checker(f"{PROFILE}/bin/flatnix-vmtest-hmother-check")
