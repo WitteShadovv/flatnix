@@ -13,6 +13,7 @@ options.
 | [`home-manager/home.nix`](home-manager/home.nix) | Home Manager: `home.packages`, and an `xdg.desktopEntries` entry of your own that runs in the app's sandbox. |
 | [`flake/flake.nix`](flake/flake.nix) | Where the input and the modules go in a flake: a NixOS system and a standalone Home Manager configuration. |
 | [`cli-sandbox/configuration.nix`](cli-sandbox/configuration.nix) | A sandbox for a command-line tool such as a coding agent: one project directory, a private home, none of your other files. Also a shell-only sandbox for `flatnix-shell`. |
+| [`demo-vm/configuration.nix`](demo-vm/configuration.nix) | Not one to copy: the system that `nix run github:WitteShadovv/flatnix#demo-vm` boots, a throwaway VM with sway, a strict app, an app with Flathub's whole-host grant and a fake secret to compare them with. Its comment says what it takes (KVM, RAM, store space, the binary cache). |
 
 To start a new configuration instead:
 

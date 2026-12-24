@@ -46,6 +46,7 @@ behaviour described in `docs/architecture.md`, `docs/interfaces.md` and
 | [`vm-flatnix-run`](#vm-flatnix-run) | `imperative-run.nix` | `flatnix run` of a local flake's package |
 | [`vm-bench`](#vm-bench) | `bench.nix` | launch latency and memory against unwrapped programs (`scripts/bench`), the file chooser screenshot |
 | [`vm-demo`](#vm-demo) | `demo.nix` | the README's demo animation (`scripts/media-demo`) |
+| [`vm-try`](#vm-try) | `try.nix` | the README's "Try it in a VM": `nix run .#demo-vm`'s system and the commands it lists |
 | [`vm-home-manager-nixos`](#vm-home-manager-nixos) | `home-manager.nix` | Home Manager as a NixOS module |
 | [`vm-home-manager-standalone`](#vm-home-manager-standalone) | `home-manager.nix` | standalone Home Manager, Spawn and the shim there |
 | [`vm-app-matrix`](#vm-app-matrix) | `../apps/vm.nix` | the app matrix's harness on fixture apps, one per verdict |
@@ -1650,6 +1651,33 @@ own (both apps are started once before the recording).
 It is an on-demand test (`ondemand` in `ci-groups.json`): no CI group runs
 it. `just demo` (`scripts/media-demo`) runs it under a fresh derivation
 name and copies the files to `docs/media`.
+
+### `vm-try`
+
+File: `try.nix`.
+
+The README's [Try it in a VM](../../README.md#try-it-in-a-vm), on the
+system `nix run .#demo-vm` boots
+([`examples/demo-vm/configuration.nix`](../../examples/demo-vm/configuration.nix),
+the template's system with GNOME Text Editor added, an auto-login and a
+fake key in `~/.ssh`). Unlike the other tests it uses no test harness:
+the session is the demo's own (getty logs `demo` in on tty1, sway starts
+on QEMU's display with the pixman renderer, and its first window is the
+welcome terminal). The commands are `examples/demo-vm/commands.txt`,
+which the welcome terminal prints and README.md shows verbatim in a `sh`
+block (`just hygiene` checks that, since a README-only change skips the
+VM tests). Each command of that file then runs in
+order, with the environment of the welcome terminal's shell, and must
+exit 0. Each output line the file shows after a command (`#   <line>`,
+or `#   <prefix> ...`) must be in that command's output, and every line
+the launcher prints (`flatnix-run[...]`, such as the one-time first-start
+line) must be one of them, so that the README shows it. The two apps the
+file starts last must open windows, and `demo` can use sudo with the
+password the welcome text gives. Screenshots of the welcome terminal and
+of both apps are in the test's output.
+
+It does not boot the `nix run` launcher itself (a QEMU window), nor the
+template's VM without the auto-login.
 
 ### `vm-home-manager-nixos`
 

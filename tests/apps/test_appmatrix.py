@@ -892,6 +892,25 @@ class DialogTest(unittest.TestCase):
         self.assertIsNone(diag.dialog_program({}, p))
 
 
+class UnpairedWindowsTest(unittest.TestCase):
+    """X windows wlroots never paired: in the stacking list only."""
+
+    def test_unpaired(self):
+        stacking = "_NET_CLIENT_LIST_STACKING(WINDOW): window id # "
+        paired = "_NET_CLIENT_LIST(WINDOW): window id # "
+        for props, want in (
+            (f"{paired}0x400003\n{stacking}0x400003, 0x600007\n", ["0x600007"]),
+            (f"{paired}\n{stacking}0x600007\n", ["0x600007"]),
+            (f"_NET_CLIENT_LIST:  not found.\n{stacking}0x600007\n", ["0x600007"]),
+            (f"{paired}0x400003, 0x600007\n{stacking}0x600007, 0x400003\n", []),
+            (f"{paired}\n{stacking}\n", []),
+            ("_NET_CLIENT_LIST:  not found.\n_NET_CLIENT_LIST_STACKING:  not found.\n", []),
+            ("", []),
+        ):
+            with self.subTest(props=props):
+                self.assertEqual(diag.unpaired_windows(props), want)
+
+
 class ExitedProcessTest(unittest.TestCase):
     """A process that exits while appcheck.py reads it: nothing to judge,
     never a process outside the sandbox. A live one is always judged."""

@@ -160,6 +160,9 @@ in
   # The README's demo: a terminal, two sandboxes and an app window, as an
   # animated GIF and a PNG (scripts/media-demo; not a regression test).
   vm-demo = mk ./demo.nix { };
+  # README.md's "Try it in a VM": the system of `nix run .#demo-vm` boots
+  # into its session, and the README's commands give the output it shows.
+  vm-try = mk ./try.nix { };
 }
 // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 {
   # FHS mode (architecture.md 5.10): buildFHSEnv roots inside the flatnix sandbox,
