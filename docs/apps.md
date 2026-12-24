@@ -758,9 +758,9 @@ programs (`niri msg action spawn`, `swaymsg exec`,
 `hyprctl dispatch exec`), which the compositor runs outside any sandbox with
 your full rights. An app that can reach such a socket can leave the sandbox.
 A read-only grant is enough, because `connect()` works on a read-only bind.
-flatnix does not refuse such a grant. If you add one
-(`apps.<name>.permissions`, `extraBinds`), it is applied and marked in the
-report (see
+flatnix does not refuse such a grant. It applies an `xdg-run/<x>` grant from
+Flathub as it is. One that you add (`apps.<name>.permissions`, `extraBinds`)
+is applied and marked in the report (see
 [Sharing data with unsandboxed programs](configuration.md#sharing-data-with-unsandboxed-programs)).
 
 ### Gamescope session

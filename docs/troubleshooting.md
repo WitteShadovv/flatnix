@@ -1188,9 +1188,10 @@ Both commands only read files. They look the app ID up as
 `flatnix/<appId>.profile.json` in `$XDG_DATA_DIRS` and
 `/run/current-system/sw/share`. The NixOS module links `share/flatnix` into
 the system and per-user profiles for this. `flatnix info` and the `flatpak`
-shim's `flatpak info --show-permissions` and `--file-access=<path>` first
-look in the app index (`/etc/flatnix/apps.json`), as the shim's
-`flatpak run` does. They print the same answers.
+shim's `flatpak info --show-permissions` and `--file-access=<path>` print the
+same answers. They look in the app index (`/etc/flatnix/apps.json`), as the
+shim's `flatpak run` does. `flatnix info` then also looks in
+`$XDG_DATA_DIRS`.
 
 An app that is installed only through desktop entries that start it, such as
 Home Manager's `xdg.desktopEntries`, has a profile per entry,

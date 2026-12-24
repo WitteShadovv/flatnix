@@ -410,8 +410,9 @@ sandboxes.
 action's script on a throwaway repository with two commits and a stub `nix`,
 and with the real `flatnix-permissions-diff` when it is built. It covers:
 
-- widened, unchanged and not building configurations, the baseline read at
-  the base commit, and refused paths outside the repository
+- configurations that widen, stay the same or do not build
+- the baseline read at the base commit
+- refused paths outside the repository
 - the report's validation, the length limit, and that untrusted strings stay
   inside code blocks
 - the comment script against a stub `gh`: posted, updated, and refused for a
@@ -423,7 +424,7 @@ itself on GitHub's runner against a two-commit fixture repository
 (`tests/permissions-diff-action`) whose "configuration" is a manifest file.
 It checks the outputs, the report, the job summary and `fail-on-widen`. It
 does not build a real NixOS configuration. The `permission-changes` check
-(above) covers the manifest that one would build.
+above covers the manifest of one.
 
 ## 3. End-of-life apps and renamed apps
 

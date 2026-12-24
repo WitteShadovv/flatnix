@@ -511,8 +511,8 @@ security.flatnix.apps.someapp.acknowledgedBroadGrants = [ "home" ];
 read-only grant, so an update that makes it writable fails the build again.
 Name the grant as the report's line does. `"~/.config"` does not accept an
 `xdg-config` grant. Grants you add with `permissions` are not checked, and
-an app that is not wrapped never fails. Without the option, you get no
-notice when a database update adds a broad grant to an app you use.
+an app that is not wrapped never fails. Without the option, the build goes
+through when a database update adds a broad grant to an app you use.
 
 The error lists every unacknowledged grant of one app. A package with
 several apps stops at the first of them, so fix that one and rebuild to see
