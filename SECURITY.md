@@ -22,8 +22,8 @@ A NixOS VM test that shows the problem is the most useful form (see
 [`tests/vm/README.md`](tests/vm/README.md)).
 
 We develop the fix in the private advisory and release it with a note in
-[`CHANGELOG.md`](CHANGELOG.md). The advisory is published once the fix is
-on `main`.
+[`CHANGELOG.md`](CHANGELOG.md). The advisory is published with that release.
+`main` gets the fix right after.
 
 ## Supported versions
 
