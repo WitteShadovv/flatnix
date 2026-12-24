@@ -45,10 +45,11 @@ nix build .#nixosConfigurations.<host>.config.system.build.flatnixReport
 cat result/report.txt
 ```
 
-The report opens with three lines: how many packages are sandboxed and
+The report opens with four lines: how many packages are sandboxed and
 how many need a look, `Likely not to start:` with the apps whose report
-says they may not start or show no window (or `none`), and whether Spawn
-is on. Below, `=== Need a look ===` lists the packages with `CHECK` lines:
+says they may not start or show no window (or `none`), whether Spawn is
+on, and how old the Flathub database is. Some settings add a line of
+their own there, such as a kernel too old for Landlock. Below, `=== Need a look ===` lists the packages with `CHECK` lines:
 something that may stop the app working, or is weaker than under Flatpak,
 each with the option that changes it. A `NOTE` is only worth knowing: the
 same as under Flatpak, or only possible. Packages with only `NOTE` lines
