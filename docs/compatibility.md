@@ -34,7 +34,7 @@ Flathub apps in a VM ([latest results](app-matrix-results.md)).
   wrapper and the bwrap command line, others run the app.
 - **reported working**: a user reported that it works, in the linked
   issue.
-- **known issue**: it needs a setting, or part of it does not work; the
+- **known issue**: it needs a setting, or part of it does not work. The
   notes say what.
 - **excluded**: flatnix leaves it unsandboxed by design.
 
@@ -42,21 +42,21 @@ Flathub apps in a VM ([latest results](app-matrix-results.md)).
 
 | nixpkgs attribute | Flathub ID matched | status | evidence | notes |
 |---|---|---|---|---|
-| `chromium` | `org.chromium.Chromium` | VM-tested | `vm-zypak`, `vm-electron` | Runs for 20 s with a window in headless sway, with `--disable-gpu`. With Spawn (the default) it keeps Chromium's own sandbox through zypak; chrome://sandbox says "You are adequately sandboxed". Without Spawn it is not wrapped by default ([Chromium and Electron apps](apps.md#chromium-and-electron-apps)). |
-| `element-desktop` | `im.riot.Riot` | VM-tested | `vm-zypak`, `vm-electron` | Runs with a window, with `--disable-gpu`; native Wayland, no X11. Renderers in zypak sub-sandboxes. |
-| `signal-desktop` | `org.signal.Signal` | VM-tested | `vm-zypak`, `vm-electron` | Runs with a window, with `--disable-gpu`. Its main window uses `webPreferences.sandbox = false`, so that renderer is not in Chromium's sandbox, as on the host; it is still inside flatnix's. |
-| `mqttx` | `com.emqx.MQTTX`, only with `apps.mqttx.appId` | VM-tested | `vm-zypak` | The package's desktop file does not name the Flathub ID, so the test sets `apps.mqttx.appId = "com.emqx.MQTTX"`; without it the app gets the strict profile. It uses Electron older than 38, which starts on X11 unless told otherwise: the test passes `--ozone-platform=wayland`. |
+| `chromium` | `org.chromium.Chromium` | VM-tested | `vm-zypak`, `vm-electron` | Runs for 20 s with a window in headless sway, with `--disable-gpu`. With Spawn (the default) it keeps Chromium's own sandbox through zypak. chrome://sandbox says "You are adequately sandboxed". Without Spawn it is not wrapped by default ([Chromium and Electron apps](apps.md#chromium-and-electron-apps)). |
+| `element-desktop` | `im.riot.Riot` | VM-tested | `vm-zypak`, `vm-electron` | Runs with a window, with `--disable-gpu`, native Wayland, no X11. Renderers in zypak sub-sandboxes. |
+| `signal-desktop` | `org.signal.Signal` | VM-tested | `vm-zypak`, `vm-electron` | Runs with a window, with `--disable-gpu`. Its main window uses `webPreferences.sandbox = false`, so that renderer is not in Chromium's sandbox, as on the host, but it is still inside flatnix's. |
+| `mqttx` | `com.emqx.MQTTX`, only with `apps.mqttx.appId` | VM-tested | `vm-zypak` | The package's desktop file does not name the Flathub ID, so the test sets `apps.mqttx.appId = "com.emqx.MQTTX"`. Without it the app gets the strict profile. It uses Electron older than 38, which starts on X11 unless told otherwise: the test passes `--ozone-platform=wayland`. |
 | `firefox` | `org.mozilla.firefox` | VM-tested | `vm-userns`, `vm-compat` | Runs headless. Gecko's content sandbox is checked with and without `apps.firefox.allowUserNamespaces` ([Firefox-based browsers](apps.md#firefox-based-browsers)). For `programs.firefox.policies` see [`faq.md`](faq.md#does-it-work-with-programsfirefox). |
 | `steam` (`programs.steam.enable`) | `com.valvesoftware.Steam` | known issue | `vm-steam-fhs` | Needs `apps.steam.spawn = "all"` and `apps.steam.x11 = "flatpak"`, and Spawn must be available. Only the offline bootstrap is tested: no login, no games, no Proton ([Steam](apps.md#steam)). |
-| `steam-run-free` | none (`org.flatnix.steam-run`) | VM-tested | `vm-fhs-env` | FHS mode, offline. Its name, `steam-run`, is on the built-in exclude list; the test wraps it with `extraPackagesToWrap`. A 32-bit program runs in it. |
-| `gnome-text-editor` | `org.gnome.TextEditor` | VM-tested | `vm-basic` | Wrapper, profile, desktop entry and D-Bus service, and the bwrap command line are checked; the app is not started. |
-| `swayimg` | none (`org.flatnix.swayimg`, strict profile) | VM-tested | `vm-basic` | Installed through `users.users.<name>.packages`. Wrapper and bwrap command line only; not started. With the strict profile it has no network and no host files. |
-| `zoom-us` | `us.zoom.Zoom` (alias table) | known issue | app matrix | Unfree. Starts with the defaults: its launcher sets Qt's `xcb` platform in its own code, and the build keeps the X11 it declares for that reason ([Apps that need X11](apps.md#apps-that-need-x11)). A matrix run opened its window through Xwayland (WARN); in that run its web view helper (`ZoomWebviewHost`) aborted with a core dump, and nothing beyond the main window was tested. It stays a known issue until that abort is understood. |
+| `steam-run-free` | none (`org.flatnix.steam-run`) | VM-tested | `vm-fhs-env` | FHS mode, offline. Its name, `steam-run`, is on the built-in exclude list. The test wraps it with `extraPackagesToWrap`. A 32-bit program runs in it. |
+| `gnome-text-editor` | `org.gnome.TextEditor` | VM-tested | `vm-basic` | Wrapper, profile, desktop entry and D-Bus service, and the bwrap command line are checked. The app is not started. |
+| `swayimg` | none (`org.flatnix.swayimg`, strict profile) | VM-tested | `vm-basic` | Installed through `users.users.<name>.packages`. Wrapper and bwrap command line only, not started. With the strict profile it has no network and no host files. |
+| `zoom-us` | `us.zoom.Zoom` (alias table) | known issue | app matrix | Unfree. Starts with the defaults: its launcher sets Qt's `xcb` platform in its own code, and the build keeps the X11 it declares for that reason ([Apps that need X11](apps.md#apps-that-need-x11)). A matrix run opened its window through Xwayland (WARN). In that run its web view helper (`ZoomWebviewHost`) aborted with a core dump, and nothing beyond the main window was tested. It stays a known issue until that abort is understood. |
 | `bitwarden-desktop` | `com.bitwarden.desktop` (alias table) | known issue | [`architecture.md`](architecture.md) §5.3 | Flathub's grants that install its browser integration (native-messaging manifests in browsers' directories) are not applied. Not tested in a VM. |
 | `hello` | none | excluded | `vm-basic` | A terminal program: not wrapped, it runs as installed. |
 
 The VM tests run on x86_64 without a real GPU. The apps above that show a
-window are started with `--disable-gpu`; the GPU path itself is tested
+window are started with `--disable-gpu`. The GPU path itself is tested
 with Mesa's software renderers in `vm-gpu`.
 
 Two tests use a test app rather than a real nixpkgs app:
@@ -72,16 +72,16 @@ not whether the apps work.
 
 ## Known issues by kind
 
-These affect groups of apps rather than one package. Each links to its full description; [security-tradeoffs.md](security-tradeoffs.md) has the risks.
+These affect groups of apps rather than one package. Each links to its full description. [security-tradeoffs.md](security-tradeoffs.md) has the risks.
 
 - **Apps that need X11 but also declare Wayland** lose X11 on a Wayland
   session under the default X11 policy, unless the build shows them to be
   X11-only clients or forced to X11 by a toolkit backend setting: Java
   apps, Python apps with Tk, tigervnc's viewer, the Steam client, and apps
   that pick X11 in their own code. Fix:
-  `apps.<name>.x11 = "flatpak"` ([Apps that need X11](apps.md#apps-that-need-x11); [`wayland-only.md`](wayland-only.md) §2.6).
+  `apps.<name>.x11 = "flatpak"` ([Apps that need X11](apps.md#apps-that-need-x11), [`wayland-only.md`](wayland-only.md) §2.6).
 - **Electron apps older than Electron 38** start on X11 unless told
-  otherwise; with the X11 policy they then have no display. flatnix sets
+  otherwise. With the X11 policy they then have no display. flatnix sets
   no toolkit variables, so they need their own variable or argument for
   Wayland ([Apps that need X11](apps.md#apps-that-need-x11)),
   or `apps.<name>.x11 = "flatpak"`.
@@ -90,7 +90,7 @@ These affect groups of apps rather than one package. Each links to its full desc
 - **Desktop components that are not built-in excludes** (bars, launchers,
   notification daemons, on-screen displays) are sandboxed by default and
   may not work until you list them in `exclude`. The report and
-  `flatnix doctor` name the ones flatnix detects; a component that uses
+  `flatnix doctor` name the ones flatnix detects. A component that uses
   only one privileged Wayland protocol is not detected
   ([Desktop components](flatpak-comparison.md#desktop-components)).
 - **Apps already sandboxed by nixpak or a similar tool** start their own
@@ -99,7 +99,7 @@ These affect groups of apps rather than one package. Each links to its full desc
   the other sandbox ([Apps already sandboxed by another tool](apps.md#apps-already-sandboxed-by-another-tool)).
 - **Apps that Flathub grants a host-escape location** (writing autostart
   entries, GNOME Shell extensions, KDE's `org.kde.*` names, native-messaging
-  manifests and others) lose that grant ([What a package can claim](flatpak-comparison.md#what-a-package-can-claim);
+  manifests and others) lose that grant ([What a package can claim](flatpak-comparison.md#what-a-package-can-claim),
   [`architecture.md`](architecture.md) §5.3 lists them and the number of
   apps affected).
 
@@ -115,7 +115,7 @@ each with a reason. On `development` it has 279 entries. The kinds:
 | file managers | `nautilus`, `dolphin`, `caja` | they need the whole filesystem and start other apps |
 | desktop shells and session components | `gnome-shell`, `cosmic-panel`, `dunst` | they are part of the session |
 | application launchers | `fuzzel`, `bemenu`, `albert` | they start other apps |
-| FHS launchers | `lutris`, `heroic`, `bottles`, `steam-run` | game launchers stay excluded until each has its own VM test; `steam-run` runs arbitrary programs and is sandboxed only on request (Steam itself is sandboxed) |
+| FHS launchers | `lutris`, `heroic`, `bottles`, `steam-run` | game launchers stay excluded until each has its own VM test. `steam-run` runs arbitrary programs and is sandboxed only on request (Steam itself is sandboxed) |
 | system administration tools | `gparted`, `gnome-disk-utility` | they need host devices, polkit or the system bus |
 | desktop services | `evolution-data-server`, `gcr` | they provide session D-Bus services to other apps |
 | screen lockers, input methods, Nix and Flatpak tooling | `gtklock`, `fcitx5`, `flatpak` | system-wide integration |
