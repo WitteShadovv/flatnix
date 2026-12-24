@@ -705,6 +705,7 @@ fn run_and_format() {
         [
             "user namespaces",
             "Landlock",
+            "Linux security modules",
             "xdg-desktop-portal",
             "portal backend",
             "Wayland security context",
@@ -719,7 +720,7 @@ fn run_and_format() {
     );
     let out = format(&items);
     assert!(out.starts_with("PASS  user namespaces: "), "{}", out);
-    assert!(out.ends_with("9 passed, 0 warnings, 0 failed, 3 skipped\n"), "{}", out);
+    assert!(out.ends_with("9 passed, 0 warnings, 0 failed, 4 skipped\n"), "{}", out);
 
     f.userns = Some("unshare(CLONE_NEWUSER) failed".into());
     let items = run(&f);
@@ -727,6 +728,143 @@ fn run_and_format() {
     let out = format(&items);
     assert!(out.contains("FAIL  user namespaces: "), "{}", out);
     assert!(out.contains("\n      fix: "), "{}", out);
+}
+
+// --- SELinux and AppArmor
+
+const ENFORCE: &str = "/sys/fs/selinux/enforce";
+const LSMS: &str = "/sys/kernel/security/lsm";
+const ATTR: &str = "/proc/self/attr/current";
+const STAFF: &str = "staff_u:staff_r:staff_t:s0-s0:c0.c1023\0";
+const UNCONFINED: &str = "unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023\0";
+
+fn selinux_host(enforce: &str, context: &str) -> Fake {
+    Fake::default()
+        .file(LSMS, "lockdown,capability,landlock,yama,selinux,bpf")
+        .file(ENFORCE, enforce)
+        .file(ATTR, context)
+}
+
+#[test]
+fn lsm_enforcing_unconfined_passes() {
+    let i = lsm_item(&selinux_host("1", UNCONFINED));
+    assert_eq!(i.status, Status::Pass, "{:?}", i);
+    assert_eq!(
+        i.detail,
+        "SELinux enforcing, this login runs in unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023 \
+         (LSMs: lockdown,capability,landlock,yama,selinux,bpf)"
+    );
+    assert_eq!(i.fix, None);
+}
+
+#[test]
+fn lsm_enforcing_confined_warns() {
+    for (ctx, ty) in [(STAFF, "staff_t"), ("user_u:user_r:user_t:s0\n", "user_t")] {
+        let i = lsm_item(&selinux_host("1\n", ctx));
+        assert_eq!(i.status, Status::Warn, "{:?}", i);
+        assert!(
+            i.detail.starts_with("SELinux enforcing, this login runs in "),
+            "{:?}",
+            i
+        );
+        assert!(i.detail.contains(&format!("{} is a confined domain", ty)), "{:?}", i);
+        assert!(
+            i.detail.contains("user namespace") && i.detail.contains("/proc/sys/user"),
+            "{:?}",
+            i
+        );
+        assert!(has_fix(&i, "sudo ausearch -m avc -c bwrap"), "{:?}", i);
+        assert!(has_fix(&i, "selinux-why"));
+        assert!(has_fix(&i, SELINUX_DOCS));
+        // the context without its NUL
+        assert!(!i.detail.contains('\0'), "{:?}", i);
+    }
+}
+
+#[test]
+fn lsm_permissive_confined_passes() {
+    let i = lsm_item(&selinux_host("0", STAFF));
+    assert_eq!(i.status, Status::Pass, "{:?}", i);
+    assert!(
+        i.detail.starts_with("SELinux permissive, this login runs in staff_u:"),
+        "{:?}",
+        i
+    );
+}
+
+#[test]
+fn lsm_selinux_split_attr_is_preferred() {
+    // several LSMs with contexts: attr/current is another LSM's
+    let f = selinux_host("1", "unconfined\n").file("/proc/self/attr/selinux/current", STAFF);
+    assert_eq!(lsm_item(&f).status, Status::Warn);
+    // only the other LSM's label: no SELinux context known, no warning
+    let f = selinux_host("1", "unconfined\n");
+    let i = lsm_item(&f);
+    assert_eq!(i.status, Status::Pass, "{:?}", i);
+    assert!(i.detail.starts_with("SELinux enforcing ("), "{:?}", i);
+}
+
+#[test]
+fn lsm_selinux_disabled_or_absent() {
+    // disabled: not in the LSM list, no selinuxfs
+    let f = Fake::default().file(LSMS, "lockdown,capability,landlock,yama,bpf\n");
+    let i = lsm_item(&f);
+    assert_eq!(i.status, Status::Pass);
+    assert_eq!(
+        i.detail,
+        "SELinux not active (LSMs: lockdown,capability,landlock,yama,bpf)"
+    );
+    // in the list, selinuxfs not mounted
+    let f = Fake::default().file(LSMS, "capability,selinux");
+    let i = lsm_item(&f);
+    assert_eq!(i.status, Status::Pass);
+    assert!(i.detail.contains("its mode cannot be read"), "{:?}", i);
+    // nothing readable at all (no securityfs, a container): skipped
+    let i = lsm_item(&Fake::default());
+    assert_eq!(i.status, Status::Skip, "{:?}", i);
+    // selinuxfs without securityfs
+    let f = Fake::default().file(ENFORCE, "1").file(ATTR, STAFF);
+    assert_eq!(lsm_item(&f).status, Status::Warn);
+}
+
+#[test]
+fn lsm_apparmor() {
+    let f = Fake::default()
+        .file(LSMS, "lockdown,capability,landlock,yama,apparmor")
+        .file(ATTR, "unconfined\n")
+        .file("/proc/self/attr/apparmor/current", "unconfined\n");
+    let i = lsm_item(&f);
+    assert_eq!(i.status, Status::Pass);
+    assert_eq!(
+        i.detail,
+        "SELinux not active; AppArmor active (LSMs: lockdown,capability,landlock,yama,apparmor)"
+    );
+    let f = f.file("/proc/self/attr/apparmor/current", "/usr/bin/foo (enforce)\n");
+    assert!(lsm_item(&f)
+        .detail
+        .contains("AppArmor active, this login is confined by /usr/bin/foo (enforce)"));
+    // no securityfs: the module parameter
+    let f = Fake::default().file("/sys/module/apparmor/parameters/enabled", "N\n");
+    let i = lsm_item(&f);
+    assert_eq!((i.status, i.detail.as_str()), (Status::Pass, "SELinux not found"));
+    let f = Fake::default().file("/sys/module/apparmor/parameters/enabled", "Y\n");
+    assert_eq!(lsm_item(&f).detail, "SELinux not found; AppArmor active");
+}
+
+#[test]
+fn selinux_contexts_and_types() {
+    assert_eq!(selinux_type(STAFF), Some("staff_t"));
+    assert_eq!(selinux_type("system_u:system_r:kernel_t"), Some("kernel_t"));
+    assert_eq!(selinux_type("unconfined"), None);
+    assert_eq!(selinux_type("/usr/bin/foo (enforce)"), None);
+    assert_eq!(selinux_type("kernel"), None);
+    assert_eq!(selinux_type("a::b"), None);
+    assert!(is_confined_type("staff_t") && is_confined_type("user_t") && is_confined_type("sysadm_t"));
+    assert!(!is_confined_type("unconfined_t") && !is_confined_type("unconfined_service_t"));
+    assert_eq!(selinux_mode(Some("1\n")), Some(SelinuxMode::Enforcing));
+    assert_eq!(selinux_mode(Some("0")), Some(SelinuxMode::Permissive));
+    assert_eq!(selinux_mode(Some("")), None);
+    assert_eq!(selinux_mode(None), None);
 }
 
 // --- recent failed starts (advice.rs logs)

@@ -4,12 +4,12 @@
 //! PASS, WARN, FAIL or SKIP line per item, each WARN and FAIL with its fix
 //! (docs/troubleshooting.md, "Run flatnix doctor first").
 //!
-//! It only reads: sysctls and /proc, the session bus's name lists, the
-//! compositor's list of globals, the portal configuration files, the
-//! installed report and permission manifests. The one thing it does is the
-//! user-namespace probe: a forked child unshares a user and mount
-//! namespace and makes its mounts private, exactly what bwrap needs, and
-//! exits. Nothing on the host changes and no app is started.
+//! It only reads: sysctls and /proc, the LSMs' files in /sys, the session
+//! bus's name lists, the compositor's list of globals, the portal
+//! configuration files, the installed report and permission manifests.
+//! The one thing it does is the user-namespace probe: a forked child
+//! unshares a user and mount namespace and makes its mounts private,
+//! exactly what bwrap needs, and exits. Nothing on the host changes and no app is started.
 //!
 //! Every probe reads the host through [`Host`], so the unit tests run each
 //! one against a faked environment.
@@ -110,6 +110,7 @@ pub fn run(h: &dyn Host) -> Vec<Item> {
     let mut v = vec![
         userns(h),
         landlock_item(h),
+        lsm_item(h),
         portal(h),
         portal_backend(h),
         wayland_item(h),
@@ -377,6 +378,155 @@ pub fn landlock_item(h: &dyn Host) -> Item {
             landlock::MIN_KERNEL.1
         )),
     )
+}
+
+// ---------------------------------------------------------------------------
+// SELinux and AppArmor (docs/troubleshooting.md, "SELinux and AppArmor")
+//
+// Only kernel interfaces are read: the active LSMs, selinuxfs's `enforce`,
+// AppArmor's module parameter and the calling process's own context in
+// /proc/self/attr. Each may be missing (no securityfs, no selinuxfs, an
+// older kernel without /proc/self/attr/<lsm>/): the item says what it could
+// not read and never fails.
+
+const LSM: &str = "Linux security modules";
+
+/// The documentation of a confined SELinux login, where the policy decides
+/// what bwrap may do.
+pub const SELINUX_DOCS: &str = "https://github.com/WitteShadovv/nixos-selinux#confining-your-own-login";
+
+/// SELinux's mode, from the text of `/sys/fs/selinux/enforce`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelinuxMode {
+    Enforcing,
+    Permissive,
+}
+
+pub fn selinux_mode(enforce: Option<&str>) -> Option<SelinuxMode> {
+    match enforce.map(str::trim) {
+        Some("1") => Some(SelinuxMode::Enforcing),
+        Some("0") => Some(SelinuxMode::Permissive),
+        _ => None,
+    }
+}
+
+/// The type of an SELinux context (`user:role:type[:level]`, as
+/// `/proc/self/attr/current` holds it, maybe with a trailing NUL); `None`
+/// for anything else, such as an AppArmor label in the same file.
+pub fn selinux_type(context: &str) -> Option<&str> {
+    let c = context.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    let mut f = c.split(':');
+    let (user, role, ty) = (f.next()?, f.next()?, f.next()?);
+    let ok = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-')
+    };
+    (ok(user) && ok(role) && ok(ty)).then_some(ty)
+}
+
+/// Whether a process of that type is confined: every type but the
+/// policy's unconfined ones (`unconfined_t`, and others named so). The
+/// confined logins of the reference policy run in `user_t`, `staff_t`,
+/// `guest_t` or `xguest_t`; an administrator's `sysadm_t` is confined too,
+/// though far less.
+pub fn is_confined_type(ty: &str) -> bool {
+    !ty.split('_').any(|w| w == "unconfined")
+}
+
+/// The calling process's SELinux context: `/proc/self/attr/selinux/current`
+/// where the kernel has it (several LSMs with contexts), else
+/// `/proc/self/attr/current`, if it reads as an SELinux context.
+pub fn own_selinux_context(read: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    ["/proc/self/attr/selinux/current", "/proc/self/attr/current"]
+        .iter()
+        .find_map(|p| read(p).filter(|c| selinux_type(c).is_some()))
+        .map(|c| c.trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string())
+}
+
+pub fn lsm_item(h: &dyn Host) -> Item {
+    let list = h
+        .read("/sys/kernel/security/lsm")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let active = |m: &str| list.as_deref().map(|l| l.split(',').any(|x| x == m));
+    let mode = selinux_mode(h.read("/sys/fs/selinux/enforce").as_deref());
+    let context = own_selinux_context(&|p| h.read(p));
+    let aa_param = h
+        .read("/sys/module/apparmor/parameters/enabled")
+        .map(|s| s.trim().to_string());
+    let apparmor = match (active("apparmor"), aa_param.as_deref()) {
+        (Some(a), _) => Some(a),
+        (None, Some("Y")) => Some(true),
+        (None, Some(_)) => Some(false),
+        (None, None) => None,
+    };
+    if list.is_none() && mode.is_none() && context.is_none() && apparmor.is_none() {
+        return item(
+            Status::Skip,
+            LSM,
+            "cannot read the active LSMs (/sys/kernel/security/lsm), SELinux's mode (/sys/fs/selinux/enforce) \
+             or AppArmor's state",
+            None,
+        );
+    }
+
+    let mut parts = vec![];
+    let ty = context.as_deref().and_then(selinux_type);
+    let confined = ty.filter(|t| is_confined_type(t));
+    match (mode, active("selinux")) {
+        (Some(m), _) => parts.push(format!(
+            "SELinux {}{}",
+            if m == SelinuxMode::Enforcing {
+                "enforcing"
+            } else {
+                "permissive"
+            },
+            match &context {
+                Some(c) => format!(", this login runs in {}", c),
+                None => String::new(),
+            }
+        )),
+        (None, Some(true)) => {
+            parts.push("SELinux is active, but its mode cannot be read (/sys/fs/selinux/enforce)".into())
+        }
+        (None, Some(false)) => parts.push("SELinux not active".into()),
+        (None, None) => parts.push("SELinux not found".into()),
+    }
+    let aa_profile = h
+        .read("/proc/self/attr/apparmor/current")
+        .map(|s| s.trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string())
+        .filter(|s| !s.is_empty());
+    // AppArmor only when it is active: nothing to say otherwise
+    if apparmor == Some(true) {
+        parts.push(match aa_profile.as_deref() {
+            Some(p) if p != "unconfined" => format!("AppArmor active, this login is confined by {}", p),
+            _ => "AppArmor active".into(),
+        });
+    }
+    let mut detail = parts.join("; ");
+    if let Some(l) = &list {
+        detail.push_str(&format!(" (LSMs: {})", l));
+    }
+
+    match (mode, confined) {
+        (Some(SelinuxMode::Enforcing), Some(t)) => item(
+            Status::Warn,
+            LSM,
+            format!(
+                "{}. {} is a confined domain: the policy may refuse steps of bwrap's sandbox (its user \
+                 namespace, the mounts in it: tmpfs, /proc, bind mounts; --disable-userns's write to \
+                 /proc/sys/user), and then apps fail at start",
+                detail, t
+            ),
+            Some(format!(
+                "nothing to do while apps start; if one fails, `sudo ausearch -m avc -c bwrap` or \
+                 `sudo selinux-why` shows what was refused (see {})",
+                SELINUX_DOCS
+            )),
+        ),
+        _ => item(Status::Pass, LSM, detail, None),
+    }
 }
 
 // ---------------------------------------------------------------------------
