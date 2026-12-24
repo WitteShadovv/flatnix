@@ -562,10 +562,17 @@ in
 
           # One package per app ID (docs/architecture.md 6.15): the IDs set
           # explicitly; the app index checks the resolved ones at build time.
-          assertions = map (c: {
-            assertion = false;
-            message = glue.appIdClashMessage "home.packages" c;
-          }) (glue.explicitAppIdClashes config.home.packages);
+          assertions =
+            map (c: {
+              assertion = false;
+              message = glue.appIdClashMessage "home.packages" c;
+            }) (glue.explicitAppIdClashes config.home.packages)
+            # two builds of one app, the usual case a `programs.<name>.enable`
+            # next to the package in home.packages
+            ++ map (c: {
+              assertion = false;
+              message = glue.sameNameClashMessage "home.packages" (glue.programsFor { inherit config; }) c;
+            }) (glue.sameNameClashes config.home.packages);
         }
         {
           # Forces type checking of every `apps.*` entry (values are lazy).

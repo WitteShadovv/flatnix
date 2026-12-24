@@ -9,15 +9,18 @@ git history has the details.
 
 ## [0.4.0] - 2026-12-24
 
-**Upgrading from 0.3: one breaking change.** Two installed packages that
-get one app ID in one package list now stop the build with `the app ID
-<id> belongs to more than one installed package`; 0.3.2 warned about it.
-The common case is an app installed twice, for example
-`programs.firefox.enable = true;` together with `pkgs.firefox` in
-`environment.systemPackages`: remove one of the two. To keep two builds
-of one app, give the second its own ID with the
-`security.flatnix.apps.<name>.appId = "...";` line that the message
-prints. The first entry under "Changed" has the details.
+**Upgrading from 0.3: one breaking change.** One app installed as two
+packages now stops the evaluation or the build; 0.3.2 warned about it.
+The common case is `programs.firefox.enable = true;` together with
+`pkgs.firefox` in `environment.systemPackages` (the same for
+`programs.steam` and any other `programs.<name>` option that installs a
+build of its own): the evaluation stops with `environment.systemPackages
+has more than one build of firefox`. Remove `pkgs.firefox` from the list,
+or set `programs.firefox.package` instead of listing another build. A
+build that stops with `the app ID <id> belongs to more than one installed
+package` is fixed by keeping one of the packages, or by giving the second
+its own ID with the `security.flatnix.apps.<name>.appId = "...";` line
+that the message prints. The first entry under "Changed" has the details.
 
 ### Added
 
@@ -81,16 +84,25 @@ prints. The first entry under "Changed" has the details.
   without saying why. They now fail: the evaluation for an ID set with
   `apps.<name>.appId`, the build of the app index for an ID that flatnix
   found itself. The message names
-  the packages and the `apps.<name>.appId` line that separates them.
+  the packages and the `apps.<name>.appId` line that separates them. Two
+  different builds of one app's package name, the usual sign of one app
+  installed twice, fail the evaluation, before anything is built; the
+  message names each build's store path and the `programs.<name>` option
+  that installs one of them.
   Launcher entries that start an installed app under its identity,
   packages left unsandboxed and CLI sandboxes do not count, and the
   system's and a user's list may each hold the app
   ([docs/troubleshooting.md](docs/troubleshooting.md#two-packages-with-one-app-id),
   [docs/security-tradeoffs/04-identity-permissions-and-data.md 4.19](docs/security-tradeoffs/04-identity-permissions-and-data.md#419-one-package-per-app-id)).
-  **Upgrading:** if the build stops with `the app ID <id> belongs to more
-  than one installed package`, keep one of the packages (an app listed
-  twice, for example by `programs.firefox.enable` and again in
-  `environment.systemPackages`, used to build), or add the line
+  **Upgrading:** the case most configurations hit is
+  `programs.firefox.enable = true` together with `pkgs.firefox` in
+  `environment.systemPackages` (the same for `programs.steam` and any other
+  `programs.<name>` option that installs a build of its own next to the
+  plain package): the evaluation stops with `environment.systemPackages has
+  more than one build of firefox`. Remove `pkgs.firefox` from the list, or
+  set `programs.firefox.package` instead of listing another build. If the
+  build stops with `the app ID <id> belongs to more
+  than one installed package`, keep one of the packages, or add the line
   the message prints for the other, for example
   `security.flatnix.apps.example-editor-nightly.appId = "org.example.Editor.nightly";`.
   That package then starts with an empty `~/.var/app/<new ID>` and, with
@@ -168,6 +180,15 @@ prints. The first entry under "Changed" has the details.
   (`osConfig.security.flatnix.wrapPackage`) in `home.packages` is a known
   wrapper. It no longer gives the warning about packages that say they
   are flatnix wrappers, and the report lists it as already wrapped.
+- The warning about configuration files a sandboxed app does not read
+  names each file once (an app installed both by a `programs.<name>` option
+  and in a package list printed its files twice), and leaves out
+  placeholder files (`.keep`, `.gitkeep`, as in each Home Manager Firefox
+  profile) and native-messaging host manifests (`native-messaging-hosts`,
+  `NativeMessagingHosts`), such as those GNOME and Plasma write to
+  `/etc/chromium` on every desktop with Chromium. Neither is a setting a
+  grant would make the app use
+  ([troubleshooting](docs/troubleshooting.md#a-sandboxed-app-ignores-my-configuration)).
 
 ## [0.3.2] - 2026-12-24
 

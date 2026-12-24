@@ -290,7 +290,17 @@ The warning matches files by name only: the first directory below
 a wrapped app (its package name, `meta.mainProgram`, the last component of
 an app ID known at evaluation time, or a persistent directory of its Flathub
 entry). It misses a directory named otherwise, and it may name a file the
-app does not read anyway.
+app does not read anyway. Each file is named once, also for an app listed
+twice. Two kinds of file are left out because they are not settings and a
+grant would not help: placeholders that only make Home Manager create a
+directory (`.keep`, `.gitkeep`, such as the one in each Home Manager
+Firefox profile), and native-messaging host manifests (any file in a
+`native-messaging-hosts` or `NativeMessagingHosts` directory, such as the
+browser connector manifests that GNOME and Plasma write to
+`/etc/chromium`). A manifest names a host program for the browser to
+start; a sandboxed browser would start it in its own sandbox, where a
+desktop's host program does not work
+([browser extensions that talk to native programs](faq.md#do-browser-extensions-that-talk-to-native-programs-work-such-as-password-managers)).
 
 To have the app read a file, grant that file read-only where the app reads
 it. Grant the file itself, not its directory: the files Home Manager writes
@@ -480,7 +490,38 @@ sandbox profile, so two packages with one ID would share all of them. On
 NixOS one of their profiles would silently win the lookup by app ID in
 the system profile, while the app index records the ID as ambiguous and
 `flatpak run <appId>` refuses it. Since 0.4 the configuration does not
-build then:
+build then.
+
+The most common case is one app installed twice, by a NixOS or Home
+Manager option that installs a build of its own and again in a package
+list, such as `programs.firefox.enable = true` (which installs Firefox
+built with its policies) together with `pkgs.firefox` in
+`environment.systemPackages`. The evaluation stops with:
+
+```text
+error: Failed assertions:
+- security.flatnix: environment.systemPackages has more than one build of firefox, which would get one app ID:
+  firefox-<version> (security.flatnix.apps.firefox), /nix/store/<hash>-firefox-<version>
+  firefox-<version> (security.flatnix.apps.firefox), /nix/store/<hash>-firefox-<version>, installed by programs.firefox.enable
+Like Flatpak, flatnix installs one package per app ID. ...
+programs.firefox.enable installs a build of firefox of its own. Keep that one and remove firefox from environment.systemPackages; to install another build of it, set programs.firefox.package to that build instead of listing it.
+See docs/troubleshooting.md, "Two packages with one app ID".
+```
+
+Remove `pkgs.firefox` from the list: `programs.firefox` already installs
+Firefox. The same holds for any `programs.<name>` option that installs an
+override of the package (with policies, plugins, scripts or extra
+packages, such as `programs.steam`, or Home Manager's `programs.chromium`
+with `commandLineArgs`) next to the plain package in the same list. An option that
+installs the plain package itself (`programs.thunderbird`) is one package
+listed twice and is fine. The evaluation finds these by the package name
+alone (two different builds of one `lib.getName`), for names that are
+probably an app's (a Flathub app, an alias or an `apps.<name>` entry); it
+names an enabled `programs.<name>` option of that name and marks the build
+it installs. For other names the build of the app index fails with the
+message below, its lines told apart by the store path of each build.
+
+For two different packages the message is:
 
 ```text
 error: flatnix: the app ID org.example.Editor belongs to more than one installed package in environment.systemPackages:
