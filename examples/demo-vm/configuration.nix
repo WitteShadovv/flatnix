@@ -106,10 +106,12 @@ in
     exec foot --title "flatnix demo" flatnix-demo-welcome
   '';
 
-  # A fake secret, for comparing what each sandbox sees.
+  # A fake secret, for comparing what each sandbox sees. tmpfiles adds no
+  # newline of its own, so the trailing `\n` (tmpfiles unescapes it) ends
+  # the line: without it `cat` and the next `echo` share one line.
   systemd.tmpfiles.rules = [
     "d /home/demo/.ssh 0700 demo users -"
-    "f /home/demo/.ssh/id_ed25519 0600 demo users - FAKE KEY of the flatnix demo, not a real secret"
+    "f /home/demo/.ssh/id_ed25519 0600 demo users - FAKE KEY of the flatnix demo, not a real secret\\n"
   ];
 
   virtualisation.vmVariant.virtualisation.qemu.options =
