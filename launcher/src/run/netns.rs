@@ -725,9 +725,12 @@ const RULES_PER_BATCH: usize = 64;
 
 /// Destinations both modes drop on any interface but the loopback, on top
 /// of `refused`: loopback addresses (a bound socket sends those to pasta as
-/// well, which ignores them today), and IPv4-mapped ones in an IPv6 header.
+/// well, which ignores them today), IPv4-mapped ones in an IPv6 header, and
+/// the unspecified IPv6 address, which names the host's loopback where pasta
+/// sends it on (an ICMPv6 echo; other sockets never put it on the wire).
 const NEVER4: &[([u8; 4], u8)] = &[([127, 0, 0, 0], 8)];
 const NEVER6: &[([u8; 16], u8)] = &[
+    ([0; 16], 128),
     ([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 128),
     ([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0, 0, 0], 96),
 ];
@@ -1115,10 +1118,39 @@ fn send_filter(batches: &[Batch], buf: &mut [u8]) -> Result<(), i32> {
     Ok(())
 }
 
+/// Exit statuses of `in_namespace`'s child besides 0: below `EXIT_UNNAMED`
+/// an errno (Linux's end at 133), then that for a larger one, which the
+/// status cannot hold, and the child's own codes.
+const EXIT_UNNAMED: i32 = 199;
+const EXIT_NO_USERNS: i32 = 200;
+const EXIT_NO_NETNS: i32 = 201;
+const EXIT_V6_ABSENT: i32 = 202;
+const EXIT_V6_IPV4_ONLY: i32 = 203;
+
+/// The exit status that reports an errno.
+fn errno_exit(e: i32) -> i32 {
+    if (1..EXIT_UNNAMED).contains(&e) {
+        e
+    } else {
+        EXIT_UNNAMED
+    }
+}
+
+/// What the exit status of `in_namespace`'s child says.
+fn child_exit(code: i32) -> Result<i32, String> {
+    match code {
+        EXIT_NO_USERNS => Err("joining the sandbox's user namespace failed".to_string()),
+        EXIT_NO_NETNS => Err("joining the sandbox's network namespace failed".to_string()),
+        EXIT_UNNAMED => Err("the kernel gave an error without a name".to_string()),
+        1..EXIT_UNNAMED => Err(std::io::Error::from_raw_os_error(code).to_string()),
+        c => Ok(c),
+    }
+}
+
 /// Run `f` in the sandbox's namespace, from a child that joins its owning
 /// user namespace and then the network namespace. `f` may only make
 /// syscalls on memory prepared before. It returns the child's exit status:
-/// 0 or a code above 101 of its own (returned), or an errno (an error).
+/// 0 or a code of its own (returned), or `errno_exit` (an error).
 fn in_namespace(userns: &OwnedFd, netns: &OwnedFd, f: impl FnOnce() -> i32) -> Result<i32, String> {
     let (u, n) = (userns.as_raw_fd(), netns.as_raw_fd());
     // SAFETY: the child only makes syscalls on memory prepared before, then
@@ -1131,10 +1163,10 @@ fn in_namespace(userns: &OwnedFd, netns: &OwnedFd, f: impl FnOnce() -> i32) -> R
         // SAFETY: see above.
         unsafe {
             if libc::setns(u, libc::CLONE_NEWUSER) != 0 {
-                libc::_exit(100);
+                libc::_exit(EXIT_NO_USERNS);
             }
             if libc::setns(n, libc::CLONE_NEWNET) != 0 {
-                libc::_exit(101);
+                libc::_exit(EXIT_NO_NETNS);
             }
             libc::_exit(f());
         }
@@ -1151,12 +1183,10 @@ fn in_namespace(userns: &OwnedFd, netns: &OwnedFd, f: impl FnOnce() -> i32) -> R
         }
         break;
     }
-    match (libc::WIFEXITED(st), libc::WEXITSTATUS(st)) {
-        (true, 100) => Err("joining the sandbox's user namespace failed".to_string()),
-        (true, 101) => Err("joining the sandbox's network namespace failed".to_string()),
-        (true, e @ 1..=99) => Err(std::io::Error::from_raw_os_error(e).to_string()),
-        (true, c) => Ok(c),
-        _ => Err(format!("status {:#x}", st)),
+    if libc::WIFEXITED(st) {
+        child_exit(libc::WEXITSTATUS(st))
+    } else {
+        Err(format!("status {:#x}", st))
     }
 }
 
@@ -1166,15 +1196,15 @@ fn add_rules(userns: &OwnedFd, netns: &OwnedFd, msgs: &[(i32, Vec<u8>)]) -> Resu
     let r = in_namespace(userns, netns, || match send_rules(msgs, &mut buf) {
         Ok(refused) => match v6_plan(refused, refused && has_ipv6()) {
             V6::Ruled => 0,
-            V6::Absent => 102,
-            V6::Ipv4Only => 103,
+            V6::Absent => EXIT_V6_ABSENT,
+            V6::Ipv4Only => EXIT_V6_IPV4_ONLY,
         },
-        Err(e) => e.clamp(1, 99),
+        Err(e) => errno_exit(e),
     });
     match r {
         Ok(0) => Ok(V6::Ruled),
-        Ok(102) => Ok(V6::Absent),
-        Ok(103) => Ok(V6::Ipv4Only),
+        Ok(EXIT_V6_ABSENT) => Ok(V6::Absent),
+        Ok(EXIT_V6_IPV4_ONLY) => Ok(V6::Ipv4Only),
         Ok(c) => Err(format!("adding the routing rules failed: status {}", c)),
         Err(e) => Err(format!("adding the routing rules failed: {}", e)),
     }
@@ -1186,7 +1216,7 @@ fn add_filter(userns: &OwnedFd, netns: &OwnedFd, batches: &[Batch]) -> Result<()
     let mut buf = vec![0u8; 8192];
     let r = in_namespace(userns, netns, || match send_filter(batches, &mut buf) {
         Ok(()) => 0,
-        Err(e) => e.clamp(1, 99),
+        Err(e) => errno_exit(e),
     });
     match r {
         Ok(0) => Ok(()),
@@ -1258,6 +1288,25 @@ mod tests {
         assert_eq!(v6_plan(false, true), V6::Ruled);
         assert_eq!(v6_plan(true, false), V6::Absent);
         assert_eq!(v6_plan(true, true), V6::Ipv4Only);
+    }
+
+    /// The helper's errors name the errno the kernel gave, also above 99.
+    #[test]
+    fn helper_errors_name_the_errno() {
+        for e in [libc::EPERM, libc::EOPNOTSUPP, libc::ENOBUFS, libc::ETIMEDOUT] {
+            let want = std::io::Error::from_raw_os_error(e).to_string();
+            assert_eq!(child_exit(errno_exit(e)), Err(want), "{}", e);
+        }
+        // the kernel's own ENOTSUPP does not fit an exit status, and no
+        // error is ever a success
+        for e in [524, 256, 199, 200, 203, 0, -1] {
+            assert_eq!(errno_exit(e), EXIT_UNNAMED, "{}", e);
+        }
+        assert!(child_exit(EXIT_UNNAMED).is_err());
+        assert!(child_exit(EXIT_NO_USERNS).is_err() && child_exit(EXIT_NO_NETNS).is_err());
+        for c in [0, EXIT_V6_ABSENT, EXIT_V6_IPV4_ONLY] {
+            assert_eq!(child_exit(c), Ok(c));
+        }
     }
 
     #[test]
@@ -1810,6 +1859,7 @@ mod tests {
                 "127.0.0.1",
                 "127.0.0.53",
                 "::1",
+                "::",
                 "::ffff:127.0.0.1",
                 "::ffff:192.168.1.1",
             ] {
