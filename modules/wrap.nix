@@ -726,17 +726,47 @@ let
     "ksystemlog"
   ];
 
+  # The store references of the build of `p` (a script: the programs it
+  # starts).
+  buildRefs = p: storeRefs (p.drvAttrs or { });
+  # The package names in store references: of the derivations, and of the
+  # store paths in the text, which may have no string context (a package
+  # that fetches an app later must not depend on it).
+  refNames =
+    r:
+    map drvPname r.drvs
+    ++ map (m: (builtins.parseDrvName (builtins.head m)).name) (
+      lib.filter builtins.isList (
+        builtins.split "${lib.escapeRegex builtins.storeDir}/[0-9a-z]{32}-([A-Za-z0-9+._?=-]+)" r.text
+      )
+    );
+
   # The names among `keys` that match no `lib.getName` of `candidates`
   # (originals) or `extraPackagesToWrap`, each with up to five installed
   # names it may be a typo of. [ { key; hints = [names]; } ]
   unmatchedNames =
     keys: candidates:
     let
+      packages = lib.filter lib.isDerivation (candidates ++ extraPackagesToWrap);
       # strings among `candidates` are names (variantOrigins)
-      names = lib.unique (
-        lib.filter lib.isString candidates
-        ++ map lib.getName (lib.filter lib.isDerivation (candidates ++ extraPackagesToWrap))
-      );
+      names = lib.unique (lib.filter lib.isString candidates ++ map lib.getName packages);
+      byName = lib.groupBy lib.getName packages;
+      # A name that contains the key is a hint ("clocks" -> "gnome-clocks",
+      # "anki" -> "anki-with-addons") unless the package is something built
+      # around the key's package, such as a script that starts it: a text
+      # file, or a name that does not start with the key and a build that
+      # refers to a package of the key's name.
+      builtAround =
+        lk: p:
+        (p ? text && launcherOnly p)
+        || (
+          !(lib.hasPrefix lk (lib.toLower (lib.getName p)))
+          && lib.any (n: lib.toLower n == lk) (refNames (buildRefs p))
+        );
+      contains =
+        lk: n:
+        lib.hasInfix lk (lib.toLower n)
+        && (likelyGui n || !(lib.any (builtAround lk) (byName.${n} or [ ])));
     in
     map (
       k:
@@ -745,15 +775,9 @@ let
       in
       {
         key = k;
-        # substrings ("clocks" -> "gnome-clocks") and typos ("vlcc" -> "vlc")
+        # or a typo ("vlcc" -> "vlc")
         hints = lib.take 5 (
-          lib.filter (
-            n:
-            let
-              ln = lib.toLower n;
-            in
-            lib.hasInfix lk ln || lib.strings.levenshteinAtMost 2 lk ln
-          ) names
+          lib.filter (n: contains lk n || lib.strings.levenshteinAtMost 2 lk (lib.toLower n)) names
         );
       }
     ) (lib.filter (k: !(builtins.elem k names)) keys);
@@ -948,9 +972,55 @@ in
   reportWith = ps: sections: flatnixLib.reportWithSections reportCfg ps sections;
 
   # Non-dotted `apps` keys (package names) among `keys` that match no
-  # `lib.getName` of `candidates` (originals). [ { key; hints = [names]; } ]
+  # `lib.getName` of `candidates` (originals) and no wrapper that evaluation
+  # can see in use (wrapPackage): one that a package of `candidates` (a
+  # script) or a value of `sources` (rawReferences) refers to directly. A
+  # store reference does not say whether it is a wrapper, so it counts only
+  # when it is the one that a function of `wrapFns` makes of `pkgs.<key>`;
+  # the wrapper of an override, or one further down (a script started by a
+  # script), is not seen, and the warning says so. A path without string
+  # context counts too (refNames). [ { key; hints = [names]; } ]
   unmatchedAppKeys =
-    keys: candidates: unmatchedNames (lib.filter (k: !(lib.hasInfix "." k)) keys) candidates;
+    {
+      keys,
+      candidates,
+      sources,
+      wrapFns ? [ wrap ],
+    }:
+    let
+      refs =
+        map (p: buildRefs (if p.flatnixWrapped or false then p.unwrapped or p else p)) (
+          lib.filter lib.isDerivation candidates
+        )
+        ++ map (s: storeRefs s.value) (lib.attrValues sources);
+      drvs = lib.genAttrs (lib.concatMap (r: r.drvs) refs) (_: true);
+      used =
+        w:
+        drvs ? ${drvKey w}
+        || lib.any (r: lib.any (o: lib.hasInfix o r.text) ([ (drvKey w) ] ++ outPathsOf w)) refs;
+      usesWrapper =
+        k:
+        let
+          r = builtins.tryEval (
+            let
+              p = pkgs.${k};
+            in
+            lib.isDerivation p
+            && lib.getName p == k
+            && lib.any (
+              f:
+              let
+                w = f p;
+              in
+              (w.flatnixWrapped or false) && drvKey w != drvKey p && used w
+            ) wrapFns
+          );
+        in
+        pkgs ? ${k} && r.success && r.value;
+    in
+    lib.filter (u: !(usesWrapper u.key)) (
+      unmatchedNames (lib.filter (k: !(lib.hasInfix "." k)) keys) candidates
+    );
 
   # The names whose `apps` entries the passthru variants among `ps` hold
   # (anki-with-addons, a variant of a wrapper of anki: "anki"), for
@@ -976,8 +1046,35 @@ in
     );
 
   # The string entries of an `exclude` list that match no `lib.getName` of
-  # `candidates` (originals), as unmatchedAppKeys.
-  unmatchedExcludes = excl: unmatchedNames (lib.unique (lib.filter lib.isString excl));
+  # `candidates` (originals), as unmatchedAppKeys. An entry for a package
+  # that a value of `sources` refers to has an effect: it acknowledges the
+  # raw store path (pkgsGuiOf), or wrapPackage left the package as it is.
+  unmatchedExcludes =
+    excl: candidates: sources:
+    let
+      used = lib.genAttrs (map drvPname (
+        lib.concatMap (s: (storeRefs s.value).drvs) (lib.attrValues sources)
+      )) (_: true);
+    in
+    lib.filter (u: !(used ? ${u.key})) (
+      unmatchedNames (lib.unique (lib.filter lib.isString excl)) candidates
+    );
+
+  # The end of both modules' warnings about them. `report`: the option with
+  # the report.
+  unmatchedAppsAdvice = report: ''
+    An entry still applies to a package of that name that the configuration
+    wraps with `security.flatnix.wrapPackage` outside the package lists (in a
+    script or a unit); evaluation cannot always see that. If that is the case,
+    use the app ID as the key (e.g. "io.mpv.Mpv"), which is not checked here.
+    If not, use the package name shown in `${report}`, or the app ID.
+  '';
+  unmatchedExcludesAdvice = report: ''
+    An entry still applies to a package of that name that the configuration
+    passes to `security.flatnix.wrapPackage` outside the package lists;
+    evaluation cannot always see that. If that is not the case, use the
+    package name shown in `${report}`.
+  '';
 
   # Names among `candidates` (originals) that stay unwrapped only because
   # they say so (passthru.flatnixSkip), not listed in `exclude` and not

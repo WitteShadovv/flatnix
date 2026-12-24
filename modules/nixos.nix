@@ -168,6 +168,11 @@ let
       lib.splitString "," (lib.replaceStrings [ "\"" ] [ "" ] (lib.removePrefix "lsm=" lastLsm))
     ));
 
+  hmWrapFns = lib.mapAttrsToList (_: u: u.security.flatnix.wrapPackage) (
+    lib.filterAttrs (
+      _: u: u ? security && u.security ? flatnix && u.security.flatnix ? wrapPackage
+    ) hmUsers
+  );
   glue = import ./wrap.nix {
     inherit lib pkgs cfg;
     tools = common.nixosTools;
@@ -182,11 +187,7 @@ let
     # (`config.home-manager.users.<n>.security.flatnix.wrapPackage pkgs.x`
     # in environment.systemPackages) is that user's configuration's, not a
     # foreign one (lib/wrapPackage.nix genuineWrapper).
-    knownWrapFns = lib.mapAttrsToList (_: u: u.security.flatnix.wrapPackage) (
-      lib.filterAttrs (
-        _: u: u ? security && u.security ? flatnix && u.security.flatnix ? wrapPackage
-      ) hmUsers
-    );
+    knownWrapFns = hmWrapFns;
     # useUserPackages puts each user's `home.path` in users.users.<n>.packages
     homeManagerPaths = lib.mapAttrsToList (
       _: u: builtins.unsafeDiscardStringContext (toString u.home.path)
@@ -504,14 +505,21 @@ let
     lib.concatMap (u: u.home.packages or [ ]) (lib.attrValues hmUsers)
   );
 
-  unmatchedApps = glue.unmatchedAppKeys (builtins.attrNames cfg.apps) (
-    candidates
-    ++ hmCandidates
-    ++ glue.variantOrigins false hookedPackages
-    ++ glue.variantOrigins true hmCandidates
-  );
+  unmatchedApps = glue.unmatchedAppKeys {
+    keys = builtins.attrNames cfg.apps;
+    candidates =
+      candidates
+      ++ serviceCandidates
+      ++ hmCandidates
+      ++ glue.variantOrigins false hookedPackages
+      ++ glue.variantOrigins true hmCandidates;
+    sources = rawSources;
+    wrapFns = [ glue.wrap ] ++ hmWrapFns;
+  };
   # NixOS `exclude` entries also apply to every Home Manager user.
-  unmatchedExcludes = glue.unmatchedExcludes cfg.exclude (candidates ++ hmCandidates);
+  unmatchedExcludes = glue.unmatchedExcludes cfg.exclude (
+    candidates ++ serviceCandidates ++ hmCandidates
+  ) rawSources;
   excludedApps = glue.builtinExcludedApps candidates;
   # The packages of every list the hooks wrap, for the warnings about
   # packages that decide their own sandbox (security-tradeoffs.md 5.6):
@@ -983,8 +991,7 @@ in
         ''
         ++ lib.optional (unmatchedApps != [ ]) ''
           security.flatnix: these `apps.<name>` entries match no installed package
-          (keys without a dot are compared with `lib.getName` of each package)
-          and have no effect:
+          (keys without a dot are compared with `lib.getName` of each package):
             ${lib.concatMapStringsSep "\n  " (
               u:
               "apps.\"${u.key}\""
@@ -992,14 +999,10 @@ in
                 lib.optionalString (u.hints != [ ])
                   " (did you mean ${lib.concatMapStringsSep ", " (h: "\"${h}\"") u.hints}?)"
             ) unmatchedApps}
-          Use the package name shown in `system.build.flatnixReport`, or the app
-          ID (e.g. "io.mpv.Mpv"). Entries for packages wrapped only through
-          `security.flatnix.wrapPackage` also show up here.
-        ''
+          ${glue.unmatchedAppsAdvice "system.build.flatnixReport"}''
         ++ lib.optional (unmatchedExcludes != [ ]) ''
           security.flatnix: these `exclude` entries match no installed package
-          (they are compared with `lib.getName` of each package) and have no
-          effect:
+          (they are compared with `lib.getName` of each package):
             ${lib.concatMapStringsSep "\n  " (
               u:
               "\"${u.key}\""
@@ -1010,8 +1013,7 @@ in
                 u.hints == [ ] && lib.hasInfix "." u.key
               ) " (an app ID? `exclude` takes package names)"
             ) unmatchedExcludes}
-          Use the package name shown in `system.build.flatnixReport`.
-        ''
+          ${glue.unmatchedExcludesAdvice "system.build.flatnixReport"}''
         ++ lib.optional (excludedApps != [ ]) ''
           security.flatnix: these installed packages are left UNSANDBOXED by the
           built-in exclude list (editors/IDEs, FHS game launchers, system
