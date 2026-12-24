@@ -42,11 +42,11 @@ SOCKET_LABELS = {
     "pipewire": "PipeWire (`xdg-run/pipewire-0`)",
     "session-bus": (
         "the raw session bus as a socket grant"
-        " (`session-bus`; `host` reaches it through `/run/host/root` anyway)"
+        " (`session-bus`, which `host` reaches through `/run/host/root` anyway)"
     ),
     "system-bus": (
         "the raw system bus as a socket grant"
-        " (`system-bus`; `host` reaches it through `/run/host/root` anyway)"
+        " (`system-bus`, which `host` reaches through `/run/host/root` anyway)"
     ),
 }
 DEVICES = ("all", "dri", "input", "kvm", "shm", "usb")

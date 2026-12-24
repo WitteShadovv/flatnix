@@ -315,7 +315,7 @@
     },
     "org.winehq.Wine": {
       "skip": "no-window",
-      "why": "a compatibility layer (nixpkgs wine): `wine` alone opens no window; a console application on Flathub"
+      "why": "a compatibility layer (nixpkgs wine): `wine` alone opens no window, and it is a console application on Flathub"
     },
     "org.vinegarhq.Vinegar": {
       "attr": "vinegar",
@@ -423,7 +423,7 @@
     },
     "com.mojang.Minecraft": {
       "skip": "not-in-nixpkgs",
-      "why": "the nixpkgs launcher was removed (minecraft throws); Prism Launcher is tested instead under its own ID"
+      "why": "the nixpkgs launcher was removed (minecraft throws), so Prism Launcher is tested instead under its own ID"
     },
     "app.rufin.rufin": {
       "attr": "rufin",
