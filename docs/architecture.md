@@ -856,145 +856,163 @@ target package's own resolution, never a guessed Flathub match.
 
 ### 5.2 App ID resolution (per group)
 
-Each step yields candidate IDs. Candidates are looked up in the Flathub database
-(direct key, `byMetainfoId`, `byDesktopId`). `eolRebase` never moves a
-match to another ID: a package that matches an ID with an `eolRebase`
-keeps that ID, and a match is a rename (`match.eolRebasedFrom`) only when
-the package itself declares the ID that Flathub rebased to it
-(`docs/updates.md` §3). The
-first step with a database hit wins, except that steps 2 to 4 need
-corroboration (below).
+Each step yields candidate IDs, which are looked up in the Flathub database
+(direct key, `byMetainfoId`, `byDesktopId`). The first step with a database
+hit wins, except that steps 2 to 4 need corroboration (below).
+
+`eolRebase` never moves a match to another ID. A package that matches an ID
+with an `eolRebase` keeps that ID. A match is a rename
+(`match.eolRebasedFrom`) only when the package itself declares the ID that
+Flathub rebased to it (`docs/updates.md` §3).
 
 | step | source | notes |
 |---|---|---|
-| 1 | per-package override: `apps.<name>.appId` (matched by `pname`) or `wrapPackage { appId = …; }` | also used when not in the Flathub database: an explicit ID always wins, and its permissions come from the database if it is there, else strict |
-| 2 | metainfo `<id>` (strip `.desktop`), `<launchable type="desktop-id">`, `<provides><id>` (`<replaces><id>` only marks a rename, never an identity) from `share/metainfo/*.xml` and `share/appdata/*.xml` of the group | component `type` should be `desktop-application` or `desktop`; other types are ignored |
+| 1 | per-package override: `apps.<name>.appId` (matched by `pname`) or `wrapPackage { appId = …; }` | An explicit ID always wins, also when it is not in the Flathub database. Its permissions come from the database if it is there, else it is strict. |
+| 2 | metainfo `<id>` (strip `.desktop`), `<launchable type="desktop-id">` and `<provides><id>` from `share/metainfo/*.xml` and `share/appdata/*.xml` of the group | The component `type` should be `desktop-application` or `desktop`. Other types are ignored. `<replaces><id>` only marks a rename and is never an identity. |
 | 3 | desktop file basenames of the group (primary first), through `byDesktopId` and the prefix match | |
-| 4 | alias table `lib/data/aliases.json`: `{ "byPname": {...}, "byDesktopId": {...}, "byBinary": {...} }` (curated; e.g. `firefox → org.mozilla.firefox`, `element-desktop → im.riot.Riot`, `chromium-browser.desktop → org.chromium.Chromium`). Lookup order: `<pname>@<release line>`, the pname, the desktop IDs, the programs (`appid.alias_keys`) | the release line is the letters a version ends with (`153.9.0esr` → `esr`): `thunderbird@esr → org.mozilla.thunderbird_esr` tells thunderbird-esr from thunderbird, which share the pname. No derivation name contains `@` |
-| 5 | heuristic: lowercase desktop basename or bin name == lowercase last ID component; == database `command`; ∈ `desktopIndex.byBinary`; normalised `meta.homepage` == `apps.*.homepage` | never adopted (see *Heuristic matches* below). Candidates are recorded in `match.heuristicCandidates`, and the report marks the group `CHECK` |
-| 6a | unmatched, own ID: the first valid reverse-DNS ID from step 2 or 3 (≥3 elements, valid per `xdp_is_valid_app_id`) that is not a Flathub app's ID (not a database key, not in the desktop-ID index), not in a reserved bus-name namespace, not above a Flathub ID and clear of the desktop shells' bus names (see "Own IDs and the session bus" below) | strict profile. Rationale: this keeps `DBusActivatable=true` and GApplication single-instance working (the app owns `<its id>`, which `--own=<appId>.*` and the implicit own of `<appId>` allow), and the portal finds `<id>.desktop` without an alias. At launch, `flatnix-run` refuses such an ID (exit 126) while a real Flatpak with that ID is installed in a Flatpak installation (user, system, `installations.d`): it would share that app's `~/.var/app/<id>`, `$XDG_RUNTIME_DIR/app/<id>` and permission-store entries. A Flathub match (steps 2 to 4) or an explicit `appId` with the ID of an installed Flatpak shares them by design; the launch, `flatnix-run --show-permissions` and `flatnix info` then print one warning that says so ([trade-off 4.5](security-tradeoffs/04-identity-permissions-and-data.md#45-sharing-varappid-with-a-real-flatpak-of-the-same-id)) |
-| 6b | unmatched, synthesised: `org.flatnix.<sanitized pname>` | strict profile. Sanitise: replace every char outside `[A-Za-z0-9_-]` with `_`; prefix `_` if it starts with a digit or is `cli` or `run` (`org.flatnix.cli.*` holds the cli sandboxes, `org.flatnix.run.*` the runs of `flatnix run`); empty → `app`; truncate to 255 |
+| 4 | curated alias table `lib/data/aliases.json`: `{ "byPname": {...}, "byDesktopId": {...}, "byBinary": {...} }`, e.g. `firefox → org.mozilla.firefox`, `element-desktop → im.riot.Riot`, `chromium-browser.desktop → org.chromium.Chromium` | Lookup order: `<pname>@<release line>`, the pname, the desktop IDs, the programs (`appid.alias_keys`). The release line is the letters a version ends with (`153.9.0esr` → `esr`). `thunderbird@esr → org.mozilla.thunderbird_esr` tells thunderbird-esr from thunderbird, which share the pname. No derivation name contains `@`. |
+| 5 | heuristic, any of: lowercase desktop basename or bin name == lowercase last ID component, or == database `command`, or ∈ `desktopIndex.byBinary`, or normalised `meta.homepage` == `apps.*.homepage` | Never adopted (see *Heuristic matches* below). Candidates are recorded in `match.heuristicCandidates`, and the report marks the group `CHECK`. |
+| 6a | unmatched, own ID: the first valid reverse-DNS ID from step 2 or 3 (≥3 elements, valid per `xdp_is_valid_app_id`) that passes the checks below | Strict profile. The ID must not be a Flathub app's ID (a database key or in the desktop-ID index) or lie above one. It must not lie in a reserved bus-name namespace or touch the desktop shells' bus names. |
+| 6b | unmatched, synthesised: `org.flatnix.<sanitized pname>` | Strict profile. To sanitise, every char outside `[A-Za-z0-9_-]` becomes `_`. A `_` is prefixed if the name starts with a digit or is `cli` or `run`, because `org.flatnix.cli.*` holds the cli sandboxes and `org.flatnix.run.*` the runs of `flatnix run`. An empty name becomes `app`. The ID is truncated to 255. |
+
+Using the package's own ID (step 6a) keeps `DBusActivatable=true` and
+GApplication single-instance working. The app owns `<its id>`, which
+`--own=<appId>.*` and the implicit own of `<appId>` allow. The portal finds
+`<id>.desktop` without an alias.
+
+At launch, `flatnix-run` refuses an own ID (exit 126) while a real Flatpak
+with that ID is installed in a Flatpak installation (user, system,
+`installations.d`). It would share that app's `~/.var/app/<id>`,
+`$XDG_RUNTIME_DIR/app/<id>` and permission-store entries. A Flathub match
+(steps 2 to 4) or an explicit `appId` with the ID of an installed Flatpak
+does share them. The launch, `flatnix-run --show-permissions` and
+`flatnix info` then print one warning that says so
+([trade-off 4.5](security-tradeoffs/04-identity-permissions-and-data.md#45-sharing-varappid-with-a-real-flatpak-of-the-same-id)).
 
 `flatnix run` (spec `imperativeRun`, `lib/wrapPackage.nix` `wrapImperative`)
-skips steps 2 to 6b: without an explicit `appId` (`--app-id`, step 1) every
-group gets `org.flatnix.run.<sanitized pname>` and the strict profile,
-because the package comes from an arbitrary flake
+skips steps 2 to 6b, because the package comes from an arbitrary flake.
+Without an explicit `appId` (`--app-id`, step 1) every group gets
+`org.flatnix.run.<sanitized pname>` and the strict profile
 ([trade-off 5.7](security-tradeoffs/05-what-stays-unsandboxed.md#57-flatnix-run-sandboxes-the-program-not-the-evaluation)).
 
 **Own IDs and the session bus (security).** The session-bus proxy lets
 every app own, and therefore talk to, `<appId>.*` and
-`org.mpris.MediaPlayer2.<appId>.*` (Flatpak does the same), and a `.*` rule
-also matches `<appId>` itself. For a Flathub ID or an ID the user chose that
-is harmless. For an ID that only the package chose (step 6a) it is not: a
+`org.mpris.MediaPlayer2.<appId>.*`. Flatpak does the same. A `.*` rule also
+matches `<appId>` itself. That is harmless for a Flathub ID or an ID the
+user chose, but not for an ID that only the package chose (step 6a). A
 package that ships `org.freedesktop.systemd1.desktop` would get
-`--own=org.freedesktop.systemd1.*`, that is, method calls to the systemd user
-manager (`StartTransientUnit` runs a command on the host), and the same
-holds for `org.freedesktop.Flatpak` and every other host service whose name
-lies below the chosen ID. So flatnix checks an own ID in five ways:
+`--own=org.freedesktop.systemd1.*`. It could then call methods of the
+systemd user manager, and `StartTransientUnit` runs a command on the host.
+The same holds for `org.freedesktop.Flatpak` and every other host service
+whose name lies below the chosen ID. So flatnix checks an own ID in five
+ways:
 
 * **Reserved namespaces.** Step 6a never adopts an ID equal to or below
-  `org.freedesktop`, `org.a11y`, `org.mpris`, `org.gtk` or `org.flatnix`
-  (the bus and freedesktop.org specifications, the accessibility bus,
-  GLib/GTK's own services, flatnix's synthesised and cli IDs). These are
-  namespaces, not app names: no app is listed. `flatnix-run` refuses a
-  profile whose unverified ID (match source not `flathub`, method not
-  `override`) lies in one, so an older or hand-written profile cannot do it
-  either; the only exceptions are flatnix's own `org.flatnix.<name>` and
-  `org.flatnix.run.<name>` (synthesised) and `org.flatnix.cli.<name>`
-  (cli) IDs.
+  `org.freedesktop`, `org.a11y`, `org.mpris`, `org.gtk` or `org.flatnix`.
+  These belong to the bus and freedesktop.org specifications, the
+  accessibility bus, GLib/GTK's own services and flatnix's synthesised and
+  cli IDs. `flatnix-run` also refuses a profile whose unverified ID (match
+  source not `flathub`, method not `override`) lies in one. So an older or
+  hand-written profile cannot do it either. The only exceptions are
+  flatnix's own `org.flatnix.<name>` and `org.flatnix.run.<name>`
+  (synthesised) and `org.flatnix.cli.<name>` (cli) IDs.
 * **Above a Flathub ID.** Step 6a never adopts an ID that is a dotted
-  prefix of a Flathub app's ID (`io.github.user` above
-  `io.github.user.App`): owning `<id>.*` would take that app's
+  prefix of a Flathub app's ID, such as `io.github.user` above
+  `io.github.user.App`. Owning `<id>.*` would take that app's
   single-instance and `DBusActivatable` names.
-* **Desktop shells' names.** Step 6a never adopts an ID whose subtree
-  `<id>.*` covers a name in `lib/data/escape-bus-names.json` (the desktop
-  shells' and compositors' services that run code or inject input for
-  their caller, such as `org.gnome.Shell`, `org.gnome.Mutter.RemoteDesktop`,
-  `org.kde.KWin` and `org.kde.plasmashell`), or that lies below one
-  (`org.gnome.Shell.Foo`): a shell serves all its names on one connection,
-  so talking to any of them reaches its extension or scripting API. This is
-  the list §5.3 uses to drop such grants from the Flathub layer, read by
-  `lib/mkprofile` and `flatnix-run` from the same file. `flatnix-run`
-  refuses an unverified profile with such an ID, as for the reserved
-  namespaces. Unlike the two launch-time checks below, this also covers a
-  shell that starts or restarts after the app.
+* **Desktop shells' names.** `lib/data/escape-bus-names.json` lists the
+  desktop shells' and compositors' services that run code or inject input
+  for their caller, such as `org.gnome.Shell`,
+  `org.gnome.Mutter.RemoteDesktop`, `org.kde.KWin` and `org.kde.plasmashell`.
+  Step 6a never adopts an ID whose subtree `<id>.*` covers a name in it, or
+  that lies below one (`org.gnome.Shell.Foo`). A shell serves all its names
+  on one connection, so talking to any of them reaches its extension or
+  scripting API. §5.3 uses the same list to drop such grants from the Flathub
+  layer, and `lib/mkprofile` and `flatnix-run` read it from the same file.
+  `flatnix-run` refuses an unverified profile with such an ID, as for the
+  reserved namespaces. Unlike the two launch-time checks below, this also
+  covers a shell that starts or restarts after the app.
 * **Names owned at launch.** For an unverified ID, `flatnix-run` lists the
-  names on the session bus before it starts the proxy and refuses the
-  launch (exit 126) if a name equal to or below `<appId>` (or
-  `org.mpris.MediaPlayer2.<appId>`) is owned by anything but another
-  instance of the same app (its sandbox's `/.flatpak-info` names the same
-  ID). This catches desktop services in any namespace (a package that
-  claims `org.kde.KWin` or `org.gnome.Mutter` while that service runs)
-  without a list of them.
+  names on the session bus before it starts the proxy. It refuses the launch
+  (exit 126) if another program owns a name equal to or below `<appId>` or
+  `org.mpris.MediaPlayer2.<appId>`. Another instance of the same app is
+  allowed. Its sandbox's `/.flatpak-info` names the same ID. This catches
+  desktop services in any namespace without a list of them, such as a package
+  that claims `org.kde.KWin` or `org.gnome.Mutter` while that service runs.
 * **Names the bus starts on demand.** A host service that is not running
-  yet is reachable too: a method call to an activatable name makes the
-  bus start its program, outside any sandbox. So `flatnix-run` also asks
-  for the activatable names (`ListActivatableNames`) and refuses the
-  launch (exit 126) if one equal to or below `<appId>` (or the MPRIS
-  name) has a D-Bus service file whose `Exec` is not a launcher with a
-  profile of the same app ID (`<launcher> --profile <P> -- ...`, as the
-  wrapper writes it). The service files are looked up where the bus looks
-  for them, in its order: the `<servicedir>`s and
-  `<standard_session_servicedirs/>` of the session bus configuration
-  (`/usr/share/dbus-1/session.conf`, else `/etc/dbus-1/session.conf`) and
-  of the files it includes (`<include>`, `<includedir>`), with the
-  standard directories read from the launcher's environment
-  (`$XDG_RUNTIME_DIR`, `$XDG_DATA_HOME`, `$XDG_DATA_DIRS`, `/usr/share`).
-  On NixOS this includes the directories of `services.dbus.packages`. As
-  in the bus, a name's file in an earlier directory shadows one in a later
-  directory. A name with no service file counts as another program's, and
-  the launch is refused. So does a name whose file may be shadowed by one
-  the launcher cannot read: a service file, or a service directory that
-  cannot be listed, earlier in the bus's order (the bus may run with other
-  groups than the launcher). Entries that nothing can open, such as a
-  dangling symlink in a Flatpak export directory, are skipped, as the bus
-  skips them.
+  yet is reachable too. A method call to an activatable name makes the bus
+  start its program outside any sandbox. So `flatnix-run` also asks for the
+  activatable names (`ListActivatableNames`). It refuses the launch (exit
+  126) if one equal to or below `<appId>` (or the MPRIS name) has a D-Bus
+  service file whose `Exec` is not a launcher with a profile of the same app
+  ID (`<launcher> --profile <P> -- ...`, as the wrapper writes it).
 
-Both launch-time checks fail closed: when a session bus takes the
-connection but does not complete it (authentication or `Hello` fails or
-times out), or does not answer `ListNames` or `ListActivatableNames` (an
-error reply, a timeout, a malformed reply), the launch is refused. With no
-session bus to connect to (no address, no socket at the address, or
-nothing listening on it), the launch goes on without a session bus: the
-sandbox gets no bus proxy, so a bus that comes up at that address later
-stays out of the app's reach.
+  The service files are looked up where the bus looks for them, in its
+  order. These are the `<servicedir>`s and `<standard_session_servicedirs/>`
+  of the session bus configuration (`/usr/share/dbus-1/session.conf`, else
+  `/etc/dbus-1/session.conf`) and of the files it includes (`<include>`,
+  `<includedir>`). The standard directories are read from the launcher's
+  environment (`$XDG_RUNTIME_DIR`, `$XDG_DATA_HOME`, `$XDG_DATA_DIRS`,
+  `/usr/share`). On NixOS this includes the directories of
+  `services.dbus.packages`.
+
+  As in the bus, a name's file in an earlier directory shadows one in a later
+  directory. A name with no service file counts as another program's, and
+  the launch is refused. It is also refused when an earlier service file, or
+  a service directory that cannot be listed, may shadow the name's file and
+  the launcher cannot read it. The bus may run with other groups than the
+  launcher. Entries that nothing can open, such as a dangling symlink in a
+  Flatpak export directory, are skipped, as the bus skips them.
+
+Both launch-time checks fail closed. The launch is refused when a session
+bus takes the connection but does not complete it (authentication or `Hello`
+fails or times out). It is also refused when the bus does not answer
+`ListNames` or `ListActivatableNames` (an error reply, a timeout, a
+malformed reply). If there is no session bus to connect to (no address, no
+socket at the address, or nothing listening on it), the launch goes on
+without one. The sandbox then gets no bus proxy, so a bus that comes up at
+that address later stays out of the app's reach.
 
 A refused own ID falls back to the next own ID or to 6b
 (`org.flatnix.<pname>`). The manifest lists it once, with the reason, as
-`refusedOwnIds` (`{id, reason}`), and the report marks the group `CHECK`:
-a GApplication or KDBusService program still registers that ID at start
-and exits when the proxy refuses it. To keep the package's own ID anyway,
-set `apps.<name>.appId`.
+`refusedOwnIds` (`{id, reason}`). The report marks the group `CHECK`,
+because a GApplication or KDBusService program still registers that ID at
+start and exits when the proxy refuses it. To keep the package's own ID
+anyway, set `apps.<name>.appId`.
 
 **Own IDs that differ only in case.** Flathub's build sometimes changes the
-case of an upstream ID (meld is `org.gnome.Meld` upstream and in nixpkgs,
-`org.gnome.meld` on Flathub). The program still asks the bus for its
-upstream ID (its GApplication ID), and D-Bus names are case-sensitive, so
-the implicit `--own=<appId>.*` does not cover it and the app cannot start
-as a single instance. When the app ID comes from a Flathub match (steps 2
-to 4) or an explicit `appId` (step 1), every metainfo, launchable, provides
-or desktop ID of the package that equals the app ID apart from case gets
-`--own-name=<that ID>.*`, as the layer `nix-own-id:<that ID>` (applied with
-`replacePermissions` too, as part of the identity). The variant is skipped
-when it is or was a Flathub app's ID, lies above one, lies in a reserved
-namespace, covers or lies below a desktop shell's name or is no valid app
-ID. IDs that differ in more than case are
-never granted: a package can declare any ID, and only the case-only rule
-ties the name to the app ID the database or the user chose. The report
-lists the variant as a `NOTE`. An app whose upstream ID Flathub renamed
-in another way needs `apps.<name>.permissions = [ "--own-name=<ID>" ]`:
-the manifest lists the package's metainfo IDs and primary desktop ID that
-differ from the app ID in more than case, that `<appId>.*` does not cover
-and that the final profile does not let it own, as `declaredIdsNotOwned`,
-and the report marks each with a `CHECK` that names that grant. IDs that
-are no valid app ID, another Flathub app's ID, in a reserved namespace or
-a desktop shell's name are left out: they are never granted.
+case of an upstream ID. meld is `org.gnome.Meld` upstream and in nixpkgs, and
+`org.gnome.meld` on Flathub. The program still asks the bus for its upstream
+ID (its GApplication ID), and D-Bus names are case-sensitive. The implicit
+`--own=<appId>.*` does not cover it, so the app could not start as a single
+instance.
+
+So when the app ID comes from a Flathub match (steps 2 to 4) or an explicit
+`appId` (step 1), flatnix looks at the package's metainfo, launchable,
+provides and desktop IDs. Each one that equals the app ID apart from case
+gets `--own-name=<that ID>.*`, as the layer `nix-own-id:<that ID>`. It is
+part of the identity, so it applies with `replacePermissions` too. The report
+lists it as a `NOTE`. The variant is skipped in these cases:
+
+* It is or was a Flathub app's ID, or lies above one.
+* It lies in a reserved namespace.
+* It covers or lies below a desktop shell's name.
+* It is no valid app ID.
+
+IDs that differ in more than case are never granted. A package can declare
+any ID, and only the case-only rule ties the name to the app ID the database
+or the user chose. An app whose upstream ID Flathub renamed in another way
+needs `apps.<name>.permissions = [ "--own-name=<ID>" ]`. The manifest lists
+such IDs as `declaredIdsNotOwned`, and the report marks each with a `CHECK`
+that names that grant. They are the package's metainfo IDs and primary
+desktop ID that neither `<appId>.*` nor the final profile lets the app own.
+IDs from the list above are left out, because they are never granted.
 
 **Residual risk.** Two cases remain:
 
-* A service that is not in the escape list and starts after the app (and
-  so was neither owned nor activatable at launch) could be owned
-  (squatted) by the app first.
+* A service that is not in the escape list and starts after the app, so was
+  neither owned nor activatable at launch. The app could own (squat) its
+  name first.
 * Two unmatched packages with the same `pname` get the same synthesised
   ID, and so share `~/.var/app/<id>` and portal permissions.
 
@@ -1003,16 +1021,15 @@ Both need a package that the user chose to install. Review the report's
 explicit `apps.<name>.appId`.
 
 **Heuristic matches (security).** Step 5 and longest-dotted-prefix
-matching are disabled: they gave unrelated packages another app's identity
-and its Flathub grants (a binary named `drive` matched `io.kapsa.drive` and
-got `filesystems=host`). Such groups fall through to step 6 (own ID or
-synthesised, strict profile). The fix for a real app is an entry in
-`lib/data/aliases.json` or an `apps.<name>.appId` override. The
-`match.method` enum still lists `heuristic`, but the builder never produces
-it.
+matching are disabled. They gave unrelated packages another app's identity
+and its Flathub grants. For example, a binary named `drive` matched
+`io.kapsa.drive` and got `filesystems=host`. Such groups fall through to step
+6 (own ID or synthesised, strict profile). To match a real app, add an entry
+to `lib/data/aliases.json` or set `apps.<name>.appId`. The `match.method`
+enum still lists `heuristic`, but the builder never produces it.
 
 **Corroboration (security).** A package chooses its desktop file names,
-metainfo IDs, program names and `pname`, so a package that ships
+metainfo IDs, program names and `pname`. So a package that ships
 `com.visualstudio.code.desktop` would otherwise get that app's identity and
 Flathub grants. flatnix counts four signals that can name a Flathub app
 (`appid.SIGNALS`), each once:
@@ -1024,57 +1041,63 @@ Flathub grants. flatnix counts four signals that can name a Flathub app
 | `pname` | Nix package name | it is a `byPname` alias of the app (also as `<pname>@<release line>`), or equals one of the names in the `program` row |
 | `homepage` | `meta.homepage` | normalised, it is the app's homepage in the desktop-ID index |
 
-Names are compared case-insensitively, without a leading `.`, a `-wrapped`
-suffix or launcher suffixes such as `-wrapper`, `.sh`, and without the word
-separators `-`, `_` and `.` (`orca-slicer` is `OrcaSlicer`). A hit of
-steps 2 to 4 is adopted only when a signal other than the one that made the
-hit names the app too: any but `id` for steps 2 and 3, any but the alias
-table's own for step 4 (the package that ships `net.davidotek.pupgui2` is
-`protonup-qt`, and both name the same homepage;
-[trade-off 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)).
+Names are compared case-insensitively. A leading `.`, a `-wrapped` suffix,
+launcher suffixes such as `-wrapper` and `.sh`, and the word separators `-`,
+`_` and `.` are ignored, so `orca-slicer` is `OrcaSlicer`. A hit of steps 2
+to 4 is adopted only when a signal other than the one that made the hit
+names the app too. For steps 2 and 3 that is any but `id`. For step 4 it is
+any but the alias table's own. For example, the package that ships
+`net.davidotek.pupgui2` is `protonup-qt`, and both name the same homepage
+([trade-off 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)).
+
 Otherwise the hit is only a candidate (`match.heuristicCandidates`, `CHECK`
-in the report), and since the ID belongs to Flathub, step 6a does not take
-it either (6b: `org.flatnix.<pname>`). An explicit `appId` (step 1) needs no
-corroboration.
+in the report). The ID belongs to Flathub, so step 6a does not take it
+either, and the group gets `org.flatnix.<pname>` (6b). An explicit `appId`
+(step 1) needs no corroboration.
 
 **Confirmed IDs (security).** An adopted match is *confirmed* when three of
 the four signals name it (`appid.CONFIRMING_SIGNALS`), or when the ID is
 the user's (step 1). Any three include `pname` or `homepage`, which the Nix
-expression sets, next to what the upstream sources ship. The match of an
-unconfirmed ID keeps its Flathub grants except the identity-gated ones:
-`filesystems` `home`, `host`, `host-os`, `host-root`, `host-etc`,
-`xdg-config`, `xdg-data`, `~/.config`, `~/.local` and `~/.local/share` in
-any mode, and `--device=all`, for which it gets `--device=dri` (under the
-same conditions). The `nix-unconfirmed-id` layer withholds them right after
-the layers the identity brings (the Flathub entry, `nix-overrides:<id>`,
-`nix-own-id:<id>`) and before narrowing and the user's `apps.<name>`
-layers, which can grant them again. The manifest lists the signals
+expression sets. The other two come from the upstream sources.
+
+The match of an unconfirmed ID keeps its Flathub grants except the
+identity-gated ones. These are `filesystems` `home`, `host`, `host-os`,
+`host-root`, `host-etc`, `xdg-config`, `xdg-data`, `~/.config`, `~/.local`
+and `~/.local/share` in any mode, and `--device=all`. Instead of
+`--device=all` it gets `--device=dri`, under the same conditions.
+
+The `nix-unconfirmed-id` layer withholds them. It comes right after the
+layers the identity brings (the Flathub entry, `nix-overrides:<id>`,
+`nix-own-id:<id>`) and before narrowing and the user's `apps.<name>` layers,
+which can grant them again. The manifest lists the signals
 (`identitySignals`), `identityConfirmed` and what was withheld
-(`identityWithheld`); the report says `CHECK: app ID <id> not confirmed`
-with the `apps.<name>.appId` line that confirms it. All four signals come
-from the package, so this raises the bar for a false claim and stops
-accidental ones; it proves nothing. The grants that let an app run code on
-the host are filtered regardless (§5.3).
+(`identityWithheld`). The report says `CHECK: app ID <id> not confirmed` with
+the `apps.<name>.appId` line that confirms it.
 
-Primary desktop file of a group, used for step-3 order, the alias file and
-`command.default`: (a) the desktop file named by a metainfo launchable;
-(b) basename == metainfo ID; (c) Exec program basename ==
-`meta.mainProgram`; (d) visible (NoDisplay!=true) over hidden; (e)
-lexicographic.
+All four signals come from the package. This stops accidental claims and
+makes a false one harder, but it proves nothing. The grants that let an app
+run code on the host are filtered regardless (§5.3).
 
-**Multi-.desktop packages.** One profile per group, keyed by the primary app
-ID. All other desktop files of the group share it (LibreOffice: writer, calc
-and the rest all run as `org.libreoffice.LibreOffice`). Flatpak does the same
-with `<appid>.*.desktop` exports.
+**Primary desktop file.** Each group has one. It decides the step-3 order,
+the alias file and `command.default`. The first rule that applies wins:
+
+1. the desktop file named by a metainfo launchable
+2. basename == metainfo ID
+3. Exec program basename == `meta.mainProgram`
+4. visible (NoDisplay!=true) over hidden
+5. lexicographic order
+
+**Multi-.desktop packages.** There is one profile per group, keyed by the
+primary app ID. All other desktop files of the group share it. LibreOffice's
+writer, calc and the rest all run as `org.libreoffice.LibreOffice`. Flatpak
+does the same with `<appid>.*.desktop` exports.
 
 `defaultPolicy = "unsandboxed"` turns steps 6a and 6b into passthrough
-(reason `unmatched`). With the default `strict`, the report marks every such
-group (`own-id` or `synthesized`, strict source) that no `apps.*` entry
-touches with `CHECK: unknown app sandboxed with the strict profile (no
-network, no bus names, no host files)`: an unknown app that needs more
-fails silently otherwise. `defaultPolicy` is this switch; no separate
-option exists for it.
-
+(reason `unmatched`). With the default `strict`, an unknown app that needs
+more would fail silently. So the report marks every such group (`own-id` or
+`synthesized`, strict source) that no `apps.*` entry touches with
+`CHECK: unknown app sandboxed with the strict profile (no network, no bus
+names, no host files)`.
 ### 5.3 Permission merge (mkprofile)
 
 Layers, in Flatpak order. Each layer is a context in Flatpak semantics, and
