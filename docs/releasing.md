@@ -244,6 +244,13 @@ open a pull request into `development` that adds the patch release's
 `CHANGELOG.md` section and deletes the fragments that section folded, so
 that `CHANGELOG.md` on `development` lists every release once.
 
+A patch release of the newest line also goes to `main`, because `main` is
+what `github:WitteShadovv/flatnix` gives users: without this, users who do
+not pin a tag get none of the patch release's fixes. After the tag, open a
+pull request from `release-<line>.x` into `main` and merge it with a merge
+commit (not squashed), so that the tag stays reachable from `main`. Older
+lines are not merged into `main`.
+
 ## 4. What CI must pass
 
 The branch rules require one check, `ci-result`, which is green only when
