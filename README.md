@@ -85,7 +85,7 @@ nix run github:WitteShadovv/flatnix#demo-vm
 
 A QEMU window opens. The VM logs in as `demo` (password `demo`) by
 itself, starts sway and a terminal that lists the commands below. The
-first run downloads a NixOS system of about 2 GB; the VM needs 4 GB of
+first run downloads up to 4.5 GB into the Nix store; the VM needs 4 GB of
 RAM, and its disk is thrown away when it stops
 ([what it takes](examples/demo-vm/configuration.nix)). The terminal is
 not sandboxed; GNOME Calculator's Flathub build is granted none of your

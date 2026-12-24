@@ -16,9 +16,9 @@
 #
 # The VM's disk is a temporary copy-on-write file in $TMPDIR, deleted when
 # the VM stops (not after a kill -9 or a crash of the host). The VM reads
-# the host's Nix store over 9p, read-only, as `nixos-rebuild build-vm`
-# does; on the host only the store gains the system (`nix-collect-garbage`
-# frees it: nix run leaves no GC root). No ports are forwarded to the host.
+# the host's Nix store, read-only, as `nixos-rebuild build-vm` does; on the
+# host only the store gains the system and QEMU (`nix-collect-garbage`
+# frees them: nix run leaves no GC root). No ports are forwarded to the host.
 #
 # Not a configuration for a real machine: the password is public, and the
 # session logs in without one. To make it yours, start from the template
@@ -33,8 +33,9 @@
 #   login in under a minute. Without KVM it runs emulated: minutes to
 #   boot, and the apps are slow.
 # - 4 GB of RAM for the VM, and 2 cores.
-# - A few GB in the Nix store: a NixOS system with sway, the two apps and
-#   flatnix (about 2 GB, nearly all of it from cache.nixos.org). flatnix's
+# - Up to 4.5 GB in the Nix store (less of it new if you run NixOS): a
+#   NixOS system with sway, the two apps, flatnix and QEMU, nearly all of
+#   it from cache.nixos.org. flatnix's
 #   launcher and seccomp filters come from flatnix.cachix.org only if your
 #   Nix uses that cache (docs/configuration.md, "Binary cache"); otherwise
 #   they are compiled on your machine first, a few minutes. The wrappers
