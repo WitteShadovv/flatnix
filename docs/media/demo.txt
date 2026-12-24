@@ -1,29 +1,11 @@
-# foot is a terminal, which flatnix leaves unsandboxed:
 $ cat ~/.ssh/id_ed25519
 not a real key: a test file in the VM, readable only by alice
+$ /nix/store/jg2c89wradf1xa600akq59mw8i78lwz3-gnome-text-editor-51.0/bin/gnome-text-editor ~/.ssh/id_ed25519 &
 
-# the same file from inside GNOME Calculator's sandbox:
-$ flatpak run --user --command=bash org.gnome.Calculator -c 'cat ~/.ssh/id_ed25519; echo "exit status $?"'
+$ flatpak run --user --command=bash org.gnome.Calculator -c 'cat ~/.ssh/id_ed25519 || true'
 cat: /home/alice/.ssh/id_ed25519: No such file or directory
-exit status 1
-
-# GNOME Text Editor's Flathub permissions grant the whole host (host),
-# as they do for about 20 of Flathub's 100 most installed apps:
-$ flatpak run --user --command=bash org.gnome.TextEditor -c 'cat ~/.ssh/id_ed25519; echo "exit status $?"'
-not a real key: a test file in the VM, readable only by alice
-exit status 0
-
-# the report flags it:
-$ flatnix report | grep -A5 '^    org.gnome.TextEditor '
-    org.gnome.TextEditor                     method=metainfo    source=flathub provenance=unknown
-        CHECK: not meaningfully sandboxed: host reaches the raw session bus and the compositor,
-          PipeWire and PulseAudio sockets in your runtime directory, even read-only (as under
-          Flatpak); replace it with the directories the app needs: remove it from
-          apps.gnome-text-editor.permissions if you added it there, else add --nofilesystem=host
-          there, and --filesystem=<dir>; see docs/security-tradeoffs.md 6.2
-
-# GNOME Calculator, sandboxed, and the permissions it runs with:
 $ gnome-calculator &
+
 $ flatnix info org.gnome.Calculator --show-permissions
 [Context]
 shared=ipc;network;
@@ -32,3 +14,38 @@ devices=dri;
 
 [X-DConf]
 migrate-path=/org/gnome/calculator/
+$ flatnix info org.gnome.Calculator --file-access ~/.ssh
+hidden
+
+$ flatpak run --user --command=bash org.gnome.TextEditor -c 'cat ~/.ssh/id_ed25519 || true'
+not a real key: a test file in the VM, readable only by alice
+$ flatnix report | grep -A5 '^    org.gnome.TextEditor '
+    org.gnome.TextEditor                     method=metainfo    source=flathub provenance=unknown
+        CHECK: not meaningfully sandboxed: host reaches the raw session bus and the compositor,
+          PipeWire and PulseAudio sockets in your runtime directory, even read-only (as under
+          Flatpak); replace it with the directories the app needs: remove it from
+          apps.gnome-text-editor.permissions if you added it there, else add --nofilesystem=host
+          there, and --filesystem=<dir>; see docs/security-tradeoffs.md 6.2
+
+$ cat fix.nix
+{
+  security.flatnix.apps.gnome-text-editor.permissions = [ "--nofilesystem=host" ];
+}
+$ sudo /run/current-system/specialisation/fixed/bin/switch-to-configuration test
+Checking switch inhibitors... done
+activating the configuration...
+setting up /etc...
+flatnix: sandbox permission changes (/run/current-system -> this generation):
+  org.gnome.TextEditor (gnome-text-editor-51.0): narrowed
+      + filesystems=!host
+      - filesystems=host
+  0 widened, 1 narrowed, 0 other changes, 0 new, 0 removed
+  (flatnix-permissions-diff --help; security.flatnix.permissionChanges)
+reloading user units for alice...
+reloading the following user units: dbus-broker.service
+restarting the following user units: nixos-activation.service
+restarting sysinit-reactivation.target
+reloading the following units: dbus-broker.service
+the following new units were started: sysinit-reactivation.target, systemd-tmpfiles-resetup.service
+$ flatpak run --user --command=bash org.gnome.TextEditor -c 'cat ~/.ssh/id_ed25519 || true'
+cat: /home/alice/.ssh/id_ed25519: No such file or directory

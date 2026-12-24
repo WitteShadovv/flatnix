@@ -38,17 +38,31 @@ each app.
 > could be measured, and 32 of those (40 %) get the whole home directory or
 > more ([Status and limits](#status-and-limits)).
 
-![A terminal reads a test file, ~/.ssh/id_ed25519: on the host it
-prints; inside GNOME Calculator's sandbox it is "No such file or
-directory"; inside GNOME Text Editor's sandbox, whose Flathub permissions
-grant the whole host, it prints, and the report flags Text Editor as not
-meaningfully sandboxed. Then GNOME Calculator opens, sandboxed, next to
-the output of flatnix info org.gnome.Calculator --show-permissions](docs/media/demo.gif)
+![The flatnix demo in five scenes, each opened by a title card, with a
+caption above the screen and red marks on the lines it talks about.
+1, The problem: in a terminal, cat ~/.ssh/id_ed25519 prints a test file
+that stands in for an SSH key, and GNOME Text Editor as nixpkgs ships it,
+unsandboxed, opens it in a window. 2, With flatnix: a shell inside GNOME
+Calculator's sandbox reads the same file and gets "No such file or
+directory"; Calculator itself opens, sandboxed, and 12 times 7 typed into
+it gives 84. 3, Why: flatnix info org.gnome.Calculator --show-permissions
+lists IPC, network, a Wayland window with X11 fallback and the GPU, and
+no filesystems line; --file-access ~/.ssh says hidden. 4, Honest limits:
+GNOME Text Editor's Flathub permissions grant the whole host, so the read
+inside its sandbox prints the file, and flatnix report flags it as not
+meaningfully sandboxed and suggests --nofilesystem=host. 5, Fix it: one
+line of Nix, security.flatnix.apps.gnome-text-editor.permissions = [
+"--nofilesystem=host" ], a switch to the system built with it, which
+lists the host grant as removed, and the read inside Text Editor's
+sandbox now fails. An end card shows how to try flatnix in a VM](docs/media/demo.webp)
 
-<sub>A scripted terminal session, recorded unedited in a NixOS VM test
-([how](docs/media/README.md)); the key is a test file, each app had been
-started once before, and `flatpak run` is flatnix's shim, which starts
-the app with its own profile. [Still image](docs/media/demo.png),
+<sub>Recorded in a NixOS VM test, which checks what the captions say
+about the output: screenshots of real commands, with captions, marks,
+zoom and typing added by a script
+([storyboard, how it is made, what is added](docs/media/README.md#the-demo)).
+The key is a test file; `flatpak run` is flatnix's shim, which starts
+the app with its own profile.
+[Video (MP4)](docs/media/demo.mp4), [poster](docs/media/demo.png),
 [text](docs/media/demo.txt).</sub>
 
 ## Is it for you?
