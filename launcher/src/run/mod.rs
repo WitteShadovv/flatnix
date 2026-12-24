@@ -1276,6 +1276,34 @@ fn prepare_full(
             _ => resolve_command(&profile, &opts.command, &closure)?,
         },
     };
+    // [+] the advice after a failed start (advice.rs) is about the app's
+    // main program: a command line naming another program
+    // (`flatpak run --command=…`, a relaunch) keeps its own status
+    let chosen_command = {
+        let given: Option<String> = match &rl {
+            Some(r) => Some(String::from_utf8_lossy(&r.command).into_owned()),
+            None if opts.default_command_args.is_some() && opts.command.is_empty() => None,
+            None => opts.command.first().map(|c| c.to_string_lossy().into_owned()),
+        };
+        given.is_some_and(|g| {
+            let resolve = |c: &str| -> Option<String> {
+                let f = if c.starts_with('/') {
+                    util::canonicalize_filename(c)
+                } else if c.contains('/') {
+                    return None;
+                } else {
+                    profile
+                        .command
+                        .path
+                        .iter()
+                        .map(|d| format!("{}/{}", d, c))
+                        .find(|f| util::is_regular(f))?
+                };
+                Some(util::realpath(&f).unwrap_or(f))
+            };
+            !advice::names_main_program(&g, profile.command.default.first().map(String::as_str), resolve)
+        })
+    };
     if rl.as_ref().map(|r| r.no_network).unwrap_or(false) {
         ctx.shares.set_not_allowed("network");
     }
@@ -3151,6 +3179,7 @@ fn prepare_full(
         app_id: app_id.clone(),
         real_rt: h.real_rt.clone(),
         cli: is_cli,
+        chosen_command,
         fhs: fhs_mode,
         multiarch: features & FEATURE_MULTIARCH != 0,
         x11: bw.env.get("DISPLAY").is_some_and(|v| !v.is_empty()),
