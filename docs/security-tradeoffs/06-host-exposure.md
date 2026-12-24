@@ -73,9 +73,9 @@ fields of each entry.
   with its shell start-up files.
 - **Why.** flatnix applies Flathub's grants as Flatpak does (4.2). Dropping
   these would break the file managers, IDEs and other tools that use them.
-  flatnix does not mask the sockets under `/run/host/root` because a mask is a
-  list of known socket names and misses the next service. A writable `host` can
-  change `~/.bashrc` anyway. So the report marks these apps instead.
+  flatnix does not mask the sockets under `/run/host/root`. A mask is a list of
+  known socket names and misses the next service. A writable `host` can change
+  `~/.bashrc` anyway. So the report marks these apps instead.
 - **Risk.** An app with one of these grants, read-only included, can run
   commands on the host through the session bus or a compositor's IPC socket.
   The sandbox does not contain it.
@@ -134,7 +134,7 @@ fields of each entry.
   or `extraBinds` add (`userHomeGrants` and `runtimeDirGrants` in
   `report.json`).
   - Absolute paths under `/home`, `/root` and `/var/home`, and `/var` itself,
-    count as home grants, whoever's home they are in. `/homework` does not.
+    count as home grants, in any user's home. `/homework` does not.
   - `host` and `host-root` count as runtime-directory grants in any mode,
     because they carry the runtime directory under `/run/host/root`. Their row
     shows the `not meaningfully sandboxed` mark of 6.2 in place of the home and
@@ -208,7 +208,7 @@ fields of each entry.
     the host's abstract Unix sockets.
   - Nothing outside can connect to a port the app listens on.
   - DNS queries to the two addresses in the sandbox's `/etc/resolv.conf` (port
-    53 only) go to the host's first resolver, also when that resolver listens
+    53 only) go to the host's first resolver. That also works when it listens
     on the host's loopback.
   - Policy-routing rules in the namespace refuse every address the host's
     interfaces have at launch with `EACCES` (see Risk).
@@ -243,14 +243,14 @@ fields of each entry.
     `options` lines are copied into the sandbox's `/etc/resolv.conf`.
   - **Addresses the host gets later.** pasta connects from the host. If the app
     connects to a host address that is not in the namespace, the connection
-    arrives over the host's loopback interface, where firewalls usually accept
-    everything. The host's inbound firewall does not apply. A service that
-    listens on all addresses (`0.0.0.0`, `::`) and is firewalled from the LAN
-    would be reachable through any such address, such as a second interface, a
-    container or VM bridge, a VPN or a public address. Both modes therefore
-    refuse every address the host's interfaces have when the app starts. The
-    address pasta copies into the namespace names the namespace itself, not the
-    host.
+    arrives over the host's loopback interface. Firewalls usually accept
+    everything there. The host's inbound firewall does not apply. Take a
+    service that listens on all addresses (`0.0.0.0`, `::`) and is firewalled
+    from the LAN. It would be reachable through any such address. That can be a
+    public one or that of a second interface, a container or VM bridge or a
+    VPN. Both modes therefore refuse every address the host's interfaces have
+    when the app starts. The address pasta copies into the namespace names the
+    namespace itself, not the host.
 
     An address the host gets later is not covered until the app is restarted.
     Examples are a new IPv6 temporary address after rotation, a VPN that comes
@@ -262,19 +262,20 @@ fields of each entry.
   - **Host services act for the app.** The option restricts only the app's own
     sockets. Host services the app may use still reach the LAN and the host's
     loopback on its behalf. These are systemd-resolved's Varlink socket and
-    gssproxy when the app has them, and D-Bus names it may talk to, such as
-    GVfs (`org.gtk.vfs.*`, which mounts `smb://` and `http://` shares), Avahi
-    and printing (CUPS). PipeWire or PulseAudio network modules on the host
+    gssproxy when the app has them. D-Bus names it may talk to also count, such
+    as Avahi, printing (CUPS) and GVfs (`org.gtk.vfs.*`), which mounts `smb://`
+    and `http://` shares. PipeWire or PulseAudio network modules on the host
     stream wherever they are configured to. Deny those names and sockets as
     well where they matter.
   - **Networks `"no-lan"` misses.** It covers the fixed private ranges and the
     networks of the host's interfaces at launch. A network the host joins later
     is not covered until the app is restarted. Examples are a VPN that connects
     after the app started, a new IPv6 prefix after the router renumbers or
-    another Wi-Fi. It also does not cover a LAN the host is not itself on, such
-    as a second home subnet behind a router or a public-address network reached
-    through a VPN route. A NAT64 gateway that maps into the LAN is not covered
-    either. Name allowlists, VPN and Tor routing are not part of this version.
+    another Wi-Fi. It also does not cover a LAN the host is not itself on. That
+    can be a second home subnet behind a router or a public-address network
+    reached through a VPN route. A NAT64 gateway that maps into the LAN is not
+    covered either. Name allowlists, VPN and Tor routing are not part of this
+    version.
   - **pasta runs outside the sandbox** as your user. There is one process per
     instance, in the app's systemd scope when `systemdScope` is on. It exits
     about a second after the sandbox. A pid reused within that second keeps it
@@ -318,9 +319,9 @@ fields of each entry.
   needs `network = true`). See [cli-sandbox.md
   §5.7](../cli-sandbox.md#57-network).
 - **How to decide.**
-  - Use `"no-loopback"` for apps that need the internet but no local services,
-    such as browsers you do not develop with, chat clients and media players
-    that stream.
+  - Use `"no-loopback"` for apps that need the internet but no local services.
+    Examples are browsers you do not develop with, chat clients and media
+    players that stream.
   - Use `"no-lan"` for apps that should not see your local network at all, such
     as untrusted or proprietary clients and apps that scan the network.
   - Keep the default for apps that cast, print through the network, discover
@@ -335,12 +336,13 @@ fields of each entry.
 - **Evidence.** [Network control](../configuration.md#network-control). The
   code is `launcher/src/run/netns.rs`.
   - Its unit tests check pasta's arguments as an invariant. Another test adds
-    the rules in a real namespace and checks that private destinations, a host
-    address, a device on the host's own network and a resolver address on a
-    port other than 53 get `EACCES`. `no_lan_refuses_the_hosts_own_networks`
-    derives the host's networks from a fake address list. Others check that the
-    sandbox never runs after a failed set-up or when the launcher dies during
-    it, and that IPv6 without rules is never connected.
+    the rules in a real namespace. It checks that private destinations, a host
+    address and a device on the host's own network get `EACCES`. So does a
+    resolver address on a port other than 53.
+    `no_lan_refuses_the_hosts_own_networks` derives the host's networks from a
+    fake address list. Others check that the sandbox never runs after a failed
+    set-up or when the launcher dies during it. IPv6 without rules is never
+    connected.
   - `vm-network` uses two VMs. The host's loopback listener and abstract socket
     are refused. A wildcard listener of the host is not reached through the
     host's addresses. The LAN works under `"no-loopback"` and gives `EACCES`
@@ -353,10 +355,10 @@ fields of each entry.
 ## 6.6 Apps with the network reach services on the host's loopback
 
 - **What.** An app with the network (`--share=network`) shares the host's
-  network namespace by default, as under Flatpak. It can reach every TCP and
-  UDP service that listens on the host's loopback (`127.0.0.1`, `::1`) or on
-  all of its addresses, like any unsandboxed program of yours. It needs no
-  other grant for:
+  network namespace by default, as under Flatpak. Like any unsandboxed program
+  of yours, it can reach every TCP and UDP service that listens on the host's
+  loopback (`127.0.0.1`, `::1`) or on all addresses. It needs no other grant
+  for:
   - CUPS on `localhost:631`, without `--socket=cups`. cupsd's usual
     configuration accepts print jobs and queue queries from the loopback
     without a password.
@@ -377,11 +379,10 @@ fields of each entry.
 - **Why.** Flatpak behaves the same way, and Flathub's grants assume it. A
   private namespace costs one pasta process per instance (6.5) and breaks
   things some apps rely on. Examples are logins that redirect your browser to a
-  port of the app, discovery and casting on the LAN, and a proxy on the host's
-  loopback. Inside a sandbox that shares the host's namespace, TCP can't
-  practically be filtered by port and can't be filtered by address at all (2.2
-  explains why). So the choice per app is the host's namespace or a private
-  one.
+  port of the app, LAN discovery, casting and a proxy on the host's loopback.
+  Inside a sandbox that shares the host's namespace, filtering TCP by port is
+  not practical, and filtering by address is not possible (2.2 explains why).
+  So the choice per app is the host's namespace or a private one.
 - **Risk.** A local service that trusts every connection from the loopback (no
   password, or one stored nowhere else) trusts every app with the network. The
   app can read and change what such a service holds, or print. Through a
@@ -403,21 +404,21 @@ fields of each entry.
   `::` or `*` are reachable.
 - **How to decide.** Look at what listens on the host's loopback. Ask for each
   listener whether it lets in any local program without a password. If none
-  does, the default costs little. If one does, make the service authenticate,
-  let it listen on a Unix socket only, or take the loopback away from the apps
+  does, the default costs little. If one does, make the service authenticate or
+  let it listen on a Unix socket only. Or take the loopback away from the apps
   that do not need it.
 - **Recommended.** Keep local services behind authentication or on Unix
   sockets. If a listener on the host's loopback lets in local programs without
-  a password, set `apps.<name>.network = "no-loopback"` for apps that need the
-  internet but nothing on the host. Otherwise keep the default. Use `"no-lan"`
-  for the apps you trust least (6.5). A browser under `"no-loopback"` can't
-  complete logins that send it to a callback on the host's loopback (6.5).
-  Revoke the network with `apps.<name>.permissions = [ "--unshare=network" ];`
-  from apps that do not need it at all.
+  a password, set `apps.<name>.network = "no-loopback"`. Do that for apps that
+  need the internet but nothing on the host. Otherwise keep the default. Use
+  `"no-lan"` for the apps you trust least (6.5). A browser under
+  `"no-loopback"` can't complete logins that send it to a callback on the
+  host's loopback (6.5). Revoke the network with `apps.<name>.permissions = [
+  "--unshare=network" ];` from apps that do not need it at all.
 - **Evidence.** [Network control](../configuration.md#network-control).
   - `vm-network`, subtest "net (host namespace): loopback, abstract socket, LAN
-    and internet": an app with the network, Wayland and IPC and with Landlock
-    off connects to a TCP listener on the host's `127.0.0.1` and to the host's
+    and internet": an app with the network, Wayland and IPC has Landlock off.
+    It connects to a TCP listener on the host's `127.0.0.1` and to the host's
     abstract socket. Under `"no-loopback"` and `"no-lan"` both give
     `ECONNREFUSED` (subtests "nolo: no host loopback, no host abstract socket"
     and the same for `nolan`).
@@ -452,12 +453,12 @@ fields of each entry.
 
   Through `/dev/snd` the app can bypass the sound server altogether. On a
   desktop, the login manager gives the user of the active seat access to the
-  sound cards' nodes, and the app runs as that user. It can open a card's
-  capture device directly while the sound server does not hold it. PipeWire
-  releases a device it is not using. The app can also change the card's mixer,
-  which includes switching capture on and turning a muted microphone up. The
-  sound server's permissions do not apply to this path. An app whose profile
-  has `devices=all` gets all of `/dev`, so it has `/dev/snd` even without the
+  sound cards' nodes. The app runs as that user. It can open a card's capture
+  device directly while the sound server does not hold it. PipeWire releases a
+  device it is not using. The app can also change the card's mixer, which
+  includes switching capture on and turning a muted microphone up. The sound
+  server's permissions do not apply to this path. An app whose profile has
+  `devices=all` gets all of `/dev`, so it has `/dev/snd` even without the
   socket.
 
   The socket comes from the app's Flathub entry or from your
@@ -484,10 +485,10 @@ fields of each entry.
   `/dev/snd` must be withheld. The opt-in does both. It needs PipeWire and
   breaks apps that record, so it can't be the default.
 - **Risk.** A compromised or malicious app with the socket can silently record
-  your microphone, and the sound of other apps such as a call, for as long as
-  it runs. It learns what other apps play from their stream properties. With
-  full access, which it can claim, it can mute or turn up other apps and
-  devices and switch your default output or input.
+  your microphone for as long as it runs. It can also record the sound of other
+  apps, such as a call. It learns what other apps play from their stream
+  properties. With full access, which it can claim, it can mute or turn up
+  other apps and devices and switch your default output or input.
 
   A microphone muted on the host is no protection against such an app, because
   it can unmute it. A hardware switch is. Some desktops show an indicator for
@@ -519,9 +520,9 @@ fields of each entry.
     only the full socket works.
 
   Removing the socket takes the microphone away only if the app has no
-  `devices=all`. If it has, ask whether it needs all devices (a game
-  controller, a webcam, a hardware wallet), and remove that grant too if it
-  does not.
+  `devices=all`. If it has, ask whether it needs all devices, for example a
+  game controller, a webcam or a hardware wallet. If it does not, remove that
+  grant too.
 - **Recommended.** Give apps that only play sound the playback-only server:
 
   ```nix
@@ -569,7 +570,7 @@ fields of each entry.
   - **Restricted access in PipeWire.** The server's connection for the app is
     restricted, and a WirePlumber permission manager shipped by the module sets
     its rights. It gets read access only to devices, clients and playback
-    streams, so it can't mute, move, end or change the volume of what is not
+    streams. So it can't mute, move, end or change the volume of what is not
     its own. It gets nothing on sources, capture streams and video nodes, which
     are not listed. An output's monitor is still listed as part of the output,
     but the quirk refuses recording from it. It gets read and execute on
@@ -712,17 +713,17 @@ fields of each entry.
   sandbox.
 
   A last sweep removes every file of the app in `etc/` and `share/` that still
-  has an `Exec=` or `TryExec=` line nothing rewrote, whatever program the line
-  names. Every removal is in the manifest's `exports` or `swept` list and the
-  profile's `match.dropped`.
+  has an `Exec=` or `TryExec=` line nothing rewrote. The program the line names
+  does not matter. Every removal is in the manifest's `exports` or `swept` list
+  and the profile's `match.dropped`.
 - **Why.** The alternative is to mirror the whole package and remove a list of
   known-dangerous trees. That still exports every file a host program reads
   that the list does not name. A package could load code into every GTK program
-  you run, make itself the default handler for a file type or change a portal
-  backend or a KDE setting. It could have a thumbnailer run a command of its
-  choice outside the sandbox. A list of what is dangerous is never complete,
-  and a list of what is needed is short. Flatpak exports only a fixed set of
-  directories for the same reason.
+  you run or make itself the default handler for a file type. It could change a
+  portal backend or a KDE setting. It could have a thumbnailer run a command of
+  its choice outside the sandbox. A list of what is dangerous is never
+  complete, and a list of what is needed is short. Flatpak exports only a fixed
+  set of directories for the same reason.
 - **Risk.** What the allowlist keeps is still read on the host. Desktop
   entries, D-Bus services, launch points, units and search providers are
   rewritten so that whatever they start runs in the sandbox. Icon images,
@@ -770,18 +771,18 @@ fields of each entry.
   `lib/mkprofile/flatnix_mkprofile/wrap.py`.
   - Lib test `export-allowlist`: a fixture with GTK settings that name a
     module, a GTK 2 theme, default-handler lists, `kdeglobals`, `kioslaverc`,
-    portal preferences, compiled GSettings schemas, an editor plugin,
-    thumbnailers, translations, an `index.theme` for the `default` and another
-    theme, a cursor, an icon cache and a `libexec/` helper. None of them is in
-    the wrapper. Its icon, metainfo and man page are.
+    portal preferences and compiled GSettings schemas. It also has an editor
+    plugin, thumbnailers, translations, an `index.theme` for the `default` and
+    another theme, a cursor, an icon cache and a `libexec/` helper. None of
+    them is in the wrapper. Its icon, metainfo and man page are.
   - Lib test `extra-launch-points`: no thumbnailer, whatever its `Exec`.
   - Every wrapper check (`check_wrapper.py`). Rule D4: no file of a group in
     `etc/` or `share/` outside the allowlist. D5: nothing but icon images of a
     group in `share/icons`. D3: no `libexec/` of a group.
   - Unit tests `ExportAllowlist` (`test_icons_only_images`,
     `test_libexec_is_not_exported`) in `lib/tests/test_mkprofile.py`: files of
-    excluded members stay, files linked from a store path no group claims go,
-    and the sweep removes an unrewritten `Exec` line whatever it names.
+    excluded members stay, and files linked from a store path no group claims
+    go. The sweep removes an unrewritten `Exec` line whatever it names.
   - Lib test `launcher-mixed`: a launcher entry of an aggregate stays as it is.
   - Lib test `gnome-calculator`: the man page is exported.
   - `vm-basic`: a wrapped app's rewritten desktop entry and D-Bus service in
@@ -797,8 +798,8 @@ fields of each entry.
     `ServerName` in `~/.cups/client.conf`.
   - **A symlink planted where the socket is expected.** An app with a writable
     `xdg-run/keyring`, `xdg-run/gnupg` or `xdg-run/pulse` can replace the
-    ssh-agent, gpg-agent or sound socket there with a link to another socket,
-    such as the unfiltered session bus.
+    ssh-agent, gpg-agent or sound socket there with a link. That link can lead
+    to another socket, such as the unfiltered session bus.
 
   Either way the next app with the same grant receives that socket. flatnix
   checks each of these sockets before binding it: the sound socket
@@ -807,10 +808,10 @@ fields of each entry.
   (`sockets=gpg-agent`).
   - The directory part of the path is resolved (`/var/run` is `/run`). The last
     component is not. If it is a symlink, the socket is refused.
-  - A path that comes from a client configuration, from the legacy `~/.pulse`
-    link or from `$XDG_RUNTIME_DIR/pulse` must be directly in a socket
-    directory of its service. That is `$XDG_RUNTIME_DIR/pulse` or `/run/pulse`
-    for sound and `/run/cups` for printing.
+  - A path from a client configuration, the legacy `~/.pulse` link or
+    `$XDG_RUNTIME_DIR/pulse` must be directly in a socket directory of its
+    service. That is `$XDG_RUNTIME_DIR/pulse` or `/run/pulse` for sound and
+    `/run/cups` for printing.
   - The file must be a Unix socket owned by you or root. In `/run/pulse`,
     `/run/cups` and `/run/pcscd` any owner is allowed. Only root creates those
     directories, and a system-wide PulseAudio runs as `pulse`.
@@ -824,10 +825,10 @@ fields of each entry.
   `/run/cups/cups.sock`), or binds nothing (ssh agent, pcscd, gpg-agent). It
   never binds what the refused path points to.
 
-  `.include` is followed at most four levels deep, only to absolute paths of
-  regular files owned by you or root, and never into `~/.var` or the apps'
-  runtime directories. A client configuration that is not such a file (a FIFO,
-  a file of another user, more than 64 KiB) is ignored.
+  `.include` is followed at most four levels deep and only to absolute paths of
+  regular files owned by you or root. It is never followed into `~/.var` or the
+  apps' runtime directories. A client configuration that is not such a file (a
+  FIFO, a file of another user, more than 64 KiB) is ignored.
 
   These may still name a socket in any directory, with the symlink, type, owner
   and descriptor checks:
@@ -838,12 +839,14 @@ fields of each entry.
     the files they `.include`.
   - The gpg-agent socket `gpgconf` reports.
 
-  These are still bound by path, as under Flatpak: the X11 socket
-  (`/tmp/.X11-unix/X<n>`, from `DISPLAY`), the Wayland socket (from
-  `WAYLAND_DISPLAY`, in the runtime directory), `$XDG_RUNTIME_DIR/gssproxy`,
-  and the systemd journal and resolved sockets in `/run/systemd`. Their paths
-  come from the session or are fixed. Only root or a grant of the whole runtime
-  directory
+  These are still bound by path, as under Flatpak:
+  - the X11 socket (`/tmp/.X11-unix/X<n>`, from `DISPLAY`)
+  - the Wayland socket (from `WAYLAND_DISPLAY`, in the runtime directory)
+  - `$XDG_RUNTIME_DIR/gssproxy`
+  - the systemd journal and resolved sockets in `/run/systemd`
+
+  Their paths come from the session or are fixed. Only root or a grant of the
+  whole runtime directory
   ([6.3](#63-grants-you-add-writable-home-and-runtime-directory-grants)) can
   write in those directories.
 
@@ -861,14 +864,14 @@ fields of each entry.
   not a report `CHECK`.
 - **Why.** A socket that one app can redirect for another is a way out of the
   sandbox. Flatpak's threat model leaves this to the file permissions of the
-  home and runtime directories. flatnix's apps often get home, configuration or
-  runtime-directory grants from their Flathub entries or your
+  home and runtime directories. Under flatnix, apps often get home,
+  configuration or runtime-directory grants from their Flathub entries or your
   `apps.<name>.permissions`. The launcher therefore does not trust what those
   files name or what a symlink there points to.
 - **Risk.**
-  - If your own client configuration names a sound or print socket outside the
-    directories above, such as one in your home directory, the sandbox loses
-    that socket. The launcher warns at each launch.
+  - Your own client configuration may name a sound or print socket outside the
+    directories above, such as one in your home directory. The sandbox then
+    loses that socket. The launcher warns at each launch.
   - A session variable that names a symlink to the socket is refused the same
     way, for example `SSH_AUTH_SOCK=~/.ssh/agent.sock` linking to the real one.
     Name the socket itself.
@@ -878,9 +881,9 @@ fields of each entry.
     with the network. An app that can write the file can send other apps' sound
     to a server of its choosing.
   - An app that may write one of the socket directories can still delete the
-    socket there, or put its own listening socket in its place, which the next
-    app then talks to. That gives it what the other app sends to the agent, not
-    a way out of the sandbox.
+    socket there. It can also put its own listening socket in its place, which
+    the next app then talks to. That gives it what the other app sends to the
+    agent, not a way out of the sandbox.
 - **Default.** On. There is no option.
 - **Who is affected.** Apps with `sockets=pulseaudio`, `cups`, `ssh-auth`,
   `pcsc` or `gpg-agent` on a host whose configuration names a socket outside
@@ -961,9 +964,9 @@ fields of each entry.
     `/run/host/profile-fonts/<n>`. `mountinfo` names its source, so the
     profile's store path name is visible, but not its other packages.
   - Only links that lead into a store package's `share/fonts` are followed.
-    Where such a link leads through another package (the flatnix wrapper of a
-    font package), that package's links on the way are recreated, so its store
-    path name is visible too.
+    Such a link can lead through another package, the flatnix wrapper of a font
+    package. That package's links on the way are recreated, so its store path
+    name is visible too.
   - A profile counts only when it and its `share/fonts` resolve into the store.
 
   An app that can write your home directory could point `~/.nix-profile` at
@@ -973,9 +976,9 @@ fields of each entry.
 - **Default.** On. There is no option.
 - **Who is affected.** Every app with a display, and its Spawn sub-sandboxes.
   CLI sandboxes without a display or GPU get none of the host fonts.
-- **How to decide.** Nothing to switch. If a font, or the fact that it is
-  installed, must stay hidden from apps, do not install it system-wide, in your
-  font directories or in a Nix profile. Flatpak gives no way to hide it either.
+- **How to decide.** Nothing to switch. Do not install a font system-wide, in
+  your font directories or in a Nix profile if apps must not know that you have
+  it. Flatpak gives no way to hide it either.
 - **Recommended.** The default.
 - **Evidence.** System and user fonts are the [same as
   Flatpak](../flatpak-comparison.md#same-as-flatpak) (`add_font_path_args` in

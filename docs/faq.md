@@ -501,8 +501,8 @@ sandbox in that case.
    lists apps that recently failed, with advice
    ([Run flatnix doctor first](troubleshooting.md#run-flatnix-doctor-first)).
 2. Read `journalctl -t flatnix-run`. If an app fails in its first 10 seconds,
-   the launcher logs the likely cause and the setting to try
-   ([When an app fails at start](troubleshooting.md#when-an-app-fails-at-start)).
+   the launcher logs the likely cause and the setting to try. See [When an app
+   fails at start](troubleshooting.md#when-an-app-fails-at-start).
 3. Check the common causes:
    - Unprivileged user namespaces are off, as on
      [Ubuntu 23.10 and later](security-tradeoffs/01-kernel-surface.md#14-host-requirement-unprivileged-user-namespaces).
@@ -532,8 +532,9 @@ manager or the app's file chooser. If the file chooser doesn't open, run
 ## How do I report a bug or a wrong app match?
 
 - For a wrong Flathub match or a package that shouldn't be wrapped, use the
-  [wrong app match or permissions template](../.github/ISSUE_TEMPLATE/app_profile.md)
-  and include the app's line from the report.
+  [wrong app match or permissions
+  template](../.github/ISSUE_TEMPLATE/app_profile.md). Include the app's line
+  from the report.
 - For anything else, use the
   [bug report template](../.github/ISSUE_TEMPLATE/bug_report.md) with the
   output of `flatnix doctor` and `FLATNIX_DEBUG=1 <app> 2>&1`. Remove personal

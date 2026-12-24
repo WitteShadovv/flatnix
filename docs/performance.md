@@ -42,13 +42,13 @@ How to read them:
 * **Closure.** The difference holds flatnix's own packages and a wrapper per
   wrapped package. The wrapped apps themselves are not rebuilt.
 * **Launch.** A start is timed from the fork of the launch to the first
-  instruction of a program inside the sandbox, against the same program run
-  directly. A cold start begins with the launcher's cache
+  instruction of a program inside the sandbox. It is compared with the same
+  program run directly. A cold start begins with the launcher's cache
   (`$XDG_RUNTIME_DIR/.flatnix/cache`) and the page cache emptied. After a reboot
   on real hardware it can be slower. The first window was timed with software
-  rendering and varies more. The wrapped and unwrapped runs also differ in
-  their environment. The number only shows that the sandbox does not delay the
-  first window.
+  rendering and varies more. The wrapped and unwrapped runs also differ in their
+  environment. The number only shows that the sandbox does not delay the first
+  window.
 * **Memory.** Sampled while the app's window is up. The launcher stays as the
   sandbox's supervisor (architecture.md 6.12). One `xdg-dbus-proxy` serves the
   session, system and accessibility buses of an instance and runs in its own
@@ -65,12 +65,12 @@ How to read them:
 | closure | `nix path-info --json -r` of both built systems: the sum of the NAR sizes, the difference and the added store paths. `flatnix-run` and `zypak`: their closures as flake packages. |
 | launch, memory | `vm-bench` ([`tests/vm/bench.nix`](../tests/vm/bench.nix)), run under a fresh derivation name so that it runs again. Three apps from different toolkits: gnome-text-editor (GTK 4), evince (GTK 3) and qalculate-qt (Qt 6). 10 warm and 3 cold exec runs and 3 windows per app, wrapped and unwrapped. The test's checks are loose bounds that catch a large regression. CI runs it only when asked (`just ci-vm vm-bench`), because it is slow and timings on shared runners say little. |
 
-`scripts/bench-desktop.nix` is a sway desktop with PipeWire, the GTK portal
-and 12 graphical apps: Firefox, Thunderbird, LibreOffice, GIMP, Inkscape,
-Evince, GNOME Calculator, GNOME Text Editor, Loupe, Celluloid, KeePassXC
-and Element, plus git, htop, ripgrep and vim, which stay unwrapped. The
-report also sandboxes NixOS's own `nixos-help`
-(see [the report excerpt](media/report-excerpt.txt)).
+`scripts/bench-desktop.nix` is a sway desktop with PipeWire, the GTK portal and
+12 graphical apps: Firefox, Thunderbird, LibreOffice, GIMP, Inkscape, Evince,
+GNOME Calculator, GNOME Text Editor, Loupe, Celluloid, KeePassXC and Element.
+It also has git, htop, ripgrep and vim, which stay unwrapped. The report also
+sandboxes NixOS's own `nixos-help` (see [the report
+excerpt](media/report-excerpt.txt)).
 
 ## Rerunning
 
@@ -89,8 +89,8 @@ the binary cache. `--max-jobs` is 2 by default. The results go to
 
 ## Earlier measurements
 
-Launch times on a NixOS desktop without a VM agree. For apps with hundreds of
-store mounts, it takes well under a tenth of a second from the start of
+Launch times on a NixOS desktop without a VM agree. Even with hundreds of store
+mounts, an app needs well under a tenth of a second from the start of
 `flatnix-run` to exec inside the sandbox. A plain exec takes about a
 millisecond. The first launch after boot takes up to just under a second
 ([architecture.md 8.5](architecture.md#8-open-risks-and-verification-items)).

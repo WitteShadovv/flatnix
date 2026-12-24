@@ -1,10 +1,10 @@
 # Security audit scope
 
 This page is for an outside security auditor of flatnix. It says what flatnix
-protects against, what is in and out of scope, where untrusted input enters,
-how to build and test the code, and which weaknesses are known. The design
-documents it links to are the reference. Where this page and the code
-disagree, the code wins.
+protects against, what is in and out of scope and where untrusted input enters.
+It also explains how to build and test the code and lists the known weaknesses.
+The design documents it links to are the reference. Where this page and the
+code disagree, the code wins.
 
 ## Contents
 
@@ -64,11 +64,11 @@ command-line sandboxes have their own model in [cli-sandbox.md
   4.1](security-tradeoffs/04-identity-permissions-and-data.md#41-the-flathub-database-trust-model),
   [4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)).
 - **Goal:** an app gets about the confinement it would have as the Flathub
-  Flatpak of the same app, and never more access than that unless the user
+  Flatpak of the same app. It never gets more access than that unless the user
   grants it. A package must not get code run outside the sandbox through the
   files it ships. It must not pick its own identity or permissions beyond the
-  rules in
-  [What a package can claim](flatpak-comparison.md#what-a-package-can-claim).
+  rules in [What a package can
+  claim](flatpak-comparison.md#what-a-package-can-claim).
 
 An audit should try to break these security invariants:
 
@@ -113,8 +113,8 @@ that decide what a sandboxed app can reach, with their invariants and size.
   unsandboxed](security-tradeoffs/05-what-stays-unsandboxed.md#5-what-stays-unsandboxed)).
   The documentation says how a package's own signals can make it unsandboxed.
   A way it does not describe is in scope.
-- **Attacks that need code already running on the host** as the user, such as
-  running `flatnix-run` with a crafted profile, or writing the user's Nix
+- **Attacks that need code already running on the host** as the user. Examples
+  are running `flatnix-run` with a crafted profile and writing the user's Nix
   configuration.
 - **Chromium's and Electron's own renderer sandbox** where the configuration
   switches it off ([security-tradeoffs.md
@@ -143,10 +143,9 @@ that decide what a sandboxed app can reach, with their invariants and size.
   DynamicLauncher, which is blocked by default. They reach the host later
   through the `flatpak` shim.
 - **Files the app can write** and the launcher, the shim or host programs read
-  later: `~/.var/app/<appId>`, `persist=` directories, caches,
-  `$XDG_RUNTIME_DIR/app/<appId>`, and symlinks planted in any of them (the
-  CVE-2024-42472 class).
-  CVE-2024-42472 class).
+  later: `~/.var/app/<appId>`, `persist=` directories, caches and
+  `$XDG_RUNTIME_DIR/app/<appId>`. Symlinks planted in any of them count too
+  (the CVE-2024-42472 class). CVE-2024-42472 class).
 - **Display protocols**: Wayland through a security context where the
   compositor offers one, X11 only on positive evidence
   ([security-tradeoffs.md 2](security-tradeoffs/02-display.md#2-display)).
@@ -255,12 +254,12 @@ what it checks. A VM test is also the most useful form for a finding
   refresh, with throwaway keys, and the parsers, compared with GLib).
 - **Fuzzing:** cargo-fuzz targets for the launcher's parsers of untrusted data,
   several compared with GLib. They cover key files, metadata, finish-args,
-  D-Bus messages and addresses, profiles, Spawn requests, the shim's command
-  lines, `g_shell_parse_argv`, X11 displays and `Xauthority` files,
-  `/proc/net/tcp`, PulseAudio server strings, Qt configuration and plugin
-  metadata, and the permission diff. Every pull request replays their seeds. A
-  pull request that changes `launcher/` fuzzes each target briefly, and a
-  weekly job fuzzes each one for longer
+  profiles, D-Bus messages and addresses, Spawn requests, the shim's command
+  lines and `g_shell_parse_argv`. They also cover X11 displays and `Xauthority`
+  files, `/proc/net/tcp`, PulseAudio server strings, Qt configuration and
+  plugin metadata, and the permission diff. Every pull request replays their
+  seeds. A pull request that changes `launcher/` fuzzes each target briefly,
+  and a weekly job fuzzes each one for longer
   ([launcher/fuzz/README.md](../launcher/fuzz/README.md)).
 - **VM tests:** NixOS VMs that run real apps in the sandbox and probe it
   from inside and outside ([tests/vm/README.md](../tests/vm/README.md)).

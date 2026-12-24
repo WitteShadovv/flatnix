@@ -82,7 +82,7 @@
     "fr.handbrake.ghb": {"verdict": "warn", "warnings": ["broad-grant"]},
     "net.nokyan.Resources": {"verdict": "skip", "detail": "not-sandboxed", "category": "known-issue", "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md", "why": "the wrapper build passed it through unsandboxed: system-component:share/polkit-1/actions"},
     "us.zoom.Zoom": {"verdict": "warn", "warnings": ["coredump", "dbus-denials", "wider-than-flathub"]},
-    "org.gnome.Snapshot": {"verdict": "fail", "detail": "blank", "category": "environment", "why": "a blank window with a spinner, without flatnix too, also with the test VM's camera (a test pattern that PipeWire offers). It never calls the Camera portal in the test's time. The cause is not known."},
+    "org.gnome.Snapshot": {"verdict": "fail", "detail": "blank", "category": "environment", "why": "a blank window with a spinner, without flatnix too. The test VM's camera, a test pattern that PipeWire offers, does not change that. The app never calls the Camera portal in the test's time. The cause is not known."},
     "org.gnome.Calculator": {"verdict": "pass"},
     "org.mozilla.thunderbird_esr": {"verdict": "warn", "warnings": ["dbus-denials"]},
     "org.jellyfin.JellyfinDesktop": {"verdict": "pass"},

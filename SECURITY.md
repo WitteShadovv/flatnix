@@ -78,9 +78,9 @@ describe them.
   backend, a system D-Bus service, a polkit action or a system unit that
   starts their own programs. The report flags them.
 - Chromium's and Electron's own renderer sandbox where it is switched off
-  (`chromiumSandbox = "disabled"`, the Electron default without Spawn), or
-  where the browser is left unwrapped (`"unsandboxed-app"`, the browser
-  default without Spawn). With Spawn the default is zypak, which keeps
+  (`chromiumSandbox = "disabled"`, the Electron default without Spawn). The
+  same goes for a browser that is left unwrapped (`"unsandboxed-app"`, the
+  browser default without Spawn). With Spawn the default is zypak, which keeps
   Chromium's sandbox.
 - Attacks that need code already running on the host as your user, such
   as running `flatnix-run` with a crafted profile.

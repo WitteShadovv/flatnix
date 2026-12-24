@@ -57,7 +57,7 @@ WARN  Wayland security context: the compositor has no wp_security_context_manage
 |---|---|---|
 | `user namespaces` | A child process can create a user namespace and mount in it. Also reads the sysctls `user.max_user_namespaces`, `kernel.unprivileged_userns_clone` and `kernel.apparmor_restrict_unprivileged_userns`. | `FAIL`: bwrap cannot build a sandbox, so no app starts. `WARN`: AppArmor restricts user namespaces. Apps then start only if the store `bwrap` has an AppArmor profile that allows them ([trade-off 1.4](security-tradeoffs/01-kernel-surface.md#14-host-requirement-unprivileged-user-namespaces)). |
 | `Landlock` | The kernel's Landlock ABI, and `landlock` in the LSM list (`/sys/kernel/security/lsm`). | `WARN`: no abstract-socket and signal scoping, as under Flatpak ([trade-off 1.2](security-tradeoffs/01-kernel-surface.md#12-landlock-ipc-scoping-is-best-effort)). The line says whether the kernel is older than 6.12, Landlock is left out of `lsm=`, or the syscalls are missing. |
-| `Linux security modules` | The active LSMs (`/sys/kernel/security/lsm`), SELinux's mode (`/sys/fs/selinux/enforce`), the SELinux context `flatnix doctor` runs in (`/proc/self/attr/current`), and whether AppArmor is active and confines it. `SKIP` when none of these can be read. | `WARN`: SELinux is enforcing and your login runs in a confined domain, such as `staff_t` or `user_t`, so the policy may refuse steps of the sandbox ([SELinux and AppArmor](#selinux-and-apparmor)). |
+| `Linux security modules` | The active LSMs (`/sys/kernel/security/lsm`), SELinux's mode (`/sys/fs/selinux/enforce`), the SELinux context `flatnix doctor` runs in (`/proc/self/attr/current`), and whether AppArmor is active and confines it. `SKIP` when none of these can be read. | `WARN`: SELinux is enforcing and your login runs in a confined domain, such as `staff_t` or `user_t`. The policy may refuse steps of the sandbox ([SELinux and AppArmor](#selinux-and-apparmor)). |
 | `xdg-desktop-portal` | `org.freedesktop.portal.Desktop` has an owner on the session bus, or can be activated. | `FAIL`: no portal, so no file chooser and no document portal. Apps on the strict profile can't open files. |
 | `portal backend` | A `.portal` file is installed, and `<desktop>-portals.conf` or `portals.conf` names an installed default for `$XDG_CURRENT_DESKTOP` (or a backend lists the desktop in `UseIn=`). | `FAIL`: no backend. `WARN`: the configured default is not installed, or nothing picks a backend for your desktop. |
 | `Wayland security context` | The compositor offers `wp_security_context_manager_v1`. `SKIP` outside a Wayland session. | `WARN`: apps get the raw Wayland socket. The line lists the privileged globals it offers, such as screen capture ([trade-off 2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)). |
@@ -67,7 +67,7 @@ WARN  Wayland security context: the compositor has no wp_security_context_manage
 | `Spawn portal` | The `spawn` field of the installed report (`yielded`: flatnix gave way to Flatpak). | `WARN`: `services.flatpak.enable` is on next to flatnix and nothing was chosen, so Spawn is off for flatnix apps ([Next to a real Flatpak](configuration.md#next-to-a-real-flatpak)). Spawn turned off with `spawn.enable = false` passes. |
 | `desktop components` | The installed reports' desktop components (`sandboxedComponents` and `unsandboxedComponents`, Home Manager sections included). `SKIP` without a report. | `WARN`: detected components are sandboxed (the default) and may not work. The fix names the `exclude` entry that runs one you trust unsandboxed. `desktopComponents = "unsandboxed"` leaves them all unwrapped, but any package can claim to be one ([trade-off 5.1](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals)). |
 | `runtime override files` | Override files (`global`, `<appId>`) in `$XDG_DATA_HOME/flatnix/overrides`, or `~/.local/share/flatnix/overrides` below a `$HOME` other than your home directory in the user database (passwd). flatnix up to 0.3.1 read them there. It now reads only `<passwd home>/.local/share/flatnix/overrides`. | `WARN`: such files exist and are ignored. An override there that restricts an app no longer applies, and a launch says so only on stderr. Check that you wrote each file, then move it to the directory named ([trade-off 4.7](security-tradeoffs/04-identity-permissions-and-data.md#47-runtimeoverrides-experimental)). Only apps with `runtimeOverrides = true` read override files. |
-| `unsandboxed copies` | The same as `flatnix check`. | `FAIL`: an unsandboxed copy of a sandboxed app or cli tool comes first on `PATH`, in `XDG_DATA_DIRS` or among the session D-Bus services, for example from `nix profile install`. `flatnix check` lists every copy. |
+| `unsandboxed copies` | The same as `flatnix check`. | `FAIL`: an unsandboxed copy of a sandboxed app or cli tool comes first on `PATH`, in `XDG_DATA_DIRS` or among the session D-Bus services. It can come from `nix profile install`, for example. `flatnix check` lists every copy. |
 
 After the items, `flatnix doctor` lists the last failed start of each app
 since you logged in, newest first. Each has the launcher's one-line advice,
@@ -116,7 +116,7 @@ Common symptoms and the grant that usually fixes them:
 | The app fails at start with a bubblewrap or namespace error, and the report says `CHECK: starts another tool's bubblewrap sandbox` | The package is already wrapped by nixpak or a similar tool. Install the plain package instead ([Do not stack the two sandboxes](migrating.md#do-not-stack-the-two-sandboxes)). |
 | `org.freedesktop.DBus.Error.AccessDenied` for `org.freedesktop.portal.Flatpak.Spawn`, or a message that the Flatpak portal refused to spawn | The app has Spawn access `none`, the default. Set `apps.<name>.spawn = "sandbox"` for sub-sandboxes (`flatpak-spawn --sandbox`), or `"all"` if it relaunches itself, as Steam does ([The Spawn portal](configuration.md#the-spawn-portal)). |
 | The app stops at its first start with its own error that it needs "a working D-Bus session bus and flatpak-portal service" (Steam), or that `flatpak-spawn` does not work | The same cause. The app checks Spawn at start-up and has Spawn access `none`. For Steam set `apps.steam.spawn = "all"` ([Steam](apps.md#steam)). The evaluation warning about multi-arch FHS environments with Spawn access `none` names such apps before the first start. If Spawn is off (`spawn.available = false`), turn it on first ([spawn.md §2.4](spawn.md#24-mode-a-next-to-a-system-flatpak)). |
-| `warning: the D-Bus proxy exited while the app is running; the app has lost its bus connections (...)` | The process that filters the app's D-Bus traffic died from a crash, the out-of-memory killer or a SIGKILL. The app keeps running without D-Bus and never gets the host's bus instead ([architecture.md §6.7](architecture.md#67-d-bus-proxy)). Restart the app to get its buses back. The same line is in the journal: `journalctl -t flatnix-run -t flatnix-spawn`. `flatnix-spawn` logs it for an app relaunched through Spawn. If it happens again without anyone killing the proxy, run `journalctl -b` for a crash or an out-of-memory kill of `xdg-dbus-proxy` and include it in a bug report. |
+| `warning: the D-Bus proxy exited while the app is running; the app has lost its bus connections (...)` | The process that filters the app's D-Bus traffic died from a crash, the out-of-memory killer or a SIGKILL. The app keeps running without D-Bus and never gets the host's bus instead ([architecture.md §6.7](architecture.md#67-d-bus-proxy)). Restart the app to get its buses back. The same line is in the journal: `journalctl -t flatnix-run -t flatnix-spawn`. `flatnix-spawn` logs it for an app relaunched through Spawn. If it happens again without anyone killing the proxy, look in `journalctl -b` for a crash or an out-of-memory kill of `xdg-dbus-proxy`. Include it in a bug report. |
 
 If none of this helps, open an issue with the
 [bug report template](../.github/ISSUE_TEMPLATE/bug_report.md).
@@ -127,11 +127,10 @@ while the first instance keeps running, as with Flatpak.
 
 ### An app fails when it asks for a bus name
 
-On the session bus, an app may own the names under its app ID
-(`<appId>.*`), its MPRIS name (`org.mpris.MediaPlayer2.<appId>.*`) and the
-names its permissions grant with `--own-name`. The D-Bus proxy refuses a
-request for any other name, exactly as under Flatpak. The app gets one of
-these errors:
+On the session bus, an app may own the names under its app ID (`<appId>.*`) and
+its MPRIS name (`org.mpris.MediaPlayer2.<appId>.*`). It may also own the names
+its permissions grant with `--own-name`. The D-Bus proxy refuses a request for
+any other name, exactly as under Flatpak. The app gets one of these errors:
 
 - `org.freedesktop.DBus.Error.ServiceUnknown` if the app may not see the
   name. For a call that may not start a service it is `NameHasNoOwner`. The
@@ -296,13 +295,13 @@ where they most likely do not read them:
   mpv-with-scripts: ~/.config/mpv/mpv.conf
 ```
 
-The warning matches files by name only. It looks at the first directory
-below `~/.config`, `~/.local/share`, `~` (`.<name>`) or `/etc`. That must be
-a name of a wrapped app: its package name, `meta.mainProgram`, the last
-component of an app ID known at evaluation time, or a persistent directory
-of its Flathub entry. The warning misses a directory with another name, and
-it may name a file the app does not read anyway. Each file is named once,
-also for an app listed twice.
+The warning matches files by name only. It looks at the first directory below
+`~/.config`, `~/.local/share`, `~` (`.<name>`) or `/etc`. That must be a name
+of a wrapped app: its package name, `meta.mainProgram` or the last component of
+an app ID known at evaluation time. A persistent directory of its Flathub entry
+also counts. The warning misses a directory with another name, and it may name
+a file the app does not read anyway. Each file is named once, also for an app
+listed twice.
 
 Two kinds of file are left out, because they are not settings and a grant
 would not help:
@@ -317,10 +316,10 @@ would not help:
   does not work
   ([browser extensions that talk to native programs](faq.md#do-browser-extensions-that-talk-to-native-programs-work-such-as-password-managers)).
 
-To have the app read a file, grant that file read-only where the app reads
-it. Grant the file itself, not its directory. The files Home Manager writes
-are links into the Nix store, and the sandbox does not show the store paths
-behind the links of a granted directory.
+To have the app read a file, grant that file read-only where the app reads it.
+Grant the file itself, not its directory. The files Home Manager writes are
+links into the Nix store. The sandbox does not show the store paths behind the
+links of a granted directory.
 
 The file is shown only when its directory exists in
 `~/.var/app/<appId>/config` (or `data`). An app usually creates it on its
@@ -369,17 +368,17 @@ security.flatnix: these `apps.<name>` entries match no installed package
 Usually the name is a typo. Use the package name shown in the report, or
 for `apps` the app ID.
 
-Sometimes the entry is used anyway. It also applies to a package of that
-name that you wrap with `security.flatnix.wrapPackage` outside the package
-lists. There is no warning where evaluation can see that wrapper: in an
-installed script or other package that refers to it directly, and in the
-places searched for [raw store paths](configuration.md#raw-store-paths).
+Sometimes the entry is used anyway. It also applies to a package of that name
+that you wrap with `security.flatnix.wrapPackage` outside the package lists.
+There is no warning where evaluation can see that wrapper. That is in an
+installed script or other package that refers to it directly, and in the places
+searched for [raw store paths](configuration.md#raw-store-paths).
 
-Evaluation can't see the wrapper of an override
-(`pkgs.foo.override { ... }`), one that is started through a second script,
-or one in another option such as a system service. The settings still apply
-there. To avoid the warning, use the app ID as the key
-(`apps."io.mpv.Mpv"`). Keys with a dot are not checked.
+Evaluation can't see the wrapper of an override (`pkgs.foo.override { ... }`)
+or one that a second script starts. It also can't see one in another option
+such as a system service. The settings still apply there. To avoid the warning,
+use the app ID as the key (`apps."io.mpv.Mpv"`). Keys with a dot are not
+checked.
 
 ## When an app fails at start
 
@@ -433,9 +432,9 @@ Some cases differ:
 - A ^C typed in the terminal goes to the app directly. An app that dies of
   it stays quiet. One that catches it and exits with a non-zero status
   within 10 seconds is reported like any other failure.
-- If the command the profile starts is a wrapper script in the store, the
-  checks look at the wrapper and not at the program it runs. A prebuilt
-  program behind such a wrapper is not recognised.
+- The command the profile starts may be a wrapper script in the store. Then the
+  checks look at the wrapper and not at the program it runs. A prebuilt program
+  behind such a wrapper is not recognised.
 
 ### SELinux and AppArmor
 
@@ -508,12 +507,11 @@ Two notices help when you start apps from a menu, where nobody reads stderr:
   `flatnix-migrate <appId>`, which copies the existing settings
   ([Migrating](migrating.md)). The notification is sent after the sandbox
   has started and never delays the app.
-- **Failed start.** When an app fails at start and stderr is not a terminal,
-  a desktop notification says "<appId> did not start in the sandbox" and
-  points at `flatnix doctor`, which shows the advice. The advice line also
-  goes to the journal, where `journalctl -t flatnix-run` finds it. From a
-  terminal you see the advice on stderr and get no notification. CLI
-  sandboxes get none.
+- **Failed start.** When an app fails at start and stderr is not a terminal, a
+  desktop notification says "<appId> did not start in the sandbox". It points
+  at `flatnix doctor`, which shows the advice. The advice line also goes to the
+  journal, where `journalctl -t flatnix-run` finds it. From a terminal you see
+  the advice on stderr and get no notification. CLI sandboxes get none.
 
 Each notice comes at most once per app and kind in 10 minutes. An app that
 keeps failing, or an autostart entry that retries it, does not flood the
@@ -625,10 +623,10 @@ Each of these is one installation:
 - a standalone Home Manager's `home.packages`
 
 A package in the system's list and another with the same app ID in a user's
-list are allowed, as Flatpak allows an app installed both system-wide and
-per user. Launcher entries that start an installed app under its identity
-don't count. Neither do packages left unsandboxed
-(`apps.<name>.enable = false`, `exclude`) and CLI sandboxes.
+list are allowed. Flatpak also allows an app installed both system-wide and per
+user. Launcher entries that start an installed app under its identity don't
+count. Neither do packages left unsandboxed (`apps.<name>.enable = false`,
+`exclude`) and CLI sandboxes.
 
 To fix it:
 
@@ -845,9 +843,9 @@ Its `CHECK` and `NOTE` lines follow, indented eight columns.
 
 - `CHECK` means that the app may not work as it is, or that flatnix gives it
   more than Flatpak would. Decide on a grant, an exclude or an override.
-- `NOTE` usually needs nothing. It marks what is only possible, or what is
-  the same as under Flatpak, such as a broad grant Flathub declares, X11 an
-  app keeps or no Landlock scoping.
+- `NOTE` usually needs nothing. It marks what is only possible or the same as
+  under Flatpak. Examples are a broad grant Flathub declares, X11 an app keeps
+  or no Landlock scoping.
 
 Every `CHECK` and `NOTE` names the `apps.<key>` your configuration sets for
 that app. That is its package name (`lib.getName`), or its app ID when the
@@ -861,7 +859,7 @@ package name has a dot. The tables below list every line by topic.
 | `(CHECK: passed through as a flatnix wrapper that this configuration did not make; ...)` | The package has the shape of a flatnix wrapper, made with other settings (for example with the library). Its own files decide its sandbox. | Install the plain package instead, or list it in `extraPackagesToWrap` to wrap it, or in `exclude` to accept it. |
 | `(CHECK: leaves alone flatnix wrappers that this configuration did not make: <names>; ...)` | The same, for wrappers inside this package. | The same. |
 | `(Home Manager's packages are wrapped by its own module: ...)` | The package is Home Manager's `home-manager-path`. | Read that user's Home Manager section at the end of the report. |
-| `CHECK: starts another tool's bubblewrap sandbox (<evidence>); sandboxed by flatnix, where that bubblewrap cannot start: ...` | The package's desktop entries start a bubblewrap sandbox of their own (nixpak and similar tools). flatnix still sandboxes it, and the inner bubblewrap cannot start there, so the app fails. | Install the plain package, or set `apps.<name>.enable = false` to leave only the other tool's sandbox. See [Do not stack the two sandboxes](migrating.md#do-not-stack-the-two-sandboxes) and [trade-off 7.3](security-tradeoffs/07-fhs-mode-and-steam.md#73-apps-already-sandboxed-by-another-bubblewrap-wrapper). |
+| `CHECK: starts another tool's bubblewrap sandbox (<evidence>); sandboxed by flatnix, where that bubblewrap cannot start: ...` | The package's desktop entries start a bubblewrap sandbox of their own (nixpak and similar tools). flatnix still sandboxes it. The inner bubblewrap can't start there, so the app fails. | Install the plain package, or set `apps.<name>.enable = false` to leave only the other tool's sandbox. See [Do not stack the two sandboxes](migrating.md#do-not-stack-the-two-sandboxes) and [trade-off 7.3](security-tradeoffs/07-fhs-mode-and-steam.md#73-apps-already-sandboxed-by-another-bubblewrap-wrapper). |
 | `error` as the decision | The build of this package's wrapper fails, with the message shown, for example under `broadGrantsCheck = "error"`. | Follow the message. It names the lines that fix it. |
 
 ### Matching and permissions
@@ -939,7 +937,7 @@ explains the signals.
 | `NOTE: DynamicLauncher portal reachable (apps.<name>.dynamicLauncher)` | The app can add launchers to the menu, as every app can under Flatpak. In flatnix the portal is opt-in. | Keep it only for apps whose launchers you want ([The DynamicLauncher portal is opt-in](desktop-integration.md#the-dynamiclauncher-portal-is-opt-in)). |
 | `CHECK: DynamicLauncher portal reachable ...; the flatpak shim is off: ...` | The app can add launchers to the menu, but the `flatpak` shim is off. They don't start, or they start an installed Flatpak of the same ID with that Flatpak's permissions. | Set `flatpakShim.enable = true`, or remove `dynamicLauncher` ([The `flatpak` shim](desktop-integration.md#the-flatpak-shim)). |
 | `CHECK: Spawn access <access> but Spawn is <status>; its Spawn calls fail` | `apps.<name>.spawn` asks for Spawn, but Spawn is not wired. | See [Next to a real Flatpak](configuration.md#next-to-a-real-flatpak). |
-| `NOTE: Spawn access all (apps.<name>.spawn): ...` | The app may relaunch itself through Spawn with a `/usr` and `/app` of its choosing, so a sub-process that confined itself can start an unconfined copy. | Keep `all` only for apps that relaunch themselves, such as Steam, where this line is expected ([security-tradeoffs.md §3.3](security-tradeoffs/03-portals-and-process-creation.md#33-spawn-access-none-by-default-all-for-relaunches-steam)). |
+| `NOTE: Spawn access all (apps.<name>.spawn): ...` | The app may relaunch itself through Spawn with a `/usr` and `/app` of its choosing. A sub-process that confined itself can start an unconfined copy that way. | Keep `all` only for apps that relaunch themselves, such as Steam, where this line is expected ([security-tradeoffs.md §3.3](security-tradeoffs/03-portals-and-process-creation.md#33-spawn-access-none-by-default-all-for-relaunches-steam)). |
 | `CHECK: Spawn with allowUserNamespaces: ...` | The app has Spawn access and `allowUserNamespaces`. Its Spawn requests that join its pid namespace (`EXPOSE_PIDS`, `SHARE_PIDS`) exit 125. | Remove `allowUserNamespaces` if the app needs such requests, for example Steam's pressure-vessel ([Cost 3](apps.md#cost-3-spawn-requests-that-would-join-the-apps-namespaces-are-refused)). |
 
 ### X11 and Landlock
@@ -988,9 +986,10 @@ explains the signals.
 ### Other sections
 
 - `Host theming` lists the apps with host theming on and off.
-- `cli sandboxes` lists the CLI sandboxes and their grants, with a `CHECK`
-  for `allowNixDaemon`, `allowUserNamespaces`, the whole Nix store, and
-  host-executed paths left writable ([Using CLI sandboxes](cli-sandbox.md#using-cli-sandboxes)).
+- `cli sandboxes` lists the CLI sandboxes and their grants. `allowNixDaemon`,
+  `allowUserNamespaces`, the whole Nix store and host-executed paths left
+  writable get a `CHECK` ([Using CLI
+  sandboxes](cli-sandbox.md#using-cli-sandboxes)).
 
 ## Debugging commands
 

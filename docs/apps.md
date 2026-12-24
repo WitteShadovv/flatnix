@@ -26,9 +26,9 @@ a weaker app identity towards some host services.
   the browser sees. This is the Flathub setup.
 
 - **On.** Every content process also gets its own user, network and IPC
-  namespace and a `chroot` into an empty directory, as on a desktop without
-  any sandbox. The app can then create user namespaces, which reaches more
-  kernel code. It can also `chroot`. A compromised browser can use that to
+  namespace and a `chroot` into an empty directory. It is the same on a desktop
+  without any sandbox. The app can then create user namespaces, which reaches
+  more kernel code. It can also `chroot`. A compromised browser can use that to
   hide or forge its `/.flatpak-info` towards services that read the file to
   identify their clients.
 
@@ -157,8 +157,7 @@ two useful values:
   `wp_security_context_v1`. Otherwise it binds the raw socket.
 - With `"require"`, apps refuse to start without the security context. This
   applies to every app. On a compositor without the protocol it stops every
-  Wayland app, not only the browser. Set it only if every session you use
-  supports the protocol.
+  Wayland app. Set it only if every session you use supports the protocol.
 
 When an app with `allowUserNamespaces` falls back to the raw socket under
 `"auto"`, the launcher prints this to stderr or the journal:
@@ -286,11 +285,11 @@ Routes, addresses, links and traffic control through `NETLINK_ROUTE` stay
 reachable, as do xfrm and the IPVS socket options.
 
 The browser has this surface on a desktop without any sandbox too, plus the
-calls that the filter blocks here. flatnix itself needs unprivileged user
-namespaces on the host, so every unsandboxed process of your user can reach
-it already. flatnix's default closes it for the app, like Flatpak's. The
-option opens it for the whole app, including the browser process. A
-compromised content process first has to get past Gecko's own filter.
+calls that the filter blocks here. The host needs unprivileged user namespaces
+for flatnix itself, so every unsandboxed process of your user can reach it
+already. flatnix's default closes it for the app, like Flatpak's. The option
+opens it for the whole app, including the browser process. A compromised
+content process first has to get past Gecko's own filter.
 
 ### Cost 2: app identity towards services that read `/.flatpak-info`
 
@@ -305,20 +304,20 @@ own root directory:
 - If the process put its own `.flatpak-info` there first, the service
   reads that file and believes the app ID in it.
 
-This needs no mount. The sandbox's own `$XDG_RUNTIME_DIR` is writable and
-also holds sockets, such as `pipewire-0` when it is granted. `unshare` and
-`chroot` into it are enough. A socket outside the new root stays reachable
-as well. `chroot` does not change the working directory or open directory
-file descriptors, so a process can still connect to a socket by a path
-relative to one of them.
+This needs no mount. The sandbox's own `$XDG_RUNTIME_DIR` is writable and also
+holds sockets, such as `pipewire-0` when it is granted. `unshare` and `chroot`
+into it are enough. A socket outside the new root stays reachable as well.
+`chroot` does not change the working directory or open directory file
+descriptors. A process can still connect to a socket by a path relative to one
+of them.
 
 Flatpak closed this class of problem by not allowing user namespaces and
 `chroot` in its sandbox at all. flatnix's default does the same. The option
 reopens it for the apps you set it on.
 
 The browser process can use this if it is compromised. Gecko's content
-processes are not meant to connect to these sockets, so a compromised
-content process would first have to get past Gecko's filter and broker.
+processes are not meant to connect to these sockets. A compromised content
+process would first have to get past Gecko's filter and broker.
 
 Which services are affected:
 
@@ -334,10 +333,10 @@ Which services are affected:
 | Spawn (`flatpak-spawn`) | `flatnix-spawn` checks the sandbox's first process through a pidfd. The app can't move that process into another namespace. | no |
 | Host-side readers of the instance directory | they open it by its host path | no |
 
-**What was measured: PipeWire.** In a VM test that is not part of the test
-suite, a generic test app with the option and the grants
-`xdg-run/pipewire-0` and `pulseaudio` connected to `pipewire-0`. PipeWire
-classified the connections like this:
+**What was measured: PipeWire.** The VM test for this is not part of the test
+suite. A generic test app with the option and the grants `xdg-run/pipewire-0`
+and `pulseaudio` connected to `pipewire-0`. PipeWire classified the connections
+like this:
 
 | Root of the connecting process | PipeWire's `pipewire.access` | App ID PipeWire records |
 |---|---|---|
@@ -372,13 +371,12 @@ directory. As described above, that does not keep a chrooted process away
 from it.
 
 `vm-sockets` connects to the socket from two test apps with the option, one
-with `devices=all` and one with `devices=dri`, and from an app without the
-option. A process in the sandbox runs `unshare` and `chroot` into a
-directory under the sandbox's `$XDG_RUNTIME_DIR`, without a mount. It keeps
-its working directory at `/run/flatpak/pulse` and connects to `native`. On
-the host, PipeWire classifies the client. The client then tries to mute the
-test's sink, which is not its own object, and to record from the sink's
-monitor:
+with `devices=all` and one with `devices=dri`. It also connects from an app
+without the option. A process in the sandbox runs `unshare` and `chroot` into a
+directory under the sandbox's `$XDG_RUNTIME_DIR`, without a mount. It keeps its
+working directory at `/run/flatpak/pulse` and connects to `native`. On the
+host, PipeWire classifies the client. The client then tries to mute the test's
+sink, which is not its own object, and to record from the sink's monitor:
 
 | Client | PipeWire's `pipewire.access`, app ID | `media.category` | Muting the sink | Recording |
 |---|---|---|---|---|
@@ -403,8 +401,8 @@ What this means:
   Flathub sound mixers do this on purpose, through
   `PULSE_PROP_media.category=Manager` in their profile. This holds under
   Flatpak too, and in flatnix with or without the option.
-- Full access here means control over the sound objects of other apps and
-  of the system: other apps' streams and volumes, the devices and which
+- Full access here means control over the sound objects of other apps and of
+  the system. These are other apps' streams and volumes, the devices and which
   ones are the defaults. The test measures muting a sink.
 - Playing and recording work for every client of the socket, whatever the
   verdict. The test records from a monitor source, and a microphone is a
@@ -496,8 +494,8 @@ How to read the `CHECK`:
   that path is not recognised, so check such grants yourself.
 - If the list contains `xdg-run/pipewire-0`, the whole runtime directory,
   `host` or `host-root`, the PipeWire case applies. flatnix withholds the
-  direct PipeWire sockets when the Flathub or nix-overrides layers grant
-  them, so `xdg-run/pipewire-0` appears here only when your own
+  direct PipeWire sockets when the Flathub or nix-overrides layers grant them.
+  So `xdg-run/pipewire-0` appears here only when your own
   `apps.<name>.permissions` grant it. If the list contains `wayland`, check
   that your compositor supports the security context.
 - A `NOTE: direct PipeWire socket withheld ...` line means that flatnix
@@ -701,15 +699,15 @@ visible until you move it or grant its folder:
 security.flatnix.apps.steam.permissions = [ "--filesystem=~/.local/share/Steam/steamapps" ];
 ```
 
-A library holds programs that the sandboxed Steam installs and updates:
-games, Proton, the Steam Linux Runtime and the Wine prefixes. If an
-unsandboxed Steam uses the same library, or you start programs from it with
-`steam-run`, the sandbox can change programs that then run outside it. Don't
-share such a library. This holds for a library on `/mnt` or `/media` too. If
-an unsandboxed Steam keeps its library there, remove that grant
-(`--nofilesystem=/mnt`). Grant only `steamapps`, as above. The whole
-`~/.local/share/Steam` also holds the host's Steam client. No test covers a
-host library shared through the `steamapps` grant.
+A library holds programs that the sandboxed Steam installs and updates: games,
+Proton, the Steam Linux Runtime and the Wine prefixes. An unsandboxed Steam may
+use the same library, or you may start programs from it with `steam-run`. The
+sandbox can then change programs that run outside it. Don't share such a
+library. This holds for a library on `/mnt` or `/media` too. If an unsandboxed
+Steam keeps its library there, remove that grant (`--nofilesystem=/mnt`). Grant
+only `steamapps`, as above. The whole `~/.local/share/Steam` also holds the
+host's Steam client. No test covers a host library shared through the
+`steamapps` grant.
 
 `steam-run`, which `programs.steam` also installs, stays unsandboxed (a
 built-in exclude).
@@ -733,8 +731,8 @@ gamescope's `DISPLAY` and `WAYLAND_DISPLAY` from its caller. It reaches
 gamescope's Xwayland through the shared network namespace, which Flathub's
 `--share=network` gives it ([`spawn.md`](spawn.md) §5.12).
 
-To run gamescope inside Steam's sandbox, nested in your Wayland session,
-add it to Steam's FHS environment and start a game with the launch option
+Gamescope can run inside Steam's sandbox, nested in your Wayland session. Add
+it to Steam's FHS environment and start a game with the launch option
 `gamescope <options> -- %command%`:
 
 ```nix
@@ -806,15 +804,16 @@ inside its own sandbox.
   entries, D-Bus services and user units may name a launcher by its bare
   name or by its absolute path (`$out/bin/<name>`). Both run the launcher's
   `runScript` inside the sandbox.
-- Under the default X11 policy (`wayland-preferred`), an FHS app that
-  declares Wayland and X11 keeps X11 only when the build shows that it is an
-  X11-only client. Much of what an FHS app runs is downloaded at run time,
-  so the build often can't show that. Such an app may show no window on a
-  Wayland session. `apps.<name>.x11 = "flatpak"` gives one app its X11 back.
-  `fhs.x11 = "declared"` (off by default) does the same for every FHS app
-  that declares X11. It never adds X11 to an app that did not declare it.
-  The report marks each such app with `NOTE: X11 kept (fhs.x11 = declared)`
-  ([Security trade-offs 2.4](security-tradeoffs/02-display.md#24-x11-for-fhs-apps-fhsx11)).
+- Take an FHS app that declares Wayland and X11. Under the default X11 policy
+  (`wayland-preferred`) it keeps X11 only when the build shows that it is an
+  X11-only client. Much of what an FHS app runs is downloaded at run time, so
+  the build often can't show that. Such an app may show no window on a Wayland
+  session. `apps.<name>.x11 = "flatpak"` gives one app its X11 back. `fhs.x11 =
+  "declared"` (off by default) does the same for every FHS app that declares
+  X11. It never adds X11 to an app that did not declare it. The report marks
+  each such app with `NOTE: X11 kept (fhs.x11 = declared)` ([Security
+  trade-offs
+  2.4](security-tradeoffs/02-display.md#24-x11-for-fhs-apps-fhsx11)).
 
 The other game launchers stay in the built-in excludes until each has its
 own VM test. `extraPackagesToWrap` sandboxes one anyway.
@@ -837,8 +836,8 @@ Flathub metadata, from flatnix's own overrides
 filter, seccomp kills a 32-bit program at its first system call, and the
 program dies with `Bad system call`.
 
-The build looks for dynamically linked 32-bit programs in what each app
-runs: its programs, the programs their wrappers start, and the ELF files of
+The build looks for dynamically linked 32-bit programs in what each app runs.
+That is its programs, the programs their wrappers start and the ELF files of
 those programs' own packages. It counts only programs whose loader is in the
 Nix store. A prebuilt program that expects `/lib/ld-linux.so.2` can't start
 outside FHS mode at all, with or without the filter.
@@ -908,16 +907,14 @@ This applies to:
   - They link a library whose package ships a Wayland window backend they
     do not use.
 
-Zoom (`zoom-us`, `us.zoom.Zoom`) works with the defaults. It ships Qt's
-Wayland platform plugin, but its launcher sets Qt's `xcb` platform in its
-own code, so on a Wayland session it runs only through Xwayland. The build
-reads that from the launcher
-([`wayland-only.md` 2.6](wayland-only.md#26-x11-client-detection), "X11
-forced in a program's own code"). The report says `NOTE: X11 kept:
-zoom-<version>/opt/zoom/ZoomLauncher sets QT_QPA_PLATFORM=xcb in its own
-code`. An app matrix run opened its window through Xwayland.
-`security.flatnix.apps.zoom.x11 = "flatpak"` gives it the same X11
-explicitly.
+Zoom (`zoom-us`, `us.zoom.Zoom`) works with the defaults. It ships Qt's Wayland
+platform plugin, but its launcher sets Qt's `xcb` platform in its own code. On
+a Wayland session it runs only through Xwayland. The build reads that from the
+launcher ([`wayland-only.md` 2.6](wayland-only.md#26-x11-client-detection),
+"X11 forced in a program's own code"). The report says `NOTE: X11 kept:
+zoom-<version>/opt/zoom/ZoomLauncher sets QT_QPA_PLATFORM=xcb in its own code`.
+An app matrix run opened its window through Xwayland.
+`security.flatnix.apps.zoom.x11 = "flatpak"` gives it the same X11 explicitly.
 
 The detection reads only what is in the Nix store when the wrapper is
 built. It does not see a toolkit or native library that an app downloads at
@@ -1004,13 +1001,12 @@ full entry.
 
 ## Apps already sandboxed by another tool
 
-A package that nixpak or a similar tool already wraps starts its own
-bubblewrap from its desktop entries. flatnix still sandboxes it. The inner
-bubblewrap can't start inside flatnix's sandbox, so the app fails at start.
-The wrapper's build prints a warning, and the report marks the app with
-`CHECK: starts another tool's bubblewrap sandbox`. flatnix never leaves
-such a package unsandboxed on its own, because any package could start a
-loose bubblewrap to opt out.
+A package that nixpak or a similar tool already wraps starts its own bubblewrap
+from its desktop entries. flatnix still sandboxes it. The inner bubblewrap
+can't start inside flatnix's sandbox, so the app fails at start. The wrapper's
+build prints a warning, and the report marks the app with `CHECK: starts
+another tool's bubblewrap sandbox`. flatnix never leaves such a package
+unsandboxed on its own. Any package could start a loose bubblewrap to opt out.
 
 Choose one sandbox per app. Install the plain package and let flatnix wrap
 it, or set `apps.<name>.enable = false` to keep only the other tool's

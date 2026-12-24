@@ -4,11 +4,10 @@ This page records which of Flathub's most popular apps started under flatnix
 in one full run, and why the others failed. For a short list in plain words
 with the current verdicts, see [`tested-apps.md`](tested-apps.md).
 
-PASS and WARN mean that the app showed a window that is not blank and stayed
-up for 10 s while the sandbox checks held
-([What a PASS means](app-matrix.md#2-what-a-pass-means)). The test runs in a
-headless sway session in a VM. It does not check that the app's features
-work.
+PASS and WARN mean that the app showed a window that is not blank and stayed up
+for 10 s. The sandbox checks also held ([What a PASS
+means](app-matrix.md#2-what-a-pass-means)). The test runs in a headless sway
+session in a VM. It does not check that the app's features work.
 
 The run of the app matrix ([`app-matrix.md`](app-matrix.md)) covered
 Flathub's 100 most installed apps on 2026-12-18, on GitHub Actions:
@@ -85,16 +84,16 @@ Earlier full runs, for comparison:
     RealtimeKit or the accessibility bus. Since this run, `dbus-denials`
     counts only calls Flatpak's proxy would let through
     ([`app-matrix.md`](app-matrix.md) 6, D3).
-  - 7 had a window of another program open during the test
-    (`foreign-window`), such as the keyring's password prompt for the
-    Chromium browsers or a portal's "Open With" dialog.
+  - 7 had a window of another program open during the test (`foreign-window`).
+    Examples are the keyring's password prompt for the Chromium browsers and a
+    portal's "Open With" dialog.
 - No sandbox check failed. For the 12 Chromium and Electron apps, two checks
-  were inferred because their environment is unreadable. The D-Bus proxy
-  check (X5) and the Wayland security-context check (X6) looked at the
-  sockets at the standard paths in their root (`guessed`), not at the ones
-  the app connected to. The other checks were read directly: app ID, seccomp
-  and no-new-privileges, namespaces and canary files. So were all checks for
-  the other apps ([app-matrix.md §6](app-matrix.md#6-per-app-checks)).
+  were inferred because their environment is unreadable. The D-Bus proxy check
+  (X5) and the Wayland security-context check (X6) looked at the sockets at the
+  standard paths in their root (`guessed`). They did not look at the ones the
+  app connected to. The other checks were read directly: app ID, seccomp and
+  no-new-privileges, namespaces and canary files. So were all checks for the
+  other apps ([app-matrix.md §6](app-matrix.md#6-per-app-checks)).
 - Steam and Protontricks passed in the run before and FAIL now. They had
   passed on a zenity or yad error dialog, which the harness no longer takes
   for the app's window. Minder is WARN `old-app-id`, because the harness now
@@ -116,8 +115,8 @@ Earlier full runs, for comparison:
 | Warehouse | FAIL launch | the nixpkgs package | needs a fix in nixpkgs |
 | chiaki-ng | FAIL build | the nixpkgs package | does not build at this nixpkgs revision |
 
-**Steam.** Steam's bootstrap sees `/.flatpak-info`, takes the Flatpak path
-and checks `flatpak-spawn -vv true`. The proxy refuses
+**Steam.** Steam's bootstrap sees `/.flatpak-info`, takes the Flatpak path and
+checks `flatpak-spawn -vv true`. The proxy refuses
 `org.freedesktop.portal.Flatpak.Spawn` (in `dbusDenials`), because
 `spawn.defaultAccess` is `none`. Steam then shows only the error box "The
 unofficial Steam Flatpak app requires a working D-Bus session bus and
@@ -126,8 +125,8 @@ flatpak-portal service". Steam needs `apps.steam.spawn = "all"`
 ([`compatibility.md`](compatibility.md)). The matrix tests defaults. The
 `vm-steam-fhs` test runs Steam with both settings. The recorded cause
 `environment` is wrong. The control run could not start the package's inner
-script outside its FHS root (`exec: steam: not found`, status 127), and the
-harness now records `unknown` in that case.
+script outside its FHS root (`exec: steam: not found`, status 127). The harness
+now records `unknown` in that case.
 
 **ONLYOFFICE.** Both attempts failed with
 `bwrap: execvp .../onlyoffice-desktopeditors-10.0.0/bin/onlyoffice-desktopeditors: No such file or directory`.
@@ -145,7 +144,7 @@ Without flatnix it opens its window. Two faults were fixed:
   instead of its runScript, `/bin/onlyoffice-desktopeditors` inside the FHS
   root. That program's wrapper sets `QT_QPA_PLATFORM=xcb`. The detection now
   follows the runScript into the root, and ONLYOFFICE keeps its `x11`
-  (report: `CHECK: X11 kept: ... sets QT_QPA_PLATFORM=xcb ...`, lib-test
+  (report: `NOTE: X11 kept: ... sets QT_QPA_PLATFORM=xcb ...`, lib-test
   `x11-detect-forced-fhs`).
 
 A targeted run then opened its window on Xwayland with WARN `broad-grant`.
@@ -157,7 +156,7 @@ Its Flathub entry lists `x11` and `wayland`, the `wayland-preferred` policy
 turned `x11` into `fallback-x11`, and this SDL build asks for X11. nixpkgs'
 wrapper sets `SDL_VIDEODRIVER=x11`. The X11 detection now keeps the declared
 X11 when a toolkit's backend variable selects X11 only (report:
-`CHECK: X11 kept: ... sets SDL_VIDEODRIVER=x11 ...`, lib-test
+`NOTE: X11 kept: ... sets SDL_VIDEODRIVER=x11 ...`, lib-test
 `x11-detect-forced`). The weekly run of 2026-12-20 opened its window on
 Xwayland, with WARN `broad-grant`.
 
@@ -178,24 +177,23 @@ Xwayland, with WARN `broad-grant`.
   [Apps that need X11](apps.md#apps-that-need-x11)). A targeted run with the
   defaults opened its window through Xwayland (WARN).
 
-**ProtonUp-Qt, Epic Games Launcher and OrcaSlicer.** The wrapper got a
-strict profile with a made-up ID (`org.flatnix.protonup-qt` and so on),
-because flatnix could not confirm a Flathub ID and `lib/data/aliases.json`
-had no entry. A user would have got the strict profile instead of Flathub's
-permissions. ProtonUp-Qt and OrcaSlicer do ship their Flathub ID. flatnix
-now also corroborates a shipped ID by the package's `meta.homepage` and by
-program names compared without `-`, `_` and `.`
-([trade-off 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)).
+**ProtonUp-Qt, Epic Games Launcher and OrcaSlicer.** The wrapper got a strict
+profile with a made-up ID (`org.flatnix.protonup-qt` and so on). flatnix could
+not confirm a Flathub ID, and `lib/data/aliases.json` had no entry. A user
+would have got the strict profile instead of Flathub's permissions. ProtonUp-Qt
+and OrcaSlicer do ship their Flathub ID. Now flatnix also corroborates a
+shipped ID by the package's `meta.homepage` and by program names compared
+without `-`, `_` and `.` ([trade-off
+4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)).
 The Epic Games Launcher has an alias now.
 
 ProtonUp-Qt then failed at launch with status 127 in the weekly run of
-2026-12-20, because `bin/protonup-qt` could not find
-`bin/.protonup-qt-wrapped`. The package is an `appimageTools` FHS package
-whose launcher is wrapped again with `wrapProgram`. The second script links
-to the package's bubblewrap script, which FHS mode keeps out of the sandbox.
-The profile's `fhs.launcherInits` now maps each bubblewrap script to its
-launcher's init, and the launcher links one to the other in the sandbox
-(`vm-fhs-env` covers shell and binary wrappers). A
+2026-12-20, because `bin/protonup-qt` could not find `bin/.protonup-qt-wrapped`.
+The package is an `appimageTools` FHS package whose launcher is wrapped again
+with `wrapProgram`. The second script links to the package's bubblewrap script,
+which FHS mode keeps out of the sandbox. The profile's `fhs.launcherInits` now
+maps each bubblewrap script to its launcher's init, and the launcher links one
+to the other in the sandbox. `vm-fhs-env` covers shell and binary wrappers. A
 [targeted run](https://github.com/WitteShadovv/flatnix/actions/runs/50948070308)
 opened its window (WARN `dbus-denials`).
 
@@ -228,8 +226,8 @@ reason is not known.
 **Warehouse.** It fails with `ModuleNotFoundError: No module named 'gi'`,
 with and without flatnix.
 
-**chiaki-ng.** It is not in the binary cache, and its own build fails in
-nixpkgs at this revision with a C compile error in a bundled library.
+**chiaki-ng.** It is not in the binary cache. Its own build fails in nixpkgs at
+this revision with a C compile error in a bundled library.
 
 ### RetroArch crashes now and then
 
@@ -241,36 +239,35 @@ attempts the same way.
 This is a crash in RetroArch, not in flatnix. It happens now and then before
 the window opens, with and without flatnix:
 
-- Every crash in the test VMs' kernel logs of the runs named here is at the
-  same instruction, offset `0x3a0f8f` of the RetroArch 1.22.2 binary of the
+- In the kernel logs of the runs named here, every crash is at the same
+  instruction. It is offset `0x3a0f8f` of the RetroArch 1.22.2 binary of the
   nixpkgs lock. That is in `CheckBox::CheckBox(rarch_setting*, QWidget*)` of
-  RetroArch's Qt settings window. It reads a setting's `bool` value through
-  a pointer that is null or not valid yet. The fault addresses differ (`0`,
-  `0x400000002`, `0xfffffffffffff000`), which looks like uninitialized state
-  or a race. The function was found from the kernel's `segfault at` line and
-  the binary's symbol table, because the VM collects no backtraces.
+  RetroArch's Qt settings window. It reads a setting's `bool` value through a
+  pointer that is null or not valid yet. The fault addresses differ (`0`,
+  `0x400000002`, `0xfffffffffffff000`), which looks like uninitialized state or
+  a race. The function was found from the kernel's `segfault at` line and the
+  binary's symbol table, because the VM collects no backtraces.
 - Both control runs of the
   [v0.3.1 release run](https://github.com/WitteShadovv/flatnix/actions/runs/51371749993)
   crashed there without flatnix, so the matrix recorded cause `environment`.
 - Releases 0.3.0 and 0.3.1 both crash there. The v0.3.1 fix
-  ([#233](https://github.com/WitteShadovv/flatnix/pull/233), profile names
-  of launcher entries) does not touch RetroArch. Its wrapper derivation is
-  the same at both tags apart from the store paths of `flatnix-mkprofile`
-  and `flatnix-run`, and the matrix starts it with the same
+  ([#233](https://github.com/WitteShadovv/flatnix/pull/233), profile names of
+  launcher entries) does not touch RetroArch. Its wrapper derivation is the
+  same at both tags apart from the store paths of `flatnix-mkprofile` and
+  `flatnix-run`. The matrix starts it with the same
   `org.libretro.RetroArch.profile.json`.
 - In RetroArch-only runs (`apps=org.libretro.RetroArch`) on 2026-12-23,
   0.3.0 and `development` failed about as often. In five runs on the tag
   `v0.3.0`, 2 of 7 attempts crashed. In five runs on `development` (0.3.1
   and the 0.3.1 changelog), 1 of 6 attempts crashed and 1 showed no window
   within 60 s.
-- The failures come in clusters, so a single run says little. Earlier the
-  same day all 6 attempts of three runs of 0.3.1 failed (5 crashed, 1 showed
-  no window), and one run of 0.3.0 crashed on its first attempt. The
-  attempts without a window have no crash in their logs, and the reason is
-  not known.
+- The failures come in clusters, so a single run says little. Earlier the same
+  day all 6 attempts of three runs of 0.3.1 failed: 5 crashed and 1 showed no
+  window. One run of 0.3.0 crashed on its first attempt. The attempts without a
+  window have no crash in their logs, and the reason is not known.
 
-A FAIL of RetroArch counts as a flatnix failure only if its log shows a
-crash somewhere else, or if repeated runs fail with flatnix where the
+A FAIL of RetroArch counts as a flatnix failure only if its log shows a crash
+somewhere else. It also counts if repeated runs fail with flatnix where the
 control run passes.
 
 ### Notes on other apps
@@ -299,11 +296,11 @@ The full runs also showed mistakes of the harness, which are fixed:
 - A process that exited while the sandbox checks read it looked like one
   outside the sandbox. In the run of the matrix's pull request
   ([50316473830](https://github.com/WitteShadovv/flatnix/actions/runs/50316473830))
-  GIMP got WARN `outside-sandbox` for such a plug-in process (`file-tga`).
-  Its status could still be read, but neither its executable nor a
-  `/.flatpak-info` in its root. The harness now skips a process only when
-  the kernel has dropped both its executable and its root link, or when it
-  is a zombie with no thread left.
+  GIMP got WARN `outside-sandbox` for such a plug-in process (`file-tga`). Its
+  status could still be read, but neither its executable nor a `/.flatpak-info`
+  in its root. The harness now skips a process in two cases only. Either the
+  kernel has dropped both its executable and its root link, or it is a zombie
+  with no thread left.
 
 ## The matrix
 

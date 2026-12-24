@@ -26,15 +26,14 @@ fields of each entry.
   A direct PipeWire socket grant is withheld (see Default). Nothing else in the
   sandbox changes.
 - **Why.** Flatpak blocks nested user namespaces for every app. flatnix keeps
-  that default and never turns the option on by itself, because no package
+  that default. It never turns the option on by itself, because no package
   signal can decide it. The sandboxes the option is meant for don't configure
   packet filtering inside their namespaces and don't need io_uring, so the
   filter refuses both.
 - **Risk.**
   1. **More kernel attack surface.** Inside its own namespaces the app holds
      capabilities and reaches kernel code that has often had local privilege
-     escalation bugs. This holds for the whole app, not only for its content
-     processes.
+     escalation bugs. This holds for the whole app and all its processes.
 
      The filter refuses nfnetlink and the x_tables replace and add-counters
      options, directly and through io_uring. Everything behind those interfaces
@@ -47,24 +46,24 @@ fields of each entry.
      options. So does the rest of the namespaced kernel code.
 
      With `multiarch` the filter has no `NETLINK_NETFILTER` and x_tables rules.
-     Like Flatpak's socket family rules, libseccomp can't express them for the
-     `socketcall()` ABI of the 32-bit architecture (i386 on x86_64, 32-bit Arm
-     on aarch64), so it leaves them out for every architecture (see 1.3). The
-     io_uring rules stay.
+     libseccomp can't express them for the `socketcall()` ABI of the 32-bit
+     architecture (i386 on x86_64, 32-bit Arm on aarch64). As with Flatpak's
+     socket family rules, it therefore leaves them out for every architecture
+     (see 1.3). The io_uring rules stay.
   2. **App identity.** Some host services identify a directly connected client
      by `/proc/<pid>/root/.flatpak-info`. With `chroot`, a compromised app can
      hide or forge that file towards them.
      - PipeWire (`pipewire-0`), measured: an app with a hidden identity is
-       treated like a host app, which gets every camera, microphone and
+       treated like a host app. It gets every camera, microphone and
        screen-cast stream without a portal dialog. A forged identity is
-       believed. flatnix withholds this socket (see Default), so the risk
-       applies only when you grant it back, or when a broad grant (`host`,
+       believed. flatnix withholds this socket (see Default). So the risk
+       applies only when you grant it back or a broad grant (`host`,
        `host-root`) includes the runtime directory.
      - PipeWire's PulseAudio server (`pipewire-pulse`, `sockets=pulseaudio`),
        measured: it does the same check with the same results. The app gains
-       nothing measurable there. Any client of that socket may declare itself a
-       sound manager (`media.category=Manager`) and get full access, and every
-       client can play and record, with or without the option.
+       nothing measurable there. Every client of that socket can play and
+       record, with or without the option. Any client may also declare itself a
+       sound manager (`media.category=Manager`) and get full access.
      - Some Wayland compositors read the same file for clients without the
        security context. Under `wayland.securityContext = "auto"` the app gets
        the raw socket whenever the compositor lacks `wp_security_context_v1`.
@@ -79,14 +78,14 @@ fields of each entry.
 - **Default.** Off for every app. The netfilter and io_uring rules come with
   the option (GUI and CLI) and can't be turned off on their own.
 
-  **PipeWire.** With the option on, flatnix withholds every grant of a PipeWire
-  socket in the runtime directory (`xdg-run/pipewire-*` or
-  `/run/user/<uid>/pipewire-*`, such as `pipewire-0` and `pipewire-0-manager`)
-  that the Flathub profile, flatnix's nix-overrides or another generated layer
-  makes. Read-only grants count too, because a read-only bind does not stop
-  `connect()`. The profile layer for this is `nix-userns:pipewire`. The
-  profile's `match.dropped`, the manifest (`userNamespacesWithheld`) and a
-  report `NOTE` name each withheld socket.
+  **PipeWire.** With the option on, flatnix withholds every generated grant of
+  a PipeWire socket in the runtime directory, such as `pipewire-0` and
+  `pipewire-0-manager`. That covers `xdg-run/pipewire-*` and
+  `/run/user/<uid>/pipewire-*` from the Flathub profile, flatnix's
+  nix-overrides or another generated layer. Read-only grants count too, because
+  a read-only bind does not stop `connect()`. The profile layer for this is
+  `nix-userns:pipewire`. The profile's `match.dropped`, the manifest
+  (`userNamespacesWithheld`) and a report `NOTE` name each withheld socket.
 
   The layer comes before your `apps.<name>.permissions`, so an explicit
   `--filesystem=xdg-run/pipewire-0` there grants the socket again. The `NOTE`
@@ -147,13 +146,13 @@ fields of each entry.
     compromised app gets unrestricted PipeWire access.
 
   The report's `CHECK` for the option lists the grants through which the app
-  reaches such a service: the `pulseaudio` socket, the `wayland` socket unless
-  `wayland.securityContext = "require"`, and filesystem grants that are or
-  contain a PipeWire, PulseAudio or Wayland socket at its default name. It does
-  not list other paths under `/run` or the runtime directory. It does not
-  recognise a socket the host moved (`PULSE_SERVER`, `PIPEWIRE_REMOTE`, a
-  `WAYLAND_DISPLAY` not named `wayland-*`), so check grants of such paths
-  yourself.
+  reaches such a service: the `pulseaudio` socket and, unless
+  `wayland.securityContext = "require"`, the `wayland` socket. It also lists
+  filesystem grants that are or contain a PipeWire, PulseAudio or Wayland
+  socket at its default name. It does not list other paths under `/run` or the
+  runtime directory. It does not recognise a socket the host moved
+  (`PULSE_SERVER`, `PIPEWIRE_REMOTE`, a `WAYLAND_DISPLAY` not named
+  `wayland-*`), so check grants of such paths yourself.
 - **Recommended.**
 
   ```nix
@@ -183,8 +182,8 @@ fields of each entry.
   Invariant I4 is in [architecture.md
   §1](../architecture.md#1-goal-and-threat-model).
   - `vm-userns`: namespace inodes and seccomp state of every Firefox process,
-    the filter variant, the argv difference, and the netfilter and io_uring
-    probes in an opted-in app's sandbox.
+    the filter variant and the argv difference. It also runs the netfilter and
+    io_uring probes in an opted-in app's sandbox.
   - `vm-userns`, PipeWire layer: PipeWire runs in the test user's session. An
     opted-in app whose Flathub-style profile grants `pipewire-0:ro` and
     `pipewire-0-manager` has neither socket and reaches no PipeWire. The same
@@ -197,12 +196,12 @@ fields of each entry.
     hidden and a forged identity, with `devices=all` and `devices=dri`.
   - `seccomp-behaviour`: probes against every filter. In a new user and network
     namespace the `userns` and `nsnomount` variants refuse `NETLINK_NETFILTER`
-    and the x_tables options, also with the high bits of the int arguments set.
-    `NETLINK_ROUTE`, bringing up loopback, other socket options and a nested
-    `bwrap --unshare-net` still work. The three io_uring calls give `ENOSYS`,
-    also with multiarch and through the i386 ABI, so a `NETLINK_NETFILTER`
-    socket requested through a ring fails at `io_uring_setup`. The Flatpak
-    variants are unchanged.
+    and the x_tables options. They also do so with the high bits of the int
+    arguments set. `NETLINK_ROUTE`, bringing up loopback, other socket options
+    and a nested `bwrap --unshare-net` still work. The three io_uring calls
+    give `ENOSYS`, also with multiarch and through the i386 ABI, so a
+    `NETLINK_NETFILTER` socket requested through a ring fails at
+    `io_uring_setup`. The Flatpak variants are unchanged.
   - `seccomp-golden`: the 16 Flatpak filters keep their hashes.
   - `eval-allow-userns`, and `test_user_namespaces_opt_in`,
     `test_userns_identity_grants` and `UsernsPipewireLayer` in
@@ -242,10 +241,10 @@ fields of each entry.
   access. The same holds for a CLI sandbox (`security.flatnix.cli.<name>`) with
   `network`, which has no X11 grant at all.
 
-  With Landlock there are two exceptions. An app that is granted a local X11
-  display and the network gets only the signal scope, because libxcb does not
-  fall back to the path socket. And two instances of one network app can't
-  reach each other's abstract sockets.
+  With Landlock there are two exceptions. An app with a local X11 display and
+  the network gets only the signal scope, because libxcb does not fall back to
+  the path socket. And two instances of one network app can't reach each
+  other's abstract sockets.
 - **Default.** `auto`.
 
   **Launch warnings.** On Linux 6.12 or later without working Landlock, the
@@ -283,11 +282,12 @@ fields of each entry.
 
   **The NixOS module** also looks at the configured kernel
   (`boot.kernelPackages`) and its kernel command line. It does so when some app
-  or CLI sandbox uses Landlock and the system boots a kernel of its own (not
-  `boot.isContainer`, which runs the host's kernel, and not `boot.kernel.enable =
-  false`). Home Manager users that load the flatnix module count. An
-  `apps.<name>.landlock` entry counts even when no installed package matches
-  it, because app-ID keys are only resolved when the wrappers are built.
+  or CLI sandbox uses Landlock and the system boots a kernel of its own. With
+  `boot.isContainer`, which runs the host's kernel, and with
+  `boot.kernel.enable = false` it does not. Home Manager users that load the
+  flatnix module count. An `apps.<name>.landlock` entry counts even when no
+  installed package matches it, because app-ID keys are only resolved when the
+  wrappers are built.
   - Evaluation warns when the configured kernel is 6.12 or later and the
     effective `lsm=` leaves out `landlock`. The warning names the `lsm=` it
     read. Add `landlock` to `security.lsm`, or to your own `lsm=` when that
@@ -365,9 +365,9 @@ fields of each entry.
   - `eval-landlock-kernel`: the evaluation warning for a 6.12 or later kernel
     whose last `lsm=` lacks `landlock`, and for a global `"off"` with a
     `cli.<name>.landlock = "require"` entry. It checks that there is no warning
-    for a user `lsm=` that the module's own follows, without any `lsm=`, with
-    `landlock = "off"` or when every CLI sandbox has `"off"`.
-    `linuxPackages_6_6` gets the report flag instead.
+    without any `lsm=` or for a user `lsm=` that the module's own follows.
+    There is also none with `landlock = "off"` or when every CLI sandbox has
+    `"off"`. `linuxPackages_6_6` gets the report flag instead.
   - `eval-cli`: `cli.<name>.landlock` reaches the profile, `null` is the global
     value, and the report has its `CHECK`.
   - Unit tests in `launcher/src/run/landlock.rs`:
@@ -416,11 +416,11 @@ fields of each entry.
   When no layer grants the filter outright, the build looks for dynamically
   linked 32-bit programs in what the app runs. It looks at the app's programs,
   the programs their wrappers start, and every ELF file of those programs' own
-  packages, within the same file and depth bounds as the other program scans.
-  It counts 32-bit ELF programs (`ET_EXEC` or `ET_DYN`) for the 32-bit
-  companion of the profile's architecture (i386 on x86_64, 32-bit Arm on
-  aarch64) whose program interpreter is a loader in the Nix store, as in
-  nixpkgs' i686 and armv7l builds. These do not count:
+  packages. The file and depth limits are those of the other program scans. It
+  counts 32-bit ELF programs (`ET_EXEC` or `ET_DYN`) for the 32-bit companion
+  of the profile's architecture (i386 on x86_64, 32-bit Arm on aarch64). Their
+  program interpreter must be a loader in the Nix store, as in nixpkgs' i686
+  and armv7l builds. These do not count:
   - Statically linked 32-bit images, such as boot ROMs and boot loader images,
     and relocatable objects, such as boot loader modules. The app does not run
     them as programs.
@@ -460,15 +460,16 @@ fields of each entry.
     with 32-bit cores do.
   - A 64-bit-only nixpkgs build of an archiver, a PDF reader or an IDE does
     not, even if its Flathub entry declares `multiarch`.
-  - itch, Lutris and the Wine front-ends download 32-bit code at run time, so
-    the package's files don't answer the question and the build gives no hint.
+  - Lutris, itch and the Wine front-ends download 32-bit code at run time. The
+    package's files don't answer the question then, and the build gives no
+    hint.
 
   If nothing 32-bit runs, remove the grant with `--disallow=multiarch`. You can
   safely try this. If you guess wrong, the 32-bit program dies with `Bad system
   call` (`SIGSYS`, exit status 159), and you add the grant back. In FHS mode
-  the root's 32-bit `ldconfig` then fails harmlessly and the 64-bit one builds
-  the library cache (`mkFhsInit` in `lib/wrapPackage.nix`), so 64-bit programs
-  keep working.
+  the root's 32-bit `ldconfig` then fails harmlessly. The 64-bit one builds the
+  library cache (`mkFhsInit` in `lib/wrapPackage.nix`), so 64-bit programs keep
+  working.
 
   If the report flags a package with `CHECK: <path> is a 32-bit program`, add
   `--allow=multiarch` only if that program must run. The grant also turns off
@@ -483,8 +484,8 @@ fields of each entry.
   releases](../compatibility.md#platforms-and-nixos-releases),
   [`seccomp/README.md`](../../seccomp/README.md) and [architecture.md
   §5.10](../architecture.md#510-fhs-mode-buildfhsenv-packages).
-  - `seccomp-filters`, and `seccomp-flatpak-parity`: on x86_64 and aarch64, the
-    16 filters, `multiarch` ones included, are byte-identical to the ones
+  - `seccomp-filters`, and `seccomp-flatpak-parity` on x86_64 and aarch64. The
+    16 filters, also the `multiarch` ones, are byte-identical to the ones
     nixpkgs' `flatpak run` builds with the same libseccomp ([what it
     compares](../../seccomp/README.md#comparison-with-flatpak)).
   - `seccomp-behaviour`: `modify_ldt` returns `EPERM` without `multiarch` and
@@ -496,10 +497,10 @@ fields of each entry.
     removes it, and single-arch packages get none.
   - The lib check `compat32-report`: the `CHECK` names a dynamically linked
     32-bit program and the condition of `--allow-if=multiarch`. It does not
-    appear with `--allow=multiarch`, for a Flathub app that declares multiarch,
-    for a static 32-bit image, for a program whose loader is
-    `/lib/ld-linux.so.2`, or for a single-arch FHS root without 32-bit
-    programs. The profile is unchanged.
+    appear with `--allow=multiarch` or for a Flathub app that declares
+    multiarch. It also does not appear for a static 32-bit image, a program
+    whose loader is `/lib/ld-linux.so.2` or a single-arch FHS root without
+    32-bit programs. The profile is unchanged.
   - The lib check `fhs-report`, and the `MultiarchGrants` and `CompatPrograms`
     unit tests in `lib/tests/test_mkprofile.py`.
 
@@ -531,10 +532,9 @@ fields of each entry.
   namespaces again. NixOS and most other distributions ship that way, but
   Ubuntu's restriction exists to remove that kernel attack surface. Option 2
   keeps the restriction for everything else. A glob over `/nix/store` matches
-  any program named `bwrap` that a local user adds to the store, so with
-  several users it is close to option 1. With either option, flatnix still
-  blocks user namespaces inside the sandbox (`--disable-userns` and the seccomp
-  filter).
+  any program named `bwrap` that a local user adds to the store. With several
+  users it is close to option 1. With either option, flatnix still blocks user
+  namespaces inside the sandbox (`--disable-userns` and the seccomp filter).
 - **Default.** flatnix changes no host setting. On NixOS nothing is needed.
 - **Who is affected.** Standalone Home Manager on Ubuntu 23.10 and later. Other
   systems can turn unprivileged user namespaces off in other ways, for example
@@ -571,8 +571,8 @@ fields of each entry.
   up a ring with `io_uring_setup`, then submits operations through it, such as
   reading, writing, opening a file or connecting a socket. Flatpak's seccomp
   filter does not restrict it. With the default `hardening.ioUring = "allow"`
-  flatnix does not either, except in the seccomp variants that
-  `allowUserNamespaces` selects for apps and CLI sandboxes, which always refuse
+  flatnix does not either. The exception is the seccomp variants that
+  `allowUserNamespaces` selects for apps and CLI sandboxes. They always refuse
   it ([1.1](#11-appsnameallowusernamespaces)).
 
   With `"deny"`, the launcher stacks a second, flatnix-only filter on top of
@@ -625,10 +625,10 @@ fields of each entry.
     the `multiarch` filters.
   - `seccomp-golden`: Flatpak's 16 filters are unchanged.
   - `seccomp/tests/cli-and-nix.sh`: the generator options.
-  - Launcher tests: `io_uring_deny_stacks_the_seccomp_filters` (bwrap argv of
-    apps and CLI sandboxes), `sub_sandboxes_inherit_io_uring_deny` (bwrap argv
-    of a Spawn sub-sandbox), `missing_stacked_filter_fails_closed` (a filters
-    directory without the stacked filter refuses a `deny` launch),
+  - Launcher tests: `io_uring_deny_stacks_the_seccomp_filters` checks the bwrap
+    argv of apps and CLI sandboxes, and `sub_sandboxes_inherit_io_uring_deny`
+    that of a Spawn sub-sandbox. `missing_stacked_filter_fails_closed` checks
+    that a `deny` launch is refused without the stacked filter. The others are
     `check_profile_needs_the_stacked_filter_for_io_uring_deny` and
     `io_uring_option_round_trip`.
   - The lib checks `io-uring-*` and `cli`, and `eval-option-plumbing`.

@@ -1,8 +1,8 @@
 # Desktop integration
 
 This page is about how sandboxed apps fit into your desktop. Read it if an
-app's autostart entry or web-app launcher does not work, if you keep Flatpak
-installed next to flatnix, or if apps do not follow your theme.
+app's autostart entry or web-app launcher does not work or if apps do not
+follow your theme. It also helps if you keep Flatpak installed next to flatnix.
 
 - [Background apps, autostart and launchers](#background-apps-autostart-and-launchers)
 - [Theming](#theming)
@@ -191,11 +191,11 @@ flatnix app. You can also use the app's desktop entry.
 
 ### Next to a real Flatpak
 
-With `services.flatpak.enable` (standalone Home Manager: a host `flatpak`)
-the shim is off unless you set `flatpakShim.enable = true`, and a warning
-says so. The autostart entries and app-installed launchers of flatnix apps
-then reach the real Flatpak and fail, or start a real Flatpak app of the
-same ID. The real Flatpak also runs these lines without the shim's checks.
+With `services.flatpak.enable` (standalone Home Manager: a host `flatpak`) the
+shim is off unless you set `flatpakShim.enable = true`, and a warning says so.
+The autostart entries and app-installed launchers of flatnix apps then reach
+the real Flatpak. They fail or start a real Flatpak app of the same ID. The
+real Flatpak also runs these lines without the shim's checks.
 
 [Security trade-offs 3.5](security-tradeoffs/03-portals-and-process-creation.md#35-the-flatpak-shim) and
 [3.1](security-tradeoffs/03-portals-and-process-creation.md#31-dynamiclauncher-is-opt-in) have the risks.
@@ -203,7 +203,7 @@ same ID. The real Flatpak also runs these lines without the shim's checks.
 ## Theming
 
 A Flatpak app sees the host's dark-mode preference, accent colour and font
-settings through the Settings portal, but none of the host's theme files or
+settings through the Settings portal. It sees none of the host's theme files or
 toolkit configuration. `security.flatnix.hostTheming` is on by default. It also
 shows the sandbox the host's themes, toolkit configuration and selected Qt theme
 plugins, read-only, at every launch.

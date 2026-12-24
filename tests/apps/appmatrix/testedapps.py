@@ -56,16 +56,16 @@ WARNINGS: dict[str, tuple[str, str]] = {
     "dbus-denials": (
         "some D-Bus calls refused that Flatpak would allow",
         "flatnix's D-Bus filter refused calls that Flatpak's filter would "
-        "let through, or that the log can't judge. flatnix refuses the "
-        "DynamicLauncher portal, Spawn and names that run code on the host by "
-        "design. In other cases it may be stricter than it needs to be. The "
+        "let through, or that the log can't judge. By design it refuses the "
+        "DynamicLauncher portal, Spawn and names that run code on the host. "
+        "In other cases it may be stricter than it needs to be. The "
         "app still ran, but a feature behind such a call may not work "
         "([app-matrix.md 6](docs/app-matrix.md#6-per-app-checks), D3). In the "
         "[weekly run of 2026-12-20](https://github.com/WitteShadovv/flatnix/"
         "actions/runs/50600799874) "
-        "the refused calls included RealtimeKit (a thread's scheduling "
-        "priority for audio and video), GNOME's idle monitor, the "
-        "accessibility bus and the portal's app registry. That run's "
+        "the refused calls included RealtimeKit, GNOME's idle monitor, the "
+        "accessibility bus and the portal's app registry. RealtimeKit sets a "
+        "thread's scheduling priority for audio and video. That run's "
         "`app-matrix-results` artifact lists them per app.",
     ),
     "wider-than-flathub": (
@@ -327,7 +327,7 @@ def render(expected: dict[str, Any], popular: dict[str, Any], apps: dict[str, An
         "",
         "## What the warnings mean",
         "",
-        "A failed sandbox check is not a warning but a failure",
+        "A failed sandbox check is a failure and not a warning",
         "(`security`)." + (" No app in this list has one." if not breaches else ""),
         "",
     ]
@@ -343,7 +343,7 @@ def render(expected: dict[str, Any], popular: dict[str, Any], apps: dict[str, An
         "## Other words in the notes",
         "",
         "- **buildFHSEnv launcher**: a nixpkgs package that runs its program in",
-        "  a root file system of its own, as game launchers such as Lutris do.",
+        "  a root file system of its own. Game launchers such as Lutris do this.",
         "  flatnix can sandbox these. It leaves some unsandboxed by default",
         "  until each has a test",
         "  ([trade-off 5.4](docs/security-tradeoffs/05-what-stays-unsandboxed.md"

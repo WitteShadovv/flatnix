@@ -30,8 +30,8 @@ fields of each entry.
   - **An X11-only client keeps X11.** That is no boundary. A package that
     declares X11 and ships an X11-only program keeps the X11 it declared, as
     under Flatpak. So does a package or a Flathub manifest that sets a backend
-    variable to X11, even if the app has Wayland code or does not use that
-    toolkit.
+    variable to X11. It does not matter if the app has Wayland code or does not
+    use that toolkit.
   - **The in-code Qt rule is the weakest signal.** It reads two strings, not
     the call that sets the variable. It can't see a condition around that call,
     and it would also count two strings that happen to be close together. It
@@ -48,13 +48,13 @@ fields of each entry.
     "require"` refuse to start in that case.
   - **X11 and the network together.** Such an app gets only the signal scope,
     so none of its abstract sockets are scoped, as under Flatpak. That covers
-    584 of the 908 X11-only Flathub apps, plus those of the 233 apps with
-    `wayland` and `x11` that the build shows to be X11-only clients.
+    584 of the 908 X11-only Flathub apps. Of the 233 apps with `wayland` and
+    `x11` it covers those that the build shows to be X11-only clients.
   - **Breakage.** An app that declares Wayland but needs X11 has no window on a
     Wayland session. Examples are Java apps, Python apps with Tk and the Steam
-    client. Others select X11 in their own code, set it only as a default that
-    the session's environment can override, or download their toolkits or
-    native libraries at run time.
+    client. Others select X11 in their own code or download their toolkits or
+    native libraries at run time. Some set X11 only as a default that the
+    session's environment can override.
   - **Launch environment.** Flatpak tests `$WAYLAND_DISPLAY` (`wayland-0` when
     unset) to see whether the session has a Wayland display. An app started
     without the session's `WAYLAND_DISPLAY` can get X11 on a Wayland session.
@@ -202,7 +202,7 @@ that did not get X11 through `fallback-x11`, do not scan.
     namespace, before the sandbox exists). It looks for a listener on an X11
     port (6000 to 6063, display n on 6000 + n). If the app shares the network
     but is not granted X11, it prints one warning that names every such
-    address. It does so under every `x11` mode and never refuses to start,
+    address. It does so under every `x11` mode. It never refuses to start,
     because the listener may be another user's forwarded session whose cookie
     the app can't read.
 
@@ -220,8 +220,8 @@ that did not get X11 through `fallback-x11`, do not scan.
     Manager users' apps or CLI sandboxes on the host.
     `security.flatnix.warnHostX11Exposure = false` silences it.
 
-    Xorg applies `-listen` and `-nolisten` in order and the last one for a
-    transport wins, so `-listen tcp` counts only when no later `-nolisten tcp`
+    Xorg applies `-listen` and `-nolisten` in order, and the last one for a
+    transport wins. So `-listen tcp` counts only when no later `-nolisten tcp`
     turns it off. `tcp` stands for `inet` and `inet6`. NixOS puts its own
     `-nolisten tcp` after the user's arguments unless
     `services.xserver.enableTCP = true`. So in practice the warning needs
@@ -249,8 +249,8 @@ that did not get X11 through `fallback-x11`, do not scan.
     that appears later, such as an `ssh -X` login after the app started.
   - Sub-sandboxes that an app starts with `flatpak-spawn --sandbox` are not
     checked again. Their home is an empty tmpfs with only the paths the app
-    passes on, so they read the cookie in `~/.Xauthority` only when the app
-    hands it to them.
+    passes on. They read the cookie in `~/.Xauthority` only when the app hands
+    it to them.
   - An X server on another host is not in the local tables and is not reported.
   - Only the registered X11 range 6000 to 6063 is scanned. sshd hands out
     displays from `X11DisplayOffset` (10) up to 999. A forwarded session on
@@ -258,11 +258,12 @@ that did not get X11 through `fallback-x11`, do not scan.
     64 or more, or more than 54 forwarded sessions at once.
   - If `/proc/net/tcp` can't be read (a hardened `/proc`), the launcher says
     nothing.
-  - The evaluation warning reads only the options above. It does not see
-    `X11Forwarding` set in a `Match` block through
-    `services.openssh.extraConfig`, lightdm's own `xserver-allow-tcp`, Xwayland
-    started with `-listen tcp` by a compositor, or an X server started outside
-    NixOS options.
+  - The evaluation warning reads only the options above. It does not see:
+    - `X11Forwarding` set in a `Match` block through
+      `services.openssh.extraConfig`
+    - lightdm's own `xserver-allow-tcp`
+    - Xwayland started with `-listen tcp` by a compositor
+    - an X server started outside NixOS options
   - Home Manager can't see these host options, so a Home-Manager-only install
     gets only the launch-time warning. The NixOS module also warns for its Home
     Manager users' apps.
@@ -275,7 +276,7 @@ that did not get X11 through `fallback-x11`, do not scan.
     `-listen tcp` added with `lib.mkAfter`.
   - sshd with `X11Forwarding` puts the risk on the host where sshd runs. While
     a forwarded session is open, sshd listens on `127.0.0.1:6010` and up on
-    that host (on all addresses with `X11UseLocalhost no`) and writes the
+    that host, or on all addresses with `X11UseLocalhost no`. It writes the
     cookie to `~/.Xauthority` there. The display behind it is the ssh client's.
     So sandboxed apps on the sshd host can reach the X display of the machine
     the user connects from.
@@ -290,10 +291,10 @@ that did not get X11 through `fallback-x11`, do not scan.
   - If an app prints the launch-time warning, stop the listener or narrow that
     app's home access or network. The report's `NOTE` lists the apps that would
     get full X11 if a listener appeared.
-- **Recommended.** Do not let the X server listen on TCP (the default of
-  current Xorg and Xwayland), and do not forward X11 over ssh on a host that
-  must not expose X11. Keep `-listen tcp` out of
-  `services.xserver.displayManager.xserverArgs` and keep the warning on:
+- **Recommended.** Keep the X server off TCP, which is the default of current
+  Xorg and Xwayland. Do not forward X11 over ssh on a host that must not expose
+  X11. Keep `-listen tcp` out of `services.xserver.displayManager.xserverArgs`
+  and keep the warning on:
 
   ```nix
   services.openssh.settings.X11Forwarding = false; # the NixOS default
@@ -312,10 +313,10 @@ that did not get X11 through `fallback-x11`, do not scan.
   - `eval-host-x11-tcp`: the warning for `X11Forwarding`, `-listen tcp`,
     `-nolisten tcp` followed by `-listen inet`, `-listen tcp` added with
     `lib.mkAfter`, and with only CLI sandboxes. There is none for `enableTCP`
-    alone, `-listen tcp` alone, `-listen unix`, `-listen tcp` followed by
-    `-nolisten tcp`, `xserverArgs` without `services.xserver.enable`, sshd off,
-    `programs.ssh.forwardX11`, `warnHostX11Exposure = false` or a host where
-    flatnix sandboxes nothing.
+    alone, `-listen tcp` alone, `-listen unix` or `-listen tcp` followed by
+    `-nolisten tcp`. There is also none for `xserverArgs` without
+    `services.xserver.enable`, sshd off, `programs.ssh.forwardX11`,
+    `warnHostX11Exposure = false` or a host where flatnix sandboxes nothing.
 
 ## 2.3 Wayland security context falls back to the raw socket
 
@@ -332,9 +333,9 @@ that did not get X11 through `fallback-x11`, do not scan.
   than it gets when the context works. flatnix warns instead (below).
 - **Why.** This is Flatpak's behaviour, so apps keep working on compositors
   without the protocol. With `"require"` every app with a Wayland grant refuses
-  to start on a compositor without the protocol (GNOME, for example), inside
-  gamescope or Cage, and in an X11 session, where there is no Wayland socket at
-  all.
+  to start on a compositor without the protocol, such as GNOME, and inside
+  gamescope or Cage. It also refuses in an X11 session, where there is no
+  Wayland socket at all.
 - **Risk.** On the raw socket the app sees every global the compositor offers
   unsandboxed clients, and the compositor gets no app ID from the launcher. In
   `vm-wayland` under sway these globals include screen capture, clipboard data
@@ -353,10 +354,10 @@ that did not get X11 through `fallback-x11`, do not scan.
   `org.fcitx.Fcitx5` (1 of 4199 apps) has this grant.
 - **Default.** `auto`. When `auto` falls back to the raw socket and that socket
   offers privileged globals, the launcher prints one warning per launch that
-  names them. The warning goes to stderr. It also goes to the journal when
-  stderr is neither a terminal nor the journal already, as for an app started
-  from a menu, a portal or autostart (`journalctl -t flatnix-run`). The same
-  holds for every other launcher warning:
+  names them. The warning goes to stderr. It also goes to the journal
+  (`journalctl -t flatnix-run`) when stderr is neither a terminal nor the
+  journal already. That is the case for an app started from a menu, a portal or
+  autostart. The same holds for every other launcher warning:
   ```
   flatnix-run[<app ID>]: warning: compositor has no wp_security_context_v1: <app ID>
   gets the raw Wayland socket, with zwlr_screencopy_manager_v1, ...
@@ -392,9 +393,9 @@ that did not get X11 through `fallback-x11`, do not scan.
   because it has no user namespaces of its own. Neither warning changes what
   the app gets.
 
-  When the compositor offers the protocol but the context fails (the compositor
-  refuses it, or `$XDG_RUNTIME_DIR` is full), `auto` warns with the reason, and
-  the notice of a failed start names it instead of the app's grants:
+  The compositor can offer the protocol and still refuse the context, or
+  `$XDG_RUNTIME_DIR` can be full. Then `auto` warns with the reason, and the
+  notice of a failed start names it instead of the app's grants:
 
   ```
   flatnix-run[<app ID>]: warning: Wayland security context failed (<reason>):
@@ -507,11 +508,11 @@ that did not get X11 through `fallback-x11`, do not scan.
   root links there). It resolves that program's libraries in the root's library
   directories as its `ld.so.cache` does. So a vendor build whose program,
   wrapper and libraries are in the store gets the same detection as any other
-  app, also for a wrapper that sets `QT_QPA_PLATFORM=xcb`. If the root lacks a
-  library the program needs, the search is incomplete, and X11-client evidence
-  alone does not keep X11 (wayland-only.md 2.6).
+  app. That includes a wrapper that sets `QT_QPA_PLATFORM=xcb`. If the root
+  lacks a library the program needs, the search is incomplete, and X11-client
+  evidence alone does not keep X11 (wayland-only.md 2.6).
 - **Risk.** Each FHS app that keeps X11 gets the input and windows of every
-  other X11 client on the same server, including every app that runs on
+  other X11 client on the same server. That includes every app that runs on
   Xwayland. It can log their keystrokes, read their windows and inject input.
   Together with the network, Landlock then scopes only signals, so the host's
   abstract Unix sockets stay reachable from that sandbox (1.2). The option

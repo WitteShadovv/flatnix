@@ -58,11 +58,11 @@ minor releases:
 
 - **Minor** (`0.2.0`): new options, new features (off by default if they are
   opt-in) and breaking changes. A breaking change is a renamed or deprecated
-  option, an option removed after its deprecation window (section 5.1), or a
-  changed default, also one that narrows or widens what a sandbox may do.
-  Each needs a changelog entry under `Changed` or `Removed` that says what
-  changes for users and how to keep the old behaviour. Options always go
-  through the deprecation mechanism (section 5.1).
+  option or one removed after its deprecation window (section 5.1). A changed
+  default is one too, also if it narrows or widens what a sandbox may do. Each
+  needs a changelog entry under `Changed` or `Removed` that says what changes
+  for users and how to keep the old behaviour. Options always go through the
+  deprecation mechanism (section 5.1).
 - **Patch** (`0.1.1`): bug fixes, security fixes and database refreshes only
   (section 3).
 
@@ -73,9 +73,9 @@ minor releases:
   may do. Narrowing breaks apps that relied on the access. Widening changes
   what users agreed to.
 - **Minor** (`1.1.0`): new options, new features (off by default if they are
-  opt-in), options renamed or deprecated with a warning (section 5.1), and
-  anything else that keeps a working configuration working with the same
-  sandboxes.
+  opt-in) and options renamed or deprecated with a warning (section 5.1).
+  Anything else that keeps a working configuration working with the same
+  sandboxes is minor too.
 - **Patch** (`1.0.1`): bug fixes, security fixes and database refreshes only
   (section 3).
 
@@ -141,10 +141,10 @@ that pinned inputs keep resolving.
    the `v`).
 
    Entries whose deprecation window has passed may move on (section 5.1). A
-   `renamed` or `deprecated` entry may move to `removed`, in a minor release
-   while the version is 0.x and in a major release from 1.0 on. A `removed`
-   entry may be dropped in a later minor release. Move the entry, don't copy
-   it. An option listed twice fails evaluation.
+   `renamed` or `deprecated` entry may move to `removed` in a minor release
+   while the version is 0.x. From 1.0 on this needs a major release. A
+   `removed` entry may be dropped in a later minor release. Move the entry,
+   don't copy it. An option listed twice fails evaluation.
 
    Deprecated option *values* are not in that file. Each is marked in
    `modules/common-options.nix` with a comment `since: unreleased, <next
@@ -237,10 +237,9 @@ git cherry-pick -x <commit>...
 ```
 
 Open the pull request into `release-<line>.x`. A pull request into a branch
-other than `development` runs the VM tests on both nixpkgs branches
-(section 4). If the fix does not apply to `development` because the code is
-gone there, it goes to the release branch alone and the pull request says
-why.
+other than `development` runs the VM tests on both nixpkgs branches (section
+4). If the code is gone on `development` and the fix does not apply there, it
+goes to the release branch alone. The pull request says why.
 
 To release the fixes, work on the release branch:
 
@@ -357,18 +356,18 @@ app stay opt-in.
 
 ## 6. Reproducibility
 
-flatnix builds should give the same bytes on every builder of the same
-inputs, so that a substituted wrapper can be checked by building it again.
-[`scripts/check-reproducible`](../scripts/check-reproducible)
-(`just reproducible`) tests this for one wrapper, on one machine:
+flatnix builds should give the same bytes on every builder of the same inputs.
+Then a substituted wrapper can be checked by building it again.
+[`scripts/check-reproducible`](../scripts/check-reproducible) (`just
+reproducible`) tests this for one wrapper, on one machine:
 
 1. It builds (or substitutes) `checks.<system>.reproducible-wrapper`, the
    gnome-calculator wrapper of `flatnix.lib.wrapPackage` with the defaults.
 2. It builds it again with `nix build --rebuild`, which fails when the two
    outputs differ.
-3. With `--inputs`, it does the same for the flatnix derivations the wrapper
-   is built from: the launcher, the wrapper builder, the seccomp filters and
-   the Flathub database.
+3. With `--inputs`, it does the same for the flatnix derivations the wrapper is
+   built from. These are the launcher, the wrapper builder, the seccomp filters
+   and the Flathub database.
 
 CI runs `scripts/check-reproducible --inputs` once per run, against
 nixos-unstable only. The check does not cover:

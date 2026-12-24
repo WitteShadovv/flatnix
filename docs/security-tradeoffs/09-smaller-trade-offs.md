@@ -4,16 +4,16 @@ Part of [Security trade-offs](../security-tradeoffs.md), which explains the
 fields of each entry.
 
 These change behaviour more than risk. Unless an entry says otherwise, the
-behaviour is on, it has no switch, and we recommend keeping it. Gaps that are
-not a choice (dconf binds, paths the tests do not exercise) are listed under
+behaviour is on, it has no switch, and we recommend keeping it. Some gaps are
+not a choice, such as dconf binds and paths the tests do not exercise. See
 [Known gaps](../flatpak-comparison.md#known-gaps) and [Not
 implemented](../flatpak-comparison.md#not-implemented) in the Flatpak
 comparison.
 
 ## What a package exports to your profile
 
-For the first four entries, `exclude` is the only way to export the files. The
-package then runs unsandboxed.
+For the first four entries, `exclude` exports the package's files as they are.
+The package then runs unsandboxed. Some entries name a narrower way.
 
 ### Export sanitisation
 
@@ -23,9 +23,9 @@ package then runs unsandboxed.
   file-manager actions, contractor files and kglobalaccel components. They are
   key-filtered per format and fail closed:
   - Every such file of the package is checked. That includes a link into
-    another store path, any case of the suffix, every `*.desktop` and
-    `*.protocol` file below `share/kservices5` at any depth, and a file whose
-    action starts a passthrough member's program.
+    another store path, any case of the suffix and a file whose action starts a
+    passthrough member's program. Below `share/kservices5` it covers every
+    `*.desktop` and `*.protocol` file at any depth.
   - Only actions that start the app stay. A file with none left is removed.
   - A kglobalaccel component must be named after the app ID or one of its
     desktop IDs. Under another name it would receive the shortcuts you gave the
@@ -257,13 +257,13 @@ package then runs unsandboxed.
 ### Notifications for refused D-Bus names
 
 - **What.** With `notifyBlocked` or `apps.<name>.notifyBlocked` the session bus
-  proxy logs what it filters into a pipe the launcher reads. When the app asks
-  for a name it may not own, or may not even see, the launcher sends a desktop
-  notification with the Nix line that grants it.
+  proxy logs what it filters into a pipe the launcher reads. If the app asks
+  for a name it may not own or see, a desktop notification shows the Nix line
+  that grants it.
 - **Risk.** The app chooses which names it asks for. It can make a notification
-  suggest a grant of its choosing and try to talk you into widening its
-  sandbox, for example with a secret-service or password-manager name. These
-  limits apply:
+  suggest a grant of its choosing, for example a secret-service or
+  password-manager name. That way it can try to talk you into widening its
+  sandbox. These limits apply:
   - The notification never applies anything and has no action button.
   - Host-escape names
     ([4.3](04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)),
@@ -303,9 +303,10 @@ package then runs unsandboxed.
 ### Log of a failed start
 
 - **What.** When an app ends within 10 seconds with a non-zero status or a
-  crash signal, the launcher saves its own messages of that start, debug lines
-  included. They go to `$XDG_RUNTIME_DIR/.flatnix/last-failure/<appId>.log`.
-  This is what `FLATNIX_DEBUG=1` would have printed.
+  crash signal, the launcher saves its own messages of that start. Debug lines
+  are included. They go to
+  `$XDG_RUNTIME_DIR/.flatnix/last-failure/<appId>.log`. This is what
+  `FLATNIX_DEBUG=1` would have printed.
 - **Risk.** The file keeps the app ID, its grants, host paths and the app's
   command line, which has the file names you opened with it. It stays until the
   next failed start of that app or the end of your login session. It is mode
@@ -337,9 +338,9 @@ package then runs unsandboxed.
     not mean safe.
 - **Cost.** The runtime directory is usually a tmpfs, so the cache takes
   memory, about 500 MB after a first run. The directory's default limit is 10 %
-  of RAM, so a first run can fail on a machine with less than about 6 GB of
-  RAM. The cache is gone when your login session ends, and the first run of
-  each session downloads the feed again.
+  of RAM. A first run can fail on a machine with less than about 6 GB of RAM.
+  The cache is gone when your login session ends, and the first run of each
+  session downloads the feed again.
 - **Default.** Off.
 - **How to decide.** Turn it on if you want to know which apps carry known
   vulnerabilities and will read the list. Run it on the machine that builds the

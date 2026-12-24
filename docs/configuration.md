@@ -337,8 +337,8 @@ built:
 - a path that would expose flatnix's or Flatpak's bookkeeping
 - names that `/.flatpak-info` can't hold as written. Flatpak accepts them
   and leaves them out of that file.
-  - For `--env` and `--unset-env`, this is a name that is empty or has a
-    control character, `[`, a leading `#` or a space at either end.
+  - For `--env` and `--unset-env`, this is an empty name or one with a control
+    character, `[`, a leading `#` or a space at either end.
   - For `--add-policy` and `--remove-policy`, this is a key whose subsystem
     or key is not a valid key-file name.
 
@@ -351,14 +351,14 @@ them. Each launch names them in one warning, and
 `flatnix info <appId> --show-permissions` lists them after the permissions.
 Put the grants you want in `apps.<name>.permissions`.
 
-If GLib can't parse such a file, or it holds an invalid value, the launch
-stops with exit status 125 and names the file and line. `flatpak run` does
-the same. Starting without the file could drop a restriction such as
-`!network`. flatnix also stops when the file exists but can't be read, where
-Flatpak would ignore it. Fix the file, or remove it with
-`flatpak override --reset <appId>`. Add `--user` for your own overrides.
-[architecture.md §6.11](architecture.md#611-hardening-beyond-flatpak-all-)
-describes the trade-off.
+If GLib can't parse such a file or finds an invalid value, the launch stops
+with exit status 125 and names the file and line. `flatpak run` does the same.
+Starting without the file could drop a restriction such as `!network`. flatnix
+also stops when the file exists but can't be read, where Flatpak would ignore
+it. Fix the file, or remove it with `flatpak override --reset <appId>`. Add
+`--user` for your own overrides. [architecture.md
+§6.11](architecture.md#611-hardening-beyond-flatpak-all-) describes the
+trade-off.
 
 ### Extra binds
 
@@ -457,11 +457,11 @@ About a quarter of Flathub's apps have a broad filesystem grant: `home`,
 confirmed ([Confirming an app ID](#confirming-an-app-id)).
 
 An app with a writable broad grant can run code outside the sandbox. With
-`home`, `host` or `host-root` it can change your shell start-up files and
-the scripts on your `PATH`. With the whole `xdg-config`, `xdg-data` or
-`~/.local` it can add autostart entries, systemd user units, `.desktop`
-files and programs in `~/.local/bin`
-([Sharing data with unsandboxed programs](#sharing-data-with-unsandboxed-programs)).
+`home`, `host` or `host-root` it can change your shell start-up files and the
+scripts on your `PATH`. With the whole `xdg-config`, `xdg-data` or `~/.local`
+it can add autostart entries, systemd user units, `.desktop` files and programs
+in `~/.local/bin`. See [Sharing data with unsandboxed
+programs](#sharing-data-with-unsandboxed-programs).
 
 The report lists the grants under `broadGrants` and marks each app with one
 of these lines:
@@ -666,9 +666,9 @@ See
 
 ### Ephemeral runs
 
-An ephemeral run starts the app with a fresh, empty data directory and
-deletes it when the app exits. Use it to try an app, to open something
-without leaving history or caches, or to start from a clean configuration
+An ephemeral run starts the app with a fresh, empty data directory and deletes
+it when the app exits. Use it to try an app or to open something without
+leaving history or caches. You can also start from a clean configuration
 without touching your real one.
 
 The launcher, `flatnix-run`, is not on `PATH`. Take it from the app's
@@ -810,11 +810,11 @@ The app chooses which names it asks for, so a notification can suggest a
 grant the app wants but doesn't need. Read the name before you add it. Take
 care in three cases:
 
-- Only add an `--own-name` line for a name that belongs to the app. With a
-  name that a desktop service holds, such as `org.freedesktop.Notifications`
-  or `org.freedesktop.secrets`, the app can take the name over when the
-  service restarts and answer other apps in its place. flatnix screens only
-  portal names for this.
+- Only add an `--own-name` line for a name that belongs to the app. Some names
+  are held by a desktop service, such as `org.freedesktop.Notifications` or
+  `org.freedesktop.secrets`. The app can take such a name over when the service
+  restarts and answer other apps in its place. flatnix screens only portal
+  names for this.
 - Some calls only need to see a name, for example to ask who owns it. They
   get a `--talk-name` line, which grants more than the call needed. flatnix
   has no grant that only shows a name.
@@ -846,11 +846,11 @@ default.
 - `tasksMax`: at the limit, creating another process or thread fails.
 - `cpuQuota`: throttles the scope to that share of CPU time.
 - `ioWeight`: relative to other cgroups. It needs a disk scheduler that
-  supports weights and the `io` controller delegated to your systemd
-  manager. systemd's default `user@.service` delegates only `cpu`, `memory`
-  and `pids`, so on most systems `IOWeight` shows in
-  `systemctl --user show` but does nothing. To delegate `io`, add a drop-in
-  for `user@.service` with `Delegate=cpu cpuset io memory pids`.
+  supports weights and the `io` controller delegated to your systemd manager.
+  The default `user@.service` of systemd delegates only `cpu`, `memory` and
+  `pids`. So on most systems `IOWeight` shows in `systemctl --user show` but
+  does nothing. To delegate `io`, add a drop-in for `user@.service` with
+  `Delegate=cpu cpuset io memory pids`.
 
 The scope holds the app, the launcher and its D-Bus proxy. Each Spawn
 sub-sandbox, such as a browser's renderer process under zypak, gets its own
@@ -864,9 +864,9 @@ flatnix normally skips the scope for an app started from a systemd service
 can't be created, the app doesn't start.
 
 Limits are not a security boundary. An app that can talk to the systemd user
-manager could change them. flatnix does not take such a grant
-(`org.freedesktop.systemd1` on the session bus) from Flathub, and the
-sandbox does not see systemd's private socket.
+manager could change them. This needs `org.freedesktop.systemd1` on the session
+bus, a grant flatnix does not take from Flathub. The sandbox does not see
+systemd's private socket.
 
 The build report has a `NOTE: resource limits` line under each app with
 limits. `flatnix info <appId> --show-permissions` lists them in a
@@ -919,11 +919,11 @@ How it works:
   when the app starts. Addresses the host gets later are not covered until
   the app restarts
   ([6.5](security-tradeoffs/06-host-exposure.md#65-network-control-a-private-namespace-through-pasta)).
-- The sandbox's `/etc/resolv.conf` names two link-local addresses. pasta
-  forwards port 53 on them to the host's first resolver, also when that
-  resolver listens on the host's loopback (systemd-resolved, a local
-  dnsmasq). The host's `search`, `domain` and `options` lines are kept, so
-  short names resolve as on the host.
+- The sandbox's `/etc/resolv.conf` names two link-local addresses, and pasta
+  forwards port 53 on them to the host's first resolver. That also works when
+  it listens on the host's loopback, as systemd-resolved and a local dnsmasq
+  do. The host's `search`, `domain` and `options` lines are kept, so short
+  names resolve as on the host.
 - `no-lan` refuses the ranges above with `EACCES` (`Permission denied`)
   through routing rules in the namespace. The app has no capability there
   and can't remove them. Port 53 on the two resolver addresses stays open.
@@ -956,8 +956,9 @@ What stops working:
   casting. Multicast does not cross pasta.
 - Logins that redirect your browser to `http://127.0.0.1:<port>` of the
   app. The browser outside can't reach that port.
-- X11 or PulseAudio servers on TCP, and anything else on the host's loopback
-  that the app should reach, such as a local proxy or model server.
+- X11 or PulseAudio servers on TCP. The same goes for anything else on the
+  host's loopback that the app should reach, such as a local proxy or model
+  server.
 - Under `no-lan`, everything on the LAN, such as a NAS, a local media or
   sync server and a router's web interface.
 
@@ -1096,9 +1097,9 @@ the system.
 ### Raw store paths
 
 Starting a program by its store path bypasses the wrapper. Examples are a
-systemd service with `ExecStart=${pkgs.foo}/bin/foo`, an autostart entry
-that points into the unwrapped package, a compositor key binding
-`exec ${pkgs.foo}/bin/foo` and a session variable such as `BROWSER`. Use
+systemd service with `ExecStart=${pkgs.foo}/bin/foo` and a compositor key
+binding `exec ${pkgs.foo}/bin/foo`. An autostart entry that points into the
+unwrapped package and a session variable such as `BROWSER` do the same. Use
 `config.security.flatnix.wrapPackage pkgs.foo` in such places:
 
 ```nix
@@ -1107,15 +1108,15 @@ xdg.configFile."sway/config".text = ''
 '';
 ```
 
-flatnix warns about the cases it can see at evaluation time. It checks
-enabled user units, `environment.etc` and `home.file` entries
-(`xdg.configFile` included), the session variables and the X session
-commands. Outside unit `ExecStart`s and autostart entries, only a path into
-the package's `bin`, `sbin` or `libexec` counts, so an icon or a wallpaper
-does not warn. The warning names packages that are installed sandboxed. It
-also names graphical apps from the curated alias table that are installed
-nowhere. To keep a program unsandboxed on purpose, list it in `exclude`.
-[security-tradeoffs.md 5.5](security-tradeoffs/05-what-stays-unsandboxed.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)
+flatnix warns about the cases it can see at evaluation time. It checks enabled
+user units, `environment.etc` and `home.file` entries (`xdg.configFile`
+included), the session variables and the X session commands. Outside unit
+`ExecStart`s and autostart entries, only a path into the package's `bin`,
+`sbin` or `libexec` counts. An icon or a wallpaper does not warn. The warning
+names packages that are installed sandboxed. It also names graphical apps from
+the curated alias table that are installed nowhere. To keep a program
+unsandboxed on purpose, list it in `exclude`. [security-tradeoffs.md
+5.5](security-tradeoffs/05-what-stays-unsandboxed.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)
 has the full list.
 
 ### Imperative installs
@@ -1153,12 +1154,11 @@ $ flatnix run .#my-app -- --some-argument
 $ flatnix run --app-id org.gnome.TextEditor nixpkgs#gnome-text-editor
 ```
 
-It builds the flake's package with the builder and the global settings of
-your configuration, such as the X11 policy, Landlock, `hardening.*`, Spawn's
-default access, `chromiumSandbox` and host theming. Then it starts the
-program that `nix run` would start inside the sandbox. That is
-`meta.mainProgram`, or the package name without it. Arguments after `--` go
-to the program.
+It builds the flake's package with the builder and the global settings of your
+configuration. These include the X11 policy, Landlock, `hardening.*`, Spawn's
+default access, `chromiumSandbox` and host theming. Then it starts the program
+that `nix run` would start inside the sandbox. That is `meta.mainProgram`, or
+the package name without it. Arguments after `--` go to the program.
 
 What the run gets:
 
@@ -1167,9 +1167,9 @@ What the run gets:
   desktop-component detection would leave alone. If the wrapper still does
   not sandbox the program, `flatnix run` refuses to run it. An example is a
   `buildFHSEnv` package with `fhs.enable = false`.
-- **The app ID `org.flatnix.run.<pname>`.** A flake from anywhere can ship
-  any desktop file or metainfo, so the run never takes a Flathub entry or an
-  app ID from the package's files. Its data is in
+- **The app ID `org.flatnix.run.<pname>`.** A flake from anywhere can ship any
+  desktop file or metainfo. So the run never takes a Flathub entry or an app ID
+  from the package's files. Its data is in
   `~/.var/app/org.flatnix.run.<pname>`, apart from an installed copy of the
   same app.
 - **`--app-id <id>`** gives the run that app ID, as `apps.<name>.appId`
@@ -1204,10 +1204,10 @@ and check their `inputs` for local paths.
 
 - `flatnix run` evaluates the flake output with `nix eval` in Nix's pure
   mode, as `nix run` does. It writes no lock file into a local flake.
-- Pure mode stops the flake's Nix code from reading your environment
-  variables or a file by its absolute path. nixpkgs overlays and a
-  `config.nix` in your home directory, or one named by `NIXPKGS_CONFIG` or
-  `NIX_PATH`, are not read.
+- Pure mode stops the flake's Nix code from reading your environment variables
+  or a file by its absolute path. Overlays and a `config.nix` for nixpkgs in
+  your home directory, or one named by `NIXPKGS_CONFIG` or `NIX_PATH`, are not
+  read.
 - Pure mode does not keep your files from the flake. A flake can name any
   file or directory you can read as an input, with a `path:`, `git+file:` or
   `tarball+file:` URL such as `path:/home/<you>/.ssh`. Nix copies the input
@@ -1248,8 +1248,8 @@ what imperative installs put first on `PATH`.
 
 ### Built-in excludes
 
-Some packages are left unsandboxed by default (`lib/data/excludes.json`):
-terminal emulators, desktop shells, file managers, editors and IDEs, admin
+Some packages are left unsandboxed by default (`lib/data/excludes.json`). These
+are terminal emulators, desktop shells, file managers, editors and IDEs, admin
 tools and FHS game launchers such as Lutris, Heroic, Bottles and steam-run.
 Steam is not excluded. flatnix warns about installed editors, game launchers
 and admin tools that this list excludes. List such a package in `exclude` to
@@ -1303,9 +1303,9 @@ Evaluation warns about every sandboxed multi-arch FHS environment, such as
 Steam, whose access is `none` only because nothing set another. Any
 `apps.<name>.spawn` value silences that warning, also `"none"`.
 
-The report marks every app with `apps.<name>.spawn = "all"` with a `CHECK`.
-Apps that combine Spawn with `allowUserNamespaces` get another `CHECK`,
-because their requests that join the app's pid namespace are refused.
+The report marks every app with `apps.<name>.spawn = "all"` with a `NOTE`.
+Apps that combine Spawn with `allowUserNamespaces` get a `CHECK`, because
+their requests that join the app's pid namespace are refused.
 `spawn.defaultAccess = "all"` gives an evaluation warning, and the report's
 Spawn line names any default access other than `none`
 ([security-tradeoffs.md §3.3](security-tradeoffs/03-portals-and-process-creation.md#33-spawn-access-none-by-default-all-for-relaunches-steam)).
@@ -1313,12 +1313,12 @@ Spawn line names any default access other than `none`
 ### Next to a real Flatpak
 
 There can be only one owner of the bus name `org.freedesktop.portal.Flatpak`
-per session. With `services.flatpak.enable`, the system's flatpak-portal
-owns it and flatnix gives way, so that adding Flatpak to a working
-configuration does not break its build or activation. Spawn for flatnix apps
-is then off, with a warning. flatnix's own service is not installed and
-Flatpak is untouched. Standalone Home Manager does the same when activation
-finds a host Flatpak's portal. Activation prints the warning and succeeds.
+per session. With `services.flatpak.enable`, the system's flatpak-portal owns
+it and flatnix gives way. So adding Flatpak to a working configuration does not
+break its build or activation. Spawn for flatnix apps is then off, with a
+warning. flatnix's own service is not installed and Flatpak is untouched.
+Standalone Home Manager does the same when activation finds a host Flatpak's
+portal. Activation prints the warning and succeeds.
 
 Spawn calls of flatnix apps then fail. Apps that don't use Spawn and real
 Flatpak apps are unaffected. The report says
@@ -1467,12 +1467,12 @@ the same nixpkgs revision. CI builds two (`.github/workflows/ci.yml`,
   nixos-unstable you update to. With `inputs.nixpkgs.follows = "nixpkgs"`,
   as in the quick start, flatnix uses your own lock's nixpkgs. On
   nixos-unstable the cache then rarely hits.
-- **The head of the NixOS release CI tests**, currently nixos-26.11
-  ([Platforms and NixOS releases](compatibility.md#platforms-and-nixos-releases)).
-  Each run, including the daily one, resolves it at the start. The cache
-  hits if your lock points at the same commit of that release branch. The
-  branch moves a few times a week, so a lock that is a day or two old often
-  matches and an older one often does not.
+- **The head of the NixOS release CI tests**, currently nixos-26.11 ([Platforms
+  and NixOS releases](compatibility.md#platforms-and-nixos-releases)). Each
+  run, including the daily one, resolves it at the start. The cache hits if
+  your lock points at the same commit of that release branch. The branch moves
+  a few times a week. A lock that is a day or two old often matches, and an
+  older one often does not.
 
 What does not hit is built locally on the first rebuild:
 
@@ -1543,11 +1543,11 @@ and rules as below. The old directory is left as it is
 ### Choosing the app and the paths
 
 Name the app by its app ID, its package name or one of its program names.
-`flatnix-migrate` looks it up in the app index of your configuration. On
-NixOS that is `/etc/flatnix/apps.json`, with a section per user. Standalone
-Home Manager installs its own index and also reads that file. An index or a
-profile that does not resolve into the Nix store is ignored, so a file
-planted in your home directory can't redirect the copy.
+`flatnix-migrate` looks it up in the app index of your configuration. On NixOS
+that is `/etc/flatnix/apps.json`, with a section per user. Standalone Home
+Manager installs its own index and also reads that file. An index or a profile
+that does not resolve into the Nix store is ignored. So a file planted in your
+home directory can't redirect the copy.
 
 Each path goes where the app looks for it, below `~/.var/app/<appId>`:
 
@@ -1586,11 +1586,10 @@ directory:
   copy fails part way, because the disk is full or the app writes at the
   same time, what was copied until then stays. Nothing is rolled back.
 - **It copies symbolic links as links**, with the same target, and never
-  follows them. A link that points outside what is copied, such as an
-  absolute path, `../..` or a dotfile manager's link, usually points to
-  something the sandbox does not contain. The plan lists each one. To copy
-  what such a link points to, name the target and choose the destination
-  with `--to`.
+  follows them. A link can point outside what is copied, for example an
+  absolute path, `../..` or a dotfile manager's link. The sandbox usually does
+  not contain its target. The plan lists each one. To copy what such a link
+  points to, name the target and choose the destination with `--to`.
 
 The app can write its own directory, so `flatnix-migrate` opens nothing
 there through a symbolic link. A link at `~/.var/app/<appId>` or at its
@@ -1616,17 +1615,18 @@ written through.
 
 A writable filesystem grant lets the sandboxed app change host files that
 unsandboxed programs also use. If such a program trusts what it finds there,
-the app can change what that program does. Examples are a script in a
-directory on your `PATH` (`~/.local/bin`), a plugin, extension, theme or
-configuration that an unsandboxed program loads (`~/.local/share/<x>`,
-`~/.config/<x>`), or a document it opens later. That is a way out of the
+the app can change what that program does. Examples are a script in a directory
+on your `PATH` (`~/.local/bin`) or a document an unsandboxed program opens
+later. So are plugins, extensions, themes and configuration that such a program
+loads (`~/.local/share/<x>`, `~/.config/<x>`). That is a way out of the
 sandbox, under Flatpak and under flatnix.
 
 flatnix drops some Flathub grants for this reason. These are well-known
-locations that the host runs code from by itself: autostart, systemd user
-units, shell start-up files, a compositor's configuration and IPC socket
-(Hyprland's, sway's, niri's, i3's), and the others in
-[trade-off 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub).
+locations that the host runs code from by itself, such as autostart, systemd
+user units and shell start-up files. A compositor's configuration and IPC
+socket (Hyprland's, sway's, niri's, i3's) are too. [Trade-off
+4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)
+has the others.
 
 Flathub's other grants are applied. That includes narrow ones that a
 particular host program may load code or commands from, such as a directory a

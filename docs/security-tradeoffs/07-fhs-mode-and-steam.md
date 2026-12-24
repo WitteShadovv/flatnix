@@ -114,9 +114,9 @@ fields of each entry.
     Together with the network, Landlock then scopes only signals, so every
     abstract Unix socket of the host stays reachable from the sandbox (1.2).
     The report says `NOTE: X11 + network: abstract-socket scoping off`.
-  - `devel` and `multiarch` add kernel attack surface: `ptrace` and
-    `perf_event_open` inside the sandbox, the 32-bit syscall ABI for every
-    process, no socket-family filter and `modify_ldt` (1.3, 7.1).
+  - `devel` and `multiarch` add kernel attack surface (1.3, 7.1). They allow
+    `ptrace`, `perf_event_open` and `modify_ldt` inside the sandbox and the
+    32-bit syscall ABI for every process, and there is no socket-family filter.
   - `shared=ipc` shares SysV shared memory, semaphores and message queues with
     host processes.
   - Steam's data in `~/.var/app/com.valvesoftware.Steam` is shared with a
@@ -257,9 +257,9 @@ fields of each entry.
   - X11, FileChooser portal and 32-bit programs.
   - The Chromium/Electron engine, which selects the `chromiumSandbox` handling
     (3.4). The packages those programs are in count as the package's own
-    outputs for its large-program fallback ([spawn.md](../spawn.md) §6.5),
-    because a vendor build's runScript is often a script of the vendor package
-    that starts its binary by a relative path.
+    outputs for its large-program fallback ([spawn.md](../spawn.md) §6.5). A
+    vendor build's runScript is often a script of the vendor package that
+    starts its binary by a relative path.
   - Gecko programs. This only sets the manifest's `gecko` field and adds the
     Gecko note to the build report.
   - The privileged-Wayland-client signal of the desktop-component detection
@@ -282,8 +282,8 @@ fields of each entry.
   This gives a malicious package nothing new, because it could already carry
   the same signals without a `buildFHSEnv` launcher. With Spawn available (the
   module default), browsers and Electron apps get `zypak` and stay wrapped. A
-  package whose engine lives in a shared library (CEF in `libcef`, Qt
-  WebEngine) is not detected by its programs, in FHS mode or outside it.
+  package whose engine is in a shared library (CEF in `libcef`, Qt WebEngine)
+  is not detected by its programs. This is the same outside FHS mode.
 - **Default.** On, without an option. The settings of 3.4 and 5.1 decide what a
   detection leads to.
 - **Who is affected.** `buildFHSEnv` packages whose runScript runs a Chromium,

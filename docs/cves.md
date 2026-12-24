@@ -39,11 +39,11 @@ flatnix cves --json                       # machine-readable output
 flatnix cves --mirror https://mirror.example/nvd/   # the feed from a mirror
 ```
 
-The output has one block per app: the app ID and its package, its broad
-grants, and the vulnerable packages of its closure with their CVEs and CVSS v3
-scores. Apps with findings come first, highest score first. Apps whose scan
-failed follow, then the others. An app with both findings and a broad grant
-gets a `NOTE`:
+The output has one block per app. It shows the app ID and its package, its
+broad grants and the vulnerable packages of its closure with their CVEs and
+CVSS v3 scores. Apps with findings come first, highest score first. Apps whose
+scan failed follow, then the others. An app with both findings and a broad
+grant gets a `NOTE`:
 
 ```text
 org.example.Viewer  viewer-1.4
@@ -119,9 +119,9 @@ pickle runs its code. A sandboxed app that could write the cache at any time
 would run code outside its sandbox the next time you run `flatnix cves`.
 
 The command therefore keeps the cache in `$XDG_RUNTIME_DIR/.flatnix/vulnix`,
-where no sandbox can reach it. flatnix refuses every grant of
-`$XDG_RUNTIME_DIR/.flatnix` and hides it below a host-wide grant, as it does for
-its own sockets and the cache of host store paths
+where no sandbox can reach it. No app can get a grant of
+`$XDG_RUNTIME_DIR/.flatnix`, and flatnix hides it below a host-wide grant. It
+does the same for its own sockets and the cache of host store paths
 ([architecture.md 6.3](architecture.md#63-bwrap-argv-canonical-order)). This
 holds for every app, whatever its ID or grants.
 

@@ -98,23 +98,21 @@ If that branch does not exist it uses `origin/main`, and
 | `flake.lock`, `nix/`, `justfile`, `.pre-commit-config.yaml`, `scripts/check-changed` | all of `just check`, because they change the tools or the checks |
 | any other file, a file in a top-level directory without a rule (a new component), or no merge base | all of `just check` |
 
-`hygiene` always runs: file hygiene, the links between the files, the
-changelog fragments, a check that every VM test is in exactly one CI
-group, and a check that every file under `launcher/src/`, `lib/`,
-`modules/`, `seccomp/` and `db/` (tests and Markdown aside) is listed in
-[docs/security-core.md](docs/security-core.md) as part of the
-security-critical core or outside it. A renamed file counts under both
-its old and its new path.
+`hygiene` always runs: file hygiene, the links between the files, the changelog
+fragments and a check that every VM test is in exactly one CI group. It also
+checks that [docs/security-core.md](docs/security-core.md) lists every file
+under `launcher/src/`, `lib/`, `modules/`, `seccomp/` and `db/`, as part of the
+security-critical core or outside it. Tests and Markdown files are left out. A
+renamed file counts under both its old and its new path.
 
-This is a trade-off. A push that only touches `docs/` takes seconds instead
-of the 10 minutes or more of `just check`, and a launcher change does not
-wait for the database tests, which download Flathub's summary. In return, a
-change whose effect reaches beyond the rules above is caught by CI on the
-pull request instead of before the push. An example is a `lib/` change
-that only a launcher test would notice. CI always runs everything, and
-`ci-result` gates every merge, so nothing unchecked reaches `development`.
-Before pushing a change that cuts across components, run
-`FLATNIX_FULL_CHECK=1 git push` or `just check`.
+This is a trade-off. A push that only touches `docs/` takes seconds instead of
+the 10 minutes or more of `just check`. A launcher change does not wait for the
+database tests, which download Flathub's summary. In return, a change whose
+effect reaches beyond the rules above is caught by CI on the pull request
+instead of before the push. An example is a `lib/` change that only a launcher
+test would notice. CI always runs everything, and `ci-result` gates every
+merge, so nothing unchecked reaches `development`. Before pushing a change that
+cuts across components, run `FLATNIX_FULL_CHECK=1 git push` or `just check`.
 
 ## Checks
 
@@ -128,7 +126,7 @@ Before pushing a change that cuts across components, run
 | `seccomp-filters`, `seccomp-behaviour` | the 48 filters (16 Flatpak variants, plus 16 with the flatnix-only `userns` flag and 16 with `nsnomount`), each exercised under `bwrap`. On x86_64 the multiarch ones also through the i386 ABI |
 | `seccomp-golden` | the 16 Flatpak variants keep their recorded sha256, per libseccomp version (`seccomp/tests/golden-x86_64.json`, whose `_provenance` says which entries were compared with Flatpak's BPF, x86_64 only) |
 | `seccomp-flatpak-parity` | the 16 Flatpak variants are byte-identical to what nixpkgs' `flatpak run` hands to `bwrap`, with the same libseccomp (x86_64 and aarch64, [seccomp/README.md](seccomp/README.md#comparison-with-flatpak)) |
-| `proxy-parity`, `proxy-flatpak-oracle` | the launcher's xdg-dbus-proxy rules for every app of the Flathub database are Flatpak's but for the documented differences, and the real proxy answers a sample of apps alike (`tests/proxy_parity.py`). The Flatpak side of that comparison gives the rules that nixpkgs' `flatpak run` gives for the same metadata (`tests/proxy_oracle.py`) |
+| `proxy-parity`, `proxy-flatpak-oracle` | the launcher's xdg-dbus-proxy rules for every app of the Flathub database are Flatpak's but for the documented differences. The real proxy answers a sample of apps alike (`tests/proxy_parity.py`). The Flatpak side of that comparison gives the rules that nixpkgs' `flatpak run` gives for the same metadata (`tests/proxy_oracle.py`) |
 | `seccomp-sanitizers` | the generator under ASan and UBSan, for every filter and its error paths (weekly, `.github/workflows/fuzz.yml`) |
 | `flathub-db`, `db-units`, `db-consistency` | the Flathub database package,
 the parser unit tests and cross-file consistency (alias and index targets
@@ -136,15 +134,15 @@ exist) |
 | `profile-schema` | the example profiles validate against `launcher/profile.schema.json` |
 | `eval-versions` | every package (the launcher, `flatnix-mkprofile`, `flatnix-migrate`, `flatnix-seccomp-gen`) and the launcher's `Cargo.toml` have the version in `VERSION` ([releasing.md 1.1](docs/releasing.md#11-version-numbers)) |
 | `mkprofile`, `lib-tests` | the wrapper builder and its test suite: real wrappers of several apps, every profile accepted by `flatnix-run --check-profile` |
-| `context-parity` | the builder's (Python) and the launcher's (Rust) ports of Flatpak's permission parser agree with each other and with `flatpak override` (in a temporary home) on every Flathub app's finish-args, `tests/fixtures/flatpak-vectors.json` and a mutated corpus, except for flatnix's documented refusals |
+| `context-parity` | the builder's (Python) and the launcher's (Rust) ports of Flatpak's permission parser agree with each other and with `flatpak override` in a temporary home. The input is every Flathub app's finish-args, `tests/fixtures/flatpak-vectors.json` and a mutated corpus. Only flatnix's documented refusals differ |
 | `override-precedence` | with `apps.<app ID>` and `apps.<pname>` both set, the pname-keyed value reaches the profile (`options.x11`, `options.spawn`) |
 | `flatnix-migrate`, `app-index` | `flatnix-migrate` and the app index it reads |
-| `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-broad-grants`, `eval-narrowing`, `eval-host-x11-tcp`, `eval-graphics-32bit`, `eval-host-userns`, `eval-landlock-kernel`, `eval-fhs-disabled` | module evaluation. With `enable = false` the system is unchanged. The `warnBroadGrants` warning. The default `strictness` leaves every wrapper's spec unchanged and the option reaches it. `fhs.enable = false` names the FHS packages it leaves unsandboxed. The warning for sshd `X11Forwarding` and Xorg `-listen tcp` that stays on, and none for `enableTCP` alone or an ssh client. A host without unprivileged user namespaces is refused. With `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` (x86_64 only). A 6.12 or later kernel whose last `lsm=` lacks `landlock` warns, (also for CLI sandboxes only, and for a quoted list), an older one sets the report's kernel line instead. None of it for `landlock = "off"` everywhere or without a kernel of its own |
+| `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-broad-grants`, `eval-narrowing`, `eval-host-x11-tcp`, `eval-graphics-32bit`, `eval-host-userns`, `eval-landlock-kernel`, `eval-fhs-disabled` | module evaluation. With `enable = false` the system is unchanged. The `warnBroadGrants` warning. The default `strictness` leaves every wrapper's spec unchanged and the option reaches it. `fhs.enable = false` names the FHS packages it leaves unsandboxed. The warning for sshd `X11Forwarding` and Xorg `-listen tcp` that stays on, and none for `enableTCP` alone or an ssh client. A host without unprivileged user namespaces is refused. With `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` (x86_64 only). A 6.12 or later kernel whose last `lsm=` lacks `landlock` warns, also for CLI sandboxes only and for a quoted list. An older one sets the report's kernel line instead. None of it for `landlock = "off"` everywhere or without a kernel of its own |
 | `activation-commands` | every command in flatnix's Home Manager and NixOS activation snippets is a bash builtin, a function, a store path or on the activation PATH that the pinned Home Manager and nixpkgs set ([`tests/activation-commands.py`](tests/activation-commands.py)). The scanner refuses the bare `systemctl` the shim's check once used |
 | `eval-ignored-config`, `eval-home-manager-shadowed-apps` | the warnings about configuration files a sandboxed app does not read (`warnIgnoredConfig`) and about NixOS `apps` settings a Home Manager entry drops |
-| `eval-app-id-programs` | a `programs.<name>` option's own build next to the plain package in a list (NixOS `programs.firefox`, Home Manager `programs.chromium`) fails the evaluation with both builds' store paths and the option to change. One build in both places does not |
+| `eval-app-id-programs` | a `programs.<name>` option's own build next to the plain package in a list (NixOS `programs.firefox`, Home Manager `programs.chromium`) fails the evaluation. The error names both builds' store paths and the option to change. One build in both places does not |
 | `eval-home-manager-nixos`, `eval-home-manager-standalone`, `home-manager-standalone` | the real Home Manager: as a NixOS module (`useUserPackages`) each package is wrapped on its own and `home-manager-path` passes the NixOS hook untouched. A standalone configuration evaluates without warnings and its `activationPackage` builds |
-| `eval-spawn-modes`, `eval-spawn-portal-version`, `eval-flatpak-shim`, `eval-cli`, `eval-chromium-sandbox`, `eval-allow-userns`, `eval-desktop-components`, `eval-finish-arg-type` | evaluation of the Spawn modes and the required flatpak-portal version, the `flatpak` shim, CLI sandboxes, the Chromium sandbox defaults, `allowUserNamespaces`, `desktopComponents`, and the type check of `apps.<name>.permissions` |
+| `eval-spawn-modes`, `eval-spawn-portal-version`, `eval-flatpak-shim`, `eval-cli`, `eval-chromium-sandbox`, `eval-allow-userns`, `eval-desktop-components`, `eval-finish-arg-type` | evaluation of the Spawn modes and the required flatpak-portal version, the `flatpak` shim, CLI sandboxes, the Chromium sandbox defaults, `allowUserNamespaces` and `desktopComponents`. Also the type check of `apps.<name>.permissions` |
 | `spawn-host-portal-check`, `spawn-portal-conflict`, `spawn-report`, `report-user-home-grants`, `report-home-manager-nixos`, `report-runtime-overrides`, `report-stock-system`, `flatpak-shim-report`, `flatpak-shim-index` | built checks of the report, the Spawn portal set-up and the shim's app index |
 | `eval-programs-modules`, `eval-home-manager-firefox`, `eval-library-without-module`, `template-default`, `template-home-manager`, `examples` | `programs.firefox` and `programs.thunderbird` (NixOS) and `programs.firefox` (Home Manager) put flatnix wrappers into the package lists. A `flatnix.lib.wrapPackage` wrapper without the module. The flake templates evaluate. Every file under `examples/` evaluates without warnings, with the apps it names handed to the wrapper builder (`tests/eval/examples.nix`, nothing is built) |
 | `eval-previous-release` | the previous release's flake template (`tests/fixtures/previous-release`) evaluates against this flatnix without warnings. Two packages with one app ID fail with the one-package-per-app-ID message only ([releasing.md 2](docs/releasing.md#2-cutting-a-release)) |
@@ -167,39 +165,38 @@ downloads it.
 
 ## Evaluation cost
 
-`nix flake check --no-build` evaluates every package and every check in
-one process, and Nix keeps what it has evaluated in memory until the
-process ends: about 11 GiB for this flake. Most of it is not the VM tests
-but the `eval-*` checks, which build many small NixOS systems. Two
-things keep evaluation cheap:
+`nix flake check --no-build` evaluates every package and every check in one
+process. Nix keeps what it has evaluated in memory until the process ends,
+about 11 GiB for this flake. Most of it comes from the `eval-*` checks, which
+build many small NixOS systems, and little from the VM tests. Two things keep
+evaluation cheap:
 
 - **One package set for every test system.** The NixOS systems of the
-  evaluation checks import [`tests/shared-pkgs.nix`](tests/shared-pkgs.nix),
-  which sets `nixpkgs.pkgs` to the flake's own package set, as NixOS VM
-  tests do for their nodes. With `nixpkgs.hostPlatform` instead, each
-  system instantiates nixpkgs again and evaluates every package it uses
-  again. The derivations are the same either way: every check kept its
-  `drvPath`. `just hygiene` fails if a test sets `nixpkgs.hostPlatform`
-  (or another platform option of its own).
+  evaluation checks import [`tests/shared-pkgs.nix`](tests/shared-pkgs.nix). It
+  sets `nixpkgs.pkgs` to the flake's own package set, as NixOS VM tests do for
+  their nodes. With `nixpkgs.hostPlatform` instead, each system instantiates
+  nixpkgs again and evaluates every package it uses again. The derivations are
+  the same either way: every check kept its `drvPath`. `just hygiene` fails if
+  a test sets `nixpkgs.hostPlatform` (or another platform option of its own).
 - **Several smaller processes.** `just flake-eval-all`
-  ([`scripts/flake-eval`](scripts/flake-eval)) evaluates what `nix flake
-  check --no-build` evaluates for this system, in shares of a few
-  processes. The pre-push hook, `just check` and the `lint` job of CI run
-  it. `FLATNIX_EVAL_CHUNKS` sets the number of shares and
-  `FLATNIX_EVAL_JOBS` (default 2) how many run at once. Memory grows with
-  jobs divided by shares. More shares repeat more of the shared work,
-  such as nixpkgs itself. A failed share is evaluated again check by check,
-  so that the output names the failing checks. Each process is a pure
-  evaluation of one output of `.#` (`nix eval .#checks.<system> --apply
-  ...`), as in `nix flake check` and `nix build`, so an impure expression
-  such as `builtins.currentSystem` fails here as it would there.
-  `just flake-eval` leaves out the VM tests (`vm-*` and their aliases)
-  for a quicker look.
+  ([`scripts/flake-eval`](scripts/flake-eval)) evaluates what `nix flake check
+  --no-build` evaluates for this system, in shares of a few processes. The
+  pre-push hook, `just check` and the `lint` job of CI run it.
+  `FLATNIX_EVAL_CHUNKS` sets the number of shares and `FLATNIX_EVAL_JOBS`
+  (default 2) how many run at once. Memory grows with jobs divided by shares.
+  More shares repeat more of the shared work, such as nixpkgs itself. A failed
+  share is evaluated again check by check, so that the output names the failing
+  checks. Each process is a pure evaluation of one output of `.#` (`nix eval
+  .#checks.<system> --apply ...`), as in `nix flake check` and `nix build`. An
+  impure expression such as `builtins.currentSystem` fails here too. `just
+  flake-eval` leaves out the VM tests (`vm-*` and their aliases) for a quicker
+  look.
 
-A single check, or one CI group, only evaluates what it needs: the flake's
-`checks` is a lazy attribute set, so `nix build .#checks.x86_64-linux.vm-basic`
-evaluates `vm-basic` and nothing else of `checks`. `nixos-basic` is the
-same value as `vm-sandbox`, so it is evaluated once.
+A single check, or one CI group, only evaluates what it needs, because the
+flake's `checks` is a lazy attribute set. `nix build
+.#checks.x86_64-linux.vm-basic` evaluates `vm-basic` and nothing else of
+`checks`. `nixos-basic` is the same value as `vm-sandbox`, so it is evaluated
+once.
 
 Measured with [`scripts/eval-cost`](scripts/eval-cost) (wall time, peak
 memory of the largest process, and Nix's own `NIX_SHOW_STATS` counters)
@@ -227,25 +224,24 @@ scripts/eval-cost flake-check flake check --no-build
 ### Evaluating on another machine
 
 The evaluation needs a few GiB of memory (the table above). To run it on
-another machine instead, set `FLAKE_CHECK_NIX` to a command that runs
-`nix` there with the arguments it is given, in a copy of the working
-tree, for example a wrapper that copies the tree to a remote machine
-over SSH and runs `nix "$@"` in it:
+another machine instead, set `FLAKE_CHECK_NIX` to a command that runs `nix`
+there. The command gets the arguments for `nix` and must run in a copy of the
+working tree. It can be a wrapper that copies the tree to a remote machine over
+SSH and runs `nix "$@"` in it:
 
 ```sh
 FLAKE_CHECK_NIX=/path/to/remote-nix git push
 ```
 
 `scripts/flake-eval` then runs each of its `nix eval` commands with
-`$FLAKE_CHECK_NIX` (split into words) in place of `nix`. Everything else
-the hook runs stays local. Unset, it runs `nix`, as before. As the
-wrapper copies the working tree and not a commit, `scripts/flake-eval`
-refuses to use it unless the tree is clean (no changes, no untracked
-files), and, in the pre-push hook, unless HEAD is the commit being
-pushed: the commit that is evaluated is then the one that is pushed.
-The wrapper's machine must evaluate for the same system (x86_64-linux,
-say), and the copy must hold the tracked files only (a path flake there
-sees every file it is given, where `.#` here sees only what git tracks).
+`$FLAKE_CHECK_NIX` (split into words) in place of `nix`. Everything else the
+hook runs stays local. Unset, it runs `nix`, as before. The wrapper copies the
+working tree and not a commit. So `scripts/flake-eval` refuses to use it unless
+the tree is clean (no changes, no untracked files). In the pre-push hook, HEAD
+must also be the commit being pushed. The commit that is evaluated is then the
+one that is pushed. The wrapper's machine must evaluate for the same system,
+such as x86_64-linux. The copy must hold the tracked files only. A path flake
+there sees every file it is given, but `.#` here sees only what git tracks.
 
 ## Branches
 
@@ -256,10 +252,9 @@ feature branch  ->  development  ->  main
 - Branch off `development`. Name the branch after the change, with the
   commit type as prefix: `feat/electron`, `fix/probe-references`,
   `docs/roadmap-v2`, `test/gpu`.
-- Open the pull request against `development`. CI runs on every pull
-  request: lint, unit tests, builds for x86_64 and aarch64 against
-  nixos-unstable and the current stable release, and every VM test (see
-  [CI](#ci)).
+- Open the pull request against `development`. CI runs on every pull request
+  (see [CI](#ci)). It runs lint, unit tests, every VM test and builds for
+  x86_64 and aarch64 against nixos-unstable and the current stable release.
 - Merge with auto-merge, so that the pull request merges once `ci-result`
   is green: `gh pr merge --auto --merge <number>`. The branch rules allow
   only merge commits. Auto-merge waits for the required check, not for a
@@ -287,18 +282,17 @@ the VM test groups | - |
 | `build-aarch64` | every package and every check that is not a VM test (aarch64 runners have no KVM) | `changes` |
 | `ci-result` | requires all of the above | all |
 
-The `build-*` and `checks-*` jobs each run against nixos-unstable (the
-lock file) and nixos-26.11. So do the `vm-tests` jobs, except in a pull
-request into `development`, where they run against nixos-unstable only:
-GitHub runs at most 20 jobs at a time per account, and the second branch
-doubles the VM jobs. A pull request into `main`, and so every release,
-runs the VM tests on both, as do a pull request into any other branch,
-pushes to `main`, the daily run, the database update's run
-(`workflow_call`) and a manual run (`workflow_dispatch`). A change that
-breaks only on nixos-26.11 is therefore caught by the release pull request
-at the latest. To test it earlier, run CI by hand on the branch, or one
-group with `NIXPKGS_BRANCH=26.11 just ci-vm <group>`. `changes` resolves the
-commits of nixos-26.11 and Home Manager's release-26.11 once, and every job
+The `build-*` and `checks-*` jobs each run against nixos-unstable (the lock
+file) and nixos-26.11. So do the `vm-tests` jobs, except in a pull request into
+`development`, where they run against nixos-unstable only. GitHub runs at most
+20 jobs at a time per account, and the second branch doubles the VM jobs. A
+pull request into `main`, and so every release, runs the VM tests on both. So
+do a pull request into any other branch, pushes to `main`, the daily run, the
+database update's run (`workflow_call`) and a manual run (`workflow_dispatch`).
+A change that breaks only on nixos-26.11 is therefore caught by the release
+pull request at the latest. To test it earlier, run CI by hand on the branch,
+or one group with `NIXPKGS_BRANCH=26.11 just ci-vm <group>`. `changes` resolves
+the commits of nixos-26.11 and Home Manager's release-26.11 once, and every job
 of the run builds those. A branch that moves during a run therefore neither
 mixes revisions nor makes the VM jobs rebuild what `build-x86_64` built.
 
@@ -322,21 +316,21 @@ group share a runner's Nix installation and downloads, and the number of
 jobs stays within GitHub's concurrent-job limit. With one job per test,
 jobs queued for minutes.
 
-The groups are balanced by measured run time. `vm-zypak`, the longest at
-about 5 minutes, runs alone. Within a group, up to `parallel` tests run at
-once: 2 for 2-core, 2 GB VMs on the 4-CPU, 16 GB runners, and 1 where a
-test's VM takes 4 CPUs. Each test's log is its own section, headed with its
-name and result. A failure is named in the job's annotations and summary,
-and the other tests of the group still run.
+The groups are balanced by measured run time. `vm-zypak`, the longest at about
+5 minutes, runs alone. Within a group, up to `parallel` tests run at once. The
+runners have 4 CPUs and 16 GB, so it is 2 for VMs with 2 cores and 2 GB. It is
+1 where a test's VM takes 4 CPUs. Each test's log is its own section, headed
+with its name and result. A failure is named in the job's annotations and
+summary, and the other tests of the group still run.
 
-A new VM test goes into one group of `tests/vm/ci-groups.json`:
-`just hygiene` fails until every `checks.*.vm-*` is in exactly one group,
-or under `ondemand`. The on-demand tests run only when asked for, with
-`just test <name>`, `just ci-vm <name>` or their own script: `vm-bench`
-launches three apps dozens of times, wrapped and unwrapped, to measure
-launch time and memory for [`docs/performance.md`](docs/performance.md).
-That is slow, and its numbers on a shared runner say little, so
-`scripts/bench` (`just bench`) runs it rather than every CI run.
+A new VM test goes into one group of `tests/vm/ci-groups.json`: `just hygiene`
+fails until every `checks.*.vm-*` is in exactly one group, or under `ondemand`.
+The on-demand tests run only when asked for, with `just test <name>`, `just
+ci-vm <name>` or their own script. `vm-bench` launches three apps dozens of
+times, wrapped and unwrapped, to measure launch time and memory for
+[`docs/performance.md`](docs/performance.md). That is slow, and its numbers on
+a shared runner say little, so `scripts/bench` (`just bench`) runs it rather
+than every CI run.
 
 The cost of grouping: re-running a failed job re-runs its whole group,
 which takes a few minutes. To run one test alone, use `just test <name>`
@@ -356,18 +350,17 @@ do not gate the VM tests. They run next to them.
 ### Binary caches in CI
 
 Users substitute from the public Cachix cache (`CACHIX_NAME`, secret
-`CACHIX_AUTH_TOKEN`). Whoever holds its token can upload any content under
-any store path, so a job that holds it could plant a changed launcher for
-every user who trusts the cache. A pull request's job runs code nobody has
-reviewed yet: its build scripts, tests and the workflow file itself.
+`CACHIX_AUTH_TOKEN`). Whoever holds its token can upload any content under any
+store path. A job that holds it could plant a changed launcher for every user
+who trusts the cache. A pull request's job runs code nobody has reviewed yet:
+its build scripts, tests and the workflow file itself.
 
-So only reviewed code pushes to the public cache: in `ci.yml` and
-`vm-test.yml`, a run on `main` or `development` that is not a pull request
-(the daily run, a push to `main`, a manual run on either branch). Every
-other run only reads the public cache: pull requests, manual runs on any
-other branch, and the commit that the Flathub database update proposes
-(`db-update.yml` passes it no public token). The other workflows only read
-it already.
+So only reviewed code pushes to the public cache. In `ci.yml` and `vm-test.yml`
+only these runs push: the daily run, a push to `main` and a manual run on
+`main` or `development`. A pull request never does. Every other run only reads
+the public cache. These are pull requests, manual runs on any other branch and
+the commit that the Flathub database update proposes (`db-update.yml` passes it
+no public token). The other workflows only read it already.
 
 - **Default:** without a CI-only cache, those runs push nowhere. A pull
   request then builds what it changed in every job that needs it, which
@@ -384,14 +377,13 @@ it already.
 
 ### Fuzzing in pull requests
 
-A pull request that changes `launcher/` also runs the fuzz workflow's job
-`pr` ([`.github/workflows/fuzz.yml`](.github/workflows/fuzz.yml)): every
-fuzz target for 8 seconds, from the committed seeds and the corpus of the
-last weekly run. It takes about 5 minutes, about half of it building, and is
-not part of `ci-result`: a crash shows as a red check with the input in
-the log, but does not block a merge on its own. The seed replay in
-`just unit-launcher`, which `ci-result` covers, stays the required check
-of the targets' properties
+A pull request that changes `launcher/` also runs the fuzz workflow's job `pr`
+([`.github/workflows/fuzz.yml`](.github/workflows/fuzz.yml)). It runs every
+fuzz target for 8 seconds, from the committed seeds and the corpus of the last
+weekly run. It takes about 5 minutes, about half of it building, and is not
+part of `ci-result`. A crash shows as a red check with the input in the log,
+but does not block a merge on its own. The seed replay in `just unit-launcher`,
+which `ci-result` covers, stays the required check of the targets' properties
 ([`launcher/fuzz/README.md`](launcher/fuzz/README.md)).
 
 ### Running a VM test on GitHub
@@ -418,16 +410,17 @@ the file on the chosen branch is the one that runs.
 
 ### Documentation-only pull requests
 
-When a pull request into `development` or `main` changes only Markdown
-files at the top level, under `docs/` or under `changelog.d/`, CI runs only `changes` and `lint`
-and skips the builds and VM tests. `ci-result` accepts those skips and no
-others. `docs/examples/` is excluded, because the profile-schema check and
-the launcher's tests read it. The rule is in
+A pull request into `development` or `main` may change only Markdown files at
+the top level, under `docs/` or under `changelog.d/`. Then CI runs only
+`changes` and `lint` and skips the builds and VM tests. `ci-result` accepts
+those skips and no others. `docs/examples/` is excluded, because the
+profile-schema check and the launcher's tests read it. The rule is in
 [`scripts/ci-docs-only`](scripts/ci-docs-only).
 
-The rule is safe because no build reads those files: `just hygiene` fails
-if a Nix path, an `include_str!` or `include_bytes!`, or a file read in Rust
-or Python names a `.md` file or a `docs/` path other than `docs/examples`.
+The rule is safe because no build reads those files. `just hygiene` checks
+this. It fails if a Nix path, an `include_str!` or `include_bytes!`, or a file
+read in Rust or Python names a `.md` file or a `docs/` path other than
+`docs/examples`.
 
 The rule fails closed. Everything runs when:
 
@@ -499,33 +492,31 @@ without changing anything. The section is then renamed for the release.
 Users set flatnix's options in configurations they update without reading
 every changelog, so an option is never renamed or removed in one step:
 
-- **The deprecation window** is counted from the release that first
-  warns. While flatnix's version is 0.x, it is at least one minor release
-  and at least one month, whichever is longer. From 1.0 on, it is at
-  least two minor releases and at least three months, whichever is
-  longer, and a major release in which the option still works counts as
-  one of the two
-  ([docs/releasing.md 5.1](docs/releasing.md#51-the-deprecation-window)).
+- **The deprecation window** is counted from the release that first warns.
+  While flatnix's version is 0.x, it is at least one minor release and at least
+  one month, whichever is longer. From 1.0 on, it is at least two minor
+  releases and at least three months, whichever is longer. A major release in
+  which the option still works counts as one of the two ([docs/releasing.md
+  5.1](docs/releasing.md#51-the-deprecation-window)).
 - **A renamed option** keeps working for its deprecation window. Its old
   name is an alias that warns and passes the value on to the new option
   (`lib.mkRenamedOptionModule`).
-- **An option whose feature is gone** is still accepted for its
-  deprecation window: setting it has no effect and warns, with a message
-  that says what to use instead.
+- **An option whose feature is gone** is still accepted for its deprecation
+  window. Setting it has no effect and warns, with a message that says what to
+  use instead.
 - **After the window**, either kind may become an error that names the
-  replacement (`lib.mkRemovedOptionModule`), in a minor release while the
-  version is 0.x and in a major release from 1.0 on (versions:
-  [docs/releasing.md 1.1](docs/releasing.md#11-version-numbers)), and a
-  later minor release may drop its `removed` entry.
-- A changed default is not a rename: it needs a changelog entry under
-  `Changed`, a minor release while the version is 0.x, and from 1.0 on a
-  major release if it narrows or widens a sandbox (except an urgent
-  security fix that narrows one, and Flathub database refreshes:
-  [docs/releasing.md 1.1](docs/releasing.md#11-version-numbers)), and, if
-  it widens one, an entry in
-  [`docs/security-tradeoffs.md`](docs/security-tradeoffs.md). An opt-in
-  feature becomes a default only as
-  [docs/releasing.md 5.2](docs/releasing.md#52-promoting-an-opt-in-feature-to-a-default)
+  replacement (`lib.mkRemovedOptionModule`). While the version is 0.x this can
+  happen in a minor release, from 1.0 on in a major one ([docs/releasing.md
+  1.1](docs/releasing.md#11-version-numbers)). A later minor release may drop
+  its `removed` entry.
+- A changed default is not a rename. It needs a changelog entry under `Changed`
+  and, while the version is 0.x, a minor release. From 1.0 on it needs a major
+  release if it narrows or widens a sandbox. Urgent security fixes that narrow
+  one and Flathub database refreshes are exempt ([docs/releasing.md
+  1.1](docs/releasing.md#11-version-numbers)). If it widens a sandbox, it also
+  needs an entry in [`docs/security-tradeoffs.md`](docs/security-tradeoffs.md).
+  An opt-in feature becomes a default only as [docs/releasing.md
+  5.2](docs/releasing.md#52-promoting-an-opt-in-feature-to-a-default)
   describes.
 
 Every such option has an entry in
@@ -553,11 +544,10 @@ both modules read through
   and the check refuses any other value.
 - `testValue` is a value of the option's type. The check
   `eval-deprecated-options` sets the old option to it in NixOS and in Home
-  Manager, and fails unless a renamed option warns and passes the value
-  on, a deprecated one warns, and a removed one fails with its message.
-  For a renamed option it must differ from the new option's default, or
-  the check could not tell that the value was passed on. The check fails
-  when it does not.
+  Manager. A renamed option must warn and pass the value on, a deprecated one
+  must warn, and a removed one must fail with its message. For a renamed option
+  it must differ from the new option's default, or the check could not tell
+  that the value was passed on. The check fails when it does not.
 - `"modules": ["nixos"]` or `["home-manager"]` limits an entry to one
   module (default: both). Any other name fails evaluation.
 - An option appears in one list only. When an entry moves on (a renamed
@@ -567,8 +557,8 @@ both modules read through
   and add a warning there, with a test.
 
 Remove the old option from `modules/common-options.nix` in the same pull
-request that adds its entry (the two cannot both declare it), add a
-changelog fragment of type `deprecated` (or `removed`), and update the
+request that adds its entry, because the two can't both declare it. Add a
+changelog fragment of type `deprecated` (or `removed`) and update the
 documentation to the new name.
 
 ## Tests
@@ -584,38 +574,36 @@ documentation to the new name.
   argv of the shim and of Spawn) should keep `just fuzz` quiet. A bug that
   fuzzing finds gets a unit test next to the code that fixes it
   ([`launcher/fuzz/README.md`](launcher/fuzz/README.md)).
-- A test that cannot run where it is run (no user namespaces, no Nix
-  store path, no seccomp filters) says so with a line
-  `SKIPPED <test>: <reason>` (`test_skip` in `launcher/src/lib.rs`,
-  `skip` in `launcher/tests/common/mod.rs`), which a plain `cargo test`
-  shows too, and passes. The launcher's dry-run launch tests need the
+- Some tests can't run everywhere, for example without user namespaces, a Nix
+  store path or seccomp filters. Such a test prints a line `SKIPPED <test>:
+  <reason>` and passes. A plain `cargo test` shows the line too. The helpers
+  are `test_skip` in `launcher/src/lib.rs` and `skip` in
+  `launcher/tests/common/mod.rs`. The launcher's dry-run launch tests need the
   flake's seccomp filters in `FLATNIX_TEST_SECCOMP_FILTERS`. `just
-  unit-launcher` and the flake's build set it. Under CI (`CI` set) or with
-  `FLATNIX_TEST_REQUIRE_SECCOMP_FILTERS` set (to anything but empty, `0`
-  or `false`), and in the flake's launcher build, a missing variable fails
-  those tests instead of skipping them. `just hygiene` runs
-  `scripts/check-test-skips.py`, which reads each launcher source file on
-  its own and flags, in the body of a `#[test]` function, a bare `return`
-  (`return;`, `else { return }`) with no call of a skip helper on its line
-  or on the two code lines above it, and an `eprintln!`, which libtest
-  hides. A call of a function of the same file that reports a skip itself
-  counts as a skip call. A return that is no skip says why with
-  `// skip-ok: <reason>`. The check is a heuristic: it does not see a
-  `return Ok(())`, a `continue`, or an `eprintln!` in a helper the test
-  calls. CI's unit-test step fails on a `SKIPPED` line for a test that
-  `scripts/ci-allowed-skips` does not name, on a `SKIPPED` line not of
-  the form `SKIPPED <test>: <reason>`, and on an entry there that
-  did not skip, unless it is marked `?` (a skip that depends on the
-  runner) (`scripts/check-ci-skips.py`).
-- A Python unit test skips with unittest's `skipTest` or `skipUnless`.
-  `just unit` runs each Python test file through `scripts/pyunit.py`,
-  which prints every skip as `SKIPPED <file>::<Class>.<test>: <reason>`,
-  so the same allow-list covers it. A skip in `setUpClass` skips the
-  whole class and prints one line, `<file>::<Class>.setUpClass`. An
-  allow-list entry for it uses that name. The CI check also fails on a unittest
-  summary (`OK (skipped=N)`) that counts more skips than `SKIPPED` lines
-  came before it: a Python test file added to `just unit` without the
-  wrapper.
+  unit-launcher` and the flake's build set it. A missing variable fails those
+  tests instead of skipping them under CI (`CI` set) and in the flake's
+  launcher build. The same holds with `FLATNIX_TEST_REQUIRE_SECCOMP_FILTERS`
+  set to anything but empty, `0` or `false`. `just hygiene` runs
+  `scripts/check-test-skips.py`, which reads each launcher source file on its
+  own. In the body of a `#[test]` function it flags a bare `return` (`return;`,
+  `else { return }`) and an `eprintln!`, which libtest hides. A `return` is
+  fine if its line or the two code lines above call a skip helper. A call of a
+  function of the same file that reports a skip itself counts as a skip call. A
+  return that is no skip says why with `// skip-ok: <reason>`. The check is a
+  heuristic: it does not see a `return Ok(())`, a `continue`, or an `eprintln!`
+  in a helper the test calls. CI's unit-test step (`scripts/check-ci-skips.py`)
+  fails on a `SKIPPED` line for a test that `scripts/ci-allowed-skips` does not
+  name. It also fails on a `SKIPPED` line not of the form `SKIPPED <test>:
+  <reason>` and on an entry there that did not skip. An entry marked `?` may do
+  either, because its skip depends on the runner.
+- A Python unit test skips with unittest's `skipTest` or `skipUnless`. `just
+  unit` runs each Python test file through `scripts/pyunit.py`, which prints
+  every skip as `SKIPPED <file>::<Class>.<test>: <reason>`, so the same
+  allow-list covers it. A skip in `setUpClass` skips the whole class and prints
+  one line, `<file>::<Class>.setUpClass`. An allow-list entry for it uses that
+  name. The CI check also fails on a unittest summary (`OK (skipped=N)`) that
+  counts more skips than `SKIPPED` lines came before it. That happens when a
+  Python test file is added to `just unit` without the wrapper.
 - Code that exists in both the launcher and the Python builder is tested
   against one shared fixture under `tests/fixtures/` that both test suites
   read (`flatpak-vectors.json`, `size-format.json`).
@@ -638,23 +626,22 @@ documentation to the new name.
   of `security-tradeoffs.md` is a section of one of the files under
   `docs/security-tradeoffs/`. When you change a heading's text, update
   every link to its anchor.
-- `just hygiene` checks the links (`scripts/check-md-links.py`): every
-  relative link in a Markdown file and its anchor, every repository path
-  with an anchor in code, comments and messages
-  (`docs/cli-sandbox.md#<anchor>`), and every section number cited after
-  `security-tradeoffs.md`. Anchors are the ones GitHub makes from the
-  headings.
+- `just hygiene` checks the links (`scripts/check-md-links.py`): every relative
+  link in a Markdown file and its anchor, and every repository path with an
+  anchor in code, comments and messages (`docs/cli-sandbox.md#<anchor>`). It
+  also checks every section number cited after `security-tradeoffs.md`. Anchors
+  are the ones GitHub makes from the headings.
 - Copy report lines and error messages exactly as the code prints them,
   and update the docs in the same commit when the code changes them.
 - Every security trade-off has one entry in
-  [`docs/security-tradeoffs.md`](docs/security-tradeoffs.md). Other pages
-  link to it. That page is the introduction, the contents and the
-  quick-reference table. Each numbered section is a file of its own under
+  [`docs/security-tradeoffs.md`](docs/security-tradeoffs.md). Other pages link
+  to it. That page is the introduction, the contents and the quick-reference
+  table. Each numbered section is a file of its own under
   `docs/security-tradeoffs/` (`01-kernel-surface.md`, ...), so that pull
-  requests that change different sections do not conflict. A new entry
-  goes into its section's file, with a line in the contents and, if it has
-  a default you can change, a row in the "At a glance" table. Code and
-  messages cite an entry as `docs/security-tradeoffs.md 2.3`.
+  requests that change different sections do not conflict. A new entry goes
+  into its section's file, with a line in the contents. If it has a default you
+  can change, it also gets a row in the "At a glance" table. Code and messages
+  cite an entry as `docs/security-tradeoffs.md 2.3`.
 - Use British spelling (behaviour, sanitise, licence as a noun).
 
 ## Repository layout
@@ -707,12 +694,11 @@ VERSION                 the project version, which every component has (docs/rel
 
 ### Code derived from Flatpak
 
-Parts of flatnix are ported from Flatpak, which is LGPL-2.1-or-later.
-Section 3 of the LGPL-2.1 lets anyone who receives LGPL-2.1 code apply the
-GNU GPL version 2, or any later version, to it instead. flatnix uses that
-option and distributes its Flatpak-derived code under GPL-3.0-or-later.
-Each derived file says so in its header and keeps Flatpak's copyright
-notices:
+Parts of flatnix are ported from Flatpak, which is LGPL-2.1-or-later. Section 3
+of the LGPL-2.1 lets anyone who receives LGPL-2.1 code apply the GNU GPL
+version 2, or any later version, to it instead. flatnix uses that option and
+distributes its Flatpak-derived code under GPL-3.0-or-later. Each derived file
+says so in its header and keeps Flatpak's copyright notices:
 
 - `seccomp/src/flatnix-seccomp-gen.c` is a port of `setup_seccomp()` from
   Flatpak's `common/flatpak-run.c`, and
@@ -730,5 +716,5 @@ notices:
   Flatpak's `flatpak_permissions_test_*` cases.
 
 The NixOS template in `templates/default/` is under the MIT No Attribution
-licence (MIT-0, see `LICENSES/MIT-0.txt`), so a configuration made from it
-can be used under any licence without keeping a notice.
+licence (MIT-0, see `LICENSES/MIT-0.txt`). A configuration made from it can be
+used under any licence without keeping a notice.

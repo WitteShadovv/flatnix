@@ -47,20 +47,19 @@ fields of each entry.
     subkey fails it at once. The weekly workflow's `pinned-key` job fails from
     60 days before the expiry, so there is time to update the pin
     ([`db/README.md`](../../db/README.md#the-signing-key)).
-  - **The cross-check.** The refresh reads every app that was added or whose
-    entry changed (any field, or the commit) a second time with `flatpak
-    remote-info`, plus 15 fixed and 20 random apps. It uses a throwaway Flatpak
-    installation that adds Flathub with the pinned key. Flatpak reads each
-    app's commit object, so this catches parser errors and a summary that
-    differs from the commits. It relies on the same key. An app that Flathub
-    updates between the scrape and the check can't be compared and is reported,
-    not failed. More than 2000 changed app refs fail the refresh
-    (`--validate-max`).
+  - **The cross-check.** The refresh reads every added app and every app with a
+    changed field or commit a second time with `flatpak remote-info`. It adds
+    15 fixed and 20 random apps. It uses a throwaway Flatpak installation that
+    adds Flathub with the pinned key. Flatpak reads each app's commit object,
+    so this catches parser errors and a summary that differs from the commits.
+    It relies on the same key. An app that Flathub updates between the scrape
+    and the check can't be compared and is reported, not failed. More than 2000
+    changed app refs fail the refresh (`--validate-max`).
   - **Another build.** Flathub's permissions were written for the Flathub
     build, and flatnix applies them to the nixpkgs build.
   - **App IDs.** Flatpak binds an app ID to the remote that signed the app.
     flatnix can't. It adopts an ID from metainfo, desktop IDs or the alias
-    table only when a second signal of the package corroborates it, and applies
+    table only when a second signal of the package corroborates it. It applies
     the broad grants only for a confirmed ID (4.4, 4.11).
   - **Stable only.** flathub-beta is not covered.
 - **Default.** The snapshot of the flatnix revision you use
@@ -208,7 +207,7 @@ fields of each entry.
   - **Desktop shells**: desktop-shell and compositor services.
   - **File managers** whose D-Bus API runs programs or copies and moves any
     file the user can write: Nautilus (`org.gnome.Nautilus`, its
-    `FileOperations2`), Nemo (`org.Nemo`), Thunar (`org.xfce.Thunar`,
+    `FileOperations2`), Nemo (`org.Nemo`) and Thunar (`org.xfce.Thunar`,
     `org.xfce.FileManager` with `Execute` and `Launch`).
   - **Terminals** whose D-Bus API runs commands: GNOME Terminal, Konsole,
     Yakuake, Ptyxis, GNOME Console, xfce4-terminal, Guake, Tilix, Terminator
@@ -220,9 +219,9 @@ fields of each entry.
     `<name>-<pid>`, which Konsole, Dolphin and Kate register by default, and
     Terminator's per-display `<name><32 hex digits>` (the MD5 digest of the
     display name).
-  - **Raw sockets**: the unfiltered `session-bus` and `system-bus` sockets, and
-    filesystem grants in any mode that reach the same sockets or those of the
-    compositor and the accessibility bus. These are `xdg-run/bus`,
+  - **Raw sockets**: the unfiltered `session-bus` and `system-bus` sockets.
+    Also filesystem grants in any mode that reach these, the compositor's
+    socket or the accessibility bus. These are `xdg-run/bus`,
     `xdg-run/wayland-*` and `xdg-run/at-spi`, also spelled
     `/run/user/<uid>/...`. They bypass the D-Bus proxy and the Wayland security
     context.
@@ -251,9 +250,9 @@ fields of each entry.
       `~/.config/home-manager`, `~/.nix-profile`, `~/.local/state/nix`,
       `~/.nix-defexpr`, `~/.nix-channels` and `~/.nixpkgs`
   - **Other apps' data**: write access to all data directories (`~/.var/app` or
-    `~/.var`), to one whole (`~/.var/app/<id>`), or to a path in one that is
-    one of the locations above in that app's home (`config/` is its
-    `xdg-config`, `data/` its `xdg-data`). Examples are Steam's client in
+    `~/.var`) or to one whole (`~/.var/app/<id>`). Also to a path in one that
+    is one of the locations above in that app's home. There `config/` is
+    `xdg-config` and `data/` is `xdg-data`. Examples are Steam's client in
     `~/.var/app/com.valvesoftware.Steam/data/Steam` and a Flatpak Firefox
     profile in `~/.var/app/org.mozilla.firefox/.mozilla`. That app runs what is
     there with its own grants, and flatnix's Steam runs its client from Steam's
@@ -319,12 +318,11 @@ fields of each entry.
       compatibility tools into Steam's data directory.
     - Theming tools can't write to Flatpak browsers' profiles, and a desktop
       settings backup tool can't restore `~/.cinnamon` or `~/.xfce4`.
-  - **Tray.** An app that granted its tray with `org.kde.*` keeps it only when
-    the tray item comes from the app's first process and is among its first
-    four. An item that another process registers, such as a helper the app
-    starts, has a different PID in its name and is refused. The kept names let
-    the app pose as another sandboxed app's tray item of the same name. Under
-    Flatpak, `org.kde.*` allows the same.
+  - **Tray.** An app that granted its tray with `org.kde.*` keeps only the
+    first four tray items of its first process. An item that another process
+    registers, such as a helper the app starts, has a different PID in its name
+    and is refused. The kept names let the app pose as another sandboxed app's
+    tray item of the same name. Under Flatpak, `org.kde.*` allows the same.
 - **Default.** Dropped. The wrapper's manifest
   (`nix-support/flatnix-manifest.json`) lists them as `escapeGrantsDropped`,
   and the report marks the app `CHECK`. The tray names kept are listed as
@@ -335,14 +333,14 @@ fields of each entry.
   §5.3](../architecture.md#53-permission-merge-mkprofile) has both lists of
   locations, with examples of affected apps. These counts are from the database
   when each rule was added:
-  - 82 apps lose a grant to the desktop-shell and compositor bus names and the
-    main list of writable locations. 60 more lose one to the second list
-    (native-messaging manifests, browser profiles, Steam's tree and others).
+  - The desktop-shell and compositor bus names and the main list of writable
+    locations cost 82 apps a grant. The second list costs 60 more apps one. It
+    has native-messaging manifests, browser profiles, Steam's tree and others.
     The Flatpak, container-socket, autostart, systemd and shell cases come on
     top.
   - The editor, terminal and toolchain locations and the rule for other apps'
-    data directories drop a grant of about 50 more apps, mostly for
-    `~/.var/app` (about 20) or Steam's data directory (about 20).
+    data directories drop a grant of about 50 more apps. For about 20 of them
+    it is `~/.var/app`, for another 20 Steam's data directory.
   - 2 apps grant Hyprland's IPC socket (`xdg-run/hypr`, one read-only), which
     matters only on Hyprland. None grants sway's, niri's or i3's.
   - 3 apps lose a file-manager name: 2 audio players' `org.xfce.FileManager`
@@ -378,10 +376,10 @@ fields of each entry.
     `test_escape_grants_raw_sockets`, `test_escape_grants_whole_database`,
     `test_escape_grants_keep_tray_names` and
     `test_flathub_escape_grants_cover_desktop_shells`.
-  - `proxy-parity` (`tests/proxy_parity.py`): apart from 3.1 and 4.9, these
-    drops and the tray names kept from a dropped wildcard are the only bus
-    differences from Flatpak's proxy rules across the database. A dropped
-    wildcard that does not leave its tray names fails the check.
+  - `proxy-parity` (`tests/proxy_parity.py`): compares the bus rules with
+    Flatpak's across the database. Apart from 3.1 and 4.9, these drops and the
+    kept tray names are the only differences. A dropped wildcard that does not
+    leave its tray names fails the check.
 
 ## 4.4 App IDs that only the package chose
 
@@ -407,12 +405,12 @@ fields of each entry.
   while the bus would start a host service for one.
 
   The launcher finds the bus's service files where the bus does, in the bus's
-  order. These are the directories of the session bus configuration
-  (`/usr/share/dbus-1/session.conf` or `/etc/dbus-1/session.conf` and what they
-  include, on NixOS also the `services.dbus.packages` directories) and the
-  standard ones. If the bus can start a name below the ID but the launcher
-  can't find or read its service file, the ID is refused too. These cases
-  remain:
+  order. These are the standard directories and those of the session bus
+  configuration. That is `/usr/share/dbus-1/session.conf` or
+  `/etc/dbus-1/session.conf` and what they include. On NixOS it includes the
+  `services.dbus.packages` directories. If the bus can start a name below the
+  ID but the launcher can't find or read its service file, the ID is refused
+  too. These cases remain:
   - The standard directories come from the launcher's environment
     (`XDG_DATA_DIRS`, `XDG_DATA_HOME`), but the bus uses the systemd user
     manager's. If the two differ, the launcher can take a file for the one the
@@ -427,19 +425,19 @@ fields of each entry.
 - **Default.** As described, without a switch. The launch-time checks fail
   closed. The launch stops when a session bus takes the connection but does not
   complete it (authentication, `Hello`) or does not list its names
-  (`ListNames`, `ListActivatableNames`). With no session bus to connect to (no
-  address, no socket, nothing listening) the launch goes on without one, and
-  the app can't reach a bus that comes up later.
+  (`ListNames`, `ListActivatableNames`). If there is no session bus to connect
+  to (no address, no socket, nothing listening), the launch goes on without
+  one. The app can't reach a bus that comes up later.
 - **Who is affected.** Apps without a corroborated Flathub match. The report
   marks them `CHECK`.
   - A package whose own ID lies at or below a desktop shell's name gets a
     synthesised ID, and so a new `~/.var/app/<id>`. Such packages are desktop
     components (5.1).
-  - A launch can be refused when the session bus is unresponsive, or when the
-    host starts a name below the ID from a service file the launcher can't
-    read. An unreadable file or service directory earlier in the bus's order,
-    which may shadow it, has the same effect. The message names the bus name or
-    the bus error.
+  - A launch can be refused when the session bus is unresponsive. The same
+    happens when the host starts a name below the ID from a service file the
+    launcher can't read. An unreadable file or service directory earlier in the
+    bus's order, which may shadow it, has the same effect. The message names
+    the bus name or the bus error.
   - An app launched while no session bus runs gets none for that run.
 - **How to decide.** If an unmatched app holds data or portal permissions you
   rely on, give it a fixed ID.
@@ -500,9 +498,9 @@ fields of each entry.
 - **Evidence.** [Same app ID as an installed
   Flatpak](../flatpak-comparison.md#same-app-id-as-an-installed-flatpak). The
   refusal and the warning are in `launcher/src/run/mod.rs`.
-  - `vm-strict`: "an app ID of an installed Flatpak is refused", and "a
-    Flathub-matched app next to an installed Flatpak of the same ID", which
-    starts, uses the shared `~/.var/app/<id>` and warns once.
+  - `vm-strict`: "an app ID of an installed Flatpak is refused" and "a
+    Flathub-matched app next to an installed Flatpak of the same ID". The
+    second app starts, uses the shared `~/.var/app/<id>` and warns once.
   - `eval-flatpak-shim`: the build warning that names DynamicLauncher apps
     while the shim is off.
   - Unit tests in `launcher/tests/run_refusals_cli.rs`, `run_info_cli.rs` and
@@ -521,8 +519,8 @@ fields of each entry.
     `devices=!all;if:all:true;` over `if:all:!has-input-device` leaves `all`
     off, where Flatpak would grant it. Removing `fallback-x11` does not widen
     `x11`.
-  - The X11 policy (2.1) is applied before the override files as well as after
-    them, so the files narrow what the launch would get without them. Removing
+  - The X11 policy (2.1) is applied both before and after the override files.
+    So the files narrow what the launch would get without them. Removing
     `wayland` does not turn the `fallback-x11` the policy made of a
     `runtimeOverrides` `x11` grant (4.7) back into `x11`.
   - A broken file stops the launch (exit 125), as in Flatpak. So does an
@@ -608,13 +606,13 @@ fields of each entry.
     (`extraBinds`, cli `binds`). The parent directories that a sandbox can
     write are bound over themselves, so the app can't rename one and plant a
     fresh directory ([roadmap-v2.md §5](../roadmap-v2.md)).
-  - **Limits of the mask.** It does not hold if a component of the path is a
-    symbolic link inside a directory the app can write, because the app can
-    replace the link. An app with read-write `home` or `xdg-data` can also
-    still write locations the host runs code from (4.2), such as shell start-up
-    files under `home`, or `dbus-1/services`, `systemd/user` and `applications`
-    under `xdg-data`. From there it can reach the override directory outside
-    any sandbox.
+  - **Limits of the mask.** It does not hold if part of the path is a symbolic
+    link in a directory the app can write. The app can replace the link. An app
+    with read-write `home` or `xdg-data` can also still write locations the
+    host runs code from (4.2). Under `home` these are shell start-up files, for
+    example. Under `xdg-data` they are `dbus-1/services`, `systemd/user` and
+    `applications`. From there it can reach the override directory outside any
+    sandbox.
 - **Default.** Off. When it is on, the report starts with `NOTE:
   runtimeOverrides is on: ...`. The report shows the build-time permissions,
   and `flatnix info <appId> --show-permissions` shows what a launch gets.
@@ -634,9 +632,9 @@ fields of each entry.
   directory outside these places, or a symlink that leads into the directory.
 
   The `CHECK` covers sandboxed GUI apps. A CLI sandbox (`security.flatnix.cli`)
-  can plant a file too if it has a read-write `binds` entry of one of these
-  directories, or is started with one as its project. The report's CLI section
-  lists each `bind ... rw`.
+  can plant a file too. It needs a read-write `binds` entry of one of these
+  directories, or one of them as its project. The report's CLI section lists
+  each `bind ... rw`.
 - **Who is affected.** Only users who turn it on.
 - **How to decide.** Turn it on only if no sandboxed app you distrust has
   read-write `home` or `xdg-data`. With it on, the report's `CHECK` lists those
@@ -685,13 +683,13 @@ fields of each entry.
   - An optional baseline (`permissionChanges.baseline`) warns, or fails the
     evaluation, when an app's Flathub permissions changed.
   - The optional `broadGrantsCheck = "error"` (4.2) fails the build of any app
-    that gains a broad filesystem grant you have not acknowledged, however the
-    builder found its app ID.
+    that gains a broad filesystem grant you have not acknowledged. It does not
+    matter how the builder found the app ID.
   - The report shows the database's generation date, and evaluation warns when
     it is more than `databaseMaxAgeDays` older than nixpkgs.
   - When Flathub renames an app (end-of-life rebase), `~/.var/app/<old>` moves
-    to the new ID at the first launch, with a symlink left behind, unless a
-    real Flatpak of the old ID is installed.
+    to the new ID at the first launch. A symlink stays behind. Nothing moves if
+    a real Flatpak of the old ID is installed.
 - **Why.** Flatpak asks "Proceed?". A declarative switch has no point at which
   to ask.
 - **Risk.**
@@ -744,9 +742,9 @@ fields of each entry.
 - **What.** Some desktop shells and compositors serve several well-known names
   on one D-Bus connection, including names that 4.3 never takes from Flathub. A
   session-bus `talk` or `own` grant of one of their other names is lowered to
-  `see` plus call and signal rules for that service's own object paths. This is
-  stricter than Flatpak, which passes the grant to the whole connection. It
-  applies whoever wrote the grant, and covers:
+  `see`. Call and signal rules for that service's own object paths are added.
+  This is stricter than Flatpak, which passes the grant to the whole
+  connection. It applies whoever wrote the grant, and covers:
   - gnome-shell with mutter, kwin_wayland, plasmashell and cinnamon with
     muffin. Examples are `org.gnome.Mutter.IdleMonitor`,
     `org.freedesktop.ScreenSaver` and `com.canonical.Unity` on Plasma,
@@ -770,8 +768,8 @@ fields of each entry.
     registers a name inside one of these processes.
   - **Functionality.** An app reaches only the service's objects, not other
     objects of the process. A grant of a wildcard above one of these names
-    (`org.freedesktop.*`, `org.gtk.*`) is lowered as a whole and loses `talk`
-    to every other name it covers, with a warning at launch. `own` of one of
+    (`org.freedesktop.*`, `org.gtk.*`) is lowered as a whole. It loses `talk`
+    to every other name it covers, and the launcher warns. `own` of one of
     these names becomes `see`. An app whose ID covers one of these names (for
     example `org.kde.klipper`) does not start (exit status 126) until it gets
     another `apps.<name>.appId`.
@@ -785,20 +783,20 @@ fields of each entry.
     (`nautilus_mime_file_extracts`), that extracts it into its folder. This is
     the case on GNOME without an archive manager.
 
-    So an app that can write an archive somewhere on the host gets it parsed by
-    the host's archive libraries (gnome-autoar, libarchive) outside any
-    sandbox, with the extracted files written next to it. An app can also name
-    an archive that is already on the host, outside its grants, and have it
-    extracted into a directory the app itself can't write.
+    So if an app can write an archive somewhere on the host, the host's archive
+    libraries (gnome-autoar, libarchive) parse it outside any sandbox. The
+    extracted files are written next to it. An app can also name an archive
+    that is already on the host, outside its grants. It is then extracted into
+    a directory the app itself can't write.
 
     Flatpak passes the same calls. xdg-dbus-proxy filters by method and object
     path, not by argument, and both `ShowFolders` and `ShowItems` reach this
     path. The only narrower rule is no `FileManager1` at all, which would break
     "show in folder" in about 95 apps. To avoid it for one app, remove the
     grant (`apps.<name>.permissions = [
-    "--no-talk-name=org.freedesktop.FileManager1" ]`). With an archive manager
-    such as File Roller installed as the default handler, that program opens
-    the archive on the host instead of Nautilus extracting it.
+    "--no-talk-name=org.freedesktop.FileManager1" ]`). If an archive manager
+    such as File Roller is the default handler, it opens the archive on the
+    host and Nautilus does not extract it.
 - **Default.** On, for every app and whoever wrote the grant (Flathub,
   `apps.<name>.permissions`, override files), whichever process owns the name
   at run time.
@@ -852,9 +850,9 @@ fields of each entry.
   Pin either ID with `apps.<name>.appId`.
 - **Why.** The database does not say whether a rebase is a rename. Taking the
   new ID would run a superseded program under its successor's ID, with the
-  successor's permissions and data directory. A renamed app whose package still
-  uses the old ID in its own code would lose its GApplication and MPRIS bus
-  names, which the session-bus proxy allows only below the app ID.
+  successor's permissions and data directory. The session-bus proxy allows
+  GApplication and MPRIS bus names only below the app ID. A renamed app whose
+  package still uses the old ID in its own code would lose them.
 - **Risk.** The old entry's permissions are frozen at end-of-life. If the
   program needs a grant that only the new entry has, add it with
   `apps.<name>.permissions`. If the new entry dropped a grant, the app keeps
@@ -907,32 +905,33 @@ fields of each entry.
 - **Why.** The ID, the program names and the package name are the package's own
   claim. Without a second signal, any package that ships
   `com.visualstudio.code.desktop`, or that is named like a curated alias, would
-  get that app's identity. Without the third, a package that ships a Flathub
-  app's desktop file and names its program after the app's command would get
-  that app's write access to your home directory. It could then plant code in
-  `~/.config/nvim`, `~/.bashrc` or an autostart entry.
+  get that app's identity. Two signals are easy to imitate. A package can ship
+  a Flathub app's desktop file and name its program after the app's command.
+  Without the third signal it would get that app's write access to your home
+  directory. It could then plant code in `~/.config/nvim`, `~/.bashrc` or an
+  autostart entry.
 
   In the database snapshot about 1000 Flathub apps grant `home` or `host`
-  writable, about 800 `--device=all`, and about 1700 (two in five) at least one
-  of the withheld grants.
+  writable and about 800 `--device=all`. About 1700 (two in five) have at least
+  one of the withheld grants.
 
   Package names, homepages and program names that differ only in spelling
-  count, because apps such as ProtonUp-Qt and OrcaSlicer would otherwise get a
+  count. Without them, apps such as ProtonUp-Qt and OrcaSlicer would get a
   synthesised ID and the strict profile.
 - **Which signals count as independent.** Each signal is a separate field that
   someone sets on its own. The IDs and program names come with the upstream
   sources. The package name and homepage are written in the Nix expression. Any
-  three of the four include one from the Nix expression, so a desktop file and
-  a binary name in a tarball are not enough for the broad grants. A `pname`
-  alias and a program of the same name count twice, because the packager chose
-  one and upstream the other.
+  three of the four include one from the Nix expression. A desktop file and a
+  binary name in a tarball are not enough for the broad grants. A `pname` alias
+  and a program of the same name count twice, because the packager chose one
+  and upstream the other.
 - **Risk.**
   - All four signals come from the package. A package written to pose as an app
     can set all four and get the app's identity and broad grants. It then has
     to make the claim in the Nix expression, where a reviewer reads it.
-  - A fork, plugin or launcher that ships another app's desktop file and
-    program name under its own package name and homepage does not get that
-    app's home or host access.
+  - Some forks, plugins and launchers ship another app's desktop file and
+    program name under their own package name and homepage. They do not get
+    that app's home or host access.
   - The curated alias table says which package names belong to which app. It
     does not check that a package with that name is that program.
   - The grants that let an app run code on the host are never taken from
@@ -948,10 +947,10 @@ fields of each entry.
   - `--device=input`, raw keyboard, mouse and controller input (about 50)
   - the `ssh-auth` socket, which lets the app use your SSH keys through the
     agent (about 90), and the `gpg-agent` socket (about 30)
-  - credential paths: `~/.ssh` (about 10) and `~/.gnupg` (about 15), both
-    read-only because a writable grant is dropped as a host escape (4.3),
-    `~/.kube` and `~/.aws` (fewer than 5 each), and `xdg-run/keyring` (about
-    30)
+  - credential paths: `~/.ssh` (about 10), `~/.gnupg` (about 15), `~/.kube` and
+    `~/.aws` (fewer than 5 each) and `xdg-run/keyring` (about 30). The first
+    two are read-only, because a writable grant is dropped as a host escape
+    (4.3).
   - `~/.var/app` or a directory in it, which holds other apps' data (about 90),
     without the parts that are host escapes (4.3)
   - `/media`, `/run/media` (about 150 each) and `/mnt` (about 70): removable
@@ -983,11 +982,11 @@ fields of each entry.
 - **Who is affected.** Earlier releases adopted an alias hit without a second
   signal and kept the broad grants of every match. An app that only an alias
   names now gets the strict profile. One that two signals name loses its broad
-  grants. Of the 80 measured apps of the app matrix (Flathub's 100 most
-  installed), 4 lose a grant: 3 their `host` grant (one read-only) and 3
-  `--device=all`. None lost its match ([confinement.md](../confinement.md)).
-  Apps that need every device node, such as emulators that read game
-  controllers, need a confirmed ID.
+  grants. The app matrix measured 80 of Flathub's 100 most installed apps. 4 of
+  them lose a grant: 3 their `host` grant (one read-only) and 3 `--device=all`.
+  None lost its match ([confinement.md](../confinement.md)). Apps that need
+  every device node, such as emulators that read game controllers, need a
+  confirmed ID.
 - **How to decide.** Check whether the matched ID is the app you installed. The
   report shows the ID, `method` and the signals for every group.
   - If it is, and you want it to have Flathub's broad grants, set the line its
@@ -1023,20 +1022,22 @@ fields of each entry.
 - **What.** `flatnix-run --ephemeral <appId>` and `apps.<name>.ephemeral =
   true` give an instance a fresh, empty `~/.var/app/<appId>`. It is kept in
   memory in the instance's private directory under `$XDG_RUNTIME_DIR` and
-  deleted when the instance exits. Only that directory is replaced. These are
-  real and stay: documents the app opens through the document portal or the
-  file chooser, the paths of its filesystem grants, portal permissions stored
-  for its app ID, secrets in a keyring, and anything sent over the network.
+  deleted when the instance exits. Only that directory is replaced. Everything
+  else is real and stays:
+  - documents the app opens through the document portal or the file chooser
+  - the paths of its filesystem grants
+  - portal permissions stored for its app ID
+  - secrets in a keyring
+  - anything sent over the network
 - **Why.** The data directory is where an app keeps its history, caches,
   sessions and configuration. Replacing it gives a clean run without changing
   the app's permissions. The document portal and filesystem grants hand the app
   real files. Without them it could not edit anything.
 - **Risk.**
   - An ephemeral run does not contain an app any better than a normal run. The
-    app has the same permissions, can change the same files outside its data
-    directory, and can leave traces in shared places
-    (`$XDG_RUNTIME_DIR/app/<appId>` until logout, the portal permission store,
-    the keyring).
+    app has the same permissions and can change the same files outside its data
+    directory. It can leave traces in the portal permission store, in the
+    keyring and, until logout, in `$XDG_RUNTIME_DIR/app/<appId>`.
   - The data is in memory. An app that writes a lot can fill the runtime
     directory, whose size is limited (by default about a tenth of the RAM).
     Other programs of the session then fail to create files there.
@@ -1060,11 +1061,11 @@ fields of each entry.
 - **Evidence.** [Ephemeral runs](../configuration.md#ephemeral-runs) and
   `launcher/src/run/ephemeral.rs`. The mode check is `mode_conflict` in
   `launcher/src/run/instance.rs` (unit test
-  `running_instances_and_mode_conflicts`). Tests: the dry run
-  `ephemeral_data_directory` in `launcher/tests/run_refusals_cli.rs`, and
-  `vm-process` ("an ephemeral run leaves nothing behind": nothing under
-  `~/.var/app/<appId>` or in the instance directory after exit, the mode
-  refusals). No test uses the document portal in an ephemeral run.
+  `running_instances_and_mode_conflicts`). The tests are the dry run
+  `ephemeral_data_directory` in `launcher/tests/run_refusals_cli.rs` and
+  `vm-process`, subtest "an ephemeral run leaves nothing behind". It checks
+  `~/.var/app/<appId>` and the instance directory after exit, and the mode
+  refusals. No test uses the document portal in an ephemeral run.
 
 ## 4.13 Source provenance is the package maintainers' claim
 
@@ -1147,15 +1148,15 @@ fields of each entry.
 
   **The portal signal.** A rule applies only when one of the app's programs, or
   a library or plugin it loads, has the client code of
-  `org.freedesktop.portal.FileChooser` (GTK 3 and 4, Qt's `xdgdesktopportal`
-  platform theme, Chromium, Electron). The search is the one the X11 policy
-  uses for Wayland support.
+  `org.freedesktop.portal.FileChooser`. GTK 3 and 4, Qt's `xdgdesktopportal`
+  platform theme, Chromium and Electron have it. The search is the one the X11
+  policy uses for Wayland support.
 
-  For this signal it also reads GObject introspection typelibs (`*.typelib`)
-  and follows the library each one loads, because a Python or JavaScript GTK
-  app loads GTK only through its typelib. It looks in every store directory
-  under `lib/` that an app's wrapper names, such as the entries of
-  `GI_TYPELIB_PATH`, except directories of the wrapper's own package. It
+  A Python or JavaScript GTK app loads GTK only through its GObject
+  introspection typelib. So for this signal the search also reads typelibs
+  (`*.typelib`) and follows the library each one loads. It looks in every store
+  directory under `lib/` that an app's wrapper names, such as the entries of
+  `GI_TYPELIB_PATH`. It leaves out directories of the wrapper's own package. It
   follows only absolute store paths, the form nixpkgs writes into typelibs.
   Typelibs have their own limits (128 per directory, 16 MiB each, 8 libraries
   each), and real ones are far smaller. The X11 policy's search does not read
@@ -1174,12 +1175,12 @@ fields of each entry.
   and a replacement that the entry already grants more widely is left as it is.
   Nothing the app controls can widen its sandbox through it. The cost is
   breakage.
-  - **Apps that find files on their own lose them.** Examples are photo and
-    music libraries that scan folders, editors and IDEs that open a folder by
-    path, recent-file lists, and command-line arguments that name host paths.
-    Apps that manage files in a fixed folder of the home directory lose it too.
-    An AppImage manager that moves AppImages into its own folder and writes
-    launchers to `~/.local/share/applications` loses both.
+  - **Apps that find files on their own lose them.** Photo and music libraries
+    scan folders, and editors and IDEs open a folder by path. Recent-file lists
+    and command-line arguments also name host paths. Apps that manage files in
+    a fixed folder of the home directory lose it too. An AppImage manager that
+    moves AppImages into its own folder and writes launchers to
+    `~/.local/share/applications` loses both.
   - **Not every dialog uses the portal.** The signal shows that the app's
     toolkit can call the portal. Every GTK 3 app has the client code, but only
     `GtkFileChooserNative` uses the portal, so GTK 3 apps are the most likely
@@ -1225,20 +1226,20 @@ fields of each entry.
   to see which apps they break.
 - **Evidence.** [Narrowing by
   rule](../configuration.md#narrowing-by-rule-strictness--narrowed). The code
-  is `lib/mkprofile/flatnix_mkprofile/narrowing.py` (with the table's
-  validation: every broad grant named, only user directories as replacements,
-  only grants that cover them replaced), `Plan.apply_narrowing` in `wrap.py`
-  and `ExecScanner.file_chooser_portal` in `component.py`.
+  is `lib/mkprofile/flatnix_mkprofile/narrowing.py`, `Plan.apply_narrowing` in
+  `wrap.py` and `ExecScanner.file_chooser_portal` in `component.py`. The first
+  also validates the table: it names every broad grant, only user directories
+  are replacements, and only grants that cover them are replaced.
   - `lib/tests/test_mkprofile.py` `Narrowing`: each rule in each mode, the
     rules' signal, kept grants and their reasons, global and per-app values,
     `broadGrantsCheck` and the report's lines. User and acknowledged grants
-    stay untouched, a key the user grants or revokes gets no replacement, a
-    replacement never lowers a grant, and compared with the default mode access
-    is only removed.
+    stay untouched, and a key the user grants or revokes gets no replacement. A
+    replacement never lowers a grant. Compared with the default mode, access is
+    only removed.
   - `FileChooserPortalDetection` in the same file: also the typelib path. It
     covers a wrapper that sets `GI_TYPELIB_PATH`, a typelib that names GTK by
-    its store path, invalid typelibs and names, the limits, and the unchanged
-    X11 policy search.
+    its store path, and invalid typelibs and names. It also covers the limits
+    and the unchanged X11 policy search.
   - `lib-tests` `narrowing`: a real build of GNOME Text Editor, whose Flathub
     `host` grant becomes `xdg-documents` and `xdg-download` with GTK 4 as the
     evidence. A grant the configuration adds stays, and the default profile
@@ -1329,7 +1330,7 @@ fields of each entry.
   (4.8) comes after the merge. The report shows the change before it.
 - **Risk.**
   - **The author controls the job.** Building the manifest evaluates and builds
-    the pull request's Nix code on the runner, and on `pull_request` the pull
+    the pull request's Nix code on the runner. On `pull_request` the pull
     request can also change the workflow file. Its author can make the report
     say anything, or nothing. The report helps with ordinary changes and
     dependency updates. It does not stop a hostile one.
@@ -1369,10 +1370,11 @@ fields of each entry.
   the configuration. Give the comment workflow only the permissions it lists.
 - **Evidence.** [updates.md
   2.4](../updates.md#24-in-pull-requests-to-your-configuration-github-action-optional).
-  - `scripts/tests/test_permissions_diff_action.py`: the action's script on a
-    throwaway repository, report validation, untrusted strings kept in code
-    blocks, over-long tool output that is cut and not fatal, and the comment
-    refused for a closed pull request, another commit or a malformed report.
+  - `scripts/tests/test_permissions_diff_action.py`: runs the action's script
+    on a throwaway repository. It covers report validation, untrusted strings
+    in code blocks and over-long tool output, which is cut and not fatal. The
+    comment is refused for a closed pull request, another commit or a malformed
+    report.
   - The workflow `.github/workflows/permissions-diff-action.yml` runs the
     action on a two-commit fixture repository (`tests/permissions-diff-action`)
     on GitHub's runner.
@@ -1382,13 +1384,14 @@ fields of each entry.
   `flatpak_run_add_dconf_args` does at every launch of a GUI app. There is one
   switch for all apps, and a CLI sandbox never gets the files.
 
-  **Defaults and locks.** The launcher reads the dconf profile and databases of
-  the user it runs for: the user's own database in `~/.config/dconf/user` and
-  the system databases the profile names. It writes two files, which bubblewrap
-  binds read-only into the sandbox at `/etc/glib-2.0/settings/defaults` and
-  `/etc/glib-2.0/settings/locks`. They hold the default values and the locks
-  under the app's own settings path (its app ID with `.` as `/`) and under the
-  `paths` of its `[X-DConf]` entry.
+  **Defaults and locks.** The launcher reads the dconf profile of the user it
+  runs for. From there it reads the user's own database in
+  `~/.config/dconf/user` and the system databases the profile names. It writes
+  two files, which bubblewrap binds read-only into the sandbox at
+  `/etc/glib-2.0/settings/defaults` and `/etc/glib-2.0/settings/locks`. They
+  hold the default values and the locks under the app's own settings path,
+  which is its app ID with `.` as `/`. They also hold those under the `paths`
+  of its `[X-DConf]` entry.
 
   dconf paths are case-sensitive, and as in Flatpak the `migrate-path` itself
   gives no defaults or locks. Say an app's settings are at
@@ -1422,25 +1425,25 @@ fields of each entry.
     It opens only regular files, skips files over 32 MiB and checks every
     offset against the file. It skips values that are not in GVariant's normal
     form, the only form dconf writes. It is fuzzed, also against GLib itself.
-    It gives up with a warning past 100,000 keys and directories, 256 directory
-    levels below a path, 8 MiB of output, or a fixed work budget. The app then
-    starts without the files.
+    It has a fixed work budget and limits of 100,000 keys and directories, 256
+    directory levels below a path and 8 MiB of output. Past any of them it
+    gives up with a warning. The app then starts without the files.
   - **These limits have gaps:**
-    - The work budget counts operations, not time: the items each lookup scans,
-      the parents it follows, the bytes it hashes, compares and lists, the
-      bytes of the values it parses, and the bytes of the paths the walk
-      builds. A database built to make every lookup slow (all items in one hash
-      bucket, or directories nested deep) uses it up in well under a second.
-      The walk checks the total of all databases once per key or directory, and
-      a database whose own lookups pass the budget answers nothing more. One
-      read that consults many databases is counted only after it ends, so a
-      profile naming many such databases takes longer.
-    - The output cap counts each value as it is printed, so many keys that
-      share one large value stop the reader after a few of them. It does not
-      limit a single value. One value as large as the file is parsed and
-      printed whole before the cap stops the walk. That takes a few seconds
-      and, for a moment, memory many times the file's size (gigabytes near the
-      32 MiB file limit).
+    - The work budget counts operations, not time. It counts the items each
+      lookup scans and the parents it follows. It also counts the bytes it
+      hashes, compares, lists and parses, and the bytes of the paths the walk
+      builds. A database can be built to make every lookup slow, with all items
+      in one hash bucket or directories nested deep. It uses the budget up in
+      well under a second. The walk checks the total of all databases once per
+      key or directory, and a database whose own lookups pass the budget
+      answers nothing more. One read that consults many databases is counted
+      only after it ends, so a profile naming many such databases takes longer.
+    - The output cap counts each value as it is printed. If many keys share one
+      large value, the reader stops after a few of them. It does not limit a
+      single value. One value as large as the file is parsed and printed whole
+      before the cap stops the walk. That takes a few seconds and, for a
+      moment, memory many times the file's size (gigabytes near the 32 MiB file
+      limit).
     - A directory listing whose names pass 16 MiB reads as empty in that
       database. A lock table whose names pass 16 MiB stops the reader.
     - Reading the files is not counted. Every database the profile names is
@@ -1451,10 +1454,10 @@ fields of each entry.
       unset key, not as an error.
 
     So a hostile database or profile can make the launcher skip the files with
-    a warning, give an app wrong defaults or locks, delay the launch, or use a
-    lot of memory for a moment, up to stopping the launch. It can't widen the
-    sandbox. A program that can write these files can already stall or mislead
-    the host's own dconf clients.
+    a warning, or give an app wrong defaults or locks. It can also delay the
+    launch or use a lot of memory for a moment, up to stopping the launch. It
+    can't widen the sandbox. A program that can write these files can already
+    stall or mislead the host's own dconf clients.
   - **The app sees the system's defaults and locks of the paths its entry
     names.** These can be any path, so an administrator's settings for other
     programs are visible to it. The user's values only come from under the
@@ -1473,9 +1476,10 @@ fields of each entry.
     GLib inside the sandbox. An app can ignore them, for example by writing its
     keyfile directly.
   - **The keyfile write can't be redirected.** It goes below the app's data
-    directory without following a symbolic link in any component, under a
-    temporary name, and is moved into place without replacing what is there. An
-    app that plants a file or link at that name only stops its own migration.
+    directory and follows no symbolic link in any component. The file gets a
+    temporary name first and is moved into place without replacing what is
+    there. An app that plants a file or link at that name only stops its own
+    migration.
 - **Default.** Off. Flatpak does this for every app, so it may become the
   default later.
 - **Who is affected.** Only users who turn it on, and of their apps only those
@@ -1483,10 +1487,10 @@ fields of each entry.
   dconf access (`--talk-name=ca.desrt.dconf` and the dconf runtime directory)
   keeps using dconf itself and ignores the files.
 - **How to decide.** Turn it on if an administrator manages settings through
-  system dconf databases, or if you move GNOME apps from unsandboxed to
-  sandboxed and want them to keep their settings. Leave it off if neither
-  applies, or if you do not want the launcher to read the dconf databases at
-  every launch.
+  system dconf databases. Turn it on too if you start to sandbox your GNOME
+  apps and want them to keep their settings. Leave it off if neither applies,
+  or if you do not want the launcher to read the dconf databases at every
+  launch.
 - **Recommended.** Off unless one of the reasons above applies.
 - **Evidence.** The code is `launcher/src/dconf.rs` (profile, sources, the
   engine's read, list and lock rules, `flatpak_dconf_path_is_similar`),
@@ -1523,16 +1527,16 @@ fields of each entry.
 - **Why.** The Secret Service does not know which client stored which secret. A
   client that may talk to it can list the items of every collection and read
   each secret in an unlocked one. Usually that is the login keyring, which
-  unlocks when you log in. It holds what every other program stored there:
-  browsers' cookie encryption keys, mail and chat accounts, Git credentials,
-  and the Wi-Fi and VPN secrets some desktops keep there. KWallet asks once per
-  application before it opens a wallet, but the client sends the application
-  name it asks about.
+  unlocks when you log in. It holds what every other program stored there, such
+  as browsers' cookie encryption keys, mail and chat accounts and Git
+  credentials. Some desktops keep Wi-Fi and VPN secrets there. KWallet asks
+  once per application before it opens a wallet, but the client sends the
+  application name it asks about.
 
   Apps need the grant to keep their own logins. Without it, an app that uses it
   logs you out at every start or stores the password in plain text. The report
-  uses a NOTE and not a CHECK, because Flatpak gives the same access and the
-  service runs no code for its caller (it is not a host-escape name, 4.3).
+  uses a NOTE and not a CHECK, because Flatpak gives the same access. The
+  service runs no code for its caller, so it is not a host-escape name (4.3).
 - **Risk.** A compromised or hostile app with the grant can read, change or
   delete every secret in your unlocked keyrings while it runs. A locked
   collection asks you to unlock it, and the app can trigger that prompt. A
@@ -1549,7 +1553,7 @@ fields of each entry.
   from apps that do not need to store a password (a media player, an editor
   without accounts). They then fall back to their own storage or ask again.
   Apps built on libsecret can also use the Secret portal, which gives each app
-  a secret of its own, if the host runs a portal backend that implements it.
+  a secret of its own. The host must run a portal backend that implements it.
   GNOME Keyring's does.
 - **Recommended.** Revoke it per app where it is not needed:
   ```nix
@@ -1579,8 +1583,9 @@ fields of each entry.
   Two packages whose sandboxes get one app ID in the same list are an error:
   - The evaluation fails when `apps.<name>.appId` (or a `wrapPackage` `appId`)
     gives them the ID.
-  - The build of the app index fails when flatnix found the ID itself (a
-    Flathub match, the alias table, the package's own desktop or metainfo ID).
+  - The build of the app index fails when flatnix found the ID itself. It comes
+    from a Flathub match, the alias table or the package's own desktop or
+    metainfo ID.
 
   The message names the packages and an `apps.<name>.appId` line for each but
   one. That is the one whose package name is the ID's last component, else the
@@ -1599,29 +1604,29 @@ fields of each entry.
   `/.flatpak-info`, the desktop file alias and the profile that `flatpak run`,
   `flatnix info` and the app index look up. Two packages under one ID share all
   of that, and a lookup by app ID finds only one of them.
-- **Risk.** Before 0.4, flatnix accepted such a pair. Both read and wrote one
-  data directory, for example two versions of one browser on one browser
-  profile, and shared every permission granted through a portal. A lookup by
-  app ID (`flatnix-run --show-permissions <appId>`) could describe the other
-  package's sandbox, because `system-path` on NixOS ignores collisions and
-  keeps one of the two `share/flatnix/<appId>.profile.json`. `flatpak run
-  <appId>` refused the ID as ambiguous. Home Manager's `home-path` failed with
-  a message that did not say why.
+- **Risk.** Before 0.4, flatnix accepted such a pair. Both shared every
+  permission granted through a portal and used one data directory, for example
+  two versions of one browser on one browser profile. A lookup by app ID
+  (`flatnix-run --show-permissions <appId>`) could describe the other package's
+  sandbox, because `system-path` on NixOS ignores collisions and keeps one of
+  the two `share/flatnix/<appId>.profile.json`. `flatpak run <appId>` refused
+  the ID as ambiguous. Home Manager's `home-path` failed with a message that
+  did not say why.
 
   The check changes no sandbox. Its costs are:
   - A configuration that built before can fail now.
-  - The check by package name can stop two builds of one name whose app IDs the
-    build would have told apart, because one has a desktop file with another
-    ID. Install one under a package name of its own.
+  - The check by package name can stop two builds of one name although one has
+    a desktop file with another ID. The build would have told them apart.
+    Install one under a package name of its own.
   - If you keep both packages, the second one starts with an empty
     `~/.var/app/<new ID>`. For an ID that Flathub does not know it gets the
     strict profile, so grant what it needs with `apps.<name>.permissions`.
 
-  `apps.<appId>.enable = false` skips the check for a name whose ID the alias
-  table knows, and for every name whose ID it does not know, so that an
-  unsandboxed app never fails it. A Flathub app installed both system-wide and
-  in a user's list still shares its data directory, as Flatpak's system and
-  per-user installations of one app do.
+  An unsandboxed app never fails the check. `apps.<appId>.enable = false` skips
+  it for a name whose ID the alias table knows, and for every name whose ID it
+  does not know. A Flathub app installed both system-wide and in a user's list
+  still shares its data directory. Flatpak's system and per-user installations
+  of one app do the same.
 - **Default.** An error since 0.4. The 0.3.x branch only warns, from its
   release after 0.3.1 on: at evaluation for IDs the configuration sets, and on
   activation for IDs found at build time. 0.3.1 and earlier said nothing
@@ -1666,10 +1671,10 @@ fields of each entry.
     package, a renamed package and a system and a user package do not fail. The
     profiles depend on the index.
   - `app-id-clashes`: two packages that resolve to one ID at build time fail
-    the index of the system, of a user and of Home Manager, and build with the
-    printed line. It also covers the suggested IDs, packages named only by
-    their store path, quoted attribute names, one package name twice, a
-    launcher profile and one profile reached twice.
+    the index of the system, of a user and of Home Manager. With the printed
+    line they build. It also covers the suggested IDs, packages named only by
+    their store path, quoted attribute names and one package name twice. A
+    launcher profile and one profile reached twice are covered too.
   - nixpkgs' `firefox` with `firefox-esr` was checked by hand and not in CI,
     because the wrappers need both browsers' closures.
 
@@ -1713,9 +1718,9 @@ fields of each entry.
     `NativeMessagingHosts` directory, such as the browser connectors GNOME and
     Plasma write to `/etc/chromium`. A manifest names a host program for the
     browser to start. Inside the sandbox it would run in the browser's sandbox,
-    where a desktop's host program does not work (FAQ, "Do browser extensions
-    that talk to native programs work"). A manifest you wrote yourself for a
-    program that would work there is not named either.
+    and a desktop's host program does not work there. See the FAQ, "Do browser
+    extensions that talk to native programs work". A manifest you wrote
+    yourself for a program that would work there is not named either.
 - **Default.** Not shown to the app. One evaluation warning lists the files,
   each once.
 - **Who is affected.** Fully declarative setups: Home Manager users with

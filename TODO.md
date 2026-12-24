@@ -155,8 +155,8 @@ ordered by the highest priority they contain.
   (P2, M)
 - [ ] **Per-run CLI options.** `--command`, context options, `--cwd`,
   `--die-with-parent`, `--devel` and per-run bus toggles in `flatnix-run` and
-  the shim, where they do not weaken the declarative policy (`parse` in
-  `launcher/src/bin/flatnix-run.rs`). (P2, M)
+  the shim (`parse` in `launcher/src/bin/flatnix-run.rs`). They must not weaken
+  the declarative policy. (P2, M)
 - [ ] **Document portal file access.** The FileChooser check asks the installed
   Flatpak of the same app ID, not flatnix. Without one, the `flatpak` shim
   answers. Provide a flatnix answer in the first case too

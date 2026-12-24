@@ -201,8 +201,9 @@ flatnix changes these defaults:
 - **Steam** needs Spawn. Set `interceptFlatpakPortal` as above
   ([Steam](apps.md#steam)).
 - **App IDs.** While a Flatpak is installed, flatnix refuses to start an app
-  with the same ID if only the package claims that ID
-  ([Same app ID as an installed Flatpak](flatpak-comparison.md#same-app-id-as-an-installed-flatpak)).
+  with the same ID if only the package claims that ID. See [Same app ID as an
+  installed
+  Flatpak](flatpak-comparison.md#same-app-id-as-an-installed-flatpak).
 
 Remove the Flatpak (or its `services.flatpak.packages` entry) once the flatnix
 app works. Its data stays in `~/.var/app/<appId>`.
@@ -260,8 +261,8 @@ cp -a ~/.var/app/$app/config/example ~/.config/example
 
 `cp -a` keeps symbolic links as links. A link the app created inside its
 directory may point to a path that only existed in the sandbox. Check the
-version too. If the nixpkgs package you go back to is older than the one that
-wrote the data, keep the backup until the app has started once.
+version too. The nixpkgs package you go back to may be older than the one that
+wrote the data. Keep the backup until the app has started once.
 
 You can't copy back settings an app keeps in GSettings. In the sandbox GLib
 writes them to `config/glib-2.0/settings/keyfile` in the app's directory

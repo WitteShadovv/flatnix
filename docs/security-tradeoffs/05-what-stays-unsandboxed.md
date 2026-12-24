@@ -74,8 +74,8 @@ fields of each entry.
 ## 5.2 System components
 
 - **What.** flatnix does not sandbox a package that ships a session file, a
-  portal backend, a system D-Bus service, a polkit action or a system unit that
-  starts its own programs.
+  portal backend, a system D-Bus service or a polkit action. The same goes for
+  a system unit that starts the package's own programs.
 - **Why.** These packages are compositors, desktop shells, portal backends and
   privileged tools. They can't work inside a Flatpak-style sandbox.
 - **Risk.** As in 5.1, the package author controls the signal. A package can
@@ -119,9 +119,9 @@ fields of each entry.
 
 - **What.** Some programs stay unsandboxed by default. The list is
   `lib/data/excludes.json`. It holds terminal emulators, desktop shells, file
-  managers, editors and IDEs, admin tools, and FHS game launchers other than
-  Steam (Lutris, Heroic, Bottles, `steam-run` and others). Apps without a
-  Flathub match get the strict profile (`defaultPolicy = "strict"`).
+  managers, editors and IDEs and admin tools. It also holds FHS game launchers
+  other than Steam (Lutris, Heroic, Bottles, `steam-run` and others). Apps
+  without a Flathub match get the strict profile (`defaultPolicy = "strict"`).
 - **Why.** The excluded programs need the host to do their job.
   `lib/data/excludes.json` gives the reasons:
   - A terminal's children are your shells.
@@ -171,8 +171,8 @@ fields of each entry.
     not wrapped at all.
   - **Store paths in your own configuration.** Examples are a unit with
     `ExecStart=${pkgs.foo}/bin/foo`, a compositor key binding `exec
-    ${pkgs.foo}/bin/foo`, a session variable such as `BROWSER`, or an autostart
-    entry that points into the unwrapped package.
+    ${pkgs.foo}/bin/foo` and a session variable such as `BROWSER`. So is an
+    autostart entry that points into the unwrapped package.
 - **Why.** flatnix wraps the packages in the lists it gets at evaluation time.
   It can't see what is installed or started outside them, and a store path in a
   string is the unwrapped package.
@@ -200,7 +200,7 @@ fields of each entry.
   For a file whose source is a derivation, it reads the `text` of a
   `pkgs.writeTextFile` and the `buildCommand` of a `pkgs.runCommand`. Home
   Manager's `sway` and `niri` modules and `xdg.autostart.entries` build their
-  files this way. The build command is read as if it were the file, so a
+  files this way. The build command is read as if it were the file. So a
   `runCommand` that runs a graphical program only to build the file warns as
   well.
 
@@ -226,14 +226,14 @@ fields of each entry.
     of the package are other derivations and never warn.
 
   `flatnix check` covers what evaluation can't see. It is read-only and works
-  for the user who runs it. It lists the programs earlier on `PATH`, and the
-  desktop entries and session D-Bus services earlier in `XDG_DATA_HOME` and
-  `XDG_DATA_DIRS`, that have the name of a sandboxed copy but do not start
-  through `flatnix-run`. Only a `flatnix-run` in the Nix store counts as the
-  sandbox. D-Bus services are matched by their `Name=` key, as the bus does. It
-  does not report a hidden entry, or a desktop entry that starts the sandboxed
-  program by name, such as a menu editor's copy in
-  `~/.local/share/applications`.
+  for the user who runs it. It lists programs, desktop entries and session
+  D-Bus services that have the name of a sandboxed copy and come before it, but
+  do not start through `flatnix-run`. For programs it looks at `PATH`, for the
+  others at `XDG_DATA_HOME` and `XDG_DATA_DIRS`. Only a `flatnix-run` in the
+  Nix store counts as the sandbox. D-Bus services are matched by their `Name=`
+  key, as the bus does. It does not report a hidden entry. It also leaves out a
+  desktop entry that starts the sandboxed program by name, such as a menu
+  editor's copy in `~/.local/share/applications`.
 - **Who is affected.** Users who install or run GUI apps imperatively, name a
   program by store path in a configuration, or set packages through other
   options.
@@ -268,14 +268,14 @@ fields of each entry.
     warning.
   - `launcher/tests/flatnix_check_cli.rs`: `flatnix check` with a throwaway
     home, `PATH` and `XDG_DATA_DIRS`. The cases are a `flatnix-run` outside the
-    store, a script without `#!`, a hidden entry, a D-Bus service under another
-    file name and an `Exec` that names a FIFO.
+    store, a script without `#!`, a hidden entry and a D-Bus service under
+    another file name. The last is an `Exec` that names a FIFO.
 
   Not covered:
   - flatnix does not follow a store path inside another derivation. Examples
-    are a script built with `pkgs.writeShellScript` that a unit runs, a file
-    built with `pkgs.replaceVars` or `pkgs.substituteAll`, and a desktop entry
-    built as a package (`pkgs.makeDesktopItem` in a package list, Home
+    are a script built with `pkgs.writeShellScript` that a unit runs and a file
+    built with `pkgs.replaceVars` or `pkgs.substituteAll`. So is a desktop
+    entry built as a package (`pkgs.makeDesktopItem` in a package list, Home
     Manager's `xdg.desktopEntries`).
   - A program outside `bin`, `sbin` and `libexec`, such as
     `<out>/lib/firefox/firefox` or an Electron app's own directory. A unit's
@@ -342,13 +342,13 @@ fields of each entry.
 
   *The builder's check.* The builder looks at the files of every package it
   gets. A package has the shape of a wrapper if it ships flatnix's build-time
-  marker (`nix-support/flatnix-manifest.json`) and its own launch scripts,
-  desktop entries and D-Bus services start a program named `flatnix-run` with a
-  profile. The builder passes it through unchanged (`already-wrapped`), and
+  marker (`nix-support/flatnix-manifest.json`). Its own launch scripts, desktop
+  entries and D-Bus services must also start a program named `flatnix-run` with
+  a profile. The builder passes it through unchanged (`already-wrapped`), and
   leaves alone the entries of such a package inside another package.
 
   It checks only this shape. A package can ship files of the same shape with a
-  `flatnix-run` of its own, or with desktop entries linked from another
+  `flatnix-run` of its own. It can also link desktop entries from another
   package, which are not checked. The builder can't tell that from a wrapper
   made by another flatnix configuration. Evaluation already leaves alone the
   wrappers that these settings made, so every package the builder passes
@@ -371,8 +371,8 @@ fields of each entry.
   through packages with the shape of a wrapper. These warnings and `CHECK`s
   show them:
   - Both modules warn about every package that sets `passthru.flatnixSkip` in a
-    list their hooks wrap, unless `exclude` lists it or it is one of flatnix's
-    own. The lists are `environment.systemPackages`,
+    list their hooks wrap. They leave out packages that `exclude` lists and
+    flatnix's own. The lists are `environment.systemPackages`,
     `users.users.<name>.packages` and Home Manager's `home.packages`.
     `services.dbus.packages` and `systemd.packages` count while
     `wrapServicePackages` and `wrapSystemdPackages` are on. The report covers
@@ -446,7 +446,7 @@ fields of each entry.
   evaluates the flake output in pure mode, as `nix run` does, and applies the
   file to it. The flake reference, attribute path and app ID reach the
   evaluation as JSON data in one string, never as Nix code. Pure mode reads a
-  store path only by its content hash, so the command first looks up the hashes
+  store path only by its content hash. So the command first looks up the hashes
   of the file and the paths it refers to with `nix path-info`. The builder uses
   the configuration's own store paths of `bwrap`, `xdg-dbus-proxy`, the shell
   and core utilities. It imports nixpkgs without user configuration or
@@ -482,12 +482,11 @@ fields of each entry.
     reading a file by its absolute path. It keeps nixpkgs overlays and
     `config.nix` in the home directory out of the builder.
   - It does not keep your files from the flake. A flake can name any file or
-    directory you can read as an input, for example with `path:`, `git+file:`
-    or `tarball+file:` URLs under the home directory, such as `~/.ssh`. Nix
-    copies that input into the Nix store, which every local user can read. The
-    flake's code can read it and send it out, for example through a
-    fixed-output derivation that fetches from the network. `nix run` does the
-    same.
+    directory you can read as an input, such as `~/.ssh`. It uses `path:`,
+    `git+file:` or `tarball+file:` URLs for this. Nix copies that input into
+    the Nix store, which every local user can read. The flake's code can read
+    it and send it out, for example through a fixed-output derivation that
+    fetches from the network. `nix run` does the same.
   - The code can also fetch from the network. Import-from-derivation can build
     and run builders inside the Nix build sandbox.
   - An evaluation with `--impure` would add environment variables and files by
@@ -541,7 +540,7 @@ fields of each entry.
   - `ImperativeRun` in `lib/tests/test_mkprofile.py`: no Flathub or own ID from
     the package, `--app-id` as an override.
   - `launcher/tests/flatnix_run_cli.rs` with a fake `nix`: values are data in a
-    pure evaluation, a file outside the store is not evaluated, a
+    pure evaluation. A file outside the store is not evaluated, and a
     passed-through or missing program is not run.
   - `unverified_app_ids_stay_out_of_reserved_namespaces` in
     `launcher/src/profile.rs`.

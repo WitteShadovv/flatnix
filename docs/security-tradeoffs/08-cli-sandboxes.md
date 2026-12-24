@@ -20,9 +20,9 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
 - **Why.** flatnix contains no knowledge of specific tools, and this built-in
   list is the one exception. These files are conventions of security-critical
   programs on the host, which the sandbox exists to protect. They do not
-  configure the sandboxed tool. Missing paths are not masked, because a mask
-  leaves a mount point in the project on the host (an empty `.git` or
-  `.envrc`), which changes how git and direnv see it.
+  configure the sandboxed tool. Missing paths are not masked. A mask leaves a
+  mount point in the project on the host, such as an empty `.git` or `.envrc`.
+  That changes how git and direnv see it.
 - **Risk.** This is an extra layer, not a boundary. It does not protect:
   - **Paths missing at launch.** The tool can create `.envrc`, a whole new
     `.git`, or `.git/commondir`, which makes git load the configuration and
@@ -141,9 +141,9 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
   With `nixDaemonTrust = "inherit"` the sandbox gets the host daemon's socket
   directly, and the tool has your own trust.
 - **Why.** Some tools must run `nix`. The option is off by default because of
-  the risks below. The proxy exists because many users are in `trusted-users`
-  (for remote deployment or extra caches), and a tool that connects with their
-  trust is equivalent to root.
+  the risks below. The proxy exists because many users are in `trusted-users`,
+  for remote deployment or extra caches. A tool that connects with their trust
+  is equivalent to root.
 - **Risk.** The tool can build and realise arbitrary derivations, read the
   whole store and fill the disk. Without `network`, the daemon still downloads
   on its behalf.
@@ -188,8 +188,8 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
     "not trusted", stops the launch.
 - **Default.** Off. When on, `nixDaemonTrust = "untrusted"`.
   - The module warns for every entry. It also warns for an entry without
-    `network`, for a Nix sandbox setting other than `true`, and for a non-root
-    trusted user when an entry uses `"inherit"`.
+    `network` and for a Nix sandbox setting other than `true`. If an entry uses
+    `"inherit"`, it warns for a non-root trusted user.
   - The NixOS module reads `trusted-users`, `extra-trusted-users` and `sandbox`
     (with its other names `build-use-sandbox` and `build-use-chroot`) from
     `nix.settings` and `nix.extraOptions`. It names the `include` lines it
@@ -264,9 +264,9 @@ set `cli.<name>.landlock = "require"` for networked agents.
 tool that sets up a firewall in its own network namespace fails at that step.
 io_uring is refused too (`ENOSYS`), so a tool that needs it fails.
 
-**`binds`, `inheritPath` and `permissions`.** A host program that runs or loads
-files from a read-write bind (hooks, plugins, a settings file that defines
-commands) runs what the tool wrote ([cli-sandbox.md
+**`binds`, `inheritPath` and `permissions`.** Some host programs run or load
+files from a read-write bind, such as hooks, plugins or a settings file that
+defines commands. They run what the tool wrote ([cli-sandbox.md
 §4.3](../cli-sandbox.md#43-residual-host-escape-code-you-run-later)).
 `readOnly` covers only the paths it names. The tool can read a bound
 configuration file with any token in it.

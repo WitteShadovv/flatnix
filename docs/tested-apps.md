@@ -145,7 +145,7 @@ are explained [below the warnings](#other-words-in-the-notes).
 | 74 | HandBrake<br>`fr.handbrake.ghb` | `handbrake` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
 | 75 | Resources<br>`net.nokyan.Resources` | `resources` | not sandboxed by default | the wrapper build passed it through unsandboxed: system-component:share/polkit-1/actions ([details](security-tradeoffs/05-what-stays-unsandboxed.md)) |
 | 76 | Zoom<br>`us.zoom.Zoom` | `zoom-us` | starts, with warnings | [a process crashed](#coredump)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials)<br>[gets more than its Flathub permissions](#wider-than-flathub) |
-| 77 | Camera<br>`org.gnome.Snapshot` | `snapshot` | not tested | fails in the test VM, not because of flatnix: a blank window with a spinner, without flatnix too, also with the test VM's camera (a test pattern that PipeWire offers). It never calls the Camera portal in the test's time. The cause is not known. |
+| 77 | Camera<br>`org.gnome.Snapshot` | `snapshot` | not tested | fails in the test VM, not because of flatnix: a blank window with a spinner, without flatnix too. The test VM's camera, a test pattern that PipeWire offers, does not change that. The app never calls the Camera portal in the test's time. The cause is not known. |
 | 78 | Calculator<br>`org.gnome.Calculator` | `gnome-calculator` | starts |  |
 | 79 | Thunderbird ESR<br>`org.mozilla.thunderbird_esr` | `thunderbird-esr` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 80 | Jellyfin Desktop<br>`org.jellyfin.JellyfinDesktop` | `jellyfin-desktop` | starts |  |
@@ -172,7 +172,7 @@ are explained [below the warnings](#other-words-in-the-notes).
 
 ## What the warnings mean
 
-A failed sandbox check is not a warning but a failure
+A failed sandbox check is a failure and not a warning
 (`security`). No app in this list has one.
 
 ### `broad-grant`
@@ -181,7 +181,7 @@ A failed sandbox check is not a warning but a failure
 
 ### `dbus-denials`
 
-30 apps. flatnix's D-Bus filter refused calls that Flatpak's filter would let through, or that the log can't judge. flatnix refuses the DynamicLauncher portal, Spawn and names that run code on the host by design. In other cases it may be stricter than it needs to be. The app still ran, but a feature behind such a call may not work ([app-matrix.md 6](app-matrix.md#6-per-app-checks), D3). In the [weekly run of 2026-12-20](https://github.com/WitteShadovv/flatnix/actions/runs/50600799874) the refused calls included RealtimeKit (a thread's scheduling priority for audio and video), GNOME's idle monitor, the accessibility bus and the portal's app registry. That run's `app-matrix-results` artifact lists them per app.
+30 apps. flatnix's D-Bus filter refused calls that Flatpak's filter would let through, or that the log can't judge. By design it refuses the DynamicLauncher portal, Spawn and names that run code on the host. In other cases it may be stricter than it needs to be. The app still ran, but a feature behind such a call may not work ([app-matrix.md 6](app-matrix.md#6-per-app-checks), D3). In the [weekly run of 2026-12-20](https://github.com/WitteShadovv/flatnix/actions/runs/50600799874) the refused calls included RealtimeKit, GNOME's idle monitor, the accessibility bus and the portal's app registry. RealtimeKit sets a thread's scheduling priority for audio and video. That run's `app-matrix-results` artifact lists them per app.
 
 ### `wider-than-flathub`
 
@@ -214,7 +214,7 @@ A failed sandbox check is not a warning but a failure
 ## Other words in the notes
 
 - **buildFHSEnv launcher**: a nixpkgs package that runs its program in
-  a root file system of its own, as game launchers such as Lutris do.
+  a root file system of its own. Game launchers such as Lutris do this.
   flatnix can sandbox these. It leaves some unsandboxed by default
   until each has a test
   ([trade-off 5.4](security-tradeoffs/05-what-stays-unsandboxed.md#54-built-in-excludes-and-defaultpolicy)).

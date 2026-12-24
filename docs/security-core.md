@@ -1,12 +1,12 @@
 # The security-critical core
 
-This page lists the code that decides what a sandboxed app can reach. It
-says what each file decides, which invariants it must keep and how large it
-is. A bug in these files can widen a sandbox. A bug in the other files of
-the same directories can break an app, mislead a report or crash a tool, but
-it should not give an app more access by itself. Some build and packaging
-files outside these directories shape the sandbox too.
-[§5](#5-limits-of-this-list) names them.
+This page lists the code that decides what a sandboxed app can reach. It says
+what each file decides, which invariants it must keep and how large it is. A
+bug in these files can widen a sandbox. A bug in the other files of the same
+directories can break an app, mislead a report or crash a tool. By itself it
+should not give an app more access. Some build and packaging files outside
+these directories shape the sandbox too. [§5](#5-limits-of-this-list) names
+them.
 
 The list is for reviewers and auditors. The
 [audit scope](security-audit-scope.md#3-in-scope) is wider. It also covers
@@ -50,13 +50,12 @@ or one of the launcher's test modules next to the code (`*_tests.rs`,
 `tests.rs`, `tests_*.rs`). Don't give these names to a file that is not a
 test, or it leaves the list without a decision.
 
-A line of code here is a line that is neither blank nor only a comment.
-Rust `#[cfg(test)]` items and Python docstrings are not counted. Every line
-of a string literal counts, so the option descriptions in the modules count
-as code. The curated data files count their non-blank lines. The generated
-Flathub data and the pinned signing key ([§3.9](#39-generated-data-and-keys))
-are in the core but not in the sizes, because they are data refreshed from
-Flathub.
+A line of code here is a line that is neither blank nor only a comment. Rust
+`#[cfg(test)]` items and Python docstrings are not counted. Every line of a
+string literal counts, so the option descriptions in the modules count as code.
+The curated data files count their non-blank lines. The generated Flathub data
+and the pinned signing key ([§3.9](#39-generated-data-and-keys)) are in the
+core. They are data refreshed from Flathub, so they are not in the sizes.
 
 ## 2. Size
 
@@ -144,10 +143,10 @@ These files hold the rules `xdg-dbus-proxy` enforces on the session, system
 and accessibility buses. They also make the launcher's own D-Bus calls on an
 app's behalf.
 
-Invariants: I1 and I2. An app talks only to the names its profile grants and
-to Flatpak's default ones. An app ID that only the package chose is refused
-at launch when another program owns a name below it, or when the bus would
-start one for it.
+Invariants: I1 and I2. An app talks only to the names its profile grants and to
+Flatpak's default ones. An app ID that only the package chose is refused at
+launch when another program owns a name below it. The same happens when the bus
+would start one for it.
 
 <!-- security-core: core D-Bus proxy -->
 | File | What it decides |
@@ -417,16 +416,16 @@ Three things check a step that should change no sandbox:
   where a test named a function that moved.
 - `just compare-bwrap-args`
   ([`scripts/compare-bwrap-args.py`](../scripts/compare-bwrap-args.py)). It
-  builds `flatnix-run` from the base branch and from the working tree, and
-  runs both over the same profiles in a throwaway home and runtime
-  directory. Its own tests run with `just unit`.
+  builds `flatnix-run` from the base branch and from the working tree. It runs
+  both over the same profiles in a throwaway home and runtime directory. Its
+  own tests run with `just unit`.
 - The VM tests of the parts that moved.
 
 The profiles for the comparison come from the examples in `docs/examples/`.
-They cover GUI apps with few and with many grants, the X11 policies, private
-network, ephemeral runs, file forwarding, Flatpak override files, an app ID
-shared with an installed Flatpak, and CLI sandboxes. For each profile these
-outputs must be the same byte for byte:
+They cover GUI apps with few and with many grants, CLI sandboxes, the X11
+policies, private network and ephemeral runs. They also cover file forwarding,
+Flatpak override files and an app ID shared with an installed Flatpak. For each
+profile these outputs must be the same byte for byte:
 
 - the dry run (`--print-bwrap-args=json --with-proxy`), which has the `bwrap`
   and proxy argv, the environment, the Landlock plan and the network helper
@@ -437,12 +436,12 @@ The comparison uses the base branch because the arguments name store paths,
 the user's IDs and host files, which differ between machines. A stored copy
 would not match on another machine.
 
-It has limits. A code path that no case reaches is not checked. Both builds
-run on the same kernel, so some paths depend on the machine. On a kernel
-without Landlock ABI 6 (Linux 6.12) the launcher refuses `x11 = "deny"` with
-the host network, and that case compares two refusals instead of two
-launches. A path that needs a listener on the host, such as the warning about
-an X server on a TCP port, runs only where one exists.
+It has limits. A code path that no case reaches is not checked. Both builds run
+on the same kernel, so some paths depend on the machine. On a kernel without
+Landlock ABI 6 (Linux 6.12) the launcher refuses `x11 = "deny"` with the host
+network. That case then compares two refusals instead of two launches. Some
+paths need a listener on the host, such as the warning about an X server on a
+TCP port. They run only where one exists.
 
 ### 6.2 Done
 
@@ -453,13 +452,13 @@ The first step moved about 250 lines of code out of the core, from about
   `--print-bwrap-args` moved from `bin/flatnix-run.rs` to
   `run/messages.rs`.
 - Some message texts moved from `run/mod.rs` and `run/supervise.rs` to
-  `run/messages.rs`: the warning about an app ID shared with an installed
-  Flatpak, the list in the warning about Flatpak override grants, the debug
-  line of the executed command and the warning after the D-Bus proxy died.
-- The warnings about `fallback-x11` and about X servers listening on TCP
-  moved from `run/mod.rs` into `run/fallback_x11.rs` and `run/x11tcp.rs`,
-  which already held the rest of those checks. `run/mod.rs` passes them the
-  grants it decided.
+  `run/messages.rs`: the warnings about an app ID shared with an installed
+  Flatpak and after the D-Bus proxy died. The list in the warning about Flatpak
+  override grants and the debug line of the executed command moved too.
+- The warnings about `fallback-x11` and about X servers listening on TCP moved
+  from `run/mod.rs` into `run/fallback_x11.rs` and `run/x11tcp.rs`. The rest of
+  those checks was already there. `run/mod.rs` passes them the grants it
+  decided.
 - The shim's `flatpak ps` moved from `shim.rs` to `inspect.rs`, next to its
   `flatpak list` and `info`.
 - Three functions that only tests called left the core:

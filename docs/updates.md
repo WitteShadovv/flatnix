@@ -56,10 +56,10 @@ example a new portal or device, so the app breaks. Permissions that Flathub
 removed are still granted, so the sandbox is wider than Flathub's.
 
 **Default and why.** 90 days. CI refreshes the database every week and a
-reviewed pull request brings it into `development`, so a current flatnix is
-rarely more than a few weeks behind. 90 days leaves room for pinned or
-slow-moving flatnix inputs and still warns before the gap grows to a whole
-nixpkgs release (six months).
+reviewed pull request brings it into `development`. So a current flatnix is
+rarely more than a few weeks behind. The default of 90 days leaves room for
+pinned or slow-moving flatnix inputs. It still warns before the gap grows to a
+whole nixpkgs release (six months).
 
 **Who is affected.** Configurations that update nixpkgs but keep an old
 flatnix input. If you update neither, nothing warns, because the apps are as
@@ -216,12 +216,12 @@ security.flatnix.permissionChanges = {
 };
 ```
 
-At evaluation time flatnix looks at every app in the baseline whose base
-layer is a Flathub entry. It compares the Flathub permissions recorded in the
-baseline with the current database's entry for that app ID: `context`,
-`sessionBus`, `systemBus`, `usb` and `policy`, after `archOverrides`. It
-lists every app whose entry changed, was renamed (`eolRebase`) or
-disappeared:
+At evaluation time flatnix looks at every app in the baseline whose base layer
+is a Flathub entry. It compares the Flathub permissions recorded in the
+baseline with the current database's entry for that app ID. The fields are
+`context`, `sessionBus`, `systemBus`, `usb` and `policy`, after
+`archOverrides`. It lists every app whose entry changed, was renamed
+(`eolRebase`) or disappeared:
 
 ```
 security.flatnix: the Flathub permissions of these apps differ from
@@ -313,7 +313,7 @@ A tag can be moved. The inputs:
 | `configurations` | (required) | flake attributes, one per line: a manifest (`system.build.flatnixPermissions`, the cheapest), a NixOS system (`config.system.build.toplevel`) or a Home Manager generation (`activationPackage`) |
 | `flake` | `.` | the flake's directory in the repository |
 | `path` | `.` | where the repository is checked out |
-| `base-ref` | the pull request's base | the commit to compare with. On `push` the default is the commit before. When the checkout is GitHub's merge commit of the pull request (the default of `actions/checkout`), it is that commit's first parent, the base branch as it is now. |
+| `base-ref` | the pull request's base | the commit to compare with. On `push` the default is the commit before. By default `actions/checkout` checks out GitHub's merge commit of the pull request. Then it is that commit's first parent, the base branch as it is now. |
 | `baseline` | none | compare with this manifest file instead of building the base (below) |
 | `fail-on-widen` | `false` | fail the job when an app is new, widened or lost its sandbox, as `--exit-code` |
 | `tool` | flatnix-run, built from the action's own source | a flake attribute whose output has `bin/flatnix-permissions-diff` |
@@ -331,10 +331,10 @@ built as `path:` flakes, so `self.rev`, `self.shortRev` and
 `self.rev` needs a fallback (`self.rev or "dirty"`), or it is reported as not
 compared.
 
-Use the action once per job. A second use in the same job overwrites the
-first report, and a second upload in the same run is refused because the
-artifact name is fixed. Name all configurations in one use instead (up to
-100). The report lists each of them.
+Use the action once per job. A second use in the same job overwrites the first
+report. A second upload in the same run is refused, because the artifact name
+is fixed. Name all configurations in one use instead (up to 100). The report
+lists each of them.
 
 Building a manifest builds the configuration's wrappers and their profiles.
 Without a binary cache that holds them, that takes about as long as building
@@ -430,22 +430,21 @@ above covers the manifest of one.
 
 Flathub marks an app end-of-life (`eol`, with a message) and sometimes points
 the old ID's entry to another app (`eolRebase`). It uses `eolRebase` for a
-rename of the same program, and also for an unmaintained app that points to
-its successor. The database does not say which one it is, so flatnix decides
-from the package's own IDs: its metainfo ID, launchables, `<provides>` and
-`<replaces>` IDs, and desktop file IDs.
+rename of the same program, and also for an unmaintained app that points to its
+successor. The database does not say which one it is, so flatnix decides from
+the package's own IDs. These are its metainfo ID, launchables, `<provides>` and
+`<replaces>` IDs and desktop file IDs.
 
 - **The package matches the old ID.** It keeps the old ID, the old entry's
-  permissions (no longer updated) and `~/.var/app/<old>`. It may still use
-  the old ID in its own code (GApplication ID, MPRIS and other bus names),
-  and those bus names would be refused under the new ID. A superseded app
-  would also run with another program's permissions and data directory. The
-  report notes the ID that Flathub points to.
-- **The package matches the new ID and itself declares the old ID**, for
-  example with `<replaces><id>org.example.Old</id></replaces>` in its
-  metainfo or a desktop file under the old name. This is a rename. The app
-  gets the new ID, and the profile records `match.eolRebasedFrom`, so its
-  data moves (3.2).
+  permissions (no longer updated) and `~/.var/app/<old>`. It may still use the
+  old ID in its own code (GApplication ID, MPRIS and other bus names). Those
+  bus names would be refused under the new ID. A superseded app would also run
+  with another program's permissions and data directory. The report notes the
+  ID that Flathub points to.
+- **The package matches the new ID and itself declares the old ID**. That can
+  be `<replaces><id>org.example.Old</id></replaces>` in its metainfo or a
+  desktop file under the old name. This is a rename. The app gets the new ID,
+  and the profile records `match.eolRebasedFrom`, so its data moves (3.2).
 - **The package matches the new ID and does not declare the old one.** No
   data moves, because the old ID may belong to another program.
 
@@ -480,9 +479,9 @@ handling in Flatpak's `common/flatpak-run.c`):
 - When `~/.var/app/<new>` does not exist and `~/.var/app/<old>` does, it
   renames the old directory to the new name. It leaves a relative symlink
   `<old> -> <new>` in its place and prints one warning saying so.
-- Every previous directory that exists is exposed read-write in the sandbox,
-  as in Flatpak, so absolute paths that the app stored under the old name
-  keep working.
+- Every previous directory that exists is exposed read-write in the sandbox, as
+  in Flatpak. Absolute paths that the app stored under the old name keep
+  working.
 - A failed migration is a warning, never a failed launch.
 - An existing `~/.var/app/<new>` is never replaced. A symlink to the new
   name is never moved again.
@@ -518,9 +517,9 @@ the new one.
 **Evidence.**
 
 - The unit tests in `launcher/src/run/appdata.rs` cover moving the directory,
-  the relative symlink, an existing new directory, a dangling symlink to the
-  new name, the most recent of several previous IDs, an installed Flatpak of
-  the old ID, dry runs and invalid IDs.
+  the relative symlink, an existing new directory and a dangling symlink to the
+  new name. They also cover the most recent of several previous IDs, an
+  installed Flatpak of the old ID, dry runs and invalid IDs.
 - `lib/tests/test_mkprofile.py` `UpdateTrust` covers the report notices.
 - `EolRebaseIdentity` in the same file covers the rename-or-keep rule against
   real database entries.
@@ -549,10 +548,10 @@ of the same package:
       ~ app ID: org.example.Example -> org.flatnix.example. Its data stays in ~/.var/app/org.example.Example, ...
 ```
 
-The JSON output (`--json`) has `"renamedFrom": "<old>"` and
-`"idChanged": true`. When a package has several entries before or after
-(launcher entries of their own, or two packages with one ID), the pairing is
-not certain and they stay "removed" and "new app".
+The JSON output (`--json`) has `"renamedFrom": "<old>"` and `"idChanged":
+true`. A package can have several entries before or after, with launcher
+entries of their own or two packages with one ID. The pairing is not certain
+then, and they stay "removed" and "new app".
 
 **What to do.** Choose one of these:
 
@@ -583,8 +582,8 @@ An update of flatnix, nixpkgs or the database can break an app, or change
 its sandbox in a way you do not want. There are three ways back.
 
 **The whole generation.** flatnix is part of your NixOS or Home Manager
-generation, so the usual rollback restores the previous wrappers, profiles
-and Spawn set-up together:
+generation. The usual rollback restores the previous wrappers, profiles and
+Spawn set-up together:
 
 ```sh
 sudo nixos-rebuild switch --rollback   # NixOS: the previous system generation
@@ -597,10 +596,9 @@ changes back (2.2), so you see what the rollback narrows or widens. On NixOS
 you can also pick an older generation in the boot menu. Booting it compares
 nothing and prints nothing.
 
-**The flatnix input only.** To keep the rest of an update, return
-`flake.lock` to its previous state (for example
-`git checkout HEAD~1 -- flake.lock` in your configuration's repository) or
-pin the input to a known commit:
+**The flatnix input only.** To keep the rest of an update, return `flake.lock`
+to its previous state, for example with `git checkout HEAD~1 -- flake.lock` in
+your configuration's repository. Or pin the input to a known commit:
 
 ```sh
 nix flake lock --override-input flatnix github:WitteShadovv/flatnix/<commit>
@@ -620,7 +618,6 @@ First look at the report and at a launch with `FLATNIX_DEBUG=1`
 ([troubleshooting.md](troubleshooting.md#when-an-app-misbehaves)). They often
 show a narrower fix, such as one permission in `apps.<name>.permissions`.
 
-A rollback does not undo what an app did to its data. A data directory moved
-to a new app ID (3.2) stays where it is, and the symlink under the old name
-keeps the old ID working. Data an app wrote in a newer format stays in that
-format.
+A rollback does not undo what an app did to its data. A data directory moved to
+a new app ID (3.2) stays where it is. The symlink under the old name keeps the
+old ID working. Data an app wrote in a newer format stays in that format.

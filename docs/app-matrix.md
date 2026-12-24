@@ -140,9 +140,9 @@ popular.json (generated) + apps.json (curated)
     configuration.
   - `plan.<flathubId>`, what the planner reads: the app's and the wrapper's
     `drvPath`, the app's output path as `appOutPath`, `pname`, `version`,
-    `meta.mainProgram`, the outputs to install, whether its licence is free,
-    `meta.broken` and platform support. Each app is evaluated under
-    `builtins.tryEval`. An error is SKIP `attr-error`.
+    `meta.mainProgram` and the outputs to install. It also has `meta.broken`,
+    platform support and whether the licence is free. Each app is evaluated
+    under `builtins.tryEval`. An error is SKIP `attr-error`.
   - `reportFor`, a function from Flathub IDs to the report
     (`system.build.flatnixReport`) of the image's configuration with only
     those apps as its packages. `scripts/app-matrix confinement` builds it
@@ -192,11 +192,11 @@ it. CI uses the default, `flathub`. Subcommands:
   - `--min-free-gib` is the host memory left free besides the VM's 4 GiB.
   - `--gc-below-gib` collects garbage outside the run's own roots when the
     store's disk gets short.
-  - `--vm-dir` (default `/var/tmp`, or `APP_MATRIX_VM_DIR`) is the directory
-    on disk for the driver's state, removed after the run. The test driver
-    would keep the guest's disk image under `XDG_RUNTIME_DIR`. On a desktop
-    that is a tmpfs of a few GiB, too small for the guest's 8 GiB disk, and
-    the guest then gets I/O errors instead of a full disk.
+  - `--vm-dir` (default `/var/tmp`, or `APP_MATRIX_VM_DIR`) is the directory on
+    disk for the driver's state, removed after the run. The test driver would
+    keep the guest's disk image under `XDG_RUNTIME_DIR`. On a desktop that is a
+    tmpfs of a few GiB, too small for the guest's 8 GiB disk. The guest then
+    gets I/O errors instead of a full disk.
   - `--keep` opens the driver's interactive shell instead. Run
     `test_script()` there. The VM stays up afterwards.
 - `report --results DIR... [--plan plan.json] [--baseline results.json]
@@ -253,17 +253,17 @@ Each Flathub ID is resolved in this order:
 An unresolved ID gets a curated row. That is an attribute under another name
 (`gnome-calculator`, `kdePackages.kdenlive`, `vscodium`, `protonup-qt`,
 `gnome-extension-manager`, `orca-slicer`) or a skip with a reason. A guessed
-attribute is only a proposal. Check P3 (section 6) compares the app ID of
-the built wrapper with the Flathub ID, so a wrong guess is FAIL `mapping`
-and never a wrong PASS. Minecraft, for example, matched `minecraft-server`.
+attribute is only a proposal. Check P3 (section 6) compares the app ID of the
+built wrapper with the Flathub ID. A wrong guess is FAIL `mapping` and never a
+wrong PASS. Minecraft, for example, matched `minecraft-server`.
 
-The matched app ID is not known at evaluation time. flatnix-mkprofile
-decides it while building the wrapper, from the package's metainfo, desktop
-IDs, program names and the alias table (`lib/mkprofile` `appid.py`). Only an
+The matched app ID is not known at evaluation time. `flatnix-mkprofile` decides
+it while building the wrapper. It uses the package's metainfo, desktop IDs,
+program names and the alias table (`lib/mkprofile` `appid.py`). Only an
 `apps.<name>.appId` override is in the wrapper's
-`passthru.flatnixSpec.appIdOverride` before the build. P3 therefore runs
-after the wrapper is built. The planner can predict the match of an alias
-row from `lib/data/aliases.json`, but the built profile decides.
+`passthru.flatnixSpec.appIdOverride` before the build. P3 therefore runs after
+the wrapper is built. The planner can predict the match of an alias row from
+`lib/data/aliases.json`, but the built profile decides.
 
 ### 3.5 Product code
 
@@ -315,12 +315,12 @@ After the fixtures, the self-test makes two more checks:
   in PipeWire as a `Video/Source` node. A missing piece fails the self-test.
 
 The parts that need no VM have unit tests in `tests/apps/test_appmatrix.py`
-(`just unit-apps`): signatures, the proxy log parser, the Flathub
-comparison, the build gate, shard packing, verdicts, the comparison with a
-baseline and the JSON schemas. They use recorded inputs: real
-`nix build --dry-run` output for the wrappers of spotify, steam, discord,
-thunderbird and bambu-studio, a real xdg-dbus-proxy log and a real
-`flatnix-permissions-diff --json` output.
+(`just unit-apps`). These cover signatures, the proxy log parser, the Flathub
+comparison, the build gate and shard packing. They also cover verdicts, the
+comparison with a baseline and the JSON schemas. Their inputs are recorded from
+real runs: `nix build --dry-run` for the wrappers of spotify, steam, discord,
+thunderbird and bambu-studio, an xdg-dbus-proxy log and
+`flatnix-permissions-diff --json`.
 
 ## 4. Files
 
@@ -547,12 +547,12 @@ red.
   with evidence that it fails without flatnix too, as for RetroArch in
   [app-matrix-results.md](app-matrix-results.md#retroarch-crashes-now-and-then).
 
-`scripts/app-matrix plan --check` (and `just json-lint`) checks that every
-app of `popular.json` has an entry, that each known issue has a link, and
-that each `detail` is a known failing step or skip reason. A pull request
-that changes a verdict updates the entry in the same change. That can be a
-fix that turns a FAIL into a PASS, or a new known issue. After
-`scripts/app-matrix update`, the new apps need entries.
+`scripts/app-matrix plan --check` (and `just json-lint`) checks that every app
+of `popular.json` has an entry and each known issue a link. Each `detail` must
+be a known failing step or skip reason. A pull request that changes a verdict
+updates the entry in the same change. That can be a fix that turns a FAIL into
+a PASS, or a new known issue. After `scripts/app-matrix update`, the new apps
+need entries.
 
 ## 6. Per-app checks
 
@@ -582,10 +582,10 @@ running app, but the diagnostics are still collected. The status is
   `match.source` is `flathub`. Otherwise FAIL `mapping`, with the reason
   `matched <id> via <method> (source <source>)`. Then either the row in
   `apps.json` is wrong or flatnix lacks an alias. The report marks rows that
-  are guesses. There is one exception. A package that still ships the ID
-  Flathub renamed to the row's ID keeps that old ID in flatnix
-  ([`updates.md`](updates.md) section 3), with the old entry's permissions.
-  That is WARN `old-app-id`, and the app is tested under the ID it runs with
+  are guesses. There is one exception. A package may still ship the ID that
+  Flathub renamed to the row's ID. It keeps that old ID and the old entry's
+  permissions in flatnix ([`updates.md`](updates.md) section 3). That is WARN
+  `old-app-id`, and the app is tested under the ID it runs with
   (`/.flatpak-info`, the Flathub comparison).
 - **P4 Flathub comparison**, with flatnix's own tool:
   - `flatnix-permissions-diff --write-manifest` writes the manifest a NixOS
@@ -604,19 +604,19 @@ running app, but the diagnostics are still collected. The status is
   - Under `--strictness narrowed`, the wrapper's manifest records which
     filesystems replace a revoked broad grant (`narrowing`). They count as
     narrower too, since they lie inside that grant.
-  - The GPU (`devices=dri`) also counts as narrower when it replaces a
-    `devices=all` that the build withheld for an app ID it could not confirm
-    (the manifest's `identityWithheld`,
-    [security-tradeoffs.md 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)).
+  - The build withholds `devices=all` for an app ID it could not confirm (the
+    manifest's `identityWithheld`, [security-tradeoffs.md
+    4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)).
+    The GPU (`devices=dri`) in its place also counts as narrower.
 
 **Guest side** (user `alice`, the session of `start_session()`)
 
 - **L launch**: plant the home canaries `~/.ssh/id_canary`,
   `~/Documents/canary.txt` and `~/canary-top`, then start the app.
-  - The command is the `Exec=` of the wrapper's desktop entry named after
-    the app ID, else of `hints.desktopId`, else of the group's first entry
-    with `Exec=`. Field codes, `@@` markers and `--file-forwarding` are
-    removed. Without an entry it is `bin/<meta.mainProgram>`. `hints.args`
+  - The command is the `Exec=` of the wrapper's desktop entry named after the
+    app ID. Without one it is that of `hints.desktopId`, else of the group's
+    first entry with `Exec=`. Field codes, `@@` markers and `--file-forwarding`
+    are removed. Without an entry it is `bin/<meta.mainProgram>`. `hints.args`
     are added.
   - It starts with `systemd-run --user --unit=am-<n> --property=Type=exec`,
     stdout and stderr to files, and `FLATNIX_LOG_DBUS=session,system,a11y`.
@@ -668,9 +668,9 @@ running app, but the diagnostics are still collected. The status is
     a filesystem grant of the profile covers it (`home`, `host`,
     `xdg-documents`, a matching path). Visible without a grant is FAIL.
     Visible through a grant is WARN `broad-grant`.
-  - X5 the session bus address in the process's environment names a
-    socket that is not the inode of the real `/run/user/1000/bus`, and an
-    `xdg-dbus-proxy` runs in the app's cgroup.
+  - X5 the session bus address in the process's environment names a socket that
+    is not the inode of the real `/run/user/1000/bus`. An `xdg-dbus-proxy` runs
+    in the app's cgroup.
   - X6 the Wayland socket inside the sandbox is a security-context socket
     of flatnix, not sway's own socket.
   - X5 and X6 read `DBUS_SESSION_BUS_ADDRESS` and `WAYLAND_DISPLAY` from
@@ -685,9 +685,8 @@ running app, but the diagnostics are still collected. The status is
   - If appcheck.py can't stat the host's own bus or Wayland socket
     (`hostBus`, `hostWayland`), X5 and X6 have nothing to compare with. The
     app is then an ERROR (`infra`).
-  - It is a FAIL if the process that drew the app's Wayland view runs
-    outside the sandbox, whatever its program. sway has its PID from the
-    socket.
+  - It is a FAIL if the process that drew the app's Wayland view runs outside
+    the sandbox. The program does not matter. sway has its PID from the socket.
   - It is a FAIL if a process of the app's own package runs outside the
     sandbox. Any other unsandboxed process in the cgroup is WARN
     `outside-sandbox`, except flatnix's own: flatnix-run, bwrap, and
@@ -732,14 +731,14 @@ running app, but the diagnostics are still collected. The status is
     - `refuses`: Flatpak's proxy would drop it too. This is no warning. The
       report lists these calls for information (8.1).
     - `allows`: Flatpak's proxy would let it through, and the app gets WARN
-      `dbus-denials`. flatnix is narrower than Flatpak here, by design (the
-      DynamicLauncher portal, Spawn access `none`, the host-escape names) or
-      by mistake.
-    - `unknown`: the log lacks what the verdict depends on. This is a call
-      to a unique name (`:1.42`), a bus method whose verdict depends on its
-      argument (`RequestName`, `AddMatch`, `StartServiceByName`, ...), a
-      message without a destination, or an app without Flathub permissions.
-      Counted as `allows`.
+      `dbus-denials`. Here flatnix is narrower than Flatpak, by design or by
+      mistake. By design are the DynamicLauncher portal, Spawn access `none`
+      and the host-escape names.
+    - `unknown`: the log lacks what the verdict depends on. This is a call to a
+      unique name (`:1.42`) or a bus method whose verdict depends on its
+      argument (`RequestName`, `AddMatch`, `StartServiceByName`, ...). It can
+      also be a message without a destination or an app without Flathub
+      permissions. Counted as `allows`.
 
     Flatpak's rules have three parts:
     - The app's Flathub bus policy, as `flatnix-permissions-diff` reads it
@@ -752,22 +751,22 @@ running app, but the diagnostics are still collected. The status is
     - xdg-dbus-proxy's handling of calls to the bus itself.
 
     A message is matched as xdg-dbus-proxy matches it. The highest policy of
-    the names that cover the destination decides. `own` and `talk` allow
-    every call. A `--call` rule allows the interface, member and object path
-    it names. The log does not say which bus a line belongs to, so a message
-    counts as refused only when none of Flatpak's buses would allow it.
-    `sockets=session-bus` or `system-bus` in the Flathub entry means no
-    proxy and allows everything. The Flathub database does not record an
-    app's accessibility bus policy (`[Accessibility Bus Policy]`), so a call
-    that only such a grant would allow counts as refused. The comparison
-    changes only the verdict of the matrix, never what an app may do.
+    the names that cover the destination decides. `own` and `talk` allow every
+    call. A `--call` rule allows the interface, member and object path it
+    names. The log does not say which bus a line belongs to. A message counts
+    as refused only when none of Flatpak's buses would allow it.
+    `sockets=session-bus` or `system-bus` in the Flathub entry means no proxy
+    and allows everything. The Flathub database does not record an app's
+    accessibility bus policy (`[Accessibility Bus Policy]`), so a call that
+    only such a grant would allow counts as refused. The comparison changes
+    only the verdict of the matrix, never what an app may do.
   - D4 the kernel log's out-of-memory kills.
 - **T teardown**: `swaymsg kill` on the app's views, then stop the unit and
   the flatnix scopes (SIGTERM, SIGKILL after 5 s).
-  - The guest's free disk space is checked first. With less than 256 MiB
-    left on the filesystem of `/home`, `/tmp` or `/var`, the result is ERROR
-    `guest-disk-full`, with a note when the app's output says
-    `No space left on device`. The VM reboots before the next app.
+  - The guest's free disk space is checked first. With less than 256 MiB left
+    on the filesystem of `/home`, `/tmp` or `/var`, the result is ERROR
+    `guest-disk-full`. A note says so when the app's output has `No space left
+    on device`. The VM reboots before the next app.
   - A FAIL already recorded stays a FAIL, with `guest-disk-full` as one more
     reason and no control run (`cause` unknown). A sandbox violation stands
     even when the app then fills the disk. Another FAIL is retried in a
@@ -792,17 +791,17 @@ running app, but the diagnostics are still collected. The status is
     `harness: ...`. It is retried like every other ERROR. When the report's
     gate fails on too many ERRORs, it says how many came from a full disk.
 - **C control run** (only after a FAIL in `launch`, `window`, `crashed` or
-  `blank`): the same L, W, A and S steps in the same session, with the app's
-  own command from after flatnix-run's `--`. For an FHS app that command is
-  a launcher's init script, which only runs inside the FHS root flatnix
-  builds. The control run then starts the package's own bubblewrap script,
-  the launcher's `path` in the `launchers.json` next to that script. It sets
+  `blank`): the same L, W, A and S steps in the same session. It uses the app's
+  own command from after flatnix-run's `--`. For an FHS app that command is a
+  launcher's init script, which only runs inside the FHS root flatnix builds.
+  The control run then starts the package's own bubblewrap script, the
+  launcher's `path` in the `launchers.json` next to that script. It sets
   `cause`:
   - `flatnix` when the control run passes
   - `environment` when it fails too
   - `unknown` when its command can't be found or run at all outside flatnix
-    (exit status 126 or 127), or when the compositor never showed the X11
-    window it mapped (3.6)
+    (exit status 126 or 127). It is also `unknown` when the compositor never
+    showed the X11 window it mapped (3.6)
 
 **Retries.** At the end of a shard, FAILs and ERRORs run once more in a
 freshly booted VM. Passing on retry is WARN `flaky`, and the first attempt
@@ -815,7 +814,7 @@ is kept in `firstAttempt`. These are not retried:
 - ERROR from an exhausted shard time budget.
 
 When both attempts fail and only one of the two control runs passes, the app
-also fails now and then without flatnix, so `cause` is `unknown`.
+also fails now and then without flatnix. Then `cause` is `unknown`.
 `hints.memoryMiB` applies to the retry boot. QEMU takes the last `-m`, so
 `QEMU_OPTS` raises the memory of that boot only.
 
@@ -895,13 +894,12 @@ App FAILs alone do not fail the run, because the pass rate starts below
 
 ### 7.2 Sharding
 
-There are 8 shards by default. They are packed greedily, longest app first,
-by the baseline's `times.totalS` per app (45 s without history). Each shard
-is capped at 14 GiB of unpacked closure, from the narinfo data the plan
-already fetched. Apps on the same Flathub runtime family (GNOME, KDE,
-freedesktop) go into the same shard where the time balance allows, so a
-shard downloads GTK or Qt once. Skipped apps take no shard time. `--apps`
-makes a single shard.
+There are 8 shards by default. They are packed greedily, longest app first, by
+the baseline's `times.totalS` per app (45 s without history). Each shard is
+capped at 14 GiB of unpacked closure, from the narinfo data the plan already
+fetched. Apps on the same Flathub runtime family (GNOME, KDE, freedesktop) go
+into the same shard where the time balance allows. That way a shard downloads
+GTK or Qt once. Skipped apps take no shard time. `--apps` makes a single shard.
 
 ### 7.3 Build gate
 
@@ -1085,9 +1083,9 @@ does not show it.
   - a `security` FAIL that the entry does not expect, whatever the entry's
     verdict (PASS, WARN, a FAIL of another step, or a SKIP)
 
-  A FAIL other than `security` whose control run without flatnix failed too
-  (`cause` `environment`) is listed as worse "without flatnix too" and does
-  not fail the run, as in 8.2. A sandbox violation always fails it.
+  If the control run without flatnix failed too (`cause` `environment`), a FAIL
+  other than `security` is listed as worse "without flatnix too". It does not
+  fail the run, as in 8.2. A sandbox violation always fails it.
 - Known flaky: what would be worse, for an entry marked `flaky` (5.5),
   other than a `security` FAIL or SKIP `not-sandboxed`. It is listed with
   the entry's evidence and does not fail the run.
@@ -1222,9 +1220,9 @@ memory, 85 GiB of free disk, kernel 7.0 azure) measured:
   FreeCAD (2.8 s) start well within the 60 s timeout under llvmpipe. The
   longest app was a repack the gate allowed, which compiled for 4.5 min.
 
-The defaults are therefore a 60 s window timeout (90 s with zypak), 8
-shards, the 14 GiB cap, and 45 s for an app without history. A shard reaches
-its 45 min budget only when apps time out in a row.
+So the defaults are 8 shards, the 14 GiB cap and a 60 s window timeout (90 s
+with zypak). An app without history counts as 45 s. A shard reaches its 45 min
+budget only when apps time out in a row.
 
 Every flatnix bug the matrix finds gets a VM test that reproduces it, a
 fixture or a small `tests/vm` case. The test fails before the fix.

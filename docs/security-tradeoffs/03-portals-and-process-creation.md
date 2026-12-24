@@ -17,9 +17,9 @@ fields of each entry.
 
   Without the option:
   - A session-bus `talk` or `own` grant that covers xdg-desktop-portal's
-    connection (`org.freedesktop.portal.Desktop`,
-    `org.freedesktop.background.Monitor`, or a wildcard over them) is lowered
-    to `see` with a warning at launch.
+    connection is lowered to `see` with a warning at launch. These are grants
+    of `org.freedesktop.portal.Desktop`, `org.freedesktop.background.Monitor`
+    or a wildcard over them.
   - An app ID that covers one of those names does not start (exit 126).
 
   An `own` grant of any name in `org.freedesktop.portal.*`, and an app ID in
@@ -32,7 +32,7 @@ fields of each entry.
 - **Risk.** With the option, the app can add menu entries that run `flatpak
   run` of itself. The `flatpak` shim serves them (3.5). Without the shim these
   lines reach the real `flatpak`. They don't start, or they run under an
-  installed Flatpak of the same ID with that Flatpak's permissions (4.5), which
+  installed Flatpak of the same ID with that Flatpak's permissions (4.5). These
   can include grants that flatnix withholds (4.3).
 
   While the shim is off, the build warns and names the apps that have the
@@ -78,8 +78,8 @@ fields of each entry.
   covers, which then need their own grant.
 - **How to decide.** Turn it on only for an app whose launchers you want, and
   only while the `flatpak` shim is on (3.5). For the host interface lookup,
-  keep the directories in `$XDG_DATA_DIRS` writable only by their owner, and
-  read the release notes when you update the host's xdg-desktop-portal.
+  keep the directories in `$XDG_DATA_DIRS` writable only by their owner. Read
+  the release notes when you update the host's xdg-desktop-portal.
 - **Recommended.** Leave it off, and set it per app.
 - **Evidence.** [The DynamicLauncher portal is
   opt-in](../desktop-integration.md#the-dynamiclauncher-portal-is-opt-in) and
@@ -96,8 +96,8 @@ fields of each entry.
   - `proxy-parity`: the portal rules and the Spawn rule of 3.3 are the only
     other difference from Flatpak's proxy rules across the database.
   - `eval-flatpak-shim`: the build warning with the shim off (unset next to
-    Flatpak, and `false` with and without Flatpak), its absence with the shim
-    on, and the Home Manager cases.
+    Flatpak, and `false` with and without Flatpak). It also covers its absence
+    with the shim on and the Home Manager cases.
   - `test_report_dynamic_launcher_shim_off` in `lib/tests/test_mkprofile.py`:
     the report line.
 
@@ -144,9 +144,9 @@ fields of each entry.
     A call without either flatnix marker goes to the real `flatpak` with argv,
     environment and file descriptors unchanged, before any request parsing or
     caller check. A routing error refuses the call. A call with only one of the
-    two markers exits 125. The caller check refuses a real Flatpak app's call
-    routed to flatnix's side, because it accepts only a running flatnix
-    instance of that app with flatnix's runtime.
+    two markers exits 125. The caller check accepts only a running flatnix
+    instance of that app with flatnix's runtime. So it refuses a real Flatpak
+    app's call routed to flatnix's side.
   - When flatnix gives way, flatnix apps that need Spawn lose it. zypak apps
     can't start their renderers, Steam can't start games, and on NixOS the
     Chromium defaults change (3.4).
@@ -157,11 +157,12 @@ fields of each entry.
   under standalone Home Manager. Apps that use Spawn: zypak apps, Steam, and
   users of `flatpak-spawn --sandbox`.
 - **How to decide.** Without Flatpak, keep the default. With Flatpak, set
-  `interceptFlatpakPortal = true` if flatnix apps need Spawn (zypak browsers
-  and Electron apps, Steam) and you accept that real Flatpak apps' Spawn calls
-  pass through `flatnix-spawn`. If they do not need it, set `spawn.enable =
-  false` to silence the warning. Then also set `chromiumSandbox.browsers =
-  "disabled"`, or browsers left automatic are not wrapped (3.4).
+  `interceptFlatpakPortal = true` if flatnix apps need Spawn, as zypak
+  browsers, Electron apps and Steam do. You then accept that real Flatpak apps'
+  Spawn calls pass through `flatnix-spawn`. If they do not need it, set
+  `spawn.enable = false` to silence the warning. Then also set
+  `chromiumSandbox.browsers = "disabled"`, or browsers left automatic are not
+  wrapped (3.4).
 - **Recommended.** The default. Next to Flatpak, with zypak or Steam in use,
   `spawn.interceptFlatpakPortal = true`. After a switch that changes the Spawn
   wiring, restart the portal unit once ([After changing the Spawn
@@ -189,9 +190,9 @@ fields of each entry.
     namespace.
 
   With `none`, a session-bus `talk` or `own` grant that covers
-  `org.freedesktop.portal.Flatpak` (exactly or through a wildcard such as
-  `org.freedesktop.portal.*`) is lowered to `see` with a warning at launch. An
-  app ID that covers the name does not start (exit 126). No app in the Flathub
+  `org.freedesktop.portal.Flatpak` is lowered to `see` with a warning at
+  launch. That includes a wildcard such as `org.freedesktop.portal.*`. An app
+  ID that covers the name does not start (exit 126). No app in the Flathub
   database has such a grant. An `own` grant of a portal name is refused with
   any Spawn access ([9](09-smaller-trade-offs.md#9-smaller-trade-offs)).
 
@@ -298,10 +299,10 @@ fields of each entry.
   three modes per kind (`chromiumSandbox.browsers`, `chromiumSandbox.electron`)
   or per app:
   - `zypak`: wrapped. zypak runs every sandboxed child process in a Spawn
-    sub-sandbox with its own pid and network namespace, no home, no app data,
-    no D-Bus, and Chromium's seccomp filter on top. chrome://sandbox reports
-    "adequately sandboxed". This mode needs Spawn. Without it, it is an
-    evaluation error.
+    sub-sandbox with its own pid and network namespace. It has no home, no app
+    data and no D-Bus, and Chromium's seccomp filter comes on top.
+    chrome://sandbox reports "adequately sandboxed". This mode needs Spawn.
+    Without it, it is an evaluation error.
   - `disabled`: wrapped, with Chromium's sandbox off
     (`ELECTRON_DISABLE_SANDBOX=1` or `--no-sandbox`). Only the flatnix sandbox
     around the whole app isolates the renderers.
@@ -368,8 +369,8 @@ fields of each entry.
 - **Why.** Without the shim these lines reach a `flatpak` that does not know
   flatnix apps, so autostart entries and app-installed launchers do not start.
   Next to a real Flatpak the shim would handle every call to the system's
-  `flatpak` and refuse some command lines of real Flatpak apps (see Risk). So
-  flatnix installs it there only when you ask.
+  `flatpak`. It would refuse some command lines of real Flatpak apps (see
+  Risk). So flatnix installs it there only when you ask.
 - **Risk.**
   - The shim runs with your rights. An app that can write `~/.config/autostart`
     can already run any host command there.
