@@ -1599,7 +1599,15 @@ the fields of each entry.
   component, else the first). Launcher entries that start an installed
   app under its identity (5.3), packages left unsandboxed and CLI
   sandboxes do not count. The system's list and a user's list may each
-  hold one package of an app ID.
+  hold one package of an app ID. Two different builds (store paths) of
+  one package name (`lib.getName`) fail the evaluation already, for names
+  that are probably an app's (a Flathub app's last ID component, an alias
+  or an `apps.<name>` entry), since one name gives one app ID in practice;
+  the message names each build's store path and an enabled
+  `programs.<name>` option of that name, the usual cause (it installs a
+  build of its own, such as `programs.firefox` with its policies), with
+  the build it installs. Other names are left to the app index, whose
+  lines then show the store paths too.
 - **Why.** The app ID is the sandbox's identity: it names
   `~/.var/app/<appId>`, `$XDG_RUNTIME_DIR/app/<appId>`, the portal
   permission store's entries, `/.flatpak-info`, the desktop file alias
@@ -1618,7 +1626,14 @@ the fields of each entry.
   `home-path` failed on the colliding desktop file or profile with a
   message that did not say why.
   The check itself narrows nothing and widens nothing. Its cost is a
-  configuration that built before and now fails. The fix that keeps both
+  configuration that built before and now fails. The evaluation check by
+  package name can, in principle, stop two builds of one name whose app
+  IDs the build would have told apart (a build whose desktop file has
+  another ID); the way out is the same as for two packages with one
+  package name: install one under a package name of its own. An app ID
+  disabled with `apps.<appId>.enable = false` skips the check for a name
+  whose ID the alias table knows, and for every name whose ID it does not
+  know, so that an unsandboxed app never fails it. The fix that keeps both
   packages starts the second one with an empty `~/.var/app/<new ID>` and,
   for an ID that Flathub does not know, the strict profile, so it loses
   the Flathub permissions it had through the shared ID until you grant
@@ -1656,7 +1671,15 @@ the fields of each entry.
   evaluation check), `modules/nixos.nix` and `modules/home-manager.nix`
   (the assertions, and `environment.extraSetup` and
   `home.extraProfileCommands`, which make the profiles depend on the
-  index). Checks: `eval-app-id-clashes` (explicit IDs fail in NixOS, a
+  index); `modules/wrap.nix` `sameNameClashes`, `programsFor` and
+  `sameNameClashMessage` (two builds of one name). Checks:
+  `eval-app-id-programs` (NixOS `programs.firefox` with `pkgs.firefox`,
+  Home Manager `programs.chromium` with `commandLineArgs` and
+  `pkgs.chromium`, standalone and
+  in a user's list inside NixOS, fail with both store paths and the
+  option; the option alone, `programs.thunderbird` with
+  `pkgs.thunderbird` and an app unsandboxed by its app ID do not),
+  `eval-app-id-clashes` (explicit IDs fail in NixOS, a
   user's list and Home Manager, with the line that separates them;
   distinct IDs, `apps.<appId>.enable = false`, a package left unsandboxed,
   a launcher-only package, a renamed package and a system and a user
@@ -1703,9 +1726,19 @@ the fields of each entry.
   `/etc/firefox/policies` does not reach the sandboxed browser. The
   warning can miss a file in a directory named otherwise (Thunderbird's
   `~/.thunderbird` is only found through its Flathub entry) and can name a
-  file the app does not read anyway.
+  file the app does not read anyway. Two kinds of file are not listed,
+  since they are not settings and a grant would not make the app use
+  them: placeholders (`.keep`, `.gitkeep`) and native-messaging host
+  manifests (in a `native-messaging-hosts` or `NativeMessagingHosts`
+  directory, such as the browser connectors GNOME and Plasma write to
+  `/etc/chromium`). A manifest names a host program for the browser to
+  start; inside the sandbox that program would run in the browser's
+  sandbox, where a desktop's host program does not work (FAQ, "Do browser
+  extensions that talk to native programs work"). The cost: a manifest
+  you wrote yourself for a host program that would work inside the
+  sandbox is not named either.
 - **Default.** Not shown to the app; one evaluation warning lists the
-  files.
+  files, each once.
 - **Who is affected.** Fully declarative setups: Home Manager users with
   `programs.mpv`, `programs.zathura`, `programs.qutebrowser`,
   `programs.firefox.profiles`, `programs.thunderbird.profiles` and the
@@ -1737,7 +1770,10 @@ the fields of each entry.
 - **Evidence.** `eval-ignored-config` (tests/eval/ignored-config.nix):
   `xdg.configFile` and `programs.mpv` into `~/.config/mpv`,
   `programs.firefox` profiles, `programs.chromium.extraOpts` into
-  `/etc/chromium` are named; a grant of the file or an `extraBinds` of
+  `/etc/chromium` are named, each file once also for an app listed twice
+  (`programs.thunderbird` with `pkgs.thunderbird`), without Home Manager's
+  Firefox `.keep` placeholders and a native-messaging manifest in
+  `/etc/chromium`; a grant of the file or an `extraBinds` of
   `/etc/chromium` silences the warning, a grant of the directory does not;
   a command-line tool's configuration, an unsandboxed app and
   `warnIgnoredConfig = false` give none. `vm-home-manager-standalone`: of
@@ -1778,12 +1814,18 @@ the fields of each entry.
   (`apps.<key>.permissions = osConfig.security.flatnix.apps.<key>.permissions ++ [ ... ];`).
   If the user should get other values, set them there; a scalar set in the
   Home Manager entry counts as the user's choice and is not reported, a
-  list item or attribute is reported until the entry repeats it.
+  list item or attribute is reported until the entry repeats it. Inside
+  `mkIf`, `mkMerge`, `mkForce` (any `mkOverride`) and `mkOrder` the check
+  looks at what the entry sets: a scalar under a true `mkIf` counts as set,
+  one under a false `mkIf` does not. Only an entry given in another form (a
+  function) counts as setting every scalar.
 - **Recommended.** Repeat the NixOS settings in the Home Manager entry, as
   above.
 - **Evidence.** `eval-home-manager-shadowed-apps`
   (tests/eval/ignored-config.nix): an entry that only adds `extraBinds`
   is reported with the dropped `permissions`, `appId` and `environment`
   item; one that repeats them, an explicit `appId` of the user's own and a
-  key NixOS does not have are not. `eval-home-manager-inherit` checks that
+  key NixOS does not have are not. An entry inside `mkIf`, `mkForce` or
+  `mkMerge` is reported with the dropped `network` and `appId`, unless it
+  sets them. `eval-home-manager-inherit` checks that
   the entry replaces.

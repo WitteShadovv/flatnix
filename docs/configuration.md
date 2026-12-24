@@ -413,7 +413,11 @@ the evaluation fail (an ID set with `apps.<name>.appId`) or the build fail
 the line to add. The system's list and a user's list may each hold the
 app, as Flatpak allows a system and a per-user installation. Launcher
 entries that start an installed app under its identity, packages left
-unsandboxed and CLI sandboxes do not count.
+unsandboxed and CLI sandboxes do not count. One app installed twice, such
+as `programs.firefox.enable = true` with `pkgs.firefox` in the list too,
+fails the evaluation, with the option that installs one of the builds:
+remove the package from the list
+([Two packages with one app ID](troubleshooting.md#two-packages-with-one-app-id)).
 
 Give a second build its own ID:
 
@@ -1044,7 +1048,9 @@ result again, with the same settings. The module's settings (Firefox
 policies, for example) reach the app, and the result is still sandboxed.
 The package's own functions that make a variant of it, such as
 `withAddons` (Home Manager's `programs.anki`) or `withPackages`, also
-return a wrapper. Some of these modules also put the package into the
+return a wrapper. A variant with another name (`anki-with-addons`) keeps
+the settings of the original's name (`apps.anki`), and evaluation knows
+it as this configuration's own wrapper. Some of these modules also put the package into the
 package lists, where it is already wrapped:
 
 ```nix

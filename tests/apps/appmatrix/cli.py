@@ -709,7 +709,11 @@ def cmd_report(a: argparse.Namespace, fetch: Callable[[str], Any] | None) -> int
             # a cosmetic list: never worth losing the run's results over
             log(f"could not fetch Flathub's live list: {e!r}")
     doc = report.merge(results, run)
-    diff = report.compare(baseline_doc(a.baseline), doc)
+    # the apps expected.json marks flaky (the default table without
+    # --expected): their failures are listed, not regressions
+    table = a.expected or a.expected_table
+    flaky = X.flaky_apps(X.load(table)) if table and os.path.exists(table) else set()
+    diff = report.compare(baseline_doc(a.baseline), doc, flaky)
     write_json(os.path.join(out, "results.json"), doc)
     write_json(os.path.join(out, "diff.json"), diff)
     ediff, extra = None, None
@@ -729,6 +733,8 @@ def cmd_report(a: argparse.Namespace, fetch: Callable[[str], Any] | None) -> int
         gh_error(
             "app matrix regression", f"{r['appId']}: {r['before']} -> {r['after']}: {r['reason']}"
         )
+    for r in diff["flaky"]:
+        log(f"known flaky, not a regression: {r['appId']}: {r['before']} -> {r['after']}")
     for r in diff["securityNew"]:
         gh_error("app matrix security FAIL", f"{r['appId']}: {r['reason']}")
     log(f"{out}/matrix.html: {doc['run']['counts']}")
@@ -740,6 +746,8 @@ def cmd_report(a: argparse.Namespace, fetch: Callable[[str], Any] | None) -> int
             log(f"worse than expected: {msg}")
             if not d.get("environment"):
                 gh_error("app matrix: worse than expected", msg)
+        for d in ediff["flaky"]:
+            log(f"worse than expected, known flaky: {d['appId']}: now {d['actual']} ({d['link']})")
         for d in ediff["better"]:
             log(f"better than expected: {d['appId']}: expected {d['expected']}, now {d['actual']}")
             gh_notice("app matrix: better than expected", f"{d['appId']}: now {d['actual']}")

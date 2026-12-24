@@ -476,6 +476,9 @@ in
               machine.wait_until_succeeds(as_alice('test -S "$XDG_RUNTIME_DIR/pipewire-0"'), timeout=60)
               host_pw = alice_run(f"{PW_SCRIPT}", "/tmp/pw-host.err")
               check("PipeWire:Interface:Core" in host_pw, f"host: pw-cli info 0 failed:\n{host_pw}")
+              # the positive control of the PW0/PWM checks below: the same
+              # script on the host sees both sockets
+              check("PW0=yes" in host_pw and "PWM=yes" in host_pw, f"host: pipewire-0 or pipewire-0-manager missing:\n{host_pw}")
               pw = {}
               for tag, app_id in (("on", "${pwApps.on.appId}"), ("off", "${pwApps.off.appId}"), ("regrant", "${pwApps.regrant.appId}")):
                   pbin = f"/run/current-system/sw/bin/flatnix-vmtest-pw-{tag}"

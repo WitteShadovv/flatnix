@@ -22,8 +22,10 @@ let
     in
     map toString (if outs == [ ] then [ p ] else outs);
   pathsOf = ps: lib.unique (lib.concatMap outputsOf (lib.filter lib.isDerivation ps));
-  # output path -> { name; pname; } (the package an error message names;
-  # pname is the `apps.<name>` key, lib.getName)
+  # output path -> { name; pname; path; } (the package an error message
+  # names; pname is the `apps.<name>` key, lib.getName; path the store path
+  # of the original a wrapper was made from, which tells two builds of one
+  # name apart; never an input of the index)
   namesOf =
     ps:
     lib.listToAttrs (
@@ -34,6 +36,9 @@ let
           value = {
             inherit (p) name;
             pname = lib.getName p;
+            path = builtins.unsafeDiscardStringContext (
+              toString (if lib.isDerivation (p.unwrapped or null) then p.unwrapped else p)
+            );
           };
         }) (outputsOf p)
       ) (lib.filter lib.isDerivation ps)

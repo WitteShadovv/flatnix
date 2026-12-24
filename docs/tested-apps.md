@@ -97,7 +97,7 @@ are explained [below the warnings](#other-words-in-the-notes).
 | 26 | qBittorrent<br>`org.qbittorrent.qBittorrent` | `qbittorrent` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
 | 27 | ProtonUp-Qt<br>`net.davidotek.pupgui2` | `protonup-qt` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 28 | GNU Image Manipulation Program<br>`org.gimp.GIMP` | `gimp` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
-| 29 | RetroArch<br>`org.libretro.RetroArch` | `retroarch` | starts |  |
+| 29 | RetroArch<br>`org.libretro.RetroArch` | `retroarch` | starts | fails now and then, with and without flatnix: RetroArch 1.22.2 segfaults in its Qt settings window (CheckBox::CheckBox) before its window opens, at 0.3.0 and 0.3.1 alike ([details](app-matrix-results.md#retroarch-crashes-now-and-then)) |
 | 30 | Lutris<br>`net.lutris.Lutris` | `lutris` | not sandboxed by default | a builtin exclude (lib/data/excludes.json): a buildFHSEnv launcher, excluded until it has a profile check and a VM test ([details](security-tradeoffs/05-what-stays-unsandboxed.md)) |
 | 31 | LibreWolf<br>`io.gitlab.librewolf-community` | `librewolf` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 32 | Mission Center<br>`io.missioncenter.MissionCenter` | `mission-center` | starts, with warnings | [a Rust panic message](#rust-panic) |

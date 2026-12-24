@@ -2131,6 +2131,27 @@ class ReportTest(unittest.TestCase):
         self.assertEqual([r["appId"] for r in d["regressions"]], ["b"])
         self.assertEqual([r["appId"] for r in d["environment"]], ["a"])
 
+    def test_known_flaky_app_is_not_a_regression(self):
+        base = report.merge([res("a", "pass"), res("b", "pass"), res("c", "pass")], {})
+        cur = report.merge(
+            [
+                res("a", "fail", "launch", cause="flatnix"),
+                res("b", "fail", "launch", cause="flatnix"),
+                res("c", "fail", "security", cause="flatnix"),
+            ],
+            {},
+        )
+        d = report.compare(base, cur, {"a", "c"})
+        self.assertEqual([r["appId"] for r in d["flaky"]], ["a"])
+        # not flaky, and a sandbox violation of a flaky app: regressions
+        self.assertEqual([r["appId"] for r in d["regressions"]], ["b", "c"])
+        self.assertEqual(len(d["securityNew"]), 1)
+        self.assertIn("## New failures of apps known to be flaky", report.render_md(cur, d))
+        # without the marker, a is a regression too
+        d = report.compare(base, cur)
+        self.assertEqual([r["appId"] for r in d["regressions"]], ["a", "b", "c"])
+        self.assertEqual(d["flaky"], [])
+
     def test_security_regression_and_errors(self):
         base = report.merge([res("a", "pass")], {})
         cur = report.merge([res("a", "fail", "security", reasons=["seccomp"])], {})
@@ -2395,6 +2416,54 @@ class ExpectedTest(unittest.TestCase):
             "::error title=app matrix%3A worse%2C now::a.b: 50%25 done%0A::add-mask::x%0D\n",
         )
 
+    FLAKY = {"why": "crashes now and then without flatnix too", "link": "https://example.org/e"}
+
+    def test_flaky_is_listed_not_worse(self):
+        want = copy.deepcopy(self.WANT)
+        want["apps"]["a.b.Pass"]["flaky"] = self.FLAKY
+        crash = res("a.b.Pass", "fail", "launch", cause="flatnix", reasons=["exit 139"])
+        d = expected.compare(want, report.merge([crash], {}))
+        self.assertEqual(d["worse"], [])
+        self.assertEqual(self.ids(d, "flaky"), ["a.b.Pass"])
+        self.assertEqual(d["flaky"][0]["link"], "https://example.org/e")
+        self.assertEqual(expected.failures(d), [])
+        md = "\n".join(expected.render_md(d, "tests/apps/expected.json"))
+        self.assertIn("1 known flaky", md)
+        self.assertIn("### Worse than expected, known flaky", md)
+        self.assertIn("evidence: https://example.org/e", md)
+        # the marker is what excuses it: the same run without it is worse
+        d = self.run_(crash)
+        self.assertEqual(self.ids(d, "worse"), ["a.b.Pass"])
+        self.assertEqual(d["flaky"], [])
+        # a sandbox violation, or the app no longer sandboxed, still is
+        for r in (res("a.b.Pass", "fail", "security"), res("a.b.Pass", "skip", "not-sandboxed")):
+            d = expected.compare(want, report.merge([r], {}))
+            self.assertEqual(self.ids(d, "worse"), ["a.b.Pass"], r["status"])
+            self.assertEqual(d["flaky"], [])
+        # a flaky app that passes is quiet
+        d = expected.compare(want, report.merge([res("a.b.Pass", "pass")], {}))
+        self.assertEqual((d["worse"], d["flaky"]), ([], []))
+        self.assertEqual(expected.flaky_apps(want), {"a.b.Pass"})
+
+    def test_flaky_schema_and_lint(self):
+        good = copy.deepcopy(self.WANT)
+        good["apps"]["a.b.Warn"]["flaky"] = self.FLAKY
+        self.assertEqual(minischema.errors(good, schema("expected")), [])
+        for broken in (
+            {"why": "no link here"},
+            {"link": "https://example.org/e"},
+            "flaky",
+            {**self.FLAKY, "x": 1},
+        ):
+            bad = copy.deepcopy(self.WANT)
+            bad["apps"]["a.b.Pass"]["flaky"] = broken
+            self.assertTrue(minischema.errors(bad, schema("expected")), broken)
+        bad = copy.deepcopy(self.WANT)
+        bad["apps"]["a.b.Fail"]["flaky"] = self.FLAKY
+        pop = {"apps": [{"appId": a} for a in bad["apps"]]}
+        errs = expected.lint(bad, pop)
+        self.assertTrue(any("a.b.Fail: `flaky` belongs to a PASS or WARN" in e for e in errs), errs)
+
     def test_unfree_policy_is_not_compared(self):
         d = self.run_(res("a.b.Pass", "skip", "unfree-policy"))
         self.assertEqual(self.ids(d, "notCompared"), ["a.b.Pass"])
@@ -2504,9 +2573,9 @@ class ExpectedTest(unittest.TestCase):
                 self.assertIn(e["detail"], common.FAIL_CATEGORIES, app_id)
             if e.get("detail") and e["verdict"] == "skip":
                 self.assertIn(e["detail"], common.SKIP_REASONS, app_id)
-            link = e.get("link") or ""
-            if link and not link.startswith("https://"):
-                self.assertTrue(os.path.exists(os.path.join(repo, link.split("#")[0])), link)
+            for link in (e.get("link") or "", (e.get("flaky") or {}).get("link") or ""):
+                if link and not link.startswith("https://"):
+                    self.assertTrue(os.path.exists(os.path.join(repo, link.split("#")[0])), link)
 
 
 # ------------------------------------------------------ the host command
@@ -3145,6 +3214,41 @@ class ReportCommandTest(unittest.TestCase):
             )
         self.assertEqual(st, 0)
         self.assertIn("better than expected: com.spotify.Client", err.getvalue())
+
+    def test_known_flaky_app_does_not_fail_the_report(self):
+        # the flaky marker of the expected table counts without --expected
+        # too: a regression from the baseline is listed, not fatal
+        base = os.path.join(self.tmp.name, "baseline")
+        common.write_json(
+            os.path.join(base, "results.json"),
+            report.merge([res("com.spotify.Client", "pass")], {}),
+        )
+        d = os.path.join(self.tmp.name, "shards", "app-matrix-shard-1", "com.spotify.Client")
+        common.write_json(
+            os.path.join(d, "result.json"),
+            res("com.spotify.Client", "fail", "launch", cause="flatnix", reasons=["exit 139"]),
+        )
+        table = os.path.join(self.tmp.name, "expected.json")
+        flaky = {"why": "crashes without flatnix too", "link": "https://example.org/e"}
+
+        def run(entry, *extra):
+            common.write_json(table, exp(**{"com.spotify.Client": entry}))
+            args = ["--expected-table", table, "report", "--results"]
+            args += [os.path.join(self.tmp.name, "shards"), "--plan", self.plan, "--out", self.out]
+            args += ["--baseline", base, "--max-error-share", "1", *extra]
+            return quiet(cli.main, args)
+
+        self.assertEqual(run({"verdict": "pass"}), 1)
+        self.assertEqual(run({"verdict": "pass", "flaky": flaky}), 0)
+        diff = common.load_json(os.path.join(self.out, "diff.json"))
+        self.assertEqual(diff["regressions"], [])
+        self.assertEqual([r["appId"] for r in diff["flaky"]], ["com.spotify.Client"])
+        # and with --expected, the comparison with the table passes as well
+        self.assertEqual(run({"verdict": "pass", "flaky": flaky}, "--expected", table), 0)
+        ediff = common.load_json(os.path.join(self.out, "expected-diff.json"))
+        self.assertEqual(
+            (ediff["worse"], [r["appId"] for r in ediff["flaky"]]), ([], ["com.spotify.Client"])
+        )
 
 
 class RenderTest(unittest.TestCase):

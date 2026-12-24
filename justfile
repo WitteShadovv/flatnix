@@ -121,8 +121,10 @@ hygiene:
     # test systems take the flake's package set (tests/shared-pkgs.nix): a
     # nixosSystem with its own nixpkgs.hostPlatform (or system, localSystem,
     # ...) evaluates every package it uses again (CONTRIBUTING.md,
-    # "Evaluation cost")
-    if own=$({{ files }} 'tests/*.nix' | xargs -r grep -nE 'nixpkgs\.(hostPlatform|buildPlatform|localSystem|crossSystem|system)([^A-Za-z]|$)|(hostPlatform|buildPlatform|localSystem|crossSystem) *=' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#') && [ -n "$own" ]; then
+    # "Evaluation cost"). tests/fixtures/ holds users' configurations as
+    # they are (the previous release's template, tests/eval/previous-release.nix
+    # gives it the shared package set instead).
+    if own=$({{ files }} 'tests/*.nix' ':!tests/fixtures/**' | xargs -r grep -nE 'nixpkgs\.(hostPlatform|buildPlatform|localSystem|crossSystem|system)([^A-Za-z]|$)|(hostPlatform|buildPlatform|localSystem|crossSystem) *=' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#') && [ -n "$own" ]; then
         echo "a test system with a nixpkgs of its own (use tests/shared-pkgs.nix):"
         echo "$own"; rc=1
     fi

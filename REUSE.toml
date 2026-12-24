@@ -35,6 +35,7 @@ path = [
   "flake.lock",
   "**/Cargo.lock",
   "VERSION",
+  "tests/fixtures/previous-release/release",
 ]
 precedence = "closest"
 SPDX-FileCopyrightText = "flatnix contributors"
