@@ -125,8 +125,10 @@ jobs:
     uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository] actionlint lacks $/
     with:
       ref: ${{ needs.propose.outputs.sha }}
+    # not the public cache's token: the proposed commit is not reviewed yet
+    # (CONTRIBUTING.md, Binary caches in CI)
     secrets:
-      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      CACHIX_CI_AUTH_TOKEN: ${{ secrets.CACHIX_CI_AUTH_TOKEN }}
 
   pull-request:
     needs: [propose, test]

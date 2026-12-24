@@ -275,7 +275,14 @@ the fields of each entry.
   - a flatnix wrapper (`flatnixWrapped`), but only one that the same
     settings made: wrapping its `unwrapped` package gives the same
     derivation and the same store path. The module's CLI sandboxes are
-    recognised by store path. Any other package that carries
+    recognised by store path. Inside NixOS, Home Manager also leaves alone
+    a wrapper that the NixOS module's settings made
+    (`osConfig.security.flatnix.wrapPackage`), by the same test with the
+    NixOS module's wrap function: the system's configuration, not the
+    package, chose its sandbox. The NixOS module, the other way round,
+    leaves alone a wrapper that a Home Manager user's settings made
+    (`config.home-manager.users.<name>.security.flatnix.wrapPackage`).
+    Any other package that carries
     `flatnixWrapped` is wrapped like every package;
   - Home Manager's environment `home-manager-path` in
     `users.users.<name>.packages`. The NixOS module recognises it by store
@@ -285,6 +292,33 @@ the fields of each entry.
     recognised by store path (`config.system.path`).
 
   `extraPackagesToWrap` overrides `passthru.flatnixSkip`.
+
+  A wrapper's `override`, `overrideAttrs`, `overrideDerivation` and the
+  package's own variant functions (`withAddons`, `withPackages`, ...)
+  wrap their result again with the wrapper's settings, without these
+  rules: an overridden package that sets `passthru.flatnixSkip`, or takes
+  an excluded name, is still wrapped. A variant with another name
+  (`anki-with-addons`) keeps the `apps.<name>` entry of the original's
+  name, so narrowing settings stay. The variant says which names' entries
+  it holds (`passthru.flatnixVariant`). Evaluation treats that as a claim
+  like any other: the variant is known as this configuration's own only
+  when wrapping its `unwrapped` with those entries gives the same
+  derivation (drvPath and outPath). A package that only says it is a
+  variant is not known. The test accepts a wrapper with the entries of
+  any names that have an `apps` entry, up to eight. To pass it, a package
+  must be exactly the wrapper these settings make with those entries, so
+  it is sandboxed with them. Such a variant is not wrapped again, gets no
+  foreign-wrapper warning, and its original's `apps.<name>` entry is not
+  reported as matching no package. One case is still reported as a
+  wrapper this configuration did not make: in Home Manager inside NixOS,
+  a variant of the NixOS module's wrapper
+  (`(osConfig.security.flatnix.wrapPackage pkgs.anki).withAddons [ ... ]`)
+  in `home.packages`. Home Manager knows the NixOS module only by its wrap
+  function and cannot make the variant again. Use Home Manager's own
+  `config.security.flatnix.wrapPackage` for it.
+
+  A package that names a skipped or excluded package as its `unwrapped`
+  is not taken for a wrapper of it.
 
   The builder then looks at the files of every package it gets. A package
   that ships flatnix's build-time marker
@@ -338,10 +372,17 @@ the fields of each entry.
 - **Who is affected.** Users who install packages that set
   `passthru.flatnixSkip`, or that ship files with the shape of a wrapper.
   Also anyone who puts a wrapper made with other settings into a hooked
-  list, for example a `wrapPackage` result with direct arguments, or a
-  NixOS wrapper in Home Manager's `home.packages`: it is wrapped again,
-  which adds one small derivation that the build passes through
-  unchanged, with the warning and the `CHECK` above.
+  list, for example a `wrapPackage` result with direct arguments: it is
+  wrapped again, which adds one small derivation that the build passes
+  through unchanged, with the warning and the `CHECK` above. A NixOS
+  wrapper in Home Manager's `home.packages` (inside NixOS) is not: it is
+  installed as it is, with the system's settings, not the user's, and the
+  report lists it as already wrapped. Home Manager's diagnostics (broad
+  grants, desktop components) do not cover it, and the NixOS ones do not
+  read `home.packages`. A Home Manager wrapper in
+  `environment.systemPackages` is not wrapped again either: it is
+  installed for every user with that Home Manager user's settings, and the
+  NixOS report lists it as already wrapped.
 - **How to decide.** For each package that a warning or a `CHECK` names:
   if you know why it opts out or where the wrapper comes from, and you
   want it as it is, list it in `exclude`. To sandbox it with your
@@ -357,15 +398,18 @@ the fields of each entry.
   Checks: `lib-tests` (the `eval-rules` cases for forged wrappers, a
   package that is its own `unwrapped`, a cycle, a wrapper's `drvPath`
   with another store path, `home-manager-path-x`, `homeManagerPaths`,
-  `isClaimedWrapper` and the report's `selfOptOut`; `forged-wrapper` and
+  `isClaimedWrapper`, the report's `selfOptOut`, `knownWrapFns` and the
+  wrapper's overrides; `forged-wrapper` and
   `foreign-wrapper` build the wrappers), `eval-warnings` (both warnings
   for system, D-Bus service and unit packages and in Home Manager, their
   silencing by `exclude`, no warning for flatnix's own packages, an
   opt-out with forged wrapper attributes named by its own name and kept
   out of the permissions manifest), `eval-cli` (Home Manager leaves its
   CLI sandboxes alone), `eval-systemd-packages` (a fake `system-path` is
-  wrapped) and `eval-home-manager-nixos` (a fake `home-manager-path` is
-  wrapped). Unit tests: `test_package_opt_outs_report` and the
+  wrapped), `eval-home-manager-nixos` (a fake `home-manager-path` is
+  wrapped) and `eval-home-manager-wrappers` (a wrapper as a module's
+  `package`, a NixOS wrapper in `home.packages`, a Home Manager wrapper
+  in `environment.systemPackages`). Unit tests: `test_package_opt_outs_report` and the
   `ForeignWrappers` class in `lib/tests/test_mkprofile.py` (a marker with
   a `flatnix-run` of the package's own, a marker with a linked desktop
   entry, wrappers inside another package, `extraPackagesToWrap`, the

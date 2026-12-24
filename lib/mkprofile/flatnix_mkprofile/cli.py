@@ -719,7 +719,8 @@ def runtime_override_lines(on, rows):
         return []
     lines = [
         "NOTE: runtimeOverrides is on: files in /etc/flatnix/overrides and"
-        " $XDG_DATA_HOME/flatnix/overrides (~/.local/share/flatnix/overrides) can grant"
+        " ~/.local/share/flatnix/overrides (in the home directory of the user database,"
+        " whatever $HOME and $XDG_DATA_HOME are) can grant"
         " at launch, including grants flatnix never takes from Flathub"
         " (security-tradeoffs.md 4.3); this report shows the build-time permissions:"
         " check an app's effective ones with flatnix-run --show-permissions <appId>"
@@ -733,7 +734,7 @@ def runtime_override_lines(on, rows):
     ]
     if planters:
         lines.append(
-            "NOTE: these apps can write $XDG_DATA_HOME/flatnix/overrides (or a directory"
+            "NOTE: these apps can write ~/.local/share/flatnix/overrides (or a directory"
             " above it) and so plant a file there that grants them more at their next launch"
             " (as with Flatpak's overrides):"
         )
@@ -1706,8 +1707,12 @@ def cmd_report(argv):
     # One app ID used by sandboxed groups of different packages: they share
     # ~/.var/app/<id>, $XDG_RUNTIME_DIR/app/<id> and the portals' permissions.
     # Two unmatched packages with the same pname get the same synthesized ID;
-    # a package can also claim another's own ID. Two builds of one Flathub app
-    # (both corroborated) are expected.
+    # a package can also claim another's own ID. Within one package list
+    # the modules refuse any shared ID, Flathub ones included (one package
+    # per app ID, modules/app-index.py, docs/architecture.md 6.15); the
+    # report spans the lists (the system's and the users'), where one
+    # Flathub app in two of them is allowed, as a Flatpak installed
+    # system-wide and per user. So Flathub matches are left out here.
     by_id = {}
     for r in rows:
         if not wraps(r):

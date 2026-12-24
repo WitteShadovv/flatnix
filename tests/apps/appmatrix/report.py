@@ -68,12 +68,20 @@ PARITY_NOTE = (
 )
 
 
-def compare(baseline: dict[str, Any] | None, current: dict[str, Any]) -> dict[str, Any]:
-    """What changed per app since the baseline run."""
+def compare(
+    baseline: dict[str, Any] | None,
+    current: dict[str, Any],
+    flaky: frozenset[str] | set[str] = frozenset(),
+) -> dict[str, Any]:
+    """What changed per app since the baseline run. `flaky`: the apps that
+    expected.json marks as known flaky; a regression of one is listed as
+    such, not as a regression (a new sandbox violation or an app no longer
+    sandboxed still is one)."""
     out: dict[str, list[dict[str, Any]]] = {
         k: []
         for k in (
             "regressions",
+            "flaky",
             "environment",
             "securityNew",
             "improvements",
@@ -126,6 +134,8 @@ def compare(baseline: dict[str, Any] | None, current: dict[str, Any]) -> dict[st
             # test environment broke, not flatnix (listed, never a failed run)
             if r.get("cause") == "environment" and not sec_now and not unsandboxed:
                 out["environment"].append(row)
+            elif app_id in flaky and not sec_now and not unsandboxed:
+                out["flaky"].append(row)
             else:
                 out["regressions"].append(row)
         elif b["status"] in ("fail", "error") and r["status"] in GOOD:
@@ -239,6 +249,7 @@ CHANGES = (
     ("regressions", "Regressions"),
     ("securityNew", "New security failures"),
     ("environment", "New failures that happen without flatnix too"),
+    ("flaky", "New failures of apps known to be flaky (tests/apps/expected.json)"),
     ("improvements", "Improvements"),
 )
 
@@ -253,7 +264,7 @@ def render_md(
     lines after the header (the comparison with the expected verdicts)."""
     lines = _header(doc) + (extra or [])
     for key, title in CHANGES:
-        if diff[key]:
+        if diff.get(key):
             lines += [f"## {title}", "", "| app | before | after | reason |", "|---|---|---|---|"]
             lines += [
                 f"| `{d['appId']}` | {d['before']} | {d['after']} | {_md(d['reason'])} |"
@@ -370,7 +381,7 @@ def render_html(doc: dict[str, Any], diff: dict[str, Any], base: str, roots: dic
         "</tr></table>",
     ]
     for key, title in CHANGES:
-        if diff[key]:
+        if diff.get(key):
             out.append(
                 f"<h2>{title}</h2><table><tr><th>app</th><th>before</th><th>after</th>"
                 "<th>reason</th></tr>"

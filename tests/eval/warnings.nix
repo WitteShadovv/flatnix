@@ -653,15 +653,15 @@ let
       "raw store path in an autostart directory (xdg.autostart.entries)"
       {
         home.packages = [ calc ];
-        home.file."autostart" = {
-          target = ".config/autostart";
+        # no `target`: Home Manager's default, the attribute name
+        home.file.".config/autostart" = {
           source = pkgs.runCommandLocal "autostart" { } ''
             mkdir $out
             ln -s ${calc}/share/applications/org.flameshot.Flameshot.desktop $out/
           '';
         };
       }
-      ''home.file."autostart" -> flameshot''
+      ''home.file.".config/autostart" -> flameshot''
     ]
     [
       "raw store path in a session variable"

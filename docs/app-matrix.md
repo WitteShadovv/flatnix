@@ -204,6 +204,14 @@ runs it. Subcommands:
   `confinement.json` and `confinement.md` to `--out`, and with `--doc`
   replaces the generated part of that file
   ([`confinement.md`](confinement.md); `just confinement`).
+- `tested-apps [--out FILE] [--check]` renders
+  [`tested-apps.md`](tested-apps.md) from `expected.json`, `popular.json`
+  and `apps.json`: each app with a plain verdict and its warnings in plain
+  words (`tests/apps/appmatrix/testedapps.py`). No Nix and no VM.
+  `--check` fails when the page differs, and `just hygiene` runs it, so a
+  verdict changed in `expected.json` changes the page in the same pull
+  request (`just tested-apps`). A warning kind without plain words in
+  `testedapps.py` is an error.
 
 Every store path the host side runs or hands to the guest (driver,
 wrappers, app closures) is held by an `--out-link` under the run directory
@@ -512,6 +520,15 @@ goes red.
     `link` (required) points to the issue or the document that records it.
 - `warnings` with `warn`: the warning kinds and signatures the recorded
   run saw, in the words of the report's warnings column.
+- `flaky` with `pass` or `warn`: `{"why": …, "link": …}`, an app that is
+  known to fail now and then whether flatnix runs it or not, with the
+  evidence (`link`: an issue, or a file of this repository with an
+  anchor). A worse verdict of such an app is listed as known flaky with
+  that evidence, in the comparison with this file (8.3) and with the
+  baseline (8.2), and fails neither. A sandbox violation, or the app no
+  longer sandboxed, still does. Mark an app only with evidence that it
+  fails without flatnix too, as for RetroArch in
+  [app-matrix-results.md](app-matrix-results.md#retroarch-crashes-now-and-then).
 
 `scripts/app-matrix plan --check` (and `just json-lint`) checks that every
 app of `popular.json` has an entry, that each known issue has a link,
@@ -995,7 +1012,11 @@ Per app ID:
   regression. Neither is a FAIL whose control run without flatnix failed
   too (`cause` `environment`): it is listed apart, under "New failures
   that happen without flatnix too", and does not fail the run, so one app that breaks on its
-  own does not turn the weekly run red and freeze its baseline;
+  own does not turn the weekly run red and freeze its baseline. Nor is a
+  FAIL of an app that `expected.json` marks `flaky` (5.5; the file's
+  marker counts without `--expected` too): it is listed under "New
+  failures of apps known to be flaky", unless it is a new `security`
+  FAIL or SKIP `not-sandboxed`;
 - new warning kinds: a new signature or a new denied destination that
   Flatpak's proxy would not refuse (6, D3), counts ignored;
 - slower: `launchToWindowMs` more than twice and more than 5 s over the
@@ -1020,6 +1041,9 @@ after the header of `matrix.md` and the job summary:
   failed too (`cause` `environment`): that one is listed as worse
   "without flatnix too" and does not fail the run, as in 8.2. A sandbox
   violation always fails it;
+- known flaky: what would be worse, for an entry marked `flaky` (5.5),
+  other than a `security` FAIL or SKIP `not-sandboxed`. Listed with the
+  entry's evidence; it does not fail the run;
 - better: FAIL expected, PASS or WARN now, or an app skipped before that
   works now. Listed and noted (`::notice`), so the entry can be updated;
 - changed: the same verdict with another failing step or skip reason

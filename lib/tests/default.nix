@@ -1878,6 +1878,69 @@ let
           r = wrapFn x;
         in
         r.flatnixWrapped or false && lib.isDerivation (r.unwrapped or null) && same r.unwrapped x;
+      wrappedAgain' =
+        cfg: x:
+        let
+          r = fl.mkWrapFn cfg x;
+        in
+        r.flatnixWrapped or false && lib.isDerivation (r.unwrapped or null) && same r.unwrapped x;
+      foreignOverridable = fl.wrapPackage {
+        package = te;
+        permissions = [ "--share=network" ];
+      };
+      # a package with passthru functions, one of which makes a variant
+      withVariant = pkgs.hello.overrideAttrs (prev: {
+        passthru = (prev.passthru or { }) // {
+          withGreeting = g: pkgs.writeShellScriptBin "hello-greeting" "echo ${g}";
+          greetingOf = g: g + "!";
+          withTwo = x: y: pkgs.writeShellScriptBin "hello" "echo ${x}${y}";
+          withFunctor = lib.setFunctionArgs (g: pkgs.writeShellScriptBin "hello" "echo ${g}") { };
+          # variants with another name
+          withTwoNamed = x: y: pkgs.writeShellScriptBin "hello-two" "echo ${x}${y}";
+          withFunctorNamed = lib.setFunctionArgs (
+            g: pkgs.writeShellScriptBin "hello-functor" "echo ${g}"
+          ) { };
+          # a variant that has a variant function of its own
+          withChain =
+            g:
+            (pkgs.writeShellScriptBin "hello-chain" "echo ${g}").overrideAttrs (prev: {
+              passthru = (prev.passthru or { }) // {
+                withMore = m: pkgs.writeShellScriptBin "hello-more" "echo ${g}${m}";
+              };
+            });
+        };
+      });
+      # settings with an entry for withVariant's name, and its variants
+      variantCfg = {
+        overrides.hello.permissions = [ "--unshare=network" ];
+      };
+      wv = fl.mkWrapFn variantCfg withVariant;
+      variantsOf = w: [
+        (w.withGreeting "hi")
+        (w.withTwoNamed "a" "b")
+        (w.withFunctorNamed "a")
+      ];
+      # a variant is known only as the wrapper these settings make of it
+      knownVariant =
+        cfg: v:
+        fl.genuineWrapper cfg v
+        && !(claims cfg v)
+        && same (fl.mkWrapFn cfg v) v
+        && (builtins.head (entries cfg [ v ])).evalReason == "already-wrapped";
+      withThrowing = pkgs.hello.overrideAttrs (prev: {
+        passthru = (prev.passthru or { }) // {
+          deprecated = throw "deprecated";
+        };
+      });
+      # a cli sandbox wrapper (lib/wrapCli.nix) of `p` with one entry's settings
+      cliOf =
+        p:
+        fl.wrapCli {
+          name = "eval-cli";
+          package = p;
+          network = true;
+        };
+      cliW = cliOf pkgs.hello;
       # report entries (evalReason, selfOptOut) of `ps` under `cfg`
       entries = cfg: ps: (fl.report cfg ps).flatnix.report;
       optOut = cfg: (builtins.head (entries cfg [ skip ])).selfOptOut or false;
@@ -1976,6 +2039,211 @@ let
             ? "org.gnome.TextEditor";
         "overrides of other pnames are not passed" =
           !((fl.mkWrapFn { overrides.other.permissions = [ ]; } te).flatnixSpec.overrides ? other);
+        # override, overrideAttrs and passthru variants of a wrapper
+        # (docs/configuration.md, "Packages from other options") wrap the
+        # overridden original again, with the same settings
+        "override of a wrapper is a wrapper of the overridden package" =
+          let
+            o = wte.override { };
+          in
+          o.flatnixWrapped && same o.unwrapped (te.override { }) && same o (wrapFn (te.override { }));
+        "override keeps the argument names" =
+          lib.functionArgs wte.override == lib.functionArgs te.override
+          && lib.functionArgs wte.override != { };
+        "overrideAttrs of a wrapper is a wrapper" =
+          let
+            f = _: { FLATNIX_TEST = "1"; };
+            r = foreignOverridable.overrideAttrs f;
+          in
+          r.flatnixWrapped
+          && same r.unwrapped (te.overrideAttrs f)
+          # the direct arguments stay
+          && !(same r.unwrapped te)
+          && r.flatnixSpec.overrides.${te.pname}.permissions == [ "--share=network" ];
+        "an override that says flatnixSkip is still wrapped" =
+          (wte.overrideAttrs { passthru.flatnixSkip = true; }).flatnixWrapped or false;
+        "a passthru variant of a wrapper is a wrapper" =
+          let
+            r = (wrapFn withVariant).withGreeting "hi";
+          in
+          r.flatnixWrapped && same r.unwrapped (withVariant.withGreeting "hi");
+        "a passthru function's other results are left alone" =
+          (wrapFn withVariant).greetingOf "hi" == "hi!";
+        "a curried passthru variant of a wrapper is a wrapper" =
+          ((wrapFn withVariant).withTwo "a" "b").flatnixWrapped or false;
+        "a functor passthru variant of a wrapper is a wrapper" =
+          ((wrapFn withVariant).withFunctor "a").flatnixWrapped or false;
+        "a passthru attribute that throws does not break the wrapper" =
+          (builtins.tryEval (wrapFn withThrowing).drvPath).success;
+        "a passthru variant with another name keeps the original's entry" =
+          let
+            r =
+              (fl.mkWrapFn { overrides.hello.permissions = [ "--unshare=network" ]; } withVariant).withGreeting
+                "hi";
+          in
+          builtins.elem "--unshare=network" (
+            r.flatnixSpec.overrides.${lib.getName r.unwrapped}.permissions or [ ]
+          );
+        # (overnight review M2) the variant is this configuration's own
+        # wrapper: not a claimed one, not wrapped again
+        "a passthru variant with another name is a known wrapper" = lib.all (
+          v: v.flatnixVariant.of == [ "hello" ] && knownVariant variantCfg v
+        ) (variantsOf wv);
+        "an override of a variant is a known variant" =
+          let
+            o = (wv.withGreeting "hi").overrideAttrs { FLATNIX_TEST = "1"; };
+          in
+          o.flatnixVariant.of == [ "hello" ] && knownVariant variantCfg o;
+        "a variant of a variant keeps both entries and is known" =
+          let
+            cfg = variantCfg // {
+              overrides = variantCfg.overrides // {
+                hello-chain.permissions = [ "--nosocket=x11" ];
+              };
+            };
+            chain = (fl.mkWrapFn cfg withVariant).withChain "a";
+            more = chain.withMore "b";
+            perms = more.flatnixSpec.overrides.hello-more.permissions or [ ];
+          in
+          chain.flatnixVariant.of == [ "hello" ]
+          &&
+            more.flatnixVariant.of == [
+              "hello"
+              "hello-chain"
+            ]
+          && builtins.elem "--unshare=network" perms
+          && builtins.elem "--nosocket=x11" perms
+          && knownVariant cfg chain
+          && knownVariant cfg more;
+        "a variant is not known to settings without its entry" =
+          let
+            v = wv.withGreeting "hi";
+          in
+          !(fl.genuineWrapper { } v)
+          && !(fl.genuineWrapper { overrides.hello.permissions = [ "--nosocket=x11" ]; } v)
+          && claims { } v;
+        "a plain wrapper's variant claim is null" = wte.flatnixVariant == null && wv.flatnixVariant == null;
+        "a package that claims to be a variant is not known" =
+          let
+            v = wv.withGreeting "hi";
+            claim = of: force: {
+              flatnixVariant = {
+                inherit of force;
+              };
+            };
+            # other settings' wrapper of the same package, claiming the entry
+            foreignVariant =
+              fl.wrapPackage {
+                package = v.unwrapped;
+                permissions = [ "--share=network" ];
+              }
+              // claim [ "hello" ] false;
+            # the real variant with its claim changed
+            otherForce = v // claim [ "hello" ] true;
+            unknownName = v // claim [ "nonexistent" ] false;
+            tooDeep = v // claim (lib.genList (_: "hello") 9) false;
+            notAList = v // claim "hello" false;
+            # a package (not a wrapper) with the variant's unwrapped
+            bare =
+              v.unwrapped
+              // {
+                flatnixWrapped = true;
+                inherit (v) unwrapped;
+              }
+              // claim [ "hello" ] false;
+          in
+          lib.all (p: !(fl.genuineWrapper variantCfg p) && claims variantCfg p) [
+            foreignVariant
+            otherForce
+            unknownName
+            tooDeep
+            notAList
+            bare
+          ]
+          && wrappedAgain' variantCfg foreignVariant;
+        "a package naming a skipped package as its unwrapped is not known" =
+          let
+            inner = pkgs.hello.overrideAttrs { passthru.flatnixSkip = true; };
+            forgedSkip = pkgs.hello // {
+              flatnixWrapped = true;
+              unwrapped = inner;
+            };
+          in
+          !(fl.genuineWrapper { } forgedSkip)
+          && !(fl.genuineWrapper { knownWrapFns = [ (fl.mkWrapFn { }) ]; } forgedSkip)
+          && claims { } forgedSkip;
+        "an output-specified wrapper's override keeps the output" =
+          let
+            r = evOut.overrideAttrs { FLATNIX_TEST = "1"; };
+          in
+          r.flatnixWrapped && r.outputSpecified && r.outputName == "out";
+        # Home Manager inside NixOS: wrappers the NixOS module made
+        "a wrapper of knownWrapFns is identity" =
+          let
+            sys = fl.mkWrapFn { overrides."org.flatnix.eval.Sys".permissions = [ "--share=network" ]; };
+            w = sys te;
+          in
+          same (fl.mkWrapFn { knownWrapFns = [ sys ]; } w) w
+          && !(claims { knownWrapFns = [ sys ]; } w)
+          && claims { } w
+          && (builtins.head (entries { knownWrapFns = [ sys ]; } [ w ])).evalReason == "already-wrapped";
+        "a forged wrapper is not made known by knownWrapFns" = wrappedAgain' {
+          knownWrapFns = [ wrapFn ];
+        } forgedWrapped;
+        # override, overrideAttrs and overrideDerivation of a cli sandbox
+        # wrapper (docs/cli-sandbox.md, Outputs) wrap the overridden
+        # original again, with the same entry
+        "a cli wrapper's override is a cli wrapper of the overridden package" =
+          let
+            o = cliW.override { };
+          in
+          o.flatnixCli.name == "eval-cli" && same o (cliOf (pkgs.hello.override { }));
+        "a cli wrapper's override keeps the argument names" =
+          lib.functionArgs cliW.override == lib.functionArgs pkgs.hello.override
+          && lib.functionArgs cliW.override != { };
+        "a cli wrapper's overrideAttrs is a cli wrapper" =
+          let
+            f = _: { FLATNIX_TEST = "1"; };
+            r = cliW.overrideAttrs f;
+          in
+          same r (cliOf (pkgs.hello.overrideAttrs f))
+          && !(same r cliW)
+          && r.flatnixCli.appId == "org.flatnix.cli.eval-cli"
+          # the entry's settings and hiPrio stay
+          && r.drvAttrs.flatnix.network
+          && r.meta.priority == cliW.meta.priority;
+        "a cli wrapper's overrideDerivation is a cli wrapper" =
+          let
+            f = _: { FLATNIX_TEST = "1"; };
+          in
+          same (cliW.overrideDerivation f) (cliOf (pkgs.hello.overrideDerivation f));
+        "an override that says flatnixSkip is still a cli wrapper" =
+          (cliW.overrideAttrs { passthru.flatnixSkip = true; }) ? flatnixCli;
+        "an output-specified cli wrapper's override keeps the output" =
+          let
+            f = _: { FLATNIX_TEST = "1"; };
+          in
+          same ((cliOf pkgs.curl.dev).overrideAttrs f) (cliOf (pkgs.curl.overrideAttrs f).dev);
+        "lowPrio of a cli wrapper is a cli wrapper with that priority" =
+          let
+            r = lib.lowPrio cliW;
+          in
+          r ? flatnixCli && r.meta.priority == 10 && same r cliW;
+        "a cli wrapper's priority stays through later overrides" =
+          let
+            r = lib.lowPrio cliW;
+          in
+          (lib.lowPrio r).meta.priority == 10
+          && (r.overrideAttrs { FLATNIX_TEST = "1"; }).meta.priority == 10
+          && (r.override { }).meta.priority == 10
+          && (lib.hiPrio r).meta.priority == -10
+          && (lib.setPrio 3 r).meta.priority == 3;
+        "lowPrio of a wrapper is a wrapper with that priority" =
+          let
+            r = lib.lowPrio wte;
+          in
+          r.flatnixWrapped && r.meta.priority == 10 && same r wte;
+        "a shell-only cli wrapper has no override" = !(fl.wrapCli { name = "eval-shell"; } ? override);
       };
       failed = lib.attrNames (lib.filterAttrs (_: v: !v) results);
     in
@@ -4390,6 +4658,50 @@ let
         test -f ${env}/share/flatnix/org.gnome.Calculator.profile.json
         test -f ${env}/share/flatnix/org.flatnix.swayimg.profile.json
         test ! -e ${env}/share/flatnix/manifest.json
+        touch $out
+      '';
+
+    # Two launcher entries that the configuration wrote (Home Manager's
+    # xdg.desktopEntries) start the same app with different arguments, next
+    # to the app itself: one buildEnv (home.path has no ignoreCollisions)
+    # holds all three, and each entry runs its own arguments. Home Manager
+    # installs its entries with hiPrio, so a file of an entry that has the
+    # name of one of the app's own would silently replace it.
+    buildenv-launchers-same-app =
+      let
+        calc = "${pkgs.gnome-calculator}/bin/gnome-calculator";
+        adv = lib.hiPrio (launcher "calc-advanced" "${calc} --mode=advanced");
+        basic = lib.hiPrio (launcher "calc-basic" "${calc} --mode=basic");
+        wf = fl.mkWrapFn {
+          userLaunchers.paths = map toString [
+            adv
+            basic
+          ];
+        };
+        env = pkgs.buildEnv {
+          name = "flatnix-test-env-launchers";
+          paths = map wf [
+            adv
+            basic
+            pkgs.gnome-calculator
+          ];
+        };
+      in
+      pkgs.runCommand "flatnix-lib-buildenv-launchers" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        set -x
+        # the app's own profile keeps its app ID as file name (app index,
+        # flatnix info); each launcher entry's is its own
+        jq -e '.command.binaries | has("gnome-calculator")' ${env}/share/flatnix/org.gnome.Calculator.profile.json
+        for m in advanced basic; do
+          d=${env}/share/applications/calc-$m.desktop
+          grep -q -- "-- ${calc} --mode=$m" $d
+          prof=$(sed -n 's/^Exec=.* --profile \([^ ]*\) .*/\1/p' $d)
+          [ "$(basename "$prof")" = org.gnome.Calculator@calc-$m.profile.json ]
+          test -f ${env}/share/flatnix/org.gnome.Calculator@calc-$m.profile.json
+          test -f ${env}/share/flatnix/org.gnome.Calculator@calc-$m.closure
+          jq -e --arg c "''${prof%.profile.json}.closure" '.appId == "org.gnome.Calculator" and .storeClosure == $c' "$prof"
+        done
+        set +x
         touch $out
       '';
 

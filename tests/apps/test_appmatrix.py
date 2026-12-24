@@ -46,6 +46,7 @@ from appmatrix import (  # noqa: E402
     report,
     sandbox,
     shards,
+    testedapps,
 )
 from appmatrix import result as R  # noqa: E402
 
@@ -2130,6 +2131,27 @@ class ReportTest(unittest.TestCase):
         self.assertEqual([r["appId"] for r in d["regressions"]], ["b"])
         self.assertEqual([r["appId"] for r in d["environment"]], ["a"])
 
+    def test_known_flaky_app_is_not_a_regression(self):
+        base = report.merge([res("a", "pass"), res("b", "pass"), res("c", "pass")], {})
+        cur = report.merge(
+            [
+                res("a", "fail", "launch", cause="flatnix"),
+                res("b", "fail", "launch", cause="flatnix"),
+                res("c", "fail", "security", cause="flatnix"),
+            ],
+            {},
+        )
+        d = report.compare(base, cur, {"a", "c"})
+        self.assertEqual([r["appId"] for r in d["flaky"]], ["a"])
+        # not flaky, and a sandbox violation of a flaky app: regressions
+        self.assertEqual([r["appId"] for r in d["regressions"]], ["b", "c"])
+        self.assertEqual(len(d["securityNew"]), 1)
+        self.assertIn("## New failures of apps known to be flaky", report.render_md(cur, d))
+        # without the marker, a is a regression too
+        d = report.compare(base, cur)
+        self.assertEqual([r["appId"] for r in d["regressions"]], ["a", "b", "c"])
+        self.assertEqual(d["flaky"], [])
+
     def test_security_regression_and_errors(self):
         base = report.merge([res("a", "pass")], {})
         cur = report.merge([res("a", "fail", "security", reasons=["seccomp"])], {})
@@ -2394,6 +2416,54 @@ class ExpectedTest(unittest.TestCase):
             "::error title=app matrix%3A worse%2C now::a.b: 50%25 done%0A::add-mask::x%0D\n",
         )
 
+    FLAKY = {"why": "crashes now and then without flatnix too", "link": "https://example.org/e"}
+
+    def test_flaky_is_listed_not_worse(self):
+        want = copy.deepcopy(self.WANT)
+        want["apps"]["a.b.Pass"]["flaky"] = self.FLAKY
+        crash = res("a.b.Pass", "fail", "launch", cause="flatnix", reasons=["exit 139"])
+        d = expected.compare(want, report.merge([crash], {}))
+        self.assertEqual(d["worse"], [])
+        self.assertEqual(self.ids(d, "flaky"), ["a.b.Pass"])
+        self.assertEqual(d["flaky"][0]["link"], "https://example.org/e")
+        self.assertEqual(expected.failures(d), [])
+        md = "\n".join(expected.render_md(d, "tests/apps/expected.json"))
+        self.assertIn("1 known flaky", md)
+        self.assertIn("### Worse than expected, known flaky", md)
+        self.assertIn("evidence: https://example.org/e", md)
+        # the marker is what excuses it: the same run without it is worse
+        d = self.run_(crash)
+        self.assertEqual(self.ids(d, "worse"), ["a.b.Pass"])
+        self.assertEqual(d["flaky"], [])
+        # a sandbox violation, or the app no longer sandboxed, still is
+        for r in (res("a.b.Pass", "fail", "security"), res("a.b.Pass", "skip", "not-sandboxed")):
+            d = expected.compare(want, report.merge([r], {}))
+            self.assertEqual(self.ids(d, "worse"), ["a.b.Pass"], r["status"])
+            self.assertEqual(d["flaky"], [])
+        # a flaky app that passes is quiet
+        d = expected.compare(want, report.merge([res("a.b.Pass", "pass")], {}))
+        self.assertEqual((d["worse"], d["flaky"]), ([], []))
+        self.assertEqual(expected.flaky_apps(want), {"a.b.Pass"})
+
+    def test_flaky_schema_and_lint(self):
+        good = copy.deepcopy(self.WANT)
+        good["apps"]["a.b.Warn"]["flaky"] = self.FLAKY
+        self.assertEqual(minischema.errors(good, schema("expected")), [])
+        for broken in (
+            {"why": "no link here"},
+            {"link": "https://example.org/e"},
+            "flaky",
+            {**self.FLAKY, "x": 1},
+        ):
+            bad = copy.deepcopy(self.WANT)
+            bad["apps"]["a.b.Pass"]["flaky"] = broken
+            self.assertTrue(minischema.errors(bad, schema("expected")), broken)
+        bad = copy.deepcopy(self.WANT)
+        bad["apps"]["a.b.Fail"]["flaky"] = self.FLAKY
+        pop = {"apps": [{"appId": a} for a in bad["apps"]]}
+        errs = expected.lint(bad, pop)
+        self.assertTrue(any("a.b.Fail: `flaky` belongs to a PASS or WARN" in e for e in errs), errs)
+
     def test_unfree_policy_is_not_compared(self):
         d = self.run_(res("a.b.Pass", "skip", "unfree-policy"))
         self.assertEqual(self.ids(d, "notCompared"), ["a.b.Pass"])
@@ -2503,9 +2573,9 @@ class ExpectedTest(unittest.TestCase):
                 self.assertIn(e["detail"], common.FAIL_CATEGORIES, app_id)
             if e.get("detail") and e["verdict"] == "skip":
                 self.assertIn(e["detail"], common.SKIP_REASONS, app_id)
-            link = e.get("link") or ""
-            if link and not link.startswith("https://"):
-                self.assertTrue(os.path.exists(os.path.join(repo, link.split("#")[0])), link)
+            for link in (e.get("link") or "", (e.get("flaky") or {}).get("link") or ""):
+                if link and not link.startswith("https://"):
+                    self.assertTrue(os.path.exists(os.path.join(repo, link.split("#")[0])), link)
 
 
 # ------------------------------------------------------ the host command
@@ -3145,6 +3215,41 @@ class ReportCommandTest(unittest.TestCase):
         self.assertEqual(st, 0)
         self.assertIn("better than expected: com.spotify.Client", err.getvalue())
 
+    def test_known_flaky_app_does_not_fail_the_report(self):
+        # the flaky marker of the expected table counts without --expected
+        # too: a regression from the baseline is listed, not fatal
+        base = os.path.join(self.tmp.name, "baseline")
+        common.write_json(
+            os.path.join(base, "results.json"),
+            report.merge([res("com.spotify.Client", "pass")], {}),
+        )
+        d = os.path.join(self.tmp.name, "shards", "app-matrix-shard-1", "com.spotify.Client")
+        common.write_json(
+            os.path.join(d, "result.json"),
+            res("com.spotify.Client", "fail", "launch", cause="flatnix", reasons=["exit 139"]),
+        )
+        table = os.path.join(self.tmp.name, "expected.json")
+        flaky = {"why": "crashes without flatnix too", "link": "https://example.org/e"}
+
+        def run(entry, *extra):
+            common.write_json(table, exp(**{"com.spotify.Client": entry}))
+            args = ["--expected-table", table, "report", "--results"]
+            args += [os.path.join(self.tmp.name, "shards"), "--plan", self.plan, "--out", self.out]
+            args += ["--baseline", base, "--max-error-share", "1", *extra]
+            return quiet(cli.main, args)
+
+        self.assertEqual(run({"verdict": "pass"}), 1)
+        self.assertEqual(run({"verdict": "pass", "flaky": flaky}), 0)
+        diff = common.load_json(os.path.join(self.out, "diff.json"))
+        self.assertEqual(diff["regressions"], [])
+        self.assertEqual([r["appId"] for r in diff["flaky"]], ["com.spotify.Client"])
+        # and with --expected, the comparison with the table passes as well
+        self.assertEqual(run({"verdict": "pass", "flaky": flaky}, "--expected", table), 0)
+        ediff = common.load_json(os.path.join(self.out, "expected-diff.json"))
+        self.assertEqual(
+            (ediff["worse"], [r["appId"] for r in ediff["flaky"]]), ([], ["com.spotify.Client"])
+        )
+
 
 class RenderTest(unittest.TestCase):
     def test_render(self):
@@ -3615,6 +3720,127 @@ class ConfinementCommandTest(unittest.TestCase):
             with self.assertRaises(SystemExit) as cm:
                 quiet(cli.main, argv, nx=nx)
             self.assertIn("the report did not build", str(cm.exception.code))
+
+
+# -------------------------------------------------------------- tested-apps
+
+
+class TestedAppsTest(unittest.TestCase):
+    """docs/tested-apps.md (scripts/app-matrix tested-apps)."""
+
+    POPULAR = {
+        "fetchedAt": "2026-12-18T10:25:50Z",
+        "apps": [
+            {"rank": 1, "appId": "org.example.Works", "name": "Works"},
+            {"rank": 2, "appId": "org.example.Warns", "name": "Warns | Pipe"},
+            {"rank": 3, "appId": "org.example.Known", "name": "Known"},
+            {"rank": 4, "appId": "org.example.Excluded", "name": "Excluded"},
+            {"rank": 5, "appId": "org.example.Broken", "name": "Broken"},
+            {"rank": 6, "appId": "org.example.NoVm", "name": "NoVm"},
+        ],
+    }
+    APPS = {"apps": {"org.example.Works": {"attr": "works"}}}
+
+    def expected(self, **extra):
+        apps = {
+            "org.example.Works": {"verdict": "pass"},
+            "org.example.Warns": {"verdict": "warn", "warnings": ["broad-grant", "dbus-denials"]},
+            "org.example.Known": {
+                "verdict": "fail",
+                "detail": "window",
+                "category": "known-issue",
+                "link": "docs/compatibility.md",
+                "why": "needs a setting",
+            },
+            "org.example.Excluded": {
+                "verdict": "skip",
+                "detail": "not-sandboxed",
+                "category": "known-issue",
+                "link": "lib/data/excludes.json",
+                "why": "a builtin exclude",
+            },
+            "org.example.Broken": {
+                "verdict": "fail",
+                "detail": "launch",
+                "category": "not-flatnix",
+                "why": "fails without flatnix too",
+            },
+            "org.example.NoVm": {
+                "verdict": "fail",
+                "detail": "blank",
+                "category": "environment",
+                "why": "no camera",
+            },
+        }
+        apps.update(extra)
+        return {
+            "source": {"run": "https://example.invalid/run/1", "date": "2026-12-18"},
+            "apps": apps,
+        }
+
+    def rows(self, page):
+        return {
+            line.split("`")[1]: line.split(" | ")[3]
+            for line in page.splitlines()
+            if line.startswith("| ") and "<br>`" in line
+        }
+
+    def test_labels_and_links(self):
+        page = testedapps.render(self.expected(), self.POPULAR, self.APPS)
+        self.assertEqual(
+            self.rows(page),
+            {
+                "org.example.Works": "starts",
+                "org.example.Warns": "starts, with warnings",
+                "org.example.Known": "known issue",
+                "org.example.Excluded": "not sandboxed by default",
+                "org.example.Broken": "fails without flatnix too",
+                "org.example.NoVm": "not tested",
+            },
+        )
+        self.assertIn("Warns \\| Pipe", page)
+        self.assertIn("[details](compatibility.md)", page)
+        self.assertIn("[details](../lib/data/excludes.json)", page)
+        self.assertIn("(#broad-grant)", page)
+        self.assertIn("### `broad-grant`", page)
+        self.assertNotIn("### `coredump`", page)
+        self.assertIn("](security-tradeoffs/04-", page)
+        self.assertNotIn("](docs/", page)
+        self.assertIn("5 of the 6 apps were launched", page)
+        self.assertIn("No app in this list has one.", page)
+
+    def test_a_security_failure_is_not_denied(self):
+        breach = {
+            "verdict": "fail",
+            "detail": "security",
+            "category": "known-issue",
+            "link": "https://example.invalid/1",
+            "why": "a canary was visible",
+        }
+        page = testedapps.render(
+            self.expected(**{"org.example.Works": breach}), self.POPULAR, self.APPS
+        )
+        self.assertNotIn("No app in this list has one.", page)
+
+    def test_a_warning_without_plain_words_is_an_error(self):
+        warn = {"verdict": "warn", "warnings": ["brand-new-kind"]}
+        with self.assertRaisesRegex(ValueError, "brand-new-kind"):
+            testedapps.render(self.expected(**{"org.example.Works": warn}), self.POPULAR, self.APPS)
+
+    def test_every_recorded_warning_has_plain_words(self):
+        real = common.load_json(os.path.join(HERE, "expected.json"))
+        self.assertEqual(testedapps.unknown_warnings(real), [])
+
+    def test_check_finds_a_stale_page(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "tested-apps.md")
+            self.assertEqual(quiet(cli.main, ["tested-apps", "--out", out]), 0)
+            self.assertEqual(quiet(cli.main, ["tested-apps", "--out", out, "--check"]), 0)
+            with open(out, "a", encoding="utf-8") as f:
+                f.write("edited by hand\n")
+            self.assertEqual(quiet(cli.main, ["tested-apps", "--out", out, "--check"]), 1)
+            os.remove(out)
+            self.assertEqual(quiet(cli.main, ["tested-apps", "--out", out, "--check"]), 1)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,12 @@
 # Lint, unit-test, build and run the NixOS VM tests against nixos-unstable (the
 # lock file) and nixos-26.11, and push what was built (the launcher, the seccomp
 # filters, the VM test closures) to the Cachix cache named by the repository
-# variable CACHIX_NAME (secret CACHIX_AUTH_TOKEN).
+# variable CACHIX_NAME (secret CACHIX_AUTH_TOKEN). Only a run of reviewed code
+# pushes there: a push to main or development, the daily run, or a manual run
+# on main or development. Pull requests, manual runs on other branches and the
+# database update's proposed commit only read it, and push to the optional
+# CI-only cache CACHIX_CI_NAME (secret CACHIX_CI_AUTH_TOKEN) when both are
+# set. CONTRIBUTING.md (Binary caches in CI) explains why.
 #
 #   changes ─┬─ lint
 #            ├─ build-x86_64 (what the VM tests use) ─┬─ vm-tests (9 groups)
@@ -28,8 +33,13 @@ on:
         description: the commit to test
         type: string
         required: true
+    # the proposed commit is not reviewed yet: db-update.yml passes the
+    # CI-only cache's token, never the public cache's (declared only so that
+    # the cachix step type-checks; CACHE_PUSH is never "true" here)
     secrets:
       CACHIX_AUTH_TOKEN:
+        required: false
+      CACHIX_CI_AUTH_TOKEN:
         required: false
   schedule:
     # daily: catch nixpkgs changes that break the module, and fill the binary cache
@@ -38,6 +48,12 @@ on:
 
 permissions:
   contents: read
+
+env:
+  # "true" only for reviewed code: main or development, not a pull request,
+  # not the database update's proposed commit (inputs.ref). Everything else
+  # only reads the public cache.
+  CACHE_PUSH: ${{ github.event_name != 'pull_request' && inputs.ref == '' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development') }}
 
 # a newer push to the same branch replaces a run still in progress; the daily
 # run has a group of its own, so that a push to main does not cancel it
@@ -212,13 +228,21 @@ jobs:
       # where the upload runs; a failed or timed-out push is a warning on
       # an otherwise green job, and a substituter that fails falls back to
       # a local build (fallback above).
+      #
+      # Which cache (CONTRIBUTING.md, Binary caches in CI): reviewed code
+      # (CACHE_PUSH) pushes to the public cache. Any other run reads the
+      # public cache, and pushes to the CI-only cache only if CACHIX_CI_NAME
+      # and its token CACHIX_CI_AUTH_TOKEN are both set; without them it
+      # pushes nowhere.
       - &cachix
         uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
         if: vars.CACHIX_NAME != ''
         continue-on-error: true
         with:
-          name: ${{ vars.CACHIX_NAME }}
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          name: ${{ env.CACHE_PUSH != 'true' && vars.CACHIX_CI_NAME != '' && secrets.CACHIX_CI_AUTH_TOKEN != '' && vars.CACHIX_CI_NAME || vars.CACHIX_NAME }}
+          extraPullNames: ${{ env.CACHE_PUSH != 'true' && vars.CACHIX_CI_NAME != '' && secrets.CACHIX_CI_AUTH_TOKEN != '' && vars.CACHIX_NAME || '' }}
+          authToken: ${{ env.CACHE_PUSH == 'true' && secrets.CACHIX_AUTH_TOKEN || env.CACHE_PUSH != 'true' && vars.CACHIX_CI_NAME != '' && secrets.CACHIX_CI_AUTH_TOKEN || '' }}
+          skipPush: ${{ env.CACHE_PUSH != 'true' && (vars.CACHIX_CI_NAME == '' || secrets.CACHIX_CI_AUTH_TOKEN == '') }}
       - name: Build what the VM tests use
         run: scripts/ci-build prebuild
 

@@ -20,6 +20,7 @@ pub mod ephemeral;
 pub mod exports;
 pub mod fallback_x11;
 pub mod fhs;
+pub mod fonts;
 pub mod host;
 pub mod info;
 pub mod instance;
@@ -112,7 +113,15 @@ struct Host {
     gid: u32,
     user: String,
     real_name: String,
+    /// `$HOME` when it is absolute, else the passwd home.
     home: String,
+    /// [+] The home directory from the user database (getpwuid), whatever
+    /// the environment says; empty when there is no entry. The paths whose
+    /// files grant or that host services read are below it, so that a
+    /// launch whose `$HOME` or `$XDG_DATA_HOME` differs (a terminal with
+    /// its own shell rc) cannot leave them unmasked for an app to plant
+    /// files the next launch reads.
+    pw_home: String,
     /// `$XDG_RUNTIME_DIR` as given.
     runtime_dir: String,
     /// realpath of it (Flatpak's flatpak_get_real_xdg_runtime_dir).
@@ -122,7 +131,9 @@ struct Host {
     data_home: String,
 }
 
-fn getpw(uid: u32) -> (String, String, String) {
+/// The user name, real name and home directory of `uid` in the user
+/// database; the home is empty without an entry.
+pub(crate) fn getpw(uid: u32) -> (String, String, String) {
     let mut buf = vec![0u8; 16384];
     // SAFETY: zeroed passwd is a valid out-parameter.
     let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
@@ -180,7 +191,7 @@ fn host_info() -> Result<Host> {
     let home = std::env::var("HOME")
         .ok()
         .filter(|h| h.starts_with('/'))
-        .unwrap_or(pw_home);
+        .unwrap_or_else(|| pw_home.clone());
     if home.is_empty() {
         return Err(Error::setup("cannot determine the home directory"));
     }
@@ -205,6 +216,7 @@ fn host_info() -> Result<Host> {
         cache_home: xdg("XDG_CACHE_HOME", ".cache"),
         data_home: xdg("XDG_DATA_HOME", ".local/share"),
         home,
+        pw_home,
         runtime_dir,
         real_rt,
     })
@@ -820,9 +832,111 @@ fn portal_interface_dirs() -> Vec<String> {
     dirs
 }
 
+/// [+] The user's runtime override directory:
+/// `.local/share/flatnix/overrides` below the passwd home, not below the
+/// launch's `$XDG_DATA_HOME` or `$HOME`. Every launch masks this one
+/// place, so a launch whose environment differs (a terminal whose shell
+/// start-up file sets `$XDG_DATA_HOME`) cannot leave the directory that
+/// another launch reads writable. `None` without an absolute passwd home:
+/// then only /etc/flatnix/overrides is read.
+fn user_overrides_dir(h: &Host) -> Option<String> {
+    h.pw_home
+        .starts_with('/')
+        .then(|| format!("{}/.local/share/flatnix/overrides", h.pw_home.trim_end_matches('/')))
+}
+
+/// [+] The user override directory every launch masks: the one
+/// [`user_overrides_dir`] reads, or without a passwd home the one below
+/// `$XDG_DATA_HOME` (nothing is read then, but a later launch whose user
+/// database answers may read the same place).
+fn masked_overrides_dir(h: &Host) -> String {
+    user_overrides_dir(h).unwrap_or_else(|| format!("{}/flatnix/overrides", h.data_home))
+}
+
+/// [+] Hide `path` where an export shows it, in either spelling: as given,
+/// or resolved (the passwd home and `$HOME` may name one directory through
+/// different links). Elsewhere only below /run/host/root.
+fn hide_where_visible(ex: &mut Exports, path: &str) -> Option<(String, ExportError)> {
+    let real = realpath_existing_prefix(path);
+    let shown = [path, real.as_str()].into_iter().find(|p| ex.path_is_visible(p));
+    match shown {
+        Some(p) => {
+            let p = p.to_string();
+            ex.add_path_hidden(&p).err().map(|e| (p, e))
+        }
+        None => {
+            ex.hide_below_host_root(path);
+            None
+        }
+    }
+}
+
+/// [+] The runtime override directories in application order
+/// (overrides::apply).
+fn user_override_dirs(h: &Host) -> Vec<String> {
+    crate::overrides::default_dirs(user_overrides_dir(h).as_deref())
+}
+
+/// [+] Flatpak's user directories that host services read (the permission
+/// store's database, Flatpak's override files and installation): this
+/// launch's `$FLATPAK_USER_DIR` or `$XDG_DATA_HOME/flatpak`, and the
+/// default below the passwd home, which a session with another
+/// environment uses. Each is hidden in every launch (export_context).
+fn user_flatpak_dirs(h: &Host) -> Vec<String> {
+    let mut v = vec![std::env::var("FLATPAK_USER_DIR").unwrap_or_else(|_| format!("{}/flatpak", h.data_home))];
+    if h.pw_home.starts_with('/') {
+        let d = format!("{}/.local/share/flatpak", h.pw_home.trim_end_matches('/'));
+        if !v.iter().any(|x| same_path(x, &d)) {
+            v.push(d);
+        }
+    }
+    v
+}
+
+/// Whether `a` and `b` name one directory: by realpath when both exist.
+fn same_path(a: &str, b: &str) -> bool {
+    match (util::realpath(a), util::realpath(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => util::canonicalize_filename(a) == util::canonicalize_filename(b),
+    }
+}
+
+/// [+] Override files for `app_id` (or `global`) in
+/// `$XDG_DATA_HOME/flatnix/overrides` when that is not the directory
+/// [`user_overrides_dir`] reads: named once per launch, with where they
+/// belong, rather than ignored in silence. flatnix up to 0.3.1 read them
+/// there; whoever wrote them may have been a sandboxed app.
+fn ignored_overrides_notice(h: &Host, app_id: &str) -> Option<String> {
+    let old = format!("{}/flatnix/overrides", h.data_home);
+    let new = user_overrides_dir(h);
+    if new.as_deref().is_some_and(|n| same_path(n, &old)) {
+        return None;
+    }
+    let found: Vec<String> = ["global", app_id]
+        .iter()
+        .map(|n| format!("{}/{}", old, n))
+        .filter(|p| util::lstat(p).is_some())
+        .collect();
+    if found.is_empty() {
+        return None;
+    }
+    let to = match &new {
+        Some(n) => format!("only from {}", n),
+        None => "only from /etc/flatnix/overrides here (the user database has no home directory)".into(),
+    };
+    Some(format!(
+        "runtime overrides: not applying {}: flatnix reads the user's override files {}, \
+         whatever $XDG_DATA_HOME is (here {}). Check that you wrote them (an app that could write \
+         this directory may have), then move them there",
+        found.join(", "),
+        to,
+        h.data_home
+    ))
+}
+
 /// [+] realpath of the user's runtime override directory, if it exists.
 fn user_overrides_real(h: &Host) -> Option<String> {
-    util::realpath(&format!("{}/flatnix/overrides", h.data_home))
+    util::realpath(&masked_overrides_dir(h))
 }
 
 /// [+] The `--tmpfs` that keeps the runtime override directory masked below a
@@ -918,12 +1032,10 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
     // opened once: the checks and bwrap's mount see the same directory
     let root_fd = cli::open_root(&project.root).map_err(Error::usage)?;
     // [+] judged by where they are or would be created
-    let hidden = [
-        realpath_existing_prefix(&format!("{}/flatnix/overrides", h.data_home)),
-        realpath_existing_prefix(
-            &std::env::var("FLATPAK_USER_DIR").unwrap_or_else(|_| format!("{}/flatpak", h.data_home)),
-        ),
-    ];
+    let hidden: Vec<String> = std::iter::once(masked_overrides_dir(h))
+        .chain(user_flatpak_dirs(h))
+        .map(|p| realpath_existing_prefix(&p))
+        .collect();
     let refused = cli::refuse_root(&project.root, &home_real, &h.real_rt, &hidden)
         .or_else(|| cli::refuse_shared_root(&root_fd, &project.root));
     if let Some(why) = refused {
@@ -1070,6 +1182,11 @@ fn prepare_full(
     let relaunching = rl.is_some();
     let profile = Profile::load(&opts.profile).map_err(Error::usage)?;
     crate::set_app_id(&profile.app_id);
+    // [+] a launch from a menu, a portal or autostart: its downgrade
+    // warnings go to the journal too, where `journalctl` finds them
+    if !dry && crate::stderr_unread() {
+        crate::set_journal_warnings(true);
+    }
     if let Some(r) = &rl {
         sub::check_pid_mode(&profile, r.pid_mode)?;
     }
@@ -1166,6 +1283,34 @@ fn prepare_full(
             }
             _ => resolve_command(&profile, &opts.command, &closure)?,
         },
+    };
+    // [+] the advice after a failed start (advice.rs) is about the app's
+    // main program: a command line naming another program
+    // (`flatpak run --command=…`, a relaunch) keeps its own status
+    let chosen_command = {
+        let given: Option<String> = match &rl {
+            Some(r) => Some(String::from_utf8_lossy(&r.command).into_owned()),
+            None if opts.default_command_args.is_some() && opts.command.is_empty() => None,
+            None => opts.command.first().map(|c| c.to_string_lossy().into_owned()),
+        };
+        given.is_some_and(|g| {
+            let resolve = |c: &str| -> Option<String> {
+                let f = if c.starts_with('/') {
+                    util::canonicalize_filename(c)
+                } else if c.contains('/') {
+                    return None;
+                } else {
+                    profile
+                        .command
+                        .path
+                        .iter()
+                        .map(|d| format!("{}/{}", d, c))
+                        .find(|f| util::is_regular(f))?
+                };
+                Some(util::realpath(&f).unwrap_or(f))
+            };
+            !advice::names_main_program(&g, profile.command.default.first().map(String::as_str), resolve)
+        })
     };
     if rl.as_ref().map(|r| r.no_network).unwrap_or(false) {
         ctx.shares.set_not_allowed("network");
@@ -1313,16 +1458,7 @@ fn prepare_full(
         }
         bw.env = env::filter_host_env(&env::host_env(), &passthrough, probe.is_some());
     }
-    if let Some(la) = bw.env.get("LOCALE_ARCHIVE").cloned() {
-        match env::sandbox_locale_archive(&la, util::realpath) {
-            Some(r) => {
-                bw.env.insert("LOCALE_ARCHIVE".into(), r);
-            }
-            None => {
-                bw.env.remove("LOCALE_ARCHIVE");
-            }
-        }
-    }
+    env::sandbox_locale_archives(&mut bw.env, util::realpath);
     // 2. Flatpak defaults (adapted)
     let inherited_path = match (&cli_cfg, std::env::var("PATH")) {
         (Some(c), Ok(p)) if c.inherit_path => cli::inherited_path(&p),
@@ -1595,7 +1731,12 @@ fn prepare_full(
             binds.extend(hc.closure_of(&root));
         }
     }
-    if let Ok(la) = std::env::var("LOCALE_ARCHIVE") {
+    let host_fonts = if gui {
+        host_fonts(&h, &hc, &mut binds)
+    } else {
+        fonts::HostFonts::default()
+    };
+    for la in env::LOCALE_ARCHIVE_VARS.iter().filter_map(|k| std::env::var(k).ok()) {
         if let Some(root) = util::realpath(&la).and_then(|r| util::store_root(&r)) {
             binds.insert(root);
         }
@@ -1641,6 +1782,7 @@ fn prepare_full(
         for p in &binds {
             add_store_bind(&mut bw, p, &binds);
         }
+        add_font_links(&mut bw, &host_fonts.links, &binds);
     }
     crate::debug(&format!("store binds: {} paths", binds.len()));
     let fhs_mode = profile.fhs.rootfs.is_some();
@@ -2272,13 +2414,10 @@ fn prepare_full(
     // override directory and Flatpak's user directory. The mirror binds
     // below show xdg-* subpaths a second time, at the app's own XDG
     // directories, so they get the same refusal and mask there.
-    let hidden: Vec<String> = [
-        format!("{}/flatnix/overrides", h.data_home),
-        std::env::var("FLATPAK_USER_DIR").unwrap_or_else(|_| format!("{}/flatpak", h.data_home)),
-    ]
-    .iter()
-    .filter_map(|p| util::realpath(p))
-    .collect();
+    let hidden: Vec<String> = std::iter::once(masked_overrides_dir(&h))
+        .chain(user_flatpak_dirs(&h))
+        .filter_map(|p| util::realpath(&p))
+        .collect();
     let rt_guard = [h.real_rt.clone(), h.runtime_dir.clone()];
     for (fs, mode) in &ctx.filesystems {
         let Some((prefix, rest)) = xdg_user_dir_prefix(fs) else {
@@ -2358,6 +2497,7 @@ fn prepare_full(
     );
 
     // sockets
+    let mut wayland_context_failure: Option<String> = None;
     let mut wayland_socket = wayland::add_wayland_args(
         &mut bw,
         &h.real_rt,
@@ -2367,6 +2507,7 @@ fn prepare_full(
         sockets & SOCKET_INHERIT_WAYLAND_SOCKET != 0,
         &opts_p.wayland_security_context,
         userns,
+        &mut wayland_context_failure,
     )
     .map_err(Error::setup)?;
     let hd = sockets::HostDirs {
@@ -2595,7 +2736,7 @@ fn prepare_full(
 
     // ---- K: fonts, icons, GPU ----
     if gui {
-        add_font_args(&mut bw, &h);
+        add_font_args(&mut bw, &h, &host_fonts);
     }
     if let Some(r) = &sys_icons_real {
         bw.add(&["--ro-bind", r, "/run/host/share/icons"]);
@@ -3045,6 +3186,7 @@ fn prepare_full(
         app_id: app_id.clone(),
         real_rt: h.real_rt.clone(),
         cli: is_cli,
+        chosen_command,
         fhs: fhs_mode,
         multiarch: features & FEATURE_MULTIARCH != 0,
         x11: bw.env.get("DISPLAY").is_some_and(|v| !v.is_empty()),
@@ -3057,6 +3199,7 @@ fn prepare_full(
             .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty())),
         command: command0.clone(),
         first_start,
+        wayland_context_failure,
     };
     let fin = bw.finish(&bwrap_path)?;
     let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
@@ -3474,6 +3617,46 @@ struct HostThemingPlan {
     store_roots: BTreeSet<String>,
 }
 
+/// `$XDG_STATE_HOME`, or its default.
+fn state_home(h: &Host) -> String {
+    std::env::var("XDG_STATE_HOME")
+        .ok()
+        .filter(|s| s.starts_with('/'))
+        .unwrap_or_else(|| format!("{}/.local/state", h.home))
+}
+
+/// [+] Host fonts beyond the user's font directories (fonts.rs), for a
+/// graphical sandbox. The `share/fonts` directories of the packages that
+/// the font farms of the user's profiles link to go into `binds` (bound at
+/// their store paths); the farms themselves are mounted in step K.
+fn host_fonts(h: &Host, hc: &HostClosures, binds: &mut BTreeSet<String>) -> fonts::HostFonts {
+    let mut f = fonts::HostFonts::of_host(&h.user, &h.home, &state_home(h));
+    let mut links = BTreeSet::new();
+    for d in f.farms() {
+        let (dirs, l) = hc.font_farm(&d.src);
+        binds.extend(dirs);
+        links.extend(l);
+    }
+    f.links = links.into_iter().collect();
+    for d in &f.dirs {
+        crate::debug(&format!("host fonts: {} -> {} (as {})", d.src, d.dest, d.as_path));
+    }
+    f
+}
+
+/// [+] The links of wrapper packages that font farms lead through
+/// (`HostClosures::font_farm`), as `--symlink`, after the store binds: none
+/// that a bound store path already holds.
+fn add_font_links(bw: &mut Bwrap, links: &[(String, String)], binds: &BTreeSet<String>) {
+    let mut done: BTreeSet<&str> = BTreeSet::new();
+    for (link, target) in links {
+        if binds.iter().any(|b| util::has_path_prefix(link, b)) || !done.insert(link) {
+            continue;
+        }
+        bw.add(&["--symlink", target, link]);
+    }
+}
+
 /// [+] The host's Nix profiles (real paths in the store): system, per-user,
 /// `~/.nix-profile`. Qt plugins are only taken from these (and from store
 /// entries of the host's `QT_PLUGIN_PATH`).
@@ -3504,10 +3687,7 @@ fn host_profile_roots(h: &Host) -> Vec<String> {
 /// a profile manifest). Their closures list the host's packages and
 /// configuration.
 fn nix_profile_store_roots(h: &Host) -> BTreeSet<String> {
-    let state_home = std::env::var("XDG_STATE_HOME")
-        .ok()
-        .filter(|s| s.starts_with('/'))
-        .unwrap_or_else(|| format!("{}/.local/state", h.home));
+    let state_home = state_home(h);
     let mut links = vec![
         "/run/current-system".to_string(),
         "/run/current-system/sw".to_string(),
@@ -3975,7 +4155,10 @@ fn apply_overrides(ctx: &mut Context, profile: &Profile, h: &Host) -> Result<Vec
     // user directory is masked in every sandbox either way
     // (export_context).
     if profile.options.runtime_overrides {
-        let files = crate::overrides::apply(ctx, app_id, &crate::overrides::default_dirs(&h.data_home), h.uid)
+        if let Some(n) = ignored_overrides_notice(h, app_id) {
+            crate::warn(&n);
+        }
+        let files = crate::overrides::apply(ctx, app_id, &user_override_dirs(h), h.uid)
             .map_err(|e| Error::usage(format!("permission overrides: {}", e)))?;
         for f in &files {
             crate::debug(&format!("applied override {}", f));
@@ -4237,26 +4420,30 @@ fn bind_user_dir(bw: &mut Bwrap, binds: &mut ThemeBinds, src: &str, dest: &str) 
     binds.bind(bw, &real, dest)
 }
 
-/// `add_font_path_args`, adapted: NixOS fontconfig via /etc/fonts plus the
-/// user font dirs at Flatpak's paths, and a fonts.conf tying them together.
-fn add_font_args(bw: &mut Bwrap, h: &Host) {
+/// `add_font_path_args`, adapted: NixOS fontconfig via /etc/fonts, the
+/// host's system font directories and font cache at Flatpak's paths, the
+/// font directories of the user's Nix profiles (bound in step A), the user
+/// font dirs at Flatpak's paths, and a fonts.conf tying them together.
+fn add_font_args(bw: &mut Bwrap, h: &Host, host_fonts: &fonts::HostFonts) {
     let mut xml = String::from(
         "<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n<fontconfig>\n",
     );
-    bw.add(&[
-        "--tmpfs",
-        "/run/host/fonts-cache",
-        "--remount-ro",
-        "/run/host/fonts-cache",
-    ]);
+    match &host_fonts.cache {
+        Some(c) => bw.add(&["--ro-bind", c, "/run/host/fonts-cache"]),
+        None => bw.add(&[
+            "--tmpfs",
+            "/run/host/fonts-cache",
+            "--remount-ro",
+            "/run/host/fonts-cache",
+        ]),
+    }
+    for d in &host_fonts.dirs {
+        bw.add(&["--ro-bind", &d.src, &d.dest]);
+    }
+    xml.push_str(&host_fonts.remap_dirs());
     let f1 = format!("{}/fonts", h.data_home);
     let f2 = format!("{}/.fonts", h.home);
-    let esc = |s: &str| {
-        s.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-            .replace('"', "&quot;")
-    };
+    let esc = |s: &str| fonts::xml_escape(s);
     // [+] bound like host theming's sources (bind_user_dir): an app that
     // may write ~/.local/share or ~/.cache must not turn one of these into
     // a link to another host path for the next sandbox.
@@ -4368,13 +4555,20 @@ fn export_context(
     // [+] The runtime override dir (docs/roadmap-v2.md section 5) is masked
     // below; a grant of it or of anything inside it would undo the mask
     // (the more specific export wins), so such grants are refused.
-    let user_overrides = format!("{}/flatnix/overrides", h.data_home);
-    if do_create && util::mkdir_p(&user_overrides, 0o700).is_err() {
-        crate::debug(&format!("Unable to create directory {}", user_overrides));
+    // It is below the passwd home, not $XDG_DATA_HOME (user_overrides_dir).
+    let user_overrides = Some(masked_overrides_dir(h));
+    if let Some(ov) = &user_overrides {
+        if do_create && util::mkdir_p(ov, 0o700).is_err() {
+            crate::debug(&format!("Unable to create directory {}", ov));
+        }
     }
-    let overrides_real =
-        util::realpath(&user_overrides).unwrap_or_else(|| util::canonicalize_filename(&user_overrides));
+    let overrides_real = user_overrides
+        .as_deref()
+        .map(|ov| util::realpath(ov).unwrap_or_else(|| util::canonicalize_filename(ov)));
     let reaches_overrides = |mode: FsMode, path: &str| {
+        let (Some(user_overrides), Some(overrides_real)) = (&user_overrides, &overrides_real) else {
+            return false;
+        };
         if mode == FsMode::None {
             return false;
         }
@@ -4382,7 +4576,7 @@ fn export_context(
         // which does not exist yet (`:create`) is judged by where it would
         // be created, before anything is created.
         let c = realpath_existing_prefix(path);
-        if util::has_path_prefix(&c, &overrides_real) {
+        if util::has_path_prefix(&c, overrides_real) {
             crate::warn(&format!(
                 "Not sharing \"{}\" with sandbox: the permission override directory {} is never exported",
                 path, user_overrides
@@ -4539,6 +4733,22 @@ fn export_context(
             log(FsMode::None, if_visible, &e);
         }
     }
+    // [+] The same below the passwd home when $HOME points elsewhere: the
+    // other launches keep the apps' data and the cli homes there.
+    // Created when the sandbox could create them, as those above.
+    if h.pw_home.starts_with('/') && !same_path(&h.pw_home, &h.home) {
+        for d in [".var/app", ".var/cli"].map(|r| util::build_filename(&h.pw_home, r)) {
+            if do_create && !util::exists(&d) && can_create_on_host(ex, &d) && util::mkdir_p(&d, 0o700).is_err() {
+                crate::debug(&format!("Unable to create directory {}", d));
+            }
+            let real = realpath_existing_prefix(&d);
+            if ex.path_is_visible(&d) || ex.path_is_visible(&real) {
+                if let Some((p, e)) = hide_where_visible(ex, &d) {
+                    log(FsMode::None, &p, &e);
+                }
+            }
+        }
+    }
     // ([+] None in an ephemeral run: the launcher binds its fresh
     // directory there after the exports)
     if let Some(app_id_dir) = app_id_dir {
@@ -4557,20 +4767,30 @@ fn export_context(
         }
     }
     // include_default_dirs
-    let user_flatpak = std::env::var("FLATPAK_USER_DIR").unwrap_or_else(|_| format!("{}/flatpak", h.data_home));
-    // [+] Created when the sandbox could create it: host services read
-    // it (the permission store's database, Flatpak's override files), and
-    // a missing directory gets no mask, so the app could create it with
-    // its own content (as the runtime override directory above).
-    if do_create
-        && !util::exists(&user_flatpak)
-        && can_create_on_host(ex, &user_flatpak)
-        && util::mkdir_p(&user_flatpak, 0o755).is_err()
-    {
-        crate::debug(&format!("Unable to create directory {}", user_flatpak));
-    }
-    if let Err(e) = ex.add_path_hidden(&user_flatpak) {
-        log(FsMode::None, &user_flatpak, &e);
+    // [+] Also the default below the passwd home when this launch's
+    // $XDG_DATA_HOME or $FLATPAK_USER_DIR points elsewhere: the session's
+    // host services may read that one (user_flatpak_dirs).
+    for (i, user_flatpak) in user_flatpak_dirs(h).iter().enumerate() {
+        // [+] Created when the sandbox could create it: host services read
+        // it (the permission store's database, Flatpak's override files),
+        // and a missing directory gets no mask, so the app could create it
+        // with its own content (as the runtime override directory above).
+        if do_create
+            && !util::exists(user_flatpak)
+            && can_create_on_host(ex, user_flatpak)
+            && util::mkdir_p(user_flatpak, 0o755).is_err()
+        {
+            crate::debug(&format!("Unable to create directory {}", user_flatpak));
+        }
+        // The extra one only where an export shows it, as the override
+        // directory below.
+        if i > 0 {
+            if let Some((p, e)) = hide_where_visible(ex, user_flatpak) {
+                log(FsMode::None, &p, &e);
+            }
+        } else if let Err(e) = ex.add_path_hidden(user_flatpak) {
+            log(FsMode::None, user_flatpak, &e);
+        }
     }
     // [+] Hide the runtime override dir as Flatpak hides its own user dir,
     // else an app with home/xdg-data could grant itself (or, via `global`,
@@ -4579,12 +4799,10 @@ fn export_context(
     // apply once they are turned on. Created above so the tmpfs applies.
     // Only when an export makes it visible: a tmpfs on a hidden path would
     // add the path to an otherwise empty (tmpfs) $HOME.
-    if ex.path_is_visible(&user_overrides) {
-        if let Err(e) = ex.add_path_hidden(&user_overrides) {
-            log(FsMode::None, &user_overrides, &e);
+    if let Some(user_overrides) = &user_overrides {
+        if let Some((p, e)) = hide_where_visible(ex, user_overrides) {
+            log(FsMode::None, &p, &e);
         }
-    } else {
-        ex.hide_below_host_root(&user_overrides);
     }
     if let Err(e) = ex.add_path_dir(&h.home) {
         crate::warn(&format!(
@@ -4598,6 +4816,86 @@ fn export_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn has_seq(args: &[String], seq: &[&str]) -> bool {
+        args.windows(seq.len()).any(|w| w.iter().zip(seq).all(|(a, b)| a == b))
+    }
+
+    /// [+] Host fonts: a non-NixOS host's system fonts at Flatpak's
+    /// /run/host/fonts and its font cache at /run/host/fonts-cache, a
+    /// profile's font directory at `/run/host/profile-fonts/<n>`, all
+    /// read-only.
+    #[test]
+    fn host_fonts_are_mounted_read_only() {
+        let d = std::env::temp_dir().join(format!("flatnix-hostfonts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for sub in ["usr-fonts", "fc-cache", "home", "rt"] {
+            std::fs::create_dir_all(d.join(sub)).unwrap();
+        }
+        let d = d.canonicalize().unwrap().to_str().unwrap().to_string();
+        let h = Host {
+            uid: 1000,
+            gid: 100,
+            user: "u".into(),
+            real_name: "U".into(),
+            home: format!("{}/home", d),
+            pw_home: format!("{}/home", d),
+            runtime_dir: format!("{}/rt", d),
+            real_rt: format!("{}/rt", d),
+            config_home: format!("{}/home/.config", d),
+            cache_home: format!("{}/home/.cache", d),
+            data_home: format!("{}/home/.local/share", d),
+        };
+        let store = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-home-manager-path/share/fonts".to_string();
+        let usr = format!("{}/usr-fonts", d);
+        let cache = format!("{}/fc-cache", d);
+        let hf = fonts::HostFonts {
+            dirs: vec![
+                fonts::FontDir {
+                    src: usr.clone(),
+                    dest: "/run/host/fonts".into(),
+                    as_path: "/usr/share/fonts".into(),
+                    farm: false,
+                },
+                fonts::FontDir {
+                    src: store.clone(),
+                    dest: "/run/host/profile-fonts/0".into(),
+                    as_path: "/home/u/.nix-profile/share/fonts".into(),
+                    farm: true,
+                },
+            ],
+            cache: Some(cache.clone()),
+            links: Vec::new(),
+        };
+        let mut bw = Bwrap::new(true);
+        add_font_args(&mut bw, &h, &hf);
+        let a = bw.render_dry();
+        assert!(has_seq(&a, &["--ro-bind", &usr, "/run/host/fonts"]), "{:?}", a);
+        assert!(has_seq(&a, &["--ro-bind", &cache, "/run/host/fonts-cache"]), "{:?}", a);
+        assert!(!has_seq(&a, &["--tmpfs", "/run/host/fonts-cache"]), "{:?}", a);
+        // a profile's font farm: at /run/host, never at its store path
+        assert!(
+            has_seq(&a, &["--ro-bind", &store, "/run/host/profile-fonts/0"]),
+            "{:?}",
+            a
+        );
+        assert_eq!(a.iter().filter(|x| **x == store).count(), 1, "{:?}", a);
+        // without a host cache: Flatpak's empty, read-only one
+        let mut bw = Bwrap::new(true);
+        add_font_args(&mut bw, &h, &fonts::HostFonts::default());
+        let a = bw.render_dry();
+        assert!(has_seq(
+            &a,
+            &[
+                "--tmpfs",
+                "/run/host/fonts-cache",
+                "--remount-ro",
+                "/run/host/fonts-cache"
+            ]
+        ));
+        assert!(!a.iter().any(|x| x == "/run/host/fonts"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     /// The migrated keyfile (dconf.rs): written once, below the app's data
     /// directory, never through a symlink the app could have planted, and

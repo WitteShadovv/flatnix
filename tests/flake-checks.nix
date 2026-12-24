@@ -31,6 +31,17 @@ let
     ];
   };
 
+  # launcher_stamp.py's age check: the stamp and VERSION, at their paths
+  probeStampSrc = lib.fileset.toSource {
+    inherit root;
+    fileset = lib.fileset.unions [
+      (root + "/VERSION")
+      (root + "/tests/probe/launcher_stamp.py")
+      (root + "/tests/probe/test_launcher_stamp.py")
+      (root + "/tests/probe/reference/launcher-src.sha256")
+    ];
+  };
+
   # Evaluation-only check: forces `value` (a string, typically a drvPath)
   # while evaluating the check and records it without depending on it.
   evalCheck =
@@ -132,8 +143,42 @@ let
             type = lib.types.listOf lib.types.package;
             default = [ ];
           };
+          # Home Manager's own home.file entry, as far as the module reads
+          # it: `target` defaults to the attribute name and `text` becomes
+          # `source` (pkgs.writeTextFile), so that a test without `target`
+          # behaves as it does with the real Home Manager
           file = lib.mkOption {
-            type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything);
+            type = lib.types.attrsOf (
+              lib.types.submodule (
+                { name, config, ... }:
+                {
+                  freeformType = lib.types.attrsOf lib.types.anything;
+                  options = {
+                    enable = lib.mkOption {
+                      type = lib.types.bool;
+                      default = true;
+                    };
+                    target = lib.mkOption {
+                      type = lib.types.str;
+                      default = name;
+                    };
+                    text = lib.mkOption {
+                      type = lib.types.nullOr lib.types.lines;
+                      default = null;
+                    };
+                    source = lib.mkOption { type = lib.types.path; };
+                  };
+                  config.source = lib.mkIf (config.text != null) (
+                    lib.mkDefault (
+                      pkgs.writeTextFile {
+                        name = "hm-stub-" + lib.strings.sanitizeDerivationName name;
+                        inherit (config) text;
+                      }
+                    )
+                  );
+                }
+              )
+            );
             default = { };
           };
           sessionVariables = lib.mkOption {
@@ -142,6 +187,11 @@ let
           };
           # the permission manifest (docs/updates.md 2)
           extraBuilderCommands = lib.mkOption {
+            type = lib.types.lines;
+            default = "";
+          };
+          # home-path's dependency on the app index (one package per app ID)
+          extraProfileCommands = lib.mkOption {
             type = lib.types.lines;
             default = "";
           };
@@ -299,9 +349,15 @@ in
   # its Flatpak capture: nothing more permissive than what PARITY.md
   # explains (parity-allow.json). vm-sandbox holds a fresh capture to the
   # same rules.
+  # The captures are compared with each other, so they only mean something
+  # while they are recent: captures from before the previous release line
+  # fail (tests/probe/launcher_stamp.py --check-age, tests/probe/README.md).
   probe-compare = pkgs.runCommand "flatnix-probe-compare" { nativeBuildInputs = [ pkgs.python3 ]; } ''
     d=${probeCompareSrc}
+    s=${probeStampSrc}
     python3 -I -B $d/test_scrub.py 2>&1 | tee $out
+    python3 -I -B $s/tests/probe/test_launcher_stamp.py 2>&1 | tee -a $out
+    python3 -I -B $s/tests/probe/launcher_stamp.py --check-age | tee -a $out
     for app in org.gnome.Calculator org.gnome.TextEditor de.haeckerfelix.Fragments org.videolan.VLC; do
       python3 -I -B $d/compare.py --host $d/reference/host.json --allow $d/parity-allow.json \
         --fail-on-more-permissive $d/reference/flatpak-$app.json $d/reference/flatnix-$app.json | tee -a $out
@@ -1532,8 +1588,14 @@ in
       ff = cfg.programs.firefox.finalPackage;
       tb = cfg.programs.thunderbird.package;
     in
+    # the one warning: the policies in /etc, which the sandboxed apps do
+    # not read (docs/security-tradeoffs.md 4.20)
     assert lib.assertMsg (
-      cfg.warnings == [ ]
+      map (
+        w:
+        lib.hasInfix "firefox: /etc/firefox/policies/policies.json" w
+        && lib.hasInfix "thunderbird: /etc/thunderbird/policies/policies.json" w
+      ) cfg.warnings == [ true ]
     ) "eval-programs-modules: unexpected warnings: ${toString cfg.warnings}";
     # the module's own package, not the plain one
     assert lib.assertMsg (
@@ -2367,6 +2429,45 @@ in
         assert "org.gnome.Calculator" not in idx["users"]["alice"], idx
         hm = json.load(open(sys.argv[2]))
         assert "org.gnome.Calculator" in hm["apps"], hm
+        PY
+        # launcher entries' profiles (<appId>@<desktop ID>.profile.json,
+        # docs/architecture.md 5.1.2): only for an app without a profile of
+        # its own, and one alone; never under another app ID
+        python3 -I - ${root + "/modules/app-index.py"} <<'PY'
+        import json, os, subprocess, sys
+        store = os.path.join(os.environ["TMPDIR"], "store")
+        def out(name, files):
+            d = os.path.join(store, name, "share/flatnix")
+            os.makedirs(d)
+            for f, app_id in files:
+                json.dump({"appId": app_id}, open(os.path.join(d, f + ".profile.json"), "w"))
+            return os.path.join(store, name)
+        app = out("a-app", [("org.a.A", "org.a.A")])
+        l1 = out("l1", [("org.a.A@one", "org.a.A"), ("org.b.B@one", "org.b.B"), ("org.c.C@x", "org.c.C")])
+        l2 = out("l2", [("org.b.B@two", "org.b.B"), ("org.d.D@", "org.d.D"), ("org.e.E@x", "org.x.X")])
+        # entries that differ only in their own command: one sandbox
+        for n in ("l3", "l4"):
+            d = os.path.join(store, n, "share/flatnix")
+            os.makedirs(d)
+            open(os.path.join(d, "c"), "w").write("/x\n" if n == "l3" else "/x\n")
+            json.dump({"appId": "org.f.F", "command": {"default": [n]}, "storeClosure": os.path.join(d, "c"), "match": {"desktopFiles": [n]}}, open(os.path.join(d, "org.f.F@" + n + ".profile.json"), "w"))
+        # the same, but another closure: two sandboxes
+        for n, c in (("l5", "/x\n"), ("l6", "/y\n")):
+            d = os.path.join(store, n, "share/flatnix")
+            os.makedirs(d)
+            open(os.path.join(d, "c"), "w").write(c)
+            json.dump({"appId": "org.g.G", "storeClosure": os.path.join(d, "c")}, open(os.path.join(d, "org.g.G@" + n + ".profile.json"), "w"))
+        outs = [app, l1, l2] + [os.path.join(store, n) for n in ("l3", "l4", "l5", "l6")]
+        json.dump({"flatnix": {"storeDir": store, "apps": outs}}, open("attrs.json", "w"))
+        subprocess.run([sys.executable, "-I", sys.argv[1], "attrs.json", "idx.json"], check=True)
+        apps = json.load(open("idx.json"))["apps"]
+        assert apps == {
+            "org.a.A": os.path.join(app, "share/flatnix/org.a.A.profile.json"),
+            "org.b.B": os.path.join(l1, "share/flatnix/org.b.B@one.profile.json"),
+            "org.c.C": os.path.join(l1, "share/flatnix/org.c.C@x.profile.json"),
+            "org.f.F": os.path.join(store, "l3/share/flatnix/org.f.F@l3.profile.json"),
+            "org.g.G": None,
+        }, apps
         PY
         echo "$cfg" > cfg.json
         export HOME=$TMPDIR/home
@@ -3437,7 +3538,7 @@ in
       cat ${r}/report.txt
       [ "$(grep -c '^NOTE: runtimeOverrides is on:' ${r}/report.txt)" = 1 ]
       awk -f ${../lib/tests/report-entries.awk} ${r}/report.txt > entries.txt
-      grep -A1 '^NOTE: these apps can write $XDG_DATA_HOME/flatnix/overrides' entries.txt \
+      grep -A1 '^NOTE: these apps can write ~/.local/share/flatnix/overrides' entries.txt \
         | grep 'org.flatnix.swayimg' | grep -q 'xdg-data$'
       grep -q '"runtimeOverrides": true' ${r}/report.json
       (! grep -q 'runtimeOverrides is on' ${off}/report.txt)
@@ -4057,10 +4158,12 @@ in
     );
 
   # The shim's app index, built: store profiles are indexed by app id (a
-  # system and a per-user section), an app id two packages claim is null
-  # (refused), and profiles of command-line sandboxes, with a wrong appId,
-  # an invalid name or outside the store are not indexed. The shim runs
-  # against it: the duplicate is refused, an unknown id reaches the real
+  # system and a per-user section), an app id that only launcher entries
+  # with different sandboxes hold is null (refused), and profiles of
+  # command-line sandboxes, with a wrong appId, an invalid name or outside
+  # the store are not indexed. Two packages whose own profiles claim one
+  # app id fail the index build (one package per app ID). The shim runs
+  # against it: the null id is refused, an unknown id reaches the real
   # flatpak (none here: 127), nothing runs flatnix-run.
   flatpak-shim-index =
     let
@@ -4087,7 +4190,7 @@ in
         "org.example.A" = example // {
           appId = "org.example.A";
         };
-        "org.example.Dup" = example // {
+        "org.example.Dup@one" = example // {
           appId = "org.example.Dup";
         };
         "org.example.Wrong" = example // {
@@ -4102,7 +4205,7 @@ in
         };
       };
       b = mkApp "flatnix-index-b" {
-        "org.example.Dup" = example // {
+        "org.example.Dup@two" = example // {
           appId = "org.example.Dup";
           storeClosure = "${builtins.storeDir}/00000000000000000000000000000000-other";
         };
@@ -4123,6 +4226,22 @@ in
         ];
         users.alice = [ b ];
       };
+      # two packages with their own profile of one app id
+      own =
+        n:
+        mkApp n {
+          "org.example.Own" = example // {
+            appId = "org.example.Own";
+          };
+        };
+      clash = pkgs.testers.testBuildFailure (
+        (import ../modules/app-index.nix { inherit lib pkgs; }).index {
+          apps = [
+            (own "flatnix-index-own-1")
+            (own "flatnix-index-own-2")
+          ];
+        }
+      );
       shim = wiring.package {
         realFlatpak = null;
         indexes = [ "${index}" ];
@@ -4130,6 +4249,7 @@ in
     in
     pkgs.runCommand "flatnix-flatpak-shim-index" { nativeBuildInputs = [ pkgs.jq ]; } ''
       set -euo pipefail
+      grep -qF 'error: flatnix: the app ID org.example.Own belongs to more than one installed package' ${clash}/testBuildFailure.log
       cat ${index}
       jq -e '.apps == {
         "org.example.A": "${a}/share/flatnix/org.example.A.profile.json",
@@ -4138,7 +4258,7 @@ in
       }' ${index}
       jq -e '.users == { "alice": {
         "org.example.B": "${b}/share/flatnix/org.example.B.profile.json",
-        "org.example.Dup": "${b}/share/flatnix/org.example.Dup.profile.json"
+        "org.example.Dup": "${b}/share/flatnix/org.example.Dup@two.profile.json"
       } }' ${index}
       rc=0; PATH=/nonexistent ${shim}/bin/flatpak run org.example.Dup 2>err || rc=$?
       [ "$rc" = 125 ] && grep -q 'more than one' err || { cat err; echo "duplicate not refused ($rc)"; exit 1; }
@@ -4247,6 +4367,12 @@ in
     filters = p.seccomp-filters;
     generator = p.seccomp-gen;
   };
+  # The Flatpak side of proxy-parity gives the proxy rules of nixpkgs'
+  # `flatpak run` (tests/proxy-oracle.nix).
+  proxy-flatpak-oracle = pkgs.callPackage ./proxy-oracle.nix {
+    db = p.flathub-db;
+    flatpakArch = if pkgs.stdenv.hostPlatform.isx86_64 then "x86_64" else "aarch64";
+  };
 }
 // import ./eval/extra-binds.nix {
   inherit
@@ -4257,6 +4383,22 @@ in
     ;
 }
 // import ./eval/assertions.nix {
+  inherit
+    pkgs
+    mkSystem
+    hmStub
+    evalCheck
+    ;
+}
+// import ./eval/previous-release.nix {
+  inherit
+    pkgs
+    self
+    nixpkgs
+    evalCheck
+    ;
+}
+// import ./eval/app-id-clashes.nix {
   inherit
     pkgs
     mkSystem

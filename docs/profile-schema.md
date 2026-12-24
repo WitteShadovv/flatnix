@@ -402,10 +402,12 @@ sets it from `apps.<name>.dynamicLauncher`.
 
 `runtimeOverrides` is experimental. At launch the launcher merges `global`
 then `<appId>`, first from `/etc/flatnix/overrides` and then from
-`$XDG_DATA_HOME/flatnix/overrides`, over `permissions`. The files use the
+`~/.local/share/flatnix/overrides`, over `permissions`. `~` is the home
+directory of the user database, whatever `$HOME` and `$XDG_DATA_HOME`
+say. The files use the
 `flatpak override` key-file format. A bad file aborts the launch.
 
-Whatever this option says, `$XDG_DATA_HOME/flatnix/overrides` is hidden
+Whatever this option says, `~/.local/share/flatnix/overrides` is hidden
 from every sandbox and never exported. A tmpfs covers it wherever an export
 would show it, also at the app's own `$XDG_DATA_HOME` when an
 `xdg-data/<sub>` grant mirrors a parent of it there, below

@@ -22,13 +22,38 @@ let
     in
     map toString (if outs == [ ] then [ p ] else outs);
   pathsOf = ps: lib.unique (lib.concatMap outputsOf (lib.filter lib.isDerivation ps));
+  # output path -> { name; pname; path; } (the package an error message
+  # names; pname is the `apps.<name>` key, lib.getName; path the store path
+  # of the original a wrapper was made from, which tells two builds of one
+  # name apart; never an input of the index)
+  namesOf =
+    ps:
+    lib.listToAttrs (
+      lib.concatMap (
+        p:
+        map (o: {
+          name = builtins.unsafeDiscardStringContext o;
+          value = {
+            inherit (p) name;
+            pname = lib.getName p;
+            path = builtins.unsafeDiscardStringContext (
+              toString (if lib.isDerivation (p.unwrapped or null) then p.unwrapped else p)
+            );
+          };
+        }) (outputsOf p)
+      ) (lib.filter lib.isDerivation ps)
+    );
 in
 {
   # The app index of `apps` (every user) and `users` (name -> packages).
+  # One app ID belongs to one package per section (docs/architecture.md
+  # 6.15): two packages whose own profiles claim it fail the build. `label`
+  # names the `apps` list in that message.
   index =
     {
       apps,
       users ? { },
+      label ? "the installed packages",
     }:
     pkgs.runCommand "flatnix-apps-index.json"
       {
@@ -38,7 +63,9 @@ in
         flatnix = {
           inherit storeDir;
           apps = pathsOf apps;
+          appsLabel = label;
           users = lib.filterAttrs (_: v: v != [ ]) (lib.mapAttrs (_: pathsOf) users);
+          packages = namesOf (apps ++ lib.concatLists (builtins.attrValues users));
         };
       }
       ''

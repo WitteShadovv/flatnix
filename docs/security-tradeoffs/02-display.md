@@ -309,7 +309,10 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   When the compositor offers the protocol but setting up the context
   fails, `auto` gives the app no Wayland socket, as Flatpak does, and no
   X11 either: the X11 fallback depends on whether the host has a Wayland
-  display, not on whether the context was created. `"require"` refuses to
+  display, not on whether the context was created. flatnix keeps this
+  rather than falling back to the raw socket or to X11, because either
+  would hand the app more than it gets when the context works; it warns
+  instead (below). `"require"` refuses to
   start without the context, and `"off"` always binds the raw socket.
 - **Why.** This is Flatpak's behaviour, so apps keep working on
   compositors without the protocol. `"require"` is not the default
@@ -335,8 +338,10 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   this grant.
 - **Default.** `auto`. When `auto` falls back to the raw socket and that
   socket offers privileged globals, the launcher prints one warning per
-  launch that names them. The warning goes to stderr, and so to the
-  journal for apps started from the desktop:
+  launch that names them. The warning goes to stderr, and also to the
+  journal when stderr is neither a terminal nor the journal already (an
+  app started from a menu, a portal or autostart; `journalctl -t
+  flatnix-run`). The same holds for every other launcher warning:
 
   ```
   flatnix-run[<app ID>]: warning: compositor has no wp_security_context_v1: <app ID>
@@ -369,6 +374,22 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   It appears once per launch; a Spawn sub-sandbox of the app does not
   print it, because the sub-sandbox has no user namespaces of its own.
   Neither warning changes what the app gets.
+
+  When the compositor offers the protocol but the context fails (the
+  compositor refuses it, or `$XDG_RUNTIME_DIR` is full), `auto` warns with
+  the reason, and the notice of a failed start names it instead of the
+  app's grants:
+
+  ```
+  flatnix-run[<app ID>]: warning: Wayland security context failed (<reason>):
+  <app ID> gets no Wayland socket, and a fallback-x11 grant gives it no X11
+  either; check that the compositor works and that $XDG_RUNTIME_DIR is
+  writable and not full, or set wayland.securityContext = "off" to use the
+  raw socket (see docs/security-tradeoffs.md 2.3)
+  ```
+
+  `"off"` there is a trade: the app then always gets the raw socket, with
+  the risk above.
 - **Who is affected.** Users of compositors without
   `wp_security_context_v1`. The
   [wayland.app support table](https://wayland.app/protocols/security-context-v1)

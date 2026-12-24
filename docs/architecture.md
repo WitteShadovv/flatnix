@@ -487,7 +487,10 @@ hold:
   wrapping `p.unwrapped` gives `p` itself (same `drvPath` and store path;
   evaluation looks at most one wrapper deep, so a package that names
   itself or a cycle as its `unwrapped` is wrapped), or `p` is one
-  of the module's cli sandbox wrappers (`knownWrappers`, by store path).
+  of the module's cli sandbox wrappers (`knownWrappers`, by store path),
+  or wrapping `p.unwrapped` with one of `knownWrapFns` gives `p` (Home
+  Manager inside NixOS passes the NixOS module's wrap function, the NixOS
+  module those of its Home Manager users).
   The attribute alone is the package's own and proves nothing: any other
   element is wrapped. The builder passes it through (`already-wrapped`)
   when it has the shape of a wrapper (the marker check of rule 4 below),
@@ -752,7 +755,29 @@ else is classified as any other (rule 5), and the report says why.
    group whose entry or program starts the same file). A Home Manager
    entry for `gnome-calculator` is `org.gnome.Calculator` from Flathub,
    whatever the entry is called. No app-ID alias file is written (the
-   target package ships one; two would collide in `buildEnv`).
+   target package ships one; two would collide in `buildEnv`). For the
+   same reason the entry's profile and closure are
+   `share/flatnix/<appId>@<desktop ID>.profile.json` and `.closure`
+   (the desktop ID without `.desktop`; characters other than
+   `[A-Za-z0-9._-]` become `_` and a short hash of the ID is appended),
+   not `<appId>.profile.json`: the app itself and every other entry for
+   it ship their own, and Home Manager installs its entries with `hiPrio`,
+   so an entry's file of the same name would silently replace the app's.
+   The permission manifest (§7, `flatnix-permissions-diff`) reads these
+   profiles like any other: the same sandbox counts once, a different one
+   (an entry that starts another build of the app) is listed apart under
+   `<appId> (<package>)`. The app index (§6.15) and `flatnix info
+   <appId>` take the app's own profile first. For an app without one
+   they take the launcher entries' profiles only if all of them hold the
+   same sandbox (the same profile apart from the entry's default command,
+   desktop files and closure path, and the same closure): then the first,
+   whose default command is its entry's (`flatpak run <appId>` without
+   `--command` runs that entry's command, and `flatnix info` warns of it).
+   Otherwise the app index records the app ID as ambiguous and `flatnix
+   info` refuses: a package cannot win the lookup with a file name that
+   sorts first. (Two packages whose own profiles name one app ID fail the
+   build instead, §6.15.) A profile that names another app ID is
+   refused.
 4. Glue that the configuration wrote: the configuration wrote the entry,
    and the target is a store path without an app identity that holds one
    file or nothing but `bin/`, `sbin/`, `libexec/` (`writeShellScript`,
@@ -2095,7 +2120,7 @@ H  flatpak_run_add_environment_args port, same internal order:                  
      $HOME handling (see below); persist (--bind-fd); ~/.var/app hide + bind; xdg-user-dirs data;
      xdg-data/xdg-config/xdg-cache <sub> grants also at ~/.var/app/<id>/{data,config,cache}/<sub>, as Flatpak [≈]:
        [+] the source's realpath must stay in its XDG base directory (or the store), outside and not
-       above the runtime directory, and not in a path the exports hide ($XDG_DATA_HOME/flatnix/overrides,
+       above the runtime directory, and not in a path the exports hide (~/.local/share/flatnix/overrides,
        Flatpak's user directory); a hidden path below the source gets a --tmpfs at the mirrored path
      host theming (§6.13) [+]: --tmpfs ~/.var/app/<id>/config/<gtk-3.0|gtk-4.0|qt dir>, one bind of each
        resolved entry (--ro-bind of a store path, --ro-bind-fd of anything else), --remount-ro (or one
@@ -2115,6 +2140,14 @@ K  fonts: ro-bind user font dirs at /run/host/user-fonts (and -legacy, -cache as
           mounts). Trade-off: a user's own link
           elsewhere (e.g. ~/.local/share/fonts -> a synced folder) is not mounted, with a warning: the
           launcher cannot tell it from a planted one; use a real directory or extraBinds
+          non-NixOS system fonts as Flatpak: /usr/share/fonts → /run/host/fonts, /usr/local/share/fonts →
+          /run/host/local-fonts, /var/cache/fontconfig (or /usr/lib/fontconfig/cache) → /run/host/fonts-cache
+          (else an empty read-only tmpfs there);
+          [+] the share/fonts of the user's Nix profiles (/etc/profiles/per-user/$USER, ~/.nix-profile,
+          $XDG_STATE_HOME/nix/profile; realpath in the store) → /run/host/profile-fonts/<n>, with the
+          <package>/share/fonts directories its links point at (font farms, §6.4) at their store paths;
+          every one of these is a <remap-dir as-path="<host path>"> in font-dirs.xml
+          (security-tradeoffs.md 6.10)
           --ro-bind-data /run/host/font-dirs.xml ; --ro-bind-data /run/flatnix/fonts.conf
           (FONTCONFIG_FILE=/run/flatnix/fonts.conf includes /etc/fonts/fonts.conf and font-dirs.xml)
    icons: <system profile>/share/icons → /run/host/share/icons ; $XDG_DATA_HOME/icons → /run/host/user-share/icons ;
@@ -2167,7 +2200,7 @@ module's roots:
 
 Launcher algorithm for every host path it exposes (`/run/opengl-driver`,
 `/run/opengl-driver-32`, `/etc/fonts`, `/etc/alsa`, `/etc/asound.conf`,
-`LOCALE_ARCHIVE`):
+`LOCALE_ARCHIVE` and its versioned names):
 1. `S = store root of realpath(path)`.
 2. If `S` is a key in an index, bind every path in that closure.
 3. Else, if `hostClosures.fallback == "nix-store"`, run
@@ -2185,7 +2218,8 @@ sandboxes. The runtime-directory path is on the export guard list and the
 `extraBinds` source guard, so no sandbox can reach it. Reads use
 `O_NOFOLLOW`. Writes go to an `O_EXCL|O_NOFOLLOW` temporary file that is
 then renamed. Entries are validated again on read: a closure must contain
-its own root, and a farm entry must be `<root>/share/icons`. A
+its own root, and a farm entry must be `<root>/share/icons` (font farms,
+in `font-farms`: `<root>/share/fonts`). A
 `~/.cache/flatnix` from older versions is ignored and can be
 deleted.
 
@@ -2207,6 +2241,17 @@ walked. Per-user profiles (`/etc/profiles/per-user/$USER/share`,
 and they are not walked either: binding the targets of their icon farms
 would list the user's Home Manager / `nix profile` packages under
 `/nix/store` and in `/proc/self/mountinfo` (Flatpak exposes no such list).
+
+[+] **Font farms.** The one exception is each profile's `share/fonts`,
+where Home Manager installs fonts: it is walked like an icon farm, and only
+`<package>/share/fonts` of each link target is bound. A link that leads
+through another package on its way (the flatnix wrapper of a font
+package, whose `share`, `share/fonts` or entries link on into the
+original) gets that package's links recreated with `--symlink`, nothing
+else of it. So the font packages
+of the profile (not its other packages, and not the profile's own store
+path) are listed in the sandbox
+([security-tradeoffs.md 6.10](security-tradeoffs/06-host-exposure.md#610-host-fonts-system-fonts-and-your-nix-profiles-fonts)).
 Only their icon themes are mounted: every `share/icons/<theme>` with an
 `index.theme`, other than `hicolor` and `locolor` (where apps install their
 icons), whose realpath is a directory of one package (not one the profile
@@ -2238,7 +2283,9 @@ Files that only need their own content are bound by following symlinks,
 with no closure: CA bundles, zoneinfo, `LOCALE_ARCHIVE` (its store root is
 bound, and inside the sandbox `LOCALE_ARCHIVE` is set to the realpath,
 because the host value, usually under `/run/current-system`, does not exist
-there; without it glibc falls back to the C locale).
+there; without it glibc falls back to the C locale). [+] The same holds for
+`LOCALE_ARCHIVE_2_27` and `LOCALE_ARCHIVE_2_11`, which glibc reads first:
+Home Manager on other distributions sets only `LOCALE_ARCHIVE_2_27`.
 
 ### 6.5 Seccomp
 
@@ -2289,7 +2336,8 @@ in Flatpak's precedence order:
    DESKTOP_STARTUP_ID GIO_LAUNCHED_DESKTOP_FILE GIO_LAUNCHED_DESKTOP_FILE_PID`.
    Proxies: `http_proxy https_proxy ftp_proxy no_proxy all_proxy` and their
    upper-case forms (usable only with `shared=network`).
-   Nix: `LOCALE_ARCHIVE`, rewritten to its realpath (§6.4).
+   Nix: `LOCALE_ARCHIVE`, `LOCALE_ARCHIVE_2_27`, `LOCALE_ARCHIVE_2_11`,
+   each rewritten to its realpath (§6.4).
    Probe hook: `PROBE_*` (only in probe builds).
    Per-profile additions: `options.extraEnvPassthrough` (exact names; module
    option `security.flatnix.apps.<name>.envPassthrough`). The list is
@@ -2703,7 +2751,9 @@ registry, already read for the bind attempt, offers privileged globals
 (`PRIVILEGED_GLOBALS`, protocol names only), and names them
 ([security-tradeoffs.md 2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
 `options.waylandSecurityContext = "require"` turns the fallback into an
-error. Verified with sway (offers the protocol and reports
+error. When the compositor offers the global but setting up the context
+fails, `auto` gives the app no Wayland socket, as Flatpak does; [+] the
+launcher warns with the reason, and the failed-start advice names it. Verified with sway (offers the protocol and reports
 `sandbox_engine`, `sandbox_app_id` and `sandbox_instance_id` for each window)
 and with weston and cage (no protocol: the fallback; cage offers
 privileged globals, so `auto` warns there, `vm-wayland`). The sandbox
@@ -3259,8 +3309,8 @@ Decision per invocation (argv without argv[0]):
 2. Lookup in the indexes the configuration names, in order: the calling
    user's section (`getpwuid(getuid())`), then `apps`. An index or profile
    whose realpath is not in the store is not used (the index is ignored
-   with a warning; a profile is refused, exit 125). `null` (two packages
-   claim the ID), a profile of another app ID or a cli profile: 125. Nothing
+   with a warning; a profile is refused, exit 125). `null` (launcher
+   entries for the ID whose sandboxes differ, §5.1.2), a profile of another app ID or a cli profile: 125. Nothing
    in a writable directory is read, `$XDG_DATA_DIRS` is not searched.
 3. A flatnix app whose ID a real Flatpak installation also has
    (`$FLATPAK_USER_DIR`/`$XDG_DATA_HOME/flatpak`, `$FLATPAK_SYSTEM_DIR`/
@@ -3299,6 +3349,33 @@ flatnix-migrate), built from the installed packages'
 `home.packages`); standalone Home Manager indexes the packages before the
 shim inside the `home.packages` `apply` (no self-reference) and puts
 `/etc/flatnix/apps.json` second.
+
+One app ID belongs to one installed package per list, as in a Flatpak
+installation: `apps` and each `users.<name>` section of the NixOS index,
+and standalone Home Manager's `home.packages`. When the own profiles
+(`<appId>.profile.json`) of two packages of one list name one app ID, the
+index build fails, naming the packages (by derivation name and
+`lib.getName`, the `apps.<name>` key) and an `apps.<name>.appId` line for
+each package but one: the ID with the package name appended, less a
+leading copy of the ID's last component (`firefox-esr` next to
+`org.mozilla.firefox`: `org.mozilla.firefox.esr`). Packages with one
+package name get the advice to install one under another `pname` instead.
+`system-path` (`environment.extraSetup`) and Home Manager's `home-path`
+(`home.extraProfileCommands`) refer to the index, so this message comes
+before their own collisions on the two packages' files. IDs that the
+configuration sets (`apps.<name>.appId`, a `wrapPackage` `appId`) are
+checked at evaluation too (`modules/wrap.nix` `explicitAppIdClashes`, an
+assertion in both modules with the same text): local-only launcher
+packages and `userLaunchers`, which take another app's identity, are not
+counted there, nor IDs whose `apps.<appId>.enable` is false. Launcher
+entries' profiles (`<appId>@<desktop ID>`, §5.1.2) never conflict with
+the app's own profile; packages left unsandboxed ship no profile; CLI
+sandbox profiles are skipped. The system's and a user's list may each
+hold one package of an app ID (a system and a per-user installation in
+Flatpak's terms). The report's `CHECK: one app ID for several packages`
+spans all lists and lists the IDs without a Flathub match. Readers of the
+index still refuse an app ID recorded as `null` (launcher entries for one
+app whose sandboxes differ).
 
 Security: the shim runs with the caller's rights and only chooses between
 flatnix-run with a store profile and the real flatpak. An app that can
@@ -3418,15 +3495,20 @@ are refused: what they see depends on the project directory.
 The app is named either by `--profile <profile.json>` or by app ID. An app
 ID is looked up as `flatnix/<appId>.profile.json` in `$XDG_DATA_DIRS`
 (absolute entries) and `/run/current-system/sw/share`; the first hit must
-resolve into the Nix store. `$XDG_DATA_HOME` is not searched (every app
+resolve into the Nix store. Without one, the launcher entries' profiles
+for the app (`flatnix/<appId>@<desktop ID>.profile.json`, §5.1.2) are
+taken from the first directory that has any, only if they all hold the
+same sandbox (§5.1.2, rule 3), with a warning. `$XDG_DATA_HOME` is not searched (every app
 with `xdg-data` can write there). The NixOS module adds `/share/flatnix`
 to `environment.pathsToLink`, so the profiles of wrappers in
 `environment.systemPackages` and `users.users.<name>.packages` (also Home
 Manager's `useUserPackages`) are linked into the system and per-user
 profiles; standalone Home Manager links all of `share` anyway. Those
-profiles are built with `ignoreCollisions`: if two installed packages carry
-the same app ID, the lookup sees one of them, so pass `--profile` (the
-wrapper's `exec` line names it) for such an app.
+profiles are built with `ignoreCollisions`, but one list cannot hold two
+packages with one app ID (§6.15). The system's and a user's profile can
+each hold one: the first directory in `$XDG_DATA_DIRS` wins, which in
+NixOS's usual order is the user's. Pass `--profile` (the wrapper's `exec`
+line names it) to choose the other.
 
 ## 7. Parity table: what is exact and what is different
 
@@ -3451,7 +3533,7 @@ wrapper's `exec` line names it) for such an app.
 | `/etc` | different | a synthesised minimal set (§6.3 B) instead of the runtime's /etc |
 | ld.so.conf / ld.so.cache, extensions, `[Extension …]` | omitted | not needed with Nix |
 | GL extension | adapted | host `/run/opengl-driver` (+32) and its closure, always mounted |
-| fonts, icons | adapted | host NixOS fontconfig with user-font remap; icon farms resolved to `<pkg>/share/icons` dirs |
+| fonts, icons | adapted | host NixOS fontconfig with user-font remap; non-NixOS system fonts and font cache at Flatpak's `/run/host/fonts*`; Nix profile fonts at `/run/host/profile-fonts/<n>`; icon and font farms resolved to `<pkg>/share/{icons,fonts}` dirs |
 | ALSA configuration | different | `/etc/alsa` files and the closures behind them (e.g. PipeWire's), read-only, and only with sound access: `sockets=pulseaudio`, `devices=all`, a `host`/`xdg-run[/...]`/`/run/...` filesystem or any `extraBinds` (§6.4). Flatpak's runtimes always carry an ALSA configuration; an app without sound access gets none here. It could not reach a sound server or `/dev/snd` anyway, so only ALSA's own error message changes |
 | end-of-life apps, eol-rebase | exact (data migration), different (notices) | a renamed app gets the new ID once (§5.2); `~/.var/app/<old>` is moved and symlinked at launch as Flatpak does, except when the old ID is an installed Flatpak (§6.1). Flatpak prints EOL notices at install and update time; flatnix puts them in the report (`docs/updates.md` §3) |
 | permission changes on update | different | no "Proceed?" prompt, because a declarative switch has no point at which to ask. Activation lists the sandboxes that widened or narrowed, `flatnix-permissions-diff` compares any two generations, and an optional evaluation-time baseline check covers the Flathub layer (`docs/updates.md` §2) |

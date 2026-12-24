@@ -151,6 +151,9 @@ pub fn build_manifest(
     db_generated: Option<&str>,
     installed: Option<&str>,
 ) -> Result<Value, String> {
+    // the apps' own profiles (`<id>.profile.json`) before the launcher
+    // entries' (`<id>@<entry>.profile.json`), so that an app's own sandbox
+    // takes the plain key whatever the paths are
     let mut files = BTreeSet::new();
     for r in roots {
         let dir = format!("{}/share/flatnix", r.trim_end_matches('/'));
@@ -158,14 +161,14 @@ pub fn build_manifest(
         for ent in rd.flatten() {
             let name = ent.file_name().to_string_lossy().into_owned();
             if name.ends_with(".profile.json") {
-                files.insert(format!("{}/{}", dir, name));
+                files.insert((name.contains('@'), format!("{}/{}", dir, name)));
             }
         }
     }
     // the same profile reached through several roots counts once
     let mut seen = BTreeSet::new();
     let mut apps = Map::new();
-    for f in files {
+    for (_, f) in files {
         let real = std::fs::canonicalize(&f)
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or(f.clone());
@@ -308,8 +311,12 @@ pub struct AppDiff {
     pub kind: Kind,
     pub old_package: Option<String>,
     pub new_package: Option<String>,
-    /// The new entry is the old key under its eol-rebased ID.
+    /// The new entry is the old key under its eol-rebased ID, or (with
+    /// `id_changed`) under the new ID of the same package.
     pub renamed_from: Option<String>,
+    /// [`Self::renamed_from`] is an app ID change of one package, not a
+    /// Flathub rename: the app's data stays in the old `~/.var/app/<id>`.
+    pub id_changed: bool,
     pub changes: Vec<Change>,
 }
 
@@ -773,10 +780,44 @@ fn package(v: &Value) -> Option<String> {
     v.get("package").and_then(Value::as_str).map(normalize_store_paths)
 }
 
+/// The package name of a manifest entry: its `pname`, else the name of
+/// its package without the version.
+fn entry_pname(v: &Value) -> Option<String> {
+    v.get("pname").and_then(Value::as_str).map(str::to_string).or_else(|| {
+        v.get("package")
+            .and_then(Value::as_str)
+            .map(|p| pname_of(p).to_string())
+    })
+}
+
+/// The app ID of a manifest entry (`key` when it has none).
+fn entry_app_id<'a>(key: &'a str, v: &'a Value) -> &'a str {
+    v.get("appId").and_then(Value::as_str).unwrap_or(key)
+}
+
+/// The change line of an app ID change: where the data is, and the two
+/// ways to keep it (docs/updates.md, "When an app's ID changes").
+fn id_change_line(old_id: &str, new_id: &str) -> Change {
+    change(
+        Dir::Other,
+        format!(
+            "~ app ID: {o} -> {n}. Its data stays in ~/.var/app/{o}, and under the new ID it \
+             starts from ~/.var/app/{n}. To keep the old ID, set apps.<name>.appId = \"{o}\"; \
+             to copy the data, run flatnix-migrate --from-app-id {o} {n} (portal permissions, \
+             stored by app ID, are not copied)",
+            o = old_id,
+            n = new_id
+        ),
+    )
+}
+
 /// Every app whose permissions differ between the manifests `old` and
 /// `new`, apps added and removed included. An app that Flathub renamed
 /// (the new entry's `eolRebasedFrom` is an old key that is gone) is
-/// compared with its old entry.
+/// compared with its old entry. So is an app whose ID changed while its
+/// package stayed: the only entry of a package that is gone, and the only
+/// new entry of the same package (`id_changed`; not when the package now
+/// runs unsandboxed, which is reported as that).
 pub fn diff(old: &Value, new: &Value) -> Vec<AppDiff> {
     let (a, b) = (apps(old), apps(new));
     let mut renamed: BTreeMap<String, String> = BTreeMap::new(); // old key -> new key
@@ -787,6 +828,32 @@ pub fn diff(old: &Value, new: &Value) -> Vec<AppDiff> {
         if let Some(from) = v.get("eolRebasedFrom").and_then(Value::as_str) {
             if a.contains_key(from) && !b.contains_key(from) {
                 renamed.insert(from.to_string(), k.clone());
+            }
+        }
+    }
+    let unsandboxed = str_set(new.get("unsandboxed"));
+    // app ID changes: pname -> (removed keys, added keys)
+    let mut by_pname: BTreeMap<String, (Vec<String>, Vec<String>)> = BTreeMap::new();
+    for (k, v) in &a {
+        if !b.contains_key(k) && !renamed.contains_key(k) {
+            if let Some(p) = entry_pname(v) {
+                by_pname.entry(p).or_default().0.push(k.clone());
+            }
+        }
+    }
+    for (k, v) in &b {
+        if !a.contains_key(k) && !renamed.values().any(|n| n == k) {
+            if let Some(p) = entry_pname(v) {
+                by_pname.entry(p).or_default().1.push(k.clone());
+            }
+        }
+    }
+    let mut id_changed: BTreeSet<String> = BTreeSet::new(); // new keys
+    for (p, (gone, added)) in by_pname {
+        if let ([o], [n]) = (gone.as_slice(), added.as_slice()) {
+            if !unsandboxed.contains(&p) {
+                renamed.insert(o.clone(), n.clone());
+                id_changed.insert(n.clone());
             }
         }
     }
@@ -801,10 +868,16 @@ pub fn diff(old: &Value, new: &Value) -> Vec<AppDiff> {
                 old_package: None,
                 new_package: package(v),
                 renamed_from: None,
+                id_changed: false,
                 changes: Vec::new(),
             }),
             Some(o) => {
-                let changes = diff_entry(o, v);
+                let mut changes = diff_entry(o, v);
+                let moved = id_changed.contains(k);
+                if moved {
+                    let old_key = from.as_deref().unwrap_or(k);
+                    changes.push(id_change_line(entry_app_id(old_key, o), entry_app_id(k, v)));
+                }
                 if !changes.is_empty() || from.is_some() {
                     out.push(AppDiff {
                         key: k.clone(),
@@ -812,20 +885,16 @@ pub fn diff(old: &Value, new: &Value) -> Vec<AppDiff> {
                         old_package: package(o),
                         new_package: package(v),
                         renamed_from: from,
+                        id_changed: moved,
                         changes,
                     });
                 }
             }
         }
     }
-    let unsandboxed = str_set(new.get("unsandboxed"));
     for (k, v) in &a {
         if !b.contains_key(k) && !renamed.contains_key(k) {
-            let pname = v.get("pname").and_then(Value::as_str).map(str::to_string).or_else(|| {
-                v.get("package")
-                    .and_then(Value::as_str)
-                    .map(|p| pname_of(p).to_string())
-            });
+            let pname = entry_pname(v);
             let lost = pname.filter(|p| unsandboxed.contains(p));
             out.push(AppDiff {
                 key: k.clone(),
@@ -837,6 +906,7 @@ pub fn diff(old: &Value, new: &Value) -> Vec<AppDiff> {
                 old_package: package(v),
                 new_package: None,
                 renamed_from: None,
+                id_changed: false,
                 changes: lost
                     .map(|p| {
                         vec![change(
@@ -870,7 +940,13 @@ pub fn format(diffs: &[AppDiff]) -> String {
         let renamed = d
             .renamed_from
             .as_ref()
-            .map(|r| format!(", renamed from {}", r))
+            .map(|r| {
+                if d.id_changed {
+                    format!(", app ID changed from {}", r)
+                } else {
+                    format!(", renamed from {}", r)
+                }
+            })
             .unwrap_or_default();
         s.push_str(&format!("  {} ({}{}): {}\n", d.key, pkg, renamed, d.label()));
         for c in &d.changes {
@@ -915,6 +991,7 @@ pub fn to_json(diffs: &[AppDiff]) -> Value {
                     "oldPackage": d.old_package,
                     "newPackage": d.new_package,
                     "renamedFrom": d.renamed_from,
+                    "idChanged": d.id_changed,
                     "changes": d.changes.iter().map(|c| json!({
                         "direction": match c.dir { Dir::Widen => "widen", Dir::Narrow => "narrow", Dir::Other => "other" },
                         "change": c.text,
@@ -1064,6 +1141,105 @@ mod tests {
         assert_eq!(d.len(), 1, "{:?}", d);
         assert_eq!(d[0].renamed_from.as_deref(), Some("org.old.O"));
         assert!(d[0].widened());
+    }
+
+    /// An app whose ID changed while its package stayed (flatnix 0.3's
+    /// alias rule, a db update, an `appId` that was set or removed) is
+    /// one "app ID changed" record, compared with its old entry and naming
+    /// both data directories, not "removed" plus "new app": its data stays
+    /// in the old `~/.var/app/<id>`, and nothing moves it.
+    #[test]
+    fn app_id_change_of_one_package_is_one_record() {
+        let mut o = entry("foo-1.2", json!({"context": {"shared": ["ipc"]}}), json!({}));
+        o["appId"] = json!("org.example.Foo");
+        o["pname"] = json!("foo");
+        let mut n = entry("foo-1.3", json!({"context": {"shared": ["ipc", "network"]}}), json!({}));
+        n["appId"] = json!("org.flatnix.foo");
+        n["pname"] = json!("foo");
+        n["source"] = json!("nix");
+        let old = manifest(json!({"org.example.Foo": o, "org.b.B": entry("b-1", json!({}), json!({}))}));
+        let new = manifest(json!({"org.flatnix.foo": n, "org.b.B": entry("b-1", json!({}), json!({}))}));
+        let d = diff(&old, &new);
+        assert_eq!(d.len(), 1, "{:?}", d);
+        assert_eq!(d[0].kind, Kind::Changed);
+        assert_eq!(d[0].key, "org.flatnix.foo");
+        assert_eq!(d[0].renamed_from.as_deref(), Some("org.example.Foo"));
+        assert!(d[0].id_changed);
+        assert!(d[0].widened(), "{:?}", d[0]);
+        let text = format(&d);
+        assert!(text.contains("app ID changed from org.example.Foo"), "{}", text);
+        assert!(text.contains("~/.var/app/org.example.Foo"), "{}", text);
+        assert!(text.contains("~/.var/app/org.flatnix.foo"), "{}", text);
+        assert!(text.contains("appId = \"org.example.Foo\""), "{}", text);
+        assert!(
+            text.contains("flatnix-migrate --from-app-id org.example.Foo org.flatnix.foo"),
+            "{}",
+            text
+        );
+        assert!(text.contains("0 new, 0 removed"), "{}", text);
+        let j = to_json(&d);
+        assert_eq!(j[0]["renamedFrom"], "org.example.Foo");
+        assert_eq!(j[0]["idChanged"], true);
+        // an unchanged sandbox under the new ID is still listed
+        let mut n2 = new.clone();
+        n2["apps"]["org.flatnix.foo"]["permissions"] = json!({"context": {"shared": ["ipc"]}});
+        let d = diff(&old, &n2);
+        assert_eq!(d.len(), 1, "{:?}", d);
+        assert!(d[0].id_changed && !d[0].widened(), "{:?}", d[0]);
+        // the package name without a pname field (older manifests)
+        let mut o2 = old.clone();
+        o2["apps"]["org.example.Foo"].as_object_mut().unwrap().remove("pname");
+        assert!(diff(&o2, &new)[0].id_changed);
+    }
+
+    /// Only a one-to-one match pairs: two removed or two new entries of one
+    /// package (a launcher group, an ID shared by two packages) stay
+    /// "removed" and "new app"; so do entries of different packages, and a
+    /// Flathub rename is still that, not an ID change.
+    #[test]
+    fn app_id_change_needs_a_one_to_one_match() {
+        let e = |id: &str, pkg: &str| {
+            let mut v = entry(pkg, json!({}), json!({}));
+            v["appId"] = json!(id);
+            v
+        };
+        let kinds = |d: &[AppDiff]| {
+            let mut k: Vec<(String, Kind, bool)> = d.iter().map(|x| (x.key.clone(), x.kind, x.id_changed)).collect();
+            k.sort_by(|a, b| a.0.cmp(&b.0));
+            k
+        };
+        // different packages
+        let old = manifest(json!({"org.a.A": e("org.a.A", "a-1")}));
+        let new = manifest(json!({"org.b.B": e("org.b.B", "b-1")}));
+        assert_eq!(
+            kinds(&diff(&old, &new)),
+            vec![
+                ("org.a.A".into(), Kind::Removed, false),
+                ("org.b.B".into(), Kind::Added, false)
+            ]
+        );
+        // two new entries of the package
+        let new = manifest(json!({"org.x.One": e("org.x.One", "a-2"), "org.x.Two": e("org.x.Two", "a-2")}));
+        assert!(diff(&old, &new)
+            .iter()
+            .all(|d| !d.id_changed && d.kind != Kind::Changed));
+        // two removed entries of the package
+        let old2 = manifest(json!({"org.a.A": e("org.a.A", "a-1"), "org.a.B": e("org.a.B", "a-1")}));
+        let new2 = manifest(json!({"org.x.One": e("org.x.One", "a-2")}));
+        assert!(diff(&old2, &new2)
+            .iter()
+            .all(|d| !d.id_changed && d.kind != Kind::Changed));
+        // a Flathub rename stays one
+        let mut r = e("org.new.N", "a-2");
+        r["eolRebasedFrom"] = json!("org.a.A");
+        let d = diff(&old, &manifest(json!({"org.new.N": r})));
+        assert_eq!(d.len(), 1);
+        assert!(!d[0].id_changed && d[0].renamed_from.as_deref() == Some("org.a.A"));
+        assert!(!format(&d).contains("flatnix-migrate"), "{}", format(&d));
+        // a package that now runs unsandboxed is not hidden behind a pairing
+        let mut un = manifest(json!({"org.x.One": e("org.x.One", "a-2")}));
+        un["unsandboxed"] = json!(["a"]);
+        assert!(diff(&old, &un).iter().any(|d| d.kind == Kind::Unsandboxed));
     }
 
     #[test]
@@ -1336,6 +1512,50 @@ mod tests {
         assert_eq!(l, m);
         assert!(load(d.to_str().unwrap()).unwrap().is_none());
         assert!(load(root.join("share/flatnix/org.a.A.profile.json").to_str().unwrap()).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Launcher entries that take an app's identity ship their own profiles
+    /// (`<appId>@<desktop ID>.profile.json`): the same sandbox counts once,
+    /// a different one is kept apart, never merged into the app's.
+    #[test]
+    fn build_manifest_launcher_profiles() {
+        let d = std::env::temp_dir().join(format!("flatnix-permdiff-launch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let prof = |shared: &str| {
+            json!({
+                "appId": "org.a.A",
+                "match": {"source": "strict", "method": "metainfo", "package": {"name": "a-1"}},
+                "permissions": {"context": {"shared": [shared]}},
+                "options": {},
+                "storeClosure": "/nix/store/whatever"
+            })
+        };
+        let mut roots = vec![];
+        for (dir, file, shared) in [
+            ("0-l3", "org.a.A@three", "network"),
+            ("app", "org.a.A", "ipc"),
+            ("l1", "org.a.A@one", "ipc"),
+            ("l2", "org.a.A@two", "ipc"),
+        ] {
+            let r = d.join(dir);
+            std::fs::create_dir_all(r.join("share/flatnix")).unwrap();
+            std::fs::write(
+                r.join(format!("share/flatnix/{}.profile.json", file)),
+                prof(shared).to_string(),
+            )
+            .unwrap();
+            roots.push(r.to_str().unwrap().to_string());
+        }
+        let m = build_manifest(&roots, None, None, None).unwrap();
+        let apps = m["apps"].as_object().unwrap();
+        assert_eq!(apps.len(), 2, "{:?}", apps.keys());
+        assert_eq!(apps["org.a.A"]["permissions"]["context"]["shared"], json!(["ipc"]));
+        assert_eq!(
+            apps["org.a.A (a-1)"]["permissions"]["context"]["shared"],
+            json!(["network"])
+        );
+        assert!(has_profile(&roots[0]));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

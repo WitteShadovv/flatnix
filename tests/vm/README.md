@@ -45,6 +45,7 @@ behaviour described in `docs/architecture.md`, `docs/interfaces.md` and
 | [`vm-compat-lib-disabled`, `vm-compat-lib-none`](#vm-compat-lib-disabled-vm-compat-lib-none) | `compat-lib.nix` | `flatnix.lib.wrapPackage` without the module |
 | [`vm-flatnix-run`](#vm-flatnix-run) | `imperative-run.nix` | `flatnix run` of a local flake's package |
 | [`vm-bench`](#vm-bench) | `bench.nix` | launch latency and memory against unwrapped programs (`scripts/bench`), the file chooser screenshot |
+| [`vm-demo`](#vm-demo) | `demo.nix` | the README's demo animation (`scripts/media-demo`) |
 | [`vm-home-manager-nixos`](#vm-home-manager-nixos) | `home-manager.nix` | Home Manager as a NixOS module |
 | [`vm-home-manager-standalone`](#vm-home-manager-standalone) | `home-manager.nix` | standalone Home Manager, Spawn and the shim there |
 | [`vm-app-matrix`](#vm-app-matrix) | `../apps/vm.nix` | the app matrix's harness on fixture apps, one per verdict |
@@ -254,7 +255,7 @@ override granting the network and a user `global` override with `!ipc` both
 apply, a group-writable override file aborts the launch, and an app with
 `filesystems=home` and a writable `host-root` plus an explicit
 `xdg-data/flatnix/overrides:create` grant (refused with a warning) sees
-`$XDG_DATA_HOME/flatnix/overrides` empty, cannot rename it, and its writes
+`~/.local/share/flatnix/overrides` empty, cannot rename it, and its writes
 there never reach the host; the directory is 0700. It cannot plant a file
 in this directory or in `~/.local/share/flatpak/overrides` by renaming a
 parent directory (each is pinned by a bind over itself) or by writing
@@ -688,7 +689,8 @@ nixpkgs' `electron` (Chromium 156, which picks its Ozone platform from
 `XDG_SESSION_TYPE` alone) with `replacePermissions` `[ipc, x11]` (the shape
 of Flathub's `dev.ftb.ftb-app`), started with `DISPLAY=:0` in the Wayland
 session: its profile has `sockets = ["x11"]`, the `nix-electron:program`
-layer and `ELECTRON_DISABLE_SANDBOX=1`; it maps an Xwayland window (`shell`
+layer and `ELECTRON_DISABLE_SANDBOX=1`; it maps a viewable window with its title
+on sway's Xwayland (`xwininfo` on `:0`; a view sway makes of it has `shell`
 `xwayland`), logs `--ozone-platform=x11`, and its browser process has the
 app's `/.flatpak-info` and seccomp; the host's and the user manager's
 `XDG_SESSION_TYPE` are `wayland` (otherwise Chromium would pick X11 on its
@@ -708,10 +710,16 @@ with `requestSingleInstanceLock()` false and the first gets
 2 in its namespace in every run) stays behind, and the next launch (started
 once sway has dropped the killed instance's window) gets the lock, replaces
 the link with its own (newer than a file written after the kill) and shows
-its window (Electron's `ready-to-show`). Whether that window also appears in
-sway's tree is logged, not asserted: the subtest before shows the Xwayland
-window, and sway mapping a new X11 window right after an X client was
-killed is up to Xwayland and the compositor, not the sandbox. Skipped in
+its window (Electron's `ready-to-show`), viewable on Xwayland.
+
+In both subtests, sway's view of the X11 window is logged, not asserted.
+wlroots sometimes never pairs a mapped X11 window with its Wayland
+surface, so sway never makes a view of it: about 1 in 100 starts on CI,
+first starts and restarts alike. The window is then viewable, has
+`WM_STATE` Normal and is in `_NET_CLIENT_LIST_STACKING`, but never in
+`_NET_CLIENT_LIST`, and a repaint by the app does not change that. This is
+the compositor's behaviour, not the sandbox's; the log line starts with
+`WARNING (not a failure)` and has the root window's client lists. Skipped in
 `vm-electron-inner-sandbox`. Needs 4 GiB guest RAM.
 
 ### `vm-electron-inner-sandbox`
@@ -1409,10 +1417,12 @@ in the store and has the system app for everyone and alice's own app only
 for her (root gets 127); every non-run call exits 127 with "no real
 flatpak".
 
-`flatnix doctor` in alice's session prints one line for each of its 12
-items: user namespaces, xdg-desktop-portal, the portal backend (`gtk`),
+`flatnix doctor` in alice's session prints one line for each of its 14
+items: user namespaces, the security modules (no SELinux in the VM),
+xdg-desktop-portal, the portal backend (`gtk`),
 sway's Wayland security context, no X server on TCP, Spawn, no desktop
-components and no unsandboxed copies pass; Landlock, the sound sockets and the database's
+components, no unsandboxed copies and no runtime override files in the
+old place pass; Landlock, the sound sockets and the database's
 age may pass or warn (the VM's own kernel, sound stack and date); nothing
 fails and it exits 0. With `withFlatpak` the Spawn line is the configured
 `spawn.enable = false`.
@@ -1618,6 +1628,28 @@ file chooser window from the portal.
 
 It is an on-demand test (`ondemand` in `ci-groups.json`): no CI group runs
 it. `just bench`, `just test vm-bench` or `just ci-vm vm-bench` do.
+
+### `vm-demo`
+
+File: `demo.nix`.
+
+The README's demo ([`docs/media/README.md`](../../docs/media/README.md)):
+a foot terminal in the headless sway session runs a fixed script of real
+commands (a test file read on the host and inside two sandboxes, the
+report's lines for one app), then GNOME Calculator opens next to
+`flatnix info org.gnome.Calculator --show-permissions`. grim captures the screen and ffmpeg makes `demo.gif`; the
+test writes it, a still of the reads and the report (`demo.png`) and the terminal's
+transcript (`demo.txt`) to its output. Its checks make sure the demo
+shows what its captions say: the host read prints the file, the read
+inside GNOME Calculator's sandbox fails, the read inside GNOME Text
+Editor's (which Flathub grants `host`) prints it, the report marks Text
+Editor "not meaningfully sandboxed", Calculator's window opens, `flatnix
+info` prints its permissions, and the launcher printed no notice of its
+own (both apps are started once before the recording).
+
+It is an on-demand test (`ondemand` in `ci-groups.json`): no CI group runs
+it. `just demo` (`scripts/media-demo`) runs it under a fresh derivation
+name and copies the files to `docs/media`.
 
 ### `vm-home-manager-nixos`
 

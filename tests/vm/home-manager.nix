@@ -31,7 +31,12 @@
 #   file the file is linked again. The `flatpak` shim (architecture.md
 #   6.15) in ~/.nix-profile starts the app (`run --command=…` first, the
 #   portals' form, only as a portal-written line); with a host `flatpak`
-#   in PATH activation warns and the shim hands every call to it.
+#   in PATH activation warns and the shim hands every call to it. The
+#   user manager's PATH warning shows for a PATH without a flatpak and for
+#   one with a flatpak that is not the shim, and not for the real one. Of
+#   two Home Manager files in the second app's configuration directory,
+#   the one granted with `xdg-config/<path>:ro` is in the app's
+#   $XDG_CONFIG_HOME and the other is not (evaluation warns about it).
 {
   pkgs,
   flatnixModule,
@@ -65,6 +70,10 @@ let
       packages = [
         common.strictApp
         otherApp
+        # two font packages: the profile's share/fonts is then a farm of
+        # their share/fonts directories (launcher/src/run/fonts.rs)
+        pkgs.inconsolata
+        pkgs.fira-mono
       ];
     };
     xdg.desktopEntries = {
@@ -90,10 +99,28 @@ let
         security.flatnix = {
           enable = true;
           apps.flatnix-vmtest-strict.envPassthrough = common.probeEnv;
+          # docs/security-tradeoffs.md 4.20: of two files Home Manager
+          # writes into the second app's configuration directory, the one
+          # granted read-only reaches the app's $XDG_CONFIG_HOME
+          apps.flatnix-vmtest-hmother.permissions = [
+            "--filesystem=xdg-config/flatnix-vmtest-hmother/granted.conf:ro"
+          ];
+        };
+        xdg.configFile = {
+          "flatnix-vmtest-hmother/granted.conf".text = "granted\n";
+          "flatnix-vmtest-hmother/ignored.conf".text = "ignored\n";
         };
       }
     ];
   };
+  # ... and evaluation warns about the other one only
+  ignoredWarning = lib.concatStrings (
+    lib.filter (lib.hasInfix "most likely do not read them") standalone.config.warnings
+  );
+  ignoredWarned =
+    mode == "standalone"
+    && lib.hasInfix "flatnix-vmtest-hmother: ~/.config/flatnix-vmtest-hmother/ignored.conf" ignoredWarning
+    && !(lib.hasInfix "granted.conf" ignoredWarning);
 in
 {
   name = "flatnix-home-manager-${mode}";
@@ -136,6 +163,7 @@ in
       {
         inherit preconditionsOnly mode;
         activation = if mode == "standalone" then "${standalone.activationPackage}" else null;
+        inherit ignoredWarned;
       }
       // common.nodeCfg nodes
     )
@@ -227,12 +255,106 @@ in
                   check(n > 0, "the nix-store fallback cache is empty")
                   machine.log(f"nix-store fallback: {n} cached closures")
 
+          # NixOS links no share/fonts into the per-user profile
+          # (environment.pathsToLink), so with useUserPackages Home Manager's
+          # fonts are only in home-manager-path, which the launcher does not
+          # read (docs/security-tradeoffs/06-host-exposure.md 6.10)
+          if MODE == "standalone":
+              with subtest("fonts in the profile reach the sandbox, the profile does not"):
+                  # Home Manager installs fonts in the profile's share/fonts; the
+                  # launcher mounts each profile's font directory at
+                  # /run/host/profile-fonts/<n> (its debug line names the source)
+                  # and binds the font packages' share/fonts at their store paths
+                  alice_run("FLATNIX_DEBUG=1 " + checker_cmd(BIN, "--quick"), "/tmp/vmtest-fonts.err")
+                  lines = sh("grep -a 'host fonts: ' /tmp/vmtest-fonts.err || true")
+                  machine.log(lines)
+                  # the profile Home Manager installs into: the per-user one with
+                  # useUserPackages (nixos), ~/.nix-profile (standalone)
+                  prof_link = f"{HOME}/.nix-profile" if MODE == "standalone" else f"/etc/profiles/per-user/{CFG['user']}"
+                  m = re.search(
+                      r"host fonts: (\S+) -> (/run/host/profile-fonts/\d+) \(as " + re.escape(prof_link) + r"/share/fonts\)",
+                      lines,
+                  )
+                  check(m is not None, f"no profile font directory for {prof_link}: {lines!r}")
+                  assert m is not None
+                  src, dest = m.group(1), m.group(2)
+                  machine.log(alice(f"realpath {prof_link}/share/fonts; ls -la {src}"))
+                  font = sh(
+                      f"cd {src} && find -L . -type f "
+                      "\\( -name '*.ttf' -o -name '*.otf' \\) | sort | head -1"
+                  ).strip()
+                  check(font.startswith("./"), f"no font file below {src}: {font!r}")
+                  font = font[2:]
+                  pkg = realpath_root(f"{src}/{font}")
+                  check(pkg is not None and pkg != HMP, f"{font} resolves to {pkg}")
+                  assert pkg is not None
+                  inside = f"{dest}/{font}"
+                  resf = run_checker(BIN, f"--path {shlex.quote(inside)} --path {shlex.quote(dest)}")
+                  pi = resf["paths"][inside]
+                  check(pi.get("readable") is True, f"{inside}: {pi}; {dest}: {resf['paths'][dest]}")
+                  check(
+                      pi.get("realpath", "").startswith(f"{pkg}/share/fonts/"),
+                      f"{inside} resolves to {pi.get('realpath')}",
+                  )
+                  storef = set(resf["nix_store"])
+                  check(pkg.split("/")[3] in storef, f"font package {pkg} missing in the sandbox /nix/store")
+                  for root in (realpath_root(PROFILE), HMP, store_root(src)):
+                      assert root is not None
+                      check(
+                          root.split("/")[3] not in storef,
+                          f"profile aggregate {root} visible in the sandbox /nix/store",
+                      )
+
+          with subtest("LOCALE_ARCHIVE_2_27 alone (Home Manager elsewhere) keeps the locale"):
+              # Home Manager on other distributions sets only the versioned
+              # name; glibc reads it first
+              la_host = "/run/current-system/sw/lib/locale/locale-archive"
+              la = sh(f"realpath {la_host}").strip()
+              out = alice_run(
+                  f"env -u LOCALE_ARCHIVE LOCALE_ARCHIVE_2_27={la_host} "
+                  + checker_cmd(BIN, f"--path {shlex.quote(la)}"),
+                  "/tmp/vmtest-locale.err",
+              )
+              resl = json.loads(out.strip().splitlines()[-1])
+              check(
+                  resl["env"].get("LOCALE_ARCHIVE_2_27") == la,
+                  f"LOCALE_ARCHIVE_2_27={resl['env'].get('LOCALE_ARCHIVE_2_27')}, want {la}",
+              )
+              check(resl["paths"][la].get("readable") is True, f"{la}: {resl['paths'][la]}")
+
           with subtest("the second app runs under its own app ID"):
               res2 = run_checker(f"{PROFILE}/bin/flatnix-vmtest-hmother-check")
               app2 = read_json(prof_o)["appId"]
               info2 = check_flatpak_info(res2["flatpak_info"], app2)
               check(info2["Application"]["name"] == app2, f"/.flatpak-info names {info2['Application']}")
               check(res2["env"].get("FLATPAK_ID") == app2, f"FLATPAK_ID={res2['env'].get('FLATPAK_ID')}")
+
+          if MODE == "standalone":
+              with subtest("a Home Manager configuration file reaches the app only with a grant of it"):
+                  # docs/security-tradeoffs.md 4.20: the app reads
+                  # $XDG_CONFIG_HOME, which is ~/.var/app/<appId>/config; the
+                  # file granted with xdg-config/<path>:ro is shown there (the
+                  # store file its link leads to, bound in place), the other
+                  # one is not
+                  check(CFG["ignoredWarned"], "evaluation does not warn about exactly the ungranted file")
+                  cdir = f"{HOME}/.var/app/{app2}/config/flatnix-vmtest-hmother"
+                  paths = f"--path {cdir}/granted.conf --path {cdir}/ignored.conf"
+                  # the mirror needs its directory in ~/.var/app/<appId>/config
+                  # (an app creates it on its first start): without it the
+                  # launcher skips the grant with a warning
+                  sh(f"rm -rf {cdir}")
+                  res3 = run_checker(f"{PROFILE}/bin/flatnix-vmtest-hmother-check", paths)
+                  check(not res3["paths"][f"{cdir}/granted.conf"]["exists"], "granted file shown without its directory")
+                  err = sh("cat /tmp/vmtest-checker.err")
+                  check("Unable to resolve bind mount destination parent directory" in err, f"no warning: {err}")
+                  alice(f"mkdir -p {cdir}")
+                  res3 = run_checker(f"{PROFILE}/bin/flatnix-vmtest-hmother-check", paths)
+                  g = res3["paths"][f"{cdir}/granted.conf"]
+                  check(g["exists"] and g.get("readable"), f"the granted file is not readable in the sandbox: {g}")
+                  check(
+                      not res3["paths"][f"{cdir}/ignored.conf"]["exists"],
+                      f"the ungranted file is visible: {res3['paths'][f'{cdir}/ignored.conf']}",
+                  )
 
           def desktop_exec(desktop_id: str) -> str:
               text = sh(f"cat {PROFILE}/share/applications/{desktop_id}.desktop")
@@ -361,6 +483,37 @@ in
                   check("shim for flatnix apps is OFF" not in out, f"warning without a host flatpak:\n{out[-4000:]}")
                   # the user manager's PATH finds the shim (~/.nix-profile/bin
                   # through environment.d): no warning about it
+                  check("systemd user manager's PATH" not in out, f"user manager PATH warning:\n{out[-4000:]}")
+                  # ... and the warning does show when that PATH has no
+                  # flatpak, or a flatpak that is not the shim. Home
+                  # Manager's activation PATH has no systemctl (stateVersion
+                  # 22.11 and later), so a bare `systemctl` here skipped the
+                  # whole check silently.
+                  mgr_path = alice("systemctl --user show-environment | sed -n 's/^PATH=//p'").strip()
+                  check(mgr_path != "", "the user manager has no PATH")
+                  try:
+                      alice("systemctl --user set-environment PATH=/run/vmtest-nofp:/bin")
+                      out = alice(f"{CFG['activation']}/activate 2>&1")
+                      for t in (
+                          "the systemd user manager's PATH (/run/vmtest-nofp:/bin) has no `flatpak`",
+                          "~/.config/environment.d/50-nix-profile.conf",
+                      ):
+                          check(t in out, f"activation output lacks {t!r}:\n{out[-4000:]}")
+                      # a non-shim flatpak only the user manager's PATH finds
+                      # (not the activation's PATH or the shim's fallback
+                      # directories, which the yield check reads first)
+                      fake = "/run/vmtest-fp"
+                      sh(
+                          f"mkdir -p {fake} && printf '#!/bin/sh\\nexit 0\\n' > {fake}/flatpak"
+                          f" && chmod -R a+rX {fake} && chmod 0755 {fake}/flatpak"
+                      )
+                      alice(f"systemctl --user set-environment PATH={fake}:/bin")
+                      out = alice(f"{CFG['activation']}/activate 2>&1")
+                      for t in (f"the systemd user manager's PATH finds {fake}/flatpak as `flatpak`", "not flatnix's shim"):
+                          check(t in out, f"activation output lacks {t!r}:\n{out[-4000:]}")
+                  finally:
+                      alice(f"systemctl --user set-environment {shlex.quote('PATH=' + mgr_path)}")
+                  out = alice(f"{CFG['activation']}/activate 2>&1")
                   check("systemd user manager's PATH" not in out, f"user manager PATH warning:\n{out[-4000:]}")
     '';
 }

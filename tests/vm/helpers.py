@@ -342,14 +342,23 @@ def no_match(cmd: str, pattern: str, fixed: bool = False) -> str:
     return f'out=$({cmd}) && ! grep {flags} -e {shlex.quote(pattern)} <<<"$out"'
 
 
-def unit_stopped(unit: str) -> str:
+def unit_stopped(unit: str, transient: bool = False) -> str:
     """Shell condition (to run as the user, through as_alice): the user unit
     `unit` is inactive or failed. A negated `systemctl --user is-active U`
     is also true when systemctl cannot reach the manager, and is-active
-    exits non-zero for a stopped unit, so the state it prints decides."""
+    exits non-zero for a stopped unit, so the state it prints decides.
+    is-active also says "inactive" for a unit that does not exist (a
+    misspelled name), so the unit must be loaded as well. A transient unit
+    (systemd-run) that exited cleanly is unloaded at once: `transient=True`
+    takes LoadState=not-found too, and the caller must have seen the unit
+    run."""
+    q = shlex.quote(unit)
+    loads = "loaded" + (" not-found" if transient else "")
     return (
-        f"s=$(systemctl --user is-active {shlex.quote(unit)}) || :; "
-        'test "$s" = inactive || test "$s" = failed'
+        f"s=$(systemctl --user is-active {q}) || :; "
+        f"l=$(systemctl --user show -P LoadState {q}) || :; "
+        '{ test "$s" = inactive || test "$s" = failed; } && '
+        f'case " {loads} " in *" $l "*) test -n "$l" ;; *) false ;; esac'
     )
 
 
@@ -456,6 +465,16 @@ def forbidden_store_roots() -> set[str]:
     return out
 
 
+def font_link_ok(dst: str, target: str) -> bool:
+    """[+] A link of a wrapper package that a profile's font farm leads
+    through (launcher/src/run/host.rs `wrapper_links`): the same link on the
+    host, at a store root or its share, share/fonts or below."""
+    r = store_root(dst)
+    if not r or not re.fullmatch(r"(/share(/fonts(/.*)?)?)?", dst[len(r) :]):
+        return False
+    return sh(f"readlink {shlex.quote(dst)} || true").strip() == target
+
+
 def allowed_store_paths(profile: dict[str, Any]) -> set[str]:
     """Upper bound of what the launcher may mount under /nix/store for `profile`
     (architecture.md 6.3 A, 6.4): the group closure, the host closures of
@@ -474,6 +493,19 @@ def allowed_store_paths(profile: dict[str, Any]) -> set[str]:
             f"{HOME}/.local/share/icons {HOME}/.icons"
         ).split()
     )
+    # [+] Font farms of the user's profiles (launcher/src/run/fonts.rs): the
+    # font packages they link to are bound (their share/fonts), never the
+    # profile itself, which is mounted at /run/host/profile-fonts/<n>
+    for prof in (
+        f"/etc/profiles/per-user/{CFG['user']}",
+        f"{HOME}/.nix-profile",
+        f"{HOME}/.local/state/nix/profile",
+    ):
+        own = realpath_root(prof)
+        roots = set(
+            sh(f"{CFG['hostcheck']} icon-roots {shlex.quote(prof + '/share/fonts')}").split()
+        )
+        allowed |= roots - {own}
     # The launcher binds realpath(LOCALE_ARCHIVE); alice's value is usually
     # /run/current-system/sw/lib/locale/locale-archive (not a store path).
     la = alice("printenv LOCALE_ARCHIVE || true").strip()
@@ -765,6 +797,9 @@ def check_bwrap_argv(
         elif src.startswith("/nix/store/"):
             r = store_root(src)
             theme = re.fullmatch(r"/run/host/profile-share/\d+/icons/([^/]+)", dst)
+            # [+] a profile's font directory (launcher/src/run/fonts.rs): its
+            # share/fonts only, never the rest of the profile
+            profile_fonts = re.fullmatch(r"/run/host/profile-fonts/\d+", dst)
             # host theming (architecture.md 6.13): one theme directory, one
             # configuration file or directory entry resolved into the store
             host_theme = re.fullmatch(
@@ -776,7 +811,9 @@ def check_bwrap_argv(
                 r"(gtk-3\.0|gtk-4\.0|qt5ct|qt6ct|Kvantum)(/.+)?",
                 dst,
             )
-            if host_theme is not None and theme is None:
+            if profile_fonts is not None:
+                check(src == f"{r}/share/fonts", f"profile font bind is not a share/fonts: {where}")
+            elif host_theme is not None and theme is None:
                 check(r not in farm_roots, f"host theming bind of a profile: {where}")
             elif theme is not None:
                 # an icon theme of the user's profile: one theme directory of
@@ -819,6 +856,7 @@ def check_bwrap_argv(
                     not under(dst, "/nix")
                     or fhs_links.get(dst) == target
                     or launcher_links.get(dst) == target
+                    or font_link_ok(dst, target)
                 ),
                 f"--symlink {target} {dst}",
             )

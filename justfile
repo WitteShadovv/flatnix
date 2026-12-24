@@ -118,8 +118,10 @@ hygiene:
     # test systems take the flake's package set (tests/shared-pkgs.nix): a
     # nixosSystem with its own nixpkgs.hostPlatform (or system, localSystem,
     # ...) evaluates every package it uses again (CONTRIBUTING.md,
-    # "Evaluation cost")
-    if own=$({{ files }} 'tests/*.nix' | xargs -r grep -nE 'nixpkgs\.(hostPlatform|buildPlatform|localSystem|crossSystem|system)([^A-Za-z]|$)|(hostPlatform|buildPlatform|localSystem|crossSystem) *=' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#') && [ -n "$own" ]; then
+    # "Evaluation cost"). tests/fixtures/ holds users' configurations as
+    # they are (the previous release's template, tests/eval/previous-release.nix
+    # gives it the shared package set instead).
+    if own=$({{ files }} 'tests/*.nix' ':!tests/fixtures/**' | xargs -r grep -nE 'nixpkgs\.(hostPlatform|buildPlatform|localSystem|crossSystem|system)([^A-Za-z]|$)|(hostPlatform|buildPlatform|localSystem|crossSystem) *=' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#') && [ -n "$own" ]; then
         echo "a test system with a nixpkgs of its own (use tests/shared-pkgs.nix):"
         echo "$own"; rc=1
     fi
@@ -146,6 +148,9 @@ hygiene:
     # changed since the run it records (scripts/check-matrix-results.py)
     python3 -I scripts/check-matrix-results.py --self-test || rc=1
     python3 -I scripts/check-matrix-results.py || rc=1
+    # docs/tested-apps.md is what tests/apps/expected.json renders
+    # (scripts/app-matrix tested-apps, tests/apps/appmatrix/testedapps.py)
+    python3 -I scripts/app-matrix tested-apps --check || rc=1
     # every file under the core's directories is listed in
     # docs/security-core.md as core or outside it, and the sizes the page
     # gives are roughly the measured ones (scripts/security-core.py)
@@ -398,6 +403,12 @@ bench *args:
 media:
     scripts/media
 
+# The README's demo in docs/media (demo.gif, demo.png, demo.txt) from the
+# vm-demo VM test (needs KVM). Starts no app on the host. FLATNIX_VM_LOCK=<file>
+# runs the VM test under flock.
+demo:
+    scripts/media-demo
+
 # Refresh db/*.json from Flathub, cross-checked against `flatpak remote-info`
 # (a throwaway flatpak user installation; the real ones are not touched).
 db-update *args="--validate":
@@ -436,6 +447,12 @@ app-matrix shards="8":
     done && \
     scripts/app-matrix report --results "$out" --plan "$out/plan.json" --out "$out/report" \
         --fail-on never --summary /dev/null
+
+# docs/tested-apps.md, the app matrix's verdicts in plain words, from
+# tests/apps/expected.json, popular.json and apps.json. `just hygiene`
+# fails when the page is out of date.
+tested-apps:
+    python3 -I scripts/app-matrix tested-apps
 
 # How confined the matrix's apps are (docs/confinement.md): builds each
 # app's wrapper under both strictness settings and a report with only those

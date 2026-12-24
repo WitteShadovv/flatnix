@@ -5953,12 +5953,13 @@ class UserHomeGrants(unittest.TestCase):
 class RuntimeOverridePlanters(unittest.TestCase):
     """security-tradeoffs.md 4.7: with runtimeOverrides on, the report says
     that launch-time files can grant past it, and lists the wrapped apps
-    whose writable grants reach $XDG_DATA_HOME/flatnix/overrides (they can
+    whose writable grants reach ~/.local/share/flatnix/overrides (they can
     plant such a file)."""
 
     NOTE = (
         "NOTE: runtimeOverrides is on: files in /etc/flatnix/overrides and"
-        " $XDG_DATA_HOME/flatnix/overrides (~/.local/share/flatnix/overrides) can grant"
+        " ~/.local/share/flatnix/overrides (in the home directory of the user database,"
+        " whatever $HOME and $XDG_DATA_HOME are) can grant"
         " at launch, including grants flatnix never takes from Flathub"
         " (security-tradeoffs.md 4.3); this report shows the build-time permissions:"
         " check an app's effective ones with flatnix-run --show-permissions <appId>"
@@ -6068,7 +6069,7 @@ class RuntimeOverridePlanters(unittest.TestCase):
             lines,
         )
         text = "\n".join(lines)
-        self.assertIn("can write $XDG_DATA_HOME/flatnix/overrides", text)
+        self.assertIn("can write ~/.local/share/flatnix/overrides", text)
         for other in ("narrow", "excluded", "plain"):
             self.assertNotIn(other, text)
         # on, and no app can plant a file: the NOTE alone
@@ -12808,6 +12809,46 @@ class FileChooserPortalDetection(unittest.TestCase):
         prog = self.put("b-app/bin/app", _elf64(rodata=self.MARK))
         self.assertEqual(self.fc(prog, s=s), ([prog], True))
         self.assertEqual(s.wayland_window([prog]), (None, True))
+
+
+class TestProfileStem(unittest.TestCase):
+    """Profile file names: the app's own wrapper names its profile by the
+    app ID; a launcher entry that takes another app's identity names it by
+    its desktop ID too, so that the app and every launcher entry for it fit
+    in one buildEnv."""
+
+    def group(self, launcher, desktop_id="calc-basic.desktop"):
+        g = W.Group(W.SELF)
+        g.app_id = "org.example.App"
+        g.launcher = launcher
+        it = W.Item("desktop", "out", "share/applications/" + desktop_id, "/nonexistent")
+        it.desktop_id = desktop_id
+        g.primary = it
+        return g
+
+    def test_own_wrapper_keeps_app_id(self):
+        self.assertEqual(W.Plan.profile_stem(self.group(False)), "org.example.App")
+
+    def test_launcher_entry_gets_its_desktop_id(self):
+        self.assertEqual(W.Plan.profile_stem(self.group(True)), "org.example.App@calc-basic")
+        other = W.Plan.profile_stem(self.group(True, "calc-advanced.desktop"))
+        self.assertEqual(other, "org.example.App@calc-advanced")
+
+    def test_odd_characters_replaced_and_hashed(self):
+        a = W.Plan.profile_stem(self.group(True, "my app$.desktop"))
+        b = W.Plan.profile_stem(self.group(True, "my app%.desktop"))
+        self.assertRegex(a, r"^org\.example\.App@my_app_-[0-9a-f]{8}$")
+        self.assertNotEqual(a, b)
+        # a leading dot (hidden file) and an ID of only dots are not kept
+        self.assertRegex(
+            W.Plan.profile_stem(self.group(True, "..desktop")), r"^org\.example\.App@_-"
+        )
+        self.assertRegex(
+            W.Plan.profile_stem(self.group(True, "sub-dir-x.desktop")),
+            r"^org\.example\.App@sub-dir-x$",
+        )
+        long = W.Plan.profile_stem(self.group(True, "x" * 250 + ".desktop"))
+        self.assertRegex(long, r"^org\.example\.App@[0-9a-f]{16}$")
 
 
 if __name__ == "__main__":
