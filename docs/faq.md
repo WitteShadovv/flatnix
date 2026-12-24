@@ -50,8 +50,8 @@ of. `apps.<name>.enable = false` turns it off for one app and
 [Neither deletes anything](migrating.md#undoing-flatnix).
 
 Options and defaults may change in minor releases
-[until 1.0](releasing.md#11-version-numbers). Fixes go to the latest commit
-of `main` ([`SECURITY.md`](../SECURITY.md#supported-versions)). The README
+[until 1.0](releasing.md#11-version-numbers). Security fixes go to `main` and
+the newest release line ([`SECURITY.md`](../SECURITY.md#supported-versions)). The README
 lists [the limits](../README.md#status-and-limits).
 
 ## Will it work for me?
