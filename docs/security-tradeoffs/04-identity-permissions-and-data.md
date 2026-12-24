@@ -241,7 +241,11 @@ the fields of each entry.
     `~/.config/helix`, `~/.config/sublime-text` and `~/.config/JetBrains`,
     terminals, multiplexers, file managers' custom actions, window
     managers and hotkey daemons), Python's user site-packages
-    (`~/.local/lib`) and `~/.cargo`, or a directory between one of them
+    (`~/.local/lib`) and `~/.cargo`, Nix's configuration and user profiles
+    (`~/.config/nix`, whose `nix.conf` every host nix command reads,
+    `~/.config/nixpkgs`, `~/.config/home-manager`, `~/.nix-profile`,
+    `~/.local/state/nix`, `~/.nix-defexpr`, `~/.nix-channels`,
+    `~/.nixpkgs`), or a directory between one of them
     and its base directory, such as `xdg-config/systemd`. A grant of a
     whole base directory (`home`, `xdg-config`, `xdg-data`, `~/.local`) is
     kept and reported as a broad grant instead (4.2). The list, with the
