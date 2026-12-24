@@ -597,6 +597,20 @@ class DbLayer(unittest.TestCase):
             # retargets xdg-download, xdg-documents, ... of every app
             "xdg-config/user-dirs.dirs",
             "~/.config/user-dirs.dirs",
+            # Nix: the configuration every host nix command reads (also the
+            # launcher's own), nixpkgs' overlays, the profiles on PATH
+            "xdg-config/nix",
+            "~/.config/nix/nix.conf",
+            "xdg-config/nixpkgs",
+            "~/.config/nixpkgs/overlays",
+            "xdg-config/home-manager",
+            "~/.nix-profile",
+            "~/.nix-defexpr",
+            "~/.nixpkgs",
+            "~/.local/state/nix",
+            "~/.local/state/nix/profiles",
+            # a directory between ~ and the profiles
+            "~/.local/state",
         ):
             for mode in (C.MODE_RW, C.MODE_CREATE):
                 self.assertIsNotNone(C.escape_filesystem_reason(fs, mode), (fs, mode))
@@ -611,7 +625,8 @@ class DbLayer(unittest.TestCase):
             "~/binx",
             "xdg-data/NativeMessagingHostsX",
             "xdg-data/foo",
-            "~/.local/state",
+            "~/.local/state/foo",
+            "xdg-config/nixx",
             "~/.localx",
         ):
             self.assertIsNone(C.escape_filesystem_reason(fs, C.MODE_RW), fs)
@@ -1165,6 +1180,10 @@ class DbLayer(unittest.TestCase):
         "~/.cinnamon",
         "~/.pulse",
         "~/.cups",
+        "xdg-config/nix",
+        "xdg-config/nixpkgs",
+        "~/.nix-profile",
+        "~/.local/state/nix",
     )
     STEAM_ROOTS = ("xdg-data/Steam", "~/.steam", "~/.steam/steam", "~/.steam/root")
     # Flatpak Steam's data directory, where flatnix's Steam keeps its client
