@@ -1331,7 +1331,7 @@ fields of each entry.
   - **The author controls the job.** Building the manifest evaluates and builds
     the pull request's Nix code on the runner, and on `pull_request` the pull
     request can also change the workflow file. Its author can make the report
-    say anything, or nothing. The report helps with honest changes and
+    say anything, or nothing. The report helps with ordinary changes and
     dependency updates. It does not stop a hostile one.
   - **Never use `pull_request_target`.** The same code would get a write token
     and the repository's secrets. The documentation and the action's own

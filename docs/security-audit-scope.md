@@ -46,7 +46,7 @@ The full model is [architecture.md
 §1](architecture.md#1-goal-and-threat-model). The summary for users is in
 [flatnix and Flatpak](flatpak-comparison.md#threat-model), and the
 command-line sandboxes have their own model in [cli-sandbox.md
-§4](cli-sandbox.md#4-threat-model). In short:
+§4](cli-sandbox.md#4-threat-model). The main points:
 
 - **Untrusted:** the sandboxed app and everything its package ships. That
   includes programs, libraries, desktop files, metainfo, D-Bus service files,
@@ -82,7 +82,7 @@ An audit should try to break these security invariants:
 |---|---|---|
 | The launcher: profile parsing and validation, `bwrap` arguments, mounts, environment allowlist, instance directories, Landlock, process supervision | `launcher/src/run/`, `launcher/src/profile.rs`, `launcher/src/context/`, `launcher/src/keyfile.rs`, `launcher/src/bin/flatnix-run.rs` | [architecture.md §6](architecture.md#6-launch-time-decisions), [interfaces.md §2](interfaces.md#2-flatnix-run-cli), [profile-schema.md](profile-schema.md) |
 | The D-Bus proxy policy: the rules passed to `xdg-dbus-proxy`, the proxy's own sandbox, the launch-time bus-name checks | `launcher/src/run/proxy.rs`, `launcher/src/run/portal.rs`, `launcher/src/run/busconf.rs`, `launcher/src/dbus.rs` | [architecture.md §6.7](architecture.md#67-d-bus-proxy) |
-| Spawn: the `FLATPAK` program of `flatpak-portal`, caller identification, request parsing, narrowing of sub-sandboxes, exposed file descriptors | `launcher/src/spawn/`, `launcher/src/run/sub.rs`, `launcher/src/bin/flatnix-spawn.rs`, `modules/spawn.nix` | [spawn.md](spawn.md), notably [§3](spawn.md#3-caller-identification-and-authentication) and [§5](spawn.md#5-sub-instance-semantics) |
+| Spawn: the `FLATPAK` program of `flatpak-portal`, caller identification, request parsing, narrowing of sub-sandboxes, exposed file descriptors | `launcher/src/spawn/`, `launcher/src/run/sub.rs`, `launcher/src/bin/flatnix-spawn.rs`, `modules/spawn.nix` | [spawn.md](spawn.md), mainly [§3](spawn.md#3-caller-identification-and-authentication) and [§5](spawn.md#5-sub-instance-semantics) |
 | The `flatpak` shim: the command lines portals write, parsed and dispatched | `launcher/src/shim.rs`, `launcher/src/gshell.rs`, `launcher/src/bin/flatpak-shim.rs`, `modules/flatpak-shim.nix` | [architecture.md §6.15](architecture.md#615-the-flatpak-shim-launchersrcshimrs-modulesflatpak-shimnix) |
 | Flatpak override files and the `runtimeOverrides` prototype | `launcher/src/overrides.rs` | [security-tradeoffs.md 4.6](security-tradeoffs/04-identity-permissions-and-data.md#46-flatpak-override-files-restrictions-only-fail-closed), [4.7](security-tradeoffs/04-identity-permissions-and-data.md#47-runtimeoverrides-experimental) |
 | Seccomp generation and the generated filters | `seccomp/src/flatnix-seccomp-gen.c`, `seccomp/filters.nix` | [seccomp/README.md](../seccomp/README.md), [architecture.md §6.5](architecture.md#65-seccomp) |

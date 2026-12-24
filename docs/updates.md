@@ -343,7 +343,7 @@ system.
 
 **A pull request runs its own code.** The job evaluates and builds the pull
 request's Nix code, and on `pull_request` the pull request can also change
-the workflow file itself. The report helps a reviewer see what an honest
+the workflow file itself. The report helps a reviewer see what an ordinary
 change or a flake bump does to the sandboxes. It proves nothing about a pull
 request whose author wants to hide a change, so read the diff of `apps.*`
 settings as well.
