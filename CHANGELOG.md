@@ -81,6 +81,18 @@ that the message prints. The first entry under "Changed" has the details.
   than the passwd home), which flatnix no longer reads, and names
   `<passwd home>/.local/share/flatnix/overrides`, the directory it reads. A
   launch said so only on stderr, which desktop launches do not show.
+- `nix run github:WitteShadovv/flatnix#demo-vm` boots a throwaway NixOS VM
+  (`packages.<system>.demo-vm`): the template's system, logged in by
+  itself into sway, with a terminal that lists what to try, GNOME
+  Calculator (no file access) and GNOME Text Editor (Flathub's whole-host
+  grant) sandboxed, and a fake key in `~/.ssh` to compare them with. The
+  disk is a temporary copy-on-write file, deleted when the VM stops
+  ([examples/demo-vm/configuration.nix](examples/demo-vm/configuration.nix)
+  says what it takes). README's "Try it in a VM" now starts with it.
+- The `vm-try` VM test boots that system and runs the README's commands
+  (examples/demo-vm/commands.txt, which the README shows verbatim),
+  checking the output the README shows, the launcher's first-start line
+  included.
 
 ### Changed
 
@@ -257,6 +269,11 @@ that the message prints. The first entry under "Changed" has the details.
   changed, so `--exit-code` and `fail-on-widen` passed. A change that
   flatnix cannot judge, such as an option it does not know, counts as
   widened too ([docs/updates.md 2.2](docs/updates.md#22-on-activation-and-on-demand)).
+- `vm-app-matrix`: a fixture whose X11 window sway never shows because
+  wlroots did not pair it (about 1 in 100 starts) runs once more; its
+  second run has to give the expected verdict. In the app matrix, a
+  control run without flatnix that ends that way no longer counts as the
+  app's own failure (cause `unknown`, not `environment`).
 
 ## [0.3.3] - 2026-12-24
 
