@@ -197,6 +197,25 @@ that pinned inputs keep resolving.
    release branch is tested when a pull request into it opens; run the
    workflow on the branch by hand (`workflow_dispatch`) before a patch
    release to catch nixpkgs drift.
+8. **Keep the upgrade check on a recent release.** The check
+   `eval-previous-release` evaluates a released flake template against
+   `development`. That is what a user who made their system from it gets
+   when they update the flatnix input. It fails once its fixture is more
+   than one release line older than `VERSION` (a 0.3.x template once
+   `VERSION` is 0.5.0). After a release,
+   in a pull request into `development`, copy the tag's template there
+   and name the tag in its `release` file:
+
+   ```sh
+   git show v<version>:templates/default/flake.nix > tests/fixtures/previous-release/flake.nix
+   git show v<version>:templates/default/configuration.nix > tests/fixtures/previous-release/configuration.nix
+   echo v<version> > tests/fixtures/previous-release/release
+   ```
+
+   A change that should break the old template on purpose (a removed
+   option, a new assertion) gets its expected message asserted in
+   `tests/eval/previous-release.nix`, as the one-package-per-app-ID
+   assertion is.
 
 ## 3. Fixes for a released version
 
@@ -267,6 +286,14 @@ locked nixpkgs and daily against nixos-unstable, and is not part of
 `ci-result`. Before a release, compare its latest locked results with
 those of the previous release; a new failure is a regression to look at
 before tagging.
+
+The probe's Flatpak comparison ([`tests/probe/README.md`](../tests/probe/README.md),
+"How new the references are") holds flatnix to captures of a real
+Flatpak sandbox, which only someone with a Flatpak installation can
+take again. They may lag by one release line: `probe-compare` fails
+once they were taken before the previous line. Before a release, take
+them again with `tests/probe/make-references.sh` if the launcher changed
+since, and before the release after next, you must.
 
 ## 5. Deprecations and changed defaults
 

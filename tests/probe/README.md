@@ -294,16 +294,24 @@ none), not from the runtime, so one small runtime serves every app.
 
 ### How new the references are
 
-`reference/launcher-src.sha256` is a hash of `launcher/src` as it was
-when the flatnix captures were taken; `make-references.sh` writes it
-after a run with `--flatnix`. `launcher_stamp.py --check` fails, naming
-the command above, when `launcher/src` changed since: the committed
-`flatnix-*.json` (and so the flake check `probe-compare`) then describe an
-older launcher. CI runs it as a warning (`--check --warn`, lint job) until
-the references are taken again, since every launcher change would
-otherwise fail CI until someone with a Flatpak installation re-runs the
-capture. What does fail on every run is the fresh capture of vm-sandbox
-(below).
+`reference/launcher-src.sha256` holds a hash of `launcher/src` as it was
+when the flatnix captures were taken, and the flatnix version (`VERSION`)
+of that tree; `make-references.sh` writes it after a run with
+`--flatnix`. `launcher_stamp.py --check` fails, naming the command above,
+when `launcher/src` changed since: the committed `flatnix-*.json` (and so
+the flake check `probe-compare`) then describe an older launcher. CI runs
+it as a warning (`--check --warn`, lint job) until the references are
+taken again, since every launcher change would otherwise fail CI until
+someone with a Flatpak installation re-runs the capture.
+
+Age does fail. Captures taken before the previous release line (0.3.x
+captures once `VERSION` is 0.5.0, any 0.x once it is 1.0.0), or a stamp
+without a version, fail `launcher_stamp.py --check-age`. Both the flake
+check `probe-compare` and the lint job's `--check --warn` run that check,
+so every release line is compared with Flatpak at least once
+([releasing.md](../../docs/releasing.md), section 4).
+`test_launcher_stamp.py` tests the rule. What also fails on every run is
+the fresh capture of vm-sandbox (below).
 
 ### The VM test's comparison
 

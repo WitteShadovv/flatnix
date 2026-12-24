@@ -113,6 +113,8 @@ fixed) and
 | Warehouse | FAIL launch | the nixpkgs package | `ModuleNotFoundError: No module named 'gi'` with and without flatnix. |
 | chiaki-ng | FAIL build | the nixpkgs package | not in the binary cache, and its own build fails in nixpkgs at this revision (a C compile error in a bundled library). |
 
+### RetroArch crashes now and then
+
 RetroArch is WARN `flaky`: its first attempt exited with status 139 (a
 segmentation fault) before a window while the control run without flatnix
 passed, and the retry in a fresh boot passed. In the run before it failed

@@ -31,6 +31,17 @@ let
     ];
   };
 
+  # launcher_stamp.py's age check: the stamp and VERSION, at their paths
+  probeStampSrc = lib.fileset.toSource {
+    inherit root;
+    fileset = lib.fileset.unions [
+      (root + "/VERSION")
+      (root + "/tests/probe/launcher_stamp.py")
+      (root + "/tests/probe/test_launcher_stamp.py")
+      (root + "/tests/probe/reference/launcher-src.sha256")
+    ];
+  };
+
   # Evaluation-only check: forces `value` (a string, typically a drvPath)
   # while evaluating the check and records it without depending on it.
   evalCheck =
@@ -132,8 +143,42 @@ let
             type = lib.types.listOf lib.types.package;
             default = [ ];
           };
+          # Home Manager's own home.file entry, as far as the module reads
+          # it: `target` defaults to the attribute name and `text` becomes
+          # `source` (pkgs.writeTextFile), so that a test without `target`
+          # behaves as it does with the real Home Manager
           file = lib.mkOption {
-            type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything);
+            type = lib.types.attrsOf (
+              lib.types.submodule (
+                { name, config, ... }:
+                {
+                  freeformType = lib.types.attrsOf lib.types.anything;
+                  options = {
+                    enable = lib.mkOption {
+                      type = lib.types.bool;
+                      default = true;
+                    };
+                    target = lib.mkOption {
+                      type = lib.types.str;
+                      default = name;
+                    };
+                    text = lib.mkOption {
+                      type = lib.types.nullOr lib.types.lines;
+                      default = null;
+                    };
+                    source = lib.mkOption { type = lib.types.path; };
+                  };
+                  config.source = lib.mkIf (config.text != null) (
+                    lib.mkDefault (
+                      pkgs.writeTextFile {
+                        name = "hm-stub-" + lib.strings.sanitizeDerivationName name;
+                        inherit (config) text;
+                      }
+                    )
+                  );
+                }
+              )
+            );
             default = { };
           };
           sessionVariables = lib.mkOption {
@@ -304,9 +349,15 @@ in
   # its Flatpak capture: nothing more permissive than what PARITY.md
   # explains (parity-allow.json). vm-sandbox holds a fresh capture to the
   # same rules.
+  # The captures are compared with each other, so they only mean something
+  # while they are recent: captures from before the previous release line
+  # fail (tests/probe/launcher_stamp.py --check-age, tests/probe/README.md).
   probe-compare = pkgs.runCommand "flatnix-probe-compare" { nativeBuildInputs = [ pkgs.python3 ]; } ''
     d=${probeCompareSrc}
+    s=${probeStampSrc}
     python3 -I -B $d/test_scrub.py 2>&1 | tee $out
+    python3 -I -B $s/tests/probe/test_launcher_stamp.py 2>&1 | tee -a $out
+    python3 -I -B $s/tests/probe/launcher_stamp.py --check-age | tee -a $out
     for app in org.gnome.Calculator org.gnome.TextEditor de.haeckerfelix.Fragments org.videolan.VLC; do
       python3 -I -B $d/compare.py --host $d/reference/host.json --allow $d/parity-allow.json \
         --fail-on-more-permissive $d/reference/flatpak-$app.json $d/reference/flatnix-$app.json | tee -a $out
@@ -4316,6 +4367,12 @@ in
     filters = p.seccomp-filters;
     generator = p.seccomp-gen;
   };
+  # The Flatpak side of proxy-parity gives the proxy rules of nixpkgs'
+  # `flatpak run` (tests/proxy-oracle.nix).
+  proxy-flatpak-oracle = pkgs.callPackage ./proxy-oracle.nix {
+    db = p.flathub-db;
+    flatpakArch = if pkgs.stdenv.hostPlatform.isx86_64 then "x86_64" else "aarch64";
+  };
 }
 // import ./eval/extra-binds.nix {
   inherit
@@ -4330,6 +4387,14 @@ in
     pkgs
     mkSystem
     hmStub
+    evalCheck
+    ;
+}
+// import ./eval/previous-release.nix {
+  inherit
+    pkgs
+    self
+    nixpkgs
     evalCheck
     ;
 }
