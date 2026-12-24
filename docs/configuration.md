@@ -881,8 +881,9 @@ How it works:
 
 - bubblewrap creates the namespace (`--unshare-net`) and waits. The
   launcher starts pasta for it with the host's loopback unmapped and
-  without port forwarding in either direction, adds the routing rules,
-  and only then lets the app start. If any step fails, or the launcher
+  without port forwarding in either direction, adds a packet filter and
+  routing rules, and only then lets the app start. If any step fails, or
+  the launcher
   dies on the way, the sandbox is killed before the app starts; the
   launcher says why.
 - pasta copies the host's address and routes into the namespace, so the
@@ -890,7 +891,7 @@ How it works:
   ordinary sockets of the host, so the host's outbound firewall and VPN
   apply as for any other program. The host's inbound firewall does not:
   a connection to one of the host's own addresses would arrive over the
-  host's loopback. Both modes therefore refuse, with `EACCES`, every
+  host's loopback. Both modes therefore refuse every
   address the host's interfaces have when the app starts. Addresses the
   host gets later are not covered until the app restarts
   ([6.5](security-tradeoffs/06-host-exposure.md#65-network-control-a-private-namespace-through-pasta)).
@@ -899,16 +900,26 @@ How it works:
   that resolver listens on the host's loopback (systemd-resolved, a local
   dnsmasq). The host's `search`, `domain` and `options` lines are kept,
   so short names resolve as on the host.
-- `no-lan` refuses the ranges above with `EACCES` (`Permission denied`)
-  through routing rules in the namespace. The host's own networks come
+- `no-lan` refuses the ranges above. The host's own networks come
   from the kernel's address list at launch: with IPv6, devices at home
   usually have public addresses in the router's `/64`, which no fixed
   range names. Prefixes shorter than `/8` (IPv4) or `/32` (IPv6) are left
   out. A network the host joins after the launch (a VPN that connects
   later) is not covered until the app restarts. Port 53 on the two
-  resolver addresses stays open. The app has no capability there and cannot remove
-  them. The rules need policy routing in the kernel, which common
-  distribution kernels have; with IPv6 but no IPv6 policy routing, the
+  resolver addresses stays open, in both modes; their other ports are
+  refused.
+- Both modes refuse an address twice in the namespace. Routing rules
+  usually give an ordinary socket `EACCES` (`Permission denied`) at once.
+  They do not stop an IPv4 socket that names its interface, nor all
+  multicast and broadcast, so an nf_tables
+  packet filter drops the same destinations for every socket: a UDP send
+  then fails with `EPERM`, a TCP connect times out. The app has no
+  capability in the namespace and cannot remove either.
+- The kernel needs policy routing and nf_tables, which common
+  distribution kernels have. Without nf_tables (also when its module may
+  not be loaded, as with `security.lockKernelModules` when nothing loads
+  it at boot: add `boot.kernelModules = [ "nf_tables" ]`) an app with
+  either mode does not start. With IPv6 but no IPv6 policy routing, the
   app gets IPv4 only.
 - Host services the app may use (D-Bus names such as GVfs or Avahi,
   printing, systemd-resolved) still reach the LAN on its behalf: the
@@ -928,7 +939,8 @@ gets its own private namespace. CLI sandboxes have the same modes as
 What stops working:
 
 - discovery on the LAN (mDNS, SSDP, network printers, casting), under
-  both modes, since multicast does not cross pasta;
+  both modes: `no-lan` refuses multicast, and under `no-loopback` it
+  leaves, but the answers do not come back through pasta;
 - logins that redirect your browser to `http://127.0.0.1:<port>` of the
   app: the browser outside cannot reach that port;
 - X11 or PulseAudio servers on TCP, and anything else the app is meant to
