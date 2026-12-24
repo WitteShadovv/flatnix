@@ -147,17 +147,25 @@ The rules:
   `x11` (`deny < wayland-preferred < flatpak`), `spawn`
   (`none < sandbox < all`), `landlock` and `waylandSecurityContext`
   (`require < auto < off`), `readOnlyRoot`, `runtimeOverrides`,
-  `hostTheming`, `a11yBus`, `documentPortal`, `userNamespaces`
-  (`apps.<name>.allowUserNamespaces`) and `ioUring` (`deny < allow`). For CLI sandboxes, a bind added to
-  `cli.binds`, `nixStore` going from `closure` to `all`, and `sessionBus`,
-  `nixDaemon`, `userNamespaces` or `inheritPath` turned on, and
-  `nixDaemonTrust` going from `untrusted` to `inherit` or `nixDaemonProxy`
-  removed widen; a path added to `project.readOnly` or
-  `project.readOnlyIfPresent` narrows.
-- **Narrowed** is the opposite.
-- **Changed** means only environment variables, other options (such as
-  `systemdScope`), other CLI sandbox settings (the shell, the project
-  mode) or the base layer changed. A change of `meta.sourceProvenance`
+  `hostTheming`, `a11yBus`, `documentPortal`, `dconf`, `userNamespaces`
+  (`apps.<name>.allowUserNamespaces`), `dynamicLauncher`, `ioUring`
+  (`deny < allow`), `network` (`no-lan < no-loopback <` unset), `audio`
+  (`playback-only <` unset), `ephemeral` (turned off), `limits` (one
+  raised or removed) and `extraEnvPassthrough` (a variable added).
+- For CLI sandboxes these widen: a bind added to `cli.binds`; `nixStore`
+  going from `closure` to `all`; `sessionBus`, `nixDaemon`,
+  `userNamespaces` or `inheritPath` turned on; `nixDaemonTrust` going from
+  `untrusted` to `inherit`, or `nixDaemonProxy` removed; one home per
+  project turned off; and another project directory, project mode or set
+  of root markers. A path added to `project.readOnly` or
+  `project.readOnlyIfPresent` narrows, and so does removing the last root
+  marker.
+- **A change flatnix cannot judge counts as widened**, for example an
+  option that only a newer flatnix knows. Its line ends with
+  `(direction unknown, counted as widened)`.
+- **Narrowed** is the opposite of widened.
+- **Changed** means only environment variables, `systemdScope`,
+  `notifyBlocked`, a CLI sandbox's shell or the base layer changed. A change of `meta.sourceProvenance`
   (`~ sourceProvenance: fromSource -> binaryNativeCode`) is also only a
   change, never a widening. A baseline written by an older flatnix, which
   has no such field, compares as before; a package that drops the
