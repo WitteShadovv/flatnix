@@ -61,7 +61,8 @@
                 device = "/dev/disk/by-label/nixos";
                 fsType = "ext4";
               };
-              system.stateVersion = "26.05";
+              # the release first installed with; never change it later
+              system.stateVersion = "26.11";
 
               security.flatnix.enable = true;
               xdg.portal = {
@@ -90,7 +91,8 @@
                 # yours
                 username = "me";
                 homeDirectory = "/home/me";
-                stateVersion = "26.05";
+                # the release first used here; never change it later
+                stateVersion = "26.11";
 
                 packages = [ pkgs.gnome-calculator ];
               };

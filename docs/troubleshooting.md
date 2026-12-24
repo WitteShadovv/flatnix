@@ -364,6 +364,11 @@ app whose nixpkgs package is broken fails the same way without flatnix
 This holds for CLI sandboxes too: a tool that passes on a child's status
 of 129 or more (such as 139) is read as a crash. CLI sandboxes otherwise
 report only crash signals: a non-zero status of a terminal tool is normal.
+The same goes for a command you chose instead of the app's main program,
+such as `flatpak run --command=sh org.example.App -c 'exit 3'`: its status
+is passed through unchanged with no line of the launcher's (it printed its
+own error), and only a crash signal is reported. A command line that names
+the main program, by name or by path, counts as the app.
 An app whose X11 grant you removed with `x11 = "deny"`, or that never asked
 for X11, gets no X11 hint.
 
