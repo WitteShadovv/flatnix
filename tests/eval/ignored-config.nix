@@ -8,7 +8,9 @@
 #                           ~/.config/mpv, programs.firefox into Firefox's
 #                           persistent ~/.mozilla, NixOS's
 #                           programs.chromium.extraOpts into /etc/chromium are
-#                           named with the app and the file; a read-only grant
+#                           named with the app and the file, each once (one
+#                           app listed twice), without placeholders (`.keep`)
+#                           and native-messaging host manifests; a read-only grant
 #                           of the file itself (xdg-config/<path>, an
 #                           extraBinds source) silences it, a grant of the
 #                           directory does not; a command-line tool's
@@ -138,6 +140,22 @@ let
     };
   };
   chromiumNixos = nixosWith chromiumPolicy;
+  # a native-messaging host manifest, as GNOME's and Plasma's browser
+  # integration write one: not a setting, and a grant would not help
+  chromiumNative = nixosWith {
+    imports = [ chromiumPolicy ];
+    environment.etc."chromium/native-messaging-hosts/org.example.connector.json".text = "{}";
+  };
+  # one app listed twice (by programs.thunderbird and in the list): its
+  # file once
+  thunderbirdTwice = nixosWith {
+    programs.thunderbird = {
+      enable = true;
+      policies.DisableTelemetry = true;
+    };
+    environment.systemPackages = [ pkgs.thunderbird ];
+  };
+  count = infix: c: builtins.length (lib.splitString infix (ignored c)) - 1;
   chromiumBound = nixosWith {
     imports = [ chromiumPolicy ];
     security.flatnix.apps.chromium.extraBinds = [
@@ -201,6 +219,18 @@ in
       has "chromium: /etc/chromium/policies/managed/" chromiumNixos
       && has ''apps.chromium.extraBinds = [ { src = "/etc/chromium"; mode = "ro"; } ];'' chromiumNixos
     ) "eval-ignored-config: programs.chromium.extraOpts: ${ignored chromiumNixos}";
+    assert lib.assertMsg (
+      has "chromium: /etc/chromium/policies/managed/" chromiumNative
+      && !(has "native-messaging-hosts" chromiumNative)
+    ) "eval-ignored-config: a native-messaging host manifest is listed: ${ignored chromiumNative}";
+    assert lib.assertMsg (
+      count "thunderbird: /etc/thunderbird/policies/policies.json" thunderbirdTwice == 1
+    ) "eval-ignored-config: a file listed more than once: ${ignored thunderbirdTwice}";
+    # Home Manager's `.keep` placeholder in each Firefox profile: neither
+    # listed nor the example
+    assert lib.assertMsg (
+      !(has ".keep" firefoxHm)
+    ) "eval-ignored-config: a placeholder file is listed: ${ignored firefoxHm}";
     assert lib.assertMsg (none chromiumBound)
       "eval-ignored-config: an extraBinds of /etc/chromium still warns: ${ignored chromiumBound}";
     evalCheck "eval-ignored-config" (ignored mpvHm + ignored chromiumNixos);

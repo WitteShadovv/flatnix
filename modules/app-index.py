@@ -73,19 +73,26 @@ def store_root(store, path):
 
 
 def package_of(store, packages, real, outs):
-    """(name, pname) of the package that brought the profile `real`: the
-    listed output that is its store path if there is one (an aggregate such
-    as home-manager-path links it too), else the first listed output it was
-    found in, named from the configuration's package list, else from its
-    store path name; pname is None when unknown."""
+    """(name, pname, path) of the package that brought the profile `real`:
+    the listed output that is its store path if there is one (an aggregate
+    such as home-manager-path links it too), else the first listed output
+    it was found in, named from the configuration's package list, else from
+    its store path name; pname is None when unknown. path is the store path
+    of the package a wrapper was made from (the list's `path`), else the
+    output's."""
     root = store_root(store, real)
     root = root if root in outs else sorted(outs)[0]
     p = packages.get(root)
     if isinstance(p, dict) and isinstance(p.get("name"), str):
         pname = p.get("pname")
-        return p["name"], pname if isinstance(pname, str) and pname else None
+        path = p.get("path")
+        return (
+            p["name"],
+            pname if isinstance(pname, str) and pname else None,
+            path if isinstance(path, str) and path else root,
+        )
     base = os.path.basename(root)
-    return (base.split("-", 1)[1] if "-" in base else base), None
+    return (base.split("-", 1)[1] if "-" in base else base), None, root
 
 
 def suggested_app_id(app_id, pname):
@@ -122,13 +129,21 @@ def keeper(app_id, holders):
 
 
 def conflict_message(app_id, holders, where):
-    """`holders`: sorted [(name, pname)], at least two."""
+    """`holders`: sorted [(name, pname, path)], at least two. The store
+    paths are shown when two names are the same (two builds of one app),
+    so that each line says which package it is."""
+    names = [h[0] for h in holders]
+    twice = len(set(names)) < len(names)
     lines = [
         f"the app ID {app_id} belongs to more than one installed package in {where}:",
     ]
     lines += [
-        f"  {n}" + (f" (security.flatnix.apps.{nix_attr(p)})" if p else "") for n, p in holders
+        f"  {n}"
+        + (f" (security.flatnix.apps.{nix_attr(p)})" if p else "")
+        + (f", {path}" if twice else "")
+        for n, p, path in holders
     ]
+    holders = [(n, p) for n, p, _path in holders]
     lines.append(
         "Like Flatpak, flatnix installs one package per app ID. The app ID names"
         f" the data directory (~/.var/app/{app_id}), the portal permissions,"
@@ -162,12 +177,14 @@ def conflict_message(app_id, holders, where):
         )
     else:
         lines.append("Keep one of them.")
-    names = [n for n, _p in holders]
-    if len(set(names)) < len(names):
+    if twice:
         lines.append(
             "Packages with one name are usually one app listed twice, for example"
             " by a programs.<name>.enable option and in a package list, or in"
             " users.users.<name>.packages and in home.packages: remove one of them."
+            " A programs.<name>.enable option installs a build of its own (with its"
+            " policies, plugins or scripts): keep that one, and to install another"
+            " build, set programs.<name>.package to it instead of listing it."
         )
     for p in shared:
         lines.append(

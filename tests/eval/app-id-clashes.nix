@@ -11,13 +11,17 @@
 #                         separates them; distinct IDs, an ID whose
 #                         `apps.<appId>.enable` is false, a package left
 #                         unsandboxed and a launcher-only package that takes
-#                         the app's identity do not. system-path and
-#                         home-path depend on the app index.
+#                         the app's identity do not. Two builds of one name
+#                         are told apart by store path; without an app ID
+#                         they fail the evaluation when the name is
+#                         probably an app's. system-path and home-path
+#                         depend on the app index.
 #   app-id-clashes        the same for IDs resolved at build time: the app
 #                         index of two packages that resolve to one app ID
 #                         fails to build with that message (NixOS system and
 #                         user sections, Home Manager), and builds with the
-#                         suggested `appId` line; app-index.py's own cases.
+#                         suggested `appId` line; two builds of one name
+#                         with their store paths; app-index.py's own cases.
 {
   pkgs,
   mkSystem,
@@ -174,11 +178,32 @@ let
     };
   };
   # one app listed twice: two store paths of one name
+  fakefoxAgain = fake "fakefox-1.0" "fakefox-again";
   sameName = sys {
     apps.fakefox.appId = "io.example.fakefox";
     packages = [
       fakefox
-      (fake "fakefox-1.0" "fakefox-again")
+      fakefoxAgain
+    ];
+  };
+  path = p: builtins.unsafeDiscardStringContext (toString p);
+  # the same without an app ID: a name that is probably an app (it has an
+  # `apps` entry) fails the evaluation (wrap.nix sameNameClashes); one that
+  # is not is left to the app index, whose lines show the store paths
+  sameNameGui = sys {
+    apps.fakefox.permissions = [ "--share=network" ];
+    packages = [
+      fakefox
+      fakefoxAgain
+    ];
+  };
+  sameNameGuiMsgs = lib.filter (lib.hasInfix "more than one build of") (
+    failedMessages sameNameGui.config
+  );
+  sameNameResolved = sys {
+    packages = [
+      fakefox
+      fakefoxAgain
     ];
   };
   # an ID with a hyphen in its last component: no valid ID to suggest
@@ -251,6 +276,31 @@ in
       in
       builtins.length ms == 1 && lib.hasInfix "usually one app listed twice" (builtins.head ms)
     ) "eval-app-id-clashes: one name: ${showList (clashMessages sameName.config)}";
+    # ... whose lines differ: each with its store path
+    assert lib.assertMsg
+      (
+        let
+          m = builtins.head (clashMessages sameName.config);
+        in
+        lib.hasInfix "  fakefox-1.0 (security.flatnix.apps.fakefox), ${path fakefox}\n" m
+        && lib.hasInfix "  fakefox-1.0 (security.flatnix.apps.fakefox), ${path fakefoxAgain}\n" m
+      )
+      "eval-app-id-clashes: one name, lines without store paths: ${showList (clashMessages sameName.config)}";
+    assert lib.assertMsg
+      (
+        builtins.length sameNameGuiMsgs == 1
+        && lib.all (x: lib.hasInfix x (builtins.head sameNameGuiMsgs)) [
+          "environment.systemPackages has more than one build of fakefox"
+          "  fakefox-1.0 (security.flatnix.apps.fakefox), ${path fakefox}\n"
+          "  fakefox-1.0 (security.flatnix.apps.fakefox), ${path fakefoxAgain}\n"
+          "Keep one of them."
+          "Two packages with one app ID"
+        ]
+        && clashMessages sameNameGui.config == [ ]
+      )
+      "eval-app-id-clashes: two builds of one app name: ${showList (failedMessages sameNameGui.config)}";
+    assert lib.assertMsg (failedMessages sameNameResolved.config == [ ])
+      "eval-app-id-clashes: two builds of a name that is not an app's: ${showList (failedMessages sameNameResolved.config)}";
     assert lib.assertMsg (
       let
         ms = clashMessages hyphen.config;
@@ -287,6 +337,9 @@ in
         sysFail = fails (indexOf sysResolved);
         userFail = fails (indexOf userResolved);
         hmFail = fails hmResolvedIndex;
+        sameNameFail = fails (indexOf sameNameResolved);
+        fakefoxPath = fakefox;
+        fakefoxAgainPath = fakefoxAgain;
         sysFixedIndex = indexOf sysFixed;
         nativeBuildInputs = [ pkgs.python3 ];
       }
@@ -303,6 +356,11 @@ in
         cat "$hmFail/testBuildFailure.log"
         grep -qF 'in home.packages:' "$hmFail/testBuildFailure.log"
         grep -qF ${lib.escapeShellArg fixLine} "$hmFail/testBuildFailure.log"
+        # two builds of one name: each line with the package's store path
+        cat "$sameNameFail/testBuildFailure.log"
+        grep -qF "  fakefox-1.0 (security.flatnix.apps.fakefox), $fakefoxPath" "$sameNameFail/testBuildFailure.log"
+        grep -qF "  fakefox-1.0 (security.flatnix.apps.fakefox), $fakefoxAgainPath" "$sameNameFail/testBuildFailure.log"
+        grep -qF 'set programs.<name>.package to it instead of listing it' "$sameNameFail/testBuildFailure.log"
         python3 -I - "$sysFixedIndex" <<'PY'
         import json, sys
         apps = json.load(open(sys.argv[1]))["apps"]
@@ -364,6 +422,14 @@ in
         r = run([a, b], {a: {"name": "app-1.0", "pname": "app"}, b: {"name": "app-1.0", "pname": "app"}})
         assert r.returncode == 1 and r.stderr.count("  app-1.0 (security.flatnix.apps.app)") == 2, r.stderr
         assert "usually one app listed twice" in r.stderr, r.stderr
+        # ... told apart by store path: the original's when the list has
+        # it, else the output's
+        assert f"  app-1.0 (security.flatnix.apps.app), {a}\n" in r.stderr, r.stderr
+        assert f"  app-1.0 (security.flatnix.apps.app), {b}\n" in r.stderr, r.stderr
+        r = run([a, b], {a: {"name": "app-1.0", "pname": "app", "path": "/orig/a"}, b: {"name": "app-1.0", "pname": "app"}})
+        assert "  app-1.0 (security.flatnix.apps.app), /orig/a\n" in r.stderr, r.stderr
+        # distinct names: no paths
+        assert "  app-1.0 (security.flatnix.apps.app)\n  app-2.0" in run([a, b], {a: {"name": "app-1.0", "pname": "app"}, b: {"name": "app-2.0", "pname": "app"}}).stderr
         r = run([c, d], {c: {"name": "with-1.0", "pname": "with"}, d: {"name": "other-1.0", "pname": "other"}})
         assert '  with-1.0 (security.flatnix.apps."with")' in r.stderr, r.stderr
         # every section's conflicts at once, each named by the package
