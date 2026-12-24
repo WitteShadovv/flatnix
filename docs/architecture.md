@@ -2192,7 +2192,11 @@ Launcher algorithm for every host path it exposes (`/run/opengl-driver`,
 1. `S = store root of realpath(path)`.
 2. If `S` is a key in an index, bind every path in that closure.
 3. Else, if `hostClosures.fallback == "nix-store"`, run
-   `<tools.nixStore> -qR S`. Cache the result in
+   `<tools.nixStore> -qR S` with the system's nix configuration only
+   (`NIX_USER_CONF_FILES=/dev/null`, `NIX_CONFIG` unset: an app with a
+   home or xdg-config grant can write `~/.config/nix/nix.conf`, whose
+   `plugin-files` would load into this process outside the sandbox).
+   Cache the result in
    `$XDG_RUNTIME_DIR/.flatnix/cache/v2/closures/<basename S>`. Store paths
    are immutable, so the cache is never invalidated; it lives on a tmpfs and
    starts empty after a reboot.
