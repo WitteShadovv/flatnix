@@ -844,11 +844,14 @@ What exists:
   a unit test checks as an invariant. DNS to two link-local and
   unique-local addresses is forwarded to the host's first resolver, also
   on the host's loopback.
-- `network = "no-lan"`: in addition, policy-routing rules (not nftables)
+- `network = "no-lan"`: in addition, policy-routing rules and an
+  nf_tables output chain (over netlink, no extra tool)
   that refuse private, shared-address, link-local, unique-local and
-  multicast destinations with `EACCES`, written by a helper in the
-  namespace's owning user namespace before the app starts. Policy
-  routing needs no nftables module in the namespace and no extra tool.
+  multicast destinations, written by a helper in the
+  namespace's owning user namespace before the app starts. The rules
+  give an ordinary socket `EACCES`; the chain is the barrier, since the
+  rules do not hold an IPv4 socket that names its interface. Where only
+  the chain applies, a UDP send gets `EPERM` and a TCP connect times out.
   Both modes also refuse the host's own addresses at launch (pasta would
   deliver them over the host's loopback, past its inbound firewall).
 - bwrap waits on `--block-fd` until pasta and the rules are in place; a
