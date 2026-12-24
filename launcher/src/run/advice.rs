@@ -409,6 +409,35 @@ pub fn classify(end: End, f: &Facts, program: &Program) -> Option<Advice> {
     None
 }
 
+/// [+] The advice when nothing else matched and SELinux may have refused
+/// bwrap a step of the sandbox: SELinux enforcing (`enforce`, the text of
+/// `/sys/fs/selinux/enforce`), the launcher in a confined domain (its
+/// `context`, as `/proc/self/attr/current` holds it; unknown counts as
+/// confined) and status 1, the status bwrap exits with when a step fails.
+/// The app may exit with 1 itself, so it is a hint, as every advice.
+pub fn selinux_advice(end: End, enforce: Option<&str>, context: Option<&str>) -> Option<Advice> {
+    use crate::doctor::{is_confined_type, selinux_mode, selinux_type, SelinuxMode};
+    if end != End::Exited(1) || selinux_mode(enforce) != Some(SelinuxMode::Enforcing) {
+        return None;
+    }
+    let ty = context.and_then(selinux_type);
+    if ty.is_some_and(|t| !is_confined_type(t)) {
+        return None;
+    }
+    Some(Advice {
+        cause: format!(
+            "SELinux is enforcing{}: if bwrap printed \"Permission denied\" or \"Operation not permitted\", \
+             the policy refused it a step of the sandbox",
+            ty.map(|t| format!(" and the launcher runs in {}", t))
+                .unwrap_or_default()
+        ),
+        try_: format!(
+            "`sudo ausearch -m avc -c bwrap` or `sudo selinux-why` lists the denials ({})",
+            crate::doctor::SELINUX_DOCS
+        ),
+    })
+}
+
 /// Write the log of a failed start (atomically, mode 0600). Returns its
 /// path.
 pub fn write_log(f: &Facts, contents: &[u8]) -> util::Result<String> {
@@ -469,7 +498,14 @@ pub fn after_exit(f: &Facts, end: End, elapsed: Duration, forwarded: bool) {
         return;
     }
     let program = inspect_program(&f.command);
-    let advice = classify(end, f, &program);
+    let advice = classify(end, f, &program).or_else(|| {
+        let read = |p: &str| std::fs::read_to_string(p).ok();
+        selinux_advice(
+            end,
+            read("/sys/fs/selinux/enforce").as_deref(),
+            crate::doctor::own_selinux_context(&read).as_deref(),
+        )
+    });
     crate::debug(&format!(
         "failed start: {:?} after {:?}, program {:?}, advice {:?}",
         end, elapsed, program, advice
@@ -858,6 +894,33 @@ mod tests {
         let left = d.join(".flatnix").exists();
         let _ = std::fs::remove_dir_all(&d);
         assert!(!left);
+    }
+
+    #[test]
+    fn selinux_hint_only_for_status_1_under_enforcing_confinement() {
+        let staff = Some("staff_u:staff_r:staff_t:s0-s0:c0.c1023\0");
+        let a = selinux_advice(End::Exited(1), Some("1\n"), staff).unwrap();
+        assert!(
+            a.cause
+                .contains("SELinux is enforcing and the launcher runs in staff_t"),
+            "{:?}",
+            a
+        );
+        assert!(a.try_.contains("sudo ausearch -m avc -c bwrap"), "{:?}", a);
+        assert!(a.try_.contains("selinux-why"), "{:?}", a);
+        // an unreadable context still gets the hint, without a domain
+        let a = selinux_advice(End::Exited(1), Some("1"), None).unwrap();
+        assert!(a.cause.starts_with("SELinux is enforcing: "), "{:?}", a);
+        // an AppArmor label in attr/current is no SELinux context
+        assert!(selinux_advice(End::Exited(1), Some("1"), Some("unconfined\n")).is_some());
+        // permissive, disabled (no selinuxfs), unconfined, another status
+        assert_eq!(selinux_advice(End::Exited(1), Some("0\n"), staff), None);
+        assert_eq!(selinux_advice(End::Exited(1), None, staff), None);
+        let unconfined = Some("unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023");
+        assert_eq!(selinux_advice(End::Exited(1), Some("1"), unconfined), None);
+        assert_eq!(selinux_advice(End::Exited(2), Some("1"), staff), None);
+        assert_eq!(selinux_advice(End::Exited(0), Some("1"), staff), None);
+        assert_eq!(selinux_advice(sigsys(), Some("1"), staff), None);
     }
 
     #[test]
