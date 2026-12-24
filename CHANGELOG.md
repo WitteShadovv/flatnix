@@ -7,7 +7,7 @@ git history has the details.
 
 ## [Unreleased]
 
-## [0.3.4] - 2026-12-24
+## [0.3.4] - 2026-12-25
 
 ### Security
 
