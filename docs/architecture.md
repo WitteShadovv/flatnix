@@ -1100,10 +1100,10 @@ more would fail silently. So the report marks every such group (`own-id` or
 names, no host files)`.
 ### 5.3 Permission merge (mkprofile)
 
-Layers, in Flatpak order. Each layer is a context in Flatpak semantics, and
-merging follows `flatpak_context_merge` (a later `!x` cancels an earlier `x`;
-a later filesystem mode replaces an earlier one; bus policies are replaced per
-name).
+The layers are in Flatpak order. Each layer is a context in Flatpak
+semantics, and merging follows `flatpak_context_merge`. A later `!x` cancels
+an earlier `x`. A later filesystem mode replaces an earlier one. Bus
+policies are replaced per name.
 
 1. **Base**: the Flathub database entry (`context`, `sessionBus`, `systemBus`,
    `environment`, `policy`, `usb`, `dconf`) if matched. Otherwise the
@@ -1111,24 +1111,24 @@ name).
    `shared=ipc; sockets=wayland;fallback-x11; devices=dri;` with nothing else.
    This gives a window, GPU and X11 MIT-SHM. There is no network, audio, file
    access or bus name. Files come through the FileChooser and Documents
-   portals; GLib and GTK use portals automatically because `/.flatpak-info`
-   exists.
-   With `replacePermissions = true` the base is an empty context.
+   portals. GLib and GTK use portals automatically because `/.flatpak-info`
+   exists. With `replacePermissions = true` the base is an empty context.
 2. **Runtime environment**: not merged, unlike Flatpak. The
    runtime `[Environment]` describes the runtime's `/usr` layout, which
    flatnix does not have. Nix wrappers set their own environment.
 3. **nix-overrides**: `lib/data/nix-overrides.json`
-   `{ "<appId>": ["--allow=multiarch", ...] }`. These are flatnix-curated
-   adjustments for nixpkgs builds, for example `multiarch` for apps that ship i686
-   parts (Steam, Wine): without it the non-multiarch filter kills the first
-   i386 syscall (`seccomp/README.md`).
+   `{ "<appId>": ["--allow=multiarch", ...] }`. These are flatnix's own
+   adjustments for nixpkgs builds. For example, apps that ship i686 parts
+   (Steam, Wine) get `multiarch`. Without it the filter kills the first i386
+   syscall (`seccomp/README.md`).
+
    Generated layers follow: `nix-fhs:multiarch` (§5.10), the
-   `nix-zypak:`/`nix-electron:`/`nix-chromium:` layers (§5.9) and, for an
-   app with `apps.<name>.allowUserNamespaces`, `nix-userns:pipewire`. That
-   layer withholds every PipeWire socket in the runtime directory
-   (`xdg-run/pipewire-*`, `/run/user/<uid>/pipewire-*`) that the layers
-   above grant, in any mode, so that a chrooted app cannot hide or forge
-   its identity towards PipeWire
+   `nix-zypak:`/`nix-electron:`/`nix-chromium:` layers (§5.9) and
+   `nix-userns:pipewire` for an app with
+   `apps.<name>.allowUserNamespaces`. The last one withholds every PipeWire
+   socket in the runtime directory (`xdg-run/pipewire-*`,
+   `/run/user/<uid>/pipewire-*`) that the layers above grant, in any mode.
+   Otherwise a chrooted app could hide or forge its identity towards PipeWire
    ([Firefox-based browsers](apps.md#firefox-based-browsers)). It is added
    only when there is such a grant, and records each socket in
    `match.dropped`. User overrides come after these layers and can undo
@@ -1143,295 +1143,340 @@ name).
    * `flatpak` leaves the sockets as declared.
    * `wayland-preferred` (the default) turns any `x11` grant of an app that
      has `wayland` (unconditionally or through `--socket-if`) into
-     `fallback-x11`: X11 only `if:!has-wayland`, evaluated at launch. Apps
-     without `wayland` keep X11.
+     `fallback-x11`. X11 is then granted only `if:!has-wayland`, evaluated at
+     launch. Apps without `wayland` keep X11.
    * `deny` removes `x11` and `fallback-x11`.
 
-   Under a `wayland-preferred` that no per-app key sets, an app keeps its
-   X11 as declared only on X11-only evidence (docs/wayland-only.md §2.6,
-   fail-closed). All three must hold:
-   * No file carries xdg-shell client code (`xdg_wm_base` in `.rodata`;
-     `component.ExecScanner.wayland_window`). The files searched are the
-     programs of the group (bins and entry `Exec` targets, through the
-     programs their wrappers exec), the libraries in their `DT_NEEDED`
-     closure or named for `dlopen()` and found in a `RUNPATH`, the ELF
-     files of the package of such a program, the shared objects under
-     `lib/` of the package of such a library, and the shared objects in a
-     library directory that a wrapper of the group names.
+   If no per-app key sets `wayland-preferred`, an app can keep its X11 as
+   declared, but only on evidence that it needs X11 (docs/wayland-only.md
+   §2.6). All three of these must hold:
+   * No file carries xdg-shell client code (`xdg_wm_base` in `.rodata`, see
+     `component.ExecScanner.wayland_window`). These files are searched:
+     * the programs of the group (bins and entry `Exec` targets, through the
+       programs their wrappers exec)
+     * the libraries in their `DT_NEEDED` closure, or named for `dlopen()`
+       and found in a `RUNPATH`
+     * the ELF files of the package of such a program
+     * the shared objects under `lib/` of the package of such a library
+     * the shared objects in a library directory that a wrapper of the group
+       names
    * That search was complete.
    * A program of the group, an ELF file of its package or a library
-     directly in its `DT_NEEDED` list imports an X11 connection call
-     (`XOpenDisplay`, `xcb_connect`, the X Toolkit's; undefined in
-     `.dynsym`; `ExecScanner.x11_client`).
+     directly in its `DT_NEEDED` list imports an X11 connection call. These
+     are `XOpenDisplay`, `xcb_connect` and the X Toolkit's, undefined in
+     `.dynsym` (`ExecScanner.x11_client`).
 
    Then the profile's `options.x11` becomes `flatpak` and the report has a
-   `NOTE: X11 kept`. In every other case the grant is rewritten. The layer
-   only takes grants away: it never adds `wayland` and sets no
-   toolkit-specific variables or arguments (an x11-only app gets Wayland
-   only from `apps.<name>.permissions`). It runs after the user layer, so an
+   `NOTE: X11 kept`. In every other case the grant is rewritten.
+
+   The layer only takes grants away. It never adds `wayland` and sets no
+   toolkit-specific variables or arguments, so an x11-only app gets Wayland
+   only from `apps.<name>.permissions`. It runs after the user layer, so an
    explicit `--socket=x11` is rewritten too. Only the per-app key keeps raw
    X11.
 
 The profile, the report and `/.flatpak-info` all come from this final
-context; the launcher refuses a profile whose context contradicts its
-`options.x11` and applies the policy once more after runtime overrides.
+context. The launcher refuses a profile whose context contradicts its
+`options.x11`, and applies the policy once more after runtime overrides.
 
-Post-merge filters. Each removed item is recorded in `match.dropped` with a
-reason.
+Filters run after the merge. Each removed item is recorded in
+`match.dropped` with a reason.
 
-* **Host-escape grants** (layer 1 only, the Flathub entry; overrides
-  are the user's explicit choice). Removed (context.py
-  `ESCAPE_BUS_NAMES`, read from `lib/data/escape-bus-names.json`, and
-  `PERSIST_LOCATIONS`, read from `lib/data/host-exec-locations.json`, which
-  says for each group why its contents run):
-  * session-bus `talk` or `own` of a name, of a name below it, or of a
-    wildcard covering it: `org.freedesktop.Flatpak` (Development.HostCommand,
-    `flatpak-spawn --host`), `org.freedesktop.systemd1` (transient units),
-    and the desktop-shell and compositor services that run code or inject
-    input for their caller: `org.gnome.Shell` (its connection also serves
-    `org.gnome.Shell.Extensions`: install and enable extensions, which
-    gnome-shell runs unsandboxed), `org.gnome.Mutter.RemoteDesktop`
-    (keyboard and pointer input into any window), `org.kde.KWin` and
-    `org.kde.kwin` (KWin scripts call D-Bus as KWin), `org.kde.plasmashell`
-    (`evaluateScript`), `org.Cinnamon`,
-    `org.cinnamon.Muffin.RemoteDesktop`, `org.kde.klauncher5`/`6` and
-    `org.kde.krunner` (start programs); the file managers
-    `org.gnome.Nautilus`, `org.Nemo`, `org.xfce.Thunar` and
-    `org.xfce.FileManager` (copy, move or run any file), and the terminals
-    `org.gnome.Terminal`, `org.kde.konsole`, `org.kde.yakuake`,
-    `org.gnome.Ptyxis`, `app.devsuite.Ptyxis`, `org.gnome.Console`,
-    `org.xfce.Terminal5`, `org.guake3.RemoteControl`,
+**Host-escape grants.** These are removed from layer 1 (the Flathub entry)
+only. Overrides are the user's explicit choice. The names are context.py
+`ESCAPE_BUS_NAMES`, read from `lib/data/escape-bus-names.json`. The locations
+are `PERSIST_LOCATIONS`, read from `lib/data/host-exec-locations.json`, which
+says for each group why its contents run.
+
+* Session-bus `talk` or `own` of one of these names, of a name below it, or
+  of a wildcard covering it:
+  * `org.freedesktop.Flatpak` (Development.HostCommand,
+    `flatpak-spawn --host`) and `org.freedesktop.systemd1` (transient units)
+  * desktop-shell and compositor services that run code or inject input for
+    their caller:
+    * `org.gnome.Shell`, whose connection also serves
+      `org.gnome.Shell.Extensions` (installs and enables extensions, which
+      gnome-shell runs unsandboxed)
+    * `org.gnome.Mutter.RemoteDesktop` and
+      `org.cinnamon.Muffin.RemoteDesktop` (keyboard and pointer input into any
+      window)
+    * `org.kde.KWin` and `org.kde.kwin` (KWin scripts call D-Bus as KWin)
+    * `org.kde.plasmashell` (`evaluateScript`) and `org.Cinnamon`
+    * `org.kde.klauncher5`/`6` and `org.kde.krunner` (start programs)
+  * file managers, which copy, move or run any file: `org.gnome.Nautilus`,
+    `org.Nemo`, `org.xfce.Thunar` and `org.xfce.FileManager`
+  * terminals, which run commands: `org.gnome.Terminal`, `org.kde.konsole`,
+    `org.kde.yakuake`, `org.gnome.Ptyxis`, `app.devsuite.Ptyxis`,
+    `org.gnome.Console`, `org.xfce.Terminal5`, `org.guake3.RemoteControl`,
     `com.gexperts.Tilix`, `net.tenshu.Terminator2` and
-    `io.elementary.terminal` (run commands), and `org.kde.dolphin` and
-    `org.kde.kate`, whose embedded Konsole part serves `runCommand` on
-    their connection. Each also covers its instance names: KDBusService's
-    `<name>-<pid>` (Konsole's, Dolphin's and Kate's default) and
-    Terminator's per-display `<name><32 hex digits>`. A wildcard such as `org.kde.*=own`
-    (15 KDE apps, used for tray icons) or `org.gnome.Shell.Screenshot` is
-    removed too. The other names these processes serve on the same
-    connection are not removed here: the launcher narrows a grant of one
-    of them to that service's own objects (§6.7, "Grants of names that
-    share a desktop shell's connection are narrowed");
-  * the `session-bus` and `system-bus` sockets, and in any mode the
-    filesystems that reach them or the compositor's and accessibility
-    bus's sockets directly (context.py `_RAW_SOCKET_RE`): `xdg-run/bus`,
-    `xdg-run/wayland-*`, `xdg-run/at-spi` and their `/run/user/<uid>/`
-    spellings;
-  * `own` of a name in `org.freedesktop.portal.*`,
-    `org.freedesktop.impl.portal.*` or `org.a11y.Bus`, or of a wildcard
-    over one (context.py `REFUSED_OWN_NAMES`), with a `refused:` reason.
-    This one is refused in every layer: an override that grants it fails
-    the build, and the launcher refuses a profile or an app ID that owns
-    one (`profile::REFUSED_OWN_NAMES`);
-  * filesystems naming docker, podman, libvirt, containerd, incus or lxd
-    sockets or the user manager's `xdg-run/systemd`;
-  * compositor IPC sockets in any mode (context.py `_COMPOSITOR_IPC_RE`):
-    Hyprland's `xdg-run/hypr` (`dispatch exec`), sway's
-    `xdg-run/sway-ipc.*` (`exec`), niri's `xdg-run/niri.*` (`spawn`) and
-    i3's `xdg-run/i3` (`exec`), and their `/run/user/<uid>/` spellings; `connect()` works on a
-    read-only bind. Absolute spellings are compared after
-    `canonical_host_path`, so `/var/run/user/<uid>/...` counts too;
-  * writable (`rw`, `create`) grants of, below, or between the base
-    directory and one of: in `xdg-config` (or `~/.config`): `autostart`,
-    `systemd`, `environment.d`, `plasma-workspace`, `git`, `fish`; in
-    `xdg-data` (or `~/.local/share`): `applications`, `systemd`, `dbus-1`
-    (session-bus activation files), `gnome-shell/extensions`, `flatpak`
-    (Flatpak's exports and overrides), `kservices5`, `kservices6`,
-    `kio/servicemenus`, `plasma`, `kwin`, `nautilus/scripts`; in the home
-    directory: the shell, X and PAM start-up files (`.bashrc`,
-    `.bash_profile`, `.bash_login`, `.bash_logout`, `.profile`, `.zshrc`,
-    `.zprofile`, `.zshenv`, `.zlogin`, `.zlogout`, `.xprofile`, `.xinitrc`,
-    `.xsession`, `.xsessionrc`, `.pam_environment`), `.local/bin` (on
-    `PATH` in many setups), `.gitconfig` (pager, fsmonitor, hooks path),
-    `.ssh` (`ProxyCommand`, `Match exec`) and `.gnupg` (`pinentry-program`).
-    A grant of `~/.local` reaches `.local/bin` but is a whole base
-    directory: it is kept and reported as a broad grant, like `home`.
-    Also (context.py `PERSIST_LOCATIONS`, `_PERSIST_ANYWHERE_RE`): in
-    `xdg-config`: `autostart-scripts`, `uwsm`, `gtk-3.0` and `xsettingsd`
-    (gtk-modules), `dconf` (enabled shell extensions), `gnupg`,
-    compositor and window manager configs with exec lines (`sway`,
-    `niri`, `hypr`, `labwc`, `river`, `i3`, `openbox`, `wayfire.ini`),
-    configs that run programs or load libraries (`pipewire`,
-    `wireplumber`, `openxr`, `openvr`, `MangoHud`,
-    `libinput-gestures.conf`), the PulseAudio client configuration
-    (`pulse`, which names the socket other apps get), `user-dirs.dirs`
-    (where every app's `xdg-download`, `xdg-documents` and the like
-    point) and browser profiles (`chromium`, `chrome`,
-    `google-chrome*`, `BraveSoftware`, `microsoft-edge*`, `vivaldi*`,
-    `opera*`, `mozilla`, `librewolf`); in `xdg-data`: `gnome-shell`,
-    `cinnamon`, `nautilus-python`, shell completions (`bash-completion`,
-    `zsh`); in the home directory: `.bashrc.d`, `.kshrc`, `.mkshrc`,
-    `bin`, `.i3`, the PulseAudio and CUPS client configurations
-    (`.pulse`, `.cups`) and browser and mail profiles (`.mozilla`,
-    `.librewolf`, `.waterfox`, `.floorp`, `.thunderbird`); anywhere, also under another
-    app's `~/.var/app/<id>`: native-messaging manifests
-    (`NativeMessagingHosts`, `native-messaging-hosts`); and the Steam
-    client's own tree (`xdg-data/Steam`, `~/.steam`, `~/.steam/steam`,
-    `root`, `debian-installation`, whole or one of the client's own
-    directories in it such as `ubuntu12_32`, `ubuntu12_64`, `package`,
-    `bin` and `steam.sh`; not its library subdirectories).
-    Also the configuration that programs flatnix leaves unsandboxed run as
-    code (excludes, §5.1), and toolchain locations: in the home directory,
-    editor files and directories (`.vimrc`, `.gvimrc`, `.exrc`, `.vim`,
-    `.emacs`, `.emacs.el`, `.emacs.d`, `.doom.d`, `.spacemacs`, `.vscode`,
-    `.vscode-oss`, `.cursor`), `.wezterm.lua`, `.tmux.conf`, `.screenrc`,
-    `.gdbinit`, `.xmonad`, `.xbindkeysrc`, `.xfce4`, `.cinnamon`,
-    `.bash_aliases`, `.oh-my-zsh`, `.local/lib` (Python's user
-    site-packages: `.pth` files run at every interpreter start),
-    `.ipython`, `.cargo`, `.npmrc` and `.mailcap`; in `xdg-config`:
-    editors and IDEs (`nvim`, `vim`, `emacs`, `doom`, `kak`, `micro`,
+    `io.elementary.terminal`
+  * `org.kde.dolphin` and `org.kde.kate`, whose embedded Konsole part serves
+    `runCommand` on their connection
+
+  Each name also covers its instance names. These are KDBusService's
+  `<name>-<pid>` (the default of Konsole, Dolphin and Kate) and Terminator's
+  per-display `<name><32 hex digits>`. A wildcard such as `org.kde.*=own` (15
+  KDE apps, used for tray icons) or `org.gnome.Shell.Screenshot` is removed
+  too. The other names these processes serve on the same connection are not
+  removed here. The launcher narrows a grant of one of them to that service's
+  own objects (§6.7, "Grants of names that share a desktop shell's connection
+  are narrowed").
+* The `session-bus` and `system-bus` sockets. Also, in any mode, the
+  filesystems that reach them or the sockets of the compositor and the
+  accessibility bus directly (context.py `_RAW_SOCKET_RE`): `xdg-run/bus`,
+  `xdg-run/wayland-*`, `xdg-run/at-spi` and their `/run/user/<uid>/`
+  spellings.
+* `own` of a name in `org.freedesktop.portal.*`,
+  `org.freedesktop.impl.portal.*` or `org.a11y.Bus`, or of a wildcard over
+  one (context.py `REFUSED_OWN_NAMES`), with a `refused:` reason. This one is
+  refused in every layer. An override that grants it fails the build, and the
+  launcher refuses a profile or an app ID that owns one
+  (`profile::REFUSED_OWN_NAMES`).
+* Filesystems naming docker, podman, libvirt, containerd, incus or lxd
+  sockets or the user manager's `xdg-run/systemd`.
+* Compositor IPC sockets in any mode (context.py `_COMPOSITOR_IPC_RE`), and
+  their `/run/user/<uid>/` spellings: Hyprland's `xdg-run/hypr`
+  (`dispatch exec`), sway's `xdg-run/sway-ipc.*` (`exec`), niri's
+  `xdg-run/niri.*` (`spawn`) and i3's `xdg-run/i3` (`exec`). `connect()` works
+  on a read-only bind. Absolute spellings are compared after
+  `canonical_host_path`, so `/var/run/user/<uid>/...` counts too.
+* Writable (`rw`, `create`) grants of a location whose contents host programs
+  run or load. A grant of the location, below it, or between it and its base
+  directory counts (context.py `PERSIST_LOCATIONS`, `_PERSIST_ANYWHERE_RE`).
+
+  In `xdg-config` (or `~/.config`):
+  * session and desktop: `autostart`, `autostart-scripts`, `systemd`,
+    `environment.d`, `plasma-workspace`, `uwsm`, `gtk-3.0` and `xsettingsd`
+    (gtk-modules), `dconf` (enabled shell extensions)
+  * `git` and `gnupg`
+  * shells: `fish`, `nushell`, `xonsh`, `powershell`, `direnv`, `zsh`,
+    `starship.toml`
+  * compositor and window manager configs with exec lines: `sway`, `niri`,
+    `hypr`, `labwc`, `river`, `i3`, `openbox`, `wayfire.ini`, `awesome`,
+    `qtile`, `bspwm`, `herbstluftwm`
+  * panels, notification and hotkey daemons: `sxhkd`, `kanshi`, `swayidle`,
+    `waybar`, `polybar`, `dunst`, `mako`, `rofi`, `xfce4`, `lxqt`,
+    `lxsession`, `kglobalshortcutsrc`, `khotkeysrc`
+  * configs that run programs or load libraries: `pipewire`, `wireplumber`,
+    `openxr`, `openvr`, `MangoHud`, `libinput-gestures.conf`
+  * `pulse`, the PulseAudio client configuration, which names the socket
+    other apps get
+  * `user-dirs.dirs`, which says where every app's `xdg-download`,
+    `xdg-documents` and the like point
+  * browser profiles: `chromium`, `chrome`, `google-chrome*`,
+    `BraveSoftware`, `microsoft-edge*`, `vivaldi*`, `opera*`, `mozilla`,
+    `librewolf`
+  * editors and IDEs: `nvim`, `vim`, `emacs`, `doom`, `kak`, `micro`,
     `helix`, `zed`, `Code`, `Code - OSS`, `VSCodium`, `Cursor`,
     `sublime-text`, `sublime-text-3`, `JetBrains`, `Google/AndroidStudio*`,
-    `lapce-*`), terminals and multiplexers (`kitty`, `alacritty`, `foot`,
-    `wezterm`, `ghostty`, `tmux`, `rio`, `contour`, `terminator`), file
-    managers' custom actions (`Thunar`, `ranger`, `lf`, `nnn`, `yazi`,
-    `mc`, `caja/scripts`), more window managers, panels,
-    notification and hotkey daemons (`awesome`, `qtile`, `bspwm`, `sxhkd`,
-    `herbstluftwm`, `kanshi`, `swayidle`, `waybar`, `polybar`, `dunst`,
-    `mako`, `rofi`, `xfce4`, `lxqt`, `lxsession`, `kglobalshortcutsrc`,
-    `khotkeysrc`), shells (`nushell`, `xonsh`, `powershell`, `direnv`,
-    `zsh`, `starship.toml`) and `containers` (OCI hooks); in `xdg-data`:
-    `konsole` (profiles name the command), `JetBrains`, `zed` and
-    `lapce-*` (IDE and editor plugins) and file managers' actions and
-    scripts (`nemo/actions`, `nemo/scripts`, `file-manager/actions`).
-  * writable grants of another app's data directory (context.py
-    `other_app_data`): all of them at once (`~/.var`, `~/.var/app` or
-    `~/.var/cli`), one whole (`~/.var/app/<id>`, or a command-line
-    sandbox's private home `~/.var/cli/<name>`), and a path in one that,
-    read as that app's home (`config/` its `xdg-config`, `data/` its
-    `xdg-data`, anything else persisted from its home; a cli home as it
-    is), is a location of the lists above or one of that app's whole base
-    directories. That app runs the
-    code and configuration there with its own grants; flatnix's Steam
-    runs its client from `~/.var/app/com.valvesoftware.Steam`
-    (`.local/share/Steam`, `data/Steam`, `.steam`). A path below such a
-    location that holds data, such as
-    `~/.var/app/com.valvesoftware.Steam/data/Steam/steamapps`, stays.
+    `lapce-*`
+  * terminals and multiplexers: `kitty`, `alacritty`, `foot`, `wezterm`,
+    `ghostty`, `tmux`, `rio`, `contour`, `terminator`
+  * file managers' custom actions: `Thunar`, `ranger`, `lf`, `nnn`, `yazi`,
+    `mc`, `caja/scripts`
+  * `containers` (OCI hooks)
 
-  A dropped bus-name wildcard leaves the tray names it covers
-  (context.py `TRAY_BUS_NAMES`: `org.kde.StatusNotifierWatcher=talk` and
-  `org.kde.StatusNotifierItem-2-1` to `-2-4` `=own`), at most at its own
-  policy; the dropped entry lists them as `kept`.
+  In `xdg-data` (or `~/.local/share`):
+  * `applications`, `systemd` and `dbus-1` (session-bus activation files)
+  * `flatpak` (Flatpak's exports and overrides)
+  * desktop shells: `gnome-shell` with `gnome-shell/extensions`, `cinnamon`,
+    `kservices5`, `kservices6`, `kio/servicemenus`, `plasma`, `kwin`
+  * file managers' actions and scripts: `nautilus/scripts`,
+    `nautilus-python`, `nemo/actions`, `nemo/scripts`,
+    `file-manager/actions`
+  * shell completions: `bash-completion`, `zsh`
+  * `konsole` (profiles name the command)
+  * IDE and editor plugins: `JetBrains`, `zed`, `lapce-*`
 
-  Writable grants of `xdg-run/keyring`, `xdg-run/gnupg` and
-  `xdg-run/pulse` (at or below them, also as `/run/user/<uid>/...`;
-  context.py `_HOST_SOCKET_DIR_RE`) are kept read-only instead: those
-  directories hold the agent and sound sockets the launcher gives other
-  apps, and connect() works through a read-only bind. The `match.dropped`
-  entry's reason starts with `kept read-only`, so the report shows no
-  `CHECK` for it (security-tradeoffs.md 6.9).
+  In the home directory:
+  * shell, X and PAM start-up files: `.bashrc`, `.bash_profile`,
+    `.bash_login`, `.bash_logout`, `.profile`, `.zshrc`, `.zprofile`,
+    `.zshenv`, `.zlogin`, `.zlogout`, `.xprofile`, `.xinitrc`, `.xsession`,
+    `.xsessionrc`, `.pam_environment`, `.bashrc.d`, `.bash_aliases`,
+    `.kshrc`, `.mkshrc`, `.oh-my-zsh`
+  * `.local/bin` (on `PATH` in many setups) and `bin`
+  * `.gitconfig` (pager, fsmonitor, hooks path), `.ssh` (`ProxyCommand`,
+    `Match exec`) and `.gnupg` (`pinentry-program`)
+  * the PulseAudio and CUPS client configurations: `.pulse`, `.cups`
+  * browser and mail profiles: `.mozilla`, `.librewolf`, `.waterfox`,
+    `.floorp`, `.thunderbird`
+  * editor files and directories: `.vimrc`, `.gvimrc`, `.exrc`, `.vim`,
+    `.emacs`, `.emacs.el`, `.emacs.d`, `.doom.d`, `.spacemacs`, `.vscode`,
+    `.vscode-oss`, `.cursor`
+  * terminals, window managers and desktops: `.wezterm.lua`, `.tmux.conf`,
+    `.screenrc`, `.i3`, `.xmonad`, `.xbindkeysrc`, `.xfce4`, `.cinnamon`
+  * toolchains: `.gdbinit`, `.local/lib` (Python's user site-packages, whose
+    `.pth` files run at every interpreter start), `.ipython`, `.cargo`,
+    `.npmrc`, `.mailcap`
 
-  The reason starts with `host-escape grant`. The manifest lists the
-  dropped grants as `escapeGrantsDropped` and the tray names kept as
-  `escapeTrayNamesKept`, and the report marks the group `CHECK`. Re-granting one with `apps.<name>.permissions` restores
-  Flatpak's behaviour for that app.
+  Anywhere, also under another app's `~/.var/app/<id>`:
+  * native-messaging manifests: `NativeMessagingHosts`,
+    `native-messaging-hosts`
+  * the Steam client's own tree: `xdg-data/Steam`, `~/.steam`, and
+    `~/.steam/steam`, `root` and `debian-installation`. This covers the whole
+    tree or one of the client's own directories in it, such as `ubuntu12_32`,
+    `ubuntu12_64`, `package`, `bin` and `steam.sh`. Its library
+    subdirectories are not covered.
 
-  *Trade-off.* What: these grants are dropped although the real Flathub
-  app has them. Risk addressed: a package can claim a Flathub identity by
-  naming its binary after the entry's command (corroboration, §5.2), so
-  whatever the database grants that identity runs on the host. Who is
-  affected: in the database snapshot in `db/`, 82 apps lose a grant to the
-  desktop-shell and compositor names or to the first list of locations,
-  beyond the older `org.freedesktop.Flatpak`, container-socket and
-  autostart, systemd and shell start-up cases. Examples: the GNOME
-  extension managers; KDE apps with `org.kde.*=own`, which lose their tray
-  icon; GnuPG and SSH front ends; apps with `~/.local/share/flatpak`. The
-  locations of the "Also" list drop a grant of 60 more apps. Examples:
-  Steam front ends and tools (Heroic, Protontricks, ProtonUp-Qt and others
-  lose writes to `~/.steam` or `~/.local/share/Steam`); password and
-  download managers (Bitwarden, KeyGuard, OneKeePass), whose browser
-  integration writes native-messaging manifests; GTK 3 theming tools and
-  Inkscape (`gtk-3.0`); MangoHud front ends; `sway` and WiVRn
-  configuration tools. Compositor IPC sockets drop a grant of 2 apps, both
-  of Hyprland's. The editor, terminal and toolchain locations and
-  the rule for other apps' data directories drop a grant of about 50 more
-  apps. Examples: backup, cleanup and Flatpak management tools (Vorta,
-  Pika Backup, Déjà Dup, Kopia, BleachBit, Warehouse, Flatsweep) lose
-  `~/.var/app`; Steam tools (Protontricks, ProtonPlus, ProtonUp-Qt,
-  Heroic, ludusavi, AdwSteamGtk) lose Steam's data directory or its
-  client tree in it; theming tools (Add Water, Gradience) lose writes to
-  Flatpak browsers' profiles; Birdtray loses Thunderbird's profile; the
-  Moonlight installer loses Discord's data directory; WezTerm loses its
-  own `xdg-config/wezterm`. Default: dropped. How to choose: re-grant one only
-  for a package you trust, for example
-  `apps.<name>.permissions = [ "--own-name=org.kde.*" ]` or
-  `[ "--filesystem=~/.gnupg:create" ]`. Evidence: the vendored
-  `db/flathub-permissions.json` (counted with `strip_escape_grants`);
-  `lib/tests` checks the whole database against an independent list of
-  these locations.
+  Some of these are read by programs that flatnix leaves unsandboxed
+  (excludes, §5.1). A grant of `~/.local` reaches `.local/bin` but is a whole
+  base directory. It is kept and reported as a broad grant, like `home`.
+* Writable grants of another app's data directory (context.py
+  `other_app_data`):
+  * all of them at once (`~/.var`, `~/.var/app` or `~/.var/cli`)
+  * one whole directory (`~/.var/app/<id>`, or a command-line sandbox's
+    private home `~/.var/cli/<name>`)
+  * a path in one that is, read as that app's home, a location of the lists
+    above or one of that app's whole base directories. `config/` is its
+    `xdg-config`, `data/` its `xdg-data`, and anything else is persisted from
+    its home. A cli home is read as it is.
 
-  The list names host-side mechanisms, not apps. It is a denylist and
-  cannot be complete. Writes to `ca.desrt.dconf`, which some desktops turn
-  into commands through custom key bindings, are not on it, because
-  hundreds of apps need them to store their settings.
+  That app runs the code and configuration there with its own grants. For
+  example, flatnix's Steam runs its client from
+  `~/.var/app/com.valvesoftware.Steam` (`.local/share/Steam`, `data/Steam`,
+  `.steam`). A path below such a location that holds data, such as
+  `~/.var/app/com.valvesoftware.Steam/data/Steam/steamapps`, stays.
 
-  `filesystems=home`, `host`, `host-os`, `host-root`, and whole
-  `xdg-config`, `~/.config`, `xdg-data` and `~/.local/share` are equally
-  broad but are kept: about a quarter of Flathub uses one, mostly to open
-  arbitrary files. The manifest lists those that survive the overrides as
-  `broadGrants`, the report collects them in a `broadGrants` section, and
-  the opt-in module option `warnBroadGrants` repeats them in one
-  evaluation warning for app IDs known at evaluation time. The report
-  marks `host` and `host-root`, in any mode and from any layer (manifest
-  `hostGrants`), with `CHECK: not meaningfully sandboxed`: their bind of
-  `/` at `/run/host/root` carries the runtime directory with the raw
-  session bus and the compositor, PipeWire and PulseAudio sockets, which
-  a read-only bind does not keep the app from connecting to
-  (security-tradeoffs.md 6.2). A writable whole-home grant gets
-  `NOTE: write access to your home`, the other broad grants a plain
-  `NOTE`.
-  With the opt-in `broadGrantsCheck = "error"` (spec `broadGrantsCheck`,
-  present only when on) the builder fails on each broad grant that no
+A dropped bus-name wildcard leaves the tray names it covers, at most at its
+own policy. These are context.py `TRAY_BUS_NAMES`:
+`org.kde.StatusNotifierWatcher=talk` and `org.kde.StatusNotifierItem-2-1` to
+`-2-4` `=own`. The dropped entry lists them as `kept`.
+
+Writable grants of `xdg-run/keyring`, `xdg-run/gnupg` and `xdg-run/pulse` are
+kept read-only instead. This applies at or below them, and also to
+`/run/user/<uid>/...` (context.py `_HOST_SOCKET_DIR_RE`). Those directories
+hold the agent and sound sockets the launcher gives other apps, and connect()
+works through a read-only bind. The `match.dropped` entry's reason starts
+with `kept read-only`, so the report shows no `CHECK` for it
+(security-tradeoffs.md 6.9).
+
+For the other removed grants the reason starts with `host-escape grant`. The
+manifest lists them as `escapeGrantsDropped` and the tray names kept as
+`escapeTrayNamesKept`, and the report marks the group `CHECK`. Granting one
+again with `apps.<name>.permissions` restores Flatpak's behaviour for that
+app.
+
+*Trade-off.* These grants are dropped although the real Flathub app has
+them. A package can claim a Flathub identity by naming its binary after the
+entry's command (corroboration, §5.2). Whatever the database grants that
+identity would then run on the host.
+
+About 190 apps in the database snapshot in `db/` lose a grant this way, not
+counting the older `org.freedesktop.Flatpak`, container-socket, autostart,
+systemd and shell start-up cases. Examples:
+
+* The GNOME extension managers.
+* KDE apps with `org.kde.*=own`.
+* GnuPG and SSH front ends, and apps with `~/.local/share/flatpak`.
+* Steam front ends and tools (Heroic, Protontricks, ProtonPlus, ProtonUp-Qt,
+  ludusavi, AdwSteamGtk) lose writes to `~/.steam`, `~/.local/share/Steam` or
+  Steam's data directory.
+* Password and download managers (Bitwarden, KeyGuard, OneKeePass), whose
+  browser integration writes native-messaging manifests.
+* GTK 3 theming tools and Inkscape (`gtk-3.0`), MangoHud front ends, and
+  `sway` and WiVRn configuration tools.
+* Two apps that use Hyprland's IPC socket.
+* Backup, cleanup and Flatpak management tools (Vorta, Pika Backup, Déjà Dup,
+  Kopia, BleachBit, Warehouse, Flatsweep) lose `~/.var/app`.
+* Theming tools (Add Water, Gradience) lose writes to Flatpak browsers'
+  profiles.
+* Birdtray loses Thunderbird's profile, the Moonlight installer loses
+  Discord's data directory, and WezTerm loses its own `xdg-config/wezterm`.
+
+Grant one again only for a package you trust, for example with
+`apps.<name>.permissions = [ "--own-name=org.kde.*" ]` or
+`[ "--filesystem=~/.gnupg:create" ]`. The apps were counted with
+`strip_escape_grants` on `db/flathub-permissions.json`. `lib/tests` checks
+the whole database against an independent list of these locations.
+
+The list names mechanisms on the host, not apps. It is a denylist and cannot
+be complete. For example, some desktops turn writes to `ca.desrt.dconf` into
+commands through custom key bindings. That name is not on the list, because
+hundreds of apps need it to store their settings.
+
+**Broad grants.** `filesystems=home`, `host`, `host-os`, `host-root`, and
+whole `xdg-config`, `~/.config`, `xdg-data` and `~/.local/share` are equally
+broad but are kept. About a quarter of Flathub uses one, mostly to open
+arbitrary files. The manifest lists those that survive the overrides as
+`broadGrants`, and the report collects them in a `broadGrants` section. The
+opt-in module option `warnBroadGrants` repeats them in one evaluation warning
+for app IDs known at evaluation time.
+
+The report marks `host` and `host-root`, in any mode and from any layer
+(manifest `hostGrants`), with `CHECK: not meaningfully sandboxed`. Their bind
+of `/` at `/run/host/root` carries the runtime directory with the raw session
+bus and the compositor, PipeWire and PulseAudio sockets. A read-only bind
+does not keep the app from connecting to them (security-tradeoffs.md 6.2). A
+writable whole-home grant gets `NOTE: write access to your home`, and the
+other broad grants a plain `NOTE`.
+
+Two opt-in settings go further:
+
+* `broadGrantsCheck = "error"` (spec `broadGrantsCheck`, present only when on)
+  makes the builder fail on each broad grant that no
   `acknowledgedBroadGrants` of the group's `apps.*` entries lists
   (security-tradeoffs.md 4.2).
-  With the opt-in `strictness = "narrowed"` (spec `strictness`, present
-  only when not `"flathub"`, or `apps.*.strictness`) a `nix-narrowed`
-  layer right after the Flathub layer revokes each broad grant that a rule
-  of `lib/data/narrowing.json` covers and adds the rule's replacements in
-  the grant's mode, when the group's programs carry the FileChooser
-  portal's client code; the `apps.*` layers come after it, so a grant
-  they add is never narrowed (security-tradeoffs.md 4.14).
-* **`[Environment]` layout filter.** Applies to layer 1 only; overrides are
-  trusted. Drop a variable when its value, or any `:`-separated element of
-  it, is an absolute path whose first component is `/app`, `/usr`, `/lib`,
-  `/lib32`, `/lib64`, `/bin` or `/sbin`, or which starts with `/run/host/`,
-  or which contains `/run/flatpak/ld.so`. Keep plain flags
-  (`ELECTRON_TRASH=gio`) and paths valid in flatnix's layout (`/var/data/...`,
-  `/var/config/...`, `/var/cache/...`, `/tmp`, `~`-relative values). Keep
-  `KEY=` (empty) and unset (null) entries as they are.
-* **Refused filesystems.** Any `xdg-run/<sub>` whose first component of
-  `<sub>` is `.flatpak`, `.flatpak-helper`, `.dbus-proxy`, `.flatnix` or
-  `flatpak-info`. Any absolute or `~` path that lexically lies under
+* `strictness = "narrowed"` (spec `strictness`, present only when not
+  `"flathub"`, or `apps.*.strictness`) adds a `nix-narrowed` layer right after
+  the Flathub layer. It applies when the group's programs carry the
+  FileChooser portal's client code. The layer revokes each broad grant that a
+  rule of `lib/data/narrowing.json` covers and adds the rule's replacements in
+  the grant's mode. The `apps.*` layers come after it, so a grant they add is
+  never narrowed (security-tradeoffs.md 4.14).
+
+**`[Environment]` layout filter.** This applies to layer 1 only, because
+overrides are trusted. A variable is dropped when its value, or any
+`:`-separated element of it, is one of these:
+
+* an absolute path whose first component is `/app`, `/usr`, `/lib`, `/lib32`,
+  `/lib64`, `/bin` or `/sbin`
+* a value that starts with `/run/host/` or contains `/run/flatpak/ld.so`
+
+Plain flags (`ELECTRON_TRASH=gio`) are kept. So are paths valid in flatnix's
+layout (`/var/data/...`, `/var/config/...`, `/var/cache/...`, `/tmp`,
+`~`-relative values), `KEY=` (empty) and unset (null) entries.
+
+**Refused filesystems.** These paths expose other instances' `info` files and
+proxy sockets. With them an app could change its own identity or impersonate
+another app. So these are refused:
+
+* any `xdg-run/<sub>` whose first component of `<sub>` is `.flatpak`,
+  `.flatpak-helper`, `.dbus-proxy`, `.flatnix` or `flatpak-info`
+* any absolute or `~` path that lexically lies under
   `$XDG_RUNTIME_DIR/{.flatpak,.flatpak-helper,.dbus-proxy}` (checked again at
-  launch after realpath, §6.3 H). Also everything Flatpak itself refuses
-  (`dont_export_in`, `..`, `/`), so the profile is clean. Rationale: these
-  paths expose other instances' `info` files and proxy sockets, and that
-  would let the app change its own identity or impersonate another app.
-* **Conditional permissions** stay in `if:<perm>:<cond>` form in the profile
-  and are evaluated at launch as Flatpak does: `has-input-device` and
-  `has-usb-device` are TRUE (flatnix implements `--device=input` and `usb`),
-  so `if:all:!has-input-device` is FALSE and `all` is not granted.
-  `has-wayland` is evaluated live. `has-usb-portal` is evaluated live
-  (`org.freedesktop.portal.Desktop` property
-  `org.freedesktop.portal.Usb.version` readable). `true` and `false` are
-  literals. This matches `flatpak_context_true_conditions` +
-  `flatpak_run_evaluate_conditions` in the pinned source.
-* **`[X-DConf]` and `[Policy *]`** are copied verbatim into the profile
-  (`dconf`, `policies`) and from there into `/.flatpak-info`. Portals read
-  `[Policy entitlement]` and `[Policy Usb*]`, and GLib reads X-DConf
-  migration hints. The dconf defaults/locks binds and the `migrate-path`
-  copy (`flatpak_run_add_dconf_args`) follow `options.dconf`
-  (`dconf.enable`, off by default; step F below).
-* **`[USB Devices]`** is copied (`usb`) and written to `.flatpak-info` for
-  the USB portal.
+  launch after realpath, §6.3 H)
+* everything Flatpak itself refuses (`dont_export_in`, `..`, `/`), so the
+  profile is clean
+
+**Conditional permissions** stay in `if:<perm>:<cond>` form in the profile
+and are evaluated at launch as Flatpak does:
+
+* `has-input-device` and `has-usb-device` are TRUE, because flatnix implements
+  `--device=input` and `usb`. So `if:all:!has-input-device` is FALSE and `all`
+  is not granted.
+* `has-wayland` is evaluated live.
+* `has-usb-portal` is evaluated live (`org.freedesktop.portal.Desktop`
+  property `org.freedesktop.portal.Usb.version` readable).
+* `true` and `false` are literals.
+
+This matches `flatpak_context_true_conditions` and
+`flatpak_run_evaluate_conditions` in the pinned source.
+
+**`[X-DConf]` and `[Policy *]`** are copied verbatim into the profile
+(`dconf`, `policies`) and from there into `/.flatpak-info`. Portals read
+`[Policy entitlement]` and `[Policy Usb*]`, and GLib reads X-DConf migration
+hints. The dconf defaults/locks binds and the `migrate-path` copy
+(`flatpak_run_add_dconf_args`) follow `options.dconf` (`dconf.enable`, off by
+default, §6.3 F).
+
+**`[USB Devices]`** is copied (`usb`) and written to `.flatpak-info` for the
+USB portal.
 
 Every value that ends up in the profile has passed `flatpak_context`
-validation. Invalid database values (unknown tokens) are dropped with a reason,
-which is how Flatpak treats metadata. Invalid user overrides are a build
-error. That includes an unknown filesystem mode suffix (`:rwx`, `:RO`):
-Flatpak only warns and grants read-write, which in a declarative
-configuration would silently widen access.
-
+validation. Invalid database values (unknown tokens) are dropped with a
+reason, which is how Flatpak treats metadata. Invalid user overrides are a
+build error. That includes an unknown filesystem mode suffix (`:rwx`, `:RO`).
+Flatpak only warns and grants read-write, which would silently widen access.
 ### 5.4 Desktop files, D-Bus services, systemd units, autostart
 
 All rewriting is done by `flatnix-mkprofile wrap` on real copies (the
