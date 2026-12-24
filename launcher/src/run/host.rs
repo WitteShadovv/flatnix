@@ -143,6 +143,21 @@ fn write_cache_atomic(path: &str, data: &str) {
     }
 }
 
+/// A nix command the launcher runs on the host, outside any sandbox, that
+/// reads the system configuration only: `NIX_USER_CONF_FILES` replaces the
+/// user files (`$XDG_CONFIG_HOME/nix/nix.conf` and each
+/// `$XDG_CONFIG_DIRS/nix/nix.conf`) and `NIX_CONFIG` is dropped. An app with
+/// a home or xdg-config grant can write ~/.config/nix/nix.conf, and
+/// settings there (`plugin-files`, `store`, `include`) would load a
+/// library into, or redirect, a process of the launcher's at the next
+/// launch. The system configuration (/etc/nix, or the session's
+/// $NIX_CONF_DIR) is not an app's to write.
+pub fn host_nix_command(prog: &str) -> std::process::Command {
+    let mut c = std::process::Command::new(prog);
+    c.env("NIX_USER_CONF_FILES", "/dev/null").env_remove("NIX_CONFIG");
+    c
+}
+
 impl<'a> HostClosures<'a> {
     pub fn new(profile: &'a Profile, dry: bool, home: &str, cache_dir: &str) -> Self {
         let mut index = BTreeMap::new();
@@ -193,7 +208,7 @@ impl<'a> HostClosures<'a> {
                     ));
                     return vec![root.to_string()];
                 }
-                match std::process::Command::new(ns)
+                match host_nix_command(ns)
                     .args(["-qR", root])
                     .stdin(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
@@ -558,5 +573,62 @@ mod tests {
         assert!(!std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(read_nofollow(link.to_str().unwrap()).unwrap(), "new\n");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The `nix-store -qR` fallback runs outside the sandbox: it must not
+    /// read the user's nix configuration (~/.config/nix/nix.conf,
+    /// $XDG_CONFIG_DIRS, NIX_CONFIG), which a sandboxed app with a home or
+    /// xdg-config grant can write (plugin-files loads a library into the
+    /// launcher's nix-store). A fake nix-store answers only when it is told
+    /// to read no user configuration.
+    #[test]
+    fn nix_store_fallback_reads_no_user_config() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("flatnix-nsenv-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("cache")).unwrap();
+        let root = format!("/nix/store/{}-driver", H);
+        let dep = format!("/nix/store/{}-dep", "b".repeat(32));
+        let ns = d.join("nix-store");
+        std::fs::write(
+            &ns,
+            format!(
+                "#!/bin/sh\n\
+                 [ \"$NIX_USER_CONF_FILES\" = /dev/null ] || exit 1\n\
+                 [ -z \"${{NIX_CONFIG+set}}\" ] || exit 1\n\
+                 [ \"$1\" = -qR ] && [ \"$2\" = {root} ] || exit 1\n\
+                 printf '%s\\n' {root} {dep}\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&ns, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut p =
+            Profile::from_json(include_str!("../../../docs/examples/org.gnome.TextEditor.profile.json")).unwrap();
+        p.host_closures.index = vec![];
+        p.host_closures.fallback = "nix-store".into();
+        p.tools.nix_store = Some(ns.to_str().unwrap().to_string());
+        let hc = HostClosures::new(&p, false, "/nonexistent-home", d.join("cache").to_str().unwrap());
+        let got = hc.closure_of(&root);
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(got, vec![root.clone(), dep]);
+    }
+
+    /// Every variable through which nix finds user configuration is
+    /// overridden or removed on the command itself, whatever the
+    /// launcher's own environment holds.
+    #[test]
+    fn nix_store_command_env_is_fixed() {
+        let c = host_nix_command("/n/bin/nix-store");
+        let envs: BTreeMap<String, Option<String>> = c
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(envs.get("NIX_USER_CONF_FILES"), Some(&Some("/dev/null".to_string())));
+        assert_eq!(envs.get("NIX_CONFIG"), Some(&None));
     }
 }
