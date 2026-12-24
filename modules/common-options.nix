@@ -1131,7 +1131,7 @@ let
             bwrap then gets no `--disable-userns`, and the app's seccomp filter allows
             `clone(CLONE_NEWUSER)`, `unshare` and `chroot`. `mount`, `umount`,
             `umount2`, `pivot_root`, `setns`, `clone3` and the new mount API stay
-            blocked. The rest of the sandbox is unchanged.
+            blocked. The filter also refuses io_uring and netfilter configuration.
 
             The costs:
 
@@ -1499,12 +1499,14 @@ in
           are already among the built-in excludes (`useBuiltinExcludes`).
 
           flatnix detects a component from generic signals and never from program
-          names (see "Desktop components" in docs/architecture.md):
+          names. Any one of these is enough (see "Desktop components" in
+          docs/architecture.md):
 
           - its programs carry client code of at least two kinds of privileged
             Wayland protocols, such as layer shell, session lock or screen
             capture. A library of another package counts for one kind at most.
-          - it ships a systemd user unit bound to `graphical-session.target`
+          - it ships a systemd user unit bound to `graphical-session.target`, other
+            than the activation unit of one of its own D-Bus names
           - it ships a D-Bus service for `org.freedesktop.Notifications`,
             `org.kde.StatusNotifierWatcher`, `org.freedesktop.ScreenSaver`,
             `org.a11y.Bus` or `org.freedesktop.impl.portal.*`
@@ -1581,8 +1583,8 @@ in
         description = ''
           Emit one informational warning listing the wrapped apps that keep a
           `filesystems=home`, `host`, `host-os` or `host-root` grant of their
-          Flathub entry (about a quarter of Flathub uses one; Flatpak grants
-          the same). Narrow one by revoking each grant it lists and adding
+          Flathub entry. About a quarter of Flathub uses one, and Flatpak grants the
+          same. Narrow one by revoking each grant it lists and adding
           back what the app needs, e.g.
           `apps.<name>.permissions = [ "--nofilesystem=home" "--filesystem=xdg-documents" ];`
           (revoking `host` leaves a separate `home` grant in place).
@@ -1595,7 +1597,7 @@ in
           Grants listed in `apps.<name>.acknowledgedBroadGrants` are left
           out. It may list a grant of a curated alias that the build
           withholds because the package's signals do not confirm the app ID
-          (`docs/security-tradeoffs.md` 4.11; the report has the result).
+          (`docs/security-tradeoffs.md` 4.11). The report has the result.
         '';
       }
       // dflt [ "warnBroadGrants" ] false null
@@ -1828,7 +1830,7 @@ in
       default = [ ];
       example = literalExpression ''[ "kitty" pkgs.thunderbird ]'';
       description = ''
-        Never wrap these. Strings are package names; packages are compared by
+        Never wrap these. Strings are package names. Packages are compared by
         `lib.getName`. A string that matches no installed package has no
         effect, and evaluation warns about it. Listing a package that opts
         itself out (`passthru.flatnixSkip`) acknowledges it and silences
@@ -1892,9 +1894,9 @@ in
           Wrap `buildFHSEnv` packages (a `passthru.fhsenv` root, such as
           `steam-run`) in FHS mode. flatnix builds the package's FHS root (`/usr`,
           `/lib*`, `/bin`, the root's own `/etc` entries and an `ld.so.cache` on a
-          small writable tmpfs) inside its own sandbox. It never runs the
-          package's bubblewrap script. The report marks each option of that
-          script that is not applied with a `CHECK`. The package's `unshare*`,
+          small writable tmpfs) inside its own sandbox. It never runs the package's
+          bubblewrap script and does not apply the script's extra options. The
+          report lists each of those with a `CHECK`. The package's `unshare*`,
           `privateTmp`, `dieWithParent` and `chdirToPwd` settings are not read.
 
           Multi-arch roots get the `multiarch` seccomp filter. As in Flatpak, it
@@ -2084,7 +2086,7 @@ in
           - `require` refuses to start without it. That includes an older or
             rescue kernel, and the old kernel that keeps running after a switch
             until the reboot.
-          - `off` never uses it and is silent at launch. The report marks every
+          - `off` never uses it and does not warn at launch that it is missing. The report marks every
             app with `off` that shares the network with a NOTE.
 
           An app that has X11 and shares the network only gets the signal scope,
@@ -2157,7 +2159,7 @@ in
           "Running a package imperatively"): build the flake output with
           this configuration's builder and global settings and run it
           sandboxed, where `nix run` would run it unsandboxed. The run gets
-          the strict profile and the app ID `org.flatnix.run.<pname>`; no
+          the strict profile and the app ID `org.flatnix.run.<pname>`. No
           `apps.<name>` entry applies and no Flathub entry is taken from the
           package's own files. `flatnix run --app-id <id>` names the app ID
           (and with a Flathub entry, its permissions). Installs a small Nix
@@ -2188,8 +2190,8 @@ in
           (docs/security-tradeoffs.md 4.3) and portal names that the
           `dynamicLauncher` and `spawn` settings withhold.
 
-          Each name is notified once per launch, with at most five notifications
-          per launch and five seconds between them. Off while `FLATNIX_LOG_DBUS`
+          Each name is notified once per launch, with at most five notifications per
+          launch and at least five seconds between them. Off while `FLATNIX_LOG_DBUS`
           is set. Per app: `apps.<name>.notifyBlocked`. See docs/configuration.md,
           "Notifications for refused D-Bus names".
         '';
@@ -2251,8 +2253,7 @@ in
                 `/usr/bin`, `/bin`) it
                 passes every call to it unchanged and activation prints a
                 warning saying what that costs. `true`: the shim also
-                serves flatnix apps next to a host Flatpak; `false`: not
-                installed. When it serves flatnix apps, activation also
+                serves flatnix apps next to a host Flatpak. `false`: not installed. When it serves flatnix apps, activation also
                 warns if the systemd user manager's `PATH` does not find it
                 first.''
           }
@@ -2282,12 +2283,12 @@ in
         {
           type = types.bool;
           description = ''
-            Spawn support for flatnix apps (`org.freedesktop.portal.Flatpak`:
-            sub-sandboxes, `flatpak-spawn --sandbox`, zypak; docs/spawn.md
-            2.2). flatnix runs its own copy of flatpak-portal
+            Spawn support for flatnix apps (`org.freedesktop.portal.Flatpak`), for
+            sub-sandboxes, `flatpak-spawn --sandbox` and zypak. See docs/spawn.md
+            2.2. flatnix runs its own copy of flatpak-portal
             (`flatnix-flatpak-portal.service`, owning
             `org.freedesktop.portal.Flatpak`) with `FLATPAK` set to
-            `flatnix-spawn`; Spawn calls from anything that is not a flatnix
+            `flatnix-spawn`. Spawn calls from anything that is not a flatnix
             instance are refused. Which apps may call Spawn is
             `spawn.defaultAccess` / `apps.<name>.spawn`.
 
@@ -2339,7 +2340,7 @@ in
             ${
               if isNixOS then
                 ''
-                  Needs `services.flatpak.enable`; adds a drop-in with
+                  Needs `services.flatpak.enable`. Adds a drop-in with
                   `FLATPAK=<flatnix-spawn>` to the user unit
                   `flatpak-portal.service`. Run `systemctl --user restart
                   flatpak-portal` once after switching. Without
@@ -2348,7 +2349,7 @@ in
               else
                 ''
                   Needs `spawn.realFlatpak` (without it, it is ignored with a
-                  warning); flatnix's own portal unit then also serves real
+                  warning). flatnix's own portal unit then also serves real
                   Flatpak apps (its D-Bus service file in `$XDG_DATA_HOME`
                   shadows the host's).''
             }
@@ -2413,9 +2414,9 @@ in
         description = ''
           Read-only: whether Spawn is off because the NixOS module gave way
           to `services.flatpak` (neither `interceptFlatpakPortal` nor an
-          explicit `spawn.enable` set; "Mode A next to a system Flatpak" in
-          docs/spawn.md). The report carries it as `spawn.yielded`, which
-          `flatnix doctor` reads; `status` is the same for people.
+          explicit `spawn.enable` set). See "Mode A next to a system Flatpak" in
+          docs/spawn.md. The report carries it as `spawn.yielded`, which
+          `flatnix doctor` reads. `status` is the same for people.
         '';
       };
       status = mkOption {
@@ -2434,9 +2435,8 @@ in
             The real `flatpak` for Spawn calls from non-flatnix callers, used
             only with `spawn.interceptFlatpakPortal` (`null`: such calls are
             refused). NixOS: `''${services.flatpak.package}/bin/flatpak` when
-            `null`; standalone Home Manager: required with
-            `interceptFlatpakPortal`. Set when it is not used, it is ignored
-            with a warning.
+            `null`. Standalone Home Manager: required with `interceptFlatpakPortal`.
+            Set when it is not used, it is ignored with a warning.
           '';
         }
         // dflt [ "spawn" "realFlatpak" ] null null
@@ -2446,15 +2446,14 @@ in
     chromiumSandbox =
       let
         modeDoc = ''
-          `zypak`: wrapped, and Chromium's own sandbox is kept through zypak
-          and Spawn sub-sandboxes (needs Spawn, `spawn.available`; an
-          evaluation error otherwise). `disabled`: wrapped, Chromium's own sandbox switched
-          off (`ELECTRON_DISABLE_SANDBOX=1` / `--no-sandbox`); renderers are
-          isolated only by the flatnix sandbox. `unsandboxed-app`: not
-          wrapped at all (build-time passthrough, reason
-          `chromium-own-sandbox`), so Chromium's own sandbox works on the
-          host; the report marks it `CHECK`. `null` (default): automatic,
-          see "Policy and option" in docs/spawn.md.
+          `zypak` keeps Chromium's own sandbox through zypak and Spawn
+          sub-sandboxes. It needs Spawn (`spawn.available`) and is an
+          evaluation error without it. `disabled` turns Chromium's own sandbox
+          off (`ELECTRON_DISABLE_SANDBOX=1` / `--no-sandbox`), so only the
+          flatnix sandbox isolates the renderers. `unsandboxed-app` leaves the
+          app unwrapped (reason `chromium-own-sandbox`), so Chromium's own
+          sandbox works on the host. The report marks it `CHECK`. `null` (the
+          default) chooses automatically, see "Policy and option" in docs/spawn.md.
         '';
       in
       {
@@ -2499,10 +2498,10 @@ in
           - the GTK themes and KDE colour schemes of the system profile and
             the user's Nix profiles (one theme directory or file each, never
             the profile), and the same from `$XDG_DATA_HOME`, `~/.themes` and
-            `~/.icons`. Each entry is resolved on the host; symlinks are
+            `~/.icons`. Each entry is resolved on the host. Symlinks are
             followed only into the store or those theme directories.
           - the host's `$XDG_CONFIG_HOME/gtk-3.0` and `gtk-4.0`
-            (`settings.ini`, `gtk.css`; not `bookmarks` and `servers`), over
+            (`settings.ini` and `gtk.css`, not `bookmarks` and `servers`), over
             the app's own `~/.var/app/<appId>/config/gtk-{3,4}.0` inside the
             sandbox.
           - `$XDG_CONFIG_HOME/kdeglobals`.
@@ -2647,7 +2646,8 @@ in
 
         Xorg reads its arguments in order and a later `-nolisten tcp` turns TCP
         off. NixOS adds one after yours unless `services.xserver.enableTCP =
-        true`, so neither option alone opens a listener or warns. The warning
+        true`, so `-listen tcp` or `enableTCP` alone neither opens a listener nor
+        warns. The warning
         appears when flatnix wraps GUI apps, Home Manager users' apps or CLI
         sandboxes.
 
