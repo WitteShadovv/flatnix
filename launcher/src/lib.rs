@@ -30,6 +30,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 static DEBUG: AtomicBool = AtomicBool::new(false);
+/// [+] `warn` also writes to the journal (`set_journal_warnings`).
+static JOURNAL_WARNINGS: AtomicBool = AtomicBool::new(false);
 /// Reference point of the debug timestamps (set by `set_debug(true)`).
 static DEBUG_T0: OnceLock<Instant> = OnceLock::new();
 /// The program name that prefixes every message (`set_program`).
@@ -199,6 +201,39 @@ pub fn warn(msg: &str) {
     let line = format!("{}: warning: {}", tag(), msg);
     record(&line);
     stderr_line(&line);
+    if JOURNAL_WARNINGS.load(Ordering::Relaxed) {
+        journal(&line);
+    }
+}
+
+/// [+] Send every `warn` line to the systemd journal as well, for a launch
+/// whose stderr nobody may read (`stderr_unread`): an app started from a
+/// menu, a portal or autostart, where the launcher's downgrade warnings
+/// (the raw Wayland socket, a grant not shared) would otherwise be lost.
+pub fn set_journal_warnings(on: bool) {
+    JOURNAL_WARNINGS.store(on, Ordering::Relaxed);
+}
+
+/// [+] Whether this process's stderr may go unread: it is not a terminal
+/// and not the journal already (systemd's `JOURNAL_STREAM`, `<dev>:<ino>`
+/// of the stream, matched against stderr as sd_journal_stream_fd(3) says).
+pub fn stderr_unread() -> bool {
+    // SAFETY: isatty and fstat on fd 2 have no preconditions.
+    let tty = unsafe { libc::isatty(2) } == 1;
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: valid out-parameter.
+    let id = (unsafe { libc::fstat(2, &mut st) } == 0).then_some((st.st_dev, st.st_ino));
+    stderr_unread_from(tty, std::env::var("JOURNAL_STREAM").ok().as_deref(), id)
+}
+
+fn stderr_unread_from(tty: bool, journal_stream: Option<&str>, stderr_id: Option<(u64, u64)>) -> bool {
+    if tty {
+        return false;
+    }
+    let journal = journal_stream
+        .and_then(|v| v.split_once(':'))
+        .and_then(|(d, i)| Some((d.parse::<u64>().ok()?, i.parse::<u64>().ok()?)));
+    !(journal.is_some() && journal == stderr_id)
 }
 
 /// An error or notice for the user: `<tag>: <msg>` on stderr.
@@ -214,7 +249,9 @@ pub fn error(msg: &str) {
 /// journal is optional: without its socket only stderr gets the line.
 pub fn warn_journal(msg: &str) {
     warn(msg);
-    journal(&format!("{}: warning: {}", tag(), msg));
+    if !JOURNAL_WARNINGS.load(Ordering::Relaxed) {
+        journal(&format!("{}: warning: {}", tag(), msg));
+    }
 }
 
 /// `line` to the systemd journal only (priority `warning`,
@@ -321,6 +358,20 @@ mod tests {
             debug_line("flatnix-run", 0.12, "start"),
             "flatnix-run: debug: [   0.120ms] start"
         );
+    }
+
+    /// [+] Launcher warnings reach the journal when stderr may go unread:
+    /// not for a terminal, and not twice when stderr is the journal.
+    #[test]
+    fn stderr_unread_without_terminal_or_journal() {
+        assert!(!stderr_unread_from(true, None, Some((1, 2))));
+        assert!(!stderr_unread_from(false, Some("1:2"), Some((1, 2))));
+        // a pipe, /dev/null or a file: nobody may read it
+        assert!(stderr_unread_from(false, None, Some((1, 2))));
+        // JOURNAL_STREAM inherited from a parent whose stderr was the journal
+        assert!(stderr_unread_from(false, Some("1:3"), Some((1, 2))));
+        assert!(stderr_unread_from(false, Some("x"), Some((1, 2))));
+        assert!(stderr_unread_from(false, Some("1:2"), None));
     }
 
     #[test]

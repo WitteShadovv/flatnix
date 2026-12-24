@@ -880,7 +880,7 @@ Abbreviations in the Evidence column:
 | MPRIS, tray, notifications | bus policy | HAVE (rules; no end-to-end test) | | `run/proxy.rs:96-98`; PARITY |
 | window mapping, startup notification | `X-Flatpak`, security context, activation token | HAVE | | `vm-wayland`, `vm-electron` |
 | themes | GTK theme extensions | PARTIAL | Host theming (`hostTheming`, on by default) mounts the host's GTK themes, `~/.themes`, `~/.icons`, toolkit configuration and the selected Qt theme plugins, read-only. There are no theme extensions. | arch §6.13; [Theming](desktop-integration.md#theming); `vm-theming`, `vm-theming-qt` |
-| fonts, locales, GPU drivers | runtime and extensions | HAVE / BY DESIGN via Nix | Host fonts with a generated fonts.conf, `LOCALE_ARCHIVE`, `/run/opengl-driver`. Only Mesa software rendering is tested. | `run/mod.rs:576,1671-1715`; `vm-gpu` |
+| fonts, locales, GPU drivers | runtime and extensions | HAVE / BY DESIGN via Nix | Host fonts with a generated fonts.conf (system fonts at `/run/host/fonts` as in Flatpak, plus the fonts of your Nix profiles), `LOCALE_ARCHIVE` and its versioned names, `/run/opengl-driver`. Only Mesa software rendering is tested. | `run/mod.rs:576,1671-1715`; `vm-gpu` |
 | 32-bit (multiarch) | feature, GL32 | PARTIAL | FHS mode runs 32-bit programs with the `multiarch` filter (`vm-fhs-env`). The 32-bit driver closure is only evaluated. | [`tests/vm/README.md`](../tests/vm/README.md) |
 
 ### 4. Distribution and lifecycle

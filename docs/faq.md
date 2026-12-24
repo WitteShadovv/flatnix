@@ -213,7 +213,12 @@ tested (`vm-home-manager-standalone`). What it needs:
 - **Drivers and fonts.** Without `/etc/flatnix/host.json` the launcher
   computes the host closures with `nix-store -qR` and caches them ([Standalone Home Manager](configuration.md#standalone-home-manager)). The GPU drivers come from
   `/run/opengl-driver`, which other distributions usually do not have;
-  flatnix brings no drivers of its own.
+  flatnix brings no drivers of its own. Apps see the system fonts in
+  `/usr/share/fonts` (as under Flatpak), your font directories and the
+  fonts Home Manager installs in your profile
+  ([security-tradeoffs 6.10](security-tradeoffs/06-host-exposure.md#610-host-fonts-system-fonts-and-your-nix-profiles-fonts)).
+  Home Manager's `LOCALE_ARCHIVE_2_27` reaches the app, so it gets your
+  locale.
 
 ## Does it need flakes?
 

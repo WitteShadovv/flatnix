@@ -128,6 +128,10 @@ pub struct Facts {
     pub command: String,
     /// [+] This launch created the app's `~/.var/app/<appId>` (notice.rs).
     pub first_start: bool,
+    /// [+] The compositor offers a Wayland security context, but setting
+    /// it up failed under `auto` (the reason): the app got no Wayland
+    /// socket (docs/security-tradeoffs.md 2.3).
+    pub wayland_context_failure: Option<String>,
 }
 
 impl Facts {
@@ -358,6 +362,23 @@ pub fn classify(end: End, f: &Facts, program: &Program) -> Option<Advice> {
         return None;
     }
     if !f.x11 && !f.wayland {
+        if let Some(e) = &f.wayland_context_failure {
+            return a(
+                format!(
+                    "if it is a graphical app, it had no display: the compositor's Wayland security \
+                     context failed ({}), so it got no Wayland socket{}",
+                    e,
+                    if f.fallback_x11 {
+                        ", and its fallback-x11 grant gave it no X11 because the session has Wayland"
+                    } else {
+                        ""
+                    }
+                ),
+                "check that the compositor works and that $XDG_RUNTIME_DIR is writable and not full, or set \
+                 wayland.securityContext = \"off\" to use the raw socket (docs/security-tradeoffs.md 2.3)"
+                    .into(),
+            );
+        }
         if !f.host_display {
             return a(
                 "the sandbox had no display: no Wayland socket and no X11 display".into(),
@@ -766,6 +787,35 @@ mod tests {
             ..facts()
         };
         assert_eq!(classify(End::Exited(1), &f, &Program::Other), None);
+    }
+
+    /// [+] A failed Wayland security context (auto) is the cause named,
+    /// not the app's grants.
+    #[test]
+    fn failed_wayland_context_is_the_cause() {
+        let f = Facts {
+            wayland: false,
+            fallback_x11: true,
+            x11_policy: "flatpak".into(),
+            wayland_context_failure: Some("wayland roundtrip: Protocol error".into()),
+            ..facts()
+        };
+        let a = classify(End::Exited(1), &f, &Program::Other).unwrap();
+        assert!(
+            a.cause
+                .contains("Wayland security context failed (wayland roundtrip: Protocol error)"),
+            "{:?}",
+            a
+        );
+        assert!(a.cause.contains("fallback-x11 grant gave it no X11"), "{:?}", a);
+        assert!(!a.try_.contains("socket grants"), "{:?}", a);
+        assert!(a.try_.contains("wayland.securityContext = \"off\""), "{:?}", a);
+        let f = Facts {
+            fallback_x11: false,
+            ..f
+        };
+        let a = classify(End::Exited(1), &f, &Program::Other).unwrap();
+        assert!(!a.cause.contains("fallback-x11"), "{:?}", a);
     }
 
     #[test]
