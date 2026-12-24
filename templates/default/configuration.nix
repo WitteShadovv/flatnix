@@ -3,7 +3,10 @@
 # The system of the flatnix template (flake.nix).
 { pkgs, ... }:
 {
-  system.stateVersion = "26.05";
+  # The NixOS release this system was first installed with: 26.11 is the
+  # latest release CI tests. Set it once and never change it later; it is
+  # not the version you run (nixpkgs in flake.nix sets that).
+  system.stateVersion = "26.11";
   networking.hostName = "flatnix-demo";
 
   # Replace with your hardware configuration (build-vm ignores both).

@@ -31,9 +31,9 @@ the 100.
   the host's network, as under Flatpak. None runs in a private network
   namespace, because `apps.<name>.network` is off by default
   ([security-tradeoffs.md 6.5](security-tradeoffs/06-host-exposure.md#65-network-control-a-private-namespace-through-pasta)).
-- **About a third of the 100 apps get the whole home directory or more.**
-  About 30 of the 100 apps (about 40 % of those measured) get `home` or
-  `host`, most of them writable. About 20 get the whole host, and the
+- **Two in five measured apps get the whole home directory or more.**
+  32 of the 80 measured apps (40 %) get `home` or `host`, most of them
+  writable. About 20 get the whole host, and the
   report marks each of them `CHECK: not meaningfully sandboxed`: through
   `/run/host/root` they reach the raw session bus and other sockets in the
   runtime directory
