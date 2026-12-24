@@ -20,6 +20,7 @@ pub mod ephemeral;
 pub mod exports;
 pub mod fallback_x11;
 pub mod fhs;
+pub mod fonts;
 pub mod host;
 pub mod info;
 pub mod instance;
@@ -130,7 +131,9 @@ struct Host {
     data_home: String,
 }
 
-fn getpw(uid: u32) -> (String, String, String) {
+/// The user name, real name and home directory of `uid` in the user
+/// database; the home is empty without an entry.
+pub(crate) fn getpw(uid: u32) -> (String, String, String) {
     let mut buf = vec![0u8; 16384];
     // SAFETY: zeroed passwd is a valid out-parameter.
     let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
@@ -1179,6 +1182,11 @@ fn prepare_full(
     let relaunching = rl.is_some();
     let profile = Profile::load(&opts.profile).map_err(Error::usage)?;
     crate::set_app_id(&profile.app_id);
+    // [+] a launch from a menu, a portal or autostart: its downgrade
+    // warnings go to the journal too, where `journalctl` finds them
+    if !dry && crate::stderr_unread() {
+        crate::set_journal_warnings(true);
+    }
     if let Some(r) = &rl {
         sub::check_pid_mode(&profile, r.pid_mode)?;
     }
@@ -1450,16 +1458,7 @@ fn prepare_full(
         }
         bw.env = env::filter_host_env(&env::host_env(), &passthrough, probe.is_some());
     }
-    if let Some(la) = bw.env.get("LOCALE_ARCHIVE").cloned() {
-        match env::sandbox_locale_archive(&la, util::realpath) {
-            Some(r) => {
-                bw.env.insert("LOCALE_ARCHIVE".into(), r);
-            }
-            None => {
-                bw.env.remove("LOCALE_ARCHIVE");
-            }
-        }
-    }
+    env::sandbox_locale_archives(&mut bw.env, util::realpath);
     // 2. Flatpak defaults (adapted)
     let inherited_path = match (&cli_cfg, std::env::var("PATH")) {
         (Some(c), Ok(p)) if c.inherit_path => cli::inherited_path(&p),
@@ -1732,7 +1731,12 @@ fn prepare_full(
             binds.extend(hc.closure_of(&root));
         }
     }
-    if let Ok(la) = std::env::var("LOCALE_ARCHIVE") {
+    let host_fonts = if gui {
+        host_fonts(&h, &hc, &mut binds)
+    } else {
+        fonts::HostFonts::default()
+    };
+    for la in env::LOCALE_ARCHIVE_VARS.iter().filter_map(|k| std::env::var(k).ok()) {
         if let Some(root) = util::realpath(&la).and_then(|r| util::store_root(&r)) {
             binds.insert(root);
         }
@@ -1778,6 +1782,7 @@ fn prepare_full(
         for p in &binds {
             add_store_bind(&mut bw, p, &binds);
         }
+        add_font_links(&mut bw, &host_fonts.links, &binds);
     }
     crate::debug(&format!("store binds: {} paths", binds.len()));
     let fhs_mode = profile.fhs.rootfs.is_some();
@@ -2492,6 +2497,7 @@ fn prepare_full(
     );
 
     // sockets
+    let mut wayland_context_failure: Option<String> = None;
     let mut wayland_socket = wayland::add_wayland_args(
         &mut bw,
         &h.real_rt,
@@ -2501,6 +2507,7 @@ fn prepare_full(
         sockets & SOCKET_INHERIT_WAYLAND_SOCKET != 0,
         &opts_p.wayland_security_context,
         userns,
+        &mut wayland_context_failure,
     )
     .map_err(Error::setup)?;
     let hd = sockets::HostDirs {
@@ -2729,7 +2736,7 @@ fn prepare_full(
 
     // ---- K: fonts, icons, GPU ----
     if gui {
-        add_font_args(&mut bw, &h);
+        add_font_args(&mut bw, &h, &host_fonts);
     }
     if let Some(r) = &sys_icons_real {
         bw.add(&["--ro-bind", r, "/run/host/share/icons"]);
@@ -3192,6 +3199,7 @@ fn prepare_full(
             .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty())),
         command: command0.clone(),
         first_start,
+        wayland_context_failure,
     };
     let fin = bw.finish(&bwrap_path)?;
     let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
@@ -3609,6 +3617,46 @@ struct HostThemingPlan {
     store_roots: BTreeSet<String>,
 }
 
+/// `$XDG_STATE_HOME`, or its default.
+fn state_home(h: &Host) -> String {
+    std::env::var("XDG_STATE_HOME")
+        .ok()
+        .filter(|s| s.starts_with('/'))
+        .unwrap_or_else(|| format!("{}/.local/state", h.home))
+}
+
+/// [+] Host fonts beyond the user's font directories (fonts.rs), for a
+/// graphical sandbox. The `share/fonts` directories of the packages that
+/// the font farms of the user's profiles link to go into `binds` (bound at
+/// their store paths); the farms themselves are mounted in step K.
+fn host_fonts(h: &Host, hc: &HostClosures, binds: &mut BTreeSet<String>) -> fonts::HostFonts {
+    let mut f = fonts::HostFonts::of_host(&h.user, &h.home, &state_home(h));
+    let mut links = BTreeSet::new();
+    for d in f.farms() {
+        let (dirs, l) = hc.font_farm(&d.src);
+        binds.extend(dirs);
+        links.extend(l);
+    }
+    f.links = links.into_iter().collect();
+    for d in &f.dirs {
+        crate::debug(&format!("host fonts: {} -> {} (as {})", d.src, d.dest, d.as_path));
+    }
+    f
+}
+
+/// [+] The links of wrapper packages that font farms lead through
+/// (`HostClosures::font_farm`), as `--symlink`, after the store binds: none
+/// that a bound store path already holds.
+fn add_font_links(bw: &mut Bwrap, links: &[(String, String)], binds: &BTreeSet<String>) {
+    let mut done: BTreeSet<&str> = BTreeSet::new();
+    for (link, target) in links {
+        if binds.iter().any(|b| util::has_path_prefix(link, b)) || !done.insert(link) {
+            continue;
+        }
+        bw.add(&["--symlink", target, link]);
+    }
+}
+
 /// [+] The host's Nix profiles (real paths in the store): system, per-user,
 /// `~/.nix-profile`. Qt plugins are only taken from these (and from store
 /// entries of the host's `QT_PLUGIN_PATH`).
@@ -3639,10 +3687,7 @@ fn host_profile_roots(h: &Host) -> Vec<String> {
 /// a profile manifest). Their closures list the host's packages and
 /// configuration.
 fn nix_profile_store_roots(h: &Host) -> BTreeSet<String> {
-    let state_home = std::env::var("XDG_STATE_HOME")
-        .ok()
-        .filter(|s| s.starts_with('/'))
-        .unwrap_or_else(|| format!("{}/.local/state", h.home));
+    let state_home = state_home(h);
     let mut links = vec![
         "/run/current-system".to_string(),
         "/run/current-system/sw".to_string(),
@@ -4375,26 +4420,30 @@ fn bind_user_dir(bw: &mut Bwrap, binds: &mut ThemeBinds, src: &str, dest: &str) 
     binds.bind(bw, &real, dest)
 }
 
-/// `add_font_path_args`, adapted: NixOS fontconfig via /etc/fonts plus the
-/// user font dirs at Flatpak's paths, and a fonts.conf tying them together.
-fn add_font_args(bw: &mut Bwrap, h: &Host) {
+/// `add_font_path_args`, adapted: NixOS fontconfig via /etc/fonts, the
+/// host's system font directories and font cache at Flatpak's paths, the
+/// font directories of the user's Nix profiles (bound in step A), the user
+/// font dirs at Flatpak's paths, and a fonts.conf tying them together.
+fn add_font_args(bw: &mut Bwrap, h: &Host, host_fonts: &fonts::HostFonts) {
     let mut xml = String::from(
         "<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n<fontconfig>\n",
     );
-    bw.add(&[
-        "--tmpfs",
-        "/run/host/fonts-cache",
-        "--remount-ro",
-        "/run/host/fonts-cache",
-    ]);
+    match &host_fonts.cache {
+        Some(c) => bw.add(&["--ro-bind", c, "/run/host/fonts-cache"]),
+        None => bw.add(&[
+            "--tmpfs",
+            "/run/host/fonts-cache",
+            "--remount-ro",
+            "/run/host/fonts-cache",
+        ]),
+    }
+    for d in &host_fonts.dirs {
+        bw.add(&["--ro-bind", &d.src, &d.dest]);
+    }
+    xml.push_str(&host_fonts.remap_dirs());
     let f1 = format!("{}/fonts", h.data_home);
     let f2 = format!("{}/.fonts", h.home);
-    let esc = |s: &str| {
-        s.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-            .replace('"', "&quot;")
-    };
+    let esc = |s: &str| fonts::xml_escape(s);
     // [+] bound like host theming's sources (bind_user_dir): an app that
     // may write ~/.local/share or ~/.cache must not turn one of these into
     // a link to another host path for the next sandbox.
@@ -4767,6 +4816,86 @@ fn export_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn has_seq(args: &[String], seq: &[&str]) -> bool {
+        args.windows(seq.len()).any(|w| w.iter().zip(seq).all(|(a, b)| a == b))
+    }
+
+    /// [+] Host fonts: a non-NixOS host's system fonts at Flatpak's
+    /// /run/host/fonts and its font cache at /run/host/fonts-cache, a
+    /// profile's font directory at `/run/host/profile-fonts/<n>`, all
+    /// read-only.
+    #[test]
+    fn host_fonts_are_mounted_read_only() {
+        let d = std::env::temp_dir().join(format!("flatnix-hostfonts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for sub in ["usr-fonts", "fc-cache", "home", "rt"] {
+            std::fs::create_dir_all(d.join(sub)).unwrap();
+        }
+        let d = d.canonicalize().unwrap().to_str().unwrap().to_string();
+        let h = Host {
+            uid: 1000,
+            gid: 100,
+            user: "u".into(),
+            real_name: "U".into(),
+            home: format!("{}/home", d),
+            pw_home: format!("{}/home", d),
+            runtime_dir: format!("{}/rt", d),
+            real_rt: format!("{}/rt", d),
+            config_home: format!("{}/home/.config", d),
+            cache_home: format!("{}/home/.cache", d),
+            data_home: format!("{}/home/.local/share", d),
+        };
+        let store = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-home-manager-path/share/fonts".to_string();
+        let usr = format!("{}/usr-fonts", d);
+        let cache = format!("{}/fc-cache", d);
+        let hf = fonts::HostFonts {
+            dirs: vec![
+                fonts::FontDir {
+                    src: usr.clone(),
+                    dest: "/run/host/fonts".into(),
+                    as_path: "/usr/share/fonts".into(),
+                    farm: false,
+                },
+                fonts::FontDir {
+                    src: store.clone(),
+                    dest: "/run/host/profile-fonts/0".into(),
+                    as_path: "/home/u/.nix-profile/share/fonts".into(),
+                    farm: true,
+                },
+            ],
+            cache: Some(cache.clone()),
+            links: Vec::new(),
+        };
+        let mut bw = Bwrap::new(true);
+        add_font_args(&mut bw, &h, &hf);
+        let a = bw.render_dry();
+        assert!(has_seq(&a, &["--ro-bind", &usr, "/run/host/fonts"]), "{:?}", a);
+        assert!(has_seq(&a, &["--ro-bind", &cache, "/run/host/fonts-cache"]), "{:?}", a);
+        assert!(!has_seq(&a, &["--tmpfs", "/run/host/fonts-cache"]), "{:?}", a);
+        // a profile's font farm: at /run/host, never at its store path
+        assert!(
+            has_seq(&a, &["--ro-bind", &store, "/run/host/profile-fonts/0"]),
+            "{:?}",
+            a
+        );
+        assert_eq!(a.iter().filter(|x| **x == store).count(), 1, "{:?}", a);
+        // without a host cache: Flatpak's empty, read-only one
+        let mut bw = Bwrap::new(true);
+        add_font_args(&mut bw, &h, &fonts::HostFonts::default());
+        let a = bw.render_dry();
+        assert!(has_seq(
+            &a,
+            &[
+                "--tmpfs",
+                "/run/host/fonts-cache",
+                "--remount-ro",
+                "/run/host/fonts-cache"
+            ]
+        ));
+        assert!(!a.iter().any(|x| x == "/run/host/fonts"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     /// The migrated keyfile (dconf.rs): written once, below the app's data
     /// directory, never through a symlink the app could have planted, and

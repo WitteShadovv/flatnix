@@ -71,6 +71,10 @@ let
       packages = [
         common.strictApp
         otherApp
+        # two font packages: the profile's share/fonts is then a farm of
+        # their share/fonts directories (launcher/src/run/fonts.rs)
+        pkgs.inconsolata
+        pkgs.fira-mono
       ];
     };
     xdg.desktopEntries = {
@@ -275,6 +279,73 @@ in
                       f"no cached closure of {r}: the fallback read ~/.config/nix/nix.conf",
                   )
                   alice(f"rm -r {HOME}/.config/nix")
+
+          # NixOS links no share/fonts into the per-user profile
+          # (environment.pathsToLink), so with useUserPackages Home Manager's
+          # fonts are only in home-manager-path, which the launcher does not
+          # read (docs/security-tradeoffs/06-host-exposure.md 6.10)
+          if MODE == "standalone":
+              with subtest("fonts in the profile reach the sandbox, the profile does not"):
+                  # Home Manager installs fonts in the profile's share/fonts; the
+                  # launcher mounts each profile's font directory at
+                  # /run/host/profile-fonts/<n> (its debug line names the source)
+                  # and binds the font packages' share/fonts at their store paths
+                  alice_run("FLATNIX_DEBUG=1 " + checker_cmd(BIN, "--quick"), "/tmp/vmtest-fonts.err")
+                  lines = sh("grep -a 'host fonts: ' /tmp/vmtest-fonts.err || true")
+                  machine.log(lines)
+                  # the profile Home Manager installs into: the per-user one with
+                  # useUserPackages (nixos), ~/.nix-profile (standalone)
+                  prof_link = f"{HOME}/.nix-profile" if MODE == "standalone" else f"/etc/profiles/per-user/{CFG['user']}"
+                  m = re.search(
+                      r"host fonts: (\S+) -> (/run/host/profile-fonts/\d+) \(as " + re.escape(prof_link) + r"/share/fonts\)",
+                      lines,
+                  )
+                  check(m is not None, f"no profile font directory for {prof_link}: {lines!r}")
+                  assert m is not None
+                  src, dest = m.group(1), m.group(2)
+                  machine.log(alice(f"realpath {prof_link}/share/fonts; ls -la {src}"))
+                  font = sh(
+                      f"cd {src} && find -L . -type f "
+                      "\\( -name '*.ttf' -o -name '*.otf' \\) | sort | head -1"
+                  ).strip()
+                  check(font.startswith("./"), f"no font file below {src}: {font!r}")
+                  font = font[2:]
+                  pkg = realpath_root(f"{src}/{font}")
+                  check(pkg is not None and pkg != HMP, f"{font} resolves to {pkg}")
+                  assert pkg is not None
+                  inside = f"{dest}/{font}"
+                  resf = run_checker(BIN, f"--path {shlex.quote(inside)} --path {shlex.quote(dest)}")
+                  pi = resf["paths"][inside]
+                  check(pi.get("readable") is True, f"{inside}: {pi}; {dest}: {resf['paths'][dest]}")
+                  check(
+                      pi.get("realpath", "").startswith(f"{pkg}/share/fonts/"),
+                      f"{inside} resolves to {pi.get('realpath')}",
+                  )
+                  storef = set(resf["nix_store"])
+                  check(pkg.split("/")[3] in storef, f"font package {pkg} missing in the sandbox /nix/store")
+                  for root in (realpath_root(PROFILE), HMP, store_root(src)):
+                      assert root is not None
+                      check(
+                          root.split("/")[3] not in storef,
+                          f"profile aggregate {root} visible in the sandbox /nix/store",
+                      )
+
+          with subtest("LOCALE_ARCHIVE_2_27 alone (Home Manager elsewhere) keeps the locale"):
+              # Home Manager on other distributions sets only the versioned
+              # name; glibc reads it first
+              la_host = "/run/current-system/sw/lib/locale/locale-archive"
+              la = sh(f"realpath {la_host}").strip()
+              out = alice_run(
+                  f"env -u LOCALE_ARCHIVE LOCALE_ARCHIVE_2_27={la_host} "
+                  + checker_cmd(BIN, f"--path {shlex.quote(la)}"),
+                  "/tmp/vmtest-locale.err",
+              )
+              resl = json.loads(out.strip().splitlines()[-1])
+              check(
+                  resl["env"].get("LOCALE_ARCHIVE_2_27") == la,
+                  f"LOCALE_ARCHIVE_2_27={resl['env'].get('LOCALE_ARCHIVE_2_27')}, want {la}",
+              )
+              check(resl["paths"][la].get("readable") is True, f"{la}: {resl['paths'][la]}")
 
           with subtest("the second app runs under its own app ID"):
               res2 = run_checker(f"{PROFILE}/bin/flatnix-vmtest-hmother-check")

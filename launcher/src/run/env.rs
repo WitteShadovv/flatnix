@@ -4,7 +4,7 @@
 //! which forwards the whole host environment: envp is built from an
 //! allowlist plus Flatpak's own defaults.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Host variables copied into the sandbox when set (architecture.md 6.6).
 pub const HOST_ENV_ALLOWLIST: &[&str] = &[
@@ -91,7 +91,16 @@ pub const HOST_ENV_ALLOWLIST: &[&str] = &[
     "ALL_PROXY",
     // Nix (rewritten to its store path, see `sandbox_locale_archive`)
     "LOCALE_ARCHIVE",
+    // [+] glibc's versioned names (read first): Home Manager on a non-NixOS
+    // host sets only LOCALE_ARCHIVE_2_27
+    "LOCALE_ARCHIVE_2_27",
+    "LOCALE_ARCHIVE_2_11",
 ];
+
+/// [+] The locale-archive variables: glibc >= 2.27 reads
+/// `LOCALE_ARCHIVE_2_27` and Nix's glibc patch `LOCALE_ARCHIVE_2_11`
+/// before `LOCALE_ARCHIVE`.
+pub const LOCALE_ARCHIVE_VARS: [&str; 3] = ["LOCALE_ARCHIVE", "LOCALE_ARCHIVE_2_27", "LOCALE_ARCHIVE_2_11"];
 
 /// Only in `probe-hook` builds.
 pub const PROBE_PATTERN: &str = "PROBE_*";
@@ -129,7 +138,33 @@ pub fn filter_host_env(host: &BTreeMap<String, String>, extra: &[String], probe:
 pub fn sandbox_locale_archive(value: &str, realpath: impl Fn(&str) -> Option<String>) -> Option<String> {
     let r = realpath(value)?;
     crate::util::store_root(&r)?;
+    // [+] only a locale archive: its store root is bound
+    if crate::util::basename(&r) != "locale-archive" {
+        return None;
+    }
     Some(r)
+}
+
+/// [+] `sandbox_locale_archive` for each of `LOCALE_ARCHIVE_VARS` in
+/// `env`: rewritten, or removed. Returns the store roots to bind.
+pub fn sandbox_locale_archives(
+    env: &mut BTreeMap<String, String>,
+    realpath: impl Fn(&str) -> Option<String>,
+) -> BTreeSet<String> {
+    let mut roots = BTreeSet::new();
+    for k in LOCALE_ARCHIVE_VARS {
+        let Some(v) = env.get(k).cloned() else { continue };
+        match sandbox_locale_archive(&v, &realpath) {
+            Some(r) => {
+                roots.extend(crate::util::store_root(&r));
+                env.insert(k.to_string(), r);
+            }
+            None => {
+                env.remove(k);
+            }
+        }
+    }
+    roots
 }
 
 /// [+] `XDG_SESSION_TYPE` for the display the sandbox actually has
@@ -345,5 +380,45 @@ mod tests {
         );
         assert_eq!(sandbox_locale_archive("/home/u/archive", rp), None);
         assert_eq!(sandbox_locale_archive("/missing", rp), None);
+        // a store path that is not a locale archive: its root is not bound
+        let rp2 = |p: &str| Some(p.to_string());
+        assert_eq!(
+            sandbox_locale_archive("/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system", rp2), // pragma: allowlist secret
+            None
+        );
+    }
+
+    /// [+] Home Manager on a non-NixOS host sets only `LOCALE_ARCHIVE_2_27`
+    /// (glibc >= 2.27 reads it before `LOCALE_ARCHIVE`): it is kept,
+    /// rewritten to its store path and its root bound, like `LOCALE_ARCHIVE`.
+    #[test]
+    fn versioned_locale_archive_is_kept() {
+        for v in ["LOCALE_ARCHIVE", "LOCALE_ARCHIVE_2_27", "LOCALE_ARCHIVE_2_11"] {
+            assert!(host_allowed(v, &[], false), "{}", v);
+        }
+        assert!(!host_allowed("LOCALE_ARCHIVE_X", &[], false));
+        let archive = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-glibc-locales-2.40/lib/locale/locale-archive";
+        let rp = |p: &str| match p {
+            "/home/u/.nix-profile/lib/locale/locale-archive" => Some(archive.to_string()),
+            "/home/u/archive" => Some("/home/u/archive".into()),
+            _ => None,
+        };
+        let mut env: BTreeMap<String, String> = [
+            ("LOCALE_ARCHIVE_2_27", "/home/u/.nix-profile/lib/locale/locale-archive"),
+            ("LOCALE_ARCHIVE_2_11", "/home/u/archive"),
+            ("LANG", "de_DE.UTF-8"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let roots = sandbox_locale_archives(&mut env, rp);
+        assert_eq!(env.get("LOCALE_ARCHIVE_2_27").map(String::as_str), Some(archive));
+        assert!(!env.contains_key("LOCALE_ARCHIVE_2_11"));
+        assert!(!env.contains_key("LOCALE_ARCHIVE"));
+        assert_eq!(env.get("LANG").map(String::as_str), Some("de_DE.UTF-8"));
+        assert_eq!(
+            roots.into_iter().collect::<Vec<_>>(),
+            vec!["/nix/store/0123456789abcdfghijklmnpqrsvwxyz-glibc-locales-2.40".to_string()]
+        );
     }
 }

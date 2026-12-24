@@ -2140,6 +2140,14 @@ K  fonts: ro-bind user font dirs at /run/host/user-fonts (and -legacy, -cache as
           mounts). Trade-off: a user's own link
           elsewhere (e.g. ~/.local/share/fonts -> a synced folder) is not mounted, with a warning: the
           launcher cannot tell it from a planted one; use a real directory or extraBinds
+          non-NixOS system fonts as Flatpak: /usr/share/fonts → /run/host/fonts, /usr/local/share/fonts →
+          /run/host/local-fonts, /var/cache/fontconfig (or /usr/lib/fontconfig/cache) → /run/host/fonts-cache
+          (else an empty read-only tmpfs there);
+          [+] the share/fonts of the user's Nix profiles (/etc/profiles/per-user/$USER, ~/.nix-profile,
+          $XDG_STATE_HOME/nix/profile; realpath in the store) → /run/host/profile-fonts/<n>, with the
+          <package>/share/fonts directories its links point at (font farms, §6.4) at their store paths;
+          every one of these is a <remap-dir as-path="<host path>"> in font-dirs.xml
+          (security-tradeoffs.md 6.10)
           --ro-bind-data /run/host/font-dirs.xml ; --ro-bind-data /run/flatnix/fonts.conf
           (FONTCONFIG_FILE=/run/flatnix/fonts.conf includes /etc/fonts/fonts.conf and font-dirs.xml)
    icons: <system profile>/share/icons → /run/host/share/icons ; $XDG_DATA_HOME/icons → /run/host/user-share/icons ;
@@ -2192,7 +2200,7 @@ module's roots:
 
 Launcher algorithm for every host path it exposes (`/run/opengl-driver`,
 `/run/opengl-driver-32`, `/etc/fonts`, `/etc/alsa`, `/etc/asound.conf`,
-`LOCALE_ARCHIVE`):
+`LOCALE_ARCHIVE` and its versioned names):
 1. `S = store root of realpath(path)`.
 2. If `S` is a key in an index, bind every path in that closure.
 3. Else, if `hostClosures.fallback == "nix-store"`, run
@@ -2214,7 +2222,8 @@ sandboxes. The runtime-directory path is on the export guard list and the
 `extraBinds` source guard, so no sandbox can reach it. Reads use
 `O_NOFOLLOW`. Writes go to an `O_EXCL|O_NOFOLLOW` temporary file that is
 then renamed. Entries are validated again on read: a closure must contain
-its own root, and a farm entry must be `<root>/share/icons`. A
+its own root, and a farm entry must be `<root>/share/icons` (font farms,
+in `font-farms`: `<root>/share/fonts`). A
 `~/.cache/flatnix` from older versions is ignored and can be
 deleted.
 
@@ -2236,6 +2245,17 @@ walked. Per-user profiles (`/etc/profiles/per-user/$USER/share`,
 and they are not walked either: binding the targets of their icon farms
 would list the user's Home Manager / `nix profile` packages under
 `/nix/store` and in `/proc/self/mountinfo` (Flatpak exposes no such list).
+
+[+] **Font farms.** The one exception is each profile's `share/fonts`,
+where Home Manager installs fonts: it is walked like an icon farm, and only
+`<package>/share/fonts` of each link target is bound. A link that leads
+through another package on its way (the flatnix wrapper of a font
+package, whose `share`, `share/fonts` or entries link on into the
+original) gets that package's links recreated with `--symlink`, nothing
+else of it. So the font packages
+of the profile (not its other packages, and not the profile's own store
+path) are listed in the sandbox
+([security-tradeoffs.md 6.10](security-tradeoffs/06-host-exposure.md#610-host-fonts-system-fonts-and-your-nix-profiles-fonts)).
 Only their icon themes are mounted: every `share/icons/<theme>` with an
 `index.theme`, other than `hicolor` and `locolor` (where apps install their
 icons), whose realpath is a directory of one package (not one the profile
@@ -2267,7 +2287,9 @@ Files that only need their own content are bound by following symlinks,
 with no closure: CA bundles, zoneinfo, `LOCALE_ARCHIVE` (its store root is
 bound, and inside the sandbox `LOCALE_ARCHIVE` is set to the realpath,
 because the host value, usually under `/run/current-system`, does not exist
-there; without it glibc falls back to the C locale).
+there; without it glibc falls back to the C locale). [+] The same holds for
+`LOCALE_ARCHIVE_2_27` and `LOCALE_ARCHIVE_2_11`, which glibc reads first:
+Home Manager on other distributions sets only `LOCALE_ARCHIVE_2_27`.
 
 ### 6.5 Seccomp
 
@@ -2318,7 +2340,8 @@ in Flatpak's precedence order:
    DESKTOP_STARTUP_ID GIO_LAUNCHED_DESKTOP_FILE GIO_LAUNCHED_DESKTOP_FILE_PID`.
    Proxies: `http_proxy https_proxy ftp_proxy no_proxy all_proxy` and their
    upper-case forms (usable only with `shared=network`).
-   Nix: `LOCALE_ARCHIVE`, rewritten to its realpath (§6.4).
+   Nix: `LOCALE_ARCHIVE`, `LOCALE_ARCHIVE_2_27`, `LOCALE_ARCHIVE_2_11`,
+   each rewritten to its realpath (§6.4).
    Probe hook: `PROBE_*` (only in probe builds).
    Per-profile additions: `options.extraEnvPassthrough` (exact names; module
    option `security.flatnix.apps.<name>.envPassthrough`). The list is
@@ -2732,7 +2755,9 @@ registry, already read for the bind attempt, offers privileged globals
 (`PRIVILEGED_GLOBALS`, protocol names only), and names them
 ([security-tradeoffs.md 2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
 `options.waylandSecurityContext = "require"` turns the fallback into an
-error. Verified with sway (offers the protocol and reports
+error. When the compositor offers the global but setting up the context
+fails, `auto` gives the app no Wayland socket, as Flatpak does; [+] the
+launcher warns with the reason, and the failed-start advice names it. Verified with sway (offers the protocol and reports
 `sandbox_engine`, `sandbox_app_id` and `sandbox_instance_id` for each window)
 and with weston and cage (no protocol: the fallback; cage offers
 privileged globals, so `auto` warns there, `vm-wayland`). The sandbox
@@ -3512,7 +3537,7 @@ line names it) to choose the other.
 | `/etc` | different | a synthesised minimal set (§6.3 B) instead of the runtime's /etc |
 | ld.so.conf / ld.so.cache, extensions, `[Extension …]` | omitted | not needed with Nix |
 | GL extension | adapted | host `/run/opengl-driver` (+32) and its closure, always mounted |
-| fonts, icons | adapted | host NixOS fontconfig with user-font remap; icon farms resolved to `<pkg>/share/icons` dirs |
+| fonts, icons | adapted | host NixOS fontconfig with user-font remap; non-NixOS system fonts and font cache at Flatpak's `/run/host/fonts*`; Nix profile fonts at `/run/host/profile-fonts/<n>`; icon and font farms resolved to `<pkg>/share/{icons,fonts}` dirs |
 | ALSA configuration | different | `/etc/alsa` files and the closures behind them (e.g. PipeWire's), read-only, and only with sound access: `sockets=pulseaudio`, `devices=all`, a `host`/`xdg-run[/...]`/`/run/...` filesystem or any `extraBinds` (§6.4). Flatpak's runtimes always carry an ALSA configuration; an app without sound access gets none here. It could not reach a sound server or `/dev/snd` anyway, so only ALSA's own error message changes |
 | end-of-life apps, eol-rebase | exact (data migration), different (notices) | a renamed app gets the new ID once (§5.2); `~/.var/app/<old>` is moved and symlinked at launch as Flatpak does, except when the old ID is an installed Flatpak (§6.1). Flatpak prints EOL notices at install and update time; flatnix puts them in the report (`docs/updates.md` §3) |
 | permission changes on update | different | no "Proceed?" prompt, because a declarative switch has no point at which to ask. Activation lists the sandboxes that widened or narrowed, `flatnix-permissions-diff` compares any two generations, and an optional evaluation-time baseline check covers the Flathub layer (`docs/updates.md` §2) |

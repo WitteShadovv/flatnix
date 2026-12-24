@@ -31,9 +31,9 @@ flatnix doctor
 
 It prints one line per item, `PASS`, `WARN`, `FAIL` or `SKIP`, and below each
 `WARN` and `FAIL` the fix. It exits 1 when an item fails, else 0. It only
-reads: sysctls and `/proc`, the session bus's list of names, the
-compositor's list of globals, the portal configuration files and the
-installed report and permission manifests. It changes nothing and starts no
+reads: sysctls and `/proc`, the security modules' files in `/sys`, the
+session bus's list of names, the compositor's list of globals, the portal
+configuration files and the installed report and permission manifests. It changes nothing and starts no
 app. The one thing it runs is a probe for user namespaces: a child process
 creates a user namespace, makes its mounts private, as bwrap does, and
 exits.
@@ -52,6 +52,7 @@ WARN  Wayland security context: the compositor has no wp_security_context_manage
 |---|---|---|
 | `user namespaces` | A child process can create a user namespace and mount in it; the sysctls `user.max_user_namespaces`, `kernel.unprivileged_userns_clone` and `kernel.apparmor_restrict_unprivileged_userns`. | `FAIL`: bwrap cannot build a sandbox, so no app starts. `WARN`: AppArmor restricts user namespaces; apps start only if the store `bwrap` has an AppArmor profile that allows them ([trade-off 1.4](security-tradeoffs/01-kernel-surface.md#14-host-requirement-unprivileged-user-namespaces)). |
 | `Landlock` | The kernel's Landlock ABI, and `landlock` in the LSM list (`/sys/kernel/security/lsm`). | `WARN`: no abstract-socket and signal scoping, as under Flatpak ([trade-off 1.2](security-tradeoffs/01-kernel-surface.md#12-landlock-ipc-scoping-is-best-effort)). The line says whether the kernel is older than 6.12, Landlock is left out of `lsm=`, or the syscalls are missing. |
+| `Linux security modules` | The active LSMs (`/sys/kernel/security/lsm`), SELinux's mode (`/sys/fs/selinux/enforce`), the SELinux context `flatnix doctor` runs in (`/proc/self/attr/current`), and whether AppArmor is active and confines it. `SKIP` when none of these can be read. | `WARN`: SELinux is enforcing and your login runs in a confined domain, such as `staff_t` or `user_t`, so the policy may refuse steps of the sandbox ([SELinux and AppArmor](#selinux-and-apparmor)). |
 | `xdg-desktop-portal` | `org.freedesktop.portal.Desktop` has an owner on the session bus, or can be activated. | `FAIL`: no portal, so no file chooser and no document portal; apps on the strict profile cannot open files. |
 | `portal backend` | A `.portal` file is installed, and `<desktop>-portals.conf` or `portals.conf` names an installed default for `$XDG_CURRENT_DESKTOP` (or a backend lists the desktop in `UseIn=`). | `FAIL`: no backend. `WARN`: the configured default is not installed, or nothing picks a backend for your desktop. |
 | `Wayland security context` | The compositor offers `wp_security_context_manager_v1`. `SKIP` outside a Wayland session. | `WARN`: apps get the raw Wayland socket; the line lists the privileged globals it offers, such as screen capture ([trade-off 2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)). |
@@ -60,6 +61,7 @@ WARN  Wayland security context: the compositor has no wp_security_context_manage
 | `Flathub database` | The generation date of the database in the installed permission manifests (`/etc/flatnix/permissions.json`, the Home Manager generation's `flatnix-permissions.json`), else in the report. | `WARN`: older than `databaseMaxAgeDays` as the installed report records it, or 90 days (its default) without a report. `PASS` with no limit when it is `null`; `SKIP` for a custom database without a generation date ([Database age](updates.md#1-database-age)). |
 | `Spawn portal` | The `spawn` field of the installed report (`yielded`: flatnix gave way to Flatpak). | `WARN`: `services.flatpak.enable` is on next to flatnix and nothing was chosen, so Spawn is off for flatnix apps ([Next to a real Flatpak](configuration.md#next-to-a-real-flatpak)). Spawn turned off with `spawn.enable = false` passes. |
 | `desktop components` | The installed reports' desktop components (`sandboxedComponents` and `unsandboxedComponents`, Home Manager sections included). `SKIP` without a report. | `WARN`: detected components are sandboxed (the default) and may not work; the fix names the `exclude` entry that runs one you trust unsandboxed. Or `desktopComponents = "unsandboxed"` leaves them unwrapped, which any package can claim ([trade-off 5.1](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals)). |
+| `runtime override files` | Override files (`global`, `<appId>`) in `$XDG_DATA_HOME/flatnix/overrides`, or `~/.local/share/flatnix/overrides` below a `$HOME` other than your home directory in the user database (passwd). flatnix up to 0.3.1 read them there; it now reads only `<passwd home>/.local/share/flatnix/overrides`. | `WARN`: such files exist and are ignored, so an override there that restricts an app no longer applies; a launch says so only on stderr. Check that you wrote each file, then move it to the directory named ([trade-off 4.7](security-tradeoffs/04-identity-permissions-and-data.md#47-runtimeoverrides-experimental)). Only apps with `runtimeOverrides = true` read override files. |
 | `unsandboxed copies` | The same as `flatnix check`. | `FAIL`: an unsandboxed copy of a sandboxed app or cli tool comes first on `PATH`, in `XDG_DATA_DIRS` or among the session D-Bus services, for example from `nix profile install`. `flatnix check` lists every copy. |
 
 After the items, `flatnix doctor` lists the apps that failed to start
@@ -365,6 +367,7 @@ depend on which app it is.
 | Another non-zero status, no X11 display in the sandbox, and the X11 policy (`wayland-preferred`) turned the app's X11 grant into `fallback-x11` | If the app printed "cannot open display", it needs X11 | `apps.<name>.x11 = "flatpak"` ([Apps that need X11](apps.md#apps-that-need-x11)) |
 | Another non-zero status, neither Wayland nor X11 in the sandbox, and none in the launch environment | The launch environment had no display | Start the app from a graphical session (`WAYLAND_DISPLAY` or `DISPLAY` set) |
 | Another non-zero status, neither Wayland nor X11 in the sandbox, but a display in the launch environment | If it is a graphical app, its grants gave it no display in this session | Check its socket grants in the report |
+| Status 1, nothing above matched, SELinux enforcing and the launcher in a confined domain (or one it cannot read) | The policy refused bwrap a step of building the sandbox | `sudo ausearch -m avc -c bwrap` or `sudo selinux-why` ([SELinux and AppArmor](#selinux-and-apparmor)) |
 
 Other failures get no guess, only the log. A status the app chose itself
 can match a row by accident, so take the line as a hint, not a diagnosis.
@@ -393,6 +396,39 @@ The checks read the first bytes of the command the profile starts. When
 that command is a wrapper script in the store, they look at the wrapper,
 not at the program it runs, so a prebuilt program behind such a wrapper
 is not recognised.
+
+### SELinux and AppArmor
+
+flatnix reads the security modules' state and never changes it. It has
+no SELinux policy of its own: what the sandbox may do under SELinux is
+decided by the host's policy.
+
+bwrap builds each sandbox in the calling login's own security context. It
+creates a user namespace, mounts a `tmpfs`, `/proc` and bind mounts in
+it, and, for `--disable-userns`, writes `/proc/sys/user/max_user_namespaces`
+inside that namespace. An unconfined login (`unconfined_t`) may do all of
+this. A confined one, such as `staff_t` or `user_t`, may be refused any of
+these steps by the policy. bwrap then prints "Permission denied" or
+"Operation not permitted" and exits with status 1, and the app fails at
+start. `flatnix doctor` warns when SELinux is enforcing and your login is
+confined. The failed-start advice names SELinux when nothing else matched.
+To see what was refused:
+
+```sh
+sudo ausearch -m avc -c bwrap -ts recent   # the denials of bwrap
+sudo selinux-why                           # nixos-selinux: label, boolean or policy
+```
+
+[nixos-selinux](https://github.com/WitteShadovv/nixos-selinux#confining-your-own-login)
+documents a confined login on NixOS; its
+[When something is denied](https://github.com/WitteShadovv/nixos-selinux#when-something-is-denied)
+section explains how to read and report a denial. In permissive mode
+nothing is refused, so apps start, and the denials are only logged.
+
+AppArmor's restriction of unprivileged user namespaces is the
+`user namespaces` item ([trade-off 1.4](security-tradeoffs/01-kernel-surface.md#14-host-requirement-unprivileged-user-namespaces)).
+The LSM item says only whether AppArmor is active and whether a profile
+confines the login.
 
 ### The launcher log of a failed start
 

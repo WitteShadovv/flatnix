@@ -175,6 +175,21 @@ fn raw_socket_warning(app_id: &str, privileged: &[String]) -> Option<String> {
     ))
 }
 
+/// [+] The warning for a security context that the compositor offers but
+/// that could not be set up under `auto`: the app gets no Wayland socket, as
+/// in Flatpak, and a `fallback-x11` grant gives it no X11 either, because
+/// that grant depends on the host's Wayland display
+/// (docs/security-tradeoffs.md 2.3).
+pub(crate) fn context_failed_warning(app_id: &str, reason: &str) -> String {
+    format!(
+        "Wayland security context failed ({}): {} gets no Wayland socket, and a fallback-x11 grant \
+         gives it no X11 either; check that the compositor works and that $XDG_RUNTIME_DIR is writable \
+         and not full, or set wayland.securityContext = \"off\" to use the raw socket \
+         (see docs/security-tradeoffs.md 2.3)",
+        reason, app_id
+    )
+}
+
 /// The report for an app with user namespaces (and so `chroot`) that
 /// falls back to the raw socket under `auto` because the compositor has no
 /// `wp_security_context_v1`: a compositor that identifies such a client by
@@ -352,6 +367,7 @@ pub fn add_wayland_args(
     inherit_wayland_socket: bool,
     mode: &str,
     userns: bool,
+    context_failure: &mut Option<String>,
 ) -> Result<bool, String> {
     // [+] A compositor connection handed to us in WAYLAND_SOCKET reaches the
     // sandbox only where it is passed on below on purpose: on every other
@@ -381,7 +397,12 @@ pub fn add_wayland_args(
                 if mode == "require" {
                     return Err(format!("Wayland security context required but failed: {}", e));
                 }
-                // Flatpak: security context available but failed -> no wayland
+                // Flatpak: security context available but failed -> no
+                // wayland (docs/security-tradeoffs.md 2.3). [+] Said in a
+                // warning, not only in a debug line: the app may get no
+                // display at all.
+                crate::warn(&context_failed_warning(app_id, &e));
+                *context_failure = Some(e);
                 return Ok(false);
             }
             // An environment error, not a compositor one: report it in every
@@ -501,13 +522,33 @@ mod tests {
         std::env::set_var("WAYLAND_SOCKET", fds[0].to_string());
         let (with, without) = with_test_display(|| {
             let mut with = Bwrap::new(false);
-            let r = add_wayland_args(&mut with, "/nonexistent", "a.b.c", "1", true, true, "auto", false);
+            let r = add_wayland_args(
+                &mut with,
+                "/nonexistent",
+                "a.b.c",
+                "1",
+                true,
+                true,
+                "auto",
+                false,
+                &mut None,
+            );
             assert_eq!(r, Ok(false));
             assert!(!cloexec(fds[0]), "the inherited connection must survive exec");
 
             let mut without = Bwrap::new(false);
             without.set_env("WAYLAND_SOCKET", "99");
-            let r = add_wayland_args(&mut without, "/nonexistent", "a.b.c", "1", true, false, "auto", false);
+            let r = add_wayland_args(
+                &mut without,
+                "/nonexistent",
+                "a.b.c",
+                "1",
+                true,
+                false,
+                "auto",
+                false,
+                &mut None,
+            );
             assert_eq!(r, Ok(false));
             (with, without)
         });
@@ -530,12 +571,33 @@ mod tests {
         let _g = env_lock();
         with_test_display(|| {
             let mut bw = Bwrap::new(true);
-            let e = add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", true, false, "require", false).unwrap_err();
+            let e = add_wayland_args(
+                &mut bw,
+                "/nonexistent",
+                "a.b.c",
+                "1",
+                true,
+                false,
+                "require",
+                false,
+                &mut None,
+            )
+            .unwrap_err();
             assert!(e.contains("no Wayland socket"), "{}", e);
             for mode in ["auto", "off"] {
                 let mut bw = Bwrap::new(true);
                 assert_eq!(
-                    add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", true, false, mode, false),
+                    add_wayland_args(
+                        &mut bw,
+                        "/nonexistent",
+                        "a.b.c",
+                        "1",
+                        true,
+                        false,
+                        mode,
+                        false,
+                        &mut None
+                    ),
                     Ok(false),
                     "{}",
                     mode
@@ -543,6 +605,51 @@ mod tests {
                 assert!(bw.runtime_dir_members.is_empty(), "{}", mode);
             }
         });
+    }
+
+    /// [+] A security context that fails under `auto` (here: a compositor
+    /// socket that nobody listens on) gives no Wayland socket, as documented
+    /// (docs/security-tradeoffs.md 2.3), and the reason reaches the caller
+    /// for the failed-start advice; `require` refuses with it.
+    #[test]
+    fn failed_context_is_reported() {
+        let _g = env_lock();
+        let d = std::env::temp_dir().join(format!("flatnix-wl-failed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        drop(std::os::unix::net::UnixListener::bind(d.join("wayland-flatnix-test")).unwrap());
+        let rt = d.to_str().unwrap().to_string();
+        with_test_display(|| {
+            let mut bw = Bwrap::new(true);
+            let mut failed = None;
+            assert_eq!(
+                add_wayland_args(&mut bw, &rt, "a.b.c", "1", true, false, "auto", false, &mut failed),
+                Ok(false)
+            );
+            let e = failed.expect("the failure is reported");
+            assert!(e.starts_with("connect "), "{}", e);
+            assert!(bw.runtime_dir_members.is_empty());
+            assert!(bw.is_empty(), "{:?}", bw.render_dry());
+            let mut bw = Bwrap::new(true);
+            let e = add_wayland_args(&mut bw, &rt, "a.b.c", "1", true, false, "require", false, &mut None).unwrap_err();
+            assert!(
+                e.starts_with("Wayland security context required but failed: connect "),
+                "{}",
+                e
+            );
+        });
+        let w = context_failed_warning("a.b.c", "wayland roundtrip: Protocol error");
+        assert!(
+            w.starts_with(
+                "Wayland security context failed (wayland roundtrip: Protocol error): a.b.c gets no Wayland socket"
+            ),
+            "{}",
+            w
+        );
+        assert!(w.contains("fallback-x11 grant gives it no X11 either"), "{}", w);
+        assert!(w.contains("wayland.securityContext = \"off\""), "{}", w);
+        assert!(w.contains("docs/security-tradeoffs.md 2.3"), "{}", w);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Only an app with user namespaces under `auto` is told about the raw
@@ -583,7 +690,17 @@ mod tests {
         std::env::set_var("WAYLAND_SOCKET", fds[0].to_string());
         let mut bw = Bwrap::new(true);
         assert_eq!(
-            add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", false, true, "auto", false),
+            add_wayland_args(
+                &mut bw,
+                "/nonexistent",
+                "a.b.c",
+                "1",
+                false,
+                true,
+                "auto",
+                false,
+                &mut None
+            ),
             Ok(false)
         );
         std::env::remove_var("WAYLAND_SOCKET");
@@ -793,11 +910,32 @@ mod tests {
             let mut bw = Bwrap::new(true);
             // no socket at the path: `off` binds nothing and does not fail
             assert_eq!(
-                add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", true, false, "off", false),
+                add_wayland_args(
+                    &mut bw,
+                    "/nonexistent",
+                    "a.b.c",
+                    "1",
+                    true,
+                    false,
+                    "off",
+                    false,
+                    &mut None
+                ),
                 Ok(false)
             );
             let mut bw = Bwrap::new(true);
-            assert!(add_wayland_args(&mut bw, "/nonexistent", "a.b.c", "1", true, false, "require", false).is_err());
+            assert!(add_wayland_args(
+                &mut bw,
+                "/nonexistent",
+                "a.b.c",
+                "1",
+                true,
+                false,
+                "require",
+                false,
+                &mut None
+            )
+            .is_err());
         });
     }
 
@@ -829,7 +967,7 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let rt = d.to_str().unwrap();
         assert_eq!(
-            add_wayland_args(&mut bw, rt, "a.b.c", "1", false, true, "auto", false),
+            add_wayland_args(&mut bw, rt, "a.b.c", "1", false, true, "auto", false, &mut None),
             Ok(false)
         );
         assert!(bw.is_empty(), "{:?}", bw.render_dry());
