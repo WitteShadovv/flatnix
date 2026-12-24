@@ -12,6 +12,6 @@
   <g font-family="Inter" text-anchor="middle">
     <text x="640" y="410" font-weight="600" font-size="120" letter-spacing="-2.5" fill="#F1F5F4">flatnix</text>
     <text x="640" y="482" font-weight="400" font-size="36" fill="#C7D2D0">Sandboxes nixpkgs GUI apps using Flathub’s permission data</text>
-    <text x="640" y="536" font-weight="400" font-size="30" fill="#9DB0AD">bubblewrap · NixOS module · pre-1.0, experimental</text>
+    <text x="640" y="536" font-weight="400" font-size="30" fill="#9DB0AD">bubblewrap · NixOS and Home Manager</text>
   </g>
 </svg>
