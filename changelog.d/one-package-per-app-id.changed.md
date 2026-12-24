@@ -6,13 +6,13 @@
   portal permissions and the desktop file. On NixOS one of their profiles
   silently won the lookup by app ID in the system profile, and the app
   index recorded the ID as ambiguous, so `flatpak run <appId>` refused
-  it; in Home Manager the profile failed to build on the colliding files
+  it. In Home Manager the profile failed to build on the colliding files
   without saying why. They now fail: the evaluation for an ID set with
   `apps.<name>.appId`, the build of the app index for an ID that flatnix
   found itself. The message names
   the packages and the `apps.<name>.appId` line that separates them. Two
   different builds of one app's package name, the usual sign of one app
-  installed twice, fail the evaluation, before anything is built; the
+  installed twice, fail the evaluation, before anything is built. The
   message names each build's store path and the `programs.<name>` option
   that installs one of them.
   Launcher entries that start an installed app under its identity,

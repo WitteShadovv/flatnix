@@ -4,7 +4,7 @@
   argv Flatpak gives. The probe's Flatpak captures fail `probe-compare`
   once they are older than the previous release line.
   `eval-previous-release` evaluates the previous release's flake template
-  against this flatnix; 0.4's one-package-per-app-ID change fails there
+  against this flatnix. 0.4's one-package-per-app-ID change fails there
   with its own message only.
 - The app matrix's `expected.json` can mark an app `flaky`, with its
   evidence. A worse run of such an app is listed, and fails neither the
