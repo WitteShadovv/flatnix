@@ -1936,7 +1936,7 @@ mod tests {
         let n = w.notices();
         assert_eq!(n.len(), 5);
         assert!(
-            n[0].contains(".envrc appeared in") && n[0].contains(d.as_str()) && n[0].contains("inspect"),
+            n[0].contains(".envrc appeared in") && n[0].contains(d.as_str()) && n[0].contains("Inspect"),
             "{:?}",
             n
         );
@@ -1982,7 +1982,7 @@ mod tests {
             assert!(
                 m.contains("cannot list the project root")
                     && m.contains(&format!("mode {:o}", mode))
-                    && m.contains("refusing to start"),
+                    && m.contains("Refusing to start"),
                 "{:o}: {}",
                 mode,
                 m

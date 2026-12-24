@@ -739,7 +739,7 @@ pub(crate) mod tests {
     fn the_refusal_suggests_no_root_equivalent_setting() {
         let m = refusal("dev", "the proxy did not start within 20 s");
         assert!(m.contains("the proxy did not start within 20 s"), "{}", m);
-        assert!(m.contains("refusing to start cli.dev"), "{}", m);
+        assert!(m.contains("Refusing to start cli.dev"), "{}", m);
         assert!(m.contains("nix-daemon") && m.contains("FLATNIX_DEBUG=1"), "{}", m);
         assert!(!m.contains("inherit") && !m.contains("nixDaemonTrust"), "{}", m);
     }

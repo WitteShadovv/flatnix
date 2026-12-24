@@ -757,7 +757,7 @@ mod tests {
         let new = req(&["--sandbox", "--unshare=network"]);
         for r in [&expose, &share] {
             let m = err(admit_profile(r, &userns));
-            assert!(m.contains("allowUserNamespaces") && m.contains("refused"), "{}", m);
+            assert!(m.contains("allowUserNamespaces") && m.contains("Refused"), "{}", m);
         }
         assert_eq!(admit_profile(&expose, &plain).unwrap(), PidMode::Expose);
         assert_eq!(admit_profile(&share, &plain).unwrap(), PidMode::Share);

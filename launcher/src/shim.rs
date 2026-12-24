@@ -1572,7 +1572,7 @@ mod tests {
         ] {
             let e = ok(&[&own], a).unwrap_err();
             assert!(
-                e.contains("org.example.Caller") && e.contains("refused"),
+                e.contains("org.example.Caller") && e.contains("Refused"),
                 "{:?}: {}",
                 a,
                 e
@@ -2000,7 +2000,7 @@ mod tests {
             ],
         ] {
             let e = check(a).unwrap_err();
-            assert!(e.contains("refused"), "{:?}: {}", a, e);
+            assert!(e.contains("Refused"), "{:?}: {}", a, e);
         }
         // lines the portals wrote run, through any launcher
         for a in [

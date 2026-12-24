@@ -442,7 +442,7 @@ mod tests {
             weak: vec![a("127.0.0.1:6040"), a("127.0.0.1:6006")],
         };
         let m = message("deny", &both);
-        assert!(m.contains("an X server listens on TCP 127.0.0.1:6010 (display :10), and a service that may be one on TCP 127.0.0.1:6040 (display :40) and 127.0.0.1:6006 (display :6); "), "{}", m);
+        assert!(m.contains("an X server listens on TCP 127.0.0.1:6010 (display :10), and a service that may be one on TCP 127.0.0.1:6040 (display :40) and 127.0.0.1:6006 (display :6), "), "{}", m);
         assert!(!m.contains("If it is an X server"), "{}", m);
     }
 }
