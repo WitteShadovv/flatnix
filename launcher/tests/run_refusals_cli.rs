@@ -1447,3 +1447,278 @@ fn ephemeral_host_theming_ignores_the_real_data_directory() {
     let a = e.args(&[]);
     assert!(a.iter().any(|x| x.contains("/elsewhere/gtk-3.0")), "{:?}", a);
 }
+
+/// Set the filesystem permissions of `profile.json`.
+fn grant(e: &Env, fs: &[&str]) {
+    e.profile(|v| v["permissions"]["context"]["filesystems"] = json!(fs));
+}
+
+/// An app that may write a directory replaces a second grant below it with a
+/// link: the next launch neither binds the target nor stays silent.
+#[test]
+fn link_grants_are_dropped_with_a_warning() {
+    let Some(e) = Env::new("link-grants") else { return };
+    let home = e.home();
+    let link = e.p("home/.vmgrant/sub");
+    std::fs::create_dir_all(e.p("home/.vmgrant")).unwrap();
+    std::fs::create_dir_all(e.p("home/.ssh")).unwrap();
+    std::fs::create_dir_all(e.p("home/.config")).unwrap();
+    std::fs::create_dir_all(e.p("home/.var/app/org.example.Other")).unwrap();
+    grant(&e, &["~/.vmgrant:create", "~/.vmgrant/sub"]);
+    for target in [
+        home.clone(),
+        e.p("home/.ssh"),
+        e.p("home/.var/app/org.example.Other"),
+        e.p("home/.var/app"),
+    ] {
+        symlink(&target, &link).unwrap();
+        let o = e.dry(&[]);
+        let err = stderr(&o);
+        assert!(o.status.success(), "{}", err);
+        assert!(
+            err.contains(&format!("{} is a symbolic link", link)) && err.contains(&format!("It leads to {}", target)),
+            "{}",
+            err
+        );
+        // the setting that shares the target, but never the whole home
+        let hint = err.contains(". If you did, set apps.<name>.permissions = [ \"--filesystem=");
+        // nor other sandboxes' data
+        assert_eq!(hint, target.ends_with("/.ssh"), "{}", err);
+        if let Some(r) = target.strip_prefix(&format!("{}/", home)).filter(|_| hint) {
+            assert!(err.contains(&format!("\"--filesystem=~/{}\" ]", r)), "{}", err);
+        }
+        let a = e.args(&[]);
+        assert!(find(&a, &["--bind", &target, &target]).is_none(), "{:?}", a);
+        assert!(find(&a, &["--bind", &e.p("home/.vmgrant"), &e.p("home/.vmgrant")]).is_some());
+        assert_eq!(e.access(&e.p("home/.ssh")), "hidden");
+        std::fs::remove_file(&link).unwrap();
+    }
+    std::fs::create_dir(&link).unwrap();
+    let a = e.args(&[]);
+    assert!(find(&a, &["--bind", &link, &link]).is_some(), "{:?}", a);
+    // the second bind of an xdg-config grant, at the app's own directory
+    symlink(e.p("home/.config/secret"), e.p("home/.config/foo")).unwrap();
+    std::fs::create_dir(e.p("home/.config/secret")).unwrap();
+    grant(&e, &["xdg-config/foo"]);
+    let secret = e.p("home/.config/secret");
+    let mirrored = |a: &[String]| a.windows(2).any(|w| w[0] == "--bind" && w[1] == secret);
+    assert!(mirrored(&e.args(&[])), "the user's link is followed");
+    e.profile(|v| {
+        v["permissions"]["context"]["filesystems"] = json!(["xdg-config/foo"]);
+        v["permissions"]["extraBinds"] = json!([{ "src": "~/.config", "dest": "/srv/c", "mode": "rw" }]);
+    });
+    assert!(!mirrored(&e.args(&[])), "one the app may have made is not");
+}
+
+/// An extraBinds source, or a cli bind, that the app may have replaced with
+/// a link refuses the launch.
+#[test]
+fn link_bind_sources_are_refused() {
+    let Some(e) = Env::new("link-binds") else { return };
+    std::fs::create_dir_all(e.p("home/.ssh")).unwrap();
+    std::fs::create_dir_all(e.p("home/Documents/real")).unwrap();
+    let notes = e.p("home/Documents/notes");
+    let with = |docs: bool, mode: &str| {
+        e.profile(|v| {
+            if docs {
+                v["permissions"]["context"]["filesystems"] = json!(["~/Documents"]);
+            }
+            v["permissions"]["extraBinds"] = json!([{ "src": "~/Documents/notes", "dest": "/notes", "mode": mode }]);
+        });
+    };
+    symlink(e.p("home/.ssh"), &notes).unwrap();
+    for mode in ["ro", "rw"] {
+        with(true, mode);
+        refused(
+            &e.dry(&[]),
+            125,
+            "is a symbolic link in a place this app can write",
+            mode,
+        );
+        // no grant makes the directory writable: the user's link
+        with(false, mode);
+        assert!(e.args(&[]).iter().any(|a| a == "/notes"));
+    }
+    // the message names the target as the source, but not the home or the data
+    // of other sandboxes
+    std::fs::create_dir_all(e.p("home/.var/cli/tool")).unwrap();
+    for (target, hint, why) in [
+        (e.p("home/.ssh"), true, "is a symbolic link"),
+        (e.p("home/.var/cli/tool"), false, "is a symbolic link"),
+        (e.home(), false, "which is never bound"),
+        (e.p("home/.var/app"), false, "which is never bound"),
+    ] {
+        std::fs::remove_file(&notes).unwrap();
+        symlink(&target, &notes).unwrap();
+        with(true, "ro");
+        let err = stderr(&e.dry(&[]));
+        assert_eq!(
+            err.contains(&format!("If you did, use \"{}\" as the source", target)),
+            hint,
+            "{}",
+            err
+        );
+        assert!(err.contains(why), "{}", err);
+    }
+    // a link to what the app can write anyway
+    std::fs::remove_file(&notes).unwrap();
+    symlink("real", &notes).unwrap();
+    with(true, "rw");
+    assert!(e.args(&[]).iter().any(|a| a == "/notes"));
+}
+
+/// A granted link into the store does not bring the host's system in.
+#[test]
+fn granted_link_to_the_system_is_not_bound() {
+    let Some(e) = Env::new("system-link") else { return };
+    let Some(sys) = std::fs::canonicalize("/run/current-system").ok() else {
+        common::skip("no /run/current-system on this host");
+        return;
+    };
+    let sys = sys.to_str().unwrap();
+    std::fs::create_dir_all(e.p("home/.config")).unwrap();
+    // the system's store path is no secret (/proc/cmdline names it): a link
+    // the app made straight to it is refused as a bind source as well
+    std::fs::create_dir_all(e.p("home/Documents")).unwrap();
+    symlink(sys, e.p("home/Documents/notes")).unwrap();
+    for mode in ["ro", "rw"] {
+        e.profile(|v| {
+            v["permissions"]["context"]["filesystems"] = json!(["~/Documents"]);
+            v["permissions"]["extraBinds"] = json!([{ "src": "~/Documents/notes", "dest": "/notes", "mode": mode }]);
+        });
+        refused(&e.dry(&[]), 125, "the host's system configuration", mode);
+    }
+    // and is not shown as the user directories' file
+    symlink(sys, e.p("home/.config/user-dirs.dirs")).unwrap();
+    grant(&e, &["home:ro", "xdg-config"]);
+    let a = e.args(&[]);
+    assert!(!a.iter().any(|x| x == sys), "{:?}", a);
+    std::fs::remove_file(e.p("home/.config/user-dirs.dirs")).unwrap();
+    // the second bind of an xdg-config grant, through a link that no export
+    // records
+    if let Ok(p) = std::fs::canonicalize("/nix/var/nix/profiles/system") {
+        symlink("/nix/var/nix/profiles/system", e.p("home/.config/foo")).unwrap();
+        grant(&e, &["xdg-config/foo:ro"]);
+        let a = e.args(&[]);
+        assert!(!a.iter().any(|x| x == p.to_str().unwrap()), "{:?}", a);
+        std::fs::remove_file(e.p("home/.config/foo")).unwrap();
+    }
+    symlink("/run/current-system", e.p("home/.config/foo")).unwrap();
+    grant(&e, &["xdg-config/foo:ro"]);
+    let o = e.dry(&[]);
+    assert!(stderr(&o).contains("which is never bound"), "{}", stderr(&o));
+    let a = e.args(&[]);
+    assert!(
+        !a.windows(2).any(|w| w[0].starts_with("--ro-bind") && w[1] == sys),
+        "{:?}",
+        a
+    );
+}
+
+/// Names an app chose reach the terminal with control characters escaped.
+#[test]
+fn warnings_escape_control_characters() {
+    let Some(e) = Env::new("escape") else { return };
+    std::fs::create_dir_all(e.p("home/.vmgrant")).unwrap();
+    let target = e.p("home/x\u{1b}]0;owned\u{7}");
+    std::fs::create_dir(&target).unwrap();
+    symlink(&target, e.p("home/.vmgrant/a")).unwrap();
+    grant(&e, &["~/.vmgrant", "~/.vmgrant/a"]);
+    let err = stderr(&e.dry(&[]));
+    assert!(err.contains("x\\u{1b}]0;owned\\u{7}"), "{:?}", err);
+    assert!(!err.contains('\u{1b}'), "{:?}", err);
+}
+
+/// A link to a directory that another grant shows is followed only if that
+/// grant shows all of it: not what a denial hides or a later mount covers.
+#[test]
+fn links_to_partly_hidden_directories_are_refused() {
+    let Some(e) = Env::new("partly-hidden") else { return };
+    for d in ["home/.config/private", "home/.local/share/flatpak/overrides"] {
+        std::fs::create_dir_all(e.p(d)).unwrap();
+    }
+    let config = e.p("home/.config");
+    let mirrored = |a: &[String], name: &str| {
+        a.windows(3)
+            .any(|w| w[1] == config && w[2].ends_with(&format!("/config/{}", name)))
+    };
+    for (name, grants) in [
+        ("foo", ["home", "!xdg-config/private", "xdg-config/foo"]),
+        (
+            "kdeglobals",
+            ["home", "!xdg-config/private", "xdg-config/kdeglobals:ro"],
+        ),
+    ] {
+        symlink(".", e.p(&format!("home/.config/{}", name))).unwrap();
+        grant(&e, &grants);
+        assert!(!mirrored(&e.args(&[]), name), "{}", name);
+        std::fs::remove_file(e.p(&format!("home/.config/{}", name))).unwrap();
+    }
+    // Flatpak's directory below xdg-data
+    symlink(".", e.p("home/.local/share/notes")).unwrap();
+    for mode in ["rw", "ro"] {
+        e.profile(|v| {
+            v["permissions"]["context"]["filesystems"] = json!(["xdg-data"]);
+            v["permissions"]["extraBinds"] = json!([{ "src": "~/.local/share/notes", "dest": "/notes", "mode": mode }]);
+        });
+        refused(&e.dry(&[]), 125, "is a symbolic link", mode);
+    }
+    // a read-only bind over a part of the home directory
+    std::fs::create_dir_all(e.p("home/ro/sub")).unwrap();
+    symlink("ro/sub", e.p("home/l")).unwrap();
+    e.profile(|v| {
+        v["permissions"]["context"]["filesystems"] = json!(["home"]);
+        v["permissions"]["extraBinds"] = json!([
+            { "src": "~/ro", "dest": "~/ro", "mode": "ro" },
+            { "src": "~/l", "dest": "/l", "mode": "rw" },
+        ]);
+    });
+    refused(&e.dry(&[]), 125, "is a symbolic link", "read-only bind");
+    // another directory bound over a part of it
+    std::fs::create_dir_all(e.p("home/other")).unwrap();
+    e.profile(|v| {
+        v["permissions"]["context"]["filesystems"] = json!(["home"]);
+        v["permissions"]["extraBinds"] = json!([
+            { "src": "~/other", "dest": "~/ro", "mode": "rw" },
+            { "src": "~/l", "dest": "/l", "mode": "rw" },
+        ]);
+    });
+    refused(&e.dry(&[]), 125, "is a symbolic link", "bind of another directory");
+    // all of it is shown: followed
+    e.profile(|v| {
+        v["permissions"]["context"]["filesystems"] = json!(["home"]);
+        v["permissions"]["extraBinds"] = json!([{ "src": "~/l", "dest": "/l", "mode": "rw" }]);
+    });
+    assert!(e.args(&[]).iter().any(|a| a == "/l"));
+}
+
+/// A cli bind through a link in the project does not reach the paths that
+/// are read-only there.
+#[test]
+fn cli_binds_through_project_links_are_refused() {
+    let Some(e) = Env::new("project-links") else { return };
+    std::fs::create_dir_all(e.p("home/proj/.git/hooks")).unwrap();
+    std::fs::create_dir_all(e.p("home/proj/cache")).unwrap();
+    e.put("home/proj/.git/config", "");
+    let prof = e.p("profile.json");
+    let run = |src: &str| {
+        e.cli_profile(|v| {
+            v["cli"]["binds"] =
+                json!([{ "src": src, "dest": "/srv/b", "mode": "rw", "optional": false, "create": false, "readOnly": [] }]);
+        });
+        e.cmd(&["--profile", &prof, "--print-bwrap-args=json"])
+            .current_dir(e.p("home/proj"))
+            .output()
+            .unwrap()
+    };
+    for target in [".git/hooks", ".git", "cache", "."] {
+        symlink(target, e.p("home/proj/link")).unwrap();
+        refused(&run("~/proj/link"), 125, "is a symbolic link", target);
+        std::fs::remove_file(e.p("home/proj/link")).unwrap();
+    }
+    // a link the project cannot have made is the user's
+    std::fs::create_dir_all(e.p("home/shared")).unwrap();
+    symlink("shared", e.p("home/link")).unwrap();
+    let o = run("~/link");
+    assert!(o.status.success(), "{}", stderr(&o));
+}
