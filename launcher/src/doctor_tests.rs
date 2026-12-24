@@ -24,6 +24,9 @@ struct Fake {
     manifests: Vec<(String, String)>,
     shadows: Vec<String>,
     mtimes: BTreeMap<String, u64>,
+    pw_home: Option<String>,
+    /// path -> resolved path; others do not resolve
+    links: BTreeMap<String, String>,
 }
 
 impl Fake {
@@ -95,6 +98,12 @@ impl Host for Fake {
     }
     fn mtime(&self, path: &str) -> Option<u64> {
         self.mtimes.get(path).copied()
+    }
+    fn passwd_home(&self) -> Option<String> {
+        self.pw_home.clone()
+    }
+    fn realpath(&self, path: &str) -> Option<String> {
+        self.links.get(path).cloned()
     }
 }
 
@@ -715,12 +724,13 @@ fn run_and_format() {
             "Flathub database",
             "Spawn portal",
             "desktop components",
-            "unsandboxed copies"
+            "unsandboxed copies",
+            "runtime override files"
         ]
     );
     let out = format(&items);
     assert!(out.starts_with("PASS  user namespaces: "), "{}", out);
-    assert!(out.ends_with("9 passed, 0 warnings, 0 failed, 4 skipped\n"), "{}", out);
+    assert!(out.ends_with("9 passed, 0 warnings, 0 failed, 5 skipped\n"), "{}", out);
 
     f.userns = Some("unshare(CLONE_NEWUSER) failed".into());
     let items = run(&f);
@@ -865,6 +875,79 @@ fn selinux_contexts_and_types() {
     assert_eq!(selinux_mode(Some("0")), Some(SelinuxMode::Permissive));
     assert_eq!(selinux_mode(Some("")), None);
     assert_eq!(selinux_mode(None), None);
+}
+
+// --- runtime override files in the old place
+
+const NEW_OV: &str = "/home/u/.local/share/flatnix/overrides";
+
+fn ov_host() -> Fake {
+    let mut f = Fake::default().env("HOME", "/home/u");
+    f.pw_home = Some("/home/u".into());
+    f
+}
+
+#[test]
+fn old_overrides_default_location_passes() {
+    // no $XDG_DATA_HOME: the directory read, whatever is in it
+    let f = ov_host().file(&format!("{}/global", NEW_OV), "[Context]\n");
+    let i = old_overrides(&f);
+    assert_eq!(i.status, Status::Pass, "{:?}", i);
+    assert!(
+        i.detail.contains("is the user override directory flatnix reads"),
+        "{:?}",
+        i
+    );
+    // $XDG_DATA_HOME naming it through a link
+    let mut f = ov_host().env("XDG_DATA_HOME", "/data/u");
+    f.links.insert("/data/u/flatnix/overrides".into(), NEW_OV.into());
+    f.links.insert(NEW_OV.into(), NEW_OV.into());
+    assert_eq!(old_overrides(&f).status, Status::Pass);
+}
+
+#[test]
+fn old_overrides_custom_data_home_lists_ignored_files() {
+    let f = ov_host()
+        .env("XDG_DATA_HOME", "/data/u")
+        .file("/data/u/flatnix/overrides/global", "[Context]\nfilesystems=!home\n")
+        .file("/data/u/flatnix/overrides/org.example.App", "[Context]\n")
+        // neither global nor an app ID: not an override file
+        .file("/data/u/flatnix/overrides/notes.txt", "x");
+    let i = old_overrides(&f);
+    assert_eq!(i.status, Status::Warn, "{:?}", i);
+    assert!(
+        i.detail
+            .starts_with("ignored: /data/u/flatnix/overrides/global, /data/u/flatnix/overrides/org.example.App. "),
+        "{:?}",
+        i
+    );
+    assert!(!i.detail.contains("notes.txt"), "{:?}", i);
+    assert!(i.detail.contains(&format!("only from {}", NEW_OV)), "{:?}", i);
+    assert!(has_fix(&i, &format!("then move it to {}", NEW_OV)), "{:?}", i);
+    assert!(has_fix(&i, "runtimeOverrides = true"));
+    // the same directory empty: nothing ignored
+    let f = ov_host().env("XDG_DATA_HOME", "/data/u");
+    let i = old_overrides(&f);
+    assert_eq!(i.status, Status::Pass, "{:?}", i);
+    assert!(i.detail.starts_with("none in /data/u/flatnix/overrides"), "{:?}", i);
+}
+
+#[test]
+fn old_overrides_home_differs_from_passwd() {
+    // $HOME elsewhere, no $XDG_DATA_HOME: $HOME/.local/share is not read
+    let mut f = Fake::default()
+        .env("HOME", "/tmp/h")
+        .file("/tmp/h/.local/share/flatnix/overrides/org.example.App", "x");
+    f.pw_home = Some("/home/u".into());
+    assert_eq!(old_overrides(&f).status, Status::Warn);
+    // no passwd entry: only /etc is read
+    f.pw_home = None;
+    let i = old_overrides(&f);
+    assert_eq!(i.status, Status::Warn, "{:?}", i);
+    assert!(i.detail.contains("only from /etc/flatnix/overrides here"), "{:?}", i);
+    assert!(has_fix(&i, "home directory in the user database"), "{:?}", i);
+    // no home at all
+    assert_eq!(old_overrides(&Fake::default()).status, Status::Skip);
 }
 
 // --- recent failed starts (advice.rs logs)

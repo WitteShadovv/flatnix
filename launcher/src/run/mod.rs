@@ -130,7 +130,9 @@ struct Host {
     data_home: String,
 }
 
-fn getpw(uid: u32) -> (String, String, String) {
+/// The user name, real name and home directory of `uid` in the user
+/// database; the home is empty without an entry.
+pub(crate) fn getpw(uid: u32) -> (String, String, String) {
     let mut buf = vec![0u8; 16384];
     // SAFETY: zeroed passwd is a valid out-parameter.
     let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
