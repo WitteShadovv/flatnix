@@ -312,6 +312,8 @@ let
   extraCfg = {
     swaymsg = "${pkgs.sway}/bin/swaymsg";
     grim = "${pkgs.grim}/bin/grim";
+    xprop = "${pkgs.xprop}/bin/xprop";
+    xwininfo = "${pkgs.xwininfo}/bin/xwininfo";
     pwDump = "${pkgs.pipewire}/bin/pw-dump";
     signatures = "${./signatures.json}";
     appcheck = "${./appcheck.py}";
