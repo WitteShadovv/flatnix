@@ -1479,439 +1479,489 @@ build error. That includes an unknown filesystem mode suffix (`:rwx`, `:RO`).
 Flatpak only warns and grants read-write, which would silently widen access.
 ### 5.4 Desktop files, D-Bus services, systemd units, autostart
 
-All rewriting is done by `flatnix-mkprofile wrap` on real copies (the
-symlink is replaced by the file).
+`flatnix-mkprofile wrap` does all rewriting on real copies. Each symlink is
+replaced by the file.
 
-* **Desktop files** keep their original file name and desktop ID
-  (favourites, MIME defaults and `mimeapps.list` keep working).
-  - `Exec=` (and `Exec=` in every `[Desktop Action *]`) becomes
-    `<flatnix-run> --profile <P> --file-forwarding -- <orig-prog> <args...>`.
-    `<orig-prog>` is resolved: a bare name in a group `bin/` becomes the
-    absolute original store path. Field codes `%f %F %u %U` are wrapped as in
-    Flatpak's export (`@@ %f @@`, `@@u %u @@`, ...). This is a port of
-    `flatpak-dir.c` export_desktop_file Exec rewriting (shell-parse with the
-    Desktop Entry quoting rules, rebuild, wrap file codes). Other codes are
-    kept.
-  - `TryExec=` is rewritten to the wrapper's `$out/bin/<name>` if one exists,
-    else removed.
-  - `X-Flatpak=<appId>` is added to every rewritten desktop file (Flatpak
-    exports do this; KDE and gnome-shell use it to map windows to apps).
-  - `DBusActivatable=true` is kept only if the group's D-Bus service for
-    `<desktop basename>` is exported (see below). Otherwise it is removed, so
-    that launchers fall back to `Exec`.
-* **Alias**: if the primary desktop basename != `<appId>.desktop`, add
-  `share/applications/<appId>.desktop`. It is a copy of the primary file with
-  `NoDisplay=true`, `X-Flatpak=<appId>`, no `MimeType=` (so MIME handlers are
-  not duplicated) and no `DBusActivatable`. The portal resolves
-  `g_desktop_app_info_new("<appId>.desktop")` through its own `XDG_DATA_DIRS`.
-* **D-Bus session services** (`share/dbus-1/services/*.service`): Flatpak
-  exports only names equal to `<appId>` or prefixed `<appId>.`. flatnix
-  exports these and also names the merged context gives `own` for (exact or
-  wildcard). They are rewritten as
-  `Exec=<flatnix-run> --profile <P> -- <orig exec argv>`. Other service
-  files are removed from the wrapper output and recorded in the manifest.
-  If one were activated, the sandboxed app could not own that name, and
-  activation would hang until the bus timeout. `SystemdService=` lines are
-  kept only if the named unit is rewritten in the same wrapper.
-* **systemd user units** (`lib/systemd/user`, `share/systemd/user`,
-  `etc/xdg/systemd/user`) and their drop-ins (`<unit>.d/*.conf`): every
-  `Exec*=` line in any section is routed whole through the launcher (this
-  covers `sh -c "exec app"`, `env X=1 app` and inline host commands such as
-  `/bin/sh -c '<payload>'`, which now run in the app's sandbox). Only `kill`,
-  `true` and `false` given as a bare name or from `/run/current-system/sw/bin`,
-  `/bin`, `/usr/bin` stay unwrapped (`ExecReload=kill -HUP $MAINPID`); store
-  paths never do, since a package chooses their names. Prefixes such as `-`
-  and `@` are kept; `+` and `!` lines are wrapped too instead of failing
-  the build. A `|` (shell) line drops the unit. User units with `Type=dbus`
-  whose `BusName` the app may not own are dropped, like the matching D-Bus
-  service files. `<unit>.wants/`, `.requires/` and `.upholds/` links of a
-  sandboxed group are removed: they would start the unit at login with no
-  user action (Flatpak exports no units at all).
-  Units are also checked as follows:
-  - **systemd's own line rules.** Units are read the way systemd's parser
-    reads them (wrap.py `unit_lines`): a line ends at `\n`, `\r` or `\0`;
-    comment lines are skipped even inside a continuation; a line continues
-    only if its last backslash is not itself escaped (`X=a\\` does not
-    continue). The unit is written back in that normalised form, so the
-    file systemd reads is the one that was checked, and a line ending in
-    `\\` cannot hide the next `ExecStart=` from the rewrite.
-  - **Directive allowlist.** A unit or drop-in of a sandboxed group keeps
-    `[Unit]` and `[Install]` (relations between units) and, in `[Service]`,
-    `[Socket]`, `[Timer]` and `[Path]`, only the directives of wrap.py
-    `UNIT_ALLOWED_KEYS` (type, restart, timeouts, kill and resource
-    settings, logging; `Standard{Input,Output,Error}` only without a file).
-    Everything else is removed and listed in `match.dropped` ("unit
-    directive removed"): `Environment=LD_PRELOAD=...`, `EnvironmentFile=`,
-    `PassEnvironment=`, `BindPaths=`, `RootDirectory=`, `OpenFile=`,
-    `ExecSearchPath=`, `StandardOutput=append:<file>` and the like apply to
-    the launcher process itself before it sandboxes anything, or write
-    host files. Other sections (`[Mount]`, `[Swap]`, `[Slice]`, ...) are
-    emptied; `X-*` sections are kept (systemd ignores them). Trade-off: an
-    app unit that needs an environment variable loses it (the launcher
-    cannot take variables from the unit); set it with
-    `apps.<name>.permissions = [ "--env=NAME=value" ]`, which applies inside
-    the sandbox. Who is affected: packages whose user units set
-    `Environment=` (rare among GUI apps; listed in the report).
-  - **Drop-ins for foreign units are dropped.** A drop-in
-    (`<unit>.d/*.conf`) is kept only for a unit the group ships itself (or
-    an instance of a template it ships). A package's drop-in for a host
-    unit (`xdg-desktop-portal.service.d/`), for a target
-    (`default.target.d/` with `Wants=`, which would start the package's
-    unit at login), a type-wide one (`service.d/`) or a prefix one
-    (`foo-.service.d/`, which systemd applies to every `foo-*.service`,
-    even if the package ships a unit `foo-.service`) is removed and listed
-    in `match.dropped`. The same holds for an in-package symlink that
-    names another drop-in directory (`service.d -> app.service.d`): it is
-    removed unless its own name is a unit of the group.
-  - **Socket paths are removed.** In `[Socket]`, `ListenStream=`,
-    `ListenDatagram=` and `ListenSequentialPacket=` are kept only for
-    network ports and addresses and abstract sockets (`@name`). A path
-    (any value with `/` or a `%` specifier, such as `%t/ssh-agent`) is
-    removed and listed: when the path is taken, systemd unlinks whatever
-    is there (a file of the user's, or another program's socket in the
-    runtime directory, such as an agent's) and listens in its place, so
-    clients of that program would connect to the app. Trade-off: a
-    package whose socket-activated user service listens on a path loses
-    that socket (the service can still be started directly). Who is
-    affected: packages that ship user `.socket` units with a path (rare
-    among GUI apps; listed in `match.dropped` and the report). Recommended:
-    nothing to configure; if such a socket is needed, define the unit in
-    your own configuration (`systemd.user.sockets`) after checking the
-    path.
-* **Code that host programs load** is removed for sandboxed groups (Flatpak
-  exports none of it; the app itself runs from its original store paths and
-  keeps it): shell start-up and completion scripts (`share/fish`,
-  `share/bash-completion`, `etc/bash_completion.d`, `share/zsh`,
-  `share/nushell`, `etc/profile.d`, `etc/fish`, `etc/zsh`), Plasma
-  `env`/`shutdown` scripts, toolkit, media and audio plugin directories
-  (`lib/qt-*`, `lib/gtk-{2,3,4}.0`, `lib/gio/modules`, `lib/gstreamer-1.0`,
-  `lib/{ladspa,lv2,dssi,vst,vst3,lxvst,clap}`, `lib/mozilla/{plugins,pkcs11-modules}`),
-  file-manager and shell extensions (`lib/nautilus`, `share/nautilus-python`,
-  `share/gnome-shell/extensions`), `share/p11-kit/modules`,
-  `share/ibus/component`, systemd user generators and `environment.d`,
-  Vulkan layer and driver manifests
-  (`share/vulkan/{implicit_layer.d,explicit_layer.d,icd.d}`,
-  `etc/xdg/vulkan`: the Vulkan loader reads them from `XDG_DATA_DIRS` and
-  `XDG_CONFIG_DIRS` and loads the library each one names into every Vulkan
-  program; an implicit layer or a driver needs no opt-in), KWin scripts
-  and effects (`share/kwin`, `share/kwin-wayland`, `share/kwin-x11`) and
-  Plasma packages (`share/plasma`: widgets, look-and-feel and shell
-  packages, run by the Plasma shell), OpenXR API layers
-  (`share/openxr/1/api_layers`, `etc/xdg/openxr`: the OpenXR loader reads
-  them like Vulkan's), Nemo's actions, search helpers and extensions
-  (`share/nemo`, `share/nemo-python`, `lib/nemo`) and Cinnamon applets,
-  desklets and extensions (`share/cinnamon`, loaded by the Cinnamon
-  shell). Other files under `share/vulkan` (the registry) and
-  `share/openxr` (runtime manifests, used only when selected) stay. Files
-  of excluded or passthrough members of an aggregate stay. A file linked
-  from a store path that no group claims (the `symlinkJoin` layout of an
-  app joined with a plugin package) counts as the package's own and is
-  removed too: a Vulkan layer of such a plugin is not exported. A tree
-  shared with excluded or passthrough members is removed file by file, at
-  any depth. Each removed tree is listed in `swept` and `match.dropped`.
-* **Links out of the store** are removed for sandboxed groups. In `bin/`,
-  `sbin/`, `etc/`, `lib/` and `share/` (and these directories
-  themselves), at any depth, every symlink that leaves the store on any
-  hop is removed, a directory link with everything under it: for example
-  `share/kio/servicemenus -> /run/user/1000/app/<appId>/menus`,
-  `etc/xdg/autostart -> ...` or `bin/helper -> ...`. A link is resolved
-  the way the kernel resolves it, one component at a time, each link
-  followed before the `..` after it is applied: every path on the way
-  counts, the links its target passes through included, wherever they
-  are in the package. So `share/kglobalaccel -> ../s/../../<hash>-x/kga`,
-  whose text reduces to a store path, is removed when `s` leads out of
-  the store. Passing through the store directory and its parents does not
-  count; a link loop counts as leaving. A directory link back to a
-  directory above it is not entered again (what is below it is checked
-  from there); the build fails past two million entries in one tree, so
-  directory links that multiply the paths cannot stall it. What such a link
-  points at is decided after the build, by the host or by the app itself,
-  which may write `$XDG_RUNTIME_DIR/app/<appId>` (6a). Host programs would
-  read it from the profile without any of the sanitising in this section.
-  The app runs from its original store paths and keeps its links. Links
-  of excluded or passthrough members of an aggregate stay. Each removed
-  link is listed in `exports` and `match.dropped` ("link to ..., outside
-  the store").
-* **Autostart** (`etc/xdg/autostart/*.desktop`): rewritten like desktop
-  files, without an alias.
-* **Key-file parsing** follows GKeyFile: a repeated group header
-  continues the first group of that name (the last value of a key wins),
-  and a header may be preceded by whitespace. The rewritten desktop file is
-  read back, and every `Exec` in `[Desktop Entry]` and `[Desktop Action *]`
-  must start the launcher, else the file is removed. So a second
-  `[Desktop Entry]` group cannot keep an unwrapped `Exec` that GLib would
-  run.
-* **Other launch points**: KDE service menus (`share/kio/servicemenus`,
-  read by KIO 6; `share/kservices5`, whose top-level `*.desktop` files
-  KIO 6 reads as service menus when their `ServiceTypes` names
-  `KonqPopupMenu/Plugin`, and in every directory of which KDE Frameworks 5
-  finds service files through ksycoca, `ServiceMenus` included;
-  `share/kservices6/ServiceMenus`, which no current reader uses and is
-  checked all the same), file-manager actions
-  (`share/file-manager/actions`), contractor files (`share/contractor`)
-  and kglobalaccel components (`share/kglobalaccel`, whose `Exec`
-  kglobalacceld runs on a global shortcut). The suffix (`.desktop`,
-  `.contract`) matches in any case, as KIO's file filter does. Below
-  `share/kservices5` every `*.desktop` file, at any depth, counts as a
-  service menu: whether KConfig reads one as a menu depends on how it
-  decodes the file (`\xNN` escapes in keys and values, its whitespace
-  rules, the whole file at any size), so flatnix does not try to tell.
-  Other KF5 service files there (KParts, KCMs) have no action that starts
-  the app and are removed, and so are KIO worker descriptions
-  (`*.protocol`), whose `exec` names a library that KF5 programs load.
-  Flatpak exports none of `share/kservices5`. Every such file of a
-  sandboxed package fails closed. It keeps only the keys of its
-  format (5.4.1). Each action whose `Exec` starts one of the group's programs is routed through the
-  launcher with file forwarding. Every other action is removed, together
-  with its name in `Actions=` or `Profiles=`, and listed in
-  `match.dropped` ("launch action removed: Exec does not start
-  `<appId>`"). The file is removed when no action is left, or when its own
-  `Exec` (contractor, kglobalaccel) does not start the app. A kglobalaccel
-  component must be named after the app ID or one of the group's desktop
-  IDs (`<id>.desktop`), else it is removed: kglobalacceld finds a
-  component by file name, the first one on `XDG_DATA_DIRS`, so a file
-  under another app's name would receive the shortcuts the user gave that
-  app. The result is read back, and every `Exec` must start the launcher.
-  A file of a passthrough member of an aggregate (an app with
-  `enable = false` whose menu action starts the group's program) keeps its
-  other actions; only the actions that start the group's programs are
-  rewritten. Every other launch file counts as the sandboxed package's
-  own, a link into a store path no group claims included, also when none
-  of its actions starts the app (it is then removed), and also when an
-  action starts a passthrough member's program: such an action does not
-  make the file that member's. Files of excluded members, and a
-  passthrough member's own files that start no sandboxed program, stay
-  as they are. A launch file that links out of the store is
-  removed with the other links out of the store (above). In `etc/` and
-  `share/` a sandboxed group exports only what `EXPORT_ALLOWLIST` names
-  (`wrap.py`; [security-tradeoffs 6.8](security-tradeoffs/06-host-exposure.md#68-what-a-sandboxed-app-exports-to-the-host-an-allowlist)):
-  the trees of the launch points above, where only the files flatnix
-  rewrote stay, the unit directories, and icons, metainfo and man pages
-  as they are. Every other file of the group there is removed (thumbnailers,
-  toolkit settings, default-handler lists, portal preferences, GSettings
-  schemas, translations and so on). A final fail-closed sweep over small
-  text files in `share/`, `etc/` and `lib/**/native-messaging-hosts`
-  removes anything with an `Exec*=`/`TryExec=` line that names a
-  sandboxed group's store path, and every file of a sandboxed group in
-  `etc/` or `share/` (but its unit directories) with any such line that
-  nothing rewrote. Browser native-messaging manifests whose `"path"` is a
-  group bin are pointed at the wrapper script; others are removed.
-  Removals are listed in the manifest's `exports` or `swept` and the
-  profile's `match.dropped`.
+**Desktop files** keep their original file name and desktop ID, so
+favourites, MIME defaults and `mimeapps.list` keep working.
+
+* `Exec=` (and `Exec=` in every `[Desktop Action *]`) becomes
+  `<flatnix-run> --profile <P> --file-forwarding -- <orig-prog> <args...>`.
+  A bare name in a group `bin/` becomes the absolute original store path in
+  `<orig-prog>`. Field codes `%f %F %u %U` are wrapped as in Flatpak's export
+  (`@@ %f @@`, `@@u %u @@`, ...). Other codes are kept. This is a port of the
+  Exec rewriting in `flatpak-dir.c` export_desktop_file. It parses the line
+  with the Desktop Entry quoting rules, rebuilds it and wraps the file codes.
+* `TryExec=` is rewritten to the wrapper's `$out/bin/<name>` if one exists,
+  else removed.
+* `X-Flatpak=<appId>` is added to every rewritten desktop file, as in Flatpak
+  exports. KDE and gnome-shell use it to map windows to apps.
+* `DBusActivatable=true` is kept only if the group's D-Bus service for
+  `<desktop basename>` is exported (see below). Otherwise it is removed, so
+  that launchers fall back to `Exec`.
 * `Icon=` is kept. Icons are read on the host side.
-* **Chromium/Electron apps** (a program the group runs carries Chromium's
-  setuid-sandbox host, recognised by the names its code reads, spawn.md
-  §6.5) cannot start their own sandbox inside flatnix by themselves (no
-  user namespaces, no setuid helper). `chromiumSandbox` decides (§9.2):
-  zypak, switched off (§8.3), or not wrapped. The manifest lists the
-  evidence per group in `engine` and the mode in `innerSandbox`; the report
-  says which.
+
+**Alias.** If the primary desktop basename is not `<appId>.desktop`,
+`share/applications/<appId>.desktop` is added. It is a copy of the primary
+file with `NoDisplay=true` and `X-Flatpak=<appId>`. It has no
+`DBusActivatable`, and no `MimeType=` so that MIME handlers are not
+duplicated. The portal resolves `g_desktop_app_info_new("<appId>.desktop")`
+through its own `XDG_DATA_DIRS`.
+
+**D-Bus session services** (`share/dbus-1/services/*.service`). Flatpak
+exports only names equal to `<appId>` or prefixed `<appId>.`. flatnix
+exports these and also names the merged context gives `own` for (exact or
+wildcard). They are rewritten as
+`Exec=<flatnix-run> --profile <P> -- <orig exec argv>`. Other service files
+are removed from the wrapper output and recorded in the manifest. The
+sandboxed app could not own such a name, and activation would hang until the
+bus timeout. `SystemdService=` lines are kept only if the named unit is
+rewritten in the same wrapper.
+
+**systemd user units** (`lib/systemd/user`, `share/systemd/user`,
+`etc/xdg/systemd/user`) and their drop-ins (`<unit>.d/*.conf`). Every
+`Exec*=` line in any section goes whole through the launcher. This covers
+`sh -c "exec app"`, `env X=1 app` and inline host commands such as
+`/bin/sh -c '<payload>'`, which now run in the app's sandbox.
+
+* Only `kill`, `true` and `false` stay unwrapped, given as a bare name or from
+  `/run/current-system/sw/bin`, `/bin` or `/usr/bin`
+  (`ExecReload=kill -HUP $MAINPID`). Store paths never do, since a package
+  chooses their names.
+* Prefixes such as `-` and `@` are kept. `+` and `!` lines are wrapped too
+  instead of failing the build. A `|` (shell) line drops the unit.
+* User units with `Type=dbus` whose `BusName` the app may not own are dropped,
+  like the matching D-Bus service files.
+* `<unit>.wants/`, `.requires/` and `.upholds/` links of a sandboxed group are
+  removed. They would start the unit at login with no user action. Flatpak
+  exports no units at all.
+
+Units are also checked in these ways:
+
+* **systemd's own line rules.** Units are read the way systemd's parser
+  reads them (wrap.py `unit_lines`). A line ends at `\n`, `\r` or `\0`.
+  Comment lines are skipped even inside a continuation. A line continues
+  only if its last backslash is not itself escaped (`X=a\\` does not
+  continue). The unit is written back in that normalised form, so systemd
+  reads the file that was checked. A line ending in `\\` cannot hide the next
+  `ExecStart=` from the rewrite.
+* **Directive allowlist.** A unit or drop-in of a sandboxed group keeps
+  `[Unit]` and `[Install]` (relations between units). In `[Service]`,
+  `[Socket]`, `[Timer]` and `[Path]` it keeps only the directives of wrap.py
+  `UNIT_ALLOWED_KEYS`. These are type, restart, timeouts, kill and resource
+  settings and logging. `Standard{Input,Output,Error}` stay only without a
+  file. Everything else is removed and listed in `match.dropped` ("unit
+  directive removed"). Examples are `Environment=LD_PRELOAD=...`,
+  `EnvironmentFile=`, `PassEnvironment=`, `BindPaths=`, `RootDirectory=`,
+  `OpenFile=`, `ExecSearchPath=` and `StandardOutput=append:<file>`. They
+  apply to the launcher process itself before it sandboxes anything, or write
+  host files. Other sections (`[Mount]`, `[Swap]`, `[Slice]`, ...) are
+  emptied. `X-*` sections are kept, because systemd ignores them.
+
+  *Trade-off.* An app unit that needs an environment variable loses it,
+  because the launcher cannot take variables from the unit. Set it with
+  `apps.<name>.permissions = [ "--env=NAME=value" ]`, which applies inside
+  the sandbox. This affects packages whose user units set `Environment=`.
+  They are rare among GUI apps and listed in the report.
+* **Drop-ins for foreign units are dropped.** A drop-in (`<unit>.d/*.conf`)
+  is kept only for a unit the group ships itself, or an instance of a
+  template it ships. These are removed and listed in `match.dropped`:
+  * a drop-in for a host unit (`xdg-desktop-portal.service.d/`)
+  * one for a target (`default.target.d/` with `Wants=`, which would start the
+    package's unit at login)
+  * a type-wide one (`service.d/`)
+  * a prefix one (`foo-.service.d/`). systemd applies it to every
+    `foo-*.service`, even if the package ships a unit `foo-.service`.
+  * an in-package symlink that names another drop-in directory
+    (`service.d -> app.service.d`), unless its own name is a unit of the group
+* **Socket paths are removed.** In `[Socket]`, `ListenStream=`,
+  `ListenDatagram=` and `ListenSequentialPacket=` are kept only for network
+  ports and addresses and abstract sockets (`@name`). A path is any value with
+  `/` or a `%` specifier, such as `%t/ssh-agent`. It is removed and listed.
+  When the path is taken, systemd unlinks whatever is there and listens in its
+  place. That could be a file of the user's or another program's socket, such
+  as an agent's. Clients of that program would then connect to the app.
+
+  *Trade-off.* A package whose socket-activated user service listens on a path
+  loses that socket. The service can still be started directly. Such packages
+  are rare among GUI apps and are listed in `match.dropped` and the report. If
+  you need such a socket, check the path and define the unit in your own
+  configuration (`systemd.user.sockets`).
+
+**Code that host programs load** is removed for sandboxed groups. Flatpak
+exports none of it. The app itself runs from its original store paths and
+keeps it. This covers:
+
+* shell start-up and completion scripts (`share/fish`,
+  `share/bash-completion`, `etc/bash_completion.d`, `share/zsh`,
+  `share/nushell`, `etc/profile.d`, `etc/fish`, `etc/zsh`)
+* Plasma `env`/`shutdown` scripts
+* toolkit, media and audio plugin directories (`lib/qt-*`,
+  `lib/gtk-{2,3,4}.0`, `lib/gio/modules`, `lib/gstreamer-1.0`,
+  `lib/{ladspa,lv2,dssi,vst,vst3,lxvst,clap}`,
+  `lib/mozilla/{plugins,pkcs11-modules}`)
+* file-manager and shell extensions (`lib/nautilus`,
+  `share/nautilus-python`, `share/gnome-shell/extensions`)
+* `share/p11-kit/modules` and `share/ibus/component`
+* systemd user generators and `environment.d`
+* Vulkan layer and driver manifests
+  (`share/vulkan/{implicit_layer.d,explicit_layer.d,icd.d}`,
+  `etc/xdg/vulkan`). The Vulkan loader reads them from `XDG_DATA_DIRS` and
+  `XDG_CONFIG_DIRS` and loads the library each one names into every Vulkan
+  program. An implicit layer or a driver needs no opt-in.
+* OpenXR API layers (`share/openxr/1/api_layers`, `etc/xdg/openxr`), which the
+  OpenXR loader reads like Vulkan's
+* KWin scripts and effects (`share/kwin`, `share/kwin-wayland`,
+  `share/kwin-x11`)
+* Plasma packages (`share/plasma`: widgets, look-and-feel and shell packages,
+  run by the Plasma shell)
+* Nemo's actions, search helpers and extensions (`share/nemo`,
+  `share/nemo-python`, `lib/nemo`)
+* Cinnamon applets, desklets and extensions (`share/cinnamon`, loaded by the
+  Cinnamon shell)
+
+Other files under `share/vulkan` (the registry) and `share/openxr` (runtime
+manifests, used only when selected) stay. So do files of excluded or
+passthrough members of an aggregate. A file linked from a store path that no
+group claims counts as the package's own and is removed too. This is the
+`symlinkJoin` layout of an app joined with a plugin package, so a Vulkan
+layer of such a plugin is not exported. A tree shared with excluded or
+passthrough members is removed file by file, at any depth. Each removed tree
+is listed in `swept` and `match.dropped`.
+
+**Links out of the store** are removed for sandboxed groups. This covers every
+symlink in `bin/`, `sbin/`, `etc/`, `lib/` and `share/`, at any depth, and
+these directories themselves. A link that leaves the store on any hop is
+removed. A directory link goes with everything under it. Examples are
+`share/kio/servicemenus -> /run/user/1000/app/<appId>/menus`,
+`etc/xdg/autostart -> ...` and `bin/helper -> ...`.
+
+What such a link points at is decided after the build, by the host or by the
+app itself, which may write `$XDG_RUNTIME_DIR/app/<appId>` (6a). Host
+programs would read it from the profile without any of the sanitising in this
+section. The app runs from its original store paths and keeps its links.
+Links of excluded or passthrough members of an aggregate stay. Each removed
+link is listed in `exports` and `match.dropped` ("link to ..., outside the
+store").
+
+A link is resolved the way the kernel resolves it. It goes one component at a
+time and follows each link before it applies the `..` after it. Every path on
+the way counts, including the links its target passes through, wherever they
+are in the package. So `share/kglobalaccel -> ../s/../../<hash>-x/kga`, whose
+text reduces to a store path, is removed when `s` leads out of the store.
+Passing through the store directory and its parents does not count. A link
+loop counts as leaving. A directory link back to a directory above it is not
+entered again, because what is below it is checked from there. The build fails
+past two million entries in one tree, so directory links that multiply the
+paths cannot stall it.
+
+**Autostart** (`etc/xdg/autostart/*.desktop`) is rewritten like desktop
+files, without an alias.
+
+**Key-file parsing** follows GKeyFile. A repeated group header continues the
+first group of that name, and the last value of a key wins. A header may be
+preceded by whitespace. The rewritten desktop file is read back. Every `Exec`
+in `[Desktop Entry]` and `[Desktop Action *]` must start the launcher, else
+the file is removed. So a second `[Desktop Entry]` group cannot keep an
+unwrapped `Exec` that GLib would run.
+
+**Other launch points** are these:
+
+* KDE service menus in `share/kio/servicemenus` (read by KIO 6).
+* KDE service menus in `share/kservices5`. KIO 6 reads its top-level
+  `*.desktop` files as service menus when their `ServiceTypes` names
+  `KonqPopupMenu/Plugin`. KDE Frameworks 5 finds service files in every
+  directory of it through ksycoca, `ServiceMenus` included.
+* `share/kservices6/ServiceMenus`, which no current reader uses. It is checked
+  all the same.
+* File-manager actions (`share/file-manager/actions`).
+* Contractor files (`share/contractor`).
+* kglobalaccel components (`share/kglobalaccel`), whose `Exec` kglobalacceld
+  runs on a global shortcut.
+
+The suffix (`.desktop`, `.contract`) matches in any case, as KIO's file filter
+does. Below `share/kservices5` every `*.desktop` file, at any depth, counts as
+a service menu. Whether KConfig reads one as a menu depends on how it decodes
+the file (`\xNN` escapes in keys and values, its whitespace rules, the whole
+file at any size), so flatnix does not try to tell. Other KF5 service files
+there (KParts, KCMs) have no action that starts the app and are removed. KIO
+worker descriptions (`*.protocol`) are removed too, because their `exec` names
+a library that KF5 programs load. Flatpak exports none of `share/kservices5`.
+
+Such a file of a sandboxed package is handled like this:
+
+* It keeps only the keys of its format (5.4.1).
+* Each action whose `Exec` starts one of the group's programs is routed
+  through the launcher with file forwarding.
+* Every other action is removed, together with its name in `Actions=` or
+  `Profiles=`, and listed in `match.dropped` ("launch action removed: Exec
+  does not start `<appId>`").
+* The file is removed when no action is left, or when its own `Exec`
+  (contractor, kglobalaccel) does not start the app.
+* A kglobalaccel component must be named after the app ID or one of the
+  group's desktop IDs (`<id>.desktop`), else it is removed. kglobalacceld finds
+  a component by file name and takes the first one on `XDG_DATA_DIRS`. A file
+  under another app's name would receive the shortcuts the user gave that app.
+* The result is read back, and every `Exec` must start the launcher.
+
+In an aggregate, a passthrough member can own such a file. An example is an
+app with `enable = false` whose menu action starts the group's program. The
+file then keeps its other actions, and only the actions that start the
+group's programs are rewritten. Every other launch file counts as the
+sandboxed package's own. That includes a link into a store path no group
+claims, and a file where none of the actions starts the app, which is then
+removed. An action that starts a passthrough member's program does not make
+the file that member's. Files of excluded members stay as they are. So do a
+passthrough member's own files that start no sandboxed program.
+
+**Export allowlist.** In `etc/` and `share/` a sandboxed group exports only
+what `EXPORT_ALLOWLIST` names (`wrap.py`,
+[security-tradeoffs 6.8](security-tradeoffs/06-host-exposure.md#68-what-a-sandboxed-app-exports-to-the-host-an-allowlist)).
+These are the trees of the launch points above, where only the files flatnix
+rewrote stay, and the unit directories. Icons, metainfo and man pages are
+exported as they are. Every other file of the group there is removed, such as
+thumbnailers, toolkit settings, default-handler lists, portal preferences,
+GSettings schemas and translations.
+
+A final sweep covers small text files in `share/`, `etc/` and
+`lib/**/native-messaging-hosts`. It removes anything with an
+`Exec*=`/`TryExec=` line that names a sandboxed group's store path. In `etc/`
+and `share/`, outside the unit directories, it also removes every file of a
+sandboxed group with any such line that nothing rewrote. Browser
+native-messaging manifests whose `"path"` is a group bin are pointed at the
+wrapper script, and others are removed. Removals are listed in the manifest's
+`exports` or `swept` and the profile's `match.dropped`.
+
+**Chromium and Electron apps** cannot start their own sandbox inside flatnix
+by themselves, because there are no user namespaces and no setuid helper. An
+app counts as one if a program the group runs carries Chromium's
+setuid-sandbox host, recognised by the names its code reads (spawn.md §6.5).
+`chromiumSandbox` decides between zypak, switched off (§8.3) and not wrapped
+(§9.2). The manifest lists the evidence per group in `engine` and the mode in
+`innerSandbox`, and the report says which.
 
 #### 5.4.1 Export sanitisation (Flatpak's export rules)
 
-Everything a sandboxed group's wrapper output contains is visible to the
-host: desktop shells, file managers, KRunner and update-mime-database read
-it unsandboxed. flatnix applies Flatpak's export rules
-(`common/flatpak-dir.c`: `allowed_desktop_entry_keys`,
-`export_desktop_file`, `export_ini_file`, `rewrite_mime_xml`;
-`common/flatpak-ref-utils.c`: `flatpak_name_matches_one_wildcard_prefix`)
-in `lib/mkprofile/flatnix_mkprofile/exports.py`. Files of excluded,
-passthrough or foreign members of an aggregate are left alone. Every
-change is logged in the build log and listed in the manifest's `exports`
-(`{output, file, action: sanitised|removed, appId, detail}`); removals are
-also in the profile's `match.dropped` (and so in the report).
+The host can see everything a sandboxed group's wrapper output contains.
+Desktop shells, file managers, KRunner and update-mime-database read it
+unsandboxed. So flatnix applies Flatpak's export rules in
+`lib/mkprofile/flatnix_mkprofile/exports.py`. In Flatpak they are in
+`common/flatpak-dir.c` (`allowed_desktop_entry_keys`, `export_desktop_file`,
+`export_ini_file`, `rewrite_mime_xml`) and `common/flatpak-ref-utils.c`
+(`flatpak_name_matches_one_wildcard_prefix`). Files of excluded, passthrough
+or foreign members of an aggregate are left alone. Every change is logged in
+the build log and listed in the manifest's `exports`
+(`{output, file, action: sanitised|removed, appId, detail}`). Removals are
+also in the profile's `match.dropped`, and so in the report.
 
-* **Strict key-file parsing.** Desktop entries, D-Bus service files,
-  search providers, KRunner plugins and the other launch points are parsed with GKeyFile's rules
-  (lines end at `\n` or `\r\n` only, leading whitespace is skipped also
-  before a `[group]` header, a repeated group is merged, the last of
-  repeated keys wins) and written back in one canonical form (one group per
-  name, one line per key, no comments). A reader that parses differently
-  therefore sees exactly what flatnix checked and rewrote. A file that
-  GKeyFile would refuse (a line that is neither a comment, a group nor a
-  key, a key before the first group, an invalid group or key name, invalid
-  UTF-8), or that contains a raw control character, is not exported at all
-  (fail closed, as a failed Flatpak export).
-* **Desktop entries** (`share/applications`, `etc/xdg/autostart`):
-  - `Type` must be `Application` or `Service`, as in Flatpak. Entries of a
-    sandboxed group with any other type (`Link`, `Directory`, none) are
-    removed. A `Type=Service` entry is sanitised and its `Exec` routed
-    through the launcher like an application's; an autostart entry that is
-    not `Type=Application` is removed (session managers start nothing
-    else). Other files in `share/applications` (`mimeapps.list`,
-    `defaults.list`, `mimeinfo.cache`) are removed, as Flatpak exports only
-    `*.desktop` there: they would choose default handlers on the host (the
-    profile regenerates the cache).
-  - `[Desktop Entry]` keeps only Flatpak's `allowed_desktop_entry_keys`
-    (`Name`, `Exec`, `Icon`, `MimeType`, `Categories`, `Keywords`,
-    `DBusActivatable`, `StartupWMClass`, ..., the harmless `X-GNOME-*`,
-    `X-KDE-*`, `X-Plasma-*` keys on Flatpak's list, `X-Flatpak`,
-    `X-Flatpak-RenamedFrom`, `X-Flatpak-Tags`), plus `TryExec`, which
-    flatnix sets to the wrapper script or removes (5.4). Everything else is
-    dropped: for example `X-KDE-SubstituteUID`, `X-KDE-Username`,
-    `X-GNOME-Bugzilla-ExtraInfoScript`, `X-DBUS-ServiceName`,
-    `ServiceTypes`, `X-KDE-Protocols`, `X-GIO-NoFuse`, `URL`,
-    `AutostartCondition` and the autostart keys of every desktop.
-    `X-Flatpak` is always overwritten with the group's app ID.
-  - `[Desktop Action *]` keeps `Exec`, `Icon` and `Name`. A group named in
-    `Implements=` is kept as in Flatpak, without `Exec`/`TryExec`-like keys
-    (no spec defines one there). Every other group is dropped.
-  - Localised variants (`Key[xx]`) are kept only for the display keys
-    (`Name`, `GenericName`, `Comment`, `Keywords`, `Icon` and the display
-    strings on the list); every other key keeps only its plain form, the
-    one flatnix checks and rewrites.
-  - Autostart entries: dropping the session managers' keys must never
-    start more than before. `X-<Desktop>-Autostart-enabled` with any value
-    but `true`/`1`, `AutostartCondition`, `X-<Desktop>-autostart-condition`,
-    `X-<Desktop>-HiddenUnderSystemd=true` (gnome-session skips such an entry
-    when systemd manages the session) or any `X-GNOME-Autostart-Phase`
-    (systemd's `xdg-autostart-generator`, used by Plasma and other
-    systemd-managed sessions, skips entries that name a GNOME session
-    phase) make the entry `Hidden=true` (not started at login) instead.
-    Delay keys and other desktops' phase keys only change when an entry
-    starts and are dropped (it starts in the normal phase).
-* **D-Bus session services** (5.4): the file name must be `<Name>.service`
-  (Flatpak's export rule; otherwise the file is removed and listed in
-  `dbusServices.removed`), only `[D-BUS Service]` with `Name`, `Exec` and
-  (if its unit is rewritten) `SystemdService` is kept. `User=`,
-  `AssumedAppArmorLabel=` and other groups are dropped.
-* **MIME packages** (`share/mime/packages/*.xml`), as `rewrite_mime_xml`:
-  the root must be `<mime-info>` and its children `<mime-type>` in the
-  shared-mime-info namespace (update-mime-database requires the same).
-  `<magic>` rules are removed and every `<glob>` gets `weight="5"`, so a
-  package can neither sniff content nor win a glob conflict against the
-  host's types. flatnix also removes `<root-XML>` (matching XML documents
-  by their root element) and `<treemagic>` (matching directory trees such
-  as mounted media), the other content-based rules, so the app's types are
-  recognised by file name only; `<magic-deleteall/>` and
-  `<glob-deleteall/>` (no application package needs them) and elements
-  outside the namespace; and it refuses any document type declaration (no
-  entities are expanded or fetched). Everything else under
-  `share/mime` (a generated `mime.cache`, `globs2`, `magic`, per-type
-  files) is removed: Flatpak exports `share/mime/packages` only, and the
-  NixOS and Home Manager profiles regenerate the database from the
-  packages.
-* **GNOME Shell search providers**
-  (`share/gnome-shell/search-providers/*.ini`): `DefaultDisabled=true` is
-  forced, as Flatpak's `export_ini_file` does, so the provider receives no
-  search strings until the user enables it. flatnix also requires
-  `DesktopId` to be one of the group's own desktop IDs and `BusName` to be
-  a name the app may own (5.4, D-Bus services); otherwise the provider is
-  removed (the sandboxed app could not answer on another name). Other
-  files in that directory are removed.
-* **KRunner D-Bus plugins** (`share/krunner/dbusplugins/*.desktop`): the
-  file name must match `<appId>.*` (Flatpak's wildcard rule:
-  `org.example.App`, `org.example.App.Runner`, `org.example.App-runner`)
-  or, wider than Flatpak (which accepts only `<appId>.*` there), one of
-  the session bus names the app may own (granted by its Flathub metadata
-  or your overrides), and the file is sanitised like a
-  desktop entry (`Type` `Application` or `Service`, key allowlist;
-  `X-KDE-PluginInfo-EnabledByDefault` is not on it). flatnix also drops
-  `Exec` (KRunner reaches D-Bus runners over the bus) and requires
-  `X-Plasma-DBusRunner-Service` to be a name the app may own
-  (`<name>.*` only for a subtree the app owns). Other plugins and files
-  are removed.
+**Strict key-file parsing.** Desktop entries, D-Bus service files, search
+providers, KRunner plugins and the other launch points are parsed with
+GKeyFile's rules. Lines end at `\n` or `\r\n` only. Leading whitespace is
+skipped, also before a `[group]` header. A repeated group is merged, and the
+last of repeated keys wins. The file is written back in one canonical form,
+with one group per name, one line per key and no comments. So a reader that
+parses differently sees exactly what flatnix checked and rewrote.
 
-* **Other launch points** (5.4; Flatpak exports none of them): service
-  menus, file-manager actions, contractor files and kglobalaccel
-  components are parsed like desktop entries and keep the keys
-  `exports.py` `LAUNCH_FORMATS` lists for their format; other groups are
-  dropped.
-  - KDE service menus keep their display and match keys (`Type`, `Name`,
-    `GenericName`, `Comment`, `Icon`, `MimeType`, `Actions`,
-    `ServiceTypes`, `X-KDE-ServiceTypes`, `ExcludeServiceTypes`,
-    `X-KDE-Submenu`, `X-KDE-Priority`, `X-KDE-Protocol`,
-    `X-KDE-Protocols`, the `X-KDE-*NumberOfUrls` keys and a few more) and
-    their restrictions (`X-KDE-AuthorizeAction`, `X-KDE-Require`,
-    `TryExec`, `OnlyShowIn`, `NotShowIn`). `[Desktop Action *]` keeps
-    `Name`, `Icon`, `Exec`, `TryExec` and `NoDisplay`.
-  - File-manager actions keep their display keys, `Profiles`, `ItemsList`
-    and match conditions (`MimeTypes`, `Basenames`, `Matchcase`,
-    `Folders`, `Schemes`, `Capabilities`, `SelectionCount`, `TryExec`,
-    `OnlyShowIn`, `NotShowIn`). `[X-Action-Profile *]` keeps `Name`,
-    `Exec` and the match conditions.
-  - Contractor files keep `Name`, `Description`, `Icon`, `MimeType`,
-    `Exec` and `MaxFileSize`.
-  - kglobalaccel components are sanitised as desktop entries and must be
-    named after the app ID or one of the app's desktop IDs.
-  - Dropped are, for example, `X-KDE-ShowIfDBusCall` (file managers built
-    on KDE Frameworks 5 call that D-Bus method on the host bus, with the
-    selected files, each time they show the menu), `X-KDE-ShowIfRunning`,
-    `X-KDE-SubstituteUID` and `X-KDE-Username` (run the action as another
-    user), the file-manager actions' `ShowIfTrue` (a command run each time
-    the menu is shown), `ShowIfRegistered`, `ShowIfRunning`, `ExecuteAs`
-    and `Path`, an `Exec` in a service menu's `[Desktop Entry]`, and
-    kglobalaccel's `X-KDE-Shortcuts` (the default global shortcut, which
-    desktop entries lose too).
-  - A file-manager menu (`Type=Menu`, only `ItemsList`, no profile) starts
-    nothing itself and is removed; its actions stay in their own files.
-  - A file that does not parse (a stray line, an invalid key such as
-    `Exec[$e]`) is removed. An action whose `Exec` does not parse is
-    removed; the rest of the file stays.
+A file that GKeyFile would refuse is not exported at all, as in a failed
+Flatpak export. That means a line that is neither a comment, a group nor a
+key, a key before the first group, an invalid group or key name, or invalid
+UTF-8. A file with a raw control character is not exported either.
 
-Not covered: icons and metainfo are mirrored without an app-ID name
-filter (desktop IDs are kept on purpose, 5.4).
+**Desktop entries** (`share/applications`, `etc/xdg/autostart`):
 
-**Trade-offs** (no option; the opt-out for an app that needs a dropped
-key is to leave it unsandboxed with `exclude` or `apps.<name>.enable =
-false`, which also gives up the sandbox):
+* `Type` must be `Application` or `Service`, as in Flatpak. Entries of a
+  sandboxed group with any other type (`Link`, `Directory`, none) are removed.
+  A `Type=Service` entry is sanitised and its `Exec` goes through the
+  launcher like an application's. An autostart entry that is not
+  `Type=Application` is removed, because session managers start nothing else.
+* Other files in `share/applications` (`mimeapps.list`, `defaults.list`,
+  `mimeinfo.cache`) are removed. Flatpak exports only `*.desktop` there. These
+  files would choose default handlers on the host. The profile regenerates the
+  cache.
+* `[Desktop Entry]` keeps only Flatpak's `allowed_desktop_entry_keys` and
+  `TryExec`. The list has `Name`, `Exec`, `Icon`, `MimeType`, `Categories`,
+  `Keywords`, `DBusActivatable`, `StartupWMClass`, ..., the harmless
+  `X-GNOME-*`, `X-KDE-*` and `X-Plasma-*` keys, `X-Flatpak`,
+  `X-Flatpak-RenamedFrom` and `X-Flatpak-Tags`. flatnix sets `TryExec` to the
+  wrapper script or removes it (5.4). Everything else is dropped, for example
+  `X-KDE-SubstituteUID`, `X-KDE-Username`, `X-GNOME-Bugzilla-ExtraInfoScript`,
+  `X-DBUS-ServiceName`, `ServiceTypes`, `X-KDE-Protocols`, `X-GIO-NoFuse`,
+  `URL`, `AutostartCondition` and the autostart keys of every desktop.
+  `X-Flatpak` is always overwritten with the group's app ID.
+* `[Desktop Action *]` keeps `Exec`, `Icon` and `Name`. A group named in
+  `Implements=` is kept as in Flatpak, without `Exec`/`TryExec`-like keys. No
+  spec defines one there. Every other group is dropped.
+* Localised variants (`Key[xx]`) are kept only for the display keys (`Name`,
+  `GenericName`, `Comment`, `Keywords`, `Icon` and the display strings on the
+  list). Every other key keeps only its plain form, which is the one flatnix
+  checks and rewrites.
+* Dropping the session managers' keys from an autostart entry must never start
+  more than before. So these make the entry `Hidden=true` (not started at
+  login):
+  * `X-<Desktop>-Autostart-enabled` with any value but `true`/`1`
+  * `AutostartCondition` or `X-<Desktop>-autostart-condition`
+  * `X-<Desktop>-HiddenUnderSystemd=true` (gnome-session skips such an entry
+    when systemd manages the session)
+  * any `X-GNOME-Autostart-Phase`. systemd's `xdg-autostart-generator`, used by
+    Plasma and other systemd-managed sessions, skips entries that name a GNOME
+    session phase.
 
-| what | risk without it | default | who is affected | how to choose / recommended | evidence |
-|---|---|---|---|---|---|
-| key allowlist for desktop entries, actions, D-Bus services | a package's entry makes the host run or read something outside the sandbox (`X-KDE-SubstituteUID`, `X-GNOME-Bugzilla-ExtraInfoScript`, `AutostartCondition`, `X-DBUS-ServiceName`, ...) | on | apps whose entries use keys outside Flatpak's list: those features are gone (bug-report scripts, KDE service types other than KRunner's, `DocPath`, legacy `Encoding`) | keep it; the same apps lose the same keys as Flathub builds | `exports.py` `ALLOWED_DESKTOP_ENTRY_KEYS`; `ExportSanitisation.test_desktop_key_allowlist`; lib check `export-sanitisation` |
-| autostart conditions become `Hidden=true` | dropping a condition, `...-Autostart-enabled=false`, `X-GNOME-HiddenUnderSystemd=true` or `X-GNOME-Autostart-Phase` would start the app at every login (or in sessions that skipped it before) | on | apps whose package ships a conditional, disabled or session-phase `etc/xdg/autostart` entry (for example "start at login" behind a GSettings key): they no longer start at login from that entry | use the app's own "start at login" setting if it writes `~/.config/autostart`, or add your own autostart entry that runs the wrapper in `bin/` | `ExportSanitisation.test_autostart`; lib check `export-sanitisation` |
-| localised variants only for display keys | variants of keys that flatnix checks only in their plain form | on | none known (translations of `Name`, `Comment`, `Keywords`, `Icon` stay) | keep it | `test_localised_variants_only_for_display_keys` |
-| `Type` other than Application/Service removed | `Link` entries open arbitrary URLs from the menu; unknown types are not checked | on | packages shipping `Type=Link` menu entries (documentation links): gone from the menu | keep it, as Flatpak | `test_type_refused`; lib check |
-| only `*.desktop` exported from `share/applications` | a package's `mimeapps.list` or `defaults.list` makes it the default handler for file types on the host | on | packages that ship such lists: pick the default app yourself (file manager, Settings, `xdg-mime default`, Home Manager `xdg.mimeApps`) | keep it, as Flatpak | `ExportPlan.test_desktop_entries`; lib check |
-| D-Bus file name must be `<Name>.service` | the file name and the name it activates disagree, so a check by file name and the bus see different services (the D-Bus specification asks for matching names) | on | packages whose service file name differs from its `Name` (the service is not activatable; start the app first) | keep it, as Flatpak | `test_dbus_service_refused` |
-| MIME `<magic>` removed, glob weight 5, generated database removed (as Flatpak); `<root-XML>` and `<treemagic>` removed too (stricter) | an app takes over detection of other file types (for example makes HTML or PDF files open in it) | on | apps defining new types that need content sniffing or XML root matching: their files are recognised by name pattern only | keep it | `test_mime_rewrite`, `test_mime_refused`, `ExportPlan.test_mime` |
-| search providers `DefaultDisabled=true`, own `DesktopId` and `BusName` | every shell search sends the typed text to the app | on | GNOME users: enable the app in Settings, Search (once) | keep it, as Flatpak | `test_search_provider`, `ExportPlan.test_search_providers` |
-| KRunner plugin name and service filter | KRunner sends every query to a name the package picked, or the plugin shadows another one | on | KDE users of apps whose plugin file is not named after the app ID or an owned name: no KRunner plugin; enable kept plugins in KRunner's settings if they are off | keep it, as Flatpak | `ExportPlan.test_krunner` |
-| other launch points: key allowlist per format, only actions that start the app, file removed when none is left, every launch file of the package checked (links into other store paths, any suffix case, every `*.desktop` and `*.protocol` file below `share/kservices5`, files whose action starts a passthrough member) | a service menu or file-manager action runs a host command next to the app's own action (`Exec=sh -c ...`), runs it as another user, or makes the file manager call D-Bus or run a command each time it shows the menu; a kglobalaccel component runs a host command on a global shortcut | on | packages whose menus run programs other than the app: those actions are gone (`match.dropped` names each); file-manager menus (`Type=Menu`) are gone; KF5 service files in `share/kservices5` other than service menus that start the app (KParts, KCMs, KIO worker descriptions) are gone for host programs, the app keeps them; kglobalaccel components of sandboxed apps have no default shortcut (assign one in System Settings, Shortcuts) | keep it; Flatpak exports none of these files | `ExportPlan.test_service_menu_keeps_only_attributed_actions`, `test_service_menu_without_attributed_action_is_removed`, `test_contractor_and_file_manager_actions`, `test_kglobalaccel_component`, `test_launch_file_edge_cases`; `LaunchDiscovery`; lib check `export-sanitisation` |
-| kglobalaccel component named after the app ID or a desktop ID | a component under another app's name (`org.kde.konsole.desktop`) comes first on `XDG_DATA_DIRS` and receives the shortcuts the user gave that app, which then start the sandboxed app instead (for example a look-alike terminal) | on | sandboxed apps whose component file has another name: no global shortcuts from it (KDE's own apps name it after their desktop ID) | keep it | `ExportPlan.test_kglobalaccel_component_is_named_after_the_app`; lib check `export-sanitisation` |
-| links out of the store removed (`bin/`, `sbin/`, `etc/`, `lib/`, `share/`) | the target is chosen after the build, also by the app through `$XDG_RUNTIME_DIR/app/<appId>`; host programs read it unsanitised (service menus, autostart entries, programs on `PATH`) | on | packages that link a file or directory of these trees to a path outside the store (`/run`, `/etc`, `/var`): the link is missing from the profile; the app keeps it | keep it; if a host program needs such a link, create it in your own configuration | `LaunchDiscovery.test_links_outside_the_store_are_removed`, `test_links_are_followed_before_dotdot`, `test_links_at_any_depth_and_in_loops`; lib check `export-links-outside-store` |
-| strict parsing, malformed files removed | a file read one way by flatnix and another way by the host | on | packages with malformed key files or MIME XML (rare): that file is missing | keep it; report the malformed file upstream | `test_parser_differentials`, `test_malformed_refused` |
+  Delay keys and other desktops' phase keys only change when an entry starts.
+  They are dropped, and the entry starts in the normal phase.
+
+**D-Bus session services** (5.4). The file name must be `<Name>.service`, as
+in Flatpak's export rule. Otherwise the file is removed and listed in
+`dbusServices.removed`. Only `[D-BUS Service]` with `Name`, `Exec` and (if its
+unit is rewritten) `SystemdService` is kept. `User=`, `AssumedAppArmorLabel=`
+and other groups are dropped.
+
+**MIME packages** (`share/mime/packages/*.xml`) are handled as in
+`rewrite_mime_xml`. The root must be `<mime-info>` and its children
+`<mime-type>` in the shared-mime-info namespace, which update-mime-database
+requires too. `<magic>` rules are removed and every `<glob>` gets
+`weight="5"`. So a package can neither sniff content nor win a glob conflict
+against the host's types.
+
+flatnix is stricter than Flatpak here:
+
+* It removes the other content-based rules, `<root-XML>` (matches XML
+  documents by their root element) and `<treemagic>` (matches directory trees
+  such as mounted media). The app's types are recognised by file name only.
+* It removes `<magic-deleteall/>`, `<glob-deleteall/>` and elements outside
+  the namespace. No application package needs them.
+* It refuses any document type declaration, so no entities are expanded or
+  fetched.
+
+Everything else under `share/mime` is removed (a generated `mime.cache`,
+`globs2`, `magic`, per-type files). Flatpak exports `share/mime/packages`
+only, and the NixOS and Home Manager profiles regenerate the database from
+the packages.
+
+**GNOME Shell search providers** (`share/gnome-shell/search-providers/*.ini`)
+get `DefaultDisabled=true`, as Flatpak's `export_ini_file` does. The provider
+then receives no search strings until the user enables it. flatnix also
+requires `DesktopId` to be one of the group's own desktop IDs and `BusName` to
+be a name the app may own (5.4, D-Bus services). Otherwise the provider is
+removed, because the sandboxed app could not answer on another name. Other
+files in that directory are removed.
+
+**KRunner D-Bus plugins** (`share/krunner/dbusplugins/*.desktop`). The file
+name must match `<appId>.*` by Flatpak's wildcard rule (`org.example.App`,
+`org.example.App.Runner`, `org.example.App-runner`). flatnix also accepts a
+session bus name the app may own, granted by its Flathub metadata or your
+overrides. Flatpak does not. The file is sanitised like a desktop entry
+(`Type` `Application` or `Service`, key allowlist).
+`X-KDE-PluginInfo-EnabledByDefault` is not on the list. flatnix also drops
+`Exec`, because KRunner reaches D-Bus runners over the bus.
+`X-Plasma-DBusRunner-Service` must be a name the app may own (`<name>.*` only
+for a subtree the app owns). Other plugins and files are removed.
+
+**Other launch points** (5.4). Flatpak exports none of them. Service menus,
+file-manager actions, contractor files and kglobalaccel components are parsed
+like desktop entries. They keep the keys that `exports.py` `LAUNCH_FORMATS`
+lists for their format, and other groups are dropped.
+
+* KDE service menus keep their display and match keys (`Type`, `Name`,
+  `GenericName`, `Comment`, `Icon`, `MimeType`, `Actions`, `ServiceTypes`,
+  `X-KDE-ServiceTypes`, `ExcludeServiceTypes`, `X-KDE-Submenu`,
+  `X-KDE-Priority`, `X-KDE-Protocol`, `X-KDE-Protocols`, the
+  `X-KDE-*NumberOfUrls` keys and a few more). They also keep their
+  restrictions (`X-KDE-AuthorizeAction`, `X-KDE-Require`, `TryExec`,
+  `OnlyShowIn`, `NotShowIn`). `[Desktop Action *]` keeps `Name`, `Icon`,
+  `Exec`, `TryExec` and `NoDisplay`.
+* File-manager actions keep their display keys, `Profiles`, `ItemsList` and
+  match conditions (`MimeTypes`, `Basenames`, `Matchcase`, `Folders`,
+  `Schemes`, `Capabilities`, `SelectionCount`, `TryExec`, `OnlyShowIn`,
+  `NotShowIn`). `[X-Action-Profile *]` keeps `Name`, `Exec` and the match
+  conditions.
+* Contractor files keep `Name`, `Description`, `Icon`, `MimeType`, `Exec` and
+  `MaxFileSize`.
+* kglobalaccel components are sanitised as desktop entries.
+* A file-manager menu (`Type=Menu`, only `ItemsList`, no profile) starts
+  nothing itself and is removed. Its actions stay in their own files.
+* A file that does not parse (a stray line, an invalid key such as `Exec[$e]`)
+  is removed. If only an action's `Exec` does not parse, that action is
+  removed and the rest of the file stays.
+
+Examples of what is dropped:
+
+* `X-KDE-ShowIfDBusCall`. File managers built on KDE Frameworks 5 call that
+  D-Bus method on the host bus, with the selected files, each time they show
+  the menu.
+* `X-KDE-ShowIfRunning`, and `X-KDE-SubstituteUID` and `X-KDE-Username`, which
+  run the action as another user.
+* The file-manager actions' `ShowIfTrue` (a command run each time the menu is
+  shown), `ShowIfRegistered`, `ShowIfRunning`, `ExecuteAs` and `Path`.
+* An `Exec` in a service menu's `[Desktop Entry]`.
+* kglobalaccel's `X-KDE-Shortcuts` (the default global shortcut). Desktop
+  entries lose it too.
+
+Icons and metainfo are mirrored without an app-ID name filter, because
+desktop IDs are kept (5.4).
+
+**Trade-offs.** All of these are always on, and there is no option for them.
+Most match Flatpak, so the same apps lose the same things as Flathub builds.
+If an app needs a dropped key, you can leave it unsandboxed with `exclude` or
+`apps.<name>.enable = false`. The tests are in the lib check
+`export-sanitisation`, except where noted.
+
+| what | risk without it | who is affected and what to do | evidence |
+|---|---|---|---|
+| key allowlist for desktop entries, actions, D-Bus services | A package's entry makes the host run or read something outside the sandbox (`X-KDE-SubstituteUID`, `X-GNOME-Bugzilla-ExtraInfoScript`, `AutostartCondition`, `X-DBUS-ServiceName`, ...). | Apps whose entries use keys outside Flatpak's list lose those features (bug-report scripts, KDE service types other than KRunner's, `DocPath`, legacy `Encoding`). | `exports.py` `ALLOWED_DESKTOP_ENTRY_KEYS`, `ExportSanitisation.test_desktop_key_allowlist` |
+| autostart conditions become `Hidden=true` | Dropping a condition, `...-Autostart-enabled=false`, `X-GNOME-HiddenUnderSystemd=true` or `X-GNOME-Autostart-Phase` would start the app at every login, or in sessions that skipped it before. | Apps whose package ships a conditional, disabled or session-phase `etc/xdg/autostart` entry, for example "start at login" behind a GSettings key. They no longer start at login from that entry. Use the app's own "start at login" setting if it writes `~/.config/autostart`, or add your own autostart entry that runs the wrapper in `bin/`. | `ExportSanitisation.test_autostart` |
+| localised variants only for display keys | Variants of keys that flatnix checks only in their plain form would get through. | None known. Translations of `Name`, `Comment`, `Keywords` and `Icon` stay. | `test_localised_variants_only_for_display_keys` |
+| `Type` other than Application/Service removed | `Link` entries open arbitrary URLs from the menu. Unknown types are not checked. | Packages with `Type=Link` menu entries (documentation links). The links are gone from the menu. | `test_type_refused` |
+| only `*.desktop` exported from `share/applications` | A package's `mimeapps.list` or `defaults.list` makes it the default handler for file types on the host. | Packages that ship such lists. Pick the default app yourself (file manager, Settings, `xdg-mime default`, Home Manager `xdg.mimeApps`). | `ExportPlan.test_desktop_entries` |
+| D-Bus file name must be `<Name>.service` | If the file name and the name it activates disagree, a check by file name and the bus see different services. The D-Bus specification asks for matching names. | Packages whose service file name differs from its `Name`. The service is not activatable, so start the app first. | `test_dbus_service_refused` |
+| MIME `<magic>` removed, glob weight 5, generated database removed (as Flatpak), `<root-XML>` and `<treemagic>` removed too (stricter) | An app takes over detection of other file types, for example makes HTML or PDF files open in it. | Apps defining new types that need content sniffing or XML root matching. Their files are recognised by name pattern only. | `test_mime_rewrite`, `test_mime_refused`, `ExportPlan.test_mime` |
+| search providers `DefaultDisabled=true`, own `DesktopId` and `BusName` | Every shell search sends the typed text to the app. | GNOME users. Enable the app once in Settings, Search. | `test_search_provider`, `ExportPlan.test_search_providers` |
+| KRunner plugin name and service filter | KRunner sends every query to a name the package picked, or the plugin shadows another one. | KDE users of apps whose plugin file is not named after the app ID or an owned name. They get no KRunner plugin. Enable kept plugins in KRunner's settings if they are off. | `ExportPlan.test_krunner` |
+| other launch points: key allowlist per format, only actions that start the app, file removed when none is left, every launch file of the package checked | A service menu or file-manager action runs a host command next to the app's own action (`Exec=sh -c ...`) or runs it as another user. It can also make the file manager call D-Bus or run a command each time it shows the menu. A kglobalaccel component runs a host command on a global shortcut. | Packages whose menus run programs other than the app lose those actions, and `match.dropped` names each. File-manager menus (`Type=Menu`) are gone. KF5 service files in `share/kservices5` other than service menus that start the app are gone for host programs, but the app keeps them. kglobalaccel components of sandboxed apps have no default shortcut. Assign one in System Settings, Shortcuts. | `ExportPlan.test_service_menu_keeps_only_attributed_actions`, `test_service_menu_without_attributed_action_is_removed`, `test_contractor_and_file_manager_actions`, `test_kglobalaccel_component`, `test_launch_file_edge_cases`, `LaunchDiscovery` |
+| kglobalaccel component named after the app ID or a desktop ID | A component under another app's name (`org.kde.konsole.desktop`) comes first on `XDG_DATA_DIRS` and receives the shortcuts the user gave that app. They then start the sandboxed app, for example a look-alike terminal. | Sandboxed apps whose component file has another name get no global shortcuts from it. KDE's own apps name it after their desktop ID. | `ExportPlan.test_kglobalaccel_component_is_named_after_the_app` |
+| links out of the store removed (`bin/`, `sbin/`, `etc/`, `lib/`, `share/`) | The target is chosen after the build, also by the app through `$XDG_RUNTIME_DIR/app/<appId>`. Host programs read it unsanitised (service menus, autostart entries, programs on `PATH`). | Packages that link a file or directory of these trees to a path outside the store (`/run`, `/etc`, `/var`). The link is missing from the profile, but the app keeps it. If a host program needs such a link, create it in your own configuration. | `LaunchDiscovery.test_links_outside_the_store_are_removed`, `test_links_are_followed_before_dotdot`, `test_links_at_any_depth_and_in_loops`, lib check `export-links-outside-store` |
+| strict parsing, malformed files removed | flatnix reads a file one way and the host another way. | Packages with malformed key files or MIME XML (rare). That file is missing. Report it upstream. | `test_parser_differentials`, `test_malformed_refused` |
 
 ### 5.5 Propagated user-env packages
 
 `nix-support/propagated-user-env-packages` is not mirrored. The wrapper
 writes a new file that lists `map wrap (p.propagatedUserEnvPkgs or [])`.
 Those wrappers are computed at eval time and recursively, so propagated GUI
-apps are sandboxed too. Store paths in the original file that are not covered
-by that eval-time list are dropped, with a build-log warning and an entry in
-the manifest's `droppedPropagated`. Dropping can only lose convenience,
-never sandboxing.
+apps are sandboxed too. Store paths in the original file that this list does
+not cover are dropped, with a build-log warning and an entry in the
+manifest's `droppedPropagated`. This can lose a propagated package but never
+the sandbox.
 
 ### 5.6 Bundles, Home Manager and opt-outs
 
-* `passthru.flatnixSkip = true` is respected everywhere, unless the
-  package is in `extraPackagesToWrap`. It is the escape hatch for package
-  authors, so the package decides, not the configuration: both modules
-  warn about every package that sets it in a list their hooks wrap
-  (NixOS: system and user packages, and the D-Bus service and unit
-  packages while their hooks are on), unless `exclude` lists
-  it (the acknowledgement) or it is one of flatnix's own (the `flatpak`
-  shim, `flatnix-migrate`, the `flatnix` command and
-  `flatnix-permissions-diff`, compared by store path, `ownPackages`). The
-  report marks the row `CHECK` (`selfOptOut`)
+* `passthru.flatnixSkip = true` is respected everywhere, unless the package
+  is in `extraPackagesToWrap`. It lets package authors opt out, so the
+  package decides and not the configuration. Both modules therefore warn
+  about every package that sets it in a list their hooks wrap. On NixOS these
+  are system and user packages, and the D-Bus service and unit packages while
+  their hooks are on. There is no warning if `exclude` lists the package. The
+  same goes for flatnix's own packages: the `flatpak` shim,
+  `flatnix-migrate`, the `flatnix` command and `flatnix-permissions-diff`
+  (compared by store path, `ownPackages`). The report marks the row `CHECK`
+  (`selfOptOut`)
   ([security-tradeoffs.md 5.6](security-tradeoffs/05-what-stays-unsandboxed.md#56-package-attributes-that-skip-wrapping)).
 * `flatnixWrapped`, the name `home-manager-path` and, in
   `services.dbus.packages`, the name `system-path` decide nothing on their
-  own: the hooks compare a wrapper with what they would build, and the
-  environments by store path with each user's `home.path` and
-  `config.system.path`. A package that carries `flatnixWrapped` and that
-  these settings did not make gets a warning like `flatnixSkip`
-  (`isClaimedWrapper`); one that only has the shape of a wrapper is passed
-  through by the builder and marked in the report (`foreignWrappers`,
+  own. The hooks compare a wrapper with what they would build. They compare
+  the environments by store path with each user's `home.path` and
+  `config.system.path`. A package that carries `flatnixWrapped` and that these
+  settings did not make gets a warning like `flatnixSkip`
+  (`isClaimedWrapper`). A package that only has the shape of a wrapper is
+  passed through by the builder and marked in the report (`foreignWrappers`,
   §5.1 rule 4).
-* Home Manager's environment is identity in the NixOS hook. The Home Manager module wraps
-  `home.packages` itself, whatever `useUserPackages` says. If the NixOS
-  module sees `options ? home-manager` and
-  `security.flatnix.homeManager.enable` (default true), it injects the Home Manager
-  module into `home-manager.sharedModules`. Without that, Home Manager apps installed
-  through `useUserPackages` stay unwrapped, and the module warns.
-* Other aggregates (buildEnv and symlinkJoin of several apps) are handled at
-  build time by grouping (§5.1 rule 4), not refused.
+* The NixOS hook leaves Home Manager's environment alone. The Home Manager
+  module wraps `home.packages` itself, whatever `useUserPackages` says. If the
+  NixOS module sees `options ? home-manager` and
+  `security.flatnix.homeManager.enable` (default true), it adds the Home
+  Manager module to `home-manager.sharedModules`. Without that, Home Manager
+  apps installed through `useUserPackages` stay unwrapped, and the module
+  warns.
+* Other aggregates (buildEnv and symlinkJoin of several apps) are grouped at
+  build time (§5.1 rule 4).
 
 ### 5.7 Wrapper output layout
 
@@ -1920,192 +1970,213 @@ first output and its `outputsToInstall`. Those are a `cp -rs` mirror plus
 the rewritten files, `share/flatnix/` and
 `nix-support/flatnix-manifest.json`.
 
-The result's other outputs (`dev`, `debug`, `doc`, `info` and others) are
-*inert mirrors* of the original outputs (wrapPackage.nix `inertOutput`):
-links to their `share/{man,info,doc,gtk-doc,devhelp,licenses}`, `include`,
+The other outputs (`dev`, `debug`, `doc`, `info` and others) are *inert
+mirrors* of the original outputs (wrapPackage.nix `inertOutput`). They hold
+only links to `share/{man,info,doc,gtk-doc,devhelp,licenses}`, `include`,
 `lib/pkgconfig`, `share/pkgconfig`, `lib/cmake`, `share/aclocal` and
-`lib/debug`, nothing else. They are built only when a profile selects
-them, so wrapping still never builds or fetches them. They are inert
-because buildEnv links `environment.extraOutputsToInstall` outputs into the
-system and per-user profiles (on NixOS `doc` and `info` by default, `debug`
-with `enableDebugInfo`, `devdoc`, `devman` and `devinfo` with
-`documentation.dev`). An original `doc` output could otherwise put an
-unwrapped `bin/`, autostart entry, D-Bus service or unit into
+`lib/debug`. They are built only when a profile selects them, so wrapping
+never builds or fetches them.
+
+They are inert because buildEnv links `environment.extraOutputsToInstall`
+outputs into the system and per-user profiles. On NixOS these are `doc` and
+`info` by default, `debug` with `enableDebugInfo`, and `devdoc`, `devman` and
+`devinfo` with `documentation.dev`. An original `doc` output could otherwise
+put an unwrapped `bin/`, autostart entry, D-Bus service or unit into
 `/run/current-system/sw`.
 
-Trade-off: a program or data file outside those trees of a non-installed
+*Trade-off.* A program or data file outside those trees of a non-installed
 output (for example a `dev` output's `bin/foo-config`) is not in the
-profile. If one is needed, list the package in `security.flatnix.exclude`
-(it then runs unsandboxed) or install that output through a profile
-flatnix does not wrap. Debuggers may still load scripts that debug
-information names (`lib/debug`), as for any package.
+profile. If you need one, list the package in `security.flatnix.exclude`,
+which runs it unsandboxed. Or install that output through a profile flatnix
+does not wrap. Debuggers may still load scripts that debug information names
+(`lib/debug`), as for any package.
 
 `name`, `pname`, `version`, `meta` (with the same `outputsToInstall` and
-`priority`) and passthru attributes are preserved, plus `unwrapped = pkg`,
-`flatnixWrapped = true` and `flatnixSpec` (the builder input). `bin/<x>` is
-a 2-line shell script (`pkgs.runtimeShell`, which is bash):
+`priority`) and passthru attributes are preserved. `unwrapped = pkg`,
+`flatnixWrapped = true` and `flatnixSpec` (the builder input) are added.
+`bin/<x>` is a 2-line shell script (`pkgs.runtimeShell`, which is bash):
 
 ```sh
 #!/nix/store/…-bash-…/bin/bash
 exec /nix/store/…-flatnix-run-…/bin/flatnix-run --profile /nix/store/<wrapper>/share/flatnix/<appId>.profile.json -- /nix/store/<orig>/bin/<x> "$@"
 ```
 
-Rationale: makeBinaryWrapper costs a C compile per binary, and argv0 tricks
-are fragile. Shell startup takes about 1 ms.
-
+flatnix does not use makeBinaryWrapper, because it costs a C compile per
+binary and argv0 tricks are fragile. Shell startup takes about 1 ms.
 ### 5.8 Closure
 
-`storeClosure` (file, one store path per line, sorted, unique) is the closure
-of: the group's owner output(s) in `outputsToInstall`, the `/bin/sh` provider
-(`pkgs.bash`), `coreutils` (for `/usr/bin/env`) and `flatpak-xdg-utils`
-(`xdg-open` and `xdg-email` through the portal on `PATH`). It is computed by
-`exportReferencesGraph` in the same derivation (no extra closureInfo
-derivation). It excludes the launcher, `bwrap` and xdg-dbus-proxy, which run
-outside the sandbox.
+`storeClosure` is a file with one store path per line, sorted and unique. It
+holds the closure of these:
+
+* the group's owner outputs in `outputsToInstall`
+* the `/bin/sh` provider (`pkgs.bash`)
+* `coreutils` (for `/usr/bin/env`)
+* `flatpak-xdg-utils` (`xdg-open` and `xdg-email` through the portal on
+  `PATH`)
+
+`exportReferencesGraph` computes it in the same derivation, without an extra
+closureInfo derivation. It excludes the launcher, `bwrap` and xdg-dbus-proxy,
+which run outside the sandbox.
 
 ### 5.9 Overrides keyed by app ID
 
-App IDs are only known at build time. The module therefore serialises the
-relevant `apps.*` entries into each wrapper's `spec.json`: entries whose
+App IDs are only known at build time. So the module writes the relevant
+`apps.*` entries into each wrapper's `spec.json`. These are the entries whose
 key == `lib.getName p`, plus all entries whose key looks like an app ID
 (contains a `.`). The builder applies the entry whose key == the resolved
-app ID, then the one keyed by pname (pname wins on conflict).
+app ID, then the one keyed by pname. pname wins on conflict.
 
-Cost: adding or changing an app-ID-keyed override (even one that matches
-nothing) rebuilds every wrapper. These are small runCommands, but on a
-desktop about 200 derivations including the system manuals, against about
-17 for a package-name key. flatnix accepts this cost for simplicity and
-correctness. The user documentation recommends package-name keys
+Adding or changing an app-ID-keyed override rebuilds every wrapper, even if
+it matches nothing. These are small runCommands. On a desktop it is about 200
+derivations including the system manuals, against about 17 for a package-name
+key. So the user documentation recommends package-name keys
 ([Per-app overrides](configuration.md#per-app-overrides)).
 
 ### 5.10 FHS mode (`buildFHSEnv` packages)
 
-The design is in `docs/spawn.md` §7; this section describes what the code
+The design is in `docs/spawn.md` §7. This section describes what the code
 does. A `buildFHSEnv` package (nixpkgs `build-fhsenv-bubblewrap`) is a
 script that execs bubblewrap with an FHS root. Inside flatnix, `bwrap`
-cannot create a user namespace, and allowing it would let the app
-rearrange its own mounts and replace `/.flatpak-info`. flatnix therefore
-builds the FHS root inside its single `bwrap` (§6.14) and never runs the
-package's script.
+cannot create a user namespace. Allowing it would let the app rearrange its
+own mounts and replace `/.flatpak-info`. So flatnix builds the FHS root
+inside its single `bwrap` (§6.14) and never runs the package's script.
 
-* **Detection (evaluation, no IFD).** `passthru.fhsenv` (a derivation) and
-  `passthru.args` (set by `build-fhsenv-bubblewrap`), or
-  `passthru.flatnixFhs = { rootfs; runScript; multiArch; extraBwrapArgs; }`
-  for other builders. The spec gets `fhsEnv = { rootfs, init, launchers,
-  multiArch, extraBwrapArgs, extraPreBwrapCmds, privateTmp, triplet }`
-  (`triplet`: the host platform's `<cpu>-<kernel>-<abi>`); `rootfs`, `init`
-  and `launchers` are added to `exportReferencesGraph`. With `fhs.enable = false` the spec says
-  `disabled` and the builder passes the package through (reason
-  `fhs-disabled`, also with `force`: a normal wrapper would only start a
-  nested `bwrap` that fails).
-* **Init script** (`init`, an eval-time `writeShellScript`, so it is in
-  the closure): `/bin/ldconfig -f /etc/ld.so.conf -C /run/flatnix/fhs/ld.so.cache`
-  (the root's ldconfig, the 32-bit one for multi-arch roots, as in nixpkgs),
-  else the 64-bit glibc's (when the 32-bit one cannot run without the
-  multiarch filter). Each launcher script sources it first. It replaces nixpkgs' static
-  `container-init`: the environment is allowlisted (§6.6), so no
-  `LD_PRELOAD` can break the first dynamic exec.
-* **Launchers** (`launchers`, a small derivation of its own:
-  `flatnix-mkprofile fhs-launchers`, `lib/mkprofile/flatnix_mkprofile/fhs.py`).
-  A launcher is a `bin/` or `sbin/` entry of the package that is a
-  bubblewrap script (a small text file naming the root and `bwrap`).
-  Several launchers can share one root and run different programs: their
-  `runScript`s differ (nixpkgs: `executableName`, or one buildFHSEnv's bin
-  linked into another's). Nothing is matched by name: nixpkgs' bubblewrap
-  command mounts each launcher's own init script at `/init`
-  (`--symlink <store path> /init`, the one fixed point of
-  `build-fhsenv-bubblewrap`), which sources the root's `/etc/profile` and
-  execs that launcher's `runScript`. For each launcher the derivation
-  writes `<launchers>/bin/<name>`: `source <init>`, then the commands of
-  its `/init`, with `PATH=${PATH#/run/wrappers/bin:}` after each
-  `source /etc/profile` (the root's profile puts the host's setuid wrapper
-  directory first; it never exists in the sandbox, I5), and
-  `launchers.json` (launcher to script). A launcher with no `/init` entry, or several, cannot
-  be told apart from the others, and an `/init` that is not a bash or sh
-  script (`#!` line) or has not exactly one line naming `/etc/profile`, a
-  plain `source /etc/profile`, cannot be copied: such a launcher is listed
-  in `launchers.json`'s `errors` and the wrapper build fails, naming the
-  package, the launchers and how to leave it unsandboxed
-  (`apps.<name>.enable = false`, `exclude` or `fhs.enable = false`; in the
-  report: decision `error`), instead of starting the wrong program. `passthru.flatnixFhs` declares one `runScript` (flatnix
-  builds its `/init`: `source /etc/profile; exec <runScript> "$@"`), which
-  applies while the package has one bubblewrap script; with several the
-  build fails the same way.
-* **Builder.** The package's launchers count as the package's own files
-  (owner SELF); each one's `command.binaries` entry, and so its bin
-  script, desktop `Exec` and `command.default`, is its script under
-  `launchers` (one script under several names is one launcher). An `Exec`
-  line (desktop entries and their actions, D-Bus services, unit `Exec*=`)
-  or the default command may name a launcher by its bare name or by a path
-  that leads to its bubblewrap script, such as `$out/bin/<name>` written
-  into the package's own desktop entry: both become the launcher's script
-  under `launchers`, also behind an `env` prefix. The bubblewrap script is
-  not in the sandbox, so the path as written would fail with
-  `execvp: No such file or directory`. The group closure is that of the
-  package's outputs, the root, the init and `launchers` (each launcher's
-  `/init` and `runScript`), never following a reference into a
-  bubblewrap script (bubblewrap and `container-init` stay out).
-  `command.path` starts with the root's `usr/bin` and `usr/sbin`. A multi-arch root adds the layer
-  `nix-fhs:multiarch` (`--allow=multiarch`) after nix-overrides, so user
-  overrides can take it away again. This is the one grant FHS mode takes
-  from the package's metadata (`fhsenv.isMultiBuild`,
-  `passthru.args.multiArch`, `flatnixFhs.multiArch`): without it no 32-bit
-  program of the root runs. It is not silent, because Flatpak's multiarch
-  filter also stops filtering socket families (`seccomp/README.md`: i386
-  `socketcall`), so `socket(AF_ALG)`, `AF_VSOCK`, `AF_PACKET`, `AF_KEY`, ...
-  reach the kernel (and may autoload its modules) where the plain filter
-  returns `EAFNOSUPPORT`. While the grant is in effect after the user's
-  overrides the manifest has `fhs.multiarchFilter = true` and the report
-  says `CHECK`; `apps.<name>.permissions = [ "--disallow=multiarch" ]`
-  removes it (32-bit programs then die of SIGSYS). The `CHECK` is not
-  limited to FHS mode: whenever the filter is on after every layer, the
-  group's `multiarch.from` lists the layers that granted it
-  (`flathub:<id>`, `nix-overrides:<id>`, `nix-fhs:multiarch`,
-  `apps.<name>.permissions`; a `--disallow=multiarch` drops the layers
-  before it) and the report names them in one `CHECK` per group
-  (security-tradeoffs.md 1.3). A Flathub entry's grant was written for
-  Flathub's build; the nixpkgs build that receives it may be 64-bit
-  only. The profile's `fhs`
-  object gains `rootfs`, `init`, `ldSoConf` (nixpkgs' `container-init` list,
-  with the host's multiarch triplet, for example `aarch64-linux-gnu`, where
-  `container-init` always writes `x86_64-linux-gnu`), `glibcEtc`,
-  `launcherInits` and `multiArch`. `launcherInits` maps the path of each
-  bubblewrap script of the package to the init script its launcher runs
-  instead. A package can reach a launcher by its path rather than through
-  its own `bin/` entry: `wrapProgram` (makeWrapper or makeBinaryWrapper)
-  around a launcher moves the launcher's link to `bin/.<name>-wrapped`
-  and puts a wrapper that execs that path at `bin/<name>`, as
-  `appimageTools` packages that set or unset variables do. The wrapper is
-  the package's own program and runs as it is, with its variables; the
-  launcher links each path in `launcherInits` to its init (§6.14), so the
-  wrapper's exec reaches the init instead of a missing file. `glibcEtc` is
-  found from the files, not from store names: the `PT_INTERP` (dynamic
-  loader) of every ELF file in the root's
-  `ldSoConf` directories (glibc's `libc.so.6` names its own `ld.so`, 64- and
-  32-bit) gives the loader's store path, whose `etc/` that loader reads
-  `ld.so.cache` from (nixpkgs' glibc); each such path in the closure with a
-  real `etc/` directory is listed. A directory that is a link into the store
-  (a `buildEnv` root links a directory only one package provides) is
-  scanned; the root's own aliases (`lib64 -> /usr/lib64`) resolve outside
-  the store and are skipped. An empty result is logged as a warning; more
-  than 8 loaders (the launcher's limit) fail the build. The manifest group gets
-  `fhs = { rootfs, multiArch, dropped, check, multiarchFilter }`.
-* **The package's own `bwrap` options are never applied.** `extraBwrapArgs`
-  and `extraPreBwrapCmds` are part of the package (`passthru.args`), and a
-  package must not pick its own grants (§1, `docs/spawn.md` §7.4). Every
-  entry is listed in `fhs.dropped` with the reason. flatnix keeps no list of
-  "known" options, because which ones a launcher sets is per-package
-  knowledge. So every entry, and every non-empty `extraPreBwrapCmds`, makes
-  the report say `CHECK`. Grant what is needed with
-  `apps.<name>.extraBinds` or `permissions`. `privateTmp`, `unshare*`,
-  `dieWithParent` and `chdirToPwd` are ignored: flatnix's per-app `/tmp`,
-  namespaces and cwd rules apply.
-* **Excludes.** Lutris, Heroic, Bottles, itch, appimage-run and
-  steam-run stay in the built-in excludes (§5.1 rule 5); Steam is wrapped
-  (§9.3). `steam-run`'s job is to run arbitrary programs, which a sandbox
-  without home access cannot do usefully. `extraPackagesToWrap` sandboxes
-  it (strict profile plus the user's grants, `vm-fhs-env`).
+**Detection (evaluation, no IFD).** flatnix looks for `passthru.fhsenv` (a
+derivation) and `passthru.args`, which `build-fhsenv-bubblewrap` sets. Other
+builders can set
+`passthru.flatnixFhs = { rootfs; runScript; multiArch; extraBwrapArgs; }`.
+The spec gets `fhsEnv = { rootfs, init, launchers, multiArch,
+extraBwrapArgs, extraPreBwrapCmds, privateTmp, triplet }`. `triplet` is the
+host platform's `<cpu>-<kernel>-<abi>`. `rootfs`, `init` and `launchers` are
+added to `exportReferencesGraph`. With `fhs.enable = false` the spec says
+`disabled` and the builder passes the package through (reason
+`fhs-disabled`). This holds with `force` too, because a normal wrapper would
+only start a nested `bwrap` that fails.
 
+**Init script.** `init` is an eval-time `writeShellScript`, so it is in the
+closure. It runs
+`/bin/ldconfig -f /etc/ld.so.conf -C /run/flatnix/fhs/ld.so.cache` with the
+root's ldconfig, which is the 32-bit one for multi-arch roots, as in nixpkgs.
+If that one cannot run without the multiarch filter, it uses the 64-bit
+glibc's. Each launcher script sources the init first. It replaces nixpkgs'
+static `container-init`. The environment is allowlisted (§6.6), so no
+`LD_PRELOAD` can break the first dynamic exec.
+
+**Launchers.** `launchers` is a small derivation of its own
+(`flatnix-mkprofile fhs-launchers`, `lib/mkprofile/flatnix_mkprofile/fhs.py`).
+A launcher is a `bin/` or `sbin/` entry of the package that is a bubblewrap
+script, that is, a small text file naming the root and `bwrap`. Several
+launchers can share one root and run different programs, because their
+`runScript`s differ. In nixpkgs that is `executableName`, or one
+buildFHSEnv's bin linked into another's.
+
+Nothing is matched by name. nixpkgs' bubblewrap command mounts each
+launcher's own init script at `/init` (`--symlink <store path> /init`), which
+is the one fixed point of `build-fhsenv-bubblewrap`. The init script sources
+the root's `/etc/profile` and execs that launcher's `runScript`. For each
+launcher the derivation writes `<launchers>/bin/<name>`. It holds
+`source <init>` and then the commands of its `/init`, with
+`PATH=${PATH#/run/wrappers/bin:}` after each `source /etc/profile`. The root's
+profile puts the host's setuid wrapper directory first, and that directory
+never exists in the sandbox (I5). The derivation also writes `launchers.json`
+(launcher to script).
+
+Some launchers cannot be handled. A launcher with no `/init` entry, or
+several, cannot be told apart from the others. An `/init` can only be copied
+if it is a bash or sh script (`#!` line) with exactly one line naming
+`/etc/profile`, a plain `source /etc/profile`. Any other launcher is listed in
+`launchers.json`'s `errors` and the wrapper build fails, instead of starting
+the wrong program. The message names the package, the launchers and how to
+leave it unsandboxed (`apps.<name>.enable = false`, `exclude` or
+`fhs.enable = false`). In the report the decision is `error`.
+
+`passthru.flatnixFhs` declares one `runScript`. flatnix builds its `/init`
+(`source /etc/profile; exec <runScript> "$@"`). It applies while the package
+has one bubblewrap script. With several the build fails the same way.
+
+**Builder.** The package's launchers count as the package's own files (owner
+SELF). Each one's `command.binaries` entry is its script under `launchers`,
+and so are its bin script, desktop `Exec` and `command.default`. One script
+under several names is one launcher.
+
+An `Exec` line or the default command may name a launcher by its bare name or
+by a path that leads to its bubblewrap script. This goes for desktop entries
+and their actions, D-Bus services and unit `Exec*=`. An example is
+`$out/bin/<name>` written into the package's own desktop entry. Both become
+the launcher's script under `launchers`, also behind an `env` prefix. The
+bubblewrap script is not in the sandbox, so the path as written would fail
+with `execvp: No such file or directory`.
+
+The group closure is that of the package's outputs, the root, the init and
+`launchers` (each launcher's `/init` and `runScript`). It never follows a
+reference into a bubblewrap script, so bubblewrap and `container-init` stay
+out. `command.path` starts with the root's `usr/bin` and `usr/sbin`.
+
+**Multiarch.** A multi-arch root adds the layer `nix-fhs:multiarch`
+(`--allow=multiarch`) after nix-overrides, so user overrides can take it away
+again. This is the one grant FHS mode takes from the package's metadata
+(`fhsenv.isMultiBuild`, `passthru.args.multiArch`, `flatnixFhs.multiArch`).
+Without it no 32-bit program of the root runs.
+
+Flatpak's multiarch filter also stops filtering socket families
+(`seccomp/README.md`: i386 `socketcall`). So `socket(AF_ALG)`, `AF_VSOCK`,
+`AF_PACKET`, `AF_KEY`, ... reach the kernel and may autoload its modules,
+where the plain filter returns `EAFNOSUPPORT`. While the grant is in effect
+after the user's overrides, the manifest has `fhs.multiarchFilter = true` and
+the report says `CHECK`. `apps.<name>.permissions = [ "--disallow=multiarch" ]`
+removes it, and 32-bit programs then die of SIGSYS.
+
+The `CHECK` is not limited to FHS mode. Whenever the filter is on after every
+layer, the group's `multiarch.from` lists the layers that granted it
+(`flathub:<id>`, `nix-overrides:<id>`, `nix-fhs:multiarch`,
+`apps.<name>.permissions`). A `--disallow=multiarch` drops the layers before
+it. The report names them in one `CHECK` per group (security-tradeoffs.md
+1.3). A Flathub entry's grant was written for Flathub's build. The nixpkgs
+build that receives it may be 64-bit only.
+
+**The profile's `fhs` object** gains `rootfs`, `init`, `ldSoConf`,
+`glibcEtc`, `launcherInits` and `multiArch`. The manifest group gets
+`fhs = { rootfs, multiArch, dropped, check, multiarchFilter }`.
+
+* `ldSoConf` is nixpkgs' `container-init` list with the host's multiarch
+  triplet, for example `aarch64-linux-gnu`. `container-init` always writes
+  `x86_64-linux-gnu`.
+* `launcherInits` maps the path of each bubblewrap script of the package to
+  the init script its launcher runs instead. A package can reach a launcher by
+  its path and not through its own `bin/` entry. `wrapProgram` (makeWrapper or
+  makeBinaryWrapper) around a launcher moves the launcher's link to
+  `bin/.<name>-wrapped` and puts a wrapper that execs that path at
+  `bin/<name>`. `appimageTools` packages that set or unset variables do this.
+  The wrapper is the package's own program and runs as it is, with its
+  variables. flatnix-run links each path in `launcherInits` to its init
+  (§6.14), so the wrapper's exec reaches the init instead of a missing file.
+* `glibcEtc` lists the `etc/` directories the root's dynamic loaders read
+  `ld.so.cache` from. It is found from the files, not from store names. The
+  `PT_INTERP` (dynamic loader) of every ELF file in the root's `ldSoConf`
+  directories gives the loader's store path. glibc's `libc.so.6` names its own
+  `ld.so`, 64- and 32-bit. That loader reads `ld.so.cache` from its store
+  path's `etc/` (nixpkgs' glibc). Each such path in the closure with a real
+  `etc/` directory is listed. A directory that is a link into the store is
+  scanned, because a `buildEnv` root links a directory only one package
+  provides. The root's own aliases (`lib64 -> /usr/lib64`) resolve outside the
+  store and are skipped. An empty result is logged as a warning. More than 8
+  loaders (the launcher's limit) fail the build.
+
+**The package's own `bwrap` options are never applied.** `extraBwrapArgs`
+and `extraPreBwrapCmds` are part of the package (`passthru.args`), and a
+package must not pick its own grants (§1, `docs/spawn.md` §7.4). Every entry
+is listed in `fhs.dropped` with the reason. flatnix keeps no list of "known"
+options, because which ones a launcher sets is per-package knowledge. So
+every entry, and every non-empty `extraPreBwrapCmds`, makes the report say
+`CHECK`. Grant what is needed with `apps.<name>.extraBinds` or `permissions`.
+`privateTmp`, `unshare*`, `dieWithParent` and `chdirToPwd` are ignored.
+flatnix's per-app `/tmp`, namespaces and cwd rules apply.
+
+**Excludes.** Lutris, Heroic, Bottles, itch, appimage-run and steam-run stay
+in the built-in excludes (§5.1 rule 5). Steam is wrapped (§9.3). `steam-run`
+runs arbitrary programs, which is of little use in a sandbox without home
+access. `extraPackagesToWrap` sandboxes it with the strict profile plus the
+user's grants (`vm-fhs-env`).
 ## 6. Launch-time decisions
 
 ### 6.1 Instance ID and directories (shared with real Flatpak)
