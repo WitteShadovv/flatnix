@@ -734,7 +734,7 @@ the report (`system.build.flatnixReport`, `home.flatnixReport`) shows:
 * While Spawn is off, `CHECK: Spawn access <access> but Spawn is off`
   replaces these lines (§2.4).
 
-### 5.2 Sandbox mode (`SANDBOX`; zypak)
+### 5.2 Sandbox mode (`SANDBOX`, zypak)
 
 This is a port of `flatpak_context_make_sandboxed` and
 `flatpak-portal.c:984-1056`, then intersected with the caller's record.
