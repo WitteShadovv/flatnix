@@ -4837,6 +4837,7 @@ mod tests {
             user: "u".into(),
             real_name: "U".into(),
             home: format!("{}/home", d),
+            pw_home: format!("{}/home", d),
             runtime_dir: format!("{}/rt", d),
             real_rt: format!("{}/rt", d),
             config_home: format!("{}/home/.config", d),
