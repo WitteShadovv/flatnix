@@ -1046,3 +1046,82 @@ fields of each entry.
 
   Not covered by a test are a non-NixOS host's `/usr/share/fonts` in a VM (unit
   tests only) and `fc-list` inside the sandbox.
+
+## 6.11 Links on granted paths
+
+- **What.** A granted path can be a symbolic link or lead through one. Then
+  flatnix shares the target of the link. There are two kinds of links it
+  does not follow:
+  - A link that the app could have made itself. This is a link in a
+    directory that the app can write through another grant, a read-write
+    `extraBinds` or `binds` entry, a cli project or its data directory. The
+    file `user-dirs.dirs` says where `xdg-documents` and the other user
+    directories are. If the app can write that file, flatnix accepts only
+    the standard places such as `~/Documents`.
+  - A link into another app's `~/.var/app/<appId>`, into `~/.var/cli`, into
+    Flatpak's user directory or into the permission override directory.
+    The same goes for a link to a directory that contains the link, and
+    for a bind mount that shows one of these at another path. To share an
+    app's data, grant it by its own path. The permission override directory
+    is never shared.
+
+  flatnix leaves the grant out and prints a warning with the link and its
+  target. The warning also has the setting that grants the target, unless
+  that is your home directory or another app's data. There is no warning if
+  another grant shows all of the target anyway. If the link is the source
+  of an `extraBinds` or cli `binds` entry, the launch is refused. A cli
+  `binds` source also cannot be a link that lies in the project and leads
+  to another place in it.
+
+  Links straight into the store are always followed. Home Manager makes
+  such links. A link never brings in the host's system or a Nix profile.
+
+  Grants and binds are mounted from the file descriptor that was checked.
+  `extraBinds` with `mode = "dev"` are the exception and are mounted by
+  path. If another program replaces a granted file while the app starts,
+  the launch can fail. Start the app again.
+
+  The rule applies to every start of a sandbox. That includes D-Bus
+  activation, link and file handlers, and new instances that a running app
+  asks the portal for with `flatpak-spawn`. A sub-sandbox has no filesystem
+  grants.
+- **Why.** Your configuration decides what an app can see. A link that the
+  app can change must not decide it.
+- **Risk.** flatnix cannot tell your link from one the app made, because
+  both belong to your user. It does not follow a link if in doubt. These
+  cases remain:
+  - A different app made the link or wrote `user-dirs.dirs`, or this app
+    did when it had more grants. If the app cannot write there now, flatnix
+    follows the link, except into the places listed above.
+  - The app links straight to a store path whose name it knows. The store
+    is readable by every user of the host.
+  - bindfs, an overlay or two mounts of one network share can show one
+    directory at two paths. flatnix does not see that they are the same.
+    It does for bind mounts.
+  - In a directory that ignores case, a denied or private path is only
+    known by the spelling in the configuration.
+  - An app with a writable home can make links for programs outside the
+    sandbox. That grant is a way out in any case (6.3).
+- **Default.** Always on. There is no option to trust an app's links.
+- **Who is affected.** Apps that can write a directory such as `home` or
+  `xdg-config` and have a second grant for a link of yours in it. An
+  example is an app with `home` and `xdg-documents` when `~/Documents` is a
+  link to another disk. These setups work as before:
+  - the same link for an app that cannot write your home
+  - `/home` as a link to `/var/home`
+  - bind mounts, for example from impermanence
+  - user directories that `user-dirs.dirs` puts elsewhere, if the app
+    cannot write that file
+
+  Icon and theme directories that link to `/run/current-system/sw/share`
+  are no longer shared through a grant. Host theming (6.1) shows those
+  files.
+- **How to decide.** Read the warning. If you made the link, copy the
+  setting that the warning prints. If you did not, delete the link.
+- **Recommended.** Grant real paths:
+  `apps.<name>.permissions = [ "--filesystem=/mnt/disk/Documents" ]`.
+- **Evidence.** `launcher/src/run/linktrust.rs`,
+  `launcher/src/run/exports.rs`, `launcher/src/run/refusal_tests.rs`,
+  `launcher/tests/run_refusals_cli.rs`, `vm-sandbox` and `vm-spawn`. The VM
+  tests do not cover impermanence, automounts and directories that ignore
+  case.

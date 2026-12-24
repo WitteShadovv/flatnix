@@ -65,7 +65,7 @@ current numbers.
 <!-- security-core: sizes -->
 | Area | Files | Lines of code |
 |---|---|---|
-| Launcher | 29 | about 14,100 |
+| Launcher | 30 | about 16,100 |
 | D-Bus proxy | 3 | about 1,700 |
 | Spawn and shim | 16 | about 4,200 |
 | Seccomp | 3 | about 900 |
@@ -73,7 +73,7 @@ current numbers.
 | Curated data | 6 | about 900 |
 | Module guards | 8 | about 5,500 |
 | Flathub database | 3 | about 1,100 |
-| **Total** | 81 | about 39,300 |
+| **Total** | 82 | about 42,400 |
 <!-- security-core: end -->
 
 That is about three quarters of the code under `launcher/src/`, `lib/`,
@@ -110,6 +110,7 @@ Invariants: I1 to I7 and C1 to C5. Two more apply:
 | `launcher/src/run/mod.rs` | the whole `bwrap` argv in Flatpak's order: filesystem, devices, sockets, namespaces, the seccomp filter, `/.flatpak-info`, and the abort on any failed step |
 | `launcher/src/run/bwrap.rs` | how arguments, fds and data files reach `bwrap` (sealed memfds, never host files for `/.flatpak-info`) |
 | `launcher/src/run/exports.rs` | the filesystem grants as mounts, the reserved paths (`/nix`, `/usr` and others) and the export guard against paths at, under or above them |
+| `launcher/src/run/linktrust.rs` | which links on granted paths are followed: what this launch can write, and other sandboxes' data by every path that shows it |
 | `launcher/src/run/env.rs` | the environment allowlist (I7) |
 | `launcher/src/run/sockets.rs` | the PulseAudio, CUPS, SSH agent, GPG agent and PC/SC sockets, each only when granted |
 | `launcher/src/run/wayland.rs` | the Wayland socket and its security context |

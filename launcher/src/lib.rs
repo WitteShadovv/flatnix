@@ -194,11 +194,31 @@ pub fn debug(msg: &str) {
 /// `<tag>: debug: [<ms>ms] <msg>`. vm-bench parses this format
 /// (tests/vm/benchprobe.py, tests/vm/test_benchprobe.py).
 fn debug_line(tag: &str, ms: f64, msg: &str) -> String {
-    format!("{}: debug: [{:8.3}ms] {}", tag, ms, msg)
+    format!("{}: debug: [{:8.3}ms] {}", tag, ms, util::one_line(msg))
+}
+
+fn warn_line(msg: &str) -> String {
+    format!("{}: warning: {}", tag(), util::one_line(msg))
+}
+
+/// A message of `error`. A usage text may follow it on lines of its own; a
+/// newline before anything else than `usage:` or an indented line is
+/// escaped, so that a name with a newline in it cannot pass for a line of
+/// the launcher.
+fn error_line(msg: &str) -> String {
+    let mut out = format!("{}: ", tag());
+    for (i, l) in msg.split('\n').enumerate() {
+        if i > 0 {
+            let own = l.is_empty() || l.starts_with(' ') || l.starts_with("usage:");
+            out.push_str(if own { "\n" } else { "\\n" });
+        }
+        out.push_str(&util::one_line(l));
+    }
+    out
 }
 
 pub fn warn(msg: &str) {
-    let line = format!("{}: warning: {}", tag(), msg);
+    let line = warn_line(msg);
     record(&line);
     stderr_line(&line);
     if JOURNAL_WARNINGS.load(Ordering::Relaxed) {
@@ -238,7 +258,7 @@ fn stderr_unread_from(tty: bool, journal_stream: Option<&str>, stderr_id: Option
 
 /// An error or notice for the user: `<tag>: <msg>` on stderr.
 pub fn error(msg: &str) {
-    let line = format!("{}: {}", tag(), msg);
+    let line = error_line(msg);
     record(&line);
     stderr_line(&line);
 }
@@ -250,7 +270,7 @@ pub fn error(msg: &str) {
 pub fn warn_journal(msg: &str) {
     warn(msg);
     if !JOURNAL_WARNINGS.load(Ordering::Relaxed) {
-        journal(&format!("{}: warning: {}", tag(), msg));
+        journal(&warn_line(msg));
     }
 }
 
@@ -402,6 +422,21 @@ mod tests {
             t
         );
         assert!(t.len() < RECORD_CAP);
+    }
+
+    /// A name an app chose cannot send escape sequences to the terminal,
+    /// hide text, or forge a line.
+    #[test]
+    fn messages_escape_control_characters() {
+        let name = "a\u{1b}]0;owned\u{7}\u{202e}b\u{9b}31m\nflatnix: forged";
+        let escaped = "a\\u{1b}]0;owned\\u{7}\\u{202e}b\\u{9b}31m";
+        for l in [warn_line(name), debug_line("t", 1.0, name)] {
+            assert!(l.ends_with(&format!("{}\\nflatnix: forged", escaped)), "{:?}", l);
+            assert!(!l.chars().any(char::is_control), "{:?}", l);
+        }
+        assert!(error_line(name).ends_with(&format!("{}\\nflatnix: forged", escaped)));
+        assert!(error_line("no file\nusage: x\n  y\n").ends_with("no file\nusage: x\n  y\n"));
+        assert!(warn_line("caf\u{e9} \"~/x\"").ends_with("caf\u{e9} \"~/x\""));
     }
 
     #[test]
