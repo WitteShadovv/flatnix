@@ -4,38 +4,42 @@
      popular.json and apps.json (tests/apps/appmatrix/testedapps.py).
      Do not edit by hand: change expected.json and run `just tested-apps`. -->
 
-Flathub's 100 most installed apps, as flatnix's
-[app matrix](app-matrix.md) last recorded them: does each start
-under flatnix with the permissions a NixOS user would get? Look up
-an app you use. An app that is not listed may work fine too, and
-[`compatibility.md`](compatibility.md) has others. The list
-is Flathub's ranking of 2026-12-18.
+This page lists Flathub's 100 most installed apps and whether
+each starts under flatnix with the permissions a NixOS user would
+get. The verdicts come from flatnix's [app matrix](app-matrix.md).
+An app that is not listed may work fine too, and
+[`compatibility.md`](compatibility.md) has others. The list is
+Flathub's ranking of 2026-12-18.
 
-**What "starts" means.** In a NixOS VM with a headless sway
-session, no GPU and no network, the app showed a window that is not
-blank and stayed up for 10 seconds, and every sandbox check held: it
-was walled off from the rest of the system (its own namespaces, a
-system-call filter, no way to gain privileges), it reached the session
-bus and the compositor only through flatnix's filters, and it saw none
-of the test files in the home folder that its permissions do not grant
-([What a PASS means](app-matrix.md#2-what-a-pass-means),
-[the checks](app-matrix.md#6-per-app-checks)). It does not
-mean that the app's features work: no files were opened, nothing was
-logged into, nothing was played or printed. GNOME, Plasma, NVIDIA and
-real GPUs are not part of this test
+"Starts" means that the app showed a window that is not blank and
+stayed up for 10 seconds. The test runs in a NixOS VM with a headless
+sway session, no GPU and no network. The sandbox checks also held:
+
+- The app had its own namespaces, a system-call filter and no way to
+  gain privileges.
+- It reached the session bus and the compositor only through flatnix's
+  filters.
+- It saw none of the test files in the home folder that its
+  permissions do not grant.
+
+[What a PASS means](app-matrix.md#2-what-a-pass-means) and
+[the checks](app-matrix.md#6-per-app-checks) have the details.
+
+The test does not check that the app's features work. It opens no
+files, logs into nothing, and plays and prints nothing. It does not
+cover GNOME, Plasma, NVIDIA or real GPUs
 ([Fidelity](app-matrix.md#10-fidelity)).
 
-**What it does not tell you.** "Starts" is not "well confined". An
-app with [`broad-grant`](#broad-grant) could read files such as
-`~/.ssh` during the test, because its Flathub permissions grant the
-home folder; the checks only make sure that an app sees nothing beyond
-its permissions. Per-app notes, such as Firefox's content sandbox,
-are in [`apps.md`](apps.md) and [`compatibility.md`](compatibility.md).
+An app that starts can still have broad permissions. An app with
+[`broad-grant`](#broad-grant) could read files such as `~/.ssh` during
+the test, because its Flathub permissions grant the home folder.
+[`apps.md`](apps.md) and [`compatibility.md`](compatibility.md) have
+notes on single apps, such as Firefox's content sandbox.
 
-**Where the verdicts come from.** `tests/apps/expected.json`: the
-[full run of 2026-12-18](https://github.com/WitteShadovv/flatnix/actions/runs/50369698157),
-with the verdicts that later runs changed and confirmed. The weekly
-run compares itself with that file, and a pull request that changes a
+The verdicts are in `tests/apps/expected.json`. They start from the
+[full run of 2026-12-18](https://github.com/WitteShadovv/flatnix/actions/runs/50369698157)
+and include what later runs changed and confirmed. The weekly run
+compares itself with that file, and a pull request that changes a
 verdict changes the file. [`app-matrix-results.md`](app-matrix-results.md)
 has the raw tables of the full run, the cause of each failure, and
 which later runs changed what.
@@ -45,17 +49,17 @@ which later runs changed what.
 | verdict | apps | meaning |
 |---|---|---|
 | starts | 19 | window shown, stayed up, sandbox checks held, nothing to report |
-| starts, with warnings | 56 | the same, with something worth knowing; [What the warnings mean](#what-the-warnings-mean) |
-| known issue | 1 | does not start with the defaults because of flatnix; the row says what to do |
-| not sandboxed by default | 7 | flatnix leaves it unsandboxed on purpose; it runs as without flatnix |
+| starts, with warnings | 56 | the same, but the run recorded a warning. See [What the warnings mean](#what-the-warnings-mean) |
+| known issue | 1 | does not start with the defaults because of flatnix. The row says what to do. |
+| not sandboxed by default | 7 | flatnix leaves it unsandboxed, so it runs as without flatnix |
 | fails without flatnix too | 2 | the nixpkgs package fails without flatnix too |
-| not tested | 15 | not tested, or it fails in the test VM for a reason that is not flatnix (no Steam install, for one); says nothing either way |
+| not tested | 15 | not tested, or it fails in the test VM for another reason, such as no Steam installation. It may still work for you. |
 
 79 of the 100 apps were launched under flatnix in the
-test VM. That includes the known issue, and the apps under
-"fails without flatnix too" and "not tested" that failed only after
-their launch. The others had no package, open no window, were not
-built, or are left unsandboxed.
+test VM. That includes the known issue. It also includes the apps
+under "fails without flatnix too" and "not tested" that failed only
+after their launch. The others had no package, open no window, were
+not built, or are left unsandboxed.
 
 ## Apps
 
@@ -69,27 +73,27 @@ are explained [below the warnings](#other-words-in-the-notes).
 | 2 | Sober<br>`org.vinegarhq.Sober` |  | not tested | no nixpkgs package (proprietary, distributed only on Flathub) |
 | 3 | Google Chrome<br>`com.google.Chrome` | `google-chrome` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 4 | Brave<br>`com.brave.Browser` | `brave` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
-| 5 | Discord<br>`com.discordapp.Discord` | `discord` | starts, with warnings | [Chromium's GPU process did not start](#chromium-gpu-unusable); [a process crashed](#coredump); [some D-Bus calls refused that Flatpak would allow](#dbus-denials); [another program's window opened](#foreign-window) |
+| 5 | Discord<br>`com.discordapp.Discord` | `discord` | starts, with warnings | [Chromium's GPU process did not start](#chromium-gpu-unusable)<br>[a process crashed](#coredump)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials)<br>[another program's window opened](#foreign-window) |
 | 6 | Bottles<br>`com.usebottles.bottles` | `bottles` | not sandboxed by default | a builtin exclude (lib/data/excludes.json): a buildFHSEnv launcher, excluded until it has a profile check and a VM test ([details](security-tradeoffs/05-what-stays-unsandboxed.md)) |
 | 7 | Bazaar<br>`io.github.kolunmi.Bazaar` | `bazaar` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 8 | Spotify<br>`com.spotify.Client` | `spotify` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 9 | VLC<br>`org.videolan.VLC` | `vlc` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
 | 10 | Heroic<br>`com.heroicgameslauncher.hgl` | `heroic` | not sandboxed by default | a builtin exclude (lib/data/excludes.json): a buildFHSEnv launcher, excluded until it has a profile check and a VM test ([details](security-tradeoffs/05-what-stays-unsandboxed.md)) |
-| 11 | Steam<br>`com.valvesoftware.Steam` | `steam` | known issue | no window: the default Spawn access (none) refuses the flatpak-spawn check of Steam's bootstrap; Steam needs spawn = "all" and x11 = "flatpak", and the matrix tests defaults ([details](compatibility.md)) |
-| 12 | OBS Studio<br>`com.obsproject.Studio` | `obs-studio` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant); [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
+| 11 | Steam<br>`com.valvesoftware.Steam` | `steam` | known issue | no window: the default Spawn access (none) refuses the flatpak-spawn check of Steam's bootstrap. Steam needs spawn = "all" and x11 = "flatpak", and the matrix tests defaults ([details](compatibility.md)) |
+| 12 | OBS Studio<br>`com.obsproject.Studio` | `obs-studio` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 13 | Telegram<br>`org.telegram.desktop` | `telegram-desktop` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 14 | Flatseal<br>`com.github.tchx84.Flatseal` |  | not tested | no nixpkgs package (a Flatpak permission editor) |
 | 15 | ONLYOFFICE Desktop Editors<br>`org.onlyoffice.desktopeditors` | `onlyoffice-desktopeditors` | starts |  |
 | 16 | Gear Lever<br>`it.mijorus.gearlever` | `gearlever` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
 | 17 | LocalSend<br>`org.localsend.localsend_app` | `localsend` | starts, with warnings | [a GTK error message](#gtk-critical) |
 | 18 | Extension Manager<br>`com.mattjakeman.ExtensionManager` | `gnome-extension-manager` | starts |  |
-| 19 | KiCad<br>`org.kicad.KiCad` | `kicad` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant); [gets more than its Flathub permissions](#wider-than-flathub) |
-| 20 | Minder<br>`io.github.phase1geo.minder` | `minder` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant); [runs under its old Flathub ID](#old-app-id) |
+| 19 | KiCad<br>`org.kicad.KiCad` | `kicad` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[gets more than its Flathub permissions](#wider-than-flathub) |
+| 20 | Minder<br>`io.github.phase1geo.minder` | `minder` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[runs under its old Flathub ID](#old-app-id) |
 | 21 | Prism Launcher<br>`org.prismlauncher.PrismLauncher` | `prismlauncher` | starts |  |
-| 22 | LibreOffice<br>`org.libreoffice.LibreOffice` | `libreoffice` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant); [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
+| 22 | LibreOffice<br>`org.libreoffice.LibreOffice` | `libreoffice` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 23 | PPSSPP<br>`org.ppsspp.PPSSPP` | `ppsspp` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
 | 24 | Visual Studio Code<br>`com.visualstudio.code` | `vscode` | not sandboxed by default | a builtin exclude (lib/data/excludes.json): an editor used as a development tool, needs host toolchains and files ([details](security-tradeoffs/05-what-stays-unsandboxed.md)) |
-| 25 | Obsidian<br>`md.obsidian.Obsidian` | `obsidian` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant); [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
+| 25 | Obsidian<br>`md.obsidian.Obsidian` | `obsidian` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 26 | qBittorrent<br>`org.qbittorrent.qBittorrent` | `qbittorrent` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
 | 27 | ProtonUp-Qt<br>`net.davidotek.pupgui2` | `protonup-qt` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 28 | GNU Image Manipulation Program<br>`org.gimp.GIMP` | `gimp` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
@@ -98,22 +102,22 @@ are explained [below the warnings](#other-words-in-the-notes).
 | 31 | LibreWolf<br>`io.gitlab.librewolf-community` | `librewolf` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 32 | Mission Center<br>`io.missioncenter.MissionCenter` | `mission-center` | starts, with warnings | [a Rust panic message](#rust-panic) |
 | 33 | Dolphin Emulator<br>`org.DolphinEmu.dolphin-emu` | `dolphin-emu` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
-| 34 | ProtonPlus<br>`com.vysp3r.ProtonPlus` | `protonplus` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant); [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
+| 34 | ProtonPlus<br>`com.vysp3r.ProtonPlus` | `protonplus` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 35 | Proton VPN<br>`com.protonvpn.www` | `proton-vpn` | starts |  |
-| 36 | Chromium Web Browser<br>`org.chromium.Chromium` | `chromium` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant); [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
+| 36 | Chromium Web Browser<br>`org.chromium.Chromium` | `chromium` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 37 | Zen<br>`app.zen_browser.zen` |  | not tested | no nixpkgs package (packaged in third-party flakes only) |
-| 38 | Bitwarden Password Manager<br>`com.bitwarden.desktop` | `bitwarden-desktop` | starts, with warnings | [Chromium's GPU process did not start](#chromium-gpu-unusable); [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
-| 39 | Protontricks<br>`com.github.Matoking.protontricks` | `protontricks` | not tested | fails in the test VM, not because of flatnix: the test VM has no Steam installation; its only window is a message box, without flatnix too |
+| 38 | Bitwarden Password Manager<br>`com.bitwarden.desktop` | `bitwarden-desktop` | starts, with warnings | [Chromium's GPU process did not start](#chromium-gpu-unusable)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
+| 39 | Protontricks<br>`com.github.Matoking.protontricks` | `protontricks` | not tested | fails in the test VM, not because of flatnix: the test VM has no Steam installation. Its only window is a message box, without flatnix too |
 | 40 | Stremio<br>`com.stremio.Stremio` | `stremio-linux-shell` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 41 | Kdenlive<br>`org.kde.kdenlive` | `kdePackages.kdenlive` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
 | 42 | FreeTube<br>`io.freetubeapp.FreeTube` | `freetube` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 43 | Bambu Studio<br>`com.bambulab.BambuStudio` | `bambu-studio` | not tested | not built (the matrix tests only packages it can fetch): the build gate (repack) would compile wxwidgets-3.1.7 |
-| 44 | melonDS<br>`net.kuribo64.melonDS` | `melonds` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant); [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
+| 44 | melonDS<br>`net.kuribo64.melonDS` | `melonds` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 45 | Whatsie<br>`com.ktechpit.whatsie` | `whatsie` | starts |  |
 | 46 | Fedora Media Writer<br>`org.fedoraproject.MediaWriter` | `mediawriter` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
 | 47 | RustDesk<br>`com.rustdesk.RustDesk` | `rustdesk` | not tested | not built (the matrix tests only packages it can fetch): the build gate (repack) would compile libsciter-4.4.8.23-bis |
 | 48 | Vesktop<br>`dev.vencord.Vesktop` | `vesktop` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
-| 49 | xemu<br>`app.xemu.xemu` | `xemu` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant); [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
+| 49 | xemu<br>`app.xemu.xemu` | `xemu` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 50 | Epic Games Launcher<br>`com.epicgames.launcher` | `epic-games-launcher` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 51 | Krita<br>`org.kde.krita` | `krita` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
 | 52 | Thunderbird<br>`org.mozilla.thunderbird` | `thunderbird` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
@@ -128,7 +132,7 @@ are explained [below the warnings](#other-words-in-the-notes).
 | 61 | OrcaSlicer<br>`com.orcaslicer.OrcaSlicer` | `orca-slicer` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
 | 62 | KeePassXC<br>`org.keepassxc.KeePassXC` | `keepassxc` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
 | 63 | Blender<br>`org.blender.Blender` | `blender` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
-| 64 | ScummVM<br>`org.scummvm.ScummVM` | `scummvm` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant); [some D-Bus calls refused that Flatpak would allow](#dbus-denials); [gets more than its Flathub permissions](#wider-than-flathub) |
+| 64 | ScummVM<br>`org.scummvm.ScummVM` | `scummvm` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials)<br>[gets more than its Flathub permissions](#wider-than-flathub) |
 | 65 | ZapZap<br>`com.rtosta.zapzap` | `zapzap` | starts, with warnings | [another program's window opened](#foreign-window) |
 | 66 | PrimeHack<br>`io.github.shiiion.primehack` | `dolphin-emu-primehack` | starts |  |
 | 67 | Disk Usage Analyzer<br>`org.gnome.baobab` | `baobab` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
@@ -136,12 +140,12 @@ are explained [below the warnings](#other-words-in-the-notes).
 | 69 | Video Downloader<br>`com.github.unrud.VideoDownloader` | `video-downloader` | starts |  |
 | 70 | Supermodel<br>`com.supermodel3.Supermodel` |  | not tested | a command-line arcade emulator (nixpkgs supermodel): it opens a window only for a ROM set given as an argument |
 | 71 | Signal Desktop<br>`org.signal.Signal` | `signal-desktop` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
-| 72 | Wine<br>`org.winehq.Wine` |  | not tested | a compatibility layer (nixpkgs wine): `wine` alone opens no window; a console application on Flathub |
+| 72 | Wine<br>`org.winehq.Wine` |  | not tested | a compatibility layer (nixpkgs wine): `wine` alone opens no window, and it is a console application on Flathub |
 | 73 | Vinegar<br>`org.vinegarhq.Vinegar` | `vinegar` | starts |  |
 | 74 | HandBrake<br>`fr.handbrake.ghb` | `handbrake` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
 | 75 | Resources<br>`net.nokyan.Resources` | `resources` | not sandboxed by default | the wrapper build passed it through unsandboxed: system-component:share/polkit-1/actions ([details](security-tradeoffs/05-what-stays-unsandboxed.md)) |
-| 76 | Zoom<br>`us.zoom.Zoom` | `zoom-us` | starts, with warnings | [a process crashed](#coredump); [some D-Bus calls refused that Flatpak would allow](#dbus-denials); [gets more than its Flathub permissions](#wider-than-flathub) |
-| 77 | Camera<br>`org.gnome.Snapshot` | `snapshot` | not tested | fails in the test VM, not because of flatnix: a blank window with a spinner, without flatnix too, also with the test VM's camera (a test pattern that PipeWire offers); it never calls the Camera portal in the test's time, cause not found |
+| 76 | Zoom<br>`us.zoom.Zoom` | `zoom-us` | starts, with warnings | [a process crashed](#coredump)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials)<br>[gets more than its Flathub permissions](#wider-than-flathub) |
+| 77 | Camera<br>`org.gnome.Snapshot` | `snapshot` | not tested | fails in the test VM, not because of flatnix: a blank window with a spinner, without flatnix too, also with the test VM's camera (a test pattern that PipeWire offers). It never calls the Camera portal in the test's time. The cause is not known. |
 | 78 | Calculator<br>`org.gnome.Calculator` | `gnome-calculator` | starts |  |
 | 79 | Thunderbird ESR<br>`org.mozilla.thunderbird_esr` | `thunderbird-esr` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 80 | Jellyfin Desktop<br>`org.jellyfin.JellyfinDesktop` | `jellyfin-desktop` | starts |  |
@@ -160,7 +164,7 @@ are explained [below the warnings](#other-words-in-the-notes).
 | 93 | Shortwave<br>`de.haeckerfelix.Shortwave` | `shortwave` | starts |  |
 | 94 | PortProton<br>`ru.linux_gaming.PortProton` |  | not tested | no nixpkgs package |
 | 95 | Hidamari<br>`io.github.jeffshee.Hidamari` |  | not tested | no nixpkgs package |
-| 96 | Minecraft Launcher<br>`com.mojang.Minecraft` |  | not tested | the nixpkgs launcher was removed (minecraft throws); Prism Launcher is tested instead under its own ID |
+| 96 | Minecraft Launcher<br>`com.mojang.Minecraft` |  | not tested | the nixpkgs launcher was removed (minecraft throws). Prism Launcher is tested instead under its own ID. |
 | 97 | Rufin<br>`app.rufin.rufin` | `rufin` | starts |  |
 | 98 | LACT<br>`io.github.ilya_zlobintsev.LACT` | `lact` | not sandboxed by default | a builtin exclude (lib/data/excludes.json): a system administration tool, needs host devices, polkit or the system bus ([details](security-tradeoffs/05-what-stays-unsandboxed.md)) |
 | 99 | PDF Arranger<br>`com.github.jeromerobert.pdfarranger` | `pdfarranger` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
@@ -168,16 +172,16 @@ are explained [below the warnings](#other-words-in-the-notes).
 
 ## What the warnings mean
 
-A warning never stands for a failed sandbox check: a failed check is a failure
+A failed sandbox check is not a warning but a failure
 (`security`). No app in this list has one.
 
 ### `broad-grant`
 
-31 apps. The app's Flathub permissions grant `home` or `host` (or a folder that holds the test's files), so the test files planted in the home folder, such as `~/.ssh/id_canary`, were visible to it. flatnix applies the grant as Flatpak does; it is not a sandbox failure. `security.flatnix.strictness = "narrowed"` replaces such grants with narrower ones ([trade-off 4.14](security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed)).
+31 apps. The app's Flathub permissions grant `home` or `host`, or a folder that holds the test's files. It could therefore see the files that the test puts in the home folder, such as `~/.ssh/id_canary`. flatnix applies the grant as Flatpak does. `security.flatnix.strictness = "narrowed"` replaces such grants with narrower ones ([trade-off 4.14](security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed)).
 
 ### `dbus-denials`
 
-30 apps. flatnix's D-Bus filter refused calls that Flatpak's filter would let through, or that the log cannot judge. Some are refused on purpose (the DynamicLauncher portal, Spawn, names that run code on the host); others may be flatnix being stricter than it needs to be. The app still ran; a feature behind such a call may not work ([app-matrix.md 6](app-matrix.md#6-per-app-checks), D3). In the [weekly run of 2026-12-20](https://github.com/WitteShadovv/flatnix/actions/runs/50600799874) the refused calls included RealtimeKit (a thread's scheduling priority for audio and video), GNOME's idle monitor, the accessibility bus and the portal's app registry; that run's `app-matrix-results` artifact lists them per app.
+30 apps. flatnix's D-Bus filter refused calls that Flatpak's filter would let through, or that the log can't judge. flatnix refuses the DynamicLauncher portal, Spawn and names that run code on the host by design. In other cases it may be stricter than it needs to be. The app still ran, but a feature behind such a call may not work ([app-matrix.md 6](app-matrix.md#6-per-app-checks), D3). In the [weekly run of 2026-12-20](https://github.com/WitteShadovv/flatnix/actions/runs/50600799874) the refused calls included RealtimeKit (a thread's scheduling priority for audio and video), GNOME's idle monitor, the accessibility bus and the portal's app registry. That run's `app-matrix-results` artifact lists them per app.
 
 ### `wider-than-flathub`
 
@@ -197,7 +201,7 @@ A warning never stands for a failed sandbox check: a failed check is a failure
 
 ### `chromium-gpu-unusable`
 
-2 apps. The app printed `GPU process isn't usable`. The test VM has no GPU, only software rendering; on real hardware this may not happen.
+2 apps. The app printed `GPU process isn't usable`. The test VM has no GPU, only software rendering, so this may not happen on real hardware.
 
 ### `gtk-critical`
 
@@ -211,7 +215,7 @@ A warning never stands for a failed sandbox check: a failed check is a failure
 
 - **buildFHSEnv launcher**: a nixpkgs package that runs its program in
   a root file system of its own, as game launchers such as Lutris do.
-  flatnix can sandbox these, but leaves some unsandboxed by default
+  flatnix can sandbox these. It leaves some unsandboxed by default
   until each has a test
   ([trade-off 5.4](security-tradeoffs/05-what-stays-unsandboxed.md#54-built-in-excludes-and-defaultpolicy)).
 - **builtin exclude**: an app flatnix leaves unsandboxed by default,
@@ -220,15 +224,15 @@ A warning never stands for a failed sandbox check: a failed check is a failure
   uses, such as polkit actions, which flatnix leaves unsandboxed
   ([trade-off 5.2](security-tradeoffs/05-what-stays-unsandboxed.md#52-system-components)).
 - **build gate**: the matrix tests only apps it can fetch from the
-  binary cache or build cheaply; an app that would need a large build
+  binary cache or build cheaply. An app that would need a large build
   is skipped ([app-matrix.md 7.3](app-matrix.md#73-build-gate)).
 - **Spawn**: the portal through which a sandboxed app starts new
-  processes. `spawn = "all"` lets an app start a copy of itself with
-  settings it chooses, which has its own risk
+  processes. With `spawn = "all"` an app can start a copy of itself
+  with settings it chooses. That has its own risk
   ([trade-off 3.3](security-tradeoffs/03-portals-and-process-creation.md#33-spawn-access-none-by-default-all-for-relaunches-steam)).
 
-## Help keep this list honest
+## Report your results
 
-If an app works or fails for you in daily use, especially on GNOME,
-Plasma or a real GPU, an issue saying so helps the next reader
-([`compatibility.md`](compatibility.md) collects such reports).
+Does an app work or fail for you in daily use? Please open an issue,
+especially if you use GNOME, Plasma or a real GPU.
+[`compatibility.md`](compatibility.md) collects such reports.

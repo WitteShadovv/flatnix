@@ -29,13 +29,13 @@ NOT_TESTED = "not tested"
 LABELS = (STARTS, STARTS_WARN, KNOWN, NOT_SANDBOXED, BROKEN, NOT_TESTED)
 MEANING = {
     STARTS: "window shown, stayed up, sandbox checks held, nothing to report",
-    STARTS_WARN: "the same, with something worth knowing;"
-    " [What the warnings mean](#what-the-warnings-mean)",
-    KNOWN: "does not start with the defaults because of flatnix; the row says what to do",
-    NOT_SANDBOXED: "flatnix leaves it unsandboxed on purpose; it runs as without flatnix",
+    STARTS_WARN: "the same, but the run recorded a warning."
+    " See [What the warnings mean](#what-the-warnings-mean)",
+    KNOWN: "does not start with the defaults because of flatnix. The row says what to do.",
+    NOT_SANDBOXED: "flatnix leaves it unsandboxed, so it runs as without flatnix",
     BROKEN: "the nixpkgs package fails without flatnix too",
-    NOT_TESTED: "not tested, or it fails in the test VM for a reason that is not"
-    " flatnix (no Steam install, for one); says nothing either way",
+    NOT_TESTED: "not tested, or it fails in the test VM for another reason, such as no"
+    " Steam installation. It may still work for you.",
 }
 
 # warning kind or stderr signature -> (short words for the table, the
@@ -44,10 +44,10 @@ MEANING = {
 WARNINGS: dict[str, tuple[str, str]] = {
     "broad-grant": (
         "can read your home folder, as on Flathub",
-        "The app's Flathub permissions grant `home` or `host` (or a folder "
-        "that holds the test's files), so the test files planted in the home "
-        "folder, such as `~/.ssh/id_canary`, were visible to it. flatnix "
-        "applies the grant as Flatpak does; it is not a sandbox failure. "
+        "The app's Flathub permissions grant `home` or `host`, or a folder "
+        "that holds the test's files. It could therefore see the files that "
+        "the test puts in the home folder, such as `~/.ssh/id_canary`. "
+        "flatnix applies the grant as Flatpak does. "
         '`security.flatnix.strictness = "narrowed"` replaces such grants '
         "with narrower ones "
         "([trade-off 4.14](docs/security-tradeoffs/04-identity-permissions-and-data.md"
@@ -56,16 +56,16 @@ WARNINGS: dict[str, tuple[str, str]] = {
     "dbus-denials": (
         "some D-Bus calls refused that Flatpak would allow",
         "flatnix's D-Bus filter refused calls that Flatpak's filter would "
-        "let through, or that the log cannot judge. Some are refused on "
-        "purpose (the DynamicLauncher portal, Spawn, names that run code on "
-        "the host); others may be flatnix being stricter than it needs to "
-        "be. The app still ran; a feature behind such a call may not work "
+        "let through, or that the log can't judge. flatnix refuses the "
+        "DynamicLauncher portal, Spawn and names that run code on the host by "
+        "design. In other cases it may be stricter than it needs to be. The "
+        "app still ran, but a feature behind such a call may not work "
         "([app-matrix.md 6](docs/app-matrix.md#6-per-app-checks), D3). In the "
         "[weekly run of 2026-12-20](https://github.com/WitteShadovv/flatnix/"
         "actions/runs/50600799874) "
         "the refused calls included RealtimeKit (a thread's scheduling "
         "priority for audio and video), GNOME's idle monitor, the "
-        "accessibility bus and the portal's app registry; that run's "
+        "accessibility bus and the portal's app registry. That run's "
         "`app-matrix-results` artifact lists them per app.",
     ),
     "wider-than-flathub": (
@@ -127,7 +127,7 @@ WARNINGS: dict[str, tuple[str, str]] = {
     "chromium-gpu-unusable": (
         "Chromium's GPU process did not start",
         "The app printed `GPU process isn't usable`. The test VM has no GPU, "
-        "only software rendering; on real hardware this may not happen.",
+        "only software rendering, so this may not happen on real hardware.",
     ),
     "gtk-critical": (
         "a GTK error message",
@@ -202,8 +202,8 @@ def notes(e: dict[str, Any]) -> str:
         if v == "pass":
             return known
     if v == "warn":
-        warned = "; ".join(f"[{WARNINGS[w][0]}](#{w})" for w in e.get("warnings") or [])
-        return f"{warned}; {known}" if flaky else warned
+        warned = "<br>".join(f"[{WARNINGS[w][0]}](#{w})" for w in e.get("warnings") or [])
+        return f"{warned}<br>{known}" if flaky else warned
     why = e.get("why") or ""
     parts = []
     if v == "fail" and e.get("category") == "environment":
@@ -263,38 +263,42 @@ def render(expected: dict[str, Any], popular: dict[str, Any], apps: dict[str, An
         "",
         GENERATED,
         "",
-        f"Flathub's {len(rows)} most installed apps, as flatnix's",
-        "[app matrix](app-matrix.md) last recorded them: does each start",
-        "under flatnix with the permissions a NixOS user would get? Look up",
-        "an app you use. An app that is not listed may work fine too, and",
-        "[`compatibility.md`](compatibility.md) has others. The list",
-        f"is Flathub's ranking of {str(popular.get('fetchedAt', ''))[:10]}.",
+        f"This page lists Flathub's {len(rows)} most installed apps and whether",
+        "each starts under flatnix with the permissions a NixOS user would",
+        "get. The verdicts come from flatnix's [app matrix](app-matrix.md).",
+        "An app that is not listed may work fine too, and",
+        "[`compatibility.md`](compatibility.md) has others. The list is",
+        f"Flathub's ranking of {str(popular.get('fetchedAt', ''))[:10]}.",
         "",
-        '**What "starts" means.** In a NixOS VM with a headless sway',
-        "session, no GPU and no network, the app showed a window that is not",
-        "blank and stayed up for 10 seconds, and every sandbox check held: it",
-        "was walled off from the rest of the system (its own namespaces, a",
-        "system-call filter, no way to gain privileges), it reached the session",
-        "bus and the compositor only through flatnix's filters, and it saw none",
-        "of the test files in the home folder that its permissions do not grant",
-        "([What a PASS means](app-matrix.md#2-what-a-pass-means),",
-        "[the checks](app-matrix.md#6-per-app-checks)). It does not",
-        "mean that the app's features work: no files were opened, nothing was",
-        "logged into, nothing was played or printed. GNOME, Plasma, NVIDIA and",
-        "real GPUs are not part of this test",
+        '"Starts" means that the app showed a window that is not blank and',
+        "stayed up for 10 seconds. The test runs in a NixOS VM with a headless",
+        "sway session, no GPU and no network. The sandbox checks also held:",
+        "",
+        "- The app had its own namespaces, a system-call filter and no way to",
+        "  gain privileges.",
+        "- It reached the session bus and the compositor only through flatnix's",
+        "  filters.",
+        "- It saw none of the test files in the home folder that its",
+        "  permissions do not grant.",
+        "",
+        "[What a PASS means](app-matrix.md#2-what-a-pass-means) and",
+        "[the checks](app-matrix.md#6-per-app-checks) have the details.",
+        "",
+        "The test does not check that the app's features work. It opens no",
+        "files, logs into nothing, and plays and prints nothing. It does not",
+        "cover GNOME, Plasma, NVIDIA or real GPUs",
         "([Fidelity](app-matrix.md#10-fidelity)).",
         "",
-        '**What it does not tell you.** "Starts" is not "well confined". An',
-        "app with [`broad-grant`](#broad-grant) could read files such as",
-        "`~/.ssh` during the test, because its Flathub permissions grant the",
-        "home folder; the checks only make sure that an app sees nothing beyond",
-        "its permissions. Per-app notes, such as Firefox's content sandbox,",
-        "are in [`apps.md`](apps.md) and [`compatibility.md`](compatibility.md).",
+        "An app that starts can still have broad permissions. An app with",
+        "[`broad-grant`](#broad-grant) could read files such as `~/.ssh` during",
+        "the test, because its Flathub permissions grant the home folder.",
+        "[`apps.md`](apps.md) and [`compatibility.md`](compatibility.md) have",
+        "notes on single apps, such as Firefox's content sandbox.",
         "",
-        "**Where the verdicts come from.** `tests/apps/expected.json`: the",
-        f"[full run of {src['date']}]({src['run']}),",
-        "with the verdicts that later runs changed and confirmed. The weekly",
-        "run compares itself with that file, and a pull request that changes a",
+        "The verdicts are in `tests/apps/expected.json`. They start from the",
+        f"[full run of {src['date']}]({src['run']})",
+        "and include what later runs changed and confirmed. The weekly run",
+        "compares itself with that file, and a pull request that changes a",
         "verdict changes the file. [`app-matrix-results.md`](app-matrix-results.md)",
         "has the raw tables of the full run, the cause of each failure, and",
         "which later runs changed what.",
@@ -306,10 +310,10 @@ def render(expected: dict[str, Any], popular: dict[str, Any], apps: dict[str, An
         *(f"| {lab} | {counts[lab]} | {MEANING[lab]} |" for lab in LABELS),
         "",
         f"{started} of the {len(rows)} apps were launched under flatnix in the",
-        "test VM. That includes the known issue, and the apps under",
-        '"fails without flatnix too" and "not tested" that failed only after',
-        "their launch. The others had no package, open no window, were not",
-        "built, or are left unsandboxed.",
+        "test VM. That includes the known issue. It also includes the apps",
+        'under "fails without flatnix too" and "not tested" that failed only',
+        "after their launch. The others had no package, open no window, were",
+        "not built, or are left unsandboxed.",
         "",
         "## Apps",
         "",
@@ -323,7 +327,7 @@ def render(expected: dict[str, Any], popular: dict[str, Any], apps: dict[str, An
         "",
         "## What the warnings mean",
         "",
-        "A warning never stands for a failed sandbox check: a failed check is a failure",
+        "A failed sandbox check is not a warning but a failure",
         "(`security`)." + (" No app in this list has one." if not breaches else ""),
         "",
     ]
@@ -340,7 +344,7 @@ def render(expected: dict[str, Any], popular: dict[str, Any], apps: dict[str, An
         "",
         "- **buildFHSEnv launcher**: a nixpkgs package that runs its program in",
         "  a root file system of its own, as game launchers such as Lutris do.",
-        "  flatnix can sandbox these, but leaves some unsandboxed by default",
+        "  flatnix can sandbox these. It leaves some unsandboxed by default",
         "  until each has a test",
         "  ([trade-off 5.4](docs/security-tradeoffs/05-what-stays-unsandboxed.md"
         "#54-built-in-excludes-and-defaultpolicy)).",
@@ -351,19 +355,19 @@ def render(expected: dict[str, Any], popular: dict[str, Any], apps: dict[str, An
         "  ([trade-off 5.2](docs/security-tradeoffs/05-what-stays-unsandboxed.md"
         "#52-system-components)).",
         "- **build gate**: the matrix tests only apps it can fetch from the",
-        "  binary cache or build cheaply; an app that would need a large build",
+        "  binary cache or build cheaply. An app that would need a large build",
         "  is skipped ([app-matrix.md 7.3](app-matrix.md#73-build-gate)).",
         "- **Spawn**: the portal through which a sandboxed app starts new",
-        '  processes. `spawn = "all"` lets an app start a copy of itself with',
-        "  settings it chooses, which has its own risk",
+        '  processes. With `spawn = "all"` an app can start a copy of itself',
+        "  with settings it chooses. That has its own risk",
         "  ([trade-off 3.3](docs/security-tradeoffs/03-portals-and-process-creation.md"
         "#33-spawn-access-none-by-default-all-for-relaunches-steam)).",
         "",
-        "## Help keep this list honest",
+        "## Report your results",
         "",
-        "If an app works or fails for you in daily use, especially on GNOME,",
-        "Plasma or a real GPU, an issue saying so helps the next reader",
-        "([`compatibility.md`](compatibility.md) collects such reports).",
+        "Does an app work or fail for you in daily use? Please open an issue,",
+        "especially if you use GNOME, Plasma or a real GPU.",
+        "[`compatibility.md`](compatibility.md) collects such reports.",
         "",
     ]
     # links in this file are written from the repository root
