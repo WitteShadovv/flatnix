@@ -39,8 +39,8 @@
     },
     {
       "base": "home",
-      "why": "Nix's user profiles, whose bin directories are on PATH (~/.nix-profile and the profile links in ~/.local/state/nix/profiles it points at), the channels nix-env and nix-shell evaluate (~/.nix-defexpr) and nixpkgs' older user configuration and overlays (~/.nixpkgs)",
-      "paths": [".nix-profile", ".local/state/nix", ".nix-defexpr", ".nixpkgs"]
+      "why": "Nix's user profiles, whose bin directories are on PATH (~/.nix-profile and the profile links in ~/.local/state/nix/profiles it points at), the channels nix-env and nix-shell evaluate (~/.nix-defexpr) and the URLs nix-channel --update fetches them from (~/.nix-channels), and nixpkgs' older user configuration and overlays (~/.nixpkgs)",
+      "paths": [".nix-profile", ".local/state/nix", ".nix-defexpr", ".nix-channels", ".nixpkgs"]
     },
     {
       "base": "home",
