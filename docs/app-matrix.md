@@ -288,6 +288,14 @@ entry's command name, which corroborates the ID.
 | `x11only`: insists on X11, which a Wayland app's profile does not grant | Calculator | FAIL `launch`, cause `flatnix` |
 | `bigdata`: writes 1.25 GiB to its cache, then as `good` | Calculator | PASS: more than a test VM's default disk, and the fixtures after it start on a reset home |
 
+wlroots sometimes never pairs a mapped X11 window with its Wayland
+surface, so sway has no view of it (about 1 in 100 starts;
+[`vm-electron`](../tests/vm/README.md#vm-electron) tolerates it too). A
+fixture whose run or control run ends that way, with a viewable X window
+in `_NET_CLIENT_LIST_STACKING` that is missing from `_NET_CLIENT_LIST`,
+runs once more, and that second run alone must give the expected verdict.
+Nothing else is run again (but `crash`, whose retry is part of its test).
+
 After the fixtures, the self-test boots the VM, writes a file to `/var`,
 reboots and checks that the file is gone: every boot starts on a new disk.
 
@@ -775,6 +783,7 @@ running app, but the diagnostics are still collected. The status is
   next to that script. Sets `cause`: `flatnix` when the control run
   passes, `environment` when it fails too, and `unknown` when its command
   cannot be found or run at all outside flatnix (exit status 126 or 127),
+  or when the compositor never showed the X11 window it mapped (3.6),
   because that says nothing about the app.
 
 **Retries.** At the end of a shard, every FAIL except `mapping`, `profile`

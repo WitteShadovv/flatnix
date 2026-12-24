@@ -70,6 +70,47 @@
           # Static so that it can be bind-mounted alone into any sandbox.
           probe = pkgs.pkgsStatic.callPackage ./tests/probe/package.nix { };
         };
+
+      # `nix run .#demo-vm` (examples/demo-vm/configuration.nix): the
+      # template's system with a second app, a fake secret and a session
+      # that starts by itself, in a VM with a throwaway disk. On the flake's
+      # own package set (tests/shared-pkgs.nix), as the template-default
+      # check evaluates the template.
+      demoVm =
+        pkgs:
+        let
+          inherit
+            (nixpkgs.lib.nixosSystem {
+              modules = [
+                (import ./tests/shared-pkgs.nix pkgs)
+                self.nixosModules.default
+                ./examples/demo-vm/configuration.nix
+              ];
+            })
+            config
+            ;
+        in
+        pkgs.writeShellApplication {
+          name = "flatnix-demo-vm";
+          runtimeInputs = [ pkgs.coreutils ];
+          text = ''
+            dir=$(mktemp -d "''${TMPDIR:-/tmp}/flatnix-demo.XXXXXX")
+            trap 'rm -rf "$dir"' EXIT
+            if [ ! -w /dev/kvm ]; then
+              echo "/dev/kvm is missing or not writable (no virtualisation, or you are not in" >&2
+              echo "the kvm group): the VM runs emulated, which takes minutes to boot." >&2
+            fi
+            echo "Booting. A QEMU window opens; the session logs in by itself." >&2
+            echo "Stop the VM: sudo poweroff in it (password demo), or close its window." >&2
+            cd "$dir"
+            # The VM's disk, and its /tmp/xchg share, go to $dir. SHARED_DIR
+            # would share a host directory: unset.
+            unset SHARED_DIR
+            NIX_DISK_IMAGE="$dir/disk.qcow2" TMPDIR="$dir" USE_TMPDIR=1 \
+              ${config.system.build.vm}/bin/run-${config.networking.hostName}-vm "$@"
+          '';
+          meta.description = "A throwaway NixOS VM with flatnix, sway and two sandboxed apps";
+        };
     in
     {
       packages = forAllSystems (
@@ -77,7 +118,11 @@
         let
           p = mkPackages pkgs;
         in
-        p // { default = p.flatnix-run; }
+        p
+        // {
+          default = p.flatnix-run;
+          demo-vm = demoVm pkgs;
+        }
       );
 
       # The app matrix (docs/app-matrix.md): its test driver and driver
@@ -141,6 +186,13 @@
             type = "app";
             program = "${self.packages.${system}.flathub-db.update}/bin/flathub-db-update";
             meta.description = "Refresh the vendored Flathub permission database";
+          };
+          # nix run github:WitteShadovv/flatnix#demo-vm: a throwaway NixOS VM
+          # with sway and two sandboxed apps (examples/demo-vm/configuration.nix)
+          demo-vm = {
+            type = "app";
+            program = lib.getExe self.packages.${system}.demo-vm;
+            meta.description = "Boot a throwaway NixOS VM with flatnix, sway and two sandboxed apps";
           };
           # Check lib/data/aliases.json against Flathub and nixpkgs (run from a checkout).
           check-aliases = {

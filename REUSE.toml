@@ -147,3 +147,11 @@ SPDX-FileCopyrightText = [
   "flatnix contributors (the changes)",
 ]
 SPDX-License-Identifier = "BSD-3-Clause"
+
+# The demo VM's commands, shown verbatim by README.md and the VM's welcome
+# terminal (examples/demo-vm/configuration.nix): no room for a header.
+[[annotations]]
+path = "examples/demo-vm/commands.txt"
+precedence = "closest"
+SPDX-FileCopyrightText = "flatnix contributors"
+SPDX-License-Identifier = "MIT-0"
