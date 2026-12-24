@@ -342,7 +342,7 @@ pub fn classify(end: End, f: &Facts, program: &Program) -> Option<Advice> {
                 if f.fhs {
                     "add the package that provides it to the FHS root (targetPkgs)".into()
                 } else {
-                    "add the program's package to the app's dependencies; prebuilt programs that \
+                    "add the program's package to the app's dependencies. Prebuilt programs that \
                      expect /usr or /lib paths need FHS mode"
                         .into()
                 },
@@ -351,7 +351,7 @@ pub fn classify(end: End, f: &Facts, program: &Program) -> Option<Advice> {
         End::Exited(126) => {
             return a(
                 "a program it runs could not be executed in the sandbox (status 126)".into(),
-                "check that it is executable and built for this machine; prebuilt programs need FHS mode".into(),
+                "check that it is executable and built for this machine. Prebuilt programs need FHS mode".into(),
             )
         }
         _ => {}

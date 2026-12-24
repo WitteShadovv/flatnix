@@ -21,7 +21,7 @@ Home Manager generations (flatnix-permissions.json). NEW defaults to
   --exit-code   exit 1 when an app was added, widened its permissions or
                 lost its sandbox (still installed, now unsandboxed)
   --activation  for activation scripts: silent when OLD has no manifest or
-                nothing changed; never fails
+                nothing changed. Never fails
 ";
 
 fn die(msg: &str) -> ! {

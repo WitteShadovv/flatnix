@@ -367,7 +367,7 @@ def _parse_filesystem_flags(filesystem, negated, strict=False):
             if strict:
                 raise ContextError(
                     f'Unexpected filesystem suffix ":{suffix}" in {filesystem!r}'
-                    " (valid: :ro, :rw, :create; :reset with --nofilesystem=host)"
+                    " (valid: :ro, :rw, :create, and :reset with --nofilesystem=host)"
                 )
         if negated and mode != MODE_NONE:
             mode = MODE_NONE
@@ -1436,7 +1436,7 @@ def strip_escape_grants(ctx, dropped):
             "value": value,
             "reason": "host-escape grant not taken from the Flathub database ("
             + why
-            + "); grant it explicitly with apps.<name>.permissions",
+            + "). Grant it explicitly with apps.<name>.permissions",
         }
         dropped.append(d)
         return d
@@ -1496,8 +1496,8 @@ def strip_escape_grants(ctx, dropped):
                     "value": unparse_filesystem_flags(fs, mode),
                     "reason": "kept read-only as "
                     + unparse_filesystem_flags(fs, MODE_RO)
-                    + ": a writable directory of host sockets that other apps are given;"
-                    " grant it writable with apps.<name>.permissions",
+                    + ": a writable directory of host sockets that other apps are given."
+                    " Grant it writable with apps.<name>.permissions",
                 }
             )
     return ctx

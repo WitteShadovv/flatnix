@@ -243,7 +243,7 @@ let
         lib.optional (sys src && src.comps == [ ]) "src `/` (the whole host) is not allowed"
         ++ lib.optional (
           src.base == "~" && src.comps == [ ]
-        ) "src `~/` (the whole home) is not allowed; use `--filesystem=home`"
+        ) "src `~/` (the whole home) is not allowed. Use `--filesystem=home`"
         ++ lib.optional (run src && src.comps == [ ]) "src is the whole runtime directory"
         ++ lib.optional (
           sys src
@@ -1589,8 +1589,8 @@ in
           `apps.<name>.permissions = [ "--nofilesystem=home" "--filesystem=xdg-documents" ];`
           (revoking `host` leaves a separate `home` grant in place).
           The warning only knows app IDs that are fixed at evaluation time
-          (`apps.<name>.appId` or a curated alias in `lib/data/aliases.json`);
-          the `broadGrants` section of
+          (`apps.<name>.appId` or a curated alias in `lib/data/aliases.json`).
+          The `broadGrants` section of
           ${if isNixOS then "`system.build.flatnixReport`" else "`home.flatnixReport`"}
           (`report.json`, `report.txt`) lists every app after app ID
           resolution, and `broadGrantsCheck` checks every app at build time.
@@ -1750,7 +1750,7 @@ in
           (`database`) was generated more than this many days before the
           date of the nixpkgs you build with (from
           `lib.trivial.versionSuffix`, set by the nixpkgs flake). Evaluation
-          never reads the clock, so a pure and an impure evaluation agree;
+          never reads the clock, so a pure and an impure evaluation agree.
           `flatnix doctor` checks the same limit against the current date at
           run time. A database that old no longer describes the apps you install:
           permissions Flathub added or removed since then are missing. The

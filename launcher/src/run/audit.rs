@@ -264,14 +264,14 @@ impl Recorder {
 pub fn withheld(name: &str) -> Option<String> {
     if let Some(n) = crate::profile::escape_bus_name(name) {
         return Some(format!(
-            "host-escape name (the service behind {} runs code or injects input on the host for its caller; \
+            "host-escape name (the service behind {} runs code or injects input on the host for its caller, see \
              docs/security-tradeoffs/04-identity-permissions-and-data.md, 4.3)",
             n
         ));
     }
     if name == "org.freedesktop.portal" || name.starts_with("org.freedesktop.portal.") {
         return Some(
-            "portal name (reachable already; which portal calls are allowed comes from the portal options, \
+            "portal name (reachable already, but which portal calls are allowed comes from the portal options, \
              docs/configuration.md)"
                 .to_string(),
         );
@@ -372,7 +372,7 @@ pub fn report(app_id: &str, rec: &Recorder) -> String {
     );
     let _ = writeln!(
         out,
-        "end of the flatnix audit of {} (printed after the sandbox exited; text the app printed is above it)",
+        "end of the flatnix audit of {} (printed after the sandbox exited, text the app printed is above it)",
         app_id
     );
     out

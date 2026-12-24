@@ -139,7 +139,7 @@ impl ProxyArgs {
     fn add_session_filters(&mut self, ctx: &Context, app_id: &str, access: PortalAccess) -> Result<()> {
         if let Some(w) = covered_portal_names(&format!("{}.*", app_id), access) {
             return Err(Error::setup(format!(
-                "the app ID {} covers {} (its implicit --own={}.*); refused without {}",
+                "the app ID {} covers {} (its implicit --own={}.*), refused without {}",
                 app_id,
                 w.names(),
                 app_id,
@@ -164,7 +164,7 @@ impl ProxyArgs {
                     name,
                     n,
                     if name == implicit {
-                        "; choose another apps.<name>.appId"
+                        ". Choose another apps.<name>.appId"
                     } else {
                         ""
                     }
@@ -176,7 +176,7 @@ impl ProxyArgs {
         if let Some(n) = covered_shared_connection_name(&format!("{}.*", app_id)) {
             return Err(Error::setup(format!(
                 "the app ID {} covers the bus name {} (its implicit --own={}.*), which a desktop shell \
-                 serves on a shared connection (architecture.md 6.7); choose another apps.<name>.appId",
+                 serves on a shared connection (architecture.md 6.7). Choose another apps.<name>.appId",
                 app_id, n, app_id
             )));
         }
@@ -347,7 +347,7 @@ pub fn lowered_grant_warning(name: &str, pol: Policy, access: PortalAccess) -> O
     let w = covered_portal_names(name, access)?;
     let serve = if w.names.len() == 1 { "serves" } else { "serve" };
     Some(format!(
-        "session bus: --{}={} covers {}, which {} the {}; it is lowered to --see={} (set {} to keep it)",
+        "session bus: --{}={} covers {}, which {} the {}. It is lowered to --see={} (set {} to keep it)",
         pol.as_str(),
         name,
         w.names.join(" and "),
@@ -619,7 +619,7 @@ pub const SHARED_CONNECTIONS: &[SharedConnection] = &[
     },
     SharedConnection {
         process:
-            "cinnamon 6.8.4 (with muffin 6.8.6 in-process; internal screensaver and notification daemon on by default)",
+            "cinnamon 6.8.4 (with muffin 6.8.6 in-process, internal screensaver and notification daemon on by default)",
         shell_names: &["org.Cinnamon", "org.cinnamon.Muffin.RemoteDesktop"],
         services: &[
             ("org.cinnamon.ScreenSaver", &["/org/cinnamon/ScreenSaver"]),
@@ -702,7 +702,7 @@ pub fn shared_connection_policy(name: &str, pol: Policy, narrowed: &mut Vec<&'st
     let base = name.strip_suffix(".*").unwrap_or(name);
     let msg = format!(
         "session bus: --{}={} is narrowed to the objects of {} (their connection also serves the desktop \
-         shell; grant the shell's own name to keep the whole connection)",
+         shell, grant the shell's own name to keep the whole connection)",
         pol.as_str(),
         name,
         svcs.join(", ")

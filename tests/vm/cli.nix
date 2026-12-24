@@ -849,7 +849,7 @@ in
               soft(r[0][0] == 0 and info.get("trusted") is True, f"nix store info inside (inherit): {r[0]}")
               soft(r[1][0] == 0, f"nix path-info (inherit): {r[1]}")
               err = sh("cat /tmp/vmcli-nixdi.err")
-              soft("allowNixDaemon: you are a trusted Nix user; this tool has root-equivalent access through the daemon" in err,
+              soft("allowNixDaemon: you are a trusted Nix user. This tool has root-equivalent access through the daemon" in err,
                    f"no trusted-user warning with nixDaemonTrust = inherit: {err!r}")
 
           with subtest("allowUserNamespaces"):

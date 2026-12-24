@@ -87,7 +87,7 @@ in
         affects
         ++ [
           ''
-            Apps that do not use Spawn are unaffected; real Flatpak apps are
+            Apps that do not use Spawn are unaffected. Real Flatpak apps are
             untouched.''
         ]
       );
@@ -209,7 +209,7 @@ in
         and fds unchanged.
 
       security.flatnix.spawn.enable = false; (or remove the setting)
-        Flatpak stays untouched; flatnix apps get no Spawn (no zypak, no
+        Flatpak stays untouched. flatnix apps get no Spawn (no zypak, no
         flatpak-spawn --sandbox). Without the setting a warning says so.
 
     See "Mode A next to a system Flatpak" in docs/spawn.md.
@@ -261,7 +261,7 @@ in
             echo "      (flatnix's portal then also serves real Flatpak apps, passing their calls" >&2
             echo "      to that flatpak unchanged)" >&2
             echo "    security.flatnix.spawn.enable = false; or remove the setting (no Spawn for" >&2
-            echo "      flatnix apps; without the setting a warning says so)" >&2
+            echo "      flatnix apps. Without the setting a warning says so)" >&2
             echo "  See \"Mode A next to a system Flatpak\" in docs/spawn.md." >&2
             exit 1
           fi
@@ -291,7 +291,7 @@ in
     if [ -n "''${flatnixSpawnOff:-}" ] \
       && ${pkgs.systemd}/bin/systemctl --user is-active --quiet ${unitName}.service 2>/dev/null; then
       if ! run ${pkgs.systemd}/bin/systemctl --user stop ${unitName}.service; then
-        warnEcho "security.flatnix: could not stop ${unitName}.service; run 'systemctl --user stop ${unitName}' once."
+        warnEcho "security.flatnix: could not stop ${unitName}.service. Run 'systemctl --user stop ${unitName}' once."
       fi
     fi
   '';

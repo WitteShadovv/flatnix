@@ -36,7 +36,7 @@ pub fn profile_dirs(xdg_data_dirs: Option<&str>) -> Vec<String> {
 pub fn find_profile(app_id: &str, dirs: &[String], in_store: &dyn Fn(&str) -> bool) -> Result<String> {
     if !is_valid_app_id(app_id) {
         return Err(Error::usage(format!(
-            "{:?} is not an app ID; pass an app ID or --profile <profile.json>",
+            "{:?} is not an app ID. Pass an app ID or --profile <profile.json>",
             app_id
         )));
     }
@@ -95,8 +95,8 @@ pub fn find_profile(app_id: &str, dirs: &[String], in_store: &dyn Fn(&str) -> bo
                 Some((_, k)) if *k == key => {}
                 Some(_) => {
                     return Err(Error::usage(format!(
-                        "{} is installed only through launcher entries whose sandboxes differ: {}; \
-                         pass --profile <profile.json>",
+                        "{} is installed only through launcher entries whose sandboxes differ: {}. \
+                         Pass --profile <profile.json>",
                         app_id,
                         names.join(", ")
                     )))
@@ -105,7 +105,7 @@ pub fn find_profile(app_id: &str, dirs: &[String], in_store: &dyn Fn(&str) -> bo
         }
         let (real, _) = first.expect("names is not empty");
         crate::warn(&format!(
-            "{} has no profile of its own; using the profile of launcher entry {} \
+            "{} has no profile of its own. Using the profile of launcher entry {} \
              (its default command is that entry's command)",
             app_id, names[0]
         ));
@@ -114,7 +114,7 @@ pub fn find_profile(app_id: &str, dirs: &[String], in_store: &dyn Fn(&str) -> bo
     // the directories name the user's home: only in debug output
     crate::debug(&format!("no flatnix/{}.profile.json in {}", app_id, dirs.join(":")));
     Err(Error::usage(format!(
-        "no flatnix app {} is installed; list the installed apps with flatnix-migrate --list, \
+        "no flatnix app {} is installed. List the installed apps with flatnix-migrate --list, \
          or pass --profile <profile.json>",
         app_id
     )))
@@ -257,13 +257,13 @@ pub fn render_secret_service(ctx: &Context) -> String {
         if *pol == Policy::Own {
             s.push_str(&format!(
                 "# Secret Service: {}=own: while the app runs, the passwords other apps store go to it \
-                 (as under Flatpak; docs/security-tradeoffs.md 4.18)\n",
+                 (as under Flatpak, see docs/security-tradeoffs.md 4.18)\n",
                 name
             ));
         } else {
             s.push_str(&format!(
                 "# Secret Service: {}={}: can read every password stored in your unlocked keyrings, \
-                 not only its own (as under Flatpak); --no-talk-name={} revokes it \
+                 not only its own (as under Flatpak). --no-talk-name={} revokes it \
                  (docs/security-tradeoffs.md 4.18)\n",
                 name,
                 pol.as_str(),
@@ -314,7 +314,7 @@ fn file_access(profile: &Profile, ctx: &Context, h: &Host, target: &str) -> Resu
     if profile.cli.is_some() {
         return Err(Error::usage(
             "--file-access is not available for cli profiles: what they see depends on the project \
-             directory (docs/cli-sandbox.md); use --print-bwrap-args",
+             directory (docs/cli-sandbox.md). Use --print-bwrap-args",
         ));
     }
     let target = if target.starts_with('/') {
@@ -467,7 +467,7 @@ pub fn file_argument_hints(
 pub fn file_argument_hint_text(h: &HiddenArg) -> String {
     let nix = h.grant.replace('\\', "\\\\").replace('"', "\\\"").replace("${", "\\${");
     format!(
-        "{} is not visible in the sandbox; open it via the desktop entry or file chooser, \
+        "{} is not visible in the sandbox. Open it via the desktop entry or file chooser, \
          or grant apps.<name>.permissions = [ \"--filesystem={}\" ]",
         h.arg, nix
     )
@@ -660,7 +660,7 @@ mod tests {
         assert_eq!(got_pairs, want);
         assert_eq!(
             file_argument_hint_text(&got[0]),
-            "docs/a.txt is not visible in the sandbox; open it via the desktop entry or file chooser, \
+            "docs/a.txt is not visible in the sandbox. Open it via the desktop entry or file chooser, \
              or grant apps.<name>.permissions = [ \"--filesystem=~/docs:ro\" ]"
         );
         // a Nix string: quotes, backslashes and interpolations escaped
@@ -691,7 +691,7 @@ mod tests {
         assert!(
             s.contains(
                 "# Secret Service: org.freedesktop.secrets=talk: can read every password stored in your \
-                 unlocked keyrings, not only its own (as under Flatpak); \
+                 unlocked keyrings, not only its own (as under Flatpak). \
                  --no-talk-name=org.freedesktop.secrets revokes it"
             ),
             "{}",

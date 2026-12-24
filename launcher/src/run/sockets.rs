@@ -85,7 +85,7 @@ fn include_denied(real: &str, h: &HostDirs) -> bool {
 /// configuration (`trusted_system_config`).
 fn pulse_server_from_config(path: &str, depth: u32, h: &HostDirs) -> Option<(String, bool)> {
     if depth > MAX_INCLUDE_DEPTH {
-        crate::warn(&format!("{}: .include nested too deeply; ignored", path));
+        crate::warn(&format!("{}: .include nested too deeply. Ignored", path));
         return None;
     }
     let (text, owner) = read_config(path, h.uid)?;
@@ -399,7 +399,7 @@ pub fn add_playback_only_pulseaudio_args(bw: &mut Bwrap, h: &HostDirs) {
         dir.and_then(|d| checked_socket("playback-only PulseAudio", &sock, Some(std::slice::from_ref(&d)), h.uid));
     let Some(checked) = checked else {
         crate::warn(&format!(
-            "audio = \"playback-only\": no playback-only sound server at {}; the app has no sound \
+            "audio = \"playback-only\": no playback-only sound server at {}. The app has no sound \
              (security.flatnix.audio.playbackOnlyServer.enable in the NixOS configuration)",
             sock
         ));

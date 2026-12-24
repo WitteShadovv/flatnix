@@ -98,13 +98,13 @@ def load_store_json(path, store, what):
     if not os.path.exists(real):
         return None
     if not in_store(store, real) or not os.path.isfile(real):
-        warn(f"{what} {path} is not a file in {store}; ignored")
+        warn(f"{what} {path} is not a file in {store}. Ignored")
         return None
     try:
         with open(real, encoding="utf-8") as f:
             return json.load(f)
     except (OSError, ValueError) as e:
-        warn(f"{what} {path}: {e}; ignored")
+        warn(f"{what} {path}: {e}. Ignored")
         return None
 
 
@@ -191,7 +191,7 @@ def resolve_app(name, config, home):
     apps = load_apps(config, current_user())
     if name in apps:
         if apps[name] is None:
-            raise MigrateError(f"{name} is provided by more than one package; refused")
+            raise MigrateError(f"{name} is provided by more than one package. Refused")
         prof = load_profile(apps[name], name, store)
         if prof is None:
             raise MigrateError(f"the profile of {name} ({apps[name]}) cannot be read")
@@ -208,18 +208,18 @@ def resolve_app(name, config, home):
         return App(app_id, prof)
     if found:
         raise MigrateError(
-            "{} names more than one app: {}; give the app ID".format(name, ", ".join(sorted(found)))
+            "{} names more than one app: {}. Give the app ID".format(name, ", ".join(sorted(found)))
         )
     if APP_ID_RE.match(name) and os.path.isdir(os.path.join(home, ".var", "app", name)):
         # not (or no longer) installed through flatnix, but its directory
         # exists: copy by app ID only (no profile checks)
-        warn(f"{name} is not in the flatnix app index; using ~/.var/app/{name} without its profile")
+        warn(f"{name} is not in the flatnix app index, using ~/.var/app/{name} without its profile")
         return App(name)
     err = no_index_error(config)
     if err:
         raise err
     raise MigrateError(
-        f"no installed flatnix app is called {name} (by app ID, package or program name);"
+        f"no installed flatnix app is called {name} (by app ID, package or program name)."
         " `flatnix-migrate --list` lists them"
     )
 
@@ -312,31 +312,31 @@ def destination(src, app, home, env, to):
                 if is_below(rel, granted):
                     raise MigrateError(
                         f"{app.app_id} is granted {fs}: it uses the host's {base}/{granted}"
-                        f" directly (bound over its own {sub}/{granted}); nothing to copy"
+                        f" directly (bound over its own {sub}/{granted}). Nothing to copy"
                     )
         return f"{sub}/{rel}"
     if is_below(src, home_real) and src != home_real:
         rel = src[len(home_real) + 1 :]
         if is_below(rel, ".var"):
-            raise MigrateError(f"{src} is in ~/.var; choose the destination with --to")
+            raise MigrateError(f"{src} is in ~/.var. Choose the destination with --to")
         if app.profile is None:
             raise MigrateError(
                 f"{src} is not in an XDG base directory and {app.app_id} has no profile"
-                " to tell whether it persists it; choose the destination with --to"
+                " to tell whether it persists it. Choose the destination with --to"
             )
         if app.home_access():
             raise MigrateError(
-                f"{app.app_id} has access to your home directory: it uses ~/{rel} itself;"
-                " nothing to copy"
+                f"{app.app_id} has access to your home directory: it uses ~/{rel} itself."
+                " Nothing to copy"
             )
         if not any(is_below(rel, p) for p in app.persistent()):
             raise MigrateError(
                 f"{app.app_id} does not see ~/{rel}: it is not in an XDG base directory and"
-                " the app's profile does not persist it (--persist); choose the destination"
+                " the app's profile does not persist it (--persist). Choose the destination"
                 " with --to if you know where the app looks"
             )
         return rel
-    raise MigrateError(f"{src} is not in your home directory; choose the destination with --to")
+    raise MigrateError(f"{src} is not in your home directory. Choose the destination with --to")
 
 
 def tilde(path, home):
@@ -362,7 +362,7 @@ def open_resolved_dir(path):
                 nfd = os.open(name, O_DIR, dir_fd=fd)
             except OSError as e:
                 if e.errno in (errno.ELOOP, errno.ENOTDIR):
-                    raise MigrateError(f"{path} changed while copying; stopped") from e
+                    raise MigrateError(f"{path} changed while copying. Stopped") from e
                 raise
             os.close(fd)
             fd = nfd
@@ -425,7 +425,7 @@ class Copier:
         the way): listed in the plan; while copying it means that something
         changed after the plan, and copying stops."""
         if not self.dry:
-            raise MigrateError(f"{disp} appeared while copying; stopped")
+            raise MigrateError(f"{disp} appeared while copying. Stopped")
         getattr(self, kind).append(disp)
 
     def open_dir(self, parent_fd, name, mode, disp, infra=False):
@@ -434,7 +434,7 @@ class Copier:
         ex = lstat_at(parent_fd, name)
         if ex is not None and not stat.S_ISDIR(ex.st_mode):
             if infra:
-                raise MigrateError(f"{disp} exists and is not a directory; refused")
+                raise MigrateError(f"{disp} exists and is not a directory. Refused")
             if not self.force:
                 self.problem("conflicts", disp)
                 return None, False
@@ -451,7 +451,7 @@ class Copier:
             return os.open(name, O_DIR, dir_fd=parent_fd), ex is None
         except OSError as e:
             if e.errno in (errno.ELOOP, errno.ENOTDIR):
-                raise MigrateError(f"{disp} changed into a non-directory; stopped") from e
+                raise MigrateError(f"{disp} changed into a non-directory. Stopped") from e
             raise
 
     def place(self, parent_fd, name, disp, create):
@@ -541,12 +541,12 @@ class Copier:
         except OSError as e:
             # a symbolic link (O_NOFOLLOW) or nothing where the file was
             if e.errno in (errno.ELOOP, errno.ENOENT):
-                raise MigrateError(f"{name} changed while copying; stopped") from e
+                raise MigrateError(f"{name} changed while copying. Stopped") from e
             raise
         try:
             now = os.fstat(sfd)
             if not stat.S_ISREG(now.st_mode) or (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino):
-                raise MigrateError(f"{name} changed while copying; stopped")
+                raise MigrateError(f"{name} changed while copying. Stopped")
             dfd = os.open(
                 dst_name,
                 os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
@@ -660,8 +660,8 @@ def print_plan(app, jobs, plans, home):
             print(f"  BLOCKED: {p} is a directory where the source has a file or link")
         for p, t in c.outside_links:
             print(
-                f"  note: {tilde(p, home)} -> {t} points outside what is copied;"
-                " copied as a link, not followed (the app may not see its target)"
+                f"  note: {tilde(p, home)} -> {t} points outside what is copied."
+                " Copied as a link, not followed (the app may not see its target)"
             )
         for p in c.skipped:
             print(f"  skipped: {tilde(p, home)}")
@@ -679,8 +679,8 @@ def main(argv=None):
     ap = ArgParser(
         prog="flatnix-migrate",
         description="Copy existing data of an app into its flatnix directory ~/.var/app/<appId>"
-        " (copies, never moves; never replaces existing files without --force).",
-        epilog="Exit status: 0 copied, declined or dry run; 1 refused or failed;"
+        " (copies and never moves, never replaces existing files without --force).",
+        epilog="Exit status: 0 copied, declined or dry run. 1 refused or failed."
         " 125 bad command line.",
     )
     ap.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
@@ -746,20 +746,20 @@ def main(argv=None):
         plans = [j.run(home, app.app_id, a.force, dry=True) for j in jobs]
         print_plan(app, jobs, plans, home)
         if any(c.blocked for c in plans):
-            raise MigrateError("a directory is in the way; nothing copied")
+            raise MigrateError("a directory is in the way. Nothing copied")
         if any(c.conflicts for c in plans):
             if a.dry_run:
                 print("dry run: nothing copied (refused without --force: files exist)")
                 return 1
             raise MigrateError(
-                "files exist in the app's directory; nothing copied (--force replaces them)"
+                "files exist in the app's directory. Nothing copied (--force replaces them)"
             )
         if a.dry_run:
             print("dry run: nothing copied")
             return 0
         if not a.yes:
             if not (sys.stdin.isatty() and sys.stdout.isatty()):
-                print("dry run (no terminal to ask): nothing copied; --yes copies")
+                print("dry run (no terminal to ask): nothing copied. --yes copies it")
                 return 0
             print(f"Close {app.app_id} before copying. Copy? [y/N] ", end="", flush=True)
             try:

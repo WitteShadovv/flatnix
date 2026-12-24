@@ -556,12 +556,12 @@ USERNS_PIPEWIRE_LAYER = "nix-userns:pipewire"
 # merge after it and can grant them again.
 UNCONFIRMED_ID_LAYER = "nix-unconfirmed-id"
 UNCONFIRMED_ID_REASON = (
-    "withheld: the app ID is not confirmed (docs/security-tradeoffs.md 4.11); set"
+    "withheld: the app ID is not confirmed (docs/security-tradeoffs.md 4.11). Set"
     " apps.<name>.appId to confirm it"
 )
 USERNS_PIPEWIRE_REASON = (
     "withheld: allowUserNamespaces (the app could hide or forge its identity towards"
-    " PipeWire); grant it again in apps.<name>.permissions"
+    " PipeWire). Grant it again in apps.<name>.permissions"
 )
 
 
@@ -753,7 +753,7 @@ def component_mode(spec):
     if mode == "report-only":
         log(
             'warning: desktopComponents = "report-only" is deprecated: it is now'
-            ' called "sandboxed", the default; the old name works until a later release'
+            ' called "sandboxed", the default. The old name works until a later release'
         )
         mode = "sandboxed"
     if mode not in ("unsandboxed", "sandboxed"):
@@ -1396,8 +1396,8 @@ class Plan:
             pname = self.pkg.get("pname") or parse_drv_name(self.pkg["name"])[0]
             raise BuildError(
                 "FHS mode: {}: cannot tell which program these launchers of the FHS root"
-                " {} run: {}. flatnix runs each launcher's own /init (its runScript);"
-                " leave the package unsandboxed: apps.{}.enable = false, exclude ="
+                " {} run: {}. flatnix runs each launcher's own /init (its runScript)."
+                " Leave the package unsandboxed: apps.{}.enable = false, exclude ="
                 ' [ "{}" ], or fhs.enable = false (every FHS package)'.format(
                     self.pkg["name"],
                     self.fhs_env["rootfs"],
@@ -1866,7 +1866,7 @@ class Plan:
             )
             if self.unsandboxed_gui:
                 log(
-                    "warning: {} is a system component ({}); its desktop entries {} stay"
+                    "warning: {} is a system component ({}). Its desktop entries {} stay"
                     " UNSANDBOXED (extraPackagesToWrap forces wrapping)".format(
                         self.pkg["name"], self.markers[SELF][0], ", ".join(self.unsandboxed_gui)
                     )
@@ -1897,8 +1897,8 @@ class Plan:
                 it.desktop_id for it in self.items if it.kind == "desktop" and it.qualifies
             )
             log(
-                "warning: {} is a desktop component ({}); it stays UNSANDBOXED"
-                ' (desktopComponents = "unsandboxed"; "sandboxed" or extraPackagesToWrap'
+                "warning: {} is a desktop component ({}). It stays UNSANDBOXED"
+                ' (desktopComponents = "unsandboxed", "sandboxed" or extraPackagesToWrap'
                 " sandboxes it)".format(self.pkg["name"], "; ".join(self.components[SELF]))
             )
             return self._passthrough("desktop-component")
@@ -1908,7 +1908,7 @@ class Plan:
             for owner, ev in sorted(self.components.items(), key=lambda kv: str(kv[0])):
                 name = self.pkg["name"] if owner == SELF else store_name(owner)
                 log(
-                    "warning: {} is a desktop component ({}); it is SANDBOXED"
+                    "warning: {} is a desktop component ({}). It is SANDBOXED"
                     " (desktopComponents = {}) and may not work. If it is your panel,"
                     ' launcher or notification daemon and you trust it, exclude = [ "{}" ]'
                     " runs it unsandboxed".format(
@@ -2934,8 +2934,8 @@ class Plan:
             for c in g.res.get("refusedOwnIds", []):
                 log(
                     f"warning: {self.pkg['name']}: not using its own ID {c} as app ID"
-                    f" ({appid_mod.own_id_refusal(self.db, c)}; using {g.res['appId']}):"
-                    f" an app that registers {c} on D-Bus cannot start; set"
+                    f" ({appid_mod.own_id_refusal(self.db, c)}, using {g.res['appId']}):"
+                    f" an app that registers {c} on D-Bus cannot start. Set"
                     " apps.<name>.appId to choose one"
                 )
         g.app_id = g.res["appId"]
@@ -3003,7 +3003,7 @@ class Plan:
             return
         if g.other_bwrap:
             log(
-                "warning: {}: starts another tool's bubblewrap sandbox ({}); sandboxed by"
+                "warning: {}: starts another tool's bubblewrap sandbox ({}). Sandboxed by"
                 " flatnix, where that bubblewrap cannot start: install the plain package,"
                 " or set apps.<name>.enable = false (security-tradeoffs.md 7.3)".format(
                     g.app_id, "; ".join(g.other_bwrap)
@@ -3018,7 +3018,7 @@ class Plan:
             raise BuildError(
                 f'{g.app_id}: allowUserNamespaces and chromiumSandbox = "zypak" exclude each'
                 " other (zypak's sub-sandboxes join the app's namespaces, which then allow"
-                " user namespaces); remove allowUserNamespaces, or set"
+                " user namespaces). Remove allowUserNamespaces, or set"
                 ' apps.<name>.chromiumSandbox = "disabled"'
             )
 
@@ -3468,7 +3468,7 @@ class Plan:
             if reach:
                 raise BuildError(
                     '{}: audio = "playback-only", but these grants reach the session\'s sound'
-                    " server, which records and controls every stream: {}; remove them"
+                    " server, which records and controls every stream: {}. Remove them"
                     ' (permissions = [ "--nofilesystem=<grant>" ]), or set audio = "full"'.format(
                         g.app_id, ", ".join(reach)
                     )
@@ -3823,7 +3823,7 @@ class Plan:
             what = f"with multiarch only if {', '.join(conds)}" if conds else "without multiarch"
             log(
                 f"note: {g.app_id}: 32-bit programs {what}: {', '.join(names)}"
-                f"{', ...' if cut else ''}; seccomp kills them (Bad system call)"
+                f"{', ...' if cut else ''}, seccomp kills them (Bad system call)"
                 f"{' where multiarch is off' if conds else ''}"
             )
         out = {"programs": names, "cut": cut}
@@ -3939,7 +3939,7 @@ class Plan:
         own = set(self.owner_paths(g))
         text = f"{sig} in {comp_mod.chain_text(e.chain, own)}"
         if e.helper:
-            text += f"; setuid helper {comp_mod.chain_text([e.helper], own)}"
+            text += f". Setuid helper {comp_mod.chain_text([e.helper], own)}"
         return text
 
     def inner_sandbox_kind(self, g):
@@ -4077,7 +4077,7 @@ class Plan:
         if nsrc in self.FORBIDDEN_SRC:
             raise BuildError(
                 f"{where}: source {src} holds the runtime directory's .flatpak and"
-                " .dbus-proxy directories; bind the directories the app needs"
+                " .dbus-proxy directories. Bind the directories the app needs"
             )
         for f in self.FORBIDDEN_DEST_PREFIX:
             if norm == f or norm.startswith(f + "/"):
@@ -4180,7 +4180,7 @@ class Plan:
         if not out:
             log(
                 f"warning: FHS root {rootfs}: no library names a store loader with an"
-                " etc/ directory; its programs get no ld.so.cache (fhs.glibcEtc is empty)"
+                " etc/ directory. Its programs get no ld.so.cache (fhs.glibcEtc is empty)"
             )
         return out
 
@@ -4199,7 +4199,7 @@ class Plan:
             check = True
             out.append(
                 f"extraBwrapArgs {norm}: not applied: a package does not pick its own"
-                " sandbox grants; use apps.<name>.extraBinds or permissions"
+                " sandbox grants. Use apps.<name>.extraBinds or permissions"
             )
         if (fe.get("extraPreBwrapCmds") or "").strip():
             check = True
@@ -4257,7 +4257,7 @@ class Plan:
             pname = self.pkg.get("pname") or parse_drv_name(self.pkg["name"])[0]
             raise BuildError(
                 f"FHS mode: {self.pkg['name']}: {len(inits)} bubblewrap scripts"
-                f" (at most {FHS_LAUNCHER_INITS_MAX}); leave the package unsandboxed:"
+                f" (at most {FHS_LAUNCHER_INITS_MAX}). Leave the package unsandboxed:"
                 f' apps.{nix_attr_name(pname)}.enable = false, exclude = [ "{pname}" ],'
                 " or fhs.enable = false (every FHS package)"
             )
@@ -4721,7 +4721,7 @@ class Plan:
                 if not self.service_exportable(g, name):
                     log(
                         f"warning: {it.rel}: removing D-Bus service {name} (not ownable by"
-                        f" {g.app_id}); if this package is a desktop service, exclude it"
+                        f" {g.app_id}). If this package is a desktop service, exclude it"
                     )
                     self.add_remove(it.output, it.rel)
                     g.removed_services.append(it.name)
@@ -5252,7 +5252,7 @@ class Plan:
         for g, rels in generated.values():
             why = (
                 f"MIME database files removed ({len(rels)}): only share/mime/packages/*.xml"
-                " is exported; the profile regenerates the database"
+                " is exported. The profile regenerates the database"
             )
             log(f"share/mime: {why}")
             g.dropped.append({"kind": "other", "value": "share/mime", "reason": why})
@@ -5651,7 +5651,7 @@ class Plan:
             left.append((g, frel))
         if left:
             why = (
-                "not exported: share/icons keeps only icon images; index.theme,"
+                "not exported: share/icons keeps only icon images, index.theme,"
                 " cursors and caches change the host's themes"
                 " (export allowlist, security-tradeoffs.md 6.8)"
             )
@@ -5759,10 +5759,10 @@ class Plan:
                     self.pkg["name"],
                     ", ".join(self.chromium),
                     "its own sandbox is DISABLED inside flatnix (chromiumSandbox ="
-                    ' "disabled"; "zypak" keeps it)'
+                    ' "disabled", "zypak" keeps it)'
                     if "disabled" in modes
-                    else "its own sandbox cannot start inside flatnix without zypak;"
-                    " it may need --no-sandbox or fail to start",
+                    else "its own sandbox cannot start inside flatnix without zypak."
+                    " It may need --no-sandbox or fail to start",
                 )
             )
 

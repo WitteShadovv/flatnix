@@ -634,7 +634,7 @@ fn not_found_names_no_directories_unless_debugging() {
     assert_eq!(o.status.code(), Some(125));
     assert_eq!(
         stderr(&o),
-        "flatnix-run: no flatnix app org.example.Missing is installed; list the installed apps with \
+        "flatnix-run: no flatnix app org.example.Missing is installed. List the installed apps with \
          flatnix-migrate --list, or pass --profile <profile.json>\n"
     );
     // any value but empty, 0, false, no or off turns debug output on; it lists

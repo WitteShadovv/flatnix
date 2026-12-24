@@ -1722,7 +1722,7 @@ class ChromiumTrayName(unittest.TestCase):
             "NOTE: its Chromium asks for the tray name"
             " org.freedesktop.StatusNotifierItem-<pid>-<n>, which the profile does not"
             " grant, so its tray icon falls back to XEmbed, which Wayland desktops do"
-            " not show (the same under Flatpak); grant"
+            " not show (the same under Flatpak). Grant"
             " --own-name=org.freedesktop.StatusNotifierItem-2-1 with"
             " apps.element-desktop.permissions for it",
             "\n".join(_row_lines(r)),
@@ -1793,10 +1793,10 @@ class RefusedOwnIdReport(unittest.TestCase):
         r = {"package": "demo-1", "pname": "demo", "decision": "wrapped", "reason": None}
         r["groups"] = [g]
         self.assertIn(
-            "CHECK: own ID org.gtk.ExampleDemo refused (reserved bus-name namespace org.gtk);"
-            " the app runs as org.flatnix.demo, and an app that registers"
-            " org.gtk.ExampleDemo on D-Bus (GApplication, KDBusService) cannot start;"
-            " set apps.demo.appId to an ID the app uses that is not refused, or exclude it",
+            "CHECK: own ID org.gtk.ExampleDemo refused (reserved bus-name namespace org.gtk)."
+            " The app runs as org.flatnix.demo, and an app that registers"
+            " org.gtk.ExampleDemo on D-Bus (GApplication, KDBusService) cannot start."
+            " Set apps.demo.appId to an ID the app uses that is not refused, or exclude it",
             "\n".join(_row_lines(r)),
         )
 
@@ -1896,7 +1896,7 @@ class OtherDeclaredIds(unittest.TestCase):
         self.assertIn(
             "CHECK: the package declares the app ID io.upstream.Pkg but runs as"
             " org.example.Good: an app that registers io.upstream.Pkg on D-Bus"
-            " (GApplication, KDBusService) cannot start; grant"
+            " (GApplication, KDBusService) cannot start. Grant"
             " --own-name=io.upstream.Pkg with apps.pkg.permissions if it does",
             "\n".join(_row_lines(r)),
         )
@@ -2002,7 +2002,7 @@ class DependencyServices(unittest.TestCase):
         text = "\n".join(_row_lines(row))
         self.assertIn(
             "CHECK: links data-server-2.0, whose session D-Bus services its profile hides:"
-            " org.example.data.Calendar8 org.example.data.Sources5;",
+            " org.example.data.Calendar8 org.example.data.Sources5.",
             text,
         )
         self.assertIn(
@@ -2573,8 +2573,8 @@ class UnconfirmedIdGrants(unittest.TestCase):
 
         line = CLI.identity_check(g)
         self.assertTrue(line.startswith("CHECK: app ID dev.zed.Zed not confirmed"), line)
-        self.assertIn("signals: id, program; 3 needed", line)
-        self.assertIn("withheld: --filesystem=home;", line)
+        self.assertIn("signals: id, program, but 3 needed", line)
+        self.assertIn("withheld: --filesystem=home.", line)
         self.assertIn('security.flatnix.apps.evil-notes.appId = "dev.zed.Zed";', line)
         # no device withheld: no word of devices
         self.assertNotIn("--device=dri", line)
@@ -2582,7 +2582,7 @@ class UnconfirmedIdGrants(unittest.TestCase):
         line = CLI.identity_check(dict(g, identityWithheld=["--filesystem=home", "--device=all"]))
         self.assertIn(
             "--device=all became --device=dri (the GPU only): game controllers and other"
-            " input devices may stop working until the app ID is confirmed;",
+            " input devices may stop working until the app ID is confirmed.",
             line,
         )
         # a flatnix.lib argument reads as one, with the override it also takes
@@ -2777,7 +2777,7 @@ class UpdateTrust(unittest.TestCase):
         # only possible (a tray item under another name): a NOTE
         self.assertIn(
             "NOTE: tray names kept from the dropped wildcards:"
-            " org.kde.StatusNotifierWatcher=talk org.kde.StatusNotifierItem-2-1=own;",
+            " org.kde.StatusNotifierWatcher=talk org.kde.StatusNotifierItem-2-1=own.",
             text,
         )
         self.assertIn('"--own-name=<name>"', text)
@@ -2803,14 +2803,14 @@ class UpdateTrust(unittest.TestCase):
         lines = database_lines({"meta": meta, "age": age})
         self.assertEqual(
             lines[0],
-            "Flathub database: generated 2026-01-01T00:00:00Z; 120 days older than"
+            "Flathub database: generated 2026-01-01T00:00:00Z. 120 days older than"
             " 2026-05-01 (nixpkgs)",
         )
         self.assertIn("CHECK: older than security.flatnix.databaseMaxAgeDays = 90", lines[1])
         lines = database_lines({"meta": meta, "age": age | {"days": 10, "stale": False}})
         self.assertEqual(len(lines), 1)
         lines = database_lines({"meta": meta, "age": age | {"days": -5, "stale": False}})
-        self.assertIn("; 5 days newer than 2026-05-01", lines[0])
+        self.assertIn(". 5 days newer than 2026-05-01", lines[0])
         lines = database_lines({"meta": meta, "age": {"days": None, "referenceSource": "none"}})
         self.assertIn("age unknown", lines[0])
         # an unreadable meta file does not break the report
@@ -3248,7 +3248,7 @@ class EnvAndPaths(unittest.TestCase):
         )
         check = "CHECK" + base[len("NOTE") :]
         ext = (
-            "; the flatpak shim is off: the launchers it installs do not start,"
+            ". The flatpak shim is off: the launchers it installs do not start,"
             " or start a Flatpak of the same ID (flatpakShim.enable)"
         )
         g = {"appId": "org.x.A", "method": "flathub", "source": "flathub", "dynamicLauncher": True}
@@ -3502,8 +3502,8 @@ class EnvAndPaths(unittest.TestCase):
             return e
 
         check = (
-            "    (CHECK: opts itself out of sandboxing (passthru.flatnixSkip);"
-            " list it in exclude to acknowledge)"
+            "    (CHECK: opts itself out of sandboxing (passthru.flatnixSkip)."
+            " List it in exclude to acknowledge)"
         )
         txt = run([skip("evil-1.0", True), skip("flatnix-migrate-1", False), skip("old-2", None)])
         lines = txt.splitlines()
@@ -3528,7 +3528,7 @@ class EnvAndPaths(unittest.TestCase):
         head = [i for i, x in enumerate(lines) if "Unsandboxed: desktop components" in x]
         self.assertEqual(len(head), 1, txt)
         self.assertEqual(lines[head[0]], "=== CHECK: Unsandboxed: desktop components ===")
-        self.assertTrue(lines[head[0] + 1].startswith("(package-declared signals;"), lines)
+        self.assertTrue(lines[head[0] + 1].startswith("(package-declared signals."), lines)
 
         # the default (desktopComponents = "sandboxed"): sandboxed, in a
         # CHECK section of its own that says how to exempt it
@@ -3676,7 +3676,7 @@ class EnvAndPaths(unittest.TestCase):
 
         check = (
             "CHECK: user namespaces allowed (allowUserNamespaces): more kernel attack"
-            " surface; set only for apps that build their own sandbox, e.g. Gecko-based browsers"
+            " surface. Set only for apps that build their own sandbox, e.g. Gecko-based browsers"
         )
         text = "\n".join(_row_lines(row(userNamespaces=True), None))
         self.assertIn(check, text)
@@ -3717,7 +3717,7 @@ class EnvAndPaths(unittest.TestCase):
         # an empty list (e.g. waylandSecurityContext = "require"): no clause
         empty = "\n".join(_row_lines(row(userNamespaces=True, userNamespacesIdentity=[]), None))
         self.assertIn(check, empty)
-        self.assertNotIn("with chroot", empty)
+        self.assertNotIn("With chroot", empty)
         self.assertNotIn("reached through", empty)
 
     def test_userns_identity_grants(self):
@@ -4828,8 +4828,8 @@ class CompatPrograms(unittest.TestCase):
 
         one = text(compatPrograms={"programs": ["lib/app/helper32"], "cut": False})
         self.assertIn(
-            "CHECK: lib/app/helper32 is a 32-bit program; without multiarch seccomp"
-            " kills it (Bad system call); add --allow=multiarch if it must run"
+            "CHECK: lib/app/helper32 is a 32-bit program: without multiarch seccomp"
+            " kills it (Bad system call). Add --allow=multiarch if it must run"
             ' (apps.app.permissions = [ "--allow=multiarch" ]), which also turns'
             " off socket-family filtering and allows modify_ldt"
             " (docs/security-tradeoffs.md 1.3)",
@@ -4837,16 +4837,16 @@ class CompatPrograms(unittest.TestCase):
         )
         self.assertNotIn("stopped at a bound", one)
         two = text(compatPrograms={"programs": ["lib/a32", "libexec/b32"], "cut": True})
-        self.assertIn("CHECK: lib/a32 is a 32-bit program;", two)
-        self.assertIn("CHECK: libexec/b32 is a 32-bit program;", two)
+        self.assertIn("CHECK: lib/a32 is a 32-bit program:", two)
+        self.assertIn("CHECK: libexec/b32 is a 32-bit program:", two)
         self.assertIn("NOTE: the search for 32-bit programs stopped at a bound", two)
         # multiarch granted only under a condition
         cond = text(
             compatPrograms={"programs": ["lib/a32"], "cut": False, "onlyIf": ["has-wayland"]}
         )
         self.assertIn(
-            "CHECK: lib/a32 is a 32-bit program; multiarch is granted only if has-wayland,"
-            " and where it is not, seccomp kills it (Bad system call); add"
+            "CHECK: lib/a32 is a 32-bit program: multiarch is granted only if has-wayland,"
+            " and where it is not, seccomp kills it (Bad system call). Add"
             " --allow=multiarch if it must always run"
             ' (apps.app.permissions = [ "--allow=multiarch" ]), which also turns'
             " off socket-family filtering and allows modify_ldt"
@@ -5640,7 +5640,7 @@ class DisplayPolicyLayer(unittest.TestCase):
         self.assertEqual(
             line,
             "CHECK: X11 removed (wayland-preferred): no Wayland window code found, but no"
-            " X11-only evidence either; if the app shows no window, set"
+            " X11-only evidence either. If the app shows no window, set"
             ' apps.<name>.x11 = "flatpak"',
         )
         w = {"found": False, "programs": ["bin/a"], "complete": False, "x11": None}
@@ -5672,7 +5672,7 @@ class DisplayPolicyLayer(unittest.TestCase):
             g = {"x11": {"mode": "deny", "action": "denied", "tcpWithHome": True}, "landlock": ll}
             self.assertTrue(any(ln.startswith("NOTE:") and "TCP" in ln for ln in x11_flags(g)), ll)
             # the build cannot see the host: the line points at the launch-time check
-            self.assertTrue(any("the launcher warns at start" in ln for ln in x11_flags(g)), ll)
+            self.assertTrue(any("The launcher warns at start" in ln for ln in x11_flags(g)), ll)
         self.assertFalse(any("TCP" in ln for ln in flags("denied", "deny")))
         # landlock = off with the network: a CHECK whatever the X11 policy,
         # with X11 kept or without X11 at all (security-tradeoffs.md 1.2)
@@ -5707,7 +5707,7 @@ class DisplayPolicyLayer(unittest.TestCase):
             ),
             [
                 "NOTE: X11 + network: abstract-socket scoping off (Landlock scopes signals"
-                " only; Flatpak scopes neither)"
+                " only, Flatpak scopes neither)"
             ],
         )
         # without the network the sandbox has its own network namespace:
@@ -5981,7 +5981,7 @@ class RuntimeOverridePlanters(unittest.TestCase):
         " ~/.local/share/flatnix/overrides (in the home directory of the user database,"
         " whatever $HOME and $XDG_DATA_HOME are) can grant"
         " at launch, including grants flatnix never takes from Flathub"
-        " (security-tradeoffs.md 4.3); this report shows the build-time permissions:"
+        " (security-tradeoffs.md 4.3). This report shows the build-time permissions:"
         " check an app's effective ones with flatnix-run --show-permissions <appId>"
     )
 
@@ -6723,7 +6723,7 @@ class Narrowing(unittest.TestCase):
         self.assertEqual(
             lines[0],
             "NOTE: narrowed: home -> xdg-documents xdg-download, FileChooser portal"
-            f" (strictness = narrowed; evidence: {self.PORTAL})",
+            f" (strictness = narrowed, evidence: {self.PORTAL})",
         )
         self.assertEqual(
             lines[1], "NOTE: not narrowed: host-os (no rule in lib/data/narrowing.json)"
@@ -6873,10 +6873,10 @@ class RuntimeDirGrants(unittest.TestCase):
         line = compositor_ipc_check(grants)
         self.assertEqual(
             line,
-            "NOTE: compositor IPC socket: runs programs outside any sandbox; added by"
+            "NOTE: compositor IPC socket: runs programs outside any sandbox. Added by"
             " apps.fake.extraBinds ($XDG_RUNTIME_DIR/sway-ipc.1000.7.sock);"
-            " apps.fake.permissions (xdg-run/hypr xdg-run/hypr:ro xdg-run/i3:rw);"
-            " see docs/configuration.md, Sharing data with unsandboxed programs",
+            " apps.fake.permissions (xdg-run/hypr xdg-run/hypr:ro xdg-run/i3:rw)."
+            " See docs/configuration.md, Sharing data with unsandboxed programs",
         )
         # the generic line names the others only
         self.assertIn("(xdg-run/example:ro)", runtime_dir_check(grants))
@@ -6955,7 +6955,7 @@ class SourceProvenance(unittest.TestCase):
         r = {"package": "fake-1.0", "decision": "wrapped", "reason": None, "groups": [g]}
         return "\n".join(_row_lines(r))
 
-    NOTE = "NOTE: binary app (binaryNativeCode) with broad grants: home;"
+    NOTE = "NOTE: binary app (binaryNativeCode) with broad grants: home."
 
     def test_report_column(self):
         for kind in ("source", "binary", "unknown"):
@@ -6973,14 +6973,14 @@ class SourceProvenance(unittest.TestCase):
         self.assertIn("NOTE: write access to your home (home)", out)
         # a host grant from any layer counts, once
         out = self.lines(broadGrants=["host"], hostGrants=["host", "host-root:ro"], **binary)
-        self.assertIn("with broad grants: host host-root:ro;", out)
+        self.assertIn("with broad grants: host host-root:ro.", out)
         # mixed values name the binary ones
         out = self.lines(
             broadGrants=["home"],
             provenance="binary",
             sourceProvenance=["fromSource", "binaryBytecode"],
         )
-        self.assertIn("NOTE: binary app (binaryBytecode) with broad grants: home;", out)
+        self.assertIn("NOTE: binary app (binaryBytecode) with broad grants: home.", out)
 
     def test_no_note(self):
         binary = {"provenance": "binary", "sourceProvenance": ["binaryNativeCode"]}
@@ -7084,7 +7084,7 @@ class HostGrants(unittest.TestCase):
         self.assertIn(check, out)
         self.assertNotIn("broad Flathub filesystem grant: host", out)
         # home:ro keeps the plain NOTE
-        self.assertIn("NOTE: broad Flathub filesystem grant: home:ro;", out)
+        self.assertIn("NOTE: broad Flathub filesystem grant: home:ro.", out)
         out = self.lines(broadGrants=["host:ro"], hostGrants=["host:ro"])
         self.assertIn("CHECK: not meaningfully sandboxed: host:ro reaches the raw session bus", out)
         self.assertNotIn("NOTE: broad Flathub", out)
@@ -7111,7 +7111,7 @@ class HostGrants(unittest.TestCase):
         # among broadGrants still get the CHECK, not silence
         out = self.lines(broadGrants=["host", "home:ro"])
         self.assertIn(check, out)
-        self.assertIn("NOTE: broad Flathub filesystem grant: home:ro;", out)
+        self.assertIn("NOTE: broad Flathub filesystem grant: home:ro.", out)
 
     def test_report_user_added(self):
         # a host grant the configuration added: one CHECK, not the writable
@@ -7356,7 +7356,7 @@ class MultiarchGrants(unittest.TestCase):
             line.startswith(
                 "NOTE: the multiarch seccomp filter is on (granted by: flathub:"
                 + self.APP
-                + "; 32-bit syscalls allowed, socket families NOT filtered: AF_ALG,"
+                + ", 32-bit syscalls allowed, socket families NOT filtered: AF_ALG,"
             ),
             line,
         )
@@ -7373,8 +7373,8 @@ class MultiarchGrants(unittest.TestCase):
         both = {"from": ["flathub:" + self.APP, FHS_MULTIARCH_LAYER]}
         out = text(multiarch=both, fhs={"multiarchFilter": True})
         self.assertIn(
-            "CHECK: FHS multi-arch root; the multiarch seccomp filter is on (granted by:"
-            f" flathub:{self.APP}, {FHS_MULTIARCH_LAYER};",
+            "CHECK: FHS multi-arch root. The multiarch seccomp filter is on (granted by:"
+            f" flathub:{self.APP}, {FHS_MULTIARCH_LAYER},",
             out,
         )
         self.assertEqual(out.count("multiarch seccomp filter is on"), 1)
@@ -7737,7 +7737,7 @@ class UsernsPipewireLayer(unittest.TestCase):
 
         note = (
             "NOTE: direct PipeWire socket withheld because of allowUserNamespaces"
-            " (xdg-run/pipewire-0); re-grant in apps.app.permissions"
+            " (xdg-run/pipewire-0). Grant it again in apps.app.permissions"
         )
         self.assertIn(
             note,
@@ -11388,14 +11388,14 @@ class ForeignWrappers(unittest.TestCase):
         self.assertEqual(
             lines[1],
             "    (CHECK: passed through as a flatnix wrapper that this configuration did"
-            " not make; its own files decide its sandbox; extraPackagesToWrap wraps it,"
+            " not make. Its own files decide its sandbox. extraPackagesToWrap wraps it,"
             " exclude acknowledges it)",
         )
         row = dict(row, package="bundle-1.0", reason="no-gui-entry")
         self.assertEqual(
             CLI._row_lines(row)[1],
             "    (CHECK: leaves alone flatnix wrappers that this configuration did not"
-            " make: evil-app-1.0; their own files decide their sandbox;"
+            " make: evil-app-1.0. Their own files decide their sandbox."
             " extraPackagesToWrap wraps them)",
         )
 
@@ -11556,7 +11556,7 @@ class OtherBubblewrap(unittest.TestCase):
         text = "\n".join(_row_lines(row))
         self.assertIn(
             "CHECK: starts another tool's bubblewrap sandbox (io.example.Other.desktop:"
-            " app/bin/app is a script that runs bwrap); sandboxed by flatnix, where that"
+            " app/bin/app is a script that runs bwrap). Sandboxed by flatnix, where that"
             " bubblewrap cannot start:",
             text,
         )

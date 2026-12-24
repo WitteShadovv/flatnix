@@ -3263,7 +3263,7 @@ in
       (
         spawnOf noFpIntercept == {
           available = true;
-          status = "on (flatnix-flatpak-portal.service; interceptFlatpakPortal ignored: no services.flatpak.enable)";
+          status = "on (flatnix-flatpak-portal.service, interceptFlatpakPortal ignored: no services.flatpak.enable)";
         }
       )
       "eval-spawn-modes: interceptFlatpakPortal without Flatpak: spawn.available/status ${builtins.toJSON (spawnOf noFpIntercept)}";
@@ -3488,7 +3488,7 @@ in
       grep 'NOTE: runtime-directory grant added by security.flatnix.apps.swayimg.permissions (xdg-run/example:ro)' \
         entries.txt | grep -q org.flatnix.swayimg
       [ "$(grep -c 'NOTE: compositor IPC socket: runs programs outside any sandbox' entries.txt)" = 1 ]
-      grep 'NOTE: compositor IPC socket: runs programs outside any sandbox; added by security.flatnix.apps.swayimg.permissions (xdg-run/hypr)' \
+      grep 'NOTE: compositor IPC socket: runs programs outside any sandbox. Added by security.flatnix.apps.swayimg.permissions (xdg-run/hypr)' \
         entries.txt | grep -q org.flatnix.swayimg
       [ "$(grep -c 'CHECK: not meaningfully sandboxed' entries.txt)" = 1 ]
       grep 'CHECK: not meaningfully sandboxed: host-root:ro reaches the raw session bus' \

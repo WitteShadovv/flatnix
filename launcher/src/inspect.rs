@@ -236,7 +236,7 @@ pub fn list(
     for (id, p) in shim::indexed_apps(indexes, store_dir, user, warn) {
         let Some(p) = p else {
             warn(format!(
-                "{} has more than one sandbox in the app index (launcher entries whose sandboxes differ); not listed",
+                "{} has more than one sandbox in the app index (launcher entries whose sandboxes differ). Not listed",
                 id
             ));
             continue;
@@ -247,7 +247,7 @@ pub fn list(
                 out.push_str(&row.join("\t"));
                 out.push('\n');
             }
-            Lookup::Refused(e) => warn(format!("{}; not listed", e)),
+            Lookup::Refused(e) => warn(format!("{}. Not listed", e)),
             Lookup::NotFlatnix => {}
         }
     }

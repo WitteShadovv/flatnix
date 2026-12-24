@@ -617,7 +617,7 @@ pub fn scan_plugin_dir(dir: &str, farms: &[String], policy: &LinkPolicy) -> Vec<
     };
     if policy.store_root(&dir_real).is_none() {
         crate::debug(&format!(
-            "host theming: Qt plugin directory {} is not in the store; not used",
+            "host theming: Qt plugin directory {} is not in the store. Not used",
             dir
         ));
         return v;
@@ -635,7 +635,7 @@ pub fn scan_plugin_dir(dir: &str, farms: &[String], policy: &LinkPolicy) -> Vec<
             let p = format!("{}/{}", d, name);
             let Some(real) = util::realpath(&p) else { continue };
             let Some(root) = policy.store_root(&real) else {
-                crate::debug(&format!("host theming: Qt plugin {} is not in the store; not used", p));
+                crate::debug(&format!("host theming: Qt plugin {} is not in the store. Not used", p));
                 continue;
             };
             if farms.contains(&root) || !util::is_regular(&real) {
@@ -674,7 +674,7 @@ pub fn scan_plugin_dir(dir: &str, farms: &[String], policy: &LinkPolicy) -> Vec<
 pub fn incompatibility(p: &Plugin, app: &BTreeMap<u32, BTreeSet<String>>) -> Option<String> {
     let major = p.meta.major;
     let Some(roots) = app.get(&major) else {
-        return Some(format!("a Qt {} plugin; the app has no Qt {}", major, major));
+        return Some(format!("a Qt {} plugin. The app has no Qt {}", major, major));
     };
     let names = |set: &mut dyn Iterator<Item = &String>| set.map(|r| util::basename(r)).collect::<Vec<_>>().join(", ");
     let vers: BTreeSet<QtVer> = roots.iter().filter_map(|r| qtbase_version(r)).collect();
@@ -684,7 +684,7 @@ pub fn incompatibility(p: &Plugin, app: &BTreeMap<u32, BTreeSet<String>>) -> Opt
         .all(|r| outputs.insert(util::basename(r).get(33..).map(String::from)));
     if vers.len() != 1 || !unique {
         return Some(format!(
-            "the app's closure has several Qt {} builds ({}); which one it runs is unknown",
+            "the app's closure has several Qt {} builds ({}). Which one it runs is unknown",
             major,
             names(&mut roots.iter())
         ));
@@ -692,7 +692,7 @@ pub fn incompatibility(p: &Plugin, app: &BTreeMap<u32, BTreeSet<String>>) -> Opt
     let v = *vers.iter().next()?;
     if v.1 != p.meta.minor {
         return Some(format!(
-            "built for Qt {}.{}; the app uses Qt {}",
+            "built for Qt {}.{}. The app uses Qt {}",
             major, p.meta.minor, v
         ));
     }
@@ -702,7 +702,7 @@ pub fn incompatibility(p: &Plugin, app: &BTreeMap<u32, BTreeSet<String>>) -> Opt
         .filter(|l| qtbase_version(l).map(|lv| lv.0) == Some(major))
         .collect();
     if let Some(bad) = linked.iter().find(|l| qtbase_version(l) != Some(v)) {
-        return Some(format!("linked against {}; the app uses Qt {}", util::basename(bad), v));
+        return Some(format!("linked against {}. The app uses Qt {}", util::basename(bad), v));
     }
     if !linked.iter().any(|l| roots.contains(*l)) {
         return Some(format!(

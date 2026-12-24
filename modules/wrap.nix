@@ -890,7 +890,7 @@ in
     lib.optional age.stale ''
       security.flatnix: the Flathub permission database was generated
       ${age.generated}, ${toString age.days} days before ${age.reference}
-      (${age.referenceSource}); `databaseMaxAgeDays` is ${toString age.maxDays}.
+      (${age.referenceSource}). `databaseMaxAgeDays` is ${toString age.maxDays}.
       Its permissions may no longer match the apps you install (permissions
       Flathub added or removed since then are missing). Update the flatnix
       input (e.g. `nix flake update flatnix`) or refresh the database
@@ -1065,7 +1065,7 @@ in
   unmatchedAppsAdvice = report: ''
     An entry still applies to a package of that name that the configuration
     wraps with `security.flatnix.wrapPackage` outside the package lists (in a
-    script or a unit); evaluation cannot always see that. If that is the case,
+    script or a unit). Evaluation cannot always see that. If that is the case,
     use the app ID as the key (e.g. "io.mpv.Mpv"), which is not checked here.
     If not, use the package name shown in `${report}`, or the app ID.
   '';
@@ -1425,7 +1425,7 @@ in
     (`buildFHSEnv` packages) in ${where} run UNSANDBOXED:
       ${lib.concatStringsSep ", " names}
     Keep FHS mode on (the default) and add only a package that does not
-    work in it to `security.flatnix.exclude`; that also acknowledges it and
+    work in it to `security.flatnix.exclude`. That also acknowledges it and
     removes it from this warning.
   '';
 

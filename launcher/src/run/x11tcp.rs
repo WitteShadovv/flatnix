@@ -17,7 +17,7 @@
 //! often on 6060), so a listener counts as an X server only when display n
 //! also has a local socket `/tmp/.X11-unix/X<n>`, or $DISPLAY names display n
 //! on this host over TCP (`ssh -X` sets localhost:10). Other listeners get a
-//! softer "if it is an X server" warning. cli profiles warn once per login
+//! softer "If it is an X server" warning. cli profiles warn once per login
 //! session for the same listeners.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -199,7 +199,7 @@ pub fn message(policy: &str, e: &Exposure) -> String {
     if e.strong.is_empty() {
         format!(
             "{}, but a service listens on TCP {}, the port of an X display (for example ssh -X \
-             forwarding); if it is an X server, {}",
+             forwarding). If it is an X server, {}",
             head,
             list(&e.weak),
             REACH
@@ -211,7 +211,7 @@ pub fn message(policy: &str, e: &Exposure) -> String {
             format!(", and a service that may be one on TCP {}", list(&e.weak))
         };
         format!(
-            "{}, but an X server listens on TCP {}{}; {}",
+            "{}, but an X server listens on TCP {}{}, {}",
             head,
             list(&e.strong),
             also,
@@ -433,7 +433,7 @@ mod tests {
         let m = message("wayland-preferred", &weak);
         assert!(m.starts_with("X11 is not granted (x11 = wayland-preferred), but a service listens on TCP 127.0.0.1:6040 (display :40)"), "{}", m);
         assert!(
-            m.contains("if it is an X server, this app shares the host network"),
+            m.contains("If it is an X server, this app shares the host network"),
             "{}",
             m
         );
@@ -443,6 +443,6 @@ mod tests {
         };
         let m = message("deny", &both);
         assert!(m.contains("an X server listens on TCP 127.0.0.1:6010 (display :10), and a service that may be one on TCP 127.0.0.1:6040 (display :40) and 127.0.0.1:6006 (display :6); "), "{}", m);
-        assert!(!m.contains("if it is an X server"), "{}", m);
+        assert!(!m.contains("If it is an X server"), "{}", m);
     }
 }

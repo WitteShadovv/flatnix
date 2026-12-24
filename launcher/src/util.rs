@@ -638,7 +638,7 @@ pub fn check_unix_socket_path(what: &str, path: &str) -> Result<()> {
     }
     Err(Error::setup(format!(
         "{} path {} is {} bytes, longer than the {}-byte limit for unix socket \
-         addresses (sun_path); use a shorter XDG_RUNTIME_DIR",
+         addresses (sun_path). Use a shorter XDG_RUNTIME_DIR",
         what,
         path,
         path.len(),

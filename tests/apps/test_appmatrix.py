@@ -319,7 +319,7 @@ class SignatureTest(unittest.TestCase):
     FIRST_START = (
         "flatnix-run[org.example.App]: warning: first start of org.example.App in the "
         "sandbox: its settings and data live in ~/.var/app/org.example.App and start "
-        "empty; `flatnix-migrate org.example.App` copies your existing settings there "
+        "empty. `flatnix-migrate org.example.App` copies your existing settings there "
         "(docs/migrating.md)\n"
     )
 
@@ -3536,7 +3536,7 @@ class ConfinementTest(unittest.TestCase):
             k("CHECK: links gvfs-1.58.0, whose session D-Bus services its profile hides: x"),
             "links a package, whose session D-Bus services its profile hides",
         )
-        self.assertEqual(k("(CHECK: system component; desktop entries a"), "system component")
+        self.assertEqual(k("(CHECK: system component. Its desktop entries a"), "system component")
         self.assertEqual(k("NOTE: narrowed: home -> xdg-download"), "narrowed")
         self.assertEqual(
             k("NOTE: may own its own ID org.kicad.kicad (declared)"), "may own its own ID <name>"

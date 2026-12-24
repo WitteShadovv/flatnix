@@ -306,7 +306,7 @@ fn recreate(dir: &str, dest: &str, policy: &LinkPolicy, depth: u32, budget: &mut
         }
         if *budget == 0 {
             crate::warn(&format!(
-                "host theming: more than {} entries below {}; the rest is not mounted",
+                "host theming: more than {} entries below {}. The rest is not mounted",
                 MAX_CONFIG_MOUNTS, dir
             ));
             return;
