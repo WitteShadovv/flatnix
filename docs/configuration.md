@@ -1390,7 +1390,7 @@ repository:
 # configuration.nix
 let
   flatnix = fetchTarball {
-    url = "https://github.com/WitteShadovv/flatnix/archive/v0.3.2.tar.gz"; # use the latest release
+    url = "https://github.com/WitteShadovv/flatnix/archive/v0.3.3.tar.gz"; # use the latest release
     # sha256 = "...";  # pin it: Nix prints the hash on the first build
   };
 in

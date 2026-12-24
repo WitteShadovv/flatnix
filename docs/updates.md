@@ -609,7 +609,7 @@ nix flake lock --override-input flatnix github:WitteShadovv/flatnix/<commit>
 ```
 
 `inputs.flatnix.url` can also name a release tag (such as
-`github:WitteShadovv/flatnix/v0.3.2`) or a release branch (such as
+`github:WitteShadovv/flatnix/v0.3.3`) or a release branch (such as
 `github:WitteShadovv/flatnix/release-0.3.x`) instead of `main`
 ([`releasing.md`](releasing.md)).
 
