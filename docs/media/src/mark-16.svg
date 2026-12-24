@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The mark drawn for 16 px (favicons, small avatars), pixel by pixel on the
+     48-unit grid (3 units = 1 px): x-height 8 px, stems and dots 2 px, 1 px
+     gaps and margins, the o's counter left open. render.sh replaces INK and
+     ACCENT with each theme's colours. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 48 48">
+  <path d="M3 12 H9 V18 H3 Z M3 30 H9 V36 H3 Z" fill="ACCENT"/>
+  <path d="M12 12 H18 V15 H21 V12 H27 V18 H18 V36 H12 Z" fill="INK"/>
+  <path d="M33 12 H42 V15 H45 V33 H42 V36 H33 V33 H30 V15 H33 Z M36 18 V30 H39 V18 Z" fill="INK" fill-rule="evenodd"/>
+</svg>

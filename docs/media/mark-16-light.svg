@@ -1,0 +1,7 @@
+<svg width="16" height="16" xmlns="http://www.w3.org/2000/svg">
+    <g transform="matrix(0.33333334 0 0 0.33333334 0 0)">
+        <path fill="#0e7c72" stroke="none" d="M 3 12 L 9 12 L 9 18 L 3 18 Z M 3 30 L 9 30 L 9 36 L 3 36 Z"/>
+        <path fill="#10201f" stroke="none" d="M 12 12 L 18 12 L 18 15 L 21 15 L 21 12 L 27 12 L 27 18 L 18 18 L 18 36 L 12 36 Z"/>
+        <path fill="#10201f" fill-rule="evenodd" stroke="none" d="M 33 12 L 42 12 L 42 15 L 45 15 L 45 33 L 42 33 L 42 36 L 33 36 L 33 33 L 30 33 L 30 15 L 33 15 Z M 36 18 L 36 30 L 39 30 L 39 18 Z"/>
+    </g>
+</svg>
