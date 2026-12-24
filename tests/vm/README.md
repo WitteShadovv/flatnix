@@ -1664,14 +1664,14 @@ fake key in `~/.ssh`). Unlike the other tests it uses no test harness:
 the session is the demo's own (getty logs `demo` in on tty1, sway starts
 on QEMU's display with the pixman renderer, and its first window is the
 welcome terminal). The commands are `examples/demo-vm/commands.txt`,
-which the welcome terminal prints and README.md shows verbatim in a `sh`
+which the welcome terminal prints and examples/README.md shows verbatim in a `sh`
 block (`just hygiene` checks that, since a README-only change skips the
 VM tests). Each command of that file then runs in
 order, with the environment of the welcome terminal's shell, and must
 exit 0. Each output line the file shows after a command (`#   <line>`,
 or `#   <prefix> ...`) must be in that command's output, and every line
 the launcher prints (`flatnix-run[...]`, such as the one-time first-start
-line) must be one of them, so that the README shows it. The two apps the
+line) must be one of them, so that examples/README.md shows it. The two apps the
 file starts last must open windows, and `demo` can use sudo with the
 password the welcome text gives. Screenshots of the welcome terminal and
 of both apps are in the test's output.
@@ -2079,5 +2079,5 @@ sandboxed Steam, check these on a real machine with
    this with a library an unsandboxed Steam still uses
    (docs/security-tradeoffs.md 7.2).
 10. Steam and a game still work with
-    `apps.steam.permissions = [ "--disallow=devel" ]`. Untested: until this
+    `apps.steam.permissions = [ "--disallow=devel" ]`. No test covers this. Until it
     passes, the documentation does not recommend removing `devel`.

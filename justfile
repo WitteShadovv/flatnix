@@ -78,9 +78,9 @@ hygiene:
     done < <({{ files }})
     {{ files }} '*.json' | xargs -r python3 -I -c 'import json, sys; [json.load(open(f)) for f in sys.argv[1:]]' || rc=1
     {{ files }} '*.toml' | xargs -r python3 -I -c 'import sys, tomllib; [tomllib.load(open(f, "rb")) for f in sys.argv[1:]]' || rc=1
-    # README.md shows the demo VM's commands verbatim, in a sh block (the
+    # examples/README.md shows the demo VM's commands verbatim, in a sh block (the
     # vm-try VM test runs that file and checks the output it shows)
-    python3 -I -c 'import sys; c = open(sys.argv[1]).read(); sys.exit(0 if "```sh\n" + c + "```\n" in open(sys.argv[2]).read() else sys.argv[2] + ": does not show " + sys.argv[1] + " verbatim in a sh block")' examples/demo-vm/commands.txt README.md || rc=1
+    python3 -I -c 'import sys; c = open(sys.argv[1]).read(); sys.exit(0 if "```sh\n" + c + "```\n" in open(sys.argv[2]).read() else sys.argv[2] + ": does not show " + sys.argv[1] + " verbatim in a sh block")' examples/demo-vm/commands.txt examples/README.md || rc=1
     # every VM test (checks.*.vm-*) is in exactly one CI group or under
     # `ondemand`, and the two name nothing else (tests/vm/ci-groups.json, tests/vm/README.md)
     groups=tests/vm/ci-groups.json
