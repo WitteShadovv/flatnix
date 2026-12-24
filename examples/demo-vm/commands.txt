@@ -1,0 +1,32 @@
+cat ~/.ssh/id_ed25519        # prints: this terminal is not sandboxed
+#   FAKE KEY of the flatnix demo, not a real secret
+flatnix info org.gnome.Calculator --file-access ~/.ssh
+#   hidden
+flatnix info org.gnome.TextEditor --file-access ~/.ssh
+#   read-write
+# `flatpak` is flatnix's stand-in command (no Flatpak is installed):
+# it runs bash in GNOME Calculator's sandbox
+flatpak run --user --command=bash org.gnome.Calculator \
+  -c 'cat ~/.ssh/id_ed25519; echo "exit status $?"'
+#   flatnix-run[org.gnome.Calculator]: warning: first start of org.gnome.Calculator in the sandbox: ...
+#   cat: /home/demo/.ssh/id_ed25519: No such file or directory
+#   exit status 1
+# and in GNOME Text Editor's: its Flathub build is granted the whole host
+flatpak run --user --command=bash org.gnome.TextEditor \
+  -c 'cat ~/.ssh/id_ed25519; echo "exit status $?"'
+#   flatnix-run[org.gnome.TextEditor]: warning: first start of org.gnome.TextEditor in the sandbox: ...
+#   FAKE KEY of the flatnix demo, not a real secret
+#   exit status 0
+# (the first-start line comes once per app: where its settings live)
+flatnix info org.gnome.Calculator --show-permissions
+#   [Context]
+#   shared=ipc;network;
+#   sockets=fallback-x11;wayland;
+#   devices=dri;
+# what flatnix did with each package: the two apps, and the NixOS
+# manual's launcher (nixos-help) on the strict profile
+flatnix report | less
+#   Summary: sandboxed 3 ...
+#   CHECK: not meaningfully sandboxed: host reaches the raw session bus ...
+gnome-calculator &           # the sandboxed apps themselves
+gnome-text-editor &

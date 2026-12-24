@@ -76,9 +76,61 @@ Look elsewhere if:
 
 ### Try it in a VM
 
-Without touching your system. On any x86_64 Linux with Nix (flakes
-enabled) and KVM (on aarch64, edit `hostPlatform` in `flake.nix` after
-`nix flake init`):
+Without touching your system. On x86_64 Linux with Nix (flakes enabled)
+and KVM:
+
+```sh
+nix run github:WitteShadovv/flatnix#demo-vm
+```
+
+A QEMU window opens. The VM logs in as `demo` (password `demo`) by
+itself, starts sway and a terminal that lists the commands below. The
+first run downloads a NixOS system of about 2 GB; the VM needs 4 GB of
+RAM, and its disk is thrown away when it stops
+([what it takes](examples/demo-vm/configuration.nix)). The terminal is
+not sandboxed; GNOME Calculator's Flathub build is granted none of your
+files, GNOME Text Editor's the whole host. `~/.ssh/id_ed25519` is a fake
+key to compare them with. Lines that start with `#   ` are the output
+(the `vm-try` VM test runs these commands and checks it):
+
+<!-- examples/demo-vm/commands.txt, verbatim (vm-try checks it) -->
+```sh
+cat ~/.ssh/id_ed25519        # prints: this terminal is not sandboxed
+#   FAKE KEY of the flatnix demo, not a real secret
+flatnix info org.gnome.Calculator --file-access ~/.ssh
+#   hidden
+flatnix info org.gnome.TextEditor --file-access ~/.ssh
+#   read-write
+# `flatpak` is flatnix's stand-in command (no Flatpak is installed):
+# it runs bash in GNOME Calculator's sandbox
+flatpak run --user --command=bash org.gnome.Calculator \
+  -c 'cat ~/.ssh/id_ed25519; echo "exit status $?"'
+#   flatnix-run[org.gnome.Calculator]: warning: first start of org.gnome.Calculator in the sandbox: ...
+#   cat: /home/demo/.ssh/id_ed25519: No such file or directory
+#   exit status 1
+# and in GNOME Text Editor's: its Flathub build is granted the whole host
+flatpak run --user --command=bash org.gnome.TextEditor \
+  -c 'cat ~/.ssh/id_ed25519; echo "exit status $?"'
+#   flatnix-run[org.gnome.TextEditor]: warning: first start of org.gnome.TextEditor in the sandbox: ...
+#   FAKE KEY of the flatnix demo, not a real secret
+#   exit status 0
+# (the first-start line comes once per app: where its settings live)
+flatnix info org.gnome.Calculator --show-permissions
+#   [Context]
+#   shared=ipc;network;
+#   sockets=fallback-x11;wayland;
+#   devices=dri;
+# what flatnix did with each package: the two apps, and the NixOS
+# manual's launcher (nixos-help) on the strict profile
+flatnix report | less
+#   Summary: sandboxed 3 ...
+#   CHECK: not meaningfully sandboxed: host reaches the raw session bus ...
+gnome-calculator &           # the sandboxed apps themselves
+gnome-text-editor &
+```
+
+To make it your own system, start from the template: the same system
+without the demo's auto-login, second app and fake key.
 
 ```sh
 mkdir flatnix-demo && cd flatnix-demo
@@ -87,27 +139,11 @@ nix build .#nixosConfigurations.flatnix-demo.config.system.build.vm
 ./result/bin/run-flatnix-demo-vm
 ```
 
-The first build downloads a NixOS system and may compile flatnix's
-launcher for a few minutes. A QEMU window opens: log in as `demo`
-(password `demo`), type `sway`, and open a terminal with Super+Enter
-(click into the window first if your desktop takes the Super key). The
-terminal is not sandboxed; compare it with the sample app's sandbox:
-
-```sh
-echo secret > ~/secret.txt
-cat ~/secret.txt        # prints: the terminal is not sandboxed
-# `flatpak` is flatnix's stand-in command (no Flatpak is installed):
-# it runs bash in GNOME Calculator's sandbox
-flatpak run --user --command=bash org.gnome.Calculator \
-  -c 'cat ~/secret.txt; echo "exit status $?"'
-#   cat: /home/demo/secret.txt: No such file or directory
-#   (without the echo, the launcher adds advice meant for apps that
-#   fail to start)
-flatnix report          # what flatnix did with each package
-gnome-calculator        # the sandboxed sample app
-```
-
-The report alone, without booting anything:
+The first build may compile flatnix's launcher for a few minutes. Log in
+as `demo` (password `demo`), type `sway`, and open a terminal with
+Super+Enter (click into the window first if your desktop takes the Super
+key). On aarch64, edit `hostPlatform` in `flake.nix` after `nix flake
+init`. The report alone, without booting anything:
 
 ```sh
 nix build .#nixosConfigurations.flatnix-demo.config.system.build.flatnixReport
