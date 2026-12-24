@@ -275,8 +275,8 @@ the fields of each entry.
     `chromiumSandbox.browsers = "unsandboxed-app"` (the default without
     Spawn, and the library default). Its own bubblewrap script then runs
     on the host;
-  - a desktop component is not wrapped under the default
-    `desktopComponents = "unsandboxed"`.
+  - a desktop component is not wrapped under
+    `desktopComponents = "unsandboxed"` (not the default).
 
   This gives a malicious package nothing new: it could already carry the
   same signals without a `buildFHSEnv` launcher. With Spawn available (the

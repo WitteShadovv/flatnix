@@ -19,9 +19,9 @@ The details live in the guides and design documents, and each entry links
 to them. If an entry disagrees with the code or with the feature's own
 documentation, the code wins. Please report the mismatch.
 
-Counts of Flathub apps come from the vendored database snapshot (4199
-apps; `db/flathub-permissions.meta.json` records when it was generated).
-They change with every refresh.
+Counts of Flathub apps are rounded and come from a recent database
+snapshot (about 4,200 apps; `db/flathub-permissions.meta.json` records when
+the current one was generated). They shift a little with every refresh.
 
 The threat model behind all of this is in
 [flatnix and Flatpak](flatpak-comparison.md#threat-model) and in
@@ -137,7 +137,7 @@ Options are under `security.flatnix`.
 | permission diffs in a configuration repository's pull requests | off (a GitHub Action you add) | `permissions-diff` action inputs `fail-on-widen`, `baseline`, `upload-report` | [4.16](security-tradeoffs/04-identity-permissions-and-data.md#416-permission-diffs-in-pull-requests-a-report-not-a-gate) |
 | dconf defaults, locks and `migrate-path` | off | `dconf.enable` | [4.17](security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path) |
 | Secret Service and KWallet grants (read every unlocked password) | kept as in Flatpak, `NOTE` in the report (about 230 Flathub entries) | `apps.<name>.permissions` with `--no-talk-name=org.freedesktop.secrets` | [4.18](security-tradeoffs/04-identity-permissions-and-data.md#418-secret-service-access-every-unlocked-password-as-under-flatpak) |
-| two packages with one app ID in one list | an error (0.4; the 0.3.x branch warns after 0.3.1) | `apps.<name>.appId` for one of them | [4.19](security-tradeoffs/04-identity-permissions-and-data.md#419-one-package-per-app-id) |
+| two packages with one app ID in one list | an error (0.4; the 0.3.x branch warns from 0.3.2 on) | `apps.<name>.appId` for one of them | [4.19](security-tradeoffs/04-identity-permissions-and-data.md#419-one-package-per-app-id) |
 | configuration files Home Manager or NixOS writes for a sandboxed app (`programs.*`, `xdg.configFile`, `environment.etc` policies) | not shown to the app; an evaluation warning lists them | `apps.<name>.permissions` (`xdg-config/<path>:ro`), `apps.<name>.extraBinds`, `warnIgnoredConfig` | [4.20](security-tradeoffs/04-identity-permissions-and-data.md#420-configuration-written-outside-the-sandbox-is-not-read) |
 | a Home Manager `apps.<key>` next to a NixOS one | replaces it as a whole; evaluation names the lost NixOS settings | repeat them in the Home Manager entry | [4.21](security-tradeoffs/04-identity-permissions-and-data.md#421-home-manager-apps-entries-replace-nixos-ones) |
 | resource limits of an app's scope | none | `apps.<name>.limits` | [9](security-tradeoffs/09-smaller-trade-offs.md#9-smaller-trade-offs) |
@@ -158,5 +158,5 @@ Options are under `security.flatnix`.
 | fonts apps can read | the host's system fonts and font cache (as Flatpak), your font directories (as Flatpak), and the fonts in your Nix profiles, whose font package names then appear in the sandbox | no option; do not install a font that must stay hidden | [6.10](security-tradeoffs/06-host-exposure.md#610-host-fonts-system-fonts-and-your-nix-profiles-fonts) |
 | FHS mode | on | `exclude` per package (`fhs.enable = false` unsandboxes every FHS package) | [7.1](security-tradeoffs/07-fhs-mode-and-steam.md#71-fhs-packages-their-own-sandbox-options-are-not-applied) |
 | apps that start their own bubblewrap (nixpak and similar) | wrapped, report `CHECK` (the app fails to start) | install the plain package, or `apps.<name>.enable = false` (other sandbox only) | [7.3](security-tradeoffs/07-fhs-mode-and-steam.md#73-apps-already-sandboxed-by-another-bubblewrap-wrapper) |
-| CLI sandbox: protected project paths | `.git/config`, `.git/config.worktree`, `.git/hooks`, `.envrc`, `.direnv` | `cli.<name>.protectHostExecuted`, `projectReadOnly` | [8.1](security-tradeoffs/08-cli-sandboxes.md#81-the-project-is-writable-protecthostexecuted) |
+| CLI sandbox: protected project paths | `.git/config`, `.git/config.worktree`, `.git/hooks`, `.git/commondir`, `.envrc`, `.direnv` | `cli.<name>.protectHostExecuted`, `projectReadOnly` | [8.1](security-tradeoffs/08-cli-sandboxes.md#81-the-project-is-writable-protecthostexecuted) |
 | CLI sandbox: Nix daemon | off; untrusted client when on | `cli.<name>.allowNixDaemon`, `cli.<name>.nixDaemonTrust` | [8.2](security-tradeoffs/08-cli-sandboxes.md#82-allownixdaemon) |

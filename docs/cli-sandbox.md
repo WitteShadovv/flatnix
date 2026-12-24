@@ -437,7 +437,7 @@ set. The CLI sandbox meets this rule as follows.
   has one built-in default list (`lib/cli-host-executed.nix`):
   project-relative paths that widespread host programs run or obey
   without being asked (`.git/config`, `.git/config.worktree`,
-  `.git/hooks`, `.envrc`, `.direnv`). It is allowed because these files are
+  `.git/hooks`, `.git/commondir`, `.envrc`, `.direnv`). It is allowed because these files are
   conventions of security-critical programs on the host, which the sandbox
   exists to protect, not configuration of the sandboxed tool. The list is
   data in one Nix file. The launcher and the builder only see a list of
@@ -557,8 +557,8 @@ The tool needs these to work, so the sandbox does not protect them:
   host's loopback (databases, dev servers, local model servers) and
   abstract Unix sockets of the host (for example an X11 server's abstract
   socket). Landlock scoping (§5.12) closes the abstract sockets where the
-  kernel offers it. A separate network mode (§10) would close the
-  loopback. An X server that listens on TCP (`ssh -X` forwarding on
+  kernel offers it. `networkMode` (§5.7) gives the tool a private network
+  namespace instead. An X server that listens on TCP (`ssh -X` forwarding on
   `localhost:6010`) stays reachable; the launcher warns about it once per
   login session
   ([security-tradeoffs.md 2.2](security-tradeoffs/02-display.md#22-x11-over-tcp)).
@@ -1163,8 +1163,7 @@ security.flatnix.cli.agent = { package = pkgs.my-agent; network = true; networkM
 What breaks: logins through a browser callback on `127.0.0.1` (§3.1:
 use a device code, or keep the default for the login), and
 anything the tool should reach on the host or the LAN (a local model
-server, a local registry). Spawn sub-sandboxes of the tool get no
-network. `networkMode` without `network = true` is an evaluation error.
+server, a local registry). `networkMode` without `network = true` is an evaluation error.
 For a coding agent that needs only its vendor's API and package
 registries, `"no-lan"` is recommended.
 
@@ -1545,7 +1544,7 @@ module, declared in `modules/common-options.nix`. It is independent of
 | `shell` | package | `pkgs.bashInteractive` | `$SHELL` inside and `flatnix-shell`'s default command (`meta.mainProgram`, else `bin/<pname>`) |
 | `projectDir` | `"cwd"` or an absolute path (string) | `"cwd"` | §5.3 |
 | `projectRootMarkers` | listOf str (file names) | `[ ]` | names that mark a project root (§5.3) |
-| `protectHostExecuted` | listOf str | `.git/config` `.git/config.worktree` `.git/hooks` `.envrc` `.direnv` | paths relative to the project root that host programs run by themselves, read-only when they exist (§5.4); the one built-in list (§2); `[ ]` turns it off |
+| `protectHostExecuted` | listOf str | `.git/config` `.git/config.worktree` `.git/hooks` `.git/commondir` `.envrc` `.direnv` | paths relative to the project root that host programs run by themselves, read-only when they exist (§5.4); the one built-in list (§2); `[ ]` turns it off |
 | `projectReadOnly` | listOf str | `[ ]` | further project-relative paths made read-only, masked when missing (§5.4) |
 | `homePerProject` | bool | `false` | §5.2 |
 | `network` | bool | `false` | §5.7 |
@@ -1677,7 +1676,7 @@ file.
                "rootMarkers": [],             // file names, set by the user
                "readOnly": [],                // masked when missing
                "readOnlyIfPresent": [ ".git/config", ".git/config.worktree", ".git/hooks",
-                                      ".envrc", ".direnv" ] },  // protectHostExecuted
+                                      ".git/commondir", ".envrc", ".direnv" ] },  // protectHostExecuted
   "sessionBus": false,                        // computed at build time: portals or a sessionBus policy
   "nixStore": "closure",                      // closure | all
   "nixDaemon": false,

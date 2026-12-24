@@ -1512,17 +1512,20 @@ A package is an FHS package if it has `passthru.fhsenv` and `passthru.args`
 `mkWrapFn` passes this into the wrapper spec:
 
 ```nix
-fhs = {
+fhsEnv = {
+  disabled = false;
   rootfs = "${pkg.fhsenv}";                   # the FHS tree (usr, lib*, bin, sbin, etc, ...)
-  runScript = toString (pkg.args.runScript or "bash");
+  init = "<the init script>";                 # §7.3
+  launchers = "<per-launcher init scripts>";
   multiArch = pkg.fhsenv.isMultiBuild or false;
-  privateTmp = pkg.args.privateTmp or false;
-  extraBwrapArgs = pkg.args.extraBwrapArgs or [ ];       # never applied; reported (§7.4)
+  extraBwrapArgs = pkg.args.extraBwrapArgs or [ ];       # never applied as given (§7.4)
   extraPreBwrapCmds = pkg.args.extraPreBwrapCmds or "";  # never run; reported
-};
+  triplet = "x86_64-linux-gnu";
+};                                            # and `x11` when `fhs.x11` is not "policy"
 ```
 
-It also adds `rootfs` and `runScript` to `exportReferencesGraph`. The
+It also adds `rootfs`, the init script and the per-launcher init scripts
+(`launchers`) to `exportReferencesGraph`. The
 group's closure is that of `rootfs`, `runScript`, the init script (§7.3)
 and the usual tools. The package's own bwrap script and `bubblewrap` are
 not in it. The wrapper's `bin/<name>` runs
@@ -2052,8 +2055,8 @@ Where the code differs from, or narrows, the design above:
   Manager's cleanup prints "Path … does not link into a Home Manager
   generation. Skipping delete." once; nothing is left behind. A
   `flatnix-flatpak-portal` that was already running when the host portal
-  appeared keeps the name until it exits on idle. Activation says so and
-  names `systemctl --user stop flatnix-flatpak-portal`.
+  appeared is stopped by the same step. Only if that fails does activation
+  print `systemctl --user stop flatnix-flatpak-portal`.
 * A NixOS system that installs a package with its own
   `org.freedesktop.portal.Flatpak.service` (for example `flatpak`) without
   `services.flatpak.enable` would get it next to flatnix's, and which one

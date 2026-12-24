@@ -13,7 +13,7 @@ justfile                          development tasks (CONTRIBUTING.md)
 LICENSE                           GPL-3.0 full text (flatnix is GPL-3.0-or-later)
 launcher/                         Cargo package, crate "flatnix"
   Cargo.toml  Cargo.lock          (Cargo.lock committed; package.nix uses cargoLock.lockFile)
-  package.nix                     { lib, rustPlatform, withProbeHook ? false } -> bin/flatnix-run, bin/flatnix-spawn, bin/flatpak-shim, bin/flatnix, bin/flatnix-profile-tool
+  package.nix                     { lib, rustPlatform, withProbeHook ? false } -> bin/flatnix-run, bin/flatnix-spawn, bin/flatpak-shim, bin/flatnix, bin/flatnix-permissions-diff, bin/flatnix-profile-tool
   profile.schema.json             normative profile schema
   src/lib.rs  src/dbus.rs  src/keyfile.rs  src/profile.rs  src/util.rs
   src/context/                    port of flatpak-context.c: parse, merge, evaluate, serialise; finish-args parser
@@ -231,6 +231,7 @@ Under `realpath($XDG_RUNTIME_DIR)/.flatpak/`:
 
 - `<id>/{.ref,info,bwrapinfo.json,pid}`
 - `<id>-private/run-environ`
+- `<id>-private/ldso-<n>/` (a Spawn relaunch's private loader cache)
 - `<id>-private/app-data/` in an ephemeral run, in place of
   `~/.var/app/<appId>` (removed at exit, or by the instance GC)
 - `<appId>/{.ref,tmp/,xdg-run/,dev-shm/}`
@@ -248,6 +249,11 @@ Elsewhere:
   (not in an ephemeral run)
 - the host-closure cache `$XDG_RUNTIME_DIR/.flatnix/cache/v2/{closures,farms}/*`
   (architecture.md §6.4; directories 0700, files 0600)
+- `$XDG_RUNTIME_DIR/.flatnix/last-failure/<appId>.log` (0600; the last
+  failed start, with its command line)
+- `$XDG_RUNTIME_DIR/.flatnix/notices/` (when a notice was last shown)
+- `$XDG_RUNTIME_DIR/.flatnix/x11tcp/` (warnings about X servers on TCP
+  already shown in this session)
 
 `flatnix cves`, when turned on and run, has vulnix keep its cache in
 `realpath($XDG_RUNTIME_DIR)/.flatnix/vulnix/` (0700; docs/cves.md).
@@ -492,6 +498,9 @@ zypak and FHS mode add.
     , strictness ? null           # "flathub" | "narrowed" for this app (security-tradeoffs.md 4.14); opt-in only
     , ephemeral ? false           # profile options.ephemeral (configuration.md, "Ephemeral runs"); opt-in only
     , limits ? { }                # { memoryMax; cpuQuota; ioWeight; tasksMax; } -> options.limits (5.2)
+    , network ? null              # "host" | "no-loopback" | "no-lan" (5.2)
+    , audio ? null                # "full" | "playback-only" (5.2)
+    , notifyBlocked ? null        # null: options.notifyBlocked (5.2)
     , policy ? "strict"           # "strict" | "unsandboxed": for unmatched apps
     , desktopComponents ? "sandboxed"  # or "unsandboxed" (architecture.md 5.1.1)
     , force ? false               # ignore no-gui/system-component/builtin-exclude passthrough
@@ -500,7 +509,7 @@ zypak and FHS mode add.
     , options ? { }               # { readOnlyRoot ? true; waylandSecurityContext ? "auto"; systemdScope ? true;
                                   #   documentPortal ? true; a11yBus ? true; runtimeOverrides ? false; hostTheming ? true;
                                   #   x11 ? "wayland-preferred"; landlock ? "auto"; ioUring ? "allow"; extraEnvPassthrough ? [ ];
-                                  #   dynamicLauncher ? false; spawn ? null; dconf ? false; }
+                                  #   dynamicLauncher ? false; spawn ? null; dconf ? false; notifyBlocked ? false; }
     , hostClosures ? { index = [ "/etc/flatnix/host.json" ]; fallback = "nix-store"; }
     , tools ? { }                 # { nixStore ? "${pkgs.nix}/bin/nix-store"; gpgconf ? "${pkgs.gnupg}/bin/gpgconf"; bwrap ? ...; xdgDbusProxy ? ...; }
     , chromiumSandboxDefaults ? { }  # { browsers ? "unsandboxed-app"; electron ? "disabled"; } (6.5)
@@ -614,7 +623,7 @@ reads:
     permissionOrigins = true;            # only when on: match.layerGrants (security-tradeoffs.md 4.15)
     overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough;
                                          spawn; chromiumSandbox; hostTheming; x11; landlock; ioUring; dynamicLauncher; allowUserNamespaces;
-                                         acknowledgedBroadGrants; strictness; ephemeral; limits; /* these only when set */ }; };
+                                         acknowledgedBroadGrants; strictness; ephemeral; limits; network; audio; notifyBlocked; /* these only when set */ }; };
     # local-only packages and user launchers: the other packages' `apps.<pname>` entries,
     # for the targets of launcher entries (architecture.md 5.1.2); { } otherwise
     launcherOverrides = { "<pname>" = { ... }; };
@@ -624,7 +633,7 @@ reads:
     # null, or for a buildFHSEnv package (architecture.md 5.10):
     fhsEnv = { disabled = false; rootfs = "${package.fhsenv}"; init = "<eval-time init script>";
                launchers = "<fhs-launchers derivation: bin/<name> per launcher, launchers.json>";
-               multiArch; extraBwrapArgs = [ ... ]; extraPreBwrapCmds = "..."; privateTmp;
+               multiArch; extraBwrapArgs = [ ... ]; extraPreBwrapCmds = "...";
                triplet = "x86_64-linux-gnu"; };   # or { disabled = true; }
     extraPath = [ "${flatpak-xdg-utils}/bin" "${coreutils}/bin" "${bash}/bin" ];
     closureRoots = [ bash coreutils flatpak-xdg-utils ];
@@ -721,6 +730,7 @@ Spawn and Chromium sandboxing are in §6.5.
 | `permissionChanges.baselineCheck` | enum `"warn"` `"error"` | `"warn"` | a difference from the baseline is a warning or a failed assertion |
 | `extraPackagesToWrap` | listOf package | `[ ]` | force-wrap these (ignores no-gui, system-component and built-in excludes, but not `exclude`); also added to `environment.systemPackages` (NixOS) or `home.packages` (Home Manager) |
 | `fhs.enable` | bool | `true` | FHS mode for `buildFHSEnv` packages (architecture.md 5.10); `false` passes them through (reason `fhs-disabled`). NixOS warns when a wrapped multi-arch FHS package is installed without `hardware.graphics.enable32Bit` |
+| `fhs.x11` | enum `"policy"` `"declared"` | `"policy"` | `"declared"`: under `wayland-preferred`, FHS apps keep the X11 they declare (security-tradeoffs.md 2.4) |
 | `wrapServicePackages` | bool | `true` | NixOS only: also `apply` on `services.dbus.packages` (architecture.md §8.1) |
 | `wrapSystemdPackages` | bool | `true` | NixOS only: also `apply` on `systemd.packages` (user units of GUI apps run sandboxed) |
 | `extraHostClosureRoots` | listOf package | `[ ]` | NixOS only: extra roots precomputed into `/etc/flatnix/host.json` |
@@ -732,6 +742,8 @@ Spawn and Chromium sandboxing are in §6.5.
 | `wrapPackage` | function, read-only | the configured wrap function | for packages installed through other options, such as `services.foo.package = config.security.flatnix.wrapPackage pkgs.foo;` |
 | `documentPortal` | bool | `true` | profile option: document portal mount and file forwarding |
 | `a11yBus` | bool | `true` | profile option: proxy the accessibility bus (`false` = Flatpak's `no-a11y-bus`) |
+| `notifyBlocked` | bool | `false` | profile `options.notifyBlocked`: a desktop notification for a refused D-Bus name ([configuration.md](configuration.md#notifications-for-refused-d-bus-names)) |
+| `audio.playbackOnlyServer.enable` | bool | on when an app has `audio = "playback-only"` | NixOS only: the playback-only PulseAudio server ([configuration.md](configuration.md#audio-playback-only)) |
 | `cves.enable` | bool | `false` | put vulnix into the `flatnix` command's configuration, which turns on `flatnix cves` (docs/cves.md); its cache is `$XDG_RUNTIME_DIR/.flatnix/vulnix`. Home Manager inside NixOS follows the NixOS setting |
 | `cves.package` | package | `pkgs.vulnix` | the vulnix `flatnix cves` runs |
 | `runtimeOverrides` | bool | `false` | profile option, experimental: merge `/etc/flatnix/overrides` and `~/.local/share/flatnix/overrides` at launch ([roadmap-v2.md section 5](roadmap-v2.md#5-per-user-permission-overrides-flatpak-override-flatseal)) |
@@ -772,6 +784,9 @@ A wrapped multi-arch FHS package installed without
 | `acknowledgedBroadGrants` | listOf (enum of the broad filesystems, each also with `:ro`) | `[ ]` | broad Flathub filesystem grants accepted under `broadGrantsCheck = "error"`: `"home"` covers `home` in any mode, `"home:ro"` only the read-only grant; the entries of every key that matches the app add up; also left out of `warnBroadGrants` |
 | `ephemeral` | bool | `false` | profile `options.ephemeral`: every instance gets a fresh `~/.var/app/<appId>` in its private instance directory, deleted at exit ([configuration.md, "Ephemeral runs"](configuration.md#ephemeral-runs)); on when any entry of the app sets it |
 | `limits` | submodule `{ memoryMax ? null (positive int or str `"<n>[KMGT]"`); cpuQuota ? null (positive int, percent of one CPU); ioWeight ? null (1-10000); tasksMax ? null (positive int); }` | `{ }` | profile `options.limits` (memoryMax in bytes): properties of the app's systemd scope; the fields of the app ID entry, then the pname entry, a later one wins; a build error with `systemdScope = false` ([configuration.md, "Resource limits"](configuration.md#resource-limits)) |
+| `network` | nullOr (enum `"host"` `"no-loopback"` `"no-lan"`) | `null` | profile `options.network`: a private network namespace through pasta ([configuration.md, "Network control"](configuration.md#network-control)) |
+| `audio` | nullOr (enum `"full"` `"playback-only"`) | `null` | profile `options.audio` ([configuration.md, "Audio: playback only"](configuration.md#audio-playback-only)) |
+| `notifyBlocked` | nullOr bool | `null` | this app's `options.notifyBlocked` (`null`: the global `notifyBlocked`) |
 | `spawn`, `chromiumSandbox` | | | §6.5 |
 
 ### 5.3 Accepted finish-args (for `permissions`)

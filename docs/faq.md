@@ -200,7 +200,8 @@ It should, but only the standalone Home Manager module on a NixOS VM is
 tested (`vm-home-manager-standalone`). What it needs:
 
 - **Unprivileged user namespaces.** bwrap cannot start without them. On
-  NixOS the module checks this; elsewhere nothing checks it for you.
+  NixOS the module checks this; elsewhere run `flatnix doctor`, which
+  tests it.
   Ubuntu 23.10 and later restrict them through AppArmor. The recommended
   way is an AppArmor profile that allows `userns` for the store `bwrap`;
   [trade-off 1.4](security-tradeoffs/01-kernel-surface.md#14-host-requirement-unprivileged-user-namespaces)

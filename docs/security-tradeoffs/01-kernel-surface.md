@@ -317,7 +317,7 @@ the fields of each entry.
   older kernel only `FLATNIX_DEBUG=1` shows that Landlock is not in use,
   and the report's per-app `NOTE` lines for `landlock = "off"` remain.
 - **Who is affected.** Hosts with kernels older than 6.12 or without
-  Landlock enabled; 2593 Flathub apps share the network. On a 6.12 or
+  Landlock enabled; about 2,600 Flathub apps share the network. On a 6.12 or
   later host without Landlock, every launch warns until Landlock is
   enabled or `landlock = "off"` is set. Apps that rely on
   abstract sockets of the host or of their own other instances need
@@ -402,7 +402,7 @@ the fields of each entry.
   kernel. The filter also allows `modify_ldt`, which every other filter
   answers with `EPERM` (`seccomp/tests/run.sh` checks both cases). Four
   layers of an app's profile can turn the filter on:
-  - the matched Flathub entry (50 entries declare `multiarch`, mostly game
+  - the matched Flathub entry (about 50 entries declare `multiarch`, mostly game
     launchers, Wine front-ends and emulators);
   - `lib/data/nix-overrides.json`;
   - a multi-arch FHS root, so in FHS mode the package's metadata decides

@@ -188,9 +188,11 @@ Every graphical app in `environment.systemPackages`,
 starts sandboxed. These stay unsandboxed: terminals, file managers,
 IDEs and developer editors (Emacs, Neovim, VS Code) and the other
 [built-in excludes](docs/security-tradeoffs/05-what-stays-unsandboxed.md#54-built-in-excludes-and-defaultpolicy),
-desktop components such as bars and shells, and apps installed or started
-outside those lists
+which include many common bars, shells and launchers, and apps installed or
+started outside those lists
 ([what stays unsandboxed](docs/flatpak-comparison.md#what-stays-unsandboxed)).
+Other desktop components are sandboxed and listed in the report, unless you
+set `desktopComponents = "unsandboxed"`.
 
 Rebuild and start your apps as usual. If you use the cache, pass it once
 on the command line too (the setting takes effect only after this
@@ -267,8 +269,8 @@ review, and options and defaults may change in any minor release before 1.0
 [What it protects against](docs/faq.md#what-does-it-protect-against-and-what-not)).
 CI tests `x86_64-linux` on nixos-unstable and nixos-26.11,
 in a headless sway session; other desktops are untested, and
-`aarch64-linux` is evaluated, with its seccomp filters generated, but
-not run
+`aarch64-linux` is built and runs the checks that need no VM, but has not
+been tested on real hardware
 ([Will it work for me?](docs/faq.md#will-it-work-for-me),
 [Platforms](docs/compatibility.md#platforms-and-nixos-releases)).
 

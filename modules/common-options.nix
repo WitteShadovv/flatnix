@@ -1444,10 +1444,10 @@ in
             else
               "`home.packages`"
           } in a bubblewrap sandbox built like Flatpak's. Packages are
-          wrapped, not rebuilt. The built-in excludes (`exclude`) and
-          desktop components (`desktopComponents`) stay unsandboxed by
-          default, and so does anything installed or started outside these
-          lists.
+          wrapped, not rebuilt. The built-in excludes (`exclude`) stay
+          unsandboxed by default, and so does anything installed or started
+          outside these lists. Desktop components are sandboxed unless
+          `desktopComponents` says otherwise.
         '';
       }
       // dflt [ "enable" ] false null
@@ -2137,7 +2137,7 @@ in
     documentPortal = mkOption (
       {
         type = types.bool;
-        description = "Expose the document portal (`$XDG_RUNTIME_DIR/doc/by-app/<appId>`) and forward files given on the command line.";
+        description = "Expose the document portal (`$XDG_RUNTIME_DIR/doc/by-app/<appId>`) and forward files opened through the app's desktop entry.";
       }
       // dflt [ "documentPortal" ] true null
     );

@@ -69,8 +69,8 @@ time.
 | What it sandboxes | nixpkgs packages | nixpkgs packages | nixpkgs packages | nixpkgs packages and any executable | any executable | Flatpak builds, usually from Flathub |
 | Opt-in or automatic | automatic for every GUI package in the declarative package lists; per-app opt-out | opt-in per package | opt-in per package | opt-in per package | opt-in per binary | every installed Flatpak |
 | Where permissions come from | the Flathub permission database, matched by app ID; a strict default profile for unknown apps | your configuration; a few presets | your configuration and presets; optionally a Flatpak manifest per app | your configuration (combinators) | firejail's per-program profiles, or its default profile | the app's manifest, reviewed on Flathub |
-| seccomp | Flatpak's filters, byte-identical on x86_64 and aarch64 (checked at build time; run on x86_64 only) | not found | a filter ported from Flatpak's | none by default; you can add your own filter | firejail's default filter when `--seccomp` is set | yes |
-| D-Bus filtering | `xdg-dbus-proxy`, Flatpak's rules | `xdg-dbus-proxy`, per name and per method | `xdg-dbus-proxy`, per name and per method | `xdg-dbus-proxy`, per name and per method | `xdg-dbus-proxy` (`--dbus-user=filter`) | `xdg-dbus-proxy` |
+| seccomp | Flatpak's filters, byte-identical on x86_64 and aarch64 (checked at build time; run on x86_64 only) | not found | a filter ported from Flatpak's | none by default; you can add your own filter | firejail's default filter, which its default profile and many per-program profiles turn on; `--seccomp` adds it elsewhere | yes |
+| D-Bus filtering | `xdg-dbus-proxy`, Flatpak's rules | `xdg-dbus-proxy`, per name and per method | `xdg-dbus-proxy`, per name and per method | `xdg-dbus-proxy`, per name and per method | `xdg-dbus-proxy` (`--dbus-user=filter`), per name and per method | `xdg-dbus-proxy` |
 | Portal identity | Flatpak's full `/.flatpak-info` and instance directory; Wayland security context where the compositor offers it (not GNOME) | a generated `/.flatpak-info`; no Wayland security context | a minimal `/.flatpak-info`; no Wayland security context | not found | not found | native |
 | `/nix/store` | only the app's closure | the whole store by default; closure only as an option | the whole store | only the closure | the host filesystem, narrowed by the profile | none, except through `filesystems=host` |
 | X11 | the host's X server; hidden from apps that also speak Wayland, for apps with network access only on Linux 6.12+ with Landlock | the host's X server | a separate `xwayland-satellite` per sandbox | the host's X server, or `xwayland-satellite` inside the jail | the host's X server; `--x11` runs the app in a Xephyr window | the host's X server; withheld on Wayland only for `fallback-x11` |
@@ -108,7 +108,7 @@ Read this before you choose flatnix.
   [The baseline](#the-baseline-plain-nixpkgs-no-sandbox).
 - **X11 apps (nix-bwrapper, jail.nix).** A separate `xwayland-satellite`
   per sandbox isolates X11-only apps from each other: by default in
-  nix-bwrapper, with the opt-in `xwayland` combinator in jail.nix. flatnix
+  nix-bwrapper's desktop preset, with the opt-in `xwayland` combinator in jail.nix. flatnix
   gives them the host's X server.
 - **Network (sbox).** sbox gives each sandbox its own network stack by
   default, with port forwards and an optional per-sandbox WireGuard
@@ -124,8 +124,8 @@ Read this before you choose flatnix.
 - **Project workflow (sbox).** One command sandboxes a shell with your own
   tools and the project writable, which suits running untrusted build
   scripts and coding agents in a project.
-- **Per-method D-Bus rules (nixpak, nix-bwrapper, jail.nix).** flatnix filters by
-  bus name, as Flatpak does.
+- **Per-method D-Bus rules (nixpak, nix-bwrapper, jail.nix, firejail).**
+  flatnix filters by bus name, as Flatpak does.
 - **Control.** nixpak, nix-bwrapper and jail.nix sandbox exactly what you
   configure. flatnix decides from package metadata which packages are
   GUI apps, desktop components or launchers ([What stays unsandboxed](flatpak-comparison.md#what-stays-unsandboxed)), and
@@ -143,10 +143,10 @@ grants what you configure.
 
 | An app tries to | plain nixpkgs | flatnix | nixpak, nix-bwrapper, jail.nix | `programs.firejail` | Flatpak |
 |---|---|---|---|---|---|
-| read `~/.ssh` or other files in your home | can | only with a `home` or `host` grant (32 of the 80 of the 100 most installed apps that could be measured); see below for agent sockets | only what you bind | not checked | only with a `home` or `host` grant |
+| read `~/.ssh` or other files in your home | can | only with a `home` or `host` grant (32 of the 80 of the 100 most installed apps that could be measured); see below for agent sockets | only what you bind | the default profile hides `~/.ssh` and other listed secrets, not the rest of your home; a program's own profile may hide more | only with a `home` or `host` grant |
 | read other apps' input and windows through X11 | can, on an X server | an app with X11 can; hidden from more apps than under Flatpak, for apps with network access only with Landlock; an X server on TCP stays reachable | nixpak: the host's X server if you bind it; nix-bwrapper and jail.nix's `xwayland` combinator: a separate X server per sandbox | can, unless you use `--x11` (Xephyr) together with a network namespace (`--net=…`) | an app with `--socket=x11` can |
-| call D-Bus services | every name, unfiltered | filtered by bus name with Flatpak's rules; host-escape names from Flathub are not applied | filtered by name and method, as you configure | with `--dbus-user=filter` | filtered by bus name |
-| exploit a kernel bug | can | shared kernel; Flatpak's seccomp filter; io_uring allowed by default | shared kernel; nix-bwrapper has a seccomp filter, nixpak none was found, jail.nix none by default | shared kernel; `--seccomp` filter; firejail itself is setuid root | shared kernel; seccomp filter |
+| call D-Bus services | every name, unfiltered | filtered by bus name with Flatpak's rules; host-escape names from Flathub are not applied | filtered by name and method, as you configure | filtered by name and method with `--dbus-user=filter` | filtered by bus name |
+| exploit a kernel bug | can | shared kernel; Flatpak's seccomp filter; io_uring allowed by default | shared kernel; nix-bwrapper has a seccomp filter, nixpak none was found, jail.nix none by default | shared kernel; seccomp filter in the default profile and many others; firejail itself is setuid root | shared kernel; seccomp filter |
 | send your data over the network | can | about 85 % of the popular apps measured have the host's network, as under Flatpak ([`confinement.md`](confinement.md#summary)); a private namespace without loopback or LAN is opt-in | as you configure; nixpak: on by default | not checked for the default; `--net=none` turns it off | apps with `--share=network` can |
 | record from the microphone | can | an app with the PulseAudio socket can, as under Flatpak ([trade-off 6.7](security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket)) | not checked | not checked | an app with `--socket=pulseaudio` can |
 | capture the screen or inject input through Wayland | can | not under sway (VM-tested); other compositors with the security context decide which globals to hide (untested); can on wlroots compositors without it | as you configure; no security context | not checked | same as flatnix |
@@ -164,7 +164,7 @@ Details for flatnix:
 - **X11.** Flatpak's `fallback-x11` already withholds the X11 socket
   mount on a Wayland session; with `--share=network` the X server's
   abstract socket stays reachable. flatnix adds the rewrite of `x11` into
-  `fallback-x11` for the 233 Flathub apps that declare both `wayland` and
+  `fallback-x11` for the about 230 Flathub apps that declare both `wayland` and
   `x11` without `fallback-x11`, unless the build shows that the app needs
   X11. For an app with the
   network this holds only where Landlock's abstract-socket scope applies:
@@ -311,8 +311,9 @@ installed apps to catch apps that stop working.
   [build-fhsenv-bubblewrap][nb-fhs]).
 - **jail.nix**: no filter by default. The `add-seccomp` combinator passes
   a filter you supply ([add-seccomp.nix][jn-seccomp]).
-- **firejail**: `--seccomp` blocks a default list of system calls
-  ([firejail(1)][fj-man], `--seccomp`).
+- **firejail**: a default list of blocked system calls
+  ([firejail(1)][fj-man], `--seccomp`). Its default profile and many
+  per-program profiles turn it on; `--seccomp` adds it elsewhere.
 - **Flatpak**: "Limited syscalls"
   ([sandbox permissions][fp-perms]).
 
@@ -329,8 +330,9 @@ All of them use `xdg-dbus-proxy`.
   (the `dbus` combinator, with `own`, `talk`, `see`, `call` and
   `broadcast`, [dbus.nix][jn-dbus]) can also restrict which methods may be
   called. That is finer than flatnix and Flatpak.
-- **firejail**: `--dbus-user=filter` with `--dbus-user.talk` and
-  `--dbus-user.own` ([firejail(1)][fj-man]).
+- **firejail**: `--dbus-user=filter` with `--dbus-user.talk`, `.own` and
+  `.see`, and per method `.call` and `.broadcast`
+  ([firejail(1)][fj-man]).
 
 ### Portal identity
 

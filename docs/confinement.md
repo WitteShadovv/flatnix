@@ -130,7 +130,9 @@ group with its Flathub ID).
   grants such as `xdg-download` next to wide ones: a writable
   `~/.var/app` reaches every other Flatpak-style app's data, and
   `xdg-config` or `xdg-data` reach other programs' settings and data.
-  The per-app tables list each grant.
+  The per-app tables list each grant. The figures were generated before
+  flatnix began to drop Flathub's writable grants of other apps' data
+  (`~/.var/app`), so the tables still list those.
 - **Not every name is a risk.** Talking to the notification service or
   the tray is routine. The bus figures count names, not what the services
   behind them allow.

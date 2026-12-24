@@ -608,8 +608,10 @@ repository), or pin the input to a known commit:
 nix flake lock --override-input flatnix github:WitteShadovv/flatnix/<commit>
 ```
 
-Once flatnix tags releases, `inputs.flatnix.url` can name a tag or a
-release branch instead of `main` ([`releasing.md`](releasing.md)).
+`inputs.flatnix.url` can also name a release tag (such as
+`github:WitteShadovv/flatnix/v0.3.2`) or a release branch (such as
+`github:WitteShadovv/flatnix/release-0.3.x`) instead of `main`
+([`releasing.md`](releasing.md)).
 
 **One app.** `security.flatnix.apps.<name>.enable = false` lets that one
 package through unwrapped while everything else stays sandboxed. The app

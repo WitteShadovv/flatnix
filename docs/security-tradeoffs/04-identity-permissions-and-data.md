@@ -113,7 +113,7 @@ the fields of each entry.
 - **What.** flatnix applies Flathub's grants as Flatpak does, including
   `filesystems=home`, `host`, `host-os` and `host-root`, and grants of the
   whole `xdg-config` (`~/.config`), `xdg-data` (`~/.local/share`) or
-  `~/.local`. In the database snapshot 1098 apps (about a quarter) have
+  `~/.local`. In the database snapshot about 1,100 apps (about a quarter) have
   one of these. Two opt-in options help you find and stop them:
   `warnBroadGrants` (an evaluation warning) and `broadGrantsCheck`
   (a build-time check), with `apps.<name>.acknowledgedBroadGrants` to
@@ -1640,8 +1640,8 @@ the fields of each entry.
   them with `apps.<name>.permissions`. A Flathub app installed both
   system-wide and in a user's list still shares its data directory, as
   Flatpak's system and per-user installations of one app do.
-- **Default.** An error since 0.4. The 0.3.x branch only warns, from its
-  release after 0.3.1 on: at evaluation for IDs the configuration sets,
+- **Default.** An error since 0.4. The 0.3.x branch only warns, from
+  0.3.2 on: at evaluation for IDs the configuration sets,
   and on activation for IDs found at build time. 0.3.1 and earlier said
   nothing outside the app index's build log.
 - **Who is affected.** Configurations with two builds of one app in one

@@ -2,8 +2,7 @@
 #
 # A NixOS system with flatnix: the GUI apps in environment.systemPackages
 # run in Flatpak's bubblewrap sandbox with Flathub's permissions (terminals,
-# editors, desktop components and the other built-in excludes stay
-# unsandboxed).
+# editors and the other built-in excludes stay unsandboxed).
 #
 #   nix flake init -t github:WitteShadovv/flatnix
 #   nix build .#nixosConfigurations.flatnix-demo.config.system.build.vm

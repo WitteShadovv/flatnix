@@ -85,9 +85,8 @@ the fields of each entry.
   `broadGrants` (4.2), and grants you add are also listed as
   runtime-directory grants (6.3); their row shows this one `CHECK` for
   them, not three.
-- **Who is affected.** In the database snapshot, 434 apps have `host` on
-  x86_64: 375 read-write and 59 read-only. On aarch64 one more app has
-  `host:ro`. None has `host-root` directly. Find
+- **Who is affected.** In the database snapshot, more than 430 apps have
+  `host`: about 375 read-write and about 60 read-only. None has `host-root` directly. Find
   yours with the report's `CHECK: not meaningfully sandboxed` lines or
   `hostGrants` in `report.json`.
 - **How to decide.** Ask whether you would run the app unsandboxed. If
@@ -376,14 +375,14 @@ the fields of each entry.
   any other local program. Services reachable only over a Unix socket in
   a path the app cannot see (CUPS's `/run/cups/cups.sock`, PostgreSQL's
   socket directory) are not reachable this way. CLI sandboxes with
-  `network` share the host's namespace the same way and have no option
-  to change it ([8.3](08-cli-sandboxes.md#83-other-cli-grants)).
+  `network` share the host's namespace the same way by default;
+  `cli.<name>.networkMode` changes it (6.5).
 - **Default.** The host's network namespace for every app with the
   network, as under Flatpak (`network = null`). An app without the
   network has its own namespace with only a loopback and reaches none of
   this.
 - **Who is affected.** Every app with `--share=network`: in the database
-  snapshot about 2,600 of the 4199 apps (about 60 %), and any app you
+  snapshot about 2,600 of about 4,200 apps (about 60 %), and any app you
   grant the network. `flatnix permissions <appId>` lists the grant. On the
   host, `ss -ltnu` lists the listeners: those on `127.0.0.1`, `::1`,
   `0.0.0.0`, `::` or `*` are reachable.

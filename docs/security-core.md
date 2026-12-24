@@ -60,15 +60,15 @@ numbers.
 <!-- security-core: sizes -->
 | Area | Files | Lines of code |
 |---|---|---|
-| Launcher | 29 | about 14,100 |
-| D-Bus proxy | 3 | about 1,700 |
-| Spawn and shim | 16 | about 4,200 |
+| Launcher | 29 | about 14,900 |
+| D-Bus proxy | 3 | about 1,800 |
+| Spawn and shim | 16 | about 4,400 |
 | Seccomp | 3 | about 900 |
-| Builder | 13 | about 10,100 |
+| Builder | 13 | about 10,800 |
 | Curated data | 6 | about 900 |
-| Module guards | 8 | about 5,500 |
+| Module guards | 8 | about 6,300 |
 | Flathub database | 3 | about 1,100 |
-| **Total** | 81 | about 39,300 |
+| **Total** | 81 | about 41,200 |
 <!-- security-core: end -->
 
 That is about three quarters of the code under `launcher/src/`, `lib/`,
@@ -321,10 +321,10 @@ them does not widen a sandbox by itself.
 <!-- security-core: outside -->
 | File | Why it is outside |
 |---|---|
-| `launcher/src/bin/flatnix.rs` | the `flatnix` command: reports and checks, reads only |
+| `launcher/src/bin/flatnix.rs` | the `flatnix` command: reports and checks, and `flatnix run`, which evaluates, builds and starts a package through the builder and `flatnix-run` |
 | `launcher/src/bin/flatnix-permissions-diff.rs` | prints permission changes; runs as root at activation, so it is in the audit scope, but it grants nothing |
 | `launcher/src/bin/flatnix-profile-tool.rs` | a debugging aid and test tool |
-| `launcher/src/cves.rs` | lists known vulnerabilities; reads only |
+| `launcher/src/cves.rs` | lists known vulnerabilities; runs vulnix and changes no sandbox |
 | `launcher/src/dbus.rs` | a D-Bus client for the launcher's host calls; what it asks is decided in `run/portal.rs` |
 | `launcher/src/doctor.rs` | host checks; reads only |
 | `launcher/src/gvariant.rs` | a GVariant parser used by `dconf.rs`; which keys an app sees is decided there |

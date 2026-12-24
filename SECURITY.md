@@ -82,7 +82,8 @@ describe them.
 - Packages classified as system components, which stay unsandboxed by
   design (`docs/architecture.md` §5.1). They ship a session file, a portal
   backend, a system D-Bus service, a polkit action or a system unit that
-  starts their own programs. The report flags them.
+  starts their own programs. The report flags those that also have launcher
+  entries.
 - Chromium's and Electron's own renderer sandbox where it is switched off
   (`chromiumSandbox = "disabled"`, the Electron default without Spawn), or
   where the browser is left unwrapped (`"unsandboxed-app"`, the browser
