@@ -11,7 +11,7 @@ and a quick start are in the [README](../README.md).
 - [`first-hour.md`](first-hour.md): one page from installing to undoing:
   the report, `flatnix doctor`, the three most common fixes (a missing
   permission, X11, empty settings) and moving app data.
-- [`faq.md`](faq.md): which desktops and apps have been tested ("Will it
+- [`faq.md`](faq.md): which desktops and apps CI covers ("Will it
   work for me?"), and short answers about GPUs, Home Manager on other
   distributions, browsers, Flatpak next to flatnix, start-up time and
   trying flatnix on one app.

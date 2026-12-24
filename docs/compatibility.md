@@ -20,8 +20,8 @@ CI tests nixos-unstable (the flake's `flake.lock`) and the NixOS release
 named by `BRANCH` in
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), currently
 nixos-26.11. The NixOS VM tests and the full check suite run on x86_64. On
-aarch64 the flake evaluates and the seccomp filters are generated
-natively, but flatnix has not been tested on aarch64 hardware. Other NixOS
+aarch64 CI builds the packages and runs the checks that need no VM. It
+starts no apps there. Other NixOS
 releases are best effort, and flatnix is built locally for them (the
 [binary cache](configuration.md#binary-cache) holds only the revisions CI
 uses). A weekly [app matrix](app-matrix.md) starts the 100 most popular

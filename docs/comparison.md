@@ -41,7 +41,7 @@ The comparison with Flatpak alone, feature by feature, is in
 | NixOS `programs.*` modules | packages those modules add to `environment.systemPackages` are wrapped | none; use the wrapped package yourself | none; use the wrapped package yourself | none | `wrappedBinaries` | `services.flatpak` |
 | CLI and TUI tools | opt-in, `security.flatnix.cli.<name>` | yes | yes (devshell preset) | yes | yes | Flatpak apps only |
 | Licence | GPL-3.0-or-later | EUPL-1.2 | GPL-3.0 | GPL-3.0 | GPL-2.0 | LGPL-2.1-or-later (nix-flatpak: Apache-2.0) |
-| Maturity | 0.2, young, one author, first release 0.1.0, no outside security review | since 2022 | since 2024, semantic-version releases | since 2025 | first release 2014 | years of field use |
+| Maturity | 0.3, first release December 2026 ([status](../README.md#status-and-limits)) | since 2022 | since 2024, semantic-version releases | since 2025 | first release 2014 | years of field use |
 
 Each row is explained below, with sources.
 
@@ -255,10 +255,9 @@ read the input of every other X11 app on that server.
 
 ### Maintainers, licence, maturity
 
-- **flatnix**: version 0.3, young, one author, first release 0.1.0, no
-  outside security review.
-  The VM tests run on x86_64 only; aarch64 is built but has not been run
-  on hardware ([Platforms and NixOS releases](compatibility.md#platforms-and-nixos-releases); [Summary](flatpak-comparison.md#summary) in the Flatpak comparison).
+- **flatnix**: first release December 2026.
+  The VM tests run on x86_64 only; CI builds aarch64 but
+  starts no apps on it ([Platforms and NixOS releases](compatibility.md#platforms-and-nixos-releases); [Summary](flatpak-comparison.md#summary) in the Flatpak comparison).
 - **nixpak**: GitHub organisation `nixpak`, first commit 2022-06, EUPL-1.2
   ([LICENSE][np-license]).
 - **nix-bwrapper**: first commit 2024-02, releases with semantic versions
@@ -296,7 +295,7 @@ rows are the same.
 | NixOS `programs.*` modules | packages those modules add to `environment.systemPackages` are wrapped | none; a flake-parts module that builds wrapped programs | `programs.sbox` installs the command | every NixOS module works inside the guest |
 | CLI and TUI tools | opt-in, `security.flatnix.cli.<name>` | yes, its main use | yes, its main use | yes, inside the guest |
 | Licence | GPL-3.0-or-later | GPL-3.0 | MIT (stated in the README) | MIT |
-| Maturity | 0.2, young, one author, first release 0.1.0, no outside security review | since 2025, no releases | since 2026, no releases, NixOS VM tests | since 2021, last tagged release 0.5.0 in 2024 |
+| Maturity | 0.3, first release December 2026 ([status](../README.md#status-and-limits)) | since 2025, no releases | since 2026, no releases, NixOS VM tests | since 2021, last tagged release 0.5.0 in 2024 |
 
 ### sandnix
 
@@ -509,7 +508,7 @@ build of the app, not for the nixpkgs one
   declares ([`flatpak-comparison.md`](flatpak-comparison.md), "Where
   Flatpak is stronger").
 - **Field exposure (Flatpak).** Flatpak's sandbox has years of use and
-  outside security research. flatnix has one author and no outside review.
+  outside security research. flatnix's first release was in December 2026.
 - **X11 apps (nix-bwrapper, jail.nix).** A separate `xwayland-satellite`
   per sandbox isolates X11-only apps from each other. flatnix gives them
   the host's X server.
