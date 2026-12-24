@@ -2671,614 +2671,685 @@ in Flatpak's precedence order:
    own environment exits with "Failed to connect to Wayland display".
 ### 6.7 D-Bus proxy
 
-An exact port of `flatpak-run-dbus.c`: one xdg-dbus-proxy process for all
-buses, started inside `bwrap` with a mirror of every top-level directory of
-the host root (ro, except `tmp`, `var` and `run` rw; symlinks recreated;
-`.flatpak-info` skipped). It also gets
-`--bind $XDG_RUNTIME_DIR/.dbus-proxy`, `--perms 0600 --file <fd> /.flatpak-info`,
-no unshare and no seccomp. Its environment is the launcher's own environment,
-as in Flatpak. The sockets are `mkstemp` in
+This is an exact port of `flatpak-run-dbus.c`. One xdg-dbus-proxy process
+serves all buses. It is started inside `bwrap` with a mirror of every
+top-level directory of the host root. They are read-only, except that `tmp`,
+`var` and `run` are read-write. Symlinks are recreated and `.flatpak-info` is
+skipped. The proxy also gets `--bind $XDG_RUNTIME_DIR/.dbus-proxy` and
+`--perms 0600 --file <fd> /.flatpak-info`. It has no unshare and no seccomp.
+Its environment is the launcher's own, as in Flatpak.
+
+The sockets are made with `mkstemp` in
 `$XDG_RUNTIME_DIR/.dbus-proxy/{session,system,a11y}-bus-proxy-XXXXXX`. The
-rules are Flatpak's (`common/flatpak-run-dbus.c`), including the implicit `--own=<appId>.*`,
-`--own=org.mpris.MediaPlayer2.<appId>.*`, the portal `--call`/`--broadcast`
-pair (the call rule narrowed by default, below) and the fixed a11y list. Sync uses one `pipe2(O_CLOEXEC)`: the read end
-goes to the app `bwrap`'s `--sync-fd`, and the write end goes to the proxy as
-`--fd=<w>` (and the same write end to the Wayland security context). The
-launcher blocks until the proxy writes `x` (it is listening), then continues.
-Proxy failure means abort (I1). [+] The proxy (with its `bwrap`) ignores
-SIGHUP, SIGINT and SIGTERM, so it lives exactly as long as the sandbox
-that holds the sync fd: stopping the app's systemd service or scope (also
-at logout) sends SIGTERM to every process in it at once, and a proxy that
-died first closed the buses (and the Wayland security context) under an
-app that was still shutting down; Chromium-based apps abort on a lost
-D-Bus connection (SIGTRAP, a core dump; seen with Electron 33 in
-`vm-zypak`). SIGKILL, such as systemd's stop timeout, still ends it. `FLATNIX_LOG_DBUS=session,system,a11y` adds
+rules are Flatpak's (`common/flatpak-run-dbus.c`). They include the implicit
+`--own=<appId>.*`, `--own=org.mpris.MediaPlayer2.<appId>.*`, the portal
+`--call`/`--broadcast` pair and the fixed a11y list. The portal call rule is
+narrowed by default (below). `FLATNIX_LOG_DBUS=session,system,a11y` adds
 `--log` to the matching buses.
 
-[+] **When the proxy dies while the app runs.** The proxy can still die
-under a running app: a crash, the out-of-memory killer, or a SIGKILL.
-The app keeps running without bus access, as under Flatpak. Its bus
-sockets (`/run/flatpak/bus`, `$XDG_RUNTIME_DIR/bus`, the system and a11y
-bus sockets) are binds of the proxy's sockets, so after the proxy is gone
-an open connection reads end-of-file and a new connection is refused.
-Nothing in the sandbox leads to the host's buses, so the app can never
-reconnect around the proxy. Apps react in their own way: most GLib apps
-exit when their bus connection closes, and others carry on without D-Bus
-features. Flatpak says nothing in this case. flatnix-run watches the
-proxy (§6.12, item 8) and reports it once, on stderr and in the journal,
-and removes the stale sockets that a killed proxy leaves in
-`$XDG_RUNTIME_DIR/.dbus-proxy`. The proxy is not restarted: a new proxy
-would need the sandbox's binds changed, and a restart loop would hide a
-proxy that keeps crashing. Restart the app to get its buses back.
+Sync uses one `pipe2(O_CLOEXEC)`. The read end goes to the app `bwrap`'s
+`--sync-fd`. The write end goes to the proxy as `--fd=<w>`, and to the Wayland
+security context. The launcher blocks until the proxy writes `x` (it is
+listening), then continues. If the proxy fails, the launch is aborted (I1).
+
+[+] The proxy and its `bwrap` ignore SIGHUP, SIGINT and SIGTERM. So the proxy
+lives exactly as long as the sandbox that holds the sync fd. Stopping the
+app's systemd service or scope, also at logout, sends SIGTERM to every
+process in it at once. If the proxy died first, it would close the buses and
+the Wayland security context under an app that is still shutting down.
+Chromium-based apps abort on a lost D-Bus connection (SIGTRAP and a core dump,
+seen with Electron 33 in `vm-zypak`). SIGKILL, such as systemd's stop timeout,
+still ends the proxy.
+
+[+] **When the proxy dies while the app runs.** A crash, the out-of-memory
+killer or a SIGKILL can still end the proxy under a running app. The app
+keeps running without bus access, as under Flatpak. Its bus sockets
+(`/run/flatpak/bus`, `$XDG_RUNTIME_DIR/bus`, the system and a11y bus sockets)
+are binds of the proxy's sockets. An open connection reads end-of-file and a
+new connection is refused. Nothing in the sandbox leads to the host's buses,
+so the app can never reconnect around the proxy. Most GLib apps exit when
+their bus connection closes. Others carry on without D-Bus features.
+
+Flatpak says nothing in this case. flatnix-run watches the proxy (§6.12, item
+8) and reports it once, on stderr and in the journal. It also removes the
+stale sockets that a killed proxy leaves in `$XDG_RUNTIME_DIR/.dbus-proxy`.
+The proxy is not restarted. A new proxy would need the sandbox's binds
+changed, and a restart loop would hide a proxy that keeps crashing. Restart
+the app to get its buses back.
 
 The flake check `proxy-parity` (`tests/proxy_parity.py`) holds the rules to
 Flatpak's. For every app and architecture of the Flathub database it
-computes Flatpak's proxy argv from Flatpak's source and compares it with
-the argv the launcher prints for the app's Flathub base layer. The only
-differences it accepts are the escape grants and sockets that flatnix does
-not take from Flathub ([security-tradeoffs.md 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub))
-the DynamicLauncher rules below ([3.1](security-tradeoffs/03-portals-and-process-creation.md#31-dynamiclauncher-is-opt-in))
-and the narrowed grants of names on a desktop shell's connection
-([4.9](security-tradeoffs/04-identity-permissions-and-data.md#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed)).
-The check keeps its own copy of the host-escape services listed in
-[5.3](#53-permission-merge-mkprofile): a grant that mkprofile drops as an
-escape but that reaches none of them fails, so an escape filter that grows
-beyond the documented list shows up as a difference from Flatpak.
-It then runs the real proxy with both argvs for a sample of apps, and
-every probe name must get the same reply to `RequestName`, `NameHasOwner`
-and a method call. Like Flatpak, the launcher grants no bus name beyond
-these rules: an app that asks for a name outside them gets the error it
-gets under Flatpak ([troubleshooting.md](troubleshooting.md#an-app-fails-when-it-asks-for-a-bus-name)).
+computes Flatpak's proxy argv from Flatpak's source. It compares that with
+the argv the launcher prints for the app's Flathub base layer. It accepts
+only these differences:
 
-[+] **DynamicLauncher is opt-in per app.** flatnix blocks it by default as
-defence in depth: with it, an app can add menu entries that run
-`flatpak run` of itself. An app opts in with `options.dynamicLauncher`
-(module option `apps.<name>.dynamicLauncher`, default `false`).
-xdg-dbus-proxy has no deny rule, so the launcher replaces Flatpak's
+* the escape grants and sockets that flatnix does not take from Flathub
+  ([security-tradeoffs.md 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub))
+* the DynamicLauncher rules below
+  ([3.1](security-tradeoffs/03-portals-and-process-creation.md#31-dynamiclauncher-is-opt-in))
+* the narrowed grants of names on a desktop shell's connection
+  ([4.9](security-tradeoffs/04-identity-permissions-and-data.md#49-grants-of-names-that-share-a-desktop-shells-connection-are-narrowed))
+
+The check keeps its own copy of the host-escape services listed in
+[5.3](#53-permission-merge-mkprofile). It fails if mkprofile drops a grant as
+an escape that reaches none of them. So an escape filter that grows beyond
+the documented list shows up as a difference from Flatpak. The check then runs
+the real proxy with both argvs for a sample of apps. Every probe name must get
+the same reply to `RequestName`, `NameHasOwner` and a method call.
+
+Like Flatpak, the launcher grants no bus name beyond these rules. An app that
+asks for a name outside them gets the error it gets under Flatpak
+([troubleshooting.md](troubleshooting.md#an-app-fails-when-it-asks-for-a-bus-name)).
+
+[+] **DynamicLauncher is opt-in per app.** With it, an app can add menu
+entries that run `flatpak run` of itself. flatnix blocks it by default as an
+extra safeguard. An app opts in with `options.dynamicLauncher` (module option
+`apps.<name>.dynamicLauncher`, default `false`). xdg-dbus-proxy has no deny
+rule, so the launcher replaces Flatpak's
 `--call=org.freedesktop.portal.*=*` (`launcher/src/run/proxy.rs`
 `portal_call_rules`) with an allowlist:
 
-* `--call=org.freedesktop.portal.*=<interface>.*` for every interface of
-  the portal API (xdg-desktop-portal 1.22's `org.freedesktop.portal.*`
-  interfaces, which include the document portal's, and the Flatpak
-  portal's `Flatpak.UpdateMonitor`) except
-  `org.freedesktop.portal.DynamicLauncher`, and for
-  `org.freedesktop.DBus.Properties`, `.Introspectable` and `.Peer`, on any
-  object path. Version discovery (`Properties.Get`/`GetAll`, also of
-  `DynamicLauncher`'s `version`), introspection, `Request` and `Session`
-  objects keep working;
-* the same rule for every portal interface the host's xdg-desktop-portal
-  installs that the fixed list does not have
-  (`host_portal_interfaces`: `org.freedesktop.portal.<X>.xml` in
+* `--call=org.freedesktop.portal.*=<interface>.*` for every interface of the
+  portal API except `org.freedesktop.portal.DynamicLauncher`, on any object
+  path. These are xdg-desktop-portal 1.22's `org.freedesktop.portal.*`
+  interfaces, which include the document portal's, and the Flatpak portal's
+  `Flatpak.UpdateMonitor`. `org.freedesktop.DBus.Properties`,
+  `.Introspectable` and `.Peer` are allowed too. So version discovery
+  (`Properties.Get`/`GetAll`, also of `DynamicLauncher`'s `version`),
+  introspection, `Request` and `Session` objects keep working.
+* The same rule for every portal interface that the host's xdg-desktop-portal
+  installs and the fixed list does not have (`host_portal_interfaces`). The
+  launcher reads `org.freedesktop.portal.<X>.xml` in
   `$XDG_DATA_DIRS/dbus-1/interfaces` and
-  `/run/current-system/sw/share/dbus-1/interfaces`, valid interface names
-  only, never `DynamicLauncher` and never `org.freedesktop.portal.Flatpak`,
-  whose file flatpak installs next to the portal's and whose `Spawn` has
-  its own rule, below). The portal runs on the host, so its
-  version comes from the user's system, not from flatnix's nixpkgs. Without
-  this, an interface of a newer portal (upstream's next release adds
-  `org.freedesktop.portal.experimental.Credential`) would get
-  `AccessDenied` while its `version` property says it exists. A file
-  planted in one of those directories only allows calls on an interface
-  name, which reach nothing the portal does not implement; the flake check
+  `/run/current-system/sw/share/dbus-1/interfaces`. It takes valid interface
+  names only and never `DynamicLauncher`. It also never takes
+  `org.freedesktop.portal.Flatpak`, whose file flatpak installs next to the
+  portal's and whose `Spawn` has its own rule below.
+
+  The portal's version comes from the user's system, not from flatnix's
+  nixpkgs. Without this rule, an interface of a newer portal would get
+  `AccessDenied` while its `version` property says it exists. Upstream's next
+  release adds `org.freedesktop.portal.experimental.Credential`, for example.
+  A file planted in one of those directories only allows calls on an interface
+  name, which reach nothing the portal does not implement. The flake check
   `portal-interfaces` fails when nixpkgs' portal has an interface the fixed
-  list misses;
-* `--call=<name>=*` for the other services of the namespace, which
-  xdg-desktop-portal does not own and which export interfaces outside the
-  portal API: `org.freedesktop.portal.Documents`, `.IBus`, `.Fcitx` and
-  `.Tracker`;
-* for the Flatpak portal, `--call=org.freedesktop.portal.Flatpak=*` if the
-  app's Spawn access (`options.spawn`) is `sandbox` or `all`, else only
+  list misses.
+* `--call=<name>=*` for the other services of the namespace. These are
+  `org.freedesktop.portal.Documents`, `.IBus`, `.Fcitx` and `.Tracker`.
+  xdg-desktop-portal does not own them, and they export interfaces outside the
+  portal API.
+* For the Flatpak portal, `--call=org.freedesktop.portal.Flatpak=*` if the
+  app's Spawn access (`options.spawn`) is `sandbox` or `all`. Otherwise only
   `--call=org.freedesktop.portal.Flatpak=org.freedesktop.portal.Flatpak.CreateUpdateMonitor`
   (below).
 
 A call to `org.freedesktop.portal.Desktop` on the `DynamicLauncher`
-interface (or without an interface) matches no rule: the proxy answers
+interface, or without an interface, matches no rule. The proxy answers
 `org.freedesktop.DBus.Error.AccessDenied`. Another service that appears
 under `org.freedesktop.portal.*` later gets the portal interfaces only.
-The broadcast rule is Flatpak's. With `options.dynamicLauncher` the rules
-are Flatpak's (`org.freedesktop.portal.*=*`). The report marks every app
+The broadcast rule is Flatpak's. With `options.dynamicLauncher` the call rule
+is Flatpak's too (`org.freedesktop.portal.*=*`). The report marks every app
 that opts in with a `CHECK`.
 
 xdg-dbus-proxy lets every call through to a name the app may `talk` to
-(or `own`), and checks a call to a unique name against the rules of every
-name that connection owns. So without the option, the launcher also
-(`proxy.rs` `portal_grant_policy`, `PORTAL_SERVICE_NAMES`):
+(or `own`). It checks a call to a unique name against the rules of every
+name that connection owns. So without the option, the launcher does two more
+things (`proxy.rs` `portal_grant_policy`, `PORTAL_SERVICE_NAMES`):
 
-* lowers a session-bus `talk` or `own` grant whose name covers a name of
-  xdg-desktop-portal's connection (`org.freedesktop.portal.Desktop`,
-  `org.freedesktop.background.Monitor`; exactly or as `NAME.*`, such as
-  `org.freedesktop.portal.*` or `org.freedesktop.*`) to `see`, with a
-  warning on stderr at every launch. Whoever wrote the grant (Flathub
-  metadata, `apps.<name>.permissions`, an override file): the portal
-  rules above still allow every other portal interface on those names, so
-  the app loses only `DynamicLauncher`, `talk` to the background monitor
-  and, for a wildcard, `talk` to the other names it covers (which then
-  need their own grant). No app in the Flathub database snapshot in `db/`
-  has such a grant. To keep the grant as written, opt in with
-  `apps.<name>.dynamicLauncher = true`;
-* refuses to start an app whose ID covers one of those names through its
-  implicit `--own=<appId>.*` (an app ID such as
-  `org.freedesktop.portal.Desktop`), with exit status 126 and a message
-  naming the option.
+* It lowers a session-bus `talk` or `own` grant to `see` if its name covers a
+  name of xdg-desktop-portal's connection. These are
+  `org.freedesktop.portal.Desktop` and `org.freedesktop.background.Monitor`,
+  exactly or as `NAME.*`, such as `org.freedesktop.portal.*` or
+  `org.freedesktop.*`. This applies whoever wrote the grant (Flathub metadata,
+  `apps.<name>.permissions`, an override file), with a warning on stderr at
+  every launch. The portal rules above still allow every other portal interface
+  on those names. So the app loses only `DynamicLauncher` and `talk` to the
+  background monitor. For a wildcard it also loses `talk` to the other names it
+  covers, which then need their own grant. No app in the Flathub database
+  snapshot in `db/` has such a grant. To keep the grant as written, set
+  `apps.<name>.dynamicLauncher = true`.
+* It refuses to start an app whose ID covers one of those names through its
+  implicit `--own=<appId>.*`, such as `org.freedesktop.portal.Desktop`. The
+  exit status is 126, and the message names the option.
 
 [+] **No app owns a portal's or the accessibility bus's name, and the
 launcher checks their answers.** The launcher asks
 `org.freedesktop.portal.Documents` for the mount point it binds at
-`/run/flatpak/doc`, and `org.a11y.Bus` for the bus address its
-accessibility proxy connects to; xdg-desktop-portal calls the backends
-under `org.freedesktop.impl.portal.*`. Whoever owns those names answers.
-So, whatever layer wrote it, a session-bus `own` grant of a name in
-`org.freedesktop.portal.*`, `org.freedesktop.impl.portal.*` or
-`org.a11y.Bus`, or of a wildcard over one, is refused, and so is an app ID
-whose implicit `--own=<appId>.*` covers one (`profile::REFUSED_OWN_NAMES`,
-lib/mkprofile `REFUSED_OWN_NAMES`; Flatpak allows both). An app with the
-whole session bus can still take a name that is free, so the answers are
-checked too (`portal.rs`): the mount point must be `$XDG_RUNTIME_DIR/doc`,
-a FUSE mount whose root belongs to the user (otherwise the app gets no
-document portal, with a warning), and the address must be a single
-`unix:path=` address of a socket directly in `$XDG_RUNTIME_DIR/at-spi`,
-where at-spi-bus-launcher puts it (otherwise no accessibility bus).
-`AT_SPI_BUS_ADDRESS` from the caller's environment is used as given.
+`/run/flatpak/doc`. It asks `org.a11y.Bus` for the bus address its
+accessibility proxy connects to. xdg-desktop-portal calls the backends under
+`org.freedesktop.impl.portal.*`. Whoever owns those names answers.
+
+So a session-bus `own` grant of a name in `org.freedesktop.portal.*`,
+`org.freedesktop.impl.portal.*` or `org.a11y.Bus`, or of a wildcard over one,
+is refused in every layer. An app ID whose implicit `--own=<appId>.*` covers
+one is refused too (`profile::REFUSED_OWN_NAMES`, lib/mkprofile
+`REFUSED_OWN_NAMES`). Flatpak allows both.
+
+An app with the whole session bus can still take a name that is free, so the
+answers are checked too (`portal.rs`). The mount point must be
+`$XDG_RUNTIME_DIR/doc`, a FUSE mount whose root belongs to the user.
+Otherwise the app gets no document portal, with a warning. The address must be
+a single `unix:path=` address of a socket directly in
+`$XDG_RUNTIME_DIR/at-spi`, where at-spi-bus-launcher puts it. Otherwise there
+is no accessibility bus. `AT_SPI_BUS_ADDRESS` from the caller's environment is
+used as given.
 
 [+] **Grants of names that share a desktop shell's connection are
 narrowed.** Some desktop shells serve several well-known names on one
-session-bus connection: their own names (§5.3) and ordinary services.
-xdg-dbus-proxy applies talk rights per connection, so flatnix narrows
-grants of such services to the named service's object paths and
-interfaces. The launcher (`launcher/src/run/proxy.rs`
-`SHARED_CONNECTIONS`, `shared_connection_policy`,
-`shared_connection_rules`) lowers a session-bus `talk` or `own` grant
-whose name covers one of these services (exactly or as `NAME.*`) to
-`see`, and adds, once per service, `--call=<service>=*@<path>` and
-`--broadcast=<service>=*@<path>` for each of the service's own object
-paths (`/x/*`: `/x` and below). Every interface on those objects stays
-reachable (introspection and properties included) and their signals
-still arrive; the rest of the connection answers `AccessDenied`. The
-table, from the processes' sources:
+session-bus connection, both their own names (§5.3) and ordinary services.
+xdg-dbus-proxy applies talk rights per connection. So flatnix narrows grants
+of such services to the named service's object paths and interfaces
+(`launcher/src/run/proxy.rs` `SHARED_CONNECTIONS`,
+`shared_connection_policy`, `shared_connection_rules`).
 
-| process (version read) | shell names (left as written) | narrowed services: object paths |
+The launcher lowers a session-bus `talk` or `own` grant to `see` if its name
+covers one of these services (exactly or as `NAME.*`). Once per service it
+adds `--call=<service>=*@<path>` and `--broadcast=<service>=*@<path>` for each
+of the service's own object paths (`/x/*` means `/x` and below). Every
+interface on those objects stays reachable, introspection and properties
+included, and their signals still arrive. The rest of the connection answers
+`AccessDenied`. The table comes from the processes' sources. "No paths" means
+`see` only.
+
+| process (version read) | shell names (left as written) | narrowed services and their object paths |
 |---|---|---|
-| gnome-shell 51.1, mutter 51.1 in-process | `org.gnome.Shell`, `org.gnome.Mutter.RemoteDesktop` | `org.gnome.Mutter.IdleMonitor`: `/org/gnome/Mutter/IdleMonitor/*`; `org.gnome.Mutter.DisplayConfig`: `/org/gnome/Mutter/DisplayConfig`; `org.gnome.Mutter.ScreenCast`: `/org/gnome/Mutter/ScreenCast/*`; `org.gtk.Notifications`: `/org/gtk/Notifications`; `org.gnome.keyring.SystemPrompter`: `/org/gnome/keyring/Prompter/*`; `org.gtk.MountOperationHandler`: `/org/gtk/MountOperationHandler`; no paths (`see` only): `org.gnome.Mutter.InputCapture`, `.InputMapping`, `.ServiceChannel`, `.DebugControl`, `.Devkit`, `.X11`, `org.freedesktop.a11y.Manager` |
-| kwin_wayland 6.8.4, KScreenLocker and kglobalacceld 6.8.4 in-process | `org.kde.KWin`, `org.kde.kwin` | `org.freedesktop.ScreenSaver`: `/ScreenSaver`, `/org/freedesktop/ScreenSaver`; `org.kde.screensaver`: `/ScreenSaver`; `org.kde.kglobalaccel`: `/kglobalaccel`, `/component/*`; `org.kde.keyboard`: `/Layouts`; no paths: `org.kde.kappmenuview`, `org.kde.touchpad`, `org.freedesktop.a11y.Manager` |
-| plasmashell 6.8.4 | `org.kde.plasmashell` | `org.freedesktop.Notifications`: `/org/freedesktop/Notifications`; `org.kde.JobViewServer`, `org.kde.kuiserver`: `/JobViewServer`, `/org/kde/notificationmanager/jobs/*`; `org.kde.klipper`: `/klipper`; `com.canonical.Unity` (the task manager applet of plasma-desktop 6.8.4, on the default panel): `/Unity`; no paths: `org.kde.kappmenuview`, `org.freedesktop.impl.portal.desktop.plasmanotify` |
-| cinnamon 6.8.4, muffin 6.8.6 in-process (internal screensaver and notification daemon on by default) | `org.Cinnamon`, `org.cinnamon.Muffin.RemoteDesktop` | `org.cinnamon.ScreenSaver`: `/org/cinnamon/ScreenSaver`; `org.cinnamon.Screenshot`: `/org/cinnamon/Screenshot`; `org.cinnamon.Muffin.IdleMonitor`: `/org/cinnamon/Muffin/IdleMonitor/*`; `org.cinnamon.Muffin.DisplayConfig`: `/org/cinnamon/Muffin/DisplayConfig`; `org.cinnamon.Muffin.ScreenCast`: `/org/cinnamon/Muffin/ScreenCast/*`; `org.freedesktop.Notifications`, `org.gtk.MountOperationHandler`, `org.gnome.keyring.SystemPrompter`: as above; `org.gnome.Magnifier`: `/org/gnome/Magnifier/*`; no paths: `org.cinnamon.Muffin.Debug`, `org.gnome.Caribou.Keyboard`, `org.gnome.Panel` |
-| nautilus, nemo and thunar (main branches, December 2026; `g_bus_own_name` on the application's session connection) | none here: their own names (`org.gnome.Nautilus`, `org.Nemo`, `org.xfce.Thunar`, `org.xfce.FileManager`) are host-escape names (§5.3), and a file manager sandboxed under its own ID owns them as under Flatpak | `org.freedesktop.FileManager1`: `/org/freedesktop/FileManager1` (their file operations, `Execute` and `Launch` are on other paths: `/org/gnome/Nautilus/FileOperations2`, `/org/Nemo`, `/org/xfce/FileManager`) |
-| dolphin (main branch, December 2026; `KDBusService::Multiple`, `registerService` in `src/dbusinterface.cpp`) | none here: its own name (`org.kde.dolphin`, `-<pid>`) is a host-escape name (§5.3), and Dolphin sandboxed under its own ID owns it as under Flatpak | `org.freedesktop.FileManager1`: `/org/freedesktop/FileManager1` (its terminal panel's Konsole sessions, `runCommand`, are on `/Sessions/<n>`) |
+| gnome-shell 51.1, mutter 51.1 in-process | `org.gnome.Shell`, `org.gnome.Mutter.RemoteDesktop` | `org.gnome.Mutter.IdleMonitor`: `/org/gnome/Mutter/IdleMonitor/*`<br>`org.gnome.Mutter.DisplayConfig`: `/org/gnome/Mutter/DisplayConfig`<br>`org.gnome.Mutter.ScreenCast`: `/org/gnome/Mutter/ScreenCast/*`<br>`org.gtk.Notifications`: `/org/gtk/Notifications`<br>`org.gnome.keyring.SystemPrompter`: `/org/gnome/keyring/Prompter/*`<br>`org.gtk.MountOperationHandler`: `/org/gtk/MountOperationHandler`<br>no paths: `org.gnome.Mutter.InputCapture`, `.InputMapping`, `.ServiceChannel`, `.DebugControl`, `.Devkit`, `.X11`, `org.freedesktop.a11y.Manager` |
+| kwin_wayland 6.8.4, KScreenLocker and kglobalacceld 6.8.4 in-process | `org.kde.KWin`, `org.kde.kwin` | `org.freedesktop.ScreenSaver`: `/ScreenSaver`, `/org/freedesktop/ScreenSaver`<br>`org.kde.screensaver`: `/ScreenSaver`<br>`org.kde.kglobalaccel`: `/kglobalaccel`, `/component/*`<br>`org.kde.keyboard`: `/Layouts`<br>no paths: `org.kde.kappmenuview`, `org.kde.touchpad`, `org.freedesktop.a11y.Manager` |
+| plasmashell 6.8.4 | `org.kde.plasmashell` | `org.freedesktop.Notifications`: `/org/freedesktop/Notifications`<br>`org.kde.JobViewServer`, `org.kde.kuiserver`: `/JobViewServer`, `/org/kde/notificationmanager/jobs/*`<br>`org.kde.klipper`: `/klipper`<br>`com.canonical.Unity` (the task manager applet of plasma-desktop 6.8.4, on the default panel): `/Unity`<br>no paths: `org.kde.kappmenuview`, `org.freedesktop.impl.portal.desktop.plasmanotify` |
+| cinnamon 6.8.4, muffin 6.8.6 in-process (internal screensaver and notification daemon on by default) | `org.Cinnamon`, `org.cinnamon.Muffin.RemoteDesktop` | `org.cinnamon.ScreenSaver`: `/org/cinnamon/ScreenSaver`<br>`org.cinnamon.Screenshot`: `/org/cinnamon/Screenshot`<br>`org.cinnamon.Muffin.IdleMonitor`: `/org/cinnamon/Muffin/IdleMonitor/*`<br>`org.cinnamon.Muffin.DisplayConfig`: `/org/cinnamon/Muffin/DisplayConfig`<br>`org.cinnamon.Muffin.ScreenCast`: `/org/cinnamon/Muffin/ScreenCast/*`<br>`org.freedesktop.Notifications`, `org.gtk.MountOperationHandler`, `org.gnome.keyring.SystemPrompter`: as above<br>`org.gnome.Magnifier`: `/org/gnome/Magnifier/*`<br>no paths: `org.cinnamon.Muffin.Debug`, `org.gnome.Caribou.Keyboard`, `org.gnome.Panel` |
+| nautilus, nemo and thunar (main branches, December 2026, `g_bus_own_name` on the application's session connection) | None here. Their own names (`org.gnome.Nautilus`, `org.Nemo`, `org.xfce.Thunar`, `org.xfce.FileManager`) are host-escape names (§5.3). A file manager sandboxed under its own ID owns them as under Flatpak. | `org.freedesktop.FileManager1`: `/org/freedesktop/FileManager1`. Their file operations, `Execute` and `Launch` are on other paths: `/org/gnome/Nautilus/FileOperations2`, `/org/Nemo`, `/org/xfce/FileManager`. |
+| dolphin (main branch, December 2026, `KDBusService::Multiple`, `registerService` in `src/dbusinterface.cpp`) | None here. Its own name (`org.kde.dolphin`, `-<pid>`) is a host-escape name (§5.3). Dolphin sandboxed under its own ID owns it as under Flatpak. | `org.freedesktop.FileManager1`: `/org/freedesktop/FileManager1`. Its terminal panel's Konsole sessions (`runCommand`) are on `/Sessions/<n>`. |
 
-* Whoever wrote the grant (Flathub metadata, `apps.<name>.permissions`, an
-  override file), and on every desktop: the launcher does not ask which
-  process owns a name (the owner can change while the app runs). On a
-  desktop where a standalone daemon owns the name (e.g. a notification
-  daemon), the app still reaches that daemon's own objects, which is
-  what clients of the service use.
-* A grant of a shell name, of a name below one or of a wildcard over
-  one (`org.gnome.Shell`, `org.kde.KWin.NightLight`, `org.kde.*`) is left
-  as written: it is a grant of the whole connection, which §5.3 never
-  takes from the Flathub database. That is also how to keep the whole
-  connection for one app: `apps.<name>.permissions = [
-  "--talk-name=org.kde.plasmashell" ]` (the proxy merges the rules of
-  every name of a connection).
-* A wildcard above a service (`org.freedesktop.*`, `org.gtk.*`) is
-  lowered as a whole, with a warning on stderr at every launch: it loses
-  `talk` to every other name it covers, which then needs its own grant.
-  Narrowing a grant of the service itself, or of `<service>.*`, is
-  logged with `FLATNIX_DEBUG=1` only.
-* `own` of one of these names becomes `see` as well: the app cannot own
-  it (only its objects on the current owner are reachable).
-* The implicit `--own=<appId>.*` is not narrowed, so an app ID whose
-  `<appId>.*` covers one of these services or shell names, or that lies
-  below a shell name (`org.gnome.Mutter.IdleMonitor`,
-  `org.kde.klipper`, `org.gnome.Shell.Screenshot`,
-  `org.cinnamon.Muffin`), is refused at launch with exit status 126,
-  whoever chose it (no Flathub app ID is affected).
-* The list is a denylist of known processes and cannot be complete: a
-  process not in it (another shell, a plugin that registers a name in
-  plasmashell or kwin) is not covered.
+* This applies whoever wrote the grant (Flathub metadata,
+  `apps.<name>.permissions`, an override file), and on every desktop. The
+  launcher does not ask which process owns a name, because the owner can
+  change while the app runs. Where a standalone daemon owns the name, such as
+  a notification daemon, the app still reaches that daemon's own objects.
+  Clients of the service use those.
+* A grant of a shell name, of a name below one or of a wildcard over one
+  (`org.gnome.Shell`, `org.kde.KWin.NightLight`, `org.kde.*`) is left as
+  written. It grants the whole connection, which §5.3 never takes from the
+  Flathub database. The proxy merges the rules of every name of a connection.
+  So this is also how to keep the whole connection for one app:
+  `apps.<name>.permissions = [ "--talk-name=org.kde.plasmashell" ]`.
+* A wildcard above a service (`org.freedesktop.*`, `org.gtk.*`) is lowered as
+  a whole, with a warning on stderr at every launch. It loses `talk` to every
+  other name it covers, which then needs its own grant. Narrowing a grant of
+  the service itself, or of `<service>.*`, is logged with `FLATNIX_DEBUG=1`
+  only.
+* `own` of one of these names becomes `see` as well. The app cannot own the
+  name. It only reaches the name's objects on the current owner.
+* The implicit `--own=<appId>.*` is not narrowed. So an app ID is refused at
+  launch with exit status 126, whoever chose it, if its `<appId>.*` covers one
+  of these services or shell names or if it lies below a shell name. Examples
+  are `org.gnome.Mutter.IdleMonitor`, `org.kde.klipper`,
+  `org.gnome.Shell.Screenshot` and `org.cinnamon.Muffin`. No Flathub app ID is
+  affected.
+* The list is a denylist of known processes and cannot be complete. Another
+  shell, or a plugin that registers a name in plasmashell or kwin, is not
+  covered.
 
-Who is affected, in the vendored database (after §5.3's filter): 494
-apps have at least one such grant. Grants of
-`org.freedesktop.Notifications`: 392, `org.freedesktop.ScreenSaver`:
-115, `org.gnome.Mutter.IdleMonitor` (or `.IdleMonitor.*`): 30,
-`com.canonical.Unity`: 17, `org.gnome.keyring.SystemPrompter`: 10,
-`org.kde.kglobalaccel`: 9, `org.cinnamon.ScreenSaver`: 8,
-`org.gtk.Notifications`: 5, `org.kde.JobViewServer`: 4,
-`org.gnome.Mutter.DisplayConfig`, `org.gtk.MountOperationHandler`,
-`org.kde.kuiserver`: 3 each, `org.kde.klipper`,
-`org.gnome.Mutter.ScreenCast`: 2 each, `org.kde.keyboard`: 1; none is a
-wildcard above a service. Clients of these services call the service's
-own objects, so they keep working; what an app loses is the rest of the
-desktop process's connection.
-Tests: `proxy.rs` unit tests `shared_connection_grants_reach_only_their_service`
-(every service, by the granted and by the unique name, against calls on
-the connection's other objects),
-`shared_connection_grants_keep_their_signals`,
-`shared_connection_explicit_and_unrelated_grants_unchanged`,
-`shared_connection_wildcards_lowered`, `shared_connection_table` and
-`app_id_covering_a_shared_connection_is_refused`
-(well-formed paths, none reaching those objects, shell names in
-`lib/data/escape-bus-names.json`); `vm-sockets` ("session bus: names on
-a desktop shell's connection reach only their objects") runs the
-launcher's proxy against a host process that owns such names on one
-connection.
+494 apps in the vendored database have at least one such grant after §5.3's
+filter. None is a wildcard above a service. Clients of these services call
+the service's own objects, so they keep working. An app only loses the rest
+of the desktop process's connection.
+
+| service | apps |
+|---|---|
+| `org.freedesktop.Notifications` | 392 |
+| `org.freedesktop.ScreenSaver` | 115 |
+| `org.gnome.Mutter.IdleMonitor` (or `.IdleMonitor.*`) | 30 |
+| `com.canonical.Unity` | 17 |
+| `org.gnome.keyring.SystemPrompter` | 10 |
+| `org.kde.kglobalaccel` | 9 |
+| `org.cinnamon.ScreenSaver` | 8 |
+| `org.gtk.Notifications` | 5 |
+| `org.kde.JobViewServer` | 4 |
+| `org.gnome.Mutter.DisplayConfig`, `org.gtk.MountOperationHandler`, `org.kde.kuiserver` | 3 each |
+| `org.kde.klipper`, `org.gnome.Mutter.ScreenCast` | 2 each |
+| `org.kde.keyboard` | 1 |
+
+The `proxy.rs` unit tests for this are:
+
+* `shared_connection_grants_reach_only_their_service` checks every service, by
+  the granted and by the unique name, against calls on the connection's other
+  objects.
+* `shared_connection_table` checks for well-formed paths, none reaching those
+  objects, and shell names in `lib/data/escape-bus-names.json`.
+* `shared_connection_grants_keep_their_signals`,
+  `shared_connection_explicit_and_unrelated_grants_unchanged`,
+  `shared_connection_wildcards_lowered` and
+  `app_id_covering_a_shared_connection_is_refused`.
+
+`vm-sockets` ("session bus: names on a desktop shell's connection reach only
+their objects") runs the launcher's proxy against a host process that owns
+such names on one connection.
 
 [+] **Spawn is closed at the proxy for `spawn = none`.** The Flatpak
 portal's `Spawn` and `SpawnSignal` run flatpak-portal's Spawn handler and
-then `flatnix-spawn` on the host, and `flatnix-spawn` refuses every request
-of an app with `options.spawn = "none"` (absent means `none`; spawn.md
-§5.1). So the launcher keeps those calls from reaching the portal at all.
-With `none`, the Flatpak interface is allowed only by the portal's own
-name and only for `CreateUpdateMonitor`; the standard interfaces and
-`Flatpak.UpdateMonitor` stay allowed through the interface rules. Reading
-the `version` and `supports` properties, and the update monitor, keep
-working. `Spawn` and `SpawnSignal` (with the interface, without it, or on
-another object path) get `org.freedesktop.DBus.Error.AccessDenied` from
-the proxy. With `options.dynamicLauncher` and `none`, the rules are the
-list above plus `--call=org.freedesktop.portal.Desktop=*`, so the two
-options compose. With `dynamicLauncher` and `sandbox` or `all` they are
-Flatpak's `org.freedesktop.portal.*=*`. The value comes from
-`PortalAccess::of_profile`, which reads `spawn::record::Access::of_profile`,
-the function that also fills the instance record, so the proxy and
-`flatnix-spawn` always agree. As for DynamicLauncher, a
-session-bus `talk` or `own` grant that covers
-`org.freedesktop.portal.Flatpak` is lowered to `see` with a warning, and an
-app ID that covers it through its implicit `--own=<appId>.*` is refused
-(exit 126, the message names `options.spawn`). The warning names
-`apps.<name>.spawn = "sandbox" or "all"` as the way to keep the grant. A
-grant or app ID that covers both portals (`org.freedesktop.portal.*`)
-needs both options; the warning and the error name every option that is
-off.
+then `flatnix-spawn` on the host. `flatnix-spawn` refuses every request of an
+app with `options.spawn = "none"` (absent means `none`, spawn.md §5.1). So the
+launcher keeps those calls from reaching the portal at all.
 
-Apps with the whole session bus (`--socket=session-bus`) have no proxy and
-reach every service on the bus, DynamicLauncher and Spawn included,
-whatever the options say (for Spawn, `flatnix-spawn`'s own access check
-still applies); that grant already reaches the host's session services, and
-flatnix never takes it from the Flathub database (§5.3: only from
-`apps.<name>.permissions`). The a11y bus and the system bus do not carry the portal, and
-sub-sandboxes (Spawn with `SANDBOX`) have no bus; relaunches (Spawn
-without `SANDBOX`) get the caller's profile, and so its rules. Tests:
-`proxy.rs` unit tests model xdg-dbus-proxy 0.1.9's matching
+With `none`, the Flatpak interface is allowed only by the portal's own name
+and only for `CreateUpdateMonitor`. The standard interfaces and
+`Flatpak.UpdateMonitor` stay allowed through the interface rules. Reading the
+`version` and `supports` properties, and the update monitor, keep working.
+`Spawn` and `SpawnSignal` (with the interface, without it, or on another
+object path) get `org.freedesktop.DBus.Error.AccessDenied` from the proxy.
+
+The two options combine. With `options.dynamicLauncher` and `none`, the rules
+are the list above plus `--call=org.freedesktop.portal.Desktop=*`. With
+`dynamicLauncher` and `sandbox` or `all` they are Flatpak's
+`org.freedesktop.portal.*=*`. The value comes from `PortalAccess::of_profile`,
+which reads `spawn::record::Access::of_profile`. That function also fills the
+instance record, so the proxy and `flatnix-spawn` always agree.
+
+As for DynamicLauncher, a session-bus `talk` or `own` grant that covers
+`org.freedesktop.portal.Flatpak` is lowered to `see` with a warning. The
+warning names `apps.<name>.spawn = "sandbox" or "all"` as the way to keep the
+grant. An app ID that covers it through its implicit `--own=<appId>.*` is
+refused (exit 126, the message names `options.spawn`). A grant or app ID that
+covers both portals (`org.freedesktop.portal.*`) needs both options. The
+warning and the error name every option that is off.
+
+Apps with the whole session bus (`--socket=session-bus`) have no proxy. They
+reach every service on the bus, DynamicLauncher and Spawn included, whatever
+the options say. For Spawn, `flatnix-spawn`'s own access check still applies.
+That grant already reaches the host's session services. flatnix never takes
+it from the Flathub database, only from `apps.<name>.permissions` (§5.3).
+
+The a11y bus and the system bus do not carry the portal. Sub-sandboxes (Spawn
+with `SANDBOX`) have no bus. Relaunches (Spawn without `SANDBOX`) get the
+caller's profile, and so its rules. The `proxy.rs` unit tests model
+xdg-dbus-proxy 0.1.9's matching
 (`flatpak_proxy_client_get_max_policy_and_matched`, `filter_matches`) for
 these grants, by either name and by the unique name.
-
 ### 6.8 Wayland
 
 If the `wayland` socket is allowed and the compositor advertises
-`wp_security_context_manager_v1`, the launcher does what Flatpak does: it
-creates the listening socket `$XDG_RUNTIME_DIR/.flatpak/wl/wayland-XXXXXX`,
-then calls `create_listener(listen_fd, close_fd=<sync write end>)`,
-`set_sandbox_engine("org.flatpak")`, `set_app_id(appId)`,
-`set_instance_id(id)` and `commit`, binds the socket at
-`/run/flatpak/<WAYLAND_DISPLAY name>`, and adds the runtime member. This is
-done in-process (Rust `wayland-client`); there is no helper binary.
-`profile.tools.waylandSecurityContext` is `"builtin"`. Fallback when the
-global is missing: ro-bind the raw compositor socket (Flatpak's behaviour).
-Unlike Flatpak, `auto` then warns once per launch when the compositor's
-registry, already read for the bind attempt, offers privileged globals
-(`PRIVILEGED_GLOBALS`, protocol names only), and names them
-([security-tradeoffs.md 2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
+`wp_security_context_manager_v1`, the launcher does what Flatpak does:
+
+1. It creates the listening socket
+   `$XDG_RUNTIME_DIR/.flatpak/wl/wayland-XXXXXX`.
+2. It calls `create_listener(listen_fd, close_fd=<sync write end>)`,
+   `set_sandbox_engine("org.flatpak")`, `set_app_id(appId)`,
+   `set_instance_id(id)` and `commit`.
+3. It binds the socket at `/run/flatpak/<WAYLAND_DISPLAY name>` and adds the
+   runtime member.
+
+This is done in-process (Rust `wayland-client`), without a helper binary.
+`profile.tools.waylandSecurityContext` is `"builtin"`. The sandbox engine name
+is `org.flatpak`, not `org.flatnix`, so that compositors apply their Flatpak
+policy.
+
+If the global is missing, the raw compositor socket is bound read-only, as in
+Flatpak. Unlike Flatpak, `auto` then warns once per launch when the compositor
+offers privileged globals, and names them. It reads them from the registry it
+already read for the bind attempt (`PRIVILEGED_GLOBALS`, protocol names only,
+[security-tradeoffs.md 2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
 `options.waylandSecurityContext = "require"` turns the fallback into an
-error. When the compositor offers the global but setting up the context
-fails, `auto` gives the app no Wayland socket, as Flatpak does; [+] the
-launcher warns with the reason, and the failed-start advice names it. Verified with sway (offers the protocol and reports
-`sandbox_engine`, `sandbox_app_id` and `sandbox_instance_id` for each window)
-and with weston and cage (no protocol: the fallback; cage offers
-privileged globals, so `auto` warns there, `vm-wayland`). The sandbox
-engine name is `org.flatpak`, not `org.flatnix`, so that compositors apply
-their Flatpak policy.
+error. If the compositor offers the global but setting up the context fails,
+`auto` gives the app no Wayland socket, as Flatpak does. [+] The launcher then
+warns with the reason, and the failed-start advice names it.
+
+`vm-wayland` checks this with sway, weston and cage. sway offers the protocol
+and reports `sandbox_engine`, `sandbox_app_id` and `sandbox_instance_id` for
+each window. weston and cage have no protocol and use the fallback. cage
+offers privileged globals, so `auto` warns there.
 
 ### 6.9 X11
 
-An exact port: `--tmpfs /tmp/.X11-unix` always. A local display is bound
-read-only. `$XAUTHORITY` (or `~/.Xauthority` when it is unset; when it is
-set but empty, no file, as libXau's `XauFileName`) is filtered to entries with
-family Local or Wild that match the hostname and display number. The result
-is written to a memfd and bound with `--ro-bind-data` at
-`/run/flatpak/Xauthority`, and `XAUTHORITY` is set to that path. TCP displays
-need `shared=network` and are only warned about.
+This is an exact port. `--tmpfs /tmp/.X11-unix` is always there. A local
+display is bound read-only. `$XAUTHORITY` is filtered to entries with family
+Local or Wild that match the hostname and display number. `~/.Xauthority` is
+used when it is unset. When it is set but empty, there is no file, as in
+libXau's `XauFileName`. The result is written to a memfd and bound with
+`--ro-bind-data` at `/run/flatpak/Xauthority`, and `XAUTHORITY` is set to that
+path. TCP displays need `shared=network` and are only warned about.
 
 [+] Before that, the X11 policy (§5.3 item 5) is applied to the launch
-context once more, after runtime and Flatpak overrides, so that no override
-grants X11 against it. Under `wayland-preferred` an app with `wayland` (also
-a conditional grant) only has `fallback-x11`, so it gets X11 exactly when `$WAYLAND_DISPLAY` names no
-socket (Flatpak's `has-wayland`). `FLATNIX_DEBUG=1` logs
+context once more, after runtime and Flatpak overrides. So no override grants
+X11 against it. Under `wayland-preferred` an app with `wayland` (also a
+conditional grant) only has `fallback-x11`. It gets X11 exactly when
+`$WAYLAND_DISPLAY` names no socket (Flatpak's `has-wayland`).
+`FLATNIX_DEBUG=1` logs
 `x11: policy=<mode> has-wayland=<b> allowed=<b> live-wayland=<sockets>`.
-When X11 came from `fallback-x11` but a `wayland-N` socket in
-`$XDG_RUNTIME_DIR` accepts a connection, the launch environment did not
-name the session's socket: the launcher keeps X11 and warns under
-`wayland-preferred` (`run/fallback_x11.rs`, docs/security-tradeoffs.md
-§2.1).
+Sometimes X11 came from `fallback-x11` although a `wayland-N` socket in
+`$XDG_RUNTIME_DIR` accepts a connection. The launch environment then did not
+name the session's socket. The launcher keeps X11 and warns under
+`wayland-preferred` (`run/fallback_x11.rs`, docs/security-tradeoffs.md §2.1).
 
 [+] **Landlock IPC scoping** (docs/wayland-only.md §3). The supervising
-launcher creates a Landlock ruleset without filesystem or network access
-rights and with the ABI 6 scopes `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET` and
-`LANDLOCK_SCOPE_SIGNAL`; its child sets `no_new_privs` and calls
-`landlock_restrict_self` right before it execs `bwrap` (§6.12). `bwrap`'s mounts,
-`pivot_root` and user namespaces are not affected by a ruleset that handles
-no access rights. The domain holds `bwrap`, the app and its children; the
-launcher and the D-Bus proxy are outside. Inside, `connect` (and unconnected
-`sendto`) to an abstract unix socket that was not created in the same
-domain, and any signal to a process outside it, fail with `EPERM`; the host
-can still connect in and signal in. An app with `shared=network` therefore
-loses the host's abstract sockets, including the X server's
-`@/tmp/.X11-unix/X<n>`. Exception: when X11 is allowed at launch, `DISPLAY`
-is a local display and the network is shared, only the signal scope is
-used, because libxcb falls back from the abstract to the path socket only on
-`ENOENT`/`ECONNREFUSED`. `options.landlock`: `auto` (ABI < 6, Landlock not
-enabled or a setuid `bwrap`: without it; on Linux 6.12 or later, where
-upstream Landlock has ABI 6, the reason is a warning that names the cause from the
-probe's errno, on older kernels a debug log line; a setuid `bwrap` always
-warns), `require` (exit 126 instead, and the error names the same cause),
-`off`. Under
-`options.x11 = "deny"` with `shared=network`, `auto` acts as `require`: the
-abstract-socket scope is all that keeps such an app off the X server. When
-an X11 policy other than `flatpak` withholds X11 from an app with
-`shared=network`, `DISPLAY` is a local display and no abstract-socket scope
-applies (Landlock off or unavailable), the launcher warns on stderr that the
-X server's abstract socket stays reachable. Dry runs print the decision as
-`"landlock": {"abi", "scoped"}`.
+launcher creates a Landlock ruleset with the ABI 6 scopes
+`LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET` and `LANDLOCK_SCOPE_SIGNAL`, and no
+filesystem or network access rights. Its child sets `no_new_privs` and calls
+`landlock_restrict_self` right before it execs `bwrap` (§6.12). A ruleset that
+handles no access rights does not affect `bwrap`'s mounts, `pivot_root` and
+user namespaces. The domain holds `bwrap`, the app and its children. The
+launcher and the D-Bus proxy are outside.
+
+Inside, `connect` (and unconnected `sendto`) to an abstract unix socket that
+was not created in the same domain fails with `EPERM`. So does any signal to a
+process outside it. The host can still connect in and signal in. An app with
+`shared=network` therefore loses the host's abstract sockets, including the X
+server's `@/tmp/.X11-unix/X<n>`. There is one exception. When X11 is allowed
+at launch, `DISPLAY` is a local display and the network is shared, only the
+signal scope is used. libxcb falls back from the abstract to the path socket
+only on `ENOENT`/`ECONNREFUSED`.
+
+`options.landlock` has three values:
+
+* `auto` goes without it on ABI < 6, when Landlock is not enabled or with a
+  setuid `bwrap`. Upstream Landlock has ABI 6 from Linux 6.12 on. There the
+  reason is a warning that names the cause from the probe's errno. On older
+  kernels it is a debug log line. A setuid `bwrap` always warns.
+* `require` exits with 126 instead, and the error names the same cause.
+* `off` turns it off.
+
+Under `options.x11 = "deny"` with `shared=network`, `auto` acts as `require`,
+because only the abstract-socket scope keeps such an app off the X server. An
+X11 policy other than `flatpak` can withhold X11 from an app with
+`shared=network` while `DISPLAY` is a local display. If no abstract-socket
+scope applies then (Landlock off or unavailable), the launcher warns on stderr
+that the X server's abstract socket stays reachable. Dry runs print the
+decision as `"landlock": {"abi", "scoped"}`.
 
 ### 6.10 Document portal, a11y, session helper, systemd scope
 
-* Documents: `org.freedesktop.portal.Documents.GetMountPoint`. On success,
-  `--bind <mp>/by-app/<appId> /run/flatpak/doc` plus the `doc` member. On
-  ServiceUnknown, skip with a warning (Flatpak: debug message): without
-  xdg-desktop-portal the app can neither open nor receive host files, and
-  this is the only portal check standalone Home Manager users get.
-  The document portal's own permission check for `AS_NEEDED_BY_APP` exports
-  (FileChooser) asks the *installed Flatpak* of that app ID
-  (`flatpak info --file-access`, metadata fallback), not the flatnix profile.
-  Without such a Flatpak, the `flatpak` shim answers from the profile.
-  If a Flathub copy with broader filesystem access is installed, the portal
-  may return a raw host path that the flatnix sandbox cannot open; it can
-  never grant more than the flatnix profile mounts. A file `--file-forwarding` argument between `@@`
-  markers is exported through `Documents.Add` (a port of `forward_file`)
-  unless it is already visible in the sandbox.
-* a11y: the address comes from `AT_SPI_BUS_ADDRESS`, else
-  `org.a11y.Bus.GetAddress`. It is proxied as in Flatpak, with the same
-  fixed rules. One difference: Flatpak skips the a11y proxy entirely when
-  it cannot connect to a session bus, even if `AT_SPI_BUS_ADDRESS` is set.
-  flatnix still proxies that address, with the same filter.
-* systemd: `StartTransientUnit("app-flatnix-<appId>-<id>.scope", PIDs=[self])`
-  is called before the proxy starts, so the proxy lands in the same cgroup.
-  Failure is not fatal. Two differences from Flatpak: the scope name uses
-  the launcher name `flatnix` (systemd's XDG naming convention), and the
-  step is skipped when `/proc/self/cgroup` already ends in `.service`,
-  because moving a service's main pid would break systemd user units and
-  `SystemdService=` D-Bus activation.
+**Documents.** The launcher calls
+`org.freedesktop.portal.Documents.GetMountPoint`. On success it adds
+`--bind <mp>/by-app/<appId> /run/flatpak/doc` and the `doc` member. On
+ServiceUnknown it skips this with a warning, where Flatpak logs a debug
+message. Without xdg-desktop-portal the app can neither open nor receive host
+files, and this is the only portal check standalone Home Manager users get.
+
+For `AS_NEEDED_BY_APP` exports (FileChooser) the document portal does its own
+permission check. It asks the *installed Flatpak* of that app ID
+(`flatpak info --file-access`, metadata fallback), not the flatnix profile.
+Without such a Flatpak, the `flatpak` shim answers from the profile. If a
+Flathub copy with broader filesystem access is installed, the portal may
+return a raw host path that the flatnix sandbox cannot open. It can never
+grant more than the flatnix profile mounts. A file `--file-forwarding`
+argument between `@@` markers is exported through `Documents.Add` (a port of
+`forward_file`) unless it is already visible in the sandbox.
+
+**a11y.** The address comes from `AT_SPI_BUS_ADDRESS`, else
+`org.a11y.Bus.GetAddress`. It is proxied as in Flatpak, with the same fixed
+rules. There is one difference. Flatpak skips the a11y proxy when it cannot
+connect to a session bus, even if `AT_SPI_BUS_ADDRESS` is set. flatnix still
+proxies that address, with the same filter.
+
+**systemd.**
+`StartTransientUnit("app-flatnix-<appId>-<id>.scope", PIDs=[self])` is called
+before the proxy starts, so the proxy lands in the same cgroup. Failure is not
+fatal. There are two differences from Flatpak. The scope name uses the
+launcher name `flatnix`, by systemd's XDG naming convention. And the step is
+skipped when `/proc/self/cgroup` already ends in `.service`. Moving a
+service's main pid would break systemd user units and `SystemdService=` D-Bus
+activation.
 
 ### 6.11 Hardening beyond Flatpak (all [+])
 
-* **Flatpak override files** (`flatpak override`, Flatseal). The launcher
-  reads `overrides/global` and `overrides/<appId>` of the system
-  (`$FLATPAK_SYSTEM_DIR`, /var/lib/flatpak) and user (`$FLATPAK_USER_DIR`,
-  `$XDG_DATA_HOME/flatpak`) installation and merges them in Flatpak's order
-  over the profile. It keeps only what the result narrows: removed
-  shares, sockets, devices and features, lowered or hidden filesystems,
-  lowered bus policies, hidden USB devices. A grant in an override file
-  never widens a flatnix sandbox, because an app with home access could
-  write the file. Conditional permissions are compared by what they can
-  evaluate to, not by their spelling: the result keeps only conditions
-  that both the profile and the override have, and an unconditional grant
-  can become conditional. So `devices=!all;if:all:true;` over
-  `if:all:!has-input-device` leaves `all` off, where Flatpak, which
-  applies grants, would turn it on. The `x11` that `fallback-x11` allows is
-  narrowed as well, so removing `fallback-x11` from `x11;fallback-x11;`
-  does not leave `x11` on under Wayland. The X11 policy is applied before
-  the override files as well as after them, so the files narrow the
-  context a launch would get without them: `!wayland` does not undo the
-  `fallback-x11` the policy made of a runtime override's `x11`. Each
-  applied restriction is reported on stderr. The grants are named too,
-  and not applied: `Context::ignored_grants`, the inverse of
-  `restrict_to`, lists what the merged files add over the context before
-  the restrictions (permissions where Flatpak's `adds_permissions` says
-  so, with the conditions they add; filesystems with a higher mode than
-  the launch keeps for them, counting `host` for `home` and `~/` paths
-  and `home` for `~/` paths; persistent directories; bus names with a
-  higher policy; USB queries; generic policy values; `[X-DConf]` keys;
-  environment variables set or unset). A launch prints them in one
-  warning (at most ten, then a count) that says flatnix applies only the
-  restrictions and points to `apps.<name>.permissions`, without telling
-  the user to copy them: an app may have written them. Names from the
-  files are escaped for the terminal (every character but a space for
-  which `g_unichar_isgraph` is false) and cut at 100 characters, and
-  environment and `[X-DConf]` values are left out
-  (security-tradeoffs.md 4.6).
+**Flatpak override files** (`flatpak override`, Flatseal). The launcher reads
+`overrides/global` and `overrides/<appId>` of the system
+(`$FLATPAK_SYSTEM_DIR`, /var/lib/flatpak) and user (`$FLATPAK_USER_DIR`,
+`$XDG_DATA_HOME/flatpak`) installation. It merges them in Flatpak's order over
+the profile and keeps only what the result narrows. These are removed shares,
+sockets, devices and features, lowered or hidden filesystems, lowered bus
+policies and hidden USB devices. A grant in an override file never widens a
+flatnix sandbox, because an app with home access could write the file. Each
+applied restriction is reported on stderr.
 
-  **A broken override file aborts the launch** (exit 125, naming the file
-  and the line), so that a restriction in it (`shared=!network;`) is never
-  silently lost. A file is broken when:
-  - GLib's keyfile parser would reject it: a line that is not a comment,
-    group header or `key=value`; a key before the first group; an invalid
-    group or key name; an `Encoding` other than UTF-8 in the first group;
-  - it holds a value that `flatpak_context_load_metadata` rejects: an
-    invalid D-Bus name, permission syntax, filesystem characters or USB
-    query, or a list GLib cannot interpret, such as one with an unknown
-    `\x` escape;
-  - it is not UTF-8;
-  - it exists but cannot be read (a directory, no read permission).
+* Conditional permissions are compared by what they can evaluate to, not by
+  their spelling. The result keeps only conditions that both the profile and
+  the override have, and an unconditional grant can become conditional. So
+  `devices=!all;if:all:true;` over `if:all:!has-input-device` leaves `all`
+  off. Flatpak applies grants and would turn it on.
+* The `x11` that `fallback-x11` allows is narrowed as well. Removing
+  `fallback-x11` from `x11;fallback-x11;` does not leave `x11` on under
+  Wayland.
+* The X11 policy is applied before the override files as well as after them.
+  So the files narrow the context a launch would get without them. `!wayland`
+  does not undo the `fallback-x11` the policy made of a runtime override's
+  `x11`.
 
-  Flatpak also aborts `flatpak run` on the first two. It treats a file it
-  cannot read as absent; flatnix does not (see the trade-off below).
-  Filesystem entries of an unknown kind are skipped with a warning, as
-  Flatpak skips them. The runtime override files of
-  `options.runtimeOverrides` are parsed the same way, and a broken one
-  aborts the launch too. Unlike Flatpak's override files, they can grant
-  (docs/roadmap-v2.md §5).
+Grants in the files are named but not applied. `Context::ignored_grants`, the
+inverse of `restrict_to`, lists what the merged files add over the context
+before the restrictions:
 
-  *Trade-off: fail closed on unreadable override files.* Why: an
-  unreadable file may hold the only restriction the user made
-  (`!network`), and starting without it would widen the sandbox without
-  notice. Risk: a launch is refused because of a file the user cannot fix
-  without `flatpak override --reset` or root (a system override under
-  `/var/lib/flatpak/overrides` made unreadable). Default: refuse.
-  Affected: users who have Flatpak override files (Flatseal,
-  `flatpak override`) for the app ID or globally; nobody else. A missing
-  file or directory is fine. An `overrides` directory that exists but
-  cannot be searched counts as unreadable, since flatnix cannot tell
-  whether a file is in it. Choosing: there is no switch. Fix the file
-  (Flatpak reports the same parse errors) or remove it
-  (`flatpak override [--user] --reset <appId>`). Recommended: keep
-  override files readable by the users who run the app (`flatpak
-  override` creates them world-readable under the usual umask 022), and
-  check a new restriction with `flatnix-run --show-permissions <appId>`
-  (§6.16). Evidence: `launcher/tests/run_info_cli.rs`
-  (`malformed_flatpak_override_fails_closed`),
-  `launcher/src/overrides.rs` (`keyfile_syntax_like_glib`).
-* `--remount-ro /` as the last mount operation (`options.readOnlyRoot`,
-  default true). Flatpak leaves the root tmpfs writable.
-  `$HOME` becomes `--tmpfs`, see §6.3.
-* An environment allowlist instead of a denylist (§6.6).
-* Closure-only `/nix/store`.
+* permissions where Flatpak's `adds_permissions` says so, with the conditions
+  they add
+* filesystems with a higher mode than the launch keeps for them, counting
+  `host` for `home` and `~/` paths and `home` for `~/` paths
+* persistent directories, bus names with a higher policy, USB queries, generic
+  policy values, `[X-DConf]` keys, and environment variables set or unset
+
+A launch prints them in one warning, at most ten and then a count. It says
+flatnix applies only the restrictions and points to
+`apps.<name>.permissions`. It does not tell the user to copy them, because an
+app may have written them. Names from the files are escaped for the terminal
+(every character but a space for which `g_unichar_isgraph` is false) and cut at
+100 characters. Environment and `[X-DConf]` values are left out
+(security-tradeoffs.md 4.6).
+
+**A broken override file aborts the launch** (exit 125, naming the file and
+the line). Otherwise a restriction in it (`shared=!network;`) would be lost
+silently. A file is broken in these cases:
+
+* GLib's keyfile parser would reject it. That is a line that is not a comment,
+  group header or `key=value`, a key before the first group, an invalid group
+  or key name, or an `Encoding` other than UTF-8 in the first group.
+* It holds a value that `flatpak_context_load_metadata` rejects. That is an
+  invalid D-Bus name, permission syntax, filesystem characters or USB query,
+  or a list GLib cannot interpret, such as one with an unknown `\x` escape.
+* It is not UTF-8.
+* It exists but cannot be read (a directory, no read permission).
+
+Flatpak also aborts `flatpak run` on the first two. It treats a file it
+cannot read as absent, and flatnix does not. Filesystem entries of an unknown
+kind are skipped with a warning, as in Flatpak. The runtime override files of
+`options.runtimeOverrides` are parsed the same way, and a broken one aborts
+the launch too. Unlike Flatpak's override files, they can grant
+(docs/roadmap-v2.md §5).
+
+*Trade-off: unreadable override files stop the launch.* An unreadable file
+may hold the only restriction the user made (`!network`). Starting without it
+would widen the sandbox without notice. The catch is that a launch can be
+refused because of a file the user cannot fix without
+`flatpak override --reset` or root, such as an unreadable system override
+under `/var/lib/flatpak/overrides`. This affects only users who have Flatpak
+override files for the app ID or globally. A missing file or directory is
+fine. An `overrides` directory that exists but cannot be searched counts as
+unreadable, since flatnix cannot tell whether a file is in it.
+
+There is no switch. Fix the file (Flatpak reports the same parse errors) or
+remove it (`flatpak override [--user] --reset <appId>`). Keep override files
+readable by the users who run the app. `flatpak override` creates them
+world-readable under the usual umask 022. Check a new restriction with
+`flatnix-run --show-permissions <appId>` (§6.16). The tests are in
+`launcher/tests/run_info_cli.rs`
+(`malformed_flatpak_override_fails_closed`) and `launcher/src/overrides.rs`
+(`keyfile_syntax_like_glib`).
+
+**Smaller points:**
+
+* `--remount-ro /` is the last mount operation (`options.readOnlyRoot`,
+  default true). Flatpak leaves the root tmpfs writable. `$HOME` becomes
+  `--tmpfs`, see §6.3.
+* The environment is an allowlist instead of a denylist (§6.6).
+* `/nix/store` holds only the closure.
 * `command` must resolve into `storeClosure`. Otherwise the launcher refuses,
   except in probe builds when `FLATNIX_PROBE` is used.
-* `extraBinds` validation: no destination at or under `/`, `/.flatpak-info`,
-  `/proc`, `/run/flatpak`, `/run/host`, `/run/user/<uid>/.flatpak` or
-  `/nix/store` (except ro store paths). No source or destination under
-  `.flatpak`, `.flatpak-helper`, `.dbus-proxy` or `.flatnix`. `dev` mode
-  only for `/dev/*`. Paths are canonicalised first (`//`, `/./`; `/var/run`
-  becomes `/run`, `/run/user/<n>` becomes `$XDG_RUNTIME_DIR`). The modules
-  and the Nix library (`wrapPackage`, `mkWrapFn` overrides) refuse more
-  at evaluation time: under `$XDG_RUNTIME_DIR` also `at-spi`, `doc`, `app`
-  and `wayland-*`; `/run/systemd`, `/nix/var` (the daemon socket),
-  `/tmp/.X11-unix`, `/run/dbus`, `/run/flatpak` and `/proc`, each with
-  every directory above it (a source `/tmp` or `/nix` is refused, whatever
-  the destination); and `~/.var`. That check is lexical, so the launcher
-  repeats it at launch on the source's realpath (through the links of its
-  existing ancestors when it does not exist yet), where a symbolic link or
-  an absolute spelling of `$HOME` cannot hide it. At launch it refuses
-  sources at or under `.flatpak`, `.flatpak-helper`, `.dbus-proxy`,
-  `.flatnix`, `bus`, `systemd`, `at-spi`, `doc`, `app` and `wayland-*` of
-  `$XDG_RUNTIME_DIR` (or the runtime directory itself or above it); at,
-  under or above `/run/dbus`, `/run/systemd`, `/run/flatpak`, `/proc`,
-  `/nix/var` and `/tmp/.X11-unix`; and `~/.var/app`, `~/.var` and above
-  (`launcher/src/run/mod.rs`, `secret_bind_source`).
-* Read-only `extraBinds` (and cli `binds`) whose symlinks lead into the
-  store (`launcher/src/run/storelinks.rs`). A NixOS `environment.etc`
-  directory is a real directory of links to `/etc/static/...`; in the
-  sandbox neither `/etc/static` nor the store paths behind it exist, so a
-  plain bind would show dangling links. When such a directory holds a link
-  that resolves into the store, it is re-created on a read-only tmpfs at
-  `dest` instead: that link becomes a link to its realpath, whose store
-  path is bound read-only with its closure (§6.4's host closure lookup);
-  other entries are bound, and other links recreated, as on the host
-  (subdirectories with such links to depth 3; above 256 mounts or 4096
-  entries the plain bind is kept, with a warning). A bound path that
-  resolves into the store itself keeps its plain bind and gets that store
-  path's closure, so the store paths a file names resolve too. Links are
-  followed only through the store and, outside it, through directories
-  owned by root that group and others cannot write and symlinks owned by
-  root: a directory a user process can change (anything in the home) is
-  never walked, so no app chooses the store paths bound into another
-  sandbox. Store paths of the host's Nix profiles, of the system and of its
-  /etc tree (`/etc/static`) are never bound, and neither is a store path
-  whose closure holds one (a NixOS unit or D-Bus configuration names the
-  system's package set): a link to it stays as on the host, a bound path
-  that resolves into it keeps its plain bind without a closure, and either
-  is reported with a warning. An entry that cannot be listed is bound as
-  it is, and entries are bound with `--ro-bind-try`. `rw` and `dev` binds
-  are unchanged.
+
+**`extraBinds` validation.** These rules apply everywhere:
+
+* No destination at or under `/`, `/.flatpak-info`, `/proc`, `/run/flatpak`,
+  `/run/host`, `/run/user/<uid>/.flatpak` or `/nix/store` (except ro store
+  paths).
+* No source or destination under `.flatpak`, `.flatpak-helper`, `.dbus-proxy`
+  or `.flatnix`.
+* `dev` mode only for `/dev/*`.
+* Paths are canonicalised first (`//`, `/./`). `/var/run` becomes `/run`, and
+  `/run/user/<n>` becomes `$XDG_RUNTIME_DIR`.
+
+The modules and the Nix library (`wrapPackage`, `mkWrapFn` overrides) refuse
+more at evaluation time:
+
+* `at-spi`, `doc`, `app` and `wayland-*` under `$XDG_RUNTIME_DIR`
+* `/run/systemd`, `/nix/var` (the daemon socket), `/tmp/.X11-unix`,
+  `/run/dbus`, `/run/flatpak` and `/proc`, each with every directory above it.
+  So a source `/tmp` or `/nix` is refused, whatever the destination.
+* `~/.var`
+
+That check is lexical. So the launcher repeats it at launch on the source's
+realpath, where a symbolic link or an absolute spelling of `$HOME` cannot hide
+it. If the source does not exist yet, it goes through the links of its
+existing ancestors. At launch these sources are refused
+(`launcher/src/run/mod.rs`, `secret_bind_source`):
+
+* `.flatpak`, `.flatpak-helper`, `.dbus-proxy`, `.flatnix`, `bus`, `systemd`,
+  `at-spi`, `doc`, `app` and `wayland-*` of `$XDG_RUNTIME_DIR`, and anything
+  under them. Also the runtime directory itself and anything above it.
+* anything at, under or above `/run/dbus`, `/run/systemd`, `/run/flatpak`,
+  `/proc`, `/nix/var` and `/tmp/.X11-unix`
+* `~/.var/app`, `~/.var` and above
+
+**Read-only binds with links into the store.** This is about `extraBinds`
+(and cli `binds`) whose symlinks lead into the store
+(`launcher/src/run/storelinks.rs`). A NixOS `environment.etc` directory is a
+real directory of links to `/etc/static/...`. Neither `/etc/static` nor the
+store paths behind it exist in the sandbox, so a plain bind would show
+dangling links. When such a directory holds a link that resolves into the
+store, it is re-created on a read-only tmpfs at `dest` instead. That link
+becomes a link to its realpath, whose store path is bound read-only with its
+closure (§6.4's host closure lookup). Other entries are bound, and other links
+recreated, as on the host. This goes to depth 3 for subdirectories with such
+links. Above 256 mounts or 4096 entries the plain bind is kept, with a
+warning. A bound path that resolves into the store itself keeps its plain bind
+and gets that store path's closure, so the store paths a file names resolve
+too.
+
+Links are followed only through the store. Outside it they are followed only
+through directories owned by root that group and others cannot write, and
+symlinks owned by root. A directory a user process can change, such as
+anything in the home, is never walked. So no app chooses the store paths bound
+into another sandbox.
+
+Store paths of the host's Nix profiles, of the system and of its /etc tree
+(`/etc/static`) are never bound. Neither is a store path whose closure holds
+one. A NixOS unit or D-Bus configuration names the system's package set, for
+example. A link to such a path stays as on the host. A bound path that
+resolves into it keeps its plain bind without a closure. Either is reported
+with a warning. An entry that cannot be listed is bound as it is, and entries
+are bound with `--ro-bind-try`. `rw` and `dev` binds are unchanged.
 
 ### 6.12 Processes, signals, exit status and the terminal
 
-`flatpak run` execs `bwrap` in the foreground (no `--die-with-parent`, no
-`--new-session`; `TIOCSTI`/`TIOCLINUX` are blocked by seccomp instead), and
-since 1.18.4 it first moves itself into a new process group so that
-`kill(0, sig)` from the sandbox cannot reach processes outside it
-([CVE-2026-97029](https://github.com/flatpak/flatpak/security/advisories/GHSA-f3p8-vr7v-gxf2)). A process that changes its group and then execs `bwrap`
-breaks the usual process contract with its caller:
+`flatpak run` execs `bwrap` in the foreground, without `--die-with-parent` or
+`--new-session`. Seccomp blocks `TIOCSTI`/`TIOCLINUX` instead. Since 1.18.4 it
+first moves itself into a new process group, so that `kill(0, sig)` from the
+sandbox cannot reach processes outside it
+([CVE-2026-97029](https://github.com/flatpak/flatpak/security/advisories/GHSA-f3p8-vr7v-gxf2)).
+A process that changes its group and then execs `bwrap` breaks what its caller
+expects:
 
 * `timeout`, a shell without job control or a terminal's ^C signal the
   caller's process group, which no longer contains the sandbox. The outer
-  `bwrap` gets only signals sent to its own pid and dies of them, and `bwrap`
-  forwards nothing. So the app keeps running in its pid namespace while
-  the caller sees `bwrap`'s death. Observed: apps outliving `timeout 25`; a
-  later launch of a single-instance app such as Firefox then hands its
-  arguments to the leftover instance over D-Bus and exits 0.
-* A terminal program is no longer in the terminal's foreground group, so
-  its first read of stdin stops it (SIGTTIN) and the caller hangs.
+  `bwrap` gets only signals sent to its own pid. It dies of them and forwards
+  nothing. So the app keeps running in its pid namespace while the caller sees
+  `bwrap`'s death. We saw apps outlive `timeout 25`. A later launch of a
+  single-instance app such as Firefox then hands its arguments to the leftover
+  instance over D-Bus and exits 0.
+* A terminal program is no longer in the terminal's foreground group. Its
+  first read of stdin stops it (SIGTTIN) and the caller hangs.
 
-flatnix-run therefore keeps the caller's process group and supervises `bwrap`
+So flatnix-run keeps the caller's process group and supervises `bwrap`
 (`launcher/src/run/supervise.rs`):
 
-1. **Process group.** The child execs `bwrap` in a new process group (the
-   CVE mitigation is kept: the launcher and its callers are outside it). If
-   the launcher was in its controlling terminal's foreground group, that
-   group becomes the foreground group (`tcsetpgrp`), so a TUI app reads and
-   receives ^C, ^\ and ^Z directly; the terminal is handed back when the
+1. **Process group.** The child execs `bwrap` in a new process group. The
+   launcher and its callers are outside it, so the CVE mitigation is kept. If
+   the launcher was in its controlling terminal's foreground group, the new
+   group becomes the foreground group (`tcsetpgrp`). A TUI app then reads and
+   receives ^C, ^\ and ^Z directly. The terminal is handed back when the
    sandbox exits. `bwrap` runs without `--new-session`, so the app keeps its
    controlling terminal.
 2. **Signals.** SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2, SIGALRM,
    SIGWINCH and SIGTSTP sent to the launcher are forwarded to the sandbox's
-   process group, SIGCONT too (after handing the terminal back if the
-   launcher is in the foreground). A signal the caller left ignored stays
+   process group. SIGCONT is too, after handing the terminal back if the
+   launcher is in the foreground. A signal the caller left ignored stays
    ignored and is inherited, as it would be across exec. SIGKILL cannot be
-   forwarded: like SIGKILL to `flatpak run`'s `bwrap`, it leaves the app
-   running.
+   forwarded and leaves the app running, like SIGKILL to `flatpak run`'s
+   `bwrap`.
 3. **Outliving `bwrap`.** A signal kills the outer `bwrap`, but the app may
    handle it (or ignore ^C). The launcher is a child subreaper
-   (`PR_SET_CHILD_SUBREAPER`), so the sandbox's pid 1 is reparented to it,
-   and it returns only when that has exited. It waits only for members of
-   the sandbox's process group (`bwrap` and that pid 1), not for children it
-   inherited from its caller across exec. An ignored SIGCHLD (which would
-   make the kernel discard their status) is reset in the launcher and
-   restored for `bwrap`. The caller's "the launcher exited" therefore always
-   means "the sandbox exited" (except after SIGKILL). Sandbox processes that double-fork stay inside the pid
+   (`PR_SET_CHILD_SUBREAPER`), so the sandbox's pid 1 is reparented to it. It
+   returns only when that has exited. So for the caller "the launcher exited"
+   always means "the sandbox exited", except after SIGKILL. It waits only for
+   members of the sandbox's process group (`bwrap` and that pid 1), not for
+   children it inherited from its caller across exec. An ignored SIGCHLD would
+   make the kernel discard their status, so it is reset in the launcher and
+   restored for `bwrap`. Sandbox processes that double-fork stay inside the pid
    namespace and die with its pid 1.
-4. **Job control.** When `bwrap` stops with a job-control signal (^Z or
-   SIGTSTP to the sandbox's group, SIGTTIN, SIGTTOU), the launcher takes the
+4. **Job control.** `bwrap` can stop with a job-control signal (^Z or SIGTSTP
+   to the sandbox's group, SIGTTIN, SIGTTOU). The launcher then takes the
    terminal back and stops itself with SIGSTOP, so the shell sees a stopped
-   job; `fg`/`bg` (SIGCONT) resume the sandbox. A plain SIGSTOP of the
+   job. `fg`/`bg` (SIGCONT) resume the sandbox. A plain SIGSTOP of the
    sandbox's group is not mirrored, so a tool that later continues only
    the sandbox does not leave the launcher stopped.
-5. **Exit status.** `bwrap`'s exit status (the app's code, or 128+N if the
-   app died of signal N). If `bwrap` itself was killed, the exit code of the
-   reparented sandbox pid 1, which is what `bwrap` would have reported; if
-   that is unavailable, the launcher dies of the same signal (no core
-   dump), so the caller sees the same wait status as with an exec.
+5. **Exit status.** This is `bwrap`'s exit status (the app's code, or 128+N if
+   the app died of signal N). If `bwrap` itself was killed, it is the exit code
+   of the reparented sandbox pid 1, which `bwrap` would have reported. If that
+   is unavailable, the launcher dies of the same signal without a core dump.
+   The caller then sees the same wait status as with an exec.
 6. **Landlock** (§6.9). The child's last steps before `execve(bwrap)` are
    `PR_SET_NO_NEW_PRIVS` and `landlock_restrict_self` with the ruleset the
-   launcher created; a failure is reported over the same pipe and the
-   launch fails (exit 126). The launcher itself stays outside the domain,
-   so forwarding signals into the sandbox (outside in) keeps working, and
-   kernel-generated signals (SIGCHLD to the launcher, terminal signals) are
-   not scoped. Inside, `kill(0, sig)` still reaches the sandbox's own group.
-7. **Descriptors.** After `bwrap` has exec'd (reported over a CLOEXEC pipe;
-   an `execve` failure is still exit 126) the launcher closes every fd it
-   passed to `bwrap` and the per-app lock, so the D-Bus proxy (whose sync fd
-   the sandbox holds) exits with the sandbox, not with the launcher.
-8. **D-Bus proxy.** [+] The launcher keeps a pidfd of the proxy's `bwrap`
-   (taken when the proxy starts, §6.7) and polls it together with a
-   signalfd of the signals it waits for. When the proxy's `bwrap` exits
-   and the sandbox is still running a second later, the launcher checks
-   the proxy's sockets. The second covers a sandbox that is exiting
-   anyway, which closes the proxy's sync pipe a moment before it can be
-   reaped. The check is a non-blocking connect, so a proxy that is
-   stopped or hung cannot stall the supervisor. If no socket accepts a
-   connection, the launcher writes a warning to stderr and to the journal
-   (`SYSLOG_IDENTIFIER` the supervising program: `flatnix-run`, or
-   `flatnix-spawn` for a relaunch through Spawn, §9.1; field
-   `FLATNIX_APP_ID`) and removes those sockets. A socket that still
-   accepts (or has a full backlog) means only the proxy's `bwrap` was
-   killed and the proxy still serves: then nothing is reported, and the
-   watch ends there, because no pidfd of the surviving proxy is held. If
-   that proxy dies later, nothing reports it and its sockets stay until
-   the user removes them. In both cases the sandbox keeps
-   running (§6.7), and the exit status is still the app's. Without
-   `pidfd_open` (Linux before 5.3) nothing is watched, as in Flatpak.
+   launcher created. A failure is reported over the same pipe and the launch
+   fails (exit 126). The launcher itself stays outside the domain, so it can
+   still forward signals into the sandbox. Kernel-generated signals (SIGCHLD
+   to the launcher, terminal signals) are not scoped. Inside, `kill(0, sig)`
+   still reaches the sandbox's own group.
+7. **Descriptors.** `bwrap`'s exec is reported over a CLOEXEC pipe. An
+   `execve` failure is still exit 126. After the exec the launcher closes
+   every fd it passed to `bwrap` and the per-app lock. So the D-Bus proxy,
+   whose sync fd the sandbox holds, exits with the sandbox and not with the
+   launcher.
+8. **D-Bus proxy.** [+] The launcher keeps a pidfd of the proxy's `bwrap`,
+   taken when the proxy starts (§6.7). It polls it together with a signalfd of
+   the signals it waits for. When the proxy's `bwrap` exits and the sandbox is
+   still running a second later, the launcher checks the proxy's sockets. The
+   second covers a sandbox that is exiting anyway, which closes the proxy's
+   sync pipe a moment before it can be reaped. The check is a non-blocking
+   connect, so a stopped or hung proxy cannot stall the supervisor.
+
+   If no socket accepts a connection, the launcher writes a warning to stderr
+   and to the journal and removes those sockets. The journal's
+   `SYSLOG_IDENTIFIER` is the supervising program: `flatnix-run`, or
+   `flatnix-spawn` for a relaunch through Spawn (§9.1). The field
+   `FLATNIX_APP_ID` has the app ID.
+
+   A socket that still accepts, or has a full backlog, means that only the
+   proxy's `bwrap` was killed and the proxy still serves. Then nothing is
+   reported. The watch ends there, because no pidfd of the surviving proxy is
+   held. If that proxy dies later, nothing reports it and its sockets stay
+   until the user removes them.
+
+   In both cases the sandbox keeps running (§6.7), and the exit status is
+   still the app's. Without `pidfd_open` (Linux before 5.3) nothing is
+   watched, as in Flatpak.
 
 The systemd scope (§6.10) is created before the fork and contains the
-launcher, the proxy and the sandbox; the proxy ignores the termination
-signals of a scope stop and exits with the sandbox (§6.7). Under `timeout`, SIGTERM reaches the
-app and `timeout` returns 124; run `timeout --foreground` (or a shell with
-job control) for TUI apps, as for any program. Covered by `vm-process`
-(tests/vm/process.nix), which also kills the proxy of a running app
-(item 8: the app and the launcher keep running, no bus answers in the
-sandbox, the warning reaches stderr and the journal, the stale sockets
-are gone) and starts 20 instances at once and 20 in a row (no proxy,
-proxy socket, instance record or instance directory is left behind, and
-no normal exit is reported as a dead proxy).
+launcher, the proxy and the sandbox. The proxy ignores the termination signals
+of a scope stop and exits with the sandbox (§6.7). Under `timeout`, SIGTERM
+reaches the app and `timeout` returns 124. For TUI apps run
+`timeout --foreground` or a shell with job control, as for any program.
 
+`vm-process` (tests/vm/process.nix) covers this. It also kills the proxy of a
+running app. The app and the launcher must keep running, no bus may answer in
+the sandbox, the warning must reach stderr and the journal, and the stale
+sockets must be gone. It starts 20 instances at once and 20 in a row. No
+proxy, proxy socket, instance record or instance directory may be left behind,
+and no normal exit may be reported as a dead proxy.
 ### 6.13 Host theming (`options.hostTheming`) [+]
 
 Flatpak apps get the host's dark-mode preference, accent colour and fonts
