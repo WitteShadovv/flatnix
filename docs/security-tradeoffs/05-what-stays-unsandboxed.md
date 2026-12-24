@@ -299,9 +299,23 @@ the fields of each entry.
   rules: an overridden package that sets `passthru.flatnixSkip`, or takes
   an excluded name, is still wrapped. A variant with another name
   (`anki-with-addons`) keeps the `apps.<name>` entry of the original's
-  name, so narrowing settings stay. Because that entry then counts as the
-  wrapper's own, Home Manager may warn about such a variant in
-  `home.packages` as a wrapper it did not make.
+  name, so narrowing settings stay. The variant says which names' entries
+  it holds (`passthru.flatnixVariant`). Evaluation treats that as a claim
+  like any other: the variant is known as this configuration's own only
+  when wrapping its `unwrapped` with those entries gives the same
+  derivation (drvPath and outPath). A package that only says it is a
+  variant is not known. The test accepts a wrapper with the entries of
+  any names that have an `apps` entry, up to eight. To pass it, a package
+  must be exactly the wrapper these settings make with those entries, so
+  it is sandboxed with them. Such a variant is not wrapped again, gets no
+  foreign-wrapper warning, and its original's `apps.<name>` entry is not
+  reported as matching no package. One case is still reported as a
+  wrapper this configuration did not make: in Home Manager inside NixOS,
+  a variant of the NixOS module's wrapper
+  (`(osConfig.security.flatnix.wrapPackage pkgs.anki).withAddons [ ... ]`)
+  in `home.packages`. Home Manager knows the NixOS module only by its wrap
+  function and cannot make the variant again. Use Home Manager's own
+  `config.security.flatnix.wrapPackage` for it.
 
   A package that names a skipped or excluded package as its `unwrapped`
   is not taken for a wrapper of it.
