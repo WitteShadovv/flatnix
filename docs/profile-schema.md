@@ -351,8 +351,12 @@ With `network` and `shared=network`, the app gets a private network
 namespace (`--unshare-net`). The launcher connects it through `tools.pasta`
 before the app starts (bwrap `--block-fd`, `--json-status-fd`). It has no
 access to the host's loopback, no port forwarding and a synthesised
-`/etc/resolv.conf`. `no-lan` adds routing rules that refuse private,
-link-local, shared-address and multicast destinations.
+`/etc/resolv.conf`.
+
+Routing rules and an nf_tables filter refuse the host's own addresses. With
+`no-lan` they also refuse private, link-local, shared-address and multicast
+destinations and the host's networks. Without nf_tables in the kernel the
+app does not start.
 
 Spawn sub-sandboxes get no network. The option needs `tools.pasta` and is
 refused in cli profiles

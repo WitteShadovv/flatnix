@@ -906,35 +906,44 @@ security.flatnix.apps = {
 How it works:
 
 - bubblewrap creates the namespace (`--unshare-net`) and waits. The
-  launcher starts pasta for it and adds the routing rules. The host's
-  loopback is unmapped, and no ports are forwarded in either direction. Only
-  then does the app start. If any step fails or the launcher dies, the
-  sandbox is killed before the app starts. The launcher says why.
+  launcher adds a packet filter and routing rules and starts pasta for it.
+  The host's loopback is unmapped, and no ports are forwarded in either
+  direction. Only then does the app start. If any step fails or the launcher
+  dies, the sandbox is killed before the app starts. The launcher says why.
 - pasta copies the host's address and routes into the namespace, so the app
   sees the same address as the host. Connections leave through ordinary
   sockets of the host, so the host's outbound firewall and VPN apply.
 - The host's inbound firewall does not apply. A connection to one of the
   host's own addresses would arrive over the host's loopback. Both modes
-  therefore refuse, with `EACCES`, every address the host's interfaces have
-  when the app starts. Addresses the host gets later are not covered until
-  the app restarts
+  therefore refuse every address the host's interfaces have when the app
+  starts. Addresses the host gets later are not covered until the app
+  restarts
   ([6.5](security-tradeoffs/06-host-exposure.md#65-network-control-a-private-namespace-through-pasta)).
 - The sandbox's `/etc/resolv.conf` names two link-local addresses, and pasta
   forwards port 53 on them to the host's first resolver. That also works when
   it listens on the host's loopback, as systemd-resolved and a local dnsmasq
   do. The host's `search`, `domain` and `options` lines are kept, so short
   names resolve as on the host.
-- `no-lan` refuses the ranges above with `EACCES` (`Permission denied`)
-  through routing rules in the namespace. The app has no capability there
-  and can't remove them. Port 53 on the two resolver addresses stays open.
-- `no-lan` takes the host's own networks from the kernel's address list at
-  launch. With IPv6, devices at home usually have public addresses in the
+- Port 53 on the two resolver addresses stays open in both modes. Their
+  other ports are refused.
+- `no-lan` also refuses the ranges above. It takes the host's own networks
+  from the kernel's address list at launch. With IPv6, devices at home usually have public addresses in the
   router's `/64`, which no fixed range covers. Prefixes shorter than `/8`
   (IPv4) or `/32` (IPv6) are left out. A network the host joins later, such
   as a VPN, is not covered until the app restarts.
-- The rules need policy routing in the kernel, which common distribution
-  kernels have. With IPv6 but no IPv6 policy routing, the app gets IPv4
-  only.
+- Both modes refuse an address twice in the namespace. Routing rules usually
+  give an ordinary socket `EACCES` (`Permission denied`) at once. They don't
+  stop an IPv4 socket that names its interface, nor all multicast and
+  broadcast. An nf_tables packet filter therefore drops the same
+  destinations for every socket. A UDP send then fails with `EPERM`, and a
+  TCP connect times out. The app has no capability in the namespace and
+  can't remove either.
+- Both modes need policy routing and nf_tables in the kernel, which common
+  distribution kernels have. Without nf_tables an app with either mode does
+  not start. That also happens when the kernel may not load the module, for
+  example with `security.lockKernelModules` when nothing loads it at boot.
+  In that case add `boot.kernelModules = [ "nf_tables" ]`.
+- With IPv6 but no IPv6 policy routing, the app gets IPv4 only.
 - Host services the app may use still reach the LAN on its behalf. Examples
   are printing, systemd-resolved and D-Bus names such as GVfs or Avahi. The
   option covers only the app's own sockets.
@@ -953,7 +962,8 @@ namespace. CLI sandboxes have the same modes as `cli.<name>.networkMode`
 What stops working:
 
 - Discovery on the LAN under both modes: mDNS, SSDP, network printers and
-  casting. Multicast does not cross pasta.
+  casting. `no-lan` refuses multicast. Under `no-loopback` it leaves, but
+  the answers don't come back through pasta.
 - Logins that redirect your browser to `http://127.0.0.1:<port>` of the
   app. The browser outside can't reach that port.
 - X11 or PulseAudio servers on TCP. The same goes for anything else on the

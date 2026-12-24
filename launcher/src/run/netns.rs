@@ -30,10 +30,23 @@
 //! every private, link-local, shared-address and multicast destination
 //! (`LAN4`, `LAN6`) and every network the host's interfaces are on at
 //! launch (a global IPv6 /64, a public IPv4 subnet: `Host`) before any
-//! route is looked up, except DNS (port 53) to the resolver addresses. The rules are written by a short-lived child of
-//! the launcher that joins the namespace's owning user namespace (where it
+//! route is looked up, except DNS (port 53) to the resolver addresses.
+//!
+//! The routing rules give a clear error, but are no barrier on their own:
+//! when a socket names its output interface (SO_BINDTODEVICE, IP_PKTINFO,
+//! IP_UNICAST_IF; none needs a capability), Linux ignores a failed IPv4
+//! route lookup, a prohibit rule included, and takes the destination for
+//! on-link; for multicast a bound source address is enough. An nf_tables
+//! output chain (`filter_batches`) therefore drops the same destinations
+//! after routing, whatever the socket asked for. It sees only what the
+//! namespace itself sends; the rules also refuse a packet forwarded in the
+//! namespace, so neither replaces the other.
+//!
+//! Rules and filter are written over netlink by a short-lived child of the
+//! launcher that joins the namespace's owning user namespace (where it
 //! holds every capability, as that namespace's creator); the app holds no
-//! capability there, so it cannot remove them.
+//! capability there, nor through a user namespace nested in it, so it
+//! cannot remove them.
 //!
 //! Sequence (supervise.rs): bwrap gets `--block-fd` and `--json-status-fd`.
 //! Once bwrap reports its child's pid, the launcher starts a guard that
@@ -42,9 +55,10 @@
 //! (`NS_GET_USERNS`; with `--disable-userns` the sandbox runs in a nested
 //! one by the time the app starts), adds the DNS rules (which change
 //! nothing on their own and show whether the kernel takes IPv6 rules: if it
-//! has IPv6 but refuses them, pasta leaves IPv6 unconnected), runs pasta,
-//! which configures the interface and stays in the background, adds the
-//! prohibit rules, and only then lets bwrap go on to start the app. Any
+//! has IPv6 but refuses them, pasta leaves IPv6 unconnected) and the packet
+//! filter, runs pasta, which configures the interface and stays in the
+//! background, adds the prohibit rules, and only then lets bwrap go on to
+//! start the app. The namespace is never connected without the filter. Any
 //! failure kills the sandbox before bwrap's block pipe closes, so the app
 //! never runs: an app that was asked to be kept off the LAN never starts
 //! with it. pasta exits by itself within about a second of the sandbox's
@@ -358,6 +372,15 @@ impl Host {
                     if !h.v6.contains(&o) {
                         h.v6.push(o);
                     }
+                    // the subnet-router anycast address (RFC 4291 2.6.1),
+                    // the host's as well while it forwards IPv6; the address
+                    // list does not name it. Linux has none from /127 on.
+                    if let Some(l) = len.filter(|l| (1..127).contains(l)) {
+                        let router = net6(o, l);
+                        if !h.v6.contains(&router) {
+                            h.v6.push(router);
+                        }
+                    }
                     if let Some(l) = *len {
                         let n = (net6(o, l), l);
                         if (MIN_NET6..128).contains(&l) && !in_lan6(o, l) && !h.nets6.contains(&n) {
@@ -485,6 +508,9 @@ fn connect(p: &Pending, pgid: libc::pid_t, child_out: &mut Option<libc::pid_t>) 
     let host = host_addrs()?;
     let (before, after) = rule_messages(p.mode, &host);
     let v6 = add_rules(&userns, &netns, &before)?;
+    // the filter as well: pasta needs nothing it refuses. Without IPv6 rules
+    // there is no IPv6, or pasta leaves it unconnected.
+    add_filter(&userns, &netns, &filter_batches(p.mode, &host, v6 == V6::Ruled))?;
     // pasta closes inherited fds before it opens the paths, so the user
     // namespace is named through this process, which keeps the fd open
     // until pasta has finished its set-up and gone to the background
@@ -592,6 +618,33 @@ pub fn rule_message(
     m
 }
 
+/// IPv4 and IPv6 destinations, each an address and a prefix length.
+type Destinations = (Vec<([u8; 4], u8)>, Vec<([u8; 16], u8)>);
+
+/// The destinations a mode refuses, for the routing rules and the packet
+/// filter alike: under `no-lan` the fixed ranges and the on-link networks
+/// of the host, in both modes the host's addresses and the resolver
+/// addresses (but for DNS, which is exempt before them).
+fn refused(mode: Mode, host: &Host) -> Destinations {
+    let (mut v4, mut v6) = (Vec::new(), Vec::new());
+    // pasta forwards more ports of the resolver addresses to the host's
+    // resolver than 53 (853); the DNS exemptions come first, the rest is
+    // refused. LAN4 and LAN6 hold both addresses.
+    if mode == Mode::NoLoopback {
+        v4.push((DNS4, 32));
+        v6.push((DNS6, 128));
+    }
+    if mode == Mode::NoLan {
+        v4.extend_from_slice(LAN4);
+        v4.extend_from_slice(&host.nets4);
+        v6.extend_from_slice(LAN6);
+        v6.extend_from_slice(&host.nets6);
+    }
+    v4.extend(host.v4.iter().map(|a| (*a, 32)));
+    v6.extend(host.v6.iter().map(|a| (*a, 128)));
+    (v4, v6)
+}
+
 /// The rules of a private namespace, each with its address family:
 /// (added before pasta, added after it). Before: the DNS exemptions (port
 /// 53 over UDP and TCP only, `lookup main`, which changes nothing on its
@@ -626,27 +679,269 @@ pub fn rule_messages(mode: Mode, host: &Host) -> (RuleSet, RuleSet) {
             Some((proto, 53)),
         );
     }
-    if mode == Mode::NoLan {
-        for (a, l) in LAN4 {
-            push(&mut v, libc::AF_INET, a, *l, FR_ACT_PROHIBIT, RULE_PREF_LAN, None);
-        }
-        for (a, l) in LAN6 {
-            push(&mut v, libc::AF_INET6, a, *l, FR_ACT_PROHIBIT, RULE_PREF_LAN, None);
-        }
-        for (a, l) in &host.nets4 {
-            push(&mut v, libc::AF_INET, a, *l, FR_ACT_PROHIBIT, RULE_PREF_LAN, None);
-        }
-        for (a, l) in &host.nets6 {
-            push(&mut v, libc::AF_INET6, a, *l, FR_ACT_PROHIBIT, RULE_PREF_LAN, None);
-        }
+    let (r4, r6) = refused(mode, host);
+    for (a, l) in &r4 {
+        push(&mut v, libc::AF_INET, a, *l, FR_ACT_PROHIBIT, RULE_PREF_LAN, None);
     }
-    for a in &host.v4 {
-        push(&mut v, libc::AF_INET, a, 32, FR_ACT_PROHIBIT, RULE_PREF_LAN, None);
-    }
-    for a in &host.v6 {
-        push(&mut v, libc::AF_INET6, a, 128, FR_ACT_PROHIBIT, RULE_PREF_LAN, None);
+    for (a, l) in &r6 {
+        push(&mut v, libc::AF_INET6, a, *l, FR_ACT_PROHIBIT, RULE_PREF_LAN, None);
     }
     (before, v)
+}
+
+// ---- netlink: nf_tables (linux/netfilter/nfnetlink.h, nf_tables.h) ----
+// Numbers inside nf_tables attributes are big-endian; register contents are
+// as the kernel holds them (addresses and ports big-endian, the interface
+// index and one-byte values native).
+
+const NFNL_SUBSYS_NFTABLES: u16 = 10;
+const NFNL_MSG_BATCH_BEGIN: u16 = 16;
+const NFNL_MSG_BATCH_END: u16 = 17;
+const NFT_MSG_NEWTABLE: u16 = 0;
+const NFT_MSG_NEWCHAIN: u16 = 3;
+const NFT_MSG_NEWRULE: u16 = 6;
+const NLM_F_APPEND: u16 = 0x800;
+const NLA_F_NESTED: u16 = 0x8000;
+const NF_INET_LOCAL_OUT: u32 = 3;
+const NF_DROP: u32 = 0;
+const NF_ACCEPT: u32 = 1;
+const NFT_REG_VERDICT: u32 = 0;
+const NFT_REG_1: u32 = 1;
+const NFT_META_OIF: u32 = 5;
+const NFT_META_L4PROTO: u32 = 16;
+const NFT_PAYLOAD_NETWORK_HEADER: u32 = 1;
+const NFT_PAYLOAD_TRANSPORT_HEADER: u32 = 2;
+const NFT_CMP_EQ: u32 = 0;
+/// The loopback device's index in every network namespace.
+const LOOPBACK_IFINDEX: u32 = 1;
+/// The ICMPv6 messages of neighbour discovery the kernel sends: router
+/// solicitation, neighbour solicitation and advertisement.
+const ND_TYPES: [u8; 3] = [133, 135, 136];
+
+const FILTER_NAME: &[u8] = b"flatnix\0";
+/// Rules per batch: a batch is one datagram and has to fit the socket's
+/// send buffer (about 200 KiB by default), a rule takes some 300 bytes.
+const RULES_PER_BATCH: usize = 64;
+
+/// Destinations both modes drop on any interface but the loopback, on top
+/// of `refused`: loopback addresses (a bound socket sends those to pasta as
+/// well, which ignores them today), IPv4-mapped ones in an IPv6 header, and
+/// the unspecified IPv6 address, which names the host's loopback where pasta
+/// sends it on (an ICMPv6 echo; other sockets never put it on the wire).
+const NEVER4: &[([u8; 4], u8)] = &[([127, 0, 0, 0], 8)];
+const NEVER6: &[([u8; 16], u8)] = &[
+    ([0; 16], 128),
+    ([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 128),
+    ([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0, 0, 0], 96),
+];
+
+/// One request of an nf_tables batch: nlmsghdr, nfgenmsg, attributes.
+fn nft_message(kind: u16, flags: u16, family: u8, res_id: u16, attrs: &[u8]) -> Vec<u8> {
+    let mut m = Vec::with_capacity(20 + attrs.len());
+    m.extend_from_slice(&((20 + attrs.len()) as u32).to_ne_bytes());
+    m.extend_from_slice(&kind.to_ne_bytes());
+    m.extend_from_slice(&(NLM_F_REQUEST | flags).to_ne_bytes());
+    m.extend_from_slice(&[0u8; 8]);
+    m.extend_from_slice(&[family, 0]);
+    m.extend_from_slice(&res_id.to_be_bytes());
+    m.extend_from_slice(attrs);
+    m
+}
+
+fn nested(out: &mut Vec<u8>, kind: u16, fill: impl FnOnce(&mut Vec<u8>)) {
+    let mut inner = Vec::new();
+    fill(&mut inner);
+    attr(out, kind | NLA_F_NESTED, &inner);
+}
+
+fn attr_be32(out: &mut Vec<u8>, kind: u16, v: u32) {
+    attr(out, kind, &v.to_be_bytes());
+}
+
+/// One expression of a rule (NFTA_LIST_ELEM: NFTA_EXPR_NAME, _DATA).
+fn expr(out: &mut Vec<u8>, name: &str, fill: impl FnOnce(&mut Vec<u8>)) {
+    nested(out, 1, |e| {
+        let mut n = name.as_bytes().to_vec();
+        n.push(0);
+        attr(e, 1, &n);
+        nested(e, 2, fill);
+    });
+}
+
+fn load_meta(out: &mut Vec<u8>, key: u32) {
+    expr(out, "meta", |d| {
+        attr_be32(d, 1, NFT_REG_1);
+        attr_be32(d, 2, key);
+    });
+}
+
+fn load_payload(out: &mut Vec<u8>, base: u32, offset: u32, len: u32) {
+    expr(out, "payload", |d| {
+        attr_be32(d, 1, NFT_REG_1);
+        attr_be32(d, 2, base);
+        attr_be32(d, 3, offset);
+        attr_be32(d, 4, len);
+    });
+}
+
+/// Go on with the rule only if the register holds `want`.
+fn equals(out: &mut Vec<u8>, want: &[u8]) {
+    expr(out, "cmp", |d| {
+        attr_be32(d, 1, NFT_REG_1);
+        attr_be32(d, 2, NFT_CMP_EQ);
+        nested(d, 3, |v| attr(v, 1, want));
+    });
+}
+
+fn verdict(out: &mut Vec<u8>, code: u32) {
+    expr(out, "immediate", |d| {
+        attr_be32(d, 1, NFT_REG_VERDICT);
+        nested(d, 2, |v| nested(v, 2, |c| attr_be32(c, 1, code)));
+    });
+}
+
+/// Match the packet's destination address against `dst`/`len`: the bytes
+/// the prefix covers, the last one masked if it covers it partly.
+fn match_dst(out: &mut Vec<u8>, dst: &[u8], len: u8) {
+    let n = len.div_ceil(8) as usize;
+    let offset = if dst.len() == 4 { 16 } else { 24 };
+    load_payload(out, NFT_PAYLOAD_NETWORK_HEADER, offset, n as u32);
+    if len % 8 != 0 {
+        let mut mask = vec![0xffu8; n];
+        mask[n - 1] = 0xff << (8 - len % 8);
+        expr(out, "bitwise", |d| {
+            attr_be32(d, 1, NFT_REG_1);
+            attr_be32(d, 2, NFT_REG_1);
+            attr_be32(d, 3, n as u32);
+            nested(d, 4, |v| attr(v, 1, &mask));
+            nested(d, 5, |v| attr(v, 1, &vec![0u8; n]));
+        });
+    }
+    equals(out, &dst[..n]);
+}
+
+/// The expressions of each rule of one family's chain, in order. What stays
+/// on the loopback device (the namespace's own addresses) passes, then DNS
+/// to the resolver address, then neighbour discovery, without which IPv6
+/// has no gateway (the app cannot send it: its ICMPv6 sockets take echo
+/// requests only). The refused destinations are dropped, all else passes.
+fn filter_rules<const N: usize>(dns: &[u8; N], drop: &[([u8; N], u8)]) -> Vec<Vec<u8>> {
+    let rule = |fill: &dyn Fn(&mut Vec<u8>), code: u32| {
+        let mut e = Vec::new();
+        fill(&mut e);
+        verdict(&mut e, code);
+        e
+    };
+    let mut v = vec![rule(
+        &|e| {
+            load_meta(e, NFT_META_OIF);
+            equals(e, &LOOPBACK_IFINDEX.to_ne_bytes());
+        },
+        NF_ACCEPT,
+    )];
+    for proto in [libc::IPPROTO_UDP as u8, libc::IPPROTO_TCP as u8] {
+        v.push(rule(
+            &|e| {
+                match_dst(e, dns, 8 * N as u8);
+                // the protocol field of the IP header itself: with IPv6
+                // extension headers in between, pasta may read other ports
+                // than the filter does
+                load_payload(e, NFT_PAYLOAD_NETWORK_HEADER, if N == 4 { 9 } else { 6 }, 1);
+                equals(e, &[proto]);
+                load_payload(e, NFT_PAYLOAD_TRANSPORT_HEADER, 2, 2);
+                equals(e, &53u16.to_be_bytes());
+            },
+            NF_ACCEPT,
+        ));
+    }
+    if N == 16 {
+        for t in ND_TYPES {
+            v.push(rule(
+                &|e| {
+                    load_meta(e, NFT_META_L4PROTO);
+                    equals(e, &[libc::IPPROTO_ICMPV6 as u8]);
+                    load_payload(e, NFT_PAYLOAD_TRANSPORT_HEADER, 0, 1);
+                    equals(e, &[t]);
+                },
+                NF_ACCEPT,
+            ));
+        }
+    }
+    for (a, l) in drop {
+        v.push(rule(&|e| match_dst(e, a, *l), NF_DROP));
+    }
+    v
+}
+
+/// A batch of nf_tables requests (one datagram, applied whole or not at
+/// all) and the number of requests in it, each of which is acknowledged.
+pub struct Batch {
+    bytes: Vec<u8>,
+    acks: usize,
+}
+
+impl Batch {
+    fn new(requests: &[Vec<u8>]) -> Batch {
+        let mark = |kind| nft_message(kind, 0, 0, NFNL_SUBSYS_NFTABLES, &[]);
+        let mut bytes = mark(NFNL_MSG_BATCH_BEGIN);
+        bytes.extend(requests.iter().flatten());
+        bytes.extend(mark(NFNL_MSG_BATCH_END));
+        Batch {
+            bytes,
+            acks: requests.len(),
+        }
+    }
+}
+
+/// The packet filter of a private namespace: for IPv4, and with `v6` for
+/// IPv6, a table with one chain on the output hook that drops what the
+/// mode refuses (`refused`), also from sockets the routing rules do not
+/// stop (see the top of this file).
+pub fn filter_batches(mode: Mode, host: &Host, v6: bool) -> Vec<Batch> {
+    let (mut r4, mut r6) = refused(mode, host);
+    r4.extend_from_slice(NEVER4);
+    r6.extend_from_slice(NEVER6);
+    let mut families = vec![(libc::AF_INET as u8, filter_rules(&DNS4, &r4))];
+    if v6 {
+        families.push((libc::AF_INET6 as u8, filter_rules(&DNS6, &r6)));
+    }
+    let mut out = Vec::new();
+    // the address families' numbers are nf_tables' NFPROTO_IPV4 and _IPV6
+    for (family, rules) in families {
+        let request = |msg: u16, flags: u16, attrs: &[u8]| {
+            nft_message(
+                NFNL_SUBSYS_NFTABLES << 8 | msg,
+                NLM_F_ACK | NLM_F_CREATE | flags,
+                family,
+                0,
+                attrs,
+            )
+        };
+        let mut table = Vec::new();
+        attr(&mut table, 1, FILTER_NAME);
+        let mut chain = Vec::new();
+        attr(&mut chain, 1, FILTER_NAME);
+        attr(&mut chain, 3, FILTER_NAME);
+        nested(&mut chain, 4, |h| {
+            attr_be32(h, 1, NF_INET_LOCAL_OUT);
+            attr_be32(h, 2, 0);
+        });
+        attr_be32(&mut chain, 5, NF_ACCEPT);
+        attr(&mut chain, 7, b"filter\0");
+        let mut requests = vec![
+            request(NFT_MSG_NEWTABLE, NLM_F_EXCL, &table),
+            request(NFT_MSG_NEWCHAIN, NLM_F_EXCL, &chain),
+        ];
+        for r in rules {
+            let mut a = Vec::new();
+            attr(&mut a, 1, FILTER_NAME);
+            attr(&mut a, 2, FILTER_NAME);
+            attr(&mut a, 4 | NLA_F_NESTED, &r);
+            requests.push(request(NFT_MSG_NEWRULE, NLM_F_APPEND, &a));
+        }
+        out.extend(requests.chunks(RULES_PER_BATCH).map(Batch::new));
+    }
+    out
 }
 
 /// Netlink requests, each with its address family.
@@ -782,12 +1077,83 @@ fn has_ipv6() -> bool {
     true
 }
 
-/// Add the rules in the sandbox's namespace, from a child that joins its
-/// owning user namespace and then the network namespace.
-fn add_rules(userns: &OwnedFd, netns: &OwnedFd, msgs: &[(i32, Vec<u8>)]) -> Result<V6, String> {
-    let mut buf = vec![0u8; 8192];
+/// Send the batches on a NETLINK_NETFILTER socket of the current network
+/// namespace. Ok only if the kernel acknowledged every request: a batch it
+/// refuses, or fails to commit, is answered with an error first. Err: the
+/// errno. Only syscalls, as `send_rules`.
+fn send_filter(batches: &[Batch], buf: &mut [u8]) -> Result<(), i32> {
+    // SAFETY: plain syscalls on valid buffers.
+    unsafe {
+        let s = libc::socket(
+            libc::AF_NETLINK,
+            libc::SOCK_RAW | libc::SOCK_CLOEXEC,
+            libc::NETLINK_NETFILTER,
+        );
+        if s < 0 {
+            return Err(*libc::__errno_location());
+        }
+        for b in batches {
+            if libc::send(s, b.bytes.as_ptr() as *const libc::c_void, b.bytes.len(), 0) != b.bytes.len() as isize {
+                let e = *libc::__errno_location();
+                libc::close(s);
+                return Err(e);
+            }
+            for _ in 0..b.acks {
+                // the kernel has queued every answer before send returns: a
+                // missing one is an error, not a wait
+                let n = libc::recv(s, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), libc::MSG_DONTWAIT);
+                let err = if n < 20 || u16::from_ne_bytes([buf[4], buf[5]]) != NLMSG_ERROR {
+                    libc::EPROTO
+                } else {
+                    -i32::from_ne_bytes([buf[16], buf[17], buf[18], buf[19]])
+                };
+                if err != 0 {
+                    libc::close(s);
+                    return Err(err);
+                }
+            }
+        }
+        libc::close(s);
+    }
+    Ok(())
+}
+
+/// Exit statuses of `in_namespace`'s child besides 0: below `EXIT_UNNAMED`
+/// an errno (Linux's end at 133), then that for a larger one, which the
+/// status cannot hold, and the child's own codes.
+const EXIT_UNNAMED: i32 = 199;
+const EXIT_NO_USERNS: i32 = 200;
+const EXIT_NO_NETNS: i32 = 201;
+const EXIT_V6_ABSENT: i32 = 202;
+const EXIT_V6_IPV4_ONLY: i32 = 203;
+
+/// The exit status that reports an errno.
+fn errno_exit(e: i32) -> i32 {
+    if (1..EXIT_UNNAMED).contains(&e) {
+        e
+    } else {
+        EXIT_UNNAMED
+    }
+}
+
+/// What the exit status of `in_namespace`'s child says.
+fn child_exit(code: i32) -> Result<i32, String> {
+    match code {
+        EXIT_NO_USERNS => Err("joining the sandbox's user namespace failed".to_string()),
+        EXIT_NO_NETNS => Err("joining the sandbox's network namespace failed".to_string()),
+        EXIT_UNNAMED => Err("the kernel gave an error without a name".to_string()),
+        1..EXIT_UNNAMED => Err(std::io::Error::from_raw_os_error(code).to_string()),
+        c => Ok(c),
+    }
+}
+
+/// Run `f` in the sandbox's namespace, from a child that joins its owning
+/// user namespace and then the network namespace. `f` may only make
+/// syscalls on memory prepared before. It returns the child's exit status:
+/// 0 or a code of its own (returned), or `errno_exit` (an error).
+fn in_namespace(userns: &OwnedFd, netns: &OwnedFd, f: impl FnOnce() -> i32) -> Result<i32, String> {
     let (u, n) = (userns.as_raw_fd(), netns.as_raw_fd());
-    // SAFETY: the child only makes syscalls on memory prepared above, then
+    // SAFETY: the child only makes syscalls on memory prepared before, then
     // _exits.
     let pid = unsafe { libc::fork() };
     if pid < 0 {
@@ -797,19 +1163,12 @@ fn add_rules(userns: &OwnedFd, netns: &OwnedFd, msgs: &[(i32, Vec<u8>)]) -> Resu
         // SAFETY: see above.
         unsafe {
             if libc::setns(u, libc::CLONE_NEWUSER) != 0 {
-                libc::_exit(100);
+                libc::_exit(EXIT_NO_USERNS);
             }
             if libc::setns(n, libc::CLONE_NEWNET) != 0 {
-                libc::_exit(101);
+                libc::_exit(EXIT_NO_NETNS);
             }
-            libc::_exit(match send_rules(msgs, &mut buf) {
-                Ok(refused) => match v6_plan(refused, refused && has_ipv6()) {
-                    V6::Ruled => 0,
-                    V6::Absent => 102,
-                    V6::Ipv4Only => 103,
-                },
-                Err(e) => e.clamp(1, 99),
-            });
+            libc::_exit(f());
         }
     }
     let mut st = 0;
@@ -819,18 +1178,57 @@ fn add_rules(userns: &OwnedFd, netns: &OwnedFd, msgs: &[(i32, Vec<u8>)]) -> Resu
         if r < 0 && util::errno() == libc::EINTR {
             continue;
         }
+        if r != pid {
+            return Err(format!("waitpid: {}", std::io::Error::last_os_error()));
+        }
         break;
     }
-    let why = match (libc::WIFEXITED(st), libc::WEXITSTATUS(st)) {
-        (true, 0) => return Ok(V6::Ruled),
-        (true, 102) => return Ok(V6::Absent),
-        (true, 103) => return Ok(V6::Ipv4Only),
-        (true, 100) => "joining the sandbox's user namespace failed".to_string(),
-        (true, 101) => "joining the sandbox's network namespace failed".to_string(),
-        (true, e) => std::io::Error::from_raw_os_error(e).to_string(),
-        _ => format!("status {:#x}", st),
-    };
-    Err(format!("adding the routing rules failed: {}", why))
+    if libc::WIFEXITED(st) {
+        child_exit(libc::WEXITSTATUS(st))
+    } else {
+        Err(format!("status {:#x}", st))
+    }
+}
+
+/// Add the routing rules in the sandbox's namespace.
+fn add_rules(userns: &OwnedFd, netns: &OwnedFd, msgs: &[(i32, Vec<u8>)]) -> Result<V6, String> {
+    let mut buf = vec![0u8; 8192];
+    let r = in_namespace(userns, netns, || match send_rules(msgs, &mut buf) {
+        Ok(refused) => match v6_plan(refused, refused && has_ipv6()) {
+            V6::Ruled => 0,
+            V6::Absent => EXIT_V6_ABSENT,
+            V6::Ipv4Only => EXIT_V6_IPV4_ONLY,
+        },
+        Err(e) => errno_exit(e),
+    });
+    match r {
+        Ok(0) => Ok(V6::Ruled),
+        Ok(EXIT_V6_ABSENT) => Ok(V6::Absent),
+        Ok(EXIT_V6_IPV4_ONLY) => Ok(V6::Ipv4Only),
+        Ok(c) => Err(format!("adding the routing rules failed: status {}", c)),
+        Err(e) => Err(format!("adding the routing rules failed: {}", e)),
+    }
+}
+
+/// Add the packet filter in the sandbox's namespace. There is no fallback:
+/// without it the routing rules alone would not hold.
+fn add_filter(userns: &OwnedFd, netns: &OwnedFd, batches: &[Batch]) -> Result<(), String> {
+    let mut buf = vec![0u8; 8192];
+    let r = in_namespace(userns, netns, || match send_filter(batches, &mut buf) {
+        Ok(()) => 0,
+        Err(e) => errno_exit(e),
+    });
+    match r {
+        Ok(0) => Ok(()),
+        Ok(c) => Err(format!("status {}", c)),
+        Err(e) => Err(e),
+    }
+    .map_err(|e| {
+        format!(
+            "adding the packet filter failed: {}. Both modes need nf_tables in the kernel",
+            e
+        )
+    })
 }
 
 #[cfg(test)]
@@ -890,6 +1288,25 @@ mod tests {
         assert_eq!(v6_plan(false, true), V6::Ruled);
         assert_eq!(v6_plan(true, false), V6::Absent);
         assert_eq!(v6_plan(true, true), V6::Ipv4Only);
+    }
+
+    /// The helper's errors name the errno the kernel gave, also above 99.
+    #[test]
+    fn helper_errors_name_the_errno() {
+        for e in [libc::EPERM, libc::EOPNOTSUPP, libc::ENOBUFS, libc::ETIMEDOUT] {
+            let want = std::io::Error::from_raw_os_error(e).to_string();
+            assert_eq!(child_exit(errno_exit(e)), Err(want), "{}", e);
+        }
+        // the kernel's own ENOTSUPP does not fit an exit status, and no
+        // error is ever a success
+        for e in [524, 256, 199, 200, 203, 0, -1] {
+            assert_eq!(errno_exit(e), EXIT_UNNAMED, "{}", e);
+        }
+        assert!(child_exit(EXIT_UNNAMED).is_err());
+        assert!(child_exit(EXIT_NO_USERNS).is_err() && child_exit(EXIT_NO_NETNS).is_err());
+        for c in [0, EXIT_V6_ABSENT, EXIT_V6_IPV4_ONLY] {
+            assert_eq!(child_exit(c), Ok(c));
+        }
     }
 
     #[test]
@@ -1054,15 +1471,22 @@ mod tests {
         let (_, after) = rule_messages(Mode::NoLan, &host);
         assert_eq!(after.len(), LAN4.len() + LAN6.len() + 2);
         assert!(after.iter().all(|(_, m)| m[23] == FR_ACT_PROHIBIT));
-        // no-loopback: only the host's addresses
+        // no-loopback: only the resolver and the host's addresses
         let (_, nl) = rule_messages(Mode::NoLoopback, &host);
-        assert_eq!(nl.len(), 2);
+        let dst: Vec<_> = nl
+            .iter()
+            .map(|(f, m)| (*f, m[17], m[32..32 + m[17] as usize / 8].to_vec()))
+            .collect();
         assert_eq!(
-            (nl[0].0, nl[0].1[17], &nl[0].1[32..36]),
-            (libc::AF_INET, 32, &h4[0][..])
+            dst,
+            [
+                (libc::AF_INET, 32, DNS4.to_vec()),
+                (libc::AF_INET, 32, h4[0].to_vec()),
+                (libc::AF_INET6, 128, DNS6.to_vec()),
+                (libc::AF_INET6, 128, h6[0].to_vec()),
+            ]
         );
-        assert_eq!((nl[1].0, nl[1].1[17]), (libc::AF_INET6, 128));
-        assert!(rule_messages(Mode::NoLoopback, &Host::default()).1.is_empty());
+        assert_eq!(rule_messages(Mode::NoLoopback, &Host::default()).1.len(), 2);
         // the host's addresses never include its loopback
         let real = host_addrs().unwrap();
         assert!(real.v4.iter().all(|a| a[0] != 127));
@@ -1103,8 +1527,27 @@ mod tests {
                 [192, 0, 2, 1]
             ]
         );
-        assert_eq!(h.v6.len(), 6);
-        assert!(!h.v6.contains(&v6("::1")));
+        // six addresses, and the subnet-router anycast address of each
+        // prefix but the /128
+        let mut want: Vec<_> = [
+            "2001:db8:1:2:aaaa::5",
+            "2001:db8:1:2::",
+            "2001:db8:1:2::6",
+            "2001:db8:ffff::1",
+            "2a00::1",
+            "2a00::",
+            "fe80::1",
+            "fe80::",
+            "fd00::1",
+            "fd00::",
+        ]
+        .iter()
+        .map(|s| v6(s))
+        .collect();
+        let mut got = h.v6.clone();
+        want.sort();
+        got.sort();
+        assert_eq!(got, want);
         // 192.168.1.0/24 is in LAN4, /32 is the address itself, /4 is too
         // short, no netmask means no network
         assert_eq!(h.nets4, vec![([198, 51, 100, 0], 24)]);
@@ -1125,7 +1568,7 @@ mod tests {
             .any(|(f, m)| *f == libc::AF_INET && m[17] == 24 && m[32..36] == [198, 51, 100, 0]));
         // no-loopback keeps the LAN, the host's own networks included
         let (_, nl) = rule_messages(Mode::NoLoopback, &h);
-        assert_eq!(nl.len(), h.v4.len() + h.v6.len());
+        assert_eq!(nl.len(), 2 + h.v4.len() + h.v6.len());
         assert_eq!(prefix_len(&[255, 255, 255, 0]), 24);
         assert_eq!(prefix_len(&[255, 255, 254, 0]), 23);
         assert_eq!(prefix_len(&[0xff; 16]), 128);
@@ -1221,6 +1664,536 @@ mod tests {
             0 => {}
             77 => crate::test_skip("no unprivileged user namespaces"),
             78 => crate::test_skip("netlink refused in an unprivileged user namespace"),
+            c => panic!("child failed at step {}", c),
+        }
+    }
+
+    /// The attributes of a netlink message or nest: (type without the
+    /// nested flag, payload).
+    fn attrs(mut b: &[u8]) -> Vec<(u16, &[u8])> {
+        let mut v = Vec::new();
+        while !b.is_empty() {
+            let len = u16::from_ne_bytes([b[0], b[1]]) as usize;
+            v.push((u16::from_ne_bytes([b[2], b[3]]) & !NLA_F_NESTED, &b[4..len]));
+            b = &b[len.next_multiple_of(4).min(b.len())..];
+        }
+        v
+    }
+
+    fn get<'a>(a: &[(u16, &'a [u8])], kind: u16) -> &'a [u8] {
+        a.iter().find(|(k, _)| *k == kind).expect("attribute").1
+    }
+
+    fn be32(b: &[u8]) -> u32 {
+        u32::from_be_bytes(b.try_into().unwrap())
+    }
+
+    /// The requests of the batches: (type, flags, family, attributes).
+    /// Checks each batch's frame and its number of acknowledgements.
+    fn requests(batches: &[Batch]) -> Vec<(u16, u16, u8, &[u8])> {
+        let mut v = Vec::new();
+        for b in batches {
+            let mut rest = &b.bytes[..];
+            let mut in_batch = Vec::new();
+            while !rest.is_empty() {
+                let len = u32::from_ne_bytes(rest[..4].try_into().unwrap()) as usize;
+                let m = &rest[..len];
+                in_batch.push((
+                    u16::from_ne_bytes([m[4], m[5]]),
+                    u16::from_ne_bytes([m[6], m[7]]),
+                    m[16],
+                    &m[20..],
+                ));
+                // nfgenmsg: the marks name the subsystem, big-endian
+                assert_eq!(m[18..20], if m[4] >= 16 && m[5] == 0 { [0, 10] } else { [0, 0] });
+                assert_eq!(len % 4, 0);
+                rest = &rest[len..];
+            }
+            assert_eq!(in_batch.first().unwrap().0, NFNL_MSG_BATCH_BEGIN);
+            assert_eq!(in_batch.last().unwrap().0, NFNL_MSG_BATCH_END);
+            let inner = &in_batch[1..in_batch.len() - 1];
+            assert!(inner.iter().all(|r| r.1 & NLM_F_ACK != 0));
+            assert_eq!(inner.len(), b.acks);
+            v.extend_from_slice(inner);
+        }
+        v
+    }
+
+    /// A packet as the output hook sees it.
+    #[derive(Clone, Copy)]
+    struct Packet {
+        dst: std::net::IpAddr,
+        proto: i32,
+        /// The start of the transport header (ports, or ICMP type).
+        transport: [u8; 4],
+        /// An IPv6 routing header before the transport header.
+        extended: bool,
+        oif: u32,
+    }
+
+    fn packet(dst: &str, proto: i32, port: u16, oif: u32) -> Packet {
+        let p = port.to_be_bytes();
+        Packet {
+            dst: dst.parse().unwrap(),
+            proto,
+            transport: [0x80, 0x01, p[0], p[1]],
+            extended: false,
+            oif,
+        }
+    }
+
+    /// Whether the filter lets the packet pass, by running the rules'
+    /// expressions as the kernel does.
+    fn passes(batches: &[Batch], p: Packet) -> bool {
+        let (family, offset, dst) = match p.dst {
+            std::net::IpAddr::V4(a) => (libc::AF_INET as u8, 16, a.octets().to_vec()),
+            std::net::IpAddr::V6(a) => (libc::AF_INET6 as u8, 24, a.octets().to_vec()),
+        };
+        let mut header = vec![0u8; offset];
+        header[if offset == 16 { 9 } else { 6 }] = if p.extended { 43 } else { p.proto as u8 };
+        header.extend(dst);
+        'rules: for (kind, _, fam, body) in requests(batches) {
+            if kind != NFNL_SUBSYS_NFTABLES << 8 | NFT_MSG_NEWRULE || fam != family {
+                continue;
+            }
+            let mut reg: Vec<u8> = Vec::new();
+            for (_, e) in attrs(get(&attrs(body), 4)) {
+                let e = attrs(e);
+                let d = attrs(get(&e, 2));
+                match get(&e, 1) {
+                    b"meta\0" => {
+                        reg = match be32(get(&d, 2)) {
+                            NFT_META_OIF => p.oif.to_ne_bytes().to_vec(),
+                            NFT_META_L4PROTO => vec![p.proto as u8],
+                            k => panic!("meta key {}", k),
+                        }
+                    }
+                    b"payload\0" => {
+                        let from = match be32(get(&d, 2)) {
+                            NFT_PAYLOAD_NETWORK_HEADER => &header[..],
+                            NFT_PAYLOAD_TRANSPORT_HEADER => &p.transport[..],
+                            b => panic!("payload base {}", b),
+                        };
+                        let (o, l) = (be32(get(&d, 3)) as usize, be32(get(&d, 4)) as usize);
+                        reg = from[o..o + l].to_vec();
+                    }
+                    b"bitwise\0" => {
+                        let mask = get(&attrs(get(&d, 4)), 1);
+                        assert_eq!((mask.len(), be32(get(&d, 3)) as usize), (reg.len(), reg.len()));
+                        reg.iter_mut().zip(mask).for_each(|(r, m)| *r &= m);
+                    }
+                    b"cmp\0" => {
+                        assert_eq!(be32(get(&d, 2)), NFT_CMP_EQ);
+                        let want = get(&attrs(get(&d, 3)), 1);
+                        assert_eq!(want.len(), reg.len());
+                        if reg != want {
+                            continue 'rules;
+                        }
+                    }
+                    b"immediate\0" => {
+                        assert_eq!(be32(get(&d, 1)), NFT_REG_VERDICT);
+                        let v = attrs(get(&attrs(get(&d, 2)), 2));
+                        return be32(get(&v, 1)) == NF_ACCEPT;
+                    }
+                    n => panic!("expression {:?}", n),
+                }
+            }
+        }
+        true
+    }
+
+    fn test_host() -> Host {
+        let a = |s: &str, l: u8| (s.parse::<std::net::IpAddr>().unwrap(), Some(l));
+        Host::from_addrs(&[
+            a("192.168.1.20", 24),
+            a("198.51.100.77", 24),
+            a("2001:db8:1:2::5", 64),
+            a("2001:db8:ffff::1", 128),
+        ])
+    }
+
+    /// The packet filter refuses by itself, without the routing rules, every
+    /// destination a mode refuses, for every protocol, and lets the rest
+    /// pass: DNS to the resolver addresses, neighbour discovery, the
+    /// namespace's own addresses and the internet.
+    #[test]
+    fn filter_verdicts() {
+        let (udp, tcp, icmp6) = (libc::IPPROTO_UDP, libc::IPPROTO_TCP, libc::IPPROTO_ICMPV6);
+        let host = test_host();
+        let lan = filter_batches(Mode::NoLan, &host, true);
+        let nolo = filter_batches(Mode::NoLoopback, &host, true);
+        // the LAN, multicast and broadcast included: no-lan only
+        for a in [
+            "10.0.0.1",
+            "10.255.255.255",
+            "100.64.0.1",
+            "100.127.255.255",
+            "169.254.1.1",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.1.1",
+            "224.0.0.251",
+            "239.255.255.250",
+            "255.255.255.255",
+            "198.51.100.9",
+            "fd12::1",
+            "fc00::1",
+            "fe80::1",
+            "febf::1",
+            "fec0::1",
+            "ff02::fb",
+            "2001:db8:1:2:3::4",
+        ] {
+            for proto in [udp, tcp, icmp6, libc::IPPROTO_ICMP, libc::IPPROTO_SCTP] {
+                assert!(!passes(&lan, packet(a, proto, 53, 2)), "no-lan: {} {}", a, proto);
+                assert!(passes(&nolo, packet(a, proto, 53, 2)), "no-loopback: {} {}", a, proto);
+            }
+        }
+        for (mode, f) in [("no-lan", &lan), ("no-loopback", &nolo)] {
+            // the host's addresses and loopback addresses, in both modes
+            for a in [
+                "192.168.1.20",
+                "198.51.100.77",
+                "2001:db8:1:2::5",
+                "2001:db8:ffff::1",
+                "127.0.0.1",
+                "127.0.0.53",
+                "::1",
+                "::",
+                "::ffff:127.0.0.1",
+                "::ffff:192.168.1.1",
+            ] {
+                assert!(!passes(f, packet(a, tcp, 443, 2)), "{}: {}", mode, a);
+                assert!(!passes(f, packet(a, udp, 53, 2)), "{}: {}", mode, a);
+                // ... unless they stay in the namespace
+                assert!(passes(f, packet(a, tcp, 443, 1)), "{}: {} on lo", mode, a);
+            }
+            for a in [
+                "1.1.1.1",
+                "9.255.255.255",
+                "11.0.0.1",
+                "100.63.255.255",
+                "100.128.0.1",
+                "172.15.255.255",
+                "172.32.0.1",
+                "192.169.0.1",
+                "198.51.101.1",
+                "223.255.255.255",
+                "240.0.0.1",
+                "2a00::1",
+                "2001:db8:1:3::1",
+                "2001:db8:ffff::2",
+            ] {
+                assert!(passes(f, packet(a, tcp, 443, 2)), "{}: {}", mode, a);
+                assert!(passes(f, packet(a, udp, 443, 2)), "{}: {}", mode, a);
+            }
+            for a in ["169.254.0.53", "fd00:f1a7::53"] {
+                for proto in [udp, tcp] {
+                    assert!(passes(f, packet(a, proto, 53, 2)), "{}: DNS to {}", mode, a);
+                }
+            }
+            // neighbour discovery: multicast and link-local destinations
+            for t in ND_TYPES {
+                for a in ["ff02::1:ff00:1", "fe80::1", "ff02::2"] {
+                    let mut p = packet(a, icmp6, 0, 2);
+                    p.transport[0] = t;
+                    assert!(passes(f, p), "{}: ICMPv6 {} to {}", mode, t, a);
+                    // by protocol as well, not by the first byte alone
+                    p.proto = udp;
+                    assert_eq!(passes(f, p), mode == "no-loopback");
+                }
+            }
+        }
+        // the exemption is port 53 over UDP and TCP, to the exact address,
+        // and no extension header in between
+        for f in [&lan, &nolo] {
+            for a in ["169.254.0.53", "fd00:f1a7::53"] {
+                assert!(!passes(f, packet(a, udp, 80, 2)));
+                assert!(!passes(f, packet(a, udp, 853, 2)));
+                assert!(!passes(f, packet(a, tcp, 853, 2)));
+                assert!(!passes(f, packet(a, icmp6, 53, 2)));
+            }
+            let mut p = packet("fd00:f1a7::53", udp, 53, 2);
+            p.extended = true;
+            assert!(!passes(f, p));
+            // the host's subnet-router anycast address
+            assert!(!passes(f, packet("2001:db8:1:2::", udp, 9000, 2)));
+        }
+        assert!(!passes(&lan, packet("169.254.0.54", udp, 53, 2)));
+        assert!(!passes(&lan, packet("fd00:f1a7::54", udp, 53, 2)));
+    }
+
+    /// The tables and chains, and the split into batches that fit a socket's
+    /// send buffer: no rule is lost for a host with many addresses.
+    #[test]
+    fn filter_batch_layout() {
+        let mut host = test_host();
+        host.v4 = (0..1000u32).map(|i| (0x0b00_0000 + i).to_be_bytes()).collect();
+        for v6 in [false, true] {
+            let b = filter_batches(Mode::NoLan, &host, v6);
+            assert!(b.iter().all(|b| b.bytes.len() < 64 * 1024 && b.acks <= RULES_PER_BATCH));
+            let r = requests(&b);
+            let mut families = vec![libc::AF_INET as u8];
+            if v6 {
+                families.push(libc::AF_INET6 as u8);
+            }
+            for f in [libc::AF_INET as u8, libc::AF_INET6 as u8] {
+                let of: Vec<_> = r.iter().filter(|r| r.2 == f).collect();
+                if !families.contains(&f) {
+                    assert!(of.is_empty());
+                    continue;
+                }
+                let sub = NFNL_SUBSYS_NFTABLES << 8;
+                assert_eq!((of[0].0, of[1].0), (sub | NFT_MSG_NEWTABLE, sub | NFT_MSG_NEWCHAIN));
+                assert!(of[2..].iter().all(|r| r.0 == sub | NFT_MSG_NEWRULE));
+                assert!(of[2..].iter().all(|r| r.1 & NLM_F_APPEND != 0));
+                let chain = attrs(of[1].3);
+                let hook = attrs(get(&chain, 4));
+                assert_eq!(be32(get(&hook, 1)), NF_INET_LOCAL_OUT);
+                assert_eq!(get(&chain, 7), b"filter\0");
+                assert_eq!(be32(get(&chain, 5)), NF_ACCEPT);
+            }
+            let last = u32::from_be_bytes(host.v4[999]);
+            let last = std::net::Ipv4Addr::from(last).to_string();
+            assert!(!passes(&b, packet(&last, libc::IPPROTO_TCP, 80, 2)));
+            assert!(passes(&b, packet("11.0.3.232", libc::IPPROTO_TCP, 80, 2)));
+        }
+    }
+
+    /// The filter in a real network namespace, against sockets the routing
+    /// rules do not stop: bound to an interface (SO_BINDTODEVICE), with the
+    /// interface named per packet (IP_PKTINFO), and to multicast with a
+    /// bound source address. Each reaches the interface with the routing
+    /// rules alone (the control) and gets EPERM with the filter. A user
+    /// namespace nested in it cannot remove the filter, and a batch the
+    /// kernel does not take is an error. The interface is a dummy one:
+    /// nothing leaves the namespace.
+    #[test]
+    fn filter_stops_sockets_bound_to_the_interface() {
+        // `ip link add d0 up type dummy` (RTM_NEWLINK; ifinfomsg with
+        // IFF_UP; IFLA_IFNAME, IFLA_LINKINFO), `ip addr add 192.0.2.1/24`
+        // on it (RTM_NEWADDR), prepared before the fork
+        let request = |kind: u16, body: &[u8]| {
+            let mut m = ((16 + body.len()) as u32).to_ne_bytes().to_vec();
+            m.extend_from_slice(&kind.to_ne_bytes());
+            m.extend_from_slice(&(NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL).to_ne_bytes());
+            m.extend_from_slice(&[0u8; 8]);
+            m.extend_from_slice(body);
+            (libc::AF_INET, m)
+        };
+        const IFINDEX: u32 = 7;
+        let mut link = vec![0u8; 4];
+        link.extend_from_slice(&IFINDEX.to_ne_bytes());
+        link.extend_from_slice(&1u32.to_ne_bytes());
+        link.extend_from_slice(&1u32.to_ne_bytes());
+        attr(&mut link, 3, b"d0\0");
+        nested(&mut link, 18, |l| attr(l, 1, b"dummy\0"));
+        let mut addr = vec![libc::AF_INET as u8, 24, 0, 0];
+        addr.extend_from_slice(&IFINDEX.to_ne_bytes());
+        attr(&mut addr, 2, &[192, 0, 2, 1]);
+        attr(&mut addr, 1, &[192, 0, 2, 1]);
+        let interface = [request(16, &link), request(20, &addr)];
+        let host = Host {
+            v4: vec![[203, 0, 113, 7]],
+            ..Host::default()
+        };
+        let (before, after) = rule_messages(Mode::NoLan, &host);
+        let filter = filter_batches(Mode::NoLan, &host, true);
+        let filter4 = filter_batches(Mode::NoLan, &host, false);
+        // refused for a chain that does not exist
+        let mut bad = Vec::new();
+        attr(&mut bad, 1, FILTER_NAME);
+        attr(&mut bad, 2, b"nonesuch\0");
+        let sub = NFNL_SUBSYS_NFTABLES << 8;
+        let bad = [Batch::new(&[nft_message(
+            sub | NFT_MSG_NEWRULE,
+            NLM_F_ACK | NLM_F_CREATE | NLM_F_APPEND,
+            libc::AF_INET as u8,
+            0,
+            &bad,
+        )])];
+        // `nft delete table ip flatnix` (NFT_MSG_DELTABLE)
+        let mut table = Vec::new();
+        attr(&mut table, 1, FILTER_NAME);
+        let delete = [libc::AF_INET, libc::AF_INET6]
+            .map(|f| [Batch::new(&[nft_message(sub | 2, NLM_F_ACK, f as u8, 0, &table)])]);
+        let mut buf = vec![0u8; 8192];
+        // SAFETY: the child only makes syscalls on memory prepared above and
+        // _exits.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            unsafe {
+                if libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) != 0 {
+                    libc::_exit(77);
+                }
+                match send_rules(&interface, &mut buf) {
+                    Ok(_) => {}
+                    Err(libc::EPERM | libc::EACCES) => libc::_exit(78),
+                    // no dummy driver
+                    Err(libc::EOPNOTSUPP) => libc::_exit(79),
+                    Err(_) => libc::_exit(2),
+                }
+                if send_rules(&before, &mut buf).is_err() || send_rules(&after, &mut buf).is_err() {
+                    libc::_exit(3);
+                }
+                #[derive(Clone, Copy, PartialEq)]
+                enum How {
+                    Plain,
+                    Device,
+                    PktInfo,
+                    Source,
+                }
+                let sockaddr = |a: [u8; 4], port: u16| libc::sockaddr_in {
+                    sin_family: libc::AF_INET as u16,
+                    sin_port: port.to_be(),
+                    sin_addr: libc::in_addr {
+                        s_addr: u32::from_ne_bytes(a),
+                    },
+                    sin_zero: [0; 8],
+                };
+                let send = |how: How, a: [u8; 4], port: u16| -> i32 {
+                    let s = libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
+                    let len = std::mem::size_of::<libc::sockaddr_in>() as u32;
+                    if how == How::Device {
+                        let name = b"d0\0";
+                        let r = libc::setsockopt(
+                            s,
+                            libc::SOL_SOCKET,
+                            libc::SO_BINDTODEVICE,
+                            name.as_ptr() as *const libc::c_void,
+                            3,
+                        );
+                        if r != 0 {
+                            return -1;
+                        }
+                    }
+                    if how == How::Source {
+                        let own = sockaddr([192, 0, 2, 1], 0);
+                        if libc::bind(s, &own as *const _ as *const libc::sockaddr, len) != 0 {
+                            return -1;
+                        }
+                    }
+                    let mut to = sockaddr(a, port);
+                    let mut iov = libc::iovec {
+                        iov_base: b"x".as_ptr() as *mut libc::c_void,
+                        iov_len: 1,
+                    };
+                    // cmsghdr and in_pktinfo, aligned
+                    let mut control = [0u64; 4];
+                    let mut m: libc::msghdr = std::mem::zeroed();
+                    m.msg_name = &mut to as *mut _ as *mut libc::c_void;
+                    m.msg_namelen = len;
+                    m.msg_iov = &mut iov;
+                    m.msg_iovlen = 1;
+                    if how == How::PktInfo {
+                        let size = std::mem::size_of::<libc::in_pktinfo>() as u32;
+                        m.msg_control = control.as_mut_ptr() as *mut libc::c_void;
+                        m.msg_controllen = libc::CMSG_SPACE(size) as _;
+                        let c = libc::CMSG_FIRSTHDR(&m);
+                        (*c).cmsg_level = libc::IPPROTO_IP;
+                        (*c).cmsg_type = libc::IP_PKTINFO;
+                        (*c).cmsg_len = libc::CMSG_LEN(size) as _;
+                        (*(libc::CMSG_DATA(c) as *mut libc::in_pktinfo)).ipi_ifindex = IFINDEX as _;
+                    }
+                    let r = libc::sendmsg(s, &m, 0);
+                    let e = if r == 1 { 0 } else { *libc::__errno_location() };
+                    libc::close(s);
+                    e
+                };
+                let lan = [
+                    (How::Device, [192, 168, 1, 1]),
+                    (How::PktInfo, [192, 168, 1, 1]),
+                    (How::Device, [203, 0, 113, 7]),
+                    (How::PktInfo, [203, 0, 113, 7]),
+                    (How::Source, [224, 0, 0, 251]),
+                    (How::Device, [239, 255, 255, 250]),
+                ];
+                // mDNS over IPv6 (ff02::fb), which no routing rule stops: the
+                // interface's own multicast route comes first
+                let send6 = || -> i32 {
+                    let s = libc::socket(libc::AF_INET6, libc::SOCK_DGRAM, 0);
+                    let mut to: libc::sockaddr_in6 = std::mem::zeroed();
+                    to.sin6_family = libc::AF_INET6 as u16;
+                    to.sin6_port = 5353u16.to_be();
+                    to.sin6_addr.s6_addr = [0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xfb];
+                    to.sin6_scope_id = IFINDEX;
+                    let r = libc::sendto(
+                        s,
+                        b"x".as_ptr() as *const libc::c_void,
+                        1,
+                        0,
+                        &to as *const _ as *const libc::sockaddr,
+                        std::mem::size_of::<libc::sockaddr_in6>() as u32,
+                    );
+                    let e = if r == 1 { 0 } else { *libc::__errno_location() };
+                    libc::close(s);
+                    e
+                };
+                let v6 = has_ipv6();
+                if v6 {
+                    // the interface gets its link-local address in the
+                    // background; without one there is no source address
+                    let mut tries = 0;
+                    while send6() != 0 {
+                        tries += 1;
+                        if tries > 500 {
+                            libc::_exit(14);
+                        }
+                        libc::usleep(10_000);
+                    }
+                }
+                let filter = if v6 { &filter } else { &filter4 };
+                // the control: the routing rules hold only for a plain socket
+                if send(How::Plain, [192, 168, 1, 1], 9) != libc::EACCES {
+                    libc::_exit(4);
+                }
+                if lan.iter().any(|(how, a)| send(*how, *a, 9) != 0) {
+                    libc::_exit(5);
+                }
+                if send_filter(filter, &mut buf).is_err() {
+                    libc::_exit(6);
+                }
+                if v6 && send6() != libc::EPERM {
+                    libc::_exit(15);
+                }
+                if lan.iter().any(|(how, a)| send(*how, *a, 9) != libc::EPERM) {
+                    libc::_exit(7);
+                }
+                if send(How::Plain, [192, 168, 1, 1], 9) != libc::EACCES {
+                    libc::_exit(8);
+                }
+                // DNS and the internet still pass
+                if send(How::Device, DNS4, 53) != 0 || send(How::Device, DNS4, 80) != libc::EPERM {
+                    libc::_exit(9);
+                }
+                if send(How::Device, [1, 1, 1, 1], 443) != 0 {
+                    libc::_exit(10);
+                }
+                // adding it twice, or to a chain that is not there, fails
+                if send_filter(filter, &mut buf) != Err(libc::EEXIST) || send_filter(&bad, &mut buf).is_ok() {
+                    libc::_exit(11);
+                }
+                // all capabilities in a nested user namespace give none here
+                if libc::unshare(libc::CLONE_NEWUSER) == 0 {
+                    if delete.iter().any(|d| send_filter(d, &mut buf) != Err(libc::EPERM)) {
+                        libc::_exit(12);
+                    }
+                    if send(How::Device, [192, 168, 1, 1], 9) != libc::EPERM {
+                        libc::_exit(13);
+                    }
+                }
+                libc::_exit(0);
+            }
+        }
+        let mut st = 0;
+        unsafe { libc::waitpid(pid, &mut st, 0) };
+        assert!(libc::WIFEXITED(st), "{:#x}", st);
+        match libc::WEXITSTATUS(st) {
+            0 => {}
+            77 => crate::test_skip("no unprivileged user namespaces"),
+            78 => crate::test_skip("netlink refused in an unprivileged user namespace"),
+            79 => crate::test_skip("no dummy network driver"),
             c => panic!("child failed at step {}", c),
         }
     }

@@ -535,6 +535,7 @@ failed:
 | `pasta could not connect the sandbox's network namespace` | pasta printed the reason just above: often `/dev/net/tun` missing or not usable, or no default route on the host | Check `ls -l /dev/net/tun` (it should be `crw-rw-rw-`) and that the host is online |
 | `adding the routing rules failed: Address family not supported` or `Operation not supported` | The kernel lacks policy routing (`CONFIG_IP_MULTIPLE_TABLES`), which both modes need | Use a kernel with it, or keep the app on the host's namespace |
 | `adding the routing rules failed: Operation not permitted` | A security module (for example AppArmor's `restrict_unprivileged_userns`) leaves the sandbox's user namespace without capabilities | Allow unprivileged user namespaces for bubblewrap, or keep the app on the host's namespace |
+| `adding the packet filter failed: ...` | The kernel lacks nf_tables, or may not load its module (a module blacklist, `security.lockKernelModules`). With `Operation not permitted` the cause is the one in the row above. | Check `lsmod \| grep nf_tables`. Load the module at boot (`boot.kernelModules = [ "nf_tables" ]` on NixOS), or keep the app on the host's namespace |
 | `NS_GET_USERNS ...` or `joining the sandbox's user namespace failed` | A kernel before 4.9, or a security module that forbids joining namespaces | Report it with `FLATNIX_DEBUG=1` output |
 | `bwrap exited before it reported the sandbox's pid` | bubblewrap failed. Its own message is above. | As for any bubblewrap error |
 

@@ -209,9 +209,11 @@ fields of each entry.
   - Nothing outside can connect to a port the app listens on.
   - DNS queries to the two addresses in the sandbox's `/etc/resolv.conf` (port
     53 only) go to the host's first resolver. That also works when it listens
-    on the host's loopback.
+    on the host's loopback. The other ports of the two addresses are refused.
   - Policy-routing rules in the namespace refuse every address the host's
     interfaces have at launch with `EACCES` (see Risk).
+  - A packet filter in the namespace (an nf_tables output chain) drops the
+    destinations the mode refuses, for every socket and protocol (see Risk).
 
   `"no-lan"` adds rules that refuse more destinations with `EACCES`, before any
   route is looked up:
@@ -259,6 +261,30 @@ fields of each entry.
     its connections. It can then reach the host's wildcard services through it.
     Bind such services to the addresses that need them, or restart the app
     after the host's addresses change.
+
+    The host's addresses are those its interfaces list, and the IPv6
+    subnet-router address of each of their networks. An address that only a
+    local route gives the host (`ip route add local ...`) is not covered.
+  - **Routing rules alone would not hold.** They don't cover multicast and
+    broadcast on the interface in every case. An IPv4 socket can also name its
+    output interface (`SO_BINDTODEVICE`, `IP_PKTINFO`, `IP_UNICAST_IF`), which
+    needs no privilege. Linux then ignores that a rule refused the destination
+    and sends the packet on that interface. For multicast a bound source
+    address is enough. The packet filter is therefore the barrier. The routing
+    rules give ordinary sockets a clear error (`EACCES`) at once. Where only
+    the filter applies, a UDP send fails with `EPERM` and a TCP connect times
+    out.
+
+    The filter also drops loopback addresses sent to pasta. It passes DNS (port
+    53) to the two resolver addresses and whatever stays on the namespace's own
+    loopback device. It also passes IPv6 neighbour discovery, which the kernel
+    needs to reach the gateway and an app can't send.
+  - **`"no-loopback"` allows the LAN**, and so multicast to it. The host
+    receives what is sent to a group it joined, and it is always in
+    `224.0.0.1`. Such a packet can reach any UDP service of the host that
+    listens on all addresses, though no answer comes back. It arrives on the
+    LAN interface, so the host's inbound firewall applies, as for any device on
+    the LAN. Use `"no-lan"` where that matters.
   - **Host services act for the app.** The option restricts only the app's own
     sockets. Host services the app may use still reach the LAN and the host's
     loopback on its behalf. These are systemd-resolved's Varlink socket and
@@ -274,8 +300,10 @@ fields of each entry.
     another Wi-Fi. It also does not cover a LAN the host is not itself on. That
     can be a second home subnet behind a router or a public-address network
     reached through a VPN route. A NAT64 gateway that maps into the LAN is not
-    covered either. Name allowlists, VPN and Tor routing are not part of this
-    version.
+    covered either. An IPv6 address that holds an IPv4 LAN address (NAT64's
+    `64:ff9b::/96`, 6to4's `2002::/16`) passes under `"no-lan"`. It reaches
+    that device if the network translates it. Name allowlists, VPN and Tor
+    routing are not part of this version.
   - **pasta runs outside the sandbox** as your user. There is one process per
     instance, in the app's systemd scope when `systemdScope` is on. It exits
     about a second after the sandbox. A pid reused within that second keeps it
@@ -283,18 +311,29 @@ fields of each entry.
     so a flaw in it is reachable from the app. pasta isolates itself (its own
     namespaces, seccomp, no capabilities) to limit that. It costs some memory
     per instance and some throughput.
-  - **Set-up.** The rules and pasta are set up after bubblewrap has made the
-    namespace and before the app starts (bwrap `--block-fd`). If a step fails,
+  - **Set-up.** The filter, the rules and pasta are set up after bubblewrap has
+    made the namespace and before the app starts (bwrap `--block-fd`). The
+    filter is in place before pasta connects the namespace. If a step fails,
     the launcher kills the sandbox before bubblewrap goes on. The app never
     starts on the host's network or without its rules. A guard process kills
-    the sandbox as well if the launcher itself dies during the set-up. A
-    short-lived helper that joins the namespace's owning user namespace writes
-    the rules. The app holds no capability there and can't change them.
-  - **Kernel support.** Both modes need policy routing in the kernel
-    (`CONFIG_IP_MULTIPLE_TABLES`), which common distribution kernels and
-    NixOS's have. A kernel with IPv6 but without `CONFIG_IPV6_MULTIPLE_TABLES`
-    takes no IPv6 rules. pasta then leaves IPv6 unconnected (`--ipv4-only`) and
-    the app has IPv4 only.
+    the sandbox as well if the launcher itself dies during the set-up.
+
+    A short-lived helper that joins the namespace's owning user namespace
+    writes the rules and the filter over netlink. The app holds no capability
+    there, and a user namespace it creates gives it none. So it can't change
+    them.
+  - **Kernel support.** Both modes need policy routing
+    (`CONFIG_IP_MULTIPLE_TABLES`) and nf_tables (`CONFIG_NF_TABLES`,
+    `CONFIG_NF_TABLES_IPV4`, and `CONFIG_NF_TABLES_IPV6` with IPv6) in the
+    kernel. Common distribution kernels and NixOS's have them. The kernel loads
+    the nf_tables module by itself. Where that is prevented, an app with either
+    mode does not start. A module blacklist does that, and so does
+    `security.lockKernelModules` when the module is not loaded at boot. There
+    is no fallback to the routing rules alone.
+
+    A kernel with IPv6 but without `CONFIG_IPV6_MULTIPLE_TABLES` takes no IPv6
+    rules. pasta then leaves IPv6 unconnected (`--ipv4-only`) and the app has
+    IPv4 only.
   - **Spawn sub-sandboxes** of the app (`flatpak-spawn --sandbox`, zypak's
     renderer and utility processes) get no network. They can't join the app's
     namespace, and the host's would undo the setting. Chromium's and Electron's
@@ -302,7 +341,9 @@ fields of each entry.
     gets its own private namespace, as a new launch would.
 
   What breaks under either mode:
-  - LAN discovery (mDNS, SSDP, printers, casting).
+  - LAN discovery (mDNS, SSDP, printers, casting). `"no-lan"` refuses
+    multicast. Under `"no-loopback"` it leaves, but no answer comes back
+    through pasta.
   - Logins that redirect to a port the app listens on at `127.0.0.1`. The
     browser outside can't reach it.
   - Logins of host programs that open the app (a browser) on a callback at
@@ -340,17 +381,24 @@ fields of each entry.
     address and a device on the host's own network get `EACCES`. So does a
     resolver address on a port other than 53.
     `no_lan_refuses_the_hosts_own_networks` derives the host's networks from a
-    fake address list. Others check that the sandbox never runs after a failed
-    set-up or when the launcher dies during it. IPv6 without rules is never
-    connected.
+    fake address list. `filter_verdicts` runs the packet filter's rules on
+    sample packets. `filter_stops_sockets_bound_to_the_interface` loads them
+    into a real namespace. There bound sockets get past the routing rules but
+    not past the filter, and a nested user namespace can't remove it. Others
+    check that the sandbox never runs after a failed set-up or when the
+    launcher dies during it. IPv6 without rules is never connected.
   - `vm-network` uses two VMs. The host's loopback listener and abstract socket
     are refused. A wildcard listener of the host is not reached through the
     host's addresses. The LAN works under `"no-loopback"` and gives `EACCES`
     under `"no-lan"`. So do IPv6 unique-local and site-local addresses and a
     neighbour on the host's own public IPv4 subnet and IPv6 /64. An
     internet-like address behind a router works, and so does DNS through a
-    loopback resolver. The app can't delete or add routing rules, no port of
-    the app is reachable from the host, and no pasta outlives its sandbox.
+    loopback resolver. The app can't delete or add routing rules or delete the
+    packet filter. No port of the app is reachable from the host, and no pasta
+    outlives its sandbox. With `rp_filter` 0 and 2, sockets that name their
+    interface or source address are refused as well, and packet sniffers on the
+    host and the LAN peer see nothing arrive. On a kernel without nf_tables
+    both modes refuse to start.
 
 ## 6.6 Apps with the network reach services on the host's loopback
 

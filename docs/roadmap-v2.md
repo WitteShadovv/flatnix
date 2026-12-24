@@ -758,13 +758,16 @@ them on older kernels too.
   and a unit test checks this. DNS to two link-local and unique-local
   addresses is forwarded to the host's first resolver, also on the host's
   loopback.
-- `network = "no-lan"` adds policy-routing rules that refuse private,
-  shared-address, link-local, unique-local and multicast destinations with
-  `EACCES`. A helper in the namespace's owning user namespace writes them
-  before the app starts. This needs no nftables module in the namespace and
-  no extra tool.
+- `network = "no-lan"` also refuses private, shared-address, link-local,
+  unique-local and multicast destinations.
 - Both modes refuse the host's own addresses known at launch. pasta would
   deliver those over the host's loopback, past its inbound firewall.
+- Policy-routing rules and an nf_tables output chain refuse these
+  addresses. A helper in the namespace's owning user namespace writes both
+  over netlink before the app starts, without an extra tool. The rules give
+  an ordinary socket `EACCES`. The chain is the barrier, because the rules
+  don't hold an IPv4 socket that names its interface. Where only the chain
+  applies, a UDP send gets `EPERM` and a TCP connect times out.
 - bwrap waits on `--block-fd` until pasta and the rules are in place. A
   failure, or a launcher that dies during the set-up, kills the sandbox
   before the app runs.
