@@ -1172,7 +1172,7 @@ let
             `permissions = [ "--nosocket=pulseaudio" ]` for an app that
             needs neither sound nor the microphone. Camera and screen
             sharing go through the portals, which hand the app a PipeWire
-            connection of their own (not tested end to end), and sound goes
+            connection of their own (no end-to-end test), and sound goes
             through the PulseAudio socket. An app that needs a direct
             connection gets it back with
             `permissions = [ "--filesystem=xdg-run/pipewire-0" ]`, which

@@ -482,8 +482,8 @@ the fields of each entry.
   switch is. Some desktops show an indicator for any recording stream;
   flatnix does not rely on that. Measured with PipeWire and WirePlumber:
   an app without `devices=all` that does not claim full access may record
-  but may not mute the output device (sink). The original PulseAudio server
-  is not tested; it has no per-client permissions, so every client that
+  but may not mute the output device (sink). No test covers the original
+  PulseAudio server. It has no per-client permissions, so every client that
   connects has full access. Through `/dev/snd` none of this applies: the
   kernel's device permissions are all that stands between the app and
   the card.
@@ -634,7 +634,7 @@ the fields of each entry.
   `lib/tests/test_mkprofile.py` (the withheld PipeWire grants and the
   build error); `eval-option-plumbing` (the option reaches the spec, and
   the server and the WirePlumber fragment exist only when an app sets
-  it). Not tested: a real microphone (a virtual source stands in),
+  it). Not covered by a test: a real microphone (a virtual source stands in),
   recording or changing the mixer through `/dev/snd` (the test opens the
   control device only, with the access a seat would give set by hand),
   `/dev/snd` through `devices=all`, the original PulseAudio server, and
@@ -960,6 +960,6 @@ the fields of each entry.
   the profile does not": a font from two font packages in `home.packages`
   is readable at `/run/host/profile-fonts/<n>` through the flatnix
   wrappers of the font packages, and neither the profile nor
-  `home-manager-path` is in the sandbox's `/nix/store`). Not tested: a
+  `home-manager-path` is in the sandbox's `/nix/store`). Not covered by a test: a
   non-NixOS host's `/usr/share/fonts` in a VM (unit tests only), and
   `fc-list` inside the sandbox.

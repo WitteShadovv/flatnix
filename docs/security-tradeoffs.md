@@ -13,7 +13,7 @@ these fields:
 - **How to decide**: the question to ask.
 - **Recommended**: the configuration to use.
 - **Evidence**: the tests, code and design documents behind the entry,
-  and what is not tested.
+  and what no test covers.
 
 The details live in the guides and design documents, and each entry links
 to them. If an entry disagrees with the code or with the feature's own

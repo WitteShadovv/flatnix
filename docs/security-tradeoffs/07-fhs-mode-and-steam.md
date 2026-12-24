@@ -160,8 +160,8 @@ the fields of each entry.
   needs a grant of its library folder. If so, any grant of it lets the
   sandbox change what runs outside the sandbox; a grant of the library
   folder only has less risk than a grant of the whole Steam directory, but
-  it is not safe. Whether Steam runs without `devel` (`--disallow=devel`)
-  is untested. The global `fhs.x11 = "declared"` (2.4) also keeps Steam's
+  it is not safe. No test shows whether Steam runs without `devel`
+  (`--disallow=devel`). The global `fhs.x11 = "declared"` (2.4) also keeps Steam's
   X11, but for every FHS app that declares it; `apps.steam.x11` limits
   the change to Steam.
 - **Recommended.**

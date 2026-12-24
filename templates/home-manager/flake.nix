@@ -47,8 +47,8 @@
     }:
     {
       homeConfigurations.me = home-manager.lib.homeManagerConfiguration {
-        # The platform: "aarch64-linux" on 64-bit ARM (built by CI, not tested
-        # on hardware).
+        # The platform: "aarch64-linux" on 64-bit ARM (CI builds it but
+        # starts no apps on it).
         pkgs = nixpkgs.legacyPackages.x86_64-linux;
         modules = [
           flatnix.homeManagerModules.default

@@ -152,9 +152,9 @@ For each app:
 | `no3d` | `--nodevice=dri` |
 | `x11 none` | `apps.<name>.x11 = "deny"` |
 
-firejail's own options are in [firejail(1)][fj-man]. What flatnix does
-with the package `programs.firejail` generates for `wrappedBinaries` is
-not tested; check the report if you keep firejail for other programs.
+firejail's own options are in [firejail(1)][fj-man]. No test covers
+how flatnix treats the package that `programs.firejail` generates for
+`wrappedBinaries`. Check the report if you keep firejail for other programs.
 
 ## From Flatpak or nix-flatpak
 

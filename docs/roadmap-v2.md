@@ -1367,7 +1367,7 @@ follows.
 
 ### 6.13 aarch64 VM tests
 
-- **Problem.** aarch64 is built in CI but not tested: GitHub's arm64
+- **Problem.** CI builds aarch64 but runs no VM tests on it: GitHub's arm64
   runners have no `/dev/kvm`, so the VM tests do not run there. Cloud
   servers such as Hetzner's arm64 ones are virtual machines without nested
   KVM either, so a runner with arm64 KVM means self-hosted arm64 hardware:
@@ -1396,7 +1396,7 @@ follows.
 - **Tests.** The point of the item.
 - **Size.** M.
 
-### 6.14 Tests for untested paths
+### 6.14 Tests for paths without one
 
 - **Problem.** Several forwarding paths have no VM test
   ([`tests/vm/README.md`, Not covered](../tests/vm/README.md#not-covered)).

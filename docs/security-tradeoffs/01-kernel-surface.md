@@ -585,7 +585,7 @@ the fields of each entry.
   by `modules/wrap.nix`); `bwrap_unprivileged` in `launcher/src/run/mod.rs`, which detects a
   setuid bwrap;
   [`CONTRIBUTING.md`](../../CONTRIBUTING.md) (the same sysctl for the
-  seccomp unit tests). Not tested: no CI job runs on Ubuntu or with the
+  seccomp unit tests). Not covered by a test: no CI job runs on Ubuntu or with the
   restriction on.
 
 ## 1.5 io_uring: `hardening.ioUring`
@@ -660,4 +660,4 @@ the fields of each entry.
   `io_uring_option_round_trip`; the lib checks
   `io-uring-*` and `cli`; `eval-option-plumbing`; `vm-basic` (an app's dry
   run, and a CLI sandbox that starts under both filters and probes them).
-  Not tested: which packaged apps need io_uring; no survey was made.
+  Not covered by a test: which packaged apps need io_uring; no survey was made.

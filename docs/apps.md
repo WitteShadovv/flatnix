@@ -133,8 +133,8 @@ Camera and screen sharing do not need that socket:
   `/dev/video*` directly (V4L2), which Flathub's profile allows with
   `devices=all`.
 
-This follows from xdg-desktop-portal's design and source (1.22). flatnix
-has not tested screen sharing or the camera end to end.
+This follows from xdg-desktop-portal's design and source (1.22). No
+test covers screen sharing or the camera end to end.
 
 Keep the PulseAudio socket (`sockets=pulseaudio`, from the Flathub
 profile). The browser plays sound through it, not through `pipewire-0`, so
@@ -696,8 +696,8 @@ then run outside it. That holds for a library on `/mnt` or `/media` too:
 remove that grant (`--nofilesystem=/mnt`) if an unsandboxed Steam keeps
 its library there. The `steamapps` grant above has less risk than a grant
 of the whole `~/.local/share/Steam`, which also holds the host's Steam
-client, but it is safe only for a library no unsandboxed Steam uses. Using
-a host library through the `steamapps` grant is not tested.
+client, but it is safe only for a library no unsandboxed Steam uses. No test
+covers a host library shared through the `steamapps` grant.
 
 Besides the two settings, Flathub's entry gives Steam the `devel` and
 `multiarch` seccomp features, all devices, SysV IPC shared with the host

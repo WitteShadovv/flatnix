@@ -333,8 +333,8 @@ is in the app's `$XDG_CONFIG_HOME` once its directory exists there, and the
 other is not. The second form is
 how Firefox's policies are bound ([Does it work with
 `programs.firefox`?](faq.md#does-it-work-with-programsfirefox), where
-Firefox reads them from `/app/etc/firefox`); that Chromium reads its
-policies from `/etc/chromium` in the sandbox is not tested. A read-only
+Firefox reads them from `/app/etc/firefox`); no test
+checks that Chromium reads its policies from `/etc/chromium` in the sandbox. A read-only
 grant does not suit files the app writes itself, such as a browser
 profile: leave those to the app. `security.flatnix.warnIgnoredConfig =
 false` turns the warning off. The trade-off is

@@ -1784,7 +1784,7 @@ the fields of each entry.
   two Home Manager files in a test app's configuration directory, the one
   granted with `xdg-config/<path>:ro` is readable in the app's
   `$XDG_CONFIG_HOME` once its directory exists there (before, the launch
-  warns and skips it), and the other is not there. Not tested: that Chromium
+  warns and skips it), and the other is not there. Not covered by a test: that Chromium
   applies a policy bound from `/etc/chromium`.
 
 ## 4.21 Home Manager `apps` entries replace NixOS ones

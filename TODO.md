@@ -48,7 +48,7 @@ are ordered by the highest priority they contain.
   Only Mesa software rendering is tested
   ([`tests/vm/README.md`, Not covered](tests/vm/README.md#not-covered)).
   (P2, M)
-- [ ] **Untested forwarding paths**: pcsc, cups, real PulseAudio, real Xorg
+- [ ] **Forwarding paths without a test**: pcsc, cups, real PulseAudio, real Xorg
   and remote X11, `per-app-dev-shm`, systemd scope naming and the refusal
   of a setuid `bwrap`
   ([`tests/vm/README.md`, Not covered](tests/vm/README.md#not-covered)).
@@ -147,7 +147,7 @@ are ordered by the highest priority they contain.
 ## Sub-sandboxes and nested sandboxes
 
 - [ ] **Steam beyond the offline bootstrap**: the client update, login,
-  games, Proton and a real Steam Linux Runtime are untested; they need the
+  games, Proton and a real Steam Linux Runtime have no test. They need the
   network ([`tests/vm/README.md`, Steam: manual checklist](tests/vm/README.md#steam-manual-checklist)).
   (P2, M)
 - [ ] **Other FHS game launchers**: Lutris, Heroic, Bottles, `steam-run`,

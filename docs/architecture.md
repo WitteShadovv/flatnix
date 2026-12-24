@@ -3784,5 +3784,5 @@ Steam runs as `com.valvesoftware.Steam` with Flathub's permissions
 `apps.steam.spawn = "all"` (not derived from the app, spawn.md §5.1),
 pressure-vessel can start Steam Linux Runtime containers through Spawn
 with `usr-fd`. Steam is not in the built-in excludes (spawn.md §7.8,
-§13). spawn.md §10.5 and `tests/vm/README.md` list what stays untested
+§13). spawn.md §10.5 and `tests/vm/README.md` list what no test covers
 offline.

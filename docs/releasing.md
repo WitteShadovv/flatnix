@@ -29,8 +29,7 @@ feature branch  ->  development  ->  main  ->  tag v<version>
 
 flatnix uses [Semantic Versioning](https://semver.org/):
 `<version>` is `<major>.<minor>.<patch>`, and its tag is `v<version>`.
-flatnix is at version 0.3: the project is young, has one maintainer and has
-had no outside security review. The first release was `v0.1.0`.
+flatnix is at version 0.3. The first release was `v0.1.0`.
 
 **The components have the project's version.** The launcher
 (`flatnix-run` and the `flatnix` command), `flatnix-mkprofile`,

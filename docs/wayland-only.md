@@ -908,7 +908,7 @@ case.
   sockets, other sandboxes' abstract sockets, and any host service
   listening in the abstract namespace. X servers may admit any process of
   the user by uid; Xwayland under wlroots compositors may run without
-  `-auth` (not tested: the VM tests use a standalone Xwayland with a
+  `-auth` (no test covers this: the VM tests use a standalone Xwayland with a
   cookie). The exception is §3.3.
 * **New guarantee:** the sandbox cannot signal processes outside its
   domain, even with a pidfd.

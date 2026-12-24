@@ -1947,7 +1947,7 @@ long-running relaunch (the client) and a running game keep loading through
 their own caches after a later game of another runtime regenerated its
 own, and the caller's directory keeps only the links (§5.12 A).
 
-### 10.5 What stays untested offline
+### 10.5 What no offline test covers
 
 `tests/vm/README.md` lists these too:
 
@@ -1964,10 +1964,10 @@ own, and the caller's directory keeps only the links (§5.12 A).
 
 * `ALLOW_DBUS` and `ALLOW_A11Y` for sub-sandboxes: refused today (§5.2). A
   later version may add a proxy with only the implicit portal rules.
-* steamwebhelper: whether its sandbox works without user namespaces is
-  untested (§7.6).
+* steamwebhelper: no test shows whether its sandbox works without user
+  namespaces (§7.6).
 * pressure-vessel's graphics-driver translation through `/run/parent`
-  (§5.3): untested.
+  (§5.3): no test covers it.
 * Other FHS launchers (Lutris, Heroic, Bottles, itch) stay excluded (§7.7).
 
 Relaunches need `apps.<name>.spawn = "all"`; `spawn.defaultAccess` stays

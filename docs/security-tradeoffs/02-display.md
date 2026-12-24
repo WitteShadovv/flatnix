@@ -465,7 +465,7 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   `require_refuses_without_a_wayland_socket` cover the inherited fd and
   `"require"` without a Wayland socket;
   `userns_raw_socket_warning_only_for_userns_auto` covers when the
-  `allowUserNamespaces` warning is printed. Not tested: the globals Wayfire
+  `allowUserNamespaces` warning is printed. Not covered by a test: the globals Wayfire
   offers, which come from the wayland.app tables.
 
 ## 2.4 X11 for FHS apps: `fhs.x11`

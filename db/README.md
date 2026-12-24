@@ -543,8 +543,8 @@ Or read the JSON directly: `lib.importJSON ./db/flathub-permissions.json`.
 
 - Only the `stable` branch of the main Flathub remote is covered.
   Flathub-beta is a separate repository; `--repo
-  https://dl.flathub.org/beta-repo/ --branch beta` should add it, but this
-  is not tested. It is signed with its own key: pass it with `--keyring`
+  https://dl.flathub.org/beta-repo/ --branch beta` should add it, but no
+  test covers this. It is signed with its own key: pass it with `--keyring`
   and `--key-fingerprint`. Non-`stable` app branches (BaseApps such as
   `com.riverbankcomputing.PyQt.BaseApp`) are skipped.
 - i386 and arm are not scraped. Pass `--arch` to add them.

@@ -308,7 +308,7 @@ on this list.
   and the Wayland security context falls back to the raw socket where the
   compositor lacks it ([2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)).
 - **Prototypes.** `runtimeOverrides` is experimental and off by default.
-- **Untested paths.** The paths in [Not
+- **Paths without a test.** The paths in [Not
   covered](../tests/vm/README.md#not-covered), notably a desktop's own
   USB consent dialog, real printers and card readers, real GPU hardware
   and aarch64 hardware.
