@@ -847,10 +847,11 @@ What exists:
 - `network = "no-lan"`: in addition, policy-routing rules and an
   nf_tables output chain (over netlink, no extra tool)
   that refuse private, shared-address, link-local, unique-local and
-  multicast destinations with `EACCES`, written by a helper in the
+  multicast destinations, written by a helper in the
   namespace's owning user namespace before the app starts. The rules
-  give a clear error; the chain is the barrier, since the rules do not hold an
-  IPv4 socket that names its interface.
+  give an ordinary socket `EACCES`; the chain is the barrier, since the
+  rules do not hold an IPv4 socket that names its interface. Where only
+  the chain applies, a UDP send gets `EPERM` and a TCP connect times out.
   Both modes also refuse the host's own addresses at launch (pasta would
   deliver them over the host's loopback, past its inbound firewall).
 - bwrap waits on `--block-fd` until pasta and the rules are in place; a

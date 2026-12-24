@@ -281,8 +281,10 @@ the fields of each entry.
     itself on (a second home subnet behind a router, a public-address
     network reached through a VPN route rather than an interface
     address), or a NAT64 gateway that maps into the LAN, is not covered
-    either. Name allowlists, VPN and Tor routing are not part of this
-    version.
+    either. An IPv6 address that holds an IPv4 LAN address (NAT64's
+    `64:ff9b::/96`, 6to4's `2002::/16`) passes under `"no-lan"`, and
+    reaches that device if the network translates it. Name allowlists,
+    VPN and Tor routing are not part of this version.
   - pasta runs outside the sandbox as your user, one process per
     instance, in the app's systemd scope when `systemdScope` is on. It
     exits about a second after the sandbox; a pid reused within that
